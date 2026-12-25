@@ -126,7 +126,10 @@ pub(crate) unsafe fn get_utf8_char(utf: *const u8, len: *mut c_int) -> c_int {
         port::xmlstring::get_utf8_char(unsafe { core::slice::from_raw_parts(utf, avail) })
     };
     let (code, size) = decoded.map_or((-1, 0), |(c, n)| {
-        (c_int::try_from(c).unwrap_or(-1), c_int::try_from(n).unwrap_or(0))
+        (
+            c_int::try_from(c).unwrap_or(-1),
+            c_int::try_from(n).unwrap_or(0),
+        )
     });
     // SAFETY: per the contract.
     unsafe { *len = size };

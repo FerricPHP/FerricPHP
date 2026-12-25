@@ -56,14 +56,43 @@ fn decimal_ref(out: &mut Vec<u8>, b: u8) {
 
 /// `xmlEncodeEntitiesReentrant(doc, input)`; `input` ends at its first NUL.
 #[must_use]
-pub fn encode_entities_reentrant(mut doc: Option<&mut DocState>, input: &[u8]) -> Vec<u8> {
+pub fn encode_entities_reentrant(doc: Option<&mut DocState>, input: &[u8]) -> Vec<u8> {
+    encode_entities_internal(doc, input, false)
+}
+
+/// `xmlEncodeAttributeEntities(doc, input)`, which `xmlNodeListGetString`
+/// applies to an attribute's text: in an HTML document a server-side
+/// include (`<!--...-->`) and an HTML 4 `&{...}` script entity are kept.
+#[must_use]
+pub fn encode_attribute_entities(doc: Option<&mut DocState>, input: &[u8]) -> Vec<u8> {
+    encode_entities_internal(doc, input, true)
+}
+
+/// `xmlEncodeEntitiesInternal(doc, input, attr)`.
+fn encode_entities_internal(mut doc: Option<&mut DocState>, input: &[u8], attr: bool) -> Vec<u8> {
+    let input = &input[..input.iter().position(|&b| b == 0).unwrap_or(input.len())];
     let at = |i: usize| input.get(i).copied().unwrap_or(0);
     let html = doc.as_ref().is_some_and(|d| d.html);
     let mut out = Vec::with_capacity(input.len());
     let mut cur = 0;
     while at(cur) != 0 {
         let c = at(cur);
+        let rest = &input[cur..];
         match c {
+            b'<' if html && attr && rest.starts_with(b"<!--") => {
+                if let Some(end) = rest.windows(3).position(|w| w == b"-->") {
+                    out.extend_from_slice(&rest[..end + 3]);
+                    cur += end + 3;
+                    continue;
+                }
+                out.extend_from_slice(b"&lt;");
+            }
+            b'&' if html && attr && at(cur + 1) == b'{' && rest.contains(&b'}') => {
+                let end = rest.iter().position(|&b| b == b'}').unwrap_or(0);
+                out.extend_from_slice(&rest[..=end]);
+                cur += end + 1;
+                continue;
+            }
             b'<' => out.extend_from_slice(b"&lt;"),
             b'>' => out.extend_from_slice(b"&gt;"),
             b'&' => out.extend_from_slice(b"&amp;"),

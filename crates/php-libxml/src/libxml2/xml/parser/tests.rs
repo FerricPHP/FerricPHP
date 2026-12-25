@@ -2695,3 +2695,81 @@ fn test_depth_unlimited_for_sax_push() {
         drop(Box::from_raw(sax_ptr));
     }
 }
+
+/// `doc` serialized by `xmlDocDumpMemory`.
+///
+/// # Safety
+///
+/// - `doc` must be a live document.
+unsafe fn dump_doc(doc: *mut _xmlDoc) -> String {
+    let mut mem: *mut xmlChar = ptr::null_mut();
+    let mut size: c_int = 0;
+    unsafe { crate::libxml2::abi::exports_xml2::xmlDocDumpMemory(doc, &mut mem, &mut size) };
+    assert!(!mem.is_null());
+    let out = String::from_utf8_lossy(unsafe {
+        core::slice::from_raw_parts(mem, usize::try_from(size).unwrap_or(0))
+    })
+    .into_owned();
+    unsafe { crate::libxml2::abi::allocator::xmlFreeImpl(mem as *mut c_void) };
+    out
+}
+
+/// libxml2 2.9.14 writes namespace URIs, DTD identifiers, entity values and
+/// attribute defaults with xmlBufWriteQuotedString: double quotes, single
+/// quotes for a value holding `"` and no `'`, and `&quot;` only when it
+/// holds both. A NOTATION declaration ends ` >` with nothing after it. An
+/// attribute default has its character references replaced (`&#38;` kept).
+/// The expected text is `/usr/bin/php8.5`'s `saveXML()` (libxml2 2.9.14).
+///
+/// # Safety
+///
+/// - The documents come from `read_memory_ctx` and are freed here.
+#[test]
+fn test_quoted_strings_match_2_9_14() {
+    unsafe {
+        let (doc, _, _) = read_memory_ctx(b"<p:x xmlns:p=\"urn:a&amp;b&lt;c&gt;&quot;d\"/>", 0);
+        assert!(!doc.is_null());
+        assert_eq!(
+            dump_doc(doc),
+            "<?xml version=\"1.0\"?>\n<p:x xmlns:p='urn:a&#38;b<c>\"d'/>\n"
+        );
+        tree::free_doc(doc);
+
+        let (doc, _, _) = read_memory_ctx(b"<r xmlns:p=\"u&amp;v&quot;w&apos;\"/>", 0);
+        assert!(!doc.is_null());
+        assert_eq!(
+            dump_doc(doc),
+            "<?xml version=\"1.0\"?>\n<r xmlns:p=\"u&#38;v&quot;w'\"/>\n"
+        );
+        tree::free_doc(doc);
+
+        let src = b"<!DOCTYPE a PUBLIC \"-//x//y\" 'sys\"q.dtd' [\n\
+<!ENTITY e1 \"v&#38;x&#60;y>'z\">\n\
+<!ENTITY e2 'q\"r'>\n\
+<!ENTITY e5 'q\"r&#39;s'>\n\
+<!ENTITY e4 PUBLIC \"p'q\" \"s'.xml\">\n\
+<!NOTATION n1 SYSTEM 'n\"x'>\n\
+<!ATTLIST a b CDATA \"d&#38;e&#60;f\" c CDATA 'g\"h' d CDATA \"i'j\" e CDATA 'k\"l&#39;m'>\n\
+<!ELEMENT a ANY>\n\
+]>\n<a/>";
+        let (doc, _, _) = read_memory_ctx(src, 0);
+        assert!(!doc.is_null());
+        assert_eq!(
+            dump_doc(doc),
+            "<?xml version=\"1.0\"?>\n\
+<!DOCTYPE a PUBLIC \"-//x//y\" 'sys\"q.dtd' [\n\
+<!NOTATION n1 SYSTEM 'n\"x' >\n\
+<!ENTITY e1 \"v&#38;x&#60;y>'z\">\n\
+<!ENTITY e2 'q\"r'>\n\
+<!ENTITY e5 'q\"r&#39;s'>\n\
+<!ENTITY e4 PUBLIC \"p'q\" \"s'.xml\">\n\
+<!ATTLIST a b CDATA \"d&#38;e<f\">\n\
+<!ATTLIST a c CDATA 'g\"h'>\n\
+<!ATTLIST a d CDATA \"i'j\">\n\
+<!ATTLIST a e CDATA \"k&quot;l'm\">\n\
+<!ELEMENT a ANY>\n\
+]>\n<a/>\n"
+        );
+        tree::free_doc(doc);
+    }
+}

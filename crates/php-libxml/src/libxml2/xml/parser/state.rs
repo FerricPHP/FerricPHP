@@ -2999,7 +2999,8 @@ impl XmlParser {
             // declared types collapse whitespace — c14n inC14N4 NMTOKENS/ID).
             types.push((attr_name.to_vec(), attr_type));
             if let Some(v) = default_val {
-                defaults.push((attr_name.to_vec(), v.to_vec()));
+                let noent = (self.options & XML_PARSE_NOENT) != 0;
+                defaults.push((attr_name.to_vec(), decode_attr_default(v, noent)));
             }
         }
         if !types.is_empty() {
@@ -3079,6 +3080,8 @@ impl XmlParser {
                 // Default declaration.
                 let (def, default_val, consumed2) = parse_attr_default(rest);
                 rest = trim_ascii(&rest[consumed2..]);
+                let noent = (self.options & XML_PARSE_NOENT) != 0;
+                let default_val = default_val.map(|v| decode_attr_default(v, noent));
                 // UPSTREAM-PARITY (SAX2.c xmlSAX2AttributeDecl): the
                 // declaration is keyed by the attribute's LOCAL name plus its
                 // PREFIX (valid.c xmlAddAttributeDecl: xmlHashAdd3(name, ns,
@@ -8834,6 +8837,64 @@ fn read_quoted(s: &[u8]) -> Option<&[u8]> {
     }
     let end = s[1..].iter().position(|&b| b == q)?;
     Some(&s[1..1 + end])
+}
+
+/// The value libxml2 2.9.14's `xmlParseDefaultDecl` stores for an ATTLIST
+/// default (parser.c `xmlParseAttValueComplex`, `normalize` 0): tab, LF and
+/// CR become spaces; character references and the predefined entities are
+/// replaced, except that a `&` (from `&#38;` or `&amp;`) is written `&#38;`
+/// unless entities are substituted (`XML_PARSE_NOENT`); references to other
+/// entities stay as written.
+fn decode_attr_default(value: &[u8], noent: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value.len());
+    let mut i = 0usize;
+    while i < value.len() {
+        let b = value[i];
+        if b == b'&' {
+            if let Some(semi) = value[i + 1..].iter().position(|&c| c == b';') {
+                let inner = &value[i + 1..i + 1 + semi];
+                let amp: &[u8] = if noent { b"&" } else { b"&#38;" };
+                let replaced: Option<Vec<u8>> = if let Some(num) = inner.strip_prefix(b"#") {
+                    let cp = match num.strip_prefix(b"x") {
+                        Some(hex) => core::str::from_utf8(hex)
+                            .ok()
+                            .and_then(|h| u32::from_str_radix(h, 16).ok()),
+                        None => core::str::from_utf8(num).ok().and_then(|d| d.parse().ok()),
+                    };
+                    cp.filter(|&c| is_valid_xml_char(c))
+                        .and_then(char::from_u32)
+                        .map(|ch| {
+                            if ch == '&' {
+                                amp.to_vec()
+                            } else {
+                                ch.encode_utf8(&mut [0u8; 4]).as_bytes().to_vec()
+                            }
+                        })
+                } else {
+                    match inner {
+                        b"amp" => Some(amp.to_vec()),
+                        b"lt" => Some(b"<".to_vec()),
+                        b"gt" => Some(b">".to_vec()),
+                        b"quot" => Some(b"\"".to_vec()),
+                        b"apos" => Some(b"'".to_vec()),
+                        _ => None,
+                    }
+                };
+                if let Some(r) = replaced {
+                    out.extend_from_slice(&r);
+                    i += semi + 2;
+                    continue;
+                }
+            }
+        }
+        out.push(if matches!(b, b'\t' | b'\n' | b'\r') {
+            b' '
+        } else {
+            b
+        });
+        i += 1;
+    }
+    out
 }
 
 /// Find the notation introduced by `NDATA` in an external entity declaration.

@@ -2297,28 +2297,15 @@ pub unsafe extern "C" fn xmlCopyEntitiesTable(table: *mut c_void) -> *mut c_void
 // DTD declaration dumps (valid.h / entities.h)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Write a quoted string, escaping `"` as `&quot;` (upstream
-/// xmlOutputBufferWriteQuotedString, xmlIO.c).
+/// Write a quoted string as libxml2 2.9.14's xmlBufWriteQuotedString does
+/// (see [`crate::libxml2::xml::tree::write_quoted_string`]).
 ///
 /// # SAFETY
 ///
 /// - `buf` must be a valid xmlBuffer pointer.
-/// - `str` must be a valid NUL-terminated string.
+/// - `str` must be NULL or a valid NUL-terminated string.
 unsafe fn write_quoted_string(buf: *mut _xmlBuffer, str: *const xmlChar) {
-    io::buf_ccat(buf, b'"');
-    if !str.is_null() {
-        let mut i = 0usize;
-        while unsafe { *str.add(i) } != 0 {
-            let ch = unsafe { *str.add(i) };
-            if ch == b'"' {
-                io::buf_add(buf, b"&quot;" as *const u8, 6);
-            } else {
-                io::buf_add(buf, &ch as *const u8, 1);
-            }
-            i += 1;
-        }
-    }
-    io::buf_ccat(buf, b'"');
+    unsafe { crate::libxml2::xml::tree::write_quoted_string(buf, str) };
 }
 
 /// Dump a notation declaration (upstream xmlBufDumpNotationDecl,
@@ -2345,7 +2332,7 @@ unsafe fn dump_notation_decl(buf: *mut _xmlBuffer, nota: *mut _xmlNotation) {
         io::buf_add(buf, b" SYSTEM " as *const u8, 8);
         write_quoted_string(buf, n.SystemID);
     }
-    io::buf_add(buf, b" >\n" as *const u8, 4);
+    io::buf_add(buf, b" >\n" as *const u8, 3);
 }
 
 /// Dump the content of an element declaration as an XML DTD definition

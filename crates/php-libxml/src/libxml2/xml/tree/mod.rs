@@ -4469,7 +4469,8 @@ unsafe fn write_qname(buf: *mut _xmlBuffer, node: *mut _xmlNode) {
     }
 }
 
-/// Dump a local namespace definition (upstream `xmlNsDumpOutput`).
+/// Dump a local namespace definition (libxml2 2.9.14 `xmlNsDumpOutput`: the
+/// URI goes through `xmlBufWriteQuotedString`, unescaped).
 ///
 /// # SAFETY
 ///
@@ -4491,9 +4492,8 @@ unsafe fn ns_dump_output(buf: *mut _xmlBuffer, cur: *mut _xmlNs) {
         } else {
             io::buf_add(buf, b"xmlns" as *const u8, 5);
         }
-        io::buf_add(buf, b"=\"" as *const u8, 2);
-        serialize_attr_value(buf, ns.href);
-        io::buf_ccat(buf, b'"');
+        io::buf_ccat(buf, b'=');
+        write_quoted_string(buf, ns.href);
     }
 }
 
@@ -4562,7 +4562,7 @@ unsafe fn dump_notation_decl(buf: *mut _xmlBuffer, nota: *mut _xmlNotation) {
         io::buf_add(buf, b" SYSTEM " as *const u8, 8);
         write_quoted_string(buf, n.SystemID);
     }
-    io::buf_add(buf, b" >\n" as *const u8, 4);
+    io::buf_add(buf, b" >\n" as *const u8, 3);
 }
 
 /// Dump an occurrence operator (upstream `xmlBufDumpElementOccur`).
@@ -4784,36 +4784,63 @@ unsafe fn dump_attribute_decl(buf: *mut _xmlBuffer, attr: *mut _xmlAttribute) {
         _ => {}
     }
     if !a.defaultValue.is_null() {
-        io::buf_add(buf, b" \"" as *const u8, 2);
-        serialize_attr_value(buf, a.defaultValue);
-        io::buf_ccat(buf, b'"');
+        // libxml2 2.9.14 xmlDumpAttributeDecl: xmlBufferWriteQuotedString.
+        io::buf_ccat(buf, b' ');
+        write_quoted_string(buf, a.defaultValue);
     }
     io::buf_add(buf, b">\n" as *const u8, 2);
 }
 
-/// Write a quoted string (upstream `xmlOutputBufferWriteQuotedString`).
+/// libxml2 2.9.14 `xmlBufWriteQuotedString` (buf.c): `string` between
+/// double quotes, or single quotes when it holds a `"` and no `'`; with both
+/// kinds, double quotes with each `"` written `&quot;`. Nothing else is
+/// escaped: 2.9.14 writes namespace URIs, DTD identifiers, entity values
+/// and attribute defaults this way, `&` and `<` included.
 ///
 /// # SAFETY
 ///
-/// - `buf` must be valid; `str` must be a valid NUL-terminated string.
-unsafe fn write_quoted_string(buf: *mut _xmlBuffer, str: *const xmlChar) {
+/// - `buf` must be valid; `string` NULL (written `""`) or a NUL-terminated
+///   string.
+pub(crate) unsafe fn write_quoted_string(buf: *mut _xmlBuffer, string: *const xmlChar) {
     if buf.is_null() {
         return;
     }
-    io::buf_ccat(buf, b'"');
-    if !str.is_null() {
-        let mut i = 0usize;
-        while unsafe { *str.add(i) != 0 } {
-            let ch = unsafe { *str.add(i) };
-            if ch == b'"' {
-                io::buf_add(buf, b"&quot;" as *const u8, 6);
-            } else {
-                io::buf_add(buf, &ch as *const u8, 1);
-            }
-            i += 1;
-        }
+    // A NULL string is written `""` (xmlStrchr(NULL, '"') is NULL).
+    let s = if string.is_null() {
+        &[][..]
+    } else {
+        unsafe { core::ffi::CStr::from_ptr(string.cast()) }.to_bytes()
+    };
+    unsafe { write_quoted_bytes(buf, s) };
+}
+
+/// [`write_quoted_string`] of a byte string.
+///
+/// # SAFETY
+///
+/// - `buf` must be valid.
+pub(crate) unsafe fn write_quoted_bytes(buf: *mut _xmlBuffer, s: &[u8]) {
+    if buf.is_null() {
+        return;
     }
-    io::buf_ccat(buf, b'"');
+    if !s.contains(&b'"') {
+        io::buf_ccat(buf, b'"');
+        io::buf_add_sz(buf, s.as_ptr(), s.len());
+        io::buf_ccat(buf, b'"');
+    } else if !s.contains(&b'\'') {
+        io::buf_ccat(buf, b'\'');
+        io::buf_add_sz(buf, s.as_ptr(), s.len());
+        io::buf_ccat(buf, b'\'');
+    } else {
+        io::buf_ccat(buf, b'"');
+        for (i, part) in s.split(|&b| b == b'"').enumerate() {
+            if i > 0 {
+                io::buf_add_sz(buf, b"&quot;".as_ptr(), 6);
+            }
+            io::buf_add_sz(buf, part.as_ptr(), part.len());
+        }
+        io::buf_ccat(buf, b'"');
+    }
 }
 
 /// Dump an entity declaration (upstream `xmlBufDumpEntityDecl`).

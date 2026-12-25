@@ -3132,23 +3132,25 @@ pub unsafe extern "C" fn htmlParseDocument(ctxt: *mut c_void) -> c_int {
             }
             return unsafe { html_parse_empty_document(ctxt) };
         }
+        // The hosted engine raises the parse errors on this context (its
+        // SAX error handlers, line and column), as libxml2 2.9.14's
+        // htmlParseDocument does, and clears `wellFormed` for each.
+        let c = ctxt as *mut _xmlParserCtxt;
         let doc = unsafe {
-            html::parse_memory_enc(
+            html::parse_memory_enc_hosted(
+                c,
                 (*st).input as *const c_char,
                 (*st).input_len as c_int,
                 (*st).encoding,
                 (*st).options,
+                html_sax_is_custom(c),
             )
         };
-        let c = ctxt as *mut _xmlParserCtxt;
         unsafe {
             (*st).doc = doc;
             (*c).myDoc = doc;
-            if !doc.is_null() {
-                (*c).wellFormed = 1;
-            }
         }
-        if doc.is_null() {
+        if doc.is_null() || unsafe { (*c).wellFormed } == 0 {
             -1
         } else {
             0

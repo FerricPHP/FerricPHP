@@ -586,171 +586,6 @@ fn html_tag_lookup(name: &str) -> Option<&'static HtmlElementInfo> {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// HTML Entity Handling
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// HTML named entities table. Maps entity names to their UTF-8 character(s).
-/// This is a subset of the full HTML entity list, matching what libxml2 supports.
-const HTML_ENTITIES: &[(&str, &str)] = &[
-    ("nbsp", "\u{00a0}"),
-    ("lt", "<"),
-    ("gt", ">"),
-    ("amp", "&"),
-    ("quot", "\""),
-    ("apos", "'"),
-    ("copy", "\u{00a9}"),
-    ("reg", "\u{00ae}"),
-    ("amp", "&"),
-    ("iexcl", "\u{00a1}"),
-    ("cent", "\u{00a2}"),
-    ("pound", "\u{00a3}"),
-    ("curren", "\u{00a4}"),
-    ("yen", "\u{00a5}"),
-    ("brvbar", "\u{00a6}"),
-    ("sect", "\u{00a7}"),
-    ("uml", "\u{00a8}"),
-    ("ordf", "\u{00aa}"),
-    ("laquo", "\u{00ab}"),
-    ("not", "\u{00ac}"),
-    ("shy", "\u{00ad}"),
-    ("macr", "\u{00ae}"),
-    ("deg", "\u{00b0}"),
-    ("plusmn", "\u{00b1}"),
-    ("sup2", "\u{00b2}"),
-    ("sup3", "\u{00b3}"),
-    ("acute", "\u{00b4}"),
-    ("micro", "\u{00b5}"),
-    ("para", "\u{00b6}"),
-    ("middot", "\u{00b7}"),
-    ("cedil", "\u{00b8}"),
-    ("sup1", "\u{00b9}"),
-    ("ordm", "\u{00ba}"),
-    ("raquo", "\u{00bb}"),
-    ("frac14", "\u{00bc}"),
-    ("frac12", "\u{00bd}"),
-    ("frac34", "\u{00be}"),
-    ("iquest", "\u{00bf}"),
-    ("times", "\u{00d7}"),
-    ("divide", "\u{00f7}"),
-    ("ETH", "\u{00d0}"),
-    ("eth", "\u{00f0}"),
-    ("THORN", "\u{00de}"),
-    ("thorn", "\u{00fe}"),
-    ("AElig", "\u{00c6}"),
-    ("aelig", "\u{00e6}"),
-    ("OElig", "\u{0152}"),
-    ("oelig", "\u{0153}"),
-    ("Scaron", "\u{0160}"),
-    ("scaron", "\u{0161}"),
-    ("Yuml", "\u{0178}"),
-    ("circ", "\u{02c6}"),
-    ("tilde", "\u{02dc}"),
-    ("ensp", "\u{2002}"),
-    ("emsp", "\u{2003}"),
-    ("thinsp", "\u{2009}"),
-    ("zwnj", "\u{200c}"),
-    ("zwj", "\u{200d}"),
-    ("lrm", "\u{200e}"),
-    ("rlm", "\u{200f}"),
-    ("ndash", "\u{2013}"),
-    ("mdash", "\u{2014}"),
-    ("lsquo", "\u{2018}"),
-    ("rsquo", "\u{2019}"),
-    ("sbquo", "\u{201a}"),
-    ("ldquo", "\u{201c}"),
-    ("rdquo", "\u{201d}"),
-    ("bdquo", "\u{201e}"),
-    ("dagger", "\u{2020}"),
-    ("Dagger", "\u{2021}"),
-    ("bull", "\u{2022}"),
-    ("hellip", "\u{2026}"),
-    ("permil", "\u{2030}"),
-    ("prime", "\u{2032}"),
-    ("Prime", "\u{2033}"),
-    ("lsaquo", "\u{2039}"),
-    ("rsaquo", "\u{203a}"),
-    ("oline", "\u{203e}"),
-    ("euro", "\u{20ac}"),
-    ("trade", "\u{2122}"),
-    ("larr", "\u{2190}"),
-    ("uarr", "\u{2191}"),
-    ("rarr", "\u{2192}"),
-    ("darr", "\u{2193}"),
-    ("harr", "\u{2194}"),
-    ("crarr", "\u{21b5}"),
-    ("lceil", "\u{2308}"),
-    ("rceil", "\u{2309}"),
-    ("lfloor", "\u{230a}"),
-    ("rfloor", "\u{230b}"),
-    ("loz", "\u{25ca}"),
-    ("spades", "\u{2660}"),
-    ("clubs", "\u{2663}"),
-    ("hearts", "\u{2665}"),
-    ("diams", "\u{2666}"),
-    ("Alpha", "\u{0391}"),
-    ("Beta", "\u{0392}"),
-    ("Gamma", "\u{0393}"),
-    ("Delta", "\u{0394}"),
-    ("Epsilon", "\u{0395}"),
-    ("Zeta", "\u{0396}"),
-    ("Eta", "\u{0397}"),
-    ("Theta", "\u{0398}"),
-    ("Iota", "\u{0399}"),
-    ("Kappa", "\u{039a}"),
-    ("Lambda", "\u{039b}"),
-    ("Mu", "\u{039c}"),
-    ("Nu", "\u{039d}"),
-    ("Xi", "\u{039e}"),
-    ("Omicron", "\u{039f}"),
-    ("Pi", "\u{03a0}"),
-    ("Rho", "\u{03a1}"),
-    ("Sigma", "\u{03a3}"),
-    ("Tau", "\u{03a4}"),
-    ("Upsilon", "\u{03a5}"),
-    ("Phi", "\u{03a6}"),
-    ("Chi", "\u{03a7}"),
-    ("Psi", "\u{03a8}"),
-    ("Omega", "\u{03a9}"),
-    ("alpha", "\u{03b1}"),
-    ("beta", "\u{03b2}"),
-    ("gamma", "\u{03b3}"),
-    ("delta", "\u{03b4}"),
-    ("epsilon", "\u{03b5}"),
-    ("zeta", "\u{03b6}"),
-    ("eta", "\u{03b7}"),
-    ("theta", "\u{03b8}"),
-    ("iota", "\u{03b9}"),
-    ("kappa", "\u{03ba}"),
-    ("lambda", "\u{03bb}"),
-    ("mu", "\u{03bc}"),
-    ("nu", "\u{03bd}"),
-    ("xi", "\u{03be}"),
-    ("omicron", "\u{03bf}"),
-    ("pi", "\u{03c0}"),
-    ("rho", "\u{03c1}"),
-    ("sigmaf", "\u{03c2}"),
-    ("sigma", "\u{03c3}"),
-    ("tau", "\u{03c4}"),
-    ("upsilon", "\u{03c5}"),
-    ("phi", "\u{03c6}"),
-    ("chi", "\u{03c7}"),
-    ("psi", "\u{03c8}"),
-    ("omega", "\u{03c9}"),
-    ("thetasym", "\u{03d1}"),
-    ("upsih", "\u{03d2}"),
-    ("piv", "\u{03d6}"),
-];
-
-/// Look up an HTML entity by name (without the leading '&').
-/// Returns the replacement string, or None if unknown.
-fn html_entity_lookup(name: &str) -> Option<&'static str> {
-    HTML_ENTITIES
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, v)| *v)
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
 // Parser Context
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -867,6 +702,16 @@ impl HtmlParserCtxt {
             unsafe { Some(*self.input.add(self.input_pos)) }
         } else {
             None
+        }
+    }
+
+    /// The input byte at `pos`, 0 past the end.
+    fn byte_at(&self, pos: usize) -> u8 {
+        if pos < self.input_len {
+            // SAFETY: `input` holds `input_len` bytes (see `peek`).
+            unsafe { *self.input.add(pos) }
+        } else {
+            0
         }
     }
 
@@ -1336,24 +1181,284 @@ fn parse_attr_value(ctxt: &mut HtmlParserCtxt) -> (Vec<u8>, bool) {
             b'\''
         }
         _ => {
-            // Unquoted value
-            let value = ctxt.read_while(|ch| {
-                ch != b'>' && ch != b' ' && ch != b'\t' && ch != b'\n' && ch != b'\r'
-            });
+            // Unquoted value (an HTMLism): up to a blank or `>`.
+            let value = html_parse_html_attribute(ctxt, 0);
             return (value, false);
         }
     };
 
     // Quoted value
-    let mut value = Vec::new();
-    loop {
-        match ctxt.next() {
-            Some(ch) if ch == quote => break,
-            Some(ch) => value.push(ch),
-            None => break,
-        }
+    let value = html_parse_html_attribute(ctxt, quote);
+    if ctxt.peek() == Some(quote) {
+        ctxt.next();
     }
     (value, true)
+}
+
+/// libxml2 2.9.14 `htmlParseHTMLAttribute` (HTMLparser.c): an attribute value
+/// up to `stop` (a quote), or, when `stop` is 0, up to a blank or `>`.
+/// Character references and the HTML 4 entities are replaced; an unknown
+/// `&name` stays as written. A reference to character 0 ends the value (C
+/// writes the NUL into its buffer), though the value is still read on.
+fn html_parse_html_attribute(ctxt: &mut HtmlParserCtxt, stop: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut end: Option<usize> = None;
+    while let Some(c) = ctxt.peek() {
+        if c == 0 || c == stop {
+            break;
+        }
+        if stop == 0 && (c == b'>' || matches!(c, b' ' | b'\t' | b'\n' | b'\r')) {
+            break;
+        }
+        if c == b'&' {
+            if ctxt.peek_at(1) == Some(b'#') {
+                let v = html_parse_char_ref(ctxt);
+                if v == 0 {
+                    end.get_or_insert(out.len());
+                } else {
+                    push_utf8(&mut out, v);
+                }
+            } else {
+                match html_parse_entity_ref(ctxt) {
+                    (None, _) => out.push(b'&'),
+                    (Some(name), None) => {
+                        out.push(b'&');
+                        out.extend_from_slice(&name);
+                    }
+                    (Some(_), Some(v)) => push_utf8(&mut out, v),
+                }
+            }
+        } else {
+            out.push(c);
+            ctxt.next();
+        }
+    }
+    if let Some(e) = end {
+        out.truncate(e);
+    }
+    out
+}
+
+/// `XML_HTML_UNKNOWN_TAG`.
+const XML_HTML_UNKNOWN_TAG: c_int = 801;
+
+/// libxml2 2.9.14 htmlParseElementInternal: a start tag whose name is not in
+/// the HTML 4 element table raises "Tag %s invalid", the cursor still on
+/// the tag's `>`.
+fn html_check_unknown_tag(ctxt: &mut HtmlParserCtxt, tag_name: &[u8]) {
+    let mut lower: Vec<u8> = tag_name.iter().map(u8::to_ascii_lowercase).collect();
+    lower.push(0);
+    // SAFETY: `lower` is NUL-terminated and outlives the call.
+    let desc = unsafe { crate::libxml2::abi::exports_html::htmlTagLookup(lower.as_ptr()) };
+    if desc.is_null() {
+        lower.pop();
+        let mut msg = b"Tag ".to_vec();
+        msg.extend_from_slice(&lower);
+        msg.extend_from_slice(b" invalid\n");
+        html_err(ctxt, XML_HTML_UNKNOWN_TAG, &msg);
+    }
+}
+
+/// The UTF-8 bytes of `c`, as HTMLparser.c's inline encoder writes them.
+fn push_utf8(out: &mut Vec<u8>, c: u32) {
+    match char::from_u32(c) {
+        Some(ch) => out.extend_from_slice(ch.encode_utf8(&mut [0u8; 4]).as_bytes()),
+        None => out.extend_from_slice("\u{fffd}".as_bytes()),
+    }
+}
+
+/// libxml2 2.9.14 `IS_CHAR`.
+const fn html_is_char(c: u32) -> bool {
+    matches!(c, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10_FFFF)
+}
+
+/// Raise an HTML parser error from the safe tokenizer helpers.
+fn html_err(ctxt: &mut HtmlParserCtxt, code: c_int, msg: &[u8]) {
+    // SAFETY: `ctxt.host` is NULL (whole-document mode, nothing is raised)
+    // or the live host context the exports attached.
+    unsafe { push_html_error(ctxt, code, msg) };
+}
+
+/// libxml2 2.9.14 `htmlParseCharRef` (HTMLparser.c), at `&#`: the value of
+/// the character reference, 0 (after an error) when it is not a `Char`.
+fn html_parse_char_ref(ctxt: &mut HtmlParserCtxt) -> u32 {
+    let mut val: u32 = 0;
+    let hex = matches!(ctxt.peek_at(2), Some(b'x' | b'X'));
+    ctxt.next();
+    ctxt.next();
+    if hex {
+        ctxt.next();
+    }
+    loop {
+        let Some(c) = ctxt.peek() else {
+            break;
+        };
+        if c == b';' {
+            break;
+        }
+        let digit = if hex {
+            (c as char).to_digit(16)
+        } else {
+            (c as char).to_digit(10)
+        };
+        let Some(d) = digit else {
+            let code = if hex {
+                XML_ERR_INVALID_HEX_CHARREF
+            } else {
+                XML_ERR_INVALID_DEC_CHARREF
+            };
+            html_err(ctxt, code, b"htmlParseCharRef: missing semicolon\n");
+            break;
+        };
+        if val < 0x11_0000 {
+            val = val * if hex { 16 } else { 10 } + d;
+        }
+        ctxt.next();
+    }
+    if ctxt.peek() == Some(b';') {
+        ctxt.next();
+    }
+    if html_is_char(val) {
+        return val;
+    }
+    if val >= 0x11_0000 {
+        html_err(
+            ctxt,
+            XML_ERR_INVALID_CHAR,
+            b"htmlParseCharRef: value too large\n",
+        );
+    } else {
+        let msg = format!("htmlParseCharRef: invalid xmlChar value {val}\n");
+        html_err(ctxt, XML_ERR_INVALID_CHAR, msg.as_bytes());
+    }
+    0
+}
+
+/// libxml2 2.9.14 `htmlParseName` (HTMLparser.c, with
+/// `htmlParseNameComplex`): the name at the cursor, `None` (cursor kept)
+/// when there is none. An ASCII name running into the end of the input is
+/// no name, as in C.
+fn html_parse_name(ctxt: &mut HtmlParserCtxt) -> Option<Vec<u8>> {
+    let first = ctxt.peek()?;
+    if first.is_ascii_alphabetic() || first == b'_' || first == b':' {
+        let mut n = 1;
+        while let Some(c) = ctxt.peek_at(n) {
+            if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b':' | b'.') {
+                n += 1;
+            } else {
+                break;
+            }
+        }
+        match ctxt.peek_at(n) {
+            None => return None,
+            Some(c) if c > 0 && c < 0x80 => {
+                let name = (0..n).filter_map(|i| ctxt.peek_at(i)).collect();
+                for _ in 0..n {
+                    ctxt.next();
+                }
+                return Some(name);
+            }
+            Some(_) => {}
+        }
+    }
+    // htmlParseNameComplex.
+    let letter = |c: u32| unsafe {
+        crate::libxml2::xml::chvalid::xmlIsBaseChar(c) != 0
+            || crate::libxml2::xml::chvalid::xmlIsIdeographic(c) != 0
+    };
+    let (c, _) = html_peek_char(ctxt, 0);
+    if c == u32::from(b' ') || c == u32::from(b'>') || c == u32::from(b'/') {
+        return None;
+    }
+    if !letter(c) && c != u32::from(b'_') && c != u32::from(b':') {
+        return None;
+    }
+    let mut len = 0;
+    loop {
+        let (c, l) = html_peek_char(ctxt, len);
+        if l == 0 || c == u32::from(b' ') || c == u32::from(b'>') || c == u32::from(b'/') {
+            break;
+        }
+        let ok = letter(c)
+            || unsafe { crate::libxml2::xml::chvalid::xmlIsDigit(c) } != 0
+            || matches!(c, 0x2E | 0x2D | 0x5F | 0x3A)
+            || unsafe { crate::libxml2::xml::chvalid::xmlIsCombining(c) } != 0
+            || unsafe { crate::libxml2::xml::chvalid::xmlIsExtender(c) } != 0;
+        if !ok {
+            break;
+        }
+        len += l;
+    }
+    let name = (0..len).filter_map(|i| ctxt.peek_at(i)).collect();
+    for _ in 0..len {
+        ctxt.next();
+    }
+    Some(name)
+}
+
+/// The UTF-8 character `off` bytes past the cursor and its length; length 0
+/// at the end of the input or on a byte that starts no UTF-8 sequence.
+fn html_peek_char(ctxt: &HtmlParserCtxt, off: usize) -> (u32, usize) {
+    let Some(b) = ctxt.peek_at(off) else {
+        return (0, 0);
+    };
+    let len = match b {
+        0x00..=0x7F => return (u32::from(b), 1),
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF7 => 4,
+        _ => return (u32::from(b), 0),
+    };
+    let bytes: Vec<u8> = (0..len).filter_map(|i| ctxt.peek_at(off + i)).collect();
+    match core::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|s| s.chars().next())
+    {
+        Some(ch) => (u32::from(ch), len),
+        None => (u32::from(b), 0),
+    }
+}
+
+/// libxml2 2.9.14 `htmlParseEntityRef` (HTMLparser.c), at `&`: the entity
+/// name (`None` after the "no name" error) and, for an HTML 4 entity
+/// followed by `;`, its character (the `;` is then consumed).
+fn html_parse_entity_ref(ctxt: &mut HtmlParserCtxt) -> (Option<Vec<u8>>, Option<u32>) {
+    ctxt.next();
+    let Some(name) = html_parse_name(ctxt) else {
+        html_err(
+            ctxt,
+            XML_ERR_NAME_REQUIRED,
+            b"htmlParseEntityRef: no name\n",
+        );
+        return (None, None);
+    };
+    if ctxt.peek() != Some(b';') {
+        html_err(
+            ctxt,
+            XML_ERR_ENTITYREF_SEMICOL_MISSING,
+            b"htmlParseEntityRef: expecting ';'\n",
+        );
+        return (Some(name), None);
+    }
+    let value = html40_entity_value(&name);
+    if value.is_some() {
+        ctxt.next();
+    }
+    (Some(name), value)
+}
+
+/// The character of an HTML 4 entity (`htmlEntityLookup`).
+fn html40_entity_value(name: &[u8]) -> Option<u32> {
+    let mut cname = name.to_vec();
+    cname.push(0);
+    // SAFETY: `cname` is NUL-terminated and outlives the call; the table
+    // entry returned is static.
+    let ent = unsafe { crate::libxml2::abi::exports_html::htmlEntityLookup(cname.as_ptr()) };
+    if ent.is_null() {
+        None
+    } else {
+        Some(unsafe { (*ent).value })
+    }
 }
 
 /// Parse attributes until we hit '>' or end of tag.
@@ -1381,24 +1486,37 @@ fn parse_attributes(ctxt: &mut HtmlParserCtxt) -> Vec<HtmlAttr> {
 
         // Check for '='
         ctxt.skip_whitespace();
-        if ctxt.peek() == Some(b'=') {
+        let attr = if ctxt.peek() == Some(b'=') {
             ctxt.next(); // consume '='
             let (value, quoted) = parse_attr_value(ctxt);
-            attrs.push(HtmlAttr {
+            HtmlAttr {
                 name,
                 value,
                 has_value: true,
                 quoted,
-            });
+            }
         } else {
             // Minimized attribute (e.g., <option selected>)
-            attrs.push(HtmlAttr {
+            HtmlAttr {
                 name,
                 value: Vec::new(),
                 has_value: false,
                 quoted: false,
-            });
+            }
+        };
+        // libxml2 2.9.14 htmlParseStartTag: at most one declaration of an
+        // attribute; a repeated one (names compare lower-cased) is dropped.
+        if attrs
+            .iter()
+            .any(|a: &HtmlAttr| a.name.eq_ignore_ascii_case(&attr.name))
+        {
+            let mut msg = b"Attribute ".to_vec();
+            msg.extend(attr.name.iter().map(u8::to_ascii_lowercase));
+            msg.extend_from_slice(b" redefined\n");
+            html_err(ctxt, XML_ERR_ATTRIBUTE_REDEFINED, &msg);
+            continue;
         }
+        attrs.push(attr);
     }
 
     attrs
@@ -1408,97 +1526,31 @@ fn parse_attributes(ctxt: &mut HtmlParserCtxt) -> Vec<HtmlAttr> {
 // Tree Builder
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Process a resolved HTML entity reference and return the replacement bytes.
-fn resolve_entity(name: &str) -> Vec<u8> {
-    if let Some(replacement) = html_entity_lookup(name) {
-        replacement.as_bytes().to_vec()
-    } else {
-        // Unknown entity: leave as-is (pass through as text)
-        let mut result = Vec::new();
-        result.push(b'&');
-        result.extend_from_slice(name.as_bytes());
-        result.push(b';');
-        result
-    }
-}
-
-/// Handle a numeric character reference (decimal or hex).
-fn resolve_numeric_entity(value: &str, is_hex: bool) -> Vec<u8> {
-    let codepoint = if is_hex {
-        u32::from_str_radix(value, 16).unwrap_or(0xFFFD)
-    } else {
-        value.parse::<u32>().unwrap_or(0xFFFD)
-    };
-
-    if codepoint == 0 {
+/// libxml2 2.9.14 `htmlParseReference` (HTMLparser.c), at `&`: the text a
+/// reference in content stands for. An unknown or unterminated `&name`
+/// stays as written (its `;`, if any, is left as text); a reference to a
+/// character that is not a `Char` gives nothing.
+fn parse_entity(ctxt: &mut HtmlParserCtxt) -> Vec<u8> {
+    if ctxt.peek() != Some(b'&') {
         return Vec::new();
     }
-
-    // Convert codepoint to UTF-8
-    match char::from_u32(codepoint) {
-        Some(c) => {
-            let mut buf = [0u8; 4];
-            let s = c.encode_utf8(&mut buf);
-            s.as_bytes().to_vec()
+    let mut out = Vec::new();
+    if ctxt.peek_at(1) == Some(b'#') {
+        let c = html_parse_char_ref(ctxt);
+        if c != 0 {
+            push_utf8(&mut out, c);
         }
-        None => vec![0xEF, 0xBF, 0xBD], // replacement character
+        return out;
     }
-}
-
-/// Parse an entity reference starting at current position (which points to '&').
-/// Returns the replacement text and advances position.
-fn parse_entity(ctxt: &mut HtmlParserCtxt) -> Vec<u8> {
-    // We should be at '&'
-    match ctxt.peek() {
-        Some(b'&') => {
-            ctxt.next(); // consume '&'
+    match html_parse_entity_ref(ctxt) {
+        (None, _) => out.push(b'&'),
+        (Some(name), None) => {
+            out.push(b'&');
+            out.extend_from_slice(&name);
         }
-        _ => return vec![b'&'],
+        (Some(_), Some(v)) => push_utf8(&mut out, v),
     }
-
-    // Check for numeric entities
-    if ctxt.peek() == Some(b'#') {
-        ctxt.next(); // consume '#'
-        let is_hex = ctxt.peek() == Some(b'x') || ctxt.peek() == Some(b'X');
-        if is_hex {
-            ctxt.next(); // consume 'x' or 'X'
-        }
-
-        let digits = ctxt.read_while(|ch| {
-            if is_hex {
-                ch.is_ascii_hexdigit()
-            } else {
-                ch.is_ascii_digit()
-            }
-        });
-
-        let digits_str = core::str::from_utf8(&digits).unwrap_or("");
-        if digits_str.is_empty() {
-            let mut result = vec![b'&', b'#'];
-            if is_hex {
-                result.push(b'x');
-            }
-            return result;
-        }
-
-        // Expect semicolon
-        if ctxt.peek() == Some(b';') {
-            ctxt.next();
-        }
-
-        return resolve_numeric_entity(digits_str, is_hex);
-    }
-
-    // Named entity
-    let name = ctxt.read_while(|ch| ch.is_ascii_alphanumeric() || ch == b'_' || ch == b'-');
-    let name_str = core::str::from_utf8(&name).unwrap_or("");
-
-    // Expect semicolon
-    if ctxt.peek() == Some(b';') {
-        ctxt.next();
-    }
-
-    resolve_entity(name_str)
+    out
 }
 
 /// Handle text content in the tree builder.
@@ -1631,15 +1683,17 @@ unsafe fn attach_attrs(node: *mut _xmlNode, attrs: &[HtmlAttr]) {
         }
         // UPSTREAM-PARITY (HTMLparser.c htmlParseStartTag): a minimized
         // attribute is created with a NULL value (no text child), not an empty
-        // string; the serializer distinguishes the two.
+        // string; the serializer distinguishes the two. libxml2 2.9.14
+        // SAX2.c xmlSAX2AttributeInternal keeps an HTML attribute's whole
+        // name (`xmlns:p` included) and puts it in no namespace.
         if attr.has_value {
             let val_c = bytes_to_xmlstr(&attr.value);
-            tree::set_prop(node, name_c, val_c);
+            tree::set_ns_prop(node, ptr::null_mut(), name_c, val_c);
             if !val_c.is_null() {
                 xmlFreeImpl(val_c as *mut c_void);
             }
         } else {
-            tree::set_prop(node, name_c, ptr::null());
+            tree::set_ns_prop(node, ptr::null_mut(), name_c, ptr::null());
         }
         xmlFreeImpl(name_c as *mut c_void);
     }
@@ -2934,6 +2988,7 @@ unsafe fn html_parse_buffer_into(
 
                 // Parse attributes
                 let attrs = parse_attributes(ctxt);
+                html_check_unknown_tag(ctxt, &tag_name);
 
                 // Check for self-closing (/>) or just >
                 if ctxt.peek() == Some(b'/') {
@@ -3543,10 +3598,33 @@ unsafe fn push_html_error(ctxt: &mut HtmlParserCtxt, code: c_int, msg: &[u8]) {
         (*host).wellFormed = 0;
         (*host).nbErrors = (*host).nbErrors.wrapping_add(1);
     }
-    let line = if unsafe { (*host).input.is_null() } {
-        1
+    // libxml2 2.9.14 __xmlRaiseError takes the file, line and column of the
+    // current input: the engine's cursor (the column counts characters).
+    let line = ctxt.line;
+    let col = {
+        let mut start = ctxt.input_pos.min(ctxt.input_len);
+        while start > 0 && ctxt.byte_at(start - 1) != b'\n' {
+            start -= 1;
+        }
+        let chars = (start..ctxt.input_pos.min(ctxt.input_len))
+            .filter(|&i| ctxt.byte_at(i) & 0xC0 != 0x80)
+            .count();
+        c_int::try_from(chars + 1).unwrap_or(c_int::MAX)
+    };
+    // PHP's handler reads the position from `ctxt->input`, which libxml2
+    // keeps at the cursor.
+    if !unsafe { (*host).input.is_null() } {
+        unsafe {
+            (*(*host).input).line = line;
+            (*(*host).input).col = col;
+        }
+    }
+    let file: *const c_char = if !ctxt.filename.is_null() {
+        ctxt.filename
+    } else if unsafe { (*host).input.is_null() } {
+        ptr::null()
     } else {
-        unsafe { (*(*host).input).line }
+        unsafe { (*(*host).input).filename }
     };
     let msg_c = unsafe { bytes_to_xmlstr(msg) };
     let delivery = unsafe { crate::libxml2::xml::errors::parser_delivery(host) };
@@ -3556,9 +3634,9 @@ unsafe fn push_html_error(ctxt: &mut HtmlParserCtxt, code: c_int, msg: &[u8]) {
             crate::libxml2::abi::types::XML_FROM_HTML,
             code,
             crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
-            ptr::null(),
+            file,
             line,
-            0,
+            col,
             ptr::null(),
             ptr::null(),
             ptr::null(),
@@ -4058,6 +4136,7 @@ unsafe fn push_parse_element_internal(ctxt: &mut HtmlParserCtxt) {
         return;
     }
     let attrs = parse_attributes(ctxt);
+    html_check_unknown_tag(ctxt, &tag_name);
     if ctxt.peek() == Some(b'/') {
         ctxt.next();
     }
@@ -4704,18 +4783,10 @@ fn has_optional_end_tag(name: &str) -> bool {
     )
 }
 
-/// Serialize a text node for HTML output.
-///
-/// In HTML serialization, we escape `<` and `&` but NOT non-ASCII characters
-/// as numeric entities (unlike XML serialization).
-/// Write a double-quoted C string to the buffer.
+/// Write a quoted C string to the buffer (libxml2 2.9.14 htmlDtdDumpOutput
+/// uses xmlBufWriteQuotedString, see [`crate::libxml2::xml::tree::write_quoted_string`]).
 unsafe fn html_write_quoted(buf: *mut _xmlBuffer, s: *const xmlChar) {
-    if buf.is_null() || s.is_null() {
-        return;
-    }
-    io::buf_ccat(buf, b'"');
-    io::buf_cat(buf, s);
-    io::buf_ccat(buf, b'"');
+    unsafe { crate::libxml2::xml::tree::write_quoted_string(buf, s) };
 }
 
 /// Trim leading ASCII whitespace.
@@ -4765,38 +4836,111 @@ unsafe fn html_serialize_text(buf: *mut _xmlBuffer, content: *const xmlChar, len
     }
 }
 
-/// Serialize an attribute value for HTML output.
-///
-/// In HTML, attribute values should be quoted and have `&`, `"` escaped.
+/// libxml2 2.9.14 `xmlNodeListGetString(doc, list, 0)` (tree.c) for the
+/// children of an attribute: text is escaped by `xmlEncodeAttributeEntities`
+/// and an entity reference is written `&name;`. `None` when the list holds
+/// neither.
 ///
 /// # Safety
 ///
-/// - `buf` must be non-NULL and point to a valid `_xmlBuffer` writable via
-///   `io::buf_add`.
-/// - `value` must be non-NULL and point to a valid NUL-terminated `xmlChar`
-///   string; `xml_strlen` scans it up to the terminator.
-unsafe fn html_serialize_attr_value(buf: *mut _xmlBuffer, value: *const xmlChar) {
-    if buf.is_null() || value.is_null() {
+/// - `doc` must be NULL or a live document; `list` NULL or a live node list.
+unsafe fn html_attr_list_string(doc: *mut _xmlDoc, list: *const _xmlNode) -> Option<Vec<u8>> {
+    use crate::port::entities::{encode_attribute_entities, DocState};
+    let mut state = unsafe {
+        doc.as_ref().map(|d| DocState {
+            html: d.type_ == XML_HTML_DOCUMENT_NODE as c_int,
+            has_encoding: !d.encoding.is_null(),
+        })
+    };
+    let had_encoding = state.is_some_and(|s| s.has_encoding);
+    let mut ret: Option<Vec<u8>> = None;
+    let mut node = list;
+    while !node.is_null() {
+        let n = unsafe { &*node };
+        if n.type_ == XML_TEXT_NODE as c_int || n.type_ == XML_CDATA_SECTION_NODE as c_int {
+            if !n.content.is_null() {
+                let text = unsafe { xmlstr_to_bytes(n.content) };
+                let enc = encode_attribute_entities(state.as_mut(), text);
+                ret.get_or_insert_with(Vec::new).extend_from_slice(&enc);
+            }
+        } else if n.type_ == XML_ENTITY_REF_NODE as c_int {
+            let out = ret.get_or_insert_with(Vec::new);
+            out.push(b'&');
+            if !n.name.is_null() {
+                out.extend_from_slice(unsafe { xmlstr_to_bytes(n.name) });
+            }
+            out.push(b';');
+        }
+        node = n.next;
+    }
+    if state.is_some_and(|s| s.has_encoding) && !had_encoding {
+        // xmlEncodeEntitiesInternal gave the document the encoding
+        // ISO-8859-1 on input that is not UTF-8.
+        unsafe { (*doc).encoding = bytes_to_xmlstr(b"ISO-8859-1") };
+    }
+    ret
+}
+
+/// libxml2 2.9.14 `htmlAttrDumpOutput` (HTMLtree.c): ` name="value"`, the
+/// value from `xmlNodeListGetString` written by `xmlBufWriteQuotedString`.
+/// A boolean attribute (`checked`) is written minimized; `href`, `action`,
+/// `src` and the `name` of an `a` element, outside any namespace, are
+/// URI-escaped (leading blanks dropped) first.
+///
+/// # Safety
+///
+/// - `buf` must be a valid buffer; `doc` NULL or a live document; `cur` NULL
+///   or a live attribute.
+unsafe fn html_attr_dump_output(buf: *mut _xmlBuffer, doc: *mut _xmlDoc, cur: *mut _xmlAttr) {
+    if cur.is_null() {
         return;
     }
-
-    let len = unsafe { xml_strlen(value) as c_int };
-    let mut i: c_int = 0;
-    while i < len {
-        let ch = unsafe { *value.add(i as usize) };
-
-        match ch {
-            b'&' => {
-                io::buf_add(buf, b"&amp;" as *const u8, 5);
-            }
-            b'"' => {
-                io::buf_add(buf, b"&quot;" as *const u8, 6);
-            }
-            _ => {
-                io::buf_add(buf, &ch as *const u8, 1);
-            }
+    let a = unsafe { &*cur };
+    io::buf_ccat(buf, b' ');
+    if !a.ns.is_null() && !unsafe { (*a.ns).prefix }.is_null() {
+        io::buf_cat(buf, unsafe { (*a.ns).prefix });
+        io::buf_ccat(buf, b':');
+    }
+    if !a.name.is_null() {
+        io::buf_cat(buf, a.name);
+    }
+    if a.children.is_null()
+        || unsafe { crate::libxml2::abi::exports_html::htmlIsBooleanAttr(a.name) } != 0
+    {
+        return;
+    }
+    let Some(value) = (unsafe { html_attr_list_string(doc, a.children) }) else {
+        io::buf_add_sz(buf, b"=\"\"".as_ptr(), 3);
+        return;
+    };
+    io::buf_ccat(buf, b'=');
+    let name = if a.name.is_null() {
+        &[][..]
+    } else {
+        unsafe { xmlstr_to_bytes(a.name) }
+    };
+    let parent = a.parent;
+    let uri_attr = a.ns.is_null()
+        && !parent.is_null()
+        && unsafe { (*parent).ns }.is_null()
+        && (name.eq_ignore_ascii_case(b"href")
+            || name.eq_ignore_ascii_case(b"action")
+            || name.eq_ignore_ascii_case(b"src")
+            || (name.eq_ignore_ascii_case(b"name")
+                && !unsafe { (*parent).name }.is_null()
+                && unsafe { xmlstr_to_bytes((*parent).name) }.eq_ignore_ascii_case(b"a")));
+    if uri_attr {
+        let start = value
+            .iter()
+            .position(|&b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+            .unwrap_or(value.len());
+        // The < and > are already escaped at the entity level.
+        match crate::port::uri::uri_escape_str(&value[start..], b"@/:=?;#%&,+<>") {
+            Some(escaped) => unsafe { tree::write_quoted_bytes(buf, &escaped) },
+            None => unsafe { tree::write_quoted_bytes(buf, &value) },
         }
-        i += 1;
+    } else {
+        unsafe { tree::write_quoted_bytes(buf, &value) };
     }
 }
 
@@ -4916,14 +5060,15 @@ pub(crate) unsafe fn serialize_node_enc(
                     if nsp.type_ == XML_LOCAL_NAMESPACE as c_int && !nsp.href.is_null() && !is_xml {
                         io::buf_ccat(buf, b' ');
                         if nsp.prefix.is_null() {
-                            io::buf_add(buf, b"xmlns=\"" as *const u8, 7);
+                            io::buf_add(buf, b"xmlns=" as *const u8, 6);
                         } else {
                             io::buf_add(buf, b"xmlns:" as *const u8, 6);
                             io::buf_cat(buf, nsp.prefix);
-                            io::buf_add(buf, b"=\"" as *const u8, 2);
+                            io::buf_ccat(buf, b'=');
                         }
-                        html_serialize_attr_value(buf, nsp.href);
-                        io::buf_ccat(buf, b'\"');
+                        // libxml2 2.9.14 xmlNsDumpOutput: the URI is written
+                        // by xmlBufWriteQuotedString, unescaped.
+                        crate::libxml2::xml::tree::write_quoted_string(buf, nsp.href);
                     }
                     ns = nsp.next;
                 }
@@ -4932,29 +5077,8 @@ pub(crate) unsafe fn serialize_node_enc(
             // Write attributes
             let mut attr = n.properties;
             while !attr.is_null() {
-                let a = unsafe { &*attr };
-                io::buf_ccat(buf, b' ');
-                if !a.name.is_null() {
-                    io::buf_cat(buf, a.name);
-                }
-
-                // Write attribute value if present. UPSTREAM-PARITY (HTMLtree.c
-                // htmlAttrDumpOutput): a boolean attribute is output in
-                // minimized form (`checked`), never `checked="..."` — XSLT 1.0
-                // 16.2's HTML output method.
-                if !a.children.is_null()
-                    && unsafe { crate::libxml2::abi::exports_html::htmlIsBooleanAttr(a.name) } == 0
-                {
-                    let child = unsafe { &*a.children };
-                    if child.type_ == XML_TEXT_NODE as c_int && !child.content.is_null() {
-                        io::buf_ccat(buf, b'=');
-                        io::buf_ccat(buf, b'"');
-                        html_serialize_attr_value(buf, child.content);
-                        io::buf_ccat(buf, b'"');
-                    }
-                }
-
-                attr = a.next;
+                unsafe { html_attr_dump_output(buf, n.doc, attr) };
+                attr = unsafe { (*attr).next };
             }
 
             // UPSTREAM-PARITY (HTMLtree.c htmlNodeDumpInternal): inserts
@@ -5138,12 +5262,19 @@ pub(crate) unsafe fn serialize_node_enc(
                 if !dtd.name.is_null() {
                     io::buf_cat(buf, dtd.name);
                 }
+                // libxml2 2.9.14 htmlDtdDumpOutput: the system id follows
+                // the public one only when present, and the HTML5
+                // `about:legacy-compat` one is not written.
                 if !dtd.ExternalID.is_null() {
                     io::buf_add(buf, b" PUBLIC " as *const u8, 8);
                     html_write_quoted(buf, dtd.ExternalID);
-                    io::buf_ccat(buf, b' ');
-                    html_write_quoted(buf, dtd.SystemID);
-                } else if !dtd.SystemID.is_null() {
+                    if !dtd.SystemID.is_null() {
+                        io::buf_ccat(buf, b' ');
+                        html_write_quoted(buf, dtd.SystemID);
+                    }
+                } else if !dtd.SystemID.is_null()
+                    && xmlstr_to_bytes(dtd.SystemID) != b"about:legacy-compat"
+                {
                     io::buf_add(buf, b" SYSTEM " as *const u8, 8);
                     html_write_quoted(buf, dtd.SystemID);
                 }
@@ -5264,15 +5395,15 @@ mod tests {
     // Entity Lookup
     // ═════════════════════════════════════════════════════════════════════════
 
+    /// The HTML 4 entities of libxml2 2.9.14's html40EntitiesTable.
     #[test]
     fn test_html_entity_lookup() {
-        assert_eq!(html_entity_lookup("amp"), Some("&"));
-        assert_eq!(html_entity_lookup("lt"), Some("<"));
-        assert_eq!(html_entity_lookup("gt"), Some(">"));
-        assert_eq!(html_entity_lookup("quot"), Some("\""));
-        assert_eq!(html_entity_lookup("nbsp"), Some("\u{00a0}"));
-        assert_eq!(html_entity_lookup("copy"), Some("\u{00a9}"));
-        assert!(html_entity_lookup("unknown_entity").is_none());
+        assert_eq!(html40_entity_value(b"amp"), Some(0x26));
+        assert_eq!(html40_entity_value(b"lt"), Some(0x3C));
+        assert_eq!(html40_entity_value(b"apos"), Some(0x27));
+        assert_eq!(html40_entity_value(b"nbsp"), Some(0xA0));
+        assert_eq!(html40_entity_value(b"hearts"), Some(0x2665));
+        assert_eq!(html40_entity_value(b"unknown_entity"), None);
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -5899,17 +6030,76 @@ mod tests {
     // Entity Resolution in Text
     // ═════════════════════════════════════════════════════════════════════════
 
-    #[test]
-    fn test_resolve_numeric_entity() {
-        assert_eq!(resolve_numeric_entity("65", false), vec![b'A']);
-        assert_eq!(resolve_numeric_entity("41", true), vec![b'A']);
-        assert_eq!(resolve_numeric_entity("0", false), Vec::<u8>::new());
+    /// The first element named `name` below `node`, depth first.
+    ///
+    /// # Safety
+    ///
+    /// - `node` must be a live node.
+    unsafe fn find_element(node: *mut _xmlNode, name: &[u8]) -> *mut _xmlNode {
+        let mut cur = unsafe { (*node).children };
+        while !cur.is_null() {
+            if unsafe { (*cur).type_ } == XML_ELEMENT_NODE as c_int
+                && unsafe { xmlstr_to_bytes((*cur).name) } == name
+            {
+                return cur;
+            }
+            let found = unsafe { find_element(cur, name) };
+            if !found.is_null() {
+                return found;
+            }
+            cur = unsafe { (*cur).next };
+        }
+        ptr::null_mut()
     }
 
+    /// The HTML serialization of `node` (htmlNodeDump).
+    ///
+    /// # Safety
+    ///
+    /// - `node` must be a live node of an HTML document.
+    unsafe fn dump(node: *mut _xmlNode) -> Vec<u8> {
+        let buf = io::buf_create(64);
+        unsafe { serialize_node(node, buf, 0, 0) };
+        let out = unsafe { xmlstr_to_bytes(io::buf_content(buf)) }.to_vec();
+        io::buf_free(buf);
+        out
+    }
+
+    /// libxml2 2.9.14 htmlParseReference / htmlParseHTMLAttribute, the values
+    /// from `/usr/bin/php8.5` (`DOMDocument::loadHTML`, libxml2 2.9.14): an
+    /// unknown or unterminated `&name` stays as written, `&#;` is dropped, and
+    /// attribute values have their references replaced.
     #[test]
-    fn test_resolve_entity_unknown() {
-        let result = resolve_entity("unknown");
-        assert_eq!(result, b"&unknown;");
+    fn test_references_match_2_9_14() {
+        unsafe {
+            let html = b"<html><body><a href=\"?a=1&b=2&amp;c&#x41;&#66;&nosuch;&;&eacute&#;x\" \
+                title=x&amp;y alt='&hearts;&#65x'>k&b=1 &zz y&#;z&lt;</a></body></html>";
+            let doc = parse_memory(html.as_ptr() as *const c_char, html.len() as c_int);
+            assert!(!doc.is_null());
+            let a = find_element(doc as *mut _xmlNode, b"a");
+            assert!(!a.is_null());
+            let prop = |name: &[u8]| {
+                let mut n = name.to_vec();
+                n.push(0);
+                let v = tree::get_prop(a, n.as_ptr());
+                let out = xmlstr_to_bytes(v).to_vec();
+                xmlFreeImpl(v as *mut c_void);
+                out
+            };
+            assert_eq!(prop(b"href"), b"?a=1&b=2&cAB&nosuch;&;&eacute".to_vec());
+            assert_eq!(prop(b"title"), b"x&y".to_vec());
+            assert_eq!(prop(b"alt"), "\u{2665}Ax".as_bytes().to_vec());
+            let text = tree::node_get_content(a);
+            assert_eq!(xmlstr_to_bytes(text), b"k&b=1 &zz yz<");
+            xmlFreeImpl(text as *mut c_void);
+            // htmlAttrDumpOutput: URI-escaped href, raw non-ASCII.
+            assert_eq!(
+                String::from_utf8_lossy(&dump(a)),
+                "<a href=\"?a=1&amp;b=2&amp;cAB&amp;nosuch;&amp;;&amp;eacute\" \
+                 title=\"x&amp;y\" alt=\"\u{2665}Ax\">k&amp;b=1 &amp;zz yz&lt;</a>"
+            );
+            tree::free_doc(doc);
+        }
     }
 
     // ═════════════════════════════════════════════════════════════════════════
