@@ -13,10 +13,6 @@
 //! `php_openssl_get_evp_cipher_by_name`, `EVP_CipherInit_ex`,
 //! `EVP_CIPHER_CTX_ctrl`, `EVP_CIPHER_CTX_set_key_length`/`set_padding`,
 //! `EVP_CipherUpdate`/`Final`, and the errors each one raises.
-//!
-//! Ciphers whose provider implementation is not ported yet
-//! ([`Alg::Libcrypto`]) are left to the C library by [`Cipher::by_name`]'s
-//! callers.
 
 pub mod digest;
 mod modes;
@@ -106,8 +102,6 @@ pub enum Alg {
     CbcHmac(BlockAlg),
     /// The CMS triple-DES key wrap (RFC 3217); ported here.
     Tdes3Wrap,
-    /// Not ported: the caller uses libcrypto.
-    Libcrypto,
 }
 
 /// A static `EVP_CIPHER` of `OBJ_NAME_TYPE_CIPHER_METH` (OpenSSL's legacy
@@ -273,20 +267,6 @@ impl Cipher {
         }
         evp_err(reason::UNSUPPORTED);
         None
-    }
-
-    /// Whether `by_name` resolves `name` to a cipher this module runs (or
-    /// to a legacy cipher no provider implements, which fails here as in
-    /// libcrypto), with no error raised. `false` leaves the name to the C
-    /// library.
-    pub fn handles(name: &[u8]) -> bool {
-        let name = name.split(|&b| b == 0).next().unwrap_or_default();
-        let name = String::from_utf8_lossy(name);
-        let provided = match legacy_by_name(&name) {
-            Some(l) => provided_by_nid(l.nid),
-            None => provided_by_name(&name),
-        };
-        provided.is_none_or(|p| p.alg != Alg::Libcrypto)
     }
 
     /// The provider implementation `EVP_CipherInit_ex` uses.
@@ -981,9 +961,9 @@ enum ProvCtx {
 
 impl ProvCtx {
     /// `newctx`.
-    fn new(p: &Provided) -> Option<ProvCtx> {
+    fn new(p: &Provided) -> ProvCtx {
         match p.alg {
-            Alg::Block(alg, Mode::Gcm) => Some(ProvCtx::Gcm(Box::new(GcmCtx {
+            Alg::Block(alg, Mode::Gcm) => ProvCtx::Gcm(Box::new(GcmCtx {
                 alg,
                 keylen: usize::from(p.key_len),
                 // EVP_GCM_TLS_FIXED_IV_LEN + EVP_GCM_TLS_EXPLICIT_IV_LEN
@@ -996,8 +976,8 @@ impl ProvCtx {
                 iv_finished: false,
                 cipher: None,
                 gcm: None,
-            }))),
-            Alg::Block(alg, Mode::Ccm) => Some(ProvCtx::Ccm(Box::new(CcmCtx {
+            })),
+            Alg::Block(alg, Mode::Ccm) => ProvCtx::Ccm(Box::new(CcmCtx {
                 alg,
                 keylen: usize::from(p.key_len),
                 l: 8,
@@ -1009,13 +989,13 @@ impl ProvCtx {
                 tag_set: false,
                 tag: [0; 16],
                 ccm: None,
-            }))),
-            Alg::ChaCha20 => Some(ProvCtx::ChaCha(Box::new(ChaChaCtx {
+            })),
+            Alg::ChaCha20 => ProvCtx::ChaCha(Box::new(ChaChaCtx {
                 enc: false,
                 key: None,
                 counter: [0; 4],
-            }))),
-            Alg::ChaCha20Poly1305 => Some(ProvCtx::ChaChaPoly(Box::new(ChaChaPolyCtx {
+            })),
+            Alg::ChaCha20Poly1305 => ProvCtx::ChaChaPoly(Box::new(ChaChaPolyCtx {
                 enc: false,
                 key: None,
                 nonce: None,
@@ -1023,8 +1003,8 @@ impl ProvCtx {
                 // OPENSSL_zalloc'd: no tag length until one is set.
                 tag_len: 0,
                 mac: None,
-            }))),
-            Alg::Block(alg, mode) => Some(ProvCtx::Generic(Box::new(GenericCtx {
+            })),
+            Alg::Block(alg, mode) => ProvCtx::Generic(Box::new(GenericCtx {
                 alg,
                 mode,
                 keylen: usize::from(p.key_len),
@@ -1036,8 +1016,8 @@ impl ProvCtx {
                 iv: Vec::new(),
                 pending: Vec::new(),
                 updated: false,
-            }))),
-            Alg::Wrap { alg, pad, inverse } => Some(ProvCtx::Wrap(Box::new(WrapCtx {
+            })),
+            Alg::Wrap { alg, pad, inverse } => ProvCtx::Wrap(Box::new(WrapCtx {
                 alg,
                 keylen: usize::from(p.key_len),
                 ivlen: usize::from(p.iv_len),
@@ -1046,22 +1026,22 @@ impl ProvCtx {
                 enc: false,
                 iv: None,
                 cipher: None,
-            }))),
-            Alg::Xts(alg) => Some(ProvCtx::Xts(Box::new(XtsCtx {
+            })),
+            Alg::Xts(alg) => ProvCtx::Xts(Box::new(XtsCtx {
                 alg,
                 keylen: usize::from(p.key_len),
                 enc: false,
                 iv: None,
                 keys: None,
-            }))),
-            Alg::Siv(alg) => Some(ProvCtx::Siv(Box::new(SivCtx {
+            })),
+            Alg::Siv(alg) => ProvCtx::Siv(Box::new(SivCtx {
                 alg,
                 keylen: usize::from(p.key_len),
                 enc: false,
                 tag: [0; 16],
                 siv: None,
-            }))),
-            Alg::Ocb(alg) => Some(ProvCtx::Ocb(Box::new(OcbCtx {
+            })),
+            Alg::Ocb(alg) => ProvCtx::Ocb(Box::new(OcbCtx {
                 alg,
                 keylen: usize::from(p.key_len),
                 ivlen: usize::from(p.iv_len),
@@ -1073,21 +1053,20 @@ impl ProvCtx {
                 ocb: None,
                 aad_buf: Vec::new(),
                 data_buf: Vec::new(),
-            }))),
-            Alg::CbcHmac(alg) => Some(ProvCtx::CbcHmac(Box::new(CbcHmacCtx {
+            })),
+            Alg::CbcHmac(alg) => ProvCtx::CbcHmac(Box::new(CbcHmacCtx {
                 alg,
                 keylen: usize::from(p.key_len),
                 enc: false,
                 cipher: None,
                 oiv: None,
                 iv: [0; 16],
-            }))),
-            Alg::Tdes3Wrap => Some(ProvCtx::Tdes3Wrap(Box::new(Tdes3WrapCtx {
+            })),
+            Alg::Tdes3Wrap => ProvCtx::Tdes3Wrap(Box::new(Tdes3WrapCtx {
                 enc: false,
                 cipher: None,
-            }))),
-            Alg::Null => Some(ProvCtx::Null { enc: false }),
-            Alg::Libcrypto => None,
+            })),
+            Alg::Null => ProvCtx::Null { enc: false },
         }
     }
 
@@ -1582,11 +1561,7 @@ impl CipherCtx {
             return false;
         };
         if self.algctx.is_none() {
-            let Some(ctx) = ProvCtx::new(p) else {
-                evp_err(reason::UNSUPPORTED);
-                return false;
-            };
-            self.algctx = Some(ctx);
+            self.algctx = Some(ProvCtx::new(p));
         }
         if self.no_padding {
             self.set_padding(false);

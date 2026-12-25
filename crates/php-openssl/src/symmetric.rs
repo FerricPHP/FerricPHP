@@ -10,8 +10,9 @@ use crate::util::{base64_decode, base64_encode, bin2hex};
 use crate::value::{PhpArray, PhpValue};
 use crate::OpenSsl;
 
-/// The `EVP_CIPHER` calls PHP makes, on libcrypto ([`ffi::Cipher`]) or on
-/// the Rust ciphers ([`evp::Cipher`]).
+/// The `EVP_CIPHER` calls PHP makes, on the Rust ciphers ([`evp::Cipher`])
+/// and, in the tests, on libcrypto ([`ffi::Cipher`]), the oracle they are
+/// checked against.
 trait EvpCipher {
     fn iv_length(&self) -> i32;
     fn key_length(&self) -> i32;
@@ -20,6 +21,7 @@ trait EvpCipher {
     fn nid(&self) -> i32;
 }
 
+#[cfg(test)]
 impl EvpCipher for ffi::Cipher {
     fn iv_length(&self) -> i32 {
         ffi::Cipher::iv_length(self)
@@ -56,7 +58,8 @@ impl EvpCipher for evp::Cipher {
     }
 }
 
-/// The `EVP_CIPHER_CTX` calls PHP makes, on either backend.
+/// The `EVP_CIPHER_CTX` calls PHP makes, on either backend (libcrypto's
+/// only in the tests).
 trait EvpCtx {
     type Cipher: EvpCipher;
     fn init(
@@ -77,6 +80,7 @@ trait EvpCtx {
     fn finalize(&mut self, enc: bool, out: &mut Vec<u8>) -> bool;
 }
 
+#[cfg(test)]
 impl EvpCtx for ffi::CipherCtx {
     type Cipher = ffi::Cipher;
     fn init(
@@ -419,22 +423,11 @@ impl OpenSsl {
     pub fn encrypt(&mut self, a: &EncryptArgs<'_>) -> PhpResult<Option<Encrypted>> {
         let tag_len = i32::try_from(a.tag_length)
             .map_err(|_| Throw::ValueError("tag_len is too long".into()))?;
-        if evp::Cipher::handles(a.method) {
-            let Some(cipher) = evp::Cipher::by_name(a.method) else {
-                self.warn("Unknown cipher algorithm");
-                return Ok(None);
-            };
-            return Ok(self.encrypt_with(&cipher, &mut evp::CipherCtx::new(), a, tag_len));
-        }
-        let Some(cipher) = ffi::cipher_by_name(a.method) else {
+        let Some(cipher) = evp::Cipher::by_name(a.method) else {
             self.warn("Unknown cipher algorithm");
             return Ok(None);
         };
-        let Some(mut ctx) = ffi::CipherCtx::new() else {
-            self.warn("Failed to create cipher context");
-            return Ok(None);
-        };
-        Ok(self.encrypt_with(&cipher, &mut ctx, a, tag_len))
+        Ok(self.encrypt_with(&cipher, &mut evp::CipherCtx::new(), a, tag_len))
     }
 
     /// `openssl_encrypt()` once the cipher and context exist.
@@ -495,22 +488,11 @@ impl OpenSsl {
         let tag_len = a
             .tag
             .map_or(0, |t| i32::try_from(t.len()).unwrap_or(i32::MAX));
-        if evp::Cipher::handles(a.method) {
-            let Some(cipher) = evp::Cipher::by_name(a.method) else {
-                self.warn("Unknown cipher algorithm");
-                return Ok(None);
-            };
-            return Ok(self.decrypt_with(&cipher, &mut evp::CipherCtx::new(), a, tag_len));
-        }
-        let Some(cipher) = ffi::cipher_by_name(a.method) else {
+        let Some(cipher) = evp::Cipher::by_name(a.method) else {
             self.warn("Unknown cipher algorithm");
             return Ok(None);
         };
-        let Some(mut ctx) = ffi::CipherCtx::new() else {
-            self.warn("Failed to create cipher context");
-            return Ok(None);
-        };
-        Ok(self.decrypt_with(&cipher, &mut ctx, a, tag_len))
+        Ok(self.decrypt_with(&cipher, &mut evp::CipherCtx::new(), a, tag_len))
     }
 
     /// `openssl_decrypt()` once the cipher and context exist.
@@ -556,14 +538,7 @@ impl OpenSsl {
         if method.is_empty() {
             return Err(Throw::ArgumentMustNotBeEmpty { arg: 1 });
         }
-        if evp::Cipher::handles(method) {
-            let Some(c) = evp::Cipher::by_name(method) else {
-                self.warn("Unknown cipher algorithm");
-                return Ok(None);
-            };
-            return Ok(Some(i64::from(c.iv_length())));
-        }
-        let Some(c) = ffi::cipher_by_name(method) else {
+        let Some(c) = evp::Cipher::by_name(method) else {
             self.warn("Unknown cipher algorithm");
             return Ok(None);
         };
@@ -575,14 +550,7 @@ impl OpenSsl {
         if method.is_empty() {
             return Err(Throw::ArgumentMustNotBeEmpty { arg: 1 });
         }
-        if evp::Cipher::handles(method) {
-            let Some(c) = evp::Cipher::by_name(method) else {
-                self.warn("Unknown cipher algorithm");
-                return Ok(None);
-            };
-            return Ok(Some(i64::from(c.key_length())));
-        }
-        let Some(c) = ffi::cipher_by_name(method) else {
+        let Some(c) = evp::Cipher::by_name(method) else {
             self.warn("Unknown cipher algorithm");
             return Ok(None);
         };
@@ -780,9 +748,6 @@ mod evp_oracle {
     fn rust_ciphers_match_libcrypto() {
         let mut checked = 0;
         for name in evp::provided_cipher_names(true) {
-            if !evp::Cipher::handles(name.as_bytes()) {
-                continue;
-            }
             let c = evp::Cipher::by_name(name.as_bytes()).expect("cipher");
             let (kl, ivl) = (
                 usize::try_from(c.key_length()).unwrap_or(0),
@@ -890,9 +855,6 @@ mod evp_oracle {
         );
         for name in names {
             let n = name.as_bytes();
-            if !evp::Cipher::handles(n) {
-                continue;
-            }
             let mut o = OpenSsl::new();
             let c = ffi::cipher_by_name(n).map(|c| (c.iv_length(), c.key_length()));
             let c = outcome(&mut o, &c);

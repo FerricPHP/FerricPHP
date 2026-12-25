@@ -229,12 +229,15 @@ extern "C" {
     fn EVP_CIPHER_get_block_size(c: *const EVP_CIPHER) -> c_int;
     fn EVP_CIPHER_get_mode(c: *const EVP_CIPHER) -> c_int;
     fn EVP_CIPHER_get_nid(c: *const EVP_CIPHER) -> c_int;
+    #[cfg(test)]
     fn EVP_CIPHER_get0_name(c: *const EVP_CIPHER) -> *const c_char;
+    #[cfg(test)]
     fn EVP_CIPHER_do_all_provided(
         ctx: *mut OSSL_LIB_CTX,
         f: unsafe extern "C" fn(*mut EVP_CIPHER, *mut c_void),
         arg: *mut c_void,
     );
+    #[cfg(test)]
     fn EVP_CIPHER_names_do_all(
         c: *const EVP_CIPHER,
         f: unsafe extern "C" fn(*const c_char, *mut c_void),
@@ -243,9 +246,13 @@ extern "C" {
     fn EVP_CIPHER_CTX_new() -> *mut EVP_CIPHER_CTX;
     fn EVP_CIPHER_CTX_free(c: *mut EVP_CIPHER_CTX);
     fn EVP_CIPHER_CTX_reset(c: *mut EVP_CIPHER_CTX) -> c_int;
+    #[cfg(test)]
     fn EVP_CIPHER_CTX_ctrl(c: *mut EVP_CIPHER_CTX, t: c_int, arg: c_int, p: *mut c_void) -> c_int;
+    #[cfg(test)]
     fn EVP_CIPHER_CTX_set_key_length(c: *mut EVP_CIPHER_CTX, len: c_int) -> c_int;
+    #[cfg(test)]
     fn EVP_CIPHER_CTX_set_padding(c: *mut EVP_CIPHER_CTX, pad: c_int) -> c_int;
+    #[cfg(test)]
     fn EVP_CipherInit_ex(
         c: *mut EVP_CIPHER_CTX,
         t: *const EVP_CIPHER,
@@ -261,7 +268,9 @@ extern "C" {
         inp: *const c_uchar,
         inl: c_int,
     ) -> c_int;
+    #[cfg(test)]
     fn EVP_EncryptFinal_ex(c: *mut EVP_CIPHER_CTX, out: *mut c_uchar, outl: *mut c_int) -> c_int;
+    #[cfg(test)]
     fn EVP_DecryptFinal_ex(c: *mut EVP_CIPHER_CTX, out: *mut c_uchar, outl: *mut c_int) -> c_int;
     fn EVP_EncryptInit(
         c: *mut EVP_CIPHER_CTX,
@@ -730,6 +739,7 @@ impl CipherCtx {
         Self::from_raw(unsafe { EVP_CIPHER_CTX_new() })
     }
 
+    #[cfg(test)]
     /// `EVP_CipherInit_ex(ctx, cipher, NULL, key, iv, enc)`. `None` passes
     /// `NULL`. Key/IV buffers must be at least as long as the cipher
     /// expects; callers pad them as PHP does.
@@ -754,12 +764,14 @@ impl CipherCtx {
         }
     }
 
+    #[cfg(test)]
     /// `EVP_CIPHER_CTX_ctrl(ctx, type, arg, NULL)`.
     pub fn ctrl(&self, t: i32, arg: i32) -> i32 {
         // SAFETY: NULL data pointer is valid for length-setting ctrls.
         unsafe { EVP_CIPHER_CTX_ctrl(self.as_ptr(), t, arg, ptr::null_mut()) }
     }
 
+    #[cfg(test)]
     /// `EVP_CIPHER_CTX_ctrl(ctx, SET_TAG, len, tag)`.
     pub fn ctrl_set_tag(&self, t: i32, tag: &[u8]) -> i32 {
         let mut copy = tag.to_vec();
@@ -774,6 +786,7 @@ impl CipherCtx {
         }
     }
 
+    #[cfg(test)]
     /// `EVP_CIPHER_CTX_ctrl(ctx, GET_TAG, len, buf)`.
     pub fn ctrl_get_tag(&self, t: i32, len: i32) -> Option<Vec<u8>> {
         let size = usize::try_from(len).unwrap_or(0).min(1 << 16);
@@ -789,18 +802,21 @@ impl CipherCtx {
         }
     }
 
+    #[cfg(test)]
     /// `EVP_CIPHER_CTX_set_key_length`.
     pub fn set_key_length(&self, len: i32) -> bool {
         // SAFETY: valid ctx.
         unsafe { EVP_CIPHER_CTX_set_key_length(self.as_ptr(), len) == 1 }
     }
 
+    #[cfg(test)]
     /// `EVP_CIPHER_CTX_set_padding`.
     pub fn set_padding(&self, pad: bool) {
         // SAFETY: valid ctx.
         unsafe { EVP_CIPHER_CTX_set_padding(self.as_ptr(), c_int::from(pad)) };
     }
 
+    #[cfg(test)]
     /// `EVP_CipherUpdate(ctx, NULL, &i, NULL, len)` (CCM total length).
     pub fn update_len_only(&self, len: usize) -> bool {
         let mut i = 0;
@@ -816,6 +832,7 @@ impl CipherCtx {
         }
     }
 
+    #[cfg(test)]
     /// `EVP_CipherUpdate(ctx, NULL, &i, aad, len)`.
     pub fn update_aad(&self, aad: &[u8]) -> bool {
         let mut i = 0;
@@ -832,6 +849,7 @@ impl CipherCtx {
         }
     }
 
+    #[cfg(test)]
     /// `EVP_CipherUpdate` into a fresh buffer of `out_cap` bytes.
     pub fn update(&self, input: &[u8], out_cap: usize) -> Option<Vec<u8>> {
         let mut out = vec![0u8; out_cap.max(1)];
@@ -855,6 +873,7 @@ impl CipherCtx {
         }
     }
 
+    #[cfg(test)]
     /// `EVP_EncryptFinal` / `EVP_DecryptFinal`, appending to `out`.
     pub fn finalize(&self, enc: bool, out: &mut Vec<u8>) -> bool {
         let mut buf = vec![0u8; 64];
@@ -996,8 +1015,10 @@ pub fn open(
     Some(out)
 }
 
+#[cfg(test)]
 /// Collects names for `openssl_get_cipher_methods` (provided ciphers,
 /// lower-cased; all aliases when requested). Unsorted.
+/// Test-only: the oracle `evp`'s cipher table is checked against.
 pub fn provided_cipher_names(aliases: bool) -> Vec<String> {
     unsafe extern "C" fn add_name(name: *const c_char, arg: *mut c_void) {
         // SAFETY: `arg` is the `Vec<String>` passed below; `name` is a
