@@ -9231,6 +9231,34 @@ unsafe fn try_push_fast_callable(vm: &mut Vm, ex: *mut ExecuteData, v: &Value, a
                     (*ex).call = frame;
                     return true;
                 }
+                // An object with a user `__invoke`
+                // (`zend_init_dynamic_call_object` over
+                // `zend_std_get_closure`): the method's frame with the
+                // object held (`ZEND_CALL_RELEASE_THIS`), as
+                // [`push_fast_user_call`] makes it of the resolved call.
+                if let Some(m) = crate::object::class_of(o).magic.invoke.as_ref() {
+                    if let crate::func::Func::User(u) = &m.func {
+                        if let Some(oa) = u.zend_op_array().filter(|_| {
+                            !m.is_static() && !m.is_abstract() && !vm.called_from_old_code()
+                        }) {
+                            let room = (argc as usize)
+                                .saturating_add(oa.t as usize)
+                                .saturating_add(oa.last_var as usize)
+                                .saturating_sub(oa.num_args.min(argc) as usize);
+                            let call = (*vm.vm_stack).push_call_frame(
+                                CALL_FRAME_SLOT + room.min(usize::MAX >> 4),
+                                call_info::NESTED | call_info::DYNAMIC | call_info::RELEASE_THIS,
+                                ptr::from_ref(oa).cast(),
+                                argc,
+                                0,
+                            );
+                            set_frame_this(call, o.clone());
+                            (*call).prev_execute_data = (*ex).call;
+                            (*ex).call = call;
+                            return true;
+                        }
+                    }
+                }
                 false
             }
             ty::STRING if !vm.called_from_old_code() => {
