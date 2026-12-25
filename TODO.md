@@ -108,6 +108,17 @@ liblzma has no row: only libxml2 and libxslt load it.
   - `php://stdin` when fd 0 is a socket: C's `php_stream_url_wrap_php` opens it with
     `php_stream_sock_open_from_socket` (a 32-byte netstream data, another stream type); ours
     always makes a STDIO stream (php-streams; whether ours handles `S_ISSOCK` is unchecked).
+- [ ] **zend_test's heap trace names a block it never saw made** (found 26 Dec 08:20, with
+  `zend_test.zend_mm_custom_handlers.enabled=1` at startup): `fopen("php://memory", "w+")`
+  prints "Freed memory at" a 96-byte block that was made on the startup heap, before
+  zend_test installed its handlers. It is the table of php-ext-streams' `STREAMS` registry
+  (`res.rs`, every stream by id, a thread-local FxHashMap), which that insert rehashes.
+  Settled from the C source: C's php://memory (main/streams/memory.c) makes all it needs
+  with `emalloc` during the request (`self = emalloc(sizeof(*self))`,
+  `php_stream_alloc_rel`), and its resource goes into `EG(regular_list)`, which
+  `zend_init_rsrc_list()` makes at each request start, after the handlers are in, so C's
+  trace has no such line. Fix in php-ext-streams (the stream agent's): make the registry's
+  table during the request, or keep it out of the request's heap. About 30 min.
 - [ ] **The PHPT variants upstream's CI runs**, open when they were last counted (27 Nov):
   - `Zend/tests/stack_limit/stack_limit_010.phpt`, in every variant and in every CI job (it
     runs only with `STACK_LIMIT_DEFAULTS_CHECK=1`, which CI sets): it expects the stack
@@ -121,14 +132,6 @@ liblzma has no row: only libxml2 and libxslt load it.
     forked child compiled), `jit/preload_restart_function_jit` and
     `jit/preload_restart_hot_counters` ("Call to undefined function preloaded_sum()" after
     an opcache restart). All three are skipped in the default run.
-  - the observer variant (`-d zend_test.observer.enabled=1 -d
-    zend_test.observer.show_output=0`): `bug79881` and `bug81142` pass. Left: the first
-    internal function called back from another one (`array_map("strlen", ["x"])`,
-    `array_filter(["x"], "strlen")`) takes 64 bytes off `memory_get_usage()` with the
-    observer on (C: 0; ours without it: 0). A traced run shows a free of a block outside
-    the request's heap right after a 344-byte allocation, and some frees still do not
-    reach zend_test's heap observer, so the trace does not settle which block it is.
-    About 1-2 h (php-vm observer, php-memlimit).
 - [ ] **Preloading, found with a Symfony application's preload file** (1,750 classes; it
   preloads and runs since `f81aea0d`, and `997fbbadb` caches the installed preload image per
   thread: ~2.2 ms -> ~0.36 ms per request for 1,000 classes). Open:

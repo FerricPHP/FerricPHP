@@ -538,6 +538,16 @@ pub struct PlainClosure {
 /// served without allocating.
 const ARGS_POOL: usize = 8;
 
+/// The capacity of every ZPP value and passed-flag vector the pools make
+/// ([`CallBufs::values`], [`CallBufs::passed`], the lent ones), prewarmed
+/// or made when a nested call finds the pool empty. `memory_get_usage()`
+/// drops the pools but not the vectors its own call holds, so they must
+/// all be one size for its reading not to depend on which one the call
+/// took (with the observer on, `array_map("strlen", $a)` between two
+/// readings left them 64 bytes apart where php-src's are equal: its
+/// arguments live on the VM stack).
+const ZPP_BUF_CAP: usize = 8;
+
 /// Reusable buffers of the call protocol (see [`Vm::call_bufs`]).
 #[derive(Debug, Default)]
 pub(crate) struct CallBufs {
@@ -584,8 +594,8 @@ impl CallBufs {
             args: Vec::with_capacity(128),
             values: Vec::with_capacity(16),
             passed: Vec::with_capacity(16),
-            lent_values: Vec::with_capacity(8),
-            lent_passed: Vec::with_capacity(8),
+            lent_values: Vec::with_capacity(ZPP_BUF_CAP),
+            lent_passed: Vec::with_capacity(ZPP_BUF_CAP),
             args_pool: Vec::with_capacity(ARGS_POOL),
             args_spare: Some(CallBufs::new_args()),
             user_frames: Vec::with_capacity(8),
@@ -593,8 +603,8 @@ impl CallBufs {
         };
         for _ in 0..4 {
             b.args.push(Vec::with_capacity(8));
-            b.values.push(Vec::with_capacity(8));
-            b.passed.push(Vec::with_capacity(8));
+            b.values.push(Vec::with_capacity(ZPP_BUF_CAP));
+            b.passed.push(Vec::with_capacity(ZPP_BUF_CAP));
             b.user_frames.push(Frame::new_pooled(empty_code.clone()));
             b.args_pool.push(CallBufs::new_args());
         }
@@ -684,7 +694,7 @@ impl CallBufs {
         if self.lent_values.capacity() != 0 {
             std::mem::take(&mut self.lent_values)
         } else {
-            self.values.pop().unwrap_or_default()
+            self.pooled_values()
         }
     }
 
@@ -694,8 +704,25 @@ impl CallBufs {
         if self.lent_passed.capacity() != 0 {
             std::mem::take(&mut self.lent_passed)
         } else {
-            self.passed.pop().unwrap_or_default()
+            self.pooled_passed()
         }
+    }
+
+    /// A value vector from the pool, else a new one of the pool's size
+    /// ([`ZPP_BUF_CAP`]).
+    #[inline]
+    pub(crate) fn pooled_values(&mut self) -> Vec<Value> {
+        self.values
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(ZPP_BUF_CAP))
+    }
+
+    /// A passed-flag vector from the pool, as [`CallBufs::pooled_values`].
+    #[inline]
+    pub(crate) fn pooled_passed(&mut self) -> Vec<bool> {
+        self.passed
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(ZPP_BUF_CAP))
     }
 
     /// Gives back a value vector [`CallBufs::take_values`] lent, emptied

@@ -44,3 +44,27 @@ var_dump($mem1 - $mem0);
     assert_eq!(run(&[], code), want);
     assert_eq!(run(&OBSERVED, code), want);
 }
+
+/// A builtin called back by a builtin (its ZPP vectors come from the pool
+/// that `memory_get_usage()` empties) keeps nothing, the first time too.
+#[test]
+fn internal_callbacks_keep_no_memory_with_the_observer_on() {
+    let code = r#"
+$x = ["x"];
+$m0 = memory_get_usage(); array_map("strlen", $x); $m1 = memory_get_usage();
+echo $m1 - $m0, " ";
+$m0 = memory_get_usage(); array_map("strlen", $x); $m1 = memory_get_usage();
+echo $m1 - $m0, " ";
+$m0 = memory_get_usage(); array_filter($x, "strlen"); $m1 = memory_get_usage();
+echo $m1 - $m0, " ";
+$y = [3, 1, 2];
+$m0 = memory_get_usage(); usort($y, "strcmp"); $m1 = memory_get_usage();
+echo $m1 - $m0, " ";
+$z = array_map(fn($v) => memory_get_usage(), [1, 2]);
+echo $z[1] - $z[0], "\n";
+"#;
+    // usort() separates the literal array $y holds, in php-src too.
+    let want = "0 0 0 248 0\n";
+    assert_eq!(run(&[], code), want);
+    assert_eq!(run(&OBSERVED, code), want);
+}

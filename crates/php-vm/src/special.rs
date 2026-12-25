@@ -605,9 +605,9 @@ impl Vm {
             Func::User(_) => b.clone(),
         };
         let nparams = b.params.len();
-        let mut values = self.call_bufs.values.pop().unwrap_or_default();
+        let mut values = self.call_bufs.pooled_values();
         values.reserve(nparams);
-        let mut passed = self.call_bufs.passed.pop().unwrap_or_default();
+        let mut passed = self.call_bufs.pooled_passed();
         passed.reserve(nparams);
         for arg in &mut sent {
             values.push(arg.take().unwrap_or_default());
