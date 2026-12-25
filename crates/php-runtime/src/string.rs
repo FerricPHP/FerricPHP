@@ -2362,13 +2362,14 @@ impl ZStr {
         }
     }
 
-    /// Shortens the string to `len` bytes (`zend_string_truncate`).
+    /// Shortens the string to `len` bytes (`zend_string_truncate`): a
+    /// block this handle alone holds is resized where it is, to the block
+    /// `zend_mm` leaves for a request of `len + 32` bytes; any other string
+    /// is copied into a new one ([`realloc`](Self::realloc)).
     pub fn truncate(&mut self, len: usize) {
-        if len >= self.len() {
-            return;
+        if len < self.len() {
+            self.realloc(len);
         }
-        let s = ZStr::from_slice(&self.as_bytes()[..len]);
-        *self = s;
     }
 
     // -- case ---------------------------------------------------------------
@@ -4850,6 +4851,18 @@ mod tests {
         t.truncate(3);
         check(&t);
         assert_eq!(t.as_bytes(), b"tru");
+        // `zend_string_truncate` keeps a block whose bin still holds
+        // `len + 32` bytes and moves it to the bin that does otherwise: 200
+        // bytes (bin 256) to 190 (222 bytes: bin 224) and to 100 (bin 160);
+        // a longer length leaves the string as it is.
+        for (to, bin) in [(190usize, 224usize), (100, 160), (300, 256)] {
+            let mut u = ZStr::from(&vec![b'u'; 200][..]);
+            u.truncate(to);
+            check(&u);
+            assert_eq!(u.len(), to.min(200));
+            // SAFETY: a counted string's block.
+            assert_eq!(charged(unsafe { block_size(u.0.as_ptr()) }), bin, "{to}");
+        }
     }
 
     #[test]
