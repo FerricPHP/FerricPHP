@@ -93,6 +93,7 @@ type ASN1_INTEGER = ASN1_STRING;
 /// See [`ASN1_INTEGER`].
 type ASN1_TIME = ASN1_STRING;
 
+#[cfg(test)]
 #[repr(C)]
 struct OBJ_NAME {
     type_: c_int,
@@ -198,6 +199,7 @@ extern "C" {
 
     // objects
     fn OBJ_NAME_get(name: *const c_char, type_: c_int) -> *const c_char;
+    #[cfg(test)]
     fn OBJ_NAME_do_all_sorted(
         type_: c_int,
         f: unsafe extern "C" fn(*const OBJ_NAME, *mut c_void),
@@ -298,8 +300,11 @@ extern "C" {
     fn EVP_md_null() -> *const EVP_MD;
     fn EVP_MD_CTX_new() -> *mut EVP_MD_CTX;
     fn EVP_MD_CTX_free(c: *mut EVP_MD_CTX);
+    #[cfg(test)]
     fn EVP_DigestInit(c: *mut EVP_MD_CTX, t: *const EVP_MD) -> c_int;
+    #[cfg(test)]
     fn EVP_DigestUpdate(c: *mut EVP_MD_CTX, d: *const c_void, n: usize) -> c_int;
+    #[cfg(test)]
     fn EVP_DigestFinal(c: *mut EVP_MD_CTX, md: *mut c_uchar, s: *mut c_uint) -> c_int;
     fn EVP_DigestSignInit(
         c: *mut EVP_MD_CTX,
@@ -331,11 +336,11 @@ extern "C" {
     ) -> c_int;
 
     // random / kdf
-    fn RAND_bytes(buf: *mut c_uchar, num: c_int) -> c_int;
     fn RAND_load_file(file: *const c_char, max: c_long) -> c_int;
     fn RAND_write_file(file: *const c_char) -> c_int;
     fn RAND_file_name(buf: *mut c_char, num: usize) -> *const c_char;
     fn RAND_status() -> c_int;
+    #[cfg(test)]
     fn PKCS5_PBKDF2_HMAC(
         pass: *const c_char,
         passlen: c_int,
@@ -1022,6 +1027,8 @@ pub fn provided_cipher_names(aliases: bool) -> Vec<String> {
 
 /// `OBJ_NAME_do_all_sorted(OBJ_NAME_TYPE_MD_METH, …)` for
 /// `openssl_get_md_methods`.
+/// Test-only: the oracle `evp::digest` is checked against.
+#[cfg(test)]
 pub fn md_names(aliases: bool) -> Vec<String> {
     unsafe extern "C" fn each(name: *const OBJ_NAME, arg: *mut c_void) {
         // SAFETY: valid OBJ_NAME during the callback; `arg` is our state.
@@ -1086,6 +1093,8 @@ handle!(
 );
 
 /// `openssl_digest`'s create/init/update/final sequence.
+/// Test-only: the oracle `evp::digest` is checked against.
+#[cfg(test)]
 pub fn digest(md: &Md, data: &[u8]) -> Option<Vec<u8>> {
     // SAFETY: constructor.
     let ctx = MdCtx::from_raw(unsafe { EVP_MD_CTX_new() })?;
@@ -1213,13 +1222,6 @@ pub fn digest_verify(
 // Random, PBKDF2, curves, locations
 // ---------------------------------------------------------------------------
 
-/// `RAND_bytes`.
-pub fn rand_bytes(len: usize) -> Option<Vec<u8>> {
-    let mut buf = vec![0u8; len];
-    // SAFETY: buffer of `len` bytes.
-    (unsafe { RAND_bytes(buf.as_mut_ptr(), c_len(len)) } > 0).then_some(buf)
-}
-
 /// `RAND_file_name` (default seed file path).
 pub fn rand_file_name() -> Option<Vec<u8>> {
     let mut buf = [0 as c_char; 4096];
@@ -1250,6 +1252,8 @@ pub fn rand_status() -> i32 {
 }
 
 /// `PKCS5_PBKDF2_HMAC`.
+/// Test-only: the oracle `evp::digest` is checked against.
+#[cfg(test)]
 pub fn pbkdf2(pass: &[u8], salt: &[u8], iter: i32, md: &Md, keylen: usize) -> Option<Vec<u8>> {
     let mut out = vec![0u8; keylen];
     // SAFETY: valid buffers.

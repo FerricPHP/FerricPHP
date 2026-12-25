@@ -603,8 +603,10 @@ impl OpenSsl {
                 message: format!("must be less than or equal to {}", i32::MAX),
             });
         }
-        let len = usize::try_from(length).unwrap_or(0);
-        if let Some(b) = ffi::rand_bytes(len) {
+        // RAND_bytes is a DRBG seeded from getrandom(2); the bytes come
+        // from getrandom(2) directly here.
+        let mut b = vec![0u8; usize::try_from(length).unwrap_or(0)];
+        if getrandom::fill(&mut b).is_ok() {
             Ok((b, true))
         } else {
             self.store_errors();
@@ -625,6 +627,12 @@ impl OpenSsl {
             arg,
             message: format!("{name} is too long"),
         };
+        if i32::try_from(password.len()).is_err() {
+            return Err(too_long(1, "password"));
+        }
+        if i32::try_from(salt.len()).is_err() {
+            return Err(too_long(2, "salt"));
+        }
         let key_length_i = i32::try_from(key_length).map_err(|_| too_long(3, "key"))?;
         let iterations = i32::try_from(iterations).map_err(|_| too_long(4, "iterations"))?;
         if key_length_i <= 0 {
@@ -634,19 +642,18 @@ impl OpenSsl {
             });
         }
         let md = if digest_algo.is_empty() {
-            ffi::md_by_name(b"SHA1")
+            evp::digest::Md::by_name(b"SHA1")
         } else {
-            ffi::md_by_name(digest_algo)
+            evp::digest::Md::by_name(digest_algo)
         };
         let Some(md) = md else {
             self.warn("Unknown digest algorithm");
             return Ok(None);
         };
-        let out = ffi::pbkdf2(
+        let out = md.pbkdf2(
             password,
             salt,
             iterations,
-            &md,
             usize::try_from(key_length_i).unwrap_or(0),
         );
         if out.is_none() {
@@ -657,11 +664,11 @@ impl OpenSsl {
 
     /// `openssl_digest()`. `Ok(None)` = `false`.
     pub fn digest(&mut self, data: &[u8], digest_algo: &[u8], binary: bool) -> Option<Vec<u8>> {
-        let Some(md) = ffi::md_by_name(digest_algo) else {
+        let Some(md) = evp::digest::Md::by_name(digest_algo) else {
             self.warn("Unknown digest algorithm");
             return None;
         };
-        if let Some(d) = ffi::digest(&md, data) {
+        if let Some(d) = md.digest(data) {
             Some(if binary { d } else { bin2hex(&d) })
         } else {
             self.store_errors();
@@ -671,7 +678,7 @@ impl OpenSsl {
 
     /// `openssl_get_md_methods()`.
     pub fn get_md_methods(&mut self, aliases: bool) -> Vec<String> {
-        ffi::md_names(aliases)
+        evp::digest::md_names(aliases)
     }
 
     /// `openssl_get_cipher_methods()`: provided ciphers, lower-cased and
@@ -881,6 +888,145 @@ mod evp_oracle {
             rust.sort();
             c.sort();
             assert_eq!(rust, c);
+        }
+    }
+
+    /// `openssl_digest()` as it ran on libcrypto.
+    fn digest_libcrypto(o: &mut OpenSsl, data: &[u8], algo: &[u8]) -> Option<Vec<u8>> {
+        let Some(md) = ffi::md_by_name(algo) else {
+            o.warn("Unknown digest algorithm");
+            return None;
+        };
+        let r = ffi::digest(&md, data);
+        if r.is_none() {
+            o.store_errors();
+        }
+        r
+    }
+
+    /// `openssl_pbkdf2()` as it ran on libcrypto, past the argument checks.
+    fn pbkdf2_libcrypto(
+        o: &mut OpenSsl,
+        pass: &[u8],
+        salt: &[u8],
+        keylen: usize,
+        iter: i32,
+        algo: &[u8],
+    ) -> Option<Vec<u8>> {
+        let md = ffi::md_by_name(if algo.is_empty() { b"SHA1" } else { algo });
+        let Some(md) = md else {
+            o.warn("Unknown digest algorithm");
+            return None;
+        };
+        let r = ffi::pbkdf2(pass, salt, iter, &md, keylen);
+        if r.is_none() {
+            o.store_errors();
+        }
+        r
+    }
+
+    /// Every digest name of both tables, case variants, and names that
+    /// fail in each way.
+    fn md_test_names() -> Vec<Vec<u8>> {
+        let mut v: Vec<Vec<u8>> = Vec::new();
+        for (n, _) in evp::digest::LEGACY {
+            v.push(n.as_bytes().to_vec());
+            v.push(n.to_ascii_uppercase().into_bytes());
+        }
+        for (_, names) in evp::digest::PROVIDED {
+            for n in *names {
+                v.push(n.as_bytes().to_vec());
+                v.push(n.to_ascii_lowercase().into_bytes());
+            }
+        }
+        for n in [
+            &b""[..],
+            b"nope",
+            b"md2",
+            b"mdc2",
+            b"SHA512/224",
+            b"sha256 ",
+            b" sha256",
+            b"sha256\0junk",
+            b"sha\xff256",
+            b"KECCAK-KMAC-512",
+        ] {
+            v.push(n.to_vec());
+        }
+        v
+    }
+
+    #[test]
+    fn rust_digests_match_libcrypto() {
+        let lens = [
+            0usize, 1, 3, 55, 56, 63, 64, 65, 71, 72, 73, 103, 104, 105, 111, 112, 127, 128, 129,
+            135, 136, 137, 143, 144, 145, 167, 168, 169, 300, 1000,
+        ];
+        for name in md_test_names() {
+            for &len in &lens {
+                let data = bytes(len, len);
+                let mut o = OpenSsl::new();
+                let r = o.digest(&data, &name, true);
+                let rust = outcome(&mut o, &r);
+                let r = digest_libcrypto(&mut o, &data, &name);
+                let c = outcome(&mut o, &r);
+                assert_eq!(rust, c, "{} len {len}", String::from_utf8_lossy(&name));
+            }
+        }
+    }
+
+    #[test]
+    fn rust_pbkdf2_matches_libcrypto() {
+        let cases: [(usize, usize, usize, i32); 9] = [
+            (0, 0, 1, 1),
+            (2, 4, 20, 3),
+            (8, 16, 64, 2),
+            (64, 8, 65, 2),
+            (65, 8, 33, 1),
+            (129, 70, 100, 2),
+            (145, 3, 7, 4),
+            (300, 1, 130, 2),
+            (5, 5, 5, 0),
+        ];
+        for name in md_test_names() {
+            for &(pl, sl, kl, it) in &cases {
+                let (pass, salt) = (bytes(pl, 1), bytes(sl, 2));
+                let mut o = OpenSsl::new();
+                let r = o.pbkdf2(
+                    &pass,
+                    &salt,
+                    i64::try_from(kl).unwrap_or(1),
+                    i64::from(it),
+                    &name,
+                );
+                let rust = outcome(&mut o, &r.ok().flatten());
+                let r = pbkdf2_libcrypto(&mut o, &pass, &salt, kl, it, &name);
+                let c = outcome(&mut o, &r);
+                assert_eq!(
+                    rust,
+                    c,
+                    "{} {pl}/{sl}/{kl}/{it}",
+                    String::from_utf8_lossy(&name)
+                );
+            }
+        }
+        for it in [-1, i32::MIN] {
+            let mut o = OpenSsl::new();
+            let r = o.pbkdf2(b"p", b"s", 4, i64::from(it), b"sha256");
+            let rust = outcome(&mut o, &r.ok().flatten());
+            let r = pbkdf2_libcrypto(&mut o, b"p", b"s", 4, it, b"sha256");
+            assert_eq!(rust, outcome(&mut o, &r), "iter {it}");
+        }
+    }
+
+    #[test]
+    fn md_methods_match_libcrypto() {
+        for aliases in [false, true] {
+            assert_eq!(
+                evp::digest::md_names(aliases),
+                ffi::md_names(aliases),
+                "aliases {aliases}"
+            );
         }
     }
 }

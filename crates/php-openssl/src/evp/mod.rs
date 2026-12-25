@@ -15,6 +15,7 @@
 //! ([`Alg::Libcrypto`]) are left to the C library by [`Cipher::by_name`]'s
 //! callers.
 
+pub mod digest;
 mod modes;
 mod names;
 

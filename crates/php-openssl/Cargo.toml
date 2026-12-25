@@ -20,6 +20,17 @@ sm4 = "0.5"
 des = "0.8"
 ghash = "0.5"
 poly1305 = "0.8"
+# The digests of `src/evp/digest.rs`.
+digest = "0.10"
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+keccak = "0.1"
+blake2 = "0.10"
+ripemd = "0.1"
+sm3 = "0.4"
+# openssl_random_pseudo_bytes().
+getrandom = "0.3"
 
 [lints]
 workspace = true
