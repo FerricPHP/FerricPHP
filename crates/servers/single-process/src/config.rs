@@ -48,7 +48,9 @@ usage: php-server [options]
                             replaced (default 0: no limit)
       --network-threads N   network threads (default: available CPUs)
       --queue N             requests waiting for a PHP thread before 503 (default 512)
-      --max-body BYTES      largest request body (default 64 MiB; 413 above it)
+      --max-body BYTES      largest request body (default: PHP's post_max_size,
+                            8 MiB unless -d sets it, or 64 MiB when that is 0;
+                            413 above it)
       --header-timeout SEC  seconds a client has to send a request's head
                             (default 30)
       --body-timeout SEC    seconds a client may be silent while sending a request's
@@ -226,7 +228,7 @@ impl Default for Config {
             tls: crate::tls::TlsConfig::default(),
             secure: false,
             queue: 512,
-            max_body: 64 << 20,
+            max_body: 8 << 20,
             header_timeout: 30,
             body_timeout: 30,
             grace: 10,
@@ -255,6 +257,7 @@ impl Config {
     pub fn from_args(args: &[OsString]) -> Result<Parsed, String> {
         let mut cfg = Config::default();
         let mut listen_explicit = false;
+        let mut max_body_given = false;
         let mut it = args.iter().map(|a| a.to_string_lossy().into_owned());
         while let Some(raw_arg) = it.next() {
             let (arg, mut inline_val) = if raw_arg.starts_with("--") {
@@ -331,7 +334,10 @@ impl Config {
                 }
                 "--network-threads" => cfg.network_threads = count(&arg, &value(&arg)?)?,
                 "--queue" => cfg.queue = count(&arg, &value(&arg)?)?,
-                "--max-body" => cfg.max_body = count(&arg, &value(&arg)?)?,
+                "--max-body" => {
+                    cfg.max_body = count(&arg, &value(&arg)?)?;
+                    max_body_given = true;
+                }
                 "--header-timeout" => {
                     cfg.header_timeout =
                         u64::try_from(count(&arg, &value(&arg)?)?).unwrap_or(u64::MAX);
@@ -432,6 +438,9 @@ impl Config {
                 }
             }
         }
+        if !max_body_given {
+            cfg.max_body = default_max_body(&cfg.ini);
+        }
         cfg.php_threads = cfg.php_threads.min(php_memlimit::MAX_THREADS);
         cfg.tls.validate()?;
         Ok(Parsed::Run(cfg))
@@ -480,6 +489,24 @@ fn count(name: &str, v: &str) -> Result<usize, String> {
     match v.parse::<usize>() {
         Ok(n) if n > 0 => Ok(n),
         _ => Err(format!("{name} needs a positive number, got {v}")),
+    }
+}
+
+/// `--max-body` when it is not given: PHP's `post_max_size` (the last
+/// `-d` that sets it, else 8M, read as `zend_ini_parse_quantity()` reads
+/// it). PHP would drop a larger body anyway, and bodies are held in memory.
+/// `post_max_size=0` sets no limit in PHP: 64 MiB here.
+fn default_max_body(ini: &[(String, String)]) -> usize {
+    let post_max = ini
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "post_max_size")
+        .map_or(8 << 20, |(_, v)| {
+            php_support::ini::parse_quantity(v.as_bytes()).0
+        });
+    match usize::try_from(post_max) {
+        Ok(n) if n > 0 => n,
+        _ => 64 << 20,
     }
 }
 
@@ -535,6 +562,24 @@ mod tests {
         assert_eq!(cfg.router, None);
         assert_eq!(cfg.body_timeout, 30);
         assert_eq!(cfg.server_name.as_deref(), Some("www.example.com"));
+    }
+
+    #[test]
+    fn the_body_limit_follows_post_max_size_unless_given() {
+        let max_body = |a: &[&str]| {
+            let Ok(Parsed::Run(cfg)) = Config::from_args(&args(a)) else {
+                panic!("not parsed");
+            };
+            cfg.max_body
+        };
+        assert_eq!(max_body(&["-t", "/"]), 8 << 20);
+        assert_eq!(max_body(&["-t", "/", "-d", "post_max_size=2M"]), 2 << 20);
+        assert_eq!(max_body(&["-t", "/", "-d", "post_max_size=1g"]), 1 << 30);
+        assert_eq!(max_body(&["-t", "/", "-d", "post_max_size=0"]), 64 << 20);
+        assert_eq!(
+            max_body(&["-t", "/", "-d", "post_max_size=2M", "--max-body", "100"]),
+            100
+        );
     }
 
     #[test]

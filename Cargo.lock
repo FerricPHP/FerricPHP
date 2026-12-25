@@ -3252,6 +3252,7 @@ dependencies = [
  "php-cli-server",
  "php-memlimit",
  "php-runtime",
+ "php-support",
  "php-vm",
  "php-zlib",
  "rustls",

@@ -55,8 +55,9 @@ const FILE_CHUNK: usize = 256 << 10;
 /// Pieces of a large static file read ahead of the client.
 const FILE_CHUNKS: usize = 4;
 
-/// Global cap on concurrent buffered request-body bytes (prevents single-conn
-/// HTTP/2 200-stream * 64 MiB = 12.8 GiB OOM amplification).
+/// The request-body bytes buffered at once, all requests together (one
+/// HTTP/2 connection's 200 streams of 64 MiB would be 12.8 GiB); more when
+/// `--max-body` alone is larger.
 const GLOBAL_BODY_BUDGET_CAP: usize = 256 << 20;
 
 /// What every connection shares.
@@ -193,11 +194,8 @@ pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
             ""
         },
     );
-    let body_budget_limit = cfg
-        .max_body
-        .saturating_mul(4)
-        .min(GLOBAL_BODY_BUDGET_CAP)
-        .max(cfg.max_body);
+    // The same for all body limits: with 8 MiB bodies, 32 uploads at once.
+    let body_budget_limit = GLOBAL_BODY_BUDGET_CAP.max(cfg.max_body);
     let state = Arc::new(State {
         statics: StaticCache::with_options(cfg.static_options()),
         responses: ResponseCache::new(&cfg.cache),
