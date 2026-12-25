@@ -13,6 +13,7 @@
 pub mod ext;
 pub mod print;
 pub mod purpose;
+pub mod verify;
 
 use std::cmp::Ordering;
 use std::fmt::Write as _;
@@ -593,8 +594,12 @@ pub struct Cert {
     pub extensions: Vec<Extension>,
     /// The outer `signatureAlgorithm`: OID contents and raw parameters.
     pub sig_alg: (Vec<u8>, Option<Vec<u8>>),
+    /// The `tbsCertificate`'s `signature` algorithm.
+    pub tbs_sig_alg: (Vec<u8>, Option<Vec<u8>>),
     /// The signature bits (the unused-bits octet dropped).
     pub signature: Vec<u8>,
+    /// The signature's unused-bits octet.
+    pub sig_unused: u8,
 }
 
 fn alg_id(r: &mut Reader<'_>) -> Result<(Vec<u8>, Option<Vec<u8>>), DerError> {
@@ -632,14 +637,16 @@ impl Cert {
         let mut c = Reader::new(whole.value);
         let tbs_tlv = c.expect(tag::SEQUENCE).ok()?;
         let sig_alg = alg_id(&mut c).ok()?;
-        let sig = c.expect(tag::BIT_STRING).ok()?.value.get(1..)?.to_vec();
+        let sig_bits = c.expect(tag::BIT_STRING).ok()?.value;
+        let sig_unused = *sig_bits.first()?;
+        let sig = sig_bits[1..].to_vec();
         let mut t = Reader::new(tbs_tlv.value);
         let version = match t.context(0).ok()? {
             Some(mut v) => Int::from_content(v.expect(tag::INTEGER).ok()?.value).get(),
             None => 0,
         };
         let serial = Int::from_content(t.expect(tag::INTEGER).ok()?.value);
-        alg_id(&mut t).ok()?;
+        let tbs_sig_alg = alg_id(&mut t).ok()?;
         let issuer = Name::decode(&t.any().ok()?)?;
         let mut validity = t.sequence().ok()?;
         let not_before = time(&mut validity)?;
@@ -679,7 +686,9 @@ impl Cert {
             spki,
             extensions,
             sig_alg,
+            tbs_sig_alg,
             signature: sig,
+            sig_unused,
         })
     }
 

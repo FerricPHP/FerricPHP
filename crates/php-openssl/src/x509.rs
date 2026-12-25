@@ -451,7 +451,8 @@ impl OpenSsl {
         Ok(if raw { d } else { bin2hex(&d) })
     }
 
-    /// `openssl_x509_check_private_key()`.
+    /// `openssl_x509_check_private_key()`. Like C it stores no errors: they
+    /// stay queued for the next call that does.
     pub fn x509_check_private_key(
         &mut self,
         cert: CertArg<'_>,
@@ -460,10 +461,18 @@ impl OpenSsl {
         let Some(c) = self.cert_from_arg(cert, 1)? else {
             return Ok(false);
         };
-        let Some(key) = self.pkey_from_arg_ffi(private_key, false, Some(b""), 2)? else {
+        let Some(key) = self.pkey_from_arg(private_key, false, Some(b""), 2)? else {
             return Ok(false);
         };
-        Ok(c.get().check_private_key(&key))
+        Ok(match Self::rust_cert(c.get()) {
+            Some(rc) => cert::verify::check_private_key(&rc, &key),
+            None => key.to_ffi().is_some_and(|k| c.get().check_private_key(&k)),
+        })
+    }
+
+    /// The certificate as decoded here, if it decodes.
+    pub(crate) fn rust_cert(x: &X509Cert) -> Option<cert::Cert> {
+        x.to_der().as_deref().and_then(cert::Cert::decode)
     }
 
     /// `openssl_x509_verify()`: 1, 0, or -1.
@@ -471,10 +480,12 @@ impl OpenSsl {
         let Some(c) = self.cert_from_arg(cert, 1)? else {
             return Ok(-1);
         };
-        let Some(key) = self.pkey_from_arg_ffi(public_key, true, None, 2)? else {
+        let Some(key) = self.pkey_from_arg(public_key, true, None, 2)? else {
             return Ok(-1);
         };
-        let r = c.get().verify(&key);
+        let r = Self::rust_cert(c.get())
+            .and_then(|rc| cert::verify::x509_verify(&rc, &key))
+            .unwrap_or_else(|| key.to_ffi().map_or(-1, |k| c.get().verify(&k)));
         if r < 0 {
             self.store_errors();
         }

@@ -9,7 +9,7 @@
 use std::cell::Cell;
 
 use super::ext::{self, GenName};
-use super::{nid2sn, obj2nid, Cert};
+use super::{obj2nid, Cert};
 use crate::pk::err::{self, lib};
 
 const EXFLAG_BCONS: u32 = 0x1;
@@ -75,69 +75,9 @@ pub struct Flags {
 #[derive(Debug, Default)]
 pub struct Cache(Cell<Option<Flags>>);
 
-/// `OBJ_find_sigid_algs`' key type, as the names `EVP_PKEY_is_a` accepts.
-fn sig_key_names(sig_nid: i32) -> Option<&'static [&'static str]> {
-    const RSA: &[&str] = &["rsaEncryption", "RSA"];
-    const TABLE: &[(&str, &[&str])] = &[
-        ("RSA-MD2", RSA),
-        ("RSA-MD5", RSA),
-        ("RSA-SHA", RSA),
-        ("RSA-SHA1", RSA),
-        ("DSA-SHA", &["DSA"]),
-        ("DSA-SHA1-old", &[]),
-        ("RSA-MDC2", RSA),
-        ("RSA-NP-MD5", RSA),
-        ("DSA-SHA1", &["DSA"]),
-        ("RSA-SHA1-2", RSA),
-        ("RSA-RIPEMD160", RSA),
-        ("RSA-MD4", RSA),
-        ("ecdsa-with-SHA1", &["EC"]),
-        ("RSA-SHA256", RSA),
-        ("RSA-SHA384", RSA),
-        ("RSA-SHA512", RSA),
-        ("RSA-SHA224", RSA),
-        ("ecdsa-with-Recommended", &["EC"]),
-        ("ecdsa-with-Specified", &["EC"]),
-        ("ecdsa-with-SHA224", &["EC"]),
-        ("ecdsa-with-SHA256", &["EC"]),
-        ("ecdsa-with-SHA384", &["EC"]),
-        ("ecdsa-with-SHA512", &["EC"]),
-        ("dsa_with_SHA224", &["DSA"]),
-        ("dsa_with_SHA256", &["DSA"]),
-        ("RSASSA-PSS", &["RSA-PSS", "RSA"]),
-        ("ED25519", &["ED25519"]),
-        ("ED448", &["ED448"]),
-        ("RSA-SHA3-224", RSA),
-        ("RSA-SHA3-256", RSA),
-        ("RSA-SHA3-384", RSA),
-        ("RSA-SHA3-512", RSA),
-        ("SM2-SM3", &["SM2"]),
-    ];
-    let sn = nid2sn(sig_nid)?;
-    TABLE.iter().find(|(s, _)| *s == sn).map(|(_, k)| *k)
-}
-
-/// The key type names of a public key (`EVP_PKEY_is_a`).
-fn key_names(der: &[u8]) -> Option<&'static str> {
-    let k = crate::pk::Pkey::from_spki(der)?;
-    Some(match k.id() {
-        6 => "RSA",
-        912 => "RSA-PSS",
-        116 => "DSA",
-        408 => "EC",
-        1172 => "SM2",
-        1087 => "ED25519",
-        1088 => "ED448",
-        _ => "",
-    })
-}
-
 /// `check_sig_alg_match(X509_get0_pubkey(x), x) == X509_V_OK`.
 fn sig_alg_matches(x: &Cert) -> bool {
-    let Some(have) = key_names(&x.spki) else {
-        return false;
-    };
-    sig_key_names(x.signature_nid()).is_some_and(|names| names.contains(&have))
+    super::verify::sig_alg_matches(&x.spki, obj2nid(&x.tbs_sig_alg.0))
 }
 
 /// `X509_check_akid(x, akid) == X509_V_OK`.

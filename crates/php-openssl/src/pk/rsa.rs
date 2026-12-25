@@ -314,6 +314,18 @@ impl RsaKey {
 
     /// The public operation + `RSA_verify_PKCS1_PSS_mgf1`.
     pub fn verify_pss(&self, md: MdAlg, digest: &[u8], sig: &[u8], salt_len: i32) -> bool {
+        self.verify_pss_mgf1(md, md, digest, sig, salt_len)
+    }
+
+    /// [`Self::verify_pss`] with its own MGF1 digest.
+    pub fn verify_pss_mgf1(
+        &self,
+        md: MdAlg,
+        mgf1_md: MdAlg,
+        digest: &[u8],
+        sig: &[u8],
+        salt_len: i32,
+    ) -> bool {
         if sig.len() != self.size() {
             rsa_err(reason::WRONG_SIGNATURE_LENGTH);
             return false;
@@ -321,7 +333,7 @@ impl RsaKey {
         let Some(em) = self.public_decrypt(sig, padding::NONE) else {
             return false;
         };
-        verify_pss(self, md, digest, &em, salt_len)
+        verify_pss(self, md, mgf1_md, digest, &em, salt_len)
     }
 
     /// `RSA_check_key`-lite as `EVP_PKEY_check` runs it on import.
@@ -716,7 +728,14 @@ fn padding_add_pss(key: &RsaKey, md: MdAlg, m_hash: &[u8], s_len: i32) -> Option
 }
 
 /// `RSA_verify_PKCS1_PSS_mgf1`.
-fn verify_pss(key: &RsaKey, md: MdAlg, m_hash: &[u8], em: &[u8], s_len: i32) -> bool {
+fn verify_pss(
+    key: &RsaKey,
+    md: MdAlg,
+    mgf1_md: MdAlg,
+    m_hash: &[u8],
+    em: &[u8],
+    s_len: i32,
+) -> bool {
     let hlen = md.size();
     let mut s_len = s_len;
     if s_len == saltlen::DIGEST {
@@ -754,7 +773,7 @@ fn verify_pss(key: &RsaKey, md: MdAlg, m_hash: &[u8], em: &[u8], s_len: i32) -> 
     }
     let mask_len = em_len - hlen - 1;
     let h = &em[mask_len..mask_len + hlen];
-    let mut db: Vec<u8> = mgf1(md, h, mask_len);
+    let mut db: Vec<u8> = mgf1(mgf1_md, h, mask_len);
     for (d, m) in db.iter_mut().zip(&em[..mask_len]) {
         *d ^= m;
     }

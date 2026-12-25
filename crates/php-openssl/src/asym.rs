@@ -532,7 +532,7 @@ fn open_with(
 /// signature implementation accepts (its default when none is given), or
 /// `None` with the error raised. Ed25519 and Ed448 take none.
 #[allow(clippy::option_option)] // None: failed; Some(None): no digest (EdDSA)
-fn sign_init(md: Option<Md>, pkey: &Pkey) -> Option<Option<MdAlg>> {
+pub(crate) fn sign_init(md: Option<Md>, pkey: &Pkey) -> Option<Option<MdAlg>> {
     let alg = match md {
         None => None,
         Some(Md::Provided(a)) => Some(a),
@@ -604,7 +604,13 @@ fn digest_sign(md: Option<MdAlg>, pkey: &Pkey, data: &[u8], pss: Option<i32>) ->
 }
 
 /// `EVP_DigestVerify` once initialised: 1, 0 or -1.
-fn digest_verify(md: Option<MdAlg>, pkey: &Pkey, sig: &[u8], data: &[u8], pss: Option<i32>) -> i32 {
+pub(crate) fn digest_verify(
+    md: Option<MdAlg>,
+    pkey: &Pkey,
+    sig: &[u8],
+    data: &[u8],
+    pss: Option<i32>,
+) -> i32 {
     let digest = |a: MdAlg| Md::Provided(a).digest(data);
     match (pkey.key(), md) {
         (Key::Rsa(k), Some(a)) => {
@@ -629,4 +635,42 @@ fn digest_verify(md: Option<MdAlg>, pkey: &Pkey, sig: &[u8], data: &[u8], pss: O
         (Key::Ecx(k), None) => k.verify(data, sig),
         _ => -1,
     }
+}
+
+/// `rsa_setup_mgf1_md` as `EVP_PKEY_CTX_set_rsa_mgf1_md` reaches it for
+/// verification: the fetch, then the digests RSA signs (SHA-1 allowed).
+pub(crate) fn setup_mgf1_md(md: Md) -> Option<MdAlg> {
+    let Md::Provided(a) = md else {
+        perr::raise(lib::EVP, perr::R_UNSUPPORTED);
+        perr::raise(lib::PROV, PROV_R_INVALID_DIGEST);
+        return None;
+    };
+    if a == MdAlg::Sm3 || (rsa::digest_oid(a).is_none() && a != MdAlg::Md5Sha1) {
+        perr::raise(lib::PROV, PROV_R_DIGEST_NOT_ALLOWED);
+        return None;
+    }
+    Some(a)
+}
+
+/// `EVP_DigestVerify` of an RSASSA-PSS signature whose MGF1 digest is
+/// `mgf1`: 1 or 0.
+pub(crate) fn verify_pss_mgf1(
+    md: Option<MdAlg>,
+    mgf1: MdAlg,
+    pkey: &Pkey,
+    sig: &[u8],
+    data: &[u8],
+    salt: i32,
+) -> i32 {
+    let (Key::Rsa(k), Some(a)) = (pkey.key(), md) else {
+        return -1;
+    };
+    let Some(h) = Md::Provided(a).digest(data) else {
+        return -1;
+    };
+    let ok = k.verify_pss_mgf1(a, mgf1, &h, sig, salt);
+    if !ok {
+        perr::raise(lib::PROV, PROV_R_RSA_LIB);
+    }
+    i32::from(ok)
 }

@@ -411,6 +411,13 @@ impl Md {
         None
     }
 
+    /// `EVP_get_digestbyname`: the legacy name table alone, no fetch and
+    /// no error.
+    #[must_use]
+    pub fn get_digestbyname(name: &str) -> Option<Md> {
+        obj_name_get(name)
+    }
+
     /// `EVP_DigestInit` + `EVP_DigestUpdate` + `EVP_DigestFinal`. A legacy
     /// digest without a provider fails its implicit fetch at init.
     #[must_use]
