@@ -60,6 +60,19 @@ pub struct StackNeeds {
 /// costs more to make and waits for more text.
 pub const HOT_TEXT: usize = 64 * 1024;
 
+/// The text, in code units, that a search counts for besides the text that
+/// it looks at, as the interpreter costs more than native code for each
+/// call as well as for each code unit.
+///
+/// php-pcre: the original counts the text alone, so a pattern searched
+/// often on short subjects never gets its code. A search costs the
+/// interpreter about 64 units of text more than native code: native code
+/// saved MediaWiki's IPv4 check 1,980 instructions a call (3,220 against
+/// 1,240), and the interpreter takes about 29 instructions a unit of the
+/// text that pays for the code of a small pattern (1.9 million, against
+/// 21 million for that check).
+pub const CALL_TEXT: usize = 64;
+
 /// Native code that a pattern gets once its searches have looked at
 /// `limit` code units.
 pub struct Hot<U: CodeUnit> {

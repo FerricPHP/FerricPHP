@@ -32,6 +32,10 @@ Changes:
   once, 3,500 and 7,100. The test of the rule is changed to match
   (`one_character_never_gets_native_code`).
 - `examples/jit_race.rs` is left out.
+- The tests of hotness in `src/lib.rs` count each search for 64 code units
+  besides its text, as pcre2-oxide's matcher does in php-pcre
+  (`CALL_TEXT`), and `the_counts_of_the_tests_are_the_crates` checks that
+  their constants are the crate's.
 - The test `patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter`
   is `#[ignore]`d: it reads `tests/original_code.txt` (1.4 MB) of the
   original repository, which is not vendored.

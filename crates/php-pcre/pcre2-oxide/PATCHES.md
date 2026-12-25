@@ -124,6 +124,10 @@ same results, in less code:
   its cost for such a string.
 - `MatchData::mark()` (`src/match_data.rs`) gives nothing for a match
   without a mark before it cuts out the parts of the pattern.
+- A search counts for `CALL_TEXT` (64) code units toward native code
+  besides the text that it looks at (`src/match/native.rs`,
+  `match_with()` in `src/match.rs`), so a pattern searched often on short
+  subjects gets its code too.
 
 ## Tests
 

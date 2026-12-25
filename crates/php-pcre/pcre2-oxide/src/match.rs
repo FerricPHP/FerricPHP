@@ -177,12 +177,15 @@ fn match_with<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     };
     if code.warming() {
         // A match looked at the text up to its end, a failed search at
-        // all of it.
+        // all of it. php-pcre: and the call counts for `CALL_TEXT` more.
         let end = match rc > 0 {
             true => data.ovector().get(1).copied().unwrap_or(start_offset),
             false => subject.len(),
         };
-        code.warm(end.saturating_sub(start_offset));
+        code.warm(
+            end.saturating_sub(start_offset)
+                .saturating_add(native::CALL_TEXT),
+        );
     }
     rc
 }

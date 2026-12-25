@@ -327,6 +327,16 @@ mod tests {
     }
 
     const HOT: usize = 64 * 1024;
+    // php-pcre: each search also counts for this much (`CALL_TEXT`).
+    const CALL: usize = 64;
+
+    #[test]
+    fn the_counts_of_the_tests_are_the_crates() {
+        assert_eq!(
+            (HOT, CALL),
+            (HOT_TEXT, pcre2_oxide::raw::internal::CALL_TEXT)
+        );
+    }
 
     fn found(re: &Regex, subject: &[u8], start: usize) -> Option<std::ops::Range<usize>> {
         re.find_at(subject, start).unwrap().map(|m| m.range())
@@ -344,7 +354,7 @@ mod tests {
         let start = 2;
         let len = subject.len() - start;
         for k in 0..HOT / len + 3 {
-            assert_eq!(re.is_jit(), NATIVE && k * len >= HOT, "search {k}");
+            assert_eq!(re.is_jit(), NATIVE && k * (len + CALL) >= HOT, "search {k}");
             assert_eq!(found(&re, &subject, start), found(&plain, &subject, start));
         }
         assert_eq!(clone.is_jit(), NATIVE);
@@ -357,7 +367,7 @@ mod tests {
         re.jit_when_hot().unwrap();
         let subject = [b"ab ".to_vec(), vec![b' '; 2 * HOT]].concat();
         for k in 0..HOT / 2 + 2 {
-            assert_eq!(re.is_jit(), NATIVE && k * 2 >= HOT, "search {k}");
+            assert_eq!(re.is_jit(), NATIVE && k * (2 + CALL) >= HOT, "search {k}");
             assert_eq!(found(&re, &subject, 0), Some(0..2));
         }
     }
@@ -377,7 +387,7 @@ mod tests {
         for k in 0..limit / subject.len() + 2 {
             assert_eq!(
                 re.is_jit(),
-                NATIVE && k * subject.len() >= limit,
+                NATIVE && k * (subject.len() + CALL) >= limit,
                 "search {k}"
             );
             assert_eq!(found(&re, &subject, 0), None);
@@ -389,7 +399,7 @@ mod tests {
         let re = Regex::new(r"(a)(b)").unwrap();
         re.jit_when_hot().unwrap();
         for k in 0..HOT / 3 + 2 {
-            assert_eq!(re.is_jit(), NATIVE && k * 3 >= HOT, "search {k}");
+            assert_eq!(re.is_jit(), NATIVE && k * (3 + CALL) >= HOT, "search {k}");
             assert_eq!(found(&re, b"xab", 0), Some(1..3));
         }
     }
