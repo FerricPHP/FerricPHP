@@ -69,6 +69,7 @@ pub mod error;
 mod errstr;
 pub mod evp;
 pub mod ffi;
+pub mod nconf;
 pub mod obj;
 pub mod pk;
 pub mod pkcs12;

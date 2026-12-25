@@ -9,7 +9,8 @@ use crate::constants::{
     OPENSSL_KEYTYPE_ED448, OPENSSL_KEYTYPE_RSA, OPENSSL_KEYTYPE_X25519, OPENSSL_KEYTYPE_X448,
 };
 use crate::error::PhpResult;
-use crate::ffi::{self, Bio, Cipher, Conf, ExtTarget, Md};
+use crate::ffi::{self, Bio, Cipher, ExtTarget, Md};
+use crate::nconf::Conf;
 use crate::pk::Pkey;
 use crate::value::{PhpArray, PhpValue};
 use crate::OpenSsl;
@@ -71,6 +72,9 @@ pub(crate) struct ReqConfig {
     /// Loaded only for its error-queue side effects, as in PHP.
     pub _global_config: Option<Conf>,
     pub req_config: Conf,
+    /// libcrypto's copy of `req_config`, made when the extension code
+    /// still on libcrypto first needs it.
+    pub ffi_conf: std::cell::OnceCell<Option<ffi::Conf>>,
     pub section_name: Vec<u8>,
     pub digest: Option<Md>,
     pub extensions_section: Option<Vec<u8>>,
@@ -144,17 +148,26 @@ pub(crate) fn md_from_algo(algo: i64) -> Option<Md> {
 
 /// `php_openssl_conf_get_string`: lookup without leaving errors behind.
 pub(crate) fn conf_get_string(conf: &Conf, group: Option<&[u8]>, name: &str) -> Option<Vec<u8>> {
-    ffi::err_set_mark();
-    let s = conf.get_string(group, name.as_bytes());
-    ffi::err_pop_to_mark();
-    s
+    conf.get_string_quiet(group, name.as_bytes())
 }
 
+/// `php_openssl_conf_get_number`.
 fn conf_get_number(conf: &Conf, group: Option<&[u8]>, name: &str) -> i64 {
-    ffi::err_set_mark();
-    let n = conf.get_number(group, name.as_bytes());
-    ffi::err_pop_to_mark();
-    n
+    conf.get_number_quiet(group, name.as_bytes())
+}
+
+impl ReqConfig {
+    /// libcrypto's copy of the configuration.
+    pub(crate) fn ffi_conf(&self) -> Option<&ffi::Conf> {
+        ffi_conf_of(&self.req_config, &self.ffi_conf)
+    }
+}
+
+fn ffi_conf_of<'a>(
+    conf: &Conf,
+    cell: &'a std::cell::OnceCell<Option<ffi::Conf>>,
+) -> Option<&'a ffi::Conf> {
+    cell.get_or_init(|| conf.to_ffi()).as_ref()
 }
 
 fn lossy(b: &[u8]) -> String {
@@ -189,18 +202,14 @@ impl OpenSsl {
             .clone()
             .unwrap_or_else(|| b"req".to_vec());
 
-        let global_config = Conf::new();
-        if let Some(g) = &global_config {
-            if !g.load(self.default_config_file()) {
-                self.store_errors();
-            }
+        let global_config = Conf::load(self.default_config_file());
+        if global_config.is_none() {
+            self.store_errors();
         }
-        let Some(req_config) = Conf::new() else {
+        let Some(req_config) = Conf::load(&config_filename) else {
             return Ok(None);
         };
-        if !req_config.load(&config_filename) {
-            return Ok(None);
-        }
+        let ffi_conf = std::cell::OnceCell::new();
 
         if let Some(oid_file) = conf_get_string(&req_config, None, "oid_file") {
             if let Some(path) = self.check_path(&oid_file, 0, false, false, Some("oid_file"))? {
@@ -283,7 +292,13 @@ impl OpenSsl {
         }
 
         if let Some(s) = &extensions_section {
-            if !self.config_check_syntax("extensions_section", &config_filename, s, &req_config) {
+            if !self.config_check_syntax(
+                "extensions_section",
+                &config_filename,
+                s,
+                &req_config,
+                &ffi_conf,
+            ) {
                 return Ok(None);
             }
         }
@@ -313,6 +328,7 @@ impl OpenSsl {
                 &config_filename,
                 s,
                 &req_config,
+                &ffi_conf,
             ) {
                 return Ok(None);
             }
@@ -321,6 +337,7 @@ impl OpenSsl {
         Ok(Some(ReqConfig {
             _global_config: global_config,
             req_config,
+            ffi_conf,
             section_name,
             digest,
             extensions_section,
@@ -340,8 +357,10 @@ impl OpenSsl {
         file: &[u8],
         section: &[u8],
         conf: &Conf,
+        ffi_conf: &std::cell::OnceCell<Option<ffi::Conf>>,
     ) -> bool {
-        if conf.add_extensions(section, &ExtTarget::Test) {
+        if ffi_conf_of(conf, ffi_conf).is_some_and(|f| f.add_extensions(section, &ExtTarget::Test))
+        {
             return true;
         }
         self.store_errors();

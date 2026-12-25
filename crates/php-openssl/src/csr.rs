@@ -85,16 +85,17 @@ impl OpenSsl {
             self.store_errors();
             return false;
         };
-        let attr_sk = match conf_get_string(conf, sec, "attributes") {
-            None => None,
-            Some(s) => {
-                let Some(sk) = conf.section(&s) else {
-                    self.store_errors();
-                    return false;
-                };
-                Some(sk)
-            }
-        };
+        let attr_sk: Option<&[crate::nconf::ConfValue]> =
+            match conf_get_string(conf, sec, "attributes") {
+                None => None,
+                Some(s) => {
+                    let Some(sk) = conf.section(&s) else {
+                        self.store_errors();
+                        return false;
+                    };
+                    Some(sk)
+                }
+            };
         if !csr.set_version(0) {
             self.store_errors();
             return false;
@@ -120,7 +121,7 @@ impl OpenSsl {
                 return false;
             }
         }
-        for v in &dn_sk {
+        for v in dn_sk {
             let name = &v.name;
             if name.len() < 9 || !name.ends_with(b"_default") {
                 continue;
@@ -177,7 +178,7 @@ impl OpenSsl {
                     return false;
                 }
             }
-            for v in attr_sk.iter().flatten() {
+            for v in attr_sk.into_iter().flatten() {
                 let nid = ffi::txt2nid(&v.name);
                 if csr.attr_index(nid) >= 0 {
                     continue;
@@ -262,7 +263,10 @@ impl OpenSsl {
             return Ok(result);
         }
         if let Some(sect) = &req.request_extensions_section {
-            if !req.req_config.add_extensions(sect, &ExtTarget::Req(&csr)) {
+            if !req
+                .ffi_conf()
+                .is_some_and(|f| f.add_extensions(sect, &ExtTarget::Req(&csr)))
+            {
                 self.store_errors();
                 self.warn(format!("Error loading extension section {}", lossy(sect)));
                 return Ok(result);
@@ -406,7 +410,10 @@ impl OpenSsl {
                 subject: &new_cert,
                 req: csr,
             };
-            if !req.req_config.add_extensions(sect, &target) {
+            if !req
+                .ffi_conf()
+                .is_some_and(|f| f.add_extensions(sect, &target))
+            {
                 self.store_errors();
                 return Ok(None);
             }

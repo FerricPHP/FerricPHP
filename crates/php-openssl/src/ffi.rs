@@ -1309,11 +1309,11 @@ unsafe fn obj2txt(obj: *const ASN1_OBJECT, no_name: bool) -> String {
 
 /// `ossl_safe_getenv`: glibc's `secure_getenv`, which gives nothing to a
 /// set-user-ID or set-group-ID process.
-pub fn safe_getenv(name: &str) -> Option<Vec<u8>> {
+pub fn safe_getenv(name: impl AsRef<[u8]>) -> Option<Vec<u8>> {
     extern "C" {
         fn secure_getenv(name: *const c_char) -> *mut c_char;
     }
-    let c = to_cstring(name.as_bytes());
+    let c = to_cstring(name.as_ref());
     // SAFETY: a NUL-terminated name; the result, when not NULL, points
     // into the environment and is copied before anything can change it.
     unsafe {
@@ -3250,6 +3250,7 @@ extern "C" {
     fn NCONF_new(m: *mut CONF_METHOD) -> *mut CONF;
     fn NCONF_free(c: *mut CONF);
     fn NCONF_load(c: *mut CONF, file: *const c_char, eline: *mut c_long) -> c_int;
+    fn NCONF_load_bio(c: *mut CONF, bp: *mut BIO, eline: *mut c_long) -> c_int;
     fn NCONF_get_string(c: *const CONF, group: *const c_char, name: *const c_char) -> *mut c_char;
     fn NCONF_get_number_e(
         c: *const CONF,
@@ -3474,14 +3475,7 @@ handle!(
     NCONF_free
 );
 
-/// One `name = value` line of a config section.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfValue {
-    /// Key.
-    pub name: Vec<u8>,
-    /// Value.
-    pub value: Vec<u8>,
-}
+pub use crate::nconf::ConfValue;
 
 /// Which certificate/request an extension section is applied to.
 #[derive(Debug)]
@@ -3506,6 +3500,15 @@ impl Conf {
     pub fn new() -> Option<Self> {
         // SAFETY: constructor.
         Self::from_raw(unsafe { NCONF_new(ptr::null_mut()) })
+    }
+    /// `NCONF_load_bio` of `text` (a configuration written by
+    /// [`crate::nconf::Conf::to_ffi`]); `None` if libcrypto refuses it.
+    pub fn from_text(text: &[u8]) -> Option<Self> {
+        let conf = Self::new()?;
+        let bio = Bio::mem_buf(text)?;
+        // SAFETY: valid configuration and BIO.
+        let ok = unsafe { NCONF_load_bio(conf.as_ptr(), bio.as_ptr(), ptr::null_mut()) == 1 };
+        ok.then_some(conf)
     }
     /// `NCONF_load(conf, file, NULL)`.
     pub fn load(&self, file: &[u8]) -> bool {
