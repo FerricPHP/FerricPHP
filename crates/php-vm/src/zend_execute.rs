@@ -568,6 +568,10 @@ pub const ZEND_USER_FUNCTION: u8 = 2;
 pub struct InternalFunction {
     /// `type`: [`ZEND_INTERNAL_FUNCTION`].
     pub ty: u8,
+    /// `fn_flags`: the function's own, copied here (in padding) because
+    /// `ZEND_DO_ICALL` tests them before every call, and the function is
+    /// another object.
+    pub fn_flags: u32,
     /// `quick_arg_flags`' by-reference half (at the same offset as
     /// [`OpArray::ref_args`]): bit `n` set when parameter `n` is by-ref, and
     /// all bits `k..64` set when variadic parameter `k` is by-ref.
@@ -8526,6 +8530,7 @@ fn method_rec(
                     std::rc::Rc::clone(m),
                     Box::new(InternalFunction {
                         ty: ZEND_INTERNAL_FUNCTION,
+                        fn_flags: b.flags,
                         ref_args: builtin_ref_args(b),
                         builtin: std::rc::Rc::clone(b),
                         scope: Some(m.scope()),
@@ -17820,6 +17825,7 @@ fn internal_function(vm: &mut Vm, lc: &ZStr) -> *const InternalFunction {
             quick: None,
             quick_call: None,
             ty: ZEND_INTERNAL_FUNCTION,
+            fn_flags: b.flags,
             ref_args: builtin_ref_args(&b),
             builtin: b,
         });
@@ -17847,6 +17853,7 @@ pub(crate) fn internal_function_for_builtin(
             quick: None,
             quick_call: None,
             ty: ZEND_INTERNAL_FUNCTION,
+            fn_flags: b.flags,
             ref_args: builtin_ref_args(b),
             builtin: b.clone(),
         });
@@ -17934,6 +17941,7 @@ pub(crate) fn zend_fiber_function(vm: &mut Vm) -> *const InternalFunction {
             quick: None,
             quick_call: None,
             ty: ZEND_INTERNAL_FUNCTION,
+            fn_flags: b.flags,
             ref_args: builtin_ref_args(&b),
             builtin: b,
         });
@@ -20094,7 +20102,11 @@ unsafe fn zend_icall_function_exists(
             if let Some(s) = (*slots).as_str() {
                 let raw = s.as_bytes();
                 let bytes = raw.strip_prefix(b"\\").unwrap_or(raw);
-                let found = if !s.is_known_ascii_lowercase() {
+                let found = if !s.is_counted() && bytes.len() == raw.len() {
+                    // A name of the script's: its lower case is remembered
+                    // (most are, and are marked so), with its hash.
+                    vm.functions.contains_key(&s.to_ascii_lowercase())
+                } else if !s.is_known_ascii_lowercase() {
                     crate::classlink::with_lc(bytes, |lc| vm.functions.contains_key(lc))
                 } else if bytes.len() == raw.len() {
                     vm.functions.contains_key(s)
@@ -21493,8 +21505,7 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                 | crate::vm_stack::call_info::HAS_EXTRA_NAMED_PARAMS)
             != 0
             || vm.observer.enabled
-            || fbc.builtin.flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD)
-                != 0
+            || fbc.fn_flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD) != 0
         {
             return Ok(Flow::Tail(tc_cold::<DoIcallSlow> as Handler));
         }
