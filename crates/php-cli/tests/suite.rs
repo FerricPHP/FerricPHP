@@ -125,6 +125,7 @@ mod php_cli_tests {
     mod property_table_sharing;
     mod quick_includes;
     mod quick_iterators;
+    mod reflection_objects;
     mod reflection_state;
     mod reflection_types;
     mod release;

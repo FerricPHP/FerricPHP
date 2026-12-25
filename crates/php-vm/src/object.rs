@@ -1838,6 +1838,99 @@ fn new_tail_block<const N: usize>(class: Rc<Class>, defaults: &[Value]) -> Obj {
     })
 }
 
+/// [`new_with_state_room`] of an object whose boxed state and whose name
+/// properties are known as it is made (a reflection object:
+/// `reflection_instantiate()`, the `intern` pointer and
+/// `ZVAL_STR_COPY(reflection_prop_name(object), ...)` in one go): the
+/// state goes straight into the block's cell and each `(slot, string)` of
+/// `names` over the default of its slot, with no borrow of the slots and no
+/// second look at the block. With more slots than the size classes
+/// hold, a plain block, the state in the side table and the names set
+/// after, as [`set_internal`] and a write of the slots do.
+pub(crate) fn new_with_state(
+    class: Rc<Class>,
+    defaults: &[Value],
+    state: Box<dyn Any>,
+    names: [Option<(u32, &ZStr)>; 2],
+) -> Obj {
+    match defaults.len() + TAIL_SLOTS {
+        2 => new_tail_block_with::<2>(class, defaults, state, names),
+        3 => new_tail_block_with::<3>(class, defaults, state, names),
+        4 => new_tail_block_with::<4>(class, defaults, state, names),
+        5 => new_tail_block_with::<5>(class, defaults, state, names),
+        6 => new_tail_block_with::<6>(class, defaults, state, names),
+        7 => new_tail_block_with::<7>(class, defaults, state, names),
+        8 => new_tail_block_with::<8>(class, defaults, state, names),
+        9..=10 => new_tail_block_with::<10>(class, defaults, state, names),
+        11..=12 => new_tail_block_with::<12>(class, defaults, state, names),
+        13..=16 => new_tail_block_with::<16>(class, defaults, state, names),
+        _ => {
+            let o = create(class, Fill::Defaults(defaults));
+            let d = data(&o);
+            if let Ok(mut slots) = d.slots.try_borrow_mut() {
+                for (i, n) in names.into_iter().flatten() {
+                    if let Some(s) = slots.get_mut(i as usize) {
+                        *s = Value::Str(n.clone());
+                    }
+                }
+            }
+            *d.state_cell_or_init().borrow_mut() = Some(state);
+            o
+        }
+    }
+}
+
+/// [`new_tail_block`] with the state's cell written ([`oflags::TAIL_STATE`])
+/// and the slots of `names` set.
+#[inline(never)]
+fn new_tail_block_with<const N: usize>(
+    class: Rc<Class>,
+    defaults: &[Value],
+    state: Box<dyn Any>,
+    names: [Option<(u32, &ZStr)>; 2],
+) -> Obj {
+    let len = defaults.len();
+    assert!(len + TAIL_SLOTS <= N);
+    STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        let handle = s.take_handle();
+        // SAFETY: as in `new_tail_block`; a slot of `names` is one of the
+        // `len` just initialized (checked), whose default is dropped as the
+        // string takes its place; the cell is written in the room after the
+        // slots (`ObjectData::tail_cell`) before `TAIL_STATE` says so.
+        let o = unsafe {
+            Obj::new_in_family_with::<TailBlock<N>, ObjectData>(|p| {
+                let block = p.as_ptr();
+                let inline = ptr::addr_of_mut!((*block).inline).cast::<Value>();
+                ptr::copy_nonoverlapping(defaults.as_ptr(), inline, len);
+                for (k, v) in defaults.iter().enumerate() {
+                    if !owns_nothing(v) {
+                        inline.add(k).write(v.clone());
+                    }
+                }
+                for (i, n) in names.into_iter().flatten() {
+                    if (i as usize) < len {
+                        drop(inline.add(i as usize).replace(Value::Str(n.clone())));
+                    }
+                }
+                inline
+                    .add(len)
+                    .cast::<StateCell>()
+                    .write(RefCell::new(Some(state)));
+                ptr::addr_of_mut!((*block).data).write(ObjectData {
+                    handle: Cell::new(handle),
+                    flags: Cell::new(oflags::TAIL_ROOM | oflags::TAIL_STATE),
+                    class,
+                    slots: Slots::new(NonNull::new_unchecked(inline), len),
+                    dynamic: RefCell::new(None),
+                });
+            })
+        };
+        s.put(handle, &o);
+        o
+    })
+}
+
 /// Fast path of [`new_defaults`] when every default property is non-refcounted
 /// (`null`, `int`, `float`, `bool`, `undef`, interned/inline string): a single
 /// bitwise copy of `N` slots with no per-slot loop.
