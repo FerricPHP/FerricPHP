@@ -1906,7 +1906,22 @@ unsafe fn zend_add_array_unpack_handler<const T1: u8>(
                         _ => e.deref(),
                     };
                     let key = match k.kind() {
-                        php_runtime::KeyRef::Int(_) => None,
+                        // An element of a list (or under an integer key)
+                        // is appended: at once, as `unpack_add` would.
+                        php_runtime::KeyRef::Int(_) => {
+                            let Some(t) = (*array).as_array_mut() else {
+                                unreachable!("ZEND_INIT_ARRAY made it an array");
+                            };
+                            if let Err(e) = t.try_push(e) {
+                                drop(e);
+                                r = Err(vm.throw_error(
+                                    "Error",
+                                    "Cannot add element to the array as the next element is already occupied",
+                                ));
+                                break;
+                            }
+                            continue;
+                        }
                         php_runtime::KeyRef::Str(_) => Some(k.to_value()),
                     };
                     r = unpack_add(vm, &mut *array, key, e);
@@ -7695,6 +7710,44 @@ unsafe fn zend_assign_static_prop_handler<const T3: u8, const OP: bool>(
                 }
             }
         }
+        // `ZEND_ASSIGN_STATIC_PROP_OP` of the cached cell (its slot is the
+        // `OP_DATA`'s `extended_value`), untyped: `+=`, `-=`, `*=` of two
+        // longs without overflow in place (`fast_long_add_function` & co.,
+        // as `zend_binary_op` gets to at once); anything else the general
+        // path.
+        if OP && (*opline).op1_type == IS_CONST {
+            let tag = static_prop_tag(ex, opline);
+            let data = opline.add(1);
+            let cache = (*ex)
+                .run_time_cache
+                .cast::<u8>()
+                .add((*data).extended_value as usize)
+                .cast::<usize>();
+            let vp = operand::<T3>(ex, data, (*data).op1);
+            if tag != 0 && *cache == tag && *cache.add(2) == 1 && (*vp).ty() == ty::LONG {
+                let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if b.ty() == ty::LONG {
+                        let (x, y) = (b.as_int().unwrap_or(0), (*vp).as_int().unwrap_or(0));
+                        #[allow(clippy::cast_possible_truncation)] // an opcode
+                        let n = match (*opline).extended_value as u8 {
+                            op::ADD => x.checked_add(y),
+                            op::SUB => x.checked_sub(y),
+                            op::MUL => x.checked_mul(y),
+                            _ => None,
+                        };
+                        if let Some(n) = n {
+                            *b = Value::Int(n);
+                            drop(b);
+                            if (*opline).result_type != IS_UNUSED {
+                                ptr::write(ex_var(ex, (*opline).result), Value::Int(n));
+                            }
+                            return Ok(Flow::Next(opline.add(2)));
+                        }
+                    }
+                }
+            }
+        }
         zend_assign_static_prop_slow::<T3, OP>(vm, ex, opline)
     }
 }
@@ -7713,14 +7766,27 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
         // `ZEND_ASSIGN_STATIC_PROP` of the cell cached for the request, untyped
         // and with no set visibility (`cache_slot + 2`): the value stored
         // (`zend_assign_to_variable`) unless it holds a reference.
-        let tag = if OP { 0 } else { static_prop_tag(ex, opline) };
+        // (`ZEND_ASSIGN_STATIC_PROP_OP` has the operation in its
+        // `extended_value` and the cache slot in the `OP_DATA`'s; its cell
+        // is cached here for the handler's fast path, the write itself
+        // made in full.)
+        let tag = static_prop_tag(ex, opline);
         let cacheable = tag != 0;
         let cache = (*ex)
             .run_time_cache
             .cast::<u8>()
-            .add((*opline).extended_value as usize)
+            .add(if OP {
+                (*data).extended_value
+            } else {
+                (*opline).extended_value
+            } as usize)
             .cast::<usize>();
-        if cacheable && *cache == tag && *cache.add(2) == 1 && !(T3 == IS_CV && (*vp).is_undef()) {
+        if !OP
+            && cacheable
+            && *cache == tag
+            && *cache.add(2) == 1
+            && !(T3 == IS_CV && (*vp).is_undef())
+        {
             let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
             if let Ok(mut b) = cell.try_borrow_mut() {
                 if !b.is_reference() {
@@ -7753,7 +7819,12 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
         // (`cache_slot + 2` is 2): the value verified against the type
         // and stored (`zend_assign_to_typed_prop`), the property not
         // looked up again.
-        if cacheable && *cache == tag && *cache.add(2) == 2 && !(T3 == IS_CV && (*vp).is_undef()) {
+        if !OP
+            && cacheable
+            && *cache == tag
+            && *cache.add(2) == 2
+            && !(T3 == IS_CV && (*vp).is_undef())
+        {
             let cell = *cache.add(1) as *const std::cell::RefCell<Value>;
             // SAFETY: the slot holds `Rc::as_ptr` of the property's cell,
             // stored below under this request's tag; the class keeps the
