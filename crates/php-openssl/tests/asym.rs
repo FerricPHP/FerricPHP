@@ -240,4 +240,26 @@ fn seal_open() {
         warnings(&mut o),
         ["Not a public key (1th member of pubkeys)"]
     );
+    // EVP_CIPHER_CTX_rand_key: triple-DES keys have odd parity, as
+    // /usr/bin/php8.5's do; NULL, with no key, fails with no error.
+    let s = o
+        .seal(b"data", std::slice::from_ref(&pk), b"des-ede3-cbc", true)
+        .unwrap()
+        .unwrap();
+    let out = s.outputs.unwrap();
+    assert_eq!(out.iv.as_ref().map(Vec::len), Some(8));
+    let key = o
+        .private_decrypt(&out.encrypted_keys[0], &sk, 1, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(key.len(), 24);
+    assert!(key.iter().all(|b| b.count_ones() % 2 == 1), "{key:?}");
+    while o.error_string().is_some() {}
+    assert_eq!(
+        o.seal(b"data", std::slice::from_ref(&pk), b"null", false)
+            .unwrap(),
+        None
+    );
+    assert_eq!(o.error_string(), None);
+    assert!(warnings(&mut o).is_empty());
 }

@@ -48,11 +48,13 @@ macro_rules! opaque {
     };
 }
 
+#[cfg(test)]
+opaque!(EVP_CIPHER_CTX);
+
 opaque!(
     BIO,
     BIO_METHOD,
     EVP_CIPHER,
-    EVP_CIPHER_CTX,
     EVP_MD,
     EVP_MD_CTX,
     EVP_PKEY,
@@ -243,8 +245,11 @@ extern "C" {
         f: unsafe extern "C" fn(*const c_char, *mut c_void),
         arg: *mut c_void,
     ) -> c_int;
+    #[cfg(test)]
     fn EVP_CIPHER_CTX_new() -> *mut EVP_CIPHER_CTX;
+    #[cfg(test)]
     fn EVP_CIPHER_CTX_free(c: *mut EVP_CIPHER_CTX);
+    #[cfg(test)]
     fn EVP_CIPHER_CTX_reset(c: *mut EVP_CIPHER_CTX) -> c_int;
     #[cfg(test)]
     fn EVP_CIPHER_CTX_ctrl(c: *mut EVP_CIPHER_CTX, t: c_int, arg: c_int, p: *mut c_void) -> c_int;
@@ -261,6 +266,7 @@ extern "C" {
         iv: *const c_uchar,
         enc: c_int,
     ) -> c_int;
+    #[cfg(test)]
     fn EVP_CipherUpdate(
         c: *mut EVP_CIPHER_CTX,
         out: *mut c_uchar,
@@ -272,31 +278,13 @@ extern "C" {
     fn EVP_EncryptFinal_ex(c: *mut EVP_CIPHER_CTX, out: *mut c_uchar, outl: *mut c_int) -> c_int;
     #[cfg(test)]
     fn EVP_DecryptFinal_ex(c: *mut EVP_CIPHER_CTX, out: *mut c_uchar, outl: *mut c_int) -> c_int;
+    #[cfg(test)]
     fn EVP_EncryptInit(
         c: *mut EVP_CIPHER_CTX,
         t: *const EVP_CIPHER,
         key: *const c_uchar,
         iv: *const c_uchar,
     ) -> c_int;
-    fn EVP_SealInit(
-        c: *mut EVP_CIPHER_CTX,
-        t: *const EVP_CIPHER,
-        ek: *mut *mut c_uchar,
-        ekl: *mut c_int,
-        iv: *mut c_uchar,
-        pubk: *mut *mut EVP_PKEY,
-        npubk: c_int,
-    ) -> c_int;
-    fn EVP_SealFinal(c: *mut EVP_CIPHER_CTX, out: *mut c_uchar, outl: *mut c_int) -> c_int;
-    fn EVP_OpenInit(
-        c: *mut EVP_CIPHER_CTX,
-        t: *const EVP_CIPHER,
-        ek: *const c_uchar,
-        ekl: c_int,
-        iv: *const c_uchar,
-        priv_: *mut EVP_PKEY,
-    ) -> c_int;
-    fn EVP_OpenFinal(c: *mut EVP_CIPHER_CTX, out: *mut c_uchar, outl: *mut c_int) -> c_int;
 
     // digests
     fn EVP_MD_fetch(
@@ -725,13 +713,16 @@ impl Cipher {
     }
 }
 
+#[cfg(test)]
 handle!(
-    /// `EVP_CIPHER_CTX`.
+    /// `EVP_CIPHER_CTX`: test-only, the oracle the Rust ciphers are
+    /// checked against.
     CipherCtx,
     EVP_CIPHER_CTX,
     EVP_CIPHER_CTX_free
 );
 
+#[cfg(test)]
 impl CipherCtx {
     /// `EVP_CIPHER_CTX_new`.
     pub fn new() -> Option<Self> {
@@ -907,112 +898,44 @@ impl CipherCtx {
     }
 }
 
-/// Result of [`seal`].
-#[derive(Debug)]
-pub struct Sealed {
-    /// Ciphertext.
-    pub data: Vec<u8>,
-    /// One encrypted key per public key.
-    pub keys: Vec<Vec<u8>>,
-    /// Generated IV (`EVP_MAX_IV_LENGTH` bytes; truncate to the cipher's).
-    pub iv: Vec<u8>,
-}
-
-/// `EVP_SealInit` + `EVP_SealUpdate` + `EVP_SealFinal` exactly as
-/// `openssl_seal` drives them.
-pub fn seal(ctx: &CipherCtx, cipher: &Cipher, keys: &[Pkey], data: &[u8]) -> Option<Sealed> {
-    let mut eks: Vec<Vec<u8>> = keys
-        .iter()
-        .map(|k| vec![0u8; k.size().max(0) as usize + 1])
-        .collect();
-    let mut ek_ptrs: Vec<*mut c_uchar> = eks.iter_mut().map(std::vec::Vec::as_mut_ptr).collect();
-    let mut ekl: Vec<c_int> = vec![0; keys.len()];
-    let mut pk_ptrs: Vec<*mut EVP_PKEY> = keys.iter().map(Pkey::as_ptr).collect();
-    let mut iv = vec![0u8; 17];
-    let mut out = vec![0u8; data.len() + cipher.block_size().max(0) as usize + 64];
-    let (mut l1, mut l2): (c_int, c_int) = (0, 0);
-    // SAFETY: every buffer is sized as PHP sizes it (EVP_PKEY_size per
-    // key, EVP_MAX_IV_LENGTH IV, input + block size output).
-    unsafe {
-        if EVP_SealInit(
-            ctx.as_ptr(),
-            cipher.as_ptr(),
-            ek_ptrs.as_mut_ptr(),
-            ekl.as_mut_ptr(),
-            iv.as_mut_ptr(),
-            pk_ptrs.as_mut_ptr(),
-            c_len(keys.len()),
-        ) <= 0
-        {
-            return None;
-        }
-        if EVP_CipherUpdate(
+/// `EVP_PKEY_CTX_new_from_pkey` + `EVP_PKEY_encrypt_init` +
+/// `EVP_PKEY_encrypt` as `EVP_SealInit` runs them for one public key:
+/// `key` encrypted under `pkey`, or `None` with libcrypto's errors queued.
+pub fn seal_key(pkey: &Pkey, key: &[u8]) -> Option<Vec<u8>> {
+    let ctx = PkeyCtx::from_pkey(pkey)?;
+    if !ctx.op_init(PkeyOp::Encrypt) {
+        return None;
+    }
+    let mut out = vec![0u8; usize::try_from(pkey.size()).unwrap_or(0) + 1];
+    // EVP_SealInit passes the key's length as the output size.
+    let mut n = key.len();
+    // SAFETY: `out` has the EVP_PKEY_size + 1 bytes PHP allocates for
+    // each encrypted key.
+    let r = unsafe {
+        EVP_PKEY_encrypt(
             ctx.as_ptr(),
             out.as_mut_ptr(),
-            &raw mut l1,
-            data.as_ptr(),
-            c_len(data.len()),
-        ) != 1
-        {
-            return None;
-        }
-        if EVP_SealFinal(ctx.as_ptr(), out.as_mut_ptr().add(l1 as usize), &raw mut l2) != 1 {
-            return None;
-        }
-    }
-    out.truncate((l1 + l2) as usize);
-    for (ek, len) in eks.iter_mut().zip(&ekl) {
-        ek.truncate(usize::try_from(*len).unwrap_or(0));
-    }
-    iv.truncate(16);
-    Some(Sealed {
-        data: out,
-        keys: eks,
-        iv,
+            &raw mut n,
+            key.as_ptr(),
+            key.len(),
+        )
+    };
+    (r > 0).then(|| {
+        out.truncate(n);
+        out
     })
 }
 
-/// `EVP_OpenInit` + `EVP_OpenUpdate` + `EVP_OpenFinal`; `None` on failure.
-pub fn open(
-    ctx: &CipherCtx,
-    cipher: &Cipher,
-    ekey: &[u8],
-    iv: Option<&[u8]>,
-    pkey: &Pkey,
-    data: &[u8],
-) -> Option<Vec<u8>> {
-    let mut out = vec![0u8; data.len() + 64];
-    let (mut l1, mut l2): (c_int, c_int) = (0, 0);
-    // SAFETY: IV (when given) has the cipher's IV length (checked by the
-    // caller); output sized input + slack as decryption never expands.
-    unsafe {
-        if EVP_OpenInit(
-            ctx.as_ptr(),
-            cipher.as_ptr(),
-            ekey.as_ptr(),
-            c_len(ekey.len()),
-            iv.map_or(ptr::null(), <[u8]>::as_ptr),
-            pkey.as_ptr(),
-        ) == 0
-        {
-            return None;
-        }
-        if EVP_CipherUpdate(
-            ctx.as_ptr(),
-            out.as_mut_ptr(),
-            &raw mut l1,
-            data.as_ptr(),
-            c_len(data.len()),
-        ) != 1
-        {
-            return None;
-        }
-        if EVP_OpenFinal(ctx.as_ptr(), out.as_mut_ptr().add(l1 as usize), &raw mut l2) == 0 {
-            return None;
-        }
+/// `EVP_PKEY_CTX_new` + `EVP_PKEY_decrypt_init` + `EVP_PKEY_decrypt` as
+/// `EVP_OpenInit` runs them: the key `ek` holds, or `None` with
+/// libcrypto's errors queued.
+pub fn open_key(pkey: &Pkey, ek: &[u8]) -> Option<Vec<u8>> {
+    let ctx = PkeyCtx::new(pkey)?;
+    if !ctx.op_init(PkeyOp::Decrypt) {
+        return None;
     }
-    out.truncate((l1 + l2) as usize);
-    Some(out)
+    let n = ctx.op_size(PkeyOp::Decrypt, ek)?;
+    ctx.op_run(PkeyOp::Decrypt, ek, n)
 }
 
 #[cfg(test)]

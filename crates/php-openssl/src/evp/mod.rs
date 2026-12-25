@@ -150,6 +150,7 @@ mod reason {
     pub const PROV_FAILED_TO_GET_PARAMETER: u32 = 103;
     pub const PROV_FAILED_TO_SET_PARAMETER: u32 = 104;
     pub const PROV_INVALID_KEY_LENGTH: u32 = 105;
+    pub const PROV_FAILED_TO_GENERATE_KEY: u32 = 121;
     pub const PROV_WRONG_FINAL_BLOCK_LENGTH: u32 = 107;
     pub const PROV_INVALID_IV_LENGTH: u32 = 109;
     pub const PROV_INVALID_TAG: u32 = 110;
@@ -1534,6 +1535,37 @@ impl CipherCtx {
     /// `EVP_CIPHER_CTX_new`.
     pub fn new() -> Self {
         CipherCtx::default()
+    }
+
+    /// `EVP_CIPHER_CTX_rand_key`: random bytes of the key length. The
+    /// triple-DES ciphers (`EVP_CIPH_RAND_KEY`) answer through their
+    /// provider, `tdes_generatekey` giving each DES key odd parity; a
+    /// cipher with no key fails silently.
+    pub fn rand_key(&self) -> Option<Vec<u8>> {
+        let p = self.cipher?;
+        let des = matches!(
+            p.alg,
+            Alg::Block(BlockAlg::Tdes2 | BlockAlg::Tdes3, _) | Alg::Tdes3Wrap
+        );
+        let kl = self.algctx.as_ref().map_or(0, ProvCtx::keylen);
+        if kl == 0 {
+            return None;
+        }
+        let mut key = vec![0u8; kl];
+        if getrandom::fill(&mut key).is_err() {
+            if des {
+                prov_err(reason::PROV_FAILED_TO_GENERATE_KEY);
+            }
+            return None;
+        }
+        if des {
+            // DES_set_odd_parity on each of the (up to three) DES keys.
+            for b in key.iter_mut().take(24) {
+                let v = *b & 0xfe;
+                *b = if v.count_ones() % 2 == 0 { v | 1 } else { v };
+            }
+        }
+        Some(key)
     }
 
     /// `EVP_CipherInit_ex(ctx, cipher, NULL, key, iv, enc)`. The key and IV

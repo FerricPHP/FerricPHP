@@ -11,7 +11,8 @@ use crate::constants::{
     OPENSSL_RSA_PSS_SALTLEN_AUTO,
 };
 use crate::error::{PhpResult, Throw};
-use crate::ffi::{self, pkey_id, CipherCtx, Md, Pkey, PkeyCtx, PkeyCtxRef, PkeyOp, VerifyInit};
+use crate::evp;
+use crate::ffi::{self, pkey_id, Md, Pkey, PkeyCtx, PkeyCtxRef, PkeyOp, VerifyInit};
 use crate::OpenSsl;
 
 /// A `string|int $algorithm` argument.
@@ -323,7 +324,7 @@ impl OpenSsl {
         if public_keys.is_empty() {
             return Err(Throw::ArgumentMustNotBeEmpty { arg: 4 });
         }
-        let Some(cipher) = ffi::cipher_by_name(cipher_algo) else {
+        let Some(cipher) = evp::Cipher::by_name(cipher_algo) else {
             self.warn("Unknown cipher algorithm");
             return Ok(None);
         };
@@ -342,20 +343,25 @@ impl OpenSsl {
             };
             keys.push(pk);
         }
-        let Some(ctx) = CipherCtx::new().filter(|c| c.encrypt_init_cipher(&cipher)) else {
+        // EVP_EncryptInit(ctx, cipher, NULL, NULL), then a reset context.
+        if !evp::CipherCtx::new().init(Some(cipher), None, None, true) {
+            self.store_errors();
+            return Ok(None);
+        }
+        let Some(SealParts {
+            data,
+            encrypted_keys,
+            iv,
+        }) = seal_with(cipher, &keys, data)
+        else {
             self.store_errors();
             return Ok(None);
         };
-        ctx.reset();
-        let Some(s) = ffi::seal(&ctx, &cipher, &keys, data) else {
-            self.store_errors();
-            return Ok(None);
-        };
-        let length = i64::try_from(s.data.len()).unwrap_or(i64::MAX);
-        let outputs = (!s.data.is_empty()).then(|| SealOutputs {
-            sealed_data: s.data,
-            encrypted_keys: s.keys,
-            iv: iv_passed.then(|| s.iv[..iv_len.min(s.iv.len())].to_vec()),
+        let length = i64::try_from(data.len()).unwrap_or(i64::MAX);
+        let outputs = (!data.is_empty()).then(|| SealOutputs {
+            sealed_data: data,
+            encrypted_keys,
+            iv: iv_passed.then_some(iv),
         });
         Ok(Some(Sealed { length, outputs }))
     }
@@ -373,7 +379,7 @@ impl OpenSsl {
             self.warn("Unable to coerce parameter 4 into a private key");
             return Ok(None);
         };
-        let Some(cipher) = ffi::cipher_by_name(cipher_algo) else {
+        let Some(cipher) = evp::Cipher::by_name(cipher_algo) else {
             self.warn("Unknown cipher algorithm");
             return Ok(None);
         };
@@ -393,8 +399,7 @@ impl OpenSsl {
         } else {
             None
         };
-        let out = CipherCtx::new()
-            .and_then(|ctx| ffi::open(&ctx, &cipher, encrypted_key, iv_buf, &pkey, data));
+        let out = open_with(cipher, encrypted_key, iv_buf, &pkey, data);
         match out {
             Some(o) if !o.is_empty() => Ok(Some(o)),
             _ => {
@@ -403,4 +408,68 @@ impl OpenSsl {
             }
         }
     }
+}
+
+/// What [`seal_with`] produces.
+struct SealParts {
+    data: Vec<u8>,
+    encrypted_keys: Vec<Vec<u8>>,
+    iv: Vec<u8>,
+}
+
+/// `EVP_SealInit` + `EVP_SealUpdate` + `EVP_SealFinal` as `openssl_seal`
+/// drives them: the Rust cipher under a random key and IV, the key
+/// encrypted under each public key by libcrypto.
+fn seal_with(cipher: evp::Cipher, keys: &[Pkey], data: &[u8]) -> Option<SealParts> {
+    let mut ctx = evp::CipherCtx::new();
+    if !ctx.init(Some(cipher), None, None, true) {
+        return None;
+    }
+    let key = ctx.rand_key()?;
+    // RAND_priv_bytes for the IV.
+    let mut iv = vec![0u8; usize::try_from(cipher.iv_length()).unwrap_or(0)];
+    getrandom::fill(&mut iv).ok()?;
+    if !ctx.init(None, Some(&key), Some(&iv), true) {
+        return None;
+    }
+    let eks = keys
+        .iter()
+        .map(|k| ffi::seal_key(k, &key))
+        .collect::<Option<Vec<_>>>()?;
+    let mut out = ctx.update(data)?;
+    // EVP_SealFinal re-initialises the context once finished.
+    if !ctx.finalize(true, &mut out) || !ctx.init(None, None, None, true) {
+        return None;
+    }
+    Some(SealParts {
+        data: out,
+        encrypted_keys: eks,
+        iv,
+    })
+}
+
+/// `EVP_OpenInit` + `EVP_OpenUpdate` + `EVP_OpenFinal` as `openssl_open`
+/// drives them: libcrypto decrypts the key, the Rust cipher the data.
+fn open_with(
+    cipher: evp::Cipher,
+    ek: &[u8],
+    iv: Option<&[u8]>,
+    pkey: &Pkey,
+    data: &[u8],
+) -> Option<Vec<u8>> {
+    let mut ctx = evp::CipherCtx::new();
+    if !ctx.init(Some(cipher), None, None, false) {
+        return None;
+    }
+    let key = ffi::open_key(pkey, ek)?;
+    if !ctx.set_key_length(i32::try_from(key.len()).ok()?) || !ctx.init(None, Some(&key), iv, false)
+    {
+        return None;
+    }
+    let mut out = ctx.update(data)?;
+    // EVP_OpenFinal re-initialises the context once finished.
+    if !ctx.finalize(false, &mut out) || !ctx.init(None, None, None, false) {
+        return None;
+    }
+    Some(out)
 }
