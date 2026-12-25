@@ -47,6 +47,7 @@ mod php_cli_tests {
     mod cli_options;
     mod closure_constructor;
     mod closure_static_variables;
+    mod collator_composite_locale;
     mod concat_empty_literal;
     mod concat_peak_memory;
     mod constant_expression_evaluation;

@@ -155,10 +155,13 @@ liblzma has no row: only libxml2 and libxslt load it.
     directory") on a host where it connects under C. The WordPress step ended there
     before its first test and passed; the job now sets both sockets, as upstream's install
     action does, so that suite runs for the first time in the next nightly.
-  - Laravel, 13 of 16,853: `usort()` refusing the callback of `Collection::sortBy()` with
-    several keys (2), cached routes not found (3), `config:cache` not failing on a value
-    that cannot be serialized (3), `FileFailedJobProviderTest` counting and flushing (4),
-    `ProviderMakeCommandTest` (1).
+  - Laravel, 13 of 16,853: cached routes not found (3), `config:cache` not failing on a
+    value that cannot be serialized (3), `FileFailedJobProviderTest` counting and flushing
+    (4), `ProviderMakeCommandTest` (1). Not ours: `testSortByMany` (2) sorts with
+    `usort($e, [collator_create(setlocale(LC_ALL, 0)), 'compare'])` on PHP 8.6 and later
+    only; the starting locale's name is 166 bytes (`LC_CTYPE` alone is C.UTF-8), longer
+    than intl takes, so master's `collator_create()` gives null as ours does
+    (`collator_composite_locale.rs`), and 8.5 takes the other branch.
   - ReactPHP async, 2: `AwaitTest::testAwaitShouldNotCreateAnyGarbageReferences...` counts
     8 collected cycles where it expects 0.
   - Symfony, about 96: FrameworkBundle's secrets vault
