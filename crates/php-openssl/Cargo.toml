@@ -19,6 +19,7 @@ camellia = "0.1"
 sm4 = "0.5"
 des = "0.8"
 ghash = "0.5"
+poly1305 = "0.8"
 
 [lints]
 workspace = true

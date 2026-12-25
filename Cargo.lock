@@ -2341,6 +2341,7 @@ dependencies = [
  "openssl-sys",
  "php-runtime",
  "php-support",
+ "poly1305",
  "sm4",
 ]
 
@@ -2747,6 +2748,17 @@ dependencies = [
  "pin-project-lite",
  "rustix",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "poly1305"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8159bd90725d2df49889a078b54f4f79e87f1f8a8444194cdca81d38f5393abf"
+dependencies = [
+ "cpufeatures 0.2.17",
+ "opaque-debug",
+ "universal-hash",
 ]
 
 [[package]]

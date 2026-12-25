@@ -1188,7 +1188,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 12,
         block_size: 1,
         names: &["aes-256-ccm", "2.16.840.1.101.3.4.1.47", "id-aes256-CCM"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Block(BlockAlg::Aes256, Mode::Ccm),
     },
     Provided {
         name: "AES-128-OFB",
@@ -1351,7 +1351,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 12,
         block_size: 1,
         names: &["ARIA-256-CCM", "1.2.410.200046.1.1.39"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Block(BlockAlg::Aria256, Mode::Ccm),
     },
     Provided {
         name: "AES-128-XTS",
@@ -1466,7 +1466,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 12,
         block_size: 1,
         names: &["id-aes192-CCM", "2.16.840.1.101.3.4.1.27", "aes-192-ccm"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Block(BlockAlg::Aes192, Mode::Ccm),
     },
     Provided {
         name: "ARIA-192-ECB",
@@ -1516,7 +1516,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 12,
         block_size: 1,
         names: &["id-aes128-CCM", "aes-128-ccm", "2.16.840.1.101.3.4.1.7"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Block(BlockAlg::Aes128, Mode::Ccm),
     },
     Provided {
         name: "AES-192-GCM",
@@ -1799,7 +1799,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 12,
         block_size: 1,
         names: &["ARIA-192-CCM", "1.2.410.200046.1.1.38"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Block(BlockAlg::Aria192, Mode::Ccm),
     },
     Provided {
         name: "ARIA-256-OFB",
@@ -1899,7 +1899,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 12,
         block_size: 1,
         names: &["1.2.410.200046.1.1.37", "ARIA-128-CCM"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Block(BlockAlg::Aria128, Mode::Ccm),
     },
     Provided {
         name: "AES-256-XTS",
@@ -2454,7 +2454,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 1,
         names: &["ChaCha20"],
-        alg: Alg::Libcrypto,
+        alg: Alg::ChaCha20,
     },
     Provided {
         name: "ChaCha20-Poly1305",
@@ -2464,6 +2464,6 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 12,
         block_size: 1,
         names: &["ChaCha20-Poly1305"],
-        alg: Alg::Libcrypto,
+        alg: Alg::ChaCha20Poly1305,
     },
 ];

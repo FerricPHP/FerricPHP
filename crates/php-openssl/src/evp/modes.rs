@@ -1,5 +1,5 @@
 // Derived from OpenSSL 3.0.13 crypto/modes/cbc128.c, cfb128.c, ofb128.c,
-// ctr128.c and gcm128.c, and crypto/des/cfb_enc.c.
+// ctr128.c, gcm128.c and ccm128.c, crypto/des/cfb_enc.c and crypto/chacha/chacha_enc.c.
 //   Copyright 1995-2021 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -189,7 +189,7 @@ pub(super) fn stream_mode(c: &BlockCipher, mode: Mode, enc: bool, iv: &mut [u8],
                 increment_be(iv);
             }
         }
-        Mode::Ecb | Mode::Cbc | Mode::Gcm => {}
+        Mode::Ecb | Mode::Cbc | Mode::Gcm | Mode::Ccm => {}
     }
 }
 
@@ -331,4 +331,326 @@ impl Gcm {
 fn inc32(ctr: &mut [u8; 16]) {
     let n = u32::from_be_bytes([ctr[12], ctr[13], ctr[14], ctr[15]]).wrapping_add(1);
     ctr[12..].copy_from_slice(&n.to_be_bytes());
+}
+
+/// `CCM128_CONTEXT`: `nonce` holds the flags, nonce and length (then the
+/// counter), `cmac` the running CBC-MAC.
+#[derive(Debug)]
+pub(super) struct Ccm {
+    nonce: [u8; 16],
+    cmac: [u8; 16],
+    cipher: BlockCipher,
+}
+
+impl Ccm {
+    /// `CRYPTO_ccm128_init(ctx, M, L, key, block)`.
+    pub(super) fn new(m: usize, l: usize, cipher: &BlockCipher) -> Ccm {
+        let mut nonce = [0u8; 16];
+        // ((L - 1) & 7) | (((M - 2) / 2) & 7) << 3
+        nonce[0] = (u8::try_from(l.wrapping_sub(1) & 7).unwrap_or(0))
+            | (u8::try_from((m.wrapping_sub(2) / 2) & 7).unwrap_or(0) << 3);
+        Ccm {
+            nonce,
+            cmac: [0; 16],
+            cipher: cipher.clone(),
+        }
+    }
+
+    /// `CRYPTO_ccm128_setiv`: `false` when the nonce is too short.
+    pub(super) fn setiv(&mut self, nonce: &[u8], mlen: usize) -> bool {
+        let l = usize::from(self.nonce[0] & 7);
+        if nonce.len() < 14 - l {
+            return false;
+        }
+        let m = mlen as u64;
+        if l >= 3 {
+            self.nonce[8..12].copy_from_slice(&m.to_be_bytes()[..4]);
+        } else {
+            self.nonce[8..12].fill(0);
+        }
+        self.nonce[12..16].copy_from_slice(&m.to_be_bytes()[4..]);
+        self.nonce[0] &= !0x40;
+        self.nonce[1..15 - l].copy_from_slice(&nonce[..14 - l]);
+        true
+    }
+
+    /// `CRYPTO_ccm128_aad`.
+    pub(super) fn aad(&mut self, aad: &[u8]) {
+        if aad.is_empty() {
+            return;
+        }
+        self.nonce[0] |= 0x40;
+        self.cmac = self.nonce;
+        self.cipher.encrypt(&mut self.cmac);
+        let alen = aad.len() as u64;
+        let mut i = if alen < 0x10000 - 0x100 {
+            let b = alen.to_be_bytes();
+            self.cmac[0] ^= b[6];
+            self.cmac[1] ^= b[7];
+            2
+        } else if alen >= 1 << 32 {
+            self.cmac[0] ^= 0xff;
+            self.cmac[1] ^= 0xff;
+            for (k, b) in alen.to_be_bytes().iter().enumerate() {
+                self.cmac[2 + k] ^= b;
+            }
+            10
+        } else {
+            self.cmac[0] ^= 0xff;
+            self.cmac[1] ^= 0xfe;
+            for (k, b) in alen.to_be_bytes()[4..].iter().enumerate() {
+                self.cmac[2 + k] ^= b;
+            }
+            6
+        };
+        let mut rest = aad;
+        loop {
+            while i < 16 && !rest.is_empty() {
+                self.cmac[i] ^= rest[0];
+                rest = &rest[1..];
+                i += 1;
+            }
+            self.cipher.encrypt(&mut self.cmac);
+            i = 0;
+            if rest.is_empty() {
+                break;
+            }
+        }
+    }
+
+    /// The length check and counter setup shared by encrypt and decrypt;
+    /// `None` on a length mismatch.
+    fn start(&mut self, len: usize) -> Option<(u8, usize)> {
+        let flags0 = self.nonce[0];
+        if flags0 & 0x40 == 0 {
+            self.cmac = self.nonce;
+            self.cipher.encrypt(&mut self.cmac);
+        }
+        let l = usize::from(flags0 & 7);
+        self.nonce[0] = flags0 & 7;
+        let mut n: u64 = 0;
+        for b in &mut self.nonce[15 - l..15] {
+            n |= u64::from(*b);
+            *b = 0;
+            n <<= 8;
+        }
+        n |= u64::from(self.nonce[15]);
+        self.nonce[15] = 1;
+        (n == len as u64).then_some((flags0, l))
+    }
+
+    fn finish(&mut self, flags0: u8, l: usize) {
+        for b in &mut self.nonce[15 - l..] {
+            *b = 0;
+        }
+        let mut s = self.nonce;
+        self.cipher.encrypt(&mut s);
+        self.cmac
+            .iter_mut()
+            .zip(s.iter())
+            .for_each(|(c, k)| *c ^= k);
+        self.nonce[0] = flags0;
+    }
+
+    /// `CRYPTO_ccm128_encrypt` / `_decrypt` in place: `false` when `data`
+    /// is not the length given to `setiv`.
+    pub(super) fn crypt(&mut self, enc: bool, data: &mut [u8]) -> bool {
+        let Some((flags0, l)) = self.start(data.len()) else {
+            return false;
+        };
+        for chunk in data.chunks_mut(16) {
+            if enc {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .for_each(|(i, b)| self.cmac[i] ^= b);
+                self.cipher.encrypt(&mut self.cmac);
+            }
+            let mut s = self.nonce;
+            self.cipher.encrypt(&mut s);
+            if chunk.len() == 16 {
+                ctr64_inc(&mut self.nonce);
+            }
+            chunk.iter_mut().zip(s.iter()).for_each(|(b, k)| *b ^= k);
+            if !enc {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .for_each(|(i, b)| self.cmac[i] ^= b);
+                self.cipher.encrypt(&mut self.cmac);
+            }
+        }
+        self.finish(flags0, l);
+        true
+    }
+
+    /// `CRYPTO_ccm128_tag`: the tag when `len` is the tag length M.
+    pub(super) fn tag(&self, len: usize) -> Option<Vec<u8>> {
+        let m = usize::from((self.nonce[0] >> 3) & 7) * 2 + 2;
+        (len == m).then(|| self.cmac[..m].to_vec())
+    }
+}
+
+/// `ctr64_inc` of `ccm128.c`: the low 8 bytes as a big-endian counter.
+fn ctr64_inc(counter: &mut [u8; 16]) {
+    for b in counter[8..].iter_mut().rev() {
+        *b = b.wrapping_add(1);
+        if *b != 0 {
+            break;
+        }
+    }
+}
+
+/// The `ChaCha20` block function of `chacha_enc.c` (`chacha20_core`) on
+/// `key` and `counter` (block counter, then the three nonce words).
+pub(super) fn chacha20_block(key: &[u32; 8], counter: &[u32; 4]) -> [u8; 64] {
+    fn qr(x: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+        x[a] = x[a].wrapping_add(x[b]);
+        x[d] = (x[d] ^ x[a]).rotate_left(16);
+        x[c] = x[c].wrapping_add(x[d]);
+        x[b] = (x[b] ^ x[c]).rotate_left(12);
+        x[a] = x[a].wrapping_add(x[b]);
+        x[d] = (x[d] ^ x[a]).rotate_left(8);
+        x[c] = x[c].wrapping_add(x[d]);
+        x[b] = (x[b] ^ x[c]).rotate_left(7);
+    }
+    const SIGMA: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
+    let mut input = [0u32; 16];
+    input[..4].copy_from_slice(&SIGMA);
+    input[4..12].copy_from_slice(key);
+    input[12..].copy_from_slice(counter);
+    let mut x = input;
+    for _ in 0..10 {
+        qr(&mut x, 0, 4, 8, 12);
+        qr(&mut x, 1, 5, 9, 13);
+        qr(&mut x, 2, 6, 10, 14);
+        qr(&mut x, 3, 7, 11, 15);
+        qr(&mut x, 0, 5, 10, 15);
+        qr(&mut x, 1, 6, 11, 12);
+        qr(&mut x, 2, 7, 8, 13);
+        qr(&mut x, 3, 4, 9, 14);
+    }
+    let mut out = [0u8; 64];
+    for i in 0..16 {
+        out[i * 4..i * 4 + 4].copy_from_slice(&x[i].wrapping_add(input[i]).to_le_bytes());
+    }
+    out
+}
+
+/// `ChaCha20` over `data` from `counter`, which moves on per block; a
+/// wrapping block counter carries into the next word, as the provider's
+/// overflow handling around `ChaCha20_ctr32` does.
+pub(super) fn chacha20_xor(key: &[u32; 8], counter: &mut [u32; 4], data: &mut [u8]) {
+    for chunk in data.chunks_mut(64) {
+        let ks = chacha20_block(key, counter);
+        chunk.iter_mut().zip(ks.iter()).for_each(|(b, k)| *b ^= k);
+        counter[0] = counter[0].wrapping_add(1);
+        if counter[0] == 0 {
+            counter[1] = counter[1].wrapping_add(1);
+        }
+    }
+}
+
+/// Little-endian words (`CHACHA_U8TOU32`).
+pub(super) fn le_words<const N: usize>(b: &[u8]) -> [u32; N] {
+    let mut w = [0u32; N];
+    for (i, c) in b.as_chunks::<4>().0.iter().take(N).enumerate() {
+        w[i] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+    }
+    w
+}
+
+/// The Poly1305 side of `chacha20_poly1305_aead_cipher`: the one-time key
+/// from block 0, the AAD and text each padded to 16 bytes, then their
+/// lengths.
+pub(super) struct Poly {
+    mac: poly1305::Poly1305,
+    pending: Vec<u8>,
+    aad_len: u64,
+    text_len: u64,
+    /// AAD came last and is not yet padded (`ctx->aad`).
+    in_aad: bool,
+    /// The `ChaCha20` counter of the text, from block 1.
+    counter: [u32; 4],
+}
+
+impl std::fmt::Debug for Poly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Poly")
+    }
+}
+
+impl Poly {
+    /// The MAC set up from the key and nonce words.
+    pub(super) fn new(key: &[u32; 8], nonce: &[u32; 3]) -> Poly {
+        use poly1305::universal_hash::KeyInit as _;
+        let mut counter = [0, nonce[0], nonce[1], nonce[2]];
+        let block0 = chacha20_block(key, &counter);
+        counter[0] = 1;
+        Poly {
+            mac: poly1305::Poly1305::new(GenericArray::from_slice(&block0[..32])),
+            pending: Vec::new(),
+            aad_len: 0,
+            text_len: 0,
+            in_aad: false,
+            counter,
+        }
+    }
+
+    fn absorb(&mut self, data: &[u8]) {
+        self.pending.extend_from_slice(data);
+        let n = self.pending.len() / 16 * 16;
+        let blocks: Vec<u8> = self.pending.drain(..n).collect();
+        for b in blocks.as_chunks::<16>().0 {
+            self.mac.update(&[*GenericArray::from_slice(b)]);
+        }
+    }
+
+    /// Zero bytes up to a whole block, after `len` bytes.
+    fn pad(&mut self, len: u64) {
+        let rem = usize::try_from(len % 16).unwrap_or(0);
+        if rem != 0 {
+            self.absorb(&[0u8; 16][..16 - rem]);
+        }
+    }
+
+    /// AAD.
+    pub(super) fn aad(&mut self, aad: &[u8]) {
+        self.absorb(aad);
+        self.aad_len += aad.len() as u64;
+        self.in_aad = true;
+    }
+
+    /// Encrypts or decrypts `data` in place, authenticating the ciphertext.
+    pub(super) fn text(&mut self, enc: bool, key: &[u32; 8], data: &mut [u8]) {
+        if self.in_aad {
+            self.pad(self.aad_len);
+            self.in_aad = false;
+        }
+        if !enc {
+            self.absorb(data);
+        }
+        chacha20_xor(key, &mut self.counter, data);
+        if enc {
+            self.absorb(data);
+        }
+        self.text_len += data.len() as u64;
+    }
+
+    /// The tag.
+    pub(super) fn finish(&mut self) -> [u8; 16] {
+        if self.in_aad {
+            self.pad(self.aad_len);
+            self.in_aad = false;
+        }
+        self.pad(self.text_len);
+        let mut lens = [0u8; 16];
+        lens[..8].copy_from_slice(&self.aad_len.to_le_bytes());
+        lens[8..].copy_from_slice(&self.text_len.to_le_bytes());
+        self.absorb(&lens);
+        let t = self.mac.clone().finalize();
+        let mut tag = [0u8; 16];
+        tag.copy_from_slice(&t);
+        tag
+    }
 }

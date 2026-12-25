@@ -1,6 +1,7 @@
 // Derived from OpenSSL 3.0.13 crypto/evp/evp_enc.c, crypto/err/err.c,
 // providers/implementations/ciphers/ciphercommon.c, ciphercommon_block.c,
-// ciphercommon_gcm.c and cipher_null.c.
+// ciphercommon_gcm.c, ciphercommon_ccm.c, cipher_chacha20.c,
+// cipher_chacha20_poly1305.c and cipher_null.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -20,7 +21,7 @@ mod names;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use modes::{BlockCipher, Gcm};
+use modes::{BlockCipher, Ccm, Gcm};
 
 /// `EVP_CIPH_*_MODE`.
 pub mod mode {
@@ -55,7 +56,7 @@ pub enum BlockAlg {
     Tdes3,
 }
 
-/// A mode of operation of the generic and GCM providers.
+/// A mode of operation of the generic, GCM and CCM providers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Ecb,
@@ -66,6 +67,7 @@ pub enum Mode {
     Ofb,
     Ctr,
     Gcm,
+    Ccm,
 }
 
 /// What implements a provided cipher.
@@ -73,6 +75,10 @@ pub enum Mode {
 pub enum Alg {
     /// A block cipher in a mode, ported here.
     Block(BlockAlg, Mode),
+    /// `ChaCha20`, ported here.
+    ChaCha20,
+    /// `ChaCha20-Poly1305`, ported here.
+    ChaCha20Poly1305,
     /// The `NULL` cipher, ported here.
     Null,
     /// Not ported: the caller uses libcrypto.
@@ -128,6 +134,9 @@ mod reason {
     pub const PROV_INVALID_IV_LENGTH: u32 = 109;
     pub const PROV_INVALID_TAG: u32 = 110;
     pub const PROV_NO_KEY_SET: u32 = 114;
+    pub const PROV_INVALID_TAG_LENGTH: u32 = 118;
+    pub const PROV_TAG_NOT_SET: u32 = 119;
+    pub const PROV_TAG_NOT_NEEDED: u32 = 120;
 }
 
 thread_local! {
@@ -355,11 +364,54 @@ struct GcmCtx {
     gcm: Option<Gcm>,
 }
 
+/// `PROV_CCM_CTX`.
+#[allow(clippy::struct_excessive_bools)] // mirrors the C struct
+#[derive(Debug)]
+struct CcmCtx {
+    alg: BlockAlg,
+    keylen: usize,
+    /// The length field's size L; the nonce is `15 - l` bytes.
+    l: usize,
+    /// The tag length M.
+    m: usize,
+    enc: bool,
+    iv: Vec<u8>,
+    iv_set: bool,
+    len_set: bool,
+    tag_set: bool,
+    tag: [u8; 16],
+    ccm: Option<Ccm>,
+}
+
+/// `PROV_CHACHA20_CTX`.
+#[derive(Debug)]
+struct ChaChaCtx {
+    enc: bool,
+    key: Option<[u32; 8]>,
+    counter: [u32; 4],
+}
+
+/// `PROV_CHACHA20_POLY1305_CTX`.
+#[derive(Debug)]
+struct ChaChaPolyCtx {
+    enc: bool,
+    key: Option<[u32; 8]>,
+    /// The nonce words, after the block counter.
+    nonce: Option<[u32; 3]>,
+    tag: [u8; 16],
+    tag_len: usize,
+    /// Poly1305 and what of the AAD and text it has seen.
+    mac: Option<modes::Poly>,
+}
+
 /// An algorithm context (`ctx->algctx`).
 #[derive(Debug)]
 enum ProvCtx {
     Generic(Box<GenericCtx>),
     Gcm(Box<GcmCtx>),
+    Ccm(Box<CcmCtx>),
+    ChaCha(Box<ChaChaCtx>),
+    ChaChaPoly(Box<ChaChaPolyCtx>),
     Null { enc: bool },
 }
 
@@ -380,6 +432,33 @@ impl ProvCtx {
                 iv_finished: false,
                 cipher: None,
                 gcm: None,
+            }))),
+            Alg::Block(alg, Mode::Ccm) => Some(ProvCtx::Ccm(Box::new(CcmCtx {
+                alg,
+                keylen: usize::from(p.key_len),
+                l: 8,
+                m: 12,
+                enc: false,
+                iv: Vec::new(),
+                iv_set: false,
+                len_set: false,
+                tag_set: false,
+                tag: [0; 16],
+                ccm: None,
+            }))),
+            Alg::ChaCha20 => Some(ProvCtx::ChaCha(Box::new(ChaChaCtx {
+                enc: false,
+                key: None,
+                counter: [0; 4],
+            }))),
+            Alg::ChaCha20Poly1305 => Some(ProvCtx::ChaChaPoly(Box::new(ChaChaPolyCtx {
+                enc: false,
+                key: None,
+                nonce: None,
+                tag: [0; 16],
+                // OPENSSL_zalloc'd: no tag length until one is set.
+                tag_len: 0,
+                mac: None,
             }))),
             Alg::Block(alg, mode) => Some(ProvCtx::Generic(Box::new(GenericCtx {
                 alg,
@@ -403,6 +482,8 @@ impl ProvCtx {
         match self {
             ProvCtx::Generic(c) => c.keylen,
             ProvCtx::Gcm(c) => c.keylen,
+            ProvCtx::Ccm(c) => c.keylen,
+            ProvCtx::ChaCha(_) | ProvCtx::ChaChaPoly(_) => 32,
             ProvCtx::Null { .. } => 0,
         }
     }
@@ -412,6 +493,9 @@ impl ProvCtx {
         match self {
             ProvCtx::Generic(c) => c.ivlen,
             ProvCtx::Gcm(c) => c.ivlen,
+            ProvCtx::Ccm(c) => 15 - c.l,
+            ProvCtx::ChaCha(_) => 16,
+            ProvCtx::ChaChaPoly(_) => 12,
             ProvCtx::Null { .. } => 0,
         }
     }
@@ -421,6 +505,9 @@ impl ProvCtx {
         match self {
             ProvCtx::Generic(c) => c.init(key, iv, enc),
             ProvCtx::Gcm(c) => c.init(key, iv, enc),
+            ProvCtx::Ccm(c) => c.init(key, iv, enc),
+            ProvCtx::ChaCha(c) => c.init(key, iv, enc),
+            ProvCtx::ChaChaPoly(c) => c.init(key, iv, enc),
             ProvCtx::Null { enc: e } => {
                 // null_einit sets enc; null_dinit leaves it.
                 if enc {
@@ -624,6 +711,181 @@ impl GcmCtx {
     }
 }
 
+impl CcmCtx {
+    /// `ccm_init`.
+    fn init(&mut self, key: Option<&[u8]>, iv: Option<&[u8]>, enc: bool) -> bool {
+        self.enc = enc;
+        if let Some(iv) = iv {
+            if iv.len() != 15 - self.l {
+                prov_err(reason::PROV_INVALID_IV_LENGTH);
+                return false;
+            }
+            self.iv = iv.to_vec();
+            self.iv_set = true;
+        }
+        if let Some(key) = key {
+            if key.len() != self.keylen {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            }
+            // ossl_ccm_generic_setkey: CRYPTO_ccm128_init with M and L now.
+            let Some(cipher) = BlockCipher::new(self.alg, key) else {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            };
+            self.ccm = Some(Ccm::new(self.m, self.l, &cipher));
+        }
+        true
+    }
+
+    /// `ccm_set_iv`.
+    fn set_iv(&mut self, mlen: usize) -> bool {
+        let Some(ccm) = self.ccm.as_mut() else {
+            return false;
+        };
+        if !ccm.setiv(&self.iv, mlen) {
+            return false;
+        }
+        self.len_set = true;
+        true
+    }
+
+    /// `ccm_cipher_internal` for the length-only call (`len`), AAD
+    /// (`out` = `None`) or data; `false` raises in `ossl_ccm_stream_update`.
+    fn cipher(&mut self, input: Option<&[u8]>, len: usize, out: Option<&mut Vec<u8>>) -> bool {
+        if self.ccm.is_none() || !self.iv_set {
+            return false;
+        }
+        match (input, out) {
+            (None, None) => self.set_iv(len),
+            (Some(aad), None) => {
+                if !self.len_set && !aad.is_empty() {
+                    return false;
+                }
+                if let Some(ccm) = self.ccm.as_mut() {
+                    ccm.aad(aad);
+                }
+                true
+            }
+            (Some(data), Some(out)) => {
+                if !self.len_set && !self.set_iv(data.len()) {
+                    return false;
+                }
+                if !self.enc && !self.tag_set {
+                    return false;
+                }
+                let mut buf = data.to_vec();
+                let (enc, m, tag) = (self.enc, self.m, self.tag);
+                let Some(ccm) = self.ccm.as_mut() else {
+                    return false;
+                };
+                if !ccm.crypt(enc, &mut buf) {
+                    return false;
+                }
+                if enc {
+                    self.tag_set = true;
+                } else {
+                    // ossl_ccm_generic_auth_decrypt
+                    if ccm.tag(m).is_none_or(|t| t[..] != tag[..m]) {
+                        return false;
+                    }
+                    self.iv_set = false;
+                    self.tag_set = false;
+                    self.len_set = false;
+                }
+                out.extend_from_slice(&buf);
+                true
+            }
+            (None, Some(_)) => true,
+        }
+    }
+}
+
+impl ChaChaCtx {
+    /// `ossl_chacha20_einit` / `dinit`.
+    fn init(&mut self, key: Option<&[u8]>, iv: Option<&[u8]>, enc: bool) -> bool {
+        self.enc = enc;
+        if let Some(iv) = iv {
+            if iv.len() != 16 {
+                prov_err(reason::PROV_INVALID_IV_LENGTH);
+                return false;
+            }
+            // chacha20_initiv
+            self.counter = modes::le_words(iv);
+        }
+        if let Some(key) = key {
+            if key.len() != 32 {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            }
+            self.key = Some(modes::le_words(key));
+        }
+        true
+    }
+}
+
+impl ChaChaPolyCtx {
+    /// `chacha20_poly1305_einit` / `dinit`.
+    fn init(&mut self, key: Option<&[u8]>, iv: Option<&[u8]>, enc: bool) -> bool {
+        self.enc = enc;
+        if let Some(iv) = iv {
+            if iv.len() != 12 {
+                prov_err(reason::PROV_INVALID_IV_LENGTH);
+                return false;
+            }
+        }
+        if let Some(key) = key {
+            if key.len() != 32 {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            }
+            // chacha20_poly1305_initkey
+            self.key = Some(modes::le_words(key));
+            self.mac = None;
+        }
+        if let Some(iv) = iv {
+            // chacha20_poly1305_initiv
+            self.nonce = Some(modes::le_words(iv));
+            self.mac = None;
+        }
+        true
+    }
+
+    /// `chacha20_poly1305_aead_cipher`: AAD (`out` = `None`), text, or
+    /// the end (`input` = `None`).
+    fn cipher(&mut self, input: Option<&[u8]>, out: Option<&mut Vec<u8>>) -> bool {
+        let (Some(key), Some(nonce)) = (self.key, self.nonce) else {
+            return false;
+        };
+        let enc = self.enc;
+        let mac = self
+            .mac
+            .get_or_insert_with(|| modes::Poly::new(&key, &nonce));
+        match (input, out) {
+            (Some(aad), None) => {
+                mac.aad(aad);
+                true
+            }
+            (Some(data), Some(out)) => {
+                let mut buf = data.to_vec();
+                mac.text(enc, &key, &mut buf);
+                out.extend_from_slice(&buf);
+                true
+            }
+            (None, _) => {
+                let tag = mac.finish();
+                self.mac = None;
+                if enc {
+                    self.tag = tag;
+                    true
+                } else {
+                    tag[..self.tag_len] == self.tag[..self.tag_len]
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // EVP_CIPHER_CTX
 // ---------------------------------------------------------------------------
@@ -729,6 +991,27 @@ impl CipherCtx {
                 }
                 1
             }
+            Some(ProvCtx::Ccm(c)) => {
+                // ossl_ccm_set_ctx_params: L = 15 - the nonce length.
+                let l = 15usize.wrapping_sub(len);
+                if !(2..=8).contains(&l) {
+                    prov_err(reason::PROV_INVALID_IV_LENGTH);
+                    return 0;
+                }
+                if c.l != l {
+                    c.l = l;
+                    c.iv_set = false;
+                }
+                1
+            }
+            Some(ProvCtx::ChaCha(_)) if len != 16 => {
+                prov_err(reason::PROV_INVALID_IV_LENGTH);
+                0
+            }
+            Some(ProvCtx::ChaChaPoly(_)) if len != 12 => {
+                prov_err(reason::PROV_INVALID_IV_LENGTH);
+                0
+            }
             // The generic and NULL contexts ignore the parameter.
             Some(_) => 1,
             None => 0,
@@ -754,6 +1037,37 @@ impl CipherCtx {
                 c.taglen = len;
                 1
             }
+            Some(ProvCtx::Ccm(c)) => {
+                if len & 1 != 0 || !(4..=16).contains(&len) {
+                    prov_err(reason::PROV_INVALID_TAG_LENGTH);
+                    return 0;
+                }
+                if let Some(t) = tag {
+                    if c.enc {
+                        prov_err(reason::PROV_TAG_NOT_NEEDED);
+                        return 0;
+                    }
+                    c.tag[..len].copy_from_slice(&t[..len]);
+                    c.tag_set = true;
+                }
+                c.m = len;
+                1
+            }
+            Some(ProvCtx::ChaChaPoly(c)) => {
+                if len == 0 || len > 16 {
+                    prov_err(reason::PROV_INVALID_TAG_LENGTH);
+                    return 0;
+                }
+                if let Some(t) = tag {
+                    if c.enc {
+                        prov_err(reason::PROV_TAG_NOT_NEEDED);
+                        return 0;
+                    }
+                    c.tag[..len].copy_from_slice(&t[..len]);
+                }
+                c.tag_len = len;
+                1
+            }
             Some(_) => 1,
             None => 0,
         }
@@ -774,10 +1088,34 @@ impl CipherCtx {
             return None;
         }
         let len = usize::try_from(len).unwrap_or(0);
-        match self.algctx.as_ref() {
+        match self.algctx.as_mut() {
             Some(ProvCtx::Gcm(c)) => {
                 if len == 0 || len > 16 || !c.enc || c.taglen == TAG_UNSET {
                     prov_err(reason::PROV_INVALID_TAG);
+                    return None;
+                }
+                Some(c.tag[..len].to_vec())
+            }
+            Some(ProvCtx::Ccm(c)) => {
+                if !c.enc || !c.tag_set {
+                    prov_err(reason::PROV_TAG_NOT_SET);
+                    return None;
+                }
+                // CRYPTO_ccm128_tag fails, raising nothing, unless the
+                // length is M.
+                let tag = c.ccm.as_ref()?.tag(len)?;
+                c.tag_set = false;
+                c.iv_set = false;
+                c.len_set = false;
+                Some(tag)
+            }
+            Some(ProvCtx::ChaChaPoly(c)) => {
+                if !c.enc {
+                    prov_err(reason::PROV_TAG_NOT_SET);
+                    return None;
+                }
+                if len == 0 || len > 16 {
+                    prov_err(reason::PROV_INVALID_TAG_LENGTH);
                     return None;
                 }
                 Some(c.tag[..len].to_vec())
@@ -789,12 +1127,16 @@ impl CipherCtx {
         }
     }
 
-    /// `EVP_CIPHER_CTX_set_key_length`: no cipher ported here has a
-    /// settable key length.
+    /// `EVP_CIPHER_CTX_set_key_length`: of the ciphers ported here only
+    /// `ChaCha20` lists the key length as settable, and it takes only 32.
     pub fn set_key_length(&mut self, len: i32) -> bool {
         let current = self.algctx.as_ref().map_or(0, ProvCtx::keylen);
         if usize::try_from(len).is_ok_and(|l| l == current) {
             return true;
+        }
+        if matches!(self.algctx, Some(ProvCtx::ChaCha(_))) {
+            prov_err(reason::PROV_INVALID_KEY_LENGTH);
+            return false;
         }
         evp_err(reason::EVP_INVALID_KEY_LENGTH);
         false
@@ -809,14 +1151,31 @@ impl CipherCtx {
     }
 
     /// `EVP_CipherUpdate(ctx, NULL, &i, NULL, len)`: only CCM uses it.
-    pub fn update_len_only(&mut self, _len: usize) -> bool {
-        true
+    pub fn update_len_only(&mut self, len: usize) -> bool {
+        match self.algctx.as_mut() {
+            Some(ProvCtx::Ccm(c)) => {
+                let ok = c.cipher(None, len, None);
+                if !ok {
+                    prov_err(reason::PROV_CIPHER_OPERATION_FAILED);
+                }
+                ok
+            }
+            _ => true,
+        }
     }
 
     /// `EVP_CipherUpdate(ctx, NULL, &i, aad, len)`.
     pub fn update_aad(&mut self, aad: &[u8]) -> bool {
         match self.algctx.as_mut() {
             Some(ProvCtx::Gcm(c)) => c.update(aad, None),
+            Some(ProvCtx::Ccm(c)) => {
+                let ok = c.cipher(Some(aad), aad.len(), None);
+                if !ok {
+                    prov_err(reason::PROV_CIPHER_OPERATION_FAILED);
+                }
+                ok
+            }
+            Some(ProvCtx::ChaChaPoly(c)) => aad.is_empty() || c.cipher(Some(aad), None),
             // The generic block update has no NULL-output form: it would
             // cipher into NULL. Stream modes and NULL ignore empty input.
             Some(_) => aad.is_empty(),
@@ -833,6 +1192,28 @@ impl CipherCtx {
         let ok = match self.algctx.as_mut() {
             Some(ProvCtx::Generic(c)) => c.update(input, &mut out),
             Some(ProvCtx::Gcm(c)) => c.update(input, Some(&mut out)),
+            Some(ProvCtx::Ccm(c)) => {
+                let ok = c.cipher(Some(input), input.len(), Some(&mut out));
+                if !ok {
+                    prov_err(reason::PROV_CIPHER_OPERATION_FAILED);
+                }
+                ok
+            }
+            Some(ProvCtx::ChaCha(c)) => {
+                // ossl_cipher_generic_stream_update
+                if let Some(key) = c.key {
+                    let mut buf = input.to_vec();
+                    modes::chacha20_xor(&key, &mut c.counter, &mut buf);
+                    out.extend_from_slice(&buf);
+                    true
+                } else {
+                    prov_err(reason::PROV_NO_KEY_SET);
+                    false
+                }
+            }
+            Some(ProvCtx::ChaChaPoly(c)) => {
+                input.is_empty() || c.cipher(Some(input), Some(&mut out))
+            }
             Some(ProvCtx::Null { .. }) => {
                 out.extend_from_slice(input);
                 true
@@ -854,6 +1235,15 @@ impl CipherCtx {
         match self.algctx.as_mut() {
             Some(ProvCtx::Generic(c)) => c.finalize(out),
             Some(ProvCtx::Gcm(c)) => c.finalize(),
+            // ossl_ccm_stream_final with no input finishes nothing.
+            Some(ProvCtx::Ccm(c)) => c.ccm.is_some(),
+            Some(ProvCtx::ChaCha(c)) => {
+                if c.key.is_none() {
+                    prov_err(reason::PROV_NO_KEY_SET);
+                }
+                c.key.is_some()
+            }
+            Some(ProvCtx::ChaChaPoly(c)) => c.cipher(None, None),
             Some(ProvCtx::Null { .. }) => true,
             None => {
                 evp_err(reason::EVP_NO_CIPHER_SET);
