@@ -3292,6 +3292,30 @@ fn grapheme_cluster_end(
     }
 }
 
+/// php-mbstring: `enclen` with the encoding's ASCII compatibility read by
+/// the caller.
+#[inline(always)]
+fn enclen_known(ascii_compatible: bool, enc: OnigEncoding, str_data: &[u8], s: usize) -> usize {
+    if ascii_compatible && s < str_data.len() && str_data[s] < 0x80 {
+        return 1;
+    }
+    enclen_slow(enc, str_data, s)
+}
+
+/// php-mbstring: `advance_char_to_end` with the encoding's ASCII
+/// compatibility read by the caller.
+#[inline(always)]
+fn advance_known(
+    ascii_compatible: bool,
+    enc: OnigEncoding,
+    str_data: &[u8],
+    s: usize,
+    end: usize,
+) -> usize {
+    s.saturating_add(enclen_known(ascii_compatible, enc, str_data, s))
+        .min(end)
+}
+
 /// Get the character length at position s for the given encoding.
 #[inline(always)]
 fn enclen(enc: OnigEncoding, str_data: &[u8], s: usize) -> usize {
@@ -5207,6 +5231,9 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
     let pop_level = reg.stack_pop_level;
     let num_mem = reg.num_mem as usize;
     let enc = reg.enc;
+    // php-mbstring: read once per call, not once per character (a virtual
+    // call for the encodings that are not ferroni's own).
+    let ascii_compatible = onigenc_is_ascii_compatible_encoding(enc);
     let options = msa.options;
 
     // Reuse stack and capture-group arrays from MatchArg (avoids heap alloc per call)
@@ -5715,7 +5742,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                             if !bitset_at(bsp, b as usize) {
                                 goto_fail = true;
                             } else {
-                                s = advance_char_to_end(enc, str_data, s, end);
+                                s = advance_known(ascii_compatible, enc, str_data, s, end);
                                 p += 1;
                             }
                         }
@@ -5739,7 +5766,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                             if b == c {
                                 goto_fail = true;
                             } else {
-                                s = advance_char_to_end(enc, str_data, s, end);
+                                s = advance_known(ascii_compatible, enc, str_data, s, end);
                                 p += 1;
                             }
                         }
@@ -5748,7 +5775,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                             if b < 0x80 && (b | 0x20) == lower {
                                 goto_fail = true;
                             } else {
-                                s = advance_char_to_end(enc, str_data, s, end);
+                                s = advance_known(ascii_compatible, enc, str_data, s, end);
                                 p += 1;
                             }
                         }
@@ -5757,7 +5784,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                             if bitset_at(bsp, b as usize) {
                                 goto_fail = true;
                             } else {
-                                s = advance_char_to_end(enc, str_data, s, end);
+                                s = advance_known(ascii_compatible, enc, str_data, s, end);
                                 p += 1;
                             }
                         }
@@ -5896,7 +5923,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 if right_range.saturating_sub(s) < 1 {
                     goto_fail = true;
                 } else {
-                    let n = enclen(enc, str_data, s);
+                    let n = enclen_known(ascii_compatible, enc, str_data, s);
                     if right_range.saturating_sub(s) < n {
                         goto_fail = true;
                     } else if is_mbc_newline_at(enc, str_data, s, end) {
@@ -5912,7 +5939,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 if right_range.saturating_sub(s) < 1 {
                     goto_fail = true;
                 } else {
-                    let n = enclen(enc, str_data, s);
+                    let n = enclen_known(ascii_compatible, enc, str_data, s);
                     if right_range.saturating_sub(s) < n {
                         goto_fail = true;
                     } else {
@@ -6381,7 +6408,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                                 break;
                             }
                             ascii_only = false;
-                            let next = advance_char_to_end(enc, str_data, s, end);
+                            let next = advance_known(ascii_compatible, enc, str_data, s, end);
                             exact_heads &= steps_back_to(enc, str_data, start, s, next);
                             s = next;
                         }
@@ -6406,7 +6433,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         if !is_word_char_at(enc, str_data, s, end) {
                             break;
                         }
-                        let next = advance_char_to_end(enc, str_data, s, end);
+                        let next = advance_known(ascii_compatible, enc, str_data, s, end);
                         exact_heads &= steps_back_to(enc, str_data, start, s, next);
                         s = next;
                     }
@@ -6507,7 +6534,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 if s >= right_range || !is_word_char_at(enc, str_data, s, end) {
                     goto_fail = true;
                 } else {
-                    s = advance_char_to_end(enc, str_data, s, end);
+                    s = advance_known(ascii_compatible, enc, str_data, s, end);
                     p += 1;
                 }
             }
@@ -6525,7 +6552,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 if s >= right_range || is_word_char_at(enc, str_data, s, end) {
                     goto_fail = true;
                 } else {
-                    s = advance_char_to_end(enc, str_data, s, end);
+                    s = advance_known(ascii_compatible, enc, str_data, s, end);
                     p += 1;
                 }
             }
@@ -6534,7 +6561,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 if s >= right_range || is_word_ascii(str_data[s]) {
                     goto_fail = true;
                 } else {
-                    s = advance_char_to_end(enc, str_data, s, end);
+                    s = advance_known(ascii_compatible, enc, str_data, s, end);
                     p += 1;
                 }
             }

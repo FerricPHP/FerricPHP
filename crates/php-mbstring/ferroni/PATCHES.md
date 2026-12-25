@@ -113,8 +113,8 @@ tests) and from 6.9.9's `unicode_egcb_data.c` and `unicode_wb_data.c`.
 
 ## 8. Map searches in the VM under PHP's limits
 
-`src/regexec.rs`, `capture_map_search`, `onig_search_inner_core` and `map_search_chars`;
-`src/regenc.rs`, `onigenc_is_ascii_compatible_slow`.
+`src/regexec.rs`, `capture_map_search`, `onig_search_inner_core`, `map_search_chars` and
+`match_at_impl`.
 
 PHP sets a match stack limit on every search (`mbstring.regex_stack_limit`, 100000 by default).
 Ferroni's search of a pattern whose optimizer is a start-character map at distance 0 makes its
@@ -130,6 +130,5 @@ map. Now:
 - A forward search of a pattern without groups or callouts goes the same way.
 
 The attempts, their order and their retry and stack counts are the optimizer loop's. The map's
-character loop reads the encoding's ASCII compatibility once, not twice per character, and the
-last answer for an encoding that is not ferroni's own is kept per thread: php-mbstring's
-encodings give it through a virtual call.
+character loop and the VM read the encoding's ASCII compatibility once per call, not once or
+twice per character: php-mbstring's encodings give it through a virtual call.
