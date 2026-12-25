@@ -14,6 +14,7 @@
 pub mod asn1;
 pub mod bn;
 pub mod curve448;
+pub mod dh_named;
 pub mod ec;
 pub mod ecx;
 pub mod err;

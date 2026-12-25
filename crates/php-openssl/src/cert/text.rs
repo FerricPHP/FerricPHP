@@ -23,6 +23,7 @@ use super::req::{self, Req};
 use super::{ext, nid2sn, obj2nid, obj2txt, verify, vt, Cert, Extension, Name, Time};
 use crate::pk::asn1::Reader;
 use crate::pk::bn::{self, Bn};
+use crate::pk::dh_named;
 use crate::pk::ecx::EcxKind;
 use crate::pk::rsa::RsaKind;
 use crate::pk::{err, Key, Pkey};
@@ -843,6 +844,28 @@ fn key_text(pkey: &Pkey, point: &[u8]) -> Option<String> {
             labeled_buf(&mut t, "pub:", point);
             ec_explicit_text(&mut t, &key.group)?;
         }
+        Key::Dh { key: k, dhx } => {
+            let pub_key = k.pub_key.as_ref()?;
+            // ffc_params_to_text: the group `ossl_dh_cache_named_group`
+            // named on decoding (through `DH_set0_pqg` for an X9.42 key),
+            // else p and g (PKCS#3 parameters have no q, j, seed or
+            // counters; an X9.42 key's are left to libcrypto).
+            let group = dh_named::by_numbers(&k.params.p, k.params.q.as_ref(), &k.params.g);
+            if group.is_none() && *dhx {
+                return None;
+            }
+            let _ = writeln!(t, "DH Public-Key: ({} bit)", bn::bits(&k.params.p));
+            labeled_bignum(&mut t, "public-key:", pub_key);
+            if let Some(grp) = group {
+                let _ = writeln!(t, "GROUP: {}", grp.name);
+            } else {
+                labeled_bignum(&mut t, "P:   ", &k.params.p);
+                labeled_bignum(&mut t, "G:   ", &k.params.g);
+            }
+            if k.params.length > 0 {
+                let _ = writeln!(t, "recommended-private-length: {} bits", k.params.length);
+            }
+        }
         Key::Ecx(k) => {
             let label = match k.kind {
                 EcxKind::X25519 => "X25519",
@@ -853,7 +876,8 @@ fn key_text(pkey: &Pkey, point: &[u8]) -> Option<String> {
             let _ = writeln!(t, "{label} Public-Key:");
             labeled_buf(&mut t, "pub:", &k.pub_key);
         }
-        _ => return None,
+        // An EC key without a public point, or of a curve with no NID.
+        Key::Ec { .. } => return None,
     }
     Some(t)
 }
@@ -1209,6 +1233,31 @@ mod tests {
             .chunks(2)
             .map(|c| u8::from_str_radix(std::str::from_utf8(c).expect("ascii"), 16).expect("hex"))
             .collect()
+    }
+
+    // DH public keys as `dh_to_text` prints them in php8.5's
+    // openssl_x509_export text: named groups (RFC 7919 and 3526) by name,
+    // other groups by p and g, with and without a privateValueLength, an
+    // X9.42 key of an RFC 5114 group by name; an X9.42 key of another group
+    // is left to libcrypto.
+    #[test]
+    fn dh_keys_print_as_dh_to_text() {
+        let certs = pem_blocks(include_bytes!("testdata/dh.pem"), "CERTIFICATE");
+        let blocks: Vec<&str> = include_str!("testdata/dh.txt")
+            .split("=== ")
+            .skip(1)
+            .collect();
+        assert_eq!(certs.len(), blocks.len());
+        for (der, block) in certs.iter().zip(blocks) {
+            let (name, text) = block.split_once('\n').expect("name");
+            let c = Cert::decode(der).expect("decodes");
+            let got = x509_print(&c);
+            if name == "dhx_custom" {
+                assert!(got.is_none());
+                continue;
+            }
+            assert_eq!(String::from_utf8_lossy(&got.expect(name)), text, "{name}");
+        }
     }
 
     #[test]
