@@ -1505,21 +1505,20 @@ impl<'h> EncodeCtx<'h> {
         }
         let saved = self.refs.take();
         let result = (|| -> SoapResult<Vec<u8>> {
-            let items: Vec<Value> = match data.kind() {
-                php_runtime::Kind::Array(a) => a.values().cloned().collect(),
-                _ => {
-                    let s = if let php_runtime::Kind::Str(s) = data.kind() {
-                        s.as_bytes().to_vec()
-                    } else {
-                        self.serialization_string(data)?
-                    };
-                    let s: Vec<u8> = s.into_iter().take_while(|&c| c != 0).collect();
-                    whitespace_collapse(&s)
-                        .split(|&c| c == b' ')
-                        .filter(|p| !p.is_empty())
-                        .map(Value::from)
-                        .collect()
-                }
+            let items: Vec<Value> = if let php_runtime::Kind::Array(a) = data.kind() {
+                a.values().cloned().collect()
+            } else {
+                let s = if let php_runtime::Kind::Str(s) = data.kind() {
+                    s.as_bytes().to_vec()
+                } else {
+                    self.serialization_string(data)?
+                };
+                let s: Vec<u8> = s.into_iter().take_while(|&c| c != 0).collect();
+                whitespace_collapse(&s)
+                    .split(|&c| c == b' ')
+                    .filter(|p| !p.is_empty())
+                    .map(Value::from)
+                    .collect()
             };
             let mut list: Vec<u8> = Vec::new();
             for item in items {
