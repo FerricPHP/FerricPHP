@@ -2286,16 +2286,23 @@ pub(crate) fn output_buffer_close(out: *mut _xmlOutputBuffer) -> c_int {
     let ob = unsafe { &mut *out };
 
     // Flush any pending data
-    let flush_ret = output_buffer_flush(out);
+    if ob.writecallback.is_some() {
+        output_buffer_flush(out);
+    }
 
     // Drop the BOM-emitted marker for this buffer (the address may be reused).
     OUTPUT_BOM_EMITTED.lock().remove(&(out as usize));
 
-    // Call the close callback
+    // UPSTREAM-PARITY (xmlIO.c xmlOutputBufferClose, 2.9.14): the result is
+    // the total `written` over the buffer's life, or the close callback's
+    // failure, or -1 after a write error. ext/dom's C14NFile returns it.
+    let mut err_rc = 0;
     if let Some(close_cb) = ob.closecallback {
-        unsafe {
-            close_cb(ob.context);
-        }
+        err_rc = unsafe { close_cb(ob.context) };
+    }
+    let written = ob.written;
+    if ob.error != 0 {
+        err_rc = -1;
     }
 
     // Free internal buffers
@@ -2310,7 +2317,11 @@ pub(crate) fn output_buffer_close(out: *mut _xmlOutputBuffer) -> c_int {
 
     unsafe { xmlFreeImpl(out as *mut c_void) };
 
-    flush_ret
+    if err_rc == 0 {
+        written
+    } else {
+        err_rc
+    }
 }
 
 /// Write to an output buffer.
