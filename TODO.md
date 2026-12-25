@@ -128,8 +128,14 @@ liblzma has no row: only libxml2 and libxslt load it.
 - [ ] **Preloading, found with a Symfony application's preload file** (1,750 classes; it
   preloads and runs since `f81aea0d`, and `997fbbadb` caches the installed preload image per
   thread: ~2.2 ms -> ~0.36 ms per request for 1,000 classes). Open:
-  - `get_declared_classes()` in a request does not list a preloaded anonymous class,
-    which C lists.
+  - The numbers after `$` in anonymous classes' names (`CG(rtd_key_counter)`): C counts
+    every class it declares at run time, named ones that are not early-bound too, and
+    numbers an anonymous class before the ones in its constructor's arguments; ours counts
+    anonymous classes alone, after their arguments. `if (1) { class X {} } class Y
+    implements Countable { ... } new class {};` names the class `...$2` in C, `...$0` in
+    ours; `opcache_compile_file()`'s start at `$1`/`$2` in C. About 2-3 h (php-vm: the
+    pre-minting in include.rs and `anon_next` in zend_compile.rs, in C's compile order in
+    every mode).
   - Not ours to fix: php-src master warns that a class implementing
     `SessionHandlerInterface` lacks `create_sid()` (8.5 does not), and a Symfony 8.1
     application in debug mode turns that warning into an exception.
