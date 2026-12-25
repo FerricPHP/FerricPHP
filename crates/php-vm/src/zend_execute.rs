@@ -11176,6 +11176,59 @@ const MAGIC_WRITE_WORD: usize = 1 << (usize::BITS - 2);
 /// slots (one `alloc_cache_slot` per op).
 const MAGIC_READ_WORD: usize = 1 << (usize::BITS - 3);
 
+/// The native-read cache word: a name the class's native `read_property`
+/// answers for itself ([`crate::ext::ClassHooks::native_props`]). A read
+/// that finds it calls the handler at once, as C's `FETCH_OBJ_R` calls
+/// `zobj->handlers->read_property`, instead of trying to fill the slot and
+/// then reading the long way every time. Positive and far above any slot
+/// count like [`MAGIC_READ_WORD`], so everything that expects a slot
+/// rejects it and takes its slow path, as it did without the word.
+const NATIVE_READ_WORD: usize = 1 << (usize::BITS - 4);
+
+/// The native-write cache word, [`NATIVE_READ_WORD`]'s counterpart at a
+/// site that writes: `ZEND_ASSIGN_OBJ` calls the class's `write_property`
+/// at once. Read and write ops hold distinct cache slots.
+const NATIVE_WRITE_WORD: usize = 1 << (usize::BITS - 5);
+
+/// The smallest cache word that is not a declared slot: the magic and
+/// native words above and, read as unsigned, every dynamic word
+/// ([`is_dyn_word`]). One compare tells a declared slot from all of them.
+const SPECIAL_WORD_MIN: usize = NATIVE_WRITE_WORD;
+
+/// Whether the class has a native handler for this kind of property
+/// access (`read_property` for a read, `write_property` for a write).
+#[inline(always)]
+fn native_prop_handler(cls: &crate::class::Class, write: bool) -> bool {
+    match cls.hooks.as_ref() {
+        None => false,
+        Some(h) => {
+            if write {
+                h.write_property.is_some()
+            } else {
+                h.read_property.is_some()
+            }
+        }
+    }
+}
+
+/// The cache word of `name` at a site of a class with a native property
+/// handler: `None` when the class lists no names
+/// ([`crate::ext::ClassHooks::native_props`]: every access is the
+/// handlers', nothing is cached), the native word for a listed name, and
+/// 0 for another name, whose declared slot the caller looks up.
+#[cold]
+#[inline(never)]
+fn native_prop_word(cls: &crate::class::Class, name: &ZStr, write: bool) -> Option<usize> {
+    let native = cls.hooks.as_ref()?.native_props?;
+    Some(if !native.contains(&name.as_bytes()) {
+        0
+    } else if write {
+        NATIVE_WRITE_WORD
+    } else {
+        NATIVE_READ_WORD
+    })
+}
+
 /// [`DYN_UNKNOWN`]'s inverse: the position a dynamic word encodes.
 #[inline(always)]
 const fn dyn_encode(pos: u32) -> usize {
@@ -11359,14 +11412,21 @@ unsafe fn prop_cache_fill_at(
             *pair.add(2) = accept as usize;
             return Some((slot, accept));
         }
-        if cls.hooks.as_ref().is_some_and(|h| {
-            if write {
-                h.write_property.is_some()
-            } else {
-                h.read_property.is_some()
+        // A class with native property handlers. One that lists the names
+        // they answer for: a listed name's read is `read_property`'s at
+        // once ([`NATIVE_READ_WORD`]), its write `write_property`'s
+        // ([`NATIVE_WRITE_WORD`]), and another name's declared slot is
+        // cached, as `zend_std_read_property` caches it when the handler
+        // hands the name on with the cache slot. Without a list every
+        // access is the handlers'.
+        if native_prop_handler(cls, write) {
+            let word = native_prop_word(cls, name, write)?;
+            if word != 0 {
+                *pair = cls_word;
+                *pair.add(1) = word;
+                *pair.add(2) = u32::MAX as usize;
+                return Some((word, u32::MAX));
             }
-        }) {
-            return None;
         }
         match vm.lookup_prop_ref(cls, name, scope.map(|p| &*p)) {
             crate::props::PropLookupRef::Found(info) => {
@@ -11395,6 +11455,10 @@ unsafe fn prop_cache_fill_at(
             // re-checked every write): this write and every later one
             // dispatch `__set` without a rejected fill.
             crate::props::PropLookupRef::NotFound => {
+                // (No declared property of a class with handlers: theirs.)
+                if native_prop_handler(cls, write) {
+                    return None;
+                }
                 // A static property of that name (`zend_get_property_offset`:
                 // "Accessing static property %s::$%s as non static", then
                 // `ZEND_DYNAMIC_PROPERTY_OFFSET` without the cache): every
@@ -11486,17 +11550,21 @@ unsafe fn prop_cache_read(
                 None => return Ok(None),
             }
         };
-        if slot == MAGIC_READ_WORD {
-            // `FETCH_OBJ_IS` keeps its `__isset` semantics on the slow
-            // path; the marker is a read-slot's and Is-mode never claims it.
-            return if is_mode {
-                Ok(None)
-            } else {
-                prop_cache_read_magic(vm, ex, opline, o)
-            };
-        }
-        if is_dyn_word(slot) {
-            return Ok(prop_cache_read_dyn(opline, o, pair, slot));
+        if slot >= SPECIAL_WORD_MIN {
+            if is_dyn_word(slot) {
+                return Ok(prop_cache_read_dyn(opline, o, pair, slot));
+            }
+            if slot == MAGIC_READ_WORD {
+                // `FETCH_OBJ_IS` keeps its `__isset` semantics on the slow
+                // path; the marker is a read-slot's and Is-mode never claims it.
+                return if is_mode {
+                    Ok(None)
+                } else {
+                    prop_cache_read_magic(vm, ex, opline, o)
+                };
+            }
+            // (The native word; any other is no slot: the slow path's.)
+            return prop_cache_read_native(vm, opline, o, slot, is_mode);
         }
         let Some(v) = data.slots.slot_for_read(slot) else {
             return Ok(None);
@@ -11507,6 +11575,41 @@ unsafe fn prop_cache_read(
         }
         Ok(Some(v.deref()))
     }
+}
+
+/// `ZEND_FETCH_OBJ_R`'s hit on [`NATIVE_READ_WORD`]: the class's native
+/// `read_property` asked at once (`zobj->handlers->read_property`), which
+/// is where [`Vm::read_property`] gets to for a class with handlers, whose
+/// objects are neither lazy nor read through `__get` before it. `Ok(None)`
+/// when the handler declines (an interval that was never constructed): the
+/// slow path's.
+#[inline(never)]
+unsafe fn prop_cache_read_native(
+    vm: &mut Vm,
+    opline: *const ZendOp,
+    o: &php_runtime::Obj,
+    slot: usize,
+    is_mode: bool,
+) -> VmResult<Option<Value>> {
+    if slot != NATIVE_READ_WORD {
+        return Ok(None);
+    }
+    // SAFETY: the caller's; the site's literal name.
+    let name = unsafe { (*rt_constant(opline, (*opline).op2)).as_str() };
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    if !crate::object::data(o).not_lazy() {
+        return Ok(None);
+    }
+    let ctx = if is_mode {
+        crate::ext::PropCtx::Isset
+    } else {
+        crate::ext::PropCtx::Read
+    };
+    // (The handler holds the object while it runs.)
+    let o = o.clone();
+    vm.native_read_property(&o, name, ctx)
 }
 
 /// `ZEND_FETCH_OBJ_R`'s hit on [`MAGIC_READ_WORD`]: the `__get` dispatch,
@@ -11724,11 +11827,15 @@ unsafe fn prop_cache_write(
                 None => return Ok(Err(value)),
             }
         };
-        if slot == MAGIC_WRITE_WORD {
-            return prop_cache_write_magic(vm, opline, o, value, used);
-        }
-        if is_dyn_word(slot) {
-            return Ok(prop_cache_write_dyn(opline, o, pair, slot, value, used));
+        if slot >= SPECIAL_WORD_MIN {
+            if is_dyn_word(slot) {
+                return Ok(prop_cache_write_dyn(opline, o, pair, slot, value, used));
+            }
+            if slot == MAGIC_WRITE_WORD {
+                return prop_cache_write_magic(vm, opline, o, value, used);
+            }
+            // (The native word; any other is no slot: the slow path's.)
+            return prop_cache_write_native(vm, opline, o, slot, value, used);
         }
         if accept != u32::MAX
             && !crate::place::propcache::accepts(accept, &value)
@@ -11759,6 +11866,43 @@ unsafe fn prop_cache_write(
         let old = ptr::replace(cur, value);
         zval_ptr_dtor(old);
         Ok(Ok(r))
+    }
+}
+
+/// `ZEND_ASSIGN_OBJ`'s hit on [`NATIVE_WRITE_WORD`]: the class's native
+/// `write_property` called at once (`zobj->handlers->write_property`),
+/// which is where [`Vm::write_property`] gets to for a class with
+/// handlers; the value is the result. The value back when the handler
+/// declines (an interval that was never constructed): the slow path's.
+#[inline(never)]
+unsafe fn prop_cache_write_native(
+    vm: &mut Vm,
+    opline: *const ZendOp,
+    o: &php_runtime::Obj,
+    slot: usize,
+    value: Value,
+    used: bool,
+) -> VmResult<Result<Option<Value>, Value>> {
+    if slot != NATIVE_WRITE_WORD {
+        return Ok(Err(value));
+    }
+    // SAFETY: the caller's; the site's literal name.
+    let name = unsafe { (*rt_constant(opline, (*opline).op2)).as_str() };
+    let Some(name) = name else {
+        return Ok(Err(value));
+    };
+    let data = crate::object::data(o);
+    let write = data.class.hooks.as_ref().and_then(|h| h.write_property);
+    let Some(write) = write.filter(|_| data.not_lazy()) else {
+        return Ok(Err(value));
+    };
+    // (The handler holds the object while it runs: converting the value
+    // may warn, and a warning may run an error handler.)
+    let o = o.clone();
+    if write(vm, &o, name, &value)? {
+        Ok(Ok(used.then_some(value)))
+    } else {
+        Ok(Err(value))
     }
 }
 

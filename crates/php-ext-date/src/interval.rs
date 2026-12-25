@@ -249,6 +249,11 @@ fn get_properties(_vm: &mut Vm, o: &Obj) -> VmResult<Option<ZArray>> {
     Ok(None)
 }
 
+/// The names `date_interval_read_property()`, `_write_property()` and
+/// `_get_property_ptr_ptr()` answer for themselves; every other name is
+/// the standard handlers'.
+const NATIVE_PROPS: &[&[u8]] = &[b"y", b"m", b"d", b"h", b"i", b"s", b"f", b"invert", b"days"];
+
 /// `date_interval_read_property()`.
 fn read_property(_vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
     // The names the interval answers for, told by their bytes (checking
@@ -275,30 +280,70 @@ fn read_property(_vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> 
 }
 
 /// `date_interval_write_property()`.
+///
+/// The field is written where it is, after the value is converted
+/// (`obj->diff->y = zval_get_long(value)`): the interval is not copied out
+/// and put back for one field.
 fn write_property(vm: &mut Vm, o: &Obj, name: &ZStr, v: &Value) -> VmResult<bool> {
-    let Some(mut iv) = interval_of(o) else {
-        return Ok(false);
+    let n = match name.as_bytes() {
+        b"y" => "y",
+        b"m" => "m",
+        b"d" => "d",
+        b"h" => "h",
+        b"i" => "i",
+        b"s" => "s",
+        b"f" => "f",
+        b"invert" => "invert",
+        _ => return Ok(false),
     };
-    let n = name.as_bytes();
-    if n == b"f" {
-        let f = vm.value_to_float(v)? * 1_000_000.0;
-        iv.rel.us = dval_to_lval(vm, f)?;
-    } else if matches!(n, b"y" | b"m" | b"d" | b"h" | b"i" | b"s" | b"invert") {
-        let i = vm.value_to_int(v)?;
-        iv.write_prop(&lossy(n), i);
-    } else {
+    // (`!obj->initialized`: the standard handler's.)
+    if !object::internal::<IntervalObj, _>(o, |s| s.iv.is_some()).unwrap_or(false) {
         return Ok(false);
     }
-    set_interval(o, Some(iv));
+    if n == "f" {
+        let f = vm.value_to_float(v)? * 1_000_000.0;
+        let us = dval_to_lval(vm, f)?;
+        object::internal::<IntervalObj, _>(o, |s| {
+            if let Some(iv) = s.iv.as_mut() {
+                iv.rel.us = us;
+            }
+        });
+    } else {
+        let i = vm.value_to_int(v)?;
+        object::internal::<IntervalObj, _>(o, |s| {
+            if let Some(iv) = s.iv.as_mut() {
+                iv.write_prop(n, i);
+            }
+        });
+    }
     Ok(true)
 }
 
 /// `date_interval_has_property()`.
+///
+/// An initialised interval reads before it asks: one of its own names is
+/// answered from the interval, and any other name goes to
+/// `zend_std_read_property` with `BP_VAR_IS`, which calls `__isset()` and
+/// `__get()`. So `isset()` and `property_exists()` of a subclass with
+/// `__get()` alone (Carbon's `CarbonInterval`) call `__get()` and answer
+/// for what it returns, and a subclass's `__isset()` that says no is asked
+/// a second time by `zend_std_has_property`, which only then decides.
 fn has_property(vm: &mut Vm, o: &Obj, name: &ZStr, check_empty: bool) -> VmResult<Option<bool>> {
-    let Some(v) = read_property(vm, o, name)? else {
-        return Ok(None);
+    // (Read before `__get()` can run a handler of its own.)
+    let exists = vm.property_context() == PropCtx::Exists;
+    let v = if let Some(v) = read_property(vm, o, name)? {
+        v
+    } else {
+        // `!obj->initialized`: `zend_std_has_property`'s.
+        if !object::internal::<IntervalObj, _>(o, |s| s.iv.is_some()).unwrap_or(false) {
+            return Ok(None);
+        }
+        let Some(v) = vm.std_read_property_is(o, name)? else {
+            return Ok(None);
+        };
+        v
     };
-    if vm.property_context() == PropCtx::Exists {
+    if exists {
         return Ok(Some(true));
     }
     if check_empty {
@@ -345,6 +390,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
             read_property: Some(read_property),
             write_property: Some(write_property),
             has_property: Some(has_property),
+            native_props: Some(NATIVE_PROPS),
             compare: Some(compare),
             ..ClassHooks::default()
         })

@@ -2684,8 +2684,37 @@ impl Vm {
                             }
                             self.write_property(&obj, name, nv)
                         }
-                        WOp::MakeRef => self.property_ref(&obj, name).map(Value::Reference),
-                        WOp::AssignRef(r) => self.assign_property_ref(&obj, name, r),
+                        // A name the class's native handlers answer for
+                        // has no place to point at (`get_property_ptr_ptr`
+                        // returning NULL): `zend_fetch_property_address`
+                        // goes on with `read_property`'s temporary, the
+                        // object untouched, and an assignment by reference
+                        // has nothing to bind.
+                        WOp::MakeRef => {
+                            if Self::native_prop_listed(&obj, name) {
+                                if let Some(v) = self.native_read_property(
+                                    &obj,
+                                    name,
+                                    crate::ext::PropCtx::Write,
+                                )? {
+                                    return Ok(Value::Reference(PhpRef::new(v.deref())));
+                                }
+                            }
+                            self.property_ref(&obj, name).map(Value::Reference)
+                        }
+                        WOp::AssignRef(r) => {
+                            if Self::native_prop_listed(&obj, name)
+                                && self
+                                    .native_read_property(&obj, name, crate::ext::PropCtx::Write)?
+                                    .is_some()
+                            {
+                                return Err(self.make_throw(
+                                    "Error",
+                                    "Cannot assign by reference to overloaded object",
+                                ));
+                            }
+                            self.assign_property_ref(&obj, name, r)
+                        }
                         WOp::Unset => {
                             self.unset_property(&obj, name)?;
                             Ok(Value::Null)
@@ -2715,10 +2744,13 @@ impl Vm {
                     // with `get_property_ptr_ptr` returning NULL, the walk goes
                     // on with `read_property`'s temporary (DOM's
                     // `$node->previousSibling->nodeValue = ''` on a null
-                    // sibling: "Attempt to assign property on null").
+                    // sibling: "Attempt to assign property on null"; an
+                    // interval's `$i->y[] = 1`: "Cannot use a scalar value
+                    // as an array", no property made).
                     Some(other)
                         if !matches!(wop, WOp::Unset)
-                            && Self::native_prop_without_ptr(&obj, name) =>
+                            && (Self::native_prop_without_ptr(&obj, name)
+                                || Self::native_prop_listed(&obj, name)) =>
                     {
                         return self.descend_temp(Value::from(other), segs, i + 1, wop);
                     }

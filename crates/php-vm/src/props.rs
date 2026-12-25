@@ -480,6 +480,18 @@ impl Vm {
         r
     }
 
+    /// Whether `name` is one the class's native property handlers answer
+    /// for themselves ([`crate::ext::ClassHooks::native_props`]): it has no
+    /// place a reference could point at (`get_property_ptr_ptr` returning
+    /// NULL, `date_interval_get_property_ptr_ptr`).
+    pub(crate) fn native_prop_listed(o: &Obj, name: &ZStr) -> bool {
+        object::class_of(o)
+            .hooks
+            .as_ref()
+            .and_then(|h| h.native_props)
+            .is_some_and(|names| names.contains(&name.as_bytes()))
+    }
+
     /// Whether a value the native `read_property` hook returned for `name`
     /// stands in for `get_property_ptr_ptr` returning NULL: the property is
     /// declared virtual (no storage), or readonly / `private(set)`, where
@@ -664,9 +676,10 @@ impl Vm {
         // the ones with a native `read_property` hook. `native_read_property`
         // tests exactly that (`hooks.read_property` is None whenever
         // `cls.hooks` is None), so gate the call on the same test: a plain
-        // class skips it entirely. Hooked classes never reach the slot
-        // cache either (`prop_cache_fill_at` bails on a `read_property`
-        // hook), so this is the whole of their read path.
+        // class skips it entirely. For a class with such a hook this is
+        // the read path of every name the hook may answer
+        // (`prop_cache_fill_at` caches a declared slot only for a name the
+        // class lists as not the hook's, `ClassHooks::native_props`).
         if cls.hooks.is_some() {
             if let Some(v) = self.native_read_property(o, name, ctx)? {
                 return Ok(v);
@@ -979,6 +992,76 @@ impl Vm {
                 .and_then(|t| t.get_str(name).map(Value::deref)),
             _ => None,
         }
+    }
+
+    /// `zend_std_read_property(zobj, name, BP_VAR_IS, …)` for a native
+    /// `has_property` handler that reads before it asks
+    /// (`date_interval_has_property`): the property's value — a declared or
+    /// a dynamic one's, or what `__isset()` (when the class has it) and
+    /// then `__get()` give — or `None` where C returns
+    /// `&EG(uninitialized_zval)`: nothing there, `__isset()` said no, or no
+    /// `__get()` to ask.
+    ///
+    /// # Errors
+    /// What `__isset()`, `__get()` or a property hook throws.
+    ///
+    /// # Panics
+    /// Never: the class has the `__isset()` its guard was taken for.
+    pub fn std_read_property_is(&mut self, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
+        let data = object::data(o);
+        if !data.not_lazy() {
+            return Ok(None);
+        }
+        let cls = data.class.clone();
+        let scope = self.scope();
+        match self.lookup_prop(&cls, name, scope.as_ref()) {
+            PropLookup::Found(pi) => {
+                if pi.hooks.is_some() {
+                    // A hooked property: the general read's (its `get`).
+                    return self.read_property(o, name, FetchMode::Is).map(Some);
+                }
+                let v = data.slots.borrow()[pi.slot as usize].clone();
+                if let Some(v) = v.into_opt() {
+                    return Ok(Some(v.deref()));
+                }
+                // An unset slot is the magic methods'; a typed one that
+                // was never initialised is not.
+                if pi.ty.is_some() && !data.slot_unset(pi.slot as usize) {
+                    return Ok(None);
+                }
+            }
+            PropLookup::Inaccessible(_) => {}
+            PropLookup::NotFound => {
+                if !self.undeclared_prop_check(&cls, name, true, scope.as_deref())? {
+                    let v = data
+                        .dynamic
+                        .borrow()
+                        .as_ref()
+                        .and_then(|t| t.get_str(name).cloned());
+                    if let Some(v) = v {
+                        return Ok(Some(v.deref()));
+                    }
+                }
+            }
+        }
+        // `zend_std_read_property`'s magic for `BP_VAR_IS`: `__isset()`
+        // first, `__get()` only when it said yes.
+        if self.has_magic(o, name, G_ISSET) {
+            let m = cls.magic.isset.clone().expect("__isset");
+            let r = self.with_guard(o, name, G_ISSET, |vm| {
+                vm.call_known_method(o, &m, &mut [Value::Str(name.clone())])
+            })?;
+            if !self.to_bool(&r)? {
+                return Ok(None);
+            }
+            if let Some(v) = self.materialised_prop(o, name) {
+                return Ok(Some(v));
+            }
+        }
+        if !self.has_magic(o, name, G_GET) {
+            return Ok(None);
+        }
+        Ok(Some(self.call_magic_get(o, name)?.deref()))
     }
 
     pub(crate) fn magic_read(&mut self, o: &Obj, name: &ZStr, mode: FetchMode) -> VmResult<Value> {

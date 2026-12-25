@@ -105,6 +105,7 @@ mod php_cli_tests {
     mod memory_size_classes;
     mod multibyte;
     mod native_method_calls;
+    mod native_prop_handlers;
     mod new_dynamic;
     mod new_fetched_class;
     mod ns_calls;

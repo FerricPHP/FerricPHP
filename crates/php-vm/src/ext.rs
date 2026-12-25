@@ -1313,6 +1313,17 @@ pub struct ClassHooks {
     pub has_property: Option<fn(&mut Vm, &Obj, &ZStr, bool) -> VmResult<Option<bool>>>,
     /// `unset_property`; returns `true` if handled.
     pub unset_property: Option<fn(&mut Vm, &Obj, &ZStr) -> VmResult<bool>>,
+    /// The names the property handlers above answer for themselves, when
+    /// the class can list them all: for every other name they decline,
+    /// whatever the object holds, as a php-src handler does that hands the
+    /// name on to `zend_std_read_property`/`zend_std_write_property` with
+    /// the cache slot (`date_interval_read_property`). With the list, a
+    /// declared property of another name is cached at its site as a class's
+    /// without handlers is, a listed name's read calls `read_property` at
+    /// once, and a listed name has no place a reference could point at
+    /// (`get_property_ptr_ptr` returning NULL). `read_property` must not
+    /// run user code for a listed name.
+    pub native_props: Option<&'static [&'static [u8]]>,
     /// `read_dimension` (`$o[$k]`); `Ok(None)` falls back to `ArrayAccess`.
     pub read_dimension: Option<fn(&mut Vm, &Obj, &Value) -> VmResult<Option<Value>>>,
     /// Whether `read_dimension` implements `BP_VAR_IS` itself

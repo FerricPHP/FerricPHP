@@ -632,9 +632,14 @@ pub(crate) fn std_props(o: &Obj) -> ZArray {
 }
 
 /// `update_property()` used by `__unserialize()` to restore custom
-/// properties: mangled private/protected names go to the declared slot.
+/// properties: each written as `zend_update_property()` writes it, from the
+/// scope of a class — a private property's own class (`zend_lookup_class`
+/// of the mangled name's; an unknown class's property is left out), the
+/// object's class for a protected and a public one. So a readonly property
+/// is initialised and a typed one checked as in the class's own code.
 pub(crate) fn restore_property(vm: &mut Vm, o: &Obj, key: &ZStr, v: &Value) -> VmResult<()> {
     let b = key.as_bytes();
+    let cls = object::class_of(o).clone();
     if b.first() == Some(&0) {
         let rest = &b[1..];
         let Some(p) = rest.iter().position(|&c| c == 0) else {
@@ -642,11 +647,15 @@ pub(crate) fn restore_property(vm: &mut Vm, o: &Obj, key: &ZStr, v: &Value) -> V
         };
         let cls_name = &rest[..p];
         let prop = &rest[p + 1..];
-        if cls_name != b"*" && vm.find_class(cls_name).is_none() {
-            return Ok(());
-        }
-        vm.set_property_raw(o, &php_runtime::message::text(prop), v.clone());
-        return Ok(());
+        let scope = if cls_name == b"*" {
+            cls
+        } else {
+            match vm.find_class(cls_name) {
+                Some(c) => c,
+                None => return Ok(()),
+            }
+        };
+        return vm.set_property_scoped(o, &php_runtime::message::text(prop), v.clone(), &scope);
     }
-    vm.set_property(o, &key.to_string_lossy(), v.clone())
+    vm.set_property_scoped(o, &key.to_string_lossy(), v.clone(), &cls)
 }
