@@ -17,6 +17,7 @@ mod extensions;
 #[path = "fpm/main.rs"]
 mod fpm;
 mod getopt;
+mod huge_code;
 mod main_stack;
 mod memcap;
 mod preload;
@@ -189,6 +190,7 @@ fn main() {
         #[cfg(feature = "fast")]
         if is_multicall_mode(base, b"php-server") {
             let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+            huge_code::enable();
             std::process::exit(php_server::main(&args, extensions::all));
         }
     }
@@ -296,16 +298,15 @@ fn do_php_cli(argv: &[Vec<u8>]) -> i32 {
         return embedded::build(argv.get(2..).unwrap_or_default());
     }
     // `-S <addr>:<port> [-t docroot] [router]`: the built-in web server.
-    if let Some(status) =
-        php_cli_server::maybe_run(argv.get(1..).unwrap_or_default(), extensions::all)
-    {
-        return status;
+    if let Some(server) = php_cli_server::parse_args(argv.get(1..).unwrap_or_default()) {
+        huge_code::enable();
+        return php_cli_server::run(&server, extensions::all);
     }
     // This thread runs the request: own php-memlimit's request heap from
     // here on, so that module startup's allocations come from it too
     // (php-memlimit's INTEGRATION.md, "Where the memory comes from"). Not
-    // before `maybe_run`: the built-in server's request threads take the
-    // heap per request, so its main thread must not hold it.
+    // before `-S` was looked for: the built-in server's request threads take
+    // the heap per request, so its main thread must not hold it.
     php_memlimit::bind_to_current_thread();
     let argv0 = argv.first().cloned().unwrap_or_else(|| b"php".to_vec());
     let mut opts = config::Options {

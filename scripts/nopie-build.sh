@@ -5,15 +5,18 @@
 # The standard release build: `php` (the multicall binary that is also php-cgi, php-fpm
 # and php-server) and the php-shims beside it as non-PIE executables
 # (`-C relocation-model=static`), then laid out by LLVM BOLT (scripts/bolt-build.sh,
-# trained on the benchmarks) when llvm-bolt is installed.
+# trained on the benchmarks and on Doctrine DBAL) when llvm-bolt is installed. DBAL is
+# fetched once: `app-tests/run-all-app-tests.sh --fetch-only doctrine-dbal`; without it
+# the training is the benchmarks alone, and most of the gain is missing.
 #
 # Why non-PIE: BOLT does not rewrite the PIE build correctly (thread-local relocations);
-# by itself it saves little now (19 Dec 2026, eeb64f97: WordPress -0.7% instructions).
+# by itself it saves little.
 # Why BOLT: the code requests run is packed together, so far fewer instruction fetches
-# miss the caches. Measured 19 Dec 2026 against the plain PIE build, WordPress pages (not
-# trained on): simulated cycles 1633M -> 1596M (-2.3%), first-level instruction-cache
-# misses -15%, CPU time a round 172 -> 165 ms. A profile-guided build (scripts/pgo-build.sh)
-# trained on the benchmarks made WordPress slower (+3.7% simulated cycles, +4.4%
+# miss the caches. Measured 26 Dec 2026, CPU time of a round of warm Laravel pages (not
+# trained on): plain build 35.9 ms, non-PIE 34.7, with BOLT trained on the benchmarks
+# alone 34.5, on the benchmarks and DBAL 31.05 (scripts/bolt-build.sh has the details).
+# A profile-guided build (scripts/pgo-build.sh) trained on the benchmarks and php-src
+# tests, without DBAL, made WordPress slower (19 Dec 2026: +3.7% simulated cycles, +4.4%
 # instructions) and is opt-in.
 # Cost: the executable's image is not randomised (no ASLR for it).
 #
