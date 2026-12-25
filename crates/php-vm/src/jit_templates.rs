@@ -371,6 +371,54 @@ mod imp {
         }
     }
 
+    /// The number at `at` as a double in `xmm`: a double, or an int
+    /// converted (`(double) Z_LVAL_P(op)`); to `l` if it is neither.
+    fn load_num(a: &mut Asm, xmm: u8, at: (u8, i32), l: usize) {
+        let (l_double, l_done) = (a.label(), a.label());
+        a.cmp_mem8(at.0, at.1 + TI, ty::DOUBLE);
+        a.jcc(cc::E, l_double);
+        a.cmp_mem8(at.0, at.1 + TI, ty::LONG);
+        a.jcc(cc::NE, l);
+        a.raw(&[0xF2]);
+        a.mem(true, &[0x0F, 0x2A], xmm, at.0, at.1); // cvtsi2sd xmm, [at]
+        a.jmp(l_done);
+        a.bind(l_double);
+        a.raw(&[0xF2]);
+        a.mem(false, &[0x0F, 0x10], xmm, at.0, at.1); // movsd xmm, [at]
+        a.bind(l_done);
+    }
+
+    /// `[r13 + dst] = x <opc> y` of two numbers that are not both ints, as
+    /// doubles; to `l` if one is no number.
+    fn float_op(
+        a: &mut Asm,
+        opc: u8,
+        x: (u8, i32),
+        y: (u8, i32),
+        dst: i32,
+        l: usize,
+    ) -> Option<()> {
+        load_num(a, 0, x, l);
+        load_num(a, 1, y, l);
+        a.raw(&[
+            0xF2,
+            0x0F,
+            match opc {
+                op::ADD => 0x58,
+                op::SUB => 0x5C,
+                op::MUL => 0x59,
+                _ => return None,
+            },
+            0xC1,
+        ]); // addsd/subsd/mulsd xmm0, xmm1
+        a.raw(&[0xF2]);
+        a.mem(false, &[0x0F, 0x11], 0, R13, dst); // movsd [dst], xmm0
+        a.mem(false, &[0xC7], 0, R13, dst + TI);
+        a.raw(&u32::from(ty::DOUBLE).to_le_bytes());
+        a.next_op();
+        Some(())
+    }
+
     /// `rax = rax <opc> [at]` of two ints, to `l` on overflow
     /// (`fast_long_add_function` and its like: the double is the handler's).
     fn int_op(a: &mut Asm, opc: u8, at: (u8, i32), l: usize) -> Option<()> {
@@ -424,15 +472,17 @@ mod imp {
     fn arith_code(a: &mut Asm, opcode: u8, types: u8, v: [u32; 3], slow: usize) -> Option<()> {
         let (x, y) = (place(types & 15, v[0])?, place(types >> 4, v[1])?);
         a.reset();
-        let l_slow = a.label();
-        int_or(a, x, l_slow);
-        int_or(a, y, l_slow);
+        let (l_slow, l_float) = (a.label(), a.label());
+        int_or(a, x, l_float);
+        int_or(a, y, l_float);
         a.load64(RAX, x.0, x.1);
         int_op(a, opcode, y, l_slow)?;
         a.store64(R13, v[2] as i32, RAX);
         a.mem(false, &[0xC7], 0, R13, v[2] as i32 + TI);
         a.raw(&u32::from(ty::LONG).to_le_bytes());
         a.next_op();
+        a.bind(l_float);
+        float_op(a, opcode, x, y, v[2] as i32, l_slow)?;
         a.bind(l_slow);
         a.jmp_abs(slow);
         a.finish()
@@ -450,13 +500,15 @@ mod imp {
     ) -> Option<()> {
         let (x, y) = ((R13, var as i32), place(t2, value)?);
         a.reset();
-        let l_slow = a.label();
-        int_or(a, x, l_slow);
-        int_or(a, y, l_slow);
+        let (l_slow, l_float) = (a.label(), a.label());
+        int_or(a, x, l_float);
+        int_or(a, y, l_float);
         a.load64(RAX, x.0, x.1);
         int_op(a, binop, y, l_slow)?;
         a.store64(x.0, x.1, RAX);
         a.next_op();
+        a.bind(l_float);
+        float_op(a, binop, x, y, x.1, l_slow)?;
         a.bind(l_slow);
         a.jmp_abs(slow);
         a.finish()
@@ -485,13 +537,32 @@ mod imp {
         let jmpnz = v[2] != 0;
         a.reset();
         let (l_slow, l_taken, l_int) = (a.label(), a.label(), a.label());
-        int_or(a, lhs, l_slow);
-        int_or(a, rhs, l_slow);
+        // (`==` and `!=` of doubles are the handler's: the unordered case.)
+        let ordered = matches!(opcode, op::IS_SMALLER | op::IS_SMALLER_OR_EQUAL);
+        let l_float = if ordered { a.label() } else { l_slow };
+        int_or(a, lhs, l_float);
+        int_or(a, rhs, l_float);
         a.load64(RAX, lhs.0, lhs.1);
         a.mem(true, &[0x3B], RAX, rhs.0, rhs.1); // cmp rax, [rhs]
         a.jcc(if jmpnz { holds } else { holds ^ 1 }, l_taken);
         a.raw(&[0x49, 0x83, 0xC6, 0x40]); // add r14, 64
         a.dispatch();
+        if ordered {
+            // `rhs > lhs` (above) or `rhs >= lhs` (above or equal): false
+            // of a NAN, as the comparison is.
+            a.bind(l_float);
+            load_num(a, 0, lhs, l_slow);
+            load_num(a, 1, rhs, l_slow);
+            a.raw(&[0x66, 0x0F, 0x2E, 0xC8]); // ucomisd xmm1, xmm0
+            let holds = if opcode == op::IS_SMALLER {
+                cc::A
+            } else {
+                cc::AE
+            };
+            a.jcc(if jmpnz { holds } else { holds ^ 1 }, l_taken);
+            a.raw(&[0x49, 0x83, 0xC6, 0x40]); // add r14, 64
+            a.dispatch();
+        }
         a.bind(l_taken);
         // `OP_JMP_ADDR(opline + 1, (opline + 1)->op2)`.
         a.mem(true, &[0x63], RAX, R14, 32 + offset_of!(ZendOp, op2) as i32); // movsxd
