@@ -928,7 +928,12 @@ mod imp {
         h: &Handlers,
     ) -> Option<usize> {
         // (Opcode 0, `ZEND_NOP`, has no template of its own.)
-        let key = (0, 0, [last_var, skip.map_or(u32::MAX, |s| s as u32), 0], 0);
+        let key = (
+            0,
+            0,
+            [last_var, skip.map_or(u32::MAX, i32::cast_unsigned), 0],
+            0,
+        );
         if let Some(&at) = a.made.get(&key) {
             return Some(at);
         }
