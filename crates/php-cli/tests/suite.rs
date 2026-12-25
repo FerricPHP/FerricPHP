@@ -28,6 +28,7 @@ mod php_cli_tests {
     mod accessor_method_calls;
     mod argument_messages;
     mod array_growth_memory_limit;
+    mod array_pad_memory_limit;
     mod array_result_sharing;
     mod array_to_list_references;
     mod assign_op_failed_value;

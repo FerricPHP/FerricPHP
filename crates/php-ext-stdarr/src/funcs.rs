@@ -166,8 +166,24 @@ pub fn array_fill_keys(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 pub fn array_pad(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (h, len) = (a.array_ref(0), a.int(1));
     let n = len.unsigned_abs();
-    if n > h.len() as u64 && n <= memory::HT_MAX_SIZE && !memory::reserve(memory::packed_data(n)) {
-        return Ok(Value::Null);
+    if n > h.len() as u64 && n <= memory::HT_MAX_SIZE {
+        // C's array_init_size(pad_size_abs) sets the table up at its first
+        // insert: a string key (the input's first, padding on the right)
+        // makes it a hash of that size, a next-index insert a packed one.
+        let hash = len > 0
+            && !h.is_packed()
+            && (&*h)
+                .into_iter()
+                .next()
+                .is_some_and(|(k, _)| matches!(k.kind(), php_runtime::KeyRef::Str(_)));
+        let data = if hash {
+            memory::hash_data(n)
+        } else {
+            memory::packed_data(n)
+        };
+        if !memory::reserve(data) {
+            return Ok(Value::Null);
+        }
     }
     let r = sa::basic::array_pad(&h, len, &a.at_ref(2));
     Ok(Value::Array(rt(vm, r)?))
