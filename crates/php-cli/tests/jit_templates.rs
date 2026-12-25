@@ -25,9 +25,11 @@
 //! (`m.php`), objects called through `__invoke` (`n.php`), arrays
 //! compared (`o.php`: recursive ones, references, nested), dynamic
 //! properties fetched for writing (`p.php`), the callbacks of
-//! `preg_replace_callback()` (`z.php`), with the
-//! templates on and with
-//! `BUZZS_JIT_TEMPLATES=0`.
+//! `preg_replace_callback()` (`z.php`). Each runs with
+//! `BUZZS_JIT_TEMPLATES=always` (every function has its templates from its
+//! first call on), with `2` and `1` (the default: a function or a file's
+//! code gets them when it is hot, while its frames run; with 2 strikes
+//! already, or the usual number) and with `0` (none).
 //! Expected: `/usr/bin/php8.5 -n -d display_errors=1 -d log_errors=0
 //! -d html_errors=0 -d zend.exception_ignore_args=0 -d extension=posix
 //! < <name>.php` (from standard input, so that no
@@ -44,7 +46,7 @@ fn templates_answer_as_the_handlers_do() {
         "s", "t", "u", "v", "w", "x", "y", "z", "aa",
     ] {
         let expected = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("fixture");
-        for templates in ["1", "0"] {
+        for templates in ["always", "2", "1", "0"] {
             let out = Command::new(env!("CARGO_BIN_EXE_php"))
                 .args(["-n", "-d", "display_errors=1", "-d", "log_errors=0"])
                 .args(["-d", "html_errors=0", "-d", "zend.exception_ignore_args=0"])

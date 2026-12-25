@@ -302,6 +302,8 @@ impl Vm {
             icall_mirror: (std::ptr::null_mut(), 0, std::ptr::null()),
             zend_bare_icall: (std::ptr::null(), 0, std::ptr::null(), 0),
             cache_epoch: crate::zend_execute::request_epoch(),
+            hot_left: jit_templates::countdown(),
+            hot_samples: 0,
             class_exists_memo: crate::zend_execute::ClassExistsMemo::default(),
             functions: class::NameMap::default(),
             classes: vm::Versioned::default(),
@@ -532,6 +534,8 @@ impl Vm {
         // goes through `request_startup` (php-server's warm VM does not).
         crate::zend_execute::next_request_epoch();
         self.cache_epoch = crate::zend_execute::request_epoch();
+        self.hot_left = jit_templates::countdown();
+        self.hot_samples = 0;
         self.request_time = current_epoch_secs();
         // `PG(connection_status) = PHP_CONNECTION_NORMAL`.
         php_sapi::connection::request_startup();

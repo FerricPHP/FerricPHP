@@ -1,16 +1,112 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! Machine-code templates (x86-64 Linux, on by default; `BUZZS_JIT_TEMPLATES=0`
-//! turns them off) installed as the `handler` of single ops. A template follows the handler
+//! Machine-code templates (x86-64 Linux) installed as the `handler` of
+//! single ops. A template follows the handler
 //! ABI of [`crate::zend_execute::Handler`] (`vm` in r12, the frame in r13,
 //! the op in r14; it ends in a jump to the next op's handler), so entering
 //! and leaving native code costs nothing and every case a template does not
 //! take is a jump to the op's own handler with the registers untouched.
 //! A template reads only what cannot change after the handlers are set and
-//! addresses the op through r14, so a copied op array runs it as well.
+//! addresses the op through r14, so a copied op array runs it as well, and
+//! a frame may be running the ops when they get their templates.
+//!
+//! A template has its operands baked in, so nearly every op has code of its
+//! own: a third fewer instructions in a loop, but an instruction-cache miss
+//! per op in code that runs each op a few times, where the shared handlers
+//! stay cached (warm Laravel pages: 3% fewer instructions, 17% more CPU
+//! time, with templates everywhere). So a function gets its templates when
+//! it is hot within one request. The handlers count down the frames entered
+//! and the jumps back ([`countdown`]); each time the count runs out, the
+//! function then running gets a strike (`zend_execute`'s `hot_sample`), and
+//! with [`strikes_wanted`] of them its templates. A file's code counts as a
+//! function's does. Nothing depends on time: a request counts alike every
+//! time. Templates do not count; a call template passes a callee without
+//! templates to the op's handler, which does.
+//!
+//! `BUZZS_JIT_TEMPLATES`: `0` never makes templates, `always` makes them at
+//! a function's first call (the tests' full coverage), a number from 2 on
+//! is the least strikes in place of [`MIN_STRIKES`].
 
 use crate::zend_op::ZendOp;
+use std::sync::OnceLock;
+
+/// The events from one sample to the next. A prime, so that the samples of
+/// a loop whose round is a few events fall on each of them in turn.
+const PERIOD: u32 = 61;
+/// The least strikes that make a function hot: about 500 events of its own.
+const MIN_STRIKES: u16 = 8;
+/// The strikes that make a function hot whatever else runs: about 8,000
+/// events.
+const MAX_STRIKES: u16 = 128;
+/// Between the two, a function is hot that has one in so many of the
+/// request's samples (those of functions with templates left out): one whose
+/// code is run again before others push it out of the instruction cache.
+const SHARE: u32 = 8;
+
+/// When a function gets its templates (`BUZZS_JIT_TEMPLATES`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// Never.
+    Off,
+    /// At its first call.
+    FirstCall,
+    /// When it is hot, with at least so many strikes.
+    Hot(u16),
+}
+
+fn mode_of(setting: Option<&str>) -> Mode {
+    match setting {
+        Some("0") => Mode::Off,
+        Some("always") => Mode::FirstCall,
+        Some(n) => {
+            let least = n.parse::<u16>().ok().filter(|&n| n > 1);
+            Mode::Hot(least.unwrap_or(MIN_STRIKES))
+        }
+        None => Mode::Hot(MIN_STRIKES),
+    }
+}
+
+fn mode() -> Mode {
+    static MODE: OnceLock<Mode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+            mode_of(std::env::var("BUZZS_JIT_TEMPLATES").ok().as_deref())
+        } else {
+            Mode::Off
+        }
+    })
+}
+
+/// The events until the next sample (`Vm::hot_left`); when no function
+/// becomes hot, as many as the count holds.
+pub(crate) fn countdown() -> u32 {
+    match mode() {
+        Mode::Hot(_) => PERIOD,
+        Mode::Off | Mode::FirstCall => u32::MAX,
+    }
+}
+
+/// Whether a function gets its templates at its first call.
+pub(crate) fn at_first_call() -> bool {
+    mode() == Mode::FirstCall
+}
+
+/// The strikes that make a function hot after `samples` samples of the
+/// request in functions without templates; `None` when none becomes hot.
+pub(crate) fn strikes_wanted(samples: u32) -> Option<u16> {
+    match mode() {
+        Mode::Hot(least) => Some(wanted(least, samples)),
+        Mode::Off | Mode::FirstCall => None,
+    }
+}
+
+/// [`strikes_wanted`] with `least` for [`MIN_STRIKES`].
+fn wanted(least: u16, samples: u32) -> u16 {
+    u16::try_from(samples / SHARE)
+        .unwrap_or(u16::MAX)
+        .clamp(least, MAX_STRIKES.max(least))
+}
 
 /// The Rust handlers a template continues in.
 pub(crate) struct Handlers {
@@ -76,8 +172,9 @@ mod imp {
         labels: Vec<Option<usize>>,
         /// (position of a rel32, label).
         fix: Vec<(usize, usize)>,
-        /// (position of a rip-relative disp32, the address to hold).
-        pool: Vec<(usize, u64)>,
+        /// The jumps to an absolute address (`jmp_abs`): the position of
+        /// each one's disp32, and the address. `Area::place` makes them.
+        abs: Vec<(usize, usize)>,
     }
 
     impl Asm {
@@ -178,10 +275,10 @@ mod imp {
             self.raw(&[0xE9, 0, 0, 0, 0]);
             self.fix.push((self.c.len() - 4, l));
         }
-        /// `jmp` to an absolute address, through a literal after the code.
+        /// `jmp` to an absolute address: room for `jmp [rip + disp32]`.
         fn jmp_abs(&mut self, to: usize) {
             self.raw(&[0xFF, 0x25, 0, 0, 0, 0]);
-            self.pool.push((self.c.len() - 4, to as u64));
+            self.abs.push((self.c.len() - 4, to));
         }
         /// `ZEND_VM_NEXT_OPCODE`: `add r14, 32; jmp [r14]`.
         fn next_op(&mut self) {
@@ -197,20 +294,15 @@ mod imp {
             self.c.clear();
             self.labels.clear();
             self.fix.clear();
-            self.pool.clear();
+            self.abs.clear();
         }
-        /// Resolves the jumps and appends the literals: the code is `self.c`.
+        /// Resolves the jumps within the template.
         fn finish(&mut self) -> Option<()> {
             // (Drained, not taken: the buffers serve the next template.)
             for (at, l) in self.fix.drain(..) {
                 let to = self.labels[l]?;
                 let rel = i32::try_from(to as i64 - (at as i64 + 4)).ok()?;
                 self.c[at..at + 4].copy_from_slice(&rel.to_le_bytes());
-            }
-            for (at, v) in self.pool.drain(..) {
-                let rel = i32::try_from(self.c.len() - (at + 4)).ok()?;
-                self.c[at..at + 4].copy_from_slice(&rel.to_le_bytes());
-                self.c.extend_from_slice(&v.to_le_bytes());
             }
             Some(())
         }
@@ -227,6 +319,19 @@ mod imp {
     /// An object's class (the `Rc`'s one word).
     const OBJ_CLASS: i32 = 16 + offset_of!(crate::object::ObjectData, class) as i32;
     const _: () = assert!(size_of::<std::rc::Rc<crate::class::Class>>() == 8);
+    /// The first four bytes of an op array that has its templates: `ty`,
+    /// `templated` and no `strikes`. (Another kind of function differs in
+    /// the first.)
+    const TEMPLATED_FUNCTION: u32 =
+        u32::from_le_bytes([crate::zend_execute::ZEND_USER_FUNCTION, 1, 0, 0]);
+    const _: () = {
+        use crate::zend_execute::OpArray;
+        assert!(
+            offset_of!(OpArray, ty) == 0
+                && offset_of!(OpArray, templated) == 1
+                && offset_of!(OpArray, strikes) == 2
+        );
+    };
 
     /// With a collectable value's type in `al` and its block in `rcx`:
     /// to `l_no` unless it is an array that is buffered already (and, with
@@ -315,29 +420,57 @@ mod imp {
     /// without taking the lock.
     static RANGE: OnceLock<(usize, usize)> = OnceLock::new();
 
-    fn area() -> Option<&'static Mutex<Area>> {
-        AREA.get_or_init(|| {
-            if std::env::var_os("BUZZS_JIT_TEMPLATES").is_some_and(|v| v == "0") {
-                return None;
-            }
-            let len = 4 << 20;
-            // SAFETY: a fresh private anonymous mapping.
-            let base = unsafe {
+    /// `len` bytes for code, mapped within 2 GB of this program's code, so
+    /// that templates and handlers reach each other with direct jumps;
+    /// anywhere when there is no room near.
+    fn map_code(len: usize) -> Option<*mut u8> {
+        const MB: usize = 1 << 20;
+        let map = |at: usize, flags: i32| {
+            // SAFETY: a fresh private anonymous mapping, at a given address
+            // only where nothing is mapped (`MAP_FIXED_NOREPLACE`).
+            let p = unsafe {
                 libc::mmap(
-                    std::ptr::null_mut(),
+                    at as *mut libc::c_void,
                     len,
                     libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | flags,
                     -1,
                     0,
                 )
             };
-            if base == libc::MAP_FAILED {
-                return None;
+            (p != libc::MAP_FAILED).then_some(p)
+        };
+        let here: fn(usize) -> Option<*mut u8> = map_code;
+        let here = here as usize & !(2 * MB - 1);
+        // Below the program first; one linked low (non-PIE) has no room
+        // there. Above it, far enough up to leave the heap (`brk`), which
+        // starts behind the program, room to grow.
+        let below = [4, 16, 64, 256].map(|mb| here.checked_sub(mb * MB));
+        let above = [1024, 1280, 1536].map(|mb| here.checked_add(mb * MB));
+        for at in below.into_iter().chain(above).flatten() {
+            if at < MB {
+                continue;
             }
+            match map(at, libc::MAP_FIXED_NOREPLACE) {
+                Some(p) if p as usize == at => return Some(p.cast()),
+                // (A kernel before 4.17 takes the address as a hint.)
+                // SAFETY: the mapping just made, which nothing uses.
+                Some(p) => unsafe {
+                    libc::munmap(p, len);
+                },
+                None => {}
+            }
+        }
+        map(0, 0).map(<*mut libc::c_void>::cast)
+    }
+
+    fn area() -> Option<&'static Mutex<Area>> {
+        AREA.get_or_init(|| {
+            let len = 4 << 20;
+            let base = map_code(len)?;
             let _ = RANGE.set((base as usize, len));
             Some(Mutex::new(Area {
-                base: base.cast(),
+                base,
                 len,
                 used: 0,
                 made: HashMap::default(),
@@ -1233,11 +1366,12 @@ mod imp {
     }
 
     /// `ZEND_DO_FCALL`, `ZEND_DO_FCALL_BY_NAME` and `ZEND_DO_UCALL` of a
-    /// user function with no more arguments than parameters, neither
-    /// deprecated nor `#[\\NoDiscard]`, its run-time cache of this request:
-    /// the frame entered as the handlers' common path enters it
-    /// (`i_init_func_execute_data`), the result in slot `result` or not
-    /// wanted; else `slow`.
+    /// user function that has its templates (one without is entered by the
+    /// handler, which counts the call), with no more arguments than
+    /// parameters, neither deprecated nor `#[\\NoDiscard]`, its run-time
+    /// cache of this request: the frame entered as the handlers' common
+    /// path enters it (`i_init_func_execute_data`), the result in slot
+    /// `result` or not wanted; else `slow`.
     fn call_code(
         a: &mut Asm,
         result: Option<u32>,
@@ -1253,7 +1387,7 @@ mod imp {
             (a.label(), a.label(), a.label(), a.label(), a.label());
         a.load64(RDX, R13, EX_CALL);
         a.load64(RAX, RDX, offset_of!(ExecuteData, func) as i32);
-        a.cmp_mem8(RAX, 0, crate::zend_execute::ZEND_USER_FUNCTION);
+        a.cmp_mem32(RAX, 0, TEMPLATED_FUNCTION);
         a.jcc(cc::NE, l_slow);
         a.test_mem32(
             RAX,
@@ -1431,19 +1565,37 @@ mod imp {
     }
 
     impl Area {
-        /// Copies `code` (no longer than what is left) into the area; its
-        /// address there.
-        fn place(&mut self, code: &[u8]) -> usize {
-            debug_assert!(self.used + code.len() <= self.len);
-            // SAFETY: `used + len <= self.len` (the callers' check): inside
-            // the mapping, which nothing else writes while the lock is held.
-            let at = unsafe {
-                let p = self.base.add(self.used);
-                std::ptr::copy_nonoverlapping(code.as_ptr(), p, code.len());
-                p as usize
-            };
+        /// Copies the template in `asm` into the area, its jumps to absolute
+        /// addresses made for where it comes to lie: `jmp rel32` to one
+        /// within reach, else through a literal after the code. Its address
+        /// there; `None` when the area is full.
+        fn place(&mut self, asm: &mut Asm) -> Option<usize> {
+            let start = self.base as usize + self.used;
+            for (at, to) in asm.abs.drain(..) {
+                // (The disp32 at `at`, after two bytes of opcode; `jmp
+                // rel32` has one, and ends a byte sooner.)
+                let end = start + at + 3;
+                if let Ok(rel) = i32::try_from(to as i64 - end as i64) {
+                    asm.c[at - 2] = 0xE9;
+                    asm.c[at - 1..at + 3].copy_from_slice(&rel.to_le_bytes());
+                    asm.c[at + 3] = 0xCC; // int3, never reached
+                } else {
+                    let rel = i32::try_from(asm.c.len() - (at + 4)).ok()?;
+                    asm.c[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+                    asm.c.extend_from_slice(&(to as u64).to_le_bytes());
+                }
+            }
+            let code = &asm.c;
+            if self.used + code.len() > self.len {
+                return None;
+            }
+            // SAFETY: `used + code.len() <= self.len`: inside the mapping,
+            // which nothing else writes while the lock is held.
+            unsafe {
+                std::ptr::copy_nonoverlapping(code.as_ptr(), self.base.add(self.used), code.len());
+            }
             self.used += code.len().next_multiple_of(16);
-            at
+            Some(start)
         }
     }
 
@@ -1467,10 +1619,7 @@ mod imp {
             return Some(at);
         }
         leave_code(asm, last_var, skip, h)?;
-        if a.used + asm.c.len() > a.len {
-            return None;
-        }
-        let at = a.place(&asm.c);
+        let at = a.place(asm)?;
         a.made.insert(key, at);
         Some(at)
     }
@@ -1712,12 +1861,9 @@ mod imp {
                 }
                 _ => send_code(&mut asm, o.opcode, kind, v[0], v[1], v[2], o.handler),
             };
-            if made.is_none() || a.used + asm.c.len() > a.len {
-                a.asm = asm;
-                continue;
-            }
-            let at = a.place(&asm.c);
+            let at = made.and_then(|()| a.place(&mut asm));
             a.asm = asm;
+            let Some(at) = at else { continue };
             a.made.insert(key, at);
             o.handler = at;
         }
@@ -1726,8 +1872,8 @@ mod imp {
 
 /// Gives the ops of `ops` (an op array with `last_var` compiled variables,
 /// its handlers set and no observer or user opcode handler in the way) that
-/// have a template its code as their handler. Nothing under
-/// `BUZZS_JIT_TEMPLATES=0`, or where the code area cannot be mapped.
+/// have a template its code as their handler. Nothing where the code area
+/// cannot be mapped.
 pub(crate) fn install(
     ops: &mut [ZendOp],
     last_var: u32,
@@ -1738,4 +1884,33 @@ pub(crate) fn install(
     imp::install(ops, last_var, h, arg_mask);
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
     let _ = (ops, last_var, h, arg_mask);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_setting_says_when_templates_are_made() {
+        assert_eq!(mode_of(None), Mode::Hot(MIN_STRIKES));
+        assert_eq!(mode_of(Some("1")), Mode::Hot(MIN_STRIKES));
+        assert_eq!(mode_of(Some("yes")), Mode::Hot(MIN_STRIKES));
+        assert_eq!(mode_of(Some("2")), Mode::Hot(2));
+        assert_eq!(mode_of(Some("0")), Mode::Off);
+        assert_eq!(mode_of(Some("always")), Mode::FirstCall);
+    }
+
+    #[test]
+    fn a_function_is_hot_with_an_eighth_of_the_samples() {
+        // The first samples: the least strikes.
+        assert_eq!(wanted(MIN_STRIKES, 1), 8);
+        assert_eq!(wanted(MIN_STRIKES, 64), 8);
+        // A web page's few hundred: its share of them.
+        assert_eq!(wanted(MIN_STRIKES, 328), 41);
+        // A long run: a hot function is not measured against all of it.
+        assert_eq!(wanted(MIN_STRIKES, 1024), 128);
+        assert_eq!(wanted(MIN_STRIKES, u32::MAX), 128);
+        // A setting above the most.
+        assert_eq!(wanted(1000, 5000), 1000);
+    }
 }
