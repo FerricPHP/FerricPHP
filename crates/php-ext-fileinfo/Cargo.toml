@@ -10,6 +10,7 @@ rust-version.workspace = true
 php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-fileinfo = { path = "../php-fileinfo" }
+php-ext-pcre = { path = "../php-ext-pcre", default-features = false }
 php-streams = { path = "../php-streams", default-features = false }
 php-ext-streams = { path = "../php-ext-streams", default-features = false }
 

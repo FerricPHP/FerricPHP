@@ -14,6 +14,7 @@
 //! the shared match context instead). Locale-aware character tables follow the C library's current
 //! `LC_CTYPE`, which is what `setlocale()` changes.
 
+pub mod api;
 mod convert;
 mod functions;
 mod memory;

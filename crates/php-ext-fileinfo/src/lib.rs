@@ -24,6 +24,7 @@ use php_runtime::{Kind, Owned};
 use std::fs::File;
 
 use php_ext_streams::{bridge, files, res};
+use php_fileinfo::libmagic::{with_pcre_host, PcreHost};
 use php_fileinfo::{CallStyle, Finfo, Thrown, Warning};
 use php_runtime::{Obj, Value, ZStr};
 use php_streams::context::ContextRef;
@@ -106,10 +107,20 @@ impl Reporter {
     }
 }
 
-/// Runs a library call collecting its warnings.
-fn collect<T>(f: impl FnOnce(&mut dyn FnMut(Warning)) -> T) -> (T, Vec<Warning>) {
+/// ext/pcre's cache, match limits and `preg_last_error()`, which
+/// libmagic's regular expressions use, as `php_pcre.h` gives them to C's.
+fn pcre_host(vm: &Vm) -> PcreHost {
+    PcreHost {
+        compile: php_ext_pcre::api::compiled_regex_cache,
+        config: php_ext_pcre::api::match_config(vm),
+        set_last_error: php_ext_pcre::api::set_last_error,
+    }
+}
+
+/// Runs a library call on `host`'s PCRE state, collecting its warnings.
+fn collect<T>(host: PcreHost, f: impl FnOnce(&mut dyn FnMut(Warning)) -> T) -> (T, Vec<Warning>) {
     let mut list = Vec::new();
-    let r = f(&mut |w| list.push(w));
+    let r = with_pcre_host(host, || f(&mut |w| list.push(w)));
     (r, list)
 }
 
@@ -180,7 +191,8 @@ fn open(vm: &mut Vm, a: &Args, style: CallStyle, rep: &mut Reporter) -> VmResult
             None => return Ok(None),
         }
     }
-    let (finfo, warnings) = collect(|w| Finfo::open(flags, resolved.as_deref(), w));
+    let host = pcre_host(vm);
+    let (finfo, warnings) = collect(host, |w| Finfo::open(flags, resolved.as_deref(), w));
     rep.warnings(vm, warnings)?;
     Ok(finfo)
 }
@@ -244,7 +256,10 @@ fn buffer(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let data = a.str(base);
     let flags = flags_arg(a, base + 1);
-    let (r, warnings) = with_finfo(vm, &o, |f| collect(|w| f.buffer(data.as_bytes(), flags, w)))?;
+    let host = pcre_host(vm);
+    let (r, warnings) = with_finfo(vm, &o, |f| {
+        collect(host, |w| f.buffer(data.as_bytes(), flags, w))
+    })?;
     Reporter::new(false).warnings(vm, warnings)?;
     Ok(r.map_or(Value::Bool(false), |d| Value::Str(ZStr::from(d))))
 }
@@ -286,9 +301,10 @@ fn file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let flags = flags_arg(a, base + 1);
     let r = from_path(vm, a, path, ctx.as_ref(), &mut |vm, run| {
         // A user stream's methods run inside libmagic's calls.
+        let host = pcre_host(vm);
         let r = bridge::run(vm, || {
             php_vm::object::internal::<State, _>(&o, |s| {
-                s.0.as_mut().map(|f| collect(|w| run(f, flags, w)))
+                s.0.as_mut().map(|f| collect(host, |w| run(f, flags, w)))
             })
         })?;
         match r {
@@ -402,8 +418,10 @@ fn mime_content_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         Owned::Str(s) => {
             let path = s.as_bytes();
             php_fileinfo::check_mime_content_type_filename(path).map_err(|t| thrown(vm, t))?;
-            let (finfo, warnings) =
-                collect(|w| Finfo::open(php_fileinfo::FILEINFO_MIME_TYPE, None, w));
+            let host = pcre_host(vm);
+            let (finfo, warnings) = collect(host, |w| {
+                Finfo::open(php_fileinfo::FILEINFO_MIME_TYPE, None, w)
+            });
             Reporter::new(false).warnings(vm, warnings)?;
             let Some(finfo) = finfo else {
                 return Ok(Value::Bool(false));
@@ -412,13 +430,15 @@ fn mime_content_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             let ctx = res::ctx_cell_of(&res::default_context()).map(|c| c.ctx.clone());
             from_path(vm, a, path, ctx.as_ref(), &mut |vm, run| {
                 let f = finfo.as_mut().ok_or(Throw::Fatal)?;
-                bridge::run(vm, || collect(|w| run(f, 0, w)))
+                bridge::run(vm, || collect(host, |w| run(f, 0, w)))
             })?
         }
         Owned::Resource(r) => {
             let cell = res::stream_of_resource(vm, a, &r)?;
-            let (finfo, warnings) =
-                collect(|w| Finfo::open(php_fileinfo::FILEINFO_MIME_TYPE, None, w));
+            let host = pcre_host(vm);
+            let (finfo, warnings) = collect(host, |w| {
+                Finfo::open(php_fileinfo::FILEINFO_MIME_TYPE, None, w)
+            });
             Reporter::new(false).warnings(vm, warnings)?;
             let Some(mut finfo) = finfo else {
                 return Ok(Value::Bool(false));
@@ -428,11 +448,18 @@ fn mime_content_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 cell.get().map(|mut s| {
                     let pos = s.tell();
                     s.seek(0, SEEK_SET);
-                    (pos, collect(|w| finfo.stream(&mut PhpStream(&mut s), 0, w)))
+                    (
+                        pos,
+                        collect(host, |w| finfo.stream(&mut PhpStream(&mut s), 0, w)),
+                    )
                 })
             })?;
-            let (pos, (out, warnings)) =
-                r.unwrap_or_else(|| (0, collect(|w| finfo.reader(&mut std::io::empty(), 0, w))));
+            let (pos, (out, warnings)) = r.unwrap_or_else(|| {
+                (
+                    0,
+                    collect(host, |w| finfo.reader(&mut std::io::empty(), 0, w)),
+                )
+            });
             Reporter::new(false).warnings(vm, warnings)?;
             bridge::run(vm, || cell.get().map(|mut s| s.seek(pos, SEEK_SET)))?;
             out

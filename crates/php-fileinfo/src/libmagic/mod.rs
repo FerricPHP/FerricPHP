@@ -93,6 +93,7 @@ mod softmagic;
 use std::fs::File;
 
 pub use file::MagicSet;
+pub use regex::{with_pcre_host, PcreHost};
 
 use apprentice::FILE_LOAD;
 use buffer::Buffer;

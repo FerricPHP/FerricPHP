@@ -572,7 +572,11 @@ fn printer(ms: &mut MagicSet, m: &Magic, desc: &[u8], value: u64, bits: u32) -> 
         (false, 32) => i64::from(v as i32),
         _ => v as i64,
     };
-    if super::regex::check_fmt(desc) {
+    let fmt = super::regex::check_fmt(ms, desc);
+    if fmt == -1 {
+        return -1;
+    }
+    if fmt == 1 {
         let buf = if unsigned {
             (arg as u64 & mask_bits(bits)).to_string()
         } else {
@@ -659,7 +663,11 @@ fn mprint(ms: &mut MagicSet, m: &Magic, s: &[u8]) -> i32 {
         }
         FILE_FLOAT | FILE_BEFLOAT | FILE_LEFLOAT => {
             let vf = f32::from_bits(ne32(&p));
-            if super::regex::check_fmt(desc) {
+            let fmt = super::regex::check_fmt(ms, desc);
+            if fmt == -1 {
+                return -1;
+            }
+            if fmt == 1 {
                 let buf = super::print::c_g(f64::from(vf));
                 file_printf(ms, desc, &[Arg::Str(buf.as_bytes())])
             } else {
@@ -668,7 +676,11 @@ fn mprint(ms: &mut MagicSet, m: &Magic, s: &[u8]) -> i32 {
         }
         FILE_DOUBLE | FILE_BEDOUBLE | FILE_LEDOUBLE => {
             let vd = f64::from_bits(ne64(&p));
-            if super::regex::check_fmt(desc) {
+            let fmt = super::regex::check_fmt(ms, desc);
+            if fmt == -1 {
+                return -1;
+            }
+            if fmt == 1 {
                 let buf = super::print::c_g(vd);
                 file_printf(ms, desc, &[Arg::Str(buf.as_bytes())])
             } else {
@@ -1878,7 +1890,8 @@ fn magiccheck(ms: &mut MagicSet, m: &Magic, s: &[u8]) -> i32 {
                 &[][..]
             };
             match super::regex::search(&re, haystack) {
-                Some((mstart, mlen)) => {
+                Err(_) => return -1,
+                Ok(Some((mstart, mlen))) => {
                     if let Some(st) = ms.search_s.as_mut() {
                         *st += mstart;
                     }
@@ -1886,7 +1899,7 @@ fn magiccheck(ms: &mut MagicSet, m: &Magic, s: &[u8]) -> i32 {
                     ms.search_rm_len = mlen;
                     0
                 }
-                None => 1,
+                Ok(None) => 1,
             }
         }
         FILE_USE => return i32::from(ms.ms_q() != 0),

@@ -1767,6 +1767,7 @@ dependencies = [
 name = "php-ext-fileinfo"
 version = "0.1.0"
 dependencies = [
+ "php-ext-pcre",
  "php-ext-streams",
  "php-fileinfo",
  "php-runtime",
