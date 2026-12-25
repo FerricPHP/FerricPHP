@@ -45,37 +45,32 @@ fn char_iter() -> std::result::Result<BreakIterator, UErrorCode> {
 }
 
 /// `grapheme_count_graphemes()` over a prefix of `u`.
-fn count_graphemes(bi: &mut BreakIterator, u: &[u16]) -> i32 {
-    if bi.set_text_u16(Arc::from(u)).is_err() {
-        return 0;
-    }
-    let mut n = 0;
-    while bi.next_boundary() != ubrk::DONE {
-        n += 1;
-    }
-    n
+fn count_graphemes(u: &[u16]) -> i32 {
+    i32::try_from(Graphemes::new_utf16(u).count()).unwrap_or(i32::MAX)
 }
 
-/// `grapheme_get_haystack_offset()`.
-fn haystack_offset(bi: &mut BreakIterator, offset: i32) -> i32 {
+/// `grapheme_get_haystack_offset()`: the code unit offset of grapheme
+/// `offset` of `u` (from the end when negative), -1 past either end.
+fn haystack_offset(u: &[u16], offset: i32) -> i32 {
     if offset == 0 {
         return 0;
     }
+    let mut g = Graphemes::new_utf16(u);
     let mut offset = offset;
     let (incr, back) = if offset < 0 {
-        bi.last();
+        g.last();
         (1, true)
     } else {
         (-1, false)
     };
     let mut pos = 0;
-    while pos != ubrk::DONE && offset != 0 {
+    while pos != brk::DONE && offset != 0 {
         pos = if back {
-            bi.previous()
+            g.previous()
         } else {
-            bi.next_boundary()
+            g.next_boundary()
         };
-        if pos != ubrk::DONE {
+        if pos != brk::DONE {
             offset += incr;
         }
     }
@@ -144,14 +139,14 @@ fn strpos_utf16(
     bi.set_text_u16(uh.clone())
         .map_err(|c| global(c, "Failed to set up iterator"))?;
     if un.is_empty() {
-        let offset_pos = haystack_offset(&mut bi, offset);
+        let offset_pos = haystack_offset(&uh, offset);
         if offset_pos == -1 {
             return Err(contained_error());
         }
         let n = if last && offset >= 0 {
-            count_graphemes(&mut bi, &uh)
+            count_graphemes(&uh)
         } else {
-            count_graphemes(&mut bi, &uh[..usize::try_from(offset_pos).unwrap_or(0)])
+            count_graphemes(&uh[..usize::try_from(offset_pos).unwrap_or(0)])
         };
         return Ok(Some((n, -1)));
     }
@@ -166,7 +161,7 @@ fn strpos_utf16(
     }
     let mut offset_pos = 0;
     if offset != 0 {
-        offset_pos = haystack_offset(&mut bi, offset);
+        offset_pos = haystack_offset(&uh, offset);
         if offset_pos == -1 {
             return Err(contained_error());
         }
@@ -217,7 +212,7 @@ fn strpos_utf16(
         return Ok(None);
     };
     let cp = usize::try_from(char_pos).unwrap_or(0);
-    let ret = count_graphemes(&mut bi, &uh[..cp]);
+    let ret = count_graphemes(&uh[..cp]);
     let uchar_pos = i32::try_from(String::from_utf16_lossy(&uh[..cp]).chars().count()).unwrap_or(0);
     Ok(Some((ret, uchar_pos)))
 }
