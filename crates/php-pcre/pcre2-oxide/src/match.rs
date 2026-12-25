@@ -34,7 +34,7 @@ use crate::find::{find_in_map, find_unit, in_map};
 use crate::internal::*;
 use crate::match_data::{MatchData, Outcome, WORD_BYTES};
 use crate::memory::{Block, Memory};
-use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
+use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
 use crate::utf::UtfError;
 use engine::*;
 use failures::Failures;
@@ -1098,10 +1098,22 @@ impl<'a> StartUnits<'a> {
                 return None;
             }
             if start_match > start_offset {
-                while start_match < end && !matcher.was_newline(start_match) {
-                    start_match += 1;
-                    if matcher.utf {
-                        start_match = skip_continuation(subject, start_match, end);
+                let newline = &matcher.newline;
+                if !matcher.utf && newline.nltype == NLTYPE_FIXED && newline.nllen == 1 {
+                    // php-pcre: the next place after a newline of one code
+                    // unit is after the next such unit, which a search
+                    // finds; the original tests each place in turn.
+                    if start_match < end {
+                        let nl = u32::from(newline.nl[0]);
+                        start_match = find_unit(&subject[start_match - 1..end - 1], nl, nl)
+                            .map_or(end, |found| start_match + found);
+                    }
+                } else {
+                    while start_match < end && !matcher.was_newline(start_match) {
+                        start_match += 1;
+                        if matcher.utf {
+                            start_match = skip_continuation(subject, start_match, end);
+                        }
                     }
                 }
                 // The end of a part of a stream may be inside a line.
@@ -2751,6 +2763,44 @@ mod tests {
             let (found, offsets, _) = found_as(pattern, 0, subject, PCRE2_PARTIAL_HARD);
             let name = pattern.escape_ascii();
             assert_eq!((found, &offsets[..]), (rc, &ovector[..]), "{name}");
+        }
+    }
+
+    /// php-pcre: the starts of a multiline pattern without a first code
+    /// unit, which a search for the newline finds, are the places after
+    /// each newline, from every offset and under NOTBOL, in the subject and
+    /// at its edges.
+    #[test]
+    fn a_start_line_search_finds_each_line() {
+        let subjects: [&[u8]; 6] = [b"b\ncc\nxb\n\nb", b"\n\nb", b"cc", b"", b"\nb\n", b"xx\ncc"];
+        for subject in subjects {
+            for notbol in [0, PCRE2_NOTBOL] {
+                let code = compile(br"^(?:b|cc)", PCRE2_MULTILINE, None).unwrap();
+                assert!(code.real_code().flags & PCRE2_STARTLINE != 0);
+                let mut data = MatchData::from_pattern(&code);
+                for offset in 0..=subject.len() {
+                    let rc = match_pattern(&code, subject, offset, notbol, &mut data, None);
+                    let expected = (offset..subject.len()).find(|&p| {
+                        let line_start = if p == 0 {
+                            notbol == 0
+                        } else {
+                            subject[p - 1] == b'\n'
+                        };
+                        line_start && (subject[p] == b'b' || subject[p..].starts_with(b"cc"))
+                    });
+                    let what = format!(
+                        "{:?} at {offset} notbol {notbol}",
+                        String::from_utf8_lossy(subject)
+                    );
+                    match expected {
+                        Some(p) => {
+                            assert!(rc > 0, "{what}");
+                            assert_eq!(data.ovector()[0], p, "{what}");
+                        }
+                        None => assert_eq!(rc, PCRE2_ERROR_NOMATCH, "{what}"),
+                    }
+                }
+            }
         }
     }
 

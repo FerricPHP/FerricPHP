@@ -124,6 +124,11 @@ same results, in less code:
   its cost for such a string.
 - `MatchData::mark()` (`src/match_data.rs`) gives nothing for a match
   without a mark before it cuts out the parts of the pattern.
+- The start of a multiline match without a first code unit moves to the
+  next line by a search for the newline when it is one code unit and the
+  subject is not UTF (`StartUnits::skip()` in `src/match.rs`), where the
+  original tests each place in turn. WordPress's `get_file_data()` reads
+  headers this way.
 - A search counts for `CALL_TEXT` (64) code units toward native code
   besides the text that it looks at (`src/match/native.rs`,
   `match_with()` in `src/match.rs`), so a pattern searched often on short
