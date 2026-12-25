@@ -6,6 +6,7 @@ use crate::args::{
     AsymmetricKey, CertArg, Certificate, CertificateSigningRequest, CsrArg, CsrRef, KeyArg,
 };
 use crate::cert::mbstr::Inform;
+use crate::cert::newcert;
 use crate::cert::v3conf::{self, Fail};
 use crate::cert::x509att::{self, Attrs};
 use crate::cert::x509name::NameBuilder;
@@ -28,6 +29,44 @@ const NID_SM2: i32 = 1172;
 /// A C string's bytes: up to the first NUL.
 fn cstr(b: &[u8]) -> &[u8] {
     b.iter().position(|&c| c == 0).map_or(b, |i| &b[..i])
+}
+
+/// What a Rust attempt leaves that libcrypto's run after it must not
+/// see: the diagnostics, PHP's error ring and OpenSSL's queue before it.
+struct Attempt {
+    diagnostics: usize,
+    errors: Option<crate::error::ErrorQueue>,
+    queue: Vec<u64>,
+}
+
+impl OpenSsl {
+    fn attempt(&self) -> Attempt {
+        Attempt {
+            diagnostics: self.diagnostics.len(),
+            errors: self.errors,
+            queue: crate::evp::err_snapshot(),
+        }
+    }
+
+    fn undo(&mut self, a: Attempt) {
+        self.diagnostics.truncate(a.diagnostics);
+        self.errors = a.errors;
+        crate::evp::err_restore(a.queue);
+    }
+}
+
+/// Where a Rust `openssl_csr_sign` ends: a certificate, or `false`.
+enum Signing {
+    Cert(Box<Certificate>),
+    False,
+}
+
+/// The parameters of `openssl_csr_sign` past the request and key.
+struct SignArgs<'a> {
+    ca: Option<&'a Certificate>,
+    days: i64,
+    serial: i64,
+    serial_hex: Option<&'a [u8]>,
 }
 
 /// Return value of `openssl_csr_new`.
@@ -503,8 +542,7 @@ impl OpenSsl {
         };
         // Built here, or by libcrypto with the attempt's diagnostics and
         // errors taken back.
-        let (diagnostics, errors) = (self.diagnostics.len(), self.errors);
-        let saved = crate::evp::err_snapshot();
+        let attempt = self.attempt();
         if let Some(ret) = self.csr_new_rust(&req, &rkey, dn, extra_attributes) {
             if we_made_the_key && !matches!(ret, CsrNewReturn::False) {
                 result.generated_key = Some(AsymmetricKey {
@@ -515,9 +553,7 @@ impl OpenSsl {
             result.ret = ret;
             return Ok(result);
         }
-        self.diagnostics.truncate(diagnostics);
-        self.errors = errors;
-        crate::evp::err_restore(saved);
+        self.undo(attempt);
         let Some(key) = rkey.to_ffi() else {
             self.store_errors();
             return Ok(result);
@@ -558,6 +594,130 @@ impl OpenSsl {
         Ok(result)
     }
 
+    /// `openssl_csr_sign` from the request's key on, with the certificate
+    /// built and signed here; `None` where libcrypto has to.
+    fn csr_sign_rust(
+        &mut self,
+        csr: &X509Req,
+        rkey: &crate::pk::Pkey,
+        req: &ReqConfig,
+        a: &SignArgs<'_>,
+    ) -> Option<Signing> {
+        #[cfg(test)]
+        if tests::FFI_ONLY.with(std::cell::Cell::get) {
+            return None;
+        }
+        if crate::cert::verify::key_type(rkey) == NID_SM2 {
+            return None;
+        }
+        let md = req.md?;
+        let ca = match a.ca {
+            Some(c) => Some(c.rust()?),
+            None => None,
+        };
+        let r = Self::rust_req(csr)?;
+        // X509_REQ_get_pubkey: a key libcrypto cannot decode is left to it.
+        let key = {
+            let mark = crate::pk::err::set_mark();
+            let k = crate::pk::Pkey::from_spki(&r.spki);
+            crate::pk::err::pop_to_mark(mark);
+            k?
+        };
+        match crate::cert::verify::item_verify(
+            &r.sig_alg,
+            r.sig_unused,
+            &r.signature,
+            &r.tbs,
+            &key,
+        )? {
+            i if i < 0 => {
+                self.store_errors();
+                self.warn("Signature verification problems");
+                return Some(Signing::False);
+            }
+            0 => {
+                self.warn("Signature did not match the certificate request");
+                return Some(Signing::False);
+            }
+            _ => {}
+        }
+        let serial = match a.serial_hex {
+            Some(hex) if hex.len() > 200 => {
+                self.warn("Error parsing serial number because it is too long");
+                return Some(Signing::False);
+            }
+            Some(hex) => {
+                let Some(mag) = newcert::a2i_integer(hex) else {
+                    self.store_errors();
+                    self.warn("Error parsing serial number");
+                    return Some(Signing::False);
+                };
+                newcert::positive_contents(&mag)
+            }
+            None => newcert::int64_contents(a.serial),
+        };
+        // X509_set_subject_name and X509_set_issuer_name copy the names,
+        // keeping their encodings.
+        let subject = r.subject.der.clone();
+        let issuer = ca.map_or_else(|| subject.clone(), |c| c.subject.der.clone());
+        let (Some(not_before), Some(not_after)) = (
+            newcert::gmtime_adj(newcert::now(), 0),
+            newcert::gmtime_adj(newcert::now(), 86_400 * a.days),
+        ) else {
+            self.store_errors();
+            return Some(Signing::False);
+        };
+        // X509_set_pubkey encodes the key again.
+        let spki = key.spki_der()?;
+        let mut name = NameBuilder::from_name(&r.subject);
+        let read = name.clone();
+        let mut extensions = Vec::new();
+        if let Some(sect) = &req.extensions_section {
+            let issuer_ctx = match ca {
+                Some(c) => v3conf::Issuer::Cert(c),
+                None => v3conf::Issuer::Itself {
+                    issuer_name: &issuer,
+                    serial: &serial,
+                },
+            };
+            let mut ctx = v3conf::Ctx {
+                test: false,
+                subject: Some(v3conf::Subject {
+                    name: &mut name,
+                    spki: &spki,
+                }),
+                issuer: issuer_ctx,
+            };
+            match v3conf::add_nconf_sk(&req.req_config, &mut ctx, sect, Some(&mut extensions)) {
+                Ok(()) => {}
+                Err(Fail::Error) => {
+                    self.store_errors();
+                    return Some(Signing::False);
+                }
+                Err(Fail::Unsupported) => return None,
+            }
+        }
+        // email:move takes entries out of the subject, which then encodes
+        // anew.
+        let subject = if name == read { subject } else { name.to_der() };
+        let cert = newcert::NewCert {
+            serial,
+            issuer,
+            not_before,
+            not_after,
+            subject,
+            spki,
+            extensions,
+        };
+        let Some(signed) = crate::cert::spki::sign_item(rkey, md, |aid| cert.tbs_der(aid)) else {
+            self.store_errors();
+            self.warn("Failed to sign it");
+            return Some(Signing::False);
+        };
+        let c = crate::cert::decode_canonical(&signed.to_der())?;
+        Some(Signing::Cert(Box::new(Certificate::from_rust(c))))
+    }
+
     /// `openssl_csr_sign()`.
     #[allow(clippy::too_many_arguments)]
     pub fn csr_sign(
@@ -570,11 +730,11 @@ impl OpenSsl {
         serial: i64,
         serial_hex: Option<&[u8]>,
     ) -> PhpResult<Option<Certificate>> {
-        let Some(csr) = self.csr_from_arg(csr, 1)? else {
+        let Some(csr_ref) = self.csr_from_arg(csr, 1)? else {
             self.warn("X.509 Certificate Signing Request cannot be retrieved");
             return Ok(None);
         };
-        let csr = csr.get();
+        let csr = csr_ref.get();
         let ca = match ca_certificate {
             Some(c) => {
                 let Some(c) = self.cert_from_arg(c, 2)? else {
@@ -585,10 +745,7 @@ impl OpenSsl {
             }
             None => None,
         };
-        let Some((rkey, priv_key)) = self
-            .pkey_from_arg(private_key, false, Some(b""), 3)?
-            .and_then(|k| k.to_ffi().map(|f| (k, f)))
-        else {
+        let Some(rkey) = self.pkey_from_arg(private_key, false, Some(b""), 3)? else {
             self.warn("Cannot get private key from parameter 3");
             return Ok(None);
         };
@@ -605,6 +762,23 @@ impl OpenSsl {
         }
         let args = options.map(ConfigArgs::from_array);
         let Some(req) = self.parse_config(args.as_ref())? else {
+            return Ok(None);
+        };
+        let attempt = self.attempt();
+        let sign = SignArgs {
+            ca: ca.as_ref().map(crate::args::CertRef::cert),
+            days,
+            serial,
+            serial_hex,
+        };
+        match self.csr_sign_rust(csr, &rkey, &req, &sign) {
+            Some(Signing::Cert(c)) => return Ok(Some(*c)),
+            Some(Signing::False) => return Ok(None),
+            None => {}
+        }
+        self.undo(attempt);
+        let Some(priv_key) = rkey.to_ffi() else {
+            self.warn("Cannot get private key from parameter 3");
             return Ok(None);
         };
         let Some(key) = csr.public_key() else {
@@ -1087,6 +1261,115 @@ mod tests {
             let ours = run(case, &cnf, false);
             let theirs = run(case, &cnf, true);
             assert_eq!(ours, theirs, "case {i}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// By the CA?, days, extension section, serial and serial in hex.
+    type SignCase<'a> = (bool, i64, Option<&'a str>, (i64, Option<&'a [u8]>));
+
+    const SIGN_CNF: &str = "[ req ]\ndistinguished_name = dn\n[ dn ]\n[ ca ]\nbasicConstraints = critical, CA:TRUE\nsubjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid:always, issuer:always\n[ leaf ]\nsubjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid, issuer\nsubjectAltName = email:copy, DNS:leaf.example\nissuerAltName = issuer:copy\n[ move ]\nsubjectAltName = email:move\n[ bad ]\nkeyUsage = bogus\n[ empty ]\n";
+
+    /// `openssl_csr_sign(csr, ca, key, days, [config, x509_extensions], serial, serial_hex)`:
+    /// the certificate's encoding (`None`: false), diagnostics and errors.
+    #[allow(clippy::too_many_arguments)]
+    fn sign(
+        csr: &CertificateSigningRequest,
+        ca: Option<&Certificate>,
+        key: &[u8],
+        days: i64,
+        cnf: &str,
+        sect: Option<&str>,
+        serial: (i64, Option<&[u8]>),
+        ffi_only: bool,
+    ) -> (Option<Vec<u8>>, Vec<Diagnostic>, Vec<String>) {
+        FFI_ONLY.with(|f| f.set(ffi_only));
+        let mut o = OpenSsl::new();
+        let mut opts = PhpArray::new();
+        opts.set("config", PhpValue::str(cnf));
+        if let Some(s) = sect {
+            opts.set("x509_extensions", PhpValue::str(s));
+        }
+        let c = o
+            .csr_sign(
+                CsrArg::Object(csr),
+                ca.map(CertArg::Object),
+                &KeyArg::Str(key),
+                days,
+                Some(&opts),
+                serial.0,
+                serial.1,
+            )
+            .unwrap_or_else(|_| panic!("throw"));
+        FFI_ONLY.with(|f| f.set(false));
+        let errors = std::iter::from_fn(|| o.error_string()).collect();
+        (c.map(|c| c.der().to_vec()), o.take_diagnostics(), errors)
+    }
+
+    /// Certificates signed here encode, warn and fail as libcrypto's: the
+    /// same bytes (RSA signatures are deterministic) when both sign within
+    /// the same second.
+    #[test]
+    fn certificates_as_libcrypto() {
+        crate::ffi::init();
+        let dir = std::env::temp_dir().join(format!("csrsign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.join("sign.cnf");
+        std::fs::write(&path, SIGN_CNF).unwrap_or_else(|e| panic!("{e}"));
+        let cnf = path.to_string_lossy().into_owned();
+        let mut o = OpenSsl::new();
+        let mut dn = PhpArray::new();
+        dn.set("CN", PhpValue::str("leaf"));
+        dn.set("emailAddress", PhpValue::str("leaf@example.com"));
+        let mut opts = PhpArray::new();
+        opts.set("config", PhpValue::str(&cnf));
+        let new = |o: &mut OpenSsl, dn: &PhpArray| match o
+            .csr_new(dn, Some(&KeyArg::Str(RSA)), Some(&opts), None)
+            .map(|r| r.ret)
+        {
+            Ok(CsrNewReturn::Csr(c)) => c,
+            _ => panic!("csr"),
+        };
+        let csr = new(&mut o, &dn);
+        let mut cadn = PhpArray::new();
+        cadn.set("CN", PhpValue::str("Test CA"));
+        let cacsr = new(&mut o, &cadn);
+        let ca_der = sign(&cacsr, None, RSA, 3650, &cnf, Some("ca"), (1, None), false)
+            .0
+            .unwrap_or_else(|| panic!("ca"));
+        let ca = Certificate::from_rust(
+            crate::cert::decode_canonical(&ca_der).unwrap_or_else(|| panic!("ca")),
+        );
+        let cases: &[SignCase<'_>] = &[
+            (false, 365, None, (7, None)),
+            (false, 0, None, (-1, None)),
+            (false, 1, None, (i64::MIN, None)),
+            (false, 1, None, (0, Some(b"00ff"))),
+            (false, 1, None, (0, Some(b"zz"))),
+            (false, 1, None, (0, Some(b"0102\\\n0304"))),
+            (false, 10_000, None, (1, None)),
+            (false, 3_000_000, None, (1, None)),
+            (false, 30, Some("ca"), (2, None)),
+            (false, 30, Some("leaf"), (2, None)),
+            (false, 30, Some("move"), (2, None)),
+            (false, 30, Some("bad"), (2, None)),
+            (false, 30, Some("empty"), (2, None)),
+            (true, 30, Some("leaf"), (3, None)),
+            (true, 30, Some("move"), (3, None)),
+            (true, 30, None, (3, None)),
+        ];
+        for (i, &(by_ca, days, sect, serial)) in cases.iter().enumerate() {
+            let ca = by_ca.then_some(&ca);
+            let mut tries = 0;
+            loop {
+                let ours = sign(&csr, ca, RSA, days, &cnf, sect, serial, false);
+                let theirs = sign(&csr, ca, RSA, days, &cnf, sect, serial, true);
+                if ours == theirs {
+                    break;
+                }
+                tries += 1;
+                assert!(tries < 3, "case {i}: {ours:?} != {theirs:?}");
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

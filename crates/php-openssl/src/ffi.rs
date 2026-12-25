@@ -4456,3 +4456,78 @@ pub fn verify_result_chain_too_long() -> openssl::x509::X509VerifyResult {
     // SAFETY: 22 is the documented X509_V_ERR_CERT_CHAIN_TOO_LONG code.
     unsafe { openssl::x509::X509VerifyResult::from_raw(22) }
 }
+
+#[cfg(test)]
+extern "C" {
+    fn ASN1_INTEGER_new() -> *mut ASN1_INTEGER;
+    fn ASN1_INTEGER_free(a: *mut ASN1_INTEGER);
+    fn i2d_ASN1_INTEGER(a: *const ASN1_INTEGER, out: *mut *mut c_uchar) -> c_int;
+    fn ASN1_TIME_new() -> *mut ASN1_TIME;
+    fn ASN1_TIME_free(a: *mut ASN1_TIME);
+    fn X509_time_adj_ex(
+        s: *mut ASN1_TIME,
+        offset_day: c_int,
+        offset_sec: c_long,
+        in_tm: *mut i64,
+    ) -> *mut ASN1_TIME;
+}
+
+/// The contents octets of an `ASN1_INTEGER` (tests).
+#[cfg(test)]
+fn integer_contents(a: *mut ASN1_INTEGER) -> Option<Vec<u8>> {
+    // SAFETY: a valid integer, encoded into a buffer of the size measured.
+    let der = unsafe { i2d_buf(a.cast_const(), i2d_ASN1_INTEGER) }?;
+    let mut r = crate::pk::asn1::Reader::new(&der);
+    r.expect(0x02).ok().map(|t| t.value.to_vec())
+}
+
+/// `a2i_ASN1_INTEGER` over a memory BIO of `hex`, as `openssl_csr_sign`
+/// calls it: the INTEGER's contents octets (tests).
+#[cfg(test)]
+pub fn a2i_integer_contents(hex: &[u8]) -> Option<Vec<u8>> {
+    let bio = Bio::mem_buf(hex)?;
+    let mut buf = [0 as c_char; 256];
+    // SAFETY: a new integer, freed here; valid BIO and buffer.
+    unsafe {
+        let a = ASN1_INTEGER_new();
+        let ok = a2i_ASN1_INTEGER(bio.as_ptr(), a, buf.as_mut_ptr(), 256) == 1;
+        let r = if ok { integer_contents(a) } else { None };
+        ASN1_INTEGER_free(a);
+        r
+    }
+}
+
+/// The contents octets of `ASN1_INTEGER_set_int64(a, v)` (tests).
+#[cfg(test)]
+pub fn int64_contents(v: i64) -> Option<Vec<u8>> {
+    // SAFETY: a new integer, freed here.
+    unsafe {
+        let a = ASN1_INTEGER_new();
+        let r = if ASN1_INTEGER_set_int64(a, v) == 1 {
+            integer_contents(a)
+        } else {
+            None
+        };
+        ASN1_INTEGER_free(a);
+        r
+    }
+}
+
+/// `X509_time_adj_ex(ASN1_TIME_new(), 0, adj, &now)`: the time's type and
+/// text (tests).
+#[cfg(test)]
+pub fn time_adj(now: i64, adj: i64) -> Option<(u8, Vec<u8>)> {
+    let mut t = now;
+    // SAFETY: a new time, freed here; `t` outlives the call.
+    unsafe {
+        let s = ASN1_TIME_new();
+        let r = X509_time_adj_ex(s, 0, c_long::try_from(adj).ok()?, &raw mut t);
+        let out = (!r.is_null()).then(|| {
+            let len = usize::try_from(ASN1_STRING_length(s)).unwrap_or(0);
+            let data = std::slice::from_raw_parts(ASN1_STRING_get0_data(s), len).to_vec();
+            (u8::try_from(ASN1_STRING_type(s)).unwrap_or(0), data)
+        });
+        ASN1_TIME_free(s);
+        out
+    }
+}

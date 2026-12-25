@@ -25,6 +25,8 @@ pub struct Attribute {
 /// A decoded `X509_REQ`.
 #[derive(Debug, Clone)]
 pub struct Req {
+    /// The `CertificationRequestInfo` encoding, as signed.
+    pub tbs: Vec<u8>,
     /// `X509_REQ_get_version` (0 for v1).
     pub version: i64,
     pub subject: Name,
@@ -43,7 +45,8 @@ impl Req {
     pub fn decode(der: &[u8]) -> Option<Req> {
         let mut top = Reader::new(der);
         let mut whole = top.sequence().ok()?;
-        let mut info = whole.sequence().ok()?;
+        let info_tlv = whole.expect(tag::SEQUENCE).ok()?;
+        let mut info = Reader::new(info_tlv.value);
         let sig_alg = alg_id(&mut whole).ok()?;
         let sig_bits = whole.expect(tag::BIT_STRING).ok()?.value;
         let (&sig_unused, sig) = sig_bits.split_first()?;
@@ -82,6 +85,7 @@ impl Req {
             return None;
         }
         Some(Req {
+            tbs: info_tlv.raw.to_vec(),
             version,
             subject,
             spki,

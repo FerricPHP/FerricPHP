@@ -13,6 +13,7 @@
 
 pub mod ext;
 pub mod mbstr;
+pub mod newcert;
 pub mod pkcs12;
 pub mod pkcs7;
 pub mod print;
