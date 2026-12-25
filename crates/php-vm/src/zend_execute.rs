@@ -13188,9 +13188,13 @@ const BIND_EXPLICIT: u32 = 4;
 ///
 /// # Safety
 /// `oa` is a live op array; its function or closure is alive.
-unsafe fn static_store(
-    oa: &OpArray,
-) -> Option<(&std::cell::RefCell<Vec<Option<php_runtime::PhpRef>>>, usize)> {
+unsafe fn static_store<'o>(
+    vm: &Vm,
+    oa: &'o OpArray,
+) -> Option<(
+    &'o std::cell::RefCell<Vec<Option<php_runtime::PhpRef>>>,
+    usize,
+)> {
     // SAFETY: the caller's.
     unsafe {
         if !oa.closure_data.is_null() {
@@ -13205,13 +13209,20 @@ unsafe fn static_store(
             return None;
         }
         let uf = &*oa.statics_of;
-        // What `CompiledUnit::clear_runtime_caches` goes by when it lists
-        // the functions that can be left holding a static variable.
         debug_assert!(
             uf.code.num_statics != 0 || uf.hook_prop.is_some() || uf.name.is_empty(),
             "a function binding a static variable declares none"
         );
-        uf.code.mark_used();
+        // Listed for the end of the request, which clears its static
+        // variables; a file's own code (it has no name) starts without any
+        // at every include (`CompiledUnit::clear_runtime_caches`).
+        if uf.code.mark_used(vm.request_id) && (uf.hook_prop.is_some() || !uf.name.is_empty()) {
+            // (A function's address is its `Rc`'s, held by its class, the
+            // function table or its unit.)
+            std::rc::Rc::increment_strong_count(oa.statics_of);
+            vm.written
+                .note_function(std::rc::Rc::from_raw(oa.statics_of));
+        }
         Some((&uf.statics, 0))
     }
 }
@@ -13268,7 +13279,7 @@ unsafe fn zend_bind_static_handler<const T2: u8>(
             }
             return next(opline);
         }
-        let Some((store, base)) = static_store(oa) else {
+        let Some((store, base)) = static_store(vm, oa) else {
             return Err(vm.throw_error("Error", "static variable outside a function"));
         };
         let sidx = idx - base;
@@ -13305,7 +13316,7 @@ unsafe fn zend_bind_init_static_or_jmp_handler(
     // SAFETY: the frame's op array; the op's operands.
     unsafe {
         let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
-        let Some((store, base)) = static_store(oa) else {
+        let Some((store, base)) = static_store(vm, oa) else {
             return next(opline);
         };
         let idx = static_var_index((*opline).extended_value);
@@ -14015,6 +14026,7 @@ unsafe fn plain_class_constant(
     }
     let v = v.clone();
     *c.value.borrow_mut() = Some(v.clone());
+    vm.written.note_const(c);
     Some((std::rc::Rc::as_ptr(c), v))
 }
 

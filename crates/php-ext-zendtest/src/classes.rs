@@ -7,12 +7,14 @@ use crate::patch::{method_in, rebuild_class};
 use crate::util::{attribute, s, value_name};
 use php_runtime::{Kind, Owned};
 use php_runtime::{Value, ZArray, ZStr};
-use php_vm::class::{cflags, ClassConst, ClassDecl, ClassKind, ConstExpr, PropDecl, StaticProp};
+use php_vm::class::{
+    cflags, ClassConst, ClassDecl, ClassKind, ConstExpr, PropDecl, StaticProp, StaticState,
+};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ModuleBuilder, VmResult};
 use php_vm::types::{mask, TypeDecl, TypeMember};
 use php_vm::vm::FrameKind;
 use php_vm::Vm;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 fn none(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
@@ -961,7 +963,7 @@ fn register_traits(vm: &mut Vm) {
             class: c.name.clone(),
             cell: Rc::new(RefCell::new(Value::Int(999))),
             default: None,
-            initialized: Rc::new(Cell::new(true)),
+            initialized: Rc::new(StaticState::new(true)),
             doc_comment: None,
         });
     });

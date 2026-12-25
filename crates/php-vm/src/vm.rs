@@ -4704,6 +4704,8 @@ pub struct Vm {
     /// by name: see
     /// [`crate::zend_execute::CallableByName`].
     pub(crate) callable_cache: Box<[crate::zend_execute::CallableByName; 64]>,
+    /// What this request wrote into functions and classes, for its end.
+    pub(crate) written: crate::reset::Written,
     /// Functions by lower-case name (`EG(function_table)`). A [`NameMap`],
     /// like php-src's tables hashed with the unseeded
     /// `zend_inline_hash_func`; nothing depends on its iteration order

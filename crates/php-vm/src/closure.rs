@@ -566,7 +566,7 @@ impl Vm {
         };
         let o = self.new_closure_object(data);
         if cacheable {
-            f.code.mark_used();
+            f.code.mark_used(self.request_id);
             let mut st = f.statics.borrow_mut();
             if st.is_empty() {
                 st.push(Some(PhpRef::new(Value::Object(o.clone()))));
@@ -689,7 +689,15 @@ impl Vm {
         let v = self.fake_closure(call);
         // The `Closure` class is never an enum: its case map serves as the
         // per-request cache.
-        cls.enum_cases.borrow_mut().insert(key, v.clone());
+        let first = {
+            let mut kept = cls.enum_cases.borrow_mut();
+            let first = kept.is_empty();
+            kept.insert(key, v.clone());
+            first
+        };
+        if first {
+            self.written.note_class(&cls);
+        }
         (v, true)
     }
 

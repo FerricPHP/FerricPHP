@@ -527,6 +527,7 @@ impl Vm {
             }
         }
         *c.value.borrow_mut() = Some(v.clone());
+        self.written.note_const(&c);
         Ok(v)
     }
 
@@ -836,6 +837,8 @@ impl Vm {
                 ),
             )?;
         }
+        // (From here on a caller may write to the slot.)
+        self.written.note_static(sp, self.request_id);
         if !sp.initialized.get() {
             sp.initialized.set(true);
             if let Some(d) = &sp.default {
@@ -3572,7 +3575,7 @@ fn build_class(
                 class: owner.clone(),
                 cell: Rc::new(RefCell::new(Value::Null)),
                 default: pd.default.clone(),
-                initialized: Rc::new(Cell::new(false)),
+                initialized: Rc::new(crate::class::StaticState::new(false)),
                 doc_comment: pd.doc_comment.clone(),
             };
             if let Some(i) = existing_static {
@@ -3949,7 +3952,6 @@ fn build_class(
         method_order,
         reflection_methods: std::cell::OnceCell::new(),
         implicit_abstract: std::cell::OnceCell::new(),
-        method_statics: std::cell::OnceCell::new(),
         magic,
         defaults: crate::class::ResetCell::new(None),
         defaults_raw: Cell::new((std::ptr::null(), 0, false)),
@@ -4144,7 +4146,7 @@ struct FreshState {
 struct FreshStatic {
     cell: Rc<RefCell<Value>>,
     value: Value,
-    initialized: Rc<Cell<bool>>,
+    initialized: Rc<crate::class::StaticState>,
     was_initialized: bool,
 }
 

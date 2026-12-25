@@ -3,7 +3,7 @@
 //! [`ClassTable`]: the declared classes by lower-case name, and the ones
 //! asked for by the name they were declared with.
 
-use crate::class::{Class, NameMap};
+use crate::class::{cflags, Class, NameMap};
 use php_runtime::ZStr;
 use std::cell::Cell;
 use std::ops::Deref;
@@ -34,6 +34,9 @@ pub struct ClassTable {
     /// place at the end of every request.
     taken: Vec<Cell<usize>>,
     taken_len: Cell<usize>,
+    /// Whether an internal class (an alias of one) was declared since
+    /// [`ClassTable::settle`].
+    internal_added: bool,
 }
 
 impl std::fmt::Debug for ClassTable {
@@ -128,6 +131,9 @@ impl ClassTable {
                 self.taken.resize_with(PLACES, || Cell::new(0));
             });
         }
+        if class.flags & cflags::INTERNAL != 0 {
+            self.internal_added = true;
+        }
         // (An alias is declared under another name than its class's; a
         // class's `lc_name` is its name in lower case.)
         let own = (class.lc_name == lc).then(|| class.clone());
@@ -139,6 +145,18 @@ impl ClassTable {
             self.remember(&class.name, &class);
         }
         old
+    }
+
+    /// Whether an internal class or an alias of one was declared since
+    /// [`ClassTable::settle`]: without one, every class declared since is a
+    /// user class, and the end of a request need not look at them.
+    pub(crate) fn internal_added(&self) -> bool {
+        self.internal_added
+    }
+
+    /// The table holds what it has at the start of a request.
+    pub(crate) fn settle(&mut self) {
+        self.internal_added = false;
     }
 
     /// Takes class `lc` out of the table.

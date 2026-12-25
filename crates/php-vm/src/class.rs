@@ -402,10 +402,56 @@ pub struct StaticProp {
     pub cell: Rc<RefCell<Value>>,
     /// Default expression (evaluated on first use).
     pub default: Option<ConstExpr>,
-    /// Whether the default has been evaluated.
-    pub initialized: Rc<Cell<bool>>,
+    /// Whether the default has been evaluated (shared as `cell` is).
+    pub initialized: Rc<StaticState>,
     /// Doc comment.
     pub doc_comment: Option<ZStr>,
+}
+
+/// What is known of a static property's storage slot, shared with it.
+#[derive(Debug, Default)]
+pub struct StaticState {
+    initialized: Cell<bool>,
+    /// The request (the low bits of `Vm::request_id`) that listed the slot
+    /// among what its end clears ([`crate::reset::Written`]).
+    listed: Cell<u32>,
+}
+
+impl StaticState {
+    /// The state of a slot whose default is evaluated (`initialized`) or
+    /// not yet.
+    #[must_use]
+    pub const fn new(initialized: bool) -> Self {
+        Self {
+            initialized: Cell::new(initialized),
+            listed: Cell::new(0),
+        }
+    }
+
+    /// Whether the default has been evaluated.
+    #[inline]
+    #[must_use]
+    pub fn get(&self) -> bool {
+        self.initialized.get()
+    }
+
+    /// Says whether the default has been evaluated.
+    #[inline]
+    pub fn set(&self, initialized: bool) {
+        self.initialized.set(initialized);
+    }
+
+    /// Notes that request `request` lists the slot; whether it had not yet.
+    #[inline]
+    pub(crate) fn list(&self, request: u64) -> bool {
+        #[allow(clippy::cast_possible_truncation)] // told apart from the last few
+        let request = request as u32;
+        if self.listed.get() == request {
+            return false;
+        }
+        self.listed.set(request);
+        true
+    }
 }
 
 /// A class constant (lazily evaluated).
@@ -644,9 +690,6 @@ pub struct Class {
     /// `ReflectionClass::isAbstract()` scanned every method of the class
     /// (its parents' included) on each call.
     pub implicit_abstract: std::cell::OnceCell<bool>,
-    /// Whether a method of the class declares `static` variables, worked
-    /// out on first use ([`Self::has_method_statics`]).
-    pub method_statics: std::cell::OnceCell<bool>,
     /// Magic methods.
     pub magic: Magic,
     /// Default slot values, resolved on first instantiation.
@@ -895,18 +938,6 @@ impl Class {
             } else {
                 None
             }
-        })
-    }
-
-    /// Whether a method of the class (an inherited one included) declares
-    /// `static` variables: the only methods that hold values between
-    /// calls which the end of a request has to drop. (The closure cached
-    /// for a method without any goes with `closure::drop_cached_closures`.)
-    pub(crate) fn has_method_statics(&self) -> bool {
-        *self.method_statics.get_or_init(|| {
-            self.methods
-                .values()
-                .any(|m| matches!(&m.func, Func::User(u) if u.code.num_statics != 0))
         })
     }
 
