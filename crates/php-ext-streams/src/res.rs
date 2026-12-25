@@ -115,8 +115,8 @@ impl StreamCell {
         }
         STREAMS.with(|m| {
             let mut m = m.borrow_mut();
-            m.remove(&self.id.get());
-            m.insert(new_id, Rc::downgrade(self));
+            m.remove(self.id.get());
+            m.insert(new_id, self);
         });
         self.id.set(new_id);
         old
@@ -158,7 +158,7 @@ impl Drop for StreamCell {
         }
         let _ = STREAMS.try_with(|m| {
             if let Ok(mut m) = m.try_borrow_mut() {
-                m.remove(&self.id.get());
+                m.remove(self.id.get());
             }
         });
         let Some(mut s) = self.stream.get_mut().take() else {
@@ -226,11 +226,99 @@ impl Drop for CtxCell {
 #[derive(Debug)]
 pub struct CtxRes(pub Rc<CtxCell>);
 
+/// The live streams by library id: the streams of `EG(regular_list)`.
+///
+/// php-src makes `EG(regular_list)` at each request start
+/// (`zend_init_rsrc_list()`), allocates its buckets at the request's first
+/// resource and destroys it at the request's end: all of it is the
+/// request's own memory, which `zend_test`'s custom heap handlers see made
+/// before they see it freed. The table here is the same: it allocates
+/// nothing until the request's first stream and is dropped at request
+/// shutdown ([`Registry::end_request`]). The CLI opens `STDIN`, `STDOUT`
+/// and `STDERR` when it makes the VM, before the request starts (php-src's
+/// `cli_register_file_handles()` runs after `RINIT`), so their entries are
+/// in slots of their own, which allocate nothing: a table made then would
+/// be freed by the request's first growth.
+struct Registry {
+    /// Resources 1 to 3, by handle: the CLI's `STDIN`, `STDOUT` and
+    /// `STDERR` (in another SAPI, the request's first streams).
+    std: [(u64, Weak<StreamCell>); 3],
+    table: FxHashMap<u64, Weak<StreamCell>>,
+}
+
+impl Registry {
+    const fn new() -> Self {
+        Self {
+            std: [(0, Weak::new()), (0, Weak::new()), (0, Weak::new())],
+            table: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
+        }
+    }
+
+    /// Registers stream `id` of `cell`: resources 1 to 3 in their slots.
+    #[inline]
+    fn insert(&mut self, id: u64, cell: &Rc<StreamCell>) {
+        // One compare for the usual resource, numbered 4 and up.
+        let i = cell.handle().wrapping_sub(1);
+        if (0..3).contains(&i) {
+            let slot = usize::try_from(i).ok().and_then(|i| self.std.get_mut(i));
+            if let Some(e) = slot.filter(|e| e.1.strong_count() == 0 || e.0 == id) {
+                *e = (id, Rc::downgrade(cell));
+                return;
+            }
+        }
+        self.table.insert(id, Rc::downgrade(cell));
+    }
+
+    /// Unregisters stream `id`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // in every stream cell's drop
+    fn remove(&mut self, id: u64) {
+        if self.table.remove(&id).is_none() {
+            if let Some(e) = self.std.iter_mut().find(|e| e.0 == id) {
+                *e = (0, Weak::new());
+            }
+        }
+    }
+
+    /// The live cell of stream `id`.
+    #[inline]
+    fn get(&self, id: u64) -> Option<Rc<StreamCell>> {
+        match self.table.get(&id) {
+            Some(w) => w.upgrade(),
+            None => self
+                .std
+                .iter()
+                .find(|e| e.0 == id)
+                .and_then(|e| e.1.upgrade()),
+        }
+    }
+
+    /// Every live cell.
+    fn cells(&self) -> Vec<Rc<StreamCell>> {
+        self.std
+            .iter()
+            .map(|e| &e.1)
+            .chain(self.table.values())
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+
+    /// `zend_destroy_rsrc_list(&EG(regular_list))`, once every stream the
+    /// request opened is closed: the table goes with its request. A stream
+    /// still open (one opened while the others closed) keeps it.
+    fn end_request(&mut self) {
+        self.table
+            .retain(|_, w| w.upgrade().is_some_and(|c| !c.is_closed()));
+        if self.table.is_empty() {
+            self.table = FxHashMap::with_hasher(rustc_hash::FxBuildHasher);
+        }
+    }
+}
+
 // The registries keyed by stream id or address hash with `FxHash` (one
 // multiply), not SipHash: every stream open and close touches them.
 thread_local! {
-    static STREAMS: RefCell<FxHashMap<u64, Weak<StreamCell>>> =
-        const { RefCell::new(FxHashMap::with_hasher(rustc_hash::FxBuildHasher)) };
+    static STREAMS: RefCell<Registry> = const { RefCell::new(Registry::new()) };
     static CONTEXTS: RefCell<FxHashMap<usize, Weak<CtxCell>>> =
         const { RefCell::new(FxHashMap::with_hasher(rustc_hash::FxBuildHasher)) };
     static DEFERRED: RefCell<Vec<Stream>> = const { RefCell::new(Vec::new()) };
@@ -362,7 +450,7 @@ pub fn new_stream_ex(mut stream: Stream, wrapper_data: Option<Value>, persistent
     // The number the stream took when it was allocated (`php_stream_alloc`).
     let r = stream_resource(number.unwrap_or_else(Resource::take_number), ty, &cell);
     cell.handle.set(r.handle());
-    STREAMS.with(|m| m.borrow_mut().insert(id, Rc::downgrade(&cell)));
+    STREAMS.with(|m| m.borrow_mut().insert(id, &cell));
     if encloses {
         register_enclosed(&cell, number.map(|n| n + 1));
     }
@@ -417,7 +505,7 @@ pub fn new_stream_with_handle(stream: Stream, handle: i64) -> Value {
         fclosing: Cell::new(false),
     });
     let r = stream_resource(handle, STREAM, &cell);
-    STREAMS.with(|m| m.borrow_mut().insert(id, Rc::downgrade(&cell)));
+    STREAMS.with(|m| m.borrow_mut().insert(id, &cell));
     Value::Resource(r)
 }
 
@@ -435,12 +523,12 @@ pub fn stream_id_of(r: &Resource) -> Option<u64> {
 
 /// The live stream cell with library id `id`.
 pub(crate) fn cell_by_id(id: u64) -> Option<Rc<StreamCell>> {
-    STREAMS.with(|m| m.borrow().get(&id).and_then(Weak::upgrade))
+    STREAMS.with(|m| m.borrow().get(id))
 }
 
 /// A resource value for the live stream with library id `id`.
 pub fn stream_value_by_id(id: u64) -> Option<Value> {
-    let cell = STREAMS.with(|m| m.borrow().get(&id).and_then(Weak::upgrade))?;
+    let cell = STREAMS.with(|m| m.borrow().get(id))?;
     if cell.is_closed() {
         return None;
     }
@@ -460,7 +548,7 @@ pub fn filter_stream_value(id: u64) -> Value {
     if RELEASED.with(|r| r.borrow().contains(&id)) {
         return Value::Null;
     }
-    let cell = STREAMS.with(|m| m.borrow().get(&id).and_then(Weak::upgrade));
+    let cell = STREAMS.with(|m| m.borrow().get(id));
     match cell {
         // fclose(): the resource is still valid while the stream closes.
         Some(c) if c.is_closed() && c.fclosing.get() => Value::Resource(stream_resource(
@@ -553,8 +641,7 @@ fn close_bailed(vm: &mut Vm) {
 pub fn shutdown(vm: &mut Vm) {
     close_deferred(vm);
     close_bailed(vm);
-    let mut cells: Vec<Rc<StreamCell>> =
-        STREAMS.with(|m| m.borrow().values().filter_map(Weak::upgrade).collect());
+    let mut cells: Vec<Rc<StreamCell>> = STREAMS.with(|m| m.borrow().cells());
     cells.sort_by_key(|c| std::cmp::Reverse(c.handle()));
     for c in cells {
         if c.handle() <= 3 {
@@ -578,6 +665,11 @@ pub fn shutdown(vm: &mut Vm) {
     }
     close_deferred(vm);
     close_bailed(vm);
+    let _ = STREAMS.try_with(|m| {
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.end_request();
+        }
+    });
     // `FG(default_context) = NULL` (`PHP_RINIT_FUNCTION(basic)`): a
     // `stream_context_set_default()` stays with its own request.
     php_streams::context::set_default_context(None);
@@ -632,8 +724,7 @@ pub fn live_resources() -> Vec<(i64, &'static str, Value)> {
     for f in listers {
         f(&mut out);
     }
-    let cells: Vec<Rc<StreamCell>> =
-        STREAMS.with(|m| m.borrow().values().filter_map(Weak::upgrade).collect());
+    let cells: Vec<Rc<StreamCell>> = STREAMS.with(|m| m.borrow().cells());
     for c in cells {
         if c.is_closed() {
             continue;
@@ -699,8 +790,7 @@ pub fn context_refs_held(r: &Resource) -> usize {
     let Some(ctx) = ctx_cell_of(r) else {
         return 0;
     };
-    let cells: Vec<Rc<StreamCell>> =
-        STREAMS.with(|m| m.borrow().values().filter_map(Weak::upgrade).collect());
+    let cells: Vec<Rc<StreamCell>> = STREAMS.with(|m| m.borrow().cells());
     let holds = |c: &StreamCell| {
         let kept = c.ctx_keep.take();
         let keeps = kept.as_ref().is_some_and(|k| Rc::ptr_eq(k, &ctx));
@@ -1012,6 +1102,49 @@ mod tests {
     }
     #[allow(unused_imports)]
     use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
+
+    /// `STDIN`, `STDOUT` and `STDERR`, which the CLI opens before the
+    /// request, take slots that allocate nothing; the table of the
+    /// request's own streams is made by its first one and goes at its end
+    /// once they are closed (`EG(regular_list)` is the request's memory).
+    #[test]
+    fn registry_table_is_the_requests_own() {
+        let table_capacity = || STREAMS.with(|m| m.borrow().table.capacity());
+        let memory = || php_streams::memory::memory_create(php_streams::mode::TempMode::Default);
+        let id_of = |v: &Value| {
+            let Kind::Resource(r) = &v.kind() else {
+                panic!("a resource")
+            };
+            stream_id_of(r).expect("a stream")
+        };
+        let std: Vec<Value> = (1..=3)
+            .map(|h| new_stream_with_handle(memory(), h))
+            .collect();
+        assert_eq!(table_capacity(), 0);
+        let std_ids: Vec<u64> = std.iter().map(id_of).collect();
+        assert!(std_ids.iter().all(|&id| cell_by_id(id).is_some()));
+
+        let v = new_stream_with_handle(memory(), 10);
+        let id = id_of(&v);
+        assert!(table_capacity() > 0);
+        assert!(cell_by_id(id).is_some());
+        assert_eq!(STREAMS.with(|m| m.borrow().cells().len()), 4);
+        // An open stream keeps the table at the request's end.
+        STREAMS.with(|m| m.borrow_mut().end_request());
+        assert!(table_capacity() > 0);
+        assert!(cell_by_id(id).is_some());
+        drop(v);
+        assert!(cell_by_id(id).is_none());
+        STREAMS.with(|m| m.borrow_mut().end_request());
+        assert_eq!(table_capacity(), 0);
+
+        // The standard streams stay, and their slots empty as they go.
+        assert!(std_ids.iter().all(|&id| cell_by_id(id).is_some()));
+        drop(std);
+        assert!(std_ids.iter().all(|&id| cell_by_id(id).is_none()));
+        assert!(STREAMS.with(|m| m.borrow().std.iter().all(|e| e.1.strong_count() == 0)));
+        assert_eq!(table_capacity(), 0);
+    }
 
     #[test]
     fn stream_registry() {

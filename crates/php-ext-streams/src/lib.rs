@@ -100,6 +100,15 @@ fn register_std_streams(m: &mut ModuleBuilder<'_>) {
     Resource::set_next_handle(4);
 }
 
+/// `RINIT`: the INI settings read for the streams layer before the
+/// request (the CLI opens `STDIN` & co. when it makes the VM) go now, so
+/// the request reads its own, as C reads its INI globals in place, and
+/// frees none of them while it runs: `zend_test`'s custom heap handlers,
+/// installed by a later `RINIT`, see only blocks the request made freed.
+fn request_startup(_vm: &mut Vm) {
+    bridge::invalidate_settings();
+}
+
 fn shutdown(vm: &mut Vm) {
     // `PHP_RSHUTDOWN(basic)` (user_filter_map, BG(last_http_headers)) runs before
     // `zend_close_rsrc_list()` closes the remaining streams.
@@ -134,6 +143,9 @@ impl Extension for Streams {
 
     fn register(&self, m: &mut ModuleBuilder<'_>) {
         bridge::install_hooks();
+        // First of this module's `RINIT` work (the realpath cache's priming
+        // reads the settings).
+        m.on_request_startup(request_startup);
         if sapi_is_cli() {
             register_std_streams(m);
         }
