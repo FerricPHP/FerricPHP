@@ -69,6 +69,9 @@ liblzma has no row: only libxml2 and libxslt load it.
 - [ ] **Real-world builtin outliers** (non-benchmark slowdowns):
   - `unserialize()` about **5.3× C** (25 Nov): two-pass node tree — rethink representation before micro-fixing.
   - `get_browser()` about **30× C** (`1.1 s` vs `0.03 s` release on test `browscap.ini`, `php-stdmisc` browscap matching; causes `gh12621.phpt` timeout in debug runs).
+  - Measured 26 Dec 01:50 (plain release, `instructions:u` against php8.5):
+    - generator `->send()` in a loop: **4.9× C** (`ext/zlib/tests/inflate_add_basic.phpt`, 18.5 G against 3.76 G). The time is in the VM's internal method-call path: `call_builtin_impl` 9%, `ObjectData::extra_entry` 5.6%, the cold `InitMethodCallFull` 4.7%, a `ParamInfo` clone and drop per call 3%, and an INI quantity `parse_internal` per call 1.2%. zlib itself is 5.7%.
+    - the `zlib.*` stream filters on 16 MiB, the filter's cost alone: deflate **1.18× C** (69% in php-zlib's `longest_match` and `deflate_slow`, the Rust zlib port's match finder) and inflate **1.29× C** (`ZStream::run` and a memmove on the filter read path).
 
 ## B. Deferred until Track 1 exceeds C (re-measure first)
 
