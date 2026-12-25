@@ -97,6 +97,7 @@ mod php_cli_tests {
     mod native_method_calls;
     mod new_dynamic;
     mod object_numbers_after_destructors;
+    mod observer_memory_usage;
     mod oom_builtin_trace;
     mod oom_location;
     mod opcache_echo_merge;

@@ -122,9 +122,13 @@ liblzma has no row: only libxml2 and libxslt load it.
     `jit/preload_restart_hot_counters` ("Call to undefined function preloaded_sum()" after
     an opcache restart). All three are skipped in the default run.
   - the observer variant (`-d zend_test.observer.enabled=1 -d
-    zend_test.observer.show_output=0`): `ext/openssl/tests/bug79881` and
-    `ext/standard/tests/serialize/bug81142` compare `memory_get_usage()` before and after
-    (192 bytes more with the observer on).
+    zend_test.observer.show_output=0`): `bug79881` and `bug81142` pass. Left: the first
+    internal function called back from another one (`array_map("strlen", ["x"])`,
+    `array_filter(["x"], "strlen")`) takes 64 bytes off `memory_get_usage()` with the
+    observer on (C: 0; ours without it: 0). A traced run shows a free of a block outside
+    the request's heap right after a 344-byte allocation, and some frees still do not
+    reach zend_test's heap observer, so the trace does not settle which block it is.
+    About 1-2 h (php-vm observer, php-memlimit).
 - [ ] **Preloading, found with a Symfony application's preload file** (1,750 classes; it
   preloads and runs since `f81aea0d`, and `997fbbadb` caches the installed preload image per
   thread: ~2.2 ms -> ~0.36 ms per request for 1,000 classes). Open:
