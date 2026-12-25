@@ -139,8 +139,11 @@
 
 pub mod coll_bundles;
 #[rustfmt::skip]
+mod coll_fastlatin_data;
+#[rustfmt::skip]
 mod coll_unsafe_data;
 pub mod collator;
+mod fastlatin;
 pub mod locale_fallback;
 mod locale_fallback_data;
 

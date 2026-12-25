@@ -66,6 +66,7 @@ use icu_provider::prelude::*;
 
 use super::coll_bundles::{ALIASES, BUNDLES, PARENTS};
 use super::coll_unsafe_data::{ROOT, ROOT_DIGITS, ROOT_PREFIXED, ROOT_PREFIXES, TAILORINGS};
+use super::fastlatin;
 use super::Coll74;
 use crate::error::UErrorCode;
 
@@ -455,6 +456,11 @@ pub struct Collator {
     defaults: Defaults,
     set: Explicit,
     unsafe_backward: UnsafeBackward,
+    /// The tailoring's fast-Latin table, if it has one.
+    fast_table: Option<fastlatin::Table>,
+    /// `CollationSettings::fastLatinOptions` and `fastLatinPrimaries`, if
+    /// they are not -1.
+    fast: Option<fastlatin::Fast>,
 }
 
 /// What ICU4C's `CollationData::isUnsafeBackward()` reads for a
@@ -545,11 +551,21 @@ impl UnsafeBackward {
 /// has its mapping looked up back into the identical prefix; the start then
 /// moves back over the longest prefix that matches, which adds the same
 /// weights to both strings, except with French secondaries, which read
-/// them last: there the whole strings are compared.
-fn c_cut(set: UnsafeBackward, numeric: bool, french: bool, a: &[u16], b: &[u16]) -> usize {
+/// them last: there the whole strings are compared. Returns ICU4C's
+/// `equalPrefixLength` and that start, or `None` for equal strings.
+fn c_cut(
+    set: UnsafeBackward,
+    numeric: bool,
+    french: bool,
+    a: &[u16],
+    b: &[u16],
+) -> Option<(usize, usize)> {
     let eq = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    if eq == 0 || (eq == a.len() && eq == b.len()) {
-        return 0;
+    if eq == a.len() && eq == b.len() {
+        return None;
+    }
+    if eq == 0 {
+        return Some((0, 0));
     }
     let mut p = eq;
     if a.get(eq).is_some_and(|&c| set.contains(c, numeric))
@@ -563,7 +579,7 @@ fn c_cut(set: UnsafeBackward, numeric: bool, french: bool, a: &[u16], b: &[u16])
         }
     }
     if p == 0 {
-        return 0;
+        return Some((0, 0));
     }
     // The longest prefix condition of the code point at p that the text
     // before p (the same in both strings) ends with.
@@ -585,13 +601,13 @@ fn c_cut(set: UnsafeBackward, numeric: bool, french: bool, a: &[u16], b: &[u16])
             .unwrap_or(0)
     };
     let back = context(a).max(context(b));
-    if back == 0 {
-        p
+    Some(if back == 0 {
+        (p, p)
     } else if french {
-        0
+        (p, 0)
     } else {
-        p - back
-    }
+        (p, p - back)
+    })
 }
 
 /// The canonical combining class of the first (`lead`) or last code point
@@ -784,6 +800,32 @@ fn defaults_of(r: &Resolved) -> Defaults {
     }
 }
 
+/// The `CollationSettings::options` bits `CollationFastLatin` reads (its
+/// maxVariable bits are the tailoring's, which [`fastlatin::Table`] adds).
+fn fast_options(d: Defaults, e: &Explicit) -> u32 {
+    // UCOL_PRIMARY..UCOL_IDENTICAL are 0..=15.
+    let mut o =
+        u32::try_from(e.strength.unwrap_or(TERTIARY)).unwrap_or(2) << fastlatin::STRENGTH_SHIFT;
+    if e.shifted.unwrap_or(d.shifted) {
+        o |= fastlatin::SHIFTED;
+    }
+    match e.case_first.unwrap_or(d.case_first) {
+        LOWER_FIRST => o |= fastlatin::CASE_FIRST,
+        UPPER_FIRST => o |= fastlatin::CASE_FIRST | fastlatin::UPPER_FIRST,
+        _ => {}
+    }
+    if e.case_level.unwrap_or(false) {
+        o |= fastlatin::CASE_LEVEL;
+    }
+    if e.french.unwrap_or(d.french) {
+        o |= fastlatin::BACKWARD_SECONDARY;
+    }
+    if e.numeric.unwrap_or(false) {
+        o |= fastlatin::NUMERIC;
+    }
+    o
+}
+
 fn flag(v: i32) -> Result<Option<bool>, UErrorCode> {
     match v {
         ON => Ok(Some(true)),
@@ -857,6 +899,11 @@ impl Collator {
         let coll = build(&resolved, defaults, &set)?;
         let st = resolved.status;
         let unsafe_backward = UnsafeBackward::of(&resolved);
+        let (b, t) = resolved
+            .data
+            .map_or(("root", "standard"), |(b, t)| (b.name, t.name));
+        let fast_table = fastlatin::Table::of(b, t);
+        let fast = fast_table.and_then(|f| f.options(fast_options(defaults, &set)));
         Ok((
             Self {
                 coll,
@@ -864,6 +911,8 @@ impl Collator {
                 defaults,
                 set,
                 unsafe_backward,
+                fast_table,
+                fast,
             },
             st,
         ))
@@ -877,6 +926,8 @@ impl Collator {
             defaults: self.defaults,
             set: self.set,
             unsafe_backward: self.unsafe_backward,
+            fast_table: self.fast_table,
+            fast: self.fast.clone(),
         })
     }
 
@@ -884,13 +935,28 @@ impl Collator {
     pub fn strcoll(&self, a: &[u16], b: &[u16]) -> i32 {
         // ICU4C's start, which differs from ICU4X's exact one where its
         // unsafe-backward set misses a code unit (see the module doc).
-        let p = c_cut(
+        let Some((eq, p)) = c_cut(
             self.unsafe_backward,
             self.set.numeric == Some(true),
             self.set.french.unwrap_or(self.defaults.french),
             a,
             b,
-        );
+        ) else {
+            return 0;
+        };
+        // `CollationFastLatin::compareUTF16()`, where ICU4C takes it.
+        if let Some(fast) = &self.fast {
+            let (fa, fb) = (&a[eq..], &b[eq..]);
+            if fa.first().is_none_or(|&c| c <= fastlatin::LATIN_MAX)
+                && fb.first().is_none_or(|&c| c <= fastlatin::LATIN_MAX)
+            {
+                if let Some(r) = fast.compare(fa, fb) {
+                    if r != 0 || self.strength() != IDENTICAL {
+                        return r;
+                    }
+                }
+            }
+        }
         let (a, b) = (&a[p..], &b[p..]);
         let coll = self.coll.as_borrowed();
         let cmp = if self.raw_order() {
@@ -975,6 +1041,9 @@ impl Collator {
             _ => return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR),
         }
         self.coll = build(&self.resolved, self.defaults, &e)?;
+        self.fast = self
+            .fast_table
+            .and_then(|f| f.options(fast_options(self.defaults, &e)));
         self.set = e;
         Ok(())
     }
@@ -1663,6 +1732,116 @@ mod tests {
         ];
         assert_eq!(bad, known, "{bad:#?}");
         assert!(changed > 1000, "{changed}");
+    }
+
+    /// Latin text, which ICU4C compares with `CollationFastLatin` where it
+    /// does not bail out, compares as in ICU4C 74.2 under random attributes,
+    /// in tailorings with contractions, expansions and reorderings.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn fast_latin_matches_icu4c_random() {
+        use crate::sys::ucol::Collator as Icu;
+        let parts: Vec<Vec<u16>> = [
+            "a", "A", "b", "c", "C", "h", "H", "l", "L", "s", "z", "o", "u", "y", "d", "n", "0",
+            "1", "9", " ", "-", ".", "'", "·", "ä", "Ä", "å", "æ", "ß", "é", "è", "ø", "ö", "ü",
+            "ñ", "ç", "ı", "ł", "ě", "č", "ő", "œ", "Ŀ", "ŀ", "ĳ", "ſ", "ǅ", "\u{2010}",
+            "\u{2019}", "\u{2026}", "\u{2002}", "\u{203E}", "\u{FFFE}", "\u{FFFF}", "\u{301}",
+            "日", "ạ",
+        ]
+        .iter()
+        .map(|s| s.encode_utf16().collect())
+        .collect();
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).unwrap_or(0)
+        };
+        let attrs: [(i32, &[i32]); 7] = [
+            (NUMERIC, &[OFF, ON]),
+            (FRENCH, &[OFF, ON]),
+            (ALTERNATE, &[NON_IGNORABLE, SHIFTED]),
+            (CASE_FIRST, &[OFF, LOWER_FIRST, UPPER_FIRST]),
+            (CASE_LEVEL, &[OFF, ON]),
+            (NORMALIZATION, &[OFF, ON]),
+            (
+                STRENGTH,
+                &[PRIMARY, SECONDARY, TERTIARY, QUATERNARY, IDENTICAL],
+            ),
+        ];
+        let (mut fast, mut total) = (0, 0);
+        let mut bad = Vec::new();
+        for loc in [
+            "root",
+            "en",
+            "de",
+            "de@collation=phonebook",
+            "fr_CA",
+            "cs",
+            "es@collation=traditional",
+            "sv",
+            "da",
+            "hu",
+            "pl",
+            "ca",
+            "tr",
+            "lt",
+            "ja",
+            "th",
+            "zh",
+            "cy",
+        ] {
+            for round in 0..6 {
+                let (mut ours, _) = Collator::open(loc).unwrap();
+                let (mut icu, _) = Icu::open(loc).unwrap();
+                let mut chosen = Vec::new();
+                for (attr, values) in attrs {
+                    let v = values[if round == 0 { 0 } else { next(values.len()) }];
+                    ours.set_attribute(attr, v).unwrap();
+                    icu.set_attribute(attr, v).unwrap();
+                    chosen.push(v);
+                }
+                for _ in 0..1000 {
+                    let mut piece = |k: usize| {
+                        let mut v = Vec::new();
+                        for _ in 0..next(k) {
+                            // Mostly text in the fast-Latin range.
+                            let n = if next(8) == 0 {
+                                parts.len()
+                            } else {
+                                parts.len() - 3
+                            };
+                            v.extend_from_slice(&parts[next(n)]);
+                        }
+                        v
+                    };
+                    let prefix = piece(3);
+                    let (sa, sb) = (piece(6), piece(6));
+                    let a = [prefix.as_slice(), &sa].concat();
+                    let b = [prefix.as_slice(), &sb].concat();
+                    total += 1;
+                    if let (Some(f), Some((eq, _))) = (
+                        &ours.fast,
+                        c_cut(
+                            ours.unsafe_backward,
+                            chosen[0] == ON,
+                            chosen[1] == ON,
+                            &a,
+                            &b,
+                        ),
+                    ) {
+                        fast += usize::from(f.compare(&a[eq..], &b[eq..]).is_some());
+                    }
+                    if ours.strcoll(&a, &b) != icu.strcoll(&a, &b) {
+                        let show = |s: &[u16]| String::from_utf16_lossy(s);
+                        bad.push(format!("{loc} {chosen:?} {:?} {:?}", show(&a), show(&b)));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} of {total}: {bad:#?}", bad.len());
+        assert!(fast * 2 > total, "{fast} of {total} on the fast path");
     }
 
     /// The same text with normalization on: what ICU4C's FCD segments
