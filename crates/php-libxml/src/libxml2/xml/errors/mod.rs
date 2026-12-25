@@ -183,32 +183,14 @@ pub unsafe fn copy_error(from: *const _xmlError, to: *mut _xmlError) -> c_int {
             }
         };
         let src = &*from;
-        let message = if src.message.is_null() {
-            ptr::null_mut()
-        } else {
-            crate::libxml2::abi::allocator::xmlMemStrdupImpl(src.message as *const c_char)
-                as *mut c_char
-        };
-        let file = if src.file.is_null() {
-            ptr::null_mut()
-        } else {
-            crate::libxml2::abi::allocator::xmlMemStrdupImpl(src.file) as *mut c_char
-        };
-        let str1 = if src.str1.is_null() {
-            ptr::null_mut()
-        } else {
-            crate::libxml2::abi::allocator::xmlMemStrdupImpl(src.str1) as *mut c_char
-        };
-        let str2 = if src.str2.is_null() {
-            ptr::null_mut()
-        } else {
-            crate::libxml2::abi::allocator::xmlMemStrdupImpl(src.str2) as *mut c_char
-        };
-        let str3 = if src.str3.is_null() {
-            ptr::null_mut()
-        } else {
-            crate::libxml2::abi::allocator::xmlMemStrdupImpl(src.str3) as *mut c_char
-        };
+        let message = dup(src.message);
+        let file = dup(src.file);
+        let str1 = dup(src.str1);
+        let str2 = dup(src.str2);
+        let str3 = dup(src.str3);
+        // libxml2 2.9.14 frees the strings `to` held before it overwrites
+        // them (the copies are made first, so `from == to` is safe).
+        globals::free_error_strings(&*to);
         ptr::write(
             to,
             _xmlError {
