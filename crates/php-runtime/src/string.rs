@@ -1154,6 +1154,19 @@ impl ZStr {
         self.bits() & TAG_MASK == 0
     }
 
+    /// Whether the handle's word ([`ZStr::identity`]) stands for this
+    /// string as long as the thread lives: an in-word string, or a block of
+    /// the permanent table or of static memory, which is never freed. (A
+    /// request's interned string is not counted either, but after
+    /// [`InternScope::leave`] its address may be another string's.)
+    #[inline]
+    #[must_use]
+    pub fn is_permanent(&self) -> bool {
+        // SAFETY: not in the word: a block.
+        self.is_inline()
+            || (!self.is_counted() && unsafe { flags_of(self.0.as_ptr()) } & F_PERMANENT != 0)
+    }
+
     /// `zend_string_refcount`: 1 for a string that is not counted.
     #[inline]
     #[must_use]

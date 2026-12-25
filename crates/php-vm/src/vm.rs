@@ -4700,6 +4700,13 @@ pub struct Vm {
     /// `push_internal_call_frame`.
     pub(crate) zend_internal_by_ptr:
         rustc_hash::FxHashMap<usize, Box<crate::zend_execute::InternalFunction>>,
+    /// The methods the call sites' first calls found, by class and
+    /// lower-case name: an op array, with its declaring class as the scope.
+    /// Kept over requests, as the classes are.
+    pub(crate) method_memo: crate::lookup_memo::LookupMemo,
+    /// The declared slots the property sites found, by class and name: the
+    /// slot in the answer's low half, the accepted type bits in the high.
+    pub(crate) prop_memo: crate::lookup_memo::LookupMemo,
     /// The callees of string callables (`call_user_func('name', ...)`),
     /// by name: see
     /// [`crate::zend_execute::CallableByName`].

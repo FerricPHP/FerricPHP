@@ -7967,8 +7967,109 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
 /// declaring it, with no private method of the calling scope before it.
 /// `None` for all else (static, builtin and hooked methods, `__call()`,
 /// the errors): resolved the long way.
+///
+/// Asked first of the VM's memo ([`crate::lookup_memo`]): one cache line,
+/// where the class, its table, the method, its function and its code are
+/// six or more.
 #[inline]
 fn own_plain_method(
+    vm: &Vm,
+    cls: &std::rc::Rc<crate::class::Class>,
+    lc: &ZStr,
+) -> Option<*const OpArray> {
+    use crate::lookup_memo::{ANY_SCOPE, STATIC};
+    if let Some(e) = vm.method_memo.get(cls, lc) {
+        if !e.has(STATIC) && (e.has(ANY_SCOPE) || vm.scope_ptr() == Some(e.scope())) {
+            // SAFETY: the entry of a method of `cls`, whose op array lives
+            // as long as the class, which the caller holds.
+            return Some(unsafe { remembered_method(e) });
+        }
+    }
+    own_plain_method_lookup(vm, cls, lc)
+}
+
+/// The op array of an entry of [`Vm::method_memo`], made ready for a call.
+///
+/// # Safety
+/// The entry's class is alive.
+#[inline(always)]
+#[allow(clippy::cast_possible_truncation)] // the answer is an address
+unsafe fn remembered_method(e: &crate::lookup_memo::Entry) -> *const OpArray {
+    // SAFETY: the caller's; a class keeps its methods and they their code.
+    ready_method(unsafe { &*(e.answer() as usize as *const OpArray) }, e.scope())
+}
+
+/// `init_func_run_time_cache` of a method's op array, with its scope, the
+/// class `declaring`, which is known here.
+#[inline(always)]
+fn ready_method(oa: &OpArray, declaring: *const crate::class::Class) -> *const OpArray {
+    fresh_run_time_cache(oa);
+    if oa.scope_ptr.get() == 0 {
+        oa.scope_ptr.set(declaring as usize);
+    }
+    std::ptr::from_ref(oa)
+}
+
+/// Remembers in the VM's memo that the call sites' method `lc` of class
+/// `cls` is `m`, a plain method (not abstract) with op array `oa`, which
+/// the code of `scope` was let call: for every scope when it is public and
+/// no other can come before it, else for its declaring class.
+#[cold]
+#[inline(never)]
+fn remember_method(
+    vm: &Vm,
+    cls: &std::rc::Rc<crate::class::Class>,
+    lc: &ZStr,
+    m: &crate::func::Method,
+    oa: *const OpArray,
+    scope: Option<*const crate::class::Class>,
+) {
+    use crate::func::flags;
+    use crate::lookup_memo::{ANY_SCOPE, STATIC};
+    // (Not those [`own_plain_method_lookup`] never answers for: a static
+    // call found the method.)
+    if !lc.is_permanent()
+        || lc.as_bytes() == b"__invoke"
+        || cls.hooks.as_ref().is_some_and(|h| h.get_method.is_some())
+        || (!m.is_static() && m.func.flags() & flags::STATIC != 0)
+    {
+        return;
+    }
+    let declaring = m.scope.as_ptr();
+    let mut word = declaring as usize;
+    if m.is_static() {
+        word |= STATIC;
+    }
+    // (Asked about only for another scope's call: the declaring one's own
+    // calls need no more than its address.)
+    if scope != Some(declaring)
+        && m.visibility() == flags::PUBLIC
+        && (m.is_static() || !ancestor_has_private_method(cls, lc))
+    {
+        word |= ANY_SCOPE;
+    }
+    vm.method_memo.put(cls, lc, oa as usize as u64, word);
+}
+
+/// Whether an ancestor of `cls` has a private method `lc`: called from that
+/// ancestor's code, it comes before `cls`'s own (`zend_std_get_method`).
+fn ancestor_has_private_method(cls: &crate::class::Class, lc: &ZStr) -> bool {
+    let mut at = cls.parent.as_deref();
+    while let Some(p) = at {
+        if p.methods
+            .get(lc)
+            .is_some_and(|m| m.visibility() == crate::func::flags::PRIVATE)
+        {
+            return true;
+        }
+        at = p.parent.as_deref();
+    }
+    false
+}
+
+/// [`own_plain_method`] asked of the class, the answer remembered.
+#[inline(never)]
+fn own_plain_method_lookup(
     vm: &Vm,
     cls: &std::rc::Rc<crate::class::Class>,
     lc: &ZStr,
@@ -7987,7 +8088,8 @@ fn own_plain_method(
     let oa = u.zend_op_array()?;
     let declaring = m.scope.as_ptr();
     let public = m.visibility() == flags::PUBLIC;
-    match vm.scope_ptr() {
+    let calling = vm.scope_ptr();
+    match calling {
         None if !public => return None,
         None => {}
         Some(scope) if std::ptr::eq(scope, declaring) => {}
@@ -8006,12 +8108,8 @@ fn own_plain_method(
             }
         }
     }
-    // (`init_func_run_time_cache`, with the scope, which is known here.)
-    fresh_run_time_cache(oa);
-    if oa.scope_ptr.get() == 0 {
-        oa.scope_ptr.set(declaring as usize);
-    }
-    Some(std::ptr::from_ref(oa))
+    remember_method(vm, cls, lc, m, oa, calling);
+    Some(ready_method(oa, declaring))
 }
 
 /// `ZEND_INIT_METHOD_CALL` with a literal name: the object (dereferenced;
@@ -14360,14 +14458,27 @@ unsafe fn plain_static_method(
     cls: &std::rc::Rc<crate::class::Class>,
     t1: u8,
 ) -> Option<(*const OpArray, (u64, bool))> {
-    if cls.is_trait() {
-        return None;
-    }
-    // SAFETY: the caller's; a method name literal has its key after it.
+    use crate::lookup_memo::{ANY_SCOPE, STATIC};
+    // SAFETY: the caller's; a method name literal has its key after it. An
+    // entry's op array lives as long as the class `cls`.
     unsafe {
         let lc = (*rt_constant(opline, (*opline).op2).add(1)).as_str()?;
+        // (Never an entry of a trait's or of an abstract method.)
+        if let Some(e) = vm.method_memo.get(cls, lc) {
+            if e.has(ANY_SCOPE)
+                || (vm.fake_scope.is_none() && frame_scope_ptr(vm, ex) == Some(e.scope()))
+            {
+                let oa = remembered_method(e);
+                return static_call_target(ex, opline, cls, oa, e.has(STATIC), t1);
+            }
+        }
+        if cls.is_trait() {
+            return None;
+        }
         let m = cls.methods.get(lc)?;
-        plain_static_method_of(vm, ex, opline, cls, m, t1, false)
+        let found = plain_static_method_of(vm, ex, opline, cls, m, t1, false)?;
+        remember_method(vm, cls, lc, m, found.0, frame_scope_ptr(vm, ex));
+        Some(found)
     }
 }
 
@@ -14402,15 +14513,31 @@ unsafe fn plain_static_method_of(
         let crate::func::Func::User(u) = &m.func else {
             return None;
         };
-        let oa = u.zend_op_array()?;
-        // (`init_func_run_time_cache`, with the scope, which is known here.)
-        fresh_run_time_cache(oa);
-        if oa.scope_ptr.get() == 0 {
-            oa.scope_ptr.set(m.scope.as_ptr() as usize);
-        }
-        let oa = std::ptr::from_ref(oa);
+        let oa = ready_method(u.zend_op_array()?, m.scope.as_ptr());
+        static_call_target(ex, opline, cls, oa, m.is_static(), t1)
+    }
+}
+
+/// The new frame's `This` of a static call of class `cls`'s method with op
+/// array `oa` ([`plain_static_method`]'s answer): `None` for one that is not
+/// static without an object to call it on, and for a called scope that is
+/// not of the class.
+///
+/// # Safety
+/// `opline` is the running op of the live frame `ex`.
+#[inline]
+unsafe fn static_call_target(
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    cls: &std::rc::Rc<crate::class::Class>,
+    oa: *const OpArray,
+    is_static: bool,
+    t1: u8,
+) -> Option<(*const OpArray, (u64, bool))> {
+    // SAFETY: the caller's.
+    unsafe {
         let at = std::rc::Rc::as_ptr(cls);
-        if !m.is_static() {
+        if !is_static {
             return if t1 == IS_CONST || t1 == IS_UNUSED {
                 static_call_this(ex, at as usize).map(|this| (oa, (this, true)))
             } else {
