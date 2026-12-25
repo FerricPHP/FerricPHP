@@ -81,6 +81,17 @@ struct Slot<V> {
     key: ZStr,
     value: V,
     next: u32,
+    /// The low half of the name's hash (`Bucket.h`), in what was padding: a
+    /// name of another hash is told apart without reading its string, a
+    /// cache line of its own.
+    tag: u32,
+}
+
+/// What a [`Slot`] keeps of its name's hash, and all of it the index uses.
+#[inline(always)]
+#[allow(clippy::cast_possible_truncation)] // the low half is meant
+fn tag_of(hash: u64) -> u32 {
+    hash as u32
 }
 
 /// A table keyed by name: php-src's `zend_hash` of `function_table`,
@@ -126,20 +137,20 @@ impl<V> NameMap<V> {
         m
     }
 
-    /// The place of `hash` in the index.
+    /// The place in the index of the names with `tag`.
     #[inline(always)]
-    #[allow(clippy::cast_possible_truncation)] // the low bits are taken
-    fn place(&self, hash: u64) -> usize {
-        hash as usize & self.index.len().wrapping_sub(1)
+    fn place(&self, tag: u32) -> usize {
+        tag as usize & self.index.len().wrapping_sub(1)
     }
 
     /// The slot of `name`.
     #[inline(always)]
     fn find<Q: NameQuery + ?Sized>(&self, name: &Q, hash: u64) -> Option<usize> {
+        let tag = tag_of(hash);
         // (An empty index has no first place.)
-        let mut at = *self.index.get(self.place(hash))?;
+        let mut at = *self.index.get(self.place(tag))?;
         while let Some(slot) = self.slots.get(at as usize) {
-            if name.is_name(&slot.key) {
+            if slot.tag == tag && name.is_name(&slot.key) {
                 return Some(at as usize);
             }
             at = slot.next;
@@ -153,7 +164,7 @@ impl<V> NameMap<V> {
         // Most names asked for are the declared string, first of its chain.
         let first = self
             .slots
-            .get(*self.index.get(self.place(hash))? as usize)?;
+            .get(*self.index.get(self.place(tag_of(hash)))? as usize)?;
         if name.is_same(&first.key) {
             return Some(first);
         }
@@ -171,11 +182,17 @@ impl<V> NameMap<V> {
         if self.slots.len() == self.capacity() {
             self.grow(self.slots.len() + 1);
         }
-        let place = self.place(hash);
+        let tag = tag_of(hash);
+        let place = self.place(tag);
         let at = self.slots.len();
         let next = self.index[place];
         self.index[place] = slot_number(at);
-        self.slots.push(Slot { key, value, next });
+        self.slots.push(Slot {
+            key,
+            value,
+            next,
+            tag,
+        });
         &mut self.slots[at].value
     }
 
@@ -186,14 +203,14 @@ impl<V> NameMap<V> {
         self.slots.reserve_exact(capacity - self.slots.len());
         self.index = vec![NONE; capacity * 2].into_boxed_slice();
         for at in 0..self.slots.len() {
-            let place = self.place(self.slots[at].key.hash_value());
+            let place = self.place(self.slots[at].tag);
             self.slots[at].next = std::mem::replace(&mut self.index[place], slot_number(at));
         }
     }
 
     /// The link that leads to slot `at`, made to lead to `to`.
     fn relink(&mut self, at: usize, to: u32) {
-        let place = self.place(self.slots[at].key.hash_value());
+        let place = self.place(self.slots[at].tag);
         let at = slot_number(at);
         let mut from = self.index[place];
         if from == at {
