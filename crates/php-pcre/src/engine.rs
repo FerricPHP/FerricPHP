@@ -141,18 +141,31 @@ impl Code {
 }
 
 /// The match limits PHP's `pcre.backtrack_limit` and `pcre.recursion_limit`
-/// set (`pcre2_set_match_limit()`, `pcre2_set_depth_limit()`).
-#[derive(Debug)]
-pub(crate) struct MatchContext(raw::MatchContext);
+/// set (`pcre2_set_match_limit()`, `pcre2_set_depth_limit()`). They are the
+/// settings that `pcre2_match()` reads from a match context, kept as the
+/// plain values: a match of pcre2-oxide reads them so, and a context would
+/// be built and turned into them at each call.
+#[derive(Clone, Copy)]
+pub(crate) struct MatchContext(raw::MatchSettings<'static>);
+
+impl std::fmt::Debug for MatchContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MatchContext")
+            .field("match_limit", &self.0.match_limit)
+            .field("depth_limit", &self.0.depth_limit)
+            .finish()
+    }
+}
 
 impl MatchContext {
     /// A context with PHP's limits. It owns no memory, so one is made for
     /// each call instead of keeping php-src's `mctx`.
     pub(crate) fn new(match_limit: u32, depth_limit: u32) -> Self {
-        let mut ctx = raw::MatchContext::new();
-        ctx.set_match_limit(match_limit);
-        ctx.set_depth_limit(depth_limit);
-        Self(ctx)
+        Self(raw::MatchSettings {
+            match_limit,
+            depth_limit,
+            ..raw::MatchSettings::default()
+        })
     }
 }
 
@@ -164,8 +177,9 @@ const MIN_POOLED_PAIRS: usize = 32;
 thread_local! {
     /// The match data of the last match that finished (php-src's
     /// `PCRE_G(mdata)`): its block and the frames vector a match grew in
-    /// it are used again by the next match.
-    static POOL: Cell<Option<MatchData>> = const { Cell::new(None) };
+    /// it are used again by the next match. It is boxed, so that taking it
+    /// and putting it back moves a pointer.
+    static POOL: Cell<Option<Box<MatchData>>> = const { Cell::new(None) };
 }
 
 /// Match data (ovector + mark) for one pattern: `pairs` pairs of offsets
@@ -180,8 +194,9 @@ pub(crate) struct MatchData {
 
 impl MatchData {
     /// `pcre2_match_data_create(max(pairs, 32), NULL)`; `None` when the
-    /// allocation fails or the block cannot hold `pairs` pairs.
-    fn with_capacity(pairs: usize) -> Option<Self> {
+    /// allocation fails or the block cannot hold `pairs` pairs. The box is
+    /// one block of php-src's `pcre2_match_data` too, so it is uncharged.
+    fn with_capacity(pairs: usize) -> Option<Box<Self>> {
         let wanted = pairs.max(MIN_POOLED_PAIRS);
         let req = u32::try_from(wanted).unwrap_or(u32::MAX);
         let md = uncharged(|| raw::MatchData::new_in(req, Heap))?;
@@ -190,11 +205,13 @@ impl MatchData {
             uncharged(|| drop(md));
             return None;
         }
-        Some(Self {
-            md,
-            pairs,
-            capacity,
-        })
+        Some(uncharged(|| {
+            Box::new(Self {
+                md,
+                pairs,
+                capacity,
+            })
+        }))
     }
 
     /// Match data for a pattern of `pairs` pairs, from the pool when it
@@ -226,9 +243,7 @@ impl MatchData {
         options: u32,
         ctx: &MatchContext,
     ) -> i32 {
-        uncharged(|| {
-            raw::match_pattern(&code.0, subject, start, options, &mut self.md, Some(&ctx.0))
-        })
+        uncharged(|| raw::match_in(&code.0, subject, start, options, &ctx.0, &mut self.md))
     }
 
     /// The `2 * pairs` offsets of the last match.
@@ -245,7 +260,7 @@ impl MatchData {
 /// A [`MatchData`] that goes back to the pool when it drops: the larger
 /// block is kept, the other one freed.
 #[derive(Debug)]
-pub(crate) struct Pooled(Option<MatchData>);
+pub(crate) struct Pooled(Option<Box<MatchData>>);
 
 impl std::ops::Deref for Pooled {
     type Target = MatchData;
@@ -253,7 +268,7 @@ impl std::ops::Deref for Pooled {
     fn deref(&self) -> &MatchData {
         // Only `drop` empties it.
         self.0
-            .as_ref()
+            .as_deref()
             .unwrap_or_else(|| unreachable!("pooled match data taken"))
     }
 }
@@ -261,7 +276,7 @@ impl std::ops::Deref for Pooled {
 impl std::ops::DerefMut for Pooled {
     fn deref_mut(&mut self) -> &mut MatchData {
         self.0
-            .as_mut()
+            .as_deref_mut()
             .unwrap_or_else(|| unreachable!("pooled match data taken"))
     }
 }
