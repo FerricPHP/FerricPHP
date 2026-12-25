@@ -213,18 +213,27 @@ fn hot(re: RealCode<'_, u8>) -> Option<NativeCode> {
         .flatten()
 }
 
-/// Whether `code` is one branch of characters and nothing else. The
-/// interpreter looks for the first one with `memchr()` and checks the rest,
-/// which native code does not beat by enough to pay for itself.
+/// Whether `code` is one branch of at most one character and nothing else.
+/// The interpreter finds such a match with one search for the character,
+/// which native code does not beat.
+///
+/// php-pcre: the original leaves out a branch of any number of characters,
+/// as the interpreter looks for the first one and checks the rest. That
+/// wins only where the first character is rare: on 4 KiB of English words,
+/// `needle` took the interpreter 80,000 instructions a search and native
+/// code 4,300 (`needle` caseless 102,000 and 5,600; C's JIT 4,000), and
+/// `NEEDLE`, whose first character comes once, 3,500 and 7,100.
 fn literal(code: &[u8]) -> bool {
     let mut rest = match code {
         [OP_BRA, rest @ ..] => rest.get(LINK_SIZE..).unwrap_or_default(),
         _ => return false,
     };
+    let mut characters = 0;
     while let [OP_CHAR | OP_CHARI, _, tail @ ..] = rest {
         rest = tail;
+        characters += 1;
     }
-    rest.first() == Some(&OP_KET) && rest.get(1 + LINK_SIZE) == Some(&OP_END)
+    characters <= 1 && rest.first() == Some(&OP_KET) && rest.get(1 + LINK_SIZE) == Some(&OP_END)
 }
 
 impl JitExt for Regex {
@@ -402,13 +411,15 @@ mod tests {
         assert_eq!(re.is_jit(), NATIVE);
     }
 
+    // php-pcre: a string of two or more characters gets native code (see
+    // `literal()`); the original's test expected none for them.
     #[test]
-    fn a_string_of_characters_never_gets_native_code() {
-        let mut patterns: Vec<Regex> = ["zebra", r"labore\. The", "", "a"]
+    fn one_character_never_gets_native_code() {
+        let mut patterns: Vec<Regex> = ["", "a"]
             .iter()
             .map(|pattern| Regex::new(pattern).unwrap())
             .collect();
-        patterns.push(RegexBuilder::new().caseless(true).build("ZEBRA").unwrap());
+        patterns.push(RegexBuilder::new().caseless(true).build("Z").unwrap());
         let subject = [vec![b'x'; 4096], b"zebra".to_vec()].concat();
         for re in &patterns {
             re.jit_when_hot().unwrap();
@@ -417,8 +428,25 @@ mod tests {
             }
             assert!(!re.is_jit(), "{}", re.as_str());
         }
-        // One more item makes a pattern worth native code.
-        for pattern in ["zebr[ab]", "^zebra", "zebra$", "(zebra)"] {
+        // A second character, or any other item, makes a pattern worth
+        // native code.
+        let caseless = RegexBuilder::new().caseless(true).build("ZEBRA").unwrap();
+        for re in [&caseless] {
+            re.jit_when_hot().unwrap();
+            for _ in 0..2 * HOT / subject.len() {
+                re.find(&subject).unwrap();
+            }
+            assert_eq!(re.is_jit(), NATIVE, "{}", re.as_str());
+        }
+        for pattern in [
+            "zebra",
+            r"labore\. The",
+            "ab",
+            "zebr[ab]",
+            "^zebra",
+            "zebra$",
+            "(zebra)",
+        ] {
             let re = Regex::new(pattern).unwrap();
             re.jit_when_hot().unwrap();
             for _ in 0..2 * HOT / subject.len() {

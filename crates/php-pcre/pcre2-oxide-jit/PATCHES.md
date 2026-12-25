@@ -18,7 +18,19 @@ Changes:
 
 - `Cargo.toml` writes out the fields the original inherits from its
   workspace (edition 2021, rust-version 1.97, the licence and the
-  repository), and points `pcre2-oxide` at `../pcre2-oxide`.
+  repository), points `pcre2-oxide` at `../pcre2-oxide`, and has a
+  `[lints.rust]` table of its own (`unsafe_op_in_unsafe_fn = "deny"`, as
+  `lib.rs` says), so that cargo does not ask the crate to take this
+  workspace's lints.
+- `jit_when_hot()` leaves out only a pattern of at most one character
+  (`literal()` in `src/lib.rs`); the original leaves out any string of
+  characters, on the ground that the interpreter finds its first character
+  and checks the rest. That holds only where the first character is rare.
+  On 4 KiB of English words, `/needle/` took the interpreter 80,000
+  instructions a search and native code 4,300, `/needle/i` 102,000 and
+  5,600 (C PHP's JIT: 4,000), and `/NEEDLE/`, whose first character comes
+  once, 3,500 and 7,100. The test of the rule is changed to match
+  (`one_character_never_gets_native_code`).
 - `examples/jit_race.rs` is left out.
 - The test `patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter`
   is `#[ignore]`d: it reads `tests/original_code.txt` (1.4 MB) of the

@@ -32,3 +32,9 @@ cranelift-native = "=0.138.0"
 
 [target.'cfg(all(unix, any(all(target_arch = "x86_64", any(target_os = "linux", target_os = "macos")), all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))))'.dependencies]
 libc = "0.2"
+
+# php-pcre: a lints table of its own (the original's crate has none), so
+# that cargo does not ask it to take this workspace's lints, which are
+# written for this repository's code.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

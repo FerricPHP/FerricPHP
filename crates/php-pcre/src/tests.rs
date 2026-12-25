@@ -14,7 +14,9 @@ fn version_is_sane() {
     assert_ne!(unicode_version(), "");
 }
 
-/// The engine has no JIT compiler, and a compilation warns about none.
+/// PHP sees a build without JIT support (pcre2-oxide-jit's native code
+/// keeps the interpreter's results and limits), and a compilation warns
+/// about none.
 #[test]
 fn no_jit() {
     assert!(!jit_support());

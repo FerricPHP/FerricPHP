@@ -5,9 +5,13 @@
 //! `pcre2.h`). The rest of the crate sees [`Code`], [`MatchData`] and
 //! [`MatchContext`].
 //!
-//! pcre2-oxide has no JIT compiler, so the crate is php-src built against a
-//! PCRE2 without one (`HAVE_PCRE_JIT_SUPPORT` undefined): every pattern is
-//! matched by `pcre2_match()`'s interpreter.
+//! PHP sees php-src built against a PCRE2 without a JIT
+//! (`HAVE_PCRE_JIT_SUPPORT` undefined): every result, error and limit is
+//! that of `pcre2_match()`'s interpreter. Inside, pcre2-oxide-jit gives a
+//! pattern that it covers (8-bit, not UTF) native code once the pattern's
+//! searches have looked at 64 KiB of text; the native code counts its
+//! backtracking as the interpreter counts its frames, so it stops where
+//! the interpreter stops and answers as it does.
 //!
 //! php-src gives PCRE2 the system allocator for its compiled patterns and
 //! for the match data it keeps between calls (`gctx`, `pemalloc`), so
@@ -19,6 +23,7 @@
 use std::cell::Cell;
 
 use pcre2_oxide::raw::{self, memory::Heap, PatternInfo};
+use pcre2_oxide_jit::JitExt;
 
 pub(crate) use pcre2_oxide::raw::{
     PCRE2_ANCHORED, PCRE2_CASELESS, PCRE2_DOLLAR_ENDONLY, PCRE2_DOTALL, PCRE2_DUPNAMES,
@@ -67,7 +72,12 @@ impl Code {
         }
         ctx.set_compile_extra_options(extra_options);
         raw::compile(pattern, options, Some(&ctx))
-            .map(Self)
+            .map(|code| {
+                // A pattern without native code (one that the generator does
+                // not cover, or `(*NO_JIT)`) stays on the interpreter.
+                let _ = code.jit_when_hot();
+                Self(code)
+            })
             .map_err(|e| RawCompileError {
                 code: e.code,
                 offset: e.offset,
@@ -291,4 +301,81 @@ pub(crate) fn unicode_version() -> String {
 #[cfg(test)]
 pub(crate) fn error_message(code: i32) -> Vec<u8> {
     raw::error_message(code).unwrap_or("").as_bytes().to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pcre2_oxide::raw::PCRE2_NO_JIT;
+
+    /// The targets on which pcre2-oxide-jit makes native code (its list).
+    const NATIVE: bool = cfg!(any(
+        all(
+            target_arch = "x86_64",
+            any(windows, target_os = "linux", target_os = "macos")
+        ),
+        all(
+            target_arch = "aarch64",
+            any(target_os = "linux", target_os = "macos")
+        )
+    ));
+
+    /// The result code and offsets of every match from the start of
+    /// `subject` on, as a global search finds them, up to the first failure.
+    fn all(
+        code: &Code,
+        subject: &[u8],
+        options: u32,
+        ctx: &MatchContext,
+    ) -> Vec<(i32, Vec<usize>)> {
+        let pairs = code.capture_count().unwrap() as usize + 1;
+        let mut md = MatchData::acquire(pairs).unwrap();
+        let mut out = Vec::new();
+        let mut start = 0;
+        while start <= subject.len() {
+            let rc = md.run(code, subject, start, options, ctx);
+            if rc <= 0 {
+                out.push((rc, Vec::new()));
+                break;
+            }
+            let ovector = md.ovector().to_vec();
+            start = ovector[1].max(ovector[0] + 1);
+            out.push((rc, ovector));
+        }
+        out
+    }
+
+    /// A pattern that pcre2-oxide-jit covers gets native code once its
+    /// searches have looked at 64 KiB of text, and then answers as the
+    /// interpreter does, under PHP's default and low limits; a UTF pattern
+    /// stays on the interpreter. PHP sees a build without JIT either way.
+    #[test]
+    fn hot_patterns_get_native_code_with_the_interpreters_results() {
+        let subject = b"<p class=x>some <b>bold</b> aaaaac TEXT words</p>\n".repeat(2048);
+        let patterns: [(&[u8], u32); 5] = [
+            (b"<[^>]+>", 0),
+            (b"(a+)+b", 0),
+            (b"(?:\\w+\\s)+", PCRE2_CASELESS),
+            (b"(?<tag></?\\w+)|(\\w)(\\w*)\\b", 0),
+            (b"<[^>]+>", PCRE2_UTF),
+        ];
+        let default = MatchContext::new(1_000_000, 100_000);
+        for (pattern, options) in patterns {
+            let code = Code::compile(pattern, options, 0, None).unwrap();
+            let expected = all(&code, &subject, PCRE2_NO_JIT, &default);
+            for _ in 0..3 {
+                assert_eq!(all(&code, &subject, 0, &default), expected, "{pattern:?}");
+            }
+            let native = NATIVE && options & PCRE2_UTF == 0;
+            assert_eq!(code.0.is_jit(), native, "{pattern:?}");
+            for (match_limit, depth_limit) in [(50, 1000), (1000, 3), (100_000, 5)] {
+                let ctx = MatchContext::new(match_limit, depth_limit);
+                assert_eq!(
+                    all(&code, &subject, 0, &ctx),
+                    all(&code, &subject, PCRE2_NO_JIT, &ctx),
+                    "{pattern:?} {match_limit}/{depth_limit}"
+                );
+            }
+        }
+    }
 }

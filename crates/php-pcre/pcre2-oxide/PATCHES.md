@@ -129,4 +129,6 @@ the numbers of its Unicode 17.0.0 tables (`xclass.rs`), are marked
 - The error texts of 10.50 that 10.44 words differently are replaced in
   php-pcre (`src/error_texts.rs`), not here.
 - The matcher has no JIT, as published. Its limits (`pcre.backtrack_limit`,
-  `pcre.recursion_limit`) count as 10.44's interpreter does.
+  `pcre.recursion_limit`) count as 10.44's interpreter does. php-pcre gives
+  hot 8-bit, non-UTF patterns native code with pcre2-oxide-jit, vendored
+  beside this crate (`../pcre2-oxide-jit`), which counts them the same way.

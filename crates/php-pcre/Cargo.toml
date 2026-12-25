@@ -14,6 +14,11 @@ libc = "0.2"
 # its parser brought back to the syntax and error offsets of PCRE2 10.44,
 # which php-src bundles (pcre2-oxide/PATCHES.md).
 pcre2-oxide = { path = "pcre2-oxide" }
+# Native code, made with Cranelift, for the patterns it covers (8-bit and
+# not UTF), once a pattern's searches have looked at 64 KiB of text. It
+# keeps the interpreter's results and limits, so PHP sees a build without
+# JIT (pcre2-oxide-jit/PATCHES.md).
+pcre2-oxide-jit = { path = "pcre2-oxide-jit" }
 php-memlimit = { path = "../php-memlimit", default-features = false }
 php-runtime = { path = "../php-runtime" }
 
