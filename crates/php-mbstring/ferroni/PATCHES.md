@@ -132,3 +132,35 @@ map. Now:
 The attempts, their order and their retry and stack counts are the optimizer loop's. The map's
 character loop and the VM read the encoding's ASCII compatibility once per call, not once or
 twice per character: php-mbstring's encodings give it through a virtual call.
+
+## 9. A tighter VM loop
+
+`src/regexec.rs`, `match_at_impl` and `capture_map_search`.
+
+The VM loop checked the match stack limit at the top of every instruction: four instructions and
+a register given over to the error code, on each of the millions of instructions a search runs.
+C checks it in `STACK_PUSH`, where the stack grows. Now:
+
+- Every push of the loop checks the limit right after it (`stack_push!`), and stops the match at
+  the push that needs one entry more than the cap, as C does. The helpers given `stack_cap`
+  already checked before each of their pushes; the two Rust-only instructions whose helpers push
+  without it (`DecimalTailPrefix`, `AltLiterals`) check once they return.
+- `PUSH` and `PUSH_SUPER` have one arm each, so the hot `PUSH` stores a constant instead of
+  comparing its opcode.
+- C's loops of one single-byte class run inside the `PUSH` arm, one dispatch per run instead of
+  three or four per character. `[a-z]+` compiles to a `CCLASS` and one of two loops. The greedy
+  one, `PUSH; CCLASS; JUMP` back to the `PUSH`, pushes the same entry before each character it
+  takes. The possessive one that 6.9.9 makes where the next character cannot be in the class
+  (`[a-z]+@`), `PUSH; CCLASS; POP; JUMP`, pushes and pops it again for each character, so it
+  leaves the stack as it found it until the last `PUSH`. In both, the `CCLASS` that fails goes to
+  the fail path with that last push on top, as in C, which counts the retry and pops it.
+- A `CCLASS` that holds an ASCII byte of an ASCII-compatible encoding steps one byte, as C's
+  `s++` does, without the clamp to the end that a multibyte step needs.
+- The map search of a pattern with groups but no push captures records the captures in every
+  attempt, as C does, instead of running the attempts untracked and the one that matches a
+  second time. A tracked attempt of such a pattern costs only the stores of its groups' bounds,
+  while `mb_ereg_replace` makes one search per match, so the second pass cost more than the
+  attempts saved.
+
+C's instructions, the attempts, their retry counts and the push that trips the stack limit are
+unchanged.

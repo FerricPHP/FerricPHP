@@ -1081,6 +1081,47 @@ mod tests {
         }
     }
 
+    /// C's loops of one single-byte class, which ferroni runs in one VM step
+    /// (`PATCHES.md` 9), push, count retries and trip both limits where C
+    /// does (values from C PHP 8.5 with libonig 6.9.9).
+    #[test]
+    fn class_loops_count_as_c() {
+        let limits = |stack, retry| MatchLimits {
+            stack: Some(stack),
+            retry: Some(retry),
+        };
+        let found = |p: &str, s: &[u8], limits| re(p).search(s, 0, limits).map(|m| m.map(|c| c[0]));
+        let b300 = "b".repeat(300);
+        // The greedy loop pushes before each character it takes.
+        let folded = ["bB".repeat(200), "c".into()].concat();
+        let p = "(?i)[a-z]+[A-C]";
+        let over = found(p, folded.as_bytes(), limits(401, 1_000_000));
+        assert_eq!(over, Err(OnigError::MATCH_STACK_LIMIT_OVER));
+        let ok = found(p, folded.as_bytes(), limits(402, 1_000_000));
+        assert_eq!(ok, Ok(Some(Some((0, 401)))));
+        // The retry limit of each attempt, greedy and possessive loops.
+        let words = ["ab ".repeat(100), "z1".into()].concat();
+        let folded_b = ["bB".repeat(150), "3".into()].concat();
+        for (p, s, last_over, at) in [
+            ("[a-z]+[a-c]", [b300.as_str(), "a"].concat(), 1, (0, 301)),
+            ("([b]+)[ab]", [b300.as_str(), "a"].concat(), 0, (0, 301)),
+            (p, folded, 1, (0, 401)),
+            (r"[a-z]+\d", words, 1, (300, 302)),
+            (
+                r"([a-z]+)@([a-z]+)\.com",
+                "mail john@example.com".into(),
+                1,
+                (5, 21),
+            ),
+            (r"(?i)[b]+\d", folded_b, 0, (0, 301)),
+        ] {
+            let over = found(p, s.as_bytes(), limits(100_000, last_over));
+            assert_eq!(over, Err(OnigError::RETRY_LIMIT_IN_MATCH_OVER), "{p}");
+            let ok = found(p, s.as_bytes(), limits(100_000, last_over + 1));
+            assert_eq!(ok, Ok(Some(Some(at))), "{p}");
+        }
+    }
+
     /// `onig_foreach_name`'s order is 6.9.9's `st.c` table order, rehash
     /// included (expected values from C PHP 8.5 with libonig 6.9.9).
     #[test]

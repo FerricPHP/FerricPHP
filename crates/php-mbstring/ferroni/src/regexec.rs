@@ -3292,6 +3292,36 @@ fn grapheme_cluster_end(
     }
 }
 
+/// php-mbstring (PATCHES.md 9): C's `CCLASS` at `s`, the position after the
+/// character it matches there, or None where it fails.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn cclass_step(
+    bsp: &BitSet,
+    ascii_fast: CClassAsciiFastKind,
+    ascii_compatible: bool,
+    enc: OnigEncoding,
+    str_data: &[u8],
+    s: usize,
+    right_range: usize,
+    end: usize,
+) -> Option<usize> {
+    if s >= right_range {
+        return None;
+    }
+    let b = str_data[s];
+    match ascii_fast {
+        CClassAsciiFastKind::Eq(c) => (b == c).then_some(s + 1),
+        CClassAsciiFastKind::EqFoldLower(lower) => {
+            (b < 0x80 && (b | 0x20) == lower).then_some(s + 1)
+        }
+        CClassAsciiFastKind::None if !bitset_at(bsp, b as usize) => None,
+        // An ASCII byte steps one, as `s < right_range <= end`.
+        CClassAsciiFastKind::None if b < 0x80 && ascii_compatible => Some(s + 1),
+        CClassAsciiFastKind::None => Some(advance_known(ascii_compatible, enc, str_data, s, end)),
+    }
+}
+
 /// php-mbstring: `enclen` with the encoding's ASCII compatibility read by
 /// the caller.
 #[inline(always)]
@@ -5412,7 +5442,25 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
     // Not a `while let`: the test-only byte count below must run before the
     // end-of-program check, as it did when this loop began with that check.
     #[allow(clippy::while_let_loop)]
-    loop {
+    'vm: loop {
+        // PATCH (php-mbstring, PATCHES.md 9): the stack limit is checked
+        // where the stack grows, as C's STACK_PUSH stops at the push that
+        // needs one entry more than the cap, and not once per opcode. The
+        // helpers that take `stack_cap` check before each of their pushes.
+        macro_rules! stack_check {
+            () => {
+                if stack.len() > stack_cap {
+                    best_len = ONIGERR_MATCH_STACK_LIMIT_OVER;
+                    break 'vm;
+                }
+            };
+        }
+        macro_rules! stack_push {
+            ($entry:expr) => {{
+                stack.push($entry);
+                stack_check!();
+            }};
+        }
         #[cfg(all(test, ferroni_tests))]
         {
             VM_BYTES.with(|bytes| bytes.set(bytes.get() + s.abs_diff(vm_previous) as u64));
@@ -5421,13 +5469,6 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
         let Some(op) = ops.get(p) else {
             break;
         };
-
-        // Stack limit check, once per opcode: C's STACK_PUSH stops at the push
-        // that needs one entry more than the cap.
-        if stack.len() > stack_cap {
-            best_len = ONIGERR_MATCH_STACK_LIMIT_OVER;
-            break;
-        }
 
         let opcode = op.opcode;
         let mut goto_fail = false;
@@ -5712,40 +5753,26 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
             }
 
             OpCode::CClass => {
-                if s >= right_range {
-                    goto_fail = true;
-                } else if let OperationPayload::CClass {
+                if let OperationPayload::CClass {
                     ref bsp,
                     ascii_fast,
                 } = op.payload
                 {
-                    match ascii_fast {
-                        CClassAsciiFastKind::Eq(c) => {
-                            if str_data[s] != c {
-                                goto_fail = true;
-                            } else {
-                                s += 1;
-                                p += 1;
-                            }
+                    match cclass_step(
+                        bsp,
+                        ascii_fast,
+                        ascii_compatible,
+                        enc,
+                        str_data,
+                        s,
+                        right_range,
+                        end,
+                    ) {
+                        Some(next) => {
+                            s = next;
+                            p += 1;
                         }
-                        CClassAsciiFastKind::EqFoldLower(lower) => {
-                            let b = str_data[s];
-                            if b >= 0x80 || (b | 0x20) != lower {
-                                goto_fail = true;
-                            } else {
-                                s += 1;
-                                p += 1;
-                            }
-                        }
-                        CClassAsciiFastKind::None => {
-                            let b = str_data[s];
-                            if !bitset_at(bsp, b as usize) {
-                                goto_fail = true;
-                            } else {
-                                s = advance_known(ascii_compatible, enc, str_data, s, end);
-                                p += 1;
-                            }
-                        }
+                        None => goto_fail = true,
                     }
                 } else {
                     goto_fail = true;
@@ -6067,6 +6094,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                                 mem_start_stk,
                                 mem_end_stk,
                             );
+                            stack_check!();
                         }
                     }
                     p += 1;
@@ -6126,7 +6154,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         }
                     }
                     if s > start {
-                        stack.push(StackEntry::AltLazy {
+                        stack_push!(StackEntry::AltLazy {
                             pcode: (p + 1) as u32,
                             pstr: s - 1,
                             pstr_start: start,
@@ -6385,7 +6413,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         s += 1;
                     }
                     if s > start {
-                        stack.push(StackEntry::AltLazy {
+                        stack_push!(StackEntry::AltLazy {
                             pcode: (p + 1) as u32,
                             pstr: s - 1,
                             pstr_start: start,
@@ -6464,7 +6492,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     s += 1;
                 }
                 if s > start {
-                    stack.push(StackEntry::AltLazy {
+                    stack_push!(StackEntry::AltLazy {
                         pcode: (p + 1) as u32,
                         pstr: s - 1,
                         pstr_start: start,
@@ -6489,7 +6517,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         s += 1;
                     }
                     if s > start {
-                        stack.push(StackEntry::AltLazy {
+                        stack_push!(StackEntry::AltLazy {
                             pcode: (p + 1) as u32,
                             pstr: s - 1,
                             pstr_start: start,
@@ -6513,7 +6541,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         s += 1;
                     }
                     if s > start {
-                        stack.push(StackEntry::AltLazy {
+                        stack_push!(StackEntry::AltLazy {
                             pcode: (p + 1) as u32,
                             pstr: s - 1,
                             pstr_start: start,
@@ -7079,7 +7107,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         let prev_start = mem_start_stk[num];
                         let prev_end = mem_end_stk[num];
                         let si = stack.len();
-                        stack.push(StackEntry::MemStart {
+                        stack_push!(StackEntry::MemStart {
                             zid: num as u32,
                             pstr: s,
                             prev_start,
@@ -7114,7 +7142,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         let prev_start = mem_start_stk[num];
                         let prev_end = mem_end_stk[num];
                         let si = stack.len();
-                        stack.push(StackEntry::MemEnd {
+                        stack_push!(StackEntry::MemEnd {
                             zid: num as u32,
                             pstr: s,
                             prev_start,
@@ -7136,7 +7164,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     let (start_ptr, _) =
                         stack_get_mem_start_for_rec(&stack, mem, reg.push_mem_start);
                     let si = stack.len();
-                    stack.push(StackEntry::MemEnd {
+                    stack_push!(StackEntry::MemEnd {
                         zid: mem as u32,
                         pstr: s,
                         prev_start: mem_start_stk[mem],
@@ -7159,7 +7187,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     let (start_ptr, _) =
                         stack_get_mem_start_for_rec(&stack, mem, reg.push_mem_start);
                     mem_start_stk[mem] = start_ptr;
-                    stack.push(StackEntry::MemEndMark { zid: mem as u32 });
+                    stack_push!(StackEntry::MemEndMark { zid: mem as u32 });
                     p += 1;
                 } else {
                     goto_fail = true;
@@ -7187,17 +7215,110 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
             // ================================================================
             // OP_PUSH / OP_PUSH_SUPER - push choice point (alternation)
             // ================================================================
-            OpCode::Push | OpCode::PushSuper => {
+            // PATCH (php-mbstring, PATCHES.md 9): one arm each, so that the
+            // hot `Push` stores a constant instead of comparing its opcode.
+            OpCode::Push => {
                 if let OperationPayload::Push { addr } = op.payload {
-                    let alt_target = (p as i32 + addr) as u32;
-                    let is_super = op.opcode == OpCode::PushSuper;
-                    stack.push(StackEntry::Alt {
-                        pcode: alt_target,
+                    let exit = (p as i32 + addr) as u32;
+                    // PATCH (php-mbstring, PATCHES.md 9): C's loops of one
+                    // CCLASS run here. The possessive one, `PUSH; CCLASS;
+                    // POP; JUMP` back to the PUSH, pushes and pops the same
+                    // entry for each character it takes, so the stack is as
+                    // it was until the CCLASS that fails: that one goes to the
+                    // fail path with the last push on top, as in C.
+                    if addr == 4
+                        && let Some(Operation {
+                            opcode: OpCode::CClass,
+                            payload: OperationPayload::CClass { bsp, ascii_fast },
+                        }) = ops.get(p + 1)
+                        && ops.get(p + 2).is_some_and(|op| op.opcode == OpCode::Pop)
+                        && matches!(
+                            ops.get(p + 3),
+                            Some(Operation {
+                                opcode: OpCode::Jump,
+                                payload: OperationPayload::Jump { addr: -3 },
+                            })
+                        )
+                    {
+                        while let Some(next) = cclass_step(
+                            bsp,
+                            *ascii_fast,
+                            ascii_compatible,
+                            enc,
+                            str_data,
+                            s,
+                            right_range,
+                            end,
+                        ) {
+                            s = next;
+                        }
+                        stack_push!(StackEntry::Alt {
+                            pcode: exit,
+                            pstr: s,
+                            zid: -1,
+                            is_super: false,
+                        });
+                        goto_fail = true;
+                    // The greedy one, `PUSH; CCLASS; JUMP`, pushes before
+                    // each character.
+                    } else if addr == 3
+                        && let Some(Operation {
+                            opcode: OpCode::CClass,
+                            payload: OperationPayload::CClass { bsp, ascii_fast },
+                        }) = ops.get(p + 1)
+                        && matches!(
+                            ops.get(p + 2),
+                            Some(Operation {
+                                opcode: OpCode::Jump,
+                                payload: OperationPayload::Jump { addr: -2 },
+                            })
+                        )
+                    {
+                        loop {
+                            stack_push!(StackEntry::Alt {
+                                pcode: exit,
+                                pstr: s,
+                                zid: -1,
+                                is_super: false,
+                            });
+                            match cclass_step(
+                                bsp,
+                                *ascii_fast,
+                                ascii_compatible,
+                                enc,
+                                str_data,
+                                s,
+                                right_range,
+                                end,
+                            ) {
+                                Some(next) => s = next,
+                                None => break,
+                            }
+                        }
+                        goto_fail = true;
+                    } else {
+                        stack_push!(StackEntry::Alt {
+                            pcode: exit,
+                            pstr: s,
+                            zid: -1,
+                            is_super: false,
+                        });
+                        p += 1; // try main path first
+                    }
+                } else {
+                    goto_fail = true;
+                }
+            }
+
+            OpCode::PushSuper => {
+                if let OperationPayload::Push { addr } = op.payload {
+                    stack_push!(StackEntry::Alt {
+                        pcode: (p as i32 + addr) as u32,
                         pstr: s,
                         zid: -1,
-                        is_super,
+                        is_super: true,
                     });
-                    p += 1; // try main path first
+                    p += 1;
                 } else {
                     goto_fail = true;
                 }
@@ -7225,7 +7346,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                             s = at;
                         }
                     }
-                    stack.push(StackEntry::Alt {
+                    stack_push!(StackEntry::Alt {
                         pcode: (p as i32 + addr) as u32,
                         pstr: s,
                         zid: -1,
@@ -7336,7 +7457,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     {
                         // Character matches: push alternative and continue
                         let alt_target = (p as i32 + addr) as u32;
-                        stack.push(StackEntry::Alt {
+                        stack_push!(StackEntry::Alt {
                             pcode: alt_target,
                             pstr: s,
                             zid: -1,
@@ -7397,7 +7518,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         || match_stack_limit != 0
                         || !guard_may_jump(skipped_retries, reg, msa, exact_guard_retries)
                     {
-                        stack.push(StackEntry::Alt {
+                        stack_push!(StackEntry::Alt {
                             pcode: (p as i32 + addr) as u32,
                             pstr: s,
                             zid: -1,
@@ -7430,7 +7551,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 if let OperationPayload::PushIfPeekNext { addr, c } = op.payload {
                     if s < right_range && str_data[s] == c {
                         let alt_target = (p as i32 + addr) as u32;
-                        stack.push(StackEntry::Alt {
+                        stack_push!(StackEntry::Alt {
                             pcode: alt_target,
                             pstr: s,
                             zid: -1,
@@ -7450,7 +7571,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 if let OperationPayload::Repeat { id, addr } = op.payload {
                     let id = id as usize;
                     // Push initial repeat count = 0
-                    stack.push(StackEntry::RepeatInc {
+                    stack_push!(StackEntry::RepeatInc {
                         zid: id as u32,
                         count: 0,
                     });
@@ -7460,7 +7581,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         let alt_target = (p as i32 + addr) as usize;
                         if opcode == OpCode::Repeat {
                             // Greedy: push skip as alternative, try body first
-                            stack.push(StackEntry::Alt {
+                            stack_push!(StackEntry::Alt {
                                 pcode: alt_target as u32,
                                 pstr: s,
                                 zid: -1,
@@ -7468,7 +7589,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                             });
                         } else {
                             // Non-greedy: push body as alternative, try skip first
-                            stack.push(StackEntry::Alt {
+                            stack_push!(StackEntry::Alt {
                                 pcode: (p + 1) as u32,
                                 pstr: s,
                                 zid: -1,
@@ -7500,7 +7621,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         p += 1;
                     } else if count >= lower {
                         p += 1;
-                        stack.push(StackEntry::Alt {
+                        stack_push!(StackEntry::Alt {
                             pcode: p as u32,
                             pstr: s,
                             zid: -1,
@@ -7511,7 +7632,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         p = body_start;
                     }
                     // Count pushed AFTER Alt — gets popped on backtrack (correct for greedy)
-                    stack.push(StackEntry::RepeatInc {
+                    stack_push!(StackEntry::RepeatInc {
                         zid: id as u32,
                         count,
                     });
@@ -7530,7 +7651,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
 
                     // C order for non-greedy: push count FIRST, then branch
                     // Count pushed BEFORE Alt — survives backtrack (correct for lazy)
-                    stack.push(StackEntry::RepeatInc {
+                    stack_push!(StackEntry::RepeatInc {
                         zid: id as u32,
                         count,
                     });
@@ -7538,7 +7659,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     if upper != INFINITE_REPEAT && count == upper {
                         p += 1;
                     } else if count >= lower {
-                        stack.push(StackEntry::Alt {
+                        stack_push!(StackEntry::Alt {
                             pcode: body_start as u32,
                             pstr: s,
                             zid: -1,
@@ -7558,7 +7679,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
             // ================================================================
             OpCode::EmptyCheckStart => {
                 if let OperationPayload::EmptyCheckStart { mem } = op.payload {
-                    stack.push(StackEntry::EmptyCheckStart {
+                    stack_push!(StackEntry::EmptyCheckStart {
                         zid: mem as u32,
                         pstr: s,
                     });
@@ -7616,7 +7737,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     } else {
                         // C: STACK_PUSH_EMPTY_CHECK_END -- marks the iteration
                         // as complete for scans from recursive runs.
-                        stack.push(StackEntry::EmptyCheckEnd { zid: mem as u32 });
+                        stack_push!(StackEntry::EmptyCheckEnd { zid: mem as u32 });
                     }
                 } else {
                     goto_fail = true;
@@ -7805,7 +7926,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     if !goto_fail {
                         if remaining != 0 {
                             // Variable-length: push Alt with remaining count, jump to addr
-                            stack.push(StackEntry::Alt {
+                            stack_push!(StackEntry::Alt {
                                 pcode: (p + 1) as u32,
                                 pstr: s,
                                 zid: remaining,
@@ -7837,7 +7958,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 }
                 if !goto_fail {
                     if remaining != 0 {
-                        stack.push(StackEntry::Alt {
+                        stack_push!(StackEntry::Alt {
                             pcode: p as u32,
                             pstr: s,
                             zid: remaining,
@@ -7854,7 +7975,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
             OpCode::Mark => {
                 if let OperationPayload::Mark { id, save_pos } = op.payload {
                     let pos = if save_pos { Some(s) } else { None };
-                    stack.push(StackEntry::Mark {
+                    stack_push!(StackEntry::Mark {
                         zid: id as u32,
                         pos,
                     });
@@ -7893,7 +8014,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         SaveType::S => s,
                         SaveType::RightRange => right_range,
                     };
-                    stack.push(StackEntry::SaveVal {
+                    stack_push!(StackEntry::SaveVal {
                         zid: id as u32,
                         save_type,
                         v,
@@ -7975,7 +8096,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                             }
                         }
                         let addr = addr as usize;
-                        stack.push(StackEntry::CallFrame {
+                        stack_push!(StackEntry::CallFrame {
                             ret_addr: (p + 1) as u32,
                         });
                         p = addr;
@@ -8006,7 +8127,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     }
                 }
                 if let Some(ra) = ret_addr {
-                    stack.push(StackEntry::Return);
+                    stack_push!(StackEntry::Return);
                     subexp_call_nest_counter = subexp_call_nest_counter.wrapping_sub(1);
                     p = ra as usize;
                 } else {
@@ -8053,7 +8174,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         if (callout_in & CALLOUT_IN_RETRACTION) != 0
                             && let Some(callback) = msa.retraction_callout
                         {
-                            stack.push(StackEntry::Callout {
+                            stack_push!(StackEntry::Callout {
                                 num,
                                 builtin_id: -1,
                                 name_id: ONIG_NON_NAME_ID,
@@ -8078,6 +8199,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     if let Some(match_len) =
                         match_literal_trie(&mut stack, trie, str_data, s, right_range, p + 1)
                     {
+                        stack_check!();
                         s += match_len;
                         p += 1;
                     } else {
@@ -8138,7 +8260,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         if (callout_in & CALLOUT_IN_RETRACTION) != 0
                             && (builtin_id >= 0 || callback.is_some())
                         {
-                            stack.push(StackEntry::Callout {
+                            stack_push!(StackEntry::Callout {
                                 num,
                                 builtin_id,
                                 name_id,
@@ -9869,7 +9991,8 @@ fn capture_map_may_apply(reg: &RegexType) -> bool {
 }
 
 /// Continue a captured zero-distance map search on C's admitted positions.
-/// The winning attempt still runs again to record its captures.
+/// The winning attempt still runs again to record its captures, unless the
+/// scan records them itself (patterns without push captures).
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn capture_map_search(
@@ -9935,11 +10058,29 @@ fn capture_map_search(
         filters: false,
         at,
     };
+    // PATCH (php-mbstring, PATCHES.md 9): without push captures, a tracked
+    // attempt costs only the stores of its groups' bounds. The scan then
+    // records them from its first attempt on, and the attempt that matches
+    // needs no second pass; `mb_ereg_replace` makes a search per match.
+    let track = msa.region.is_some()
+        && reg.num_mem > 0
+        && (reg.num_mem as usize) < MEM_STK_INLINE
+        && (reg.push_mem_start | reg.push_mem_end) == 0
+        && msa.capture_position == Some(FIRST_ATTEMPT);
     loop {
         msa.best_len = ONIG_MISMATCH;
         msa.best_s = 0;
         // The first candidate may be the attempt that records captures.
-        let result = if msa
+        let result = if track {
+            scan.at = at;
+            let result =
+                match_at_impl::<true, true>(reg, text, end, right_range, at, msa, Some(&mut scan));
+            at = scan.at;
+            if result >= 0 {
+                msa.capture_position = Some(at);
+            }
+            result
+        } else if msa
             .capture_position
             .is_some_and(|tracked| tracked == at || tracked == FIRST_ATTEMPT)
         {
