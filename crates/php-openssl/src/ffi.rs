@@ -181,7 +181,6 @@ extern "C" {
     fn ERR_clear_error();
     fn CRYPTO_free(p: *mut c_void, file: *const c_char, line: c_int);
     fn OpenSSL_version(t: c_int) -> *const c_char;
-    fn OpenSSL_version_num() -> c_ulong;
 
     // BIO
     fn BIO_new(m: *const BIO_METHOD) -> *mut BIO;
@@ -534,12 +533,6 @@ pub fn err_clear() {
 pub fn version_text() -> String {
     // SAFETY: returns a static string.
     cstr_opt(unsafe { OpenSSL_version(0) }).unwrap_or_default()
-}
-
-/// `OpenSSL_version_num()`.
-pub fn version_number() -> u64 {
-    // SAFETY: no preconditions.
-    unsafe { OpenSSL_version_num() }
 }
 
 // ---------------------------------------------------------------------------

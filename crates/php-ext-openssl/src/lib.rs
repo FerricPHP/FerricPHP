@@ -57,7 +57,7 @@ mod xp;
 use php_openssl::constants::{self, ConstValue};
 use php_runtime::Value;
 use php_support::ini::{Access, IniDirective, ModifyHandler};
-use php_vm::ext::{Extension, ModuleBuilder};
+use php_vm::ext::{Extension, InfoItem, ModuleBuilder};
 
 /// `OnUpdateLibCtx` (ext/openssl/openssl.c) on the configured value at
 /// startup: an NTS build knows "default" and "custom"; any other name is
@@ -84,6 +84,25 @@ fn check_startup_libctx(vm: &mut php_vm::Vm) {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OpenSsl;
 
+/// `PHP_MINFO_FUNCTION(openssl)`.
+fn module_info(_vm: &mut php_vm::Vm) -> Vec<InfoItem> {
+    let row = |a: &str, b: &str| InfoItem::Row(vec![a.to_owned(), b.to_owned()]);
+    let conf =
+        state::with_lib(|o| php_runtime::message::text(o.default_config_file()).into_owned());
+    vec![
+        InfoItem::TableStart,
+        row("OpenSSL support", "enabled"),
+        row(
+            "OpenSSL Library Version",
+            &constants::library_version_text(),
+        ),
+        row("OpenSSL Header Version", constants::OPENSSL_VERSION_TEXT),
+        row("Openssl default config", &conf),
+        InfoItem::TableEnd,
+        InfoItem::IniEntries,
+    ]
+}
+
 impl Extension for OpenSsl {
     fn name(&self) -> &'static str {
         "openssl"
@@ -107,6 +126,7 @@ impl Extension for OpenSsl {
             "openssl",
         ));
         check_startup_libctx(m.vm());
+        m.info(module_info);
         for name in ["openssl.cafile", "openssl.capath"] {
             m.ini(IniDirective::new(
                 name,

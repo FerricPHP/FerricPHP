@@ -185,6 +185,22 @@ fn constants_and_ini() {
 }
 
 #[test]
+fn module_info_rows() {
+    // PHP_MINFO_FUNCTION(openssl), as phpinfo() of PHP 8.5 shows it.
+    let out = run("phpinfo(INFO_MODULES);");
+    for want in [
+        "OpenSSL support",
+        "OpenSSL Library Version",
+        "OpenSSL Header Version",
+        "OpenSSL 3.0.13 30 Jan 2024",
+        "Openssl default config",
+        "openssl.libctx",
+    ] {
+        assert!(out.contains(want), "{want} missing from\n{out}");
+    }
+}
+
+#[test]
 fn openssl_namespace_classes() {
     assert_eq!(
         run(
