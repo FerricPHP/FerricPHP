@@ -8964,6 +8964,15 @@ fn map_search_chars(
     text_start: usize,
     text_range: usize,
 ) -> Option<usize> {
+    // php-mbstring: an encoding php-mbstring adapts steps by its length
+    // table, read once, where its `mbc_enc_len` is one (a virtual call per
+    // character otherwise); ferroni's own UTF-8 and ASCII go on below.
+    if !is_canonical_utf8(enc)
+        && !is_canonical_ascii(enc)
+        && let Some(lens) = enc.mbc_enc_len_table()
+    {
+        return map_search_chars_by_table(enc, reg, text, text_start, text_range, lens);
+    }
     let map = reg.map_slice();
     let mut s = text_start;
     // Rust-only (ADR-008): after 16 bytes without a candidate the
@@ -8988,7 +8997,39 @@ fn map_search_chars(
             enclen_slow(enc, text, s)
         };
         if s >= chunks_from && ascii_compatible {
-            return map_search_ascii_chunks(enc, reg, text, s, text_range);
+            return map_search_ascii_chunks(enc, reg, text, s, text_range, None);
+        }
+    }
+    None
+}
+
+/// php-mbstring: [`map_search_chars`] in an encoding whose characters' lengths
+/// are `lens` at their first bytes (C's `EncLen_*`: the EUC and Shift_JIS
+/// families, every one ASCII-compatible, an ASCII byte of length 1).
+#[inline(never)]
+fn map_search_chars_by_table(
+    enc: OnigEncoding,
+    reg: &RegexType,
+    text: &[u8],
+    text_start: usize,
+    text_range: usize,
+    lens: &'static [u8; 256],
+) -> Option<usize> {
+    let map = reg.map_slice();
+    let mut s = text_start;
+    let chunks_from = if reg.map_ascii_ranges.usable() {
+        text_start.saturating_add(16)
+    } else {
+        usize::MAX
+    };
+    while s < text_range {
+        let byte = text[s];
+        if map[byte as usize] != 0 {
+            return Some(s);
+        }
+        s += usize::from(lens[byte as usize]);
+        if s >= chunks_from {
+            return map_search_ascii_chunks(enc, reg, text, s, text_range, Some(lens));
         }
     }
     None
@@ -9006,6 +9047,7 @@ fn map_search_ascii_chunks(
     text: &[u8],
     text_start: usize,
     text_range: usize,
+    lens: Option<&'static [u8; 256]>,
 ) -> Option<usize> {
     const HIGH: u64 = 0x8080_8080_8080_8080;
     let map = reg.map_slice();
@@ -9032,6 +9074,8 @@ fn map_search_ascii_chunks(
         }
         s += if byte < 0x80 {
             1
+        } else if let Some(lens) = lens {
+            usize::from(lens[byte as usize])
         } else {
             enc.mbc_enc_len(&text[s..])
         };
@@ -13187,7 +13231,7 @@ mod tests {
                             s += enclen(utf8, &text, s);
                         }
                         assert_eq!(
-                            map_search_ascii_chunks(utf8, &reg, &text, start, range),
+                            map_search_ascii_chunks(utf8, &reg, &text, start, range, None),
                             expected,
                             "{pattern} {text:?} {start} {range}"
                         );

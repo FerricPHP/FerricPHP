@@ -192,6 +192,7 @@ pub(in crate::onig) static UTF8: EncodingType = EncodingType {
     flag: 1 | UNICODE | (7 << 2),
     sb_range: 0,
     index: 0,
+    mbc_enc_len_table: None,
 };
 
 /// The common part of the four UTF-16/32 `OnigEncodingType`s.
@@ -219,6 +220,7 @@ const fn utf16_32_common<const E: usize>() -> EncodingType {
         flag: UNICODE,
         sb_range: 0,
         index: 0,
+        mbc_enc_len_table: None,
     }
 }
 

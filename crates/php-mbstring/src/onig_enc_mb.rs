@@ -52,7 +52,7 @@ const EUCCN: usize = 4;
 const EUCTW: usize = 5;
 
 /// `EncLen_*` of encoding `E`.
-fn len_table<const E: usize>() -> &'static [u8; 256] {
+const fn len_table<const E: usize>() -> &'static [u8; 256] {
     match E {
         EUCJP => &tables::ENC_LEN_EUCJP,
         SJIS => &tables::ENC_LEN_SJIS,
@@ -92,6 +92,7 @@ const fn common<const E: usize>() -> EncodingType {
         flag: FLAG_SKIP_1_OR_0,
         sb_range: 0,
         index: 0,
+        mbc_enc_len_table: Some(len_table::<E>()),
     }
 }
 

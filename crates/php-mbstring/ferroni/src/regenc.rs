@@ -36,6 +36,14 @@ pub trait Encoding: Send + Sync {
     /// Returns the byte length of the multibyte character at position p.
     fn mbc_enc_len(&self, p: &[u8]) -> usize;
 
+    /// php-mbstring: the table `mbc_enc_len` reads, the length of a
+    /// character from its first byte (C's `EncLen_*`), where it is one, so
+    /// a loop over characters can read it once instead of calling
+    /// `mbc_enc_len` at each.
+    fn mbc_enc_len_table(&self) -> Option<&'static [u8; 256]> {
+        None
+    }
+
     /// Encoding name (e.g. "US-ASCII", "UTF-8")
     fn name(&self) -> &str;
 

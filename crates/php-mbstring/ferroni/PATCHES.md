@@ -131,7 +131,11 @@ map. Now:
 
 The attempts, their order and their retry and stack counts are the optimizer loop's. The map's
 character loop and the VM read the encoding's ASCII compatibility once per call, not once or
-twice per character: php-mbstring's encodings give it through a virtual call.
+twice per character: php-mbstring's encodings give it through a virtual call. Likewise the
+character loop steps over a multibyte character by the encoding's length table, read once per
+call through `Encoding::mbc_enc_len_table` (`src/regenc.rs`, `None` by default; php-mbstring's
+EUC and Shift_JIS-family encodings give C's `EncLen_*`), not by a virtual `mbc_enc_len` per
+character; ferroni's own UTF-8 and ASCII skip it.
 
 ## 9. A tighter VM loop
 

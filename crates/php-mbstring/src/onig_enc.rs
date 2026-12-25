@@ -111,6 +111,9 @@ pub(super) struct EncodingType {
     flag: c_uint,
     sb_range: u32,
     index: c_int,
+    /// Rust-only: the table `mbc_enc_len` reads, where it is one (see
+    /// `Encoding::mbc_enc_len_table`).
+    mbc_enc_len_table: Option<&'static [u8; 256]>,
 }
 
 // SAFETY: every field is immutable after initialisation (the engine only
@@ -164,6 +167,7 @@ const fn single_byte<const E: usize>() -> EncodingType {
         flag: tables::TABLES[E].flag,
         sb_range: 0,
         index: 0,
+        mbc_enc_len_table: None,
     }
 }
 
@@ -484,6 +488,10 @@ impl ferroni::regenc::Encoding for EncodingType {
             (self.mbc_enc_len)(a)
         });
         usize::try_from(n).unwrap_or(1).max(1)
+    }
+
+    fn mbc_enc_len_table(&self) -> Option<&'static [u8; 256]> {
+        self.mbc_enc_len_table
     }
 
     fn name(&self) -> &str {
