@@ -5470,7 +5470,8 @@ mod tests {
 
     // ── xmlValidateElement tests ──────────────────────────────────────────
 
-    /// Verify an element validates when the document has no DTD.
+    /// Verify that validating an element of a document without a DTD
+    /// fails (libxml2 2.9.14 CHECK_DTD).
     ///
     /// # Safety
     ///
@@ -5490,8 +5491,10 @@ mod tests {
             let ctxt = new_valid_ctxt();
             assert!(!ctxt.is_null());
 
-            // No DTD — validation passes (returns 1)
-            assert_eq!(validate_element(ctxt, doc, root), 1);
+            // No DTD: libxml2 2.9.14 valid.c xmlValidateElement starts with
+            // CHECK_DTD, which returns 0 when the document has neither an
+            // internal nor an external subset.
+            assert_eq!(validate_element(ctxt, doc, root), 0);
 
             free_valid_ctxt(ctxt);
             tree::free_doc(doc);
