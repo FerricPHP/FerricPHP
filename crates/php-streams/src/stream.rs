@@ -182,6 +182,16 @@ fn label_index(label: &'static str) -> u8 {
     if label == "stream" {
         return 0;
     }
+    // Labels are taken in order and never change: read them unlocked.
+    for (i, l) in LABELS.iter().enumerate().skip(1) {
+        match l.get() {
+            Some(l) if std::ptr::eq(*l, label) || *l == label => {
+                return u8::try_from(i).unwrap_or(0);
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
     let mut len = LABELS_LEN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
