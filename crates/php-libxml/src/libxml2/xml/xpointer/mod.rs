@@ -123,6 +123,38 @@ pub unsafe fn xptr_eval(expr: &str, doc: *mut _xmlDoc) -> Option<*mut _xmlNode> 
     shorthand_lookup(expr, doc)
 }
 
+/// Evaluate an XPointer and return every node it selects, in document order.
+///
+/// An `xpointer(...)` scheme yields the whole XPath node-set (xinclude.c
+/// `xmlXIncludeCopyXPointer` copies each node of it); the other schemes and
+/// the shorthand pointer select at most one node.
+///
+/// # Safety
+///
+/// `doc` must be NULL or a valid pointer to a fully parsed `_xmlDoc`.
+pub unsafe fn xptr_eval_all(expr: &str, doc: *mut _xmlDoc) -> Vec<*mut _xmlNode> {
+    if doc.is_null() {
+        return Vec::new();
+    }
+    if let Some(inner) = strip_scheme(expr.trim(), "xpointer") {
+        let mut ctx = crate::libxml2::xml::xpath::context::XPathContext::new(doc);
+        ctx.set_context_node(doc as *mut crate::libxml2::abi::structs::_xmlNode);
+        return match crate::libxml2::xml::xpath::evaluate_str(inner, &mut ctx) {
+            Some(mut value) => {
+                crate::libxml2::xml::xpath::sort_result(&mut value);
+                match value {
+                    crate::libxml2::xml::xpath::types::XPathValue::NodeSet(ns) => {
+                        ns.iter().collect()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            None => Vec::new(),
+        };
+    }
+    unsafe { xptr_eval(expr, doc) }.into_iter().collect()
+}
+
 /// Evaluate an XPointer using the full XPath/XPointer context.
 ///
 /// This is a convenience wrapper that creates a temporary XPath context

@@ -444,7 +444,7 @@ unsafe fn process_single_include(
     let href = unsafe { tree::get_prop(include_node, ATTR_HREF.as_ptr() as *const xmlChar) };
 
     // Get the `xpointer` attribute (optional).
-    let xpointer_attr =
+    let mut xpointer_attr =
         unsafe { tree::get_prop(include_node, ATTR_XPOINTER.as_ptr() as *const xmlChar) };
 
     // If no href, try fallback.
@@ -495,11 +495,42 @@ unsafe fn process_single_include(
     } else {
         ptr::null_mut()
     };
-    let effective_href: *mut xmlChar = if resolved_href.is_null() {
+    let mut effective_href: *mut xmlChar = if resolved_href.is_null() {
         href
     } else {
         resolved_href
     };
+    // UPSTREAM-PARITY (xinclude.c xmlXIncludeAddNode, libxml2 2.9.14): the
+    // fragment is removed from the URI before the document is loaded; under
+    // the legacy 2001 namespace it is the xpointer when the element has no
+    // xpointer attribute.
+    let legacy = unsafe {
+        let ns = (*include_node).ns;
+        !ns.is_null()
+            && xml_str_equal((*ns).href, XINCLUDE_OLD_NS.as_ptr() as *const xmlChar)
+    };
+    let mut unfragmented: Option<Vec<u8>> = None;
+    if legacy {
+        if let Some(mut uri) =
+            crate::port::uri::parse_uri(unsafe { xmlstr_to_bytes(effective_href) })
+        {
+            if let Some(fragment) = uri.fragment.take() {
+                if let Some(mut url) = crate::port::uri::save_uri(&uri) {
+                    url.push(0);
+                    unfragmented = Some(url);
+                }
+                if xpointer_attr.is_null() {
+                    let mut f = fragment;
+                    f.push(0);
+                    xpointer_attr =
+                        unsafe { crate::libxml2::abi::exports_xml2::xmlStrdup(f.as_ptr()) };
+                }
+            }
+        }
+    }
+    if let Some(url) = unfragmented.as_mut() {
+        effective_href = url.as_mut_ptr();
+    }
     let href_str = unsafe { xmlstr_to_bytes(effective_href) };
 
     // Check for circular reference.
@@ -670,34 +701,33 @@ unsafe fn process_xml_include(
         return Err(());
     }
 
+    // UPSTREAM-PARITY (xinclude.c xmlXIncludeAddNode): the xml:base fixup
+    // is armed unless XML_PARSE_NOBASEFIX is set on the process flags or
+    // on the including document. `target_base` is the base of the
+    // xi:include node (empty when the including document has no URL);
+    // NULL disables the fixup entirely.
+    let target_base = if flags & XML_PARSE_NOBASEFIX == 0
+        && (unsafe { (*doc).parseFlags } & XML_PARSE_NOBASEFIX == 0)
+    {
+        Some(unsafe { crate::libxml2::abi::exports_tree::xmlNodeGetBase(doc, include_node) })
+    } else {
+        None
+    };
     let result = if !xpointer_attr.is_null() {
         // Use XPointer to select specific content.
         let xptr_str = unsafe { xmlstr_to_bytes(xpointer_attr) };
         let xptr_utf8 = unsafe { std::str::from_utf8_unchecked(xptr_str) };
-        unsafe { include_via_xpointer(include_node, doc, included_doc, xptr_utf8, visited) }
+        unsafe { include_via_xpointer(include_node, doc, included_doc, xptr_utf8, target_base) }
     } else {
-        // UPSTREAM-PARITY (xinclude.c xmlXIncludeAddNode): the xml:base fixup
-        // is armed unless XML_PARSE_NOBASEFIX is set on the process flags or
-        // on the including document. `target_base` is the base of the
-        // xi:include node (empty when the including document has no URL);
-        // NULL disables the fixup entirely.
-        let target_base = if flags & XML_PARSE_NOBASEFIX == 0
-            && (unsafe { (*doc).parseFlags } & XML_PARSE_NOBASEFIX == 0)
-        {
-            Some(unsafe { crate::libxml2::abi::exports_tree::xmlNodeGetBase(doc, include_node) })
-        } else {
-            None
-        };
-        let r = unsafe {
+        unsafe {
             include_document_element(include_node, doc, included_doc, visited, target_base)
-        };
-        if let Some(b) = target_base {
-            if !b.is_null() {
-                allocator::xmlFreeImpl(b as *mut c_void);
-            }
         }
-        r
     };
+    if let Some(b) = target_base {
+        if !b.is_null() {
+            allocator::xmlFreeImpl(b as *mut c_void);
+        }
+    }
 
     // Recursively process includes in the included document.
     let _ = unsafe { process_doc(included_doc, visited, flags, private) };
@@ -835,29 +865,75 @@ unsafe fn include_via_xpointer(
     doc: *mut _xmlDoc,
     included_doc: *mut _xmlDoc,
     xpointer_expr: &str,
-    _visited: &mut Vec<Vec<u8>>,
+    target_base: Option<*mut xmlChar>,
 ) -> Result<c_int, ()> {
-    // Evaluate the XPointer expression against the included document.
-    let target = unsafe { xpointer::xptr_eval(xpointer_expr, included_doc) };
+    // Evaluate the XPointer expression against the included document; an
+    // `xpointer(...)` node-set includes a copy of every node, in document
+    // order (xinclude.c xmlXIncludeCopyXPointer).
+    let targets = unsafe { xpointer::xptr_eval_all(xpointer_expr, included_doc) };
+    if targets.is_empty() {
+        return Err(());
+    }
 
-    match target {
-        Some(target_node) => {
-            // Deep-copy the target node and its subtree.
-            let copy = unsafe { tree::copy_node(target_node, 1) };
+    let mut copies: Vec<*mut _xmlNode> = Vec::with_capacity(targets.len());
+    for target_node in targets {
+        let node_type = unsafe { (*target_node).type_ };
+        // A document node stands for its children; attribute and namespace
+        // nodes cannot be included (xinclude.c XML_XINCLUDE_XPTR_RESULT).
+        let sources: Vec<*mut _xmlNode> = if node_type == XML_DOCUMENT_NODE as c_int
+            || node_type == XML_HTML_DOCUMENT_NODE as c_int
+        {
+            let mut v = Vec::new();
+            let mut c = unsafe { (*target_node).children };
+            while !c.is_null() {
+                let t = unsafe { (*c).type_ };
+                if t != XML_DTD_NODE as c_int {
+                    v.push(c);
+                }
+                c = unsafe { (*c).next };
+            }
+            v
+        } else if node_type == XML_ATTRIBUTE_NODE as c_int
+            || node_type == XML_NAMESPACE_DECL as c_int
+        {
+            Vec::new()
+        } else {
+            vec![target_node]
+        };
+        for source in sources {
+            let copy = unsafe { tree::copy_node(source, 1) };
             if copy.is_null() {
+                for c in copies {
+                    unsafe { tree::free_node(c) };
+                }
                 return Err(());
             }
-
-            // Set the document pointer on the copy.
             unsafe { set_doc_recursive(copy, doc) };
-
-            // Replace the include node with the copied content.
-            unsafe { replace_node_with_content(include_node, copy, doc) };
-
-            Ok(1)
+            if let Some(tb) = target_base {
+                if unsafe { (*copy).type_ } == XML_ELEMENT_NODE as c_int {
+                    unsafe { xinclude_base_fixup(source, copy, included_doc, tb) };
+                }
+            }
+            copies.push(copy);
         }
-        None => Err(()),
     }
+
+    // Put the copies where the include node was, in order, then drop it.
+    let parent = unsafe { (*include_node).parent };
+    for copy in copies {
+        unsafe {
+            if parent.is_null() {
+                tree::add_sibling(include_node, copy);
+            } else {
+                tree::add_sibling_before(include_node, copy);
+            }
+        }
+    }
+    unsafe {
+        tree::unlink_node(include_node);
+        tree::free_node(include_node);
+    }
+    Ok(1)
 }
 
 /// Apply fallback content from `<xi:fallback>` child.
