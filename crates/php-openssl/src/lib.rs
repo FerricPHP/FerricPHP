@@ -65,6 +65,7 @@ pub mod config;
 pub mod constants;
 pub mod csr;
 pub mod error;
+pub mod evp;
 pub mod ffi;
 pub mod pkcs12;
 pub mod pkcs7;
@@ -176,7 +177,7 @@ impl OpenSsl {
     /// `php_openssl_store_errors`: moves OpenSSL's thread-local error queue
     /// into PHP's ring buffer.
     pub(crate) fn store_errors(&mut self) {
-        let mut code = ffi::err_get_error();
+        let mut code = evp::err_get_error();
         if code == 0 {
             return;
         }
@@ -185,7 +186,7 @@ impl OpenSsl {
             // PHP stores the code in an `int`.
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             q.push(code as u32 as i32);
-            code = ffi::err_get_error();
+            code = evp::err_get_error();
         }
     }
 
@@ -269,7 +270,7 @@ mod tests {
         o.store_errors();
         o.warn("w");
         o.request_shutdown();
-        assert!(o.take_diagnostics().is_empty());
+        assert_eq!(o.take_diagnostics(), Vec::new());
         assert_eq!(
             o.error_string().as_deref(),
             Some("error:FFFFFFFF80000002:system library::No such file or directory")

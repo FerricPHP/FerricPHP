@@ -1,0 +1,867 @@
+// Derived from OpenSSL 3.0.13 crypto/evp/evp_enc.c, crypto/err/err.c,
+// providers/implementations/ciphers/ciphercommon.c, ciphercommon_block.c,
+// ciphercommon_gcm.c and cipher_null.c.
+//   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: Apache-2.0
+//! Symmetric ciphers in safe Rust, with the behaviour `ext/openssl` sees
+//! from libcrypto 3.0's EVP layer and default provider: the name lookup of
+//! `php_openssl_get_evp_cipher_by_name`, `EVP_CipherInit_ex`,
+//! `EVP_CIPHER_CTX_ctrl`, `EVP_CIPHER_CTX_set_key_length`/`set_padding`,
+//! `EVP_CipherUpdate`/`Final`, and the errors each one raises.
+//!
+//! Ciphers whose provider implementation is not ported yet
+//! ([`Alg::Libcrypto`]) are left to the C library by [`Cipher::by_name`]'s
+//! callers.
+
+mod modes;
+mod names;
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
+use modes::{BlockCipher, Gcm};
+
+/// `EVP_CIPH_*_MODE`.
+pub mod mode {
+    /// ECB.
+    pub const ECB: u32 = 0x1;
+    /// CBC.
+    pub const CBC: u32 = 0x2;
+    /// CFB.
+    pub const CFB: u32 = 0x3;
+    /// OFB.
+    pub const OFB: u32 = 0x4;
+    /// CTR.
+    pub const CTR: u32 = 0x5;
+    /// GCM.
+    pub const GCM: u32 = 0x6;
+}
+
+/// The block cipher under a mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockAlg {
+    Aes128,
+    Aes192,
+    Aes256,
+    Aria128,
+    Aria192,
+    Aria256,
+    Camellia128,
+    Camellia192,
+    Camellia256,
+    Sm4,
+    Tdes2,
+    Tdes3,
+}
+
+/// A mode of operation of the generic and GCM providers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Ecb,
+    Cbc,
+    Cfb,
+    Cfb1,
+    Cfb8,
+    Ofb,
+    Ctr,
+    Gcm,
+}
+
+/// What implements a provided cipher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Alg {
+    /// A block cipher in a mode, ported here.
+    Block(BlockAlg, Mode),
+    /// The `NULL` cipher, ported here.
+    Null,
+    /// Not ported: the caller uses libcrypto.
+    Libcrypto,
+}
+
+/// A static `EVP_CIPHER` of `OBJ_NAME_TYPE_CIPHER_METH` (OpenSSL's legacy
+/// table, which also names ciphers no loaded provider implements).
+#[derive(Debug)]
+pub struct Legacy {
+    name: &'static str,
+    nid: i32,
+    mode: u32,
+    key_len: u8,
+    iv_len: u8,
+    block_size: u8,
+}
+
+/// A cipher of the default provider.
+#[derive(Debug)]
+pub struct Provided {
+    name: &'static str,
+    nid: i32,
+    mode: u32,
+    key_len: u8,
+    iv_len: u8,
+    block_size: u8,
+    names: &'static [&'static str],
+    alg: Alg,
+}
+
+// ---------------------------------------------------------------------------
+// The error queue
+// ---------------------------------------------------------------------------
+
+/// `ERR_LIB_EVP`.
+const LIB_EVP: u32 = 6;
+/// `ERR_LIB_PROV`.
+const LIB_PROV: u32 = 57;
+
+/// `EVP_R_*` and `PROV_R_*` reasons raised here.
+mod reason {
+    pub const EVP_INVALID_KEY_LENGTH: u32 = 130;
+    pub const EVP_NO_CIPHER_SET: u32 = 131;
+    pub const EVP_INVALID_OPERATION: u32 = 148;
+    /// `ERR_R_UNSUPPORTED` (268 with `ERR_RFLAG_COMMON`).
+    pub const UNSUPPORTED: u32 = 0x10c | (0x2 << 18);
+    pub const PROV_BAD_DECRYPT: u32 = 100;
+    pub const PROV_CIPHER_OPERATION_FAILED: u32 = 102;
+    pub const PROV_FAILED_TO_GET_PARAMETER: u32 = 103;
+    pub const PROV_INVALID_KEY_LENGTH: u32 = 105;
+    pub const PROV_WRONG_FINAL_BLOCK_LENGTH: u32 = 107;
+    pub const PROV_INVALID_IV_LENGTH: u32 = 109;
+    pub const PROV_INVALID_TAG: u32 = 110;
+    pub const PROV_NO_KEY_SET: u32 = 114;
+}
+
+thread_local! {
+    /// The errors raised here, in order, with any libcrypto raised before
+    /// them moved in ahead (see [`raise`]).
+    static ERRORS: RefCell<VecDeque<u64>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// `ERR_raise(lib, reason)`: `ERR_PACK(lib, 0, reason)` joins the queue.
+/// libcrypto's own queue is moved in first, so the order of all errors
+/// stays the order they were raised in.
+fn raise(lib: u32, reason: u32) {
+    let packed = (u64::from(lib & 0xff) << 23) | u64::from(reason & 0x7f_ffff);
+    ERRORS.with(|q| {
+        let mut q = q.borrow_mut();
+        move_libcrypto_errors(&mut q);
+        q.push_back(packed);
+    });
+}
+
+fn move_libcrypto_errors(q: &mut VecDeque<u64>) {
+    loop {
+        let code = crate::ffi::err_get_error();
+        if code == 0 {
+            break;
+        }
+        q.push_back(code);
+    }
+}
+
+/// `ERR_get_error()` over both queues: the oldest error, or 0.
+pub(crate) fn err_get_error() -> u64 {
+    ERRORS.with(|q| {
+        let mut q = q.borrow_mut();
+        if let Some(code) = q.pop_front() {
+            return code;
+        }
+        crate::ffi::err_get_error()
+    })
+}
+
+fn evp_err(reason: u32) {
+    raise(LIB_EVP, reason);
+}
+
+fn prov_err(reason: u32) {
+    raise(LIB_PROV, reason);
+}
+
+// ---------------------------------------------------------------------------
+// Ciphers
+// ---------------------------------------------------------------------------
+
+/// An `EVP_CIPHER`: a legacy table entry or a provided cipher.
+#[derive(Debug, Clone, Copy)]
+pub enum Cipher {
+    /// From `OBJ_NAME_get`.
+    Legacy(&'static Legacy),
+    /// From `EVP_CIPHER_fetch`.
+    Provided(&'static Provided),
+}
+
+/// `OBJ_NAME_get(name, OBJ_NAME_TYPE_CIPHER_METH)`, aliases resolved.
+fn legacy_by_name(name: &str) -> Option<&'static Legacy> {
+    let mut name = name.to_ascii_lowercase();
+    for _ in 0..10 {
+        if let Ok(i) = names::LEGACY.binary_search_by(|l| l.name.cmp(name.as_str())) {
+            return Some(&names::LEGACY[i]);
+        }
+        let i = names::ALIASES
+            .binary_search_by(|(a, _)| (*a).cmp(name.as_str()))
+            .ok()?;
+        names::ALIASES[i].1.clone_into(&mut name);
+    }
+    None
+}
+
+/// `EVP_CIPHER_fetch(NULL, name, NULL)` in the default provider.
+fn provided_by_name(name: &str) -> Option<&'static Provided> {
+    names::PROVIDED
+        .iter()
+        .find(|p| p.names.iter().any(|n| n.eq_ignore_ascii_case(name)))
+}
+
+/// What `EVP_CipherInit_ex` fetches for a legacy cipher:
+/// `OBJ_nid2sn(nid)`, which names the provided cipher with that NID.
+fn provided_by_nid(nid: i32) -> Option<&'static Provided> {
+    names::PROVIDED.iter().find(|p| p.nid == nid && nid != 0)
+}
+
+impl Cipher {
+    /// `php_openssl_get_evp_cipher_by_name`: the legacy name table, then a
+    /// fetch, which raises `unsupported` when nothing has the name.
+    pub fn by_name(name: &[u8]) -> Option<Cipher> {
+        // A name with a NUL ends there, as the C string does.
+        let name = name.split(|&b| b == 0).next().unwrap_or_default();
+        let name = String::from_utf8_lossy(name);
+        if let Some(l) = legacy_by_name(&name) {
+            return Some(Cipher::Legacy(l));
+        }
+        if let Some(p) = provided_by_name(&name) {
+            return Some(Cipher::Provided(p));
+        }
+        evp_err(reason::UNSUPPORTED);
+        None
+    }
+
+    /// Whether `by_name` resolves `name` to a cipher this module runs (or
+    /// to a legacy cipher no provider implements, which fails here as in
+    /// libcrypto), with no error raised. `false` leaves the name to the C
+    /// library.
+    pub fn handles(name: &[u8]) -> bool {
+        let name = name.split(|&b| b == 0).next().unwrap_or_default();
+        let name = String::from_utf8_lossy(name);
+        let provided = match legacy_by_name(&name) {
+            Some(l) => provided_by_nid(l.nid),
+            None => provided_by_name(&name),
+        };
+        provided.is_none_or(|p| p.alg != Alg::Libcrypto)
+    }
+
+    /// The provider implementation `EVP_CipherInit_ex` uses.
+    fn implementation(self) -> Option<&'static Provided> {
+        match self {
+            Cipher::Legacy(l) => provided_by_nid(l.nid),
+            Cipher::Provided(p) => Some(p),
+        }
+    }
+
+    /// `EVP_CIPHER_get_iv_length`.
+    pub fn iv_length(self) -> i32 {
+        i32::from(match self {
+            Cipher::Legacy(l) => l.iv_len,
+            Cipher::Provided(p) => p.iv_len,
+        })
+    }
+
+    /// `EVP_CIPHER_get_key_length`.
+    pub fn key_length(self) -> i32 {
+        i32::from(match self {
+            Cipher::Legacy(l) => l.key_len,
+            Cipher::Provided(p) => p.key_len,
+        })
+    }
+
+    /// `EVP_CIPHER_get_block_size`.
+    pub fn block_size(self) -> i32 {
+        i32::from(match self {
+            Cipher::Legacy(l) => l.block_size,
+            Cipher::Provided(p) => p.block_size,
+        })
+    }
+
+    /// `EVP_CIPHER_get_mode`.
+    pub fn mode(self) -> i32 {
+        let m = match self {
+            Cipher::Legacy(l) => l.mode,
+            Cipher::Provided(p) => p.mode,
+        };
+        i32::try_from(m).unwrap_or(0)
+    }
+
+    /// `EVP_CIPHER_get_nid`.
+    pub fn nid(self) -> i32 {
+        match self {
+            Cipher::Legacy(l) => l.nid,
+            Cipher::Provided(p) => p.nid,
+        }
+    }
+}
+
+/// `openssl_get_cipher_methods`'s names: each provided cipher's first
+/// name, or all of them, lower-cased. Unsorted.
+pub fn provided_cipher_names(aliases: bool) -> Vec<String> {
+    let mut v = Vec::new();
+    for p in names::PROVIDED {
+        if aliases {
+            v.extend(p.names.iter().map(|n| n.to_ascii_lowercase()));
+        } else {
+            v.push(p.name.to_ascii_lowercase());
+        }
+    }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Provider contexts
+// ---------------------------------------------------------------------------
+
+/// The GCM tag length before one is set or computed
+/// (`UNINITIALISED_SIZET`).
+const TAG_UNSET: usize = usize::MAX;
+
+/// `PROV_CIPHER_CTX` of the generic block and stream modes.
+#[derive(Debug)]
+struct GenericCtx {
+    alg: BlockAlg,
+    mode: Mode,
+    keylen: usize,
+    ivlen: usize,
+    blocksize: usize,
+    pad: bool,
+    enc: bool,
+    cipher: Option<BlockCipher>,
+    iv: Vec<u8>,
+    /// Input `update` has not yet passed to `final` (the C `buf`).
+    pending: Vec<u8>,
+}
+
+/// `PROV_GCM_CTX`.
+#[derive(Debug)]
+struct GcmCtx {
+    alg: BlockAlg,
+    keylen: usize,
+    ivlen: usize,
+    enc: bool,
+    taglen: usize,
+    tag: [u8; 16],
+    iv: Vec<u8>,
+    /// `IV_STATE_BUFFERED`: an IV waits to start the next message.
+    iv_buffered: bool,
+    /// `IV_STATE_FINISHED`: the IV was used up (or its length changed).
+    iv_finished: bool,
+    cipher: Option<BlockCipher>,
+    gcm: Option<Gcm>,
+}
+
+/// An algorithm context (`ctx->algctx`).
+#[derive(Debug)]
+enum ProvCtx {
+    Generic(Box<GenericCtx>),
+    Gcm(Box<GcmCtx>),
+    Null { enc: bool },
+}
+
+impl ProvCtx {
+    /// `newctx`.
+    fn new(p: &Provided) -> Option<ProvCtx> {
+        match p.alg {
+            Alg::Block(alg, Mode::Gcm) => Some(ProvCtx::Gcm(Box::new(GcmCtx {
+                alg,
+                keylen: usize::from(p.key_len),
+                // EVP_GCM_TLS_FIXED_IV_LEN + EVP_GCM_TLS_EXPLICIT_IV_LEN
+                ivlen: 12,
+                enc: false,
+                taglen: TAG_UNSET,
+                tag: [0; 16],
+                iv: Vec::new(),
+                iv_buffered: false,
+                iv_finished: false,
+                cipher: None,
+                gcm: None,
+            }))),
+            Alg::Block(alg, mode) => Some(ProvCtx::Generic(Box::new(GenericCtx {
+                alg,
+                mode,
+                keylen: usize::from(p.key_len),
+                ivlen: usize::from(p.iv_len),
+                blocksize: usize::from(p.block_size),
+                pad: true,
+                enc: false,
+                cipher: None,
+                iv: Vec::new(),
+                pending: Vec::new(),
+            }))),
+            Alg::Null => Some(ProvCtx::Null { enc: false }),
+            Alg::Libcrypto => None,
+        }
+    }
+
+    /// The `keylen` context parameter.
+    fn keylen(&self) -> usize {
+        match self {
+            ProvCtx::Generic(c) => c.keylen,
+            ProvCtx::Gcm(c) => c.keylen,
+            ProvCtx::Null { .. } => 0,
+        }
+    }
+
+    /// The `ivlen` context parameter.
+    fn ivlen(&self) -> usize {
+        match self {
+            ProvCtx::Generic(c) => c.ivlen,
+            ProvCtx::Gcm(c) => c.ivlen,
+            ProvCtx::Null { .. } => 0,
+        }
+    }
+
+    /// `einit` / `dinit`.
+    fn init(&mut self, key: Option<&[u8]>, iv: Option<&[u8]>, enc: bool) -> bool {
+        match self {
+            ProvCtx::Generic(c) => c.init(key, iv, enc),
+            ProvCtx::Gcm(c) => c.init(key, iv, enc),
+            ProvCtx::Null { enc: e } => {
+                // null_einit sets enc; null_dinit leaves it.
+                if enc {
+                    *e = true;
+                }
+                true
+            }
+        }
+    }
+}
+
+impl GenericCtx {
+    /// `cipher_generic_init_internal`.
+    fn init(&mut self, key: Option<&[u8]>, iv: Option<&[u8]>, enc: bool) -> bool {
+        self.pending.clear();
+        self.enc = enc;
+        if let Some(iv) = iv.filter(|_| self.mode != Mode::Ecb) {
+            // ossl_cipher_generic_initiv: EVP passes the context's length.
+            if iv.len() != self.ivlen {
+                prov_err(reason::PROV_INVALID_IV_LENGTH);
+                return false;
+            }
+            self.iv = iv.to_vec();
+        }
+        if let Some(key) = key {
+            if key.len() != self.keylen {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            }
+            let Some(cipher) = BlockCipher::new(self.alg, key) else {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            };
+            self.cipher = Some(cipher);
+        }
+        true
+    }
+
+    /// `ossl_cipher_generic_block_update` / `_stream_update`.
+    fn update(&mut self, input: &[u8], out: &mut Vec<u8>) -> bool {
+        let Some(cipher) = &self.cipher else {
+            prov_err(reason::PROV_NO_KEY_SET);
+            return false;
+        };
+        match self.mode {
+            Mode::Ecb | Mode::Cbc => {
+                // Whole blocks go out; the rest waits for `final`, and on
+                // padded decryption so does the last whole block.
+                self.pending.extend_from_slice(input);
+                let bs = self.blocksize;
+                let mut n = self.pending.len() / bs * bs;
+                if !self.enc && self.pad && n == self.pending.len() {
+                    n = n.saturating_sub(bs);
+                }
+                let mut blocks: Vec<u8> = self.pending.drain(..n).collect();
+                modes::block_mode(cipher, self.mode, self.enc, &mut self.iv, &mut blocks);
+                out.extend_from_slice(&blocks);
+            }
+            _ => {
+                let mut data = input.to_vec();
+                modes::stream_mode(cipher, self.mode, self.enc, &mut self.iv, &mut data);
+                out.extend_from_slice(&data);
+            }
+        }
+        true
+    }
+
+    /// `ossl_cipher_generic_block_final` / `_stream_final`.
+    fn finalize(&mut self, out: &mut Vec<u8>) -> bool {
+        let Some(cipher) = &self.cipher else {
+            prov_err(reason::PROV_NO_KEY_SET);
+            return false;
+        };
+        if !matches!(self.mode, Mode::Ecb | Mode::Cbc) {
+            return true;
+        }
+        let bs = self.blocksize;
+        let mut buf = std::mem::take(&mut self.pending);
+        if self.enc {
+            if self.pad {
+                // ossl_cipher_padblock
+                let n = bs - buf.len();
+                buf.resize(bs, u8::try_from(n).unwrap_or(0));
+            } else if buf.is_empty() {
+                return true;
+            } else if buf.len() != bs {
+                prov_err(reason::PROV_WRONG_FINAL_BLOCK_LENGTH);
+                return false;
+            }
+            modes::block_mode(cipher, self.mode, true, &mut self.iv, &mut buf);
+            out.extend_from_slice(&buf);
+            return true;
+        }
+        if buf.len() != bs {
+            if buf.is_empty() && !self.pad {
+                return true;
+            }
+            prov_err(reason::PROV_WRONG_FINAL_BLOCK_LENGTH);
+            return false;
+        }
+        modes::block_mode(cipher, self.mode, false, &mut self.iv, &mut buf);
+        if self.pad {
+            // ossl_cipher_unpadblock
+            let pad = usize::from(buf[bs - 1]);
+            if pad == 0 || pad > bs || buf[bs - pad..].iter().any(|&b| usize::from(b) != pad) {
+                prov_err(reason::PROV_BAD_DECRYPT);
+                return false;
+            }
+            buf.truncate(bs - pad);
+        }
+        out.extend_from_slice(&buf);
+        true
+    }
+}
+
+impl GcmCtx {
+    /// `gcm_init`.
+    fn init(&mut self, key: Option<&[u8]>, iv: Option<&[u8]>, enc: bool) -> bool {
+        self.enc = enc;
+        if let Some(iv) = iv {
+            if iv.is_empty() || iv.len() > modes::GCM_IV_MAX_SIZE {
+                prov_err(reason::PROV_INVALID_IV_LENGTH);
+                return false;
+            }
+            self.iv = iv.to_vec();
+            self.iv_buffered = true;
+            self.iv_finished = false;
+        }
+        if let Some(key) = key {
+            if key.len() != self.keylen {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            }
+            let Some(cipher) = BlockCipher::new(self.alg, key) else {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            };
+            self.cipher = Some(cipher);
+        }
+        true
+    }
+
+    /// `gcm_cipher_internal` up to the IV: `None` when it fails.
+    fn started(&mut self) -> Option<&mut Gcm> {
+        let cipher = self.cipher.as_ref()?;
+        if self.iv_finished {
+            return None;
+        }
+        if self.iv_buffered {
+            self.gcm = Some(Gcm::new(cipher, &self.iv));
+            self.iv_buffered = false;
+        }
+        // IV_STATE_UNINITIALISED: gcm_iv_generate needs an IV length of 12
+        // or more and is only for encryption; PHP always sets an IV, so a
+        // missing one fails.
+        self.gcm.as_mut()
+    }
+
+    /// `ossl_gcm_stream_update`.
+    fn update(&mut self, input: &[u8], out: Option<&mut Vec<u8>>) -> bool {
+        if input.is_empty() {
+            return true;
+        }
+        let enc = self.enc;
+        let Some(gcm) = self.started() else {
+            prov_err(reason::PROV_CIPHER_OPERATION_FAILED);
+            return false;
+        };
+        match out {
+            None => gcm.aad(input),
+            Some(out) => {
+                let mut data = input.to_vec();
+                gcm.crypt(enc, &mut data);
+                out.extend_from_slice(&data);
+            }
+        }
+        true
+    }
+
+    /// `ossl_gcm_stream_final`: no error is raised when it fails.
+    fn finalize(&mut self) -> bool {
+        let (enc, taglen) = (self.enc, self.taglen);
+        let Some(gcm) = self.started() else {
+            return false;
+        };
+        // Decrypting with no tag set fails, as above with no error.
+        if !enc && taglen == TAG_UNSET {
+            return false;
+        }
+        let tag = gcm.tag();
+        self.iv_finished = true;
+        self.gcm = None;
+        if enc {
+            self.tag = tag;
+            self.taglen = 16;
+            true
+        } else {
+            // CRYPTO_gcm128_finish: CRYPTO_memcmp of the tag length.
+            tag[..taglen] == self.tag[..taglen]
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// EVP_CIPHER_CTX
+// ---------------------------------------------------------------------------
+
+/// `EVP_CTRL_AEAD_SET_IVLEN`.
+pub const EVP_CTRL_AEAD_SET_IVLEN: i32 = 0x9;
+/// `EVP_CTRL_AEAD_GET_TAG`.
+pub const EVP_CTRL_AEAD_GET_TAG: i32 = 0x10;
+/// `EVP_CTRL_AEAD_SET_TAG`.
+pub const EVP_CTRL_AEAD_SET_TAG: i32 = 0x11;
+
+/// `EVP_CIPHER_CTX`.
+#[derive(Debug, Default)]
+pub struct CipherCtx {
+    encrypt: bool,
+    cipher: Option<&'static Provided>,
+    algctx: Option<ProvCtx>,
+    /// `EVP_CIPH_NO_PADDING` in `ctx->flags`.
+    no_padding: bool,
+}
+
+impl CipherCtx {
+    /// `EVP_CIPHER_CTX_new`.
+    pub fn new() -> Self {
+        CipherCtx::default()
+    }
+
+    /// `EVP_CipherInit_ex(ctx, cipher, NULL, key, iv, enc)`. The key and IV
+    /// buffers may be longer than the cipher needs: as in C, only the
+    /// context's key and IV lengths are read.
+    pub fn init(
+        &mut self,
+        cipher: Option<Cipher>,
+        key: Option<&[u8]>,
+        iv: Option<&[u8]>,
+        enc: bool,
+    ) -> bool {
+        self.encrypt = enc;
+        if let Some(c) = cipher {
+            // A legacy cipher is fetched by its short name.
+            let Some(p) = c.implementation() else {
+                evp_err(reason::UNSUPPORTED);
+                return false;
+            };
+            self.cipher = Some(p);
+            self.algctx = None;
+        }
+        let Some(p) = self.cipher else {
+            evp_err(reason::EVP_NO_CIPHER_SET);
+            return false;
+        };
+        if self.algctx.is_none() {
+            let Some(ctx) = ProvCtx::new(p) else {
+                evp_err(reason::UNSUPPORTED);
+                return false;
+            };
+            self.algctx = Some(ctx);
+        }
+        if self.no_padding {
+            self.set_padding(false);
+        }
+        let Some(ctx) = self.algctx.as_mut() else {
+            return false;
+        };
+        let key = key.map(|k| &k[..ctx.keylen().min(k.len())]);
+        let iv = iv.map(|v| &v[..ctx.ivlen().min(v.len())]);
+        ctx.init(key, iv, enc)
+    }
+
+    /// `EVP_CIPHER_CTX_ctrl(ctx, type, arg, NULL)`.
+    pub fn ctrl(&mut self, t: i32, arg: i32) -> i32 {
+        match t {
+            EVP_CTRL_AEAD_SET_IVLEN => {
+                let Ok(len) = usize::try_from(arg) else {
+                    return 0;
+                };
+                self.set_ivlen(len)
+            }
+            EVP_CTRL_AEAD_SET_TAG => {
+                let len = usize::try_from(arg).unwrap_or(0);
+                self.set_tag(len, None)
+            }
+            _ => {
+                evp_err(reason::EVP_INVALID_OPERATION);
+                0
+            }
+        }
+    }
+
+    /// The `ivlen` (= `aead-ivlen`) context parameter.
+    fn set_ivlen(&mut self, len: usize) -> i32 {
+        match self.algctx.as_mut() {
+            Some(ProvCtx::Gcm(c)) => {
+                if len == 0 || len > modes::GCM_IV_MAX_SIZE {
+                    prov_err(reason::PROV_INVALID_IV_LENGTH);
+                    return 0;
+                }
+                if c.ivlen != len {
+                    if c.iv_buffered || c.gcm.is_some() {
+                        c.iv_finished = true;
+                    }
+                    c.ivlen = len;
+                }
+                1
+            }
+            // The generic and NULL contexts ignore the parameter.
+            Some(_) => 1,
+            None => 0,
+        }
+    }
+
+    /// The `tag` context parameter; `tag` is `None` for a length only.
+    fn set_tag(&mut self, len: usize, tag: Option<&[u8]>) -> i32 {
+        match self.algctx.as_mut() {
+            Some(ProvCtx::Gcm(c)) => {
+                // OSSL_PARAM_get_octet_string into the 16-byte buffer.
+                if len > 16 {
+                    prov_err(reason::PROV_FAILED_TO_GET_PARAMETER);
+                    return 0;
+                }
+                if len == 0 || c.enc {
+                    prov_err(reason::PROV_INVALID_TAG);
+                    return 0;
+                }
+                if let Some(t) = tag {
+                    c.tag[..len].copy_from_slice(&t[..len]);
+                }
+                c.taglen = len;
+                1
+            }
+            Some(_) => 1,
+            None => 0,
+        }
+    }
+
+    /// `EVP_CIPHER_CTX_ctrl(ctx, SET_TAG, len, tag)`.
+    pub fn ctrl_set_tag(&mut self, t: i32, tag: &[u8]) -> i32 {
+        if t != EVP_CTRL_AEAD_SET_TAG {
+            return self.ctrl(t, 0);
+        }
+        self.set_tag(tag.len(), Some(tag))
+    }
+
+    /// `EVP_CIPHER_CTX_ctrl(ctx, GET_TAG, len, buf)`.
+    pub fn ctrl_get_tag(&mut self, t: i32, len: i32) -> Option<Vec<u8>> {
+        if t != EVP_CTRL_AEAD_GET_TAG {
+            self.ctrl(t, len);
+            return None;
+        }
+        let len = usize::try_from(len).unwrap_or(0);
+        match self.algctx.as_ref() {
+            Some(ProvCtx::Gcm(c)) => {
+                if len == 0 || len > 16 || !c.enc || c.taglen == TAG_UNSET {
+                    prov_err(reason::PROV_INVALID_TAG);
+                    return None;
+                }
+                Some(c.tag[..len].to_vec())
+            }
+            // Generic contexts have no tag parameter to get: the buffer
+            // comes back untouched.
+            Some(_) => Some(vec![0; len]),
+            None => None,
+        }
+    }
+
+    /// `EVP_CIPHER_CTX_set_key_length`: no cipher ported here has a
+    /// settable key length.
+    pub fn set_key_length(&mut self, len: i32) -> bool {
+        let current = self.algctx.as_ref().map_or(0, ProvCtx::keylen);
+        if usize::try_from(len).is_ok_and(|l| l == current) {
+            return true;
+        }
+        evp_err(reason::EVP_INVALID_KEY_LENGTH);
+        false
+    }
+
+    /// `EVP_CIPHER_CTX_set_padding`.
+    pub fn set_padding(&mut self, pad: bool) {
+        self.no_padding = !pad;
+        if let Some(ProvCtx::Generic(c)) = self.algctx.as_mut() {
+            c.pad = pad;
+        }
+    }
+
+    /// `EVP_CipherUpdate(ctx, NULL, &i, NULL, len)`: only CCM uses it.
+    pub fn update_len_only(&mut self, _len: usize) -> bool {
+        true
+    }
+
+    /// `EVP_CipherUpdate(ctx, NULL, &i, aad, len)`.
+    pub fn update_aad(&mut self, aad: &[u8]) -> bool {
+        match self.algctx.as_mut() {
+            Some(ProvCtx::Gcm(c)) => c.update(aad, None),
+            // The generic block update has no NULL-output form: it would
+            // cipher into NULL. Stream modes and NULL ignore empty input.
+            Some(_) => aad.is_empty(),
+            None => {
+                evp_err(reason::EVP_NO_CIPHER_SET);
+                false
+            }
+        }
+    }
+
+    /// `EVP_CipherUpdate` into a fresh buffer.
+    pub fn update(&mut self, input: &[u8]) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(input.len() + 16);
+        let ok = match self.algctx.as_mut() {
+            Some(ProvCtx::Generic(c)) => c.update(input, &mut out),
+            Some(ProvCtx::Gcm(c)) => c.update(input, Some(&mut out)),
+            Some(ProvCtx::Null { .. }) => {
+                out.extend_from_slice(input);
+                true
+            }
+            None => {
+                evp_err(reason::EVP_NO_CIPHER_SET);
+                false
+            }
+        };
+        ok.then_some(out)
+    }
+
+    /// `EVP_EncryptFinal_ex` / `EVP_DecryptFinal_ex`, appending to `out`.
+    pub fn finalize(&mut self, enc: bool, out: &mut Vec<u8>) -> bool {
+        if enc != self.encrypt {
+            evp_err(reason::EVP_INVALID_OPERATION);
+            return false;
+        }
+        match self.algctx.as_mut() {
+            Some(ProvCtx::Generic(c)) => c.finalize(out),
+            Some(ProvCtx::Gcm(c)) => c.finalize(),
+            Some(ProvCtx::Null { .. }) => true,
+            None => {
+                evp_err(reason::EVP_NO_CIPHER_SET);
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

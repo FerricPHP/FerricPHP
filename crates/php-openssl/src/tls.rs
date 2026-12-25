@@ -689,9 +689,9 @@ mod tests {
         assert_eq!(blocks[1], crlf.as_slice());
         assert_eq!(blocks[2], &tail[..tail.len() - 1]);
         // An unterminated block is dropped.
-        assert!(cafile_pem_blocks(&a[..a.len() - 10]).is_empty());
-        assert!(cafile_pem_blocks(b"").is_empty());
-        assert!(cafile_pem_blocks(b"plain text\n").is_empty());
+        assert_eq!(cafile_pem_blocks(&a[..a.len() - 10]), Vec::<&[u8]>::new());
+        assert_eq!(cafile_pem_blocks(b""), Vec::<&[u8]>::new());
+        assert_eq!(cafile_pem_blocks(b"plain text\n"), Vec::<&[u8]>::new());
     }
 
     #[test]

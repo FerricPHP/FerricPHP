@@ -12,6 +12,13 @@ php-runtime = { path = "../php-runtime" }
 php-support = { path = "../php-support", default-features = false }
 openssl = "0.10"
 openssl-sys = "0.9"
+# The symmetric ciphers of `src/evp/` (the block ciphers; the modes are ours).
+aes = "0.8"
+aria = "0.1"
+camellia = "0.1"
+sm4 = "0.5"
+des = "0.8"
+ghash = "0.5"
 
 [lints]
 workspace = true
