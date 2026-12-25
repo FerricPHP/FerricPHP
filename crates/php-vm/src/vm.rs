@@ -580,6 +580,18 @@ impl CallBufs {
     /// allocate while user code runs (`memory_get_usage()` deltas, e.g.
     /// Zend/tests/bug79514.phpt, must not see the pools grow).
     pub(crate) fn prewarmed(empty_code: &Rc<Code>) -> Self {
+        Self::with_methods(empty_code, crate::call::MethodCache::default())
+    }
+
+    /// The buffers for the next request: pools as [`CallBufs::prewarmed`]
+    /// fills them, the method table emptied and kept.
+    pub(crate) fn renew(&mut self, empty_code: &Rc<Code>) {
+        let mut methods = std::mem::replace(&mut self.methods, crate::call::MethodCache::none());
+        methods.clear();
+        *self = Self::with_methods(empty_code, methods);
+    }
+
+    fn with_methods(empty_code: &Rc<Code>, methods: crate::call::MethodCache) -> Self {
         let mut b = CallBufs {
             args: Vec::with_capacity(128),
             values: Vec::with_capacity(16),
@@ -589,7 +601,7 @@ impl CallBufs {
             args_pool: Vec::with_capacity(ARGS_POOL),
             args_spare: Some(CallBufs::new_args()),
             user_frames: Vec::with_capacity(8),
-            methods: crate::call::MethodCache::default(),
+            methods,
         };
         for _ in 0..4 {
             b.args.push(Vec::with_capacity(8));

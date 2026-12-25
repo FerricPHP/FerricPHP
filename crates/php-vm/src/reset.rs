@@ -606,7 +606,7 @@ impl Vm {
         self.request_info = php_sapi::RequestInfo::default();
         self.magic_call_name = None;
         self.main_return = Value::Null;
-        self.call_bufs = crate::vm::CallBufs::prewarmed(&self.empty_code);
+        self.call_bufs.renew(&self.empty_code);
         self.prop_guards.clear();
         self.observer.release_table();
         self.observer = crate::observer::ObserverState::default();
