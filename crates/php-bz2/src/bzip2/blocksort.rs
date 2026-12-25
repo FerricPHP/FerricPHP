@@ -330,6 +330,12 @@ fn fallback_sort(
 // ---- The main O(N^2 log(N)) sort, faster for non-repetitive blocks ----
 
 /// `mainGtU()`: whether the rotation at `i1` sorts after the one at `i2`.
+///
+/// C compares a byte (then, past the first 12, its quadrant entry) at a
+/// time. Here, after the first byte, 8 bytes are compared as one
+/// big-endian word, which orders them as the byte loop does, and 8
+/// quadrant entries as one array; only a group that differs is walked in
+/// C's order.
 #[inline]
 fn main_gt_u(
     mut i1: u32,
@@ -339,13 +345,34 @@ fn main_gt_u(
     nblock: u32,
     budget: &mut i32,
 ) -> bool {
-    // The first 12 bytes.
-    let a = &block[i1 as usize..i1 as usize + 12];
-    let b = &block[i2 as usize..i2 as usize + 12];
-    for (c1, c2) in a.iter().zip(b) {
-        if c1 != c2 {
-            return c1 > c2;
-        }
+    fn bytes<const N: usize>(block: &[u8], i: u32) -> [u8; N] {
+        let i = i as usize;
+        block[i..i + N].try_into().expect("N bytes")
+    }
+    fn quads(quadrant: &[u16], i: u32) -> [u16; 8] {
+        let i = i as usize;
+        quadrant[i..i + 8].try_into().expect("8 entries")
+    }
+
+    // The first 12 bytes: the first alone (most calls end there), then
+    // 1..9 and 8..12 (byte 8 again, harmlessly) as words.
+    let (c1, c2) = (block[i1 as usize], block[i2 as usize]);
+    if c1 != c2 {
+        return c1 > c2;
+    }
+    let (a, b) = (
+        u64::from_be_bytes(bytes(block, i1 + 1)),
+        u64::from_be_bytes(bytes(block, i2 + 1)),
+    );
+    if a != b {
+        return a > b;
+    }
+    let (a, b) = (
+        u32::from_be_bytes(bytes(block, i1 + 8)),
+        u32::from_be_bytes(bytes(block, i2 + 8)),
+    );
+    if a != b {
+        return a > b;
     }
     i1 += 12;
     i2 += 12;
@@ -353,20 +380,16 @@ fn main_gt_u(
     let mut k = nblock as i32 + 8;
 
     loop {
-        let (b1, q1) = (
-            &block[i1 as usize..i1 as usize + 8],
-            &quadrant[i1 as usize..i1 as usize + 8],
-        );
-        let (b2, q2) = (
-            &block[i2 as usize..i2 as usize + 8],
-            &quadrant[i2 as usize..i2 as usize + 8],
-        );
-        for t in 0..8 {
-            if b1[t] != b2[t] {
-                return b1[t] > b2[t];
-            }
-            if q1[t] != q2[t] {
-                return q1[t] > q2[t];
+        let (b1, b2) = (bytes::<8>(block, i1), bytes::<8>(block, i2));
+        let (q1, q2) = (quads(quadrant, i1), quads(quadrant, i2));
+        if b1 != b2 || q1 != q2 {
+            for t in 0..8 {
+                if b1[t] != b2[t] {
+                    return b1[t] > b2[t];
+                }
+                if q1[t] != q2[t] {
+                    return q1[t] > q2[t];
+                }
             }
         }
         i1 += 8;
@@ -395,8 +418,7 @@ static INCS: [i32; 14] = [
     1, 4, 13, 40, 121, 364, 1093, 3280, 9841, 29524, 88573, 265_720, 797_161, 2_391_484,
 ];
 
-/// One insertion pass of `mainSimpleSort()` (C unrolls it three times).
-/// Returns `false` when `i` passed `hi`.
+/// One insertion of `mainSimpleSort()`, which C writes out three times.
 #[allow(clippy::too_many_arguments)]
 #[inline]
 fn simple_insert(
@@ -458,26 +480,19 @@ fn main_simple_sort(
         let h = INCS[hp as usize];
 
         let mut i = lo + h;
-        loop {
-            // Copies 1, 2 and 3 of C's unrolled loop.
-            if i > hi {
-                break;
-            }
+        // C's loop is unrolled three times, with the budget checked after
+        // each third insertion; `copy` counts the copies. (One call site:
+        // the insertion is then inlined, which three copies defeat.)
+        let mut copy = 0;
+        while i <= hi {
             simple_insert(ptr, block, quadrant, nb, i, h, lo, d, budget);
             i += 1;
-            if i > hi {
-                break;
-            }
-            simple_insert(ptr, block, quadrant, nb, i, h, lo, d, budget);
-            i += 1;
-            if i > hi {
-                break;
-            }
-            simple_insert(ptr, block, quadrant, nb, i, h, lo, d, budget);
-            i += 1;
-
-            if *budget < 0 {
-                return;
+            copy += 1;
+            if copy == 3 {
+                if *budget < 0 {
+                    return;
+                }
+                copy = 0;
             }
         }
         hp -= 1;
@@ -520,8 +535,6 @@ fn main_qsort3(
     stack[0] = (lo_st, hi_st, d_st);
     let mut sp = 1usize;
 
-    let at = |ptr: &[u32], i: i32, d: i32| i32::from(block[(ptr[i as usize] as i32 + d) as usize]);
-
     while sp > 0 {
         assert_h(sp < MAIN_QSORT_STACK_SIZE - 2, 1001);
 
@@ -535,49 +548,56 @@ fn main_qsort3(
             continue;
         }
 
-        let med = i32::from(mmed3(
-            at(ptr, lo, d) as u8,
-            at(ptr, hi, d) as u8,
-            at(ptr, (lo + hi) >> 1, d) as u8,
-        ));
+        // `block[ptr[i] + d]`.
+        let blk = &block[d as usize..];
+        let at = |ptr: &[u32], i: usize| blk[ptr[i] as usize];
+        let (lo_u, hi_u) = (lo as usize, hi as usize);
+        let med = mmed3(
+            at(ptr, lo_u),
+            at(ptr, hi_u),
+            at(ptr, usize::midpoint(lo_u, hi_u)),
+        );
 
-        let (mut un_lo, mut lt_lo) = (lo, lo);
-        let (mut un_hi, mut gt_hi) = (hi, hi);
+        // C's unHi and gtHi plus one, so that they stay unsigned.
+        let (mut un_lo, mut lt_lo) = (lo_u, lo_u);
+        let (mut un_hi1, mut gt_hi1) = (hi_u + 1, hi_u + 1);
 
         loop {
-            while un_lo <= un_hi {
-                let n = at(ptr, un_lo, d) - med;
-                if n == 0 {
-                    ptr.swap(un_lo as usize, lt_lo as usize);
+            while un_lo < un_hi1 {
+                let c = at(ptr, un_lo);
+                if c == med {
+                    ptr.swap(un_lo, lt_lo);
                     lt_lo += 1;
                     un_lo += 1;
                     continue;
                 }
-                if n > 0 {
+                if c > med {
                     break;
                 }
                 un_lo += 1;
             }
-            while un_lo <= un_hi {
-                let n = at(ptr, un_hi, d) - med;
-                if n == 0 {
-                    ptr.swap(un_hi as usize, gt_hi as usize);
-                    gt_hi -= 1;
-                    un_hi -= 1;
+            while un_lo < un_hi1 {
+                let c = at(ptr, un_hi1 - 1);
+                if c == med {
+                    ptr.swap(un_hi1 - 1, gt_hi1 - 1);
+                    gt_hi1 -= 1;
+                    un_hi1 -= 1;
                     continue;
                 }
-                if n < 0 {
+                if c < med {
                     break;
                 }
-                un_hi -= 1;
+                un_hi1 -= 1;
             }
-            if un_lo > un_hi {
+            if un_lo >= un_hi1 {
                 break;
             }
-            ptr.swap(un_lo as usize, un_hi as usize);
+            ptr.swap(un_lo, un_hi1 - 1);
             un_lo += 1;
-            un_hi -= 1;
+            un_hi1 -= 1;
         }
+        let (un_lo, lt_lo) = (un_lo as i32, lt_lo as i32);
+        let (un_hi, gt_hi) = (un_hi1 as i32 - 1, gt_hi1 as i32 - 1);
 
         if gt_hi < lt_lo {
             stack[sp] = (lo, hi, d + 1);

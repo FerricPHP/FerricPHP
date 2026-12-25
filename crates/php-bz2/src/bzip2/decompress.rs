@@ -387,12 +387,24 @@ impl DState {
     /// `uc = MTF(nextSym - 1)`: moves entry `nn` of the MTF list to the
     /// front.
     fn mtf_decode(&mut self, nn: usize) -> u8 {
-        if nn < MTFL_SIZE {
-            // Avoid the general-case expense.
+        if nn < 8 {
+            // Avoid the general-case expense. The first list is the 16
+            // bytes at mtfbase[0] (mtfbase[1] is at least 16 further):
+            // shifting the low nn + 1 of its first 8 up one byte moves
+            // entries 0..nn to 1..=nn, as C's byte loop does.
             let pp = self.mtfbase[0] as usize;
-            let uc = self.mtfa[pp + nn];
-            self.mtfa.copy_within(pp..pp + nn, pp + 1);
-            self.mtfa[pp] = uc;
+            let list: &mut [u8; 8] = (&mut self.mtfa[pp..pp + 8]).try_into().expect("8 bytes");
+            let w = u64::from_le_bytes(*list);
+            let uc = (w >> (8 * nn)) as u8;
+            let mask = u64::MAX >> (8 * (7 - nn));
+            *list = ((w & !mask) | ((w << 8) & mask) | u64::from(uc)).to_le_bytes();
+            uc
+        } else if nn < MTFL_SIZE {
+            let pp = self.mtfbase[0] as usize;
+            let list = &mut self.mtfa[pp..=pp + nn];
+            let uc = list[nn];
+            list.rotate_right(1);
+            debug_assert_eq!(list[0], uc);
             uc
         } else {
             // The general case.
@@ -608,11 +620,13 @@ impl DState {
             }
         } else {
             // Compute the T^(-1) vector.
+            let tt = &mut self.tt[..nblock];
+            let cftab = &mut self.cftab;
             for i in 0..nblock {
-                let uc = (self.tt[i] & 0xff) as usize;
-                let at = self.cftab[uc] as usize;
-                self.tt[at] |= (i as u32) << 8;
-                self.cftab[uc] += 1;
+                let uc = (tt[i] & 0xff) as usize;
+                let at = cftab[uc] as usize;
+                tt[at] |= (i as u32) << 8;
+                cftab[uc] += 1;
             }
 
             self.t_pos = self.tt[self.orig_ptr as usize] >> 8;
@@ -917,6 +931,13 @@ impl DState {
                     self.state = X_CODING_2;
                 }
                 X_MTF_1 | X_MTF_3 | X_MTF_5 => {
+                    if io.avail_in() >= 3 {
+                        // Returns with less than 3 bytes left, or done.
+                        if let Some(r) = self.mtf_fast(io)? {
+                            return Ok(r);
+                        }
+                        continue;
+                    }
                     self.zvec = get!(self, self.zn) as i32;
                     let label2 = self.state + 1;
                     let Some(sym) = check!(self.mtf_val_finish(io, label2)) else {
@@ -1062,14 +1083,210 @@ impl DState {
         };
         match step {
             Ok(Mtf::Next) => Ok(None),
-            Ok(Mtf::Eob) => match self.finish_block() {
-                Ok(true) => Ok(Some(BZ_OK)),
-                // C's BZ_GET_* `return True` inside BZ2_decompress returns
-                // True (1) without the save.
-                Ok(false) => Err(1),
-                Err(code) => Ok(Some(code)),
-            },
+            Ok(Mtf::Eob) => self.block_end(),
             Err(code) => Ok(Some(code)),
+        }
+    }
+
+    /// `nextSym == EOB`: the rest of the block, as [`Self::after_mtf_val`]
+    /// returns it.
+    fn block_end(&mut self) -> Result<Option<i32>, i32> {
+        match self.finish_block() {
+            Ok(true) => Ok(Some(BZ_OK)),
+            // C's BZ_GET_* `return True` inside BZ2_decompress returns
+            // True (1) without the save.
+            Ok(false) => Err(1),
+            Err(code) => Ok(Some(code)),
+        }
+    }
+
+    /// The MTF loop from `BZ_X_MTF_1`, `_3` or `_5` (`zn` set) for as
+    /// long as the input holds every bit the next symbol can need (20, so
+    /// 3 bytes): the steps of the state machine (`decode_states`,
+    /// `mtf_val_finish`, `after_mtf_val`) with their variables in locals,
+    /// stored back on every exit. Returns as [`Self::after_mtf_val`];
+    /// `Ok(None)` (input low) leaves the state machine at the next
+    /// symbol's `BZ_X_MTF_*`.
+    #[inline(never)]
+    #[allow(clippy::too_many_lines)]
+    fn mtf_fast(&mut self, io: &mut Io) -> Result<Option<i32>, i32> {
+        let input = io.input;
+        let start_in = io.next_in;
+        let mut next_in = start_in;
+        let mut bs_buff = self.bs_buff;
+        let mut bs_live = self.bs_live;
+        let mut state = self.state;
+        let mut zn = self.zn;
+        let mut zvec = self.zvec;
+        let mut zj = self.zj;
+        let mut group_no = self.group_no;
+        let mut group_pos = self.group_pos;
+        let mut g_sel = self.g_sel;
+        let mut g_minlen = self.g_minlen;
+        let mut next_sym = self.next_sym;
+        let mut nblock = self.nblock;
+        let mut es = self.es;
+        let mut n = self.n;
+        let nblock_max = self.nblock_max;
+        let n_selectors = self.n_selectors;
+        let eob = self.eob;
+        let small = self.small_decompress;
+
+        macro_rules! save {
+            () => {
+                self.total_in += (next_in - start_in) as u64;
+                io.next_in = next_in;
+                self.bs_buff = bs_buff;
+                self.bs_live = bs_live;
+                self.state = state;
+                self.zn = zn;
+                self.zvec = zvec;
+                self.zj = zj;
+                self.group_no = group_no;
+                self.group_pos = group_pos;
+                self.g_sel = g_sel;
+                self.g_minlen = g_minlen;
+                self.next_sym = next_sym;
+                self.nblock = nblock;
+                self.es = es;
+                self.n = n;
+            };
+        }
+        // RETURN(code): save_state_and_return.
+        macro_rules! ret {
+            ($code:expr) => {{
+                save!();
+                return Ok(Some($code));
+            }};
+        }
+        // GET_BITS, which cannot run out here.
+        macro_rules! bits {
+            ($k:expr) => {{
+                while bs_live < $k {
+                    bs_buff = (bs_buff << 8) | u32::from(input[next_in]);
+                    bs_live += 8;
+                    next_in += 1;
+                }
+                let v = (bs_buff >> (bs_live - $k)) & ((1u32 << $k) - 1);
+                bs_live -= $k;
+                v
+            }};
+        }
+        // The start of GET_MTF_VAL ([`Self::mtf_val_start`]).
+        macro_rules! val_start {
+            () => {
+                if group_pos == 0 {
+                    group_no += 1;
+                    if group_no >= n_selectors {
+                        ret!(BZ_DATA_ERROR);
+                    }
+                    group_pos = G_SIZE as i32;
+                    g_sel = usize::from(self.selector[group_no as usize]);
+                    g_minlen = self.min_lens[g_sel];
+                }
+                group_pos -= 1;
+                zn = g_minlen;
+            };
+        }
+        // One pass of the RUNA/RUNB loop ([`Self::run_step`]).
+        macro_rules! run_step {
+            () => {
+                if n >= 2 * 1024 * 1024 {
+                    ret!(BZ_DATA_ERROR);
+                }
+                if next_sym == i32::from(RUNA) {
+                    es += n;
+                } else {
+                    es += 2 * n;
+                }
+                n *= 2;
+                val_start!();
+                state = X_MTF_3;
+            };
+        }
+        macro_rules! put {
+            ($b:expr) => {
+                if small {
+                    self.ll16[nblock as usize] = u16::from($b);
+                } else {
+                    self.tt[nblock as usize] = u32::from($b);
+                }
+                nblock += 1;
+            };
+        }
+
+        loop {
+            if input.len() - next_in < 3 {
+                save!();
+                return Ok(None);
+            }
+            // GET_MTF_VAL from its GET_BITS(label1, zvec, zn).
+            let label2 = state + 1;
+            zvec = bits!(zn) as i32;
+            let limit = &self.limit[g_sel];
+            loop {
+                if zn > 20 {
+                    // the longest code
+                    ret!(BZ_DATA_ERROR);
+                }
+                if zvec <= limit[zn as usize] {
+                    break;
+                }
+                zn += 1;
+                state = label2;
+                zj = bits!(1) as i32;
+                zvec = (zvec << 1) | zj;
+            }
+            let idx = zvec - self.base[g_sel][zn as usize];
+            if !(0..MAX_ALPHA_SIZE as i32).contains(&idx) {
+                ret!(BZ_DATA_ERROR);
+            }
+            next_sym = self.perm[g_sel][idx as usize];
+            let is_run = next_sym == i32::from(RUNA) || next_sym == i32::from(RUNB);
+
+            if label2 == X_MTF_4 {
+                // `while (nextSym == BZ_RUNA || nextSym == BZ_RUNB)`.
+                if is_run {
+                    run_step!();
+                    continue;
+                }
+                // The end of the run ([`Self::run_end`]).
+                es += 1;
+                let uc = self.seq_to_unseq[usize::from(self.mtfa[self.mtfbase[0] as usize])];
+                self.unzftab[usize::from(uc)] += es;
+                while es > 0 {
+                    if nblock >= nblock_max {
+                        ret!(BZ_DATA_ERROR);
+                    }
+                    put!(uc);
+                    es -= 1;
+                }
+            }
+
+            // The top of the loop ([`Self::mtf_loop_top`]).
+            if next_sym == eob {
+                save!();
+                return self.block_end();
+            }
+            if is_run {
+                es = -1;
+                n = 1;
+                run_step!();
+                continue;
+            }
+            if nblock >= nblock_max {
+                ret!(BZ_DATA_ERROR);
+            }
+            let nn = (next_sym - 1) as u32 as usize;
+            if nn >= 256 {
+                ret!(BZ_DATA_ERROR);
+            }
+            let uc = self.mtf_decode(nn);
+            let b = self.seq_to_unseq[usize::from(uc)];
+            self.unzftab[usize::from(b)] += 1;
+            put!(b);
+            val_start!();
+            state = X_MTF_5;
         }
     }
 
@@ -1085,6 +1302,7 @@ impl DState {
     }
 
     /// `unRLE_obuf_to_output_FAST()`: `true` when the data is corrupt.
+    #[inline(never)]
     #[allow(clippy::too_many_lines)]
     fn unrle_fast(&mut self, io: &mut Io) -> bool {
         if self.block_randomised {
@@ -1095,124 +1313,126 @@ impl DState {
         let mut c_crc = self.calculated_block_crc;
         let mut c_ch = self.state_out_ch;
         let mut c_len = self.state_out_len;
-        let mut c_used = self.nblock_used;
+        let c_used = self.nblock_used;
         let mut c_k0 = self.k0;
-        let mut c_t_pos = self.t_pos;
-        let mut out = io.next_out;
-        let mut avail = io.avail_out();
-        let limit = self.t_limit();
-        let tt = &self.tt;
+        let c_t_pos = self.t_pos;
+        let out_init = io.next_out;
+        let out_len = io.output.len();
+        let mut dst = io.output[out_init..].iter_mut();
+        // tt is the block size long, so `get` fails exactly when C's
+        // `c_tPos >= 100000 * blockSize100k` does.
+        let tt = &self.tt[..];
+        debug_assert_eq!(tt.len(), self.t_limit() as usize);
 
-        let avail_init = avail;
+        // `s_save_nblockPP - c_nblock_used`: each BZ_GET_FAST_C takes one.
         let pp = self.save_nblock + 1;
+        let mut left = pp - c_used;
+        let mut t_pos = c_t_pos as usize;
 
         // BZ_GET_FAST_C; `return true` without the save, as C.
         macro_rules! get_fast_c {
             () => {{
-                if c_t_pos >= limit {
+                let Some(&v) = tt.get(t_pos) else {
                     return true;
-                }
-                c_t_pos = tt[c_t_pos as usize];
-                let c = (c_t_pos & 0xff) as u8;
-                c_t_pos >>= 8;
-                c
+                };
+                t_pos = (v >> 8) as usize;
+                left -= 1;
+                (v & 0xff) as u8
             }};
         }
+        // The output of one byte of the run, or `return_notr` (with
+        // `c_len` 1 for `put!('outer, 1)`) when the output is full.
+        macro_rules! put {
+            ($out:lifetime) => {
+                let Some(b) = dst.next() else {
+                    break $out;
+                };
+                *b = c_ch;
+                c_crc = update_crc(c_crc, c_ch);
+            };
+            ($out:lifetime, 1) => {
+                let Some(b) = dst.next() else {
+                    c_len = 1;
+                    break $out;
+                };
+                *b = c_ch;
+                c_crc = update_crc(c_crc, c_ch);
+            };
+        }
 
-        // C jumps into the run-finishing code at `s_state_out_len_eq_one`;
-        // `eq_one` says the next pass starts there.
-        let mut eq_one = false;
         'outer: loop {
             // Try to finish the existing run.
-            if eq_one || c_len > 0 {
-                if !eq_one {
-                    loop {
-                        if avail == 0 {
-                            break 'outer;
-                        }
-                        if c_len == 1 {
-                            break;
-                        }
-                        io.output[out] = c_ch;
-                        c_crc = update_crc(c_crc, c_ch);
-                        c_len -= 1;
-                        out += 1;
-                        avail -= 1;
-                    }
+            if c_len > 0 {
+                while c_len > 1 {
+                    put!('outer);
+                    c_len -= 1;
                 }
-                eq_one = false;
                 // s_state_out_len_eq_one:
-                if avail == 0 {
-                    c_len = 1;
-                    break 'outer;
-                }
-                io.output[out] = c_ch;
-                c_crc = update_crc(c_crc, c_ch);
-                out += 1;
-                avail -= 1;
+                put!('outer, 1);
             }
-            // Only caused by a corrupt data stream?
-            if c_used > pp {
+            // New runs. C's single-byte runs go back to
+            // `s_state_out_len_eq_one` and so on to here, not to the top.
+            //
+            // Only caused by a corrupt data stream? (In the loop `left`
+            // cannot go negative: each take there follows a test for 0.)
+            if left < 0 {
                 return true;
             }
+            loop {
+                // Can a new run be started?
+                if left == 0 {
+                    c_len = 0;
+                    break 'outer;
+                }
+                c_ch = c_k0;
+                let k1 = get_fast_c!();
+                if k1 != c_k0 || left == 0 {
+                    if k1 != c_k0 {
+                        c_k0 = k1;
+                    }
+                    // s_state_out_len_eq_one, with c_len 0 or 1.
+                    put!('outer, 1);
+                    continue;
+                }
 
-            // Can a new run be started?
-            if c_used == pp {
-                c_len = 0;
-                break 'outer;
-            }
-            c_ch = c_k0;
-            let k1 = get_fast_c!();
-            c_used += 1;
-            if k1 != c_k0 {
-                c_k0 = k1;
-                eq_one = true;
-                continue;
-            }
-            if c_used == pp {
-                eq_one = true;
-                continue;
-            }
+                c_len = 2;
+                let k1 = get_fast_c!();
+                if left == 0 {
+                    continue 'outer;
+                }
+                if k1 != c_k0 {
+                    c_k0 = k1;
+                    continue 'outer;
+                }
 
-            c_len = 2;
-            let k1 = get_fast_c!();
-            c_used += 1;
-            if c_used == pp {
-                continue;
-            }
-            if k1 != c_k0 {
-                c_k0 = k1;
-                continue;
-            }
+                c_len = 3;
+                let k1 = get_fast_c!();
+                if left == 0 {
+                    continue 'outer;
+                }
+                if k1 != c_k0 {
+                    c_k0 = k1;
+                    continue 'outer;
+                }
 
-            c_len = 3;
-            let k1 = get_fast_c!();
-            c_used += 1;
-            if c_used == pp {
-                continue;
+                let k1 = get_fast_c!();
+                c_len = i32::from(k1) + 4;
+                c_k0 = get_fast_c!();
+                continue 'outer;
             }
-            if k1 != c_k0 {
-                c_k0 = k1;
-                continue;
-            }
-
-            let k1 = get_fast_c!();
-            c_used += 1;
-            c_len = i32::from(k1) + 4;
-            c_k0 = get_fast_c!();
-            c_used += 1;
         }
 
         // return_notr:
-        self.total_out += u64::from(avail_init - avail);
+        let out = out_len - dst.len();
+        self.total_out += (out - out_init) as u64;
 
         // Save.
         self.calculated_block_crc = c_crc;
         self.state_out_ch = c_ch;
         self.state_out_len = c_len;
-        self.nblock_used = c_used;
+        self.nblock_used = pp - left;
         self.k0 = c_k0;
-        self.t_pos = c_t_pos;
+        self.t_pos = t_pos as u32;
         io.next_out = out;
         false
     }
