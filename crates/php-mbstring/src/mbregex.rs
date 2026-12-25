@@ -121,11 +121,14 @@ pub fn parse_options(s: &[u8]) -> Result<(u32, Syntax), crate::MbError> {
             b'z' => syntax = Syntax::Perl,
             b'b' => syntax = Syntax::PosixBasic,
             b'd' => syntax = Syntax::PosixExtended,
+            // zend_value_error's "%c" puts the byte itself, and the message
+            // goes on as a C string, so a NUL ends it.
+            0 => return Err(crate::MbError::Value("Option \"".to_owned())),
             _ => {
                 return Err(crate::MbError::Value(format!(
                     "Option \"{}\" is not supported",
-                    char::from(c)
-                )))
+                    php_runtime::message::text(&[c])
+                )));
             }
         }
     }
@@ -323,6 +326,14 @@ mod tests {
             st.mb_regex_set_options(Some(b"Q")).unwrap_err().to_string(),
             "Option \"Q\" is not supported"
         );
+        // C (8.5): the byte itself, and a NUL ends the message.
+        let message = |o: &[u8]| {
+            let e = super::parse_options(o).unwrap_err().to_string();
+            php_runtime::message::bytes(&e).into_owned()
+        };
+        assert_eq!(message(b"\xe9"), b"Option \"\xe9\" is not supported");
+        assert_eq!(message(b"i\x00x"), b"Option \"");
+        assert_eq!(message(b"\x7f"), b"Option \"\x7f\" is not supported");
         assert_eq!(st.mb_regex_encoding_get(), "UTF-8");
         st.mb_regex_encoding_set(b"sjis-win").unwrap();
         assert_eq!(st.mb_regex_encoding_get(), "SJIS");
