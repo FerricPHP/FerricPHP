@@ -10,8 +10,9 @@ pcre2-oxide follows PCRE2 10.50, whose parser reports most errors one
 character further on and accepts syntax that 10.44 refuses.
 
 Every change is marked in the source with a comment that starts with
-`php-pcre:`. The matcher, the compiler after the parser, the tables
-(Unicode 17.0.0) and everything else are as published. `Cargo.toml` gained
+`php-pcre:`. The matcher, the compiler after the parser and everything
+else are as published, apart from the Unicode tables, which are 10.44's
+(below). `Cargo.toml` gained
 `publish = false` and a comment. The parser's error codes, offsets and
 syntax are 10.44's, and so are two compile-time decisions that change what
 matches (below). One of them brings back a 10.44 bug that 10.45 fixed,
@@ -78,7 +79,7 @@ And these at the character itself, where 10.50 points after it:
 | `(?R(...))`, `(?1(...))`, `(?&name(...))`: a list of groups after a call | ERR58 / ERR14 / ERR42 | supported | compile/parse_ref.rs |
 | `(?&name` with something other than `)` after the name | ERR42 at it | ERR14 | compile/parse_ref.rs |
 | `\p{` names: a `^` that does not follow the brace, a code unit outside `&`..`z`, a non-ASCII letter of the character tables after `\p` | read as part of the name, ERR47 | ERR46 | compile/parse_ucp.rs |
-| `\p{` names that are new in Unicode 16 and 17 (`Garay`, `Todhri`, `InCB`, `IDS_Unary_Operator`, …, 29 in all) | ERR47 | supported | compile/parse_ucp.rs |
+| `\p{` names that are new in Unicode 16 and 17 (`Garay`, `Todhri`, `InCB`, `IDS_Unary_Operator`, …, 29 in all) | ERR47 | supported | src/ucd (the tables below) |
 | `\` and a number over `INT_MAX/10 - 1`, such as `\12345678901` | no reference: octal, then literal digits | ERR61 | compile/escape.rs |
 | `\g<1`, `\g'3gh'`: a number without its closing delimiter | ERR57 at the number | ERR119 | compile/parse_ref.rs |
 | `(?(VERSION>=10.4)`: the minor version | one or two digits, one digit counting as tens (`10.4` is 10.40), then `)`; ERR79 otherwise | a number | compile/parse_cond.rs |
@@ -95,21 +96,36 @@ And these at the character itself, where 10.50 points after it:
 
 `PCRE2_MINOR` is 44 and `PCRE2_DATE` is `2024-06-07` (raw.rs), so that
 `PCRE_VERSION`, `PCRE_VERSION_MINOR` and `(?(VERSION>=10.45)...)` agree with
-the parser. `UNICODE_VERSION` stays 17.0.0, which is what the tables hold.
+the parser. `UNICODE_VERSION` is 15.0.0, which is what the tables hold.
+
+## Unicode tables
+
+`src/ucd/data.rs`, `ucp.rs` and `ucptables.rs` are converted from php-src's
+`ext/pcre/pcre2lib/pcre2_ucd.c`, `pcre2_ucp.h` and `pcre2_ucptables.c`:
+PCRE2 10.44 with Unicode 15.0.0, where the published crate has Unicode
+17.0.0. So the properties of every character, the script and Boolean
+property numbers, the script extensions and the property names are 10.44's,
+and the names Unicode 15.1, 16 and 17 added are unknown (ERR47). Two items
+of 10.50 that 10.44 lacks are made from these tables: `UCD_NOCASE_RANGES`,
+the runs of at least 8 characters with no other case (the rule reproduces
+the published 17.0.0 list exactly), and the two Turkish case sets that no
+record refers to, added at the end of `UCD_CASELESS_SETS` as 10.50 has them.
+`maint/tables_from_pcre2lib.py` made the three files (`--write`); run again,
+it gives the same text.
 
 ## Tests
 
 The crate's own unit tests expect 10.44's codes and offsets wherever the
 patches change them; each changed value was taken from the C library as
-above. The 25 tests that exercise syntax 10.44 refuses (`(*scs:`, Perl's
-extended classes, lists of groups after a call, `(*TURKISH_CASING)`) are
-marked `#[ignore]` with a reason that starts with `php-pcre:`. All the others
-pass.
+above, and those that depend on the Unicode data expect what the C library
+of 10.44 gives with its tables. The 25 tests that exercise syntax 10.44
+refuses (`(*scs:`, Perl's extended classes, lists of groups after a call,
+`(*TURKISH_CASING)`), and the one that replays classes 10.50 compiled with
+the numbers of its Unicode 17.0.0 tables (`xclass.rs`), are marked
+`#[ignore]` with a reason that starts with `php-pcre:`. All the others pass.
 
 ## What is still 10.50's
 
-- The Unicode data is 17.0.0's; 10.44 has 15.0.0's. The properties of the
-  characters that Unicode 15.1, 16 and 17 added or changed differ.
 - The error texts of 10.50 that 10.44 words differently are replaced in
   php-pcre (`src/error_texts.rs`), not here.
 - The matcher has no JIT, as published. Its limits (`pcre.backtrack_limit`,

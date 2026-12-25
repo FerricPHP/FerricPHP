@@ -70,7 +70,7 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-hash`    — hash()/md5/sha*/crc32 etc. (ref: ext/hash, ext/standard/{md5,sha1,crc32}.c)
 - `crates/php-random`  — Mt19937/PCG/Xoshiro/Secure engines, rand/mt_rand/lcg exact sequences (ref: ext/random)
 - `crates/php-date`    — timelib port: strtotime parser, date() formatting, tz database, DateTime arithmetic (ref: ext/date/lib, ext/date/php_date.c)
-- `crates/php-pcre`    — preg_* semantics over pcre2-oxide, a safe Rust port of PCRE2, vendored in `crates/php-pcre/pcre2-oxide` with its parser at 10.44 (PATCHES.md; no JIT, so `PCRE_JIT_SUPPORT` is false and there is no `pcre.jit`): pattern/modifier parsing, replace/split/quote, error constants; PCRE2 10.44's error texts and the locale tables are in Rust (ref: ext/pcre/php_pcre.c, ext/pcre/pcre2lib)
+- `crates/php-pcre`    — preg_* semantics over pcre2-oxide, a safe Rust port of PCRE2, vendored in `crates/php-pcre/pcre2-oxide` with its parser and Unicode tables (15.0.0) at 10.44 (PATCHES.md; no JIT, so `PCRE_JIT_SUPPORT` is false and there is no `pcre.jit`): pattern/modifier parsing, replace/split/quote, error constants; PCRE2 10.44's error texts and the locale tables are in Rust (ref: ext/pcre/php_pcre.c, ext/pcre/pcre2lib)
 - `crates/php-stdstr`  — pure byte-level algorithms behind ext/standard string/html/url/math functions (ref: ext/standard/{string,html,url,base64,...}.c)
 - `crates/php-streams` — stream layer: wrappers (file, php://, data:, glob), memory/temp streams, filters, fopen modes, stat (ref: main/streams/, ext/standard/file.c)
 - `crates/php-stdarr`  — ext/standard array functions over php-runtime Value/ZArray (ref: ext/standard/array.c)

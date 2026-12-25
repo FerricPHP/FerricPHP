@@ -128,8 +128,10 @@ Unicode-3.0, whose texts are
 [pcre2-oxide-BSD-3-Clause-WITH-PCRE2-exception.txt](LICENSES/pcre2-oxide-BSD-3-Clause-WITH-PCRE2-exception.txt)
 and [pcre2-oxide-Unicode-3.0.txt](LICENSES/pcre2-oxide-Unicode-3.0.txt), is
 vendored in `crates/php-pcre/pcre2-oxide` with its own notices and licence
-files, its parser patched to PCRE2 10.44's syntax and error offsets; its
-`PATCHES.md` lists the changes.
+files, its parser patched to PCRE2 10.44's syntax and error offsets and its
+Unicode tables replaced with those of php-src's bundled PCRE2 10.44
+(`ext/pcre/pcre2lib/pcre2_ucd.c` and its companions, Unicode 15.0.0, same
+licence); its `PATCHES.md` lists the changes.
 
 ## Keeping this file current
 

@@ -518,7 +518,7 @@ fn many_classes_and_long_classes_have_their_blocks_in_order() {
         (
             &pattern,
             PCRE2_UTF | PCRE2_CASELESS,
-            "+88332 +26372 +5907 -26372 -88332",
+            "+88332 +26348 +5899 -26348 -88332",
             "ok",
         ),
     ]);

@@ -21,40 +21,6 @@ use crate::memory::Memory;
 /// count. The original reads the name into a buffer of 50 code units.
 const MAX_PROPERTY_NAME: usize = 49;
 
-/// php-pcre: the property names of the Unicode 17.0.0 tables that 10.44's
-/// tables of Unicode 15.0.0 do not have.
-const NOT_IN_10_44: [&[u8]; 29] = [
-    b"berf",
-    b"beriaerfe",
-    b"gara",
-    b"garay",
-    b"gukh",
-    b"gurungkhema",
-    b"idcompatmathcontinue",
-    b"idcompatmathstart",
-    b"idsu",
-    b"idsunaryoperator",
-    b"incb",
-    b"kiratrai",
-    b"krai",
-    b"mcm",
-    b"modifiercombiningmark",
-    b"olonal",
-    b"onao",
-    b"sidetic",
-    b"sidt",
-    b"sunu",
-    b"sunuwar",
-    b"taiyo",
-    b"tayo",
-    b"todhri",
-    b"todr",
-    b"tolongsiki",
-    b"tols",
-    b"tulutigalari",
-    b"tutg",
-];
-
 /// What a POSIX class stands for with PCRE2_UCP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PosixSubstitute {
@@ -263,11 +229,6 @@ impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
             length = prefix.len() + value;
         }
 
-        // php-pcre: the names that 10.44's Unicode 15.0.0 tables do not have
-        // are unknown there.
-        if NOT_IN_10_44.contains(&&name[..length]) {
-            return Err(ERR47);
-        }
         let entry = utt_search(&name[..length]).ok_or(ERR47)?;
         let ptype = if ptscript == PT_NOTSCRIPT {
             entry.ptype

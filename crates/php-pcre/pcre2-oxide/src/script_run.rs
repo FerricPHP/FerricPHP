@@ -415,10 +415,12 @@ mod tests {
     fn runs_that_the_review_found_untested() {
         // The values come from the library of the original.
         assert!(run("a\u{30f}"));
-        assert!(!run("\u{b7}\u{60c}"));
-        assert!(run("\u{375}\u{3e2}"));
+        // php-pcre: the next three are as the C library of 10.44 gives them
+        // with its tables of Unicode 15.0.0.
+        assert!(run("\u{b7}\u{60c}"));
+        assert!(!run("\u{375}\u{3e2}"));
         // Scripts with a number from 96 on.
-        assert!(run("\u{a8f1}\u{ce6}"));
+        assert!(!run("\u{a8f1}\u{ce6}"));
         assert!(run("\u{2ea}\u{2ea}"));
         assert!(run("\u{1100}\u{1100}"));
         assert!(run("\u{b7}\u{2e80}\u{1100}"));
