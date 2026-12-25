@@ -145,9 +145,26 @@ impl CompileError {
 /// Result type of compiler functions.
 pub type CResult<T> = Result<T, CompileError>;
 
-/// A compiled file (or `eval` string).
+/// A compiled file (or `eval` string). What an include of a file that has
+/// run before reads comes first, in this order in memory.
 #[derive(Debug)]
+#[repr(C)]
 pub struct CompiledUnit {
+    /// What an include asks of the unit ([`CompiledUnit::brief`]).
+    pub(crate) brief: std::cell::OnceCell<crate::include::UnitBrief>,
+    /// The script cache holds the unit (opcache cached it, or read it back
+    /// from its segment or file cache): its op arrays on C's ops are those
+    /// compiled when it was cached (`Vm::compile_zend_ops_for_cache`), or
+    /// it has none, never ones compiled later from a source read again.
+    pub(crate) in_script_cache: std::cell::Cell<bool>,
+    /// The anonymous class counter after this unit (see
+    /// [`CompileOptions::anon_base`]).
+    pub anon_end: u32,
+    /// What compiling the unit did besides producing it, recorded so a
+    /// cached unit can repeat it (`zend_persistent_script`'s
+    /// `ping_auto_globals_mask` and friends). Filled by
+    /// `Vm::compile_source_default`; empty for `eval` and fresh units.
+    pub meta: UnitMeta,
     /// The top-level code.
     pub main: Rc<UserFunction>,
     /// Functions to declare before execution (unconditional top-level).
@@ -161,19 +178,6 @@ pub struct CompiledUnit {
     /// Compile-time warnings (level bits, message, line) to emit before
     /// execution.
     pub warnings: Vec<(i64, String, u32)>,
-    /// The anonymous class counter after this unit (see
-    /// [`CompileOptions::anon_base`]).
-    pub anon_end: u32,
-    /// What compiling the unit did besides producing it, recorded so a
-    /// cached unit can repeat it (`zend_persistent_script`'s
-    /// `ping_auto_globals_mask` and friends). Filled by
-    /// `Vm::compile_source_default`; empty for `eval` and fresh units.
-    pub meta: UnitMeta,
-    /// The script cache holds the unit (opcache cached it, or read it back
-    /// from its segment or file cache): its op arrays on C's ops are those
-    /// compiled when it was cached (`Vm::compile_zend_ops_for_cache`), or
-    /// it has none, never ones compiled later from a source read again.
-    pub(crate) in_script_cache: std::cell::Cell<bool>,
     /// What [`CompiledUnit::clear_runtime_caches`] keeps: the request that
     /// last saw the unit and the functions it visits, collected on its
     /// first call (see [`crate::include::ClearList`]).

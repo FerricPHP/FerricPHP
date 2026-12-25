@@ -1523,6 +1523,7 @@ pub(crate) fn build_unit_from_decls(
         meta: UnitMeta::default(),
         in_script_cache: Cell::new(false),
         clear_list: std::cell::RefCell::default(),
+        brief: std::cell::OnceCell::new(),
     }
 }
 

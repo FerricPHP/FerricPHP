@@ -1117,6 +1117,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             // Read back from the script cache.
             in_script_cache: Cell::new(true),
             clear_list: std::cell::RefCell::default(),
+            brief: std::cell::OnceCell::new(),
         };
         self.tables()?;
         self.zend_all_attached()?;

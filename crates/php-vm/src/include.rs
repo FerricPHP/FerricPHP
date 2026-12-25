@@ -548,7 +548,7 @@ impl Vm {
         if let Some(off) = meta.halt_offset {
             self.ext.halt_offsets.insert(filename.clone(), off);
         }
-        if declares_anything(unit) {
+        if unit.brief().declares {
             self.units.push(unit.clone());
         }
         true
@@ -1113,6 +1113,14 @@ impl Vm {
 
     /// Declares the hoisted functions and classes of a unit.
     pub(crate) fn declare_hoisted(&mut self, unit: &CompiledUnit) -> VmResult<()> {
+        // The usual files: one named class, or nothing to declare.
+        let brief = unit.brief();
+        if let Some(d) = &brief.class {
+            return self.declare_hoisted_one(unit, d, brief.hoisted);
+        }
+        if !brief.declares {
+            return Ok(());
+        }
         if !unit.hoisted_functions.is_empty() {
             // The table grows once for the file (`zend_hash_extend` in
             // `zend_accel_load_script`), not entry by entry, and the
@@ -1130,10 +1138,10 @@ impl Vm {
         // anonymous class is named when it is declared), and where its
         // classes start in the declaration order.
         let start = self.class_order.len();
-        // The usual file, of one named class: the steps below for it alone.
+        // One named class: the steps below for it alone.
         if let [d] = unit.decls.classes.borrow().as_slice() {
             if d.flags & crate::class::cflags::ANON == 0 {
-                return self.declare_hoisted_one(unit, d, start);
+                return self.declare_hoisted_one(unit, d, !unit.hoisted_classes.is_empty());
             }
         }
         let fresh = {
@@ -1201,15 +1209,15 @@ impl Vm {
     }
 
     /// [`Vm::declare_hoisted`] for a file whose one class is `d`, not
-    /// anonymous: bound early if it can be, else listed in its place in the
-    /// declaration order (see [`Vm::order_unit_classes`]).
+    /// anonymous: bound early if it is `hoisted` and can be, else listed in
+    /// its place in the declaration order (see [`Vm::order_unit_classes`]).
     fn declare_hoisted_one(
         &mut self,
         unit: &CompiledUnit,
         d: &Rc<crate::class::ClassDecl>,
-        start: usize,
+        hoisted: bool,
     ) -> VmResult<()> {
-        let hoisted = !unit.hoisted_classes.is_empty();
+        let start = self.class_order.len();
         // (Then its name alone was added to the order.)
         if hoisted && self.declare_kept(d, true).is_some() {
             return Ok(());
@@ -3331,7 +3339,7 @@ impl Vm {
                         self.declare_hoisted(&unit)?;
                         // (The hook cleared the unit, which notes that it
                         // ran in this request: `main_code_to_run`.)
-                        let code = &unit.main.code;
+                        let code = &unit.brief().code;
                         if self.zend_include_ctx.is_some() && code.zend.get().is_some() {
                             self.zend_include_ctx = None;
                             self.zend_include_code = Some(code.clone());
@@ -4387,7 +4395,52 @@ impl DeclSet {
     }
 }
 
+/// What an include of a unit that has run before asks of it, in one place:
+/// taken from the unit, its functions and its declaration table, each a few
+/// cache lines away, once the unit is whole ([`CompiledUnit::brief`]).
+#[derive(Debug)]
+pub(crate) struct UnitBrief {
+    /// The code of `main`.
+    code: Rc<crate::opcode::Code>,
+    /// The unit's class, when it has a single one, not anonymous, and no
+    /// functions to hoist.
+    class: Option<Rc<crate::class::ClassDecl>>,
+    /// Whether a class is to be declared before the file runs.
+    hoisted: bool,
+    /// Whether the unit declares anything ([`declares_anything`]).
+    declares: bool,
+    /// Whether no function of the unit but its main code can be left with
+    /// static variables ([`CompiledUnit::collect_functions`]).
+    stateless: bool,
+}
+
 impl CompiledUnit {
+    /// What an include asks of the unit. Asked for from the first install
+    /// or declaration on: by then the unit is compiled or read back, and
+    /// neither its code nor its declarations change any more.
+    #[inline]
+    pub(crate) fn brief(&self) -> &UnitBrief {
+        self.brief.get_or_init(|| {
+            let mut functions = Vec::new();
+            self.collect_functions(&mut functions);
+            let class = match self.decls.classes.borrow().as_slice() {
+                [d] if self.hoisted_functions.is_empty()
+                    && d.flags & crate::class::cflags::ANON == 0 =>
+                {
+                    Some(d.clone())
+                }
+                _ => None,
+            };
+            UnitBrief {
+                code: self.main.code.clone(),
+                class,
+                hoisted: !self.hoisted_classes.is_empty(),
+                declares: declares_anything(self),
+                stateless: functions.is_empty(),
+            }
+        })
+    }
+
     /// The main code, for a frame about to run it: the unit has run in
     /// this request from here on (see [`CompiledUnit::clear_runtime_caches`]).
     pub(crate) fn main_code_to_run(&self) -> Rc<crate::opcode::Code> {
@@ -4440,6 +4493,15 @@ impl CompiledUnit {
     /// the file's own code. So only the static variables of that code are
     /// dropped then, as they are at every include.
     pub fn clear_runtime_caches(&self) {
+        // (Nothing to drop, now or at any include: which request saw the
+        // unit last is only asked for the functions there are.)
+        if self
+            .brief
+            .get()
+            .is_some_and(|b| b.stateless && !b.code.was_used())
+        {
+            return;
+        }
         let main = &self.main;
         let own = main.code.was_used().then(|| {
             main.code.clear_mark(false);
