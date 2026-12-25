@@ -43,6 +43,7 @@
 
 mod counting;
 mod heap;
+mod huge_map;
 mod huge_pages;
 mod limit;
 mod threads;

@@ -35,6 +35,7 @@
 
 use crate::counting::CountingAlloc;
 use crate::heap;
+use crate::huge_map;
 use crate::GLOBAL;
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
@@ -375,6 +376,13 @@ fn owner_of(p: *mut u8, layout: Layout) -> &'static CountingAlloc<MiHeap> {
         let h = unsafe { heap::chunk_heap(p) };
         return all().find(|a| ptr::eq(a.heap_addr(), h)).unwrap_or(&GLOBAL);
     }
+    if huge_map::serves(layout) {
+        // SAFETY: a live huge block, which has a mapping of its own.
+        let owner = unsafe { huge_map::owner(p) };
+        return all()
+            .find(|a| ptr::from_ref(*a).addr() == owner)
+            .unwrap_or(&GLOBAL);
+    }
     #[cfg(target_arch = "wasm32")]
     {
         &GLOBAL
@@ -397,6 +405,10 @@ fn owns(cur: &CountingAlloc<MiHeap>, p: *mut u8, layout: Layout) -> bool {
     if heap::small_bin(layout).is_some() && heap::is_heap_block(p) {
         // SAFETY: a block of a live heap chunk, held by the caller.
         return ptr::eq(unsafe { heap::chunk_heap(p) }, cur.heap_addr());
+    }
+    if huge_map::serves(layout) {
+        // SAFETY: a live huge block, which has a mapping of its own.
+        return unsafe { huge_map::owner(p) } == ptr::from_ref(cur).addr();
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -425,10 +437,10 @@ pub struct ThreadAlloc;
 
 // SAFETY: every block is served by one of the allocators of `all()` and
 // freed or resized by the one that served it (the chunk header's allocator
-// for a heap block, `owns` / `owner_of` otherwise: its chunk's heap or its
-// mimalloc heap); a block moved to the calling thread's allocator is a
-// fresh allocation of its own, the bytes copied, the old block freed by
-// its owner.
+// for a heap block, `owns` / `owner_of` otherwise: its chunk's heap, the
+// owner a huge block's mapping records, or its mimalloc heap); a block
+// moved to the calling thread's allocator is a fresh allocation of its
+// own, the bytes copied, the old block freed by its owner.
 unsafe impl GlobalAlloc for ThreadAlloc {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {

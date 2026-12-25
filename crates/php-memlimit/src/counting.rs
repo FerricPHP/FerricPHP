@@ -21,6 +21,7 @@ use std::sync::atomic::{
 use std::sync::OnceLock;
 
 use crate::heap::{self, Heap};
+use crate::huge_map;
 use crate::limit::{
     chunk_floor, clamp_to_max_warning, hard_limit_for, limit_from_ini, round_to_chunks,
     zend_limit_allows, HardLimitExceeded, HardLimitPercentError, MemoryLimitIni, OverLimit,
@@ -1605,6 +1606,91 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     // `heap::is_heap_block` tells the two kinds apart when it is freed or
     // reallocated.
 
+    /// A block for `layout` outside the heap: a mapping of its own for a
+    /// huge block ([`huge_map`], as `zend_mm_alloc_huge`), else from
+    /// `inner`.
+    ///
+    /// # Safety
+    ///
+    /// `GlobalAlloc::alloc`'s contract for `layout`.
+    #[inline]
+    unsafe fn phys_alloc(&self, layout: Layout) -> *mut u8 {
+        if huge_map::serves(layout) {
+            // SAFETY: `layout` is huge; the block is released by
+            // `phys_dealloc`/`phys_realloc`, which route it back by layout.
+            // It is charged to this allocator, which frees it.
+            return unsafe { huge_map::alloc(layout.size(), ptr::from_ref(self).addr()) };
+        }
+        // SAFETY: caller upholds `GlobalAlloc::alloc`'s contract.
+        unsafe { self.inner.alloc(layout) }
+    }
+
+    /// [`phys_alloc`](Self::phys_alloc), zero-filled (a new mapping is).
+    ///
+    /// # Safety
+    ///
+    /// As [`phys_alloc`](Self::phys_alloc).
+    #[inline]
+    unsafe fn phys_alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if huge_map::serves(layout) {
+            // SAFETY: as in `phys_alloc`; anonymous mappings are zeroed.
+            return unsafe { huge_map::alloc(layout.size(), ptr::from_ref(self).addr()) };
+        }
+        // SAFETY: caller upholds `GlobalAlloc::alloc_zeroed`'s contract.
+        unsafe { self.inner.alloc_zeroed(layout) }
+    }
+
+    /// Releases a block [`phys_alloc`](Self::phys_alloc) gave for `layout`.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` is such a live block, allocated with `layout`.
+    #[inline]
+    unsafe fn phys_dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if huge_map::serves(layout) {
+            // SAFETY: a huge layout's block is a mapping of its own.
+            unsafe { huge_map::dealloc(ptr, layout.size()) };
+        } else {
+            // SAFETY: any other layout's block came from `inner`.
+            unsafe { self.inner.dealloc(ptr, layout) };
+        }
+    }
+
+    /// Resizes a block [`phys_alloc`](Self::phys_alloc) gave: a huge block
+    /// staying huge keeps its pages (`zend_mm_realloc_huge`, which grows it
+    /// in place); one crossing the huge threshold moves between a mapping
+    /// and `inner`; anything else is `inner`'s. Null, with `ptr` untouched,
+    /// on failure.
+    ///
+    /// # Safety
+    ///
+    /// `GlobalAlloc::realloc`'s contract; `ptr` came from `phys_alloc`.
+    #[inline]
+    unsafe fn phys_realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: `realloc`'s contract makes this a valid layout.
+        let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+        match (huge_map::serves(layout), huge_map::serves(new_layout)) {
+            // SAFETY: an `inner` block, resized by `inner` (contract).
+            (false, false) => unsafe { self.inner.realloc(ptr, layout, new_size) },
+            // SAFETY: a mapping of `layout.size()` bytes, to a huge size.
+            (true, true) => unsafe { huge_map::realloc(ptr, layout.size(), new_size) },
+            _ => {
+                // SAFETY: `new_layout` has a non-zero size (contract).
+                let q = unsafe { self.phys_alloc(new_layout) };
+                if !q.is_null() {
+                    // SAFETY: both blocks are live and distinct and hold
+                    // the bytes copied; then the old one is released where
+                    // it came from.
+                    unsafe {
+                        ptr::copy_nonoverlapping(ptr, q, layout.size().min(new_size));
+                        self.phys_dealloc(ptr, layout);
+                    }
+                }
+                q
+            }
+        }
+    }
+
     /// A block for `layout`: from the heap on the owner thread when it
     /// serves the size, otherwise (or when the heap cannot get a chunk)
     /// from `inner`.
@@ -1626,7 +1712,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             }
         }
         // SAFETY: caller upholds `GlobalAlloc::alloc`'s contract.
-        unsafe { self.inner.alloc(layout) }
+        unsafe { self.phys_alloc(layout) }
     }
 
     /// [`raw_alloc`](Self::raw_alloc), zero-filled.
@@ -1649,7 +1735,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             }
         }
         // SAFETY: caller upholds `GlobalAlloc::alloc_zeroed`'s contract.
-        unsafe { self.inner.alloc_zeroed(layout) }
+        unsafe { self.phys_alloc_zeroed(layout) }
     }
 
     /// Releases the block `ptr` to whichever allocator served it.
@@ -1671,8 +1757,8 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 return;
             }
         }
-        // SAFETY: not a heap block, so `inner` allocated it with `layout`.
-        unsafe { self.inner.dealloc(ptr, layout) };
+        // SAFETY: not a heap block, so `phys_alloc` gave it for `layout`.
+        unsafe { self.phys_dealloc(ptr, layout) };
     }
 
     /// Resizes the block `ptr` without accounting. A heap block stays in
@@ -1716,8 +1802,8 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 return q;
             }
         }
-        // SAFETY: not a heap block, so `inner` allocated it with `layout`.
-        unsafe { self.inner.realloc(ptr, layout, new_size) }
+        // SAFETY: not a heap block, so `phys_alloc` gave it for `layout`.
+        unsafe { self.phys_realloc(ptr, layout, new_size) }
     }
 
     /// `realloc` when the old or the new size is huge: keeps uncounted
@@ -1738,7 +1824,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 // of a counted block reusing the old address cannot match.
                 self.uncounted_slots[slot].store(SLOT_CLAIMED, Relaxed);
                 // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
-                let p = unsafe { self.inner.realloc(ptr, layout, new_size) };
+                let p = unsafe { self.phys_realloc(ptr, layout, new_size) };
                 if p.is_null() {
                     self.uncounted_slots[slot].store(ptr.addr(), Relaxed);
                     return p;
@@ -1892,9 +1978,9 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         // SAFETY: caller upholds `GlobalAlloc::alloc`'s contract.
         let p = unsafe {
             if zeroed {
-                self.inner.alloc_zeroed(layout)
+                self.phys_alloc_zeroed(layout)
             } else {
-                self.inner.alloc(layout)
+                self.phys_alloc(layout)
             }
         };
         self.register_uncounted(slot, p, layout.size());

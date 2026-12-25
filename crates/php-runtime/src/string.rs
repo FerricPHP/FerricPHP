@@ -133,9 +133,29 @@ const F_STATIC: u32 = 1 << 11;
 const F_CONTENT: u32 = F_VALID_UTF8 | F_LOWER;
 /// The size class of a block allocated with room to grow; 0 = exact.
 const CAP_SHIFT: u32 = 24;
+/// The size class of a block above [`MAX_SMALL_SIZE`] that holds whole
+/// pages: [`pages_size`], what `zend_mm` gives the large or huge request
+/// of `zend_string_extend`. A `.=` grows the length in place only while
+/// `len + 32` fits those pages, so the size stays what it was allocated
+/// with. (Classes of
+/// [`class_size`] end at 232, the last one below 2^63.)
+const K_PAGES: u32 = 255;
+/// `ZEND_MM_PAGE_SIZE` (and `REAL_PAGE_SIZE`, which huge blocks round to).
+const PAGE: usize = 4096;
+/// What `zend_string_extend` and `zend_string_realloc` request beyond the
+/// length: `safe_perealloc(s, len, 1, ZEND_MM_ALIGNED_SIZE(_ZSTR_STRUCT_SIZE(0)))`,
+/// so `len + 32` bytes, where `zend_string_alloc` takes
+/// `ZEND_MM_ALIGNED_SIZE(_ZSTR_STRUCT_SIZE(len))` ([`exact_size`]). A
+/// `.=` therefore stays in place while `len + 32` fits the block's bin or
+/// pages, and the capacity a block notes for it is its size less this.
+const EXTEND_OVERHEAD: usize = 32;
+const _: () = assert!(EXTEND_OVERHEAD == (HDR + 1 + 7) & !7);
 
-/// `ZEND_MM_MAX_LARGE_SIZE`: blocks above it are php-src's huge blocks.
-const HUGE_BLOCK: usize = 2 << 20;
+/// The length a `.=` can grow a block of `size` bytes to in place.
+#[inline(always)]
+const fn extend_capacity(size: usize) -> usize {
+    size.saturating_sub(EXTEND_OVERHEAD)
+}
 
 /// From this size on, [`ZStrBuilder::reserve_exact`] gets a page-rounded
 /// block rather than a size class.
@@ -161,6 +181,13 @@ const fn area(len: usize) -> usize {
 #[inline(always)]
 const fn exact_size(len: usize) -> usize {
     HDR + area(len)
+}
+
+/// The size of a [`K_PAGES`] block for `len` bytes: the pages
+/// `zend_string_extend(s, len)` gets.
+#[inline(always)]
+const fn pages_size(len: usize) -> usize {
+    (len + EXTEND_OVERHEAD).next_multiple_of(PAGE)
 }
 
 /// Size class `k` (1..): `(4 + k % 4) << (3 + k / 4)`: 40, 48, 56, 64, 80,
@@ -812,7 +839,7 @@ unsafe fn new_block_bin(len: usize, flags: u32) -> *mut u8 {
         let p = raw_alloc(size);
         wr64(p, 1 | u64::from(flags | (k << CAP_SHIFT)) << 32);
         // No hash yet: the field holds the capacity, for a later `.=`.
-        wr64(p.add(OFF_HASH), (size - HDR - 1) as u64);
+        wr64(p.add(OFF_HASH), extend_capacity(size) as u64);
         wr64(p.add(OFF_LEN), len as u64);
         // The word holding the NUL, then the rest of the bin.
         let mut i = exact - 8;
@@ -836,6 +863,8 @@ unsafe fn block_size(p: *const u8) -> usize {
         let k = flags_of(p) >> CAP_SHIFT;
         if k == 0 {
             exact_size(len_of(p))
+        } else if k == K_PAGES {
+            pages_size(len_of(p))
         } else {
             class_size(k)
         }
@@ -1807,7 +1836,8 @@ impl ZStr {
     // -- mutation -----------------------------------------------------------
 
     /// `$s .= bytes`: appended in place when this is the only holder
-    /// (`zend_string_extend`), with room left for the next append.
+    /// (`zend_string_extend`, which grows the block to what `zend_mm` gives
+    /// the new length: see [`extend_block`]).
     #[inline(always)]
     pub fn append(&mut self, add: &[u8]) {
         self.append_with(add, 0);
@@ -1829,8 +1859,7 @@ impl ZStr {
         self.append_with(add, F_VALID_UTF8);
     }
 
-    /// [`append_str`](Self::append_str) (which keeps room for the next
-    /// append).
+    /// [`append_str`](Self::append_str).
     #[inline(always)]
     pub fn append_str_spare(&mut self, other: &ZStr) {
         self.append_str(other);
@@ -1886,13 +1915,13 @@ impl ZStr {
                 }
                 let new_len = len + n;
                 let mut size = block_size(p);
-                if HDR + new_len + 1 > size {
+                if new_len + EXTEND_OVERHEAD > size {
                     (p, size) = extend_block(p, size, new_len);
                     self.0 = NonNull::new_unchecked(p);
                 }
                 copy_bytes(add.as_ptr(), p.add(HDR + len), n);
                 wr64(p.add(OFF_LEN), new_len as u64);
-                wr64(p.add(OFF_HASH), (size - HDR - 1) as u64);
+                wr64(p.add(OFF_HASH), extend_capacity(size) as u64);
                 wr32(p.add(OFF_FLAGS), flags_of(p) & (!F_CONTENT | keep));
                 return;
             }
@@ -2055,7 +2084,7 @@ impl ZStr {
             let k = if size == exact { 0 } else { class_for(size) };
             wr64(p, 1 | u64::from(k << CAP_SHIFT) << 32);
             // No hash yet: the field holds the capacity, for a later `.=`.
-            wr64(p.add(OFF_HASH), (size - HDR - 1) as u64);
+            wr64(p.add(OFF_HASH), extend_capacity(size) as u64);
             wr64(p.add(OFF_LEN), len as u64);
             ZStr::from_block(p)
         }
@@ -2092,9 +2121,6 @@ impl ZStr {
     #[inline(never)]
     fn pad_and_push(&mut self, pad: usize, c: u8) {
         const SPACES: [u8; 256] = [b' '; 256];
-        // From this much padding on, a huge block gets the size it needs
-        // (as in C) instead of a class with room to append.
-        const EXACT_PAD: usize = 4096;
         let len = self.len();
         if pad >= MAX_LEN - len {
             too_long();
@@ -2105,32 +2131,15 @@ impl ZStr {
         unsafe {
             let mut p = self.0.as_ptr();
             if self.is_counted() && rd32(p) == 1 {
-                let size = block_size(p);
-                let need = HDR + new_len + 1;
-                let mut room = 0;
-                if need > HUGE_BLOCK && need > size && pad >= EXACT_PAD {
-                    // An exact block: class 0, its size told by its length,
-                    // so no capacity is noted. The word holding the NUL is
-                    // zeroed as `new_block` does.
-                    let new_size = exact_size(new_len);
-                    p = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), new_size);
-                    if p.is_null() {
-                        out_of_memory();
-                    }
-                    ptr::write_bytes(p.add(HDR + new_len), 0, new_size - HDR - new_len);
-                    wr32(p.add(OFF_FLAGS), flags_of(p) & ((1 << CAP_SHIFT) - 1));
+                let mut size = block_size(p);
+                if new_len + EXTEND_OVERHEAD > size {
+                    (p, size) = extend_block(p, size, new_len);
                     self.0 = NonNull::new_unchecked(p);
-                } else {
-                    if need > size {
-                        p = grow_block(p, size, new_len);
-                        self.0 = NonNull::new_unchecked(p);
-                    }
-                    room = block_size(p) - HDR - 1;
                 }
                 ptr::write_bytes(p.add(HDR + len), b' ', pad);
                 *p.add(HDR + new_len - 1) = c;
                 wr64(p.add(OFF_LEN), new_len as u64);
-                wr64(p.add(OFF_HASH), room as u64);
+                wr64(p.add(OFF_HASH), extend_capacity(size) as u64);
                 wr32(p.add(OFF_FLAGS), flags_of(p) & !F_CONTENT);
                 return;
             }
@@ -2210,13 +2219,12 @@ impl ZStr {
                 let new_len = len + n;
                 let mut size = block_size(p);
                 let mut from = add.as_ptr();
-                if HDR + new_len + 1 > size {
+                if new_len + EXTEND_OVERHEAD > size {
                     // `$s .= $s` appends this very block, which moves: its
                     // bytes are read where they are then (`concat_function`,
                     // "the realloc is done").
                     let own = from == p.add(HDR).cast_const();
-                    p = grow_block(p, size, new_len);
-                    size = block_size(p);
+                    (p, size) = extend_block(p, size, new_len);
                     self.0 = NonNull::new_unchecked(p);
                     if own {
                         from = p.add(HDR);
@@ -2224,7 +2232,7 @@ impl ZStr {
                 }
                 copy_bytes(from, p.add(HDR + len), n);
                 wr64(p.add(OFF_LEN), new_len as u64);
-                wr64(p.add(OFF_HASH), (size - HDR - 1) as u64);
+                wr64(p.add(OFF_HASH), extend_capacity(size) as u64);
                 wr32(p.add(OFF_FLAGS), flags_of(p) & (!F_CONTENT | keep));
                 return;
             }
@@ -2232,6 +2240,101 @@ impl ZStr {
         let valid = self.content_flags() & keep & F_VALID_UTF8 != 0;
         let s = ZStr::concat_utf8(self.as_bytes(), add, valid);
         *self = s;
+    }
+
+    /// The length this string can be resized to where it is: while
+    /// `len + 32` fits its block, `zend_string_realloc` and
+    /// `zend_string_extend` keep it. Its block's size less 32 when this
+    /// handle alone holds a block, else 0.
+    #[must_use]
+    pub fn realloc_room(&self) -> usize {
+        // SAFETY: a counted block's header is readable.
+        unsafe {
+            let p = self.0.as_ptr();
+            if self.is_counted() && rd32(p) == 1 {
+                extend_capacity(block_size(p))
+            } else {
+                0
+            }
+        }
+    }
+
+    /// `zend_string_realloc(s, len)`, which is `zend_string_extend` or
+    /// `zend_string_truncate` by the direction: the string resized to
+    /// `len` bytes, those past the old length zero, the cached hash
+    /// forgotten. A block this handle alone holds becomes the block
+    /// `zend_mm_realloc_heap` leaves for a request of `len + 32` bytes:
+    /// the same one while that is in its bin or pages, else that bin or
+    /// those pages. Any other string is copied into a new one
+    /// (`zend_string_alloc`).
+    pub fn realloc(&mut self, len: usize) {
+        if len > MAX_LEN {
+            too_long();
+        }
+        if !self.try_realloc(len) {
+            out_of_memory();
+        }
+    }
+
+    /// [`realloc`](Self::realloc), failing with the string as it was where
+    /// a growth cannot allocate (`zend_string_frealloc(..., /* fallible */
+    /// true)`): a length past `ZSTR_MAX_LEN`, or a block the allocator
+    /// refuses. (A truncation that cannot move its block aborts, as
+    /// [`realloc`](Self::realloc) does.) A result of up to [`INLINE_MAX`]
+    /// bytes is held in the handle, as every such string is.
+    #[must_use]
+    pub fn try_realloc(&mut self, len: usize) -> bool {
+        if len > MAX_LEN {
+            return false;
+        }
+        if INLINE_SHORT && len <= INLINE_MAX {
+            let b = self.as_bytes();
+            let s = ZStr::fill_exact(len, false, |w| w.push(&b[..len.min(b.len())]));
+            *self = s;
+            return true;
+        }
+        // SAFETY: a counted block with refcount 1 is ours alone, and every
+        // byte from its length to its end is zero. The bytes a truncation
+        // drops are zeroed first, so a resized block keeps that, and its
+        // length and capacity are stored before anyone reads them.
+        unsafe {
+            let mut p = self.0.as_ptr();
+            if self.is_counted() && rd32(p) == 1 {
+                let old = len_of(p);
+                let mut size = block_size(p);
+                if len > old {
+                    if len + EXTEND_OVERHEAD > size {
+                        let Some(grown) = try_resize_block(p, size, len) else {
+                            return false;
+                        };
+                        (p, size) = grown;
+                    }
+                } else if len < old {
+                    ptr::write_bytes(p.add(HDR + len), 0, old - len);
+                    let k = flags_of(p) >> CAP_SHIFT;
+                    // A class or the pages of `len` stay valid where the
+                    // charge is the same; a block of the exact size is
+                    // resized, as its size follows its length.
+                    let keep = match k {
+                        0 => false,
+                        K_PAGES => pages_size(len) == size,
+                        _ => zend_charge(extend_target(len).0) == size,
+                    };
+                    if !keep {
+                        (p, size) = resize_block(p, size, len);
+                    }
+                }
+                self.0 = NonNull::new_unchecked(p);
+                wr64(p.add(OFF_LEN), len as u64);
+                wr64(p.add(OFF_HASH), extend_capacity(size) as u64);
+                wr32(p.add(OFF_FLAGS), flags_of(p) & !F_CONTENT);
+                return true;
+            }
+        }
+        let b = self.as_bytes();
+        let s = ZStr::fill_exact(len, false, |w| w.push(&b[..len.min(b.len())]));
+        *self = s;
+        true
     }
 
     /// The bytes, writable: this handle becomes the only holder
@@ -2485,70 +2588,70 @@ unsafe fn add_flags(p: *mut u8, f: u32) {
     }
 }
 
-/// Moves a block to a size class with room for `new_len` bytes and half as
-/// much again as it had, the new tail zeroed.
-#[inline(never)]
-unsafe fn grow_block(p: *mut u8, size: usize, new_len: usize) -> *mut u8 {
-    if new_len > MAX_LEN {
-        too_long();
-    }
-    let need = HDR + new_len + 1;
-    // Past php-src's huge-block threshold (`ZEND_MM_MAX_LARGE_SIZE`, 2 MiB)
-    // `zend_string_extend()` gets a page-rounded block of the exact size
-    // (grown in place by `zend_mm_realloc_huge`), which `memory_get_usage()`
-    // and `memory_limit` count: the class that fits, without the room for
-    // further appends that a smaller string gets. The classes are
-    // geometric (four per doubling), so repeated appends still grow the
-    // block by about a fifth at a time.
-    let k = if need > HUGE_BLOCK {
-        class_for(need)
-    } else {
-        class_for(need.max(size + size / 2))
-    };
-    let new_size = class_size(k);
-    // SAFETY: `p` was allocated with `size`; the new block is `new_size`.
-    unsafe {
-        let q = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), new_size);
-        if q.is_null() {
-            out_of_memory();
-        }
-        ptr::write_bytes(q.add(size), 0, new_size - size);
-        wr32(
-            q.add(OFF_FLAGS),
-            (flags_of(q) & ((1 << CAP_SHIFT) - 1)) | (k << CAP_SHIFT),
-        );
-        q
-    }
-}
-
-/// `zend_string_extend`: moves a block of `size` bytes to the size a new
-/// string of `new_len` bytes gets ([`new_block_bin`]: its allocator bin up
-/// to [`MAX_SMALL_SIZE`], the exact size above it), which is larger; the
-/// new tail is zeroed. Returns the block and its size, which
+/// `zend_string_extend` / `zend_string_realloc`: moves a block of `size`
+/// bytes to the block `zend_mm` gives their request for `new_len` bytes
+/// (`new_len + 32`, [`EXTEND_OVERHEAD`]), which is larger: its bin up to
+/// [`MAX_SMALL_SIZE`] (the size class), whole pages above ([`K_PAGES`]).
+/// Nothing more is reserved: like `zend_mm_realloc_heap`, the next `.=`
+/// stays in place while it fits that bin or those pages, and moves on
+/// otherwise.
+/// The new tail is zeroed. Returns the block and its size, which
 /// [`block_size`] gives only once the new length is stored.
 #[inline(never)]
 unsafe fn extend_block(p: *mut u8, size: usize, new_len: usize) -> (*mut u8, usize) {
-    let exact = exact_size(new_len);
-    let (new_size, k) = if exact <= 32 || exact > MAX_SMALL_SIZE {
-        (exact, 0)
-    } else {
-        let k = class_for(exact);
+    if new_len > MAX_LEN {
+        too_long();
+    }
+    debug_assert!(new_len + EXTEND_OVERHEAD > size);
+    // SAFETY: forwarded; the request does not fit, so the block grows.
+    unsafe { resize_block(p, size, new_len) }
+}
+
+/// The block `zend_mm` gives a request of `len + 32` (> 32) bytes, and the
+/// size class that records it: the bin that holds them (class 0 when that
+/// is the size of a new string of `len` bytes), or their pages.
+#[inline]
+fn extend_target(len: usize) -> (usize, u32) {
+    let want = len + EXTEND_OVERHEAD;
+    if want <= MAX_SMALL_SIZE {
+        let k = class_for(want);
         let bin = class_size(k);
-        (bin, if bin == exact { 0 } else { k })
-    };
-    debug_assert!(new_size > size);
+        (bin, if bin == exact_size(len) { 0 } else { k })
+    } else {
+        (pages_size(len), K_PAGES)
+    }
+}
+
+/// [`extend_block`] in either direction: the block of `size` bytes moved
+/// to [`extend_target`]`(new_len)`, the bytes past `size` zeroed (those
+/// before it from `new_len` on are the caller's to have zeroed). Returns
+/// the block and its size, which [`block_size`] gives once `new_len` is
+/// stored.
+#[inline(never)]
+unsafe fn resize_block(p: *mut u8, size: usize, new_len: usize) -> (*mut u8, usize) {
+    // SAFETY: forwarded.
+    unsafe { try_resize_block(p, size, new_len) }.unwrap_or_else(|| out_of_memory())
+}
+
+/// [`resize_block`], or `None` with the block untouched when the allocator
+/// refuses the new one.
+#[inline(never)]
+unsafe fn try_resize_block(p: *mut u8, size: usize, new_len: usize) -> Option<(*mut u8, usize)> {
+    let (new_size, k) = extend_target(new_len);
     // SAFETY: `p` was allocated with `size`; the new block is `new_size`.
     unsafe {
         let q = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), new_size);
         if q.is_null() {
-            out_of_memory();
+            return None;
         }
-        ptr::write_bytes(q.add(size), 0, new_size - size);
+        if new_size > size {
+            ptr::write_bytes(q.add(size), 0, new_size - size);
+        }
         wr32(
             q.add(OFF_FLAGS),
             (flags_of(q) & ((1 << CAP_SHIFT) - 1)) | (k << CAP_SHIFT),
         );
-        (q, new_size)
+        Some((q, new_size))
     }
 }
 
@@ -4330,7 +4433,7 @@ impl ZStrBuilder {
             let k = if size == exact { 0 } else { class_for(size) };
             wr64(p, 1 | u64::from(k << CAP_SHIFT) << 32);
             // No hash yet: the field holds the capacity, for a later `.=`.
-            wr64(p.add(OFF_HASH), (size - HDR - 1) as u64);
+            wr64(p.add(OFF_HASH), extend_capacity(size) as u64);
             wr64(p.add(OFF_LEN), len as u64);
             ZStr::from_block(p)
         }
@@ -4466,7 +4569,7 @@ mod tests {
             if s.is_counted() {
                 // No hash, a hash, or the capacity.
                 assert!(
-                    h <= 0 || h as usize == end - HDR - 1,
+                    h <= 0 || h as usize == extend_capacity(end),
                     "hash field {h} of a block of {end}"
                 );
             } else {
@@ -4959,8 +5062,9 @@ mod tests {
                     // SAFETY: a counted block.
                     let size = unsafe { block_size(p) };
                     assert_eq!(size, bin_of(want.len()), "{la} + {lb}");
-                    // A `.=` that fits the bin appends in place.
-                    let room = size - HDR - 1 - want.len();
+                    // A `.=` that keeps `len + 32` within the bin appends
+                    // in place (`zend_string_extend`'s request).
+                    let room = extend_capacity(size).saturating_sub(want.len());
                     let mut t = s;
                     t.append(&vec![b'q'; room]);
                     check(&t);
@@ -5308,9 +5412,11 @@ mod tests {
     }
 
     /// `ZEND_CONCAT` onto a temporary (`zend_string_extend`): the string
-    /// [`ZStr::concat_str`] makes, in a block charged the same.
+    /// [`ZStr::concat_str`] makes, in the block `zend_mm_realloc_heap` leaves
+    /// for a request of `len + 32` bytes: the old one while that fits it,
+    /// else the bin or pages of the request.
     #[test]
-    fn extend_exact_gives_what_a_new_concat_gives() {
+    fn extend_exact_gives_what_zend_string_extend_gives() {
         let mut r = Rng(7);
         for la in [8usize, 9, 15, 16, 17, 40, 100, 3000, 3100, 5000, 70_000] {
             for lb in [0usize, 1, 7, 8, 100, 3072, 9000] {
@@ -5318,15 +5424,17 @@ mod tests {
                 let (za, zb) = (ZStr::new(&a), ZStr::new(&b));
                 let want = ZStr::concat_str(&za, &zb);
                 let mut s = ZStr::new(&a);
+                // SAFETY: a counted string's block (`la` >= 8).
+                let old = unsafe { block_size(s.0.as_ptr()) };
                 s.extend_exact(&zb);
                 check(&s);
                 assert_eq!(s, want, "{la}+{lb}");
                 assert_eq!(s.hash_value(), want.hash_value());
-                if lb > 0 && s.is_counted() && want.is_counted() {
-                    // SAFETY: the blocks of two counted strings.
-                    let (got, new) =
-                        unsafe { (block_size(s.0.as_ptr()), block_size(want.0.as_ptr())) };
-                    assert_eq!(charged(got), charged(new), "{la}+{lb}");
+                if lb > 0 {
+                    // SAFETY: a counted string's block.
+                    let got = unsafe { block_size(s.0.as_ptr()) };
+                    let expected = charged(old).max(charged(la + lb + EXTEND_OVERHEAD));
+                    assert_eq!(charged(got), expected, "{la}+{lb}");
                 }
                 // And it can be appended to and extended again.
                 s.append(b"!");
@@ -5358,16 +5466,73 @@ mod tests {
         assert_eq!(w, "abcdefghij");
     }
 
-    /// A huge block gets the exact size (`zend_mm_realloc_huge` keeps the
-    /// block while its page count does not change).
+    /// `zend_string_realloc`: a block the handle alone holds takes what
+    /// `zend_mm_realloc_heap` leaves for `len + 32` bytes, both ways; the
+    /// bytes past the old length are zero; a shared or literal string is
+    /// copied into a new one (`zend_string_alloc`).
     #[test]
-    fn extend_exact_of_a_huge_string_takes_no_spare() {
+    fn realloc_resizes_as_zend_string_realloc() {
+        let size_of = |s: &ZStr| {
+            assert!(s.is_counted());
+            // SAFETY: a counted string's block.
+            charged(unsafe { block_size(s.0.as_ptr()) })
+        };
+        // (from, to, C's block): a bin kept, a bin step either way, a page
+        // block, back to a bin, and 15 -> 14 bytes, which moves from bin
+        // 40 to bin 48 as its request is 46 bytes.
+        for (from, to, want) in [
+            (100usize, 96, 128),
+            (100, 97, 160),
+            (100, 60, 96),
+            (100, 5000, 8192),
+            (5000, 4064, 4096),
+            (5000, 100, 160),
+            (15, 14, 48),
+            (3 << 20, (3 << 20) + 100, (3 << 20) + 4096),
+            ((3 << 20) + 100, 100_000, 102_400),
+        ] {
+            let mut s = ZStr::from(&vec![b'a'; from][..]);
+            s.realloc(to);
+            check(&s);
+            assert_eq!(s.len(), to, "{from} -> {to}");
+            assert_eq!(size_of(&s), want, "{from} -> {to}");
+            let keep = from.min(to);
+            assert!(s.as_bytes()[..keep].iter().all(|&c| c == b'a'));
+            assert!(s.as_bytes()[keep..].iter().all(|&c| c == 0));
+            // `realloc_room` is what the block holds in place.
+            assert_eq!(s.realloc_room(), want - EXTEND_OVERHEAD, "{from} -> {to}");
+        }
+        let base = ZStr::from(&b"a string held twice, long enough"[..]);
+        let mut other = base.clone();
+        assert_eq!(other.realloc_room(), 0);
+        other.realloc(40);
+        assert_eq!(base, "a string held twice, long enough");
+        assert_eq!(&other.as_bytes()[..32], base.as_bytes());
+        assert_eq!(&other.as_bytes()[32..], &[0u8; 8]);
+        let mut e = ZStr::empty();
+        e.realloc(10);
+        assert_eq!(e.as_bytes(), &[0u8; 10]);
+        assert!(!e.try_realloc(MAX_LEN + 1));
+        assert_eq!(e.len(), 10);
+        // Down to a length the handle holds: in the handle, as any string
+        // that short.
+        let mut t = ZStr::from(&b"truncated to five"[..]);
+        t.realloc(5);
+        check(&t);
+        assert_eq!(t, "trunc");
+        assert_eq!(t.is_inline(), INLINE_SHORT);
+    }
+
+    /// A huge block keeps its pages while `len + 32` fits them
+    /// (`zend_mm_realloc_huge` with an unchanged page count).
+    #[test]
+    fn extend_exact_of_a_huge_string_keeps_its_pages() {
         let mut s = ZStr::from(&vec![b'a'; 3 << 20][..]);
         s.extend_exact(&ZStr::from("b"));
         check(&s);
         // SAFETY: a counted string's block.
         let size = unsafe { block_size(s.0.as_ptr()) };
-        assert_eq!(size, exact_size((3 << 20) + 1));
+        assert_eq!(size, (3 << 20) + PAGE);
         assert_eq!(s.len(), (3 << 20) + 1);
         assert_eq!(s.as_bytes()[3 << 20], b'b');
     }

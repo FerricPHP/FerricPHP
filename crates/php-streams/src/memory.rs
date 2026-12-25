@@ -11,14 +11,21 @@ use crate::stream::{
 };
 use crate::value::{Key, Value};
 use crate::wrapper::{OpenError, Wrapper};
+use php_runtime::ZStr;
 
 /// `PHP_STREAM_MAX_MEM`: default `php://temp` memory limit (2 MiB).
 pub const MAX_MEM: usize = 2 * 1024 * 1024;
 
-/// `php_stream_memory_ops`.
+/// What `zend_string_frealloc(s, len)` asks `zend_mm` for beyond `len`:
+/// `ZEND_MM_ALIGNED_SIZE(_ZSTR_STRUCT_SIZE(0))`.
+const REALLOC_OVERHEAD: usize = 32;
+
+/// `php_stream_memory_ops`. The data is a string, as `ms->data` is, and
+/// grows and shrinks as `zend_string_frealloc` and `zend_string_ftruncate`
+/// resize it.
 #[derive(Debug)]
 pub struct MemoryOps {
-    data: Vec<u8>,
+    data: ZStr,
     fpos: usize,
     mode: TempMode,
 }
@@ -26,7 +33,21 @@ pub struct MemoryOps {
 impl MemoryOps {
     /// The buffer (`php_stream_memory_get_buffer`).
     pub fn buffer(&self) -> &[u8] {
-        &self.data
+        self.data.as_bytes()
+    }
+
+    /// `zend_string_frealloc(ms->data, len, 0, /* fallible */ true)`: the
+    /// data resized to `len` bytes, the new ones zero; `false`, with nothing
+    /// allocated, when a block that must move does not fit `memory_limit`
+    /// (the violation stays recorded for the VM).
+    fn resize(&mut self, len: usize) -> bool {
+        if len > self.data.len()
+            && len > self.data.realloc_room()
+            && php_memlimit::try_reserve(len.saturating_add(REALLOC_OVERHEAD)).is_err()
+        {
+            return false;
+        }
+        self.data.try_realloc(len)
     }
 }
 
@@ -34,7 +55,7 @@ impl MemoryOps {
 pub fn memory_create(mode: TempMode) -> Stream {
     let mut s = Stream::new(
         Box::new(MemoryOps {
-            data: Vec::new(),
+            data: ZStr::empty(),
             fpos: 0,
             mode,
         }),
@@ -48,7 +69,7 @@ pub fn memory_create(mode: TempMode) -> Stream {
 pub fn memory_open(mode: TempMode, data: Vec<u8>) -> Stream {
     let mut s = memory_create(mode);
     if let Some(m) = s.ops_as_mut::<MemoryOps>() {
-        m.data = data;
+        m.data = ZStr::from(data);
     }
     s
 }
@@ -64,7 +85,7 @@ impl StreamOps for MemoryOps {
             return Ok(0);
         }
         let n = buf.len().min(self.data.len() - self.fpos);
-        buf[..n].copy_from_slice(&self.data[self.fpos..self.fpos + n]);
+        buf[..n].copy_from_slice(&self.data.as_bytes()[self.fpos..self.fpos + n]);
         self.fpos += n;
         Ok(n)
     }
@@ -84,14 +105,17 @@ impl StreamOps for MemoryOps {
             return Err(OpFailed);
         };
         if end > self.data.len() {
-            let grow = end - self.data.len();
-            if !crate::util::reserve_more(&mut self.data, grow) {
+            // Bytes a seek past the end skipped are zero, as `memset` makes
+            // them.
+            if !self.resize(end) {
                 // memory_limit: php://memory cannot grow.
                 return Err(OpFailed);
             }
-            self.data.resize(end, 0);
         }
-        self.data[self.fpos..end].copy_from_slice(buf);
+        // `zend_string_separate` where the data stays (a no-op for a block
+        // the stream alone holds), then the `memcpy`.
+        let data = self.data.make_mut();
+        data[self.fpos..end].copy_from_slice(buf);
         self.fpos = end;
         Ok(buf.len())
     }
@@ -160,22 +184,17 @@ impl StreamOps for MemoryOps {
                     return OPT_ERR;
                 };
                 if size <= self.data.len() {
-                    self.data.truncate(size);
+                    // `zend_string_ftruncate`.
+                    self.data.realloc(size);
                     if size < self.fpos {
                         self.fpos = size;
                     }
-                } else {
+                } else if !self.resize(size) {
                     // `zend_string_frealloc(..., /* fallible */ true)`: a
                     // size beyond `memory_limit` fails the truncate and
                     // leaves the "Allowed memory size" violation recorded
                     // for the VM, instead of attempting the allocation.
-                    let bytes = size.saturating_add(24 + 1).saturating_add(7) & !7;
-                    if php_memlimit::try_reserve(bytes).is_err()
-                        || self.data.try_reserve_exact(size - self.data.len()).is_err()
-                    {
-                        return OPT_ERR;
-                    }
-                    self.data.resize(size, 0);
+                    return OPT_ERR;
                 }
                 OPT_OK
             }
@@ -216,14 +235,15 @@ impl TempOps {
             return false;
         };
         let pos = inner.tell();
+        // `php_stream_memory_get_buffer`: the string itself, not a copy.
         let data = inner
             .ops_as::<MemoryOps>()
-            .map(|m| m.buffer().to_vec())
+            .map(|m| m.data.clone())
             .unwrap_or_default();
         let Some(mut file) = crate::plain::temporary_stream(self.tmpdir.as_deref(), b"php") else {
             return false;
         };
-        let _ = file.write(&data);
+        let _ = file.write(data.as_bytes());
         file.seek(pos, SEEK_SET);
         self.inner = Some(Box::new(file));
         true

@@ -1,4 +1,4 @@
-// Consolidated memlimit integration test suite (all 15 php_memlimit allocator tests in 1 binary).
+// Consolidated memlimit integration test suite (all 19 php_memlimit allocator tests in 1 binary).
 #![allow(
     dead_code,
     unused_imports,
@@ -18,6 +18,11 @@ pub(crate) fn lock() -> std::sync::MutexGuard<'static, ()> {
 #[path = "../../php-ext-pcre/tests"]
 mod php_ext_pcre_tests {
     mod memory;
+}
+
+#[path = "../../php-ext-streams/tests"]
+mod php_ext_streams_tests {
+    mod memory_stream_usage;
 }
 
 #[path = "../../php-memlimit/tests"]
@@ -44,4 +49,5 @@ mod php_vm_tests {
     mod oom_line;
     mod oom_output;
     mod serialize_memory;
+    mod string_append_memory;
 }
