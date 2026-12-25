@@ -356,15 +356,14 @@ impl Source {
         };
         let input = NonNull::new(input).ok_or(LoadError::Unable)?;
         // The base URI is the current directory (with a trailing slash).
-        let uri = php_support::vcwd::current_dir().ok().and_then(|d| {
+        let uri = php_support::vcwd::current_dir().ok().map(|d| {
             use std::os::unix::ffi::OsStrExt;
             let mut dir = d.as_os_str().as_bytes().to_vec();
             if dir.last() != Some(&b'/') {
                 dir.push(b'/');
             }
-            let c = c_string(&dir);
-            // SAFETY: c is a valid C string; the result is a fresh copy.
-            unsafe { take_xml_string(fx::xmlCanonicPath(c.as_ptr().cast())) }
+            // `xmlCanonicPath`, which returns NULL only for a NULL path.
+            php_libxml::port::uri::canonic_path(&dir)
         });
         let uri_c = uri.as_deref().map(c_string);
         let uri_p = uri_c.as_ref().map_or(std::ptr::null(), |u| u.as_ptr());

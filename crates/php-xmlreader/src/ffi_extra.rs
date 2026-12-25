@@ -68,7 +68,6 @@ unsafe extern "C" {
         size: c_int,
         enc: c_int,
     ) -> *mut xmlParserInputBuffer;
-    pub fn xmlCanonicPath(path: *const xmlChar) -> *mut xmlChar;
 
     // Cursor movement.
     pub fn xmlTextReaderRead(reader: *mut xmlTextReader) -> c_int;
