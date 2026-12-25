@@ -83,6 +83,35 @@ liblzma has no row: only libxml2 and libxslt load it.
 
 ## C. Conformance and features
 
+- [ ] **php-cli's `suite` test, found 26 Dec 04:40 by the coordinator:** it did not compile
+  (fixed in 64aa16939); now it builds, segfaults in its XML tests, and 32 tests fail that
+  passed in 23-DEC-2026.full-test-run.log (29 in the full run before the crash, and xsl's 3
+  in a run filtered to them). No §F integration since then ran the suite.
+  - Segfault: in the php_xsl/php_dom/php_simplexml/php_xmlreader/php_libxml tests, in
+    process, so about 230 tests after it never run (row 12, libxml-rs; also check whether PHP
+    code can reach it).
+  - XML, 20: php_xsl_tests 3 (profiling_writes_a_report, bug71540_unknown_xpath_function,
+    whose runtime error names the directory, not the .xsl file; read_file_security_pref_blocks_document),
+    php_simplexml_tests 7 (t001_load_file, bug24392_items, simplexml_import_old_dom,
+    simplexml_load_file_book, t000_isset_bool_count_dump, t001_mb_filename,
+    sxe::add_attribute_basic), php_xmlreader_tests 7 (bug73053_schema_with_huge,
+    open_error_missing_file, static_constructors, t002_open_file, t003_attributes,
+    t007_relaxng, t008_dtd_validation), php_libxml_tests 3 (disable_entity_loader: the
+    external entity does not load; entity_loading_disabled_by_default;
+    resolver_returning_a_path). Most load files through the harnesses' stream hooks (row 12).
+  - SQLite on Turso (since 853d87884, 25 Dec), 7 + 1: the authorizer callback never sees READ,
+    DELETE or DROP_TABLE (pdo::authorizer, sqlite3_40_setauthorizer); EXPLAIN modes are
+    refused (statement_attributes_and_explain, explain_modes); openBlob errors read
+    "Internal error: no such table: nope" where C reads "no such table: main.nope" and
+    "no such column: \"nope\"" (blob_and_load_extension, sqlite3_30_blobopen_and_streams);
+    a statement's SQL loses its trailing space (bug33841_row_count_and_bind_param); a Latin-1
+    literal comes back as 3 bytes, not 1 (php_pdo_tests bug_36798_latin1_literal).
+  - libgd port (row 11): BMP output differs from the oracle's bytes
+    (jpeg_wbmp_bmp_xbm_webp_match_oracle), and gd_formats_are_disabled_in_the_system_libgd.
+  - libmagic port (row 10): fileinfo oracle known_divergences_are_stable, "ASCII text" where
+    the test holds "PHP core test, ASCII text" for precedural_finfo_in_method.phpt.
+  - php_cli_tests argument_messages::names_of_any_bytes_in_function_messages: one message of
+    a function given a non-UTF-8 name differs (from item 4 on).
 - [ ] **Found 26 Dec 00:33 by the stream-allocation agent, outside its crates:**
   - `-d zend_test.zend_mm_custom_handlers.enabled=1` given at startup: our zend_test observer
     prints almost no "Freed" lines (1 in 719); enabled by `ini_set()` it prints them, and C
