@@ -203,9 +203,6 @@ liblzma has no row: only libxml2 and libxslt load it.
   huge one is checked whole, as C does (2101248 under 4M). No rule that ignores the
   layout gives C's figures at every limit; about 2 h to model C's chunk placement well
   enough to decide.
-- [ ] An object of another class as intl's `$timezone`
-  (`IntlDateFormatter::create('en', 0, 0, new stdClass)`): C throws `Error: Object of class
-  stdClass could not be converted to string`, ours a `TypeError` with the argument's prefix.
 - [ ] **Reflection of internal functions against C** (27 Nov;
   `crates/php-cli/tests/differential/refldiff.py` dumps every parameter of every internal
   function and method under both and compares). Of 5,594 parameters both know, 154 differ
