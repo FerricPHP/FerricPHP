@@ -294,6 +294,20 @@ pub(crate) fn safe_point_due() -> bool {
     }
 }
 
+/// Where [`safe_point_due`]'s flag is, for generated code: the address of
+/// this thread's flag (under ZTS every thread has its own) and whether it
+/// is a thread-local.
+pub(crate) fn due_flag() -> (usize, bool) {
+    #[cfg(not(feature = "zts"))]
+    {
+        (std::ptr::from_ref(&SAFE_POINT.due) as usize, false)
+    }
+    #[cfg(feature = "zts")]
+    {
+        (DUE.with(|d| std::ptr::from_ref(d) as usize), true)
+    }
+}
+
 /// Asks for a safe point after the current instruction: called by whoever
 /// queues work for it (a destructor, a due collection), after setting its
 /// own source. Async-signal-safe.

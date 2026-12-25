@@ -18,6 +18,8 @@ pub(crate) struct Handlers {
     pub(crate) leave_resume: usize,
     /// `LeaveAfterCvs`: the leave with every compiled variable released.
     pub(crate) leave_after: usize,
+    /// `zend_interrupt_helper`: the safe point before the op in r14.
+    pub(crate) interrupt: usize,
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -34,6 +36,7 @@ mod imp {
     const RAX: u8 = 0;
     const RCX: u8 = 1;
     const RDX: u8 = 2;
+    const RSI: u8 = 6;
     /// `vm`.
     const R12: u8 = 12;
     /// The frame.
@@ -120,6 +123,25 @@ mod imp {
             self.fix.push((self.c.len(), l));
             self.raw(&[0; 4]);
         }
+        /// A register-to-register form `opc /r` (`reg` the source of a store form).
+        fn rr(&mut self, w: bool, opc: u8, reg: u8, rm: u8) {
+            let rex = 0x40 | u8::from(w) << 3 | (reg >> 3) << 2 | (rm >> 3);
+            if rex != 0x40 {
+                self.c.push(rex);
+            }
+            self.raw(&[opc, 0xC0 | (reg & 7) << 3 | (rm & 7)]);
+        }
+        fn shl(&mut self, reg: u8, n: u8) {
+            self.raw(&[0x48 | (reg >> 3), 0xC1, 0xE0 | (reg & 7), n]);
+        }
+        fn cmp_mem8(&mut self, base: u8, disp: i32, imm: u8) {
+            self.mem(false, &[0x80], 7, base, disp);
+            self.raw(&[imm]);
+        }
+        fn zero_mem32(&mut self, base: u8, disp: i32) {
+            self.mem(false, &[0xC7], 0, base, disp);
+            self.raw(&0u32.to_le_bytes());
+        }
         fn jmp(&mut self, l: usize) {
             self.raw(&[0xE9]);
             self.fix.push((self.c.len(), l));
@@ -193,6 +215,53 @@ mod imp {
         used: usize,
         /// Templates by (opcode, operand kind, baked operands, fallback).
         made: HashMap<(u8, u8, [u32; 3], usize), usize>,
+        /// The safe-point flag, when generated code can test it.
+        due: Option<Due>,
+    }
+
+    /// Where the safe-point flag is.
+    #[derive(Clone, Copy)]
+    enum Due {
+        /// At an address.
+        Abs(usize),
+        /// At an offset from the thread pointer (`fs`).
+        Tls(i32),
+    }
+
+    fn thread_pointer() -> usize {
+        let tp: usize;
+        // SAFETY: on x86-64 Linux `fs:0` holds the thread pointer.
+        unsafe {
+            std::arch::asm!("mov {}, fs:0", out(reg) tp, options(nostack, readonly, preserves_flags));
+        }
+        tp
+    }
+
+    /// The flag's place, if it is the same for every thread: an address,
+    /// or a thread-local at one offset from the thread pointer here and on
+    /// a second thread (static TLS).
+    fn due() -> Option<Due> {
+        let (at, tls) = crate::interrupt::due_flag();
+        if !tls {
+            return Some(Due::Abs(at));
+        }
+        let off = || {
+            let (at, _) = crate::interrupt::due_flag();
+            i32::try_from(at as i64 - thread_pointer() as i64).ok()
+        };
+        let here = off()?;
+        let there = std::thread::spawn(off).join().ok()??;
+        (here == there).then_some(Due::Tls(here))
+    }
+
+    /// Whether a boxed slice's first word is its data pointer (what
+    /// generated code reads of `OpArray::cache`).
+    fn boxed_slice_starts_with_ptr() -> bool {
+        let b: Box<[std::cell::Cell<u64>]> = vec![std::cell::Cell::new(0); 3].into_boxed_slice();
+        let p = b.as_ptr() as usize;
+        // SAFETY: a boxed slice is two words.
+        let words: [usize; 2] = unsafe { std::mem::transmute_copy(&b) };
+        words[0] == p
     }
     // SAFETY: the mapping is only written under the mutex.
     unsafe impl Send for Area {}
@@ -224,6 +293,11 @@ mod imp {
                 len,
                 used: 0,
                 made: HashMap::new(),
+                due: if boxed_slice_starts_with_ptr() {
+                    due()
+                } else {
+                    None
+                },
             }))
         })
         .as_ref()
@@ -493,6 +567,122 @@ mod imp {
         a.finish()
     }
 
+    /// `ZEND_DO_FCALL`, `ZEND_DO_FCALL_BY_NAME` and `ZEND_DO_UCALL` of a
+    /// user function with no more arguments than parameters, neither
+    /// deprecated nor `#[\\NoDiscard]`, its run-time cache of this request:
+    /// the frame entered as the handlers' common path enters it
+    /// (`i_init_func_execute_data`), the result in slot `result` or not
+    /// wanted; else `slow`.
+    fn call_code(result: Option<u32>, slow: usize, h: &Handlers, due: Due) -> Option<Vec<u8>> {
+        use crate::zend_execute::OpArray;
+        const EX_CALL: i32 = offset_of!(ExecuteData, call) as i32;
+        const EX_PREV: i32 = offset_of!(ExecuteData, prev_execute_data) as i32;
+        let mut a = Asm::default();
+        let (l_slow, l_hints, l_done, l_loop, l_int) =
+            (a.label(), a.label(), a.label(), a.label(), a.label());
+        a.load64(RDX, R13, EX_CALL);
+        a.load64(RAX, RDX, offset_of!(ExecuteData, func) as i32);
+        a.cmp_mem8(RAX, 0, crate::zend_execute::ZEND_USER_FUNCTION);
+        a.jcc(cc::NE, l_slow);
+        a.test_mem32(
+            RAX,
+            offset_of!(OpArray, fn_flags) as i32,
+            crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD,
+        );
+        a.jcc(cc::NE, l_slow);
+        a.load32(
+            RCX,
+            RDX,
+            (offset_of!(ExecuteData, this) + offset_of!(RawZval, num_args)) as i32,
+        );
+        a.mem(
+            false,
+            &[0x3B],
+            RCX,
+            RAX,
+            offset_of!(OpArray, num_args) as i32,
+        ); // cmp ecx, [..]
+        a.jcc(cc::A, l_slow);
+        a.load64(RSI, RAX, offset_of!(OpArray, cache_epoch) as i32);
+        a.mem(
+            true,
+            &[0x3B],
+            RSI,
+            R12,
+            offset_of!(crate::vm::Vm, cache_epoch) as i32,
+        );
+        a.jcc(cc::NE, l_slow);
+        // The caller's side: `SAVE_OPLINE`, `EX(call) = call->prev_execute_data`.
+        a.store64(R13, offset_of!(ExecuteData, opline) as i32, R14);
+        a.load64(RSI, RDX, EX_PREV);
+        a.store64(R13, EX_CALL, RSI);
+        a.store64(RDX, EX_PREV, R13);
+        a.zero_mem64(RDX, EX_CALL);
+        match result {
+            None => a.zero_mem64(RDX, offset_of!(ExecuteData, return_value) as i32),
+            Some(r) => {
+                a.lea(RSI, R13, r as i32);
+                a.store64(RDX, offset_of!(ExecuteData, return_value) as i32, RSI);
+            }
+        }
+        // The first op: past the passed arguments' `ZEND_RECV`s unless a
+        // parameter has a type.
+        a.load64(
+            R14,
+            RAX,
+            (offset_of!(OpArray, block) + crate::zend_opcode::OpBlock::BASE_OFFSET) as i32,
+        );
+        a.cmp_mem8(RAX, offset_of!(OpArray, has_type_hints) as i32, 0);
+        a.jcc(cc::NE, l_hints);
+        a.rr(false, 0x89, RCX, RSI); // mov esi, ecx
+        a.shl(RSI, 5);
+        a.rr(true, 0x01, RSI, R14); // add r14, rsi
+        a.bind(l_hints);
+        // `zend_init_cvs`.
+        a.load32(RSI, RAX, offset_of!(OpArray, last_var) as i32);
+        a.rr(false, 0x39, RSI, RCX); // cmp ecx, esi
+        a.jcc(cc::AE, l_done);
+        a.shl(RCX, 4);
+        a.rr(true, 0x01, RDX, RCX); // add rcx, rdx
+        a.shl(RSI, 4);
+        a.rr(true, 0x01, RDX, RSI); // add rsi, rdx
+        a.bind(l_loop);
+        a.zero_mem32(RCX, (CALL_FRAME_SLOT * size_of::<Value>()) as i32 + TI);
+        a.raw(&[0x48, 0x83, 0xC1, 0x10]); // add rcx, 16
+        a.rr(true, 0x39, RSI, RCX); // cmp rcx, rsi
+        a.jcc(cc::B, l_loop);
+        a.bind(l_done);
+        a.load64(RSI, RAX, offset_of!(OpArray, cache) as i32);
+        a.store64(RDX, offset_of!(ExecuteData, run_time_cache) as i32, RSI);
+        a.store64(RDX, offset_of!(ExecuteData, opline) as i32, R14);
+        a.store64(
+            R12,
+            offset_of!(crate::vm::Vm, current_execute_data) as i32,
+            RDX,
+        );
+        a.rr(true, 0x89, RDX, R13); // mov r13, rdx
+                                    // `ZEND_VM_ENTER_EX`: the interrupt check, then the first op.
+        match due {
+            Due::Abs(at) => {
+                a.raw(&[0x48, 0xBE]); // mov rsi, imm64
+                a.raw(&(at as u64).to_le_bytes());
+                a.raw(&[0x80, 0x3E, 0x00]); // cmp byte [rsi], 0
+            }
+            Due::Tls(off) => {
+                a.raw(&[0x64, 0x80, 0x3C, 0x25]); // cmp byte fs:[off], 0
+                a.raw(&off.to_le_bytes());
+                a.raw(&[0x00]);
+            }
+        }
+        a.jcc(cc::NE, l_int);
+        a.dispatch();
+        a.bind(l_int);
+        a.jmp_abs(h.interrupt);
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
     pub(super) fn install(ops: &mut [ZendOp], last_var: u32, h: &Handlers) {
         let Some(area) = area() else { return };
         let Ok(mut a) = area.lock() else { return };
@@ -524,6 +714,14 @@ mod imp {
                 {
                     (IS_CV, [o.op1, o.result, o.op2])
                 }
+                op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL if a.due.is_some() => {
+                    let r = if o.result_type == crate::zend_op::IS_UNUSED {
+                        u32::MAX
+                    } else {
+                        o.result
+                    };
+                    (0, [r, 0, 0])
+                }
                 _ => continue,
             };
             let key = (o.opcode, kind, v, o.handler);
@@ -534,6 +732,10 @@ mod imp {
             let code = match o.opcode {
                 op::RECV => recv_code(v[0], v[1], o.handler),
                 op::RETURN => return_code(kind, v[0], last_var, o.handler, h),
+                op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL => {
+                    let Some(due) = a.due else { continue };
+                    call_code((v[0] != u32::MAX).then_some(v[0]), o.handler, h, due)
+                }
                 _ => send_code(o.opcode, kind, v[0], v[1], v[2], o.handler),
             };
             let Some(code) = code else { continue };
