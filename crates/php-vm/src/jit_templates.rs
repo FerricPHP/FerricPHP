@@ -371,6 +371,68 @@ mod imp {
         }
     }
 
+    /// `ZEND_RECV_INIT` of an argument that was passed and whose type bit
+    /// is in `mask` (the parameter's, all bits without a type): nothing to
+    /// do; a missing argument's default and the rest are `slow`'s.
+    fn recv_init_code(arg_num: u32, result: u32, mask: u32, slow: usize) -> Option<Vec<u8>> {
+        let num_args = (offset_of!(ExecuteData, this) + offset_of!(RawZval, num_args)) as i32;
+        let mut a = Asm::default();
+        let l_slow = a.label();
+        a.cmp_mem32(R13, num_args, arg_num);
+        a.jcc(cc::B, l_slow);
+        if mask != u32::MAX {
+            a.load8(RCX, R13, result as i32 + TI);
+            a.raw(&[0xB8]); // mov eax, mask
+            a.raw(&mask.to_le_bytes());
+            a.raw(&[0x0F, 0xA3, 0xC8]); // bt eax, ecx
+            a.jcc(cc::AE, l_slow);
+        }
+        a.next_op();
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
+    /// `ZEND_INIT_FCALL` at a site whose cache has the function, the frame
+    /// (`used` bytes) fitting the stack's page: the frame pushed; else `slow`.
+    fn init_fcall_code(used: u32, cache: u32, argc: u32, slow: usize) -> Option<Vec<u8>> {
+        const THIS: i32 = offset_of!(ExecuteData, this) as i32;
+        const EX_CALL: i32 = offset_of!(ExecuteData, call) as i32;
+        let mut a = Asm::default();
+        let l_slow = a.label();
+        a.load64(RAX, R13, offset_of!(ExecuteData, run_time_cache) as i32);
+        a.load64(RAX, RAX, cache as i32);
+        a.raw(&[0x48, 0x85, 0xC0]); // test rax, rax
+        a.jcc(cc::E, l_slow);
+        a.load64(RDI, R12, offset_of!(crate::vm::Vm, vm_stack) as i32);
+        a.load64(RDX, RDI, VmStack::TOP_OFFSET as i32);
+        a.load64(R8, RDI, VmStack::END_OFFSET as i32);
+        a.rr(true, 0x29, RDX, R8); // sub r8, rdx
+        a.raw(&[0x49, 0x81, 0xF8]); // cmp r8, used
+        a.raw(&i32::try_from(used).ok()?.to_le_bytes());
+        a.jcc(cc::B, l_slow);
+        a.lea(RSI, RDX, used as i32);
+        a.store64(RDI, VmStack::TOP_OFFSET as i32, RSI);
+        a.store64(RDX, offset_of!(ExecuteData, func) as i32, RAX);
+        a.zero_mem64(RDX, THIS);
+        a.zero_mem32(RDX, CALL_INFO);
+        a.mem(
+            false,
+            &[0xC7],
+            0,
+            RDX,
+            THIS + offset_of!(RawZval, num_args) as i32,
+        );
+        a.raw(&argc.to_le_bytes());
+        a.load64(RSI, R13, EX_CALL);
+        a.store64(RDX, offset_of!(ExecuteData, prev_execute_data) as i32, RSI);
+        a.store64(R13, EX_CALL, RDX);
+        a.next_op();
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
     /// `ZEND_RETURN` (a result wanted or not), and the leave of a plain frame
     /// (`zend_leave_helper`'s fast path) with `last_var` compiled variables:
     /// what `Return` and `LeaveFast` do without a call. `slow` (the op's
@@ -805,7 +867,12 @@ mod imp {
         a.finish()
     }
 
-    pub(super) fn install(ops: &mut [ZendOp], last_var: u32, h: &Handlers) {
+    pub(super) fn install(
+        ops: &mut [ZendOp],
+        last_var: u32,
+        h: &Handlers,
+        arg_mask: &dyn Fn(u32) -> Option<u32>,
+    ) {
         let Some(area) = area() else { return };
         // Ops that have been through here for another op array (a closure
         // object's copy of its declaration's): their last op, a
@@ -826,6 +893,11 @@ mod imp {
             }
             let (kind, v) = match o.opcode {
                 op::RECV => (0, [o.op1, o.result, 0]),
+                op::RECV_INIT => match arg_mask(o.op1) {
+                    Some(m) if m != 0 => (0, [o.op1, o.result, m]),
+                    _ => continue,
+                },
+                op::INIT_FCALL => (0, [o.op1, o.result, o.extended_value]),
                 op::RETURN if last_var <= 16 => match o.op1_type {
                     IS_CONST => (IS_CONST, [o.op1, last_var, 0]),
                     IS_TMP_VAR | IS_VAR => (IS_TMP_VAR, [o.op1, last_var, 0]),
@@ -871,6 +943,8 @@ mod imp {
             }
             let code = match o.opcode {
                 op::RECV => recv_code(v[0], v[1], o.handler),
+                op::RECV_INIT => recv_init_code(v[0], v[1], v[2], o.handler),
+                op::INIT_FCALL => init_fcall_code(v[0], v[1], v[2], o.handler),
                 op::RETURN => return_code(kind, v[0], last_var, o.handler, h),
                 op::INIT_METHOD_CALL => init_method_code(kind, v[0], v[1], v[2], o.handler),
                 op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL => {
@@ -900,9 +974,14 @@ mod imp {
 /// its handlers set and no observer or user opcode handler in the way) that
 /// have a template its code as their handler. Nothing unless
 /// `BUZZS_JIT_TEMPLATES=1`.
-pub(crate) fn install(ops: &mut [ZendOp], last_var: u32, h: &Handlers) {
+pub(crate) fn install(
+    ops: &mut [ZendOp],
+    last_var: u32,
+    h: &Handlers,
+    arg_mask: &dyn Fn(u32) -> Option<u32>,
+) {
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-    imp::install(ops, last_var, h);
+    imp::install(ops, last_var, h, arg_mask);
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-    let _ = (ops, last_var, h);
+    let _ = (ops, last_var, h, arg_mask);
 }

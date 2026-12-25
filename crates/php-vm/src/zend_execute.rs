@@ -29039,7 +29039,17 @@ pub fn set_handlers(ops: &mut [ZendOp]) -> bool {
 
 /// The machine-code templates of `ops` ([`crate::jit_templates`]), once
 /// its handlers are final.
-pub(crate) fn install_templates(ops: &mut [ZendOp], last_var: u32) {
+pub(crate) fn install_templates(ops: &mut [ZendOp], oa: &OpArray) {
+    let last_var = oa.last_var;
+    // The type bits parameter `n` (from 1) takes as they are: all without
+    // a type, none for a parameter the function does not declare.
+    let arg_mask = |n: u32| -> Option<u32> {
+        if !oa.has_type_hints {
+            return Some(u32::MAX);
+        }
+        let p = oa.arg_info.get((n as usize).checked_sub(1)?)?;
+        Some(p.ty.as_ref().map_or(u32::MAX, may_be_mask))
+    };
     if crate::observer::spec_observer() {
         return;
     }
@@ -29052,6 +29062,7 @@ pub(crate) fn install_templates(ops: &mut [ZendOp], last_var: u32) {
             leave_root_this: tc_cold::<LeaveRootThis> as Handler as usize,
             interrupt: zend_interrupt_helper as Handler as usize,
         },
+        &arg_mask,
     );
 }
 
@@ -35035,7 +35046,7 @@ fn reset_run_time_cache(oa: &OpArray, e: usize) {
         let ops = unsafe {
             std::slice::from_raw_parts_mut(oa.block.ops().as_ptr().cast_mut(), oa.block.ops().len())
         };
-        install_templates(ops, oa.last_var);
+        install_templates(ops, oa);
     }
     for c in &oa.cache {
         c.set(0);
