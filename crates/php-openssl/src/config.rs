@@ -161,6 +161,17 @@ fn lossy(b: &[u8]) -> String {
     php_runtime::message::text(b).into_owned()
 }
 
+/// OpenSSL 3.0.13's object table is process-global and `OBJ_create`
+/// takes no lock: one lock for every create (`oid_file` and
+/// `oid_section`) keeps PHP's check-then-create atomic for multi-threaded
+/// embedders.
+fn oid_lock() -> std::sync::MutexGuard<'static, ()> {
+    static OID_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    OID_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl OpenSsl {
     /// `php_openssl_parse_config`; `Ok(None)` = `FAILURE`.
     pub(crate) fn parse_config(
@@ -194,7 +205,9 @@ impl OpenSsl {
         if let Some(oid_file) = conf_get_string(&req_config, None, "oid_file") {
             if let Some(path) = self.check_path(&oid_file, 0, false, false, Some("oid_file"))? {
                 if let Some(bio) = Bio::file(&path, "r") {
+                    let guard = oid_lock();
                     ffi::obj_create_objects(&bio);
+                    drop(guard);
                     drop(bio);
                     self.store_errors();
                 }
@@ -342,9 +355,6 @@ impl OpenSsl {
 
     /// `php_openssl_add_oid_section`.
     fn add_oid_section(&mut self, conf: &Conf) -> bool {
-        // OpenSSL's object table is process-global; make PHP's
-        // check-then-create atomic for multi-threaded embedders.
-        static OID_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let Some(sect) = conf_get_string(conf, None, "oid_section") else {
             return true;
         };
@@ -353,9 +363,7 @@ impl OpenSsl {
             self.warn(format!("Problem loading oid section {}", lossy(&sect)));
             return false;
         };
-        let _guard = OID_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = oid_lock();
         for v in values {
             if crate::obj::sn2nid_bytes(&v.name) == 0
                 && crate::obj::ln2nid_bytes(&v.name) == 0
