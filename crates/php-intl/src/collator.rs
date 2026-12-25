@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! `Collator` / `collator_*` (php-src `ext/intl/collator`).
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use crate::common;
@@ -93,7 +94,6 @@ pub fn collator_is_numeric(s: &[u16]) -> Option<common::Numeric> {
     } else {
         i128::from(i64::MAX)
     };
-    let start_digits = i;
     while i < s.len() && (0x30..=0x39).contains(&s[i]) {
         if any < 0 || acc * 10 + i128::from(s[i] - 0x30) > limit {
             any = -1;
@@ -105,15 +105,17 @@ pub fn collator_is_numeric(s: &[u16]) -> Option<common::Numeric> {
     }
     let erange = any < 0;
     if !erange {
+        // With no digits strtol's end is the string's start, and the
+        // trailing-space skip runs from there: a string of spaces is the
+        // integer 0, and a leading space lets " .5" reach strtod.
         let end_long = if any != 0 { i } else { 0 };
-        let _ = start_digits;
         let e = skip_ws(end_long);
-        if any != 0 && e == s.len() {
+        if e == s.len() {
             #[allow(clippy::cast_possible_truncation)]
             let v = if neg { (-acc) as i64 } else { acc as i64 };
             return Some(common::Numeric::Long(v));
         }
-        if any == 0 && at(0) != 0 && at(0) != 0x2e && at(0) != 0x2d {
+        if e == 0 && at(0) != 0 && at(0) != 0x2e && at(0) != 0x2d {
             return None;
         }
     }
@@ -267,26 +269,29 @@ impl Collator {
     }
 
     fn icu_cmp(&self, a: &Op, b: &Op) -> Ordering {
-        let s = |o: &Op| -> Vec<u16> {
+        // Strings are compared in place; only scalars are converted.
+        fn s(o: &Op) -> Cow<'_, [u16]> {
             match o {
-                Op::Str(u, _) => u.clone(),
-                Op::Null | Op::Bool(false) | Op::Other | Op::BadObject(_) => Vec::new(),
-                Op::Bool(true) => vec![u16::from(b'1')],
-                Op::Int(i) => ustr::str_u16(&i.to_string()),
-                Op::Float(f) => ustr::str_u16(&common::php_float_to_string(*f)),
+                Op::Str(u, _) => Cow::Borrowed(u.as_slice()),
+                Op::Null | Op::Bool(false) | Op::Other | Op::BadObject(_) => Cow::Borrowed(&[]),
+                Op::Bool(true) => Cow::Owned(vec![u16::from(b'1')]),
+                Op::Int(i) => Cow::Owned(ustr::str_u16(&i.to_string())),
+                Op::Float(f) => Cow::Owned(ustr::str_u16(&common::php_float_to_string(*f))),
             }
-        };
+        }
         self.coll.strcoll(&s(a), &s(b)).cmp(&0)
     }
 
-    fn numeric_of(o: &Op) -> f64 {
+    /// `o` as a number; `n` is `collator_is_numeric()` of a string,
+    /// worked out once per element.
+    fn numeric_of(o: &Op, n: Option<common::Numeric>) -> f64 {
         #[allow(clippy::cast_precision_loss)]
         match o {
             Op::Null | Op::Bool(false) | Op::Other | Op::BadObject(_) => 0.0,
             Op::Bool(true) => 1.0,
             Op::Int(i) => *i as f64,
             Op::Float(f) => *f,
-            Op::Str(u, _) => match collator_is_numeric(u) {
+            Op::Str(..) => match n {
                 Some(common::Numeric::Long(l)) => l as f64,
                 Some(common::Numeric::Double(d)) => d,
                 None => 0.0,
@@ -294,29 +299,28 @@ impl Collator {
         }
     }
 
-    fn regular_cmp(&self, a: &Op, b: &Op) -> Ordering {
-        if let (Op::Str(ua, _), Op::Str(ub, _)) = (a, b) {
-            let na = collator_is_numeric(ua);
-            let nb = if na.is_some() {
-                collator_is_numeric(ub)
-            } else {
-                None
-            };
+    /// `collator_regular_compare_function()`; `na` and `nb` are
+    /// `collator_is_numeric()` of the strings among `a` and `b`.
+    fn regular_cmp(
+        &self,
+        a: &Op,
+        b: &Op,
+        na: Option<common::Numeric>,
+        nb: Option<common::Numeric>,
+    ) -> Ordering {
+        if let (Op::Str(..), Op::Str(..)) = (a, b) {
             if na.is_none() || nb.is_none() {
                 return self.icu_cmp(a, b);
             }
         }
-        let norm = |o: &Op| -> Op {
-            match o {
-                Op::Str(u, raw) => match collator_is_numeric(u) {
-                    Some(common::Numeric::Long(l)) => Op::Int(l),
-                    Some(common::Numeric::Double(d)) => Op::Float(d),
-                    None => Op::Str(u.clone(), raw.clone()),
-                },
-                other => other.clone(),
+        let norm = |o: &Op, n: Option<common::Numeric>| -> Op {
+            match (o, n) {
+                (Op::Str(..), Some(common::Numeric::Long(l))) => Op::Int(l),
+                (Op::Str(..), Some(common::Numeric::Double(d))) => Op::Float(d),
+                (other, _) => other.clone(),
             }
         };
-        php_compare(&norm(a), &norm(b))
+        php_compare(&norm(a, na), &norm(b, nb))
     }
 
     /// `sort()`/`asort()`: the sorted order of `values` as a permutation
@@ -332,6 +336,15 @@ impl Collator {
             .iter()
             .map(|v| Self::convert(v, flags))
             .collect::<Result<_>>()?;
+        // `collator_is_numeric()` of each string, which the comparators
+        // would otherwise work out on every comparison.
+        let nums: Vec<Option<common::Numeric>> = ops
+            .iter()
+            .map(|o| match o {
+                Op::Str(u, _) if flags != sort_flags::STRING => collator_is_numeric(u),
+                _ => None,
+            })
+            .collect();
         let mut idx: Vec<usize> = (0..ops.len()).collect();
         let ord = |o: Ordering| o as i32;
         let mut failure: Option<UErrorCode> = None;
@@ -349,8 +362,8 @@ impl Collator {
         };
         match flags {
             sort_flags::NUMERIC => common::zend_sort(&mut idx, &mut |&x, &y| {
-                ord(Self::numeric_of(&ops[x])
-                    .partial_cmp(&Self::numeric_of(&ops[y]))
+                ord(Self::numeric_of(&ops[x], nums[x])
+                    .partial_cmp(&Self::numeric_of(&ops[y], nums[y]))
                     .unwrap_or(Ordering::Equal))
             }),
             sort_flags::STRING => common::zend_sort(&mut idx, &mut |&x, &y| {
@@ -362,7 +375,7 @@ impl Collator {
             }),
             _ => common::zend_sort(&mut idx, &mut |&x, &y| {
                 if guard(&ops[x], &ops[y]) {
-                    ord(self.regular_cmp(&ops[x], &ops[y]))
+                    ord(self.regular_cmp(&ops[x], &ops[y], nums[x], nums[y]))
                 } else {
                     0
                 }
@@ -542,5 +555,65 @@ mod tests {
         assert_eq!(n("abc"), None);
         assert_eq!(n("1e3"), Some(common::Numeric::Double(1000.0)));
         assert_eq!(n("0x1A"), None);
+        // strtol takes no digits, and the space skip from the start
+        // reaches the end: the integer 0 (php8.5 sorts `[-6, " "]` and
+        // `[" ", null]` as they are under SORT_REGULAR).
+        assert_eq!(n(" "), Some(common::Numeric::Long(0)));
+        assert_eq!(n(" \t\n"), Some(common::Numeric::Long(0)));
+        assert_eq!(n(""), None);
+        // A leading space lets strtod run (php8.5 sorts `[" .5", 0]` to
+        // `[0, " .5"]` under SORT_NUMERIC); without one, only '.' and '-'
+        // may start a number strtol rejects.
+        assert_eq!(n(" .5"), Some(common::Numeric::Double(0.5)));
+        assert_eq!(n(" +.5"), Some(common::Numeric::Double(0.5)));
+        assert_eq!(n(".5"), Some(common::Numeric::Double(0.5)));
+        assert_eq!(n("-.5"), Some(common::Numeric::Double(-0.5)));
+        assert_eq!(n("+.5"), None);
+        assert_eq!(n("-"), None);
+        assert_eq!(n(" -"), None);
+        assert_eq!(n("INF"), None);
+        assert_eq!(n(" 1e3x"), None);
+    }
+
+    /// Sorts of mixed values whose order rests on `collator_is_numeric()`
+    /// of space-only and space-led strings, as php8.5 sorts them.
+    #[test]
+    fn sorts_with_space_strings() {
+        let (c, _) = Collator::new("en").unwrap();
+        let cases: [(Vec<SortValue<'_>>, i64, Vec<usize>); 6] = [
+            (
+                vec![SortValue::Str(b" .5"), SortValue::Int(0)],
+                sort_flags::NUMERIC,
+                vec![1, 0],
+            ),
+            (
+                vec![SortValue::Int(-6), SortValue::Str(b" ")],
+                sort_flags::REGULAR,
+                vec![0, 1],
+            ),
+            (
+                vec![SortValue::Str(b" "), SortValue::Int(-6)],
+                sort_flags::REGULAR,
+                vec![1, 0],
+            ),
+            (
+                vec![SortValue::Str(b" "), SortValue::Null],
+                sort_flags::REGULAR,
+                vec![0, 1],
+            ),
+            (
+                vec![SortValue::Str(b" "), SortValue::Bool(false)],
+                sort_flags::REGULAR,
+                vec![0, 1],
+            ),
+            (
+                vec![SortValue::Float(-7.625), SortValue::Str(b" ")],
+                sort_flags::REGULAR,
+                vec![0, 1],
+            ),
+        ];
+        for (vals, flags, want) in cases {
+            assert_eq!(c.sort_order(&vals, flags).unwrap(), want, "{vals:?}");
+        }
     }
 }

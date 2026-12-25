@@ -198,6 +198,20 @@ pub(crate) fn with<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Optio
     .flatten()
 }
 
+/// `intl_error_reset(obj)`, then `f` on the payload of `o` when it is
+/// constructed with type `T`: `with` after `reset_both`, in one look-up of
+/// the object's intl state.
+pub(crate) fn reset_and_with<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+    object::internal::<IntlObj, _>(o, |s| {
+        s.err.reset();
+        s.data
+            .as_any_mut()
+            .and_then(|d| d.downcast_mut::<T>())
+            .map(f)
+    })
+    .flatten()
+}
+
 /// Whether `o` holds a payload of type `T`.
 pub(crate) fn is_constructed<T: 'static>(o: &Obj) -> bool {
     with::<T, _>(o, |_| ()).is_some()

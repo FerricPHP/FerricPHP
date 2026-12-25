@@ -16,6 +16,8 @@
 #[allow(clippy::unreadable_literal)]
 mod data;
 
+use std::sync::OnceLock;
+
 /// A normalization form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
@@ -221,17 +223,57 @@ pub fn normalize(form: Form, s: &[u16]) -> Vec<u16> {
 /// Hangul vowel or trailing consonant.
 #[must_use]
 pub fn combines_backward(form: Form, c: u32) -> bool {
-    form.compositions().is_some_and(|t| {
-        (0x1161..=0x1175).contains(&c)
+    form.compositions().is_some()
+        && ((0x1161..=0x1175).contains(&c)
             || (0x11A8..=0x11C2).contains(&c)
-            || t.iter().any(|&(_, b, _)| b == c)
+            || second_characters(form).binary_search(&c).is_ok())
+}
+
+/// The second characters of `form`'s compositions, sorted and without
+/// repeats; empty for a decomposing form.
+fn second_characters(form: Form) -> &'static [u32] {
+    static SETS: [OnceLock<Vec<u32>>; 4] = [const { OnceLock::new() }; 4];
+    let i = match form {
+        Form::Nfc => 0,
+        Form::Nfkc => 1,
+        Form::NfkcCf => 2,
+        Form::Uts46 => 3,
+        Form::Nfd | Form::Nfkd => return &[],
+    };
+    SETS[i].get_or_init(|| {
+        let mut v: Vec<u32> = form
+            .compositions()
+            .unwrap_or_default()
+            .iter()
+            .map(|&(_, b, _)| b)
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
     })
+}
+
+/// Whether `c` is its own normalization in any context of `form`: it maps
+/// to nothing else, has combining class 0 and combines with nothing before
+/// it. Hangul jamo and syllables, and surrogates, are left to the full
+/// algorithm.
+fn is_inert(form: Form, c: u32) -> bool {
+    !(0x1100..=0x11FF).contains(&c)
+        && !(0xA960..=0xA97F).contains(&c)
+        && !(0xD7B0..=0xDFFF).contains(&c)
+        && !hangul::is_syllable(c)
+        && combining_class(c) == 0
+        && lookup(form.raw(), c).is_none()
+        && second_characters(form).binary_search(&c).is_err()
 }
 
 /// `unorm2_isNormalized(form, s)`: whether `s` is its own normalization.
 #[must_use]
 pub fn is_normalized(form: Form, s: &[u16]) -> bool {
-    normalize(form, s) == s
+    // A string of inert characters decomposes, reorders and composes to
+    // itself; anything else takes the full normalization.
+    char::decode_utf16(s.iter().copied()).all(|r| r.is_ok_and(|ch| is_inert(form, u32::from(ch))))
+        || normalize(form, s) == s
 }
 
 /// `unorm2_getRawDecomposition(form, c)`: the one-level mapping of `c`,
@@ -257,6 +299,37 @@ pub fn raw_decomposition(form: Form, c: u32) -> Option<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fast path of `is_normalized` agrees with the full algorithm on
+    /// every code point, alone and between two letters.
+    #[test]
+    fn inert_characters_normalize_to_themselves() {
+        let forms = [
+            Form::Nfc,
+            Form::Nfd,
+            Form::Nfkc,
+            Form::Nfkd,
+            Form::NfkcCf,
+            Form::Uts46,
+        ];
+        for form in forms {
+            for c in (0..0x3_0000u32).chain(0xE_0000..0xE_0200) {
+                let Some(ch) = char::from_u32(c) else {
+                    continue;
+                };
+                if !is_inert(form, c) {
+                    continue;
+                }
+                let mut buf = [0u16; 2];
+                let one = ch.encode_utf16(&mut buf).to_vec();
+                assert_eq!(normalize(form, &one), one, "{form:?} U+{c:04X}");
+                let mut ctx = vec![u16::from(b'a')];
+                ctx.extend_from_slice(&one);
+                ctx.push(u16::from(b'a'));
+                assert_eq!(normalize(form, &ctx), ctx, "{form:?} a U+{c:04X} a");
+            }
+        }
+    }
     use crate::sys::unorm::{Form as IcuForm, Normalizer};
 
     const FORMS: [(Form, IcuForm); 6] = [

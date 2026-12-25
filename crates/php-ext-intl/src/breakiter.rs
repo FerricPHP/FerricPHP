@@ -87,11 +87,13 @@ fn run<T>(
     f: impl FnOnce(&mut IntlBreakIterator) -> php_intl::Result<T>,
     ok: impl FnOnce(T) -> Value,
 ) -> VmResult<Value> {
-    let o = fetch(vm, a)?;
-    match core::with::<IntlBreakIterator, _>(&o, f) {
+    // `fetch()` and the call on the payload, with one look-up of it.
+    let o = a.this_obj();
+    core::reset_global();
+    match core::reset_and_with::<IntlBreakIterator, _>(&o, f) {
         Some(Ok(v)) => Ok(ok(v)),
         Some(Err(e)) => core::fail_with(vm, a, Some(&o), e, 0, Value::Bool(false)),
-        None => Ok(Value::Bool(false)),
+        None => Err(core::unconstructed(vm, "BreakIterator")),
     }
 }
 
