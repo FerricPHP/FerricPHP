@@ -1,11 +1,12 @@
 // Derived from OpenSSL 3.0.13 crypto/pkcs12/p12_kiss.c, p12_mutl.c,
-// p12_key.c, p12_crpt.c, p12_decr.c, p12_add.c, p12_utl.c,
-// crypto/asn1/a_utf8.c, crypto/evp/evp_pbe.c and
-// providers/implementations/kdfs/pkcs12kdf.c.
+// p12_key.c, p12_crpt.c, p12_decr.c, p12_add.c, p12_utl.c, p12_crt.c,
+// p12_attr.c, crypto/asn1/a_utf8.c, a_mbstr.c, tasn_enc.c,
+// crypto/evp/evp_pbe.c and providers/implementations/kdfs/pkcs12kdf.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
-//! `d2i_PKCS12_bio` + `PKCS12_parse` for `openssl_pkcs12_read`: the MAC
+//! `PKCS12_create` + `i2d_PKCS12` for `openssl_pkcs12_export` ([`create`])
+//! and `d2i_PKCS12_bio` + `PKCS12_parse` for `openssl_pkcs12_read`: the MAC
 //! check (the PKCS#12 key derivation with HMAC), the authenticated safes
 //! (plain, or encrypted under a PKCS#12 PBE or PBES2), and the split of the
 //! bags into the private key, its certificate and the other certificates.
@@ -34,6 +35,15 @@ const X509_CERTIFICATE: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09
 const PBE_PREFIX: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01];
 /// `NID_pbes2`'s OID.
 const PBES2: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d];
+
+/// `NID_friendlyName` and `NID_localKeyID`'s OIDs.
+const FRIENDLY_NAME: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x14];
+const LOCAL_KEY_ID: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x15];
+/// `NID_sha256`'s OID.
+const SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
+/// `PKCS12_DEFAULT_ITER` and `PKCS12_SALT_LEN`.
+const DEFAULT_ITER: u32 = 2048;
+const SALT_LEN: usize = 8;
 
 /// `PKCS12_KEY_ID`, `PKCS12_IV_ID`, `PKCS12_MAC_ID`.
 const KEY_ID: u8 = 1;
@@ -617,6 +627,186 @@ fn parse_inner(der: &[u8], pass: &[u8]) -> Option<Parsed> {
     })
 }
 
+/// A string as a C string: up to its first NUL.
+fn c_str(s: &[u8]) -> &[u8] {
+    &s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]
+}
+
+/// `ASN1_mbstring_copy` of UTF-8 into a `BMPString`: `None` for invalid
+/// UTF-8 or a character past U+FFFF, which libcrypto refuses.
+fn utf8_to_bmp(s: &[u8]) -> Option<Vec<u8>> {
+    let s = std::str::from_utf8(s).ok()?;
+    let mut out = Vec::with_capacity(s.len() * 2);
+    for c in s.chars() {
+        let u = u16::try_from(u32::from(c)).ok()?;
+        out.extend_from_slice(&u.to_be_bytes());
+    }
+    Some(out)
+}
+
+/// A `SET OF` as `tasn_enc.c` writes it: the encodings sorted
+/// (`der_cmp`: the common prefix, then the length).
+fn set_of(w: &mut Writer, mut items: Vec<Vec<u8>>) {
+    items.sort_by(|a, b| {
+        let n = a.len().min(b.len());
+        a[..n].cmp(&b[..n]).then(a.len().cmp(&b.len()))
+    });
+    w.cons(tag::SET, |s| {
+        for i in &items {
+            s.raw(i);
+        }
+    });
+}
+
+/// A `PKCS12_SAFEBAG` of type `pkcs-12 10 1 kind` with its attributes.
+fn safe_bag(w: &mut Writer, kind: u8, value: &[u8], attrs: Vec<Vec<u8>>) {
+    let mut id = BAG_PREFIX.to_vec();
+    id.push(kind);
+    w.seq(|b| {
+        b.oid(&id);
+        b.cons(0xa0, |v| {
+            v.raw(value);
+        });
+        if !attrs.is_empty() {
+            set_of(b, attrs);
+        }
+    });
+}
+
+/// An `X509_ATTRIBUTE` with one value.
+fn attribute(oid: &[u8], value_tag: u8, value: &[u8]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.seq(|a| {
+        a.oid(oid);
+        a.cons(tag::SET, |v| {
+            v.tlv(value_tag, value);
+        });
+    });
+    w.finish()
+}
+
+/// `PKCS12_create(pass, name, pkey, cert, ca, 0, 0, 0, 0, 0)` and
+/// `i2d_PKCS12` with OpenSSL 3's defaults: the certificates in a safe
+/// encrypted under PBES2 with AES-256-CBC, the key in a shrouded bag under
+/// the same, both with the friendly name and the certificate's SHA-1 as
+/// local key id, and a SHA-256 MAC, 2048 iterations each and 8-byte
+/// salts. The key must match `cert` (the caller checked). `None` for what
+/// libcrypto would refuse (a name that is not UTF-8 within the BMP, a
+/// password past U+10FFFF), which the caller leaves to it; no error is
+/// left raised.
+#[must_use]
+pub fn create(
+    pass: &[u8],
+    name: Option<&[u8]>,
+    key: &Pkey,
+    cert: &[u8],
+    ca: &[Vec<u8>],
+) -> Option<Vec<u8>> {
+    let mark = err::set_mark();
+    let r = create_inner(c_str(pass), name.map(c_str), key, cert, ca);
+    if r.is_none() {
+        err::pop_to_mark(mark);
+    }
+    r
+}
+
+fn create_inner(
+    pass: &[u8],
+    name: Option<&[u8]>,
+    key: &Pkey,
+    cert: &[u8],
+    ca: &[Vec<u8>],
+) -> Option<Vec<u8>> {
+    let name = match name {
+        Some(n) => Some(utf8_to_bmp(n)?),
+        None => None,
+    };
+    // The MAC key's password, checked first: nothing is made without it.
+    utf82uni(pass)?;
+    let keyid = MdAlg::Sha1.digest_of(&[cert]);
+    let attrs = || {
+        let mut a = Vec::new();
+        if let Some(n) = &name {
+            a.push(attribute(FRIENDLY_NAME, 0x1e, n));
+        }
+        a.push(attribute(LOCAL_KEY_ID, tag::OCTET_STRING, &keyid));
+        a
+    };
+    let cert_bag = |w: &mut Writer, der: &[u8], attrs: Vec<Vec<u8>>| {
+        let mut v = Writer::new();
+        v.seq(|c| {
+            c.oid(X509_CERTIFICATE);
+            c.cons(0xa0, |o| {
+                o.octets(der);
+            });
+        });
+        safe_bag(w, 3, &v.finish(), attrs);
+    };
+    let mut certs = Writer::new();
+    certs.seq(|l| {
+        cert_bag(l, cert, attrs());
+        for c in ca {
+            cert_bag(l, c, Vec::new());
+        }
+    });
+    let aes = Cipher::by_name_quiet(b"AES-256-CBC")?;
+    // PKCS12_pack_p7encdata_ex: PBES2 as PKCS8_encrypt_ex sets it up.
+    let sig = pkcs8::encrypt(&certs.finish(), aes, pass)?;
+    let mut r = Reader::new(&sig);
+    let mut s = r.sequence().ok()?;
+    let alg = s.expect(tag::SEQUENCE).ok()?.raw;
+    let enc = s.octets().ok()?;
+    let shrouded = pkcs8::encrypt(&key.pkcs8_der()?, aes, pass)?;
+    let mut keys = Writer::new();
+    keys.seq(|l| safe_bag(l, 2, &shrouded, attrs()));
+    let keys = keys.finish();
+    let mut safes = Writer::new();
+    safes.seq(|l| {
+        l.seq(|ci| {
+            ci.oid(PKCS7_ENCRYPTED);
+            ci.cons(0xa0, |c| {
+                c.seq(|ed| {
+                    ed.small_uint(0);
+                    ed.seq(|eci| {
+                        eci.oid(PKCS7_DATA).raw(alg).tlv(0x80, enc);
+                    });
+                });
+            });
+        });
+        l.seq(|ci| {
+            ci.oid(PKCS7_DATA);
+            ci.cons(0xa0, |c| {
+                c.octets(&keys);
+            });
+        });
+    });
+    let safes = safes.finish();
+    let mut salt = [0u8; SALT_LEN];
+    getrandom::fill(&mut salt).ok()?;
+    let mac_key = key_gen(MdAlg::Sha256, Some(pass), &salt, MAC_ID, DEFAULT_ITER, 32)?;
+    let mac = MdAlg::Sha256.hmac(&mac_key, &safes)?;
+    let mut w = Writer::new();
+    w.seq(|p| {
+        p.small_uint(3);
+        p.seq(|ci| {
+            ci.oid(PKCS7_DATA);
+            ci.cons(0xa0, |c| {
+                c.octets(&safes);
+            });
+        });
+        p.seq(|m| {
+            m.seq(|d| {
+                d.seq(|a| {
+                    a.oid(SHA256).null();
+                });
+                d.octets(&mac);
+            });
+            m.octets(&salt).small_uint(u64::from(DEFAULT_ITER));
+        });
+    });
+    Some(w.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -674,6 +864,26 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 15);
+    }
+
+    // What create writes reads back, and has openssl pkcs12 -export's
+    // layout (checked against /usr/bin/php8.5's openssl_pkcs12_export by
+    // `openssl asn1parse`: the same tags and lengths, salts and IVs aside).
+    #[test]
+    fn create_reads_back() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/cert/testdata/p12/");
+        let data = std::fs::read(format!("{dir}extra2.p12")).unwrap();
+        let p = parse(&data, b"qwerty").unwrap();
+        let key = p.key.unwrap();
+        let cert = p.cert.unwrap();
+        let der = create(b"pw\0x", Some("é".as_bytes()), &key, &cert, &p.ca).unwrap();
+        let q = parse(&der, b"pw").unwrap();
+        assert_eq!(q.cert.unwrap(), cert);
+        assert_eq!(q.ca, p.ca);
+        assert_eq!(q.key.unwrap().pkcs8_der(), key.pkcs8_der());
+        assert!(parse(&der, b"wrong").is_none());
+        // Past the BMP: left to libcrypto.
+        assert!(create(b"pw", Some("😀".as_bytes()), &key, &cert, &[]).is_none());
     }
 
     fn hex(s: &str) -> Vec<u8> {

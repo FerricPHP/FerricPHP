@@ -32,7 +32,10 @@ impl OpenSsl {
             self.warn("X.509 Certificate cannot be retrieved");
             return Ok(None);
         };
-        let Some(key) = self.pkey_from_arg_ffi(private_key, false, Some(b""), 3)? else {
+        let Some((rkey, key)) = self
+            .pkey_from_arg(private_key, false, Some(b""), 3)?
+            .and_then(|k| k.to_ffi().map(|f| (k, f)))
+        else {
             self.warn("Cannot get private key from parameter 3");
             return Ok(None);
         };
@@ -64,31 +67,42 @@ impl OpenSsl {
             .map(|p| php_runtime::message::text(p).into_owned())
             .unwrap_or_default();
         // PKCS12_create first, then open the output (as PHP does).
-        let Some(mem) = Bio::mem() else {
-            return Ok(None);
-        };
-        match ffi::pkcs12_create_write(
-            &mem,
-            passphrase,
-            options.friendly_name,
-            &key,
-            c.get(),
-            ca.as_ref(),
-        ) {
-            Ok(()) => {}
-            Err(false) => {
-                self.store_errors();
+        let rust = c.get().to_der().and_then(|der| {
+            let extra = match &ca {
+                Some(s) => s.ders()?,
+                None => Vec::new(),
+            };
+            crate::cert::pkcs12::create(passphrase, options.friendly_name, &rkey, &der, &extra)
+        });
+        let der = if let Some(der) = rust {
+            der
+        } else {
+            let Some(mem) = Bio::mem() else {
                 return Ok(None);
-            }
-            Err(true) => {
-                self.store_errors();
-                if path.is_some() {
-                    self.warn(format!("Error writing to file {shown}"));
+            };
+            match ffi::pkcs12_create_write(
+                &mem,
+                passphrase,
+                options.friendly_name,
+                &key,
+                c.get(),
+                ca.as_ref(),
+            ) {
+                Ok(()) => {}
+                Err(false) => {
+                    self.store_errors();
+                    return Ok(None);
                 }
-                return Ok(None);
+                Err(true) => {
+                    self.store_errors();
+                    if path.is_some() {
+                        self.warn(format!("Error writing to file {shown}"));
+                    }
+                    return Ok(None);
+                }
             }
-        }
-        let der = mem.contents();
+            mem.contents()
+        };
         if let Some(p) = &path {
             let Some(bio) = Bio::file(p, "w") else {
                 self.store_errors();

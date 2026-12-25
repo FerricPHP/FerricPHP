@@ -2986,6 +2986,26 @@ impl X509Stack {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// `i2d_X509` of each certificate; `None` if one cannot be encoded.
+    pub fn ders(&self) -> Option<Vec<Vec<u8>>> {
+        let mut v = Vec::new();
+        // SAFETY: valid stack; each element is a borrowed X509, measured by
+        // a NULL output and then written into a buffer of that size.
+        unsafe {
+            for i in 0..OPENSSL_sk_num(self.0.as_ptr()) {
+                let x = OPENSSL_sk_value(self.0.as_ptr(), i).cast::<X509>();
+                let n = i2d_X509(x, ptr::null_mut());
+                let mut buf = vec![0u8; usize::try_from(n).ok().filter(|&n| n > 0)?];
+                let mut p = buf.as_mut_ptr();
+                if i2d_X509(x, &raw mut p) != n {
+                    return None;
+                }
+                v.push(buf);
+            }
+        }
+        Some(v)
+    }
+
     /// PEM of each certificate.
     pub fn pems(&self) -> Vec<Vec<u8>> {
         // SAFETY: borrowed raw stack valid for the call.
