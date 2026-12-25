@@ -577,6 +577,24 @@ pub(crate) unsafe fn register_global_value(
             }
         }
     }
+    // UPSTREAM-PARITY (variables.c xsltEvalGlobalVariable): a global is
+    // evaluated with a context list of just the root node, so position()
+    // and last() are 1 there; the previous values come back afterwards.
+    let xp = (*ctxt).xpathCtxt;
+    let saved_size_pos = if xp.is_null() {
+        None
+    } else {
+        let saved = ((*xp).contextSize, (*xp).proximityPosition);
+        (*xp).contextSize = 1;
+        (*xp).proximityPosition = 1;
+        Some(saved)
+    };
+    let restore_size_pos = || {
+        if let Some((size, pos)) = saved_size_pos {
+            (*xp).contextSize = size;
+            (*xp).proximityPosition = pos;
+        }
+    };
     // Compute the value: caller params carry a string value in `select`;
     // stylesheet variables have a select expression or inline content.
     let value: Option<crate::libxml2::xml::xpath::types::XPathValue> = if !(*var).value.is_null() {
@@ -674,6 +692,7 @@ pub(crate) unsafe fn register_global_value(
         // navigation and `$var` stringification both work.
         let doc = crate::libxml2::xml::tree::new_doc(ptr::null());
         if doc.is_null() {
+            restore_size_pos();
             return;
         }
         let saved_insert = (*ctxt).insert;
@@ -695,6 +714,7 @@ pub(crate) unsafe fn register_global_value(
             String::new(),
         ))
     };
+    restore_size_pos();
 
     if let Some(v) = value {
         // Register in the XPath context's variable hash under the binding

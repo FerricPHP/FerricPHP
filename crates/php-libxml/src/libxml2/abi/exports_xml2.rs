@@ -7053,11 +7053,16 @@ pub unsafe extern "C" fn xmlXPathNewContext(doc: *mut _xmlDoc) -> *mut _xmlXPath
         // Initialise the C ABI context fields.
         (*ctxt).doc = doc;
         (*ctxt).node = ptr::null_mut();
-        (*ctxt).contextSize = 1;
-        (*ctxt).proximityPosition = 1;
+        // 2.9.14 xpath.c xmlXPathNewContext: no context list yet, so a
+        // top-level position() or last() is an error until a caller sets them.
+        (*ctxt).contextSize = -1;
+        (*ctxt).proximityPosition = -1;
 
         // Create the internal XPathContext and store it in `extra`.
         let mut internal = Box::new(XPathContext::new(doc));
+        internal.context_size = -1;
+        internal.context_position = -1;
+        internal.proximity_position = -1;
         // UPSTREAM-PARITY: the standard function library is implicitly available
         // in every context (upstream compiles it in; xmlXPathRegisterAllFunctions
         // is a no-op since 2.14.0). Core built-ins are served by the static
@@ -7231,6 +7236,10 @@ pub(crate) unsafe fn raise_internal_xpath_error(
         // reports "XPath error : Invalid type" (verified against xmllint
         // 2.15.3).
         Some(m) if m == "Invalid type" => (XPATH_INVALID_TYPE, m),
+        // 2.9.14 xmlXPathLastFunction / xmlXPathPositionFunction on a context
+        // without a list (contextSize or proximityPosition below 0).
+        Some(m) if m == "Invalid context size" => (XPATH_INVALID_CTXT_SIZE, m),
+        Some(m) if m == "Invalid context position" => (XPATH_INVALID_CTXT_POSITION, m),
         Some(m) => (XPATH_EXPR_ERROR, m),
         None => {
             internal.set_error("Invalid expression");
@@ -10308,6 +10317,86 @@ mod tests {
 
             // Restore the generic handler slot to the default printer.
             super::xmlSetGenericErrorFunc(core::ptr::null_mut(), None);
+            super::xmlXPathFreeContext(ctxt);
+            crate::libxml2::xml::tree::free_doc(doc);
+        }
+    }
+
+    /// Structured XPath errors as (code, message), for the context-list test.
+    unsafe extern "C" fn xpath_error_sink(
+        data: *mut core::ffi::c_void,
+        err: *const crate::libxml2::abi::structs::_xmlError,
+    ) {
+        if data.is_null() || err.is_null() {
+            return;
+        }
+        let out = unsafe { &mut *(data as *mut Vec<(std::os::raw::c_int, String)>) };
+        let e = unsafe { &*err };
+        let msg = if e.message.is_null() {
+            String::new()
+        } else {
+            unsafe { std::ffi::CStr::from_ptr(e.message) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        out.push((e.code, msg));
+    }
+
+    /// 2.9.14 xmlXPathNewContext leaves the context list unset (size and
+    /// position -1), so a top-level position() or last() is an error, also
+    /// after a location path, while predicates have their own list; a function
+    /// call as a step does not compile. Codes and texts from php8.5.
+    ///
+    /// # Safety
+    ///
+    /// - doc/ctxt are created and freed here; `errors` outlives the context.
+    #[test]
+    fn test_xpath_context_list_unset_as_2_9_14() {
+        let _guard = crate::libxml2::xml::globals::ERROR_HANDLER_TEST_LOCK.lock();
+        unsafe {
+            let src = b"<r><a/><a/></r>";
+            let doc = super::xmlReadMemory(
+                src.as_ptr().cast(),
+                src.len() as std::os::raw::c_int,
+                core::ptr::null(),
+                core::ptr::null(),
+                0,
+            );
+            assert!(!doc.is_null());
+            let ctxt = super::xmlXPathNewContext(doc);
+            assert!(!ctxt.is_null());
+            assert_eq!(((*ctxt).contextSize, (*ctxt).proximityPosition), (-1, -1));
+            (*ctxt).node = doc.cast();
+            let mut errors: Vec<(std::os::raw::c_int, String)> = Vec::new();
+            (*ctxt).userData = (&mut errors as *mut Vec<(std::os::raw::c_int, String)>).cast();
+            (*ctxt).error = Some(xpath_error_sink);
+            for (expr, want) in [
+                ("position()", (1214, "Invalid context position\n")),
+                ("last()", (1213, "Invalid context size\n")),
+                ("count(/r/a) + last()", (1213, "Invalid context size\n")),
+                (
+                    "count(r/a) + position()",
+                    (1214, "Invalid context position\n"),
+                ),
+                ("r/a[2]/position()", (1207, "Invalid expression\n")),
+            ] {
+                errors.clear();
+                let c = std::ffi::CString::new(expr).unwrap();
+                let obj = super::xmlXPathEvalExpression(c.as_ptr().cast(), ctxt);
+                assert!(obj.is_null(), "{expr} must fail");
+                assert_eq!(
+                    errors.first().map(|(c, m)| (*c, m.as_str())),
+                    Some(want),
+                    "{expr}"
+                );
+            }
+            errors.clear();
+            let c = c"count(//a[position() = last()])";
+            let obj = super::xmlXPathEvalExpression(c.as_ptr().cast(), ctxt);
+            assert!(!obj.is_null());
+            assert_eq!((*obj).floatval, 1.0);
+            assert!(errors.is_empty());
+            super::xmlXPathFreeObject(obj);
             super::xmlXPathFreeContext(ctxt);
             crate::libxml2::xml::tree::free_doc(doc);
         }

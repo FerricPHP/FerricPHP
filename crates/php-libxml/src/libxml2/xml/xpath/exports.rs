@@ -3597,7 +3597,13 @@ pub unsafe extern "C" fn xmlXPathLastFunction(ctxt: *mut c_void, _nargs: c_int) 
             return;
         }
 
-        value_push(pc, new_number(unsafe { (*ctx).contextSize } as f64));
+        // 2.9.14: XP_ERROR(XPATH_INVALID_CTXT_SIZE) without a context list.
+        let size = unsafe { (*ctx).contextSize };
+        if size < 0 {
+            unsafe { pc_set_error(pc, crate::libxml2::abi::types::XPATH_INVALID_CTXT_SIZE) };
+            return;
+        }
+        value_push(pc, new_number(size as f64));
     })
 }
 
@@ -3629,7 +3635,14 @@ pub unsafe extern "C" fn xmlXPathPositionFunction(ctxt: *mut c_void, _nargs: c_i
             return;
         }
 
-        value_push(pc, new_number(unsafe { (*ctx).proximityPosition } as f64));
+        // 2.9.14: XP_ERROR(XPATH_INVALID_CTXT_POSITION) without a context
+        // list.
+        let pos = unsafe { (*ctx).proximityPosition };
+        if pos < 0 {
+            unsafe { pc_set_error(pc, crate::libxml2::abi::types::XPATH_INVALID_CTXT_POSITION) };
+            return;
+        }
+        value_push(pc, new_number(pos as f64));
     })
 }
 

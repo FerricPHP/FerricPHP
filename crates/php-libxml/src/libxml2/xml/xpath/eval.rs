@@ -135,6 +135,14 @@ fn eval_absolute_path(ctx: &mut XPathContext, expr: &Expr) -> Result<XPathValue,
         // single-node context, so `last()` is 1 here. `context_list` is
         // write-only bookkeeping and is deliberately NOT rebuilt — see
         // `eval_relative_path`.
+        // The path leaves the caller's context list as it was (2.9.14 only
+        // changes it inside predicates and restores it there), so a later
+        // top-level position() or last() still sees the caller's.
+        let saved = (
+            ctx.context_size,
+            ctx.context_position,
+            ctx.proximity_position,
+        );
         ctx.context_size = 1;
         ctx.context_position = 1;
         ctx.proximity_position = 1;
@@ -142,6 +150,11 @@ fn eval_absolute_path(ctx: &mut XPathContext, expr: &Expr) -> Result<XPathValue,
         let result = eval(ctx, expr);
 
         ctx.context_node = saved_node;
+        (
+            ctx.context_size,
+            ctx.context_position,
+            ctx.proximity_position,
+        ) = saved;
 
         result
     }
@@ -176,6 +189,8 @@ fn eval_relative_path(
     // `count(//node())` 31 s, against 0.2 s for the oracle. Only the size is
     // observable, and upstream sets exactly `ctxt->contextSize = left->nodeNr`.
     let left_size = left_ns.len() as i32;
+    // Put the caller's size back afterwards, as `eval_absolute_path` does.
+    let saved_size = ctx.context_size;
     for node in left_ns.iter() {
         // For each node in the left result, evaluate the right step
         let saved_node = ctx.context_node;
@@ -192,12 +207,14 @@ fn eval_relative_path(
             }
             Err(e) => {
                 ctx.context_node = saved_node;
+                ctx.context_size = saved_size;
                 return Err(e);
             }
         }
 
         ctx.context_node = saved_node;
     }
+    ctx.context_size = saved_size;
 
     // The per-context-node concatenation is append-only and may overlap across
     // context nodes; restore document order + uniqueness once (NodeSet::push

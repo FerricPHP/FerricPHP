@@ -364,6 +364,14 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
             own_ctxt = true;
         }
 
+        // UPSTREAM-PARITY (transform.c xsltApplyStylesheetInternal): the
+        // context list is the root node alone before the parameters and
+        // globals are evaluated (xmlXPathNewContext left it unset).
+        if !(*ctxt).xpathCtxt.is_null() {
+            (*(*ctxt).xpathCtxt).contextSize = 1;
+            (*(*ctxt).xpathCtxt).proximityPosition = 1;
+        }
+
         // Parse the stylesheet parameters.
         if !params.is_null() {
             crate::libxml2::xslt::parameters::xslt_eval_user_params(ctxt, style, params);
@@ -774,10 +782,9 @@ pub(crate) unsafe fn apply_templates_to_node(
     }
     (*ctxt).templ = templ;
     (*ctxt).node = node;
-    if !(*ctxt).xpathCtxt.is_null() {
-        (*(*ctxt).xpathCtxt).contextSize = 1;
-        (*(*ctxt).xpathCtxt).proximityPosition = 1;
-    }
+    // UPSTREAM-PARITY (transform.c xsltApplyXSLTTemplate): the template body
+    // runs with the caller's context list, so position() and last() are the
+    // node's place in the list xsl:apply-templates selected.
     execute_content(ctxt, (*templ).content);
     (*ctxt).depth -= 1;
     template_stack_pop(ctxt);
@@ -4604,6 +4611,44 @@ mod tests {
             assert!(out.contains("<cnt>2</cnt>"), "count() wrong: {}", out);
             assert!(out.contains("<sub>he</sub>"), "substring() wrong: {}", out);
             assert!(out.contains("<str>Rust</str>"), "string() wrong: {}", out);
+        }
+    }
+
+    #[test]
+    /// position() and last() in a template are the node's place in the list
+    /// xsl:apply-templates selected (sorted or not, or the built-in rule's
+    /// children), named templates and xsl:for-each keep or set theirs, and a
+    /// global is evaluated with a list of the root alone. Expected text from
+    /// php8.5 (libxslt 1.1.39).
+    ///
+    /// # Safety
+    ///
+    /// - The `xsl` and `src` byte slices are NUL-terminated buffers alive for
+    ///   the whole `run_transform` call, which frees what it creates.
+    fn test_xslt_context_position_and_size() {
+        unsafe {
+            let xsl = b"<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\
+<xsl:param name=\"up\" select=\"last()\"/>\
+<xsl:variable name=\"g\" select=\"concat(position(), ':', last())\"/>\
+<xsl:template match=\"/\"><xsl:value-of select=\"$up\"/>|<xsl:value-of select=\"$g\"/>|\
+<xsl:value-of select=\"position()\"/>/<xsl:value-of select=\"last()\"/>|\
+<xsl:apply-templates select=\"r/a\"><xsl:sort select=\"@n\"/></xsl:apply-templates>|\
+<xsl:apply-templates select=\"r\"/>|\
+<xsl:for-each select=\"r/*\"><xsl:value-of select=\"position()\"/><xsl:call-template name=\"t\"/></xsl:for-each>\
+</xsl:template>\
+<xsl:template match=\"a\">(<xsl:value-of select=\"@n\"/>:<xsl:value-of select=\"position()\"/>/<xsl:value-of select=\"last()\"/><xsl:call-template name=\"t\"/>)</xsl:template>\
+<xsl:template match=\"b\">[b<xsl:value-of select=\"position()\"/>/<xsl:value-of select=\"last()\"/>]</xsl:template>\
+<xsl:template match=\"r\"><xsl:apply-templates/></xsl:template>\
+<xsl:template name=\"t\">~<xsl:value-of select=\"last()\"/></xsl:template>\
+</xsl:stylesheet>\0";
+            let src = b"<r><a n=\"3\"/><a n=\"1\"/><b/><a n=\"2\"/></r>\0";
+            let out = run_transform(xsl, src);
+            assert!(
+                out.contains(
+                    "1|1:1|1/1|(1:1/3~3)(2:2/3~3)(3:3/3~3)|(3:1/4~4)(1:2/4~4)[b3/4](2:4/4~4)|1~42~43~44~4"
+                ),
+                "position()/last() wrong: {out}"
+            );
         }
     }
 

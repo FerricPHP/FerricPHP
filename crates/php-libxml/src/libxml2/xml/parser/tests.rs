@@ -3570,3 +3570,95 @@ fn test_entity_checked_by_attribute_default_has_no_content_as_2_9_14() {
         tree::free_doc(doc);
     }
 }
+
+/// 2.9.14 xmlParseEntityDecl, xmlParseNotationDecl and xmlParsePITarget: a
+/// colon in an entity, notation or PI name is a namespace error (205, level
+/// 2) just after the name; PIs in the internal subset get xmlParsePI's
+/// checks; a reserved three-letter target is "Invalid PI name". The
+/// (domain, code, level, line, column, message) of each error are php8.5's.
+#[test]
+fn test_colon_names_and_subset_pis_as_2_9_14() {
+    let ns = |line, col, what: &str, name: &str| {
+        (
+            3,
+            205,
+            2,
+            line,
+            col,
+            format!("colons are forbidden from {what} names '{name}'\n"),
+        )
+    };
+    let parser = |code, level, line, col, msg: &str| (1, code, level, line, col, msg.to_string());
+    let prefix = "xmlParsePITarget: invalid name prefix 'xml'\n";
+    let cases: Vec<(&[u8], Vec<(c_int, c_int, c_int, c_int, c_int, String)>)> = vec![
+        (
+            b"<!DOCTYPE r [<!ENTITY a:b \"v\">]><r/>",
+            vec![ns(1, 26, "entities", "a:b")],
+        ),
+        (
+            b"<!DOCTYPE r [<!ENTITY % p:e \"v\">]><r/>",
+            vec![ns(1, 28, "entities", "p:e")],
+        ),
+        (
+            b"<!DOCTYPE r [<!NOTATION n:t SYSTEM \"x\">]><r/>",
+            vec![ns(1, 28, "notation", "n:t")],
+        ),
+        (b"<?p:i data?><r/>", vec![ns(1, 6, "PI", "p:i")]),
+        (b"<r>\n<?x:y z?></r>", vec![ns(2, 6, "PI", "x:y")]),
+        (
+            b"<?xml-st:x a?><r/>",
+            vec![parser(64, 1, 1, 11, prefix), ns(1, 11, "PI", "xml-st:x")],
+        ),
+        (
+            b"<r><?XmL x?></r>",
+            vec![parser(64, 3, 1, 9, "Invalid PI name\n")],
+        ),
+        (
+            b"<!DOCTYPE r [\n<?p:q x?>\n]><r/>",
+            vec![ns(2, 6, "PI", "p:q")],
+        ),
+        (
+            b"<!DOCTYPE r [\n  <?p:q\nx?>]><r/>",
+            vec![ns(2, 8, "PI", "p:q")],
+        ),
+        (
+            b"<!DOCTYPE r [<?xml-foo x?>]><r/>",
+            vec![parser(64, 1, 1, 23, prefix)],
+        ),
+        (
+            b"<!DOCTYPE r [<?XmL x?>]><r/>",
+            vec![parser(64, 3, 1, 19, "Invalid PI name\n")],
+        ),
+        (
+            b"<!DOCTYPE r [<?xml x?>]><r/>",
+            vec![parser(
+                64,
+                3,
+                1,
+                19,
+                "XML declaration allowed only at the start of the document\n",
+            )],
+        ),
+        (b"<!DOCTYPE r [<?a:b?>]><r/>", vec![ns(1, 19, "PI", "a:b")]),
+        (
+            b"<!DOCTYPE r [<?ab\"x\"?>]><r/>",
+            vec![parser(65, 3, 1, 18, "ParsePI: PI ab space expected\n")],
+        ),
+        (
+            b"<!DOCTYPE r [<?xml-model:q x?>]><r/>",
+            vec![parser(64, 1, 1, 27, prefix), ns(1, 27, "PI", "xml-model:q")],
+        ),
+    ];
+    let _guard = crate::libxml2::xml::globals::ERROR_HANDLER_TEST_LOCK.lock();
+    for (src, want) in cases {
+        let (doc, errs) = unsafe { read_with_errors(src, 0) };
+        let got: Vec<_> = errs
+            .into_iter()
+            .map(|(d, c, l, line, col, _, m)| (d, c, l, line, col, m))
+            .collect();
+        assert_eq!(got, want, "{}", String::from_utf8_lossy(src));
+        if !doc.is_null() {
+            unsafe { crate::libxml2::xml::tree::free_doc(doc) };
+        }
+    }
+}

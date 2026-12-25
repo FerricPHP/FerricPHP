@@ -129,6 +129,42 @@ const XML_NS_ERR_UNDEFINED_NAMESPACE: c_int = 201;
 /// well-formed QName (`a:b:c`, `:a`, `a:`, `p:1x`).
 const XML_NS_ERR_QNAME: c_int = 202;
 
+/// XML_NS_ERR_COLON (include/libxml/xmlerror.h:205) — a colon in an entity,
+/// notation or PI name (2.9.14 parser.c xmlParseEntityDecl,
+/// xmlParseNotationDecl, xmlParsePITarget).
+pub(crate) const XML_NS_ERR_COLON: c_int = 205;
+
+/// The Name at the start of `s` after its leading blanks, and the offset where
+/// it ends: xmlParseName stops at the first byte that is neither an ASCII
+/// NameChar nor part of a multi-byte character.
+fn leading_decl_name(s: &[u8]) -> (&[u8], usize) {
+    let start = s
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(s.len());
+    let len = s[start..]
+        .iter()
+        .take_while(|&&b| {
+            b >= 0x80 || b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.' | b'-')
+        })
+        .count();
+    (&s[start..start + len], start + len)
+}
+
+/// Where an entity declaration's name starts in `s`: after a parameter
+/// entity's `%` when there is one (2.9.14 xmlParseEntityDecl).
+fn entity_name_offset(s: &[u8]) -> usize {
+    let lead = s
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(s.len());
+    if s.get(lead) == Some(&b'%') {
+        lead + 1
+    } else {
+        0
+    }
+}
+
 /// Whether `b` may START an NCName (upstream `xmlIsNameStartChar` minus `:`).
 /// Every non-ASCII byte starts a (multi-byte) Name character.
 const fn ncname_start(b: u8) -> bool {
@@ -1781,7 +1817,19 @@ impl XmlParser {
             }
             if data[i..].starts_with(b"<?") {
                 match find_subseq(&data[i..], b"?>") {
-                    Some(p) => i += p + 2,
+                    Some(p) => {
+                        // A text declaration opening an external subset or
+                        // entity is xmlParseTextDecl's, not a PI (2.9.14
+                        // xmlParseExternalSubset, xmlParsePEReference).
+                        let text_decl = ext
+                            && i == 0
+                            && data.starts_with(b"<?xml")
+                            && data.get(5).is_some_and(u8::is_ascii_whitespace);
+                        if !text_decl {
+                            self.check_subset_pi(&data[i..i + p + 2], abs_base.map(|b| b + i));
+                        }
+                        i += p + 2;
+                    }
                     None => break,
                 }
                 continue;
@@ -1884,6 +1932,12 @@ impl XmlParser {
                 let decl_end_abs = abs_base.map(|b| b + i + 2 + gt + 1);
                 self.parse_element_decl((*dtd).unwrap_or(ptr::null_mut()), args, decl_end_abs);
             } else if kw.eq_ignore_ascii_case(b"ENTITY") {
+                self.raise_decl_name_colon(
+                    raw_args,
+                    args,
+                    abs_base.map(|b| b + i + 2 + kw_end),
+                    true,
+                );
                 // UPSTREAM-PARITY (parser.c xmlParseEntityDecl): WHICH
                 // declarations are registered into the parser's entity
                 // table depends on whether a real document is being built.
@@ -1962,6 +2016,12 @@ impl XmlParser {
                 // document tree (SP-14.3.1-4, bug35447).
                 self.collect_attlist_defaults(args);
             } else if kw.eq_ignore_ascii_case(b"NOTATION") {
+                self.raise_decl_name_colon(
+                    raw_args,
+                    args,
+                    abs_base.map(|b| b + i + 2 + kw_end),
+                    false,
+                );
                 if let Some(d) = *dtd {
                     Self::parse_notation_decl(d, args);
                 }
@@ -1976,6 +2036,155 @@ impl XmlParser {
 
     /// Raise one internal/external-subset content error at an absolute byte
     /// position (`None` = the current cursor).
+    /// Raise one diagnostic at `pos` when it is known, else at the current
+    /// position.
+    #[allow(clippy::too_many_arguments)]
+    fn raise_maybe_at(
+        &mut self,
+        domain: c_int,
+        code: c_int,
+        level: xmlErrorLevel,
+        msg: String,
+        str1: Option<Vec<u8>>,
+        pos: Option<usize>,
+    ) {
+        let level = level as c_int;
+        match pos {
+            Some(p) => self.raise_error_at(domain, code, level, msg, str1, None, None, 0, p),
+            None => self.raise_error_now(domain, code, level, msg, str1, None, None, 0),
+        }
+    }
+
+    /// 2.9.14 xmlParsePI's diagnostics for a PI in a DTD subset (`pi` runs
+    /// from its `<?` to its `?>`, which starts at `at` when known): the
+    /// xmlParsePITarget checks of the target, a missing target, and the
+    /// blank required between the target and the data. The subset holds no
+    /// PI node, so nothing else is done with it.
+    fn check_subset_pi(&mut self, pi: &[u8], at: Option<usize>) {
+        let body = &pi[2..];
+        let starts_name = body
+            .first()
+            .is_some_and(|&b| b >= 0x80 || b.is_ascii_alphabetic() || b == b'_' || b == b':');
+        let (target, end) = if starts_name {
+            leading_decl_name(body)
+        } else {
+            (&body[..0], 0)
+        };
+        let after = at.map(|a| a + 2 + end);
+        if target.is_empty() {
+            self.raise_maybe_at(
+                XML_FROM_PARSER,
+                XML_ERR_PI_NOT_STARTED,
+                xmlErrorLevel::XML_ERR_FATAL,
+                "xmlParsePI : no target name\n".to_string(),
+                None,
+                after,
+            );
+            return;
+        }
+        let xml_prefixed = target.len() >= 3 && target[..3].eq_ignore_ascii_case(b"xml");
+        if xml_prefixed && target == b"xml" {
+            self.raise_maybe_at(
+                XML_FROM_PARSER,
+                XML_ERR_RESERVED_XML_NAME,
+                xmlErrorLevel::XML_ERR_FATAL,
+                "XML declaration allowed only at the start of the document\n".to_string(),
+                None,
+                after,
+            );
+        } else if xml_prefixed && target.len() == 3 {
+            self.raise_maybe_at(
+                XML_FROM_PARSER,
+                XML_ERR_RESERVED_XML_NAME,
+                xmlErrorLevel::XML_ERR_FATAL,
+                "Invalid PI name\n".to_string(),
+                None,
+                after,
+            );
+        } else {
+            if xml_prefixed && target != b"xml-stylesheet" && target != b"xml-model" {
+                self.raise_maybe_at(
+                    XML_FROM_PARSER,
+                    XML_ERR_RESERVED_XML_NAME,
+                    xmlErrorLevel::XML_ERR_WARNING,
+                    "xmlParsePITarget: invalid name prefix 'xml'\n".to_string(),
+                    None,
+                    after,
+                );
+            }
+            if target.contains(&b':') {
+                self.raise_maybe_at(
+                    XML_FROM_NAMESPACE,
+                    XML_NS_ERR_COLON,
+                    xmlErrorLevel::XML_ERR_ERROR,
+                    format!(
+                        "colons are forbidden from PI names '{}'\n",
+                        String::from_utf8_lossy(target)
+                    ),
+                    Some(target.to_vec()),
+                    after,
+                );
+            }
+        }
+        let rest = &body[end..];
+        if !rest.starts_with(b"?>") && !rest.first().is_some_and(u8::is_ascii_whitespace) {
+            self.raise_maybe_at(
+                XML_FROM_PARSER,
+                XML_ERR_SPACE_REQUIRED,
+                xmlErrorLevel::XML_ERR_FATAL,
+                format!(
+                    "ParsePI: PI {} space expected\n",
+                    String::from_utf8_lossy(target)
+                ),
+                Some(target.to_vec()),
+                after,
+            );
+        }
+    }
+
+    /// 2.9.14 xmlParseEntityDecl / xmlParseNotationDecl: a declared name with
+    /// a colon is xmlNsErr(XML_NS_ERR_COLON), a namespace-domain error raised
+    /// just after the name. `raw_args` are
+    /// the declaration's arguments as written, starting at `raw_abs`; `args`
+    /// the same after parameter-entity expansion.
+    fn raise_decl_name_colon(
+        &mut self,
+        raw_args: &[u8],
+        args: &[u8],
+        raw_abs: Option<usize>,
+        entity: bool,
+    ) {
+        let off = if entity { entity_name_offset(args) } else { 0 };
+        let (name, _) = leading_decl_name(&args[off..]);
+        if !name.contains(&b':') {
+            return;
+        }
+        // The position in the declaration as written, unless a parameter
+        // entity supplied the name (then the current position).
+        let raw_off = if entity {
+            entity_name_offset(raw_args)
+        } else {
+            0
+        };
+        let (raw_name, raw_end) = leading_decl_name(&raw_args[raw_off..]);
+        let pos = raw_abs
+            .filter(|_| raw_name == name)
+            .map(|b| b + raw_off + raw_end);
+        let what = if entity { "entities" } else { "notation" };
+        let msg = format!(
+            "colons are forbidden from {what} names '{}'\n",
+            String::from_utf8_lossy(name)
+        );
+        self.raise_maybe_at(
+            XML_FROM_NAMESPACE,
+            XML_NS_ERR_COLON,
+            xmlErrorLevel::XML_ERR_ERROR,
+            msg,
+            Some(name.to_vec()),
+            pos,
+        );
+    }
+
     fn raise_subset_error(&mut self, code: c_int, msg: &str, at: Option<usize>) {
         match at {
             Some(pos) => self.raise_error_at(
@@ -8854,6 +9063,11 @@ impl XmlParser {
                     (*self.ctxt).wellFormed = 0;
                 }
                 (*self.ctxt).nbErrors = (*self.ctxt).nbErrors.wrapping_add(1);
+                // 2.9.14 parser.c xmlNsErr: a namespace error (not
+                // xmlNsWarn's warnings) clears nsWellFormed.
+                if domain == XML_FROM_NAMESPACE {
+                    (*self.ctxt).nsWellFormed = 0;
+                }
             }
         }
 

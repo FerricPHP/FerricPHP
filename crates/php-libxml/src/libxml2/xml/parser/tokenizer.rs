@@ -1803,7 +1803,8 @@ impl XmlTokenizer {
                     crate::libxml2::abi::types::XML_FROM_PARSER,
                     crate::libxml2::abi::types::XML_ERR_RESERVED_XML_NAME,
                     crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
-                    "Reserved XML Name\n".to_string(),
+                    // 2.9.14 xmlFatalErr's text for XML_ERR_RESERVED_XML_NAME.
+                    "Invalid PI name\n".to_string(),
                     None,
                     None,
                     None,
@@ -1825,6 +1826,24 @@ impl XmlTokenizer {
                     None,
                 );
             }
+        }
+        // 2.9.14 xmlParsePITarget: a colon in the target is
+        // xmlNsErr(XML_NS_ERR_COLON), just after the name.
+        if target.contains(&b':') {
+            self.record_error(
+                crate::libxml2::abi::types::XML_FROM_NAMESPACE,
+                crate::libxml2::xml::parser::state::XML_NS_ERR_COLON,
+                crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
+                format!(
+                    "colons are forbidden from PI names '{}'\n",
+                    String::from_utf8_lossy(&target)
+                ),
+                Some(target.clone()),
+                None,
+                None,
+                0,
+                None,
+            );
         }
 
         // Skip whitespace before data — upstream xmlParsePI SKIP_BLANKS

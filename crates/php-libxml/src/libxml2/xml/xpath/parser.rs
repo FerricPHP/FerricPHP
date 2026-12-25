@@ -712,22 +712,10 @@ impl Parser {
                             self.expect(&Token::RParen)?;
                             Ok(NodeTest::ProcessingInstruction(target))
                         }
-                        _ => {
-                            // Regular function call, not a node test
-                            self.advance(); // function name
-                            self.advance(); // (
-                            let mut args = Vec::new();
-                            if !matches!(self.current(), Token::RParen) {
-                                args.push(self.parse_or_expr()?);
-                                while matches!(self.current(), Token::Comma) {
-                                    self.advance();
-                                    args.push(self.parse_or_expr()?);
-                                }
-                            }
-                            self.expect(&Token::RParen)?;
-                            // Wrap in a step with a name test
-                            Ok(NodeTest::NameTest(NameTest::LocalName(name)))
-                        }
+                        // 2.9.14 xpath.c xmlXPathCompNodeTest: a name and
+                        // '(' in a step must be a node type; anything else
+                        // (`a/position()`) is XPATH_EXPR_ERROR.
+                        _ => Err(self.error(format!("Expected node test, got {name}()"))),
                     }
                 } else {
                     self.advance();

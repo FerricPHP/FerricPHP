@@ -212,13 +212,22 @@ fn get_first_node(
 // Node Set Functions (§4.1)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// last() — context size.
-const fn fn_last(ctx: &mut XPathContext, _args: &[XPathValue]) -> Result<XPathValue, String> {
+/// last() — context size. 2.9.14 xmlXPathLastFunction: a context without a
+/// list (size below 0, as xmlXPathNewContext leaves it) is
+/// XPATH_INVALID_CTXT_SIZE.
+fn fn_last(ctx: &mut XPathContext, _args: &[XPathValue]) -> Result<XPathValue, String> {
+    if ctx.last() < 0 {
+        return Err("Invalid context size".to_string());
+    }
     Ok(XPathValue::Number(ctx.last() as f64))
 }
 
-/// position() — context position.
-const fn fn_position(ctx: &mut XPathContext, _args: &[XPathValue]) -> Result<XPathValue, String> {
+/// position() — context position. 2.9.14 xmlXPathPositionFunction: below 0
+/// is XPATH_INVALID_CTXT_POSITION.
+fn fn_position(ctx: &mut XPathContext, _args: &[XPathValue]) -> Result<XPathValue, String> {
+    if ctx.position() < 0 {
+        return Err("Invalid context position".to_string());
+    }
     Ok(XPathValue::Number(ctx.position() as f64))
 }
 
