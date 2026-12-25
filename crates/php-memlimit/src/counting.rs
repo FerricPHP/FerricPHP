@@ -1865,8 +1865,69 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 return p;
             }
         }
+        if old_size <= MAX_LARGE_SIZE && !self.is_tracked() {
+            // SAFETY: forwarded unchanged.
+            return unsafe { self.realloc_into_huge(ptr, layout, new_size) };
+        }
         // SAFETY: forwarded unchanged.
         unsafe { self.realloc_counted(ptr, layout, new_size, self.is_owner()) }
+    }
+
+    /// `realloc` of a counted small or large block to a huge size.
+    /// `zend_mm_realloc_heap` cannot grow such a block in place, so
+    /// `zend_mm_realloc_slow` allocates the huge block, whose
+    /// `zend_mm_alloc_huge` checks the limit for its whole page-aligned
+    /// size (and reports that size) while the old block still holds its
+    /// place in its chunk; then it copies, frees the old block and puts the
+    /// peak back, so that only the new usage counts toward it. (The
+    /// tracked allocator checks the growth alone, as
+    /// [`realloc_counted`](Self::realloc_counted) does.)
+    ///
+    /// # Safety
+    ///
+    /// The caller upholds `GlobalAlloc::realloc`'s contract; the old size
+    /// is at most [`MAX_LARGE_SIZE`] and `new_size` above it.
+    #[cold]
+    #[inline(never)]
+    unsafe fn realloc_into_huge(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let owner = self.is_owner();
+        let old_charged = heap::charge(layout.size(), layout.align());
+        let charged = heap::charge(new_size, layout.align());
+        let peak = self.peak.load(Relaxed);
+        let restore_peak = || self.peak.store(peak.max(self.raw_usage()), Relaxed);
+        match self.admit(charged, true, false, owner) {
+            Admit::Counted => {}
+            Admit::Refused => {
+                restore_peak();
+                return ptr::null_mut();
+            }
+            Admit::Observed => {
+                // `realloc_observed` takes the growth alone as counted.
+                self.release(old_charged);
+                restore_peak();
+                // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
+                return unsafe { self.realloc_observed(ptr, layout, new_size) };
+            }
+            // A huge block in an uncounted scope whose registry was full a
+            // moment ago: count it after all.
+            Admit::Uncounted(slot) => {
+                self.free_uncounted_slot(slot);
+                self.count_granted(charged);
+            }
+        }
+        // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
+        let p = unsafe { self.raw_realloc(ptr, layout, new_size, owner) };
+        if p.is_null() {
+            self.release(charged);
+        } else {
+            bump(&self.reallocs);
+            // The new block's `zend_mm_huge_list` node is taken before the
+            // old block is freed.
+            self.huge_realloc(old_charged, charged);
+            self.release(old_charged);
+        }
+        restore_peak();
+        p
     }
 
     /// `realloc` of a counted block.

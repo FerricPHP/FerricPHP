@@ -1914,6 +1914,59 @@ fn limit_errors_report_what_php_src_tried_to_allocate() {
 }
 
 #[test]
+fn a_block_grown_huge_is_checked_and_reported_whole() {
+    // `php -d memory_limit=4M -r '$x = []; for ($i = 0; ; $i++) $x[] = $i;'`
+    // under C: the packed array of 65536 slots (1 MiB + 8 bytes, a large
+    // block) grows to 131072 (2 MiB + 8, huge), which
+    // zend_mm_realloc_slow() allocates while the old block still holds
+    // its chunk: "Allowed memory size of 4194304 bytes exhausted (tried to
+    // allocate 2101248 bytes)", the whole new block rounded to pages.
+    let a = CountingAlloc::new(System);
+    a.request_start(Some(4 * M)).expect("limit");
+    let mut x = alloc(&a, M + 8);
+    assert_eq!(a.check(), None);
+    let before = a.usage();
+    grow(&mut x, 2 * M + 8);
+    assert_eq!(
+        x.layout.size(),
+        2 * M + 8,
+        "soft-limit reallocations succeed"
+    );
+    assert_eq!(
+        a.check(),
+        Some(OverLimit {
+            limit: 4 * M,
+            tried: 2_101_248
+        })
+    );
+    assert_eq!(a.usage(), before - 1_052_672 + 2_101_248 + HUGE_NODE);
+    // zend_mm_realloc_slow() puts the peak back after the copy.
+    assert_eq!(a.peak(), a.usage());
+    a.clear();
+    drop(x);
+    a.request_end();
+    // Under 5M the same loop gets past that step (2 MiB of chunks and the
+    // 2101248-byte block fit), and the huge block's growth is checked
+    // alone (zend_mm_realloc_huge()): "(tried to allocate 2097152 bytes)".
+    let b = CountingAlloc::new(System);
+    b.request_start(Some(5 * M)).expect("limit");
+    let mut y = alloc(&b, M + 8);
+    grow(&mut y, 2 * M + 8);
+    assert_eq!(b.check(), None);
+    grow(&mut y, 4 * M + 8);
+    assert_eq!(
+        b.check(),
+        Some(OverLimit {
+            limit: 5 * M,
+            tried: 2 * M
+        })
+    );
+    b.clear();
+    drop(y);
+    b.request_end();
+}
+
+#[test]
 fn charge_is_zend_size_at_the_size_the_heap_serves() {
     use crate::heap::{charge, size_info_bin, size_info_charge, small_layout_info};
     for size in 1..=2 * PAGE_SIZE {

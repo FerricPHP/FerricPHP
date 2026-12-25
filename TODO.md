@@ -187,9 +187,15 @@ liblzma has no row: only libxml2 and libxslt load it.
   One without that method gets "`V::stream_stat is not implemented!`": C prints it straight
   after `stream_open()`, ours after the read has finished (the warning is raised when the
   call returns to the VM). The text and count match; only the place in the output differs.
-- [ ] **The size a growing array asks for when it crosses the memory limit**: `$x[] = $i`
-  in a loop past a 4M limit reports "tried to allocate 2097152 bytes" where C 8.5 reports
-  2101248 (the fatal's frame and trace match C's).
+- [ ] **A huge block growing past the memory limit** (php-memlimit): C's
+  `zend_mm_realloc_huge()` grows a huge block in place when the pages after it are free
+  (checking the growth alone) and otherwise moves it (`zend_mm_realloc_slow()`, checking
+  the whole new block), so which size its fatal names depends on its address layout; ours
+  always grows in place. `$x[] = $i` past an 8M limit: C stops at count 131073 ("tried to
+  allocate 4198400 bytes"), ours at 262145 ("4194304"). The step from a large block to a
+  huge one is checked whole, as C does (2101248 under 4M). No rule that ignores the
+  layout gives C's figures at every limit; about 2 h to model C's chunk placement well
+  enough to decide.
 - [ ] An object of another class as intl's `$timezone`
   (`IntlDateFormatter::create('en', 0, 0, new stdClass)`): C throws `Error: Object of class
   stdClass could not be converted to string`, ours a `TypeError` with the argument's prefix.
