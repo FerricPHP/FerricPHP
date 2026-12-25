@@ -8486,17 +8486,169 @@ unsafe fn method_frame_to_prepared(call: *mut ExecuteData) {
     }
 }
 
+/// `ZEND_DO_FCALL` of the builtin method `b` on the object `o`, the frame
+/// `call` holding `n` arguments that are every declared parameter, each as
+/// its parameter takes it and none by reference (what
+/// [`zend_do_fcall_method`] tested): the handler on the frame's slots, as
+/// [`Vm::zend_mcall_direct`] runs it, with nothing to decline and no
+/// default to fill in, in a function small enough to keep its values in
+/// registers.
+///
+/// # Safety
+/// `call` is `EX(call)`, a method record's frame; `o` its object.
+#[inline(never)]
+#[allow(clippy::many_single_char_names)] // the protocol's names (`ex`, `b`, `o`, `n`, `r`)
+unsafe fn zend_do_mcall_lean(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    call: *mut ExecuteData,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    o: &php_runtime::Obj,
+    n: usize,
+) -> Body {
+    // SAFETY: the caller's; the frame's object and its `n` arguments, which
+    // the caller found to be what the parameters take.
+    unsafe {
+        (*ex).opline = opline.cast();
+        (*ex).call = (*call).prev_execute_data;
+        (*call).prev_execute_data = ex;
+        vm.current_execute_data = call;
+        if vm.checked_callable.is_some() {
+            vm.checked_callable = None;
+        }
+        if vm.magic_call_name.is_some() {
+            vm.magic_call_name = None;
+        }
+        vm.pending_call_dst = None;
+        crate::callstats::note_native(b.name.as_bytes());
+        let slots = ExecuteData::var_num(call, 0);
+        let mut args = crate::func::Args::borrowed_on_stack(slots.cast_const(), n, n, b);
+        args.this = Some(o.clone());
+        // (The frame's `This`: an object of this VM.)
+        args.called = Some(std::rc::Rc::clone(&crate::object::data_unchecked(o).class));
+        let saved = std::mem::replace(&mut vm.zend_direct_icall_ex, call);
+        let mut r = (b.handler)(vm, &mut args);
+        vm.zend_direct_icall_ex = saved;
+        drop(args.this.take());
+        drop(args.called.take());
+        crate::func::Args::finish_borrowed(&mut args);
+        if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
+            // (From `ZEND_DO_FCALL`: the VM's interrupt check.)
+            r = vm.oom_after_builtin(r, true);
+        }
+        if r.is_ok() {
+            if let Err(e) = vm.check_interrupt() {
+                r = Err(e);
+            }
+        }
+        if vm.checked_callable.is_some() {
+            vm.checked_callable = None;
+        }
+        vm.current_execute_data = ex;
+        if r.is_err() && (*call).call_info() & crate::vm_stack::call_info::NEW_CTOR != 0 {
+            mark_ctor_failed(call);
+        }
+        for i in 0..n {
+            ptr::drop_in_place(slots.add(i));
+        }
+        release_this(call);
+        (*vm.vm_stack).free_call_frame(call);
+        if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
+            r = icall_run_pending_destructors(vm, r);
+        }
+        let mut v = r?;
+        if (*opline).result_type == IS_UNUSED {
+            drop(v);
+        } else {
+            if (*opline).result_type == IS_TMP_VAR && v.is_reference() {
+                v = v.deref();
+            }
+            ptr::write(ex_var(ex, (*opline).result), v);
+        }
+        poll_oom(vm)?;
+        next(opline)
+    }
+}
+
 /// `ZEND_DO_FCALL` of a builtin method a call site pushed from its cache:
-/// its handler on copies of the frame's arguments
-/// ([`Vm::call_builtin_method_framed`]), as [`zend_do_fcall_prepared`]'s
-/// fast path runs it; a call that needs more is made a [`PreparedCall`]
-/// and takes that path.
+/// the usual call in [`zend_do_mcall_lean`]; else its handler on copies of
+/// the frame's arguments ([`Vm::call_builtin_method_framed`]), as
+/// [`zend_do_fcall_prepared`]'s fast path runs it; a call that needs more
+/// is made a [`PreparedCall`] and takes that path.
+///
+/// # Safety
+/// `call` is `EX(call)`, a method record's frame.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one caller; the usual call must not pay a second frame
+#[allow(clippy::many_single_char_names)] // the protocol's names (`ex`, `f`, `b`, `o`, `n`)
+#[allow(clippy::cast_ptr_alignment)] // `func` of a method record's frame is its `InternalFunction`
+unsafe fn zend_do_fcall_method(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    call: *mut ExecuteData,
+) -> Body {
+    use crate::vm_stack::call_info;
+    // SAFETY: the caller's; the frame's record, object and arguments.
+    unsafe {
+        let named = (*call).call_info()
+            & (call_info::MAY_HAVE_UNDEF | call_info::HAS_EXTRA_NAMED_PARAMS)
+            != 0;
+        let f: &InternalFunction = &*(*call).func.cast::<InternalFunction>();
+        let this = frame_this(call);
+        // The usual call: a method on an object, every declared parameter
+        // sent and taken as it is, none by reference. Its own short
+        // function ([`zend_do_mcall_lean`]); everything else goes on below.
+        if let Some(o) = this {
+            if !named && f.quick_call.is_none() && f.quick.is_none() && !vm.observer.enabled {
+                use crate::func::flags;
+                let b = &f.builtin;
+                let meta = b.direct_meta_ref();
+                let n = (*call).num_args() as usize;
+                if b.flags & (flags::DEPRECATED | flags::NODISCARD | flags::FRAMELESS) == 0
+                    && meta.state == 1
+                    && n >= meta.required as usize
+                    && n >= meta.upto as usize
+                    && n <= meta.max_args as usize
+                    && n <= meta.first_ref as usize
+                    && n <= 16
+                    && meta.accepts_len != u8::MAX
+                {
+                    let slots = ExecuteData::var_num(call, 0).cast_const();
+                    let alen = meta.accepts_len as usize;
+                    let mut i = 0;
+                    while i < n {
+                        let v = &*slots.add(i);
+                        let mask = if i < alen {
+                            meta.accepts_inline[i]
+                        } else {
+                            meta.accepts_last
+                        };
+                        if v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
+                            || !crate::func::accepted_param(v, mask, b, i)
+                        {
+                            break;
+                        }
+                        i += 1;
+                    }
+                    if i == n {
+                        return zend_do_mcall_lean(vm, ex, opline, call, b, o, n);
+                    }
+                }
+            }
+        }
+        zend_do_fcall_method_general(vm, ex, opline, call)
+    }
+}
+
+/// [`zend_do_fcall_method`] of every call but the usual one.
 ///
 /// # Safety
 /// `call` is `EX(call)`, a method record's frame.
 #[inline(never)]
 #[allow(clippy::many_single_char_names)] // the protocol's names (`ex`, `b`, `o`, `n`, `r`)
-unsafe fn zend_do_fcall_method(
+unsafe fn zend_do_fcall_method_general(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
