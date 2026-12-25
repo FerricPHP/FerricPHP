@@ -174,7 +174,15 @@ mod imp {
         fn dispatch(&mut self) {
             self.raw(&[0x41, 0xFF, 0x26]);
         }
-        fn finish(mut self) -> Option<Vec<u8>> {
+        /// Empties the assembler for the next template (its buffers kept).
+        fn reset(&mut self) {
+            self.c.clear();
+            self.labels.clear();
+            self.fix.clear();
+            self.pool.clear();
+        }
+        /// Resolves the jumps and appends the literals: the code is `self.c`.
+        fn finish(&mut self) -> Option<()> {
             for (at, l) in std::mem::take(&mut self.fix) {
                 let to = self.labels[l]?;
                 let rel = i32::try_from(to as i64 - (at as i64 + 4)).ok()?;
@@ -185,7 +193,7 @@ mod imp {
                 self.c[at..at + 4].copy_from_slice(&rel.to_le_bytes());
                 self.c.extend_from_slice(&v.to_le_bytes());
             }
-            Some(self.c)
+            Some(())
         }
     }
 
@@ -232,6 +240,8 @@ mod imp {
         made: HashMap<(u8, u8, [u32; 3], usize), usize>,
         /// The safe-point flag, when generated code can test it.
         due: Option<Due>,
+        /// The assembler every template is built in.
+        asm: Asm,
     }
 
     /// Where the safe-point flag is.
@@ -312,6 +322,7 @@ mod imp {
                 len,
                 used: 0,
                 made: HashMap::default(),
+                asm: Asm::default(),
                 due: if boxed_slice_starts_with_ptr() {
                     due()
                 } else {
@@ -325,9 +336,9 @@ mod imp {
     /// `ZEND_RECV` of argument `arg_num` into slot `result`: the argument
     /// was passed and its type bit is in the op's mask (`op2`, read from
     /// the op: it is set after the handlers are); else `slow`.
-    fn recv_code(arg_num: u32, result: u32, slow: usize) -> Option<Vec<u8>> {
+    fn recv_code(a: &mut Asm, arg_num: u32, result: u32, slow: usize) -> Option<()> {
         let num_args = (offset_of!(ExecuteData, this) + offset_of!(RawZval, num_args)) as i32;
-        let mut a = Asm::default();
+        a.reset();
         let l_slow = a.label();
         a.cmp_mem32(R13, num_args, arg_num);
         a.jcc(cc::B, l_slow);
@@ -374,9 +385,15 @@ mod imp {
     /// `ZEND_RECV_INIT` of an argument that was passed and whose type bit
     /// is in `mask` (the parameter's, all bits without a type): nothing to
     /// do; a missing argument's default and the rest are `slow`'s.
-    fn recv_init_code(arg_num: u32, result: u32, mask: u32, slow: usize) -> Option<Vec<u8>> {
+    fn recv_init_code(
+        a: &mut Asm,
+        arg_num: u32,
+        result: u32,
+        mask: u32,
+        slow: usize,
+    ) -> Option<()> {
         let num_args = (offset_of!(ExecuteData, this) + offset_of!(RawZval, num_args)) as i32;
-        let mut a = Asm::default();
+        a.reset();
         let l_slow = a.label();
         a.cmp_mem32(R13, num_args, arg_num);
         a.jcc(cc::B, l_slow);
@@ -395,10 +412,10 @@ mod imp {
 
     /// `ZEND_INIT_FCALL` at a site whose cache has the function, the frame
     /// (`used` bytes) fitting the stack's page: the frame pushed; else `slow`.
-    fn init_fcall_code(used: u32, cache: u32, argc: u32, slow: usize) -> Option<Vec<u8>> {
+    fn init_fcall_code(a: &mut Asm, used: u32, cache: u32, argc: u32, slow: usize) -> Option<()> {
         const THIS: i32 = offset_of!(ExecuteData, this) as i32;
         const EX_CALL: i32 = offset_of!(ExecuteData, call) as i32;
-        let mut a = Asm::default();
+        a.reset();
         let l_slow = a.label();
         a.load64(RAX, R13, offset_of!(ExecuteData, run_time_cache) as i32);
         a.load64(RAX, RAX, cache as i32);
@@ -438,19 +455,19 @@ mod imp {
     /// what `Return` and `LeaveFast` do without a call. `slow` (the op's
     /// handler) while nothing is changed; then the leave's own exits.
     fn return_code(
+        a: &mut Asm,
         kind: u8,
         op1: u32,
-        last_var: u32,
+        tail: usize,
+        tail_all: usize,
         slow: usize,
-        h: &Handlers,
-    ) -> Option<Vec<u8>> {
-        let mut a = Asm::default();
-        let (l_slow, l_resume, l_after, l_noret_early) =
-            (a.label(), a.label(), a.label(), a.label());
+    ) -> Option<()> {
+        a.reset();
+        let (l_slow, l_noret, l_cvs) = (a.label(), a.label(), a.label());
         let src = op1 as i32;
         a.load64(RDX, R13, offset_of!(ExecuteData, return_value) as i32);
         a.raw(&[0x48, 0x85, 0xD2]); // test rdx, rdx
-        a.jcc(cc::E, l_noret_early);
+        a.jcc(cc::E, l_noret);
         a.test_mem32(
             R13,
             CALL_INFO,
@@ -475,7 +492,7 @@ mod imp {
                 a.raw(&[0xF6, 0xC4, IS_TYPE_COLLECTABLE]); // test ah, ..
                 a.jcc(cc::E, l_ok);
                 a.load64(RCX, R13, src);
-                buffered_or(&mut a, false, l_slow);
+                buffered_or(a, false, l_slow);
                 a.bind(l_ok);
             }
             IS_TMP_VAR => {
@@ -493,16 +510,54 @@ mod imp {
         if kind != IS_CONST {
             a.zero_mem64(R13, src + TI);
         }
-        let mut resumes = Vec::new();
-        let (l_cvs, l_tail, l_leave, l_noret) = (a.label(), a.label(), a.label(), a.label());
+        // The variables' release and the leave: code shared by the returns
+        // of every function with as many variables.
         a.bind(l_cvs);
-        free_cvs(
-            &mut a,
-            last_var,
-            (kind == IS_CV).then_some(src),
-            &mut resumes,
+        a.jmp_abs(tail);
+        // No result wanted: nothing to store (a counted temporary is the
+        // handler's to release).
+        a.bind(l_noret);
+        a.test_mem32(
+            R13,
+            CALL_INFO,
+            call_info::CODE
+                | call_info::TOP
+                | call_info::HAS_SYMBOL_TABLE
+                | call_info::FREE_EXTRA_ARGS
+                | call_info::ALLOCATED
+                | call_info::HAS_EXTRA_NAMED_PARAMS,
         );
-        a.bind(l_tail);
+        a.jcc(cc::NE, l_slow);
+        match kind {
+            IS_CV => {
+                a.load32(RAX, R13, src + TI);
+                a.raw(&[0x84, 0xC0]); // test al, al
+                a.jcc(cc::E, l_slow);
+                a.jmp_abs(tail_all);
+            }
+            IS_TMP_VAR => {
+                a.load32(RAX, R13, src + TI);
+                a.raw(&[0xF6, 0xC4, IS_TYPE_REFCOUNTED]);
+                a.jcc(cc::NE, l_slow);
+                a.zero_mem64(R13, src + TI);
+                a.jmp(l_cvs);
+            }
+            _ => a.jmp(l_cvs),
+        }
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
+    /// The rest of a plain frame's leave after the result is stored: the
+    /// `last_var` compiled variables released (but the one at `skip`, moved
+    /// into the result), `$this` or the closure let go, and the caller
+    /// resumed. Its exits are the leave's own.
+    fn leave_code(a: &mut Asm, last_var: u32, skip: Option<i32>, h: &Handlers) -> Option<()> {
+        a.reset();
+        let (l_resume, l_after, l_leave) = (a.label(), a.label(), a.label());
+        let mut resumes = Vec::new();
+        free_cvs(a, last_var, skip, &mut resumes);
         // `OBJ_RELEASE(Z_OBJ(EX(This)))` of an object that stays and is a
         // possible root already; a closure's and the rest are the handler's.
         a.test_mem32(R13, CALL_INFO, call_info::RELEASE_THIS | call_info::CLOSURE);
@@ -552,39 +607,6 @@ mod imp {
         a.raw(&[0xFF, 0xCA]); // dec edx
         a.store32(RCX, 0, RDX);
         a.jmp(l_leave);
-        // No result wanted: nothing to store (a counted temporary is the
-        // handler's to release).
-        a.bind(l_noret_early);
-        a.jmp(l_noret);
-        a.bind(l_noret);
-        a.test_mem32(
-            R13,
-            CALL_INFO,
-            call_info::CODE
-                | call_info::TOP
-                | call_info::HAS_SYMBOL_TABLE
-                | call_info::FREE_EXTRA_ARGS
-                | call_info::ALLOCATED
-                | call_info::HAS_EXTRA_NAMED_PARAMS,
-        );
-        a.jcc(cc::NE, l_slow);
-        match kind {
-            IS_CV => {
-                a.load32(RAX, R13, src + TI);
-                a.raw(&[0x84, 0xC0]); // test al, al
-                a.jcc(cc::E, l_slow);
-                free_cvs(&mut a, last_var, None, &mut resumes);
-                a.jmp(l_tail);
-            }
-            IS_TMP_VAR => {
-                a.load32(RAX, R13, src + TI);
-                a.raw(&[0xF6, 0xC4, IS_TYPE_REFCOUNTED]);
-                a.jcc(cc::NE, l_slow);
-                a.zero_mem64(R13, src + TI);
-                a.jmp(l_cvs);
-            }
-            _ => a.jmp(l_cvs),
-        }
         for (l, at) in resumes {
             a.bind(l);
             a.lea(RAX, R13, at);
@@ -597,8 +619,6 @@ mod imp {
         a.jmp_abs(h.leave_after);
         a.bind(l_root);
         a.jmp_abs(h.leave_root_this);
-        a.bind(l_slow);
-        a.jmp_abs(slow);
         a.finish()
     }
 
@@ -607,14 +627,15 @@ mod imp {
     /// reference, and `ZEND_SEND_VAR_EX` of one for a parameter `arg_num`
     /// the callee's `ref_args` word says is by value; else `slow`.
     fn send_code(
+        a: &mut Asm,
         opcode: u8,
         kind: u8,
         op1: u32,
         result: u32,
         arg_num: u32,
         slow: usize,
-    ) -> Option<Vec<u8>> {
-        let mut a = Asm::default();
+    ) -> Option<()> {
+        a.reset();
         let l_slow = a.label();
         let (src, dst) = (op1 as i32, result as i32);
         a.load64(RDX, R13, offset_of!(ExecuteData, call) as i32);
@@ -677,11 +698,17 @@ mod imp {
     /// the frame entered as the handlers' common path enters it
     /// (`i_init_func_execute_data`), the result in slot `result` or not
     /// wanted; else `slow`.
-    fn call_code(result: Option<u32>, slow: usize, h: &Handlers, due: Due) -> Option<Vec<u8>> {
+    fn call_code(
+        a: &mut Asm,
+        result: Option<u32>,
+        slow: usize,
+        h: &Handlers,
+        due: Due,
+    ) -> Option<()> {
         use crate::zend_execute::OpArray;
         const EX_CALL: i32 = offset_of!(ExecuteData, call) as i32;
         const EX_PREV: i32 = offset_of!(ExecuteData, prev_execute_data) as i32;
-        let mut a = Asm::default();
+        a.reset();
         let (l_slow, l_hints, l_done, l_loop, l_int) =
             (a.label(), a.label(), a.label(), a.label(), a.label());
         a.load64(RDX, R13, EX_CALL);
@@ -792,11 +819,18 @@ mod imp {
     /// class and a plain method (a user function's op array) and the frame
     /// fits the stack's page: the frame pushed with the object (borrowed
     /// from `$this`, else counted and `ZEND_CALL_RELEASE_THIS`); else `slow`.
-    fn init_method_code(kind: u8, op1: u32, cache: u32, argc: u32, slow: usize) -> Option<Vec<u8>> {
+    fn init_method_code(
+        a: &mut Asm,
+        kind: u8,
+        op1: u32,
+        cache: u32,
+        argc: u32,
+        slow: usize,
+    ) -> Option<()> {
         use crate::zend_execute::OpArray;
         const THIS: i32 = offset_of!(ExecuteData, this) as i32;
         const EX_CALL: i32 = offset_of!(ExecuteData, call) as i32;
-        let mut a = Asm::default();
+        a.reset();
         let l_slow = a.label();
         let (src, cache) = (if kind == IS_CV { op1 as i32 } else { THIS }, cache as i32);
         // `SAVE_OPLINE()`.
@@ -865,6 +899,46 @@ mod imp {
         a.bind(l_slow);
         a.jmp_abs(slow);
         a.finish()
+    }
+
+    impl Area {
+        /// Copies `code` (no longer than what is left) into the area; its
+        /// address there.
+        fn place(&mut self, code: &[u8]) -> usize {
+            debug_assert!(self.used + code.len() <= self.len);
+            // SAFETY: `used + len <= self.len` (the callers' check): inside
+            // the mapping, which nothing else writes while the lock is held.
+            let at = unsafe {
+                let p = self.base.add(self.used);
+                std::ptr::copy_nonoverlapping(code.as_ptr(), p, code.len());
+                p as usize
+            };
+            self.used += code.len().next_multiple_of(16);
+            at
+        }
+    }
+
+    /// The address of the leave code for `last_var` variables and `skip`
+    /// (`leave_code`), made at its first use.
+    fn leave_at(
+        a: &mut Area,
+        asm: &mut Asm,
+        last_var: u32,
+        skip: Option<i32>,
+        h: &Handlers,
+    ) -> Option<usize> {
+        // (Opcode 0, `ZEND_NOP`, has no template of its own.)
+        let key = (0, 0, [last_var, skip.map_or(u32::MAX, |s| s as u32), 0], 0);
+        if let Some(&at) = a.made.get(&key) {
+            return Some(at);
+        }
+        leave_code(asm, last_var, skip, h)?;
+        if a.used + asm.c.len() > a.len {
+            return None;
+        }
+        let at = a.place(&asm.c);
+        a.made.insert(key, at);
+        Some(at)
     }
 
     pub(super) fn install(
@@ -941,29 +1015,51 @@ mod imp {
                 o.handler = at;
                 continue;
             }
-            let code = match o.opcode {
-                op::RECV => recv_code(v[0], v[1], o.handler),
-                op::RECV_INIT => recv_init_code(v[0], v[1], v[2], o.handler),
-                op::INIT_FCALL => init_fcall_code(v[0], v[1], v[2], o.handler),
-                op::RETURN => return_code(kind, v[0], last_var, o.handler, h),
-                op::INIT_METHOD_CALL => init_method_code(kind, v[0], v[1], v[2], o.handler),
-                op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL => {
-                    let Some(due) = a.due else { continue };
-                    call_code((v[0] != u32::MAX).then_some(v[0]), o.handler, h, due)
+            let mut asm = std::mem::take(&mut a.asm);
+            let tails = if o.opcode == op::RETURN {
+                let all = leave_at(&mut a, &mut asm, last_var, None, h);
+                let moved = if kind == IS_CV {
+                    leave_at(&mut a, &mut asm, last_var, Some(v[0] as i32), h)
+                } else {
+                    all
+                };
+                let (Some(moved), Some(all)) = (moved, all) else {
+                    a.asm = asm;
+                    continue;
+                };
+                (moved, all)
+            } else {
+                (0, 0)
+            };
+            let made = match o.opcode {
+                op::RECV => recv_code(&mut asm, v[0], v[1], o.handler),
+                op::RECV_INIT => recv_init_code(&mut asm, v[0], v[1], v[2], o.handler),
+                op::INIT_FCALL => init_fcall_code(&mut asm, v[0], v[1], v[2], o.handler),
+                op::RETURN => return_code(&mut asm, kind, v[0], tails.0, tails.1, o.handler),
+                op::INIT_METHOD_CALL => {
+                    init_method_code(&mut asm, kind, v[0], v[1], v[2], o.handler)
                 }
-                _ => send_code(o.opcode, kind, v[0], v[1], v[2], o.handler),
+                op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL => {
+                    let Some(due) = a.due else {
+                        a.asm = asm;
+                        continue;
+                    };
+                    call_code(
+                        &mut asm,
+                        (v[0] != u32::MAX).then_some(v[0]),
+                        o.handler,
+                        h,
+                        due,
+                    )
+                }
+                _ => send_code(&mut asm, o.opcode, kind, v[0], v[1], v[2], o.handler),
             };
-            let Some(code) = code else { continue };
-            if a.used + code.len() > a.len {
-                return;
+            if made.is_none() || a.used + asm.c.len() > a.len {
+                a.asm = asm;
+                continue;
             }
-            // SAFETY: `used + len <= self.len` inside the mapping.
-            let at = unsafe {
-                let p = a.base.add(a.used);
-                std::ptr::copy_nonoverlapping(code.as_ptr(), p, code.len());
-                p as usize
-            };
-            a.used += code.len().next_multiple_of(16);
+            let at = a.place(&asm.c);
+            a.asm = asm;
             a.made.insert(key, at);
             o.handler = at;
         }
