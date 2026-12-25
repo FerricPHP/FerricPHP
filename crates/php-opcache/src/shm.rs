@@ -418,6 +418,8 @@ struct Globals {
     /// preload image (`ZCSG(preload_script)` survives a restart), or
     /// `payload_start` without one.
     payload_keep: AtomicU64,
+    /// Counts the changes of what a key leads to ([`Shm::changes`]).
+    changes: AtomicU64,
     /// Address and length of the preload image in the payload region, or
     /// address 0 while there is none. The address is set last.
     preload: AtomicUsize,
@@ -732,6 +734,7 @@ impl Shm {
                 payload_start: self.size as u64,
                 payload_end: self.map_size as u64,
                 payload_keep: AtomicU64::new(self.size as u64),
+                changes: AtomicU64::new(0),
                 preload: AtomicUsize::new(0),
                 preload_len: AtomicUsize::new(0),
             });
@@ -1166,6 +1169,15 @@ impl Shm {
     #[must_use]
     pub fn last_restart_time(&self) -> i64 {
         self.g().last_restart_time.load(Ordering::Relaxed)
+    }
+    /// A number that moves when a key of the hash table leads to another
+    /// script than before, not when a key is added. While it and
+    /// [`Shm::last_restart_time`] stand still, a script found by a key is
+    /// what the key leads to, discarded or not. (Read before the lookup:
+    /// the entry is changed first.)
+    #[must_use]
+    pub fn changes(&self) -> u64 {
+        self.g().changes.load(Ordering::Acquire)
     }
     /// `ZCSG(force_restart_time)`.
     #[must_use]
@@ -1715,12 +1727,17 @@ impl Shm {
             if data & INDIRECT == 0 {
                 let (direct, _) = self.resolve(idx);
                 self.entry(direct).store_data(data);
+                g.changes.fetch_add(1, Ordering::Release);
             } else if indirect_target(data) != idx {
                 let entry = self.entry(idx);
-                if entry.load_data() & INDIRECT == 0 {
+                let was = entry.load_data();
+                if was & INDIRECT == 0 {
                     g.num_direct_entries.fetch_sub(1, Ordering::Relaxed);
                 }
                 entry.store_data(data);
+                if was != data {
+                    g.changes.fetch_add(1, Ordering::Release);
+                }
             }
             return Ok(idx);
         }
@@ -2370,10 +2387,14 @@ mod tests {
         shm.add_key(b"/alias", b"/a", 0, 0.05, 180, 1, &mut log);
         assert_eq!(found(&shm, "/alias"), Some(a.id));
         assert_eq!((shm.num_direct_entries(), shm.num_entries()), (1, 2));
+        // (New keys are no change of what a key leads to.)
+        let changes = shm.changes();
+        assert_eq!(changes, 0);
 
         // "/a" now names "/b": its entry stops being a direct one.
         shm.discard(a, 0.05, 180, 1, &mut log);
         let b = store(&shm, b"/b", Some(b"/a"));
+        assert_ne!(shm.changes(), changes);
         assert!(shm.is_indirect(b"/a", 0));
         assert_eq!((shm.num_direct_entries(), shm.num_entries()), (1, 3));
         for key in ["/a", "/alias", "/b"] {
@@ -2391,8 +2412,10 @@ mod tests {
 
         // A new copy of the last script is seen through every key.
         shm.discard(c, 0.05, 180, 1, &mut log);
+        let changes = shm.changes();
         let c2 = store(&shm, b"/c", Some(b"/alias"));
         assert_ne!(c2.id, c.id);
+        assert_ne!(shm.changes(), changes);
         assert_eq!((shm.num_direct_entries(), shm.num_entries()), (1, 4));
         for key in ["/a", "/alias", "/b", "/c"] {
             assert_eq!(found(&shm, key), Some(c2.id), "{key}");

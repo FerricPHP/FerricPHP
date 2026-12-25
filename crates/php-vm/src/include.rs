@@ -393,6 +393,16 @@ impl Vm {
         new
     }
 
+    /// [`Vm::note_included`] of a path whose hash the caller has: the
+    /// string is read only to tell it from another path of its chain.
+    pub fn note_included_hashed(&mut self, path: &ZStr, hash: u64) -> bool {
+        let new = self.included_set.insert_hashed(path, hash);
+        if new {
+            self.included.push(path.clone());
+        }
+        new
+    }
+
     /// `zend_optimizer_register_pass`: `pass` runs after opcache's
     /// optimizer on each script it compiles.
     pub fn register_optimizer_pass(pass: OptimizerPassFn) {
@@ -4336,6 +4346,13 @@ fn include_name(kind: IncludeKind) -> &'static str {
         IncludeKind::RequireOnce => "require_once",
         IncludeKind::Eval => "eval",
     }
+}
+
+/// Runs `f`, whose allocations are a script cache's own (`pemalloc`), not
+/// the request's: `memory_get_usage()` does not count them. Not to be
+/// nested: what the inner one allocates would be left out twice.
+pub fn beyond_request<R>(f: impl FnOnce() -> R) -> R {
+    php_memlimit::persistent(f)
 }
 
 fn declares_anything(unit: &CompiledUnit) -> bool {

@@ -505,6 +505,10 @@ impl NameSet {
     pub fn insert(&mut self, name: ZStr) -> bool {
         self.0.insert(name, ()).is_none()
     }
+    /// [`NameSet::insert`] of a name whose hash the caller has.
+    pub(crate) fn insert_hashed(&mut self, name: &ZStr, hash: u64) -> bool {
+        self.0.insert_vacant(name, hash, ())
+    }
     /// Takes `name` out; whether it was there.
     pub fn remove<Q: NameQuery + ?Sized>(&mut self, name: &Q) -> bool {
         self.0.remove(name).is_some()

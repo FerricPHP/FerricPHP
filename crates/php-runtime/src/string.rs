@@ -1154,6 +1154,20 @@ impl ZStr {
         self.bits() & TAG_MASK == 0
     }
 
+    /// Whether a copy of this handle stays good for the thread's life,
+    /// whatever requests come and go: the bytes are in the handle, or the
+    /// block is a permanent one. (One interned for a request goes with it.)
+    #[inline]
+    #[must_use]
+    pub fn outlives_requests(&self) -> bool {
+        if self.is_counted() || self.is_inline() {
+            return !self.is_counted();
+        }
+        let block = self.0.as_ptr().map_addr(|a| a & !TAG_MASK);
+        // SAFETY: an uncounted handle that is not inline points at a block.
+        unsafe { rd32(block.add(OFF_FLAGS)) & F_PERMANENT != 0 }
+    }
+
     /// `zend_string_refcount`: 1 for a string that is not counted.
     #[inline]
     #[must_use]
