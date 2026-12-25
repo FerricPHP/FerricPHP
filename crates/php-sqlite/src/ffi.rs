@@ -1406,8 +1406,51 @@ impl Connection {
                     conn: Rc::clone(self),
                 })
             }
-            Err(err) => Err(self.fail(err)),
+            Err(err) => {
+                let rowid_alias = conn
+                    .with_schema_mut(|schema| {
+                        schema
+                            .get_btree_table(tc::NamespaceId::ROOT, &table)
+                            .and_then(|t| t.get_column(&column).map(|(_, c)| c.is_rowid_alias()))
+                    })
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false);
+                Err(self.blob_open_failed(err, &dbname, &table, &column, rowid_alias))
+            }
         }
+    }
+
+    /// Records why `blob_open` failed, in the words of `sqlite3_blob_open()`
+    /// (`vdbeblob.c`), and returns the result code. Each of its refusals is
+    /// `SQLITE_ERROR`. `sqlite3LocateTable()` names the schema it was given
+    /// ("no such table: main.t"), and the column comes quoted ("no such
+    /// column: \"c\""). An INTEGER PRIMARY KEY column (`rowid_alias`) holds
+    /// NULL in the record, so `blobSeekToRow()` reports it as "cannot open
+    /// value of type null", where the engine names its type. The engine
+    /// reports the other refusals in SQLite's words.
+    fn blob_open_failed(
+        &self,
+        err: LimboError,
+        dbname: &str,
+        table: &str,
+        column: &str,
+        rowid_alias: bool,
+    ) -> i32 {
+        let LimboError::InternalError(msg) = err else {
+            return self.fail(err);
+        };
+        let msg = if msg == format!("no such table: {table}") {
+            format!("no such table: {dbname}.{table}")
+        } else if msg == format!("no such column: {table}.{column}") {
+            format!("no such column: \"{column}\"")
+        } else if rowid_alias && msg == "cannot open value of type integer" {
+            "cannot open value of type null".to_string()
+        } else {
+            msg
+        };
+        self.set_error(SQLITE_ERROR, Some(msg.into_bytes()));
+        SQLITE_ERROR
     }
 
     /// Copies database `source_name` of `self` into `dest_name` of `dest`,
@@ -2245,5 +2288,59 @@ mod tests {
         s.finalize();
         assert_eq!(db.close(), SQLITE_OK);
         assert_eq!(db.errcode(), SQLITE_NOMEM);
+    }
+
+    /// `sqlite3_blob_open()`'s refusals, as php8.5's `SQLite3::openBlob()`
+    /// reports them.
+    #[test]
+    fn blob_open_fails_in_sqlite_s_words() {
+        let db = open();
+        assert_eq!(
+            db.exec(
+                b"CREATE TABLE t (id INTEGER PRIMARY KEY, b BLOB, n, i, r, s TEXT UNIQUE); \
+                  INSERT INTO t VALUES (1, x'41', NULL, 5, 1.5, 'u'); \
+                  CREATE VIEW v AS SELECT * FROM t; \
+                  CREATE TABLE w (k PRIMARY KEY, b) WITHOUT ROWID"
+            ),
+            Ok(())
+        );
+        let fails = |db_name: &str, table: &str, column: &str, rowid, writable, message: &str| {
+            let err = db
+                .blob_open(
+                    db_name.as_bytes(),
+                    table.as_bytes(),
+                    column.as_bytes(),
+                    rowid,
+                    writable,
+                )
+                .err();
+            assert_eq!(err, Some(SQLITE_ERROR), "{table}.{column}");
+            assert_eq!(db.errcode(), SQLITE_ERROR, "{table}.{column}");
+            assert_eq!(db.errmsg(), message.as_bytes(), "{table}.{column}");
+        };
+        for (table, column, rowid, message) in [
+            ("t", "id", 1, "cannot open value of type null"),
+            ("t", "n", 1, "cannot open value of type null"),
+            ("t", "i", 1, "cannot open value of type integer"),
+            ("t", "r", 1, "cannot open value of type real"),
+            ("t", "b", 9, "no such rowid: 9"),
+            ("nope", "b", 1, "no such table: main.nope"),
+            ("t", "nope", 1, "no such column: \"nope\""),
+            ("v", "b", 1, "cannot open view: v"),
+            ("w", "b", 1, "cannot open table without rowid: w"),
+        ] {
+            fails("main", table, column, rowid, false, message);
+        }
+        fails("MAIN", "nope", "b", 1, false, "no such table: MAIN.nope");
+        fails("foo", "t", "b", 1, false, "no such table: foo.t");
+        fails(
+            "main",
+            "t",
+            "s",
+            1,
+            true,
+            "cannot open indexed column for writing",
+        );
+        assert!(db.blob_open(b"main", b"T", b"B", 1, false).is_ok());
     }
 }
