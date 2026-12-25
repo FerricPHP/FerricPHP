@@ -1,6 +1,7 @@
 // Derived from OpenSSL 3.0.13 crypto/x509/x_x509.c, x_name.c, x_pubkey.c,
-// x_exten.c, x509_obj.c, x509_cmp.c, crypto/asn1/a_mbstr.c, a_strex.c,
-// a_utf8.c, a_int.c, a_bitstr.c, tasn_dec.c and crypto/x509/v3_utl.c.
+// x_exten.c, x_crl.c, x509_obj.c, x509_cmp.c, v3_lib.c, crypto/asn1/a_mbstr.c,
+// a_strex.c, a_utf8.c, a_int.c, a_bitstr.c, tasn_dec.c and
+// crypto/x509/v3_utl.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -782,17 +783,29 @@ fn name_field(r: &mut Reader<'_>) -> Field {
 }
 
 /// An `X509_EXTENSION`: an OBJECT, an optional one-octet BOOLEAN and a
-/// primitive OCTET STRING.
-fn extension_field(r: &mut Reader<'_>) -> Field {
+/// primitive OCTET STRING. Returns the OBJECT and the OCTET STRING's
+/// contents.
+fn extension_field<'a>(r: &mut Reader<'a>) -> Option<(&'a [u8], &'a [u8])> {
     let mut e = r.sequence().ok()?;
-    if !object_ok(e.oid().ok()?) {
+    let oid = e.oid().ok()?;
+    if !object_ok(oid) {
         return None;
     }
     if e.peek_tag() == Some(tag::BOOLEAN) && e.any().ok()?.value.len() != 1 {
         return None;
     }
-    e.octets().ok()?;
-    e.is_empty().then_some(())
+    let value = e.octets().ok()?;
+    e.is_empty().then_some((oid, value))
+}
+
+/// A `SEQUENCE OF X509_EXTENSION`.
+fn extensions_field<'a>(r: &mut Reader<'a>) -> Option<Vec<(&'a [u8], &'a [u8])>> {
+    let mut list = r.sequence().ok()?;
+    let mut out = Vec::new();
+    while !list.is_empty() {
+        out.push(extension_field(&mut list)?);
+    }
+    Some(out)
 }
 
 /// `[n]` EXPLICIT around exactly one field that `f` reads, if it is next.
@@ -837,16 +850,101 @@ pub fn cinf_ok(tbs: &[u8]) -> bool {
                 return None;
             }
         }
-        explicit(t, 3, |e| {
-            let mut list = e.sequence().ok()?;
-            while !list.is_empty() {
-                extension_field(&mut list)?;
-            }
-            Some(())
-        })?;
+        explicit(t, 3, |e| extensions_field(e).map(|_| ()))?;
         t.is_empty().then_some(())
     }
     cinf(&mut Reader::new(tbs)).is_some()
+}
+
+/// `X509V3_get_d2i` of extension `nid` in `exts` without raising an
+/// error: absent or repeated (neither decoded), or once with a value its
+/// method decodes. A value the printer port cannot follow counts as one
+/// that raises.
+fn ext_d2i_quiet(exts: &[(&[u8], &[u8])], nid: i32) -> bool {
+    let mut found = exts.iter().filter(|(oid, _)| obj2nid(oid) == nid);
+    match (found.next(), found.next()) {
+        (Some((_, value)), None) => matches!(
+            ext::print(nid, value),
+            ext::Printed::Text(_) | ext::Printed::Failed(_)
+        ),
+        _ => true,
+    }
+}
+
+/// An issuing distribution point whose name is relative to the CRL's
+/// issuer: `DIST_POINT_set_dpname` builds that name, and may raise.
+fn idp_relative(exts: &[(&[u8], &[u8])]) -> bool {
+    exts.iter()
+        .filter(|(oid, _)| obj2nid(oid) == ext::NID_ISSUING_DISTRIBUTION_POINT)
+        .any(|(_, value)| {
+            let mut r = Reader::new(value);
+            let Ok(mut idp) = r.sequence() else {
+                return true;
+            };
+            match idp.context(0) {
+                Ok(Some(dp)) => dp.peek_tag() != Some(0xa0),
+                Ok(None) => false,
+                Err(_) => true,
+            }
+        })
+}
+
+/// Whether `d2i_X509_CRL` decodes the `tbsCertList` contents `tbs` and
+/// its callbacks leave no error raised: the `X509_CRL_INFO` and
+/// `X509_REVOKED` templates of `x_crl.c`, read as DER only, then the
+/// extensions `crl_cb` and `crl_set_issuers` decode (the issuing
+/// distribution point, authority key identifier, CRL and delta CRL
+/// numbers, and each entry's certificate issuer and reason: one that
+/// occurs once must decode). `false` wherever libcrypto might refuse the
+/// input, read it as BER or raise, so that the caller can leave it to
+/// libcrypto. It may raise errors when it answers `false`.
+#[must_use]
+pub fn crl_info_ok(tbs: &[u8]) -> bool {
+    fn info(t: &mut Reader<'_>) -> Field {
+        if t.peek_tag() == Some(tag::INTEGER) {
+            integer_field(t)?;
+        }
+        algor_field(t)?;
+        name_field(t)?;
+        time_field(t)?;
+        if matches!(t.peek_tag(), Some(0x17 | 0x18)) {
+            time_field(t)?;
+        }
+        if t.peek_tag() == Some(tag::SEQUENCE) {
+            let mut list = t.sequence().ok()?;
+            while !list.is_empty() {
+                let mut rev = list.sequence().ok()?;
+                integer_field(&mut rev)?;
+                time_field(&mut rev)?;
+                if !rev.is_empty() {
+                    let exts = extensions_field(&mut rev)?;
+                    if !rev.is_empty()
+                        || !ext_d2i_quiet(&exts, ext::NID_CERTIFICATE_ISSUER)
+                        || !ext_d2i_quiet(&exts, ext::NID_CRL_REASON)
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
+        let mut exts = Vec::new();
+        if let Some(mut c) = t.context(0).ok()? {
+            exts = extensions_field(&mut c)?;
+            if !c.is_empty() {
+                return None;
+            }
+        }
+        let quiet = [
+            ext::NID_ISSUING_DISTRIBUTION_POINT,
+            ext::NID_AUTHORITY_KEY_IDENTIFIER,
+            ext::NID_CRL_NUMBER,
+            ext::NID_DELTA_CRL,
+        ]
+        .into_iter()
+        .all(|nid| ext_d2i_quiet(&exts, nid));
+        (t.is_empty() && quiet && !idp_relative(&exts)).then_some(())
+    }
+    info(&mut Reader::new(tbs)).is_some()
 }
 
 impl Cert {
@@ -942,6 +1040,50 @@ mod tests {
     // values of types `ASN1_PRINTABLE` refuses or of the wrong length, a
     // time of the wrong type, bad OIDs, an unused-bits count past 7, and
     // fields out of place.
+    // `d2i_X509_CRL` on a CRL (revoked entries with reason codes, an
+    // authority key identifier, an issuing distribution point, a CRL
+    // number) with one byte changed, as /usr/bin/php8.5's
+    // openssl_pkcs7_read shows it: `true` where it decodes the CRL leaving
+    // no error, `false` where it fails or leaves errors raised (a reason
+    // code or distribution point that does not decode).
+    #[test]
+    fn crls_decode_as_d2i_x509_crl_does() {
+        let pem = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/cert/testdata/p7/crls.pem"
+        ))
+        .unwrap();
+        let der = pkcs7::read(&pem).unwrap().crls.swap_remove(0);
+        let tbs = |d: &[u8]| -> Vec<u8> {
+            let mut r = Reader::new(d);
+            let mut c = r.sequence().unwrap();
+            c.expect(tag::SEQUENCE).unwrap().value.to_vec()
+        };
+        assert!(crl_info_ok(&tbs(&der)));
+        let cases: [(usize, u8, bool); 13] = [
+            (8, 0x0a, false),
+            (37, 0x1a, false),
+            (97, 0x18, true),
+            (112, 0x13, false),
+            (134, 0xff, false),
+            (144, 0x18, false),
+            (169, 0x02, false),
+            (376, 0x00, true),
+            (379, 0x31, false),
+            (264, 0xa1, false),
+            (127, 0x31, false),
+            (270, 0x31, false),
+            (276, 0x14, true),
+        ];
+        for (i, &(at, b, ok)) in cases.iter().enumerate() {
+            let mut d = der.clone();
+            d[at] = b;
+            let mark = err::set_mark();
+            assert_eq!(crl_info_ok(&tbs(&d)), ok, "case {i}");
+            err::pop_to_mark(mark);
+        }
+    }
+
     #[test]
     fn certificates_decode_as_d2i_x509_does() {
         let pem = std::fs::read(concat!(
@@ -949,7 +1091,7 @@ mod tests {
             "/src/cert/testdata/p7/certs3.pem"
         ))
         .unwrap();
-        let der = pkcs7::read_certs(&pem).unwrap().swap_remove(1);
+        let der = pkcs7::read(&pem).unwrap().certs.swap_remove(1);
         let tbs = |d: &[u8]| -> Vec<u8> {
             let mut r = Reader::new(d);
             let mut c = r.sequence().unwrap();

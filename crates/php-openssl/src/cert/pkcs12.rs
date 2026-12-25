@@ -466,11 +466,19 @@ fn matches(cert: &Cert, key: &Pkey) -> bool {
 /// (the TBS kept as read): `None` unless that is the input itself and
 /// `d2i_X509` would decode it ([`super::cinf_ok`]).
 pub(super) fn canonical_cert(der: &[u8]) -> Option<Vec<u8>> {
+    canonical_signed(der, super::cinf_ok)
+}
+
+/// A signed structure (the signed info, its signature algorithm and the
+/// signature BIT STRING: a certificate or a CRL) as `i2d` re-encodes it
+/// after `d2i` (the info kept as read): `None` unless that is the input
+/// itself and `info_ok` accepts the info's contents.
+pub(super) fn canonical_signed(der: &[u8], info_ok: fn(&[u8]) -> bool) -> Option<Vec<u8>> {
     let mut top = Reader::new(der);
     let whole = top.expect(tag::SEQUENCE).ok()?;
     let mut c = Reader::new(whole.value);
     let tbs = c.expect(tag::SEQUENCE).ok()?;
-    if !super::cinf_ok(tbs.value) {
+    if !info_ok(tbs.value) {
         return None;
     }
     let (oid, param) = algor(&mut c)?;

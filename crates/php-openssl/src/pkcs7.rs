@@ -254,11 +254,12 @@ impl OpenSsl {
     pub fn pkcs7_read(&mut self, data: &[u8]) -> Option<Vec<Vec<u8>>> {
         // A signed-data the Rust reader follows; anything else goes to
         // libcrypto, which raises C's errors.
-        if let Some(certs) = crate::cert::pkcs7::read_certs(data) {
+        if let Some(p7) = crate::cert::pkcs7::read(data) {
+            let pem = crate::pk::pem::write_block;
+            let certs = p7.certs.iter().map(|d| pem("CERTIFICATE", b"", d));
             return Some(
                 certs
-                    .iter()
-                    .map(|d| crate::pk::pem::write_block("CERTIFICATE", b"", d))
+                    .chain(p7.crls.iter().map(|d| pem("X509 CRL", b"", d)))
                     .collect(),
             );
         }

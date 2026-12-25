@@ -1,23 +1,23 @@
 // Derived from OpenSSL 3.0.13 crypto/pkcs7/pk7_asn1.c, crypto/pem/pem_lib.c
-// (PEM_bytes_read_bio, check_pem), crypto/pem/pem_all.c and
-// crypto/x509/x_attrib.c.
+// (PEM_bytes_read_bio, check_pem), crypto/pem/pem_all.c,
+// crypto/x509/x_attrib.c and x_crl.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
-//! `PEM_read_bio_PKCS7` and the certificates of a signed-data PKCS#7, as
-//! `openssl_pkcs7_read` takes them.
+//! `PEM_read_bio_PKCS7` and the certificates and CRLs of a signed-data
+//! PKCS#7, as `openssl_pkcs7_read` takes them.
 //!
-//! [`read_certs`] answers only for a DER signed-data structure without
-//! CRLs, decoded as `d2i_PKCS7`'s templates decode it; anything else
-//! (another content type, CRLs, BER, an encrypted PEM block, a structure
-//! libcrypto refuses) is `None`, and the caller leaves the input to
-//! libcrypto, which raises C's errors.
+//! [`read`] answers only for a DER signed-data structure, decoded as
+//! `d2i_PKCS7`'s templates decode it; anything else (another content type,
+//! BER, an encrypted PEM block, a structure libcrypto refuses or decodes
+//! raising errors) is `None`, and the caller leaves the input to libcrypto,
+//! which raises C's errors.
 
 use crate::pk::asn1::{tag, Reader, Tlv};
 use crate::pk::{err, pem};
 
-use super::pkcs12::canonical_cert;
-use super::{object_ok, spki, Cert, Int, Name};
+use super::pkcs12::{canonical_cert, canonical_signed};
+use super::{crl_info_ok, object_ok, spki, Cert, Int, Name};
 
 /// `NID_pkcs7_data`'s and `NID_pkcs7_signed`'s OIDs.
 const PKCS7_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01];
@@ -113,8 +113,15 @@ fn inner_contents(r: &mut Reader<'_>) -> Option<()> {
     p.is_empty().then_some(())
 }
 
-/// A `PKCS7_SIGNED`: its certificates' DER, in order.
-fn signed(r: &mut Reader<'_>) -> Option<Vec<Vec<u8>>> {
+/// The certificates and CRLs of a signed-data, each as `i2d` encodes it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Signed {
+    pub certs: Vec<Vec<u8>>,
+    pub crls: Vec<Vec<u8>>,
+}
+
+/// A `PKCS7_SIGNED`: its certificates and CRLs, in order.
+fn signed(r: &mut Reader<'_>) -> Option<Signed> {
     let mut s = r.sequence().ok()?;
     integer(&mut s)?;
     let mut md = Reader::new(s.expect(tag::SET).ok()?.value);
@@ -122,31 +129,34 @@ fn signed(r: &mut Reader<'_>) -> Option<Vec<Vec<u8>>> {
         algor(&mut md)?;
     }
     inner_contents(&mut s)?;
-    let mut certs = Vec::new();
+    let mut out = Signed::default();
     if s.peek_tag() == Some(0xa0) {
         let mut l = Reader::new(s.any().ok()?.value);
         while !l.is_empty() {
             let der = canonical_cert(l.expect(tag::SEQUENCE).ok()?.raw)?;
             Cert::decode(&der)?;
-            certs.push(der);
+            out.certs.push(der);
         }
     }
     if s.peek_tag() == Some(0xa1) {
-        // CRLs: not decoded here.
-        return None;
+        let mut l = Reader::new(s.any().ok()?.value);
+        while !l.is_empty() {
+            let raw = l.expect(tag::SEQUENCE).ok()?.raw;
+            out.crls.push(canonical_signed(raw, crl_info_ok)?);
+        }
     }
     let mut sis = Reader::new(s.expect(tag::SET).ok()?.value);
     while !sis.is_empty() {
         signer_info(&mut sis)?;
     }
-    s.is_empty().then_some(certs)
+    s.is_empty().then_some(out)
 }
 
-/// `PEM_read_bio_PKCS7` of `data`, then the certificates of its
+/// `PEM_read_bio_PKCS7` of `data`, then the certificates and CRLs of its
 /// signed-data, in order (none when the content is absent). `None` leaves
 /// the input to libcrypto; no error is left raised either way.
 #[must_use]
-pub fn read_certs(data: &[u8]) -> Option<Vec<Vec<u8>>> {
+pub fn read(data: &[u8]) -> Option<Signed> {
     let mark = err::set_mark();
     let r = read_inner(data);
     if r.is_none() {
@@ -155,7 +165,7 @@ pub fn read_certs(data: &[u8]) -> Option<Vec<Vec<u8>>> {
     r
 }
 
-fn read_inner(data: &[u8]) -> Option<Vec<Vec<u8>>> {
+fn read_inner(data: &[u8]) -> Option<Signed> {
     let mut lines = pem::Lines::new(data);
     let block = loop {
         let b = pem::read_block(&mut lines)?;
@@ -172,22 +182,23 @@ fn read_inner(data: &[u8]) -> Option<Vec<Vec<u8>>> {
         return None;
     }
     let Some(mut content) = p7.context(0).ok()? else {
-        return p7.is_empty().then(Vec::new);
+        return p7.is_empty().then(Signed::default);
     };
-    let certs = signed(&mut content)?;
-    (content.is_empty() && p7.is_empty()).then_some(certs)
+    let out = signed(&mut content)?;
+    (content.is_empty() && p7.is_empty()).then_some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // A certs-only PKCS#7 (`openssl crl2pkcs7 -nocrl`) and a signed
-    // message's (`openssl smime -sign -outform PEM`) certificates come
-    // back in order, as /usr/bin/php8.5's openssl_pkcs7_read returns them
-    // (`testdata/p7/expected.txt`, `false` where it fails); the `ffi-`
-    // cases (CRLs, enveloped data, BER) are left to
-    // libcrypto.
+    // The certificates and CRLs of a certs-only PKCS#7 (`openssl
+    // crl2pkcs7`) and a signed message's (`openssl smime -sign -outform
+    // PEM`) come back in order, as /usr/bin/php8.5's openssl_pkcs7_read
+    // returns them (`testdata/p7/expected.txt`, `false` where it fails);
+    // the `ffi-` cases (enveloped data, BER, a CRL whose authority key
+    // identifier does not decode, one whose distribution point is named
+    // relative to its issuer) are left to libcrypto.
     #[test]
     fn reads_as_php_does() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/cert/testdata/p7/");
@@ -196,19 +207,23 @@ mod tests {
         for case in want.split("=== ").filter(|c| !c.is_empty()) {
             let (name, text) = case.split_once('\n').unwrap();
             let data = std::fs::read(format!("{dir}{name}.pem")).unwrap();
-            let got = read_certs(&data);
+            let got = read(&data);
             assert_eq!(err::peek_last(), 0, "{name}");
             if name.starts_with("ffi-") || text == "false\n" {
                 assert!(got.is_none(), "{name}");
                 continue;
             }
             let mut out = String::new();
-            for c in got.unwrap() {
-                out.push_str(&String::from_utf8(pem::write_block("CERTIFICATE", b"", &c)).unwrap());
+            let got = got.unwrap();
+            for c in &got.certs {
+                out.push_str(&String::from_utf8(pem::write_block("CERTIFICATE", b"", c)).unwrap());
+            }
+            for c in &got.crls {
+                out.push_str(&String::from_utf8(pem::write_block("X509 CRL", b"", c)).unwrap());
             }
             assert_eq!(out, text, "{name}");
             n += 1;
         }
-        assert!(n >= 10);
+        assert!(n >= 12);
     }
 }
