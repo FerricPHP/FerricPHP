@@ -8404,9 +8404,8 @@ unsafe fn cache_builtin_method(
     {
         return;
     }
-    // Generators and fibers switch stacks inside the handler: the
-    // protocol's path.
-    if matches!(m.scope().name.as_bytes(), b"Generator" | b"Fiber") {
+    // Fibers switch stacks inside the handler: the protocol's path.
+    if matches!(m.scope().name.as_bytes(), b"Fiber") {
         return;
     }
     let p = method_rec(m, b) as usize;
@@ -8717,13 +8716,17 @@ unsafe fn zend_do_mcall_lean<const DEFAULTS: bool>(
         vm.pending_call_dst = None;
         crate::callstats::note_native(b.name.as_bytes());
         let mut args = crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, b);
-        args.this = Some(o.clone());
+        // The object lent, not held once more: the frame's `This` (or the
+        // calling frame's `$this`) keeps it while the handler runs, and a
+        // fiber suspended inside the handler offers the collector what
+        // the frame holds and nothing else (`zend_fiber_object_gc`).
+        args.this = Some(ptr::read(o));
         // (The frame's `This`: an object of this VM.)
         args.called = Some(std::rc::Rc::clone(&crate::object::data_unchecked(o).class));
         let saved = std::mem::replace(&mut vm.zend_direct_icall_ex, call);
         let mut r = (b.handler)(vm, &mut args);
         vm.zend_direct_icall_ex = saved;
-        drop(args.this.take());
+        std::mem::forget(args.this.take());
         drop(args.called.take());
         crate::func::Args::finish_borrowed(&mut args);
         if DEFAULTS && total > n {
