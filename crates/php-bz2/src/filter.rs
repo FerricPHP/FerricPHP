@@ -45,9 +45,15 @@ enum State {
     Finished,
 }
 
+/// Queues `outbuf[..produced]` as a bucket. C copies it with `estrndup()`,
+/// a byte longer for the NUL, and so allocates the bucket's buffer here:
+/// `memory_get_usage()` and the peak while output buckets queue up are
+/// C's.
 fn emit(outbuf: &[u8], produced: usize, output: &mut Brigade) -> bool {
     if produced > 0 {
-        output.push_back(Bucket::new(&outbuf[..produced]));
+        let mut data = Vec::with_capacity(produced + 1);
+        data.extend_from_slice(&outbuf[..produced]);
+        output.push_back(Bucket::new(data));
         true
     } else {
         false
@@ -822,6 +828,43 @@ mod tests {
             assert_eq!(usage() - base, FILTER_DATA_SIZE);
             drop(f);
             assert_eq!(usage(), base);
+        });
+    }
+
+    /// C copies each output bucket with `estrndup()`: a byte longer, so
+    /// a full 2048-byte one takes the 2560-byte size class.
+    #[test]
+    fn output_buckets_are_estrndup_sized() {
+        use crate::charge::{noise, of, on_own_heap};
+        /// The buckets of one filter call.
+        fn buckets(f: &mut dyn StreamFilter, data: &[u8], flags: FilterFlags) -> Brigade {
+            let mut env = FilterEnv::detached(ChainKind::Write);
+            let mut input: Brigade = [Bucket::new(data)].into();
+            let mut out = Brigade::new();
+            f.filter(&mut env, &mut input, &mut out, None, flags);
+            out
+        }
+        on_own_heap(|| {
+            assert_eq!((of(2048), of(2048 + 1)), (2048, 2560));
+            let p = Value::Array(vec![(Key::str("blocks"), Value::Int(1))]);
+            let noise = noise(150_000);
+            let mut c = create("bzip2.compress", Some(&p)).unwrap();
+            let mut out = buckets(c.as_mut(), &noise, FilterFlags::Normal);
+            out.extend(buckets(c.as_mut(), b"", FilterFlags::FlushClose));
+            let z: Vec<u8> = out.iter().flat_map(|b| b.data.iter().copied()).collect();
+            let mut d = create("bzip2.decompress", None).unwrap();
+            let back = buckets(d.as_mut(), &z, FilterFlags::Normal);
+            for (name, out) in [("compress", &out), ("decompress", &back)] {
+                assert!(
+                    out.iter().filter(|b| b.data.len() == BUF_LEN).count() > 50,
+                    "{name}"
+                );
+                for b in out {
+                    assert_eq!(b.data.capacity(), b.data.len() + 1, "{name}");
+                }
+            }
+            let back: Vec<u8> = back.into_iter().flat_map(|b| b.data).collect();
+            assert_eq!(back, noise);
         });
     }
 

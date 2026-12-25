@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/bz2/bz2.c. Similarity metric to original: 14%
+//   Copyright © The PHP Group and Contributors. Author: Sterling Hughes <sterling@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `bzopen()`, the `compress.bzip2://` wrapper (`_php_stream_bz2open()`),
 //! the PHP stream ops over a [`BzFile`] (`php_stream_bz2io_ops`) and
 //! `bzerrno()`/`bzerrstr()`/`bzerror()`/`bzread()` argument handling.
@@ -15,31 +17,36 @@ use php_streams::wrapper::{OpenError, Wrapper, REPORT_ERRORS, STREAM_WILL_CAST};
 
 use crate::error::{arg_type_error, arg_value_error, Error, Result};
 use crate::ffi::dup_fd;
-use crate::file::BzFile;
+use crate::file::{BzFile, Malloced};
 
 /// The wrapper and stream ops label.
 pub const LABEL: &str = "BZip2";
 
-/// `php_stream_bz2io_ops`.
+/// `php_stream_bz2io_ops`, over `php_bz2_stream_data_t`: two pointers,
+/// as in C, so that the stream's box is the 16 bytes C `emalloc()`s for
+/// it; the `BzFile` is in libbz2's (uncounted) memory, and the inner
+/// stream in its own allocation, as C's `php_stream` is.
 #[derive(Debug)]
 pub struct Bz2StreamOps {
-    bz: Option<BzFile<File>>,
-    inner: Option<Stream>,
+    bz: Malloced<BzFile<File>>,
+    inner: Option<Box<Stream>>,
 }
+
+const _: () = assert!(std::mem::size_of::<Bz2StreamOps>() == 16);
 
 impl Bz2StreamOps {
     /// Wraps a [`BzFile`]; `inner` is the stream it was opened from when
     /// this layer owns it (closed together with the bz2 stream).
     pub fn new(bz: BzFile<File>, inner: Option<Stream>) -> Self {
         Bz2StreamOps {
-            bz: Some(bz),
-            inner,
+            bz: Malloced::new(bz),
+            inner: inner.map(Box::new),
         }
     }
 
     /// `BZ2_bzerror()`: `(errno, errstr)`.
     pub fn error(&self) -> (i64, &'static str) {
-        self.bz.as_ref().map_or((0, "OK"), |b| {
+        self.bz.get().map_or((0, "OK"), |b| {
             let (n, s) = b.error();
             (i64::from(n), s)
         })
@@ -56,7 +63,7 @@ impl StreamOps for Bz2StreamOps {
         st: &mut StreamState,
         buf: &mut [u8],
     ) -> std::result::Result<usize, OpFailed> {
-        let Some(bz) = self.bz.as_mut() else {
+        let Some(bz) = self.bz.get_mut() else {
             return Err(OpFailed);
         };
         let mut ret = 0usize;
@@ -79,7 +86,7 @@ impl StreamOps for Bz2StreamOps {
     }
 
     fn write(&mut self, _st: &mut StreamState, buf: &[u8]) -> std::result::Result<usize, OpFailed> {
-        let Some(bz) = self.bz.as_mut() else {
+        let Some(bz) = self.bz.get_mut() else {
             return Err(OpFailed);
         };
         let mut wrote = 0usize;
@@ -107,7 +114,7 @@ impl StreamOps for Bz2StreamOps {
     }
 
     fn flush(&mut self, _st: &mut StreamState) -> i32 {
-        self.bz.as_mut().map_or(0, BzFile::flush)
+        self.bz.get_mut().map_or(0, BzFile::flush)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -153,12 +160,13 @@ fn bzopen_file(path: &[u8], mode: &str) -> Option<BzFile<File>> {
 }
 
 /// `_php_stream_bz2open()`: tries the path as a plain file, then any
-/// stream wrapper (cast to a file descriptor).
+/// stream wrapper (cast to a file descriptor). `opened_path` is `None`
+/// where C passes `NULL` (`bzopen()`), so no copy of the path is made.
 pub fn bz2open(
     path: &[u8],
     mode: &str,
     options: u32,
-    opened_path: &mut Option<Vec<u8>>,
+    mut opened_path: Option<&mut Option<Vec<u8>>>,
     context: Option<&ContextRef>,
 ) -> std::result::Result<Stream, OpenError> {
     let path = strip_prefix(path);
@@ -168,9 +176,15 @@ pub fn bz2open(
     }
     let mut bz = bzopen_file(path, mode);
     if bz.is_some() {
-        *opened_path = Some(path.to_vec());
+        if let Some(op) = opened_path.as_deref_mut() {
+            *op = Some(path.to_vec());
+        }
     }
     let mut stream = None;
+    // `php_stream_open_wrapper()` takes a `NULL` `opened_path` too.
+    let caller_path = opened_path.is_some();
+    let mut none = None;
+    let opened_path = opened_path.unwrap_or(&mut none);
     if bz.is_none() {
         stream = open_wrapper(path, mode, options | STREAM_WILL_CAST, opened_path, context);
         if let Some(s) = stream.as_mut() {
@@ -178,7 +192,7 @@ pub fn bz2open(
                 bz = dup_fd(fd).and_then(|f| BzFile::open(f, mode));
             }
         }
-        if bz.is_none() && m[0] == b'w' {
+        if caller_path && bz.is_none() && m[0] == b'w' {
             if let Some(p) = opened_path.as_ref() {
                 use std::os::unix::ffi::OsStrExt;
                 let _ = std::fs::remove_file(std::ffi::OsStr::from_bytes(p));
@@ -228,8 +242,7 @@ pub fn bzopen_path(
         ));
     }
     let mode = if m == b'r' { "r" } else { "w" };
-    let mut opened = None;
-    Ok(bz2open(file, mode, REPORT_ERRORS, &mut opened, context).ok())
+    Ok(bz2open(file, mode, REPORT_ERRORS, None, context).ok())
 }
 
 /// `bzopen($stream_resource, string $mode)`: the mode compatibility rules
@@ -314,7 +327,7 @@ impl Wrapper for Bz2Wrapper {
         opened_path: &mut Option<Vec<u8>>,
         context: Option<&ContextRef>,
     ) -> std::result::Result<Stream, OpenError> {
-        bz2open(path, mode, options, opened_path, context)
+        bz2open(path, mode, options, Some(opened_path), context)
     }
 }
 

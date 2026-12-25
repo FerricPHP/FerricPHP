@@ -1,10 +1,17 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from bzip2 1.0.8 bzlib.c (the BZFILE functions).
+//   Copyright (C) 1996-2019 Julian Seward <jseward@acm.org>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: bzip2-1.0.6
 //! libbz2's high-level `BZFILE` interface (`BZ2_bzopen`/`bzdopen`,
 //! `BZ2_bzread`, `BZ2_bzwrite`, `BZ2_bzflush`, `BZ2_bzclose`,
 //! `BZ2_bzerror`) ported over Rust `Read`/`Write` (bzip2 1.0.8
 //! `bzlib.c`). Like the C code it decodes a single bzip2 stream and keeps
 //! the last error code for `bzerror()`.
+//!
+//! None of it counts toward `memory_get_usage()`: libbz2 `malloc()`s the
+//! `bzFile` (its I/O buffer inline, as here) and its stream state itself,
+//! outside PHP's allocator. The stream state is opened uncounted, and a
+//! `BzFile` that a PHP stream holds lives in a [`Malloced`] box.
 
 use std::io::{self, Read, Write};
 
@@ -44,12 +51,50 @@ pub fn error_string(code: i32) -> &'static str {
     ERROR_STRINGS.get(idx).copied().unwrap_or("???")
 }
 
+/// A box, or nothing once taken, in memory that C's libbz2 `malloc()`s
+/// itself (the `bzFile`): the box is allocated and freed outside
+/// `memory_get_usage()`. Only the box: the value's own buffers account for
+/// themselves (`php_memlimit::persistent()` does not nest), so it is moved
+/// out before it drops.
+#[derive(Debug)]
+pub struct Malloced<T>(Option<Box<T>>);
+
+impl<T> Malloced<T> {
+    /// Moves `value` into an uncounted box.
+    pub fn new(value: T) -> Self {
+        Malloced(Some(php_memlimit::persistent(|| Box::new(value))))
+    }
+
+    /// Moves the value out, freeing its box; `None` once taken.
+    pub fn take(&mut self) -> Option<T> {
+        let b = self.0.take()?;
+        Some(php_memlimit::persistent(move || *b))
+    }
+
+    /// The value, unless taken.
+    pub fn get(&self) -> Option<&T> {
+        self.0.as_deref()
+    }
+
+    /// The value, unless taken.
+    pub fn get_mut(&mut self) -> Option<&mut T> {
+        self.0.as_deref_mut()
+    }
+}
+
+impl<T> Drop for Malloced<T> {
+    fn drop(&mut self) {
+        drop(self.take());
+    }
+}
+
 /// A `BZFILE`.
 #[derive(Debug)]
 pub struct BzFile<F> {
     handle: F,
     writing: bool,
-    buf: Vec<u8>,
+    /// `buf`, inline as in C's `bzFile`.
+    buf: [u8; BZ_MAX_UNUSED],
     in_next: usize,
     in_avail: usize,
     strm: BzStream,
@@ -137,7 +182,7 @@ impl<F: Read + Write> BzFile<F> {
         Some(BzFile {
             handle,
             writing: m.writing,
-            buf: vec![0; BZ_MAX_UNUSED],
+            buf: [0; BZ_MAX_UNUSED],
             in_next: 0,
             in_avail: 0,
             strm,
@@ -303,9 +348,7 @@ impl<F: Read + Write> BzFile<F> {
         }
         let mut pos = 0;
         loop {
-            let mut out = std::mem::take(&mut self.buf);
-            let step = self.strm.compress(&data[pos..], &mut out, BZ_RUN);
-            self.buf = out;
+            let step = self.strm.compress(&data[pos..], &mut self.buf, BZ_RUN);
             pos += step.consumed;
             if step.status != BZ_RUN_OK {
                 self.set_err(step.status);
@@ -343,9 +386,7 @@ impl<F: Read + Write> BzFile<F> {
         }
         if self.last_err == BZ_OK {
             loop {
-                let mut out = std::mem::take(&mut self.buf);
-                let step = self.strm.compress(&[], &mut out, BZ_FINISH);
-                self.buf = out;
+                let step = self.strm.compress(&[], &mut self.buf, BZ_FINISH);
                 if step.status != BZ_FINISH_OK && step.status != BZ_STREAM_END {
                     return self.set_err(step.status);
                 }
@@ -388,6 +429,46 @@ mod tests {
             assert_eq!(f.write(c), Some(c.len()));
         }
         f.close().into_inner()
+    }
+
+    /// libbz2 `malloc()`s a `BZFILE`, its buffer and its stream state
+    /// outside PHP's allocator: none of it counts toward
+    /// `memory_get_usage()`, from open to close, across block boundaries.
+    #[test]
+    fn bzfile_memory_is_uncounted() {
+        use crate::charge::{noise, on_own_heap, usage};
+        on_own_heap(|| {
+            let data = noise(250_000);
+            let mut space = vec![0u8; 300_000];
+            let mut back = vec![0u8; data.len() + 1];
+            let base = usage();
+            let mut w = Malloced::new(BzFile::open(Cursor::new(&mut space[..]), "w1").unwrap());
+            assert_eq!(usage(), base);
+            for c in data.chunks(8192) {
+                assert_eq!(w.get_mut().unwrap().write(c), Some(c.len()));
+                assert_eq!(usage(), base);
+            }
+            let packed = usize::try_from(w.take().unwrap().close().position()).unwrap();
+            drop(w);
+            assert_eq!(usage(), base);
+            for mode in ["r", "rs"] {
+                let mut m =
+                    Malloced::new(BzFile::open(Cursor::new(&mut space[..packed]), mode).unwrap());
+                assert_eq!(usage(), base);
+                let mut got = 0;
+                let r = m.get_mut().unwrap();
+                while let Some(n) = r.read(&mut back[got..(got + 8192).min(data.len() + 1)]) {
+                    assert_eq!(usage(), base);
+                    if n == 0 {
+                        break;
+                    }
+                    got += n;
+                }
+                assert_eq!(&back[..got], &data[..]);
+                drop(m);
+                assert_eq!(usage(), base);
+            }
+        });
     }
 
     #[test]
