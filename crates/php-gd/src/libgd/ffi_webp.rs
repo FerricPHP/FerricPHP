@@ -49,8 +49,18 @@ struct WebPAnimDecoder {
     _opaque: [u8; 0],
 }
 
+// The library is bound lazily (see build.rs): the generated stubs define the
+// functions declared here and load libwebp and libwebpdemux on the first call.
+include!(concat!(env!("OUT_DIR"), "/lazy_webp.rs"));
+include!(concat!(env!("OUT_DIR"), "/lazy_webpdemux.rs"));
+
 unsafe extern "C" {
-    fn WebPGetInfo(data: *const u8, data_size: usize, width: *mut c_int, height: *mut c_int) -> c_int;
+    fn WebPGetInfo(
+        data: *const u8,
+        data_size: usize,
+        width: *mut c_int,
+        height: *mut c_int,
+    ) -> c_int;
     fn WebPDecodeARGB(
         data: *const u8,
         data_size: usize,
@@ -73,14 +83,21 @@ unsafe extern "C" {
         stride: c_int,
         output: *mut *mut u8,
     ) -> usize;
-    fn WebPAnimDecoderOptionsInitInternal(dec_options: *mut WebPAnimDecoderOptions, abi: c_int) -> c_int;
+    fn WebPAnimDecoderOptionsInitInternal(
+        dec_options: *mut WebPAnimDecoderOptions,
+        abi: c_int,
+    ) -> c_int;
     fn WebPAnimDecoderNewInternal(
         webp_data: *const WebPData,
         dec_options: *const WebPAnimDecoderOptions,
         abi: c_int,
     ) -> *mut WebPAnimDecoder;
     fn WebPAnimDecoderGetInfo(dec: *const WebPAnimDecoder, info: *mut WebPAnimInfo) -> c_int;
-    fn WebPAnimDecoderGetNext(dec: *mut WebPAnimDecoder, buf: *mut *mut u8, timestamp: *mut c_int) -> c_int;
+    fn WebPAnimDecoderGetNext(
+        dec: *mut WebPAnimDecoder,
+        buf: *mut *mut u8,
+        timestamp: *mut c_int,
+    ) -> c_int;
     fn WebPAnimDecoderDelete(dec: *mut WebPAnimDecoder);
 }
 
@@ -116,15 +133,23 @@ pub(crate) fn webp_decode_argb(data: &[u8]) -> Option<(Vec<u8>, i32, i32)> {
 /// RGBA, `WebPAnimDecoderNew`, `WebPAnimDecoderGetNext`, `WebPAnimDecoderGetInfo`. Returns the
 /// first frame's RGBA canvas (copied) and the canvas size, or `None` where C returns NULL.
 pub(crate) fn webp_anim_decode_first_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
-    let mut options = WebPAnimDecoderOptions { color_mode: 0, use_threads: 0, padding: [0; 7] };
+    let mut options = WebPAnimDecoderOptions {
+        color_mode: 0,
+        use_threads: 0,
+        padding: [0; 7],
+    };
     // SAFETY: `options` is a valid struct for the version-checked initialiser.
     if unsafe { WebPAnimDecoderOptionsInitInternal(&mut options, WEBP_DEMUX_ABI_VERSION) } == 0 {
         return None;
     }
     options.color_mode = MODE_RGBA;
-    let webp_data = WebPData { bytes: data.as_ptr(), size: data.len() };
+    let webp_data = WebPData {
+        bytes: data.as_ptr(),
+        size: data.len(),
+    };
     // SAFETY: `webp_data` describes `data`, which outlives the decoder (deleted below).
-    let decoder = unsafe { WebPAnimDecoderNewInternal(&webp_data, &options, WEBP_DEMUX_ABI_VERSION) };
+    let decoder =
+        unsafe { WebPAnimDecoderNewInternal(&webp_data, &options, WEBP_DEMUX_ABI_VERSION) };
     if decoder.is_null() {
         return None;
     }
@@ -142,7 +167,11 @@ pub(crate) fn webp_anim_decode_first_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, 
             None
         } else {
             let len = info.canvas_width as usize * info.canvas_height as usize * 4;
-            Some((std::slice::from_raw_parts(rgba, len).to_vec(), info.canvas_width, info.canvas_height))
+            Some((
+                std::slice::from_raw_parts(rgba, len).to_vec(),
+                info.canvas_width,
+                info.canvas_height,
+            ))
         }
     };
     // SAFETY: deleted exactly once; `rgba` is not used after this.
@@ -192,7 +221,14 @@ pub(crate) fn webp_encode_rgba(
     let mut out: *mut u8 = ptr::null_mut();
     // SAFETY: `rgba` holds the rows libwebp reads (checked above).
     unsafe {
-        let out_size = WebPEncodeRGBA(rgba.as_ptr(), width, height, stride, quality_factor, &mut out);
+        let out_size = WebPEncodeRGBA(
+            rgba.as_ptr(),
+            width,
+            height,
+            stride,
+            quality_factor,
+            &mut out,
+        );
         take_output(out, out_size)
     }
 }

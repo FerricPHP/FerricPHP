@@ -6,7 +6,10 @@
 
 use std::io::{Read, Seek, Write};
 
-use super::gd::{gd_error, gd_error_ex, gd_image_alpha_blending, gd_image_create_true_color, gd_image_save_alpha, GD_WARNING};
+use super::gd::{
+    gd_error, gd_error_ex, gd_image_alpha_blending, gd_image_create_true_color,
+    gd_image_save_alpha, GD_WARNING,
+};
 use super::gd_h::{
     gd_true_color, gd_true_color_alpha, gd_true_color_get_blue, gd_true_color_get_green,
     gd_true_color_get_red, GdImage, GD_ALPHA_MAX, GD_ALPHA_OPAQUE, GD_ALPHA_TRANSPARENT,
@@ -17,6 +20,7 @@ use super::gd_io_file::gd_new_file_ctx;
 use super::gd_io_h::{GdIoCtx, EOF};
 use super::gd_security::overflow2;
 use super::gd_transform::{gd_image_flip_both, gd_image_flip_horizontal, gd_image_flip_vertical};
+use super::gdhelpers::gd_malloc_filled;
 
 pub(crate) const TGA_TYPE_NO_IMAGE: u8 = 0;
 pub(crate) const TGA_TYPE_INDEXED: u8 = 1;
@@ -112,7 +116,12 @@ pub(crate) fn gd_image_create_from_tga_ctx(ctx: &mut dyn GdIoCtx) -> Option<Box<
 
     let w = usize::try_from(tga.width).ok()?;
     let h = usize::try_from(tga.height).ok()?;
-    for (row, src) in image.tpixels.iter_mut().take(h).zip(tga.bitmap.chunks(w.max(1))) {
+    for (row, src) in image
+        .tpixels
+        .iter_mut()
+        .take(h)
+        .zip(tga.bitmap.chunks(w.max(1)))
+    {
         for (dst, &px) in row.iter_mut().take(w).zip(src) {
             *dst = px;
         }
@@ -238,7 +247,10 @@ pub(crate) fn read_image_tga(ctx: &mut dyn GdIoCtx, tga: &mut Tga) -> i32 {
 
     // Allocate memory for the image block.
     let count = usize::try_from(pixel_count).unwrap_or(0);
-    tga.bitmap = vec![0; count];
+    let Some(bitmap) = gd_malloc_filled(count, 0) else {
+        return -1;
+    };
+    tga.bitmap = bitmap;
     let mut bitmap_caret = 0usize;
 
     if tga_is_rle(tga.imagetype) {
@@ -428,7 +440,8 @@ fn tga_apply_attribute_type(ctx: &mut dyn GdIoCtx, tga: &mut Tga, pixel_count: u
     let attr_type_offset = extension_offset + 494;
     if trailing_size as u64 > i32::MAX as u64 - start as u64
         || u64::from(attr_type_offset)
-            >= u64::from(start_u.wrapping_add(trailing_size as u32)).wrapping_sub(FOOTER_SIZE as u64)
+            >= u64::from(start_u.wrapping_add(trailing_size as u32))
+                .wrapping_sub(FOOTER_SIZE as u64)
     {
         return;
     }
@@ -521,7 +534,10 @@ mod tests {
     #[test]
     fn decode_colors() {
         let mut has_alpha = false;
-        assert_eq!(tga_decode_color(&[1, 2, 3, 0], 24, 0, &mut has_alpha), 0x0003_0201);
+        assert_eq!(
+            tga_decode_color(&[1, 2, 3, 0], 24, 0, &mut has_alpha),
+            0x0003_0201
+        );
         assert!(!has_alpha);
         assert_eq!(
             tga_decode_color(&[1, 2, 3, 255], 32, 8, &mut has_alpha),

@@ -80,9 +80,21 @@ mod tests {
 
     #[test]
     fn values() {
-        assert_eq!((GD_COS_T[0], GD_COS_T[90], GD_COS_T[180], GD_COS_T[359]), (1024, 0, -1024, 1023));
-        assert_eq!((GD_SIN_T[0], GD_SIN_T[90], GD_SIN_T[270], GD_SIN_T[359]), (0, 1024, -1024, -17));
-        assert_eq!(GD_COS_T.iter().map(|&v| i64::from(v).abs()).sum::<i64>(), 234_496);
-        assert_eq!(GD_SIN_T.iter().map(|&v| i64::from(v).abs()).sum::<i64>(), 234_496);
+        assert_eq!(
+            (GD_COS_T[0], GD_COS_T[90], GD_COS_T[180], GD_COS_T[359]),
+            (1024, 0, -1024, 1023)
+        );
+        assert_eq!(
+            (GD_SIN_T[0], GD_SIN_T[90], GD_SIN_T[270], GD_SIN_T[359]),
+            (0, 1024, -1024, -17)
+        );
+        assert_eq!(
+            GD_COS_T.iter().map(|&v| i64::from(v).abs()).sum::<i64>(),
+            234_496
+        );
+        assert_eq!(
+            GD_SIN_T.iter().map(|&v| i64::from(v).abs()).sum::<i64>(),
+            234_496
+        );
     }
 }

@@ -129,7 +129,9 @@ pub(crate) fn gd_image_create_from_wbmp_ctx(infile: &mut dyn GdIoCtx) -> Option<
 }
 
 /// gdImageCreateFromWBMP
-pub(crate) fn gd_image_create_from_wbmp<F: Read + Write + Seek>(in_file: F) -> Option<Box<GdImage>> {
+pub(crate) fn gd_image_create_from_wbmp<F: Read + Write + Seek>(
+    in_file: F,
+) -> Option<Box<GdImage>> {
     let mut input = gd_new_file_ctx(in_file);
     gd_image_create_from_wbmp_ctx(&mut input)
 }

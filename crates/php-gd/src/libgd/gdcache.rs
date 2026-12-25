@@ -130,10 +130,15 @@ mod tests {
     #[test]
     fn failed_fetch_sets_error_and_is_not_cached() {
         let mut cache = gd_cache_create::<i32>(2);
-        let got = gd_cache_get(&mut cache, &1, |e, k| e == k, |err, _| {
-            *err = Some("no");
-            None
-        });
+        let got = gd_cache_get(
+            &mut cache,
+            &1,
+            |e, k| e == k,
+            |err, _| {
+                *err = Some("no");
+                None
+            },
+        );
         assert!(got.is_none());
         assert_eq!(cache.error, Some("no"));
         let mut zero = gd_cache_create::<i32>(0);

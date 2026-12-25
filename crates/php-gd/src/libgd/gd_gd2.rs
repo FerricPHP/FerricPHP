@@ -32,11 +32,15 @@ use super::gd_h::{
     gd_true_color_get_alpha, gd_true_color_get_blue, gd_true_color_get_green,
     gd_true_color_get_red, GdImage,
 };
-use super::gd_io::{gd_get_buf, gd_get_byte, gd_get_c, gd_get_int, gd_get_word, gd_put_buf, gd_put_c, gd_put_int, gd_put_word, gd_seek, gd_tell};
+use super::gd_io::{
+    gd_get_buf, gd_get_byte, gd_get_c, gd_get_int, gd_get_word, gd_put_buf, gd_put_c, gd_put_int,
+    gd_put_word, gd_seek, gd_tell,
+};
 use super::gd_io_dp::{gd_dp_extract_data, gd_new_dynamic_ctx, gd_new_dynamic_ctx_ex};
 use super::gd_io_file::gd_new_file_ctx;
 use super::gd_io_h::{GdIoCtx, EOF};
 use super::gd_security::overflow2;
+use super::gdhelpers::{gd_alloc_fits, gd_calloc};
 
 /// gd.h's GD2 constants.
 const GD2_CHUNKSIZE: i32 = 128;
@@ -209,6 +213,10 @@ fn gd2_get_header(input: &mut dyn GdIoCtx) -> Option<Gd2Header> {
             return None;
         }
 
+        // gdCalloc(sidx, 1)
+        if !gd_alloc_fits(usize::try_from(sidx).ok()?) {
+            return None;
+        }
         let mut cidx = Vec::with_capacity(usize::try_from(nc).ok()?);
         for _ in 0..nc {
             let offset = gd_get_int(input)?;
@@ -297,8 +305,8 @@ pub(crate) fn gd_image_create_from_gd2_ctx(input: &mut dyn GdIoCtx) -> Option<Bo
         let comp_max = h.chunk_idx.iter().map(|c| c.size).fold(0, i32::max) + 1;
         // Allocate buffers
         let chunk_max = cs * bytes_per_pixel * cs;
-        chunk_buf = vec![0; usize::try_from(chunk_max).ok()?];
-        comp_buf = vec![0; usize::try_from(comp_max).ok()?];
+        chunk_buf = gd_calloc::<u8>(usize::try_from(chunk_max).ok()?)?;
+        comp_buf = gd_calloc::<u8>(usize::try_from(comp_max).ok()?)?;
     }
 
     // Read the data...
@@ -421,12 +429,16 @@ pub(crate) fn gd_image_create_from_gd2_part_ctx(
     if gd2_compressed(fmt) {
         // Find the maximum compressed chunk size.
         let comp_max = hdr.chunk_idx.iter().map(|c| c.size).fold(0, i32::max) + 1;
-        let chunk_max = if im.true_color != 0 { cs * cs * 4 } else { cs * cs };
+        let chunk_max = if im.true_color != 0 {
+            cs * cs * 4
+        } else {
+            cs * cs
+        };
         if chunk_max <= 0 {
             return None;
         }
-        chunk_buf = vec![0; usize::try_from(chunk_max).ok()?];
-        comp_buf = vec![0; usize::try_from(comp_max).ok()?];
+        chunk_buf = gd_calloc::<u8>(usize::try_from(chunk_max).ok()?)?;
+        comp_buf = gd_calloc::<u8>(usize::try_from(comp_max).ok()?)?;
     }
 
     // Work out start/end chunks

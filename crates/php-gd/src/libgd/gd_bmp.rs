@@ -36,10 +36,10 @@ use super::gd::{
 };
 use super::gd_h::{
     gd_image_blue, gd_image_green, gd_image_red, gd_true_color_alpha, gd_true_color_get_alpha,
-    gd_true_color_get_blue, gd_true_color_get_green, gd_true_color_get_red, GdImage,
-    GD_ALPHA_MAX, GD_ALPHA_OPAQUE, GD_ALPHA_TRANSPARENT, GD_BMP_COMPRESS_NONE,
-    GD_BMP_COMPRESS_RLE4, GD_BMP_COMPRESS_RLE8, GD_BMP_FLAG_FORCE_V4HDR, GD_BMP_FLAG_NONE,
-    GD_BMP_FLAG_QUANTIZE, GD_BMP_FLAG_RGB555, GD_MAX_COLORS,
+    gd_true_color_get_blue, gd_true_color_get_green, gd_true_color_get_red, GdImage, GD_ALPHA_MAX,
+    GD_ALPHA_OPAQUE, GD_ALPHA_TRANSPARENT, GD_BMP_COMPRESS_NONE, GD_BMP_COMPRESS_RLE4,
+    GD_BMP_COMPRESS_RLE8, GD_BMP_FLAG_FORCE_V4HDR, GD_BMP_FLAG_NONE, GD_BMP_FLAG_QUANTIZE,
+    GD_BMP_FLAG_RGB555, GD_MAX_COLORS,
 };
 use super::gd_io::{
     gd_get_buf, gd_get_byte, gd_get_int_lsb, gd_get_word_lsb, gd_put_buf, gd_put_c, gd_seek,
@@ -157,7 +157,11 @@ pub(crate) fn gd_image_bmp_ptr(im: &GdImage, compression: i32) -> Option<Vec<u8>
     gd_image_bmp_ptr_ex(
         im,
         0,
-        if compression != 0 { -1 } else { GD_BMP_COMPRESS_NONE },
+        if compression != 0 {
+            -1
+        } else {
+            GD_BMP_COMPRESS_NONE
+        },
         GD_BMP_FLAG_NONE,
     )
 }
@@ -183,7 +187,11 @@ pub(crate) fn gd_image_bmp_ctx(im: &GdImage, out: &mut dyn GdIoCtx, compression:
         im,
         out,
         0,
-        if compression != 0 { -1 } else { GD_BMP_COMPRESS_NONE },
+        if compression != 0 {
+            -1
+        } else {
+            GD_BMP_COMPRESS_NONE
+        },
         GD_BMP_FLAG_NONE,
     );
 }
@@ -265,11 +273,7 @@ fn bmp_write_all(out: &mut dyn GdIoCtx, im: &GdImage, ctx: &mut BmpWriteCtx) -> 
 /// `bmp_prepare_write_image`: a quantized clone when an indexed depth is
 /// asked of a truecolor image with `GD_BMP_FLAG_QUANTIZE`; Err(()) on
 /// failure, Ok(None) when `im` is written as it is.
-fn bmp_prepare_write_image(
-    im: &GdImage,
-    bpp: i32,
-    flags: i32,
-) -> Result<Option<Box<GdImage>>, ()> {
+fn bmp_prepare_write_image(im: &GdImage, bpp: i32, flags: i32) -> Result<Option<Box<GdImage>>, ()> {
     if (bpp == 1 || bpp == 4 || bpp == 8) && im.true_color != 0 {
         if flags & GD_BMP_FLAG_QUANTIZE == 0 {
             return Err(());
@@ -320,7 +324,11 @@ fn bmp_resolve_write_ctx(
     flags: i32,
 ) -> Option<BmpWriteCtx> {
     let mut ctx = BmpWriteCtx {
-        bpp: if bpp_hint > 0 { bpp_hint } else { bmp_auto_bpp(im) },
+        bpp: if bpp_hint > 0 {
+            bpp_hint
+        } else {
+            bmp_auto_bpp(im)
+        },
         ..BmpWriteCtx::default()
     };
     match ctx.bpp {
@@ -386,8 +394,11 @@ fn bmp_resolve_write_ctx(
             BMP_WINDOWS_V3
         };
     ctx.palette_size = if ctx.bpp <= 8 { (1 << ctx.bpp) * 4 } else { 0 };
-    ctx.mask_size =
-        if ctx.header_ver == BMP_WINDOWS_V3 && ctx.compression == BMP_BI_BITFIELDS { 12 } else { 0 };
+    ctx.mask_size = if ctx.header_ver == BMP_WINDOWS_V3 && ctx.compression == BMP_BI_BITFIELDS {
+        12
+    } else {
+        0
+    };
     ctx.info_size = ctx.header_ver + ctx.mask_size + ctx.palette_size;
     ctx.row_stride = (((ctx.bpp * im.sx) + 31) / 32) * 4;
     if ctx.compression != BMP_BI_RLE8 && ctx.compression != BMP_BI_RLE4 {
@@ -416,7 +427,14 @@ fn bmp_write_info_header(out: &mut dyn GdIoCtx, im: &GdImage, ctx: &BmpWriteCtx)
     gd_bmp_put_int(out, ctx.bitmap_size);
     gd_bmp_put_int(out, 0);
     gd_bmp_put_int(out, 0);
-    gd_bmp_put_int(out, if ctx.palette_size != 0 { ctx.palette_size / 4 } else { 0 });
+    gd_bmp_put_int(
+        out,
+        if ctx.palette_size != 0 {
+            ctx.palette_size / 4
+        } else {
+            0
+        },
+    );
     gd_bmp_put_int(out, 0);
 
     if ctx.header_ver == BMP_WINDOWS_V4 {
@@ -645,7 +663,11 @@ fn pixel_rgb(im: &GdImage, pixel: i32) -> (i32, i32, i32) {
             gd_true_color_get_blue(pixel),
         )
     } else {
-        (gd_image_red(im, pixel), gd_image_green(im, pixel), gd_image_blue(im, pixel))
+        (
+            gd_image_red(im, pixel),
+            gd_image_green(im, pixel),
+            gd_image_blue(im, pixel),
+        )
     }
 }
 
@@ -1298,7 +1320,12 @@ fn bmp_read_direct(
 }
 
 /// `bmp_read_palette`: `count` BGR(X) entries; true on a short read.
-fn bmp_read_palette(im: &mut GdImage, infile: &mut dyn GdIoCtx, count: i32, read_four: bool) -> bool {
+fn bmp_read_palette(
+    im: &mut GdImage,
+    infile: &mut dyn GdIoCtx,
+    count: i32,
+    read_four: bool,
+) -> bool {
     for i in 0..count.max(0) as usize {
         let Some(b) = gd_get_byte(infile) else {
             return true;
@@ -1428,7 +1455,10 @@ fn bmp_pack_mask(channel_8bit: i32, mask: u32) -> u32 {
         (channel_8bit as u32).wrapping_shl(24)
     } else {
         let max_val = (1u32 << bits) - 1;
-        (channel_8bit as u32).wrapping_mul(max_val).wrapping_add(127) / 255
+        (channel_8bit as u32)
+            .wrapping_mul(max_val)
+            .wrapping_add(127)
+            / 255
     };
     value.wrapping_shl(shift as u32) & mask
 }

@@ -114,7 +114,7 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-xmlreader` — XMLReader pull parser over php-libxml (ref: ext/xmlreader)
 - `crates/php-pdo`      — PDO core: PDO/PDOStatement semantics, fetch modes, error modes, driver trait (ref: ext/pdo)
 - `crates/php-soap`     — SOAP core: WSDL/XSD parser, SOAP 1.1/1.2 encoding of values, packet build/parse, HTTP transport glue (ref: ext/soap)
-- `crates/php-gd`       — libgd binding with ext/gd semantics (system libgd 2.3.3; GD_BUNDLED is false) (ref: ext/gd)
+- `crates/php-gd`       — ext/gd on a safe Rust port of the libgd php-src bundles (`src/libgd/`, "bundled (2.4.0 compatible)", GD_BUNDLED 1), calling libpng, libjpeg, libwebp, libXpm and FreeType, which load on first use (ref: ext/gd/libgd, ext/gd/gd.c)
 - `crates/php-ext-zendtest` — ext/zend_test: the engine test extension gating `--EXTENSIONS-- zend_test` tests (ref: ext/zend_test)
 - `crates/php-opcache` + `crates/php-ext-opcache` — compiled-script cache, file cache, invalidation, status, JIT config (ref: ext/opcache)
 

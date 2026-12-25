@@ -28,6 +28,7 @@
 
 use super::gd_io_h::{GdIoCtx, EOF};
 use super::gd_security::overflow2;
+use super::gdhelpers::gd_alloc_fits;
 
 /// dynamicPtr
 #[derive(Debug)]
@@ -128,6 +129,10 @@ fn alloc_dynamic(dp: &mut DynamicPtr, initial_size: i32, data: Option<Vec<u8>>) 
                 dp.real_size = 0;
                 return false;
             };
+            if !gd_alloc_fits(size) {
+                dp.real_size = 0;
+                return false;
+            }
             dp.data = vec![0; size];
         }
         Some(mut data) => {
@@ -189,6 +194,11 @@ fn gd_realloc_dynamic(dp: &mut DynamicPtr, required: i32) -> bool {
         dp.data_good = false;
         return false;
     };
+    // gdRealloc
+    if size > dp.data.len() && !gd_alloc_fits(size) {
+        dp.data_good = false;
+        return false;
+    }
     dp.data.resize(size, 0);
     dp.real_size = required;
     true

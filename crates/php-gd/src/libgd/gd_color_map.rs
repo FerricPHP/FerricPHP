@@ -29,7 +29,12 @@ pub(crate) struct GdColorMap {
 }
 
 const fn e(color_name: &'static str, red: i32, green: i32, blue: i32) -> GdColorMapEntry {
-    GdColorMapEntry { color_name, red, green, blue }
+    GdColorMapEntry {
+        color_name,
+        red,
+        green,
+        blue,
+    }
 }
 
 /// `GD_COLOR_MAP_X11_ENTRIES`, in C's (strcmp-sorted) order.
@@ -848,14 +853,29 @@ mod tests {
 
     #[test]
     fn lookup_finds_names() {
-        assert_eq!(gd_color_map_lookup(&GD_COLOR_MAP_X11, b"AliceBlue"), Some((240, 248, 255)));
-        assert_eq!(gd_color_map_lookup(&GD_COLOR_MAP_X11, b"yellow4"), Some((139, 139, 0)));
-        assert_eq!(gd_color_map_lookup(&GD_COLOR_MAP_X11, b"white smoke"), Some((245, 245, 245)));
+        assert_eq!(
+            gd_color_map_lookup(&GD_COLOR_MAP_X11, b"AliceBlue"),
+            Some((240, 248, 255))
+        );
+        assert_eq!(
+            gd_color_map_lookup(&GD_COLOR_MAP_X11, b"yellow4"),
+            Some((139, 139, 0))
+        );
+        assert_eq!(
+            gd_color_map_lookup(&GD_COLOR_MAP_X11, b"white smoke"),
+            Some((245, 245, 245))
+        );
         // Case-sensitive, like strcmp.
         assert_eq!(gd_color_map_lookup(&GD_COLOR_MAP_X11, b"aliceblue"), None);
-        assert_eq!(gd_color_map_lookup(&GD_COLOR_MAP_X11, b"no such colour"), None);
+        assert_eq!(
+            gd_color_map_lookup(&GD_COLOR_MAP_X11, b"no such colour"),
+            None
+        );
         // A NUL ends the name.
-        assert_eq!(gd_color_map_lookup(&GD_COLOR_MAP_X11, b"white\0junk"), Some((255, 255, 255)));
+        assert_eq!(
+            gd_color_map_lookup(&GD_COLOR_MAP_X11, b"white\0junk"),
+            Some((255, 255, 255))
+        );
     }
 
     #[test]

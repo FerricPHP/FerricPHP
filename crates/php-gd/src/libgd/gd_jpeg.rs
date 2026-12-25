@@ -33,7 +33,11 @@
 //! metadata, and with NULL metadata C's collector and writer do nothing.
 //
 // C's integer conversions are kept as `as` casts.
-#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
 
 use super::ffi_jpeg::{
     JpegCompress, JpegDecompress, JpegError, JCS_CMYK, JCS_RGB, JCS_YCCK, JPEG_APP0, JPEG_COM,
@@ -215,7 +219,11 @@ pub(crate) fn gd_image_create_from_jpeg_ctx_ex(
 
 /// CMYKToRGB: a very basic conversion approach, TBB.
 fn cmyk_to_rgb(c: i32, m: i32, y: i32, k: i32, inverted: bool) -> i32 {
-    let (c, m, y, k) = if inverted { (255 - c, 255 - m, 255 - y, 255 - k) } else { (c, m, y, k) };
+    let (c, m, y, k) = if inverted {
+        (255 - c, 255 - m, 255 - y, 255 - k)
+    } else {
+        (c, m, y, k)
+    };
     gd_true_color(
         (255 - c) * (255 - k) / 255,
         (255 - m) * (255 - k) / 255,
@@ -338,8 +346,11 @@ fn read_jpeg(cinfo: &mut JpegDecompress<'_>) -> Result<Option<Box<GdImage>>, Jpe
             }
         } else {
             for (pixel, currow) in tpix.iter_mut().zip(row.chunks_exact(3)) {
-                *pixel =
-                    gd_true_color(i32::from(currow[0]), i32::from(currow[1]), i32::from(currow[2]));
+                *pixel = gd_true_color(
+                    i32::from(currow[0]),
+                    i32::from(currow[1]),
+                    i32::from(currow[2]),
+                );
             }
         }
     }
@@ -355,8 +366,8 @@ fn read_jpeg(cinfo: &mut JpegDecompress<'_>) -> Result<Option<Box<GdImage>>, Jpe
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::gd::{gd_image_color_allocate, gd_image_create};
+    use super::*;
 
     #[test]
     fn version_string() {
@@ -365,17 +376,29 @@ mod tests {
 
     #[test]
     fn comment_text() {
-        assert_eq!(jpeg_comment(75), "CREATOR: gd-jpeg v1.0 (using IJG JPEG v80), quality = 75\n");
-        assert_eq!(jpeg_comment(-1), "CREATOR: gd-jpeg v1.0 (using IJG JPEG v80), default quality\n");
+        assert_eq!(
+            jpeg_comment(75),
+            "CREATOR: gd-jpeg v1.0 (using IJG JPEG v80), quality = 75\n"
+        );
+        assert_eq!(
+            jpeg_comment(-1),
+            "CREATOR: gd-jpeg v1.0 (using IJG JPEG v80), default quality\n"
+        );
     }
 
     #[test]
     fn cmyk_conversion() {
         assert_eq!(cmyk_to_rgb(0, 0, 0, 0, false), gd_true_color(255, 255, 255));
-        assert_eq!(cmyk_to_rgb(255, 255, 255, 255, true), gd_true_color(255, 255, 255));
+        assert_eq!(
+            cmyk_to_rgb(255, 255, 255, 255, true),
+            gd_true_color(255, 255, 255)
+        );
         assert_eq!(cmyk_to_rgb(0, 0, 0, 255, false), 0);
         // (255 - 100) * (255 - 50) / 255 = 124 (integer division)
-        assert_eq!(cmyk_to_rgb(100, 0, 255, 50, false), gd_true_color(124, 205, 0));
+        assert_eq!(
+            cmyk_to_rgb(100, 0, 255, 50, false),
+            gd_true_color(124, 205, 0)
+        );
     }
 
     #[test]

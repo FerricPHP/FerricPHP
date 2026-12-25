@@ -10,7 +10,11 @@
 //! XPM Input: `gdImageCreateFromXpm` over libXpm.
 //
 // C's integer conversions are kept as `as` casts.
-#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
 
 use super::ffi_xpm::XpmFile;
 use super::gd::{
@@ -70,7 +74,11 @@ fn parse_xpm_color(c_color: &[u8]) -> Option<(i32, i32, i32)> {
                 let twice = |k: usize| strtol16(&[c_color[k], c_color[k]]) as i32;
                 Some((twice(1), twice(2), twice(3)))
             }
-            7 => Some((hex_field(c_color, 1, 2), hex_field(c_color, 3, 2), hex_field(c_color, 5, 2))),
+            7 => Some((
+                hex_field(c_color, 1, 2),
+                hex_field(c_color, 3, 2),
+                hex_field(c_color, 5, 2),
+            )),
             10 => Some((
                 hex_field(c_color, 1, 3) / 64,
                 hex_field(c_color, 4, 3) / 64,

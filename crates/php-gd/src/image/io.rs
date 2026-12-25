@@ -1,50 +1,32 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! A `gdIOCtx` that writes into a Rust [`Write`] (PHP's
-//! `create_output_context()` / `create_stream_context()` in gd.c).
+//! A write-only `gdIOCtx` over a [`Write`], for the encoders: each `putC`
+//! or `putBuf` is passed on as libgd makes it, as ext/gd's stream context
+//! (`_php_image_output_putbuf`) passes it to the PHP stream.
 
 use std::io::Write;
-use std::os::raw::{c_int, c_void};
 
-use super::sys;
+use crate::libgd::gd_io_h::{GdIoCtx, EOF};
 
-/// The context: libgd only sees the leading `gdIOCtx`.
-#[repr(C)]
+/// The context; the first write error ends the output and is kept.
 pub(super) struct WriteCtx<'a> {
-    ctx: sys::gdIOCtx,
     out: &'a mut dyn Write,
+    written: i64,
     error: Option<std::io::Error>,
 }
 
 impl<'a> WriteCtx<'a> {
     pub(super) fn new(out: &'a mut dyn Write) -> Self {
         WriteCtx {
-            ctx: sys::gdIOCtx {
-                getC: None,
-                getBuf: None,
-                putC: Some(put_c),
-                putBuf: Some(put_buf),
-                seek: None,
-                tell: None,
-                gd_free: Some(no_free),
-                data: std::ptr::null_mut(),
-            },
             out,
+            written: 0,
             error: None,
         }
     }
 
-    /// The pointer handed to libgd.
-    pub(super) fn as_ctx(&mut self) -> *mut sys::gdIOCtx {
-        std::ptr::from_mut(self).cast()
-    }
-
     /// The first write error, if any.
     pub(super) fn finish(self) -> std::io::Result<()> {
-        match self.error {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+        self.error.map_or(Ok(()), Err)
     }
 
     fn write(&mut self, bytes: &[u8]) -> bool {
@@ -52,7 +34,10 @@ impl<'a> WriteCtx<'a> {
             return false;
         }
         match self.out.write_all(bytes) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.written += i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+                true
+            }
             Err(e) => {
                 self.error = Some(e);
                 false
@@ -61,44 +46,50 @@ impl<'a> WriteCtx<'a> {
     }
 }
 
-/// Recovers the context from libgd's pointer.
-///
-/// # Safety
-/// `ctx` must be the pointer returned by [`WriteCtx::as_ctx`] for a context
-/// that is alive and not otherwise borrowed.
-unsafe fn ctx_of<'a>(ctx: *mut sys::gdIOCtx) -> &'a mut WriteCtx<'a> {
-    // SAFETY: `WriteCtx` is `repr(C)` with the `gdIOCtx` first, so the
-    // pointers coincide; liveness is the caller's contract.
-    unsafe { &mut *ctx.cast::<WriteCtx<'a>>() }
-}
-
-unsafe extern "C" fn put_c(ctx: *mut sys::gdIOCtx, c: c_int) {
-    // SAFETY: libgd calls this with the context it was given.
-    let w = unsafe { ctx_of(ctx) };
-    // `(unsigned char) c`: only the low byte is written.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let b = c as u8;
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.write(&[b])));
-}
-
-unsafe extern "C" fn put_buf(ctx: *mut sys::gdIOCtx, buf: *const c_void, len: c_int) -> c_int {
-    let Ok(n) = usize::try_from(len) else {
-        return 0;
-    };
-    if buf.is_null() || n == 0 {
-        return 0;
+impl GdIoCtx for WriteCtx<'_> {
+    fn get_c(&mut self) -> i32 {
+        EOF
     }
-    // SAFETY: libgd calls this with the context it was given.
-    let w = unsafe { ctx_of(ctx) };
-    // SAFETY: libgd passes `len` readable bytes at `buf`.
-    let bytes = unsafe { std::slice::from_raw_parts(buf.cast::<u8>(), n) };
-    let ok =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.write(bytes))).unwrap_or(false);
-    if ok {
-        len
-    } else {
+
+    fn get_buf(&mut self, _buf: &mut [u8]) -> i32 {
         0
     }
+
+    fn put_c(&mut self, c: i32) {
+        // C stores the int's low byte.
+        self.write(&c.to_le_bytes()[..1]);
+    }
+
+    fn put_buf(&mut self, buf: &[u8]) -> i32 {
+        if self.write(buf) {
+            i32::try_from(buf.len()).unwrap_or(i32::MAX)
+        } else {
+            0
+        }
+    }
+
+    fn seek(&mut self, _pos: i32) -> i32 {
+        0
+    }
+
+    fn tell(&mut self) -> i64 {
+        self.written
+    }
 }
 
-unsafe extern "C" fn no_free(_ctx: *mut sys::gdIOCtx) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passes_writes_on() {
+        let mut v = Vec::new();
+        let mut c = WriteCtx::new(&mut v);
+        c.put_c(0x141);
+        assert_eq!(c.put_buf(b"bc"), 2);
+        assert_eq!(c.tell(), 3);
+        assert_eq!(c.get_c(), EOF);
+        assert!(c.finish().is_ok());
+        assert_eq!(v, b"Abc");
+    }
+}

@@ -27,7 +27,11 @@ runs:
           libxml2-dev \
           libxslt1-dev \
           libicu-dev \
-          libgd-dev \
+          libpng-dev \
+          libjpeg-dev \
+          libwebp-dev \
+          libxpm-dev \
+          libfreetype-dev \
           libzip-dev \
           libcurl4-openssl-dev \
           libonig-dev \

@@ -38,19 +38,18 @@
 use std::f64::consts::PI;
 
 use super::gd::{
-    gd_image_alpha_blending, gd_image_clone, gd_image_create_true_color,
-    gd_image_filled_rectangle, gd_image_palette_to_true_color, gd_image_set_clip,
-    gd_image_set_pixel,
+    gd_image_alpha_blending, gd_image_clone, gd_image_create_true_color, gd_image_filled_rectangle,
+    gd_image_palette_to_true_color, gd_image_set_clip, gd_image_set_pixel,
 };
 use super::gd_h::{
-    gd_true_color_alpha, gd_true_color_get_alpha, gd_true_color_get_blue,
-    gd_true_color_get_green, gd_true_color_get_red, GdImage, GdInterpolationMethod, GdPointF,
-    GdRect, InterpolationMethod, GD_ALPHA_MAX, GD_ALPHA_TRANSPARENT, GD_BELL, GD_BESSEL,
-    GD_BICUBIC, GD_BICUBIC_FIXED, GD_BILINEAR_FIXED, GD_BLACKMAN, GD_BLACKMAN_BESSEL,
-    GD_BLACKMAN_SINC, GD_BOX, GD_BSPLINE, GD_CATMULLROM, GD_COSINE, GD_CUBIC_SPLINE, GD_DEFAULT,
-    GD_GAUSSIAN, GD_GENERALIZED_CUBIC, GD_HAMMING, GD_HANNING, GD_HERMITE, GD_LANCZOS3,
-    GD_LANCZOS8, GD_LINEAR, GD_MAX_COLORS, GD_METHOD_COUNT, GD_MITCHELL, GD_NEAREST_NEIGHBOUR,
-    GD_POWER, GD_QUADRATIC, GD_QUADRATIC_BSPLINE, GD_SINC, GD_TRIANGLE, GD_WEIGHTED4, GD_WELSH,
+    gd_true_color_alpha, gd_true_color_get_alpha, gd_true_color_get_blue, gd_true_color_get_green,
+    gd_true_color_get_red, GdImage, GdInterpolationMethod, GdPointF, GdRect, InterpolationMethod,
+    GD_ALPHA_MAX, GD_ALPHA_TRANSPARENT, GD_BELL, GD_BESSEL, GD_BICUBIC, GD_BICUBIC_FIXED,
+    GD_BILINEAR_FIXED, GD_BLACKMAN, GD_BLACKMAN_BESSEL, GD_BLACKMAN_SINC, GD_BOX, GD_BSPLINE,
+    GD_CATMULLROM, GD_COSINE, GD_CUBIC_SPLINE, GD_DEFAULT, GD_GAUSSIAN, GD_GENERALIZED_CUBIC,
+    GD_HAMMING, GD_HANNING, GD_HERMITE, GD_LANCZOS3, GD_LANCZOS8, GD_LINEAR, GD_MAX_COLORS,
+    GD_METHOD_COUNT, GD_MITCHELL, GD_NEAREST_NEIGHBOUR, GD_POWER, GD_QUADRATIC,
+    GD_QUADRATIC_BSPLINE, GD_SINC, GD_TRIANGLE, GD_WEIGHTED4, GD_WELSH,
 };
 use super::gd_intern::{double_to_int, double_to_long, uchar_clamp};
 use super::gd_matrix::{
@@ -548,10 +547,7 @@ fn get_pixel_overflow_tc(im: &GdImage, x: i32, y: i32, bg_color: i32) -> i32 {
 /// Whether (x, y) lies outside `clip` (the test of `getPixelOverflow*Clipped`).
 fn outside_clip(x: i32, y: i32, clip: Option<&GdRect>) -> bool {
     clip.is_some_and(|c| {
-        x < c.x
-            || y < c.y
-            || x >= c.x.wrapping_add(c.width)
-            || y >= c.y.wrapping_add(c.height)
+        x < c.x || y < c.y || x >= c.x.wrapping_add(c.width) || y >= c.y.wrapping_add(c.height)
     })
 }
 
@@ -652,22 +648,14 @@ fn get_pixel_interpolate_weight_clipped(
     let c3 = get_pixel_overflow_clipped(im, sx, sy.wrapping_sub(1), bg_color, clip);
     // C reads (sx, sy - 1) again here for palette images.
     let c4 = if im.true_color == 1 {
-        get_pixel_overflow_tc_clipped(
-            im,
-            sx.wrapping_sub(1),
-            sy.wrapping_sub(1),
-            bg_color,
-            clip,
-        )
+        get_pixel_overflow_tc_clipped(im, sx.wrapping_sub(1), sy.wrapping_sub(1), bg_color, clip)
     } else {
         get_pixel_overflow_palette_clipped(im, sx, sy.wrapping_sub(1), bg_color, clip)
     };
 
     // component-wise summing-up of color values
     let sum = |get: fn(i32) -> i32| {
-        double_to_int(
-            m1 * dbl(get(c1)) + m2 * dbl(get(c2)) + m3 * dbl(get(c3)) + m4 * dbl(get(c4)),
-        )
+        double_to_int(m1 * dbl(get(c1)) + m2 * dbl(get(c2)) + m3 * dbl(get(c3)) + m4 * dbl(get(c4)))
     };
     let r = sum(gd_true_color_get_red);
     let g = sum(gd_true_color_get_green);
@@ -834,7 +822,9 @@ fn gd_contributions_calc(
         filter_width_d
     };
 
-    let windows_size = double_to_int(width_d.ceil()).wrapping_mul(2).wrapping_add(1);
+    let windows_size = double_to_int(width_d.ceil())
+        .wrapping_mul(2)
+        .wrapping_add(1);
     let mut res = gd_contributions_alloc(line_size, windows_size as u32)?;
     // (int)src_size
     let src_size_i = src_size as i32;
@@ -842,7 +832,8 @@ fn gd_contributions_calc(
         let d_center = f64::from(u) / scale_d;
         // get the significant edge points affecting the pixel
         let mut i_left = double_to_int((d_center - width_d).floor()).max(0);
-        let mut i_right = double_to_int((d_center + width_d).ceil()).min(src_size_i.wrapping_sub(1));
+        let mut i_right =
+            double_to_int((d_center + width_d).ceil()).min(src_size_i.wrapping_sub(1));
         let mut d_total_weight = 0.0;
 
         // Cut edge points to fit in filter window in case of spill-off. (C
@@ -1024,7 +1015,11 @@ static FILTERS: [FilterInfo; GD_METHOD_COUNT as usize + 1] = [
 
 /// `_get_filterinfo_for_id`
 fn get_filterinfo_for_id(id: GdInterpolationMethod) -> &'static FilterInfo {
-    let id = if id >= GD_METHOD_COUNT { GD_DEFAULT } else { id };
+    let id = if id >= GD_METHOD_COUNT {
+        GD_DEFAULT
+    } else {
+        id
+    };
     &FILTERS[usize::try_from(id).unwrap_or(0)]
 }
 
@@ -1111,11 +1106,7 @@ fn gd_image_scale_two_pass(
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
-fn gd_image_scale_nearest_neighbour(
-    im: &GdImage,
-    width: u32,
-    height: u32,
-) -> Option<Box<GdImage>> {
+fn gd_image_scale_nearest_neighbour(im: &GdImage, width: u32, height: u32) -> Option<Box<GdImage>> {
     let new_width = u64::from(width.max(1));
     let new_height = u64::from(height.max(1));
     let dx = dbl(im.sx) / new_width as f64;
@@ -1148,7 +1139,9 @@ fn gd_image_scale_nearest_neighbour(
 fn bilinear_blend(w: [f64; 4], p: [i32; 4]) -> i32 {
     let ch = |get: fn(i32) -> i32, max: u8| {
         uchar_clamp(
-            w[0] * dbl(get(p[0])) + w[1] * dbl(get(p[1])) + w[2] * dbl(get(p[2]))
+            w[0] * dbl(get(p[0]))
+                + w[1] * dbl(get(p[1]))
+                + w[2] * dbl(get(p[2]))
                 + w[3] * dbl(get(p[3])),
             max,
         )
@@ -1269,11 +1262,7 @@ fn gd_image_scale_bilinear_tc(
 }
 
 /// `gdImageScaleBilinear`
-fn gd_image_scale_bilinear(
-    im: &GdImage,
-    new_width: u32,
-    new_height: u32,
-) -> Option<Box<GdImage>> {
+fn gd_image_scale_bilinear(im: &GdImage, new_width: u32, new_height: u32) -> Option<Box<GdImage>> {
     if im.true_color != 0 {
         gd_image_scale_bilinear_tc(im, new_width, new_height)
     } else {
@@ -1470,11 +1459,7 @@ fn gd_image_rotate_nearest_neighbour(
             let m = double_to_long((src_y + 0.5).floor());
             let n = double_to_long((src_x + 0.5).floor());
 
-            *dst_px = if m > 0
-                && m < i64::from(src_h - 1)
-                && n > 0
-                && n < i64::from(src_w - 1)
-            {
+            *dst_px = if m > 0 && m < i64::from(src_h - 1) && n > 0 && n < i64::from(src_w - 1) {
                 src.tpixels[m as usize][n as usize]
             } else {
                 bg_color
@@ -1537,7 +1522,8 @@ pub(crate) fn gd_image_rotate_interpolated(
     // smaller rotation steps can be done, useful for slow animations, f.e.
     // C: fmod((int)floorf(angle * 100), 360 * 100), assigned to an int (the
     // remainder is within +/-36000, so the final cast is exact).
-    let angle_rounded = (f64::from(double_to_int(f64::from((angle * 100.0).floor()))) % 36000.0) as i32;
+    let angle_rounded =
+        (f64::from(double_to_int(f64::from((angle * 100.0).floor()))) % 36000.0) as i32;
     if bgcolor < 0 {
         return None;
     }
@@ -2054,7 +2040,10 @@ mod tests {
     #[test]
     fn float_literal_kernels() {
         // The float constants are widened from f32, as C promotes them.
-        assert_eq!(filter_mitchell(0.0, 2.0), f64::from((6.0f32 - 2.0 * (1.0 / 3.0)) / 6.0));
+        assert_eq!(
+            filter_mitchell(0.0, 2.0),
+            f64::from((6.0f32 - 2.0 * (1.0 / 3.0)) / 6.0)
+        );
         assert_eq!(
             filter_hamming(0.0, 1.0),
             f64::from(0.92f32) * -3.0 * 0.0 * 0.0 + 1.0
@@ -2144,7 +2133,9 @@ mod tests {
     #[test]
     fn filter_table() {
         assert_eq!(FILTERS.len(), 31);
-        assert!(get_filterinfo_for_id(GD_NEAREST_NEIGHBOUR).function.is_none());
+        assert!(get_filterinfo_for_id(GD_NEAREST_NEIGHBOUR)
+            .function
+            .is_none());
         assert_eq!(get_filterinfo_for_id(GD_CATMULLROM).support, 2.0);
         assert_eq!(get_filterinfo_for_id(GD_BLACKMAN_BESSEL).support, 3.2383);
         // GD_WELSH == GD_METHOD_COUNT falls back to GD_DEFAULT's entry.
@@ -2188,7 +2179,11 @@ mod tests {
             width: 7,
             height: 7,
         };
-        assert!(!gd_transform_affine_bounding_box(&src, &inf, &mut untouched));
+        assert!(!gd_transform_affine_bounding_box(
+            &src,
+            &inf,
+            &mut untouched
+        ));
         assert_eq!(untouched.x, 7);
     }
 
@@ -2211,11 +2206,17 @@ mod tests {
         assert!(gd_image_set_interpolation_method(&mut im, GD_DEFAULT));
         assert_eq!(gd_image_get_interpolation_method(&im), GD_LINEAR);
         assert!(im.interpolation.is_some());
-        assert!(gd_image_set_interpolation_method(&mut im, GD_NEAREST_NEIGHBOUR));
+        assert!(gd_image_set_interpolation_method(
+            &mut im,
+            GD_NEAREST_NEIGHBOUR
+        ));
         assert!(im.interpolation.is_none());
         assert!(gd_image_set_interpolation_method(&mut im, GD_WELSH));
         assert!(!gd_image_set_interpolation_method(&mut im, -1));
-        assert!(!gd_image_set_interpolation_method(&mut im, GD_METHOD_COUNT + 1));
+        assert!(!gd_image_set_interpolation_method(
+            &mut im,
+            GD_METHOD_COUNT + 1
+        ));
         assert_eq!(gd_image_get_interpolation_method(&im), GD_WELSH);
     }
 
@@ -2254,7 +2255,10 @@ mod tests {
     #[test]
     fn scale_nearest_picks_pixels() {
         let mut im = checker(4, 4);
-        assert!(gd_image_set_interpolation_method(&mut im, GD_NEAREST_NEIGHBOUR));
+        assert!(gd_image_set_interpolation_method(
+            &mut im,
+            GD_NEAREST_NEIGHBOUR
+        ));
         let s = gd_image_scale(&mut im, 8, 8).expect("scaled");
         assert_eq!(gd_image_get_pixel(&s, 0, 0), 0x00ff_ffff);
         assert_eq!(gd_image_get_pixel(&s, 1, 1), 0x00ff_ffff);

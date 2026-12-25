@@ -15,6 +15,7 @@
 //! `void *` context; here they are closures.
 
 use super::gd_security::overflow2;
+use super::gdhelpers::gd_malloc_filled;
 
 pub(crate) const WBMP_WHITE: i32 = 1;
 pub(crate) const WBMP_BLACK: i32 = 0;
@@ -93,7 +94,7 @@ pub(crate) fn createwbmp(width: i32, height: i32, color: i32) -> Option<Wbmp> {
         type_: 0,
         width,
         height,
-        bitmap: vec![color; n],
+        bitmap: gd_malloc_filled(n, color)?,
     })
 }
 
@@ -120,7 +121,7 @@ pub(crate) fn readwbmp(getin: &mut dyn FnMut() -> i32) -> Option<Wbmp> {
     }
 
     let n = usize::try_from(width).ok()? * usize::try_from(height).ok()?;
-    let mut bitmap = vec![WBMP_BLACK; n];
+    let mut bitmap = gd_malloc_filled(n, WBMP_BLACK)?;
 
     let mut pos = 0usize;
     for _row in 0..height {

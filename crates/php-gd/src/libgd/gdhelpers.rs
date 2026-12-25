@@ -18,6 +18,8 @@
     clippy::cast_precision_loss
 )]
 
+// gdhelpers.h declares them; the port's callers import gd_security directly.
+#[allow(unused_imports)]
 pub(crate) use super::gd_security::{overflow2, overflow_mul3};
 
 /// `gd_strtok_r`: splits `s` at any byte of `sep`, keeping its position in
@@ -81,9 +83,24 @@ pub(crate) fn gd_strtok_r<'a>(
     Some(token)
 }
 
+/// `gdMalloc`, `gdCalloc` and `gdRealloc` are `emalloc`, `ecalloc` and
+/// `erealloc` in PHP's bundled build (gdhelpers.h): an allocation that would
+/// take the request past `memory_limit` raises PHP's fatal error and never
+/// returns. The port asks first: `false` means the violation is recorded
+/// (php-memlimit) and the caller gives up as on a failed allocation; ext/gd
+/// raises the fatal error as soon as libgd returns, and nothing libgd
+/// reports after this point is shown ([`super::gd::gd_error_ex`]).
+pub(crate) fn gd_alloc_fits(bytes: usize) -> bool {
+    php_memlimit::try_reserve(bytes).is_ok()
+}
+
 /// `gdCalloc(nmemb, size)` as a zero-filled `Vec` of `nmemb` elements, or
-/// None where C's fallible allocation returns NULL.
+/// None where C's fallible allocation returns NULL (or `ecalloc` would end
+/// the request, [`gd_alloc_fits`]).
 pub(crate) fn gd_calloc<T: Clone + Default>(nmemb: usize) -> Option<Vec<T>> {
+    if !gd_alloc_fits(nmemb.saturating_mul(std::mem::size_of::<T>())) {
+        return None;
+    }
     let mut v = Vec::new();
     v.try_reserve_exact(nmemb).ok()?;
     v.resize(nmemb, T::default());
@@ -93,6 +110,9 @@ pub(crate) fn gd_calloc<T: Clone + Default>(nmemb: usize) -> Option<Vec<T>> {
 /// `gdMalloc` of `nmemb` elements, filled with `value` (C leaves the memory
 /// uninitialized; every user overwrites it before reading).
 pub(crate) fn gd_malloc_filled<T: Clone>(nmemb: usize, value: T) -> Option<Vec<T>> {
+    if !gd_alloc_fits(nmemb.saturating_mul(std::mem::size_of::<T>())) {
+        return None;
+    }
     let mut v = Vec::new();
     v.try_reserve_exact(nmemb).ok()?;
     v.resize(nmemb, value);

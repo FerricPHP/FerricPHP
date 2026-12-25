@@ -4379,7 +4379,7 @@ pub(crate) static GD_FONT_LARGE_REP: GdFont = GdFont {
     offset: 0,
     w: 8,
     h: 16,
-    data: &GD_FONT_LARGE_DATA,
+    data: std::borrow::Cow::Borrowed(&GD_FONT_LARGE_DATA),
 };
 
 /// gdFontLarge

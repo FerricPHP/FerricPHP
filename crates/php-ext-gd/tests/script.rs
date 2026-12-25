@@ -1,9 +1,10 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! End-to-end tests: PHP scripts run on a VM with the `gd` extension (plus
-//! the stream and string functions they use). Expected outputs follow
-//! `/usr/bin/php` (8.3 against the same system libgd) with php-src master
-//! messages.
+//! the stream and string functions they use). Expected outputs are
+//! `/usr/bin/php8.5`'s where its system libgd 2.3.3 agrees with php-src
+//! master's bundled libgd, which the crate ports, and the bundled C's
+//! (`ext/gd/libgd`, `ext/gd/gd.c`) where they differ.
 
 use std::cell::RefCell;
 use std::io::Write;
@@ -159,7 +160,7 @@ fn libgd_messages_become_warnings() {
         "warnings",
         r#"var_dump(imagecreatefromstring('not an image at all'));
 var_dump(imagecreatefromstring("\x89PNG\r\n\x1a\n0000000000"));
-var_dump(imagegd(imagecreate(1, 1)));
+ob_start(); var_dump(imagegd(imagecreate(1, 1))); echo strlen(ob_get_clean()), "\n";
 var_dump(imagecolorat(imagecreate(1, 1), 1, 0));"#,
     );
     // libpng 1.6.44+ words the bad chunk type "bad header (invalid type)"
@@ -174,8 +175,7 @@ var_dump(imagecolorat(imagecreate(1, 1), 1, 0));"#,
          \nWarning: imagecreatefromstring(): Passed data is not in \"PNG\" format in test.php on line 3\n\
          \nWarning: imagecreatefromstring(): Couldn't create GD Image Stream out of Data in test.php on line 3\n\
          bool(false)\n\
-         \nWarning: imagegd(): GD image support has been disabled\n in test.php on line 4\n\
-         bool(true)\n\
+         1049\n\
          \nNotice: imagecolorat(): 1,0 is out of bounds in test.php on line 5\n\
          bool(false)\n"
     );
@@ -198,7 +198,7 @@ fn palette_fonts_matrices_and_info() {
         out,
         "int(0)\nint(1)\nint(0)\nNULL\nint(9)\nbool(false)\nint(5)\nint(15)\nint(9)\n\
          1,0,0,1,2,3\n0,0,3,3 96,96\nbool(true)\nint(300)\n\
-         string(5) \"2.3.3\"\nint(255)\nint(0)\nint(12)\n"
+         string(26) \"bundled (2.4.0 compatible)\"\nint(255)\nint(1)\nint(12)\n"
     );
 }
 
@@ -219,6 +219,45 @@ var_dump(imageloadfont("$dir/short.gdf"));"#,
         out,
         "bool(true)\nint(2)\nint(2)\n16777215,0,16777215\n\
          \nWarning: imageloadfont(): End of file while reading header in test.php on line 9\n\
+         bool(false)\n"
+    );
+}
+
+#[test]
+fn relative_font_and_xpm_names_follow_chdir() {
+    // C's CLI moves the process's directory on chdir(); libgd's font
+    // lookup, FreeType and libXpm then find relative names under it.
+    let font = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../modules/php-src/ext/gd/tests/Tuffy.ttf"
+    );
+    let code = r#"mkdir("$dir/sub");
+copy('FONT', "$dir/t.ttf");
+file_put_contents("$dir/x.xpm", "/* XPM */\nstatic char * x_xpm[] = {\n\"2 1 1 1\",\n\". c #FF0000\",\n\"..\"};\n");
+chdir($dir);
+echo implode(',', imagettfbbox(10, 0, './t.ttf', 'Hi')), "\n";
+var_dump(imagettfbbox(10, 0, 't.ttf', 'Hi'));
+$im = imagecreatefromxpm('x.xpm');
+echo imagesx($im), 'x', imagesy($im), "\n";
+chdir("$dir/sub");
+echo implode(',', imagettfbbox(10, 0, './t.ttf', 'Hi')), "\n";
+var_dump(imagettfbbox(10, 0, './t.ttf;x', 'Hi'));
+var_dump(imagecreatefromxpm('../x.xpm') instanceof GdImage);
+var_dump(@imagecreatefromxpm('x.xpm'));"#
+        .replace("FONT", font);
+    let out = run("relative", &code);
+    // The second './t.ttf' is found in the font cache, which is keyed by
+    // the name as given.
+    assert_eq!(
+        out,
+        "0,0,10,0,10,-9,0,-9\n\
+         \nWarning: imagettfbbox(): Could not find/open font in test.php on line 7\n\
+         bool(false)\n\
+         2x1\n\
+         0,0,10,0,10,-9,0,-9\n\
+         \nWarning: imagettfbbox(): Could not find/open font in test.php on line 12\n\
+         bool(false)\n\
+         bool(true)\n\
          bool(false)\n"
     );
 }

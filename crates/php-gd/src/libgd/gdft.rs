@@ -61,9 +61,8 @@ use super::ffi_freetype::{
 };
 use super::gd::{gd_alpha_blend, gd_image_color_resolve};
 use super::gd_h::{
-    gd_true_color_alpha, gd_true_color_get_alpha, gd_true_color_get_blue,
-    gd_true_color_get_green, gd_true_color_get_red, GdImage, GD_ALPHA_MAX, GD_ALPHA_OPAQUE,
-    GD_ALPHA_TRANSPARENT,
+    gd_true_color_alpha, gd_true_color_get_alpha, gd_true_color_get_blue, gd_true_color_get_green,
+    gd_true_color_get_red, GdImage, GD_ALPHA_MAX, GD_ALPHA_OPAQUE, GD_ALPHA_TRANSPARENT,
 };
 use super::gdcache::{gd_cache_create, gd_cache_delete, gd_cache_get, GdCache};
 use super::gdkanji::any2eucjp;
@@ -84,7 +83,8 @@ const LINESPACE: f64 = 1.05;
 const LISTSEPARATOR: u8 = b';';
 
 /// default fontpath for unix systems
-const DEFAULT_FONTPATH: &[u8] = b"/usr/X11R6/lib/X11/fonts/TrueType:/usr/X11R6/lib/X11/fonts/truetype:/\
+const DEFAULT_FONTPATH: &[u8] =
+    b"/usr/X11R6/lib/X11/fonts/TrueType:/usr/X11R6/lib/X11/fonts/truetype:/\
 usr/X11R6/lib/X11/fonts/TTF:/usr/share/fonts/TrueType:/usr/share/fonts/\
 truetype:/usr/openwin/lib/X11/fonts/TrueType:/usr/X11R6/lib/X11/fonts/\
 Type1:/usr/lib/X11/fonts/Type1:/usr/openwin/lib/X11/fonts/Type1";
@@ -102,41 +102,12 @@ const BUFSIZ: u32 = 8192;
 
 const ENTITY_NAME_LENGTH_MAX: usize = 8;
 
-// gd.h: gdFTStringExtra flags.
-pub(crate) const GD_FTEX_LINESPACE: i32 = 1;
-pub(crate) const GD_FTEX_CHARMAP: i32 = 2;
-pub(crate) const GD_FTEX_RESOLUTION: i32 = 4;
-pub(crate) const GD_FTEX_DISABLE_KERNING: i32 = 8;
-pub(crate) const GD_FTEX_XSHOW: i32 = 16;
-pub(crate) const GD_FTEX_FONTPATHNAME: i32 = 32;
-pub(crate) const GD_FTEX_FONTCONFIG: i32 = 64;
-pub(crate) const GD_FTEX_RETURNFONTPATHNAME: i32 = 128;
-
-// gd.h: the charmap values of gdFTStringExtra.
-pub(crate) const GD_FTEX_UNICODE: i32 = 0;
-pub(crate) const GD_FTEX_SHIFT_JIS: i32 = 1;
-pub(crate) const GD_FTEX_BIG5: i32 = 2;
-pub(crate) const GD_FTEX_ADOBE_CUSTOM: i32 = 3;
-
-/// gdFTStringExtra (gd.h). `xshow` and `fontpath` are outputs (C's
-/// gdMalloc'ed strings, here without the NUL).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct GdFtStringExtra {
-    /// Logical OR of GD_FTEX_ values
-    pub(crate) flags: i32,
-    /// fine tune line spacing for '\n'
-    pub(crate) linespacing: f64,
-    /// GD_FTEX_UNICODE, GD_FTEX_SHIFT_JIS, GD_FTEX_BIG5 or GD_FTEX_ADOBE_CUSTOM
-    pub(crate) charmap: i32,
-    /// if (flags & GD_FTEX_RESOLUTION)
-    pub(crate) hdpi: i32,
-    /// if (flags & GD_FTEX_RESOLUTION)
-    pub(crate) vdpi: i32,
-    /// result if GD_FTEX_XSHOW is set
-    pub(crate) xshow: Option<Vec<u8>>,
-    /// result if GD_FTEX_RETURNFONTPATHNAME is set
-    pub(crate) fontpath: Option<Vec<u8>>,
-}
+// gd.h: gdFTStringExtra and its flag and charmap values.
+pub(crate) use super::gd_h::{
+    GdFtStringExtra, GD_FTEX_ADOBE_CUSTOM, GD_FTEX_BIG5, GD_FTEX_CHARMAP, GD_FTEX_DISABLE_KERNING,
+    GD_FTEX_FONTCONFIG, GD_FTEX_FONTPATHNAME, GD_FTEX_LINESPACE, GD_FTEX_RESOLUTION,
+    GD_FTEX_RETURNFONTPATHNAME, GD_FTEX_SHIFT_JIS, GD_FTEX_UNICODE, GD_FTEX_XSHOW,
+};
 
 /// font_t
 #[derive(Debug)]
@@ -204,7 +175,16 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// GD_FT_ACCESS(path, R_OK) == 0
 fn readable(path: &[u8]) -> bool {
-    CString::new(path).is_ok_and(|p| access_readable(&p))
+    os_path(path).is_some_and(|p| access_readable(&p))
+}
+
+/// A font file name as the C library is given it. C's CLI is built
+/// without ZTS, so chdir() moves the process's directory and access() and
+/// FT_New_Face find relative names under it. Here chdir() moves only the
+/// thread's virtual directory (TSRM/tsrm_virtual_cwd.c), so relative
+/// names are resolved against that first.
+fn os_path(path: &[u8]) -> Option<CString> {
+    CString::new(php_support::vcwd::resolve_bytes(path)).ok()
 }
 
 /// entities.h: HTML 4.0 entity names (sorted, as bsearch needs) and code points.
@@ -379,7 +359,11 @@ struct GlyphInfo {
 /// textLayout without libraqm: one glyph per character, with the kerning
 /// distance added to the previous glyph's advance. None if a glyph cannot
 /// be loaded.
-fn text_layout(text: &[u32], face: &Face, strex: Option<&GdFtStringExtra>) -> Option<Vec<GlyphInfo>> {
+fn text_layout(
+    text: &[u32],
+    face: &Face,
+    strex: Option<&GdFtStringExtra>,
+) -> Option<Vec<GlyphInfo>> {
     if text.is_empty() {
         return Some(Vec::new());
     }
@@ -437,7 +421,11 @@ fn font_test(a: &Font, b: &FontKey<'_>) -> bool {
 }
 
 /// fontFetch
-fn font_fetch(error: &mut Option<&'static str>, b: &FontKey<'_>, library: &Library) -> Option<Font> {
+fn font_fetch(
+    error: &mut Option<&'static str>,
+    b: &FontKey<'_>,
+    library: &Library,
+) -> Option<Font> {
     *error = None;
 
     let fontlist = b.fontlist.to_vec();
@@ -453,9 +441,7 @@ fn font_fetch(error: &mut Option<&'static str>, b: &FontKey<'_>, library: &Libra
         return None;
     }
 
-    let face = CString::new(fontpath.as_slice())
-        .ok()
-        .and_then(|p| Face::new(library, &p, 0).ok());
+    let face = os_path(&fontpath).and_then(|p| Face::new(library, &p, 0).ok());
     let Some(face) = face else {
         *error = Some("Could not read font");
         return None;
@@ -475,7 +461,7 @@ fn font_fetch(error: &mut Option<&'static str>, b: &FontKey<'_>, library: &Libra
             found = readable(&fontpath);
         }
         if found {
-            let err = CString::new(fontpath.as_slice()).map_or(-1, |p| face.attach_file(&p));
+            let err = os_path(&fontpath).map_or(-1, |p| face.attach_file(&p));
             if err != 0 {
                 *error = Some("Could not read font");
                 return None;
@@ -525,7 +511,11 @@ fn tween_color_fetch(im: &mut GdImage, b: &TweenColorKey) -> TweenColor {
             )
         } else {
             let channel = |table: &[i32], c: i32| -> i32 {
-                usize::try_from(c).ok().and_then(|c| table.get(c)).copied().unwrap_or(0)
+                usize::try_from(c)
+                    .ok()
+                    .and_then(|c| table.get(c))
+                    .copied()
+                    .unwrap_or(0)
             };
             let r = (pixel * channel(&im.red, fg) + npixel * channel(&im.red, bg)) / GD_NUMCOLORS;
             let g =
@@ -920,7 +910,13 @@ pub(crate) fn gd_image_string_ft_ex(
         return Err("Could not set character size");
     };
     platform_independent.activate();
-    if face.set_char_size(0, char_size, METRIC_RES.cast_unsigned(), METRIC_RES.cast_unsigned()) != 0 {
+    if face.set_char_size(
+        0,
+        char_size,
+        METRIC_RES.cast_unsigned(),
+        METRIC_RES.cast_unsigned(),
+    ) != 0
+    {
         return Err("Could not set character size");
     }
 
@@ -1096,9 +1092,8 @@ pub(crate) fn gd_image_string_ft_ex(
         if ch == u32::from(b'\n') {
             // 2.0.13: reset penf.x. Christopher J. Grayce
             penf.x = 0;
-            penf.y = (penf.y as f64
-                + linespace * ptsize * 64.0 * f64::from(METRIC_RES) / 72.0)
-                as FtPos;
+            penf.y =
+                (penf.y as f64 + linespace * ptsize * 64.0 * f64::from(METRIC_RES) / 72.0) as FtPos;
             penf.y &= !63; // round down to 1/METRIC_RES
             continue;
         }
@@ -1330,7 +1325,9 @@ mod tests {
     #[test]
     fn entity_table_is_sorted() {
         assert!(ENTITIES.windows(2).all(|w| w[0].0 < w[1].0));
-        assert!(ENTITIES.iter().all(|(n, _)| n.len() <= ENTITY_NAME_LENGTH_MAX));
+        assert!(ENTITIES
+            .iter()
+            .all(|(n, _)| n.len() <= ENTITY_NAME_LENGTH_MAX));
     }
 
     #[test]

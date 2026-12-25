@@ -17,6 +17,10 @@ use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr};
 use std::marker::PhantomData;
 use std::ptr;
 
+/// `FREETYPE_MAJOR`, `FREETYPE_MINOR` and `FREETYPE_PATCH` of the headers
+/// these declarations follow, which phpinfo() shows as "FreeType Version".
+pub(crate) const FREETYPE_VERSION: (i32, i32, i32) = (2, 13, 2);
+
 pub(crate) type FtError = c_int;
 /// FT_Pos, FT_Fixed and FT_F26Dot6 are all `signed long`.
 pub(crate) type FtPos = c_long;
@@ -191,7 +195,10 @@ type FtFaceRaw = *mut FtFaceRec;
 type FtSizeRaw = *mut c_void;
 type FtGlyphRaw = *mut FtGlyphRec;
 
-#[link(name = "freetype")]
+// The library is bound lazily (see build.rs): the generated stubs define the
+// functions declared here and load FreeType on the first call.
+include!(concat!(env!("OUT_DIR"), "/lazy_freetype.rs"));
+
 extern "C" {
     fn FT_Init_FreeType(alibrary: *mut FtLibraryRaw) -> FtError;
     fn FT_Done_FreeType(library: FtLibraryRaw) -> FtError;
@@ -371,7 +378,13 @@ impl Face {
     }
 
     /// FT_Set_Char_Size
-    pub(crate) fn set_char_size(&self, width: FtPos, height: FtPos, hres: u32, vres: u32) -> FtError {
+    pub(crate) fn set_char_size(
+        &self,
+        width: FtPos,
+        height: FtPos,
+        hres: u32,
+        vres: u32,
+    ) -> FtError {
         // SAFETY: the face is live.
         unsafe { FT_Set_Char_Size(self.raw, width, height, hres, vres) }
     }

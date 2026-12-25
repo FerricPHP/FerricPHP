@@ -70,23 +70,35 @@ fn rotate_into(
 
 /// `gdImageRotate90`: rotates by 90 degrees counterclockwise.
 pub(crate) fn gd_image_rotate90(src: &GdImage, ignoretransparent: bool) -> Option<Box<GdImage>> {
-    rotate_into(src, ignoretransparent, src.sy, src.sx, |_, dsy, u_x, u_y| {
-        (u_y, dsy - u_x - 1)
-    })
+    rotate_into(
+        src,
+        ignoretransparent,
+        src.sy,
+        src.sx,
+        |_, dsy, u_x, u_y| (u_y, dsy - u_x - 1),
+    )
 }
 
 /// `gdImageRotate180`: rotates by 180 degrees.
 pub(crate) fn gd_image_rotate180(src: &GdImage, ignoretransparent: bool) -> Option<Box<GdImage>> {
-    rotate_into(src, ignoretransparent, src.sx, src.sy, |dsx, dsy, u_x, u_y| {
-        (dsx - u_x - 1, dsy - u_y - 1)
-    })
+    rotate_into(
+        src,
+        ignoretransparent,
+        src.sx,
+        src.sy,
+        |dsx, dsy, u_x, u_y| (dsx - u_x - 1, dsy - u_y - 1),
+    )
 }
 
 /// `gdImageRotate270`: rotates by 270 degrees counterclockwise.
 pub(crate) fn gd_image_rotate270(src: &GdImage, ignoretransparent: bool) -> Option<Box<GdImage>> {
-    rotate_into(src, ignoretransparent, src.sy, src.sx, |dsx, _, u_x, u_y| {
-        (dsx - u_y - 1, u_x)
-    })
+    rotate_into(
+        src,
+        ignoretransparent,
+        src.sy,
+        src.sx,
+        |dsx, _, u_x, u_y| (dsx - u_y - 1, u_x),
+    )
 }
 
 #[cfg(test)]

@@ -54,7 +54,12 @@ pub(crate) fn gd_affine_invert(dst: &mut [f64; 6], src: &[f64; 6]) -> bool {
 
 /// `gdAffineFlip`: flips an affine transformation horizontally and/or
 /// vertically.
-pub(crate) fn gd_affine_flip(dst: &mut [f64; 6], src: &[f64; 6], flip_h: bool, flip_v: bool) -> bool {
+pub(crate) fn gd_affine_flip(
+    dst: &mut [f64; 6],
+    src: &[f64; 6],
+    flip_h: bool,
+    flip_v: bool,
+) -> bool {
     dst[0] = if flip_h { -src[0] } else { src[0] };
     dst[1] = if flip_h { -src[1] } else { src[1] };
     dst[2] = if flip_v { -src[2] } else { src[2] };

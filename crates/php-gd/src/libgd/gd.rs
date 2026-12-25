@@ -54,7 +54,7 @@ use super::gd_intern::{
     max3, min3,
 };
 use super::gd_security::{overflow2, overflow_mul3};
-use super::gdhelpers::gd_calloc;
+use super::gdhelpers::{gd_alloc_fits, gd_calloc};
 use super::gdtables::{GD_COS_T, GD_SIN_T};
 
 // ===========================================================================
@@ -97,8 +97,13 @@ pub(crate) fn gd_stderr_error(priority: i32, msg: &str) {
     let _ = err.flush();
 }
 
-/// `_gd_error_ex`.
+/// `_gd_error_ex`. Nothing is reported once an allocation went past
+/// `memory_limit` ([`gd_alloc_fits`](super::gdhelpers::gd_alloc_fits)):
+/// in C that `emalloc` ended the request.
 fn gd_error_ex_impl(priority: i32, msg: &str) {
+    if php_memlimit::is_pending() {
+        return;
+    }
     match GD_ERROR_METHOD.with(Cell::get) {
         ErrorMethod::Queue => GD_ERRORS.with(|q| q.borrow_mut().push((priority, msg.to_owned()))),
         ErrorMethod::Discard => {}
@@ -4050,12 +4055,14 @@ pub(crate) fn gd_image_palette_to_true_color(src: &mut GdImage) -> i32 {
     let sx = gd_image_sx(src).max(0) as usize;
 
     let mut tpixels: Vec<Vec<i32>> = Vec::new();
-    if tpixels.try_reserve_exact(sy).is_err() {
+    // gdMalloc(sizeof(int *) * sy)
+    if !gd_alloc_fits(sy.saturating_mul(8)) || tpixels.try_reserve_exact(sy).is_err() {
         return 0;
     }
     for y in 0..sy {
         let mut dst_row: Vec<i32> = Vec::new();
-        if dst_row.try_reserve_exact(sx).is_err() {
+        // gdMalloc(sx * sizeof(int))
+        if !gd_alloc_fits(sx.saturating_mul(4)) || dst_row.try_reserve_exact(sx).is_err() {
             return 0;
         }
         let src_row = src.pixels.get(y).map_or(&[][..], Vec::as_slice);
@@ -4449,7 +4456,7 @@ mod tests {
             offset: b'A' as i32,
             w: 2,
             h: 2,
-            data: &DATA,
+            data: std::borrow::Cow::Borrowed(&DATA),
         };
         let mut im = palette(6, 2);
         gd_image_string(&mut im, &font, 0, 0, b"AA\0A", 1);

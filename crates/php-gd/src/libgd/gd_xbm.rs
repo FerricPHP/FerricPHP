@@ -11,7 +11,9 @@
 
 use std::io::{Read, Seek, Write};
 
-use super::gd::{gd_error, gd_image_color_allocate, gd_image_create, gd_image_get_pixel, gd_image_set_pixel};
+use super::gd::{
+    gd_error, gd_image_color_allocate, gd_image_create, gd_image_get_pixel, gd_image_set_pixel,
+};
 use super::gd_h::GdImage;
 use super::gd_io_file::{gd_new_file_ctx, FileCtx};
 use super::gd_io_h::{GdIoCtx, EOF};
@@ -111,7 +113,10 @@ fn sscanf(input: &[u8], format: &[u8]) -> (i32, Vec<Scanned>) {
                         break;
                     };
                     any = true;
-                    match mag.checked_mul(u64::from(radix)).and_then(|m| m.checked_add(u64::from(d))) {
+                    match mag
+                        .checked_mul(u64::from(radix))
+                        .and_then(|m| m.checked_add(u64::from(d)))
+                    {
                         Some(m) => mag = m,
                         None => overflow = true,
                     }
@@ -301,7 +306,12 @@ pub(crate) fn gd_image_create_from_xbm<F: Read + Write + Seek>(fd: F) -> Option<
 /// color `fg` are set. `file_name`'s base name, less a ".xbm" suffix and
 /// with every character outside [A-Za-z0-9_] replaced by '_', prefixes the
 /// identifiers ("image" if empty).
-pub(crate) fn gd_image_xbm_ctx(image: &mut GdImage, file_name: &[u8], fg: i32, out: &mut dyn GdIoCtx) {
+pub(crate) fn gd_image_xbm_ctx(
+    image: &mut GdImage,
+    file_name: &[u8],
+    fg: i32,
+    out: &mut dyn GdIoCtx,
+) {
     // The name is a C string.
     let mut name = file_name.split(|&b| b == 0).next().unwrap_or(&[]);
     if let Some(p) = name.iter().rposition(|&b| b == b'/') {
@@ -403,7 +413,10 @@ mod tests {
         for (input, n, v) in cases {
             let (got, vals) = sscanf(input, b"%x");
             assert_eq!(got, n, "{input:?}");
-            assert_eq!(ints(&vals), v.map(Scanned::Hex).into_iter().collect::<Vec<_>>());
+            assert_eq!(
+                ints(&vals),
+                v.map(Scanned::Hex).into_iter().collect::<Vec<_>>()
+            );
         }
     }
 
@@ -411,12 +424,28 @@ mod tests {
     fn sscanf_define_like_glibc() {
         let s = |x: &str| Scanned::Str(x.as_bytes().to_vec());
         let cases: [(&[u8], i32, Vec<Scanned>); 9] = [
-            (b"#define x_width 10\n", 2, vec![s("x_width"), Scanned::Int(10)]),
-            (b"#definex_width 10", 2, vec![s("x_width"), Scanned::Int(10)]),
+            (
+                b"#define x_width 10\n",
+                2,
+                vec![s("x_width"), Scanned::Int(10)],
+            ),
+            (
+                b"#definex_width 10",
+                2,
+                vec![s("x_width"), Scanned::Int(10)],
+            ),
             (b"#define x_width", 1, vec![s("x_width")]),
             (b"#define a 4294967297", 2, vec![s("a"), Scanned::Int(1)]),
-            (b"#define a 99999999999999999999", 2, vec![s("a"), Scanned::Int(-1)]),
-            (b"#define a -99999999999999999999", 2, vec![s("a"), Scanned::Int(0)]),
+            (
+                b"#define a 99999999999999999999",
+                2,
+                vec![s("a"), Scanned::Int(-1)],
+            ),
+            (
+                b"#define a -99999999999999999999",
+                2,
+                vec![s("a"), Scanned::Int(0)],
+            ),
             (b"#define a - 5", 1, vec![s("a")]),
             (b" #define a 5", 0, vec![]),
             (b"#define", -1, vec![]),
@@ -424,7 +453,10 @@ mod tests {
         for (input, n, v) in cases {
             assert_eq!(sscanf(input, b"#define %s %d"), (n, v), "{input:?}");
         }
-        assert_eq!(sscanf(b"staticunsignedcharfoo", b"static unsigned char %s = {").0, 1);
+        assert_eq!(
+            sscanf(b"staticunsignedcharfoo", b"static unsigned char %s = {").0,
+            1
+        );
         assert_eq!(sscanf(b"static char ", b"static char %s = {").0, -1);
         assert_eq!(
             sscanf(b"static char  b_bits[]={", b"static char %s = {"),

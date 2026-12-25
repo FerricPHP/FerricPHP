@@ -19,8 +19,8 @@ use std::io::{Read, Seek, Write};
 
 use super::gd::{gd_error, gd_image_create_true_color};
 use super::gd_h::{
-    gd_true_color_alpha, gd_true_color_get_alpha, gd_true_color_get_blue,
-    gd_true_color_get_green, gd_true_color_get_red, GdImage, GD_ALPHA_MAX, GD_ALPHA_TRANSPARENT,
+    gd_true_color_alpha, gd_true_color_get_alpha, gd_true_color_get_blue, gd_true_color_get_green,
+    gd_true_color_get_red, GdImage, GD_ALPHA_MAX, GD_ALPHA_TRANSPARENT,
 };
 use super::gd_io::{gd_get_buf, gd_put_buf};
 use super::gd_io_dp::{gd_dp_extract_data, gd_new_dynamic_ctx};
@@ -28,6 +28,7 @@ use super::gd_io_file::gd_new_file_ctx;
 use super::gd_io_h::GdIoCtx;
 use super::gd_io_ss::{gd_new_ss_ctx, GdSink, GdSource};
 use super::gd_security::overflow2;
+use super::gdhelpers::{gd_alloc_fits, gd_malloc_filled};
 
 /// gd.h's QOI colorspaces.
 pub(crate) const GD_QOI_SRGB: i32 = 0;
@@ -222,7 +223,7 @@ pub(crate) fn gd_qoi_decode(data: &[u8], desc: &mut QoiDesc, channels: i32) -> O
     };
 
     let px_len = desc.width as usize * desc.height as usize * channels;
-    let mut pixels = vec![0u8; px_len];
+    let mut pixels = gd_malloc_filled(px_len, 0u8)?;
 
     let mut index: [Rgba; 64] = [[0; 4]; 64];
     let mut px: Rgba = [0, 0, 0, 255];
@@ -301,6 +302,10 @@ fn gd_qoi_read_ctx_to_memory(infile: &mut dyn GdIoCtx) -> Option<Vec<u8>> {
             return None;
         }
         let logical = data.len();
+        // gdRealloc
+        if !gd_alloc_fits(logical + GD_QOI_ALLOC_STEP) {
+            return None;
+        }
         data.resize(logical + GD_QOI_ALLOC_STEP, 0);
         let n = gd_get_buf(&mut data[logical..], infile);
         if n <= 0 {
@@ -321,7 +326,11 @@ fn gd_image_create_from_qoi_bytes(data: &[u8]) -> Option<Box<GdImage>> {
     let mut desc = QoiDesc::default();
     let pixels = gd_qoi_decode(data, &mut desc, 4)?;
 
-    if desc.width == 0 || desc.height == 0 || desc.width > i32::MAX as u32 || desc.height > i32::MAX as u32 {
+    if desc.width == 0
+        || desc.height == 0
+        || desc.width > i32::MAX as u32
+        || desc.height > i32::MAX as u32
+    {
         return None;
     }
 

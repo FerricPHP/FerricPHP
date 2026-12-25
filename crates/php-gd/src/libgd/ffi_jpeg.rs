@@ -40,7 +40,11 @@
 //! libjpeg struct, so libjpeg never sees them dangle.
 
 // C's integer conversions are kept as `as` casts.
-#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
 
 use std::ffi::{c_char, c_int, c_long, c_uint, c_void, CStr};
 use std::marker::PhantomData;
@@ -400,6 +404,10 @@ const _: () = {
 };
 
 // "C-unwind": libjpeg's calls may unwind (see the module documentation).
+// The library is bound lazily (see build.rs): the generated stubs define the
+// functions declared here and load libjpeg on the first call.
+include!(concat!(env!("OUT_DIR"), "/lazy_jpeg.rs"));
+
 unsafe extern "C-unwind" {
     fn jpeg_std_error(err: *mut JpegErrorMgr) -> *mut JpegErrorMgr;
     fn jpeg_CreateDecompress(cinfo: *mut JpegDecompressStruct, version: c_int, structsize: usize);
@@ -407,7 +415,11 @@ unsafe extern "C-unwind" {
     fn jpeg_destroy(cinfo: *mut JpegCommonStruct);
     fn jpeg_destroy_decompress(cinfo: *mut JpegDecompressStruct);
     fn jpeg_destroy_compress(cinfo: *mut JpegCompressStruct);
-    fn jpeg_save_markers(cinfo: *mut JpegDecompressStruct, marker_code: c_int, length_limit: c_uint);
+    fn jpeg_save_markers(
+        cinfo: *mut JpegDecompressStruct,
+        marker_code: c_int,
+        length_limit: c_uint,
+    );
     fn jpeg_read_header(cinfo: *mut JpegDecompressStruct, require_image: Boolean) -> c_int;
     fn jpeg_start_decompress(cinfo: *mut JpegDecompressStruct) -> Boolean;
     fn jpeg_read_scanlines(
@@ -481,7 +493,11 @@ unsafe extern "C-unwind" fn jpeg_emit_message(jpeg_info: *mut JpegCommonStruct, 
     // SAFETY: libjpeg calls this with its live struct, whose client_data is a ClientData or NULL.
     unsafe {
         let client = (*jpeg_info).client_data.cast::<ClientData>();
-        let ignore_warning = if client.is_null() { 0 } else { (*client).ignore_warning };
+        let ignore_warning = if client.is_null() {
+            0
+        } else {
+            (*client).ignore_warning
+        };
         let message = format_message(jpeg_info);
         let err = (*jpeg_info).err;
 
@@ -685,7 +701,8 @@ unsafe extern "C-unwind" fn term_destination(cinfo: *mut JpegCompressStruct) {
         let slot = &mut *(*dest).outfile.cast::<IoSlot<'_>>();
         let datacount = OUTPUT_BUF_SIZE - (*dest).pub_.free_in_buffer;
         if datacount > 0 {
-            let written = gd_put_buf(&(*dest).buffer[..datacount], &mut *slot.ctx);
+            let buffer = &(*dest).buffer;
+            let written = gd_put_buf(&buffer[..datacount], &mut *slot.ctx);
             if written as usize != datacount {
                 errexit(cinfo.cast(), JERR_FILE_WRITE);
             }
@@ -724,7 +741,10 @@ impl<'a> JpegDecompress<'a> {
         // SAFETY: every field of DecompressState is an integer, float, raw pointer, array of
         // those, or Option of a function pointer: all-zero is a valid value of each (C memsets).
         let state: Box<DecompressState> = Box::new(unsafe { std::mem::zeroed() });
-        let this = Self { state: Box::into_raw(state), _ctx: PhantomData };
+        let this = Self {
+            state: Box::into_raw(state),
+            _ctx: PhantomData,
+        };
         let s = this.state;
         // SAFETY: `s` is the live allocation just made; the pointers stored into it point into
         // the same allocation, which stays put until Drop.
@@ -770,7 +790,11 @@ impl<'a> JpegDecompress<'a> {
         unsafe { &raw mut (*self.state).cinfo }
     }
 
-    pub(crate) fn save_markers(&mut self, marker_code: i32, length_limit: u32) -> Result<(), JpegError> {
+    pub(crate) fn save_markers(
+        &mut self,
+        marker_code: i32,
+        length_limit: u32,
+    ) -> Result<(), JpegError> {
         let cinfo = self.cinfo();
         // SAFETY: a live decompressor.
         guard(|| unsafe { jpeg_save_markers(cinfo, marker_code, length_limit) })
@@ -866,8 +890,8 @@ impl<'a> JpegDecompress<'a> {
     /// `jpeg_read_scanlines(&cinfo, rowptr, 1)` into `row`, which must hold one output row
     /// (`output_width * output_components` bytes; checked).
     pub(crate) fn read_scanline(&mut self, row: &mut [u8]) -> Result<u32, JpegError> {
-        let needed = u64::from(self.output_width())
-            * u64::from(self.output_components().unsigned_abs());
+        let needed =
+            u64::from(self.output_width()) * u64::from(self.output_components().unsigned_abs());
         if (row.len() as u64) < needed {
             return Err(JpegError);
         }
@@ -940,7 +964,10 @@ impl<'a> JpegCompress<'a> {
     pub(crate) fn create() -> Result<Self, JpegError> {
         // SAFETY: all-zero is a valid value of every field (see JpegDecompress::create).
         let state: Box<CompressState> = Box::new(unsafe { std::mem::zeroed() });
-        let this = Self { state: Box::into_raw(state), _ctx: PhantomData };
+        let this = Self {
+            state: Box::into_raw(state),
+            _ctx: PhantomData,
+        };
         let s = this.state;
         // SAFETY: `s` is the live allocation just made; the pointers stored point into it.
         guard(|| unsafe {
@@ -948,7 +975,11 @@ impl<'a> JpegCompress<'a> {
             (*s).cinfo.client_data = (&raw mut (*s).client).cast();
             (*(*s).cinfo.err).emit_message = Some(jpeg_emit_message);
             (*(*s).cinfo.err).error_exit = Some(fatal_jpeg_error);
-            jpeg_CreateCompress(&raw mut (*s).cinfo, JPEG_LIB_VERSION, size_of::<JpegCompressStruct>());
+            jpeg_CreateCompress(
+                &raw mut (*s).cinfo,
+                JPEG_LIB_VERSION,
+                size_of::<JpegCompressStruct>(),
+            );
         })?;
         Ok(this)
     }
@@ -987,7 +1018,11 @@ impl<'a> JpegCompress<'a> {
         }
     }
 
-    pub(crate) fn set_quality(&mut self, quality: i32, force_baseline: bool) -> Result<(), JpegError> {
+    pub(crate) fn set_quality(
+        &mut self,
+        quality: i32,
+        force_baseline: bool,
+    ) -> Result<(), JpegError> {
         let cinfo = self.cinfo();
         // SAFETY: a live compressor.
         guard(|| unsafe { jpeg_set_quality(cinfo, quality, Boolean::from(force_baseline)) })
@@ -1097,7 +1132,10 @@ mod tests {
     #[test]
     fn guard_maps_only_the_marker() {
         assert_eq!(guard(|| 3), Ok(3));
-        assert_eq!(guard(|| -> i32 { panic::resume_unwind(Box::new(JpegLongjmp)) }), Err(JpegError));
+        assert_eq!(
+            guard(|| -> i32 { panic::resume_unwind(Box::new(JpegLongjmp)) }),
+            Err(JpegError)
+        );
     }
 
     #[test]

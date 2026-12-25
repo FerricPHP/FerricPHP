@@ -3609,7 +3609,7 @@ pub(crate) static GD_FONT_SMALL_REP: GdFont = GdFont {
     offset: 0,
     w: 6,
     h: 13,
-    data: &GD_FONT_SMALL_DATA,
+    data: std::borrow::Cow::Borrowed(&GD_FONT_SMALL_DATA),
 };
 
 /// gdFontSmall

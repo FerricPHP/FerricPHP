@@ -270,7 +270,9 @@ pub(crate) struct GdPointF {
 }
 
 /// `gdFont`: the bitmaps of all characters of a font, one row after another.
-#[derive(Clone, Copy, Debug)]
+/// The built-in fonts borrow static data; a font `imageloadfont()` read owns
+/// its bitmap.
+#[derive(Clone, Debug)]
 pub(crate) struct GdFont {
     /// Number of characters in the font.
     pub(crate) nchars: i32,
@@ -280,7 +282,7 @@ pub(crate) struct GdFont {
     pub(crate) w: i32,
     pub(crate) h: i32,
     /// Font data; `nchars * w * h` bytes.
-    pub(crate) data: &'static [u8],
+    pub(crate) data: std::borrow::Cow<'static, [u8]>,
 }
 
 /// `gdFontPtr`.
@@ -691,18 +693,24 @@ pub(crate) const GD_FTEX_MAC_ROMAN: i32 = GD_FTEX_ADOBE_CUSTOM;
 
 /// `gdPoint`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct GdPoint {
-    pub(crate) x: i32,
-    pub(crate) y: i32,
+pub struct GdPoint {
+    /// x.
+    pub x: i32,
+    /// y.
+    pub y: i32,
 }
 
 /// `gdRect`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct GdRect {
-    pub(crate) x: i32,
-    pub(crate) y: i32,
-    pub(crate) width: i32,
-    pub(crate) height: i32,
+pub struct GdRect {
+    /// x.
+    pub x: i32,
+    /// y.
+    pub y: i32,
+    /// width.
+    pub width: i32,
+    /// height.
+    pub height: i32,
 }
 
 // ---------------------------------------------------------------------------

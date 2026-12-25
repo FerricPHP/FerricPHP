@@ -182,7 +182,11 @@ impl<'a> NnQuant<'a> {
 
     /// getcolormap: the colour map in RGBA order.
     fn getcolormap(&self, map: &mut [[u8; 4]; MAXNETSIZE]) {
-        for (m, n) in map.iter_mut().zip(&self.network).take(self.netsize as usize) {
+        for (m, n) in map
+            .iter_mut()
+            .zip(&self.network)
+            .take(self.netsize as usize)
+        {
             *m = [n[3] as u8, n[2] as u8, n[1] as u8, n[0] as u8];
         }
     }
@@ -385,7 +389,10 @@ impl<'a> NnQuant<'a> {
         self.set_radpower(alpha, rad);
 
         if verbose {
-            gd_error_ex(GD_NOTICE, &format!("beginning 1D learning: initial radius={rad}\n"));
+            gd_error_ex(
+                GD_NOTICE,
+                &format!("beginning 1D learning: initial radius={rad}\n"),
+            );
         }
 
         let step = if self.lengthcount % PRIME1 != 0 {
@@ -455,7 +462,9 @@ pub(crate) fn gd_image_neu_quant(
     let mut map = [[0u8; 4]; MAXNETSIZE];
 
     if newcolors <= 0 || newcolors > MAXNETSIZE as i32 {
-        gd_error(&format!("neuquant: max_color must be between 1 and {MAXNETSIZE}\n"));
+        gd_error(&format!(
+            "neuquant: max_color must be between 1 and {MAXNETSIZE}\n"
+        ));
         return None;
     }
 

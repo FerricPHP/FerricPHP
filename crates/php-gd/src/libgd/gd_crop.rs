@@ -148,7 +148,9 @@ pub(crate) fn gd_image_crop_threshold(
     // C passes the unsigned colour to gdColorMatch's int parameter.
     #[allow(clippy::cast_possible_wrap)]
     let color = color as i32;
-    crop_to_content(im, |im, pixel| gd_color_match(im, color, pixel, threshold) != 0)
+    crop_to_content(im, |im, pixel| {
+        gd_color_match(im, color, pixel, threshold) != 0
+    })
 }
 
 /// `gdGuessBackgroundColorFromCorners`: the pnmcrop heuristic. Returns how
@@ -258,6 +260,9 @@ mod tests {
     #[test]
     fn guess_background() {
         let im = white_with_box();
-        assert_eq!(gd_guess_background_color_from_corners(&im), (3, 0x00ff_ffff));
+        assert_eq!(
+            gd_guess_background_color_from_corners(&im),
+            (3, 0x00ff_ffff)
+        );
     }
 }

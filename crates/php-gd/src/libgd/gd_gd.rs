@@ -15,7 +15,9 @@ use std::io::{Read, Seek, Write};
 
 use super::gd::{gd_image_create, gd_image_create_true_color};
 use super::gd_h::{GdImage, GD_MAX_COLORS};
-use super::gd_io::{gd_get_byte, gd_get_c, gd_get_int, gd_get_word, gd_put_c, gd_put_int, gd_put_word};
+use super::gd_io::{
+    gd_get_byte, gd_get_c, gd_get_int, gd_get_word, gd_put_c, gd_put_int, gd_put_word,
+};
 use super::gd_io_dp::{gd_dp_extract_data, gd_new_dynamic_ctx, gd_new_dynamic_ctx_ex};
 use super::gd_io_file::gd_new_file_ctx;
 use super::gd_io_h::{GdIoCtx, EOF};

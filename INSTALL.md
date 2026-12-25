@@ -31,7 +31,8 @@ development packages:
 ```sh
 sudo apt install build-essential pkg-config \
     libonig5 libonig-dev \
-    libxml2-dev libxslt1-dev libicu-dev libgd-dev libzip-dev \
+    libxml2-dev libxslt1-dev libicu-dev libzip-dev \
+    libpng-dev libjpeg-dev libwebp-dev libxpm-dev libfreetype-dev \
     libcurl4-openssl-dev libssl-dev \
     libpcre2-dev
 ```
@@ -44,7 +45,7 @@ sudo apt install build-essential pkg-config \
 | `libxml2-dev` | php-libxml, php-dom |
 | `libxslt1-dev` | php-xsl |
 | `libicu-dev` | php-intl |
-| `libgd-dev` | php-gd |
+| `libpng-dev`, `libjpeg-dev`, `libwebp-dev`, `libxpm-dev`, `libfreetype-dev` | php-gd: the image formats and the FreeType text that its Rust libgd hands to these libraries, which load on the first gd call that needs them |
 | `libzip-dev` | php-zip |
 | `libcurl4-openssl-dev` | php-curl |
 | `libssl-dev` | php-openssl |

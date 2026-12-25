@@ -3609,7 +3609,7 @@ pub(crate) static GD_FONT_MEDIUM_BOLD_REP: GdFont = GdFont {
     offset: 0,
     w: 7,
     h: 13,
-    data: &GD_FONT_MEDIUM_BOLD_DATA,
+    data: std::borrow::Cow::Borrowed(&GD_FONT_MEDIUM_BOLD_DATA),
 };
 
 /// gdFontMediumBold

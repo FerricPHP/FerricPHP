@@ -727,7 +727,11 @@ mod c_input_tests {
     fn assert_pixels(im: &GdImage, f: fn(i32, i32) -> i32) {
         for y in 0..im.sy {
             for x in 0..im.sx {
-                assert_eq!(i32::from(im.pixels[y as usize][x as usize]), f(x, y), "({x},{y})");
+                assert_eq!(
+                    i32::from(im.pixels[y as usize][x as usize]),
+                    f(x, y),
+                    "({x},{y})"
+                );
             }
         }
     }
@@ -773,7 +777,9 @@ mod c_input_tests {
         let mut bad = c_vectors::GIF_4X3;
         bad[4] = b'8';
         assert!(gd_image_create_from_gif_ctx(&mut VecCtx::reader(&bad)).is_none());
-        assert!(gd_image_create_from_gif_ctx(&mut VecCtx::reader(&c_vectors::GIF_4X3[..20])).is_none());
+        assert!(
+            gd_image_create_from_gif_ctx(&mut VecCtx::reader(&c_vectors::GIF_4X3[..20])).is_none()
+        );
         // A terminator before any image.
         let mut no_image = c_vectors::GIF_4X3[..25].to_vec();
         no_image.push(b';');

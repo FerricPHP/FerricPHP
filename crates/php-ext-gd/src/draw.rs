@@ -346,7 +346,7 @@ fn coords(a: &Args) -> (i32, i32, i32, i32, i32) {
 fn aa_color(im: &Image, col: i32) -> i32 {
     if im.antialias() {
         im.set_antialiased_color(col);
-        php_gd::ffi::GD_ANTI_ALIASED
+        php_gd::image::GD_ANTI_ALIASED
     } else {
         col
     }

@@ -65,10 +65,26 @@ const _: () = {
     assert!(offset_of!(XpmColor, c_color) == 40);
 };
 
+// The library is bound lazily (see build.rs): the generated stubs define the
+// functions declared here and load libXpm on the first call.
+include!(concat!(env!("OUT_DIR"), "/lazy_xpm.rs"));
+
 unsafe extern "C" {
-    fn XpmReadFileToXpmImage(filename: *const c_char, image: *mut XpmImage, info: *mut XpmInfo) -> c_int;
+    fn XpmReadFileToXpmImage(
+        filename: *const c_char,
+        image: *mut XpmImage,
+        info: *mut XpmInfo,
+    ) -> c_int;
     fn XpmFreeXpmImage(image: *mut XpmImage);
     fn XpmFreeXpmInfo(info: *mut XpmInfo);
+    fn XpmLibraryVersion() -> c_int;
+}
+
+/// `XpmLibraryVersion()`: libXpm's `XpmIncludeVersion`, which phpinfo()
+/// shows as "libXpm Version".
+pub(crate) fn xpm_library_version() -> i32 {
+    // SAFETY: takes nothing and returns an int.
+    unsafe { XpmLibraryVersion() }
 }
 
 /// An XPM file read by `XpmReadFileToXpmImage`, freed on drop.
@@ -91,7 +107,10 @@ impl XpmFile {
     /// `XpmReadFileToXpmImage(filename, &image, &info)` with `XpmInfo info = {0}`; `None` unless
     /// it returns `XpmSuccess`. `filename` ends at its first NUL, as a C string does.
     pub(crate) fn read(filename: &[u8]) -> Option<Self> {
-        let end = filename.iter().position(|&b| b == 0).unwrap_or(filename.len());
+        let end = filename
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(filename.len());
         let name = CString::new(&filename[..end]).ok()?;
         let mut image = XpmImage {
             width: 0,

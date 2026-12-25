@@ -1806,6 +1806,7 @@ dependencies = [
  "php-ext-stdstr",
  "php-ext-streams",
  "php-gd",
+ "php-memlimit",
  "php-runtime",
  "php-streams",
  "php-support",
@@ -2284,6 +2285,9 @@ name = "php-gd"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "php-memlimit",
+ "php-support",
+ "php-zlib",
  "pkg-config",
 ]
 

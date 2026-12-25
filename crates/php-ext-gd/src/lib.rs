@@ -58,7 +58,7 @@ impl Extension for Gd {
         m.alias("imagettfbbox", "imageftbbox");
         m.alias("imagettftext", "imagefttext");
         m.info(module_info);
-        m.on_request_shutdown(|_vm| php_gd::ffi::font_cache_shutdown());
+        m.on_request_shutdown(|_vm| php_gd::image::font_cache_shutdown());
     }
 }
 

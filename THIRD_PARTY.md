@@ -41,6 +41,9 @@ ports are listed here.
 | uriparser (`ext/uri/uriparser`) | © 2007 Weijia Song, Sebastian Pipping, and contributors | BSD-3-Clause | [uriparser-BSD-3-Clause.txt](LICENSES/uriparser-BSD-3-Clause.txt) | `php-uri` (RFC 3986) |
 | libavifinfo (`ext/standard/libavifinfo`) | © 2021 Alliance for Open Media | BSD-2-Clause | [libavifinfo-BSD-2-Clause.txt](LICENSES/libavifinfo-BSD-2-Clause.txt) | `php-exif` |
 | libmagic 5.48 (`ext/fileinfo/libmagic`) and its compiled magic database (`ext/fileinfo/data_file.c`) | © Ian F. Darwin 1986–1995; © Christos Zoulas and others; `cdf.c`, `der.c`, `is_json.c`, `is_csv.c`, `is_simh.c` © Christos Zoulas | BSD-2-Clause | [libmagic-BSD-2-Clause.txt](LICENSES/libmagic-BSD-2-Clause.txt) | `php-fileinfo` (`src/libmagic/`, `data/magic.mgc`) |
+| libgd, "bundled (2.4.0 compatible)" (`ext/gd/libgd`) | the holders README.REDIST.BINS §13 names: Cold Spring Harbor Laboratory; Boutell.Com, Inc.; Philip Warner (GD2); Greg Roelofs (PNG); John Ellson (gdft.c); Pierre-Alain Joye; Doug Becker and Thomas G. Lane (JPEG, color quantization; based in part on the work of the Independent JPEG Group); Jef Poskanzer and David Rowley (GIF compression); David Koblas (GIF decompression); Maurice Szmurlo and Johan Van den Brande (WBMP); Jaakko Hyvätti (GIF animations) | GD | [libgd-GD.txt](LICENSES/libgd-GD.txt) | `php-gd` (`src/libgd/`) |
+| QOI (`ext/gd/libgd/gd_qoi.h`, vendored in libgd) | © 2021 Dominic Szablewski | MIT | [QOI-MIT.txt](LICENSES/QOI-MIT.txt) (the SPDX MIT text with gd_qoi.h's notice: php-src does not ship the `docs/QOI-LICENSE` the header points to) | `php-gd` (`src/libgd/gd_qoi.rs`) |
+| `Tcl_UtfToUniChar` of tclUtf.c (in `ext/gd/libgd/gdft.c`) | © 1997–1998 Sun Microsystems, Inc. | Tcl license | README.REDIST.BINS §7 | `php-gd` (`src/libgd/gdft.rs`) |
 | xxHash (`ext/hash/xxhash`) | © 2012–2021 Yann Collet | BSD-2-Clause | [xxHash-BSD-2-Clause.txt](LICENSES/xxHash-BSD-2-Clause.txt) | `php-hash` |
 | PMurHash (`ext/hash/murmur`) | Austin Appleby, Shane Day | public domain | — | `php-hash` |
 | Mersenne Twister (`ext/random/engine_mt19937.c`) | © 1997–2002 Makoto Matsumoto and Takuji Nishimura; © 2000–2003 Richard J. Wagner | BSD-3-Clause | README.REDIST.BINS §6 | `php-random` |
@@ -71,6 +74,9 @@ Notes:
   list.
 - **zlib (strnatcmp).** Altered versions must be marked plainly as altered.
   The Rust port is one, and it is not the original software.
+- **GD (libgd).** The notice must be present in user-accessible
+  documentation of anything that uses the code, and credit given there;
+  this file and [LICENSES/libgd-GD.txt](LICENSES/libgd-GD.txt) carry it.
 - **BSD-4-Clause (uuencode) and Apache-1.0 (spprintf)** come with
   advertising and acknowledgement clauses. Keep the acknowledgements from
   README.REDIST.BINS §9 and §10 in documentation that ships binaries.
@@ -100,8 +106,9 @@ derives from.
 The oracle and test tree under `modules/php-src` (gitignored, fetched by
 `scripts/fetch-phpt-tests.sh`) keeps php-src's own license. `tools/lcov` is
 GPL-2.0-or-later. System libraries linked at build or run time (libxml2,
-libxslt, OpenSSL, ICU, PCRE2, Oniguruma, libcurl, libzip, libgd,
-and the rest) keep their own licenses, and so do the
+libxslt, OpenSSL, ICU, PCRE2, Oniguruma, libcurl, libzip, and the
+image-format libraries the libgd port calls: libpng, libjpeg, libwebp,
+libXpm and FreeType) keep their own licenses, and so do the
 Rust crates it depends on, among them Turso (`turso_core`, `turso_sqlite`,
 MIT), the database engine of `php-sqlite`. Apart from the ports listed in
 the section above, this repository contains none of their code.

@@ -12,13 +12,19 @@
 //! their helpers) is not ported: neither PHP's ext/gd nor another libgd file calls it.
 //
 // C's integer conversions are kept as `as` casts.
-#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
 
 use super::ffi_webp::{
     webp_anim_decode_first_rgba, webp_decode_argb, webp_encode_lossless_rgba, webp_encode_rgba,
     webp_get_info,
 };
-use super::gd::{gd_error, gd_image_alpha_blending, gd_image_create_true_color, gd_image_save_alpha};
+use super::gd::{
+    gd_error, gd_image_alpha_blending, gd_image_create_true_color, gd_image_save_alpha,
+};
 use super::gd_h::{
     gd_true_color_alpha, gd_true_color_get_alpha, gd_true_color_get_blue, gd_true_color_get_green,
     gd_true_color_get_red, GdImage, GD_ALPHA_MAX, GD_WEBP_LOSSLESS,
@@ -27,6 +33,7 @@ use super::gd_io::{gd_get_buf, gd_put_buf};
 use super::gd_io_dp::{gd_dp_extract_data, gd_new_dynamic_ctx};
 use super::gd_io_h::{GdIoCtx, EOF};
 use super::gd_security::overflow2;
+use super::gdhelpers::gd_alloc_fits;
 
 const GD_WEBP_ALLOC_STEP: usize = 4 * 1024;
 
@@ -35,6 +42,10 @@ fn webp_read_ctx_data(infile: &mut dyn GdIoCtx) -> Option<Vec<u8>> {
     let mut filedata: Vec<u8> = Vec::new();
     let mut size = 0usize;
     loop {
+        // gdRealloc
+        if !gd_alloc_fits(size + GD_WEBP_ALLOC_STEP) {
+            return None;
+        }
         filedata.resize(size + GD_WEBP_ALLOC_STEP, 0);
         let n = gd_get_buf(&mut filedata[size..], &mut *infile);
         if n > 0 && n != EOF {
@@ -145,6 +156,10 @@ fn gd_image_webp_ctx_internal(im: &GdImage, outfile: &mut dyn GdIoCtx, quality: 
     if overflow2(sx * 4, sy) {
         return 1;
     }
+    // gdMalloc(gdImageSX(im) * 4 * gdImageSY(im))
+    if !gd_alloc_fits((sx * 4 * sy) as usize) {
+        return 1;
+    }
     let mut argb = Vec::with_capacity((sx * 4 * sy) as usize);
     for row in &im.tpixels[..sy as usize] {
         for &c in &row[..sx as usize] {
@@ -195,9 +210,9 @@ pub(crate) fn gd_image_webp_ptr_ex(im: &GdImage, quality: i32) -> Option<Vec<u8>
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::gd::gd_image_create;
     use super::super::gd_h::gd_true_color;
+    use super::*;
 
     #[test]
     fn alpha_conversions() {

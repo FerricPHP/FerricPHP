@@ -100,6 +100,10 @@ type PngRwFn = unsafe extern "C-unwind" fn(*mut PngStruct, *mut u8, usize);
 type PngFlushFn = unsafe extern "C-unwind" fn(*mut PngStruct);
 
 // "C-unwind": libpng's calls may unwind (see the module documentation).
+// The library is bound lazily (see build.rs): the generated stubs define the
+// functions declared here and load libpng on the first call.
+include!(concat!(env!("OUT_DIR"), "/lazy_png.rs"));
+
 unsafe extern "C-unwind" {
     fn png_create_read_struct(
         user_png_ver: *const c_char,
@@ -245,18 +249,26 @@ fn message(msg: *const c_char) -> String {
         return "(null)".to_owned();
     }
     // SAFETY: libpng passes a NUL-terminated message that lives for the duration of the call.
-    unsafe { CStr::from_ptr(msg) }.to_string_lossy().into_owned()
+    unsafe { CStr::from_ptr(msg) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// gdPngErrorHandler: reports the error, then unwinds to the [`guard`] around the libpng call.
 unsafe extern "C-unwind" fn gd_png_error_handler(_png_ptr: *mut PngStruct, msg: *const c_char) {
-    gd_error_ex(GD_WARNING, &format!("gd-png: fatal libpng error: {}\n", message(msg)));
+    gd_error_ex(
+        GD_WARNING,
+        &format!("gd-png: fatal libpng error: {}\n", message(msg)),
+    );
     panic::resume_unwind(Box::new(PngLongjmp));
 }
 
 /// gdPngWarningHandler.
 unsafe extern "C-unwind" fn gd_png_warning_handler(_png_ptr: *mut PngStruct, msg: *const c_char) {
-    gd_error_ex(GD_WARNING, &format!("gd-png: libpng warning: {}", message(msg)));
+    gd_error_ex(
+        GD_WARNING,
+        &format!("gd-png: libpng warning: {}", message(msg)),
+    );
 }
 
 /// The I/O pointer libpng hands back to the read/write callbacks.
@@ -292,7 +304,11 @@ fn free_slot(slot: &mut *mut IoSlot<'_>) {
 }
 
 /// gdPngReadData.
-unsafe extern "C-unwind" fn gd_png_read_data(png_ptr: *mut PngStruct, data: *mut u8, length: usize) {
+unsafe extern "C-unwind" fn gd_png_read_data(
+    png_ptr: *mut PngStruct,
+    data: *mut u8,
+    length: usize,
+) {
     // SAFETY: this callback is only installed by PngRead::set_read_fn, which sets the slot.
     let slot = unsafe { io_slot(png_ptr) };
     // SAFETY: libpng passes a writable buffer of `length` bytes.
@@ -308,7 +324,11 @@ unsafe extern "C-unwind" fn gd_png_read_data(png_ptr: *mut PngStruct, data: *mut
 }
 
 /// gdPngWriteData.
-unsafe extern "C-unwind" fn gd_png_write_data(png_ptr: *mut PngStruct, data: *mut u8, length: usize) {
+unsafe extern "C-unwind" fn gd_png_write_data(
+    png_ptr: *mut PngStruct,
+    data: *mut u8,
+    length: usize,
+) {
     // SAFETY: this callback is only installed by PngWrite::set_write_fn, which sets the slot.
     let slot = unsafe { io_slot(png_ptr) };
     // SAFETY: libpng passes a readable buffer of `length` bytes.
@@ -377,7 +397,11 @@ impl<'a> PngRead<'a> {
             unsafe { png_destroy_read_struct(&mut png, ptr::null_mut(), ptr::null_mut()) };
             return Err(PngCreateError::InfoStruct);
         }
-        Ok(Self { png, info, io: ptr::null_mut() })
+        Ok(Self {
+            png,
+            info,
+            io: ptr::null_mut(),
+        })
     }
 
     pub(crate) fn set_sig_bytes(&mut self, num_bytes: i32) -> Result<(), PngError> {
@@ -392,7 +416,11 @@ impl<'a> PngRead<'a> {
         guard(|| unsafe { png_set_read_fn(self.png, io_ptr.cast(), Some(gd_png_read_data)) })
     }
 
-    pub(crate) fn set_user_limits(&mut self, width_max: u32, height_max: u32) -> Result<(), PngError> {
+    pub(crate) fn set_user_limits(
+        &mut self,
+        width_max: u32,
+        height_max: u32,
+    ) -> Result<(), PngError> {
         // SAFETY: `self.png` is live.
         guard(|| unsafe { png_set_user_limits(self.png, width_max, height_max) })
     }
@@ -455,14 +483,14 @@ impl<'a> PngRead<'a> {
         let mut palette: *mut PngColor = ptr::null_mut();
         let mut num_palette: c_int = 0;
         // SAFETY: live structs and valid out pointers.
-        let ret = guard(|| unsafe {
-            png_get_PLTE(self.png, self.info, &mut palette, &mut num_palette)
-        })?;
+        let ret =
+            guard(|| unsafe { png_get_PLTE(self.png, self.info, &mut palette, &mut num_palette) })?;
         if ret == 0 || palette.is_null() || num_palette <= 0 {
             return Ok(Vec::new());
         }
         // SAFETY: libpng's palette holds `num_palette` entries while the info struct lives.
-        let entries = unsafe { std::slice::from_raw_parts(palette, num_palette.unsigned_abs() as usize) };
+        let entries =
+            unsafe { std::slice::from_raw_parts(palette, num_palette.unsigned_abs() as usize) };
         Ok(entries.to_vec())
     }
 
@@ -473,13 +501,20 @@ impl<'a> PngRead<'a> {
         let mut num_trans: c_int = 0;
         // SAFETY: live structs and valid out pointers; NULL is allowed for trans_color.
         let ret = guard(|| unsafe {
-            png_get_tRNS(self.png, self.info, &mut trans, &mut num_trans, ptr::null_mut())
+            png_get_tRNS(
+                self.png,
+                self.info,
+                &mut trans,
+                &mut num_trans,
+                ptr::null_mut(),
+            )
         })?;
         if ret == 0 || trans.is_null() || num_trans <= 0 {
             return Ok(Vec::new());
         }
         // SAFETY: libpng's trans_alpha holds `num_trans` entries while the info struct lives.
-        let entries = unsafe { std::slice::from_raw_parts(trans, num_trans.unsigned_abs() as usize) };
+        let entries =
+            unsafe { std::slice::from_raw_parts(trans, num_trans.unsigned_abs() as usize) };
         Ok(entries.to_vec())
     }
 
@@ -488,7 +523,13 @@ impl<'a> PngRead<'a> {
         let mut color: *mut PngColor16 = ptr::null_mut();
         // SAFETY: live structs and a valid out pointer; NULL is allowed for the others.
         guard(|| unsafe {
-            png_get_tRNS(self.png, self.info, ptr::null_mut(), ptr::null_mut(), &mut color)
+            png_get_tRNS(
+                self.png,
+                self.info,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut color,
+            )
         })?;
         if color.is_null() {
             return Ok(PngColor16::default());
@@ -594,7 +635,13 @@ impl<'a> PngWrite<'a> {
             unsafe { png_destroy_write_struct(&mut png, ptr::null_mut()) };
             return Err(PngCreateError::InfoStruct);
         }
-        Ok(Self { png, info, io: ptr::null_mut(), ihdr: None, packing: false })
+        Ok(Self {
+            png,
+            info,
+            io: ptr::null_mut(),
+            ihdr: None,
+            packing: false,
+        })
     }
 
     /// `png_set_write_fn(png_ptr, outfile, gdPngWriteData, gdPngFlushData)`.
@@ -611,7 +658,11 @@ impl<'a> PngWrite<'a> {
         })
     }
 
-    pub(crate) fn set_user_limits(&mut self, width_max: u32, height_max: u32) -> Result<(), PngError> {
+    pub(crate) fn set_user_limits(
+        &mut self,
+        width_max: u32,
+        height_max: u32,
+    ) -> Result<(), PngError> {
         // SAFETY: `self.png` is live.
         guard(|| unsafe { png_set_user_limits(self.png, width_max, height_max) })
     }
@@ -631,7 +682,12 @@ impl<'a> PngWrite<'a> {
         guard(|| unsafe { png_set_compression_strategy(self.png, strategy) })
     }
 
-    pub(crate) fn set_phys(&mut self, res_x: u32, res_y: u32, unit_type: i32) -> Result<(), PngError> {
+    pub(crate) fn set_phys(
+        &mut self,
+        res_x: u32,
+        res_y: u32,
+        unit_type: i32,
+    ) -> Result<(), PngError> {
         // SAFETY: live structs.
         guard(|| unsafe { png_set_pHYs(self.png, self.info, res_x, res_y, unit_type) })
     }
@@ -712,7 +768,11 @@ impl<'a> PngWrite<'a> {
             _ => 1,
         };
         // png_set_packing makes libpng take one byte per pixel below 8 bits.
-        let depth = if self.packing && bit_depth < 8 { 8 } else { u64::from(bit_depth.unsigned_abs()) };
+        let depth = if self.packing && bit_depth < 8 {
+            8
+        } else {
+            u64::from(bit_depth.unsigned_abs())
+        };
         let row_len = (u64::from(width) * channels * depth).div_ceil(8);
         if (rows.len() as u64) < u64::from(height)
             || rows.iter().any(|r| (r.as_ref().len() as u64) < row_len)
@@ -721,7 +781,10 @@ impl<'a> PngWrite<'a> {
         }
         // libpng's type is non-const, but png_write_row only copies each row (into its own
         // row buffer) and never writes through these pointers.
-        let mut pointers: Vec<*mut u8> = rows.iter().map(|r| r.as_ref().as_ptr().cast_mut()).collect();
+        let mut pointers: Vec<*mut u8> = rows
+            .iter()
+            .map(|r| r.as_ref().as_ptr().cast_mut())
+            .collect();
         // SAFETY: `pointers` holds `height` readable rows of `row_len` bytes each (checked
         // above), which is what png_write_image reads; libpng does not write to them.
         guard(|| unsafe { png_write_image(self.png, pointers.as_mut_ptr()) })
@@ -754,8 +817,12 @@ mod tests {
     #[test]
     fn guard_maps_only_the_marker() {
         assert_eq!(guard(|| 7), Ok(7));
-        assert_eq!(guard(|| -> i32 { panic::resume_unwind(Box::new(PngLongjmp)) }), Err(PngError));
-        let other = panic::catch_unwind(|| guard(|| -> i32 { panic::resume_unwind(Box::new(5u8)) }));
+        assert_eq!(
+            guard(|| -> i32 { panic::resume_unwind(Box::new(PngLongjmp)) }),
+            Err(PngError)
+        );
+        let other =
+            panic::catch_unwind(|| guard(|| -> i32 { panic::resume_unwind(Box::new(5u8)) }));
         assert!(other.is_err());
     }
 

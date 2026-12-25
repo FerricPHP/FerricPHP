@@ -35,6 +35,7 @@ use super::gd_h::{
 };
 use super::gd_nnquant::gd_image_neu_quant;
 use super::gd_security::overflow2;
+use super::gdhelpers::{gd_alloc_fits, gd_calloc};
 
 const TRUE: i32 = 1;
 const FALSE: i32 = 0;
@@ -89,7 +90,9 @@ struct Histogram {
 
 impl Histogram {
     fn new() -> Self {
-        Histogram { cells: vec![0; HIST_C0_ELEMS * HIST_C1_ELEMS * HIST_C2_ELEMS] }
+        Histogram {
+            cells: vec![0; HIST_C0_ELEMS * HIST_C1_ELEMS * HIST_C2_ELEMS],
+        }
     }
 
     #[inline]
@@ -308,7 +311,12 @@ fn update_box(h: &Histogram, boxp: &mut QBox) {
 
 /// `median_cut`: repeatedly select and split the largest box until there
 /// are enough boxes.
-fn median_cut(h: &Histogram, boxlist: &mut [QBox], mut numboxes: usize, desired_colors: i32) -> usize {
+fn median_cut(
+    h: &Histogram,
+    boxlist: &mut [QBox],
+    mut numboxes: usize,
+    desired_colors: i32,
+) -> usize {
     while (numboxes as i32) < desired_colors {
         // Select the box to split: by population for the first half, then
         // by volume.
@@ -630,7 +638,14 @@ fn fill_inverse_cmap(nim: &GdImage, cq: &mut Cquantizer, c0: i32, c1: i32, c2: i
     let minc2 = (c2 << BOX_C2_SHIFT) + ((1 << C2_SHIFT) >> 1);
 
     let numcolors = find_nearby_colors(nim, minc0, minc1, minc2, &mut colorlist);
-    find_best_colors(nim, minc0, minc1, minc2, &colorlist[..numcolors], &mut bestcolor);
+    find_best_colors(
+        nim,
+        minc0,
+        minc1,
+        minc2,
+        &colorlist[..numcolors],
+        &mut bestcolor,
+    );
 
     // Save the best colour numbers (plus 1) in the main cache array.
     let c0 = c0 << BOX_C0_LOG;
@@ -895,7 +910,12 @@ pub(crate) fn gd_image_create_palette_from_true_color(
         return Some(nim);
     }
 
-    let src = Source { tpixels: &im.tpixels, sx: im.sx, sy: im.sy, transparent: im.transparent };
+    let src = Source {
+        tpixels: &im.tpixels,
+        sx: im.sx,
+        sy: im.sy,
+        transparent: im.transparent,
+    };
     jquant(&src, &mut nim, dither, colors_wanted);
     Some(nim)
 }
@@ -915,8 +935,19 @@ pub(crate) fn gd_image_true_color_to_palette(
     let transparent_color = im.transparent;
     let colors_wanted = clamp_colors_wanted(transparent_color, colors_wanted);
 
-    // The palette rows, zero-filled (gdCalloc).
-    im.pixels = vec![vec![0u8; im.sx.max(0) as usize]; im.sy.max(0) as usize];
+    // The palette rows, zero-filled (gdCalloc); "No can do" without them.
+    let (sx, sy) = (im.sx.max(0) as usize, im.sy.max(0) as usize);
+    if !gd_alloc_fits(sy.saturating_mul(8)) {
+        return FALSE;
+    }
+    let mut rows = Vec::with_capacity(sy);
+    for _ in 0..sy {
+        let Some(row) = gd_calloc::<u8>(sx) else {
+            return FALSE;
+        };
+        rows.push(row);
+    }
+    im.pixels = rows;
 
     if im.palette_quantization_method == GD_QUANT_NEUQUANT {
         let Some(mut nim) = neu_quant(im, colors_wanted) else {
@@ -939,7 +970,12 @@ pub(crate) fn gd_image_true_color_to_palette(
     // The truecolor rows are read while the palette rows of the same image
     // are written, so move them out for the duration.
     let tpixels = std::mem::take(&mut im.tpixels);
-    let src = Source { tpixels: &tpixels, sx: im.sx, sy: im.sy, transparent: im.transparent };
+    let src = Source {
+        tpixels: &tpixels,
+        sx: im.sx,
+        sy: im.sy,
+        transparent: im.transparent,
+    };
     jquant(&src, im, dither, colors_wanted);
     drop(tpixels);
 
@@ -1084,10 +1120,11 @@ mod tests {
         assert_eq!(at(15), 15);
         assert_eq!(at(-15), -15);
         // 1:2 from 16 to 47: out increments when the next `in` is even.
+        // (C's loop steps `in` first: in 17 keeps 16, in 18 gets 17.)
         assert_eq!(at(16), 16);
-        assert_eq!(at(17), 17);
+        assert_eq!(at(17), 16);
         assert_eq!(at(18), 17);
-        assert_eq!(at(19), 18);
+        assert_eq!(at(19), 17);
         assert_eq!(at(47), 31);
         // Clamped at (MAXJSAMPLE+1)/8 = 32 beyond.
         assert_eq!(at(48), 32);

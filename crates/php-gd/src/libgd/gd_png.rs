@@ -24,9 +24,8 @@ use super::ffi_png::{
     PNG_COLOR_TYPE_GRAY, PNG_COLOR_TYPE_GRAY_ALPHA, PNG_COLOR_TYPE_PALETTE, PNG_COLOR_TYPE_RGB,
     PNG_COLOR_TYPE_RGB_ALPHA, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_AVG, PNG_FILTER_NONE,
     PNG_FILTER_PAETH, PNG_FILTER_SUB, PNG_FILTER_TYPE_BASE, PNG_FILTER_TYPE_DEFAULT, PNG_FILTER_UP,
-    PNG_INFO_PHYS, PNG_INFO_TRNS, PNG_INTERLACE_ADAM7, PNG_INTERLACE_NONE,
-    PNG_LIBPNG_VER_STRING, PNG_RESOLUTION_METER, Z_DEFAULT_STRATEGY, Z_FILTERED, Z_FIXED,
-    Z_HUFFMAN_ONLY, Z_RLE,
+    PNG_INFO_PHYS, PNG_INFO_TRNS, PNG_INTERLACE_ADAM7, PNG_INTERLACE_NONE, PNG_LIBPNG_VER_STRING,
+    PNG_RESOLUTION_METER, Z_DEFAULT_STRATEGY, Z_FILTERED, Z_FIXED, Z_HUFFMAN_ONLY, Z_RLE,
 };
 use super::gd::{gd_error, gd_image_create, gd_image_create_true_color};
 use super::gd_h::{
@@ -42,6 +41,7 @@ use super::gd_io::gd_get_buf;
 use super::gd_io_dp::{gd_dp_extract_data, gd_new_dynamic_ctx};
 use super::gd_io_h::GdIoCtx;
 use super::gd_security::overflow2;
+use super::gdhelpers::gd_malloc_filled;
 
 /// gdhelpers.h `DPM2DPI`: `(unsigned int)((dpm) * 0.0254 + 0.5)`.
 fn dpm2dpi(dpm: u32) -> u32 {
@@ -105,18 +105,28 @@ pub(crate) fn gd_image_create_from_png_ctx(infile: &mut dyn GdIoCtx) -> Option<B
     };
 
     // setjmp region 1.
-    let header = (|| -> Result<PngIhdr, PngError> {
-        png.set_sig_bytes(8)?; // we already read the 8 signature bytes
-        png.set_read_fn(infile)?;
+    // (`infile` is handed over outside the closure, which could only
+    // reborrow it for less than the read struct's lifetime.)
+    let mut header = png.set_sig_bytes(8); // we already read the 8 signature bytes
+    if header.is_ok() {
+        header = png.set_read_fn(infile);
+    }
+    let header = header.and_then(|()| -> Result<PngIhdr, PngError> {
         png.set_user_limits(0x7fff_ffff, 0x7fff_ffff)?;
         png.read_info()?; // read all PNG info up to image data
         png.get_ihdr()
-    })();
+    });
     let Ok(ihdr) = header else {
         gd_error("gd-png error: setjmp returns error condition 1\n");
         return None;
     };
-    let PngIhdr { width, height, bit_depth, color_type, interlace_type } = ihdr;
+    let PngIhdr {
+        width,
+        height,
+        bit_depth,
+        color_type,
+        interlace_type: _,
+    } = ihdr;
 
     let im = if color_type == PNG_COLOR_TYPE_RGB
         || color_type == PNG_COLOR_TYPE_RGB_ALPHA
@@ -210,8 +220,18 @@ struct Decoded {
 
 /// The part of gdImageCreateFromPngCtx between the second `setjmp` and
 /// `png_destroy_read_struct`: palette, transparency, transforms, `png_read_image`.
-fn read_image_data(png: &mut PngRead<'_>, im: &mut GdImage, ihdr: &PngIhdr) -> Result<Decoded, Fail> {
-    let PngIhdr { width: _, height, bit_depth, color_type, interlace_type } = *ihdr;
+fn read_image_data(
+    png: &mut PngRead<'_>,
+    im: &mut GdImage,
+    ihdr: &PngIhdr,
+) -> Result<Decoded, Fail> {
+    let PngIhdr {
+        width: _,
+        height,
+        bit_depth,
+        color_type,
+        interlace_type,
+    } = *ihdr;
     let mut transparent: i32 = -1;
     let mut palette: Vec<PngColor> = Vec::new();
     let mut num_palette: i32 = 0;
@@ -252,13 +272,21 @@ fn read_image_data(png: &mut PngRead<'_>, im: &mut GdImage, ihdr: &PngIhdr) -> R
                 for (i, entry) in palette.iter_mut().enumerate() {
                     let j = (255 * i as i32) / (num_palette - 1);
                     let shade = j as u8;
-                    *entry = PngColor { red: shade, green: shade, blue: shade };
+                    *entry = PngColor {
+                        red: shade,
+                        green: shade,
+                        blue: shade,
+                    };
                 }
             } else {
                 num_palette = 256;
                 for (i, entry) in palette.iter_mut().enumerate() {
                     let shade = i as u8;
-                    *entry = PngColor { red: shade, green: shade, blue: shade };
+                    *entry = PngColor {
+                        red: shade,
+                        green: shade,
+                        blue: shade,
+                    };
                 }
             }
             if png.get_valid(PNG_INFO_TRNS).map_err(condition_2)? != 0 {
@@ -279,7 +307,11 @@ fn read_image_data(png: &mut PngRead<'_>, im: &mut GdImage, ihdr: &PngIhdr) -> R
                 let c: PngColor16 = png.get_trns_color().map_err(condition_2)?;
                 transparent = if bit_depth == 16 {
                     // png_set_strip_16() not yet in effect
-                    gd_true_color(i32::from(c.red >> 8), i32::from(c.green >> 8), i32::from(c.blue >> 8))
+                    gd_true_color(
+                        i32::from(c.red >> 8),
+                        i32::from(c.green >> 8),
+                        i32::from(c.blue >> 8),
+                    )
                 } else {
                     gd_true_color(i32::from(c.red), i32::from(c.green), i32::from(c.blue))
                 };
@@ -301,7 +333,10 @@ fn read_image_data(png: &mut PngRead<'_>, im: &mut GdImage, ihdr: &PngIhdr) -> R
     if overflow2(rowbytes as i32, height as i32) {
         return Err(Fail);
     }
-    let mut image_data = vec![0u8; rowbytes as usize * height as usize];
+    let Some(mut image_data) = gd_malloc_filled(rowbytes as usize * height as usize, 0u8) else {
+        gd_error("gd-png error: cannot allocate image data\n");
+        return Err(Fail);
+    };
     if overflow2(height as i32, std::mem::size_of::<*mut u8>() as i32) {
         return Err(Fail);
     }
@@ -335,7 +370,10 @@ fn read_image_data(png: &mut PngRead<'_>, im: &mut GdImage, ihdr: &PngIhdr) -> R
     im.transparent = transparent;
     im.interlace = i32::from(interlace_type == PNG_INTERLACE_ADAM7);
 
-    Ok(Decoded { image_data, rowbytes: rowbytes as usize })
+    Ok(Decoded {
+        image_data,
+        rowbytes: rowbytes as usize,
+    })
 }
 
 /// gdPngWriteOptionsInit: the defaults (level -1, automatic filters, default strategy, no
@@ -550,7 +588,11 @@ fn write_png<'a>(
     let (colors, bit_depth) = if im.true_color == 0 {
         // count actual number of colors used (colorsTotal == high-water mark)
         let mut colors = 0;
-        for (slot, &is_open) in mapping.iter_mut().zip(open).take(im.colors_total.max(0) as usize) {
+        for (slot, &is_open) in mapping
+            .iter_mut()
+            .zip(open)
+            .take(im.colors_total.max(0) as usize)
+        {
             if is_open == 0 {
                 *slot = colors;
                 colors += 1;
@@ -576,11 +618,18 @@ fn write_png<'a>(
     } else {
         (im.colors_total, 0)
     };
-    let interlace_type = if im.interlace != 0 { PNG_INTERLACE_ADAM7 } else { PNG_INTERLACE_NONE };
+    let interlace_type = if im.interlace != 0 {
+        PNG_INTERLACE_ADAM7
+    } else {
+        PNG_INTERLACE_NONE
+    };
 
     if im.true_color != 0 {
-        let color_type =
-            if im.save_alpha_flag != 0 { PNG_COLOR_TYPE_RGB_ALPHA } else { PNG_COLOR_TYPE_RGB };
+        let color_type = if im.save_alpha_flag != 0 {
+            PNG_COLOR_TYPE_RGB_ALPHA
+        } else {
+            PNG_COLOR_TYPE_RGB
+        };
         png.set_ihdr(
             width as u32,
             height as u32,
@@ -652,13 +701,19 @@ fn write_png<'a>(
                     continue;
                 }
                 let m = mapping[i] as usize;
-                palette[m] =
-                    PngColor { red: im.red[i] as u8, green: im.green[i] as u8, blue: im.blue[i] as u8 };
+                palette[m] = PngColor {
+                    red: im.red[i] as u8,
+                    green: im.green[i] as u8,
+                    blue: im.blue[i] as u8,
+                };
             }
         } else {
             for (i, entry) in palette.iter_mut().enumerate().take(colors as usize) {
-                *entry =
-                    PngColor { red: im.red[i] as u8, green: im.green[i] as u8, blue: im.blue[i] as u8 };
+                *entry = PngColor {
+                    red: im.red[i] as u8,
+                    green: im.green[i] as u8,
+                    blue: im.blue[i] as u8,
+                };
             }
         }
         png.set_plte(&palette[..colors as usize])?;
@@ -705,7 +760,12 @@ fn write_png<'a>(
         }
         let row_pointers: Vec<Vec<u8>> = im.pixels[..height as usize]
             .iter()
-            .map(|row| row[..width as usize].iter().map(|&p| mapping[usize::from(p)] as u8).collect())
+            .map(|row| {
+                row[..width as usize]
+                    .iter()
+                    .map(|&p| mapping[usize::from(p)] as u8)
+                    .collect()
+            })
             .collect();
 
         png.write_image(&row_pointers)?;
@@ -720,8 +780,10 @@ fn write_png<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::gd::{
+        gd_image_color_allocate, gd_image_color_allocate_alpha, gd_image_set_pixel,
+    };
     use super::*;
-    use super::super::gd::{gd_image_color_allocate, gd_image_color_allocate_alpha, gd_image_set_pixel};
 
     #[test]
     fn resolution_conversions_round_like_c() {
@@ -745,9 +807,15 @@ mod tests {
     fn filter_and_strategy_mapping() {
         assert_eq!(png_filters_from_gd(GD_PNG_FILTER_NONE), PNG_FILTER_NONE);
         assert_eq!(png_filters_from_gd(GD_PNG_FILTER_ALL), 0xf8);
-        assert_eq!(png_filters_from_gd(GD_PNG_FILTER_SUB | GD_PNG_FILTER_PAETH), 0x90);
+        assert_eq!(
+            png_filters_from_gd(GD_PNG_FILTER_SUB | GD_PNG_FILTER_PAETH),
+            0x90
+        );
         assert_eq!(zlib_strategy(GD_PNG_COMPRESSION_STRATEGY_RLE), Z_RLE);
-        assert_eq!(zlib_strategy(GD_PNG_COMPRESSION_STRATEGY_DEFAULT), Z_DEFAULT_STRATEGY);
+        assert_eq!(
+            zlib_strategy(GD_PNG_COMPRESSION_STRATEGY_DEFAULT),
+            Z_DEFAULT_STRATEGY
+        );
     }
 
     #[test]
@@ -791,9 +859,15 @@ mod tests {
         assert_eq!((back.sx, back.sy), (3, 2));
         let pa = back.pixels[0][0] as usize;
         let pb = back.pixels[1][2] as usize;
-        assert_eq!((back.red[pa], back.green[pa], back.blue[pa], back.alpha[pa]), (1, 2, 3, 0));
+        assert_eq!(
+            (back.red[pa], back.green[pa], back.blue[pa], back.alpha[pa]),
+            (1, 2, 3, 0)
+        );
         // 64 -> 8-bit 126 -> back to 127 - 63 = 64.
-        assert_eq!((back.red[pb], back.green[pb], back.blue[pb], back.alpha[pb]), (200, 100, 50, 64));
+        assert_eq!(
+            (back.red[pb], back.green[pb], back.blue[pb], back.alpha[pb]),
+            (200, 100, 50, 64)
+        );
         let _ = a;
     }
 
