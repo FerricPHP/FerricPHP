@@ -40,6 +40,7 @@ pub mod normalizer;
 pub mod numberformatter;
 pub mod numfmt;
 pub mod rangeformatter;
+pub mod rbbi;
 pub mod reldateformatter;
 pub mod resourcebundle;
 pub mod spoofchecker;

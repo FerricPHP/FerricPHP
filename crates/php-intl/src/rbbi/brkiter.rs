@@ -1,0 +1,480 @@
+// Derived from ICU 74.2 icu4c/source/common/brkiter.cpp (makeInstance,
+// buildInstance) and rbbi.cpp and rbbi_cache.cpp (first, last, next,
+// previous, following, preceding, isBoundary, getRuleStatus).
+//   © 2016 and later: Unicode, Inc. and others.
+//   Copyright (C) 1997-2015, International Business Machines Corporation and
+//   others. All Rights Reserved.
+//   Copyright (C) 1999-2016 International Business Machines Corporation and
+//   others. All Rights Reserved.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: Unicode-3.0
+//! `ubrk_open()` for the character, word, line, sentence and title
+//! kinds, on ICU 74.2's own compiled rules ([`super::Rules`]).
+//!
+//! The boundaries of the whole text are found when it is set, by forward
+//! iteration from its start as ICU's `BreakCache` fills itself, and ICU's
+//! navigation (`following`, `preceding`, `isBoundary`, `next` and
+//! `previous` with `DONE`) runs over that list.  Which rules a locale
+//! selects, and the valid and actual locales, come from ICU 74.2's
+//! `brkitr` bundles.
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use super::{Rules, Text};
+use crate::icu4x::locale_fallback;
+
+/// `UBRK_DONE`.
+pub const DONE: i32 = -1;
+
+/// ICU 74.2's `brkitr` bundles: each one's `boundaries` entries, with the
+/// rule file each names.
+static BUNDLES: &[(&str, &[(&str, &str)])] = &[
+    ("el", &[("sentence", "sent_el")]),
+    ("en_US_POSIX", &[("word", "word_POSIX")]),
+    ("fi", &[("word", "word_fi_sv")]),
+    ("ja", CJ_PHRASE),
+    ("ko", CJ_PHRASE),
+    (
+        "root",
+        &[
+            ("grapheme", "char"),
+            ("line", "line"),
+            ("line_loose", "line_loose"),
+            ("line_normal", "line_normal"),
+            ("line_strict", "line"),
+            ("sentence", "sent"),
+            ("title", "title"),
+            ("word", "word"),
+        ],
+    ),
+    ("sv", &[("word", "word_fi_sv")]),
+    ("zh", CJ),
+    ("zh_Hant", CJ),
+];
+
+/// The other bundles: they exist (so they are the valid locale) but add
+/// no `boundaries` entries.
+static EMPTY_BUNDLES: &[&str] = &["de", "en", "en_US", "es", "fr", "it", "pt", "ru"];
+
+const CJ: &[(&str, &str)] = &[
+    ("line", "line_cj"),
+    ("line_loose", "line_loose_cj"),
+    ("line_normal", "line_normal_cj"),
+    ("line_strict", "line_cj"),
+];
+
+const CJ_PHRASE: &[(&str, &str)] = &[
+    ("line", "line_normal"),
+    ("line_loose", "line_loose_cj"),
+    ("line_loose_phrase", "line_loose_phrase_cj"),
+    ("line_normal", "line_normal_cj"),
+    ("line_normal_phrase", "line_normal_phrase_cj"),
+    ("line_phrase", "line_phrase_cj"),
+    ("line_strict", "line_cj"),
+    ("line_strict_phrase", "line_phrase_cj"),
+];
+
+fn entries(bundle: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    BUNDLES
+        .iter()
+        .find(|(b, _)| *b == bundle)
+        .map(|(_, e)| *e)
+        .or_else(|| EMPTY_BUNDLES.contains(&bundle).then_some(&[][..]))
+}
+
+/// A locale ID split as ICU's `Locale` holds it: the base name and the
+/// keywords (lower-cased keys).
+fn split_keywords(id: &str) -> (String, Vec<(String, String)>) {
+    let (base, kw) = id.split_once('@').unwrap_or((id, ""));
+    let mut base = base.replace('-', "_");
+    // Case of each subtag, as uloc_getName() leaves it.
+    let mut out = Vec::new();
+    for (i, s) in base.split('_').enumerate() {
+        out.push(match (i, s.len()) {
+            (0, _) => s.to_ascii_lowercase(),
+            (1, 4) => {
+                let mut t = s.to_ascii_lowercase();
+                t[..1].make_ascii_uppercase();
+                t
+            }
+            _ => s.to_ascii_uppercase(),
+        });
+    }
+    base = out.join("_");
+    while base.ends_with('_') {
+        base.pop();
+    }
+    let keywords = kw
+        .split(';')
+        .filter_map(|item| {
+            let (k, v) = item.split_once('=')?;
+            Some((k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        })
+        .collect();
+    (base, keywords)
+}
+
+/// What `BreakIterator::makeInstance()` resolves a kind and locale to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    /// The rule file, or `None` for a filtered sentence instance
+    /// (`@ss=standard`: ICU's `FilteredBreakIteratorBuilder`, not ported).
+    file: Option<&'static str>,
+    valid: String,
+    actual: String,
+}
+
+impl Resolved {
+    /// Whether the instance runs here (`false`: `@ss=standard`).
+    #[must_use]
+    pub fn supported(&self) -> bool {
+        self.file.is_some()
+    }
+}
+
+/// The `brkitr` type `makeInstance()` looks up for a kind, or `None` for
+/// a kind it rejects.
+fn type_name(kind: i32, language: &str, keywords: &[(String, String)]) -> Option<String> {
+    let kw = |k: &str| {
+        keywords
+            .iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.as_str())
+    };
+    Some(match kind {
+        0 => "grapheme".to_owned(),
+        1 => "word".to_owned(),
+        2 => {
+            let mut t = "line".to_owned();
+            if let Some(v @ ("strict" | "normal" | "loose")) = kw("lb") {
+                t.push('_');
+                t.push_str(v);
+            }
+            if (language == "ja" || language == "ko") && kw("lw") == Some("phrase") {
+                t.push_str("_phrase");
+            }
+            t
+        }
+        3 => "sentence".to_owned(),
+        4 => "title".to_owned(),
+        _ => return None,
+    })
+}
+
+/// Resolve `ubrk_open(kind, locale)`.  Locales print as ICU's do, root
+/// as the empty string.
+#[must_use]
+pub fn resolve(kind: i32, locale: &str) -> Option<Resolved> {
+    let (base, keywords) = split_keywords(locale);
+    let language = base.split('_').next().unwrap_or("");
+    let ty = type_name(kind, language, &keywords)?;
+    let valid = locale_fallback::first_existing(&base, |n| entries(n).is_some());
+    // The bundle chain from the valid locale: truncation, then root.
+    let mut chain = Vec::new();
+    if let Some(v) = &valid {
+        let mut cur = v.clone();
+        loop {
+            if entries(&cur).is_some() {
+                chain.push(cur.clone());
+            }
+            match cur.rfind('_') {
+                Some(i) => cur.truncate(i),
+                None => break,
+            }
+        }
+    }
+    chain.push("root".to_owned());
+    let (actual, file) = chain.iter().find_map(|b| {
+        entries(b)?
+            .iter()
+            .find(|(t, _)| *t == ty)
+            .map(|(_, f)| (b.clone(), *f))
+    })?;
+    let filtered = kind == 3 && keywords.iter().any(|(k, v)| k == "ss" && v == "standard");
+    let root_empty = |s: String| if s == "root" { String::new() } else { s };
+    Some(Resolved {
+        file: (!filtered).then_some(file),
+        valid: root_empty(valid.unwrap_or_default()),
+        actual: root_empty(actual),
+    })
+}
+
+/// A break iterator over UTF-8 text, with ICU's navigation.
+#[derive(Debug, Clone)]
+pub struct BreakIterator {
+    rules: Rules,
+    valid: String,
+    actual: String,
+    text: Text,
+    bounds: Vec<i32>,
+    /// Rule status index of each boundary.
+    statuses: Vec<usize>,
+    /// Index of the current boundary in `bounds`.
+    idx: usize,
+}
+
+fn to_i32(b: usize) -> i32 {
+    i32::try_from(b).unwrap_or(i32::MAX)
+}
+
+impl BreakIterator {
+    /// Open a resolved instance (`None` for `@ss=standard`).
+    #[must_use]
+    pub fn open(r: &Resolved) -> Option<Self> {
+        let rules = Rules::builtin(r.file?)?;
+        Some(Self::with_rules(rules, r.valid.clone(), r.actual.clone()))
+    }
+
+    /// `ubrk_openBinaryRules()`.
+    ///
+    /// # Errors
+    /// ICU's error for compiled rules it refuses.
+    pub fn from_binary(rules: &[u8]) -> Result<Self, crate::error::UErrorCode> {
+        let rules = Rules::from_binary(Cow::Owned(rules.to_vec()))?;
+        Ok(Self::with_rules(rules, String::new(), String::new()))
+    }
+
+    fn with_rules(rules: Rules, valid: String, actual: String) -> Self {
+        Self {
+            rules,
+            valid,
+            actual,
+            text: Text::default(),
+            bounds: vec![0],
+            statuses: vec![0],
+            idx: 0,
+        }
+    }
+
+    /// The compiled rules (`getBinaryRules()`).
+    #[must_use]
+    pub fn binary_rules(&self) -> &[u8] {
+        self.rules.binary()
+    }
+
+    /// `ubrk_setUText()`: find the boundaries and go to the start.
+    /// `false` (and the text not set) if the text needs a dictionary
+    /// break engine.
+    pub fn set_text(&mut self, text: &Arc<[u8]>) -> bool {
+        let t = Text::new(text);
+        let Some((b, s)) = t.boundaries(&self.rules) else {
+            return false;
+        };
+        self.text = t;
+        self.bounds = b.into_iter().map(to_i32).collect();
+        self.statuses = s;
+        self.idx = 0;
+        true
+    }
+
+    fn at(&mut self, idx: usize) -> i32 {
+        self.idx = idx;
+        self.bounds[idx]
+    }
+
+    /// `ubrk_first()`.
+    pub fn first(&mut self) -> i32 {
+        self.at(0)
+    }
+
+    /// `ubrk_last()`.
+    pub fn last(&mut self) -> i32 {
+        self.at(self.bounds.len() - 1)
+    }
+
+    /// `ubrk_next()`: `DONE` at the end, where the position stays.
+    pub fn next_boundary(&mut self) -> i32 {
+        if self.idx + 1 < self.bounds.len() {
+            self.at(self.idx + 1)
+        } else {
+            DONE
+        }
+    }
+
+    /// `ubrk_previous()`: `DONE` at the start.
+    pub fn previous(&mut self) -> i32 {
+        if self.idx > 0 {
+            self.at(self.idx - 1)
+        } else {
+            DONE
+        }
+    }
+
+    /// `ubrk_current()`.
+    #[must_use]
+    pub fn current(&self) -> i32 {
+        self.bounds[self.idx]
+    }
+
+    fn adjust(&self, offset: i32) -> i32 {
+        let o = usize::try_from(offset.max(0)).unwrap_or(0);
+        to_i32(self.text.cp_start(o))
+    }
+
+    /// `ubrk_following()`: the first boundary after the offset.
+    pub fn following(&mut self, offset: i32) -> i32 {
+        if offset < 0 {
+            return self.first();
+        }
+        let o = self.adjust(offset);
+        let i = self.bounds.partition_point(|&b| b <= o);
+        if i < self.bounds.len() {
+            self.at(i)
+        } else {
+            self.at(self.bounds.len() - 1);
+            DONE
+        }
+    }
+
+    /// `ubrk_preceding()`: the last boundary before the offset.
+    pub fn preceding(&mut self, offset: i32) -> i32 {
+        if usize::try_from(offset).is_ok_and(|o| o > self.text.len()) {
+            return self.last();
+        }
+        let o = self.adjust(offset);
+        let i = self.bounds.partition_point(|&b| b < o);
+        if i == 0 {
+            self.at(0);
+            DONE
+        } else {
+            self.at(i - 1)
+        }
+    }
+
+    /// `ubrk_isBoundary()`: whether the offset is a boundary; if not, the
+    /// iterator moves to the following one.
+    pub fn is_boundary(&mut self, offset: i32) -> bool {
+        if offset < 0 {
+            self.first();
+            return false;
+        }
+        let o = self.adjust(offset);
+        let i = self.bounds.partition_point(|&b| b <= o).saturating_sub(1);
+        self.at(i);
+        let result = self.bounds[i] == offset;
+        if !result {
+            self.next_boundary();
+        }
+        result
+    }
+
+    /// `ubrk_getRuleStatus()`.
+    #[must_use]
+    pub fn rule_status(&self) -> i32 {
+        self.rules.status(self.statuses[self.idx])
+    }
+
+    /// `ubrk_getRuleStatusVec()`.
+    #[must_use]
+    pub fn rule_status_vec(&self) -> Vec<i32> {
+        self.rules.status_vec(self.statuses[self.idx])
+    }
+
+    /// `ubrk_getLocaleByType()`: 0 actual, 1 valid.
+    #[must_use]
+    pub fn locale_by_type(&self, ty: i32) -> &str {
+        if ty == 0 {
+            &self.actual
+        } else {
+            &self.valid
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(kind: i32, loc: &str, text: &str) -> BreakIterator {
+        let mut b = BreakIterator::open(&resolve(kind, loc).unwrap()).unwrap();
+        assert!(b.set_text(&Arc::from(text.as_bytes())));
+        b
+    }
+
+    fn all(b: &mut BreakIterator) -> Vec<(i32, i32)> {
+        let mut v = vec![(b.first(), b.rule_status())];
+        loop {
+            let p = b.next_boundary();
+            if p == DONE {
+                return v;
+            }
+            v.push((p, b.rule_status()));
+        }
+    }
+
+    /// Locales as `/usr/bin/php8.5` (ICU 74.2) reports them.
+    #[test]
+    fn locales_match_icu74() {
+        let loc = |k, l: &str| {
+            let r = resolve(k, l).unwrap();
+            format!("{} / {}", r.actual, r.valid)
+        };
+        assert_eq!(loc(1, "pt"), " / pt");
+        assert_eq!(loc(1, "en_US_POSIX"), "en_US_POSIX / en_US_POSIX");
+        assert_eq!(loc(1, "xx"), " / ");
+        assert_eq!(loc(1, "de_DE"), " / de");
+        assert_eq!(loc(1, "ja_JP"), " / ja");
+        assert_eq!(loc(1, "zh_TW"), " / zh_Hant");
+        assert_eq!(loc(1, "fi"), "fi / fi");
+        assert_eq!(loc(1, "sr_Latn"), " / ");
+        assert_eq!(loc(1, "fr_CA"), " / fr");
+        assert_eq!(loc(2, "ja"), "ja / ja");
+        assert_eq!(loc(2, "zh_Hant_TW"), "zh_Hant / zh_Hant");
+        assert_eq!(loc(2, "en_US_POSIX"), " / en_US_POSIX");
+        assert_eq!(loc(2, "en@lb=loose"), " / en");
+        assert_eq!(loc(2, "ja@lb=strict"), "ja / ja");
+        assert_eq!(loc(3, "el"), "el / el");
+        assert_eq!(loc(3, "pt"), " / pt");
+        assert_eq!(loc(0, "zh_TW"), " / zh_Hant");
+        assert_eq!(loc(4, "en"), " / en");
+        assert!(!resolve(3, "en_US@ss=standard").unwrap().supported());
+    }
+
+    /// Boundaries, statuses and navigation as `/usr/bin/php8.5` gives them.
+    #[test]
+    fn navigation_matches_icu74() {
+        let mut word = open(1, "en", "Hello, world 42 \u{e9}t\u{e9}!");
+        assert_eq!(
+            all(&mut word),
+            [
+                (0, 0),
+                (5, 200),
+                (6, 0),
+                (7, 0),
+                (12, 200),
+                (13, 0),
+                (15, 100),
+                (16, 0),
+                (21, 200),
+                (22, 0)
+            ]
+        );
+        assert_eq!(word.following(3), 5);
+        assert_eq!(word.preceding(5), 0);
+        assert_eq!(word.preceding(0), DONE);
+        assert_eq!(word.current(), 0);
+        assert!(!word.is_boundary(3));
+        assert_eq!(word.current(), 5);
+        assert!(word.is_boundary(6));
+        assert_eq!(word.following(22), DONE);
+        assert_eq!(word.current(), 22);
+        assert_eq!(word.last(), 22);
+        assert_eq!(word.next_boundary(), DONE);
+        assert_eq!(word.preceding(100), 22);
+        // mid-character offsets move to the character's start
+        assert_eq!(word.following(17), 21);
+        assert!(!word.is_boundary(17));
+        assert_eq!(word.current(), 21);
+        let mut line = open(2, "en", "ab cd\nef");
+        assert_eq!(all(&mut line), [(0, 0), (3, 0), (6, 100), (8, 0)]);
+        let mut sent = open(3, "en", "One. Two?\nThree");
+        assert_eq!(all(&mut sent), [(0, 0), (5, 0), (10, 0), (15, 100)]);
+        let mut chr = open(0, "en", "ae\u{301}");
+        assert_eq!(all(&mut chr), [(0, 0), (1, 0), (4, 0)]);
+        let mut title = open(4, "en", "hello wORLD");
+        assert_eq!(all(&mut title), [(0, 0), (6, 0), (11, 0)]);
+        let mut dict = BreakIterator::open(&resolve(1, "en").unwrap()).unwrap();
+        assert!(!dict.set_text(&Arc::from("日本語".as_bytes())));
+    }
+}

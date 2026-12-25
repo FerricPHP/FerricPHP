@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::common;
 use crate::error::{Error, Result, StatusExt, UErrorCode};
-use crate::icu4x::segmenter;
+use crate::rbbi::brkiter;
 use crate::sys::ubrk::{self, BreakIterator as Ubrk};
 use crate::sys::utext::Utf8Text;
 use crate::ustr;
@@ -59,14 +59,30 @@ impl CodePoint {
     }
 }
 
-/// A character, word, line or sentence instance on ICU4X
-/// ([`segmenter`]).  ICU4C is opened only for `getRules()` and
-/// `getBinaryRules()`, whose output is ICU's compiled rules.
+/// Where a [`Seg`]'s rules came from, so that ICU4C can open the same
+/// rules for text that needs a dictionary break engine.
+#[derive(Debug, Clone)]
+enum Source {
+    Locale(Kind, String),
+    Binary(Arc<[u8]>),
+}
+
+/// An instance on ICU's compiled rules, run by the Rust RBBI engine
+/// ([`brkiter`]).
 #[derive(Debug, Clone)]
 struct Seg {
-    bi: segmenter::BreakIterator,
-    kind: Kind,
-    locale: String,
+    bi: brkiter::BreakIterator,
+    source: Source,
+}
+
+impl Seg {
+    /// ICU4C on the same rules, for text the Rust engine does not break.
+    fn icu(&self) -> std::result::Result<Ubrk, UErrorCode> {
+        match &self.source {
+            Source::Locale(kind, l) => Ubrk::open(*kind as i32, l).map(|(b, _)| b),
+            Source::Binary(b) => Ubrk::open_binary_rules(b.clone()),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -96,16 +112,15 @@ impl IntlBreakIterator {
     /// php leaves it in the global error code.
     pub fn create(kind: Kind, locale: Option<&str>) -> Result<(Self, UErrorCode)> {
         let l = locale.map_or_else(common::default_locale, str::to_owned);
-        if let Some(bi) = segmenter::resolve(kind as i32, &l)
+        if let Some(bi) = brkiter::resolve(kind as i32, &l)
             .as_ref()
-            .and_then(segmenter::BreakIterator::open)
+            .and_then(brkiter::BreakIterator::open)
         {
             return Ok((
                 Self {
                     inner: Inner::Seg(Box::new(Seg {
                         bi,
-                        kind,
-                        locale: l,
+                        source: Source::Locale(kind, l),
                     })),
                     text: None,
                 },
@@ -132,32 +147,51 @@ impl IntlBreakIterator {
         }
     }
 
-    /// `new IntlRuleBasedBreakIterator($rules, $compiled)`.
+    /// `new IntlRuleBasedBreakIterator($rules, $compiled)`.  Rule source
+    /// is compiled by ICU4C; the compiled rules run on the Rust engine.
     pub fn from_rules(rules: &[u8], compiled: bool) -> Result<Self> {
-        let bi = if compiled {
-            Ubrk::open_binary_rules(Arc::from(rules)).map_err(|c| {
+        if compiled {
+            let bi = brkiter::BreakIterator::from_binary(rules).map_err(|c| {
                 Error::IntlExceptionWithCode(
                     c,
                     "IntlRuleBasedBreakIterator::__construct(): unable to create instance from compiled rules".into(),
                 )
-            })?
-        } else {
-            let u = ustr::to_u16(rules).map_err(|c| {
-                Error::IntlExceptionWithCode(
-                    c,
-                    "IntlRuleBasedBreakIterator::__construct(): rules were not a valid UTF-8 string".into(),
-                )
             })?;
-            Ubrk::open_rules(&u).map_err(|(c, pe)| {
-                Error::IntlExceptionWithCode(
-                    c,
-                    format!(
-                        "IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules ({})",
-                        crate::error::parse_error_to_string(&pe)
-                    ),
-                )
-            })?
-        };
+            return Ok(Self {
+                inner: Inner::Seg(Box::new(Seg {
+                    bi,
+                    source: Source::Binary(Arc::from(rules)),
+                })),
+                text: None,
+            });
+        }
+        let u = ustr::to_u16(rules).map_err(|c| {
+            Error::IntlExceptionWithCode(
+                c,
+                "IntlRuleBasedBreakIterator::__construct(): rules were not a valid UTF-8 string"
+                    .into(),
+            )
+        })?;
+        let mut bi = Ubrk::open_rules(&u).map_err(|(c, pe)| {
+            Error::IntlExceptionWithCode(
+                c,
+                format!(
+                    "IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules ({})",
+                    crate::error::parse_error_to_string(&pe)
+                ),
+            )
+        })?;
+        if let Some(bin) = bi.binary_rules().ok().map(Arc::<[u8]>::from) {
+            if let Ok(rb) = brkiter::BreakIterator::from_binary(&bin) {
+                return Ok(Self {
+                    inner: Inner::Seg(Box::new(Seg {
+                        bi: rb,
+                        source: Source::Binary(bin),
+                    })),
+                    text: None,
+                });
+            }
+        }
         Ok(Self {
             inner: Inner::Icu(bi),
             text: None,
@@ -213,7 +247,25 @@ impl IntlBreakIterator {
                     },
                 )
             })?,
-            Inner::Seg(b) => b.bi.set_text(bytes.clone()),
+            Inner::Seg(b) => {
+                if !b.bi.set_text(&bytes) {
+                    // Dictionary text: ICU4C breaks it, on the same rules.
+                    let mut u = b
+                        .icu()
+                        .map_err(|c| Error::global(c, "error creating BreakIterator"))?;
+                    u.set_text(bytes.clone()).map_err(|(c, opening)| {
+                        Error::intl(
+                            c,
+                            if opening {
+                                "error opening UText"
+                            } else {
+                                "error calling BreakIterator::setText()"
+                            },
+                        )
+                    })?;
+                    self.inner = Inner::Icu(u);
+                }
+            }
             Inner::CodePoint(c) => {
                 *c = CodePoint::new(bytes.clone()).or_intl("error opening UText")?;
             }
@@ -476,11 +528,7 @@ impl IntlBreakIterator {
     pub fn binary_rules(&mut self) -> Result<Vec<u8>> {
         match &mut self.inner {
             Inner::Icu(b) => b.binary_rules().or_intl("the rules are too large"),
-            Inner::Seg(b) => Ubrk::open(b.kind as i32, &b.locale)
-                .map_err(|c| Error::global(c, "error creating BreakIterator"))?
-                .0
-                .binary_rules()
-                .or_intl("the rules are too large"),
+            Inner::Seg(b) => Ok(b.bi.binary_rules().to_vec()),
             Inner::CodePoint(_) => Ok(Vec::new()),
         }
     }
