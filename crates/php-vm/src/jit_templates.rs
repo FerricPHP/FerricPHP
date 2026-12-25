@@ -410,6 +410,76 @@ mod imp {
         a.finish()
     }
 
+    /// `ZEND_INIT_FCALL_BY_NAME` and `ZEND_INIT_NS_FCALL_BY_NAME` at a site
+    /// whose cache has the function, the frame (sized from the function, as
+    /// `zend_vm_calc_used_stack` does) fitting the stack's page: the frame
+    /// pushed; else `slow`.
+    fn init_by_name_code(a: &mut Asm, cache: u32, argc: u32, slow: usize) -> Option<()> {
+        use crate::zend_execute::OpArray;
+        const THIS: i32 = offset_of!(ExecuteData, this) as i32;
+        const EX_CALL: i32 = offset_of!(ExecuteData, call) as i32;
+        a.reset();
+        let (l_slow, l_internal, l_have, l_min) = (a.label(), a.label(), a.label(), a.label());
+        let slots = argc.checked_add(CALL_FRAME_SLOT as u32)?;
+        a.load64(RAX, R13, offset_of!(ExecuteData, run_time_cache) as i32);
+        a.load64(RAX, RAX, cache as i32);
+        a.raw(&[0x48, 0x85, 0xC0]); // test rax, rax
+        a.jcc(cc::E, l_slow);
+        a.cmp_mem8(RAX, 0, crate::zend_execute::ZEND_INTERNAL_FUNCTION);
+        a.jcc(cc::E, l_internal);
+        // `argc + T + last_var - min(num_args, argc)` slots after the header.
+        a.load32(RSI, RAX, offset_of!(OpArray, num_args) as i32);
+        a.raw(&[0x81, 0xFE]); // cmp esi, argc
+        a.raw(&argc.to_le_bytes());
+        a.jcc(cc::BE, l_min);
+        a.raw(&[0xBE]); // mov esi, argc
+        a.raw(&argc.to_le_bytes());
+        a.bind(l_min);
+        a.load32(RCX, RAX, offset_of!(OpArray, t) as i32);
+        a.mem(
+            false,
+            &[0x03],
+            RCX,
+            RAX,
+            offset_of!(OpArray, last_var) as i32,
+        ); // add ecx, [..]
+        a.raw(&[0x29, 0xF1]); // sub ecx, esi
+        a.raw(&[0x81, 0xC1]); // add ecx, slots
+        a.raw(&slots.to_le_bytes());
+        a.jmp(l_have);
+        a.bind(l_internal);
+        a.raw(&[0xB9]); // mov ecx, slots
+        a.raw(&slots.to_le_bytes());
+        a.bind(l_have);
+        a.shl(RCX, 4);
+        a.load64(RDI, R12, offset_of!(crate::vm::Vm, vm_stack) as i32);
+        a.load64(RDX, RDI, VmStack::TOP_OFFSET as i32);
+        a.load64(R8, RDI, VmStack::END_OFFSET as i32);
+        a.rr(true, 0x29, RDX, R8); // sub r8, rdx
+        a.raw(&[0x49, 0x39, 0xC8]); // cmp r8, rcx
+        a.jcc(cc::B, l_slow);
+        a.raw(&[0x48, 0x8D, 0x34, 0x0A]); // lea rsi, [rdx + rcx]
+        a.store64(RDI, VmStack::TOP_OFFSET as i32, RSI);
+        a.store64(RDX, offset_of!(ExecuteData, func) as i32, RAX);
+        a.zero_mem64(RDX, THIS);
+        a.zero_mem32(RDX, CALL_INFO);
+        a.mem(
+            false,
+            &[0xC7],
+            0,
+            RDX,
+            THIS + offset_of!(RawZval, num_args) as i32,
+        );
+        a.raw(&argc.to_le_bytes());
+        a.load64(RSI, R13, EX_CALL);
+        a.store64(RDX, offset_of!(ExecuteData, prev_execute_data) as i32, RSI);
+        a.store64(R13, EX_CALL, RDX);
+        a.next_op();
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
     /// `ZEND_INIT_FCALL` at a site whose cache has the function, the frame
     /// (`used` bytes) fitting the stack's page: the frame pushed; else `slow`.
     fn init_fcall_code(a: &mut Asm, used: u32, cache: u32, argc: u32, slow: usize) -> Option<()> {
@@ -639,7 +709,7 @@ mod imp {
         let l_slow = a.label();
         let (src, dst) = (op1 as i32, result as i32);
         a.load64(RDX, R13, offset_of!(ExecuteData, call) as i32);
-        if opcode == op::SEND_VAR_EX {
+        if opcode == op::SEND_VAR_EX || opcode == op::SEND_VAL_EX {
             a.load64(RAX, RDX, offset_of!(ExecuteData, func) as i32);
             a.mem(false, &[0x80], 7, RAX, 0); // cmp byte [rax], ZEND_USER_FUNCTION
             a.raw(&[crate::zend_execute::ZEND_USER_FUNCTION]);
@@ -663,7 +733,19 @@ mod imp {
                 a.store64(RDX, dst, RCX);
                 a.store32(RDX, dst + TI, RAX);
             }
-            (op::SEND_VAL, _) => {
+            (op::SEND_VAL_EX, IS_CONST) => {
+                // `ZVAL_COPY`.
+                let l_done = a.label();
+                a.load32(RAX, R14, src + TI);
+                a.load64(RCX, R14, src);
+                a.store64(RDX, dst, RCX);
+                a.store32(RDX, dst + TI, RAX);
+                a.raw(&[0xF6, 0xC4, IS_TYPE_REFCOUNTED]);
+                a.jcc(cc::E, l_done);
+                a.raw(&[0xFF, 0x01]); // inc dword [rcx]
+                a.bind(l_done);
+            }
+            (op::SEND_VAL | op::SEND_VAL_EX, _) => {
                 a.load64(RAX, R13, src + TI);
                 a.load64(RCX, R13, src);
                 a.store64(RDX, dst, RCX);
@@ -977,6 +1059,16 @@ mod imp {
                     _ => continue,
                 },
                 op::INIT_FCALL => (0, [o.op1, o.result, o.extended_value]),
+                op::INIT_FCALL_BY_NAME | op::INIT_NS_FCALL_BY_NAME => {
+                    (0, [0, o.result, o.extended_value])
+                }
+                op::SEND_VAL_EX if o.op2_type != IS_CONST && (1..=63).contains(&o.op2) => {
+                    match o.op1_type {
+                        IS_CONST => (IS_CONST, [o.op1, o.result, o.op2]),
+                        IS_TMP_VAR | IS_VAR => (IS_TMP_VAR, [o.op1, o.result, o.op2]),
+                        _ => continue,
+                    }
+                }
                 op::RETURN if last_var <= 16 => match o.op1_type {
                     IS_CONST => (IS_CONST, [o.op1, last_var, 0]),
                     IS_TMP_VAR | IS_VAR => (IS_TMP_VAR, [o.op1, last_var, 0]),
@@ -1040,6 +1132,9 @@ mod imp {
                 op::RECV => recv_code(&mut asm, v[0], v[1], o.handler),
                 op::RECV_INIT => recv_init_code(&mut asm, v[0], v[1], v[2], o.handler),
                 op::INIT_FCALL => init_fcall_code(&mut asm, v[0], v[1], v[2], o.handler),
+                op::INIT_FCALL_BY_NAME | op::INIT_NS_FCALL_BY_NAME => {
+                    init_by_name_code(&mut asm, v[1], v[2], o.handler)
+                }
                 op::RETURN => return_code(&mut asm, kind, v[0], tails.0, tails.1, o.handler),
                 op::INIT_METHOD_CALL => {
                     init_method_code(&mut asm, kind, v[0], v[1], v[2], o.handler)
