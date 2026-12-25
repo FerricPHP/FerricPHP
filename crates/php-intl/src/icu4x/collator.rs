@@ -16,25 +16,42 @@
 //! come from the tailoring (ICU4X's metadata bits, and `[normalization
 //! on]` from the rule strings).
 //!
-//! Differences from ICU4C that remain: ICU4X always brings its input to
-//! NFD, so with `UCOL_NORMALIZATION_MODE` off a string that is not in FCD
-//! form compares as its canonical equivalent would (ICU4C then works on
-//! the raw text); ICU4X's decompositions are Unicode 18's, which differ
+//! ICU4X always brings its input to NFD, while ICU4C with
+//! `UCOL_NORMALIZATION_MODE` off collates text that is not in FCD form in
+//! its raw order; a grapheme joiner between the code points NFD would
+//! swap keeps that order ([`raw_order`]).
+//!
+//! Differences from ICU4C that remain: with normalization off, a
+//! discontiguous contraction ICU4C completes past an out-of-order mark,
+//! and U+0344 and the Tibetan composite vowels, which ICU4C reads as one
+//! code point and ICU4X as two marks (`raw_order_matches_icu4c_random`
+//! lists the cases); with normalization on, ICU4C's backward FCD check
+//! reads a trail surrogate's tccc as 0, and where a failed discontiguous
+//! contraction backs up past a normalized segment it normalizes a
+//! supplementary combining mark apart from the marks after it
+//! (`fcd_segments_match_icu4c`); ICU4X's decompositions are Unicode 18's, which differ
 //! from ICU 74's (Unicode 15.1) only for code points 15.1 leaves
 //! unassigned; and ICU's unified cache, which makes some valid locales
 //! depend on which collators the process opened before, is not modelled:
 //! every result is the one a fresh process gets.
 //!
-//! One ICU4C quirk is reproduced: with numeric ordering on, its
-//! `doCompare()` skips an identical prefix and backs up only over the
-//! code units its unsafe-backward set and `isDigit()` name. That leaves
-//! out supplementary digits (it tests their lead surrogate) and, in a
-//! tailoring, the digits from U+0660 the tailoring does not map, so it
-//! can start comparing inside a number and order `9１２` before `9n` in
-//! Swedish. ICU4X's own prefix skip is exact; where ICU4C's would start
-//! inside a number, [`Collator::strcoll`] compares from where ICU4C does
-//! ([`super::coll_unsafe_data`], generated from ICU4C 74.2).
+//! One ICU4C quirk is reproduced: its `doCompare()` skips an identical
+//! prefix and backs up only over the code units its unsafe-backward set
+//! (and, with numeric ordering on, `isDigit()`) names, so where that set
+//! misses one it compares from a point the whole strings would not, and
+//! contradicts its own sort keys. The set is precomputed in ICU 56's
+//! `collunsafe.h`, without the combining marks of Unicode 9 to 15.1;
+//! `isDigit()` tests a supplementary digit's lead surrogate, and in a
+//! tailoring knows only the digits it maps; and a variable character's
+//! following ignorables (shifted) and a French secondary level are cut
+//! apart too. So Swedish with numeric ordering puts `9１２` before `9n`, and
+//! `·ﾞ` sorts after `·` in Thai. ICU4X's own prefix skip is exact;
+//! [`Collator::strcoll`] compares from where ICU4C does
+//! ([`super::coll_unsafe_data`], generated from ICU4C 74.2), except before
+//! a code point with a prefix condition, which ICU4C matches back into the
+//! prefix.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use icu_collator::options::{AlternateHandling, CaseLevel, CollatorOptions, Strength};
@@ -48,7 +65,7 @@ use icu_normalizer::provider::{NormalizerNfdDataV1, NormalizerNfdTablesV1};
 use icu_provider::prelude::*;
 
 use super::coll_bundles::{ALIASES, BUNDLES, PARENTS};
-use super::coll_unsafe_data::{ROOT, ROOT_DIGITS, TAILORINGS};
+use super::coll_unsafe_data::{ROOT, ROOT_DIGITS, ROOT_PREFIXED, ROOT_PREFIXES, TAILORINGS};
 use super::Coll74;
 use crate::error::UErrorCode;
 
@@ -440,14 +457,47 @@ pub struct Collator {
     unsafe_backward: UnsafeBackward,
 }
 
-/// What ICU4C's `CollationData::isUnsafeBackward(c, true)` reads for a
-/// collator's data, beyond root's set and the ASCII digits.
+/// What ICU4C's `CollationData::isUnsafeBackward()` reads for a
+/// collator's data beyond root's set, and its code points with a prefix
+/// condition.
 #[derive(Debug, Clone, Copy)]
 struct UnsafeBackward {
     /// Code units the tailoring's set adds to root's.
     extra: &'static [(u16, u16)],
     /// The digits from U+0660 the data tags as digits.
     digits: &'static [(u16, u16)],
+    /// The code points with a prefix condition.
+    prefixed: &'static [(u32, u32)],
+    /// The prefix conditions: each prefix and the code point.
+    prefixes: &'static [&'static [u16]],
+}
+
+/// Whether `x` falls in one of the sorted inclusive ranges `r`.
+fn in_ranges<T: Ord + Copy>(r: &[(T, T)], x: T) -> bool {
+    r.binary_search_by(|&(s, e)| {
+        if e < x {
+            Ordering::Less
+        } else if s > x {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }
+    })
+    .is_ok()
+}
+
+/// Root's unsafe-backward set as a bit per code unit.
+fn root_bits() -> &'static [u64; 1024] {
+    static BITS: std::sync::OnceLock<[u64; 1024]> = std::sync::OnceLock::new();
+    BITS.get_or_init(|| {
+        let mut b = [0u64; 1024];
+        for &(s, e) in ROOT {
+            for u in s..=e {
+                b[usize::from(u >> 6)] |= 1 << (u & 63);
+            }
+        }
+        b
+    })
 }
 
 impl UnsafeBackward {
@@ -456,7 +506,7 @@ impl UnsafeBackward {
             .data
             .map_or(("root", "standard"), |(b, t)| (b.name, t.name));
         TAILORINGS
-            .binary_search_by(|&(k, _, _)| {
+            .binary_search_by(|&(k, ..)| {
                 let (kb, kt) = k.split_once('/').unwrap_or((k, ""));
                 kb.cmp(b).then_with(|| kt.cmp(t))
             })
@@ -464,52 +514,46 @@ impl UnsafeBackward {
                 Self {
                     extra: &[],
                     digits: ROOT_DIGITS,
+                    prefixed: ROOT_PREFIXED,
+                    prefixes: ROOT_PREFIXES,
                 },
                 |i| Self {
                     extra: TAILORINGS[i].1,
                     digits: TAILORINGS[i].2,
+                    prefixed: TAILORINGS[i].3,
+                    prefixes: TAILORINGS[i].4,
                 },
             )
     }
 
-    /// `isUnsafeBackward(u, true)`.
-    fn contains(self, u: u16) -> bool {
-        let within = |r: &[(u16, u16)]| {
-            r.binary_search_by(|&(s, e)| {
-                if e < u {
-                    Ordering::Less
-                } else if s > u {
-                    Ordering::Greater
-                } else {
-                    Ordering::Equal
-                }
-            })
-            .is_ok()
-        };
-        (0x30..=0x39).contains(&u) || within(ROOT) || within(self.extra) || within(self.digits)
+    /// `isUnsafeBackward(u, numeric)`.
+    fn contains(self, u: u16, numeric: bool) -> bool {
+        root_bits()[usize::from(u >> 6)] >> (u & 63) & 1 != 0
+            || (!self.extra.is_empty() && in_ranges(self.extra, u))
+            || (numeric
+                && ((0x30..=0x39).contains(&u) || (u >= 0x660 && in_ranges(self.digits, u))))
     }
 }
 
-/// Whether `c` is a decimal digit (`[:Nd:]`, which the root data tags as
-/// digits).
-fn is_nd(c: u32) -> bool {
-    crate::uprops::char_type(c) == 9
-}
-
-/// Where ICU4C's `doCompare()` starts comparing `a` and `b` in numeric
-/// mode, when that is inside a number: after the identical prefix, backed
-/// up while the code unit at the cut is unsafe. 0 when it starts at a
-/// boundary ICU4X agrees with, as everywhere outside numbers.
-fn numeric_cut(u: UnsafeBackward, a: &[u16], b: &[u16]) -> usize {
+/// Where ICU4C's `doCompare()` starts comparing `a` and `b`: past their
+/// identical prefix, backed up while the code unit there is unsafe (0 when
+/// there is no such prefix). A code point there with a prefix condition
+/// has its mapping looked up back into the identical prefix; the start then
+/// moves back over the longest prefix that matches, which adds the same
+/// weights to both strings, except with French secondaries, which read
+/// them last: there the whole strings are compared.
+fn c_cut(set: UnsafeBackward, numeric: bool, french: bool, a: &[u16], b: &[u16]) -> usize {
     let eq = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     if eq == 0 || (eq == a.len() && eq == b.len()) {
         return 0;
     }
     let mut p = eq;
-    if a.get(eq).is_some_and(|&c| u.contains(c)) || b.get(eq).is_some_and(|&c| u.contains(c)) {
+    if a.get(eq).is_some_and(|&c| set.contains(c, numeric))
+        || b.get(eq).is_some_and(|&c| set.contains(c, numeric))
+    {
         loop {
             p -= 1;
-            if p == 0 || !u.contains(a[p]) {
+            if p == 0 || !set.contains(a[p], numeric) {
                 break;
             }
         }
@@ -517,22 +561,128 @@ fn numeric_cut(u: UnsafeBackward, a: &[u16], b: &[u16]) -> usize {
     if p == 0 {
         return 0;
     }
-    // The cut never splits a pair: trail surrogates are unsafe.
-    let before = char::decode_utf16(a[..p].iter().rev().take(2).rev().copied())
-        .filter_map(Result::ok)
-        .last()
-        .map(u32::from);
-    let after = |s: &[u16]| {
-        char::decode_utf16(s[p..].iter().copied())
-            .next()
-            .and_then(Result::ok)
-            .is_some_and(|c| is_nd(u32::from(c)))
+    // The longest prefix condition of the code point at p that the text
+    // before p (the same in both strings) ends with.
+    let context = |s: &[u16]| -> usize {
+        let Some(Ok(c)) = char::decode_utf16(s[p..].iter().copied()).next() else {
+            return 0;
+        };
+        if !in_ranges(set.prefixed, u32::from(c)) {
+            return 0;
+        }
+        let at = &s[p..p + c.len_utf16()];
+        set.prefixes
+            .iter()
+            .filter(|pc| pc.len() > at.len() && pc.ends_with(at))
+            .map(|pc| &pc[..pc.len() - at.len()])
+            .filter(|pre| a[..p].ends_with(pre))
+            .map(<[u16]>::len)
+            .max()
+            .unwrap_or(0)
     };
-    if before.is_some_and(is_nd) && (after(a) || after(b)) {
+    let back = context(a).max(context(b));
+    if back == 0 {
         p
-    } else {
+    } else if french {
         0
+    } else {
+        p - back
     }
+}
+
+/// The canonical combining class of the first (`lead`) or last code point
+/// of `c`'s canonical decomposition (ICU's lccc and tccc).
+fn lead_trail_ccc(c: u32, lead: bool) -> u8 {
+    match crate::norm::raw_decomposition(crate::norm::Form::Nfd, c) {
+        None => crate::norm::combining_class(c),
+        Some(d) => {
+            let mut cps = char::decode_utf16(d.iter().copied()).map(|r| r.map_or(0, u32::from));
+            let next = if lead { cps.next() } else { cps.last() };
+            next.map_or(0, |n| lead_trail_ccc(n, lead))
+        }
+    }
+}
+
+/// Where an identical-strength sort key's identical level starts: after
+/// its last level separator (the level's own bytes are 02 and up).
+fn levels_end(k: &[u8]) -> usize {
+    k.iter().rposition(|&b| b == 1).map_or(k.len(), |i| i + 1)
+}
+
+/// The code points `compareNFDIter()` compares at the identical level
+/// with normalization off: each one's full decomposition, not reordered,
+/// U+FFFE (the merge separator) as -1; the end, lower still, is the end.
+fn decomposed(s: &[u16]) -> Vec<i32> {
+    fn push(out: &mut Vec<i32>, c: u32) {
+        match crate::norm::raw_decomposition(crate::norm::Form::Nfd, c) {
+            Some(d) => {
+                for r in char::decode_utf16(d.iter().copied()) {
+                    push(out, r.map_or(0xFFFD, u32::from));
+                }
+            }
+            None if c == 0xFFFE => out.push(-1),
+            None => out.push(i32::try_from(c).unwrap_or(i32::MAX)),
+        }
+    }
+    let mut out = Vec::with_capacity(s.len());
+    for r in char::decode_utf16(s.iter().copied()) {
+        push(
+            &mut out,
+            r.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from),
+        );
+    }
+    out
+}
+
+/// `s` as ICU4C collates it with normalization off, in its raw order, for
+/// ICU4X, which brings its input to NFD: U+034F COMBINING GRAPHEME JOINER
+/// (a starter, completely ignorable) goes between each two code points
+/// that canonical reordering would swap (the first one's tccc above the
+/// second one's lccc, which is not 0), so each run between them is FCD,
+/// which ICU4C collates the same with or without normalization; and before
+/// a Tibetan composite vowel (U+0F73, U+0F75, U+0F81) after a non-starter.
+fn raw_order(text: &[u16]) -> Cow<'_, [u16]> {
+    if text.iter().all(|&u| u < 0x300) {
+        return Cow::Borrowed(text);
+    }
+    let mut out: Option<Vec<u16>> = None;
+    let mut prev = 0u32;
+    let mut at = 0;
+    while at < text.len() {
+        let (cp, len) = match char::decode_utf16(text[at..].iter().copied()).next() {
+            Some(Ok(c)) => (u32::from(c), c.len_utf16()),
+            _ => (u32::from(text[at]), 1),
+        };
+        // Only U+0F73, U+0F75 and U+0F81 have an lccc other than their ccc.
+        let lccc = match cp {
+            0..0x300 => 0,
+            0xF73 | 0xF75 | 0xF81 => 129,
+            _ => crate::norm::combining_class(cp),
+        };
+        // A Tibetan composite vowel is one code point to ICU4C, two to ICU4X,
+        // whose first can complete a discontiguous contraction before it.
+        let tccc = || {
+            if prev < 0xC0 {
+                0
+            } else {
+                lead_trail_ccc(prev, false)
+            }
+        };
+        if lccc != 0 && (tccc() > lccc || (matches!(cp, 0xF73 | 0xF75 | 0xF81) && tccc() != 0)) {
+            out.get_or_insert_with(|| {
+                let mut v = Vec::with_capacity(text.len() + 4);
+                v.extend_from_slice(&text[..at]);
+                v
+            })
+            .push(0x34F);
+        }
+        if let Some(o) = out.as_mut() {
+            o.extend_from_slice(&text[at..at + len]);
+        }
+        prev = cp;
+        at += len;
+    }
+    out.map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 impl std::fmt::Debug for Provider {
@@ -719,12 +869,34 @@ impl Collator {
 
     /// `ucol_strcoll()` → -1/0/1.
     pub fn strcoll(&self, a: &[u16], b: &[u16]) -> i32 {
-        let p = if self.set.numeric == Some(true) {
-            numeric_cut(self.unsafe_backward, a, b)
+        // ICU4C's start, which differs from ICU4X's exact one where its
+        // unsafe-backward set misses a code unit (see the module doc).
+        let p = c_cut(
+            self.unsafe_backward,
+            self.set.numeric == Some(true),
+            self.set.french.unwrap_or(self.defaults.french),
+            a,
+            b,
+        );
+        let (a, b) = (&a[p..], &b[p..]);
+        let coll = self.coll.as_borrowed();
+        let cmp = if self.raw_order() {
+            let (ra, rb) = (raw_order(a), raw_order(b));
+            if self.strength() == IDENTICAL
+                && (matches!(ra, Cow::Owned(_)) || matches!(rb, Cow::Owned(_)))
+            {
+                // The levels in the raw order, then `compareNFDIter()`.
+                let (ka, kb) = (self.key(&ra), self.key(&rb));
+                ka[..levels_end(&ka)]
+                    .cmp(&kb[..levels_end(&kb)])
+                    .then_with(|| decomposed(a).cmp(&decomposed(b)))
+            } else {
+                coll.compare_utf16(&ra, &rb)
+            }
         } else {
-            0
+            coll.compare_utf16(a, b)
         };
-        match self.coll.as_borrowed().compare_utf16(&a[p..], &b[p..]) {
+        match cmp {
             Ordering::Less => -1,
             Ordering::Equal => 0,
             Ordering::Greater => 1,
@@ -823,9 +995,34 @@ impl Collator {
 
     /// `ucol_getSortKey()` without the trailing NUL.
     pub fn sort_key(&self, s: &[u16]) -> Option<Vec<u8>> {
+        if !self.raw_order() {
+            return Some(self.key(s));
+        }
+        let Cow::Owned(r) = raw_order(s) else {
+            return Some(self.key(s));
+        };
+        let k = self.key(&r);
+        if self.strength() != IDENTICAL {
+            return Some(k);
+        }
+        // `writeIdenticalLevel()` writes the NFD of the text itself.
+        let id = self.key(s);
+        Some([&k[..levels_end(&k)], &id[levels_end(&id)..]].concat())
+    }
+
+    fn key(&self, s: &[u16]) -> Vec<u8> {
         let mut k = Vec::new();
         let Ok(()) = self.coll.as_borrowed().write_sort_key_utf16_to(s, &mut k);
-        Some(k)
+        k
+    }
+
+    /// Whether text goes to ICU4X in ICU4C's raw order ([`raw_order`]):
+    /// with normalization off.
+    fn raw_order(&self) -> bool {
+        !self
+            .set
+            .normalization
+            .unwrap_or(self.defaults.normalization)
     }
 }
 
@@ -833,16 +1030,56 @@ impl Collator {
 mod tests {
     use super::*;
 
-    /// With numeric ordering on, comparisons of strings that share a
-    /// prefix equal ICU4C 74.2's, including where its identical-prefix skip
-    /// starts inside a number (supplementary digits everywhere, digits from
-    /// U+0660 that a tailoring does not map).
+    /// Comparisons of strings that share a prefix equal ICU4C 74.2's under
+    /// random attributes, including where its identical-prefix skip starts
+    /// where the whole strings would not (digits it misses with numeric
+    /// ordering, combining marks newer than its precomputed set, a variable
+    /// character's ignorables, French secondaries).
     #[test]
-    fn numeric_prefix_cut_matches_icu4c() {
+    #[allow(clippy::too_many_lines)]
+    fn prefix_cut_matches_icu4c() {
         use crate::sys::ucol::Collator as Icu;
+        // No precomposed letters: before a supplementary non-starter, ICU4C
+        // misses that a tailored one (zh's ä) breaks canonical order, an
+        // FCD difference of its own.
         let parts: Vec<Vec<u16>> = [
-            "1", "9", "0", "12", "２", "１", "٢", "۵", "𝟐", "𝟗", "n", "a", "\u{301}", " ", "-",
-            "ä", "ö", "ｶ", "ー", "ch", "日",
+            "1",
+            "9",
+            "0",
+            "12",
+            "２",
+            "１",
+            "٢",
+            "۵",
+            "𝟐",
+            "𝟗",
+            "n",
+            "a",
+            "\u{301}",
+            "\u{316}",
+            "\u{1DFA}",
+            "\u{1DF9}",
+            "\u{1AC1}",
+            "\u{898}",
+            "\u{10EFD}",
+            " ",
+            "-",
+            "·",
+            "ﾞ",
+            "o",
+            "u",
+            "ł",
+            "ｶ",
+            "ー",
+            "ゝ",
+            "ア",
+            "ch",
+            "l",
+            "L",
+            "日",
+            "ก",
+            "เ",
+            "ๅ",
         ]
         .iter()
         .map(|s| s.encode_utf16().collect())
@@ -868,40 +1105,64 @@ mod tests {
             "fa",
             "th",
             "hi",
+            "cs",
+            "fr_CA",
             "@collation=search",
             "@collation=eor",
             "sv@collation=search",
             "ja@collation=unihan",
+            "es@collation=traditional",
+            "ca",
+        ];
+        let attrs: [(i32, &[i32]); 5] = [
+            (NUMERIC, &[OFF, ON]),
+            (FRENCH, &[OFF, ON]),
+            (ALTERNATE, &[NON_IGNORABLE, SHIFTED]),
+            (CASE_FIRST, &[OFF, LOWER_FIRST, UPPER_FIRST]),
+            (
+                STRENGTH,
+                &[PRIMARY, SECONDARY, TERTIARY, QUATERNARY, IDENTICAL],
+            ),
         ];
         // Cases where ICU4X's own prefix skip gives another answer.
         let mut quirks = 0;
         for loc in locales {
-            let (mut ours, _) = Collator::open(loc).unwrap();
-            ours.set_attribute(NUMERIC, ON).unwrap();
-            let (mut icu, _) = Icu::open(loc).unwrap();
-            icu.set_attribute(NUMERIC, ON).unwrap();
-            for _ in 0..4000 {
-                let mut piece = |k: usize| {
-                    let mut v = Vec::new();
-                    for _ in 0..next(k) {
-                        v.extend_from_slice(&parts[next(parts.len())]);
-                    }
-                    v
-                };
-                let prefix = piece(4);
-                let (sa, sb) = (piece(3), piece(3));
-                let a = [prefix.as_slice(), &sa].concat();
-                let b = [prefix.as_slice(), &sb].concat();
-                let want = icu.strcoll(&a, &b);
-                assert_eq!(
-                    ours.strcoll(&a, &b),
-                    want,
-                    "{loc}: {:?} vs {:?}",
-                    String::from_utf16_lossy(&a),
-                    String::from_utf16_lossy(&b)
-                );
-                let uncut = ours.coll.as_borrowed().compare_utf16(&a, &b) as i32;
-                quirks += usize::from(uncut != want);
+            for round in 0..4 {
+                let (mut ours, _) = Collator::open(loc).unwrap();
+                let (mut icu, _) = Icu::open(loc).unwrap();
+                // Normalization on: with it off, ICU4X still reorders
+                // marks a string has out of canonical order.
+                ours.set_attribute(NORMALIZATION, ON).unwrap();
+                icu.set_attribute(NORMALIZATION, ON).unwrap();
+                for (attr, values) in attrs {
+                    let v = values[if round == 0 { 0 } else { next(values.len()) }];
+                    ours.set_attribute(attr, v).unwrap();
+                    icu.set_attribute(attr, v).unwrap();
+                }
+                for _ in 0..1500 {
+                    let mut piece = |k: usize| {
+                        let mut v = Vec::new();
+                        for _ in 0..next(k) {
+                            v.extend_from_slice(&parts[next(parts.len())]);
+                        }
+                        v
+                    };
+                    let prefix = piece(4);
+                    let (sa, sb) = (piece(3), piece(3));
+                    let a = [prefix.as_slice(), &sa].concat();
+                    let b = [prefix.as_slice(), &sb].concat();
+                    let want = icu.strcoll(&a, &b);
+                    assert_eq!(
+                        ours.strcoll(&a, &b),
+                        want,
+                        "{loc} {:?}: {:?} vs {:?}",
+                        ours.set,
+                        String::from_utf16_lossy(&a),
+                        String::from_utf16_lossy(&b)
+                    );
+                    let uncut = ours.coll.as_borrowed().compare_utf16(&a, &b) as i32;
+                    quirks += usize::from(uncut != want);
+                }
             }
         }
         assert!(quirks > 100, "{quirks}");
@@ -1087,6 +1348,390 @@ mod tests {
         assert_eq!(hex(ru.sort_key(&u("абг")).unwrap()), "27060c1001070107");
         let (lt, _) = Collator::open("lt_LT").unwrap();
         assert_eq!(lt.strcoll(&u("y"), &u("k")), -1);
+    }
+
+    /// `(locale, normalization, identical strength, a, b, compare(a, b),
+    /// getSortKey(a), getSortKey(b))` from php8.5.
+    type Case = (
+        &'static str,
+        bool,
+        bool,
+        &'static str,
+        &'static str,
+        i32,
+        &'static str,
+        &'static str,
+    );
+
+    /// The cases where this collator differs from ICU4C 74.2, listed.
+    fn differences(cases: &[Case]) -> Vec<String> {
+        let u = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let hex = |k: Vec<u8>| {
+            k.iter().fold(String::new(), |mut h, b| {
+                use std::fmt::Write as _;
+                let _ = write!(h, "{b:02x}");
+                h
+            })
+        };
+        let mut bad = Vec::new();
+        for &(loc, norm, identical, a, b, cmp, ka, kb) in cases {
+            let (mut c, _) = Collator::open(loc).unwrap();
+            c.set_attribute(NORMALIZATION, if norm { ON } else { OFF })
+                .unwrap();
+            if identical {
+                c.set_strength(IDENTICAL);
+            }
+            let got = (
+                c.strcoll(&u(a), &u(b)),
+                hex(c.sort_key(&u(a)).unwrap()),
+                hex(c.sort_key(&u(b)).unwrap()),
+            );
+            if got != (cmp, ka.to_owned(), kb.to_owned()) {
+                bad.push(format!("{loc} n{} {a:?} {b:?}: {got:?}", u8::from(norm)));
+            }
+        }
+        bad
+    }
+
+    /// Text not in canonical order (not FCD) with normalization off (the
+    /// default in most locales), which ICU4C collates in its raw order; at
+    /// the identical level its compare decomposes each code point without
+    /// reordering and its sort key writes the NFD.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn raw_order_matches_icu4c() {
+        let cases: &[Case] = &[
+            (
+                "zh",
+                false,
+                false,
+                "ä\u{10EFD}\u{316}",
+                "ä\u{1DF9}",
+                0,
+                "a8014596a80107",
+                "a8014596a80107",
+            ),
+            (
+                "root",
+                false,
+                false,
+                "ä\u{10EFD}\u{316}",
+                "ä\u{1DF9}",
+                0,
+                "2a014596a80107",
+                "2a014596a80107",
+            ),
+            (
+                "root",
+                true,
+                false,
+                "ä\u{10EFD}\u{316}",
+                "ä\u{1DF9}",
+                0,
+                "2a0145a8960107",
+                "2a0145a8960107",
+            ),
+            (
+                "es@collation=traditional",
+                false,
+                false,
+                "Cǅ\u{300}\u{1DF9}",
+                "Cǅ\u{1AC1}",
+                -1,
+                "2e305c0143908aa801dce2d3e006",
+                "2e305c014390a601dce2d3e005",
+            ),
+            (
+                "cs",
+                false,
+                false,
+                "ě",
+                "é\u{1DFA}",
+                1,
+                "320145900106",
+                "32014588a80107",
+            ),
+            (
+                "ca",
+                false,
+                false,
+                "å\u{308}\u{316}\u{300}",
+                "å\u{327}",
+                -1,
+                "2a01459296a88a0109",
+                "2a014592a00107",
+            ),
+            (
+                "root",
+                false,
+                false,
+                "a\u{308}\u{316}",
+                "a\u{316}\u{308}",
+                -1,
+                "2a014596a80107",
+                "2a0145a8960107",
+            ),
+            (
+                "root",
+                false,
+                false,
+                "ä\u{316}",
+                "a\u{316}\u{308}",
+                -1,
+                "2a014596a80107",
+                "2a0145a8960107",
+            ),
+            (
+                "root",
+                false,
+                true,
+                "a\u{308}\u{316}",
+                "a\u{316}\u{308}",
+                -1,
+                "2a014596a80107010192d4cf39",
+                "2a0145a8960107010192d4cf39",
+            ),
+            (
+                "root",
+                false,
+                true,
+                "ä\u{316}",
+                "a\u{308}\u{316}",
+                0,
+                "2a014596a80107010192d4cf39",
+                "2a014596a80107010192d4cf39",
+            ),
+        ];
+        let bad = differences(cases);
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// Random text, much of it out of canonical order, compares and sorts
+    /// as in ICU4C 74.2 with normalization off, under random attributes.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn raw_order_matches_icu4c_random() {
+        use crate::sys::ucol::Collator as Icu;
+        let parts: Vec<Vec<u16>> = [
+            "a",
+            "o",
+            "u",
+            "e",
+            "c",
+            "h",
+            "l",
+            "L",
+            "·",
+            " ",
+            "日",
+            "ཀ",
+            "ä",
+            "é",
+            "ǅ",
+            "å",
+            "ě",
+            "ö",
+            "ü",
+            "ǖ",
+            "ạ",
+            "ṩ",
+            "\u{300}",
+            "\u{301}",
+            "\u{308}",
+            "\u{30C}",
+            "\u{316}",
+            "\u{323}",
+            "\u{327}",
+            "\u{334}",
+            "\u{1DFA}",
+            "\u{1DF9}",
+            "\u{1AC1}",
+            "\u{10EFD}",
+            "\u{1D167}",
+            "\u{F73}",
+            "\u{F71}",
+            "\u{F72}",
+            "\u{344}",
+            "\u{FFFE}",
+        ]
+        .iter()
+        .map(|s| s.encode_utf16().collect())
+        .collect();
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).unwrap_or(0)
+        };
+        let attrs: [(i32, &[i32]); 5] = [
+            (NUMERIC, &[OFF, ON]),
+            (FRENCH, &[OFF, ON]),
+            (ALTERNATE, &[NON_IGNORABLE, SHIFTED]),
+            (CASE_FIRST, &[OFF, LOWER_FIRST, UPPER_FIRST]),
+            (
+                STRENGTH,
+                &[PRIMARY, SECONDARY, TERTIARY, QUATERNARY, IDENTICAL],
+            ),
+        ];
+        let mut changed = 0;
+        let mut bad = Vec::new();
+        for loc in [
+            "root",
+            "en",
+            "zh",
+            "cs",
+            "ca",
+            "es@collation=traditional",
+            "de",
+            "vi",
+            "fr_CA",
+            "th",
+        ] {
+            for round in 0..4 {
+                let (mut ours, _) = Collator::open(loc).unwrap();
+                let (mut icu, _) = Icu::open(loc).unwrap();
+                ours.set_attribute(NORMALIZATION, OFF).unwrap();
+                icu.set_attribute(NORMALIZATION, OFF).unwrap();
+                let mut chosen = Vec::new();
+                for (attr, values) in attrs {
+                    let v = values[if round == 0 { 0 } else { next(values.len()) }];
+                    ours.set_attribute(attr, v).unwrap();
+                    icu.set_attribute(attr, v).unwrap();
+                    chosen.push(v);
+                }
+                for _ in 0..1000 {
+                    let mut piece = |k: usize| {
+                        let mut v = Vec::new();
+                        for _ in 0..next(k) {
+                            v.extend_from_slice(&parts[next(parts.len())]);
+                        }
+                        v
+                    };
+                    let prefix = piece(3);
+                    let (sa, sb) = (piece(5), piece(5));
+                    let a = [prefix.as_slice(), &sa].concat();
+                    let b = [prefix.as_slice(), &sb].concat();
+                    let show = |s: &[u16]| String::from_utf16_lossy(s);
+                    if ours.strcoll(&a, &b) != icu.strcoll(&a, &b) {
+                        bad.push(format!("{loc} {chosen:?} {:?} {:?}", show(&a), show(&b)));
+                    }
+                    for s in [&a, &b] {
+                        if ours.sort_key(s) != icu.sort_key(s) {
+                            bad.push(format!("{loc} {chosen:?} key {:?}", show(s)));
+                        }
+                    }
+                    changed += usize::from(matches!(raw_order(&a), Cow::Owned(_)));
+                }
+            }
+        }
+        // What a grapheme joiner cannot reproduce of ICU4C's raw-order
+        // iterator: a discontiguous contraction (zh's pinyin vowels, Tibetan
+        // U+0F71 with U+0F72) that ICU4C's previous-ccc test completes past
+        // the out-of-order point, and U+0344 and the Tibetan composite
+        // vowels, one code point each to ICU4C and two marks to ICU4X
+        // (TODO.md section F row 14). Each entry is attributes (numeric,
+        // French, alternate, case first, strength) and the texts.
+        let known = [
+            r#"root [16, 16, 21, 16, 0] key "\u{f71}\u{1d167}\u{f72}日ěǅ""#,
+            r#"zh [16, 16, 21, 25, 2] "a\u{344}\u{327}\u{301}\u{301}h" "a\u{344}h""#,
+            r#"zh [16, 16, 21, 25, 2] key "a\u{344}\u{327}\u{301}\u{301}h""#,
+            r#"zh [16, 16, 21, 25, 2] key "o\u{1dfa}\u{f73}\u{300}""#,
+            r#"zh [16, 16, 21, 25, 2] key "u\u{1df9}\u{f73}\u{30c}""#,
+            r#"zh [17, 17, 21, 24, 1] key "\u{344}ạ\u{334}\u{300}\u{fffe}ạ""#,
+            r#"zh [17, 17, 21, 24, 1] key "\u{f72}ü\u{1df9}\u{30c}\u{316}""#,
+            r#"zh [16, 16, 21, 25, 3] key "ö\u{10efd}ü\u{323}\u{300}ṩ""#,
+            r#"zh [16, 16, 21, 25, 3] "ü" "ü\u{1d167}\u{30c}""#,
+            r#"zh [16, 16, 21, 25, 3] key "ü\u{1d167}\u{30c}""#,
+            r#"cs [17, 16, 20, 24, 0] key "\u{30c}c\u{344}\u{334}\u{30c}""#,
+            r#"de [16, 17, 21, 16, 3] key "\u{308}\u{f71}\u{334}\u{f72}ạ""#,
+            r#"de [16, 17, 21, 25, 1] "ä\u{1d167}" "ä\u{1d167}\u{327}\u{30c}\u{344}""#,
+            r#"de [16, 17, 21, 25, 1] key "\u{f71}\u{1d167}\u{f72}é""#,
+        ];
+        assert_eq!(bad, known, "{bad:#?}");
+        assert!(changed > 1000, "{changed}");
+    }
+
+    /// [`raw_order`]'s shortcuts: nothing below U+00C0 has a tccc, nothing
+    /// below U+0300 an lccc, and only three Tibetan vowels an lccc other
+    /// than their ccc.
+    #[test]
+    fn raw_order_shortcuts_hold() {
+        for c in (0..=0x10_FFFF).filter(|c| !(0xD800..0xE000).contains(c)) {
+            let lccc = lead_trail_ccc(c, true);
+            let short = match c {
+                0..0x300 => 0,
+                0xF73 | 0xF75 | 0xF81 => 129,
+                _ => crate::norm::combining_class(c),
+            };
+            assert_eq!(lccc, short, "U+{c:04X}");
+            if c < 0xC0 {
+                assert_eq!(lead_trail_ccc(c, false), 0, "U+{c:04X}");
+            }
+        }
+        let u = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert!(matches!(raw_order(&u("abc äé")), Cow::Borrowed(_)));
+        assert!(matches!(raw_order(&u("a\u{316}\u{308}")), Cow::Borrowed(_)));
+        assert_eq!(raw_order(&u("xä\u{316}")).as_ref(), u("xä\u{34F}\u{316}"));
+        assert_eq!(
+            raw_order(&u("a\u{308}\u{10EFD}\u{316}")).as_ref(),
+            u("a\u{308}\u{34F}\u{10EFD}\u{316}")
+        );
+    }
+
+    /// With normalization on, ICU4C's backward FCD check reads a trail
+    /// surrogate's tccc as 0: a failed discontiguous contraction from a
+    /// starter with contractions (zh's tailored `a` and `o`) backs up past
+    /// the normalized segment into the raw text and normalizes `ä` and
+    /// U+10EFD (or U+1D167) apart from the U+0316 after them.
+    #[test]
+    #[ignore = "ICU4X normalizes the whole segment; ICU4C's backward-FCD-segment results need its \
+                collation iterator (TODO.md section F row 14)"]
+    fn fcd_segments_match_icu4c() {
+        let cases: &[Case] = &[
+            (
+                "zh",
+                true,
+                false,
+                "ä\u{10EFD}\u{316}",
+                "ä\u{1DF9}",
+                -1,
+                "a8014596a80107",
+                "a80145a8960107",
+            ),
+            (
+                "zh",
+                true,
+                false,
+                "ä\u{1D167}\u{316}",
+                "ä\u{316}",
+                -1,
+                "a8014596a80107",
+                "a80145a8960107",
+            ),
+            (
+                "zh",
+                true,
+                false,
+                "ö\u{10EFD}\u{316}",
+                "ö\u{316}",
+                -1,
+                "c4014596a80107",
+                "c40145a8960107",
+            ),
+            (
+                "zh",
+                true,
+                false,
+                "·ä\u{10EFD}\u{316}",
+                "·ä\u{1DF9}",
+                -1,
+                "091aa8014496a80108",
+                "091aa80144a8960108",
+            ),
+        ];
+        let bad = differences(cases);
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     /// `collator_create_errors.phpt`: bogus keyword lists.

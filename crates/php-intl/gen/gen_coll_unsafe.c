@@ -2,8 +2,9 @@
  * Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE. */
 /* Dumps, for ICU4C's root collator and each tailoring of its coll tree,
  * the code units RuleBasedCollator::doCompare() treats as unsafe for
- * starting a comparison after an identical prefix in numeric mode
- * (CollationData::isUnsafeBackward(c, true)), as a Rust source file.
+ * starting a comparison after an identical prefix
+ * (CollationData::isUnsafeBackward(c, numeric)), and the prefix conditions
+ * of its mappings, which look back past that start, as a Rust source file.
  *
  * The root set is built as collationdatareader.cpp builds it: the set
  * precomputed in collunsafe.h, the ranges ucadata.icu adds, and each lead
@@ -26,6 +27,7 @@
 #include <unicode/udata.h>
 #include <unicode/ures.h>
 #include <unicode/uset.h>
+#include <unicode/utf16.h>
 #include <unicode/uversion.h>
 
 /* collunsafe.h declares its arrays with these types. */
@@ -120,10 +122,77 @@ static void print_ranges(const USet *s) {
     printf("]");
 }
 
+/* Prints `s` as Rust (u32, u32) ranges. */
+static void print_ranges32(const USet *s) {
+    printf("&[");
+    int32_t n = uset_getItemCount(s);
+    int first = 1;
+    for (int32_t i = 0; i < n; i++) {
+        UChar32 a, b;
+        UErrorCode st = U_ZERO_ERROR;
+        if (uset_getItem(s, i, &a, &b, NULL, 0, &st) != 0) continue;
+        printf("%s(0x%04X, 0x%04X)", first ? "" : ", ", a, b);
+        first = 0;
+    }
+    printf("]");
+}
+
+/* The prefix-condition strings of `coll`'s data and the root's (each a
+ * prefix and the code point it conditions): those
+ * ucol_getContractionsAndExpansions() adds with prefixes and not without. */
+static USet *prefix_strings(const UCollator *coll) {
+    UErrorCode st = U_ZERO_ERROR;
+    USet *with = uset_openEmpty(), *without = uset_openEmpty();
+    ucol_getContractionsAndExpansions(coll, with, NULL, 1, &st);
+    ucol_getContractionsAndExpansions(coll, without, NULL, 0, &st);
+    if (U_FAILURE(st)) die("ucol_getContractionsAndExpansions", st);
+    uset_removeAll(with, without);
+    uset_close(without);
+    return with;
+}
+
+/* The last code point of each string of `strs`. */
+static USet *last_chars(const USet *strs) {
+    USet *out = uset_openEmpty();
+    int32_t n = uset_getItemCount(strs);
+    for (int32_t i = 0; i < n; i++) {
+        UChar32 a, b;
+        UChar str[64];
+        UErrorCode s2 = U_ZERO_ERROR;
+        int32_t len = uset_getItem(strs, i, &a, &b, str, 64, &s2);
+        if (len <= 0 || U_FAILURE(s2)) continue;
+        UChar32 c;
+        int32_t at = len;
+        U16_PREV(str, 0, at, c);
+        uset_add(out, c);
+    }
+    return out;
+}
+
+/* Prints the strings of `strs` as Rust &[u16] slices. */
+static void print_strings(const USet *strs) {
+    printf("&[");
+    int32_t n = uset_getItemCount(strs);
+    int first = 1;
+    for (int32_t i = 0; i < n; i++) {
+        UChar32 a, b;
+        UChar str[64];
+        UErrorCode s2 = U_ZERO_ERROR;
+        int32_t len = uset_getItem(strs, i, &a, &b, str, 64, &s2);
+        if (len <= 0 || U_FAILURE(s2)) continue;
+        printf("%s&[", first ? "" : ", ");
+        for (int32_t k = 0; k < len; k++) printf("%s0x%04X", k ? ", " : "", str[k]);
+        printf("]");
+        first = 0;
+    }
+    printf("]");
+}
+
 struct entry {
     char key[96];
     USet *extra;
     USet *digits;
+    USet *prefixes;
 };
 
 static int by_key(const void *a, const void *b) {
@@ -145,6 +214,7 @@ int main(void) {
     if (U_FAILURE(st)) die("ucol_open(root)", st);
     USet *root_digits = uset_openEmpty();
     add_digits(root_digits, rc);
+    USet *root_prefixes = prefix_strings(rc);
     ucol_close(rc);
 
     /* The tailorings. */
@@ -191,6 +261,7 @@ int main(void) {
             e->extra = full;
             e->digits = uset_openEmpty();
             add_digits(e->digits, c);
+            e->prefixes = prefix_strings(c);
             free(bin);
             ucol_close(c);
         }
@@ -205,7 +276,7 @@ int main(void) {
     printf("// crates/php-intl/gen/gen_coll_unsafe.c; do not edit.\n");
     printf("//   Copyright © 2016 and later: Unicode, Inc. and others.\n");
     printf("// SPDX-License-Identifier: Unicode-3.0\n");
-    printf("//! ICU4C's unsafe-backward sets in numeric mode, for [`super`].\n\n");
+    printf("//! ICU4C's unsafe-backward sets and prefix conditions, for [`super`].\n\n");
     printf("/// Root's unsafe-backward set (`collunsafe.h`, `ucadata.icu` and the\n");
     printf("/// lead surrogates), as inclusive ranges of code units.\n");
     printf("pub(super) static ROOT: &[(u16, u16)] = ");
@@ -213,15 +284,31 @@ int main(void) {
     printf(";\n\n/// The digits from U+0660 the root data tags as digits.\n");
     printf("pub(super) static ROOT_DIGITS: &[(u16, u16)] = ");
     print_ranges(root_digits);
+    USet *root_prefixed = last_chars(root_prefixes);
+    printf(";\n\n/// The code points with a prefix condition in the root data.\n");
+    printf("pub(super) static ROOT_PREFIXED: &[(u32, u32)] = ");
+    print_ranges32(root_prefixed);
+    printf(";\n\n/// The root data's prefix conditions: each prefix and the code point.\n");
+    printf("pub(super) static ROOT_PREFIXES: &[&[u16]] = ");
+    print_strings(root_prefixes);
     printf(";\n\n/// Per tailoring (`bundle/type`, sorted): the code units its set adds\n");
-    printf("/// to root's, and the digits from U+0660 its data tags as digits.\n");
+    printf("/// to root's, the digits from U+0660 its data tags as digits, the code\n");
+    printf("/// points with a prefix condition in its data or root's, and those\n");
+    printf("/// conditions (each prefix and the code point).\n");
     printf("#[allow(clippy::type_complexity)]\n");
-    printf("pub(super) static TAILORINGS: &[(&str, &[(u16, u16)], &[(u16, u16)])] = &[\n");
+    printf("pub(super) static TAILORINGS: &[(&str, &[(u16, u16)], &[(u16, u16)], &[(u32, u32)], "
+           "&[&[u16]])] = &[\n");
     for (int i = 0; i < count; i++) {
         printf("    (\"%s\", ", entries[i].key);
         print_ranges(entries[i].extra);
         printf(", ");
         print_ranges(entries[i].digits);
+        printf(", ");
+        USet *prefixed = last_chars(entries[i].prefixes);
+        print_ranges32(prefixed);
+        uset_close(prefixed);
+        printf(", ");
+        print_strings(entries[i].prefixes);
         printf("),\n");
     }
     printf("];\n");
