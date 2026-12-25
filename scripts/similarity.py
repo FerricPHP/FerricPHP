@@ -242,9 +242,17 @@ class Corpus:
         self.php_src = php_src
         self.min_shared = min_shared
         system = load_system_names() if system is None else system
-        commit = git(["rev-parse", "HEAD"], php_src).strip() or "unknown"
+        root = Path(php_src).resolve()
+        # A git checkout is keyed by its commit; any other source tree (an
+        # unpacked libxslt, say) by the size and mtime of each of its C files.
+        # The path is in the key too, so two trees never share a cache.
+        top = git(["rev-parse", "--show-toplevel"], php_src).strip()
+        commit = git(["rev-parse", "HEAD"], php_src).strip() if top and Path(top).resolve() == root else ""
+        if not commit:
+            stats = [(c, (root / c).stat().st_size, (root / c).stat().st_mtime_ns) for c in c_files(root)]
+            commit = "files-" + hashlib.sha1(repr(stats).encode()).hexdigest()
         digest = hashlib.sha1("\n".join(sorted(system)).encode()).hexdigest()
-        key = hashlib.sha1(f"{VERSION}|{commit}|{digest}".encode()).hexdigest()[:16]
+        key = hashlib.sha1(f"{VERSION}|{root}|{commit}|{digest}".encode()).hexdigest()[:16]
         cache = REPO / "target" / f"similarity-{key}.pickle"
         if cache.is_file():
             with cache.open("rb") as f:
