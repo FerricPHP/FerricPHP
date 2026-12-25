@@ -223,11 +223,14 @@ liblzma has no row: only libxml2 and libxslt load it.
   server does, and the server dies only where master's C dies too (the hard limit:
   `oom_hard_limit_exceeded*`, `oom_stale_opline_002`); `gc/bug70805*` and
   `generators/gh9801`, run repeatedly on one server, give C's output.
-- [ ] One `#[ignore]`d server test (`TEST_PHP_EXECUTABLE=<debug php> cargo test -p php-cli
-  --test suite php_cli_server_tests::server -- --ignored`):
-  `header_callback_exception_reaches_the_script` (an exception the header callback throws at
-  the first `echo` lets the script go on to the next `echo` before the fatal error; php8.5
-  stops at once). (`filter_default_reaches_a_jit_server` was fixed in `b17f52ab8`.)
+- [ ] php8.5's built-in server (not its CLI) runs on after an exception that the
+  `header_register_callback()` callable throws at the first output: through the `echo`s
+  that follow it when there are three or more in the main script, through all of them in a
+  function, to the first op that is not an `ECHO`; with only two `echo`s in the main script
+  it stops at once, as ours always does (`header_callback_exception_stops_the_script_at_its_output`
+  in `server_client_abort.rs`). Master's source (`sapi_send_headers()`, `php_output_header()`,
+  the `ECHO` handler going on at `EX(opline) + 1`) does not show why; it needs a master
+  build of `php -S` to tell whether master does it too (about 3 h).
 - [ ] opcache's own JIT (`opcache.jit=tracing|function`) reports "JIT is not available",
   so 5 `ext/opcache/tests/jit` tests skip (bug80426, gh13400, gh21710,
   preload_restart_function_jit, preload_restart_hot_counters). C's CLI default has it
