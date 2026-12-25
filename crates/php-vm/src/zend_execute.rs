@@ -856,6 +856,7 @@ macro_rules! tc_dispatch_body {
                         (*$vm).hot_left
                     };
                     if left == 0 {
+                        #[allow(clippy::incompatible_msrv)] // the workspace toolchain is newer
                         std::hint::cold_path();
                         become zend_hot_helper($vm, $ex, next)
                     }
@@ -875,6 +876,7 @@ macro_rules! tc_dispatch_body {
                     ((*$vm).current_execute_data, (*$vm).hot_left)
                 };
                 if left == 0 {
+                    #[allow(clippy::incompatible_msrv)] // the workspace toolchain is newer
                     std::hint::cold_path();
                     become zend_hot_helper($vm, ex, next)
                 }
@@ -23928,6 +23930,7 @@ extern "rust-preserve-none" fn zend_hot_helper(
 ///
 /// # Safety
 /// `ex` is a live frame on C's ops.
+#[allow(clippy::cast_ptr_alignment)] // `func` is an op array, checked first
 #[cold]
 #[inline(never)]
 unsafe fn hot_sample(vm: &mut Vm, ex: *mut ExecuteData) {
@@ -30001,7 +30004,6 @@ unsafe fn execute_loop(vm: &mut Vm, ex: *mut ExecuteData) -> VmResult<()> {
         let opline = (*ex).opline.cast::<ZendOp>();
         vm.hot_left = vm.hot_left.wrapping_sub(1);
         if vm.hot_left == 0 {
-            std::hint::cold_path();
             hot_sample(vm, ex);
         }
         // `ZEND_VM_LOOP_INTERRUPT_CHECK()`.

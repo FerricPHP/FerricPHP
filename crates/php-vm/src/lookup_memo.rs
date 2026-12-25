@@ -22,6 +22,8 @@
 //! * whatever the answer depends on besides the two (who asks, for what) is
 //!   in the entry, for the reader to test.
 
+#![allow(clippy::inline_always)] // each a load or two on the way of a call
+
 use crate::class::Class;
 use crate::zend_execute::InternalFunction;
 use php_runtime::ZStr;

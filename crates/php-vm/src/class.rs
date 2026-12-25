@@ -331,6 +331,35 @@ pub struct ClassDecl {
 }
 
 impl ClassDecl {
+    /// The declaration of an extension's trait with these properties (what
+    /// linking copies into the classes that use it).
+    #[must_use]
+    pub fn of_trait(name: &str, props: Vec<PropDecl>) -> Self {
+        ClassDecl {
+            name: ZStr::from(name),
+            lc_name: ZStr::from(name).to_ascii_lowercase(),
+            kind: ClassKind::Trait,
+            flags: cflags::TRAIT,
+            parent: None,
+            interfaces: Vec::new(),
+            traits: Vec::new(),
+            trait_rules: Vec::new(),
+            consts: Vec::new(),
+            props,
+            methods: Vec::new(),
+            cases: Vec::new(),
+            case_attributes: Vec::new(),
+            case_doc_comments: Vec::new(),
+            backing: None,
+            attributes: Vec::new(),
+            doc_comment: None,
+            filename: ZStr::from(""),
+            line_start: 0,
+            line_end: 0,
+            kept: crate::classlink::KeptSlot::default(),
+        }
+    }
+
     /// The class's own constants and enum cases in declaration order: the
     /// order `zend_compile_class_decl` adds them to `constants_table`
     /// (`zend_compile_class_const_decl`, `zend_compile_enum_case`), which
