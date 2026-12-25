@@ -6322,35 +6322,7 @@ impl ZendCompile {
                     u32::try_from(self.fn_idx_base + existing_local).map_err(|_| unsup())?,
                 );
                 let uses = rec.uses.clone().unwrap_or_default();
-                self.line = line;
-                let (at, closure) = self.emit_op(
-                    op::DECLARE_LAMBDA_FUNCTION,
-                    Znode::Unused,
-                    Znode::Unused,
-                    true,
-                );
-                self.ops[at].op2 = idx;
-                self.ops[at].extended_value = if cacheable
-                    && uses.is_empty()
-                    && !self.is_main
-                    && !self.function_name.is_empty()
-                {
-                    let slot = self.alloc_cache_slot();
-                    self.alloc_cache_slot();
-                    slot
-                } else {
-                    0
-                };
-                for (i, (name, by_ref, implicit)) in uses.iter().enumerate() {
-                    self.line = lambda_use_line(ast, i).unwrap_or(self.line);
-                    let cv = self.lookup_cv(name);
-                    let (bind, _) =
-                        self.emit_op(op::BIND_LEXICAL, closure.clone(), Znode::Cv(cv), false);
-                    self.ops[bind].extended_value =
-                        if *by_ref { 1 } else { 0 } | if *implicit { 2 } else { 0 };
-                }
-                self.line = lambda_end_line(ast);
-                return Ok(closure);
+                return Ok(self.emit_lambda_decl(idx, cacheable, &uses, line, ast));
             }
         }
         let (preset_idx, uses, name) = match self.closure_decl.as_ref() {
@@ -6432,6 +6404,27 @@ impl ZendCompile {
             nested: true,
         });
         self.record.closure_starts.push((decl_start, closure_idx));
+        Ok(self.emit_lambda_decl(idx, cacheable, &uses, line, ast))
+    }
+
+    /// `zend_begin_func_decl`'s `ZEND_DECLARE_LAMBDA_FUNCTION` for the
+    /// declaration `idx` (its `extended_value` a cache slot pair for a
+    /// static closure with no bound or static variables in a function,
+    /// else `u32::MAX`: not cached), then `zend_compile_closure_binding` /
+    /// `compile_implicit_lexical_binds`: a `ZEND_BIND_LEXICAL` per bound
+    /// variable (its position, `ZEND_BIND_REF`, `ZEND_BIND_IMPLICIT`), the
+    /// variable looked up with plain `lookup_cv` (no `$http_response_header`
+    /// deprecation, and a by-reference use is not an assignment to it). Both
+    /// compiles of a closure in the arguments of a `ZEND_JMP_FRAMELESS` call
+    /// come here, so the two branches create and bind it alike.
+    fn emit_lambda_decl(
+        &mut self,
+        idx: u32,
+        cacheable: bool,
+        uses: &[(Vec<u8>, bool, bool)],
+        line: u32,
+        ast: LambdaAst<'_>,
+    ) -> Znode {
         self.line = line;
         let (at, closure) = self.emit_op(
             op::DECLARE_LAMBDA_FUNCTION,
@@ -6453,11 +6446,7 @@ impl ZendCompile {
             // zend_ast_get_lineno(var_name_ast)` (an arrow function's
             // implicit ones stay on the declaration's line).
             self.line = lambda_use_line(ast, i).unwrap_or(self.line);
-            let cv = Znode::Cv(if *by_ref {
-                self.lookup_cv_w(name)
-            } else {
-                self.lookup_cv_r(name, self.line)
-            });
+            let cv = Znode::Cv(self.lookup_cv(name));
             let (bat, _) = self.emit_op(op::BIND_LEXICAL, closure.clone(), cv, false);
             #[allow(clippy::cast_possible_truncation)]
             {
@@ -6469,7 +6458,7 @@ impl ZendCompile {
         // declaration's last line ("put the implicit return on the really
         // last line"): the ops after the closure are stamped with it.
         self.line = lambda_end_line(ast);
-        Ok(closure)
+        closure
     }
 
     /// `zend_compile_dim`/`zend_compile_prop` for reading (`opcode`

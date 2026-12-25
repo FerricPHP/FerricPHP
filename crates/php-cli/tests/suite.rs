@@ -47,6 +47,7 @@ mod php_cli_tests {
     mod class_operand;
     mod cli_options;
     mod closure_constructor;
+    mod closure_frameless_branch;
     mod closure_static_variables;
     mod collator_composite_locale;
     mod concat_empty_literal;
