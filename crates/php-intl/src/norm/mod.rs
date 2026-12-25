@@ -267,13 +267,49 @@ fn is_inert(form: Form, c: u32) -> bool {
         && second_characters(form).binary_search(&c).is_err()
 }
 
+/// The characters of `form`'s compositions that are their own
+/// normalization, sorted: with combining class 0 and combining with nothing
+/// before them, they have quick check Yes, as inert characters do.
+fn own_composites(form: Form) -> &'static [u32] {
+    static SETS: [OnceLock<Vec<u32>>; 4] = [const { OnceLock::new() }; 4];
+    let i = match form {
+        Form::Nfc => 0,
+        Form::Nfkc => 1,
+        Form::NfkcCf => 2,
+        Form::Uts46 => 3,
+        Form::Nfd | Form::Nfkd => return &[],
+    };
+    SETS[i].get_or_init(|| {
+        let mut v: Vec<u32> = form
+            .compositions()
+            .unwrap_or_default()
+            .iter()
+            .map(|&(_, _, c)| c)
+            .filter(|&c| {
+                let one = encode(&[c]);
+                combining_class(c) == 0
+                    && !combines_backward(form, c)
+                    && normalize(form, &one) == one
+            })
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    })
+}
+
 /// `unorm2_isNormalized(form, s)`: whether `s` is its own normalization.
 #[must_use]
 pub fn is_normalized(form: Form, s: &[u16]) -> bool {
-    // A string of inert characters decomposes, reorders and composes to
-    // itself; anything else takes the full normalization.
-    char::decode_utf16(s.iter().copied()).all(|r| r.is_ok_and(|ch| is_inert(form, u32::from(ch))))
-        || normalize(form, s) == s
+    // A string of starters with quick check Yes (inert characters and
+    // composites that are their own normalization) is normalized (UAX #15
+    // section 9); anything else takes the full normalization.
+    char::decode_utf16(s.iter().copied()).all(|r| {
+        r.is_ok_and(|ch| {
+            let c = u32::from(ch);
+            is_inert(form, c) || own_composites(form).binary_search(&c).is_ok()
+        })
+    }) || normalize(form, s) == s
 }
 
 /// `unorm2_getRawDecomposition(form, c)`: the one-level mapping of `c`,
@@ -330,6 +366,35 @@ mod tests {
             }
         }
     }
+    /// The composites `is_normalized` takes as quick check Yes are, alone,
+    /// between letters, before a mark and around each other, normalized
+    /// exactly where ICU4C says so.
+    #[test]
+    fn own_composites_match_icu4c() {
+        for (form, icu) in FORMS {
+            let n = Normalizer::get(icu).expect("ICU normalizer");
+            let set = own_composites(form);
+            assert!(matches!(form, Form::Nfd | Form::Nfkd) || set.len() > 500);
+            for (i, &c) in set.iter().enumerate() {
+                let one = encode(&[c]);
+                let other = encode(&[set[(i * 7 + 3) % set.len()]]);
+                for s in [
+                    one.clone(),
+                    [&[0x61], &one[..], &[0x61]].concat(),
+                    [&one[..], &[0x301]].concat(),
+                    [&one[..], &[0x3099]].concat(),
+                    [&other[..], &one[..], &other[..]].concat(),
+                ] {
+                    assert_eq!(
+                        is_normalized(form, &s),
+                        n.is_normalized(&s).expect("ICU check"),
+                        "{form:?} {s:04X?}"
+                    );
+                }
+            }
+        }
+    }
+
     use crate::sys::unorm::{Form as IcuForm, Normalizer};
 
     const FORMS: [(Form, IcuForm); 6] = [

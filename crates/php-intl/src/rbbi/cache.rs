@@ -303,7 +303,7 @@ impl RuleBased {
             End,
         }
         let t = self.rules.forward;
-        let b = &*self.rules.bytes;
+        let rows = &self.rules.forward_cells;
         let dict_start = t.dict_start;
         self.rule_status_index = 0;
         self.dictionary_char_count = 0;
@@ -338,13 +338,13 @@ impl RuleBased {
             if category >= self.rules.cat_count {
                 category = 0;
             }
-            state = usize::from(t.field(b, state, 3 + usize::from(category)));
-            let accepting = t.field(b, state, 0);
+            state = usize::from(rows.get(state, 3 + usize::from(category)));
+            let accepting = rows.get(state, 0);
             if accepting == ACCEPTING_UNCONDITIONAL {
                 if mode != Mode::Start {
                     result = self.text.native_at(ut);
                 }
-                self.rule_status_index = usize::from(t.field(b, state, 2));
+                self.rule_status_index = usize::from(rows.get(state, 2));
             } else if accepting > ACCEPTING_UNCONDITIONAL {
                 let la = self
                     .lookahead_matches
@@ -352,13 +352,13 @@ impl RuleBased {
                     .copied()
                     .unwrap_or(-1);
                 if la >= 0 {
-                    self.rule_status_index = usize::from(t.field(b, state, 2));
+                    self.rule_status_index = usize::from(rows.get(state, 2));
                     self.utext_index = self.text.native_at(ut);
                     self.position = la;
                     return la;
                 }
             }
-            let rule = t.field(b, state, 1);
+            let rule = rows.get(state, 1);
             if rule > ACCEPTING_UNCONDITIONAL {
                 let pos = self.text.native_at(ut);
                 if let Some(slot) = self.lookahead_matches.get_mut(usize::from(rule)) {
@@ -394,10 +394,10 @@ impl RuleBased {
         if self.text.native_at(ut) == 0 {
             return DONE;
         }
-        let Some(t) = self.rules.reverse else {
+        if self.rules.reverse.is_none() {
             return 0;
-        };
-        let b = &*self.rules.bytes;
+        }
+        let rows = &self.rules.reverse_cells;
         let mut c = self.text.previous32(&mut ut);
         let mut state = START_STATE;
         while c != SENTINEL {
@@ -405,7 +405,7 @@ impl RuleBased {
             if category >= self.rules.cat_count {
                 category = 0;
             }
-            state = usize::from(t.field(b, state, 3 + usize::from(category)));
+            state = usize::from(rows.get(state, 3 + usize::from(category)));
             if state == STOP_STATE {
                 break;
             }

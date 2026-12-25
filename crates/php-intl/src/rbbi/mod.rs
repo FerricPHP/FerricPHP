@@ -26,6 +26,8 @@
 //! 74.2's dictionaries.
 
 use std::borrow::Cow;
+use std::cell::Cell;
+use std::sync::Arc;
 
 pub mod brkiter;
 pub mod cache;
@@ -88,6 +90,21 @@ impl Table {
         };
         let need = t.num_states.checked_mul(t.row_len)?;
         (TABLE_HEADER_LEN + need <= len).then_some(t)
+    }
+
+    /// The table's rows decoded, one cell per field, and the number of
+    /// fields in a row.
+    fn cells(&self, b: &[u8]) -> (Arc<[u16]>, usize) {
+        let width = if self.flags & RBBI_8BITS_ROWS != 0 {
+            self.row_len
+        } else {
+            self.row_len / 2
+        };
+        let cells = (0..self.num_states)
+            .flat_map(|state| (0..width).map(move |k| (state, k)))
+            .map(|(state, k)| self.field(b, state, k))
+            .collect();
+        (cells, width)
     }
 
     /// Field `k` of row `state` (0 accepting, 1 look-ahead, 2 tags,
@@ -222,6 +239,26 @@ impl Trie {
     }
 }
 
+/// A state table's cells, a row of `width` fields per state.
+#[derive(Debug, Clone, Default)]
+struct Rows {
+    cells: Arc<[u16]>,
+    width: usize,
+}
+
+impl Rows {
+    fn of(t: Table, b: &[u8]) -> Self {
+        let (cells, width) = t.cells(b);
+        Self { cells, width }
+    }
+
+    /// [`Table::field`]: 0 past the table.
+    #[inline]
+    fn get(&self, state: usize, k: usize) -> u16 {
+        self.cells.get(state * self.width + k).copied().unwrap_or(0)
+    }
+}
+
 /// Compiled break rules (`RBBIDataWrapper`).
 #[derive(Debug, Clone)]
 pub struct Rules {
@@ -230,6 +267,10 @@ pub struct Rules {
     forward: Table,
     /// The safe reverse table, if the rules have one.
     reverse: Option<Table>,
+    /// The forward table's cells ([`Table::cells`]).
+    forward_cells: Rows,
+    /// The reverse table's cells (none without one).
+    reverse_cells: Rows,
     trie: Trie,
     rule_source: (usize, usize),
     status: (usize, usize),
@@ -276,11 +317,15 @@ impl Rules {
         {
             return Err(bad);
         }
+        let forward_cells = Rows::of(forward, b);
+        let reverse_cells = reverse.map_or_else(Rows::default, |t| Rows::of(t, b));
         Ok(Self {
             bytes,
             cat_count,
             forward,
             reverse,
+            forward_cells,
+            reverse_cells,
             trie,
             rule_source,
             status,
@@ -329,6 +374,7 @@ impl Rules {
         self.bytes.get(o..o + l).unwrap_or(&[])
     }
 
+    #[inline]
     fn category(&self, c: u32) -> u16 {
         self.trie.get(&self.bytes, c)
     }
@@ -350,7 +396,19 @@ impl Rules {
     /// `getRuleStatus()`: the largest (last) status value of an index.
     #[must_use]
     pub fn status(&self, idx: usize) -> i32 {
-        self.statuses(idx).last().copied().unwrap_or(0)
+        let (o, l) = self.status;
+        let at = |k: usize| -> Option<i32> {
+            let off = k.checked_mul(4)?;
+            if off + 4 > l {
+                return None;
+            }
+            u32_at(&self.bytes, o + off).map(u32::cast_signed)
+        };
+        let n = at(idx).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+        (1..=n.min(l / 4))
+            .rev()
+            .find_map(|k| at(idx + k))
+            .unwrap_or(0)
     }
 
     /// `getRuleStatusVec()`.
@@ -367,6 +425,9 @@ pub struct Text {
     starts: Vec<usize>,
     cps: Vec<u32>,
     len: usize,
+    /// The last position [`Text::native_at`] gave: byte offset and code
+    /// point index.
+    last: Cell<(usize, usize)>,
 }
 
 impl Text {
@@ -393,6 +454,7 @@ impl Text {
             starts,
             cps,
             len: s.len(),
+            last: Cell::new((0, 0)),
         }
     }
 
@@ -444,12 +506,20 @@ impl Text {
         if n >= self.len {
             return self.cps.len();
         }
+        let (at, k) = self.last.get();
+        if at == n {
+            return k;
+        }
         self.starts.partition_point(|&s| s <= n).saturating_sub(1)
     }
 
     /// `utext_getNativeIndex()`.
     fn native_at(&self, k: usize) -> i32 {
-        i32::try_from(self.native(k)).unwrap_or(i32::MAX)
+        let n = self.native(k);
+        if k < self.cps.len() {
+            self.last.set((n, k));
+        }
+        i32::try_from(n).unwrap_or(i32::MAX)
     }
 
     /// `utext_nativeLength()`.

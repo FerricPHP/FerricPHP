@@ -20,9 +20,7 @@ fn object(vm: &mut Vm, bi: IntlBreakIterator) -> VmResult<Value> {
         Class::CodePoint => "IntlCodePointBreakIterator",
         Class::Filtered => "IntlBreakIterator",
     };
-    let o = core::instantiate(vm, class)?;
-    core::set_data(&o, bi);
-    Ok(Value::Object(o))
+    Ok(Value::Object(core::new_native(vm, class, bi)?))
 }
 
 fn construct(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
