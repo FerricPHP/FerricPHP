@@ -307,7 +307,7 @@ pub struct OnigRegSet {
     /// `onig_regset_entry_search`; cleared whenever the table changes.
     table_start_bytes: Option<Vec<Option<[u64; 4]>>>,
     /// Positions the table scan has looked at, for tests of its cost.
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     table_positions_scanned: u64,
     /// Per entry, the positions a gated table entry may attempt.
     gates: Vec<EntryGate>,
@@ -981,7 +981,7 @@ fn regset_alloc() -> Box<OnigRegSet> {
         scratch_msa: None,
         last_match_len: ONIG_MISMATCH,
         table_start_bytes: None,
-        #[cfg(test)]
+        #[cfg(all(test, ferroni_tests))]
         table_positions_scanned: 0,
         gates: Vec::new(),
         gate_generation: 0,
@@ -1448,12 +1448,12 @@ fn first_op_rejects(
     }
     msa.reset_for_match(&entry.reg, option, search_start);
     msa.retry_limit_in_search_counter += 1;
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     FIRST_OP_REJECTS.with(|rejects| rejects.set(rejects.get() + 1));
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! {
     /// Attempts `first_op_rejects` left out, for tests of its gates.
     static FIRST_OP_REJECTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -2091,7 +2091,7 @@ fn regset_table_scan<const EAGER_GATES: bool>(
         && !matches!(set.skip_needle, SkipNeedle::None);
     let mut next_non_ascii: Option<usize> = None;
     let mut visit_until = 0;
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     let mut scanned_to = s;
 
     'search: loop {
@@ -2137,7 +2137,7 @@ fn regset_table_scan<const EAGER_GATES: bool>(
                 visit_until.max(s + enclen(enc, str_data, s) + set.look_behind_reach as usize);
         }
 
-        #[cfg(test)]
+        #[cfg(all(test, ferroni_tests))]
         {
             set.table_positions_scanned += 1;
             TABLE_SCAN_BYTES.with(|bytes| {
@@ -4648,7 +4648,7 @@ pub fn onig_regset_search_with_param(
     regset_search_body_position_lead(set, str_data, end, start, range, option, false, None)
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
     use crate::encodings::utf8::ONIG_ENCODING_UTF8;

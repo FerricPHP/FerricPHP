@@ -1297,7 +1297,7 @@ pub(crate) fn is_code_digit_ascii(code: OnigCodePoint) -> bool {
     code < 128 && (code >= b'0' as u32 && code <= b'9' as u32)
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
 

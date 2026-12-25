@@ -183,7 +183,7 @@ pub(crate) fn onig_error_code_to_str_without_param(code: i32) -> String {
 // Tests
 // ============================================================================
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
 

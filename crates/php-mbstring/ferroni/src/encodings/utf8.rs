@@ -347,7 +347,7 @@ impl Encoding for CanonicalUtf8 {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
 

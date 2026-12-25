@@ -241,7 +241,7 @@ impl Encoding for CanonicalAscii {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
     use crate::regcomp::onig_new;

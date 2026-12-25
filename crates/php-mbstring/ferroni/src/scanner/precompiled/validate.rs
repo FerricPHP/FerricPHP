@@ -467,7 +467,7 @@ fn progress_cycles(reg: &RegexType) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
     fn compiled(pattern: &str) -> RegexType {

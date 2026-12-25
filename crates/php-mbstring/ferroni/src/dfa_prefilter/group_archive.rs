@@ -616,7 +616,7 @@ impl Frozen {
                 }
                 break;
             }
-            #[cfg(test)]
+            #[cfg(all(test, ferroni_tests))]
             SCAN_STEPS.with(|steps| steps.set(steps.get() + 1));
             sid = dfa.next_state(sid, haystack[*i]);
             *i += 1;
@@ -647,7 +647,7 @@ impl Frozen {
         }
         // On, until every admissible long seek has been recorded.
         loop {
-            #[cfg(test)]
+            #[cfg(all(test, ferroni_tests))]
             SCAN_STEPS.with(|steps| steps.set(steps.get() + 1));
             sid = dfa.next_state(sid, haystack[*i]);
             *i += 1;

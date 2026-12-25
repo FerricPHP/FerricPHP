@@ -154,7 +154,7 @@ pub(crate) const TINY_SET_ENTRIES: usize = 12;
 /// See `TINY_SET_ENTRIES`.
 pub(crate) const TINY_SET_NFA_STATES: usize = 128;
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! {
     /// Searches of a set's search DFAs on this thread, for tests that bound
     /// the pre-filter's work (`search_in`).
@@ -177,7 +177,7 @@ fn overlapping_config() -> hybrid::Config {
     let config = hybrid::Config::new()
         .match_kind(MatchKind::All)
         .skip_cache_capacity_check(true);
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     if let Some(bytes) = OVERLAPPING_CACHE_BYTES.with(|bytes| bytes.get()) {
         return config
             .cache_capacity(bytes)
@@ -489,7 +489,7 @@ impl SeekCode {
     }
 
     /// Bytes of the code.
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
@@ -1738,7 +1738,7 @@ impl PatternBits {
     }
 
     /// The pattern IDs in the set, ascending.
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     #[inline]
     fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         self.words.iter().enumerate().flat_map(|(w, &word)| {
@@ -2185,7 +2185,7 @@ impl SetPrefilter {
         let span_end = haystack.len().min(until.saturating_add(self.settle));
         // An empty span at the end still holds the empty matches there.
         let found = if next <= span_end {
-            #[cfg(test)]
+            #[cfg(all(test, ferroni_tests))]
             EARLIEST_CALLS.with(|calls| calls.set(calls.get() + 1));
             let mut ordinary = || {
                 let input = Input::new(haystack).span(next..span_end);
@@ -2213,7 +2213,7 @@ impl SetPrefilter {
                 self.gave_up = true;
                 return Some(from);
             };
-            #[cfg(test)]
+            #[cfg(all(test, ferroni_tests))]
             META_BYTES.with(|bytes| {
                 // The forward scan to the match end, and the reverse scan
                 // back to its start; the whole span without a match.
@@ -2497,7 +2497,7 @@ impl SetPrefilter {
                 }
                 break;
             }
-            #[cfg(test)]
+            #[cfg(all(test, ferroni_tests))]
             SCAN_STEPS.with(|steps| steps.set(steps.get() + 1));
             sid = match dfa.next_state(cache, sid, haystack[*i]) {
                 Ok(sid) => sid,
@@ -2531,7 +2531,7 @@ impl SetPrefilter {
         }
         // On, until every admissible long seek has been recorded.
         loop {
-            #[cfg(test)]
+            #[cfg(all(test, ferroni_tests))]
             SCAN_STEPS.with(|steps| steps.set(steps.get() + 1));
             sid = match dfa.next_state(cache, sid, haystack[*i]) {
                 Ok(sid) => sid,
@@ -2922,12 +2922,12 @@ impl AdaptiveDfa {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     fn consultation_count(&self) -> usize {
         self.consultations.load(Ordering::Relaxed)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     fn promotion_attempted(&self) -> bool {
         self.promotion_attempted.load(Ordering::Relaxed)
     }
@@ -3032,7 +3032,7 @@ impl SingleSeek {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     fn build_with_adaptive_policy(
         seek: &Seek,
         accept: Option<&AcceptCode>,
@@ -3042,7 +3042,7 @@ impl SingleSeek {
         Self::assemble(seek, accept, limits, limits, threshold, false)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     fn build_with_dense_limits(
         seek: &Seek,
         accept: Option<&AcceptCode>,
@@ -3051,7 +3051,7 @@ impl SingleSeek {
         Self::build_with_separate_dense_limits(seek, accept, limits, limits)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     fn build_with_separate_dense_limits(
         seek: &Seek,
         accept: Option<&AcceptCode>,
@@ -3171,11 +3171,11 @@ impl SingleSeek {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     pub(crate) fn memory_usage(&self) -> usize {
         self.automata_memory_usage() + self.cache_memory_usage()
     }
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     fn uses_dense_dfas(&self) -> bool {
         self.adaptive_seek().and_then(AdaptiveDfa::dense).is_some()
             && (self.accept.is_none()
@@ -3184,7 +3184,7 @@ impl SingleSeek {
                     .and_then(AdaptiveDfa::dense)
                     .is_some())
     }
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     pub(crate) fn backend_names(&self) -> (&'static str, Option<&'static str>) {
         (
             if self.adaptive_seek().and_then(AdaptiveDfa::dense).is_some() {
@@ -3205,7 +3205,7 @@ impl SingleSeek {
             }),
         )
     }
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     fn automata_memory_usage(&self) -> usize {
         fn table_bytes(adaptive: Option<&AdaptiveDfa>) -> usize {
             adaptive.and_then(AdaptiveDfa::dense).map_or(0, |table| {
@@ -3221,7 +3221,7 @@ impl SingleSeek {
             + table_bytes(self.adaptive_seek())
             + table_bytes(self.adaptive_accept())
     }
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     fn cache_memory_usage(&self) -> usize {
         let caches = self.caches.get();
         caches.seek.memory_usage()
@@ -3299,7 +3299,7 @@ fn single_dfa_adaptive(
     Some((build_single_hybrid(nfa)?, dense))
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
     use crate::encodings::utf8::ONIG_ENCODING_UTF8;

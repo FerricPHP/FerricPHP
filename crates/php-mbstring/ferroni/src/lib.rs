@@ -385,7 +385,7 @@ pub mod scanner;
 pub mod unicode;
 
 // Crate-private tests of the counted character repeats (ADR-008).
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod counted_repeat_tests;
 
 // The prelude types are also at the crate root: `use ferroni::Regex;`.

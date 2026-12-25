@@ -102,7 +102,7 @@ impl fmt::Debug for PrecompiledBytes {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
 

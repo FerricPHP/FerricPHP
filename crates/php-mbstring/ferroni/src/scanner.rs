@@ -678,7 +678,7 @@ impl PatternSettings {
 
     /// The compiled pattern and its seek approximation, each shared.
     fn compile(self, pattern: &str) -> Result<(Arc<RegexType>, SharedSeek), RegexError> {
-        #[cfg(all(test, feature = "precompiled"))]
+        #[cfg(all(test, ferroni_tests, feature = "precompiled"))]
         precompiled::COMPILES.with(|n| n.set(n.get() + 1));
         let (reg, seek) = onig_new_for_scanner(
             pattern.as_bytes(),
@@ -1019,7 +1019,7 @@ const ROUTE_PROBE_EVERY: u32 = 8;
 const ROUTE_MIN_SAME_START_FOR_PROBE: u16 = 8;
 const ROUTE_POOR_STREAK_TO_REGSET: u8 = 3;
 const ROUTE_GOOD_STREAK_TO_PER_REGEX: u8 = 2;
-const SCANNER_STATS_ENABLED: bool = cfg!(any(test, debug_assertions));
+const SCANNER_STATS_ENABLED: bool = cfg!(any(all(test, ferroni_tests), debug_assertions));
 
 /// Multi-pattern scanner compatible with vscode-oniguruma's `OnigScanner`.
 ///
@@ -1901,7 +1901,7 @@ fn convert_match_to_utf16(string: &OnigString, m: ScannerMatch) -> ScannerMatch 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
     use smallvec::smallvec;

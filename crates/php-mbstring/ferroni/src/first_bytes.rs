@@ -1073,7 +1073,7 @@ fn first_byte_map_from(
     saw_consumer.then_some(map)
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
     use crate::encodings::utf8::ONIG_ENCODING_UTF8;

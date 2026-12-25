@@ -1700,7 +1700,7 @@ pub(crate) fn onigenc_wb_is_break_position(
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
 
@@ -1778,7 +1778,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod bmp_bitmap_tests {
     use super::*;
 
@@ -1816,7 +1816,7 @@ mod bmp_bitmap_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod egcb_ascii_tests {
     use super::*;
     use crate::encodings::utf8::ONIG_ENCODING_UTF8;
@@ -1918,7 +1918,7 @@ mod egcb_ascii_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod egcb_table_tests {
     use super::*;
 

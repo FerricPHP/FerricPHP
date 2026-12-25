@@ -1536,7 +1536,7 @@ fn reachable(enc: OnigEncoding, text: &[u8], s: usize, p: usize) -> bool {
     enc.max_enc_len() == 1 || text[s..p].is_ascii() || std::str::from_utf8(&text[s..p]).is_ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
     use crate::oniguruma::*;

@@ -106,7 +106,7 @@ static BYTE_RANKS: [u8; 256] = {
     ranks
 };
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! {
     /// Derives sets regardless of the optimizer, so the analysis can be
     /// tested on expressions that never become RegSet fallback entries.
@@ -176,7 +176,7 @@ impl RequiredLiterals {
             .map(|(start, end)| &self.bytes[start as usize..end as usize])
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     pub(crate) fn literal_list(&self) -> Vec<Vec<u8>> {
         self.literals().map(<[u8]>::to_vec).collect()
     }
@@ -237,7 +237,7 @@ impl RequiredLiterals {
             Searcher::Literals(automaton) => automaton.find(hay).map(|m| m.start()),
             Searcher::Unavailable => Some(0),
         };
-        #[cfg(test)]
+        #[cfg(all(test, ferroni_tests))]
         crate::regexec::FORWARD_SEARCH_BYTES.with(|bytes| {
             bytes.set(bytes.get() + at.unwrap_or(hay.len()) as u64);
         });
@@ -250,9 +250,9 @@ impl RequiredLiterals {
 /// expressions whose optimizer leaves the match start unbounded are
 /// considered: the RegSet searches them on their own (fallback entries).
 pub(crate) fn derive(root: &Node, reg: &RegexType, env: &ParseEnv) -> Option<RequiredLiterals> {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     let ungated = UNGATED.with(|ungated| ungated.get());
-    #[cfg(not(test))]
+    #[cfg(not(all(test, ferroni_tests)))]
     let ungated = false;
     let exact = matches!(
         reg.optimize,
@@ -502,7 +502,7 @@ impl<'a> Walk<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
     use crate::oniguruma::*;

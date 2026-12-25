@@ -283,7 +283,7 @@ impl LazySeek {
     }
 
     /// Whether the automaton was built. For the tests.
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     fn built(&self) -> bool {
         self.automaton.get().is_some_and(Option::is_some)
     }
@@ -371,7 +371,7 @@ struct SeekGate {
     open: AtomicBool,
     /// Test-only override: 0 is the adaptive gate, 1 consults on every search,
     /// 2 on none.
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     forced: std::sync::atomic::AtomicU8,
 }
 
@@ -381,7 +381,7 @@ impl SeekGate {
         SeekGate {
             rate: AtomicU32::new(400),
             open: AtomicBool::new(true),
-            #[cfg(test)]
+            #[cfg(all(test, ferroni_tests))]
             forced: std::sync::atomic::AtomicU8::new(0),
         }
     }
@@ -389,7 +389,7 @@ impl SeekGate {
     /// Whether this search consults the seek.
     #[inline]
     fn consults(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(all(test, ferroni_tests))]
         match self.forced.load(Ordering::Relaxed) {
             1 => return true,
             2 => return false,
@@ -423,7 +423,7 @@ impl SeekGate {
 
     /// Whether the gate is open and the rejection rate, in permille. For the
     /// tests.
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     fn state(&self) -> (bool, u32) {
         (
             self.open.load(Ordering::Relaxed),
@@ -547,7 +547,7 @@ impl Regex {
         &self.inner.program
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     pub(crate) fn program_for_test(&self) -> &RegexType {
         self.program()
     }
@@ -662,60 +662,60 @@ impl Regex {
     }
 
     /// Whether the regex has a seek automaton. For the tests.
-    #[cfg(all(test, feature = "dfa-prefilter"))]
+    #[cfg(all(test, ferroni_tests, feature = "dfa-prefilter"))]
     pub(crate) fn seek_present(&self) -> bool {
         self.inner.seek.get().is_some()
     }
 
     /// Whether the seek's automaton was built. For the tests.
-    #[cfg(all(test, feature = "dfa-prefilter"))]
+    #[cfg(all(test, ferroni_tests, feature = "dfa-prefilter"))]
     pub(crate) fn seek_built(&self) -> bool {
         self.inner.seek.built()
     }
 
     /// Whether the seek automaton is exact. For the tests.
-    #[cfg(all(test, feature = "dfa-prefilter"))]
+    #[cfg(all(test, ferroni_tests, feature = "dfa-prefilter"))]
     pub(crate) fn seek_exact(&self) -> Option<bool> {
         self.inner.seek.get().map(SingleSeek::exact)
     }
 
     /// The seek's answer to `is_match` on `text` from 0, accepting where it
     /// may, as `is_match` asks. For the tests.
-    #[cfg(all(test, feature = "dfa-prefilter"))]
+    #[cfg(all(test, ferroni_tests, feature = "dfa-prefilter"))]
     pub(crate) fn seek_decides_is_match(&self, text: &str) -> Option<bool> {
         self.seek_answer(text.as_bytes(), 0, true, true)
     }
 
     /// Whether the regex has an accept seek. For the tests.
-    #[cfg(all(test, feature = "dfa-prefilter"))]
+    #[cfg(all(test, ferroni_tests, feature = "dfa-prefilter"))]
     pub(crate) fn accept_seek_present(&self) -> bool {
         self.inner.seek.get().is_some_and(SingleSeek::has_accept)
     }
 
     /// The accept seek's own answer on `text` from `start`
     /// (`SingleSeek::accept_answer`). For the tests.
-    #[cfg(all(test, feature = "dfa-prefilter"))]
+    #[cfg(all(test, ferroni_tests, feature = "dfa-prefilter"))]
     pub(crate) fn accept_answer(&self, text: &str, start: usize) -> Option<bool> {
         self.inner.seek.get()?.accept_answer(text.as_bytes(), start)
     }
 
     /// Heap memory of the seek's automata and this thread's caches. For the
     /// tests.
-    #[cfg(all(test, feature = "dfa-prefilter"))]
+    #[cfg(all(test, ferroni_tests, feature = "dfa-prefilter"))]
     pub(crate) fn seek_memory_usage(&self) -> usize {
         self.inner.seek.get().map_or(0, SingleSeek::memory_usage)
     }
 
     /// The adaptive gate of the capture methods: whether it is open and its
     /// rejection rate in permille. For the tests.
-    #[cfg(all(test, feature = "dfa-prefilter"))]
+    #[cfg(all(test, ferroni_tests, feature = "dfa-prefilter"))]
     pub(crate) fn seek_gate_state(&self) -> (bool, u32) {
         self.inner.seek_gate.state()
     }
 
     /// Forces the gate on (`Some(true)`), off (`Some(false)`) or back to the
     /// adaptive rule (`None`). For the tests.
-    #[cfg(all(test, feature = "dfa-prefilter"))]
+    #[cfg(all(test, ferroni_tests, feature = "dfa-prefilter"))]
     pub(crate) fn seek_gate_force(&self, mode: Option<bool>) {
         let value = match mode {
             None => 0,
@@ -2818,7 +2818,7 @@ impl fmt::Debug for TryCaptureMatches<'_, '_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
 

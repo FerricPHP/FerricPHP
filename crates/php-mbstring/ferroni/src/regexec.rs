@@ -50,12 +50,12 @@ static GLOBAL_LIMIT_REVISION: AtomicU64 = AtomicU64::new(0);
 /// parallel test runner lets a changed limit leak into unrelated searches.
 /// The callout callbacks cannot be unset, so the test that sets them runs in a
 /// process of its own, in `tests/global_callouts.rs`.
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 static LIMIT_TEST_LOCK: RwLock<()> = RwLock::new(());
 
 /// Held by a unit test whose searches read the process-wide limits, so that
 /// none of them changes while it runs.
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 pub(crate) fn shared_limits() -> std::sync::RwLockReadGuard<'static, ()> {
     // A failed test restored the limits when it released the lock.
     LIMIT_TEST_LOCK
@@ -65,7 +65,7 @@ pub(crate) fn shared_limits() -> std::sync::RwLockReadGuard<'static, ()> {
 
 /// Held by a unit test that changes a process-wide limit; see
 /// [`exclusive_limits`].
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 pub(crate) struct ExclusiveLimits {
     saved: (u64, u64, u32, u64, u64, i32),
     _lock: std::sync::RwLockWriteGuard<'static, ()>,
@@ -74,7 +74,7 @@ pub(crate) struct ExclusiveLimits {
 /// Held by a unit test that changes a process-wide limit. Dropping the guard
 /// restores the limits it found, so a test that fails changes none of them for
 /// the tests after it.
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 pub(crate) fn exclusive_limits() -> ExclusiveLimits {
     let lock = LIMIT_TEST_LOCK
         .write()
@@ -92,7 +92,7 @@ pub(crate) fn exclusive_limits() -> ExclusiveLimits {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 impl Drop for ExclusiveLimits {
     fn drop(&mut self) {
         let (retry_in_match, retry_in_search, stack, time, calls, nest) = self.saved;
@@ -3915,7 +3915,7 @@ fn run_negated_byte_star(
             .ops
             .get(pcode)
             .is_some_and(|next| next.opcode == OpCode::PopStarChoices);
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     let fuse = fuse && !NEGATED_STAR_FUSION_DISABLED.with(Cell::get);
     let stop = if fuse {
         greedy_not_byte_class_loop::<false>(
@@ -4477,11 +4477,11 @@ fn greedy_anychar_loop(
 
 #[inline(always)]
 fn dot_star_ascii_cache_enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     {
         !DOT_STAR_ASCII_CACHE_DISABLED.with(Cell::get)
     }
-    #[cfg(not(test))]
+    #[cfg(not(all(test, ferroni_tests)))]
     {
         true
     }
@@ -5076,7 +5076,7 @@ fn retry_limit_of_attempt(msa: &MatchArg) -> u64 {
     retry_limit_in_match
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! {
     /// VM attempts (`match_at`) on this thread, for tests that bound the
     /// work of a search.
@@ -5111,11 +5111,11 @@ thread_local! {
 
 #[inline(always)]
 fn fused_look_behind_ascii_batches_enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     {
         !FUSED_LOOK_BEHIND_ASCII_BATCHES_DISABLED.with(Cell::get)
     }
-    #[cfg(not(test))]
+    #[cfg(not(all(test, ferroni_tests)))]
     {
         true
     }
@@ -5123,11 +5123,11 @@ fn fused_look_behind_ascii_batches_enabled() -> bool {
 
 #[inline(always)]
 fn ascii_case_insensitive_backrefs_enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     {
         !ASCII_CASE_INSENSITIVE_BACKREFS_DISABLED.with(Cell::get)
     }
-    #[cfg(not(test))]
+    #[cfg(not(all(test, ferroni_tests)))]
     {
         true
     }
@@ -5135,11 +5135,11 @@ fn ascii_case_insensitive_backrefs_enabled() -> bool {
 
 #[inline(always)]
 fn single_byte_backrefs_enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     {
         !SINGLE_BYTE_BACKREFS_DISABLED.with(Cell::get)
     }
-    #[cfg(not(test))]
+    #[cfg(not(all(test, ferroni_tests)))]
     {
         true
     }
@@ -5147,11 +5147,11 @@ fn single_byte_backrefs_enabled() -> bool {
 
 #[inline(always)]
 fn pure_literal_fast_path_enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     {
         !PURE_LITERAL_FAST_PATH_DISABLED.with(std::cell::Cell::get)
     }
-    #[cfg(not(test))]
+    #[cfg(not(all(test, ferroni_tests)))]
     {
         true
     }
@@ -5159,18 +5159,18 @@ fn pure_literal_fast_path_enabled() -> bool {
 
 /// Sets the test-only toggle of the anchored-start search (`true` keeps the
 /// general path). For the tests of other modules.
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 pub(crate) fn set_anchored_start_disabled(disabled: bool) {
     ANCHORED_START_DISABLED.with(|v| v.set(disabled));
 }
 
 #[inline(always)]
 fn anchored_start_enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     {
         !ANCHORED_START_DISABLED.with(std::cell::Cell::get)
     }
-    #[cfg(not(test))]
+    #[cfg(not(all(test, ferroni_tests)))]
     {
         true
     }
@@ -5178,11 +5178,11 @@ fn anchored_start_enabled() -> bool {
 
 #[inline(always)]
 fn optimizer_window_scans_enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     {
         !OPTIMIZER_WINDOW_SCANS_DISABLED.with(std::cell::Cell::get)
     }
-    #[cfg(not(test))]
+    #[cfg(not(all(test, ferroni_tests)))]
     {
         true
     }
@@ -5199,7 +5199,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
     msa: &mut MatchArg,
     mut scan: Option<&mut ForwardScan<'_>>,
 ) -> i32 {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     VM_ATTEMPTS.with(|attempts| attempts.set(attempts.get() + 1));
     let mut p: usize = 0; // bytecode index into reg.ops
     let mut s: usize = sstart; // current string position
@@ -5380,13 +5380,13 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
     // bounds check, and the arms read the fetched one instead of indexing
     // `reg.ops[p]` again.
     let ops = &reg.ops[..];
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     let mut vm_previous = s;
     // Not a `while let`: the test-only byte count below must run before the
     // end-of-program check, as it did when this loop began with that check.
     #[allow(clippy::while_let_loop)]
     loop {
-        #[cfg(test)]
+        #[cfg(all(test, ferroni_tests))]
         {
             VM_BYTES.with(|bytes| bytes.set(bytes.get() + s.abs_diff(vm_previous) as u64));
             vm_previous = s;
@@ -8871,7 +8871,7 @@ pub(crate) fn forward_search(
     range: usize,
 ) -> Option<(usize, usize)> {
     let found = forward_search_impl(reg, str_data, end, start, range);
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     FORWARD_SEARCH_BYTES.with(|bytes| {
         let read = found.map_or(range, |(_, high)| high).saturating_sub(start);
         bytes.set(bytes.get() + read as u64);
@@ -9080,7 +9080,7 @@ fn after_next_newline(
     Some(newline.map_or(cur_range, |at| at + 1))
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! {
     /// Runs the lazy `.*?c` loop one instruction at a time, as the
     /// reference for `lazy_any_char_stop` in differential tests.
@@ -9115,7 +9115,7 @@ fn lazy_any_char_step(
     retry_limit_in_match: u64,
     msa: &mut MatchArg,
 ) -> LazyStep {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     if LAZY_STOP_DISABLED.with(|disabled| disabled.get()) {
         return LazyStep::Stay;
     }
@@ -9182,7 +9182,7 @@ fn lazy_captured_any_char_stop(
     retry_limit_in_match: u64,
     msa: &mut MatchArg,
 ) -> Option<usize> {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     if LAZY_STOP_DISABLED.with(|disabled| disabled.get()) {
         return None;
     }
@@ -9807,11 +9807,11 @@ fn onig_search_inner_two_pass(
 
 #[inline(always)]
 fn capture_map_scans_enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     {
         !CAPTURE_MAP_SCANS_DISABLED.with(Cell::get)
     }
-    #[cfg(not(test))]
+    #[cfg(not(all(test, ferroni_tests)))]
     {
         true
     }
@@ -11031,7 +11031,7 @@ fn atomic_ascii_class_prefix<'a>(reg: &'a RegexType, msa: &MatchArg) -> Option<(
     else {
         return None;
     };
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     if ATOMIC_CLASS_PREFIX_DISABLED.with(Cell::get) {
         return None;
     }
@@ -11471,7 +11471,7 @@ fn finish_longest_search(
 // Tests
 // ============================================================================
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
 
     #[test]

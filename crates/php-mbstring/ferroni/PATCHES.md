@@ -9,7 +9,11 @@ is marked `PATCH (php-mbstring, PATCHES.md n)` in the source.
 Only the library is kept: `src/`, `LICENSE`, `README.md` and `rustfmt.toml`. `Cargo.toml` is
 rewritten: no tests, benches, examples or build script (it only set the `coverage_nightly` and
 `ferroni_guide_docs` cfgs, now declared as expected cfgs), and no default features (the
-`dfa-prefilter` feature serves the TextMate scanner, which PHP does not use).
+`dfa-prefilter` feature serves the TextMate scanner, which PHP does not use). The unit tests in
+`src/` need the benchmark grammars and fixtures the crate does not ship, so their `cfg(test)` is
+`cfg(all(test, ferroni_tests))`, a cfg nothing sets: `cargo clippy --all-targets` builds the
+library's test target as the library. php-mbstring's own tests (`../src/onig.rs`) test the engine
+against C PHP.
 
 ## 1. Case-insensitive classes in encodings that are not Unicode
 
@@ -39,8 +43,9 @@ a port of 6.9.9's `regerror.c`).
 
 ## 3. C's instructions only
 
-`src/regcomp.rs` (`RustOnlyCompile::upstream_ops`, `upstream_ops`, and the places that test it)
-and `src/regparse.rs` (the `\X` group).
+`src/regcomp.rs` (`RustOnlyCompile::php_onig`, `php_onig`, and the places that test it)
+and `src/regparse.rs` (the `\X` group). `php_onig` also selects patches 5 and 6: it means "as the
+Oniguruma 6.9.9 that C PHP links".
 
 Ferroni compiles some shapes to instructions of its own (ADR-008): one lazy backtrack entry for a
 whole `[class]*`, `\w*` or `c*` run, counted loops for `{n,m}`, a trie for literal alternations,
@@ -48,7 +53,7 @@ whole `[class]*`, `\w*` or `c*` run, counted loops for `{n,m}`, a trie for liter
 `tune_next`. They find the same matches but hold fewer entries on the backtrack stack and count
 fewer retries than C's code, and PHP limits both (`mbstring.regex_stack_limit`, default 100000,
 and `mbstring.regex_retry_limit`): on 30000 spaces `\s+$` stops at C's stack limit of 10000 and
-ran to a match in ferroni. `onig_new_with_einfo` compiles with `upstream_ops`, which takes C's
+ran to a match in ferroni. `onig_new_with_einfo` compiles with `php_onig`, which takes C's
 branch at each of those places: C's loops, C's `.*` rule (`is_anychar_infinite_greedy` without
 ferroni's exclusion of patterns with back-references, and C's expansion limit for `{n,}`), C's
 `backtrack_mem` (every back-referenced group pushes its captures), none of the Rust-only
@@ -66,3 +71,42 @@ push its guards (`guard_backtrack_pushes`) leave out is still counted. C's own i
 (`skipped_retries` 0) pushes only when the next character is its byte, so ferroni held one
 entry more at the end of a loop: ` +$` on 3000 spaces stopped at a stack limit of 3000, where C
 matches. The forced push is now kept to the guards.
+
+## 5. No built-in callouts
+
+`src/regparse.rs`, `prs_callout_of_name`.
+
+C PHP initialises Oniguruma with the deprecated `onig_init()`, which is `onig_initialize(0, 0)`
+and runs no encoding's `init` function, and those (`ascii.c`, `utf16_be.c`, `utf16_le.c`)
+register the built-in callout names. So in C PHP `(*FAIL)`, `(*MAX{2})`, `(*COUNT)` and the rest
+are "undefined callout name" (with the Perl syntax, the only one of PHP's that reads them).
+Ferroni has them built in; with `php_onig` it has none.
+
+## 6. 6.9.9's parser
+
+`src/regparse.rs`, `prs_exp` and `check_quantifier`.
+
+Two 6.9.10 parser changes reach PHP's syntaxes, and are undone with `php_onig`:
+
+- An interval with no target in a syntax with `\{n,m\}` intervals (GNU regex, grep, Emacs,
+  POSIX basic) became a literal with its backslashes removed; 6.9.9 keeps the pattern's bytes
+  (`goto tk_byte`), so `\{3\}x` finds `{3\}x`.
+- A repeat of an invalid target (`^*`, `\b*`, `$*`) in a syntax without both
+  `CONTEXT_INDEP_REPEAT_OPS` and `CONTEXT_INVALID_REPEAT_OPS` was left as it is; 6.9.9 fails it
+  with "target of repeat operator is invalid" in every syntax.
+
+`(*SKIP)` (`USE_SKIP_SEARCH`, new in 6.9.10) is one of the callouts of patch 5. The other
+differences of 6.9.10 do not reach PHP: the retry limit, which `../src/onig.rs` passes as
+limit + 1; the syntax tables, which it passes as 6.9.9's; and search loops that differ only
+past the end of an invalid subject, which PHP does not search.
+
+## 7. Unicode 15.1
+
+`src/unicode/property_data.rs`, `fold_data.rs`, `egcb_data.rs` and `wb_data.rs`, written by
+`../gen/gen_ferroni_unicode.py`.
+
+Ferroni's tables are generated from the Unicode 18.0.0 data; 6.9.9's are Unicode 15.1.0, and PHP
+can see the difference in property names (`\p{Garay}` is an error in C PHP), in what the
+classes and properties hold, in case folding and in `\X` and word breaks. The four tables are
+rewritten from php-mbstring's own 6.9.9 tables (checked against libonig by its `onig-oracle`
+tests) and from 6.9.9's `unicode_egcb_data.c` and `unicode_wb_data.c`.

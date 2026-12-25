@@ -697,7 +697,7 @@ pub(crate) fn is_syntax_bv(syntax: &OnigSyntaxType, bvm: u32) -> bool {
     (syntax.behavior & bvm) != 0
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
 

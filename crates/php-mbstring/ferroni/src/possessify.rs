@@ -43,7 +43,7 @@
 //! encodings that are not ASCII-compatible. Stars inside look-arounds,
 //! atomic groups and conditions are left alone.
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 use std::cell::Cell;
 
 use crate::oniguruma::{ONIGENC_CTYPE_WORD, OnigCodePoint};
@@ -55,7 +55,7 @@ use crate::regparse_types::*;
 /// The most follower nodes one star's walk visits before it gives up.
 const MAX_FOLLOW_STEPS: u32 = 256;
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! {
     /// Leaves every star as it is, as the reference for differential tests.
     pub(crate) static POSSESSIFY_DISABLED: Cell<bool> = const { Cell::new(false) };
@@ -84,7 +84,7 @@ enum Start {
 /// Mark every greedy star in `root` whose follower can never match where
 /// the star would give back (see the module documentation).
 pub(crate) fn apply(root: &mut Node, reg: &RegexType, env: &ParseEnv) {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     if POSSESSIFY_DISABLED.with(Cell::get) {
         return;
     }
@@ -363,5 +363,5 @@ fn mark(root: &mut Node, path: &[u32]) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests;

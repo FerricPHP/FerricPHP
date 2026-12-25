@@ -485,9 +485,9 @@ impl ScannerPatternCache {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! { pub(super) static COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
     #[test]

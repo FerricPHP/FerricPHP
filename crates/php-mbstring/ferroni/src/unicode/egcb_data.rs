@@ -1,4 +1,10 @@
-// Auto-generated Extended Grapheme Cluster Break data from Unicode 18.0.0 (see unicode_data.toml).
+// Extended Grapheme Cluster Break data of Oniguruma 6.9.9 (Unicode 15.1.0, unicode_egcb_data.c), written by
+// crates/php-mbstring/gen/gen_ferroni_unicode.py; do not edit.
+// (PATCH (php-mbstring, PATCHES.md 3): ferroni's own tables are Unicode 18.0.0.)
+//   Copyright (c) 2016-2023  K.Kosako (unicode_property_data.c, unicode_fold_data.c,
+//   unicode_egcb_data.c, unicode_wb_data.c)
+//   All rights reserved.
+// SPDX-License-Identifier: BSD-2-Clause
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -26,7 +32,7 @@ pub struct EgcbRange {
     pub prop: EgcbType,
 }
 
-pub static EGCB_RANGES: [EgcbRange; 1392] = [
+pub static EGCB_RANGES: [EgcbRange; 1371] = [
     EgcbRange {
         start: 0x000000,
         end: 0x000009,
@@ -94,7 +100,7 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x0005c7,
-        end: 0x0005c9,
+        end: 0x0005c7,
         prop: EgcbType::Extend,
     },
     EgcbRange {
@@ -208,7 +214,7 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
         prop: EgcbType::Prepend,
     },
     EgcbRange {
-        start: 0x000897,
+        start: 0x000898,
         end: 0x00089f,
         prop: EgcbType::Extend,
     },
@@ -493,7 +499,7 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
         prop: EgcbType::Extend,
     },
     EgcbRange {
-        start: 0x000b53,
+        start: 0x000b55,
         end: 0x000b57,
         prop: EgcbType::Extend,
     },
@@ -619,11 +625,11 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x000cbf,
-        end: 0x000cc0,
+        end: 0x000cbf,
         prop: EgcbType::Extend,
     },
     EgcbRange {
-        start: 0x000cc1,
+        start: 0x000cc0,
         end: 0x000cc1,
         prop: EgcbType::SpacingMark,
     },
@@ -639,11 +645,21 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x000cc6,
-        end: 0x000cc8,
+        end: 0x000cc6,
         prop: EgcbType::Extend,
     },
     EgcbRange {
+        start: 0x000cc7,
+        end: 0x000cc8,
+        prop: EgcbType::SpacingMark,
+    },
+    EgcbRange {
         start: 0x000cca,
+        end: 0x000ccb,
+        prop: EgcbType::SpacingMark,
+    },
+    EgcbRange {
+        start: 0x000ccc,
         end: 0x000ccd,
         prop: EgcbType::Extend,
     },
@@ -969,13 +985,23 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x001712,
-        end: 0x001715,
+        end: 0x001714,
         prop: EgcbType::Extend,
     },
     EgcbRange {
+        start: 0x001715,
+        end: 0x001715,
+        prop: EgcbType::SpacingMark,
+    },
+    EgcbRange {
         start: 0x001732,
-        end: 0x001734,
+        end: 0x001733,
         prop: EgcbType::Extend,
+    },
+    EgcbRange {
+        start: 0x001734,
+        end: 0x001734,
+        prop: EgcbType::SpacingMark,
     },
     EgcbRange {
         start: 0x001752,
@@ -1159,7 +1185,7 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x001ab0,
-        end: 0x001af0,
+        end: 0x001ace,
         prop: EgcbType::Extend,
     },
     EgcbRange {
@@ -1174,18 +1200,33 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x001b34,
-        end: 0x001b3d,
+        end: 0x001b3a,
         prop: EgcbType::Extend,
     },
     EgcbRange {
-        start: 0x001b3e,
+        start: 0x001b3b,
+        end: 0x001b3b,
+        prop: EgcbType::SpacingMark,
+    },
+    EgcbRange {
+        start: 0x001b3c,
+        end: 0x001b3c,
+        prop: EgcbType::Extend,
+    },
+    EgcbRange {
+        start: 0x001b3d,
         end: 0x001b41,
         prop: EgcbType::SpacingMark,
     },
     EgcbRange {
         start: 0x001b42,
-        end: 0x001b44,
+        end: 0x001b42,
         prop: EgcbType::Extend,
+    },
+    EgcbRange {
+        start: 0x001b43,
+        end: 0x001b44,
+        prop: EgcbType::SpacingMark,
     },
     EgcbRange {
         start: 0x001b6b,
@@ -1219,6 +1260,16 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x001ba8,
+        end: 0x001ba9,
+        prop: EgcbType::Extend,
+    },
+    EgcbRange {
+        start: 0x001baa,
+        end: 0x001baa,
+        prop: EgcbType::SpacingMark,
+    },
+    EgcbRange {
+        start: 0x001bab,
         end: 0x001bad,
         prop: EgcbType::Extend,
     },
@@ -1254,8 +1305,13 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x001bef,
-        end: 0x001bf3,
+        end: 0x001bf1,
         prop: EgcbType::Extend,
+    },
+    EgcbRange {
+        start: 0x001bf2,
+        end: 0x001bf3,
+        prop: EgcbType::SpacingMark,
     },
     EgcbRange {
         start: 0x001c24,
@@ -1474,13 +1530,8 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x00a952,
-        end: 0x00a952,
-        prop: EgcbType::SpacingMark,
-    },
-    EgcbRange {
-        start: 0x00a953,
         end: 0x00a953,
-        prop: EgcbType::Extend,
+        prop: EgcbType::SpacingMark,
     },
     EgcbRange {
         start: 0x00a960,
@@ -1524,13 +1575,8 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x00a9be,
-        end: 0x00a9bf,
-        prop: EgcbType::SpacingMark,
-    },
-    EgcbRange {
-        start: 0x00a9c0,
         end: 0x00a9c0,
-        prop: EgcbType::Extend,
+        prop: EgcbType::SpacingMark,
     },
     EgcbRange {
         start: 0x00a9e5,
@@ -5748,22 +5794,12 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
         prop: EgcbType::Extend,
     },
     EgcbRange {
-        start: 0x010d69,
-        end: 0x010d6d,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
         start: 0x010eab,
         end: 0x010eac,
         prop: EgcbType::Extend,
     },
     EgcbRange {
-        start: 0x010ecb,
-        end: 0x010ecf,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x010ef0,
+        start: 0x010efd,
         end: 0x010eff,
         prop: EgcbType::Extend,
     },
@@ -5904,13 +5940,8 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x0111bf,
-        end: 0x0111bf,
-        prop: EgcbType::SpacingMark,
-    },
-    EgcbRange {
-        start: 0x0111c0,
         end: 0x0111c0,
-        prop: EgcbType::Extend,
+        prop: EgcbType::SpacingMark,
     },
     EgcbRange {
         start: 0x0111c2,
@@ -5949,6 +5980,16 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x011234,
+        end: 0x011234,
+        prop: EgcbType::Extend,
+    },
+    EgcbRange {
+        start: 0x011235,
+        end: 0x011235,
+        prop: EgcbType::SpacingMark,
+    },
+    EgcbRange {
+        start: 0x011236,
         end: 0x011237,
         prop: EgcbType::Extend,
     },
@@ -6019,13 +6060,8 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x01134b,
-        end: 0x01134c,
-        prop: EgcbType::SpacingMark,
-    },
-    EgcbRange {
-        start: 0x01134d,
         end: 0x01134d,
-        prop: EgcbType::Extend,
+        prop: EgcbType::SpacingMark,
     },
     EgcbRange {
         start: 0x011357,
@@ -6045,66 +6081,6 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     EgcbRange {
         start: 0x011370,
         end: 0x011374,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x0113b8,
-        end: 0x0113b8,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x0113b9,
-        end: 0x0113ba,
-        prop: EgcbType::SpacingMark,
-    },
-    EgcbRange {
-        start: 0x0113bb,
-        end: 0x0113c0,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x0113c2,
-        end: 0x0113c2,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x0113c5,
-        end: 0x0113c5,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x0113c7,
-        end: 0x0113c9,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x0113ca,
-        end: 0x0113ca,
-        prop: EgcbType::SpacingMark,
-    },
-    EgcbRange {
-        start: 0x0113cc,
-        end: 0x0113cd,
-        prop: EgcbType::SpacingMark,
-    },
-    EgcbRange {
-        start: 0x0113ce,
-        end: 0x0113d0,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x0113d1,
-        end: 0x0113d1,
-        prop: EgcbType::Prepend,
-    },
-    EgcbRange {
-        start: 0x0113d2,
-        end: 0x0113d2,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x0113e1,
-        end: 0x0113e2,
         prop: EgcbType::Extend,
     },
     EgcbRange {
@@ -6289,21 +6265,21 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x0116b0,
+        end: 0x0116b5,
+        prop: EgcbType::Extend,
+    },
+    EgcbRange {
+        start: 0x0116b6,
+        end: 0x0116b6,
+        prop: EgcbType::SpacingMark,
+    },
+    EgcbRange {
+        start: 0x0116b7,
         end: 0x0116b7,
         prop: EgcbType::Extend,
     },
     EgcbRange {
         start: 0x01171d,
-        end: 0x01171d,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x01171e,
-        end: 0x01171e,
-        prop: EgcbType::SpacingMark,
-    },
-    EgcbRange {
-        start: 0x01171f,
         end: 0x01171f,
         prop: EgcbType::Extend,
     },
@@ -6359,6 +6335,16 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x01193b,
+        end: 0x01193c,
+        prop: EgcbType::Extend,
+    },
+    EgcbRange {
+        start: 0x01193d,
+        end: 0x01193d,
+        prop: EgcbType::SpacingMark,
+    },
+    EgcbRange {
+        start: 0x01193e,
         end: 0x01193e,
         prop: EgcbType::Extend,
     },
@@ -6433,6 +6419,11 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
         prop: EgcbType::SpacingMark,
     },
     EgcbRange {
+        start: 0x011a3a,
+        end: 0x011a3a,
+        prop: EgcbType::Prepend,
+    },
+    EgcbRange {
         start: 0x011a3b,
         end: 0x011a3e,
         prop: EgcbType::Extend,
@@ -6476,36 +6467,6 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
         start: 0x011a98,
         end: 0x011a99,
         prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x011b60,
-        end: 0x011b60,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x011b61,
-        end: 0x011b61,
-        prop: EgcbType::SpacingMark,
-    },
-    EgcbRange {
-        start: 0x011b62,
-        end: 0x011b64,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x011b65,
-        end: 0x011b65,
-        prop: EgcbType::SpacingMark,
-    },
-    EgcbRange {
-        start: 0x011b66,
-        end: 0x011b66,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x011b67,
-        end: 0x011b67,
-        prop: EgcbType::SpacingMark,
     },
     EgcbRange {
         start: 0x011c2f,
@@ -6628,11 +6589,6 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
         prop: EgcbType::Extend,
     },
     EgcbRange {
-        start: 0x011df0,
-        end: 0x011df0,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
         start: 0x011ef3,
         end: 0x011ef4,
         prop: EgcbType::Extend,
@@ -6674,12 +6630,17 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     },
     EgcbRange {
         start: 0x011f40,
-        end: 0x011f42,
+        end: 0x011f40,
         prop: EgcbType::Extend,
     },
     EgcbRange {
-        start: 0x011f5a,
-        end: 0x011f5a,
+        start: 0x011f41,
+        end: 0x011f41,
+        prop: EgcbType::SpacingMark,
+    },
+    EgcbRange {
+        start: 0x011f42,
+        end: 0x011f42,
         prop: EgcbType::Extend,
     },
     EgcbRange {
@@ -6698,21 +6659,6 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
         prop: EgcbType::Extend,
     },
     EgcbRange {
-        start: 0x01611e,
-        end: 0x016129,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x01612a,
-        end: 0x01612c,
-        prop: EgcbType::SpacingMark,
-    },
-    EgcbRange {
-        start: 0x01612d,
-        end: 0x01612f,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
         start: 0x016af0,
         end: 0x016af4,
         prop: EgcbType::Extend,
@@ -6721,16 +6667,6 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
         start: 0x016b30,
         end: 0x016b36,
         prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x016d63,
-        end: 0x016d63,
-        prop: EgcbType::V,
-    },
-    EgcbRange {
-        start: 0x016d67,
-        end: 0x016d6a,
-        prop: EgcbType::V,
     },
     EgcbRange {
         start: 0x016f4f,
@@ -6755,7 +6691,7 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     EgcbRange {
         start: 0x016ff0,
         end: 0x016ff1,
-        prop: EgcbType::Extend,
+        prop: EgcbType::SpacingMark,
     },
     EgcbRange {
         start: 0x01bc9d,
@@ -6778,17 +6714,27 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
         prop: EgcbType::Extend,
     },
     EgcbRange {
-        start: 0x01d127,
-        end: 0x01d128,
+        start: 0x01d165,
+        end: 0x01d165,
         prop: EgcbType::Extend,
     },
     EgcbRange {
-        start: 0x01d165,
+        start: 0x01d166,
+        end: 0x01d166,
+        prop: EgcbType::SpacingMark,
+    },
+    EgcbRange {
+        start: 0x01d167,
         end: 0x01d169,
         prop: EgcbType::Extend,
     },
     EgcbRange {
         start: 0x01d16d,
+        end: 0x01d16d,
+        prop: EgcbType::SpacingMark,
+    },
+    EgcbRange {
+        start: 0x01d16e,
         end: 0x01d172,
         prop: EgcbType::Extend,
     },
@@ -6815,26 +6761,6 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     EgcbRange {
         start: 0x01d242,
         end: 0x01d244,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x01d250,
-        end: 0x01d252,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x01d25b,
-        end: 0x01d25c,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x01d25f,
-        end: 0x01d25f,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x01d280,
-        end: 0x01d281,
         prop: EgcbType::Extend,
     },
     EgcbRange {
@@ -6915,31 +6841,6 @@ pub static EGCB_RANGES: [EgcbRange; 1392] = [
     EgcbRange {
         start: 0x01e4ec,
         end: 0x01e4ef,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x01e5ee,
-        end: 0x01e5ef,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x01e6e3,
-        end: 0x01e6e3,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x01e6e6,
-        end: 0x01e6e6,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x01e6ee,
-        end: 0x01e6ef,
-        prop: EgcbType::Extend,
-    },
-    EgcbRange {
-        start: 0x01e6f5,
-        end: 0x01e6f5,
         prop: EgcbType::Extend,
     },
     EgcbRange {

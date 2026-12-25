@@ -19,7 +19,7 @@ pub(crate) mod runtime;
 
 pub(crate) use ast::apply;
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests;
 
 /// Why a recognized decimal-loop candidate was left unchanged.

@@ -141,7 +141,7 @@ pub fn measure<T>(load: impl FnOnce() -> T) -> (T, Vec<Sample>) {
     (value, samples)
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
 

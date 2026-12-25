@@ -5482,7 +5482,9 @@ fn prs_callout_of_name(
     // an existing entry. Check user registrations first so they can override
     // Ferroni's builtins too.
     let registered = callout_name_by_name(enc, name);
-    let builtin = if registered.is_some() {
+    // PATCH (php-mbstring, PATCHES.md 5): C PHP's `onig_init()` runs no
+    // encoding's `init`, which is what registers the built-in names.
+    let builtin = if registered.is_some() || crate::regcomp::php_onig() {
         None
     } else if name == b"FAIL" {
         Some((CALLOUT_BUILTIN_FAIL, CALLOUT_IN_PROGRESS))
@@ -7775,7 +7777,7 @@ fn prs_exp(
                 // Rust-only (ADR-008): outside look-behinds the group compiles
                 // to one `GraphemeCluster` instruction.
                 // PATCH (php-mbstring, PATCHES.md 3): not with C's instructions.
-                if env.look_behind_depth == 0 && !crate::regcomp::upstream_ops() {
+                if env.look_behind_depth == 0 && !crate::regcomp::php_onig() {
                     bn.bag_data = BagData::TextSegment;
                 }
             }
@@ -7812,7 +7814,10 @@ fn prs_exp(
                 }
                 node_new_empty()
             } else {
+                // PATCH (php-mbstring, PATCHES.md 6): 6.9.9 keeps the
+                // backslashes (`goto tk_byte`).
                 if tok.token_type == TokenType::Interval
+                    && !crate::regcomp::php_onig()
                     && is_syntax_op(&env.syntax, ONIG_SYN_OP_ESC_BRACE_INTERVAL)
                 {
                     // BRE \{n\} at start: strip backslashes to get literal {n}
@@ -7864,9 +7869,12 @@ fn check_quantifier(
     let r = ctx.tok.token_type as i32;
 
     if ctx.tok.token_type == TokenType::Repeat || ctx.tok.token_type == TokenType::Interval {
+        // PATCH (php-mbstring, PATCHES.md 6): 6.9.9 rejects an invalid
+        // target in every syntax.
         if is_invalid_quantifier_target(&node)
-            && is_syntax_bv(&ctx.env.syntax, ONIG_SYN_CONTEXT_INDEP_REPEAT_OPS)
-            && is_syntax_bv(&ctx.env.syntax, ONIG_SYN_CONTEXT_INVALID_REPEAT_OPS)
+            && (crate::regcomp::php_onig()
+                || (is_syntax_bv(&ctx.env.syntax, ONIG_SYN_CONTEXT_INDEP_REPEAT_OPS)
+                    && is_syntax_bv(&ctx.env.syntax, ONIG_SYN_CONTEXT_INVALID_REPEAT_OPS)))
         {
             return Err(ONIGERR_TARGET_OF_REPEAT_OPERATOR_INVALID);
         } else if is_invalid_quantifier_target(&node) {
@@ -8283,7 +8291,7 @@ fn parse_pattern_tree(pattern: &[u8], env: &mut ParseEnv) -> Result<Box<Node>, i
 // Tests
 // ============================================================================
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
 

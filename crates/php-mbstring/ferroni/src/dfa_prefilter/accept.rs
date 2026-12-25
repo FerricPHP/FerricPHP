@@ -771,7 +771,7 @@ impl AcceptWalk<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
     use crate::api::{Regex, RegexBuilder, SearchOptions};

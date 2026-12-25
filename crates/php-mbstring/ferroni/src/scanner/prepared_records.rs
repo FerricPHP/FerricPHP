@@ -501,7 +501,7 @@ impl ScannerPatternCache {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
     fn fixture() -> PrecompiledEager {

@@ -25,7 +25,7 @@ doctest = false
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 dead_code = "allow"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage_nightly)", "cfg(ferroni_guide_docs)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage_nightly)", "cfg(ferroni_guide_docs)", "cfg(ferroni_tests)"] }
 
 [lints.clippy]
 collapsible_if = "allow"

@@ -1025,7 +1025,7 @@ impl Caches {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
     use crate::scanner::group_prototype::put_u32s;

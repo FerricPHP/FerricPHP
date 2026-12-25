@@ -66,35 +66,37 @@ thread_local! {
 }
 
 fn upstream_length() -> bool {
-    UPSTREAM_LENGTH.with(|flag| flag.get()) || upstream_ops()
+    UPSTREAM_LENGTH.with(|flag| flag.get()) || php_onig()
 }
 
 thread_local! {
-    /// PATCH (php-mbstring, PATCHES.md 3): set while a regex compiles to C's
-    /// instructions only ([`RustOnlyCompile::upstream_ops`]).
-    static UPSTREAM_OPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// PATCH (php-mbstring, PATCHES.md 3): set while a regex compiles as C
+    /// PHP's Oniguruma ([`RustOnlyCompile::php_onig`]).
+    static PHP_ONIG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// PATCH (php-mbstring, PATCHES.md 3): whether the regex being compiled
-/// gets C's instructions only, without the Rust-only (ADR-008) forms that
-/// hold fewer backtrack entries or count fewer retries than C's.
-pub(crate) fn upstream_ops() -> bool {
-    UPSTREAM_OPS.with(std::cell::Cell::get)
+/// PATCH (php-mbstring, PATCHES.md 3, 5 and 6): whether the regex being
+/// compiled behaves as the Oniguruma 6.9.9 that C PHP links: C's
+/// instructions only, without the Rust-only (ADR-008) forms that hold fewer
+/// backtrack entries or count fewer retries than C's (3), no built-in
+/// callouts (5), and 6.9.9's parser (6).
+pub(crate) fn php_onig() -> bool {
+    PHP_ONIG.with(std::cell::Cell::get)
 }
 
-/// Sets [`upstream_ops`] for one compilation and clears it again.
-struct UpstreamOps;
+/// Sets [`php_onig`] for one compilation and clears it again.
+struct PhpOnig;
 
-impl UpstreamOps {
+impl PhpOnig {
     fn set(on: bool) -> Self {
-        UPSTREAM_OPS.with(|flag| flag.set(on));
+        PHP_ONIG.with(|flag| flag.set(on));
         Self
     }
 }
 
-impl Drop for UpstreamOps {
+impl Drop for PhpOnig {
     fn drop(&mut self) {
-        UPSTREAM_OPS.with(|flag| flag.set(false));
+        PHP_ONIG.with(|flag| flag.set(false));
     }
 }
 
@@ -681,7 +683,7 @@ fn tune_next_inner(node: &mut Node, next_node: &Node, reg: &RegexType, called: b
             // Rust-only (ADR-008): a finite range records the exact byte of
             // its follower as well. Only the counted character repeats read
             // it for those; the other expansions keep their code.
-            if qn.greedy && !is_infinite_repeat(qn.upper) && !called && !upstream_ops() {
+            if qn.greedy && !is_infinite_repeat(qn.upper) && !called && !php_onig() {
                 if let Some(byte) = get_head_literal_byte(next_node, true, reg) {
                     qn.next_head_exact = Some(byte);
                 }
@@ -1132,7 +1134,7 @@ fn compile_tree_n_times(node: &Node, n: i32, reg: &mut RegexType, env: &ParseEnv
 
 /// Check if this is a greedy infinite repeat of a character class [class]* / [class]+
 fn is_cclass_infinite_greedy(qn: &QuantNode) -> bool {
-    !upstream_ops()
+    !php_onig()
         && qn.greedy
         && is_infinite_repeat(qn.upper)
         && qn.lower <= 1
@@ -1148,7 +1150,7 @@ fn is_cclass_infinite_greedy(qn: &QuantNode) -> bool {
 /// class star opcode (one lazy backtrack entry per run) instead of one
 /// `PUSH_OR_JUMP_EXACT1; STR_1; JUMP` round per character.
 fn single_ascii_byte_star(qn: &QuantNode) -> Option<u8> {
-    if upstream_ops() || !qn.greedy || !is_infinite_repeat(qn.upper) || qn.lower > 1 {
+    if php_onig() || !qn.greedy || !is_infinite_repeat(qn.upper) || qn.lower > 1 {
         return None;
     }
     let body = qn.body.as_ref()?;
@@ -1164,7 +1166,7 @@ fn single_ascii_byte_star(qn: &QuantNode) -> Option<u8> {
 /// Check if this is a greedy infinite repeat of \w or \W.
 /// Returns Some((not, ascii_mode)) if match.
 fn is_word_ctype_infinite_greedy(qn: &QuantNode) -> Option<(bool, bool)> {
-    if !upstream_ops() && qn.greedy && is_infinite_repeat(qn.upper) && qn.lower <= 1 {
+    if !php_onig() && qn.greedy && is_infinite_repeat(qn.upper) && qn.lower <= 1 {
         if let Some(body) = &qn.body {
             if let NodeInner::CType(ct) = &body.inner {
                 if ct.ctype == ONIGENC_CTYPE_WORD as i32 {
@@ -1180,7 +1182,7 @@ fn is_word_ctype_infinite_greedy(qn: &QuantNode) -> Option<(bool, bool)> {
 /// where the first alternative is a non-negated character class.
 /// Returns the CClass and the remaining alternatives (cdr) if matched.
 fn is_alt_cclass_first_infinite_greedy(qn: &QuantNode) -> Option<(&CClassNode, &Node)> {
-    if upstream_ops() || !qn.greedy || !is_infinite_repeat(qn.upper) || qn.lower > 1 {
+    if php_onig() || !qn.greedy || !is_infinite_repeat(qn.upper) || qn.lower > 1 {
         return None;
     }
     if qn.emptiness != BodyEmptyType::NotEmpty {
@@ -1197,7 +1199,7 @@ fn is_alt_cclass_first_infinite_greedy(qn: &QuantNode) -> Option<(&CClassNode, &
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! {
     /// Compiles bounded character repeats the upstream way (`Repeat` /
     /// `RepeatInc`), as the reference for `CClassRepeat` and `AnyCharRepeat`
@@ -1208,11 +1210,11 @@ thread_local! {
 
 /// Whether bounded character repeats compile to counted loops (ADR-008).
 fn counted_char_repeat_enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     {
         !COUNTED_CHAR_REPEAT_DISABLED.with(|disabled| disabled.get())
     }
-    #[cfg(not(test))]
+    #[cfg(not(all(test, ferroni_tests)))]
     {
         true
     }
@@ -1267,7 +1269,7 @@ struct CountedRepeat {
 /// expansion.
 fn counted_char_repeat(qn: &QuantNode, reg: &RegexType) -> Option<CountedRepeat> {
     if !counted_char_repeat_enabled()
-        || upstream_ops()
+        || php_onig()
         || !qn.greedy
         || qn.include_referred != 0
         || qn.emptiness != BodyEmptyType::NotEmpty
@@ -1607,7 +1609,7 @@ fn compile_cclass_star_node(cc: &CClassNode, reg: &mut RegexType) -> i32 {
 fn is_anychar_infinite_greedy(qn: &QuantNode, env: &ParseEnv) -> bool {
     // PATCH (php-mbstring, PATCHES.md 3): C's test, and C's expansion limit
     // for the mandatory copies (the body is one instruction).
-    if upstream_ops() {
+    if php_onig() {
         return qn.greedy
             && is_infinite_repeat(qn.upper)
             && (qn.lower <= 1 || !len_multiply_cmp(1, qn.lower, QUANTIFIER_EXPAND_LIMIT_SIZE))
@@ -2250,7 +2252,7 @@ fn compile_quantifier_node(qn: &QuantNode, reg: &mut RegexType, env: &ParseEnv) 
 /// failed. `(?:(ab|cd|ef|gh|ij)?){3,}z` over longer runs of pairs measured
 /// about six times slower inline than with REPEAT.
 fn expand_infinite_quantifier(qn: &QuantNode, body_len: i32) -> bool {
-    let limit = if qn.emptiness == BodyEmptyType::NotEmpty && !upstream_ops() {
+    let limit = if qn.emptiness == BodyEmptyType::NotEmpty && !php_onig() {
         INFINITE_EXPAND_LIMIT_SIZE
     } else {
         QUANTIFIER_EXPAND_LIMIT_SIZE
@@ -2306,7 +2308,7 @@ fn compile_range_repeat_node(
 // Bag (group) compilation
 // ============================================================================
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! {
     /// Compiles `\X` as upstream's atomic group, as the reference for
     /// `GraphemeCluster` in differential tests.
@@ -2320,7 +2322,7 @@ thread_local! {
 /// grapheme cluster boundary. Rust-only (ADR-008): such a group compiles to
 /// one `GraphemeCluster` instruction. Any other shape keeps the atomic group.
 fn is_text_segment_cluster(bag: &BagNode) -> bool {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     if GRAPHEME_CLUSTER_DISABLED.with(|disabled| disabled.get()) {
         return false;
     }
@@ -2789,7 +2791,7 @@ fn compile_bag_node(bag: &BagNode, node_status: u32, reg: &mut RegexType, env: &
 // Anchor compilation
 // ============================================================================
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! {
     /// Compiles look-behinds the upstream way, as the reference for
     /// `LookBehindOp` in differential tests.
@@ -2815,7 +2817,7 @@ fn fused_look_behind_body<'a>(
     {
         return None;
     }
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     if FUSED_LOOK_BEHIND_DISABLED.with(|disabled| disabled.get()) {
         return None;
     }
@@ -9881,17 +9883,17 @@ fn add_high_bytes_opt_map(m: &mut OptMap, enc: OnigEncoding) {
 }
 
 /// Whether the extra maps narrow multibyte class members to their lead bytes.
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 fn narrow_class_leads_enabled() -> bool {
     !NARROW_CLASS_LEADS_DISABLED.with(|disabled| disabled.get())
 }
 
-#[cfg(not(test))]
+#[cfg(not(all(test, ferroni_tests)))]
 fn narrow_class_leads_enabled() -> bool {
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! {
     /// Keeps every byte from 0x80 up in the extra maps, as the reference for
     /// `utf8_class_lead_bytes` in differential tests.
@@ -11148,7 +11150,7 @@ fn set_optimize_info_from_tree(root: &Node, reg: &mut RegexType, scan_env: &Pars
     // would compute the same.
     // PATCH (php-mbstring, PATCHES.md 3): not with C's instructions, whose
     // search attempts C's positions.
-    if !upstream_ops()
+    if !php_onig()
         && c_maps.skipped.get()
         && (!c_has_optimizer || optimizer_distance_max(reg.enc, &opt) == Some(INFINITE_LEN))
     {
@@ -11280,9 +11282,9 @@ pub(crate) struct RustOnlyCompile {
     /// With `seek`: derive the seek of a single `Regex` (ADR-008), which keeps
     /// alternations exact where the scanner's seek shortcuts them.
     pub(crate) precise_seek: bool,
-    /// PATCH (php-mbstring, PATCHES.md 3): compile to C's instructions only
-    /// ([`upstream_ops`]).
-    pub(crate) upstream_ops: bool,
+    /// PATCH (php-mbstring, PATCHES.md 3, 5 and 6): compile as C PHP's
+    /// Oniguruma 6.9.9 ([`php_onig`]).
+    pub(crate) php_onig: bool,
 }
 
 /// What a scanner pattern's compilation hands back beside the regex: the
@@ -11356,7 +11358,7 @@ fn compile_recording_name_with_choices(
         group_max_len: Vec::new(),
     };
 
-    let upstream = UpstreamOps::set(choices.upstream_ops);
+    let upstream = PhpOnig::set(choices.php_onig);
     let r = compile_parsed(reg, pattern, &mut env, choices, seek, accept);
     drop(upstream);
     // C's parse_and_tune() `err:` label
@@ -11394,7 +11396,7 @@ pub fn onig_new_with_einfo(
 ) -> Result<RegexType, OnigNewError> {
     LAST_ERROR_AT.with(|at| at.set(None));
     let choices = RustOnlyCompile {
-        upstream_ops: true,
+        php_onig: true,
         ..RustOnlyCompile::default()
     };
     onig_new_with_choices_raw(pattern, option, enc, syntax, choices)
@@ -11499,7 +11501,7 @@ fn compile_parsed(
 
     // Detect literal alternations and replace with trie (before tune_tree
     // so case-fold expansion hasn't rewritten the string nodes yet).
-    if !upstream_ops() {
+    if !php_onig() {
         detect_literal_alternations(&mut root, reg, env.backrefed_mem);
         refresh_node_references(&mut root, env);
     }
@@ -11520,7 +11522,7 @@ fn compile_parsed(
 
     // Rust-only (ADR-008): extend C's automatic possessification (tune_next)
     // to stars whose next node is optional, an alternation or an end anchor.
-    if !upstream_ops() {
+    if !php_onig() {
         crate::possessify::apply(&mut root, reg, env);
     }
 
@@ -11538,7 +11540,7 @@ fn compile_parsed(
     // (backtrack_mem). Rust-only (ADR-008): push only those whose restore a
     // read can observe.
     // PATCH (php-mbstring, PATCHES.md 3): with C's instructions, C's rule.
-    env.backtrack_mem |= if upstream_ops() {
+    env.backtrack_mem |= if php_onig() {
         env.backrefed_mem
     } else {
         backref_groups_needing_push(&root, env)
@@ -11646,7 +11648,7 @@ fn compile_parsed(
     }
 
     refresh_capture_tracking_requirement(reg);
-    if !upstream_ops() {
+    if !php_onig() {
         guard_backtrack_pushes(reg, &backref_literal_first_bytes(&root, env));
     }
     fuse_ascii_class_runs(reg);
@@ -11726,7 +11728,7 @@ fn fuse_ascii_class_runs(reg: &mut RegexType) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! {
     /// Leaves every `Push` unguarded, as the reference for
     /// `PushOrJumpByteSet` in differential tests.
@@ -11796,7 +11798,7 @@ fn lazy_literal_byte(
 /// entries as C before the limit trips.
 fn guard_backtrack_pushes(reg: &mut RegexType, literal_first: &[Option<u8>; MEM_STATUS_BITS_NUM]) {
     use crate::first_bytes::GuardRetries;
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     if PUSH_GUARDS_DISABLED.with(|disabled| disabled.get()) {
         return;
     }
@@ -11887,7 +11889,7 @@ fn guard_backtrack_pushes(reg: &mut RegexType, literal_first: &[Option<u8>; MEM_
     attach_guard_skip_gates(reg);
 }
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 thread_local! {
     /// Leaves the guard chains without `GuardSkipGate`s, as the reference for
     /// the composed skip path in differential tests.
@@ -11915,7 +11917,7 @@ thread_local! {
 /// Guards whose count depends on position checks (`GUARD_RETRIES_BY_CHECKS`)
 /// and guards with a non-forward address (lazy loops) end their chain.
 fn attach_guard_skip_gates(reg: &mut RegexType) {
-    #[cfg(test)]
+    #[cfg(all(test, ferroni_tests))]
     if SKIP_GATES_DISABLED.with(|disabled| disabled.get()) {
         return;
     }
@@ -12180,7 +12182,7 @@ pub(crate) fn onig_new_with_backtracking_optimization(
         optimize_backtracking,
         seek: false,
         precise_seek: false,
-        upstream_ops: false,
+        php_onig: false,
     };
     onig_new_with_choices(pattern, option, enc, syntax, choices).map(|(reg, _, _)| reg)
 }
@@ -12200,7 +12202,7 @@ pub(crate) fn onig_new_for_scanner(
         optimize_backtracking,
         seek: prefilter,
         precise_seek: false,
-        upstream_ops: false,
+        php_onig: false,
     };
     onig_new_with_choices(pattern, option, enc, syntax, choices).map(|(reg, seek, _)| (reg, seek))
 }
@@ -12221,7 +12223,7 @@ pub(crate) fn onig_new_for_single_seek(
         optimize_backtracking,
         seek,
         precise_seek: true,
-        upstream_ops: false,
+        php_onig: false,
     };
     onig_new_with_choices(pattern, option, enc, syntax, choices)
 }
@@ -12238,6 +12240,10 @@ fn onig_new_with_choices(
         .map_err(|(r, par)| crate::error::RegexError::from_error_name(r, par.as_deref()))
 }
 
+/// PATCH (php-mbstring, PATCHES.md 2): what [`onig_new_with_choices_raw`]
+/// returns, the error as C's code and `einfo->par`.
+type RawCompile = Result<(RegexType, ScannerSeek, AcceptSeek), (i32, Option<Vec<u8>>)>;
+
 /// PATCH (php-mbstring, PATCHES.md 2): [`onig_new_with_choices`] with C's
 /// error code and `einfo->par` in place of a `RegexError`.
 fn onig_new_with_choices_raw(
@@ -12246,7 +12252,7 @@ fn onig_new_with_choices_raw(
     enc: OnigEncoding,
     syntax: &OnigSyntaxType,
     choices: RustOnlyCompile,
-) -> Result<(RegexType, ScannerSeek, AcceptSeek), (i32, Option<Vec<u8>>)> {
+) -> RawCompile {
     let enc = crate::regenc::canonicalize_encoding(enc);
     // Validate options
     if option.intersects(ONIG_OPTION_DONT_CAPTURE_GROUP)
@@ -12349,7 +12355,7 @@ fn onig_new_with_choices_raw(
 // Tests
 // ============================================================================
 
-#[cfg(test)]
+#[cfg(all(test, ferroni_tests))]
 mod tests {
     use super::*;
 

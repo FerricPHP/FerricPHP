@@ -1080,6 +1080,65 @@ mod tests {
         r.search(s, 0, MatchLimits::default()).unwrap().is_some()
     }
 
+    /// What 6.9.10 changed and C PHP's 6.9.9 does not have (ferroni/PATCHES.md
+    /// 5, 6 and 7; expected values from C PHP 8.5 with libonig 6.9.9).
+    #[test]
+    fn parser_callouts_and_unicode_are_6_9_9s() {
+        let error = |p: &[u8], syntax| Regex::new(p, 0, utf8(), syntax).err();
+        let found = |p: &[u8], s: &[u8], syntax| {
+            let r = Regex::new(p, 0, utf8(), syntax).unwrap();
+            r.search(s, 0, MatchLimits::default())
+                .unwrap()
+                .map(|c| c[0])
+        };
+        // No built-in callouts: PHP's onig_init() registers none.
+        for p in [
+            &b"(*FAIL)|b"[..],
+            b"(*MAX{2})a",
+            b"a(*SKIP)b|ac",
+            b"(*COUNT)a",
+        ] {
+            assert_eq!(
+                error(p, Syntax::Perl).as_deref(),
+                Some(&b"undefined callout name"[..])
+            );
+        }
+        assert_eq!(
+            error(b"(*1x)", Syntax::Perl).as_deref(),
+            Some(&b"invalid callout name"[..])
+        );
+        // A leading `\{3\}` keeps its bytes; `^*` is an invalid target.
+        assert_eq!(found(br"\{3\}x", b"{3}x", Syntax::Grep), None);
+        assert_eq!(
+            found(br"\{3\}x", br"\{3\}x", Syntax::Grep),
+            Some(Some((1, 6)))
+        );
+        for syntax in [Syntax::Grep, Syntax::Emacs, Syntax::PosixBasic] {
+            assert_eq!(
+                error(b"^*a", syntax).as_deref(),
+                Some(&b"target of repeat operator is invalid"[..])
+            );
+        }
+        // Unicode 15.1: Garay (16.0) is no property, U+10D50 no letter, and
+        // U+A7CB (16.0) does not fold to U+0264.
+        assert_eq!(
+            error(br"\p{Garay}", Syntax::Ruby).as_deref(),
+            Some(&b"invalid character property name {Garay}"[..])
+        );
+        assert_eq!(
+            found(br"\p{Kawi}", "\u{11F00}".as_bytes(), Syntax::Ruby),
+            Some(Some((0, 4)))
+        );
+        assert_eq!(
+            found(b"[[:alpha:]]", "\u{10D50}".as_bytes(), Syntax::Ruby),
+            None
+        );
+        assert_eq!(
+            found(br"(?i)\x{A7CB}", "\u{0264}".as_bytes(), Syntax::Ruby),
+            None
+        );
+    }
+
     /// Case-insensitive classes fold by the encoding's own tables, not by
     /// Unicode's (ferroni/PATCHES.md 1; expected values from C).
     #[test]
