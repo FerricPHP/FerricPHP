@@ -64,6 +64,36 @@ thread_local! {
     static PENDING_PANIC: RefCell<Option<Box<dyn Any + Send>>> = const { RefCell::new(None) };
 }
 
+/// The address-space cap of this crate's test builds, 20 GiB (the owner's
+/// limit, 25 Dec 2026): an oracle test that runs away then fails to
+/// allocate instead of filling the machine's memory and swap, however
+/// the tests are run. Every oracle calls [`ensure_init`] first.
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+fn cap_test_memory() {
+    use std::ffi::c_int;
+    /// `struct rlimit`.
+    #[repr(C)]
+    struct RLimit {
+        cur: u64,
+        max: u64,
+    }
+    extern "C" {
+        fn getrlimit(resource: c_int, rlim: *mut RLimit) -> c_int;
+        fn setrlimit(resource: c_int, rlim: *const RLimit) -> c_int;
+    }
+    /// `RLIMIT_AS` on Linux.
+    const RLIMIT_AS: c_int = 9;
+    const CAP: u64 = 20 << 30;
+    let mut lim = RLimit { cur: 0, max: 0 };
+    // SAFETY: libc calls on a valid `struct rlimit`.
+    unsafe {
+        if getrlimit(RLIMIT_AS, &raw mut lim) == 0 && lim.cur > CAP {
+            lim.cur = CAP.min(lim.max);
+            setrlimit(RLIMIT_AS, &raw const lim);
+        }
+    }
+}
+
 /// Initialises libxml2 once per process and installs this crate's hooks
 /// for the calling thread (structured error handler, I/O factories).
 ///
@@ -71,6 +101,8 @@ thread_local! {
 /// call on a thread.
 pub fn ensure_init() {
     GLOBAL_INIT.call_once(|| {
+        #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+        cap_test_memory();
         // SAFETY: xmlInitParser is idempotent and thread-safe; the entity
         // loader we install is a valid `extern "C"` function for the whole
         // process lifetime. The default loader is read before ours is set.
@@ -273,5 +305,26 @@ pub mod uri {
     #[must_use]
     pub fn unescape(s: &[u8]) -> Option<Vec<u8>> {
         Some(port::uri_unescape_string(s, 0))
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod tests {
+    /// Once libxml2 is initialised, a test build's address space is capped
+    /// at 20 GiB.
+    #[test]
+    fn test_builds_cap_their_address_space() {
+        super::ensure_init();
+        let limits = std::fs::read_to_string("/proc/self/limits").unwrap_or_default();
+        let line = limits
+            .lines()
+            .find(|l| l.starts_with("Max address space"))
+            .unwrap_or_default();
+        let soft: u64 = line
+            .split_whitespace()
+            .nth(3)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(u64::MAX);
+        assert!(soft <= 20 << 30, "{line}");
     }
 }
