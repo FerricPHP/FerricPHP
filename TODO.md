@@ -21,8 +21,8 @@ liblzma has no row: only libxml2, libxslt, libgd and libmagic load it.
 
 | # | Library | Used by | Status | Started | Check at 2 h |
 |---|---|---|---|---|---|
-| 1 | libxml2 (and libxslt, which works on libxml2's trees) | php-libxml, php-dom, php-xsl, php-simplexml, php-xmlreader, php-soap | in progress | 24 Dec 16:13 (worked 16:13–17:08 and 25 Dec 04:09–04:15; the clock stops while the session is down; restarted 25 Dec 09:50) | due 25 Dec 10:49 |
-| 2 | ICU | php-intl (and libxml2, libxslt) | | | |
+| 1 | libxml2 (and libxslt, which works on libxml2's trees) | php-libxml, php-dom, php-xsl, php-simplexml, php-xmlreader, php-soap | not working: too complex. About 3% at the check: about 4,400 of the roughly 200,000 C lines PHP reaches (libxml2 about 169,000, libxslt about 30,000) are in safe Rust in `crates/php-libxml/src/port/` (uri.c; xmlstring.c's UTF-8 helpers; chvalid.c; tree.c's name checks, QName splitting, node paths, namespace list and search, text content, attribute lookups and xml:base; xmlEncodeEntitiesReentrant; xmlParseCharEncoding; htmlGetMetaEncoding), each checked against libxml2 by an oracle test, and the extensions call them. What is left cannot move one function at a time: the parser, XPath, the schema and RelaxNG validators, the serializer, XMLReader, XMLWriter and libxslt all build or walk libxml2's C tree structs, so replacing them means a Rust XML tree that all of them use | 24 Dec 16:13 (worked 16:13–17:08, 25 Dec 04:09–04:15 and 09:50–10:49; the clock stops while the session is down) | 25 Dec 10:49: about 3% |
+| 2 | ICU | php-intl (and libxml2, libxslt) | in progress | 25 Dec 10:49 | due 25 Dec 12:49 |
 | 3 | PCRE2 | php-pcre | | | |
 | 4 | Oniguruma | php-mbstring (`mb_ereg*`) | | | |
 | 5 | SQLite | php-sqlite | | | |
