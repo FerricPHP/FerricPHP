@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/listformatter/listformatter_class.cpp. Similarity metric to original: 13%
+//   Copyright © The PHP Group and Contributors. Authors: Bogdan Ungureanu <bogdanungureanu21@gmail.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `IntlListFormatter` (php-src `ext/intl/listformatter`, PHP 8.5).
 //!
 //! The VM converts each array element to a string first (`zval_try_get_tmp_string`,

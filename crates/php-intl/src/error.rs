@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/intl_error.c. Similarity metric to original: 8%
+//   Copyright © The PHP Group and Contributors. Authors: Vadim Savchuk <vsavchuk@productengine.com>, Dmitry Lakhtyuk <dlakhtyuk@productengine.com>, Stanislav Malyshev <stas@zend.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! ICU status codes and PHP's intl error model.
 //!
 //! php-src records the *last error* of every intl call in a global

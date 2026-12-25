@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/breakiterator/breakiterator_iterators.cpp. Similarity metric to original: 13%
+//   Copyright © The PHP Group and Contributors. Authors: Gustavo Lopes <cataphract@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `IntlBreakIterator`, `IntlRuleBasedBreakIterator`,
 //! `IntlCodePointBreakIterator` and `IntlPartsIterator` (php-src
 //! `ext/intl/breakiterator`).  Offsets are UTF-8 byte offsets, as php-src

@@ -1,5 +1,9 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from ICU 74.2 icu4c/source/common/messagepattern.cpp
+//   © 2016 and later: Unicode, Inc. and others.
+//   Copyright (C) 2011-2012, International Business Machines Corporation and others.
+//   All Rights Reserved. Created by Markus W. Scherer.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: Unicode-3.0
 //! A port of ICU's `MessagePattern` (apostrophe mode `DOUBLE_OPTIONAL`):
 //! splits a `MessageFormat` pattern into parts.  Patterns are validated with
 //! `umsg_open()` before they reach this parser, so error reporting here is

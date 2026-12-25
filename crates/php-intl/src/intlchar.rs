@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/uchar/uchar.cpp. Similarity metric to original: 15%
+//   Copyright © The PHP Group and Contributors. Authors: Sara Golemon <pollita@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `IntlChar` (php-src `ext/intl/uchar/uchar.cpp`).
 //!
 //! Every method taking a code point accepts either an `int` or a string

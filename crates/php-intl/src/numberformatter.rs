@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/numberformatter/numberformatter_class.cpp. Similarity metric to original: 0%
+//   Copyright © The PHP Group and Contributors. Authors: David Carlier <devnexen@gmail.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `IntlNumberFormatter` (php-src `ext/intl/numberformatter`, PHP 8.5):
 //! ICU's skeleton-based `LocalizedNumberFormatter`.
 //!

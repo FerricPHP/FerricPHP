@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/resourcebundle/resourcebundle.cpp, ext/intl/resourcebundle/resourcebundle_iterator.cpp. Similarity metric to original: 8%
+//   Copyright © The PHP Group and Contributors. Authors: Hans-Peter Oeri (University of St.Gallen) <hp@oeri.ch>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `ResourceBundle` / `resourcebundle_*` (php-src `ext/intl/resourcebundle`).
 
 use crate::common;

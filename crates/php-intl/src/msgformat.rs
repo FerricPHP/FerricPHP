@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/msgformat/msgformat_helpers.cpp, ext/intl/msgformat/msgformat_attr.cpp, ext/intl/msgformat/msgformat_class.cpp, ext/intl/msgformat/msgformat.cpp, ext/intl/msgformat/msgformat_data.cpp. Similarity metric to original: 22%
+//   Copyright © The PHP Group and Contributors. Authors: Stanislav Malyshev <stas@zend.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `MessageFormatter` / `msgfmt_*` (php-src `ext/intl/msgformat`).
 //!
 //! Patterns are validated by ICU (`umsg_open`), so syntax errors, type

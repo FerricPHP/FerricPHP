@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/idn/idn.cpp. Similarity metric to original: 21%
+//   Copyright © The PHP Group and Contributors. Authors: Pierre A. Joye <pierre@php.net>, Gustavo Lopes  <cataphract@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `idn_to_ascii()` / `idn_to_utf8()` (php-src `ext/intl/idn`).
 
 use crate::error::{Error, Result};

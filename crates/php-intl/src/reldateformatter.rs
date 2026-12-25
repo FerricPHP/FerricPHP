@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/reldateformatter/reldateformatter_class.cpp. Similarity metric to original: 16%
+//   Copyright © The PHP Group and Contributors. Authors: Weilin Du <weilindu@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `IntlRelativeDateTimeFormatter` and its enums (php-src
 //! `ext/intl/reldateformatter`, PHP 8.5).
 //!

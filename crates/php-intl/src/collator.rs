@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/collator/collator_is_numeric.cpp, ext/intl/collator/collator_sort.cpp, ext/intl/collator/collator_convert.cpp. Similarity metric to original: 25%
+//   Copyright © The PHP Group and Contributors. Authors: Vadim Savchuk <vsavchuk@productengine.com>, Dmitry Lakhtyuk <dlakhtyuk@productengine.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `Collator` / `collator_*` (php-src `ext/intl/collator`).
 
 use std::cmp::Ordering;

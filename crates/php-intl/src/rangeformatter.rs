@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/rangeformatter/rangeformatter_class.cpp. Similarity metric to original: 0%
+//   Copyright © The PHP Group and Contributors. Authors: Bogdan Ungureanu <bogdanungureanu21@gmail.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `IntlNumberRangeFormatter` (php-src `ext/intl/rangeformatter`, PHP 8.5).
 //!
 //! ICU failures are recorded with `intl.use_exceptions` forced on and

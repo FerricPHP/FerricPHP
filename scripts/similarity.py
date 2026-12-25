@@ -29,7 +29,7 @@ DEFINITION (version 2)
   Everything the figure depends on is in the repository or in the pinned php-src tree.
 
 THE RULE FOR HEADERS
-  A Rust file is labelled `Derived from php-src <C>` with the ONE php-src source file (.c .y .l
+  A Rust file is labelled `Derived from php-src <C>` with the ONE php-src source file (.c .cpp .y .l
   .re; a header only declares what its source file defines) it is most similar to, when that
   figure is at least the threshold: `similarity.py label --min 30`. Nothing else enters.
   The threshold was set on 26 Nov 2026 against the 1,290 Rust files whose origin was known
