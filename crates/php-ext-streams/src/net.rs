@@ -1065,7 +1065,8 @@ fn stream_socket_recvfrom(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn stream_socket_sendto(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let data = str_arg(a, 1);
+    let data = a.str(1);
+    let data = data.as_bytes();
     let flags = i32::try_from(a.int(2)).unwrap_or(0);
     let has_fd = cell
         .get()
@@ -1093,7 +1094,7 @@ fn stream_socket_sendto(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let fd = s.cast(CastAs::FdForSelect, false)?;
         let flags = flags | libc::MSG_NOSIGNAL;
         let r = if let Some(addr) = &addr {
-            php_streams::sys::sendto(fd, &data, flags, addr)
+            php_streams::sys::sendto(fd, data, flags, addr)
         } else {
             // SAFETY: `data` is valid for `data.len()` bytes.
             let n = unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), flags) };

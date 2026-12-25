@@ -192,10 +192,11 @@ fn fread(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn fwrite(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let data = str_arg(a, 1);
+    // Z_PARAM_STRING: the handler writes from the argument's own bytes.
+    let data = a.str(1);
     let len = opt_int(a, 2);
     sync_stdio(vm, &cell);
-    let r = with_stream(vm, &cell, |s| lib::fwrite(s, &data, len))?.flatten();
+    let r = with_stream(vm, &cell, |s| lib::fwrite(s, data.as_bytes(), len))?.flatten();
     Ok(r.map_or(Value::Bool(false), int_value))
 }
 
