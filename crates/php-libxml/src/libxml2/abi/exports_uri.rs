@@ -724,12 +724,10 @@ pub unsafe extern "C" fn xmlBuildURISafe(
 /// `URI`/`base` must be valid NUL-terminated strings or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xmlBuildURI(uri: *const c_char, base: *const c_char) -> *mut xmlChar {
-    let mut out: *mut xmlChar = ptr::null_mut();
-    let ret = unsafe { xmlBuildURISafe(uri, base, &mut out) };
-    if ret != 0 {
-        return ptr::null_mut();
-    }
-    out
+    // libxml2 2.9.14's xmlBuildURI, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe {
+        crate::libxml2::abi::port_bridge::build_uri(uri.cast(), base.cast())
+    })
 }
 
 // ── xmlBuildRelativeURI / xmlBuildRelativeURISafe ───────────────────────────
@@ -978,9 +976,10 @@ pub unsafe extern "C" fn xmlBuildRelativeURI(
 
 // ── xmlCanonicPath / xmlPathToURI ────────────────────────────────────────────
 
-/// Prepares a path: if it contains "://" it is treated as a Legacy Extended
-/// IRI and every character not allowed in URIs is escaped; otherwise the
-/// path is copied unmodified.
+/// Prepares a path for use as a URI (libxml2 2.9.14 uri.c, non-Windows): a
+/// leading `//` (not `///`) loses one slash; a path that parses as a URI,
+/// or a `scheme://` one that parses once escaped, is returned as such; any
+/// other path is copied unmodified.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -995,17 +994,10 @@ pub unsafe extern "C" fn xmlBuildRelativeURI(
 /// `path` must be a valid NUL-terminated string or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xmlCanonicPath(path: *const c_char) -> *mut xmlChar {
-    if path.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = cstr_bytes(path);
-    if bytes.windows(3).any(|w| w == b"://") {
-        // "Absolute uri": escape everything except reserved, unreserved
-        // and the percent sign (upstream xmlCanonicPath).
-        unsafe { escape_slice(bytes, b":/?#[]@!$&()*+,;='%") }
-    } else {
-        unsafe { dup_c_str(bytes) }
-    }
+    // libxml2 2.9.14's xmlCanonicPath, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe {
+        crate::libxml2::abi::port_bridge::canonic_path(path.cast())
+    })
 }
 
 /// Construct a URI expressing the existing path.
@@ -1016,15 +1008,16 @@ pub unsafe extern "C" fn xmlCanonicPath(path: *const c_char) -> *mut xmlChar {
 /// xmlChar *xmlPathToURI(const xmlChar *path);
 /// ```
 ///
-/// Upstream `xmlPathToURI` is a thin wrapper around `xmlCanonicPath`
-/// (2.15.x uri.c), so this returns the same canonicalized path.
+/// A path that parses as a URI is returned as is; any other is
+/// canonicalized and saved as a URI path (libxml2 2.9.14 uri.c).
 ///
 /// # Safety
 ///
 /// `path` must be a valid NUL-terminated string or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xmlPathToURI(path: *const c_char) -> *mut xmlChar {
-    unsafe { xmlCanonicPath(path) }
+    // libxml2 2.9.14's xmlPathToURI, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::path_to_uri(path.cast()) })
 }
 
 // ── xmlPrintURI ──────────────────────────────────────────────────────────────

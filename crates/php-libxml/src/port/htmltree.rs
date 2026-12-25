@@ -16,24 +16,25 @@
 /// `XML_ELEMENT_NODE`.
 const ELEMENT: i32 = 1;
 
-/// What `htmlGetMetaEncoding` reads of a node.
-pub trait MetaNode: Sized {
+/// What `htmlGetMetaEncoding` reads of a node, whose strings live for
+/// `'a` (the tree's lifetime).
+pub trait MetaNode<'a>: Sized {
     /// `node->type`.
     fn node_type(&self) -> i32;
     /// `node->name`.
-    fn name(&self) -> Option<&[u8]>;
+    fn name(&self) -> Option<&'a [u8]>;
     /// `node->children`.
     fn children(&self) -> Option<Self>;
     /// `node->next`.
     fn next(&self) -> Option<Self>;
     /// The attributes whose only child is a text node, in order: the
     /// name and that node's content (`None` when NULL).
-    fn text_attributes(&self) -> Vec<(&[u8], Option<&[u8]>)>;
+    fn text_attributes(&self) -> Vec<(&'a [u8], Option<&'a [u8]>)>;
 }
 
 /// The first of `cur` and its following siblings that is an element named
 /// one of `names`, and which name.
-fn scan<N: MetaNode>(mut cur: Option<N>, names: &[&[u8]]) -> Option<(usize, N)> {
+fn scan<'a, N: MetaNode<'a>>(mut cur: Option<N>, names: &[&[u8]]) -> Option<(usize, N)> {
     while let Some(c) = cur {
         if c.node_type() == ELEMENT {
             if let Some(name) = c.name() {
@@ -49,7 +50,7 @@ fn scan<N: MetaNode>(mut cur: Option<N>, names: &[&[u8]]) -> Option<(usize, N)> 
 
 /// The `content` of the first `meta` at or after `cur` that also has
 /// `http-equiv="Content-Type"`.
-fn meta_content<N: MetaNode>(mut cur: Option<N>) -> Option<Vec<u8>> {
+fn meta_content<'a, N: MetaNode<'a>>(mut cur: Option<N>) -> Option<&'a [u8]> {
     while let Some(c) = cur {
         if c.node_type() == ELEMENT && c.name() == Some(b"meta") {
             let mut http = false;
@@ -63,7 +64,7 @@ fn meta_content<N: MetaNode>(mut cur: Option<N>) -> Option<Vec<u8>> {
                     content = value;
                 }
                 if let (true, Some(content)) = (http, content) {
-                    return Some(content.to_vec());
+                    return Some(content);
                 }
             }
         }
@@ -77,9 +78,10 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
-/// `htmlGetMetaEncoding(doc)`, given the document's first child.
+/// `htmlGetMetaEncoding(doc)`, given the document's first child: the end
+/// of the `content` attribute's text, as C returns a pointer into it.
 #[must_use]
-pub fn get_meta_encoding<N: MetaNode>(first: Option<N>) -> Option<Vec<u8>> {
+pub fn get_meta_encoding<'a, N: MetaNode<'a>>(first: Option<N>) -> Option<&'a [u8]> {
     let meta_from = match scan(first, &[b"html", b"head", b"meta"])? {
         (0, html) => match scan(html.children(), &[b"head", b"meta"])? {
             (0, head) => head.children(),
@@ -99,13 +101,13 @@ pub fn get_meta_encoding<N: MetaNode>(first: Option<N>) -> Option<Vec<u8>> {
     ];
     let start = spellings
         .iter()
-        .find_map(|&(s, skip)| find(&content, s).map(|at| at + skip))?;
+        .find_map(|&(s, skip)| find(content, s).map(|at| at + skip))?;
     let rest = &content[start..];
     let blanks = rest
         .iter()
         .take_while(|&&b| b == b' ' || b == b'\t')
         .count();
-    Some(rest[blanks..].to_vec())
+    Some(&rest[blanks..])
 }
 
 #[cfg(test)]

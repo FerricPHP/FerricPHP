@@ -1547,30 +1547,31 @@ pub unsafe fn node_path(node: *const ffi::xmlNode) -> Option<Vec<u8>> {
     get_node_path(&PathPtr(NonNull::new(node.cast_mut())?))
 }
 
-/// A node as the port of `htmlGetMetaEncoding` reads it.
+/// A node as the port of `htmlGetMetaEncoding` reads it; its strings live
+/// as long as the tree, `'a`.
 #[derive(Clone, Copy)]
-struct MetaPtr(NonNull<ffi::xmlNode>);
+struct MetaPtr<'a>(NonNull<ffi::xmlNode>, std::marker::PhantomData<&'a ()>);
 
-impl MetaNode for MetaPtr {
+impl<'a> MetaNode<'a> for MetaPtr<'a> {
     fn node_type(&self) -> i32 {
         field!(self.0, type_)
     }
 
-    fn name(&self) -> Option<&[u8]> {
+    fn name(&self) -> Option<&'a [u8]> {
         let name = field!(self.0, name);
         // SAFETY: a node's name is NULL or a C string it owns.
         unsafe { super::opt_slice(name) }
     }
 
     fn children(&self) -> Option<Self> {
-        NonNull::new(field!(self.0, children)).map(Self)
+        NonNull::new(field!(self.0, children)).map(|n| Self(n, std::marker::PhantomData))
     }
 
     fn next(&self) -> Option<Self> {
-        NonNull::new(field!(self.0, next)).map(Self)
+        NonNull::new(field!(self.0, next)).map(|n| Self(n, std::marker::PhantomData))
     }
 
-    fn text_attributes(&self) -> Vec<(&[u8], Option<&[u8]>)> {
+    fn text_attributes(&self) -> Vec<(&'a [u8], Option<&'a [u8]>)> {
         let mut out = Vec::new();
         if field!(self.0, type_) != ffi::XML_ELEMENT_NODE {
             return out;
@@ -1599,8 +1600,28 @@ impl MetaNode for MetaPtr {
 /// `doc` must be a live document nothing modifies during the call.
 pub unsafe fn meta_encoding(doc: *const ffi::xmlDoc) -> Option<Vec<u8>> {
     // SAFETY: per the contract.
+    unsafe { meta_encoding_slice(doc) }.map(<[u8]>::to_vec)
+}
+
+/// The port's `htmlGetMetaEncoding(doc)` as a slice of the tree.
+///
+/// # Safety
+/// As [`meta_encoding`]; the slice lives as long as the tree is unchanged.
+unsafe fn meta_encoding_slice<'a>(doc: *const ffi::xmlDoc) -> Option<&'a [u8]> {
+    // SAFETY: per the contract.
     let first = unsafe { (*doc).children };
-    get_meta_encoding(NonNull::new(first).map(MetaPtr))
+    get_meta_encoding(NonNull::new(first).map(|n| MetaPtr(n, std::marker::PhantomData)))
+}
+
+/// `htmlGetMetaEncoding(doc)` as C returns it: a pointer into the
+/// `content` attribute's text, or NULL.
+///
+/// # Safety
+/// As [`meta_encoding`].
+pub(crate) unsafe fn meta_encoding_ptr(doc: *const ffi::xmlDoc) -> *const u8 {
+    // SAFETY: per the contract. The slice runs to the end of the
+    // attribute's NUL-terminated text, so its start is a C string.
+    unsafe { meta_encoding_slice(doc) }.map_or(std::ptr::null(), <[u8]>::as_ptr)
 }
 
 /// A node as the port of `xmlGetNsList` reads it.
@@ -1694,6 +1715,38 @@ impl NsSearchNode for NsSearchPtr {
         // SAFETY: only called for elements, whose namespace is NULL or live.
         unsafe { Self::view(ns) }
     }
+}
+
+/// The port's `xmlSearchNs` lookup, `None` for a NULL node; the `xml`
+/// prefix is reported as [`NsLookup::Xml`] for the caller to resolve.
+///
+/// # Safety
+/// `node` must be NULL or live, in a tree nothing modifies during the
+/// call, and `prefix` NULL or a C string.
+pub(crate) unsafe fn search_ns_lookup(
+    node: *mut ffi::xmlNode,
+    prefix: *const u8,
+) -> Option<NsLookup<*mut ffi::xmlNs>> {
+    let n = NonNull::new(node)?;
+    // SAFETY: per the contract.
+    Some(port_search_ns(NsSearchPtr(n), unsafe {
+        super::opt_slice(prefix)
+    }))
+}
+
+/// The port's `xmlSearchNsByHref` lookup, `None` for a NULL node or href;
+/// the XML namespace is reported as [`NsLookup::Xml`].
+///
+/// # Safety
+/// As [`search_ns_lookup`], with `href` NULL or a C string.
+pub(crate) unsafe fn search_ns_by_href_lookup(
+    node: *mut ffi::xmlNode,
+    href: *const u8,
+) -> Option<NsLookup<*mut ffi::xmlNs>> {
+    let n = NonNull::new(node)?;
+    // SAFETY: per the contract.
+    let h = unsafe { super::opt_slice(href) }?;
+    Some(port_search_ns_by_href(&NsSearchPtr(n), h))
 }
 
 /// `xmlSearchNs(doc, node, prefix)`, through the Rust port; the `xml`

@@ -2647,7 +2647,8 @@ pub unsafe extern "C" fn xmlNodeAddContentLen(
 /// - `cur` must be a valid pointer to an _xmlNode, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xmlNodeGetContent(cur: *const _xmlNode) -> *mut xmlChar {
-    unsafe { tree::node_get_content(cur as *mut _xmlNode) }
+    // libxml2 2.9.14's xmlNodeGetContent, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::node_get_content(cur) })
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3090,9 +3091,8 @@ pub unsafe extern "C" fn xmlNodeGetBaseSafe(
 /// - `doc`/`cur` must be valid pointers or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xmlNodeGetBase(doc: *const _xmlDoc, cur: *const _xmlNode) -> *mut xmlChar {
-    let mut base: *mut xmlChar = ptr::null_mut();
-    unsafe { xmlNodeGetBaseSafe(doc, cur, &mut base) };
-    base
+    // libxml2 2.9.14's xmlNodeGetBase, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::node_get_base(doc, cur) })
 }
 
 /// Check whether the node is a text node.

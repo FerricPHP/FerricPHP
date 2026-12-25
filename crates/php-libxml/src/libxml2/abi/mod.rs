@@ -121,6 +121,7 @@ pub mod exports_xslt_internals;
 pub mod exports_xslt_util;
 pub mod exports_xslt_vars;
 pub mod ownership;
+pub mod port_bridge;
 pub mod structs;
 pub mod types;
 pub mod ucs_blocks;

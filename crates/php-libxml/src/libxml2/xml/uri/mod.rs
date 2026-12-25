@@ -916,15 +916,13 @@ fn parse_path_query_fragment(input: &[u8], parts: &mut UriParts) {
 ///
 /// `str` must be a valid null-terminated C string.
 pub(crate) unsafe fn xmlParseURI(str: *const c_char) -> *mut c_void {
+    // libxml2 2.9.14's xmlParseURI, through the crate's port.
     if str.is_null() {
         return ptr::null_mut();
     }
-    let len = libc::strlen(str);
-    let slice = unsafe { core::slice::from_raw_parts(str as *const u8, len) };
-    match parse_uri(slice) {
-        Some(parts) => unsafe { parts_to_c(&parts) as *mut c_void },
-        None => ptr::null_mut(),
-    }
+    // SAFETY: str is a C string.
+    let s = unsafe { core::ffi::CStr::from_ptr(str) }.to_bytes();
+    crate::port::uri::parse_uri(s).map_or(ptr::null_mut(), |u| unsafe { port_uri_to_c(&u) }.cast())
 }
 
 /// `void xmlFreeURI(xmlURIPtr uri)`
@@ -965,25 +963,16 @@ pub(crate) fn xmlCreateURI() -> *mut c_void {
 /// `uri` must be a valid pointer to a `CXmlUri` previously created by
 /// [`xmlParseURI`] or [`xmlCreateURI`].
 pub(crate) unsafe fn xmlSaveUri(uri: *mut c_void) -> *mut xmlChar {
+    // libxml2 2.9.14's xmlSaveUri, through the crate's port.
     if uri.is_null() {
         return ptr::null_mut();
     }
-    let parts = unsafe { c_to_parts(uri as *const CXmlUri) };
-    let result = build_uri(&parts);
-    if result.is_empty() {
-        return ptr::null_mut();
+    // SAFETY: uri is a live xmlURI.
+    let u = unsafe { port_uri_from_c(uri as *const CXmlUri) };
+    match crate::port::uri::save_uri(&u) {
+        Some(v) => unsafe { exact_c_str(Some(&v)) }.cast(),
+        None => ptr::null_mut(),
     }
-    // Allocate with xmlMalloc and copy
-    let len = result.len();
-    let ptr = unsafe { allocator::xmlMallocImpl(len + 1) as *mut u8 };
-    if ptr.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe {
-        ptr::copy_nonoverlapping(result.as_ptr(), ptr, len);
-        *ptr.add(len) = 0; // null terminator
-    }
-    ptr as *mut xmlChar
 }
 
 /// `int xmlParseURIReference(xmlURIPtr uri, const char *str)`
@@ -999,28 +988,19 @@ pub(crate) unsafe fn xmlSaveUri(uri: *mut c_void) -> *mut xmlChar {
 /// [`xmlParseURI`] or [`xmlCreateURI`]; `str` must be a valid
 /// null-terminated C string.
 pub(crate) unsafe fn xmlParseURIReference(uri: *mut c_void, str: *const c_char) -> c_int {
+    // libxml2 2.9.14's xmlParseURIReference, through the crate's port: the
+    // structure holds what the parse left in it, success or not.
     if uri.is_null() || str.is_null() {
         return -1;
     }
-    let len = unsafe { libc::strlen(str) };
-    let slice = unsafe { core::slice::from_raw_parts(str as *const u8, len) };
-    let parts = match parse_uri(slice) {
-        Some(p) => p,
-        None => return -1,
-    };
-    let fresh = unsafe { parts_to_c(&parts) };
-    if fresh.is_null() {
-        return -1;
-    }
-    // swap the parsed fields into the caller's structure, then release the
-    // temporary shell (the strings were moved, so nothing is leaked)
+    // SAFETY: str is a C string, uri a live xmlURI.
     unsafe {
-        let dst = &mut *(uri as *mut CXmlUri);
-        let src = &mut *fresh;
-        core::mem::swap(dst, src);
-        free_c_uri(fresh);
+        let s = core::ffi::CStr::from_ptr(str).to_bytes();
+        let mut u = port_uri_from_c(uri as *const CXmlUri);
+        let ret = crate::port::uri::parse_uri_reference(&mut u, s);
+        port_uri_into_c(&u, uri as *mut CXmlUri);
+        ret
     }
-    0
 }
 
 /// `int xmlNormalizeURIPath(char *path)`
@@ -1220,8 +1200,114 @@ pub(crate) unsafe fn xmlURIUnescapeString(
 ///
 /// `str` must be a valid null-terminated C string.
 #[allow(dead_code)]
-pub(crate) unsafe fn xmlParseURIRaw(str: *const c_char, _raw: c_int) -> *mut c_void {
-    unsafe { xmlParseURI(str) }
+pub(crate) unsafe fn xmlParseURIRaw(str: *const c_char, raw: c_int) -> *mut c_void {
+    // libxml2 2.9.14's xmlParseURIRaw, through the crate's port.
+    if str.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: str is a C string.
+    let s = unsafe { core::ffi::CStr::from_ptr(str) }.to_bytes();
+    crate::port::uri::parse_uri_raw(s, raw != 0)
+        .map_or(ptr::null_mut(), |u| unsafe { port_uri_to_c(&u) }.cast())
+}
+
+/// An `xmlMalloc` copy of `bytes` (NULL for `None`; "" stays "").
+///
+/// # Safety
+/// Plain allocation.
+unsafe fn exact_c_str(bytes: Option<&[u8]>) -> *mut c_char {
+    let Some(b) = bytes else {
+        return ptr::null_mut();
+    };
+    let p = unsafe { allocator::xmlMallocImpl(b.len() + 1) as *mut u8 };
+    if !p.is_null() {
+        unsafe {
+            ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
+            *p.add(b.len()) = 0;
+        }
+    }
+    p as *mut c_char
+}
+
+/// The bytes of a C string field (NULL is `None`, "" stays "").
+///
+/// # Safety
+/// `p` must be NULL or a C string.
+unsafe fn exact_bytes(p: *const c_char) -> Option<Vec<u8>> {
+    if p.is_null() {
+        None
+    } else {
+        Some(unsafe { core::ffi::CStr::from_ptr(p) }.to_bytes().to_vec())
+    }
+}
+
+/// The port's view of a C `xmlURI`.
+///
+/// # Safety
+/// `u` must be a live `CXmlUri`.
+unsafe fn port_uri_from_c(u: *const CXmlUri) -> crate::port::uri::Uri {
+    unsafe {
+        let u = &*u;
+        crate::port::uri::Uri {
+            scheme: exact_bytes(u.scheme),
+            opaque: exact_bytes(u.opaque),
+            authority: exact_bytes(u.authority),
+            server: exact_bytes(u.server),
+            user: exact_bytes(u.user),
+            port: u.port,
+            path: exact_bytes(u.path),
+            query: exact_bytes(u.query),
+            fragment: exact_bytes(u.fragment),
+            cleanup: u.cleanup,
+            query_raw: exact_bytes(u.query_raw),
+        }
+    }
+}
+
+/// Replace the fields of a C `xmlURI` with `src`'s, freeing the old ones.
+///
+/// # Safety
+/// `dst` must be a live `CXmlUri` whose strings are `xmlMalloc`ed.
+unsafe fn port_uri_into_c(src: &crate::port::uri::Uri, dst: *mut CXmlUri) {
+    unsafe {
+        let d = &mut *dst;
+        for p in [
+            d.scheme,
+            d.opaque,
+            d.authority,
+            d.server,
+            d.user,
+            d.path,
+            d.query,
+            d.fragment,
+            d.query_raw,
+        ] {
+            if !p.is_null() {
+                allocator::xmlFreeImpl(p as *mut c_void);
+            }
+        }
+        d.scheme = exact_c_str(src.scheme.as_deref());
+        d.opaque = exact_c_str(src.opaque.as_deref());
+        d.authority = exact_c_str(src.authority.as_deref());
+        d.server = exact_c_str(src.server.as_deref());
+        d.user = exact_c_str(src.user.as_deref());
+        d.port = src.port;
+        d.path = exact_c_str(src.path.as_deref());
+        d.query = exact_c_str(src.query.as_deref());
+        d.fragment = exact_c_str(src.fragment.as_deref());
+        d.cleanup = src.cleanup;
+        d.query_raw = exact_c_str(src.query_raw.as_deref());
+    }
+}
+
+/// A new C `xmlURI` holding `src`.
+///
+/// # Safety
+/// Plain allocation; free with [`xmlFreeURI`].
+unsafe fn port_uri_to_c(src: &crate::port::uri::Uri) -> *mut CXmlUri {
+    let fresh = Box::into_raw(Box::new(CXmlUri::default()));
+    unsafe { port_uri_into_c(src, fresh) };
+    fresh
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────

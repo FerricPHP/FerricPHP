@@ -998,7 +998,10 @@ pub unsafe extern "C" fn xmlSplitQName2(
     name: *const xmlChar,
     prefix: *mut *mut xmlChar,
 ) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::string::split_qname2(name, prefix))
+    // libxml2 2.9.14's xmlSplitQName2, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe {
+        crate::libxml2::abi::port_bridge::split_qname2(name, prefix)
+    })
 }
 
 /// Return a pointer to the local part of a QName, filling `*len` with the
@@ -1046,8 +1049,9 @@ pub unsafe extern "C" fn xmlSplitQName(
 /// int xmlUTF8Strlen(const xmlChar *utf);
 /// ```
 #[no_mangle]
-pub const unsafe extern "C" fn xmlUTF8Strlen(utf: *const xmlChar) -> c_int {
-    crate::libxml2::xml::string::utf8_strlen(utf)
+pub unsafe extern "C" fn xmlUTF8Strlen(utf: *const xmlChar) -> c_int {
+    // libxml2 2.9.14's xmlUTF8Strlen, through the crate's port.
+    unsafe { crate::libxml2::abi::port_bridge::utf8_strlen(utf) }
 }
 
 /// Size in bytes of a UTF-8 sequence (upstream xmlstring.h).
@@ -1840,7 +1844,16 @@ pub unsafe extern "C" fn xmlSearchNs(
     node: *mut _xmlNode,
     nameSpace: *const xmlChar,
 ) -> *mut _xmlNs {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::tree::search_ns(doc, node, nameSpace))
+    // libxml2 2.9.14's xmlSearchNs, through the crate's port; the xml
+    // prefix's declaration is found or made here.
+    crate::libxml2::c_heap(|| {
+        match unsafe { crate::libxml2::abi::port_bridge::search_ns(node, nameSpace) } {
+            crate::libxml2::abi::port_bridge::NsSearch::Done(ns) => ns,
+            crate::libxml2::abi::port_bridge::NsSearch::Xml => {
+                crate::libxml2::xml::tree::search_ns(doc, node, nameSpace)
+            }
+        }
+    })
 }
 
 /// Search for a namespace by href, using the full in-scope chain.
@@ -1856,7 +1869,16 @@ pub unsafe extern "C" fn xmlSearchNsByHref(
     node: *mut _xmlNode,
     href: *const xmlChar,
 ) -> *mut _xmlNs {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::tree::search_ns_by_href(doc, node, href))
+    // libxml2 2.9.14's xmlSearchNsByHref, through the crate's port; the XML
+    // namespace's declaration is found or made here.
+    crate::libxml2::c_heap(|| {
+        match unsafe { crate::libxml2::abi::port_bridge::search_ns_by_href(node, href) } {
+            crate::libxml2::abi::port_bridge::NsSearch::Done(ns) => ns,
+            crate::libxml2::abi::port_bridge::NsSearch::Xml => {
+                crate::libxml2::xml::tree::search_ns_by_href(doc, node, href)
+            }
+        }
+    })
 }
 
 /// Set a property (attribute) on a node.
@@ -1895,7 +1917,8 @@ pub unsafe extern "C" fn xmlSetProp(
 /// Returns a newly allocated string. Caller must free with `xmlFree`.
 #[no_mangle]
 pub unsafe extern "C" fn xmlGetProp(node: *const _xmlNode, name: *const xmlChar) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::tree::get_prop(node as *mut _xmlNode, name))
+    // libxml2 2.9.14's xmlGetProp, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::get_prop(node, name) })
 }
 
 /// Get a namespaced property value.
@@ -1911,8 +1934,9 @@ pub unsafe extern "C" fn xmlGetNsProp(
     name: *const xmlChar,
     nameSpace: *const xmlChar,
 ) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        crate::libxml2::xml::tree::get_ns_prop(node as *mut _xmlNode, name, nameSpace)
+    // libxml2 2.9.14's xmlGetNsProp, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe {
+        crate::libxml2::abi::port_bridge::get_ns_prop(node, name, nameSpace)
     })
 }
 
@@ -1959,7 +1983,8 @@ pub unsafe extern "C" fn xmlRemoveProp(attr: *mut _xmlAttr) -> c_int {
 /// Returns the attribute pointer or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xmlHasProp(node: *const _xmlNode, name: *const xmlChar) -> *mut _xmlAttr {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::tree::has_prop(node as *mut _xmlNode, name))
+    // libxml2 2.9.14's xmlHasProp, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::has_prop(node, name) })
 }
 
 /// Check whether a node has a namespaced property (upstream tree.h).
@@ -1976,8 +2001,9 @@ pub unsafe extern "C" fn xmlHasNsProp(
     name: *const xmlChar,
     nameSpace: *const xmlChar,
 ) -> *mut _xmlAttr {
-    crate::libxml2::c_heap(|| {
-        crate::libxml2::xml::tree::has_ns_prop(node as *mut _xmlNode, name, nameSpace)
+    // libxml2 2.9.14's xmlHasNsProp, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe {
+        crate::libxml2::abi::port_bridge::has_ns_prop(node, name, nameSpace)
     })
 }
 
@@ -2623,7 +2649,10 @@ pub unsafe extern "C" fn xmlEncodeEntitiesReentrant(
     doc: *mut _xmlDoc,
     input: *const xmlChar,
 ) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::entities::encode_entities_reentrant(doc, input))
+    // libxml2 2.9.14's xmlEncodeEntitiesReentrant, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe {
+        crate::libxml2::abi::port_bridge::encode_entities_reentrant(doc, input)
+    })
 }
 
 /// Encode special characters in a string (upstream entities.c
@@ -6045,7 +6074,10 @@ pub extern "C" fn xmlGetCharEncodingName(enc: c_int) -> *const c_char {
 /// Returns the encoding value or XML_CHAR_ENCODING_ERROR (-1).
 #[no_mangle]
 pub extern "C" fn xmlParseCharEncoding(name: *const c_char) -> c_int {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::encoding::xmlParseCharEncoding(name))
+    // libxml2 2.9.14's xmlParseCharEncoding, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe {
+        crate::libxml2::abi::port_bridge::parse_char_encoding(name)
+    })
 }
 
 /// Add an encoding alias (upstream encoding.h).
@@ -6370,10 +6402,7 @@ pub unsafe extern "C" fn xmlParseURI(str: *const c_char) -> *mut c_void {
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn xmlParseURIRaw(str: *const c_char, raw: c_int) -> *mut c_void {
-    crate::libxml2::c_heap(|| {
-        let _ = raw;
-        crate::libxml2::xml::uri::xmlParseURI(str)
-    })
+    crate::libxml2::c_heap(|| crate::libxml2::xml::uri::xmlParseURIRaw(str, raw))
 }
 
 /// Free a URI structure.
@@ -6448,7 +6477,8 @@ pub unsafe extern "C" fn xmlParseURIReference(uri: *mut c_void, str: *const c_ch
 /// `path` must be a valid writable null-terminated C string buffer.
 #[no_mangle]
 pub unsafe extern "C" fn xmlNormalizeURIPath(path: *mut c_char) -> c_int {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::uri::xmlNormalizeURIPath(path))
+    // libxml2 2.9.14's xmlNormalizeURIPath, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::normalize_uri_path(path) })
 }
 
 /// Escape a URI string.
@@ -6463,7 +6493,10 @@ pub unsafe extern "C" fn xmlURIEscapeStr(
     str: *const xmlChar,
     list: *const xmlChar,
 ) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::uri::xmlURIEscapeStr(str, list))
+    // libxml2 2.9.14's xmlURIEscapeStr, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe {
+        crate::libxml2::abi::port_bridge::uri_escape_str(str, list)
+    })
 }
 
 /// Unescape a URI string.
@@ -8767,7 +8800,10 @@ pub unsafe extern "C" fn xmlValidateIDRefs(
 /// Returns -1 on NULL, 0 if valid, 1 if invalid.
 #[no_mangle]
 pub unsafe extern "C" fn xmlValidateNCName(value: *const xmlChar, space: c_int) -> c_int {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::validation::validate_ncname(value, space))
+    // libxml2 2.9.14's xmlValidateNCName, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe {
+        crate::libxml2::abi::port_bridge::validate(value, space, crate::port::tree::validate_ncname)
+    })
 }
 
 /// Validate a QName value (modern 2-arg form, upstream tree.c).
@@ -8779,7 +8815,10 @@ pub unsafe extern "C" fn xmlValidateNCName(value: *const xmlChar, space: c_int) 
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn xmlValidateQName(value: *const xmlChar, space: c_int) -> c_int {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::validation::validate_qname(value, space))
+    // libxml2 2.9.14's xmlValidateQName, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe {
+        crate::libxml2::abi::port_bridge::validate(value, space, crate::port::tree::validate_qname)
+    })
 }
 
 /// Validate an XML Name value (modern 2-arg form, upstream tree.c).
@@ -8796,7 +8835,10 @@ pub unsafe extern "C" fn xmlValidateQName(value: *const xmlChar, space: c_int) -
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn xmlValidateName(value: *const xmlChar, space: c_int) -> c_int {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::validation::validate_name_space(value, space))
+    // libxml2 2.9.14's xmlValidateName, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe {
+        crate::libxml2::abi::port_bridge::validate(value, space, crate::port::tree::validate_name)
+    })
 }
 
 /// Validate an NMToken value (modern 2-arg form, upstream tree.c).
@@ -10066,19 +10108,17 @@ mod tests {
         }
     }
 
-    /// Phase 14.3 regression: `xmlNodeListGetString` over a non-text node
-    /// list must return a NUL-terminated EMPTY string. The pre-fix
-    /// `xml_strdup(b"")` idiom handed xml_strdup a dangling 0x1 pointer
-    /// (Rust zero-length byte-string literal), crashing in xml_strlen when
-    /// SimpleXML string-casts an element whose children produce no text
-    /// (ext/simplexml 027/028).
+    /// `xmlNodeListGetString` over a list of elements only returns NULL, as
+    /// libxml2 2.9.14's does (its result starts NULL and only text, CDATA
+    /// and entity references append to it); SimpleXML casts that NULL to
+    /// "" (ext/simplexml 027/028). A text list yields its text.
     ///
     /// # Safety
     ///
     /// - doc/root/person are built and freed exactly once; returned strings
     ///   are freed with `xmlFreeImpl`.
     #[test]
-    fn test_nodelist_getstring_empty_from_element_chain() {
+    fn test_nodelist_getstring_null_from_element_chain() {
         unsafe {
             let doc = crate::libxml2::xml::tree::new_doc(
                 c"1.0".as_ptr() as *const crate::libxml2::abi::types::xmlChar
@@ -10103,15 +10143,13 @@ mod tests {
                 c"male".as_ptr() as *const crate::libxml2::abi::types::xmlChar,
             );
 
-            // Element list head yields an empty string (pre-fix: crash).
+            // An element list yields NULL.
             let s1 = crate::libxml2::abi::exports_treedump::xmlNodeListGetString(
                 doc,
                 (*root).children,
                 1,
             );
-            assert!(!s1.is_null());
-            assert_eq!(*s1 as u8, 0);
-            crate::libxml2::abi::allocator::xmlFreeImpl(s1 as *mut core::ffi::c_void);
+            assert!(s1.is_null());
 
             // Text child list yields the element text.
             let s2 = crate::libxml2::abi::exports_treedump::xmlNodeListGetString(

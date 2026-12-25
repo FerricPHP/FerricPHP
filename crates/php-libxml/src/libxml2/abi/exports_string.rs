@@ -1327,8 +1327,9 @@ pub unsafe extern "C" fn xmlUTF8Charcmp(utf1: *const xmlChar, utf2: *const xmlCh
 ///
 /// - `utf` must be a valid NUL-terminated byte string or NULL.
 #[no_mangle]
-pub const unsafe extern "C" fn xmlUTF8Strsize(utf: *const xmlChar, len: c_int) -> c_int {
-    unsafe { utf8_strsize(utf, len) }
+pub unsafe extern "C" fn xmlUTF8Strsize(utf: *const xmlChar, len: c_int) -> c_int {
+    // libxml2 2.9.14's xmlUTF8Strsize, through the crate's port.
+    unsafe { crate::libxml2::abi::port_bridge::utf8_strsize(utf, len) }
 }
 
 /// Duplicate the first `len` UTF-8 characters of `utf` (upstream
@@ -1348,19 +1349,8 @@ pub const unsafe extern "C" fn xmlUTF8Strsize(utf: *const xmlChar, len: c_int) -
 /// - `utf` must be a valid NUL-terminated byte string or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xmlUTF8Strndup(utf: *const xmlChar, len: c_int) -> *mut xmlChar {
-    if utf.is_null() || len < 0 {
-        return ptr::null_mut();
-    }
-    let i = unsafe { utf8_strsize(utf, len) };
-    let ret = unsafe { xmlMallocImpl(i as usize + 1) as *mut xmlChar };
-    if ret.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe {
-        ptr::copy_nonoverlapping(utf, ret, i as usize);
-        *ret.add(i as usize) = 0;
-    }
-    ret
+    // libxml2 2.9.14's xmlUTF8Strndup, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::utf8_strndup(utf, len) })
 }
 
 /// Pointer to the UTF-8 character at character position `pos` (upstream
@@ -1379,42 +1369,9 @@ pub unsafe extern "C" fn xmlUTF8Strndup(utf: *const xmlChar, len: c_int) -> *mut
 ///
 /// - `utf` must be a valid NUL-terminated byte string or NULL.
 #[no_mangle]
-pub const unsafe extern "C" fn xmlUTF8Strpos(utf: *const xmlChar, pos: c_int) -> *const xmlChar {
-    if utf.is_null() || pos < 0 {
-        return ptr::null();
-    }
-    unsafe {
-        let mut p = utf;
-        let mut n = pos;
-        while n > 0 {
-            let ch = *p;
-            p = p.add(1);
-            if ch == 0 {
-                return ptr::null();
-            }
-            if (ch & 0x80) != 0 {
-                /* if not simple ascii, verify proper format */
-                if (ch & 0xc0) != 0xc0 {
-                    return ptr::null();
-                }
-                /* skip over the remaining bytes for this char */
-                let mut m = ch;
-                loop {
-                    m <<= 1;
-                    if (m & 0x80) == 0 {
-                        break;
-                    }
-                    let cont = *p;
-                    p = p.add(1);
-                    if (cont & 0xc0) != 0x80 {
-                        return ptr::null();
-                    }
-                }
-            }
-            n -= 1;
-        }
-        p
-    }
+pub unsafe extern "C" fn xmlUTF8Strpos(utf: *const xmlChar, pos: c_int) -> *const xmlChar {
+    // libxml2 2.9.14's xmlUTF8Strpos, through the crate's port.
+    unsafe { crate::libxml2::abi::port_bridge::utf8_strpos(utf, pos) }
 }
 
 /// Relative character position of the UTF-8 character `utfchar` within
@@ -1502,29 +1459,8 @@ pub unsafe extern "C" fn xmlUTF8Strsub(
     start: c_int,
     len: c_int,
 ) -> *mut xmlChar {
-    if utf.is_null() || start < 0 || len < 0 {
-        return ptr::null_mut();
-    }
-    unsafe {
-        let mut p = utf;
-        for _ in 0..start {
-            let mut ch = *p;
-            p = p.add(1);
-            if ch == 0 {
-                return ptr::null_mut();
-            }
-            /* skip over the remaining bytes for this char */
-            if (ch & 0x80) != 0 {
-                ch <<= 1;
-                while (ch & 0x80) != 0 {
-                    if *p == 0 {
-                        return ptr::null_mut();
-                    }
-                    p = p.add(1);
-                    ch <<= 1;
-                }
-            }
-        }
-        xmlUTF8Strndup(p, len)
-    }
+    // libxml2 2.9.14's xmlUTF8Strsub, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe {
+        crate::libxml2::abi::port_bridge::utf8_strsub(utf, start, len)
+    })
 }

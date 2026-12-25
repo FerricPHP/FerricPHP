@@ -4076,40 +4076,8 @@ unsafe fn html_parse_content_type(val: *const xmlChar) -> Option<(usize, usize, 
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn htmlGetMetaEncoding(doc: *mut _xmlDoc) -> *const xmlChar {
-    crate::libxml2::c_heap(|| {
-        let head = unsafe { html_find_head(doc) };
-        if head.is_null() {
-            return ptr::null();
-        }
-        let mut node = unsafe { (*head).children };
-        while !node.is_null() {
-            let (attr, is_content_type) = unsafe { html_find_meta_encoding_attr(node) };
-            if !attr.is_null() {
-                let a = unsafe { &*attr };
-                let val = if !a.children.is_null()
-                    && unsafe { (*(a.children)).type_ } == XML_TEXT_NODE as c_int
-                    && unsafe { (*(a.children)).next }.is_null()
-                    && !unsafe { (*(a.children)).content }.is_null()
-                {
-                    unsafe { (*(a.children)).content }
-                } else {
-                    b"\0" as *const u8 as *const xmlChar
-                };
-                if !is_content_type {
-                    let bytes = unsafe { xmlstr_to_bytes(val) };
-                    let mut start = 0usize;
-                    while start < bytes.len() && is_ws_html(bytes[start]) {
-                        start += 1;
-                    }
-                    return unsafe { val.add(start) };
-                } else if let Some((start, _, _)) = unsafe { html_parse_content_type(val) } {
-                    return unsafe { val.add(start) };
-                }
-            }
-            node = unsafe { (*node).next };
-        }
-        ptr::null()
-    })
+    // libxml2 2.9.14's htmlGetMetaEncoding, through the crate's port.
+    crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::meta_encoding(doc) })
 }
 
 /// Creates or updates a meta tag with an encoding declaration.

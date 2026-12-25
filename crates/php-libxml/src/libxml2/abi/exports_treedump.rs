@@ -668,6 +668,11 @@ pub unsafe extern "C" fn xmlNodeListGetString(
         if list.is_null() {
             return ptr::null_mut();
         }
+        // libxml2 2.9.14's xmlNodeListGetString(doc, list, 1), through the
+        // crate's port.
+        if inLine != 0 {
+            return unsafe { crate::libxml2::abi::port_bridge::node_list_get_string_inline(list) };
+        }
 
         if inLine == 0 {
             escape = 1;
