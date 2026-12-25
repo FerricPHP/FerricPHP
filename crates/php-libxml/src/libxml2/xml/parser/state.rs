@@ -5573,6 +5573,8 @@ impl XmlParser {
                     unsafe { (*entity).etype } == XML_EXTERNAL_GENERAL_PARSED_ENTITY as c_int;
                 let may_load_external = (self.options & XML_PARSE_NO_XXE) == 0;
                 if !is_external || may_load_external {
+                    // Whether this reference runs the entity's first parse.
+                    let first_parse = unsafe { (*entity).flags } & 1 == 0;
                     self.parse_entity_content(entity, None)?;
                     // UPSTREAM-PARITY (xmlParseReference): "We also check for
                     // amplification if entities aren't substituted. They might
@@ -5586,6 +5588,33 @@ impl XmlParser {
                         dpos as c_ulong,
                     ) {
                         return Err(());
+                    }
+                    // An internal entity's parsed nodes are substituted as
+                    // xmlParseReference does when a tree is being built
+                    // (not for the reader, whose own walk expands them).
+                    const XML_PARSE_READER: c_int = 5;
+                    if !is_external
+                        && !self.probe
+                        && self.sax_suppress_until == 0
+                        && unsafe { (*self.ctxt).parseMode } != XML_PARSE_READER
+                        && unsafe {
+                            crate::libxml2::abi::exports_parserint::substitute_entity_children(
+                                self.ctxt, entity,
+                            )
+                        }
+                    {
+                        return Ok(());
+                    }
+                    // UPSTREAM-PARITY (xmlParseReference, 2.9.14): with no
+                    // tree, the first parse of an internal entity already
+                    // delivered its content to the SAX handler; only later
+                    // references (`was_checked`) parse it again.
+                    if !is_external
+                        && first_parse
+                        && !self.probe
+                        && unsafe { (*self.ctxt).node }.is_null()
+                    {
+                        return Ok(());
                     }
                     if !unsafe { (*entity).content }.is_null() {
                         // Re-parse the entity content from a pushed input.
@@ -5801,10 +5830,11 @@ impl XmlParser {
             // declaration an element child (PHP's textContent, XPath string
             // values and the entity's childNodes read through it), not a
             // text node of the raw markup.
-            // An internal entity's references are parsed the same way, so a
-            // self-reference in text-only content (`"x&a;"`) recurses to the
-            // depth limit and gives 2.9.14's 21 loop errors.
-            if bytes.contains(&b'<') || (owned_ext.is_none() && bytes.contains(&b'&')) {
+            // Every internal entity is parsed this way, text-only content
+            // too: its line ends are normalized as the parser's input does,
+            // and a self-reference (`"x&a;"`) recurses to the depth limit and
+            // gives 2.9.14's 21 loop errors.
+            if bytes.contains(&b'<') || owned_ext.is_none() {
                 let ret = crate::libxml2::abi::exports_parserint::parse_entity_chunk(
                     self.ctxt,
                     doc,

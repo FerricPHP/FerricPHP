@@ -2339,6 +2339,21 @@ unsafe fn pi_parse_char_data(ctxt: *mut _xmlParserCtxt, _cdata: c_int) {
             if c == b'<' || c == b'&' {
                 break;
             }
+            // UPSTREAM-PARITY (parser.c xmlCurrentChar / xmlParseCharData,
+            // 2.9.14): line ends are normalized as they are read, CR LF and
+            // a lone CR both becoming LF.
+            if c == b'\r' {
+                pi_next1(ctxt);
+                let input = pi_input(ctxt);
+                if input.is_null() || (*input).cur >= (*input).end || *(*input).cur != b'\n' {
+                    buf.push(b'\n');
+                    if !input.is_null() {
+                        (*input).line += 1;
+                        (*input).col = 1;
+                    }
+                }
+                continue;
+            }
             buf.push(c);
             pi_next1(ctxt);
             if c == b'\n' {
@@ -2657,6 +2672,96 @@ unsafe fn pi_parse_reference(ctxt: *mut _xmlParserCtxt) {
             c.nodemem = 0;
             c.nodelen = 0;
         }
+    }
+}
+
+/// tree.c `xmlAddChild` for `cur` freshly built: a text node joins a
+/// preceding text node of the same name (and is freed), anything else is
+/// linked as the last child.
+unsafe fn add_child_merging_text(parent: *mut _xmlNode, cur: *mut _xmlNode) {
+    unsafe {
+        let last = (*parent).last;
+        let text = xmlElementType::XML_TEXT_NODE as c_int;
+        if (*cur).type_ == text
+            && !last.is_null()
+            && (*last).type_ == text
+            && pi_same_name((*last).name, (*cur).name)
+        {
+            // xmlNodeAddContentLen, not a raw realloc: the parser's short
+            // text nodes keep their content in the document's dictionary.
+            crate::libxml2::abi::exports_tree::xmlNodeAddContentLen(
+                last,
+                (*cur).content,
+                crate::libxml2::abi::exports_xml2::xmlStrlen((*cur).content),
+            );
+            crate::libxml2::xml::tree::free_node(cur);
+        } else {
+            crate::libxml2::xml::tree::add_child(parent, cur);
+        }
+    }
+}
+
+/// libxml2 2.9.14 parser.c `xmlParseReference` with `replaceEntities`, for
+/// an internal entity whose content has been parsed: the entity's nodes
+/// move into the current node and fresh copies become its children ("The
+/// goal is to make sure any ID or REF referenced will be the one from the
+/// document content and not the entity copy"). So what the tree gets is
+/// what the entity's own parse built (its namespaces resolved as there,
+/// its lines 0), not a re-parse in place. Returns false, doing nothing,
+/// when there is no tree being built or nothing parsed to substitute.
+///
+/// # Safety
+///
+/// - `ctxt` must be a live parser context and `ent` a live entity of its
+///   document.
+pub(crate) unsafe fn substitute_entity_children(
+    ctxt: *mut _xmlParserCtxt,
+    ent: *mut _xmlEntity,
+) -> bool {
+    unsafe {
+        let c = &mut *ctxt;
+        if c.node.is_null() || (*ent).children.is_null() || c.disableSAX != 0 {
+            return false;
+        }
+        c.sizeentcopy = c.sizeentcopy.saturating_add((*ent).length as c_ulong + 5);
+        if c.options & XML_PARSE_HUGE == 0 && c.sizeentcopy >= 10_000_000 {
+            let input = c.input;
+            let consumed = if input.is_null() {
+                0
+            } else {
+                (*input).consumed as c_ulong
+                    + (*input).cur.offset_from((*input).base).max(0) as c_ulong
+            } + c.sizeentities;
+            if c.sizeentcopy >= consumed.saturating_mul(10) {
+                pi_fatal_err(ctxt, XML_ERR_ENTITY_LOOP);
+                return true;
+            }
+        }
+        let mut cur = (*ent).children;
+        let last = (*ent).last;
+        (*ent).children = ptr::null_mut();
+        (*ent).last = ptr::null_mut();
+        while !cur.is_null() {
+            let next = (*cur).next;
+            (*cur).next = ptr::null_mut();
+            (*cur).prev = ptr::null_mut();
+            (*cur).parent = ptr::null_mut();
+            let nw = crate::libxml2::abi::exports_treedump::xmlDocCopyNode(cur, c.myDoc, 1);
+            if !nw.is_null() {
+                if (*nw)._private.is_null() {
+                    (*nw)._private = (*cur)._private;
+                }
+                add_child_merging_text(ent.cast(), nw);
+                add_child_merging_text(c.node, cur);
+            }
+            if cur == last {
+                break;
+            }
+            cur = next;
+        }
+        c.nodemem = 0;
+        c.nodelen = 0;
+        true
     }
 }
 
@@ -6363,6 +6468,7 @@ pub(crate) unsafe fn parse_entity_chunk(
             let _ = Box::from_raw(boxed);
             crate::libxml2::xml::parser::helpers::free_stashed_input_buffer(ctxt);
             (*ctxt).sax = own_sax;
+            (*ctxt).myDoc = ptr::null_mut();
             free_parser_ctxt(ctxt);
             return Err(XML_WAR_UNDECLARED_ENTITY);
         }
@@ -6394,6 +6500,9 @@ pub(crate) unsafe fn parse_entity_chunk(
             })
         };
         (*ctxt).sax = own_sax;
+        // The document is the referencing parser's (an internal one, too,
+        // when no tree is built): the chunk context never owns it.
+        (*ctxt).myDoc = ptr::null_mut();
         free_parser_ctxt(ctxt);
         ret
     })

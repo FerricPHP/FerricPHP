@@ -485,15 +485,16 @@ fn eval_function_call(
                     return Ok(result);
                 }
             }
-            // UPSTREAM-PARITY (xpath.c xmlXPathCompFunction): an unknown
-            // function reports "Unregistered function: name"; when the name
-            // carries a prefix whose namespace was never declared, the error
-            // is "Undefined namespace prefix: prefix" instead (both are
-            // XPATH_UNKNOWN_FUNC / XPATH_UNDEF_PREFIX_ERROR, delivered as
-            // "XPath error : ...").
+            // UPSTREAM-PARITY (libxml2 2.9.14 xpath.c xmlXPathCompOpEval,
+            // XPATH_OP_FUNCTION): a prefix with no namespace only sets
+            // XPATH_UNDEF_PREFIX_ERROR after the generic message "function
+            // NAME bound to undefined prefix PREFIX"; an unknown function is
+            // the generic "function NAME not found" and then
+            // XPATH_UNKNOWN_FUNC_ERROR. raise_internal_xpath_error turns
+            // these into the two deliveries.
             let msg = match name.split_once(':') {
-                Some((prefix, _)) if !ctx.namespaces.contains_key(prefix) => {
-                    format!("Undefined namespace prefix: {}", prefix)
+                Some((prefix, local)) if !ctx.namespaces.contains_key(prefix) => {
+                    format!("function {local} bound to undefined prefix {prefix}")
                 }
                 _ => format!("Unregistered function: {}", name),
             };

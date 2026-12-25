@@ -306,7 +306,14 @@ unsafe fn vec_to_c_string(v: &[u8]) -> *mut xmlChar {
 unsafe fn text_set_content(text: *mut _xmlNode, content: *mut xmlChar) {
     if !(*text).content.is_null() {
         let inline_addr = core::ptr::addr_of_mut!((*text).properties) as *const c_void;
-        if (*text).content as *const c_void != inline_addr {
+        let doc = (*text).doc;
+        // tree.c xmlTextSetContent: dictionary strings are not freed.
+        let in_dict = !doc.is_null()
+            && crate::libxml2::abi::exports_hash::dict_owns_str(
+                (*doc).dict as *mut c_void,
+                (*text).content,
+            );
+        if (*text).content as *const c_void != inline_addr && !in_dict {
             unsafe { xmlFreeImpl((*text).content as *mut c_void) };
         }
     }

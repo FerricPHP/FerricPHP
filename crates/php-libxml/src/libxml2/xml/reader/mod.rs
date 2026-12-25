@@ -1137,11 +1137,10 @@ impl XmlTextReader {
             // PI nodes store content as the PI value (after the target).
             // SAFETY: node is valid.
             unsafe { (*node).content }
-        } else if etype == XML_ENTITY_REF_NODE as c_int {
-            // Entity references may have content.
-            // SAFETY: node is valid.
-            unsafe { (*node).content }
         } else {
+            // An entity reference's `content` is its entity's text
+            // (xmlNewReference), but xmlTextReaderConstValue and HasValue
+            // give nothing for one (xmlreader.c, the default arm).
             ptr::null_mut()
         };
 

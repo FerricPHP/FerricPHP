@@ -3507,9 +3507,25 @@ pub unsafe fn text_concat(node: *mut _xmlNode, str: *const xmlChar, num: c_int) 
         return 0;
     }
     let old_len = unsafe { crate::libxml2::xml::string::xml_strlen(cur.content) };
-    let p = unsafe {
-        allocator::xmlReallocImpl(cur.content as *mut c_void, old_len + num as usize + 1)
-            as *mut xmlChar
+    // tree.c xmlTextConcat: content held in the document's dictionary or
+    // inline in `properties` is copied, never reallocated.
+    let inline = cur.content as *const c_void == ptr::addr_of!(cur.properties) as *const c_void;
+    let in_dict = !cur.doc.is_null()
+        && crate::libxml2::abi::exports_hash::dict_owns_str(
+            unsafe { (*cur.doc).dict } as *mut c_void,
+            cur.content,
+        );
+    let p = if inline || in_dict {
+        let p = unsafe { allocator::xmlMallocImpl(old_len + num as usize + 1) as *mut xmlChar };
+        if !p.is_null() {
+            unsafe { ptr::copy_nonoverlapping(cur.content, p, old_len) };
+        }
+        p
+    } else {
+        unsafe {
+            allocator::xmlReallocImpl(cur.content as *mut c_void, old_len + num as usize + 1)
+                as *mut xmlChar
+        }
     };
     if p.is_null() {
         return -1;
@@ -3519,6 +3535,7 @@ pub unsafe fn text_concat(node: *mut _xmlNode, str: *const xmlChar, num: c_int) 
         *p.add(old_len + num as usize) = 0;
     }
     cur.content = p;
+    cur.properties = ptr::null_mut();
     0
 }
 

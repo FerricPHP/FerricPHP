@@ -3363,6 +3363,34 @@ fn test_entity_text_loop_rereference_and_namespaces_as_2_9_14() {
     }
 }
 
+/// libxml2 2.9.14 under NOENT: the tree gets the nodes the entity's own
+/// parse built, not a re-parse in place, so an element of the entity stays
+/// in no namespace inside `<a xmlns="urn:d">` (php8.5: c|NULL, d|NULL at
+/// both references, two warnings from the one parse).
+#[test]
+fn test_noent_substitutes_the_entity_parse_as_2_9_14() {
+    unsafe {
+        let src = b"<!DOCTYPE r [<!ENTITY n \"<c><d/></c>\">]><r><a xmlns=\"urn:d\">&n;</a>&n;</r>";
+        let (doc, errs) = read_with_errors(src, crate::libxml2::abi::types::XML_PARSE_NOENT);
+        assert!(!doc.is_null());
+        let codes: Vec<_> = errs.iter().map(|e| (e.0, e.1)).collect();
+        assert_eq!(codes, vec![(3, 201), (3, 201)]);
+        let root = tree::doc_get_root_element(doc);
+        let a = (*root).children;
+        assert_eq!(
+            kids(root).iter().map(|k| k.1.clone()).collect::<Vec<_>>(),
+            vec![b"a".to_vec(), b"c".to_vec()]
+        );
+        assert!(!(*a).ns.is_null());
+        for c in [(*a).children, (*a).next] {
+            assert_eq!(kids(c), vec![(1, b"d".to_vec(), 0)]);
+            assert!((*c).ns.is_null() && (*(*c).children).ns.is_null());
+            assert_eq!((*c).line, 0);
+        }
+        tree::free_doc(doc);
+    }
+}
+
 /// libxml2 2.9.14: a text node keeps the line it was created on when later
 /// character data merges into it (php8.5 getLineNo: 3, the element 5, 7).
 #[test]

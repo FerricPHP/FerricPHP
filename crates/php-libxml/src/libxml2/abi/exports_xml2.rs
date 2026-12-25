@@ -7185,8 +7185,32 @@ pub(crate) unsafe fn raise_internal_xpath_error(
     expr: &str,
 ) {
     let (xpath_code, message) = match internal.error.as_deref() {
-        Some(m) if m.starts_with("Undefined namespace prefix") => (XPATH_UNDEF_PREFIX_ERROR, m),
-        Some(m) if m.starts_with("Unregistered function") => (XPATH_UNKNOWN_FUNC_ERROR, m),
+        // libxml2 2.9.14 (xpath.c xmlXPathNodeCollectAndTest): the message
+        // is the code's own text, without the prefix.
+        Some(m) if m.starts_with("Undefined namespace prefix") => {
+            (XPATH_UNDEF_PREFIX_ERROR, "Undefined namespace prefix")
+        }
+        // xmlXPathCompOpEval: `xmlGenericError(xmlGenericErrorContext,
+        // "xmlXPathCompOpEval: function %s bound to undefined prefix %s\n")`
+        // and `ctxt->error = XPATH_UNDEF_PREFIX_ERROR`, nothing raised.
+        Some(m) if m.starts_with("function ") && m.contains(" bound to undefined prefix ") => {
+            unsafe { xpath_generic_error(&format!("xmlXPathCompOpEval: {m}\n")) };
+            return;
+        }
+        // xmlXPathCompOpEval: "xmlXPathCompOpEval: function %s not found\n"
+        // through xmlGenericError (the local name), then
+        // XP_ERROR0(XPATH_UNKNOWN_FUNC_ERROR), "Unregistered function".
+        Some(m) if m.starts_with("Unregistered function") => {
+            if let Some(name) = m.strip_prefix("Unregistered function: ") {
+                let local = name.rsplit_once(':').map_or(name, |(_, l)| l);
+                unsafe {
+                    xpath_generic_error(&format!(
+                        "xmlXPathCompOpEval: function {local} not found\n"
+                    ));
+                }
+            }
+            (XPATH_UNKNOWN_FUNC_ERROR, "Unregistered function")
+        }
         Some(m) if m.starts_with("Undefined variable") => (XPATH_UNDEF_VARIABLE_ERROR, m),
         // UPSTREAM-PARITY (xpath.c XPATH_RECURSION_LIMIT_EXCEEDED — the
         // compile recursion budget, e.g. a 500th nested '(' group): the
@@ -7209,6 +7233,34 @@ pub(crate) unsafe fn raise_internal_xpath_error(
         }
     };
     unsafe { raise_xpath_error(ctxt, xpath_code, message, expr) }
+}
+
+/// libxml2's `xmlGenericError(xmlGenericErrorContext, "%s", msg)`: the
+/// generic handler (the default one writes to the context's stream, or
+/// stderr) gets the text as it is.
+///
+/// # SAFETY
+///
+/// The installed generic handler, if any, is a live C callback.
+unsafe fn xpath_generic_error(msg: &str) {
+    use crate::libxml2::xml::globals;
+    let handler = globals::get_generic_error_func()
+        .or_else(crate::libxml2::abi::data_globals::default_generic_error_func);
+    match handler {
+        Some(f) => {
+            let cmsg = CString::new(msg).unwrap_or_default();
+            unsafe {
+                crate::libxml2::xml::errors::call_generic_handler(
+                    f,
+                    globals::get_generic_error_ctx(),
+                    cmsg.as_ptr(),
+                );
+            }
+        }
+        None => {
+            let _ = unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
+        }
+    }
 }
 
 /// The internal context's evaluation state, saved by [`enter_xpath_eval`]
@@ -10466,6 +10518,102 @@ mod tests {
             (*ctxt).nsNr = 0;
             assert_eq!(count(ctxt), Some(0.0), "the registered binding is back");
 
+            super::xmlSetGenericErrorFunc(core::ptr::null_mut(), None);
+            super::xmlXPathFreeContext(ctxt);
+            super::xmlFreeDoc(doc);
+        }
+    }
+
+    /// libxml2 2.9.14 xpath.c xmlXPathCompOpEval and
+    /// xmlXPathNodeCollectAndTest: an unknown function is the generic
+    /// "xmlXPathCompOpEval: function NAME not found" and then the
+    /// structured "Unregistered function"; a function prefix with no
+    /// namespace is the generic message alone; an undefined prefix in a
+    /// name test is "Undefined namespace prefix", without the prefix (the
+    /// messages PHP's DOMXPath shows under /usr/bin/php8.5).
+    ///
+    /// # Safety
+    ///
+    /// - doc and ctxt are created and freed exactly once; the captures live
+    ///   on the stack for the whole test; both handler slots are reset
+    ///   before it ends.
+    #[test]
+    fn test_xpath_function_and_prefix_errors_as_2_9_14() {
+        use crate::libxml2::abi::callbacks::{xmlGenericErrorFunc, xmlStructuredErrorFunc};
+        use crate::libxml2::abi::structs::_xmlError;
+        use core::ffi::{c_char, c_int, c_void};
+        let _guard = crate::libxml2::xml::globals::ERROR_HANDLER_TEST_LOCK.lock();
+        unsafe {
+            // The generic channel is called as `channel(ctx, "%s", msg)`.
+            unsafe extern "C" fn generic(ctx: *mut c_void, fmt: *const c_char, msg: *const c_char) {
+                let out = &mut *(ctx as *mut Vec<Vec<u8>>);
+                assert_eq!(std::ffi::CStr::from_ptr(fmt).to_bytes(), b"%s");
+                out.push(std::ffi::CStr::from_ptr(msg).to_bytes().to_vec());
+            }
+            unsafe extern "C" fn structured(ctx: *mut c_void, err: *const _xmlError) {
+                let out = &mut *(ctx as *mut Vec<(c_int, Vec<u8>)>);
+                let msg = std::ffi::CStr::from_ptr((*err).message).to_bytes().to_vec();
+                out.push(((*err).code, msg));
+            }
+            let mut gen_seen: Vec<Vec<u8>> = Vec::new();
+            let mut str_seen: Vec<(c_int, Vec<u8>)> = Vec::new();
+            // The handlers write through these; the test reads through them
+            // too, so no reference is held across a call.
+            let gp: *mut Vec<Vec<u8>> = &mut gen_seen;
+            let sp: *mut Vec<(c_int, Vec<u8>)> = &mut str_seen;
+            super::xmlSetGenericErrorFunc(
+                gp.cast(),
+                Some(core::mem::transmute::<
+                    unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char),
+                    xmlGenericErrorFunc,
+                >(generic)),
+            );
+            super::xmlSetStructuredErrorFunc(sp.cast(), Some(structured as xmlStructuredErrorFunc));
+            let xml = b"<r><a/></r>";
+            let doc = super::xmlReadMemory(
+                xml.as_ptr().cast(),
+                xml.len() as c_int,
+                core::ptr::null(),
+                core::ptr::null(),
+                0,
+            );
+            assert!(!doc.is_null());
+            let ctxt = super::xmlXPathNewContext(doc);
+            assert!(!ctxt.is_null());
+            (*ctxt).error = None;
+            let run = |expr: &core::ffi::CStr| {
+                (*gp).clear();
+                (*sp).clear();
+                let obj = super::xmlXPathEvalExpression(expr.as_ptr().cast(), ctxt);
+                assert!(obj.is_null(), "{expr:?} must fail");
+                ((*gp).clone(), (*sp).clone())
+            };
+            let unknown_func = super::XPATH_UNKNOWN_FUNC_ERROR + super::XML_XPATH_EXPRESSION_OK;
+            let undef_prefix = super::XPATH_UNDEF_PREFIX_ERROR + super::XML_XPATH_EXPRESSION_OK;
+            assert_eq!(
+                run(c"count(//a) + foo(1)"),
+                (
+                    vec![b"xmlXPathCompOpEval: function foo not found\n".to_vec()],
+                    vec![(unknown_func, b"Unregistered function\n".to_vec())]
+                )
+            );
+            assert_eq!(
+                run(c"p:foo()"),
+                (
+                    vec![
+                        b"xmlXPathCompOpEval: function foo bound to undefined prefix p\n".to_vec()
+                    ],
+                    vec![]
+                )
+            );
+            assert_eq!(
+                run(c"//p:a"),
+                (
+                    vec![],
+                    vec![(undef_prefix, b"Undefined namespace prefix\n".to_vec())]
+                )
+            );
+            super::xmlSetStructuredErrorFunc(core::ptr::null_mut(), None);
             super::xmlSetGenericErrorFunc(core::ptr::null_mut(), None);
             super::xmlXPathFreeContext(ctxt);
             super::xmlFreeDoc(doc);
