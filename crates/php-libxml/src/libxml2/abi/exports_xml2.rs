@@ -4132,6 +4132,11 @@ pub unsafe extern "C" fn xmlParserInputBufferCreateIO(
             (*buf).readcallback = ioread;
             (*buf).closecallback = ioclose;
             (*buf).context = ioctx;
+            // UPSTREAM-PARITY (xmlIO.c xmlAllocParserInputBuffer, 2.9.14): a
+            // known encoding gets its (static, registry-owned) handler.
+            if enc != crate::libxml2::abi::types::xmlCharEncoding::XML_CHAR_ENCODING_NONE as c_int {
+                (*buf).encoder = crate::libxml2::xml::encoding::xmlGetCharEncodingHandler(enc);
+            }
         }
         buf
     })

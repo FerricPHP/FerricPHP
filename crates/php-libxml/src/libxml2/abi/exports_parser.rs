@@ -502,9 +502,9 @@ pub(crate) unsafe fn input_buffer_from_filename(
         return ptr::null_mut();
     }
     if globals::get_parser_input_buffer_create_filename_value_cross_dso().is_some() {
-        return match call_loader_materialize(filename) {
-            Ok(data) => {
-                if data.is_empty() {
+        return match call_loader_materialize_enc(filename) {
+            Ok((data, encoding)) => {
+                let buf = if data.is_empty() {
                     crate::libxml2::xml::io::input_buffer_create_empty()
                 } else {
                     io::input_buffer_create_mem(
@@ -512,7 +512,9 @@ pub(crate) unsafe fn input_buffer_from_filename(
                         data.len() as c_int,
                         enc,
                     )
-                }
+                };
+                keep_loader_encoder(buf, encoding);
+                buf
             }
             Err(()) => ptr::null_mut(),
         };
@@ -3652,12 +3654,12 @@ unsafe extern "C" fn default_external_entity_loader(
         // there is no fallback.
         if globals::get_parser_input_buffer_create_filename_value_cross_dso().is_some() {
             // SAFETY: url is a valid NUL-terminated C string for the call.
-            return match call_loader_materialize(url) {
+            return match call_loader_materialize_enc(url) {
                 Err(()) => {
                     emit_io_warning(ctxt, io_load_failure_message(url));
                     ptr::null_mut()
                 }
-                Ok(data) => {
+                Ok((data, encoding)) => {
                     // Build a MEMORY-backed C input: the entity machinery
                     // consumes the loader result through base/end (upstream
                     // buffers the external entity content the same way). A
@@ -3676,6 +3678,8 @@ unsafe extern "C" fn default_external_entity_loader(
                     if mem.is_null() {
                         return ptr::null_mut();
                     }
+                    // SAFETY: mem is a fresh buffer.
+                    unsafe { keep_loader_encoder(mem, encoding) };
                     parser_input_from_buf(mem)
                 }
             };
@@ -3799,6 +3803,63 @@ pub(crate) enum RoutedFileOpen {
 ///   registered loader callback (if any) must uphold the
 ///   `xmlParserInputBufferCreateFilenameFunc` contract.
 pub(crate) unsafe fn call_loader_materialize(uri: *const c_char) -> Result<Vec<u8>, ()> {
+    unsafe { call_loader_materialize_enc(uri) }.map(|(data, _)| data)
+}
+
+/// Give a buffer built from a loader's bytes the encoder the loader's own
+/// buffer carried (an HTTP charset), as the loader's buffer would have
+/// decoded them.
+///
+/// # Safety
+///
+/// `buf` must be NULL or a live `_xmlParserInputBuffer`.
+unsafe fn keep_loader_encoder(buf: *mut _xmlParserInputBuffer, encoding: Option<Vec<u8>>) {
+    if let Some(mut name) = encoding {
+        // SAFETY: buf is live; the handler is registry-owned.
+        unsafe {
+            if !buf.is_null() && (*buf).encoder.is_null() {
+                name.push(0);
+                (*buf).encoder = encoding::find_encoding_handler(name.as_ptr()) as *mut c_void;
+            }
+        }
+    }
+}
+
+/// The name of the encoder an input buffer carries (set from the `enc` its
+/// creator passed, xmlAllocParserInputBuffer), if any.
+///
+/// # Safety
+///
+/// `buf` must be NULL or a live `_xmlParserInputBuffer`.
+pub(crate) unsafe fn input_buffer_encoder_name(
+    buf: *const _xmlParserInputBuffer,
+) -> Option<Vec<u8>> {
+    if buf.is_null() {
+        return None;
+    }
+    // SAFETY: a non-NULL encoder is a live handler with a C-string name.
+    unsafe {
+        let enc = (*buf).encoder as *const _xmlCharEncodingHandler;
+        if enc.is_null() || (*enc).name.is_null() {
+            None
+        } else {
+            Some(CStr::from_ptr((*enc).name).to_bytes().to_vec())
+        }
+    }
+}
+
+/// [`call_loader_materialize`] that also returns the name of the encoder the
+/// loader's buffer carries: PHP's loader (ext/libxml
+/// php_libxml_input_buffer_create_filename) passes an HTTP response's
+/// charset to xmlAllocParserInputBuffer, whose encoder then decodes the
+/// bytes before the parser sees them (libxml2 2.9.14).
+///
+/// # Safety
+///
+/// As [`call_loader_materialize`].
+pub(crate) unsafe fn call_loader_materialize_enc(
+    uri: *const c_char,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), ()> {
     crate::libxml2::c_heap(|| {
         // SAFETY: reads the per-thread loader slot — through the R-000177
         // cross-DSO bridge so the whole-archive facade copies observe the
@@ -3818,6 +3879,8 @@ pub(crate) unsafe fn call_loader_materialize(uri: *const c_char) -> Result<Vec<u
             let b = &*buf;
             (b.readcallback, b.context)
         };
+        // SAFETY: buf is the loader's live buffer.
+        let encoding = unsafe { input_buffer_encoder_name(buf) };
         let mut data: Vec<u8> = Vec::new();
         let mut result = Err(());
         if let Some(read) = read {
@@ -3854,7 +3917,7 @@ pub(crate) unsafe fn call_loader_materialize(uri: *const c_char) -> Result<Vec<u
         // Release the loader's C buffer: the close callback (php streams IO
         // close) runs exactly once now that the bytes are owned here.
         io::input_buffer_free(buf);
-        result.map(|()| data)
+        result.map(|()| (data, encoding))
     })
 }
 
@@ -3908,7 +3971,9 @@ pub(crate) unsafe fn open_filename_routed_id(
             return RoutedFileOpen::EntityLoaderFailed;
         }
         // Materialize the loader's bytes into an owned InputBuffer (the
-        // loader result is freed here; the parse consumes the copy).
+        // loader result is freed here; the parse consumes the copy). The
+        // buffer's encoder (an HTTP charset) decodes them, as in 2.9.14.
+        let encoding = unsafe { input_buffer_encoder_name((*input).buf) };
         let loaded = input_bytes_owned(input);
         let named = if uri.is_null() {
             None
@@ -3920,10 +3985,11 @@ pub(crate) unsafe fn open_filename_routed_id(
                     .into_owned(),
             )
         };
-        return RoutedFileOpen::Loaded(InputBuffer::from_memory(
-            loaded.as_deref().unwrap_or(&[]),
-            named.as_deref(),
-        ));
+        let mut buffer = InputBuffer::from_memory(loaded.as_deref().unwrap_or(&[]), named.as_deref());
+        if let Some(name) = encoding {
+            buffer.apply_explicit_input_encoding(&name);
+        }
+        return RoutedFileOpen::Loaded(buffer);
     }
     // No registered loader: the caller keeps the built-in open. The slot is
     // read through the R-000177 cross-DSO bridge (facade copies must see a
@@ -3932,10 +3998,10 @@ pub(crate) unsafe fn open_filename_routed_id(
         return RoutedFileOpen::Builtin;
     }
     // SAFETY: uri is a valid NUL-terminated C string for the call.
-    let loaded = unsafe { call_loader_materialize(uri) };
+    let loaded = unsafe { call_loader_materialize_enc(uri) };
     match loaded {
         Err(()) => RoutedFileOpen::Failed,
-        Ok(bytes) => {
+        Ok((bytes, encoding)) => {
             let named = if uri.is_null() {
                 None
             } else {
@@ -3946,7 +4012,11 @@ pub(crate) unsafe fn open_filename_routed_id(
                         .into_owned(),
                 )
             };
-            RoutedFileOpen::Loaded(InputBuffer::from_memory(&bytes, named.as_deref()))
+            let mut input = InputBuffer::from_memory(&bytes, named.as_deref());
+            if let Some(name) = encoding {
+                input.apply_explicit_input_encoding(&name);
+            }
+            RoutedFileOpen::Loaded(input)
         }
     }
 }
@@ -3976,10 +4046,10 @@ pub(crate) unsafe fn open_filename_routed_input_only(uri: *const c_char) -> Rout
         return RoutedFileOpen::Builtin;
     }
     // SAFETY: uri is a valid NUL-terminated C string for the call.
-    let loaded = unsafe { call_loader_materialize(uri) };
+    let loaded = unsafe { call_loader_materialize_enc(uri) };
     match loaded {
         Err(()) => RoutedFileOpen::Failed,
-        Ok(bytes) => {
+        Ok((bytes, encoding)) => {
             let named = if uri.is_null() {
                 None
             } else {
@@ -3990,7 +4060,11 @@ pub(crate) unsafe fn open_filename_routed_input_only(uri: *const c_char) -> Rout
                         .into_owned(),
                 )
             };
-            RoutedFileOpen::Loaded(InputBuffer::from_memory(&bytes, named.as_deref()))
+            let mut input = InputBuffer::from_memory(&bytes, named.as_deref());
+            if let Some(name) = encoding {
+                input.apply_explicit_input_encoding(&name);
+            }
+            RoutedFileOpen::Loaded(input)
         }
     }
 }
