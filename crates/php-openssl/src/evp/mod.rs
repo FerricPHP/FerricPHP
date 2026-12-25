@@ -3,8 +3,8 @@
 // ciphercommon_gcm.c, ciphercommon_ccm.c, cipher_chacha20.c,
 // cipher_chacha20_poly1305.c, cipher_aes_wrp.c, cipher_aes_xts.c,
 // cipher_aes_siv.c, cipher_aes_ocb.c, cipher_aes_cbc_hmac_sha.c,
-// cipher_aes_cbc_hmac_sha1_hw.c, cipher_aes_cbc_hmac_sha256_hw.c and
-// cipher_null.c.
+// cipher_aes_cbc_hmac_sha1_hw.c, cipher_aes_cbc_hmac_sha256_hw.c,
+// cipher_tdes_common.c, cipher_tdes_wrap.c and cipher_null.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -104,6 +104,8 @@ pub enum Alg {
     /// AES-CBC-HMAC-SHA1 and -SHA256, the stitched TLS ciphers; ported
     /// here as PHP drives them, with no TLS AAD.
     CbcHmac(BlockAlg),
+    /// The CMS triple-DES key wrap (RFC 3217); ported here.
+    Tdes3Wrap,
     /// Not ported: the caller uses libcrypto.
     Libcrypto,
 }
@@ -864,6 +866,102 @@ impl CbcHmacCtx {
     }
 }
 
+/// `wrap_iv` of `cipher_tdes_wrap.c`: RFC 3217's IV2.
+const TDES_WRAP_IV: [u8; 8] = [0x4a, 0xdd, 0xa2, 0x2c, 0x79, 0xe8, 0x21, 0x05];
+
+/// `PROV_TDES_CTX` of `DES3-WRAP`, its `ctx->hw->cipher` being DES-EDE3 in
+/// CBC mode in the direction of `enc`.
+#[derive(Debug)]
+struct Tdes3WrapCtx {
+    enc: bool,
+    /// The key schedule once `key_set`.
+    cipher: Option<BlockCipher>,
+}
+
+impl Tdes3WrapCtx {
+    /// `tdes_init`: the IV length is 0, so an IV changes nothing.
+    fn init(&mut self, key: Option<&[u8]>, iv: Option<&[u8]>, enc: bool) -> bool {
+        self.enc = enc;
+        if iv.is_some_and(|v| !v.is_empty()) {
+            prov_err(reason::PROV_INVALID_IV_LENGTH);
+            return false;
+        }
+        if let Some(key) = key {
+            let Some(c) = BlockCipher::new(BlockAlg::Tdes3, key) else {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            };
+            self.cipher = Some(c);
+        }
+        true
+    }
+
+    /// `tdes_wrap_update`: every failure inside is a cipher operation
+    /// failure.
+    fn update(&self, input: &[u8], out: &mut Vec<u8>) -> bool {
+        if input.is_empty() {
+            return true;
+        }
+        let r = if input.len() % 8 != 0 {
+            None
+        } else if self.enc {
+            self.wrap(input)
+        } else {
+            self.unwrap(input)
+        };
+        let Some(r) = r else {
+            prov_err(reason::PROV_CIPHER_OPERATION_FAILED);
+            return false;
+        };
+        out.extend_from_slice(&r);
+        true
+    }
+
+    /// `ctx->hw->cipher`: DES-EDE3-CBC, chaining through `iv`.
+    fn cbc(&self, iv: &mut [u8; 8], data: &mut [u8]) -> Option<()> {
+        let c = self.cipher.as_ref()?;
+        modes::block_mode(c, Mode::Cbc, self.enc, iv, data);
+        Some(())
+    }
+
+    /// `des_ede3_wrap`: IV ‖ data ‖ ICV, encrypted under a random IV,
+    /// reversed, and encrypted again under `wrap_iv`.
+    fn wrap(&self, input: &[u8]) -> Option<Vec<u8>> {
+        use sha1::Digest as _;
+        let mut iv = [0u8; 8];
+        getrandom::fill(&mut iv).ok()?;
+        let mut out = Vec::with_capacity(input.len() + 16);
+        out.extend_from_slice(&iv);
+        out.extend_from_slice(input);
+        out.extend_from_slice(&sha1::Sha1::digest(input)[..8]);
+        self.cbc(&mut iv, &mut out[8..])?;
+        out.reverse();
+        let mut wrap_iv = TDES_WRAP_IV;
+        self.cbc(&mut wrap_iv, &mut out)?;
+        Some(out)
+    }
+
+    /// `des_ede3_unwrap`.
+    fn unwrap(&self, input: &[u8]) -> Option<Vec<u8>> {
+        use sha1::Digest as _;
+        let inl = input.len();
+        if inl < 24 {
+            return None;
+        }
+        // Decrypting under wrap_iv, as one chain: ICV ‖ data ‖ IV.
+        let mut tmp = input.to_vec();
+        let mut wrap_iv = TDES_WRAP_IV;
+        self.cbc(&mut wrap_iv, &mut tmp)?;
+        tmp.reverse();
+        let (iv, rest) = tmp.split_at_mut(8);
+        let mut iv: [u8; 8] = (&*iv).try_into().ok()?;
+        // Decrypting the reversed data, then the ICV, again as one chain.
+        self.cbc(&mut iv, rest)?;
+        let (data, icv) = rest.split_at(inl - 16);
+        (sha1::Sha1::digest(data)[..8] == *icv).then(|| data.to_vec())
+    }
+}
+
 /// An algorithm context (`ctx->algctx`).
 #[derive(Debug)]
 enum ProvCtx {
@@ -877,6 +975,7 @@ enum ProvCtx {
     Siv(Box<SivCtx>),
     Ocb(Box<OcbCtx>),
     CbcHmac(Box<CbcHmacCtx>),
+    Tdes3Wrap(Box<Tdes3WrapCtx>),
     Null { enc: bool },
 }
 
@@ -983,6 +1082,10 @@ impl ProvCtx {
                 oiv: None,
                 iv: [0; 16],
             }))),
+            Alg::Tdes3Wrap => Some(ProvCtx::Tdes3Wrap(Box::new(Tdes3WrapCtx {
+                enc: false,
+                cipher: None,
+            }))),
             Alg::Null => Some(ProvCtx::Null { enc: false }),
             Alg::Libcrypto => None,
         }
@@ -1000,6 +1103,7 @@ impl ProvCtx {
             ProvCtx::Siv(c) => c.keylen,
             ProvCtx::Ocb(c) => c.keylen,
             ProvCtx::CbcHmac(c) => c.keylen,
+            ProvCtx::Tdes3Wrap(_) => 24,
             ProvCtx::Null { .. } => 0,
         }
     }
@@ -1014,7 +1118,7 @@ impl ProvCtx {
             ProvCtx::ChaChaPoly(_) => 12,
             ProvCtx::Wrap(c) => c.ivlen,
             ProvCtx::Ocb(c) => c.ivlen,
-            ProvCtx::Siv(_) | ProvCtx::Null { .. } => 0,
+            ProvCtx::Siv(_) | ProvCtx::Tdes3Wrap(_) | ProvCtx::Null { .. } => 0,
         }
     }
 
@@ -1031,6 +1135,7 @@ impl ProvCtx {
             ProvCtx::Siv(c) => c.init(key, enc),
             ProvCtx::Ocb(c) => c.init(key, iv, enc),
             ProvCtx::CbcHmac(c) => c.init(key, iv, enc),
+            ProvCtx::Tdes3Wrap(c) => c.init(key, iv, enc),
             ProvCtx::Null { enc: e } => {
                 // null_einit sets enc; null_dinit leaves it.
                 if enc {
@@ -1829,6 +1934,7 @@ impl CipherCtx {
             Some(ProvCtx::Siv(c)) => c.cipher(input, &mut out),
             Some(ProvCtx::Ocb(c)) => c.update(input, Some(&mut out)),
             Some(ProvCtx::CbcHmac(c)) => c.cipher(input, &mut out),
+            Some(ProvCtx::Tdes3Wrap(c)) => c.update(input, &mut out),
             Some(ProvCtx::Null { .. }) => {
                 out.extend_from_slice(input);
                 true
@@ -1862,6 +1968,12 @@ impl CipherCtx {
             Some(ProvCtx::Ocb(c)) => c.finalize(out),
             // ossl_cipher_generic_stream_final
             Some(ProvCtx::CbcHmac(c)) => {
+                if c.cipher.is_none() {
+                    prov_err(reason::PROV_NO_KEY_SET);
+                }
+                c.cipher.is_some()
+            }
+            Some(ProvCtx::Tdes3Wrap(c)) => {
                 if c.cipher.is_none() {
                     prov_err(reason::PROV_NO_KEY_SET);
                 }

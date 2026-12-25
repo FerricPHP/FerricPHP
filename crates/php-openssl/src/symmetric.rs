@@ -731,15 +731,36 @@ mod evp_oracle {
         s
     }
 
+    /// `DES3-WRAP` wraps under a random IV, so only the length of its
+    /// output can match; `rust_ciphers_match_libcrypto` checks the bytes
+    /// by having libcrypto unwrap what Rust wrapped.
+    fn random_output(method: &[u8]) -> bool {
+        [
+            &b"des3-wrap"[..],
+            b"id-smime-alg-cms3deswrap",
+            b"1.2.840.113549.1.9.16.3.6",
+        ]
+        .iter()
+        .any(|n| method.eq_ignore_ascii_case(n))
+    }
+
     fn encrypt_both(a: &EncryptArgs<'_>) -> (String, String) {
+        let mask = |r: Option<Encrypted>| {
+            r.map(|mut e| {
+                if random_output(a.method) {
+                    e.data = vec![0; e.data.len()];
+                }
+                e
+            })
+        };
         let mut o = OpenSsl::new();
         let tl = i32::try_from(a.tag_length).unwrap_or(16);
         let c = evp::Cipher::by_name(a.method).expect("rust cipher");
-        let r = o.encrypt_with(&c, &mut evp::CipherCtx::new(), a, tl);
+        let r = mask(o.encrypt_with(&c, &mut evp::CipherCtx::new(), a, tl));
         let rust = outcome(&mut o, &r);
         let c = ffi::cipher_by_name(a.method).expect("libcrypto cipher");
         let mut ctx = ffi::CipherCtx::new().expect("ctx");
-        let r = o.encrypt_with(&c, &mut ctx, a, tl);
+        let r = mask(o.encrypt_with(&c, &mut ctx, a, tl));
         (rust, outcome(&mut o, &r))
     }
 

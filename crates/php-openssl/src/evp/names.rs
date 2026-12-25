@@ -1315,7 +1315,7 @@ pub(super) static PROVIDED: &[Provided] = &[
             "DES3-WRAP",
             "id-smime-alg-CMS3DESwrap",
         ],
-        alg: Alg::Libcrypto,
+        alg: Alg::Tdes3Wrap,
     },
     Provided {
         name: "CAMELLIA-128-CTR",
