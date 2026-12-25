@@ -69,3 +69,55 @@ pub const BZ_CONFIG_ERROR: i32 = -9;
 
 /// `BZ2_bzlibVersion()` of the bzip2 release ported here (shown by `phpinfo()`).
 pub const BZLIB_VERSION: &str = "1.0.8, 13-Jul-2019";
+
+// The unit tests measure what PHP's allocator is charged, as the binaries
+// count it.
+#[cfg(test)]
+php_memlimit::install_global_allocator!();
+
+/// What PHP's allocator is charged (`memory_get_usage()`), for the tests.
+#[cfg(test)]
+pub(crate) mod charge {
+    /// Runs `f` on a thread with an allocator of its own, so that the
+    /// other tests' allocations do not show in its counts.
+    pub(crate) fn on_own_heap<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let _attached = php_memlimit::attach_thread().expect("a free memlimit slot");
+                php_memlimit::request_start(None).expect("no limit");
+                let r = f();
+                php_memlimit::request_end();
+                r
+            })
+            .join()
+            .expect("the test thread")
+        })
+    }
+
+    /// `memory_get_usage()`.
+    pub(crate) fn usage() -> usize {
+        php_memlimit::usage()
+    }
+
+    /// What one `emalloc(size)` is charged.
+    pub(crate) fn of(size: usize) -> usize {
+        let before = usage();
+        let block = vec![0u8; size];
+        let charged = usage() - before;
+        drop(block);
+        charged
+    }
+
+    /// Deterministic bytes that do not compress (xorshift32).
+    pub(crate) fn noise(len: usize) -> Vec<u8> {
+        let mut x: u32 = 0x9e37_79b9;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x.to_le_bytes()[0]
+            })
+            .collect()
+    }
+}

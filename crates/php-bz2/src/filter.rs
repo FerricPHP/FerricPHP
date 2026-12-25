@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/bz2/bz2_filter.c. Similarity metric to original: 14%
+//   Copyright © The PHP Group and Contributors. Authors: Sara Golemon (pollita@php.net)
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The `bzip2.compress` and `bzip2.decompress` stream filters
 //! (`ext/bz2/bz2_filter.c`) for `php-streams`. Register them with
 //! [`register_filters`].
@@ -13,14 +15,19 @@ use php_streams::filter::{
 };
 use php_streams::value::Value;
 
-use crate::bzip2::BzStream;
+use crate::bzip2::{account, BzStream};
 use crate::conv::{find, try_get_long, type_name};
 use crate::{
     BZ_FINISH, BZ_FINISH_OK, BZ_FLUSH, BZ_FLUSH_OK, BZ_OK, BZ_RUN, BZ_RUN_OK, BZ_STREAM_END,
 };
 
-/// The filters' input/output buffer size.
+/// The filters' input and output buffer size (`inbuf_len`, `outbuf_len`).
 const BUF_LEN: usize = 2048;
+/// `sizeof(php_bz2_filter_data)` on LP64 targets. C allocates one with
+/// `pecalloc()` for each filter, before its two buffers and libbz2's
+/// state; each filter's box here takes its place and is padded to its
+/// size, so that `memory_get_usage()` with a filter open is C's.
+const FILTER_DATA_SIZE: usize = 128;
 /// `PHP_BZ2_FILTER_DEFAULT_BLOCKSIZE`.
 pub const DEFAULT_BLOCKSIZE: i32 = 4;
 /// `PHP_BZ2_FILTER_DEFAULT_WORKFACTOR`.
@@ -47,41 +54,101 @@ fn emit(outbuf: &[u8], produced: usize, output: &mut Brigade) -> bool {
     }
 }
 
+/// A filter's `inbuf` and `outbuf`, `BUF_LEN` bytes each. Like C's
+/// `pemalloc()` ones, they count toward `memory_limit` unless the filter
+/// is persistent (`counted` false).
+#[derive(Debug)]
+struct Buffers {
+    inbuf: Vec<u8>,
+    outbuf: Vec<u8>,
+    counted: bool,
+}
+
+impl Buffers {
+    /// Not allocated yet: [`Buffers::alloc`] does it once the filter's
+    /// box is, in `php_bz2_filter_data_new()`'s order.
+    fn new(counted: bool) -> Self {
+        Buffers {
+            inbuf: Vec::new(),
+            outbuf: Vec::new(),
+            counted,
+        }
+    }
+
+    fn alloc(&mut self) {
+        account(self.counted, || {
+            self.inbuf = vec![0; BUF_LEN];
+            self.outbuf = vec![0; BUF_LEN];
+        });
+    }
+}
+
+impl Drop for Buffers {
+    fn drop(&mut self) {
+        let bufs = (
+            std::mem::take(&mut self.inbuf),
+            std::mem::take(&mut self.outbuf),
+        );
+        account(self.counted, || drop(bufs));
+    }
+}
+
+/// The `bzip2.decompress` filter's state (`php_bz2_filter_data`). Its
+/// fields drop in `php_bz2_decompress_dtor()`'s order: libbz2's state,
+/// then the buffers.
+#[derive(Debug)]
+struct DecompressState {
+    strm: Option<BzStream>,
+    bufs: Buffers,
+    state: State,
+    small: bool,
+    concatenated: bool,
+    write_seekable: Seekable,
+}
+
 /// The `bzip2.decompress` filter.
 #[derive(Debug)]
 pub struct DecompressFilter {
-    strm: Option<BzStream>,
-    state: State,
-    small: bool,
-    /// Whether bzip2's memory counts toward `memory_limit` (C allocates
-    /// it with `pemalloc()`: counted unless the stream is persistent).
-    counted: bool,
-    concatenated: bool,
-    outbuf: Vec<u8>,
-    write_seekable: Seekable,
+    s: DecompressState,
+    /// Pads the box to C's `php_bz2_filter_data`.
+    _c_size: [u8; FILTER_DATA_SIZE - std::mem::size_of::<DecompressState>()],
 }
 
 impl DecompressFilter {
     /// Creates the filter (`small` = low-memory decompression,
     /// `concatenated` = keep decoding after the end of a stream,
-    /// `counted` = bzip2's memory counts toward `memory_limit`).
-    pub fn new(small: bool, concatenated: bool, write_seekable: Seekable, counted: bool) -> Self {
-        DecompressFilter {
-            strm: None,
-            state: State::Uninitialized,
-            small,
-            counted,
-            concatenated,
-            outbuf: vec![0; BUF_LEN],
-            write_seekable,
-        }
+    /// `counted` = bzip2's memory counts toward `memory_limit`, as C's
+    /// `pemalloc()` does unless the stream is persistent). libbz2's state
+    /// is allocated with the first data, as in C.
+    pub fn new(
+        small: bool,
+        concatenated: bool,
+        write_seekable: Seekable,
+        counted: bool,
+    ) -> Box<Self> {
+        let mut f = Box::new(DecompressFilter {
+            s: DecompressState {
+                strm: None,
+                bufs: Buffers::new(counted),
+                state: State::Uninitialized,
+                small,
+                concatenated,
+                write_seekable,
+            },
+            _c_size: [0; FILTER_DATA_SIZE - std::mem::size_of::<DecompressState>()],
+        });
+        f.s.bufs.alloc();
+        f
     }
+}
 
-    fn decompress(&mut self, input: &[u8]) -> (i32, usize, usize) {
+impl DecompressState {
+    /// Decompresses the first `len` bytes of `inbuf` into `outbuf`.
+    fn decompress(&mut self, len: usize) -> (i32, usize, usize) {
         let Some(strm) = self.strm.as_mut() else {
             return (crate::BZ_SEQUENCE_ERROR, 0, 0);
         };
-        let st = strm.decompress(input, &mut self.outbuf);
+        let st = strm.decompress(&self.bufs.inbuf[..len], &mut self.bufs.outbuf);
         (st.status, st.consumed, st.produced)
     }
 
@@ -90,16 +157,9 @@ impl DecompressFilter {
             s.end();
         }
     }
-}
-
-impl StreamFilter for DecompressFilter {
-    fn label(&self) -> &'static str {
-        "bzip2.decompress"
-    }
 
     fn filter(
         &mut self,
-        _env: &mut FilterEnv,
         input: &mut Brigade,
         output: &mut Brigade,
         consumed: Option<&mut usize>,
@@ -117,7 +177,7 @@ impl StreamFilter for DecompressFilter {
                     break;
                 }
                 if self.state == State::Uninitialized {
-                    match BzStream::decompress_init(self.small, self.counted) {
+                    match BzStream::decompress_init(self.small, self.bufs.counted) {
                         Ok(s) => self.strm = Some(s),
                         Err(_) => return FilterStatus::ErrFatal,
                     }
@@ -128,7 +188,8 @@ impl StreamFilter for DecompressFilter {
                     break;
                 }
                 let desired = (data.len() - bin).min(BUF_LEN);
-                let (status, used, produced) = self.decompress(&data[bin..bin + desired]);
+                self.bufs.inbuf[..desired].copy_from_slice(&data[bin..bin + desired]);
+                let (status, used, produced) = self.decompress(desired);
                 if status == BZ_STREAM_END {
                     self.end();
                     self.state = if self.concatenated {
@@ -142,7 +203,7 @@ impl StreamFilter for DecompressFilter {
                 }
                 total += used;
                 bin += used;
-                if emit(&self.outbuf, produced, output) {
+                if emit(&self.bufs.outbuf, produced, output) {
                     exit = FilterStatus::PassOn;
                 } else if status == BZ_STREAM_END {
                     // No more data to decompress and nothing was produced.
@@ -153,9 +214,9 @@ impl StreamFilter for DecompressFilter {
         if self.state == State::Running && flags.is_closing() {
             let mut status = BZ_OK;
             while status == BZ_OK && !php_memlimit::is_pending() {
-                let (st, _, produced) = self.decompress(&[]);
+                let (st, _, produced) = self.decompress(0);
                 status = st;
-                if emit(&self.outbuf, produced, output) {
+                if emit(&self.bufs.outbuf, produced, output) {
                     exit = FilterStatus::PassOn;
                 } else if status == BZ_OK {
                     break;
@@ -167,10 +228,27 @@ impl StreamFilter for DecompressFilter {
         }
         exit
     }
+}
+
+impl StreamFilter for DecompressFilter {
+    fn label(&self) -> &'static str {
+        "bzip2.decompress"
+    }
+
+    fn filter(
+        &mut self,
+        _env: &mut FilterEnv,
+        input: &mut Brigade,
+        output: &mut Brigade,
+        consumed: Option<&mut usize>,
+        flags: FilterFlags,
+    ) -> FilterStatus {
+        self.s.filter(input, output, consumed, flags)
+    }
 
     fn seek(&mut self, _env: &mut FilterEnv, _offset: i64, _whence: i32) -> bool {
-        self.end();
-        self.state = State::Uninitialized;
+        self.s.end();
+        self.s.state = State::Uninitialized;
         true
     }
 
@@ -179,58 +257,69 @@ impl StreamFilter for DecompressFilter {
     }
 
     fn write_seekable(&self) -> Seekable {
-        self.write_seekable
+        self.s.write_seekable
     }
+}
+
+/// The `bzip2.compress` filter's state (`php_bz2_filter_data`), dropped
+/// in `php_bz2_compress_dtor()`'s order as [`DecompressState`] is.
+#[derive(Debug)]
+struct CompressState {
+    strm: Option<BzStream>,
+    bufs: Buffers,
+    block_size: i32,
+    work_factor: i32,
+    is_flushed: bool,
+    write_seekable: Seekable,
 }
 
 /// The `bzip2.compress` filter.
 #[derive(Debug)]
 pub struct CompressFilter {
-    strm: BzStream,
-    block_size: i32,
-    work_factor: i32,
-    /// As [`DecompressFilter`]'s.
-    counted: bool,
-    is_flushed: bool,
-    outbuf: Vec<u8>,
-    write_seekable: Seekable,
+    s: CompressState,
+    /// Pads the box to C's `php_bz2_filter_data`.
+    _c_size: [u8; FILTER_DATA_SIZE - std::mem::size_of::<CompressState>()],
 }
 
 impl CompressFilter {
     /// Creates the filter; `None` if bzip2 rejects the parameters
-    /// (`counted` as for [`DecompressFilter::new`]).
+    /// (`counted` as for [`DecompressFilter::new`]). The box, the buffers
+    /// and libbz2's state are allocated in C's order.
     pub fn new(
         block_size: i32,
         work_factor: i32,
         write_seekable: Seekable,
         counted: bool,
-    ) -> Option<Self> {
-        let strm = BzStream::compress_init(block_size, work_factor, counted).ok()?;
-        Some(CompressFilter {
-            strm,
-            block_size,
-            work_factor,
-            counted,
-            is_flushed: true,
-            outbuf: vec![0; BUF_LEN],
-            write_seekable,
-        })
-    }
-
-    fn compress(&mut self, input: &[u8], action: i32) -> (i32, usize, usize) {
-        let st = self.strm.compress(input, &mut self.outbuf, action);
-        (st.status, st.consumed, st.produced)
+    ) -> Option<Box<Self>> {
+        let mut f = Box::new(CompressFilter {
+            s: CompressState {
+                strm: None,
+                bufs: Buffers::new(counted),
+                block_size,
+                work_factor,
+                is_flushed: true,
+                write_seekable,
+            },
+            _c_size: [0; FILTER_DATA_SIZE - std::mem::size_of::<CompressState>()],
+        });
+        f.s.bufs.alloc();
+        f.s.strm = Some(BzStream::compress_init(block_size, work_factor, counted).ok()?);
+        Some(f)
     }
 }
 
-impl StreamFilter for CompressFilter {
-    fn label(&self) -> &'static str {
-        "bzip2.compress"
+impl CompressState {
+    /// Compresses the first `len` bytes of `inbuf` into `outbuf`.
+    fn compress(&mut self, len: usize, action: i32) -> (i32, usize, usize) {
+        let Some(strm) = self.strm.as_mut() else {
+            return (crate::BZ_SEQUENCE_ERROR, 0, 0);
+        };
+        let st = strm.compress(&self.bufs.inbuf[..len], &mut self.bufs.outbuf, action);
+        (st.status, st.consumed, st.produced)
     }
 
     fn filter(
         &mut self,
-        _env: &mut FilterEnv,
         input: &mut Brigade,
         output: &mut Brigade,
         consumed: Option<&mut usize>,
@@ -248,14 +337,15 @@ impl StreamFilter for CompressFilter {
             let mut bin = 0usize;
             while bin < data.len() {
                 let desired = (data.len() - bin).min(BUF_LEN);
+                self.bufs.inbuf[..desired].copy_from_slice(&data[bin..bin + desired]);
                 self.is_flushed = action != BZ_RUN;
-                let (status, used, produced) = self.compress(&data[bin..bin + desired], action);
+                let (status, used, produced) = self.compress(desired, action);
                 if status != BZ_RUN_OK && status != BZ_FLUSH_OK && status != BZ_FINISH_OK {
                     return FilterStatus::ErrFatal;
                 }
                 total += used;
                 bin += used;
-                if emit(&self.outbuf, produced, output) {
+                if emit(&self.bufs.outbuf, produced, output) {
                     exit = FilterStatus::PassOn;
                 }
             }
@@ -267,9 +357,9 @@ impl StreamFilter for CompressFilter {
                 (BZ_FLUSH, BZ_FLUSH_OK)
             };
             loop {
-                let (status, _, produced) = self.compress(&[], act);
+                let (status, _, produced) = self.compress(0, act);
                 self.is_flushed = true;
-                if emit(&self.outbuf, produced, output) {
+                if emit(&self.bufs.outbuf, produced, output) {
                     exit = FilterStatus::PassOn;
                 }
                 if status != again {
@@ -283,16 +373,41 @@ impl StreamFilter for CompressFilter {
         exit
     }
 
-    fn seek(&mut self, _env: &mut FilterEnv, _offset: i64, _whence: i32) -> bool {
-        self.strm.end();
-        self.is_flushed = true;
-        if let Ok(s) = BzStream::compress_init(self.block_size, self.work_factor, self.counted) {
-            self.strm = s;
-            true
-        } else {
-            diag::warning("bzip2.compress: failed to reset compression state");
-            false
+    /// `php_bz2_compress_seek()`: ends the stream, then starts a new one
+    /// with the same parameters.
+    fn reset(&mut self) -> bool {
+        if let Some(mut s) = self.strm.take() {
+            s.end();
         }
+        self.is_flushed = true;
+        let Ok(s) = BzStream::compress_init(self.block_size, self.work_factor, self.bufs.counted)
+        else {
+            diag::warning("bzip2.compress: failed to reset compression state");
+            return false;
+        };
+        self.strm = Some(s);
+        true
+    }
+}
+
+impl StreamFilter for CompressFilter {
+    fn label(&self) -> &'static str {
+        "bzip2.compress"
+    }
+
+    fn filter(
+        &mut self,
+        _env: &mut FilterEnv,
+        input: &mut Brigade,
+        output: &mut Brigade,
+        consumed: Option<&mut usize>,
+        flags: FilterFlags,
+    ) -> FilterStatus {
+        self.s.filter(input, output, consumed, flags)
+    }
+
+    fn seek(&mut self, _env: &mut FilterEnv, _offset: i64, _whence: i32) -> bool {
+        self.s.reset()
     }
 
     fn read_seekable(&self) -> Seekable {
@@ -300,7 +415,7 @@ impl StreamFilter for CompressFilter {
     }
 
     fn write_seekable(&self) -> Seekable {
-        self.write_seekable
+        self.s.write_seekable
     }
 }
 
@@ -353,12 +468,12 @@ fn create_decompress(params: Option<&Value>, persistent: bool) -> Option<Box<dyn
             }
         }
     }
-    Some(Box::new(DecompressFilter::new(
+    Some(DecompressFilter::new(
         small,
         concatenated,
         write_seekable,
         !persistent,
-    )))
+    ))
 }
 
 fn int_param(
@@ -425,7 +540,7 @@ fn create_compress(params: Option<&Value>, persistent: bool) -> Option<Box<dyn S
         }
     }
     CompressFilter::new(block_size, work_factor, write_seekable, !persistent)
-        .map(|f| Box::new(f) as Box<dyn StreamFilter>)
+        .map(|f| f as Box<dyn StreamFilter>)
 }
 
 impl FilterFactory for Bz2FilterFactory {
@@ -650,6 +765,64 @@ mod tests {
             run(c.as_mut(), &[b"x"], FilterFlags::FlushClose).0,
             FilterStatus::ErrFatal
         );
+    }
+
+    /// Each filter allocates C's `php_bz2_filter_data` (128 bytes on
+    /// x86-64), `inbuf` and `outbuf` (2048 each) and libbz2's state,
+    /// counted unless the stream is persistent, and frees them when
+    /// destroyed. The figures are PHP 8.5's `memory_get_usage()` deltas,
+    /// less the 112 bytes any filter costs (the `string.rot13` control).
+    #[test]
+    fn filters_allocate_as_c() {
+        use crate::charge::{noise, on_own_heap, usage};
+        on_own_heap(|| {
+            assert_eq!(std::mem::size_of::<DecompressFilter>(), FILTER_DATA_SIZE);
+            assert_eq!(std::mem::size_of::<CompressFilter>(), FILTER_DATA_SIZE);
+            // The stream of bz2_filter_compress.phpt, block size 4.
+            let data = b64(B64);
+            let base = usage();
+            let mut d = create("bzip2.decompress", None).unwrap();
+            assert_eq!(usage() - base, 4224);
+            // libbz2's state, then `tt` with the stream header; both go
+            // at the end of the stream.
+            let (_, out) = run(d.as_mut(), &[&data[..4]], FilterFlags::Normal);
+            assert_eq!(out, b"");
+            assert_eq!(usage() - base, 4224 + 65_536 + 1_601_536);
+            assert_eq!(run(d.as_mut(), &[&data[4..]], FilterFlags::Normal).1, TEXT);
+            assert_eq!(usage() - base, 4224);
+            drop(d);
+            assert_eq!(usage(), base);
+
+            let p = Value::Array(vec![(Key::str("blocks"), Value::Int(1))]);
+            let noise = noise(150_000);
+            let base = usage();
+            let mut c = create("bzip2.compress", Some(&p)).unwrap();
+            assert_eq!(usage() - base, 1_130_624);
+            for (chunk, flags) in [
+                (TEXT, FilterFlags::FlushInc),
+                (&noise[..], FilterFlags::Normal),
+                (b"", FilterFlags::FlushClose),
+            ] {
+                let (_, out) = run(c.as_mut(), &[chunk], flags);
+                drop(out);
+                assert_eq!(usage() - base, 1_130_624);
+            }
+            drop(c);
+            assert_eq!(usage(), base);
+
+            // Persistent: only the box counts here (C counts nothing).
+            let f = Bz2FilterFactory
+                .create("bzip2.compress", None, true)
+                .unwrap();
+            assert_eq!(usage() - base, FILTER_DATA_SIZE);
+            drop(f);
+            let f = Bz2FilterFactory
+                .create("bzip2.decompress", None, true)
+                .unwrap();
+            assert_eq!(usage() - base, FILTER_DATA_SIZE);
+            drop(f);
+            assert_eq!(usage(), base);
+        });
     }
 
     #[test]

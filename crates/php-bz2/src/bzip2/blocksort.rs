@@ -6,9 +6,14 @@
 //! string quicksort with the quadrant cache) and the fallback
 //! exponential radix sort for repetitive blocks.
 //!
-//! C overlays the block, the quadrant array and the fallback's
-//! equivalence classes on one allocation; here they are separate buffers,
-//! which changes nothing the sort computes.
+//! As in C, the block, the main sort's quadrant array and the fallback
+//! sort's equivalence classes share one allocation (`arr2`), here a byte
+//! buffer: the quadrant entries are its byte pairs from just after the
+//! block's overshoot, and the equivalence classes its 4-byte chunks from
+//! the start, over the block, which the fallback sort rebuilds when it is
+//! done (each chunk holds a native-endian `UInt16` or `UInt32`, as C's
+//! casts of the buffer read it). The allocations, and so
+//! `memory_get_usage()` with a `bzip2.compress` filter open, are C's.
 
 #![allow(
     clippy::many_single_char_names,
@@ -31,10 +36,32 @@ const N_SHELL: i32 = 18;
 /// need no wrap test for this many bytes.
 pub(super) const N_OVERSHOOT: usize = (N_RADIX + N_QSORT + N_SHELL + 2) as usize;
 
+// ---- `arr2` read as the `UInt16` and `UInt32` arrays C casts it to ----
+
+/// The main sort's quadrant array: `quadrant[i]` is the `u16` in bytes
+/// `2 * i` and `2 * i + 1`.
+type Quadrant = [u8];
+
+/// `quadrant[i] = v`.
+#[inline]
+fn set_quad(quadrant: &mut Quadrant, i: usize, v: u16) {
+    quadrant[2 * i..2 * i + 2].copy_from_slice(&v.to_ne_bytes());
+}
+
+/// The fallback sort's equivalence classes: `eclass[i]` is the `u32` in
+/// entry `i`.
+type Eclass = [[u8; 4]];
+
+/// `eclass[i]`.
+#[inline]
+fn ec_at(eclass: &Eclass, i: usize) -> u32 {
+    u32::from_ne_bytes(eclass[i])
+}
+
 // ---- Fallback O(N log(N)^2) sorting, for repetitive blocks ----
 
 /// `fallbackSimpleSort()`.
-fn fallback_simple_sort(fmap: &mut [u32], eclass: &[u32], lo: i32, hi: i32) {
+fn fallback_simple_sort(fmap: &mut [u32], eclass: &Eclass, lo: i32, hi: i32) {
     if lo == hi {
         return;
     }
@@ -43,9 +70,9 @@ fn fallback_simple_sort(fmap: &mut [u32], eclass: &[u32], lo: i32, hi: i32) {
         let mut i = hi - 4;
         while i >= lo {
             let tmp = fmap[i as usize];
-            let ec_tmp = eclass[tmp as usize];
+            let ec_tmp = ec_at(eclass, tmp as usize);
             let mut j = i + 4;
-            while j <= hi && ec_tmp > eclass[fmap[j as usize] as usize] {
+            while j <= hi && ec_tmp > ec_at(eclass, fmap[j as usize] as usize) {
                 fmap[(j - 4) as usize] = fmap[j as usize];
                 j += 4;
             }
@@ -57,9 +84,9 @@ fn fallback_simple_sort(fmap: &mut [u32], eclass: &[u32], lo: i32, hi: i32) {
     let mut i = hi - 1;
     while i >= lo {
         let tmp = fmap[i as usize];
-        let ec_tmp = eclass[tmp as usize];
+        let ec_tmp = ec_at(eclass, tmp as usize);
         let mut j = i + 1;
-        while j <= hi && ec_tmp > eclass[fmap[j as usize] as usize] {
+        while j <= hi && ec_tmp > ec_at(eclass, fmap[j as usize] as usize) {
             fmap[(j - 1) as usize] = fmap[j as usize];
             j += 1;
         }
@@ -79,7 +106,7 @@ const FALLBACK_QSORT_SMALL_THRESH: i32 = 10;
 const FALLBACK_QSORT_STACK_SIZE: usize = 100;
 
 /// `fallbackQSort3()`.
-fn fallback_qsort3(fmap: &mut [u32], eclass: &[u32], lo_st: i32, hi_st: i32) {
+fn fallback_qsort3(fmap: &mut [u32], eclass: &Eclass, lo_st: i32, hi_st: i32) {
     let mut stack_lo = [0i32; FALLBACK_QSORT_STACK_SIZE];
     let mut stack_hi = [0i32; FALLBACK_QSORT_STACK_SIZE];
     let mut r: u32 = 0;
@@ -88,7 +115,7 @@ fn fallback_qsort3(fmap: &mut [u32], eclass: &[u32], lo_st: i32, hi_st: i32) {
     stack_hi[sp] = hi_st;
     sp += 1;
 
-    let ec = |fmap: &[u32], i: i32| eclass[fmap[i as usize] as usize];
+    let ec = |fmap: &[u32], i: i32| ec_at(eclass, fmap[i as usize] as usize);
 
     while sp > 0 {
         assert_h(sp < FALLBACK_QSORT_STACK_SIZE - 1, 1004);
@@ -203,23 +230,25 @@ fn unaligned_bh(zz: i32) -> bool {
     zz & 0x01f != 0
 }
 
-/// `fallbackSort()`: `fmap[0..nblock]` gets the sorted order of `block`.
-/// `bhtab` (C passes `ftab`) needs `2 + nblock / 32` words plus the
-/// sentinels; `eclass` `nblock` entries. C keeps the block in `eclass`'s
-/// bytes and rebuilds it at the end; here it is never overwritten.
-fn fallback_sort(
-    fmap: &mut [u32],
-    eclass: &mut [u32],
-    bhtab: &mut [u32],
-    block: &[u8],
-    nblock: i32,
-) {
+/// `fallbackSort()`: `fmap[0..nblock]` gets the sorted order of the block
+/// in the first `nblock` bytes of `arr2` (C's `eclass8`), which holds the
+/// `nblock` equivalence classes meanwhile (`eclass`); the block is rebuilt
+/// at the end. `bhtab` (C passes `ftab`) needs `2 + nblock / 32` words
+/// plus the sentinels.
+///
+/// Like `main_sort` (and `generate_mtf_values`), kept out of line: run
+/// once a block, it gets its own register allocation, which inlined into
+/// `compress_block` cost the hot loops spills.
+#[allow(clippy::too_many_lines)]
+#[inline(never)]
+fn fallback_sort(fmap: &mut [u32], arr2: &mut [u8], bhtab: &mut [u32], nblock: i32) {
     let mut ftab = [0i32; 257];
     let mut ftab_copy = [0i32; 256];
 
     // Initial 1-char radix sort to generate initial fmap and initial BH
     // bits.
-    for &b in &block[..nblock as usize] {
+    let eclass8 = &arr2[..nblock as usize];
+    for &b in eclass8 {
         ftab[usize::from(b)] += 1;
     }
     ftab_copy.copy_from_slice(&ftab[..256]);
@@ -228,7 +257,7 @@ fn fallback_sort(
     }
 
     for i in 0..nblock {
-        let j = usize::from(block[i as usize]);
+        let j = usize::from(eclass8[i as usize]);
         let k = ftab[j] - 1;
         ftab[j] = k;
         fmap[k as usize] = i as u32;
@@ -242,6 +271,7 @@ fn fallback_sort(
 
     // Inductively refine the buckets: kind of an "exponential radix sort",
     // inspired by the Manber-Myers suffix array construction.
+    let eclass: &mut Eclass = arr2.as_chunks_mut::<4>().0;
 
     // Sentinel bits for block-end detection.
     for i in 0..32 {
@@ -261,7 +291,7 @@ fn fallback_sort(
             if k < 0 {
                 k += nblock;
             }
-            eclass[k as usize] = j as u32;
+            eclass[k as usize] = (j as u32).to_ne_bytes();
         }
 
         let mut n_not_done = 0;
@@ -308,7 +338,7 @@ fn fallback_sort(
                 // Scan the bucket and generate header bits.
                 let mut cc: i64 = -1;
                 for i in l..=r {
-                    let cc1 = i64::from(eclass[fmap[i as usize] as usize]);
+                    let cc1 = i64::from(ec_at(eclass, fmap[i as usize] as usize));
                     if cc != cc1 {
                         set_bh(bhtab, i);
                         cc = cc1;
@@ -323,8 +353,18 @@ fn fallback_sort(
         }
     }
 
-    // C rebuilds the block in eclass's bytes here (checking with
-    // AssertH 1005 that the counts ran out); this block was not touched.
+    // Reconstruct the original block in eclass8[0 .. nblock-1], since the
+    // previous phase destroyed it.
+    let eclass8 = arr2;
+    let mut j = 0usize;
+    for i in 0..nblock as usize {
+        while ftab_copy[j] == 0 {
+            j += 1;
+        }
+        ftab_copy[j] -= 1;
+        eclass8[fmap[i] as usize] = j as u8;
+    }
+    assert_h(j < 256, 1005);
 }
 
 // ---- The main O(N^2 log(N)) sort, faster for non-repetitive blocks ----
@@ -341,7 +381,7 @@ fn main_gt_u(
     mut i1: u32,
     mut i2: u32,
     block: &[u8],
-    quadrant: &[u16],
+    quadrant: &Quadrant,
     nblock: u32,
     budget: &mut i32,
 ) -> bool {
@@ -349,9 +389,13 @@ fn main_gt_u(
         let i = i as usize;
         block[i..i + N].try_into().expect("N bytes")
     }
-    fn quads(quadrant: &[u16], i: u32) -> [u16; 8] {
-        let i = i as usize;
-        quadrant[i..i + 8].try_into().expect("8 entries")
+    /// `quadrant[i..i + 8]`, as their bytes (compared as one array).
+    fn quads(quadrant: &Quadrant, i: u32) -> [u8; 16] {
+        let i = 2 * i as usize;
+        quadrant[i..i + 16].try_into().expect("8 entries")
+    }
+    fn entry(q: &[u8; 16], t: usize) -> u16 {
+        u16::from_ne_bytes([q[2 * t], q[2 * t + 1]])
     }
 
     // The first 12 bytes: the first alone (most calls end there), then
@@ -387,8 +431,9 @@ fn main_gt_u(
                 if b1[t] != b2[t] {
                     return b1[t] > b2[t];
                 }
-                if q1[t] != q2[t] {
-                    return q1[t] > q2[t];
+                let (q1, q2) = (entry(&q1, t), entry(&q2, t));
+                if q1 != q2 {
+                    return q1 > q2;
                 }
             }
         }
@@ -424,7 +469,7 @@ static INCS: [i32; 14] = [
 fn simple_insert(
     ptr: &mut [u32],
     block: &[u8],
-    quadrant: &[u16],
+    quadrant: &Quadrant,
     nblock: u32,
     i: i32,
     h: i32,
@@ -457,7 +502,7 @@ fn simple_insert(
 fn main_simple_sort(
     ptr: &mut [u32],
     block: &[u8],
-    quadrant: &[u16],
+    quadrant: &Quadrant,
     nblock: i32,
     lo: i32,
     hi: i32,
@@ -523,7 +568,7 @@ const MAIN_QSORT_STACK_SIZE: usize = 100;
 fn main_qsort3(
     ptr: &mut [u32],
     block: &[u8],
-    quadrant: &[u16],
+    quadrant: &Quadrant,
     nblock: i32,
     lo_st: i32,
     hi_st: i32,
@@ -641,10 +686,11 @@ const CLEARMASK: u32 = !SETMASK;
 /// `mainSort()`: `ptr[0..nblock]` gets the sorted order; abandoned (with
 /// `*budget < 0`) when the block is too repetitive.
 #[allow(clippy::too_many_lines)]
+#[inline(never)]
 fn main_sort(
     ptr: &mut [u32],
     block: &mut [u8],
-    quadrant: &mut [u16],
+    quadrant: &mut Quadrant,
     ftab: &mut [u32],
     nblock: i32,
     budget: &mut i32,
@@ -657,18 +703,19 @@ fn main_sort(
     // Set up the 2-byte frequency table.
     ftab[..=65536].fill(0);
 
+    let nb = nblock as usize;
+    quadrant[..2 * nb].fill(0);
     let mut j = i32::from(block[0]) << 8;
-    for i in (0..nblock as usize).rev() {
-        quadrant[i] = 0;
+    for i in (0..nb).rev() {
         j = (j >> 8) | (i32::from(block[i]) << 8);
         ftab[j as usize] += 1;
     }
 
     // (Emphasises the close relationship of block and quadrant.)
     for i in 0..N_OVERSHOOT {
-        block[nblock as usize + i] = block[i];
-        quadrant[nblock as usize + i] = 0;
+        block[nb + i] = block[i];
     }
+    quadrant[2 * nb..2 * (nb + N_OVERSHOOT)].fill(0);
 
     // Complete the initial radix sort.
     for i in 1..=65536 {
@@ -818,9 +865,9 @@ fn main_sort(
             for j in (0..bb_size).rev() {
                 let a2update = ptr[(bb_start + j) as usize] as usize;
                 let q_val = (j >> shifts) as u16;
-                quadrant[a2update] = q_val;
+                set_quad(quadrant, a2update, q_val);
                 if a2update < N_OVERSHOOT {
-                    quadrant[a2update + nblock as usize] = q_val;
+                    set_quad(quadrant, a2update + nblock as usize, q_val);
                 }
             }
             assert_h(((bb_size - 1) >> shifts) <= 65535, 1002);
@@ -834,9 +881,17 @@ pub(super) fn block_sort(s: &mut EState) {
     let nblock = s.nblock;
 
     if nblock < 10000 {
-        s.ensure_eclass();
-        fallback_sort(&mut s.ptr, &mut s.eclass, &mut s.ftab, &s.block, nblock);
+        fallback_sort(&mut s.ptr, &mut s.arr2, &mut s.ftab, nblock);
     } else {
+        // Calculate the location for quadrant, remembering to get the
+        // alignment right (C assumes that the block, the first section of
+        // arr2, is at least 2-byte aligned).
+        let mut i = nblock as usize + N_OVERSHOOT;
+        if i & 1 != 0 {
+            i += 1;
+        }
+        let (block, quadrant) = s.arr2.split_at_mut(i);
+
         // (wfact - 1) / 3 puts the default-factor-30 transition point at
         // very roughly the same place as v0.1 and v0.9.0; the output is
         // the same whichever sort runs.
@@ -846,15 +901,14 @@ pub(super) fn block_sort(s: &mut EState) {
 
         main_sort(
             &mut s.ptr,
-            &mut s.block,
-            &mut s.quadrant,
+            block,
+            quadrant,
             &mut s.ftab,
             nblock,
             &mut budget,
         );
         if budget < 0 {
-            s.ensure_eclass();
-            fallback_sort(&mut s.ptr, &mut s.eclass, &mut s.ftab, &s.block, nblock);
+            fallback_sort(&mut s.ptr, &mut s.arr2, &mut s.ftab, nblock);
         }
     }
 

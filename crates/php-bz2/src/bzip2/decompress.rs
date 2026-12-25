@@ -106,7 +106,10 @@ pub(super) struct DState {
     cftab: [i32; 257],
     cftab_copy: [i32; 257],
 
-    /// The fast inverse BWT vector, or the small one's 16 + 4 bit halves.
+    /// The fast inverse BWT vector, or the small one's 16 + 4 bit halves:
+    /// allocated, C's sizes, when the stream header gives the block size,
+    /// and, with the state, the only buffers (freed in this order, as
+    /// `BZ2_bzDecompressEnd()` frees them).
     tt: Vec<u32>,
     ll16: Vec<u16>,
     ll4: Vec<u8>,
@@ -126,8 +129,8 @@ pub(super) struct DState {
     /// Decoding the MTF values.
     mtfa: [u8; MTFA_SIZE],
     mtfbase: [i32; 256 / MTFL_SIZE],
-    selector: Vec<u8>,
-    selector_mtf: Vec<u8>,
+    selector: [u8; MAX_SELECTORS],
+    selector_mtf: [u8; MAX_SELECTORS],
     len: [[u8; MAX_ALPHA_SIZE]; N_GROUPS],
     limit: [[i32; MAX_ALPHA_SIZE]; N_GROUPS],
     base: [[i32; MAX_ALPHA_SIZE]; N_GROUPS],
@@ -192,7 +195,12 @@ enum Mtf {
 }
 
 impl DState {
-    /// The set-up half of `BZ2_bzDecompressInit()`.
+    /// The set-up half of `BZ2_bzDecompressInit()`: C's one allocation,
+    /// the state (C's `sizeof(DState)`, the same page count as this
+    /// struct; see the tests).
+    // The selector arrays are C's inline `DState` fields, so the struct is
+    // built on the stack before it is boxed.
+    #[allow(clippy::large_stack_arrays)]
     pub(super) fn new(small: bool) -> Box<Self> {
         Box::new(DState {
             state: X_MAGIC_1,
@@ -226,8 +234,8 @@ impl DState {
             seq_to_unseq: [0; 256],
             mtfa: [0; MTFA_SIZE],
             mtfbase: [0; 256 / MTFL_SIZE],
-            selector: vec![0; MAX_SELECTORS],
-            selector_mtf: vec![0; MAX_SELECTORS],
+            selector: [0; MAX_SELECTORS],
+            selector_mtf: [0; MAX_SELECTORS],
             len: [[0; MAX_ALPHA_SIZE]; N_GROUPS],
             limit: [[0; MAX_ALPHA_SIZE]; N_GROUPS],
             base: [[0; MAX_ALPHA_SIZE]; N_GROUPS],

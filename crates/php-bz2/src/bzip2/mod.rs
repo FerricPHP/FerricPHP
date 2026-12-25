@@ -170,7 +170,7 @@ impl std::fmt::Debug for BzStream {
 
 /// Runs `f`, leaving the memory it allocates or frees out of PHP's
 /// accounting unless `counted`.
-fn account<R>(counted: bool, f: impl FnOnce() -> R) -> R {
+pub(crate) fn account<R>(counted: bool, f: impl FnOnce() -> R) -> R {
     if counted {
         f()
     } else {
@@ -302,6 +302,7 @@ impl Drop for BzStream {
 
 #[cfg(test)]
 mod tests {
+    use super::blocksort::N_OVERSHOOT;
     use super::*;
 
     fn compress_all(data: &[u8], block: i32, wf: i32) -> Vec<u8> {
@@ -376,6 +377,144 @@ mod tests {
                 assert!(out == data, "block {block} small {small}");
             }
         }
+    }
+
+    /// C's `sizeof(EState)` and `sizeof(DState)` on LP64 (bzip2 1.0.8's
+    /// `bzlib_private.h` as gcc lays it out on x86-64).
+    const C_ESTATE: usize = 55_768;
+    const C_DSTATE: usize = 64_144;
+
+    #[test]
+    fn states_are_cs_size_class() {
+        use php_memlimit::zend_size;
+        assert_eq!(
+            zend_size(std::mem::size_of::<EState>()),
+            zend_size(C_ESTATE)
+        );
+        assert_eq!(
+            zend_size(std::mem::size_of::<DState>()),
+            zend_size(C_DSTATE)
+        );
+    }
+
+    /// `BZ2_bzCompressInit()` allocates the state, `arr1`, `arr2` and
+    /// `ftab`, each C's size, and nothing else is allocated until
+    /// `BZ2_bzCompressEnd()` frees them: not for the fallback sort (a
+    /// short or repetitive block), the main sort, nor output bigger than
+    /// half a block.
+    #[test]
+    fn compress_allocates_as_c() {
+        use crate::charge::{noise, of, on_own_heap, usage};
+        on_own_heap(|| {
+            // PHP 8.5's memory_get_usage() with a bzip2.compress filter,
+            // less the filter's own data and buffers.
+            for (block, c_usage) in [(1, 1_126_400), (5, 4_329_472)] {
+                let base = usage();
+                let s = BzStream::compress_init(block, 0, true).unwrap();
+                assert_eq!(usage() - base, c_usage, "block size {block}");
+                drop(s);
+                assert_eq!(usage(), base);
+            }
+            for block in 1..=9 {
+                let n = 100_000 * usize::try_from(block).expect("1 to 9");
+                let want = of(C_ESTATE) + of(n * 4) + of((n + N_OVERSHOOT) * 4) + of(65537 * 4);
+                let inputs: [(Vec<u8>, i32); 4] = [
+                    (b"a short block".to_vec(), BZ_FLUSH),
+                    (noise(n + n / 2), BZ_RUN),
+                    (b"abcabcabd".repeat(n / 8), BZ_FLUSH),
+                    (Vec::new(), BZ_FINISH),
+                ];
+                let mut out = vec![0u8; 3 * n];
+                let base = usage();
+                let mut s = BzStream::compress_init(block, 0, true).unwrap();
+                assert_eq!(usage() - base, want, "block size {block}");
+                if block <= 2 {
+                    let mut at = 0;
+                    for (data, action) in &inputs {
+                        let st = s.compress(data, &mut out[at..], *action);
+                        assert_eq!(st.consumed, data.len());
+                        at += st.produced;
+                        assert_eq!(usage() - base, want, "block size {block}");
+                    }
+                }
+                s.end();
+                assert_eq!(usage(), base, "block size {block}");
+            }
+            // A work factor of 1 makes the main sort give up on a
+            // repetitive block, and the fallback sort run over its arrays.
+            let data = b"abcabcabd".repeat(10_000);
+            let mut out = vec![0u8; 10_000];
+            let base = usage();
+            let mut s = BzStream::compress_init(1, 1, true).unwrap();
+            let want = usage() - base;
+            assert_eq!(s.compress(&data, &mut out, BZ_FINISH).status, BZ_STREAM_END);
+            assert_eq!(usage() - base, want);
+            drop(s);
+            // Not counted: bzcompress() and bzopen() leave libbz2 malloc().
+            let base = usage();
+            let s = BzStream::compress_init(9, 0, false).unwrap();
+            assert_eq!(usage(), base);
+            drop(s);
+            assert_eq!(usage(), base);
+        });
+    }
+
+    /// `BZ2_bzDecompressInit()` allocates the state; the stream header
+    /// `tt`, or `ll16` and `ll4` in small mode; `BZ2_bzDecompressEnd()`
+    /// frees them.
+    #[test]
+    fn decompress_allocates_as_c() {
+        use crate::charge::{noise, of, on_own_heap, usage};
+        on_own_heap(|| {
+            // PHP 8.5's memory_get_usage() with a bzip2.decompress filter
+            // after the first read, less the filter's data and buffers
+            // and the stream's read buffer.
+            for (block, small, c_usage) in [
+                (1, false, 466_944),
+                (1, true, 319_488),
+                (5, false, 2_068_480),
+                (5, true, 1_323_008),
+            ] {
+                let base = usage();
+                let mut s = BzStream::decompress_init(small, true).unwrap();
+                let header = [b'B', b'Z', b'h', b'0' + block];
+                assert_eq!(s.decompress(&header, &mut []).status, BZ_OK);
+                assert_eq!(usage() - base, c_usage, "block size {block}, small {small}");
+                drop(s);
+                assert_eq!(usage(), base);
+            }
+            for small in [false, true] {
+                for block in 1..=9u8 {
+                    let n = 100_000 * usize::from(block);
+                    let data = noise(if block == 1 { n + n / 2 } else { 1000 });
+                    let mut c = BzStream::compress_init(i32::from(block), 0, false).unwrap();
+                    let mut z = vec![0u8; 2 * data.len() + 1000];
+                    let st = c.compress(&data, &mut z, BZ_FINISH);
+                    assert_eq!(st.status, BZ_STREAM_END);
+                    z.truncate(st.produced);
+
+                    let mut out = vec![0u8; data.len()];
+                    let base = usage();
+                    let mut s = BzStream::decompress_init(small, true).unwrap();
+                    assert_eq!(usage() - base, of(C_DSTATE));
+                    let st = s.decompress(&z[..4], &mut out);
+                    assert_eq!(st.status, BZ_OK);
+                    let want = of(C_DSTATE)
+                        + if small {
+                            of(n * 2) + of(n.div_ceil(2))
+                        } else {
+                            of(n * 4)
+                        };
+                    assert_eq!(usage() - base, want, "block size {block}, small {small}");
+                    let st = s.decompress(&z[4..], &mut out);
+                    assert_eq!((st.status, st.produced), (BZ_STREAM_END, data.len()));
+                    assert!(out == data);
+                    assert_eq!(usage() - base, want);
+                    s.end();
+                    assert_eq!(usage(), base);
+                }
+            }
+        });
     }
 
     #[test]

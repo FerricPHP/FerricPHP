@@ -7,10 +7,12 @@
 //! and the back end (compress.c) that turns a sorted block into MTF
 //! values, Huffman tables and the bit stream.
 //!
-//! C aliases the MTF values onto the sorted-order array and the output
-//! bits onto the block's allocation; here the MTF values reuse the
-//! sorted-order array's entries one per value, and the output bits have
-//! their own buffer.
+//! The state and its three arrays are allocated as C allocates them
+//! (`EState`, then `arr1`, `arr2` and `ftab`, each C's size), so a
+//! `bzip2.compress` filter's `memory_get_usage()` is C's. As in C, the
+//! output bits go into `arr2` just after the block; the MTF values reuse
+//! the sorted-order array `arr1`, one per entry here (C stores them as
+//! `UInt16`s over it).
 
 #![allow(
     clippy::needless_range_loop,
@@ -58,18 +60,19 @@ pub(super) struct EState {
     avail_in_expect: u32,
 
     /// `arr1` as `ptr`: the sorted order; later the MTF values (`mtfv`).
+    /// `arr1`, `arr2` and `ftab` are the only buffers, freed in this
+    /// order (`BZ2_bzCompressEnd()`'s) when the state is dropped.
     pub(super) ptr: Vec<u32>,
-    /// `arr2` as `block`: the block, with `N_OVERSHOOT` bytes after it.
-    pub(super) block: Vec<u8>,
-    /// The main sort's quadrant cache (in C, the rest of `arr2`).
-    pub(super) quadrant: Vec<u16>,
-    /// The fallback sort's equivalence classes (in C, `arr2` again);
-    /// allocated when the fallback sort first runs.
-    pub(super) eclass: Vec<u32>,
+    /// `arr2`, `(n + BZ_N_OVERSHOOT) * sizeof(UInt32)` bytes: the block
+    /// (`block`, with `N_OVERSHOOT` bytes after it), then the main sort's
+    /// quadrant cache, or the fallback sort's equivalence classes over
+    /// both; after the sort, the output bytes (`zbits`, `num_z` long)
+    /// from offset `nblock`.
+    pub(super) arr2: Vec<u8>,
     pub(super) ftab: Vec<u32>,
     pub(super) orig_ptr: i32,
-    /// The output bytes of the current block (`zbits`, `numZ` long).
-    zbits: Vec<u8>,
+    /// `numZ`: the output bytes of the current block.
+    num_z: usize,
 
     /// When to use the fallback sorting algorithm.
     pub(super) work_factor: i32,
@@ -102,8 +105,8 @@ pub(super) struct EState {
     /// Coding the MTF values.
     n_mtf: i32,
     mtf_freq: [i32; MAX_ALPHA_SIZE],
-    selector: Vec<u8>,
-    selector_mtf: Vec<u8>,
+    selector: [u8; MAX_SELECTORS],
+    selector_mtf: [u8; MAX_SELECTORS],
     len: [[u8; MAX_ALPHA_SIZE]; N_GROUPS],
     code: [[i32; MAX_ALPHA_SIZE]; N_GROUPS],
     rfreq: [[i32; MAX_ALPHA_SIZE]; N_GROUPS],
@@ -118,19 +121,24 @@ pub(super) struct EState {
 impl EState {
     /// The allocation and set-up half of `BZ2_bzCompressInit()` (the
     /// parameters are checked by the caller). `work_factor` 0 means 30.
+    ///
+    /// The allocations are C's, in C's order: the state (C's
+    /// `sizeof(EState)`, the same page count as this struct; see the
+    /// tests), then `arr1`, `arr2` and `ftab`.
+    // The selector arrays are C's inline `EState` fields, so the struct is
+    // built on the stack before it is boxed.
+    #[allow(clippy::large_stack_arrays)]
     pub(super) fn new(block_size_100k: i32, work_factor: i32) -> Box<Self> {
         let n = 100_000 * block_size_100k as usize;
         let mut s = Box::new(EState {
             mode: M_RUNNING,
             state: S_INPUT,
             avail_in_expect: 0,
-            ptr: vec![0; n],
-            block: vec![0; n + N_OVERSHOOT],
-            quadrant: vec![0; n + N_OVERSHOOT],
-            eclass: Vec::new(),
-            ftab: vec![0; 65537],
+            ptr: Vec::new(),
+            arr2: Vec::new(),
+            ftab: Vec::new(),
             orig_ptr: 0,
-            zbits: Vec::with_capacity(n / 2),
+            num_z: 0,
             work_factor: if work_factor == 0 { 30 } else { work_factor },
             state_in_ch: 0,
             state_in_len: 0,
@@ -148,8 +156,8 @@ impl EState {
             block_size_100k,
             n_mtf: 0,
             mtf_freq: [0; MAX_ALPHA_SIZE],
-            selector: vec![0; MAX_SELECTORS],
-            selector_mtf: vec![0; MAX_SELECTORS],
+            selector: [0; MAX_SELECTORS],
+            selector_mtf: [0; MAX_SELECTORS],
             len: [[0; MAX_ALPHA_SIZE]; N_GROUPS],
             code: [[0; MAX_ALPHA_SIZE]; N_GROUPS],
             rfreq: [[0; MAX_ALPHA_SIZE]; N_GROUPS],
@@ -157,16 +165,12 @@ impl EState {
             total_in: 0,
             total_out: 0,
         });
+        s.ptr = vec![0; n];
+        s.arr2 = vec![0; (n + N_OVERSHOOT) * std::mem::size_of::<u32>()];
+        s.ftab = vec![0; 65537];
         s.init_rl();
         s.prepare_new_block();
         s
-    }
-
-    /// Allocates the fallback sort's equivalence classes.
-    pub(super) fn ensure_eclass(&mut self) {
-        if self.eclass.is_empty() {
-            self.eclass = vec![0; self.ptr.len()];
-        }
     }
 
     // ---- bzlib.c: the run-length front end ----
@@ -174,7 +178,7 @@ impl EState {
     /// `prepare_new_block()`.
     fn prepare_new_block(&mut self) {
         self.nblock = 0;
-        self.zbits.clear();
+        self.num_z = 0;
         self.state_out_pos = 0;
         self.block_crc = 0xffff_ffff;
         self.in_use = [false; 256];
@@ -195,7 +199,7 @@ impl EState {
     /// Appends one byte to the block.
     #[inline]
     fn put_block(&mut self, b: u8) {
-        self.block[self.nblock as usize] = b;
+        self.arr2[self.nblock as usize] = b;
         self.nblock += 1;
     }
 
@@ -287,12 +291,13 @@ impl EState {
 
     /// `copy_output_until_stop()`.
     fn copy_output_until_stop(&mut self, io: &mut Io) -> bool {
-        let n = (io.avail_out() as usize).min(self.zbits.len().saturating_sub(self.state_out_pos));
+        let n = (io.avail_out() as usize).min(self.num_z.saturating_sub(self.state_out_pos));
         if n == 0 {
             return false;
         }
-        io.output[io.next_out..io.next_out + n]
-            .copy_from_slice(&self.zbits[self.state_out_pos..self.state_out_pos + n]);
+        // `zbits`: the output bytes start just after the block.
+        let from = self.nblock as usize + self.state_out_pos;
+        io.output[io.next_out..io.next_out + n].copy_from_slice(&self.arr2[from..from + n]);
         self.state_out_pos += n;
         io.next_out += n;
         self.total_out += n as u64;
@@ -307,7 +312,7 @@ impl EState {
         loop {
             if self.state == S_OUTPUT {
                 progress_out |= self.copy_output_until_stop(io);
-                if self.state_out_pos < self.zbits.len() {
+                if self.state_out_pos < self.num_z {
                     break;
                 }
                 if self.mode == M_FINISHING && self.avail_in_expect == 0 && self.isempty_rl() {
@@ -365,7 +370,7 @@ impl EState {
                     self.handle_compress(io);
                     if self.avail_in_expect > 0
                         || !self.isempty_rl()
-                        || self.state_out_pos < self.zbits.len()
+                        || self.state_out_pos < self.num_z
                     {
                         return BZ_FLUSH_OK;
                     }
@@ -381,7 +386,7 @@ impl EState {
                     }
                     if self.avail_in_expect > 0
                         || !self.isempty_rl()
-                        || self.state_out_pos < self.zbits.len()
+                        || self.state_out_pos < self.num_z
                     {
                         return BZ_FINISH_OK;
                     }
@@ -402,10 +407,18 @@ impl EState {
         self.bs_buff = 0;
     }
 
+    /// `s->zbits[s->numZ] = byte; s->numZ++`: `zbits` is `arr2` from
+    /// `nblock` on.
+    #[inline]
+    fn put_z(&mut self, byte: u8) {
+        self.arr2[self.nblock as usize + self.num_z] = byte;
+        self.num_z += 1;
+    }
+
     /// `bsFinishWrite()`.
     fn bs_finish_write(&mut self) {
         while self.bs_live > 0 {
-            self.zbits.push((self.bs_buff >> 24) as u8);
+            self.put_z((self.bs_buff >> 24) as u8);
             self.bs_buff <<= 8;
             self.bs_live -= 8;
         }
@@ -416,7 +429,7 @@ impl EState {
     fn bs_w(&mut self, n: i32, v: u32) {
         // bsNEEDW
         while self.bs_live >= 8 {
-            self.zbits.push((self.bs_buff >> 24) as u8);
+            self.put_z((self.bs_buff >> 24) as u8);
             self.bs_buff <<= 8;
             self.bs_live -= 8;
         }
@@ -466,8 +479,10 @@ impl EState {
     }
 
     /// `generateMTFValues()`: after sorting, `ptr[0..nblock]` holds the
-    /// sorted order and `block[0..nblock]` the block; the MTF values are
+    /// sorted order and `arr2[0..nblock]` the block; the MTF values are
     /// written over `ptr`, never past the entry being read.
+    // Out of line, as the sorts are (see `fallback_sort`).
+    #[inline(never)]
     fn generate_mtf_values(&mut self) {
         let mut yy = [0u8; 256];
 
@@ -488,7 +503,7 @@ impl EState {
             if j < 0 {
                 j += nblock;
             }
-            let ll_i = self.unseq_to_seq[usize::from(self.block[j as usize])];
+            let ll_i = self.unseq_to_seq[usize::from(self.arr2[j as usize])];
 
             if yy[0] == ll_i {
                 z_pend += 1;
@@ -794,7 +809,7 @@ impl EState {
             self.combined_crc = self.combined_crc.rotate_left(1);
             self.combined_crc ^= self.block_crc;
             if self.block_no > 1 {
-                self.zbits.clear();
+                self.num_z = 0;
             }
 
             block_sort(self);
