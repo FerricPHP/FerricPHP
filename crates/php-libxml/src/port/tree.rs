@@ -20,6 +20,7 @@
 //! still used as that value.
 
 use super::chvalid::{is_blank, is_char, is_combining, is_digit, is_extender, is_letter};
+use super::uri::build_uri;
 use crate::error::{level, LibXmlError};
 
 /// `XML_FROM_PARSER`.
@@ -950,6 +951,88 @@ pub fn get_no_ns_prop<N: PropNode>(node: &N, name: &[u8]) -> Option<Vec<u8>> {
     get_ns_prop(node, name, None)
 }
 
+/// What `xmlNodeGetBase` reads beyond the attribute lookups.
+pub trait BaseNode: PropNode {
+    /// `node->doc`, as a node.
+    fn doc(&self) -> Option<Self>;
+    /// Whether `node->name` is not NULL.
+    fn has_name(&self) -> bool;
+    /// An entity declaration's `URI`.
+    fn entity_uri(&self) -> Option<&[u8]>;
+    /// A document's `URL`.
+    fn url(&self) -> Option<&[u8]>;
+}
+
+/// `xmlNodeGetBase(doc, cur)`: in an HTML document the `href` of the
+/// first `<base>` among the top-level and `<html>`/`<head>` children;
+/// otherwise the `xml:base` attributes of `cur` and its ancestors resolved
+/// against each other (stopping at an absolute `http:`, `ftp:` or `urn:`
+/// one), then against the document's URL. Inside an entity, the entity's
+/// URI. `None` when there is none or a resolution fails.
+#[must_use]
+pub fn node_get_base<N: BaseNode>(doc: Option<N>, cur: Option<N>) -> Option<Vec<u8>> {
+    if cur.is_none() && doc.is_none() {
+        return None;
+    }
+    if cur
+        .as_ref()
+        .is_some_and(|c| c.node_type() == kind::NAMESPACE_DECL)
+    {
+        return None;
+    }
+    let doc = doc.or_else(|| cur.as_ref().and_then(BaseNode::doc));
+    if let Some(d) = doc
+        .as_ref()
+        .filter(|d| d.node_type() == kind::HTML_DOCUMENT)
+    {
+        let mut node = d.children();
+        while let Some(c) = node.filter(BaseNode::has_name) {
+            if c.node_type() != kind::ELEMENT {
+                node = c.next();
+                continue;
+            }
+            let name = PropNode::name(&c);
+            if name.eq_ignore_ascii_case(b"html") || name.eq_ignore_ascii_case(b"head") {
+                node = c.children();
+                continue;
+            }
+            if name.eq_ignore_ascii_case(b"base") {
+                return get_prop(&c, b"href");
+            }
+            node = c.next();
+        }
+        return None;
+    }
+    let mut oldbase: Option<Vec<u8>> = None;
+    let mut node = cur;
+    while let Some(c) = node {
+        if c.node_type() == kind::ENTITY_DECL {
+            return c.entity_uri().map(<[u8]>::to_vec);
+        }
+        if c.node_type() == kind::ELEMENT {
+            if let Some(base) = get_ns_prop(&c, b"base", Some(XML_NAMESPACE)) {
+                let resolved = match oldbase.take() {
+                    Some(old) => build_uri(&old, Some(&base))?,
+                    None => base,
+                };
+                if [&b"http://"[..], b"ftp://", b"urn:"]
+                    .iter()
+                    .any(|p| resolved.starts_with(p))
+                {
+                    return Some(resolved);
+                }
+                oldbase = Some(resolved);
+            }
+        }
+        node = c.parent();
+    }
+    match (doc.as_ref().and_then(BaseNode::url), oldbase) {
+        (Some(url), None) => Some(url.to_vec()),
+        (Some(url), Some(old)) => build_uri(&old, Some(url)),
+        (None, old) => old,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1109,6 +1192,19 @@ mod tests {
             }
             let long_x = "w".repeat(130);
             let prefixed_x = format!("p:{}", "v".repeat(110));
+            if next(seed, 4) == 0 {
+                let bases = [
+                    "http://h/a/b",
+                    "sub/",
+                    "../up/x",
+                    "urn:u",
+                    "ftp://f/",
+                    "",
+                    "s%20p/",
+                ];
+                let base = bases[next(seed, bases.len())];
+                out.extend_from_slice(format!(" xml:base=\"{base}\"").as_bytes());
+            }
             for attr in ["x", "p:x", "q:y", long_x.as_str(), prefixed_x.as_str()] {
                 if next(seed, 3) == 0 {
                     let values = ["1", "", "a&e;b", "&amp;&lt;", "&e;"];
@@ -1119,7 +1215,7 @@ mod tests {
             out.push(b'>');
             let children = if depth < 4 { next(seed, 6) } else { 0 };
             for _ in 0..children {
-                match next(seed, 9) {
+                match next(seed, 10) {
                     0..=2 => element(seed, depth + 1, out),
                     3 => out.extend_from_slice(b"t"),
                     4 => out.extend_from_slice(b"<![CDATA[c]]>"),
@@ -1131,12 +1227,14 @@ mod tests {
                         out.extend_from_slice(format!("<?{target} d?>").as_bytes());
                     }
                     7 => out.extend_from_slice(b"&e;"),
-                    _ => out.extend_from_slice(b"&e2;&amp;"),
+                    8 => out.extend_from_slice(b"&e2;&amp;"),
+                    _ => out.extend_from_slice(b"&e3;"),
                 }
             }
             out.extend_from_slice(format!("</{name}>").as_bytes());
         }
         let mut out = b"<!DOCTYPE r [<!ENTITY e \"v\"><!ENTITY e2 \"<b>x</b>&e;y\">\
+              <!ENTITY e3 \"<c xml:base='urn:z'><d xml:base='s/'/></c><c xml:base='t/'/>\">\
               <!ATTLIST a d CDATA \"dv\" p:d CDATA #FIXED \"fx\" i CDATA #IMPLIED \
               xml:lang CDATA \"en\">\
               <!ATTLIST p:a d CDATA \"pd&e;\" q:d CDATA \"qd\" p2:y CDATA \"py\">\
@@ -1212,6 +1310,38 @@ mod tests {
         }
         assert!(compared > 50_000, "only {compared} lookups compared");
         assert!(decls > 500, "only {decls} DTD defaults found");
+    }
+
+    /// `xmlNodeGetBase` on every node, entity content included, with and
+    /// without a document URL, and on the same trees read as HTML.
+    #[test]
+    fn bases_match_libxml2() {
+        let mut seed: u64 = 41;
+        let (mut compared, mut found) = (0, 0);
+        for i in 0..300 {
+            let doc = gen_doc(&mut seed);
+            let url = [None, Some(c"file:///d/doc.xml"), Some(c"http://e/f/g.xml")][i % 3];
+            for (what, want, got) in c::bases(&doc, url, i % 4 == 3) {
+                assert_eq!(got, want, "{what} in {}", String::from_utf8_lossy(&doc));
+                compared += 1;
+                found += usize::from(want.is_some());
+            }
+        }
+        for html in [
+            &b"<html><head><title>t</title><base href='http://b/'/></head><body/></html>"[..],
+            b"<HTML><HEAD><BASE HREF='x'/></HEAD></HTML>",
+            b"<html><body><base href='no'/></body></html>",
+            b"<base href='top'/>",
+            b"<html><head><base/></head></html>",
+            b"<html><head><meta/></head></html>",
+        ] {
+            for (what, want, got) in c::bases(html, None, true) {
+                assert_eq!(got, want, "{what} in {}", String::from_utf8_lossy(html));
+                compared += 1;
+            }
+        }
+        assert!(compared > 10_000, "only {compared} nodes compared");
+        assert!(found > 3_000, "only {found} bases found");
     }
 
     /// `xmlNodeGetContent` and `xmlNodeListGetString`, with entity

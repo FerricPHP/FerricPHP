@@ -433,3 +433,60 @@ pub(crate) fn props(xml: &[u8]) -> Vec<ContentCheck> {
         out
     }
 }
+
+/// `xmlNodeGetBase` against its Rust version for every node of the
+/// document `xml` parses to (read at `url`; as an HTML document when
+/// `html`), the content of its entity declarations included: what was
+/// asked, C's answer and ours.
+pub(crate) fn bases(xml: &[u8], url: Option<&std::ffi::CStr>, html: bool) -> Vec<ContentCheck> {
+    ensure_init();
+    let len = c_int::try_from(xml.len()).unwrap_or(c_int::MAX);
+    let u = url.map_or(ptr::null(), std::ffi::CStr::as_ptr);
+    // SAFETY: the document is parsed, walked and freed here.
+    unsafe {
+        let doc = ffi::xmlReadMemory(xml.as_ptr().cast(), len, u, ptr::null(), 0);
+        assert!(!doc.is_null(), "unparsable test document");
+        if html {
+            // The HTML branch reads only the document's type.
+            (*doc).type_ = ffi::XML_HTML_DOCUMENT_NODE;
+        }
+        let mut out = vec![(
+            "the document alone".to_owned(),
+            take_xml_string(ffi::xmlNodeGetBase(doc, ptr::null())),
+            super::tree::node_get_base(doc, ptr::null()),
+        )];
+        let mut stack = vec![doc.cast::<ffi::xmlNode>()];
+        while let Some(n) = stack.pop() {
+            let t = (*n).type_;
+            out.push((
+                format!("xmlNodeGetBase at type {t}"),
+                take_xml_string(ffi::xmlNodeGetBase(doc, n)),
+                super::tree::node_get_base(doc, n),
+            ));
+            out.push((
+                format!("xmlNodeGetBase(NULL, ..) at type {t}"),
+                take_xml_string(ffi::xmlNodeGetBase(ptr::null(), n)),
+                super::tree::node_get_base(ptr::null(), n),
+            ));
+            if t == ffi::XML_ELEMENT_NODE {
+                let mut a = (*n).properties;
+                while !a.is_null() {
+                    stack.push(a.cast());
+                    a = (*a).next;
+                }
+            }
+            // An entity reference's children are its entity declaration,
+            // whose siblings and content can lead back to it: not a tree.
+            // The declarations are reached through the DTD instead.
+            if t != ffi::XML_ENTITY_REF_NODE {
+                let mut c = (*n).children;
+                while !c.is_null() {
+                    stack.push(c);
+                    c = (*c).next;
+                }
+            }
+        }
+        ffi::xmlFreeDoc(doc);
+        out
+    }
+}

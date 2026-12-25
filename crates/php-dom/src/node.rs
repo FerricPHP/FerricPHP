@@ -9,7 +9,7 @@ use crate::ffi;
 use crate::lists::{new_list, new_map, MapKind, NamedNodeMap, NodeList};
 use crate::ns::{self, ns_is_fast_ex, XMLNS_TOKEN};
 use crate::object::{free_resource, remove_all_children, DocRef, Node};
-use crate::raw::{cs, str_eq, take, Ns, N};
+use crate::raw::{cs, str_eq, Ns, N};
 use crate::tree::{self, children_valid, is_read_only, Ctx};
 
 /// `DOCUMENT_POSITION_*` constants.
@@ -542,14 +542,14 @@ impl Node {
     pub fn base_uri(&self) -> DomResult<Option<Vec<u8>>> {
         let n = self.prop_node()?;
         // SAFETY: live node.
-        Ok(take(unsafe { ffi::xmlNodeGetBase(n.doc_ptr(), n.p()) }))
+        Ok(unsafe { php_libxml::raw::tree::node_get_base(n.doc_ptr(), n.p()) })
     }
 
     /// `$baseURI` of `Dom\Node`.
     pub fn base_uri_modern(&self) -> DomResult<Vec<u8>> {
         let n = self.prop_node()?;
         // SAFETY: live node.
-        if let Some(b) = take(unsafe { ffi::xmlNodeGetBase(n.doc_ptr(), n.p()) }) {
+        if let Some(b) = unsafe { php_libxml::raw::tree::node_get_base(n.doc_ptr(), n.p()) } {
             return Ok(b);
         }
         if let Some(doc) = n.doc() {

@@ -45,17 +45,17 @@ use std::rc::Rc;
 
 use super::errors::{CtxtRegistration, ParserChannels};
 use super::io::output_buffer_from_writer;
-use super::{c_string, ensure_init, guard, opt_slice, take_xml_string};
+use super::{c_string, ensure_init, guard, opt_slice};
 use crate::ffi;
 use crate::port::entities::{encode_entities_reentrant, DocState};
 use crate::port::htmltree::{get_meta_encoding, MetaNode};
 use crate::port::tree::{
     get_no_ns_prop as port_get_no_ns_prop, get_node_path, get_ns_list,
     get_ns_prop as port_get_ns_prop, get_prop as port_get_prop, has_ns_prop as port_has_ns_prop,
-    has_prop as port_has_prop, node_get_content as port_node_get_content,
-    node_list_get_string as port_node_list_get_string, search_ns as port_search_ns,
-    search_ns_by_href as port_search_ns_by_href, ContentNode, NsListNode, NsLookup, NsRef,
-    NsSearchNode, NsView, PathNode, Prop, PropNode,
+    has_prop as port_has_prop, node_get_base as port_node_get_base,
+    node_get_content as port_node_get_content, node_list_get_string as port_node_list_get_string,
+    search_ns as port_search_ns, search_ns_by_href as port_search_ns_by_href, BaseNode,
+    ContentNode, NsListNode, NsLookup, NsRef, NsSearchNode, NsView, PathNode, Prop, PropNode,
 };
 
 /// Node types (`xmlElementType`).
@@ -812,8 +812,8 @@ impl Document {
         let enc = encoding.map(c_string);
         let mut mem: *mut u8 = std::ptr::null_mut();
         let mut size: c_int = 0;
-        // SAFETY: out-pointers are valid; the buffer is released by
-        // take_xml_string.
+        // SAFETY: out-pointers are valid; the buffer is copied, then
+        // released with xmlFree.
         unsafe {
             ffi::xmlDocDumpFormatMemoryEnc(
                 self.inner.doc(),
@@ -1459,7 +1459,7 @@ impl Node {
     /// `xmlNodeGetBase`.
     pub fn base_uri(&self) -> Option<Vec<u8>> {
         // SAFETY: the node and document are live.
-        unsafe { take_xml_string(ffi::xmlNodeGetBase(self.doc.doc(), self.ptr.as_ptr())) }
+        unsafe { node_get_base(self.doc.doc(), self.ptr.as_ptr()) }
     }
 
     /// Serialises the node (`xmlNodeDumpOutput`,
@@ -2107,4 +2107,39 @@ pub unsafe fn get_ns_prop(
 /// As for [`has_prop`].
 pub unsafe fn get_no_ns_prop(node: *const ffi::xmlNode, name: &[u8]) -> Option<Vec<u8>> {
     port_get_no_ns_prop(&ContentPtr(NonNull::new(node.cast_mut())?), name)
+}
+
+impl BaseNode for ContentPtr {
+    fn doc(&self) -> Option<Self> {
+        // A document is read through the fields it shares with `xmlNode`.
+        NonNull::new(self.get().doc.cast()).map(Self)
+    }
+
+    fn has_name(&self) -> bool {
+        !self.get().name.is_null()
+    }
+
+    fn entity_uri(&self) -> Option<&[u8]> {
+        // SAFETY: only read for entity declarations, which are
+        // `xmlEntity`, whose URI is NULL or an owned C string.
+        unsafe { opt_slice((*self.0.as_ptr().cast::<ffi::xmlEntity>()).URI) }
+    }
+
+    fn url(&self) -> Option<&[u8]> {
+        // SAFETY: only read for the document, an `xmlDoc` whose URL is
+        // NULL or an owned C string.
+        unsafe { opt_slice((*self.0.as_ptr().cast::<ffi::xmlDoc>()).URL) }
+    }
+}
+
+/// `xmlNodeGetBase(doc, cur)`, through the Rust port.
+///
+/// # Safety
+/// `doc` and `cur` must each be NULL or live, `cur` in a tree nothing
+/// modifies during the call.
+pub unsafe fn node_get_base(doc: *const ffi::xmlDoc, cur: *const ffi::xmlNode) -> Option<Vec<u8>> {
+    port_node_get_base(
+        NonNull::new(doc.cast_mut().cast()).map(ContentPtr),
+        NonNull::new(cur.cast_mut()).map(ContentPtr),
+    )
 }

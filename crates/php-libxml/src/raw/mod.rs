@@ -192,6 +192,7 @@ pub(crate) unsafe fn opt_slice<'a>(p: *const u8) -> Option<&'a [u8]> {
 /// # Safety
 /// `p` must be NULL or a NUL-terminated string allocated by libxml2's
 /// allocator and not used afterwards.
+#[cfg(test)]
 pub(crate) unsafe fn take_xml_string(p: *mut u8) -> Option<Vec<u8>> {
     if p.is_null() {
         return None;
