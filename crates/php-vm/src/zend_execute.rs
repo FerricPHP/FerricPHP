@@ -38,14 +38,9 @@ pub struct OpArray {
     // where the fields in C's order were in five.
     /// `type`: [`ZEND_USER_FUNCTION`], first as in every `zend_function`.
     pub ty: u8,
-    /// `ZEND_ACC_HAS_TYPE_HINTS`: a parameter is typed (the passed
-    /// arguments' `ZEND_RECV`s then run).
-    pub has_type_hints: bool,
     /// Whether [`install_templates`] has been through the ops (at the
     /// function's first call; see `reset_run_time_cache`).
     pub templated: std::cell::Cell<bool>,
-    /// `ZEND_ACC_STRICT_TYPES`: the file declared `strict_types=1`.
-    pub strict_types: bool,
     /// `fn_flags`: the owning function's [`crate::func::flags`], of which
     /// `ZEND_DO_FCALL` tests `ZEND_ACC_DEPRECATED` and `ZEND_ACC_NODISCARD`
     /// before the call; 0 before the function is attached.
@@ -62,8 +57,11 @@ pub struct OpArray {
     pub t: u32,
     /// `num_args`.
     pub num_args: u32,
-    /// `required_num_args`.
-    pub required_num_args: u32,
+    /// `ZEND_ACC_HAS_TYPE_HINTS`: a parameter is typed (the passed
+    /// arguments' `ZEND_RECV`s then run).
+    pub has_type_hints: bool,
+    /// `ZEND_ACC_STRICT_TYPES`: the file declared `strict_types=1`.
+    pub strict_types: bool,
     /// The request the cache was filled in ([`request_epoch`]): as C's
     /// run-time caches are, it is the request's alone, cleared when a frame
     /// of a new request enters it ([`fresh_run_time_cache`]).
@@ -97,6 +95,8 @@ pub struct OpArray {
     /// The `MAY_BE_*` bits of `return_type` (`ZEND_TYPE_FULL_MASK`), which
     /// `ZEND_VERIFY_RETURN_TYPE` tests first.
     pub return_mask: u32,
+    /// `required_num_args`.
+    pub required_num_args: u32,
     /// `ZEND_ACC_RETURN_REFERENCE`: the function returns by reference (a
     /// generator's refers to its yields).
     pub returns_ref: bool,
@@ -602,6 +602,7 @@ const _: () = {
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(std::mem::offset_of!(OpArray, fn_flags) == 4);
+    assert!(std::mem::offset_of!(OpArray, has_type_hints) == 28);
     assert!(std::mem::offset_of!(OpArray, cache_epoch) == 32);
     assert!(std::mem::offset_of!(OpArray, cache) == 40);
     assert!(std::mem::offset_of!(OpArray, block) == 56);
