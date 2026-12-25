@@ -38,8 +38,7 @@ list with the php-src files each one ports is in [CLAUDE.md](CLAUDE.md). The imp
 
 [INSTALL.md](INSTALL.md) lists everything a build needs, and what some tasks need on top:
 rustup, which installs the project's pinned nightly Rust by itself, and one `apt install` line
-for the system libraries that the extension crates link, Oniguruma (`libonig5` and
-`libonig-dev`) among them.
+for the system libraries that the extension crates link.
 
 ## Building and running
 

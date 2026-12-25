@@ -17,19 +17,12 @@ if ! command -v emcc >/dev/null 2>&1; then
     fi
 fi
 
-# 1. Ensure static wasm32 libxml2.a and libonig.a are built and cached.
-bash "$ROOT/scripts/build-wasm-libxml2.sh" "$ROOT/target/wasm-deps/libxml2"
-bash "$ROOT/scripts/build-wasm-onig.sh" "$ROOT/target/wasm-deps/onig"
-
-LIBXML_PREFIX="$ROOT/target/wasm-deps/libxml2"
-ONIG_PREFIX="$ROOT/target/wasm-deps/onig"
+# 1. The C compiler for the crates' C parts. libxml2, libxslt and Oniguruma
+#    are Rust (php-libxml's vendored libxml-rs, php-mbstring's ferroni) and
+#    need no wasm32 build of their own.
 export CC_wasm32_unknown_emscripten="emcc"
 export AR_wasm32_unknown_emscripten="emar"
 export CFLAGS_wasm32_unknown_emscripten="-USUPPORT_JIT -Oz"
-export LIBXML2_LIB_DIR="$LIBXML_PREFIX/lib"
-export LIBXML2_INCLUDE_DIR="$LIBXML_PREFIX/include/libxml2"
-export LIBXML2_VERSION="2.13.5"
-export ONIG_LIB_DIR="$ONIG_PREFIX/lib"
 
 # Emscripten link flags for modular Web Worker / Node.js delivery.
 export CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS="\
