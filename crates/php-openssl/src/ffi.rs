@@ -2428,6 +2428,7 @@ extern "C" {
     ) -> c_int;
     fn X509_NAME_get_index_by_NID(n: *const X509_NAME, nid: c_int, last: c_int) -> c_int;
     fn i2d_X509(x: *const X509, out: *mut *mut c_uchar) -> c_int;
+    fn i2d_X509_REQ(x: *const X509_REQ, out: *mut *mut c_uchar) -> c_int;
     fn X509_check_private_key(x: *const X509, k: *const EVP_PKEY) -> c_int;
     fn X509_verify(x: *mut X509, k: *mut EVP_PKEY) -> c_int;
     fn X509_get_pubkey(x: *mut X509) -> *mut EVP_PKEY;
@@ -3274,6 +3275,17 @@ impl X509Req {
     pub fn print(&self, bio: &Bio<'_>) -> bool {
         // SAFETY: valid objects.
         unsafe { X509_REQ_print(bio.as_ptr(), self.as_ptr()) == 1 }
+    }
+    /// `i2d_X509_REQ`: the DER encoding.
+    pub fn to_der(&self) -> Option<Vec<u8>> {
+        // SAFETY: a NULL output pointer only measures.
+        let n = unsafe { i2d_X509_REQ(self.as_ptr(), ptr::null_mut()) };
+        let mut buf = vec![0u8; usize::try_from(n).ok().filter(|&n| n > 0)?];
+        let mut p = buf.as_mut_ptr();
+        // SAFETY: `buf` holds the `n` bytes measured; i2d_X509_REQ writes
+        // them and advances `p`.
+        let m = unsafe { i2d_X509_REQ(self.as_ptr(), &raw mut p) };
+        (m == n).then_some(buf)
     }
     /// `X509_REQ_set_version`.
     pub fn set_version(&self, v: i64) -> bool {

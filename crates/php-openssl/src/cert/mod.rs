@@ -13,7 +13,9 @@
 pub mod ext;
 pub mod print;
 pub mod purpose;
+pub mod req;
 pub mod spki;
+pub mod text;
 pub mod verify;
 
 use std::cmp::Ordering;
@@ -586,12 +588,18 @@ pub struct Cert {
     /// `X509_get_version` (0 for v1).
     pub version: i64,
     pub serial: Int,
+    /// The serial number's INTEGER contents.
+    pub serial_der: Vec<u8>,
     pub issuer: Name,
     pub not_before: Time,
     pub not_after: Time,
     pub subject: Name,
     /// The `SubjectPublicKeyInfo` encoding.
     pub spki: Vec<u8>,
+    /// The `issuerUniqueID` and `subjectUniqueID` BIT STRING contents
+    /// (with their unused-bits octet).
+    pub issuer_uid: Option<Vec<u8>>,
+    pub subject_uid: Option<Vec<u8>>,
     pub extensions: Vec<Extension>,
     /// The outer `signatureAlgorithm`: OID contents and raw parameters.
     pub sig_alg: (Vec<u8>, Option<Vec<u8>>),
@@ -612,6 +620,27 @@ fn alg_id(r: &mut Reader<'_>) -> Result<(Vec<u8>, Option<Vec<u8>>), DerError> {
         Some(s.any()?.raw.to_vec())
     };
     Ok((oid, params))
+}
+
+/// `d2i_X509_EXTENSIONS` of the `SEQUENCE OF Extension` at the start of
+/// `der`.
+fn extension_list(der: &[u8]) -> Option<Vec<Extension>> {
+    let mut outer = Reader::new(der);
+    let mut list = outer.sequence().ok()?;
+    let mut extensions = Vec::new();
+    while !list.is_empty() {
+        let mut e = list.sequence().ok()?;
+        let oid = e.oid().ok()?.to_vec();
+        let critical = e.peek_tag() == Some(tag::BOOLEAN)
+            && e.any().ok()?.value.first().is_some_and(|&b| b != 0);
+        let value = e.octets().ok()?.to_vec();
+        extensions.push(Extension {
+            oid,
+            critical,
+            value,
+        });
+    }
+    Some(extensions)
 }
 
 fn time(r: &mut Reader<'_>) -> Option<Time> {
@@ -646,7 +675,8 @@ impl Cert {
             Some(mut v) => Int::from_content(v.expect(tag::INTEGER).ok()?.value).get(),
             None => 0,
         };
-        let serial = Int::from_content(t.expect(tag::INTEGER).ok()?.value);
+        let serial_der = t.expect(tag::INTEGER).ok()?.value.to_vec();
+        let serial = Int::from_content(&serial_der);
         let tbs_sig_alg = alg_id(&mut t).ok()?;
         let issuer = Name::decode(&t.any().ok()?)?;
         let mut validity = t.sequence().ok()?;
@@ -655,36 +685,32 @@ impl Cert {
         let subject = Name::decode(&t.any().ok()?)?;
         let spki = t.expect(tag::SEQUENCE).ok()?.raw.to_vec();
         let mut extensions = Vec::new();
+        let (mut issuer_uid, mut subject_uid) = (None, None);
         while !t.is_empty() {
             let f = t.any().ok()?;
+            match f.tag {
+                0x81 => issuer_uid = Some(f.value.to_vec()),
+                0x82 => subject_uid = Some(f.value.to_vec()),
+                _ => {}
+            }
             if f.tag != 0xa3 {
                 continue;
             }
-            let mut outer = Reader::new(f.value);
-            let mut list = outer.sequence().ok()?;
-            while !list.is_empty() {
-                let mut e = list.sequence().ok()?;
-                let oid = e.oid().ok()?.to_vec();
-                let critical = e.peek_tag() == Some(tag::BOOLEAN)
-                    && e.any().ok()?.value.first().is_some_and(|&b| b != 0);
-                let value = e.octets().ok()?.to_vec();
-                extensions.push(Extension {
-                    oid,
-                    critical,
-                    value,
-                });
-            }
+            extensions = extension_list(f.value)?;
         }
         Some(Cert {
             der: whole.raw.to_vec(),
             tbs: tbs_tlv.raw.to_vec(),
             version,
             serial,
+            serial_der,
             issuer,
             not_before,
             not_after,
             subject,
             spki,
+            issuer_uid,
+            subject_uid,
             extensions,
             sig_alg,
             tbs_sig_alg,

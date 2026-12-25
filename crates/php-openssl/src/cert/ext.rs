@@ -1,6 +1,6 @@
 // Derived from OpenSSL 3.0.13 crypto/x509/v3_prn.c, v3_utl.c, v3_san.c,
 // v3_bcons.c, v3_bitst.c, v3_extku.c, v3_skid.c, v3_akid.c, v3_crld.c,
-// v3_info.c, v3_ia5.c, v3_int.c and crypto/asn1/a_print.c.
+// v3_info.c, v3_ia5.c, v3_int.c, v3_cpols.c and crypto/asn1/a_print.c.
 //   Copyright 1999-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -19,6 +19,9 @@ pub const NID_SUBJECT_ALT_NAME: i32 = 85;
 pub const NID_ISSUER_ALT_NAME: i32 = 86;
 pub const NID_BASIC_CONSTRAINTS: i32 = 87;
 pub const NID_CRL_NUMBER: i32 = 88;
+pub const NID_CERTIFICATE_POLICIES: i32 = 89;
+const NID_ID_QT_CPS: i32 = 164;
+const NID_ID_QT_UNOTICE: i32 = 165;
 pub const NID_AUTHORITY_KEY_IDENTIFIER: i32 = 90;
 pub const NID_CRL_DISTRIBUTION_POINTS: i32 = 103;
 pub const NID_EXT_KEY_USAGE: i32 = 126;
@@ -179,7 +182,7 @@ fn gens_conf(gens: &[GenName], out: &mut Vec<Conf>) -> Option<()> {
 
 /// `ASN1_STRING_print`: bytes outside printable ASCII (C's `char` is
 /// signed, so every byte from 0x80) become `.`, newlines kept.
-fn asn1_string_print(out: &mut Vec<u8>, d: &[u8]) {
+pub fn asn1_string_print(out: &mut Vec<u8>, d: &[u8]) {
     out.extend(d.iter().map(|&b| {
         if b > b'~' || (b < b' ' && b != b'\n' && b != b'\r') {
             b'.'
@@ -275,15 +278,28 @@ pub fn php_subject_alt_name(der: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// `X509V3_EXT_val_prn(out, val, 0, ml)`.
-fn val_prn(list: &[Conf], ml: bool) -> Vec<u8> {
+/// `"%*s"`: `n` spaces.
+fn pad(out: &mut Vec<u8>, n: usize) {
+    out.extend(std::iter::repeat_n(b' ', n));
+}
+
+/// `X509V3_EXT_val_prn(out, val, indent, ml)`.
+fn val_prn(list: &[Conf], ml: bool, indent: usize) -> Vec<u8> {
     let mut out = Vec::new();
-    if list.is_empty() {
-        out.extend_from_slice(b"<EMPTY>\n");
+    if !ml || list.is_empty() {
+        pad(&mut out, indent);
+        if list.is_empty() {
+            out.extend_from_slice(b"<EMPTY>\n");
+        }
     }
     for (i, (name, value)) in list.iter().enumerate() {
-        if i > 0 {
-            out.extend_from_slice(if ml { b"\n" } else { b", " });
+        if ml {
+            if i > 0 {
+                out.push(b'\n');
+            }
+            pad(&mut out, indent);
+        } else if i > 0 {
+            out.extend_from_slice(b", ");
         }
         // BIO_puts/"%s" stop at a NUL.
         let cut = |v: &[u8]| {
@@ -499,7 +515,7 @@ fn print_gens(out: &mut Vec<u8>, gens: &[GenName], indent: usize) -> Option<()> 
 }
 
 /// `i2r_crldp`.
-fn print_crldp(points: &[DistPoint]) -> Option<Vec<u8>> {
+fn print_crldp(points: &[DistPoint], indent: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     for (i, p) in points.iter().enumerate() {
         if i > 0 {
@@ -507,18 +523,23 @@ fn print_crldp(points: &[DistPoint]) -> Option<Vec<u8>> {
         }
         match &p.name {
             Some(DpName::Full(g)) => {
+                pad(&mut out, indent);
                 out.extend_from_slice(b"Full Name:\n");
-                print_gens(&mut out, g, 0)?;
+                print_gens(&mut out, g, indent)?;
             }
             Some(DpName::Relative(n)) => {
-                out.extend_from_slice(b"Relative Name:\n  ");
+                pad(&mut out, indent);
+                out.extend_from_slice(b"Relative Name:\n");
+                pad(&mut out, indent + 2);
                 out.extend(super::print::name_oneline_ex(n));
                 out.push(b'\n');
             }
             None => {}
         }
         if let Some(r) = &p.reasons {
-            out.extend_from_slice(b"Reasons:\n  ");
+            pad(&mut out, indent);
+            out.extend_from_slice(b"Reasons:\n");
+            pad(&mut out, indent + 2);
             let names: Vec<&str> = REASON_FLAGS
                 .iter()
                 .filter(|(b, _)| get_bit(r, *b))
@@ -532,8 +553,9 @@ fn print_crldp(points: &[DistPoint]) -> Option<Vec<u8>> {
             }
         }
         if let Some(g) = &p.crl_issuer {
+            pad(&mut out, indent);
             out.extend_from_slice(b"CRL Issuer:\n");
-            print_gens(&mut out, g, 0)?;
+            print_gens(&mut out, g, indent)?;
         }
     }
     Some(out)
@@ -563,7 +585,21 @@ fn bits_conf(bits: &[u8], table: &[(usize, &str)]) -> Vec<Conf> {
 
 /// `X509V3_EXT_print(out, ext, 0, 0)` for extension `nid` with value `der`.
 pub fn print(nid: i32, der: &[u8]) -> Printed {
+    print_at(nid, der, 0)
+}
+
+/// `X509V3_EXT_print(out, ext, 0, indent)`.
+pub fn print_at(nid: i32, der: &[u8], indent: usize) -> Printed {
     let text = |v: Option<Vec<u8>>| v.map_or(Printed::Unprintable, Printed::Text);
+    // An `i2s` method: `"%*s%s"`.
+    let i2s = |v: Option<Vec<u8>>| {
+        text(v.map(|v| {
+            let mut out = Vec::with_capacity(indent + v.len());
+            pad(&mut out, indent);
+            out.extend(v);
+            out
+        }))
+    };
     match nid {
         NID_NETSCAPE_CERT_TYPE | NID_KEY_USAGE => {
             let table = if nid == NID_KEY_USAGE {
@@ -571,22 +607,20 @@ pub fn print(nid: i32, der: &[u8]) -> Printed {
             } else {
                 NS_CERT_TYPE
             };
-            text(bit_string(der).map(|b| val_prn(&bits_conf(&b, table), false)))
+            text(bit_string(der).map(|b| val_prn(&bits_conf(&b, table), false, indent)))
         }
         // The IA5String extensions (`EXT_IA5STRING`): the text up to a NUL,
         // nothing printed (and a failure) when it is empty.
-        72..=NID_NETSCAPE_COMMENT => text(
-            Reader::new(der)
-                .expect(0x16)
-                .ok()
-                .filter(|t| !t.value.is_empty())
-                .map(|t| t.value.iter().take_while(|&&b| b != 0).copied().collect()),
-        ),
-        NID_SUBJECT_KEY_IDENTIFIER => text(octet_string(der).map(|o| buf2hexstr(&o).into_bytes())),
+        72..=NID_NETSCAPE_COMMENT => i2s(Reader::new(der)
+            .expect(0x16)
+            .ok()
+            .filter(|t| !t.value.is_empty())
+            .map(|t| t.value.iter().take_while(|&&b| b != 0).copied().collect())),
+        NID_SUBJECT_KEY_IDENTIFIER => i2s(octet_string(der).map(|o| buf2hexstr(&o).into_bytes())),
         NID_SUBJECT_ALT_NAME | NID_ISSUER_ALT_NAME => text(general_names(der).and_then(|g| {
             let mut c = Vec::new();
             gens_conf(&g, &mut c)?;
-            Some(val_prn(&c, false))
+            Some(val_prn(&c, false, indent))
         })),
         NID_BASIC_CONSTRAINTS => text(basic_constraints(der).map(|(ca, pathlen)| {
             let mut c = Vec::new();
@@ -598,14 +632,12 @@ pub fn print(nid: i32, der: &[u8]) -> Printed {
             if let Some(p) = pathlen {
                 add(&mut c, Some("pathlen"), Some(p.i2s().as_bytes()));
             }
-            val_prn(&c, false)
+            val_prn(&c, false, indent)
         })),
-        NID_CRL_NUMBER | NID_DELTA_CRL => text(
-            Reader::new(der)
-                .expect(tag::INTEGER)
-                .ok()
-                .map(|t| Int::from_content(t.value).i2s().into_bytes()),
-        ),
+        NID_CRL_NUMBER | NID_DELTA_CRL => i2s(Reader::new(der)
+            .expect(tag::INTEGER)
+            .ok()
+            .map(|t| Int::from_content(t.value).i2s().into_bytes())),
         NID_AUTHORITY_KEY_IDENTIFIER => text(authority_key_id(der).and_then(|a| {
             let mut c = Vec::new();
             if let Some(k) = &a.keyid {
@@ -625,15 +657,18 @@ pub fn print(nid: i32, der: &[u8]) -> Printed {
                 };
                 add(&mut c, Some("serial"), Some(buf2hexstr(&mag).as_bytes()));
             }
-            Some(val_prn(&c, true))
+            Some(val_prn(&c, true, indent))
         })),
-        NID_CRL_DISTRIBUTION_POINTS => text(crl_dist_points(der).and_then(|p| print_crldp(&p))),
+        NID_CERTIFICATE_POLICIES => text(cert_policies(der).and_then(|p| print_cpols(&p, indent))),
+        NID_CRL_DISTRIBUTION_POINTS => {
+            text(crl_dist_points(der).and_then(|p| print_crldp(&p, indent)))
+        }
         NID_EXT_KEY_USAGE => text(ext_key_usage(der).map(|oids| {
             let mut c = Vec::new();
             for o in &oids {
                 add(&mut c, None, Some(i2t(o, 80).as_bytes()));
             }
-            val_prn(&c, false)
+            val_prn(&c, false, indent)
         })),
         NID_INFO_ACCESS | NID_SINFO_ACCESS => text(access_descriptions(der).and_then(|list| {
             let mut c = Vec::new();
@@ -644,11 +679,191 @@ pub fn print(nid: i32, der: &[u8]) -> Printed {
                     last.0 = Some(format!("{} - {n}", i2t(method, 80)));
                 }
             }
-            Some(val_prn(&c, true))
+            Some(val_prn(&c, true, indent))
         })),
         _ if has_method(nid) => Printed::NotPorted,
         _ => Printed::Unprintable,
     }
+}
+
+/// A `POLICYQUALINFO`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Qualifier {
+    Cps(Vec<u8>),
+    /// A `USERNOTICE`: the organization and notice numbers of its
+    /// `NOTICEREF`, and its explicit text.
+    Notice(Option<(Vec<u8>, Vec<Int>)>, Option<Vec<u8>>),
+    Other(Vec<u8>),
+}
+
+/// A `POLICYINFO`: the policy OID and its qualifiers, if present.
+pub type PolicyInfo = (Vec<u8>, Option<Vec<Qualifier>>);
+
+/// A `DISPLAYTEXT` (`IA5String`, `VisibleString`, `BMPString` or
+/// `UTF8String`).
+fn display_text(t: &Tlv<'_>) -> Option<Vec<u8>> {
+    matches!(t.tag, 0x16 | 0x1a | 0x1e | 0x0c).then(|| t.value.to_vec())
+}
+
+/// INTEGER contents `c2i_ASN1_INTEGER` accepts (`c2i_ibuf`).
+fn integer_ok(c: &[u8]) -> bool {
+    let Some((&first, rest)) = c.split_first() else {
+        return false;
+    };
+    let Some(&second) = rest.first() else {
+        return true;
+    };
+    let neg = first & 0x80 != 0;
+    let pad = first == 0 || (first == 0xff && rest.iter().any(|&b| b != 0));
+    !(pad && neg == (second & 0x80 != 0))
+}
+
+/// One `USERNOTICE`.
+fn user_notice(qi: &mut Reader<'_>) -> Option<Qualifier> {
+    let mut n = qi.sequence().ok()?;
+    let mut org = None;
+    if n.peek_tag() == Some(tag::SEQUENCE) {
+        let mut r = n.sequence().ok()?;
+        let o = display_text(&r.any().ok()?)?;
+        let mut nos = r.sequence().ok()?;
+        let mut list = Vec::new();
+        while !nos.is_empty() {
+            let c = nos.expect(tag::INTEGER).ok()?.value;
+            if !integer_ok(c) {
+                return None;
+            }
+            list.push(Int::from_content(c));
+        }
+        if !r.is_empty() {
+            return None;
+        }
+        org = Some((o, list));
+    }
+    let text = if n.is_empty() {
+        None
+    } else {
+        Some(display_text(&n.any().ok()?)?)
+    };
+    n.is_empty().then_some(Qualifier::Notice(org, text))
+}
+
+/// `d2i_CERTIFICATEPOLICIES`.
+pub fn cert_policies(der: &[u8]) -> Option<Vec<PolicyInfo>> {
+    let mut s = Reader::new(der).sequence().ok()?;
+    let mut out = Vec::new();
+    while !s.is_empty() {
+        let mut p = s.sequence().ok()?;
+        let oid = p.oid().ok()?.to_vec();
+        let quals = if p.is_empty() {
+            None
+        } else {
+            let mut q = p.sequence().ok()?;
+            let mut v = Vec::new();
+            while !q.is_empty() {
+                let mut qi = q.sequence().ok()?;
+                let qid = qi.oid().ok()?.to_vec();
+                let qual = match obj2nid(&qid) {
+                    NID_ID_QT_CPS => Qualifier::Cps(qi.expect(0x16).ok()?.value.to_vec()),
+                    NID_ID_QT_UNOTICE => user_notice(&mut qi)?,
+                    _ => {
+                        qi.any().ok()?;
+                        Qualifier::Other(qid)
+                    }
+                };
+                if !qi.is_empty() {
+                    return None;
+                }
+                v.push(qual);
+            }
+            Some(v)
+        };
+        if !p.is_empty() {
+            return None;
+        }
+        out.push((oid, quals));
+    }
+    Some(out)
+}
+
+/// `%.*s`: the bytes up to a NUL.
+fn upto_nul(d: &[u8]) -> &[u8] {
+    d.split(|&b| b == 0).next().unwrap_or_default()
+}
+
+/// `i2a_ASN1_OBJECT`; `None` where it would dump an invalid encoding.
+fn i2a(o: &[u8]) -> Option<String> {
+    let t = super::obj2txt(o, false, usize::MAX);
+    (!t.is_empty()).then_some(t)
+}
+
+/// `print_notice`.
+fn print_notice(
+    out: &mut Vec<u8>,
+    org: Option<&(Vec<u8>, Vec<Int>)>,
+    text: Option<&Vec<u8>>,
+    indent: usize,
+) {
+    if let Some((o, nos)) = org {
+        pad(out, indent);
+        out.extend_from_slice(b"Organization: ");
+        out.extend_from_slice(upto_nul(o));
+        out.push(b'\n');
+        pad(out, indent);
+        out.extend_from_slice(if nos.len() > 1 {
+            b"Numbers: "
+        } else {
+            b"Number: "
+        });
+        let list: Vec<String> = nos.iter().map(Int::i2s).collect();
+        out.extend_from_slice(list.join(", ").as_bytes());
+        if text.is_some() {
+            out.push(b'\n');
+        }
+    }
+    if let Some(t) = text {
+        pad(out, indent);
+        out.extend_from_slice(b"Explicit Text: ");
+        out.extend_from_slice(upto_nul(t));
+    }
+}
+
+/// `i2r_certpol` with `print_qualifiers`.
+fn print_cpols(pols: &[PolicyInfo], indent: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    for (i, (oid, quals)) in pols.iter().enumerate() {
+        if i > 0 {
+            out.push(b'\n');
+        }
+        pad(&mut out, indent);
+        out.extend_from_slice(b"Policy: ");
+        out.extend_from_slice(i2a(oid)?.as_bytes());
+        let Some(quals) = quals else { continue };
+        out.push(b'\n');
+        let ind = indent + 2;
+        for (j, q) in quals.iter().enumerate() {
+            if j > 0 {
+                out.push(b'\n');
+            }
+            match q {
+                Qualifier::Cps(uri) => {
+                    pad(&mut out, ind);
+                    out.extend_from_slice(b"CPS: ");
+                    out.extend_from_slice(upto_nul(uri));
+                }
+                Qualifier::Notice(org, text) => {
+                    pad(&mut out, ind);
+                    out.extend_from_slice(b"User Notice:\n");
+                    print_notice(&mut out, org.as_ref(), text.as_ref(), ind + 2);
+                }
+                Qualifier::Other(qid) => {
+                    pad(&mut out, ind + 2);
+                    out.extend_from_slice(b"Unknown Qualifier: ");
+                    out.extend_from_slice(i2a(qid)?.as_bytes());
+                }
+            }
+        }
+    }
+    Some(out)
 }
 
 /// `AUTHORITY_INFO_ACCESS`: (method OID, location) pairs.
@@ -669,7 +884,7 @@ fn access_descriptions(der: &[u8]) -> Option<Vec<(Vec<u8>, GenName)>> {
 
 /// Whether libcrypto has an `X509V3_EXT_METHOD` for `nid`
 /// (`standard_exts.h`).
-fn has_method(nid: i32) -> bool {
+pub fn has_method(nid: i32) -> bool {
     matches!(
         nid,
         71..=78

@@ -1,0 +1,66 @@
+Certificate:
+    Data:
+        Version: 3 (0x2)
+        Serial Number:
+            62:a4:e8:73:87:0b:d3:26:8d:ab:f8:ca:4e:48:15:a7:86:10:3e:b1
+        Signature Algorithm: rsassaPss        
+        Hash Algorithm: sha384
+        Mask Algorithm: mgf1 with sha1 (default)
+         Salt Length: 0x14 (default)
+        Trailer Field: 0x01 (default)
+        Issuer: CN=t
+        Validity
+            Not Before: Dec 25 15:19:42 2026 GMT
+            Not After : Jan 24 15:19:42 2027 GMT
+        Subject: CN=t
+        Subject Public Key Info:
+            Public Key Algorithm: rsaEncryption
+                Public-Key: (2048 bit)
+                Modulus:
+                    00:b7:d1:47:5a:19:55:b9:64:ca:5a:5f:3c:b9:22:
+                    e3:07:a2:cf:72:00:bc:59:2e:e9:a5:e7:d2:19:9e:
+                    eb:4b:b6:b5:e7:36:84:7d:85:06:30:18:01:c9:2e:
+                    23:c3:00:fd:0b:fa:e4:1c:0c:be:c8:94:c5:48:69:
+                    c1:04:e0:aa:e4:61:98:6c:e6:74:85:f4:f4:1b:be:
+                    4c:8c:2b:96:f3:24:7a:4e:a7:ae:5b:83:21:27:55:
+                    0b:a8:11:9c:59:90:55:8a:34:b2:33:d4:ce:01:00:
+                    4a:f6:c4:52:9b:24:22:2a:13:d0:1a:8e:6d:a3:5a:
+                    b6:3d:a4:50:67:38:c4:bb:2e:47:da:fa:e8:83:f0:
+                    7f:89:01:f4:5e:fb:fe:bd:c5:a2:e7:ec:47:28:4b:
+                    c3:a6:3f:e2:1c:eb:9b:29:6d:bf:37:32:f4:ba:7c:
+                    ec:ea:af:52:1d:bf:83:ed:36:0d:21:5a:a9:e0:b7:
+                    04:b1:24:ab:ce:6c:40:62:16:0c:ef:55:da:9b:b3:
+                    2d:25:cf:2c:2c:84:9d:77:3e:dd:81:7f:05:06:00:
+                    89:a8:9b:0a:ff:8e:e4:93:b5:5a:e9:77:3a:9e:84:
+                    04:6c:50:0d:e9:50:24:95:57:7a:c1:34:70:e9:02:
+                    38:6e:13:67:d2:5a:c8:2d:3f:7b:d5:33:57:22:19:
+                    10:63
+                Exponent: 65537 (0x10001)
+        X509v3 extensions:
+            X509v3 Subject Key Identifier: 
+                01:E0:82:6A:82:EF:FC:AC:18:69:3A:45:F4:D5:18:81:73:FD:E2:66
+            X509v3 Authority Key Identifier: 
+                01:E0:82:6A:82:EF:FC:AC:18:69:3A:45:F4:D5:18:81:73:FD:E2:66
+            X509v3 Basic Constraints: critical
+                CA:TRUE
+    Signature Algorithm: rsassaPss
+    Signature Value:        
+        Hash Algorithm: sha384
+        Mask Algorithm: mgf1 with sha1 (default)
+         Salt Length: 0x14 (default)
+        Trailer Field: 0x01 (default)
+        2b:de:d0:51:14:cf:96:02:31:c4:3b:20:15:e7:be:8e:49:fb:
+        c6:07:68:2b:cc:23:d0:95:93:f9:c9:5d:42:20:98:43:1a:fe:
+        31:74:b3:10:b1:c6:48:0a:c4:6b:9b:e2:8d:72:90:fc:ad:7c:
+        f7:07:fd:fc:30:44:08:df:04:20:e9:78:bc:c9:1d:d0:a2:d6:
+        bc:98:2c:f8:6a:46:1c:b3:95:48:92:48:bf:8d:54:6f:64:06:
+        6f:8b:e2:b0:3e:5e:6c:5f:c7:e1:28:d6:19:f6:b1:0d:a9:c2:
+        c8:b9:89:5a:f7:d0:87:aa:d2:29:60:da:dc:4e:61:34:63:15:
+        5d:5a:6d:9b:ef:0f:da:ff:81:90:f3:9a:a5:fd:dd:89:a3:1f:
+        07:f0:36:59:3f:ea:ac:1e:d5:c3:92:cd:cc:3f:a1:32:82:0e:
+        41:31:7f:51:70:69:93:d9:0b:30:23:68:59:b1:54:f3:bd:7e:
+        09:80:dc:e3:db:ca:22:6d:43:fc:42:94:48:8b:09:67:de:5b:
+        b8:d3:9a:0d:bd:6c:b6:6a:cc:12:4b:58:21:59:a2:9f:8b:59:
+        78:10:b6:da:e9:12:18:36:9d:82:58:fd:c5:de:66:a9:d8:0a:
+        5c:8b:f4:53:b6:fd:20:67:3e:46:b7:0a:b6:f3:f7:d4:fe:ab:
+        ee:b7:4b:99

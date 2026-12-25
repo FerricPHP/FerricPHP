@@ -2,7 +2,9 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Certificate signing requests: `openssl_csr_*`.
 
-use crate::args::{AsymmetricKey, CertArg, Certificate, CertificateSigningRequest, CsrArg, KeyArg};
+use crate::args::{
+    AsymmetricKey, CertArg, Certificate, CertificateSigningRequest, CsrArg, CsrRef, KeyArg,
+};
 use crate::config::{conf_get_string, ConfigArgs, ReqConfig};
 use crate::error::PhpResult;
 use crate::ffi::{self, Bio, ExtTarget, Pkey, X509Cert, X509Name, X509Req};
@@ -414,7 +416,34 @@ impl OpenSsl {
         let Some(c) = self.csr_from_arg(csr, 1)? else {
             return Ok(None);
         };
+        if let Some(r) = Self::rust_req(c.get()) {
+            return Ok(Some(self.name_entries_rust(&r.subject, short_names)));
+        }
         Ok(Some(self.name_entries(c.get().subject(), short_names)))
+    }
+
+    /// The request as decoded here, if it decodes.
+    pub(crate) fn rust_req(x: &X509Req) -> Option<crate::cert::req::Req> {
+        x.to_der()
+            .as_deref()
+            .and_then(crate::cert::req::Req::decode)
+    }
+
+    /// `X509_REQ_print`: the text printed here, or by libcrypto where it
+    /// is not ported yet. A request `openssl_csr_new` built (`built`)
+    /// keeps its attributes in the order they were added, which its DER
+    /// sorts, so one with several goes to libcrypto.
+    fn req_print(x: &X509Req, bio: &Bio<'_>, built: bool) -> bool {
+        let rust = Self::rust_req(x).filter(|r| {
+            let ext = |a: &crate::cert::req::Attribute| {
+                crate::cert::req::EXT_NIDS.contains(&crate::cert::obj2nid(&a.oid))
+            };
+            !built || r.attributes.iter().filter(|a| !ext(a)).count() < 2
+        });
+        match rust.and_then(|r| crate::cert::text::req_print(&r)) {
+            Some(t) => bio.write(&t) > 0,
+            None => x.print(bio),
+        }
     }
 
     /// `openssl_csr_get_public_key()`.
@@ -426,9 +455,18 @@ impl OpenSsl {
         let Some(c) = self.csr_from_arg(csr, 1)? else {
             return Ok(None);
         };
-        let pubkey = c.get().public_key().and_then(|k| {
-            let pem = k.public_pem()?;
-            crate::pk::Pkey::read_public(&pem)
+        // X509_REQ_get_pubkey: the key decoded here, else libcrypto's.
+        let rust = Self::rust_req(c.get()).and_then(|r| {
+            let mark = crate::pk::err::set_mark();
+            let k = crate::pk::Pkey::from_spki(&r.spki);
+            crate::pk::err::pop_to_mark(mark);
+            k
+        });
+        let pubkey = rust.or_else(|| {
+            c.get().public_key().and_then(|k| {
+                let pem = k.public_pem()?;
+                crate::pk::Pkey::read_public(&pem)
+            })
         });
         let Some(pkey) = pubkey else {
             self.store_errors();
@@ -449,7 +487,8 @@ impl OpenSsl {
         let Some(bio) = Bio::mem() else {
             return Ok(None);
         };
-        if !no_text && !c.get().print(&bio) {
+        let built = matches!(c, CsrRef::Borrowed(_));
+        if !no_text && !Self::req_print(c.get(), &bio, built) {
             self.store_errors();
             return Ok(None);
         }
@@ -480,7 +519,8 @@ impl OpenSsl {
             self.warn(format!("Error opening file {}", lossy(&path)));
             return Ok(false);
         };
-        if !no_text && !c.get().print(&bio) {
+        let built = matches!(c, CsrRef::Borrowed(_));
+        if !no_text && !Self::req_print(c.get(), &bio, built) {
             self.store_errors();
             Ok(false)
         } else if !c.get().write_pem(&bio) {

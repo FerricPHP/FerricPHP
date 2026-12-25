@@ -125,7 +125,7 @@ impl OpenSsl {
     }
 
     /// `php_openssl_add_assoc_name_entry` over a decoded name.
-    fn name_entries_rust(&mut self, name: &cert::Name, short_names: bool) -> PhpArray {
+    pub(crate) fn name_entries_rust(&mut self, name: &cert::Name, short_names: bool) -> PhpArray {
         let mut out = PhpArray::new();
         for e in &name.entries {
             let nid = cert::obj2nid(&e.oid);
@@ -470,6 +470,15 @@ impl OpenSsl {
         })
     }
 
+    /// `X509_print`: the text printed here, or by libcrypto where it is
+    /// not ported yet.
+    fn x509_print(x: &X509Cert, bio: &Bio<'_>) -> bool {
+        match Self::rust_cert(x).and_then(|rc| cert::text::x509_print(&rc)) {
+            Some(t) => bio.write(&t) > 0,
+            None => x.print(bio),
+        }
+    }
+
     /// The certificate as decoded here, if it decodes.
     pub(crate) fn rust_cert(x: &X509Cert) -> Option<cert::Cert> {
         x.to_der().as_deref().and_then(cert::Cert::decode)
@@ -502,7 +511,7 @@ impl OpenSsl {
             self.store_errors();
             return Ok(None);
         };
-        if !no_text && !c.get().print(&bio) {
+        if !no_text && !Self::x509_print(c.get(), &bio) {
             self.store_errors();
             return Ok(None);
         }
@@ -534,7 +543,7 @@ impl OpenSsl {
             self.store_errors();
             return Ok(false);
         };
-        if (no_text || c.get().print(&bio)) && c.get().write_pem(&bio) {
+        if (no_text || Self::x509_print(c.get(), &bio)) && c.get().write_pem(&bio) {
             Ok(true)
         } else {
             self.store_errors();
