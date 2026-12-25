@@ -217,6 +217,10 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.php-ext-pcre]
 opt-level = 2
+# The regex engine under preg_*: at opt-level 0, ext/pcre's bug72685 (65,536
+# `/\G\w/u` matches, timed to under 0.5 s) fails on debug builds.
+[profile.dev.package.pcre2-oxide]
+opt-level = 3
 # The interpreter itself: at opt-level 0 every Option/Vec/RefCell helper is
 # an out-of-line call (≈4 000 instructions per empty loop iteration). Level 1
 # cuts per-call overhead 2–3× (with perf/0*.diff ≈4.6×) for ~20 s more per
