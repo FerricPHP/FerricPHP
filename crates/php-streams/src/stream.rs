@@ -1710,6 +1710,24 @@ impl Stream {
         }
     }
 
+    /// `php_stream_filter_remove(filter, 1)`: detaches the filter and calls
+    /// its destructor, without flushing it first (C callers flush with
+    /// [`Stream::flush_filter`] beforehand when they need to). False when
+    /// the filter is unknown.
+    pub fn free_filter(&mut self, id: FilterId) -> bool {
+        let removed = self
+            .read_filters
+            .remove(id)
+            .or_else(|| self.write_filters.remove(id));
+        match removed {
+            Some(mut f) => {
+                f.close();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Builds `stream_get_meta_data()`. `wrapper_data` is VM-side (the
     /// user-space wrapper object, see [`crate::user::UserStreamOps::object`]);
     /// when present the VM inserts it immediately before `wrapper_type`.

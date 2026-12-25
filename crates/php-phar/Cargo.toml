@@ -12,9 +12,13 @@ php-support = { path = "../php-support", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-hash = { path = "../php-hash" }
 php-streams = { path = "../php-streams", default-features = false }
+libc = "0.2"
+
+[dev-dependencies]
+# The zlib.* and bzip2.* filters, registered by the tests as the
+# extensions register them at startup.
 php-zlib = { path = "../php-zlib" }
 php-bz2 = { path = "../php-bz2" }
-libc = "0.2"
 
 [lints]
 workspace = true
