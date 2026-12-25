@@ -1561,6 +1561,79 @@ fn html_parse_char_ref(ctxt: &mut HtmlParserCtxt) -> u32 {
     0
 }
 
+/// libxml2 2.9.14 `htmlParsePI` (HTMLparser.c), with the cursor on the `?`
+/// of `<?`: the target and the content of the processing instruction, the
+/// content `None` for `<?target>`. An HTML PI ends at the first `>`, not
+/// at `?>`, so a `?` before it is content. With no name after `<?` the
+/// error is "PI is not started correctly" and what follows stays in the
+/// input as text; a PI the input ends in is "never end" and is dropped.
+fn html_parse_pi(ctxt: &mut HtmlParserCtxt) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    ctxt.next(); // '?'
+    let Some(target) = html_parse_name(ctxt) else {
+        html_err(ctxt, XML_ERR_PI_NOT_STARTED, b"PI is not started correctly");
+        return None;
+    };
+    if ctxt.peek() == Some(b'>') {
+        ctxt.next();
+        return Some((target, None));
+    }
+    let is_blank = |c: Option<u8>| matches!(c, Some(0x20 | 0x09 | 0x0A | 0x0D));
+    if !is_blank(ctxt.peek()) {
+        let mut msg = b"ParsePI: PI ".to_vec();
+        msg.extend_from_slice(&target);
+        msg.extend_from_slice(b" space expected\n");
+        html_err(ctxt, XML_ERR_SPACE_REQUIRED, &msg);
+    }
+    while is_blank(ctxt.peek()) {
+        ctxt.next();
+    }
+    let mut buf = Vec::new();
+    loop {
+        html_charset_hook(ctxt);
+        let Some(b) = ctxt.peek() else {
+            break;
+        };
+        if b == b'>' {
+            break;
+        }
+        if b == 0 {
+            // htmlCurrentChar reads a NUL byte as a space.
+            html_err(
+                ctxt,
+                XML_ERR_INVALID_CHAR,
+                b"Char 0x0 out of allowed range\n",
+            );
+            buf.push(b' ');
+            ctxt.next();
+            continue;
+        }
+        let (c, l) = html_peek_char(ctxt, 0);
+        let l = l.max(1);
+        if l > 1 && !html_is_char(c) {
+            let msg = format!("Char 0x{c:X} out of allowed range\n");
+            html_err(ctxt, XML_ERR_INVALID_CHAR, msg.as_bytes());
+        }
+        if html_is_char(c) {
+            buf.extend((0..l).filter_map(|i| ctxt.peek_at(i)));
+        } else {
+            let msg = format!("Invalid char in processing instruction 0x{c:X}\n");
+            html_err(ctxt, XML_ERR_INVALID_CHAR, msg.as_bytes());
+        }
+        for _ in 0..l {
+            ctxt.next();
+        }
+    }
+    if ctxt.peek() != Some(b'>') {
+        let mut msg = b"ParsePI: PI ".to_vec();
+        msg.extend_from_slice(&target);
+        msg.extend_from_slice(b" never end ...\n");
+        html_err(ctxt, XML_ERR_PI_NOT_FINISHED, &msg);
+        return None;
+    }
+    ctxt.next();
+    Some((target, Some(buf)))
+}
+
 /// libxml2 2.9.14 `htmlParseName` (HTMLparser.c, with
 /// `htmlParseNameComplex`): the name at the cursor, `None` (cursor kept)
 /// when there is none. An ASCII name running into the end of the input is
@@ -2351,14 +2424,18 @@ unsafe fn emit_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
 /// # Safety
 ///
 /// - `ctxt` must be a valid engine; `target`/`data` live for the call.
-unsafe fn emit_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: &[u8]) {
+unsafe fn emit_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Option<&[u8]>) {
+    let data_str =
+        |data: Option<&[u8]>| data.map_or(ptr::null_mut(), |d| unsafe { bytes_to_xmlstr(d) });
     if !ctxt.dispatch_sax {
         let t = unsafe { bytes_to_xmlstr(target) };
-        let d = unsafe { bytes_to_xmlstr(data) };
+        let d = data_str(data);
         let node = unsafe { tree::new_pi(t, d) };
         unsafe {
             xmlFreeImpl(t as *mut c_void);
-            xmlFreeImpl(d as *mut c_void);
+            if !d.is_null() {
+                xmlFreeImpl(d as *mut c_void);
+            }
         }
         if node.is_null() {
             return;
@@ -2382,13 +2459,15 @@ unsafe fn emit_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: &[u8]) {
         return;
     };
     let t = unsafe { bytes_to_xmlstr(target) };
-    let d = unsafe { bytes_to_xmlstr(data) };
+    let d = data_str(data);
     if !t.is_null() {
         unsafe { cb((*host).userData, t, d) };
     }
     unsafe {
         xmlFreeImpl(t as *mut c_void);
-        xmlFreeImpl(d as *mut c_void);
+        if !d.is_null() {
+            xmlFreeImpl(d as *mut c_void);
+        }
     }
 }
 
@@ -2822,6 +2901,31 @@ fn parse_html_doctype_decl(input: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>, Op
     while i < input.len() && input[i].is_ascii_whitespace() {
         i += 1;
     }
+    // libxml2 2.9.14 htmlParseDocument: the comments and PIs before any
+    // content come first (htmlParseComment, htmlParsePI, SKIP_BLANKS), then
+    // a DOCTYPE. A PI ends at its first '>'; a PI with no name, or a
+    // comment or PI the input ends in, leaves no DOCTYPE to find.
+    loop {
+        let rest = &input[i..];
+        if rest.starts_with(b"<!--") {
+            let end = rest[4..].windows(3).position(|w| w == b"-->")?;
+            i += 4 + end + 3;
+        } else if rest.starts_with(b"<?") {
+            let named = rest
+                .get(2)
+                .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'_' || c == b':' || c >= 0x80);
+            if !named {
+                return None;
+            }
+            let end = rest[2..].iter().position(|&c| c == b'>')?;
+            i += 2 + end + 1;
+        } else {
+            break;
+        }
+        while i < input.len() && input[i].is_ascii_whitespace() {
+            i += 1;
+        }
+    }
     if i + 2 >= input.len() || input[i] != b'<' || !(input[i + 1] == b'!') {
         return None;
     }
@@ -3159,35 +3263,12 @@ unsafe fn html_parse_buffer_into(
 
                 // Check for <? (processing instruction)
                 if ctxt.peek() == Some(b'?') {
-                    ctxt.next(); // consume '?'
-                                 // Read until we see ?>
-                    let mut pi_content = Vec::new();
-                    loop {
-                        if ctxt.peek() == Some(b'?') && ctxt.peek_at(1) == Some(b'>') {
-                            break;
-                        }
-                        match ctxt.next() {
-                            Some(ch) => pi_content.push(ch),
-                            None => break,
-                        }
-                    }
-                    // Consume ?>
-                    if ctxt.peek() == Some(b'?') {
-                        ctxt.next();
-                    }
-                    if ctxt.peek() == Some(b'>') {
-                        ctxt.next();
-                    }
-                    // Create PI node
-                    if !pi_content.is_empty() {
-                        // Split into target and value
-                        let mut parts = pi_content.splitn(2, |b| *b == b' ');
-                        let target = parts.next().unwrap_or(&pi_content);
-                        let value = parts.next().unwrap_or(b"");
-
+                    if let Some((target, value)) = html_parse_pi(ctxt) {
                         // new_pi duplicates both arguments; free the temporaries.
-                        let t_c = bytes_to_xmlstr(target);
-                        let v_c = bytes_to_xmlstr(value);
+                        let t_c = bytes_to_xmlstr(&target);
+                        let v_c = value
+                            .as_deref()
+                            .map_or(ptr::null_mut(), |v| bytes_to_xmlstr(v));
                         let pi_node = tree::new_pi(t_c, v_c);
                         if !t_c.is_null() {
                             xmlFreeImpl(t_c as *mut c_void);
@@ -4650,8 +4731,11 @@ pub(crate) unsafe fn push_drive(ctxt: &mut HtmlParserCtxt, terminate: bool) {
                         if !terminate && !unsafe { html_lookup_string(ctxt, 2, b">", 0) } {
                             return;
                         }
+                        // htmlParseTryOrFinish: htmlParsePI.
                         ctxt.next();
-                        unsafe { push_parse_comment(ctxt, true) };
+                        if let Some((target, data)) = html_parse_pi(ctxt) {
+                            unsafe { emit_pi(ctxt, &target, data.as_deref()) };
+                        }
                     } else if next == b'/' {
                         set_instate(
                             ctxt,
@@ -5492,15 +5576,18 @@ pub(crate) unsafe fn serialize_node_enc(
                     io::buf_add(buf, b"  " as *const u8, 2);
                 }
             }
-            io::buf_add(buf, b"<?" as *const u8, 2);
+            // libxml2 2.9.14 htmlNodeDumpFormatOutput: an HTML PI ends
+            // with '>', and its content, when there is any (an empty one
+            // included), follows a space.
             if !n.name.is_null() {
+                io::buf_add(buf, b"<?" as *const u8, 2);
                 io::buf_cat(buf, n.name);
+                if !n.content.is_null() {
+                    io::buf_ccat(buf, b' ');
+                    io::buf_cat(buf, n.content);
+                }
+                io::buf_ccat(buf, b'>');
             }
-            if !n.content.is_null() && unsafe { *n.content != 0 } {
-                io::buf_ccat(buf, b' ');
-                io::buf_cat(buf, n.content);
-            }
-            io::buf_add(buf, b"?>" as *const u8, 2);
         }
         t if t == XML_DOCUMENT_NODE as c_int || t == XML_HTML_DOCUMENT_NODE as c_int => {
             // UPSTREAM-PARITY: htmlDocContentDumpOutput writes the internal
@@ -6174,6 +6261,123 @@ mod tests {
     ///   `parse_memory` call; the returned document pointer is asserted
     ///   non-NULL before it is dereferenced by `html_doc_to_string` and is
     ///   freed exactly once with `tree::free_doc`.
+    #[test]
+    fn test_html_processing_instructions_as_2_9_14() {
+        // php8.5's saveHTML output and PI nodes (target, data, parent) for
+        // each document: an HTML PI ends at the first '>' (htmlParsePI).
+        const D4: &str = "<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.0 Transitional//EN\" \"http://www.w3.org/TR/REC-html40/loose.dtd\">\n";
+        let cases: &[(&[u8], String, &[(&str, &str, &str)])] = &[
+            (
+                b"<?xml encoding=\"UTF-8\"><!DOCTYPE html><html><body><div class=\"x\">hi</div></body></html>",
+                "<!DOCTYPE html>\n<?xml encoding=\"UTF-8\"><html><body><div class=\"x\">hi</div></body></html>\n".to_string(),
+                &[("xml", "encoding=\"UTF-8\"", "#document")],
+            ),
+            (
+                b"<?xml version=\"1.0\" encoding=\"utf-8\"?><html><body><p>x</p></body></html>",
+                format!("{D4}<?xml version=\"1.0\" encoding=\"utf-8\"?><html><body><p>x</p></body></html>\n"),
+                &[("xml", "version=\"1.0\" encoding=\"utf-8\"?", "#document")],
+            ),
+            (
+                b"<html><body><p>a<?php echo 1; ?>b</p></body></html>",
+                format!("{D4}<html><body><p>a<?php echo 1; ?>b</p></body></html>\n"),
+                &[("php", "echo 1; ?", "p")],
+            ),
+            (
+                b"<html><body><p>a<?foo>b<?bar baz>c</p></body></html>",
+                format!("{D4}<html><body><p>a<?foo>b<?bar baz>c</p></body></html>\n"),
+                &[("foo", "", "p"), ("bar", "baz", "p")],
+            ),
+            (
+                b"<html><body><p>a<?foo?>b</p></body></html>",
+                format!("{D4}<html><body><p>a<?foo ?>b</p></body></html>\n"),
+                &[("foo", "?", "p")],
+            ),
+            (
+                b"<html><body><p>a<? foo>b</p></body></html>",
+                format!("{D4}<html><body><p>a foo&gt;b</p></body></html>\n"),
+                &[],
+            ),
+            (
+                b"<html><body><p>a<?>b</p></body></html>",
+                format!("{D4}<html><body><p>a&gt;b</p></body></html>\n"),
+                &[],
+            ),
+            (
+                b"<html><body><p>a<?foo bar",
+                format!("{D4}<html><body><p>a</p></body></html>\n"),
+                &[],
+            ),
+            (
+                b"<html><head><?h x><title>t</title></head><body>b</body></html><?after y>",
+                format!("{D4}<html><head><?h x><title>t</title></head><body>b</body></html><?after y>\n"),
+                &[("h", "x", "head"), ("after", "y", "#document")],
+            ),
+            (
+                b"<html><body><p>a<?foo b\x01c>d</p></body></html>",
+                format!("{D4}<html><body><p>a<?foo bc>d</p></body></html>\n"),
+                &[("foo", "bc", "p")],
+            ),
+            (
+                b"<?foo   lots   of   space   ><p>x</p>",
+                format!("{D4}<?foo lots   of   space   ><html><body><p>x</p></body></html>\n"),
+                &[("foo", "lots   of   space   ", "#document")],
+            ),
+            (
+                b"<p>a<?9x y>b</p>",
+                format!("{D4}<html><body><p>a9x y&gt;b</p></body></html>\n"),
+                &[],
+            ),
+            (
+                b"<p>a<?x:y-z.w q>b</p>",
+                format!("{D4}<html><body><p>a<?x:y-z.w q>b</p></body></html>\n"),
+                &[("x:y-z.w", "q", "p")],
+            ),
+        ];
+        /// The PI nodes under `node`, in document order.
+        unsafe fn pis(node: *mut _xmlNode, out: &mut Vec<(String, String, String)>) {
+            let mut cur = (*node).children;
+            while !cur.is_null() {
+                if (*cur).type_ == XML_PI_NODE as c_int {
+                    let text = |p: *const xmlChar| {
+                        if p.is_null() {
+                            String::new()
+                        } else {
+                            String::from_utf8_lossy(slice::from_raw_parts(p, xml_strlen(p)))
+                                .into_owned()
+                        }
+                    };
+                    let parent = if (*node).type_ == XML_HTML_DOCUMENT_NODE as c_int {
+                        "#document".to_string()
+                    } else {
+                        text((*node).name)
+                    };
+                    out.push((text((*cur).name), text((*cur).content), parent));
+                }
+                if (*cur).type_ == XML_ELEMENT_NODE as c_int {
+                    pis(cur, out);
+                }
+                cur = (*cur).next;
+            }
+        }
+        for (i, (src, html, want_pis)) in cases.iter().enumerate() {
+            // SAFETY: the buffer outlives the parse; the document is freed
+            // once, after its last use.
+            unsafe {
+                let doc = parse_memory(src.as_ptr() as *const c_char, src.len() as c_int);
+                assert!(!doc.is_null(), "case {i}");
+                assert_eq!(&html_doc_to_string(doc), html, "case {i}");
+                let mut got = Vec::new();
+                pis(doc as *mut _xmlNode, &mut got);
+                let want: Vec<(String, String, String)> = want_pis
+                    .iter()
+                    .map(|(t, d, p)| ((*t).to_string(), (*d).to_string(), (*p).to_string()))
+                    .collect();
+                assert_eq!(got, want, "case {i}");
+                tree::free_doc(doc);
+            }
+        }
+    }
+
     #[test]
     fn test_html_comment() {
         unsafe {
