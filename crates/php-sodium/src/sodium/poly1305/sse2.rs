@@ -377,22 +377,32 @@ fn blocks_sse2(st: &mut State, msg: Option<&[u8]>) {
     if m.len() >= 64 {
         let r4 = st.r4.map(|w| _mm_set1_epi32(w as i32));
         let s4 = times5(&r4);
-        let (rounds, rest) = m.as_chunks::<64>();
-        for b in rounds {
-            // LLVM proves the carried limbs below 2^32 and drops the masks
-            // of `_mm_mul_epu32`, then loses that bound at the loop's back
-            // edge and multiplies them as 64-bit lanes (two more `pmuludq`
-            // and three shifts each); hidden from it, they keep the mask
-            // and each product is one `pmuludq`.
-            let hidden = core::hint::black_box(h);
-            // H = H·[r⁴, r⁴] + [Mx, My]·[r², r²] + [Mx', My']
-            let mut t = mul(&hidden, &r4, &s4);
+        // H = H·[r⁴, r⁴] + [Mx, My]·[r², r²] + [Mx', My'] over 64 bytes.
+        let round = |h: &[__m128i; 5], b: &[u8; 64]| {
+            let mut t = mul(h, &r4, &s4);
             add32(&mut t, &b[32..], hibit);
             mul_add(&mut t, &split26(&b[..32], hibit), &r2, &s2);
             reduce(&mut t);
-            h = t;
+            t
+        };
+        // Two rounds to a pass, the limbs going into the first through
+        // `black_box`. LLVM's IR passes prove them below 2^32 and drop the
+        // masks of `_mm_mul_epu32`; its instruction selection, which looks
+        // at one block at a time, cannot see that bound across the loop's
+        // back edge, and multiplies them as 64-bit lanes (two more
+        // `pmuludq` and three shifts each). The second round's limbs come
+        // from the same block, where it can.
+        let (pairs, rest) = m.as_chunks::<128>();
+        for b in pairs {
+            let (halves, _) = b.as_chunks::<64>();
+            h = round(&core::hint::black_box(h), &halves[0]);
+            h = round(&h, &halves[1]);
         }
         m = rest;
+        if let Some((b, rest)) = m.split_first_chunk::<64>() {
+            h = round(&core::hint::black_box(h), b);
+            m = rest;
+        }
     }
 
     if msg.is_none() || m.len() >= BLOCK {

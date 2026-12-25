@@ -264,159 +264,175 @@ fn encrypt_avx2<const COPY: bool>(x: &mut [u32; 16], m: &[u8], c: &mut [u8]) {
     if !blocks.is_empty() {
         u8_blocks::<COPY>(x, mblocks, blocks);
     }
-    encrypt_ssse3::<COPY>(x, mrest, rest);
+    encrypt_ssse3_avx2::<COPY>(x, mrest, rest);
 }
 
-/// The SSSE3 kernel: `u4.h`, `u1.h` and `u0.h`.
-#[target_feature(enable = "ssse3")]
-fn encrypt_ssse3<const COPY: bool>(x: &mut [u32; 16], m: &[u8], c: &mut [u8]) {
-    let (blocks4, rest) = c.as_chunks_mut::<256>();
-    let (m4, mrest) = split::<COPY, 256>(m);
-    if !blocks4.is_empty() {
-        u4_blocks::<COPY>(x, m4, blocks4);
-    }
-    let (blocks1, tail) = rest.as_chunks_mut::<64>();
-    let (m1, mtail) = split::<COPY, 64>(mrest);
-    for (i, b) in blocks1.iter_mut().enumerate() {
-        let mp = pieces::<COPY, 64, 16>(m1, i);
-        let (p, _) = b.as_chunks_mut::<16>();
-        for (r, k) in block1(x).into_iter().enumerate() {
-            xor16::<COPY>(mp, p, r, k);
-        }
-        set_counter(x, counter(x).wrapping_add(1));
-    }
-    if !tail.is_empty() {
-        let mut partial = [[0u8; 16]; 4];
-        for (p, k) in partial.iter_mut().zip(block1(x)) {
-            store(p, k);
-        }
-        let ks = partial.as_flattened();
-        if COPY {
-            for ((d, s), k) in tail.iter_mut().zip(mtail).zip(ks) {
-                *d = s ^ k;
+/// The SSE part of the kernels (`u4.h`, `u1.h`, `u0.h`), compiled twice
+/// as C compiles those headers twice: for the SSSE3 kernel, and with
+/// AVX2 for the end of the AVX2 kernel, where the three-operand AVX
+/// encoding spares the register copies of two-operand SSE.
+macro_rules! sse_kernel {
+    ($feature:literal, $encrypt:ident, $block1:ident, $u4:ident) => {
+        /// The SSSE3 kernel: `u4.h`, `u1.h` and `u0.h`.
+        ///
+        /// Out of line: inlined into the AVX2 kernel, it changes how the
+        /// registers of the eight-block loop there are allocated.
+        #[target_feature(enable = $feature)]
+        #[inline(never)]
+        fn $encrypt<const COPY: bool>(x: &mut [u32; 16], m: &[u8], c: &mut [u8]) {
+            let (blocks4, rest) = c.as_chunks_mut::<256>();
+            let (m4, mrest) = split::<COPY, 256>(m);
+            if !blocks4.is_empty() {
+                $u4::<COPY>(x, m4, blocks4);
             }
-        } else {
-            for (d, k) in tail.iter_mut().zip(ks) {
-                *d ^= k;
+            let (blocks1, tail) = rest.as_chunks_mut::<64>();
+            let (m1, mtail) = split::<COPY, 64>(mrest);
+            for (i, b) in blocks1.iter_mut().enumerate() {
+                let mp = pieces::<COPY, 64, 16>(m1, i);
+                let (p, _) = b.as_chunks_mut::<16>();
+                for (r, k) in $block1(x).into_iter().enumerate() {
+                    xor16::<COPY>(mp, p, r, k);
+                }
+                set_counter(x, counter(x).wrapping_add(1));
+            }
+            if !tail.is_empty() {
+                let mut partial = [[0u8; 16]; 4];
+                for (p, k) in partial.iter_mut().zip($block1(x)) {
+                    store(p, k);
+                }
+                let ks = partial.as_flattened();
+                if COPY {
+                    for ((d, s), k) in tail.iter_mut().zip(mtail).zip(ks) {
+                        *d = s ^ k;
+                    }
+                } else {
+                    for (d, k) in tail.iter_mut().zip(ks) {
+                        *d ^= k;
+                    }
+                }
             }
         }
-    }
-}
 
-/// `u1.h`: the keystream block of `x` as four rows, the rows rotated
-/// between the column and the diagonal rounds.
-#[target_feature(enable = "ssse3")]
-fn block1(x: &[u32; 16]) -> [__m128i; 4] {
-    let (rot16, rot8) = masks4();
-    let row = |i: usize| {
-        _mm_set_epi32(
-            x[i + 3] as i32,
-            x[i + 2] as i32,
-            x[i + 1] as i32,
-            x[i] as i32,
-        )
+        /// `u1.h`: the keystream block of `x` as four rows, the rows rotated
+        /// between the column and the diagonal rounds.
+        #[target_feature(enable = $feature)]
+        fn $block1(x: &[u32; 16]) -> [__m128i; 4] {
+            let (rot16, rot8) = masks4();
+            let row = |i: usize| {
+                _mm_set_epi32(
+                    x[i + 3] as i32,
+                    x[i + 2] as i32,
+                    x[i + 1] as i32,
+                    x[i] as i32,
+                )
+            };
+            let input = [row(0), row(4), row(8), row(12)];
+            let [mut x0, mut x1, mut x2, mut x3] = input;
+            for _ in 0..10 {
+                x0 = _mm_add_epi32(x0, x1);
+                x3 = _mm_shuffle_epi8(_mm_xor_si128(x3, x0), rot16);
+                x2 = _mm_add_epi32(x2, x3);
+                x1 = rotl4::<12, 20>(_mm_xor_si128(x1, x2));
+                x0 = _mm_add_epi32(x0, x1);
+                x3 = _mm_xor_si128(x3, x0);
+                x0 = _mm_shuffle_epi32::<0x93>(x0);
+                x3 = _mm_shuffle_epi8(x3, rot8);
+                x2 = _mm_add_epi32(x2, x3);
+                x3 = _mm_shuffle_epi32::<0x4e>(x3);
+                x1 = _mm_xor_si128(x1, x2);
+                x2 = _mm_shuffle_epi32::<0x39>(x2);
+                x1 = rotl4::<7, 25>(x1);
+
+                x0 = _mm_add_epi32(x0, x1);
+                x3 = _mm_shuffle_epi8(_mm_xor_si128(x3, x0), rot16);
+                x2 = _mm_add_epi32(x2, x3);
+                x1 = rotl4::<12, 20>(_mm_xor_si128(x1, x2));
+                x0 = _mm_add_epi32(x0, x1);
+                x3 = _mm_xor_si128(x3, x0);
+                x0 = _mm_shuffle_epi32::<0x39>(x0);
+                x3 = _mm_shuffle_epi8(x3, rot8);
+                x2 = _mm_add_epi32(x2, x3);
+                x3 = _mm_shuffle_epi32::<0x4e>(x3);
+                x1 = _mm_xor_si128(x1, x2);
+                x2 = _mm_shuffle_epi32::<0x93>(x2);
+                x1 = rotl4::<7, 25>(x1);
+            }
+            [
+                _mm_add_epi32(x0, input[0]),
+                _mm_add_epi32(x1, input[1]),
+                _mm_add_epi32(x2, input[2]),
+                _mm_add_epi32(x3, input[3]),
+            ]
+        }
+
+        /// `u4.h`: four blocks at a time, word-sliced, then transposed back
+        /// (`ONEQUAD_TRANSPOSE()`) and XOR-ed into `chunks` (from `m`, when the
+        /// kernel copies).
+        #[target_feature(enable = $feature)]
+        fn $u4<const COPY: bool>(x: &mut [u32; 16], m: &[[u8; 256]], chunks: &mut [[u8; 256]]) {
+            let (rot16, rot8) = masks4();
+            let mut orig = [_mm_set1_epi32(0); 16];
+            for (o, &w) in orig.iter_mut().zip(x.iter()) {
+                *o = _mm_set1_epi32(w as i32);
+            }
+            // The message chunks beside the output ones when the kernel copies.
+            let mut mchunks = m.iter();
+            for chunk in chunks.iter_mut() {
+                let c = counter(x);
+                let ctr: [u64; 4] = [0, 1, 2, 3].map(|i| c.wrapping_add(i));
+                orig[12] =
+                    _mm_set_epi32(ctr[3] as i32, ctr[2] as i32, ctr[1] as i32, ctr[0] as i32);
+                orig[13] = _mm_set_epi32(
+                    (ctr[3] >> 32) as i32,
+                    (ctr[2] >> 32) as i32,
+                    (ctr[1] >> 32) as i32,
+                    (ctr[0] >> 32) as i32,
+                );
+                set_counter(x, c.wrapping_add(4));
+
+                let mut v = orig;
+                rounds!(
+                    v,
+                    _mm_add_epi32,
+                    _mm_xor_si128,
+                    _mm_shuffle_epi8,
+                    rotl4,
+                    rot16,
+                    rot8
+                );
+
+                let mp: &[[u8; 16]] = match mchunks.next() {
+                    Some(mc) if COPY => mc.as_chunks::<16>().0,
+                    _ => &[],
+                };
+                let (p, _) = chunk.as_chunks_mut::<16>();
+                for g in 0..4 {
+                    let a = _mm_add_epi32(v[4 * g], orig[4 * g]);
+                    let b = _mm_add_epi32(v[4 * g + 1], orig[4 * g + 1]);
+                    let c = _mm_add_epi32(v[4 * g + 2], orig[4 * g + 2]);
+                    let d = _mm_add_epi32(v[4 * g + 3], orig[4 * g + 3]);
+                    let t0 = _mm_unpacklo_epi32(a, b);
+                    let t1 = _mm_unpacklo_epi32(c, d);
+                    let t2 = _mm_unpackhi_epi32(a, b);
+                    let t3 = _mm_unpackhi_epi32(c, d);
+                    let out = [
+                        _mm_unpacklo_epi64(t0, t1),
+                        _mm_unpackhi_epi64(t0, t1),
+                        _mm_unpacklo_epi64(t2, t3),
+                        _mm_unpackhi_epi64(t2, t3),
+                    ];
+                    // Block `i`'s words 4g..4g+4 are bytes 64i + 16g.
+                    for (i, o) in out.into_iter().enumerate() {
+                        xor16::<COPY>(mp, p, 4 * i + g, o);
+                    }
+                }
+            }
+        }
     };
-    let input = [row(0), row(4), row(8), row(12)];
-    let [mut x0, mut x1, mut x2, mut x3] = input;
-    for _ in 0..10 {
-        x0 = _mm_add_epi32(x0, x1);
-        x3 = _mm_shuffle_epi8(_mm_xor_si128(x3, x0), rot16);
-        x2 = _mm_add_epi32(x2, x3);
-        x1 = rotl4::<12, 20>(_mm_xor_si128(x1, x2));
-        x0 = _mm_add_epi32(x0, x1);
-        x3 = _mm_xor_si128(x3, x0);
-        x0 = _mm_shuffle_epi32::<0x93>(x0);
-        x3 = _mm_shuffle_epi8(x3, rot8);
-        x2 = _mm_add_epi32(x2, x3);
-        x3 = _mm_shuffle_epi32::<0x4e>(x3);
-        x1 = _mm_xor_si128(x1, x2);
-        x2 = _mm_shuffle_epi32::<0x39>(x2);
-        x1 = rotl4::<7, 25>(x1);
-
-        x0 = _mm_add_epi32(x0, x1);
-        x3 = _mm_shuffle_epi8(_mm_xor_si128(x3, x0), rot16);
-        x2 = _mm_add_epi32(x2, x3);
-        x1 = rotl4::<12, 20>(_mm_xor_si128(x1, x2));
-        x0 = _mm_add_epi32(x0, x1);
-        x3 = _mm_xor_si128(x3, x0);
-        x0 = _mm_shuffle_epi32::<0x39>(x0);
-        x3 = _mm_shuffle_epi8(x3, rot8);
-        x2 = _mm_add_epi32(x2, x3);
-        x3 = _mm_shuffle_epi32::<0x4e>(x3);
-        x1 = _mm_xor_si128(x1, x2);
-        x2 = _mm_shuffle_epi32::<0x93>(x2);
-        x1 = rotl4::<7, 25>(x1);
-    }
-    [
-        _mm_add_epi32(x0, input[0]),
-        _mm_add_epi32(x1, input[1]),
-        _mm_add_epi32(x2, input[2]),
-        _mm_add_epi32(x3, input[3]),
-    ]
 }
 
-/// `u4.h`: four blocks at a time, word-sliced, then transposed back
-/// (`ONEQUAD_TRANSPOSE()`) and XOR-ed into `chunks` (from `m`, when the
-/// kernel copies).
-#[target_feature(enable = "ssse3")]
-fn u4_blocks<const COPY: bool>(x: &mut [u32; 16], m: &[[u8; 256]], chunks: &mut [[u8; 256]]) {
-    let (rot16, rot8) = masks4();
-    let mut orig = [_mm_set1_epi32(0); 16];
-    for (o, &w) in orig.iter_mut().zip(x.iter()) {
-        *o = _mm_set1_epi32(w as i32);
-    }
-    // The message chunks beside the output ones when the kernel copies.
-    let mut mchunks = m.iter();
-    for chunk in chunks.iter_mut() {
-        let c = counter(x);
-        let ctr: [u64; 4] = [0, 1, 2, 3].map(|i| c.wrapping_add(i));
-        orig[12] = _mm_set_epi32(ctr[3] as i32, ctr[2] as i32, ctr[1] as i32, ctr[0] as i32);
-        orig[13] = _mm_set_epi32(
-            (ctr[3] >> 32) as i32,
-            (ctr[2] >> 32) as i32,
-            (ctr[1] >> 32) as i32,
-            (ctr[0] >> 32) as i32,
-        );
-        set_counter(x, c.wrapping_add(4));
-
-        let mut v = orig;
-        rounds!(
-            v,
-            _mm_add_epi32,
-            _mm_xor_si128,
-            _mm_shuffle_epi8,
-            rotl4,
-            rot16,
-            rot8
-        );
-
-        let mp: &[[u8; 16]] = match mchunks.next() {
-            Some(mc) if COPY => mc.as_chunks::<16>().0,
-            _ => &[],
-        };
-        let (p, _) = chunk.as_chunks_mut::<16>();
-        for g in 0..4 {
-            let a = _mm_add_epi32(v[4 * g], orig[4 * g]);
-            let b = _mm_add_epi32(v[4 * g + 1], orig[4 * g + 1]);
-            let c = _mm_add_epi32(v[4 * g + 2], orig[4 * g + 2]);
-            let d = _mm_add_epi32(v[4 * g + 3], orig[4 * g + 3]);
-            let t0 = _mm_unpacklo_epi32(a, b);
-            let t1 = _mm_unpacklo_epi32(c, d);
-            let t2 = _mm_unpackhi_epi32(a, b);
-            let t3 = _mm_unpackhi_epi32(c, d);
-            let out = [
-                _mm_unpacklo_epi64(t0, t1),
-                _mm_unpackhi_epi64(t0, t1),
-                _mm_unpacklo_epi64(t2, t3),
-                _mm_unpackhi_epi64(t2, t3),
-            ];
-            // Block `i`'s words 4g..4g+4 are bytes 64i + 16g.
-            for (i, o) in out.into_iter().enumerate() {
-                xor16::<COPY>(mp, p, 4 * i + g, o);
-            }
-        }
-    }
-}
+sse_kernel!("ssse3", encrypt_ssse3, block1, u4_blocks);
+sse_kernel!("avx2", encrypt_ssse3_avx2, block1_avx2, u4_blocks_avx2);
 
 /// `u8.h`: eight blocks at a time, transposed back with `ONEOCTO()`.
 #[target_feature(enable = "avx2")]

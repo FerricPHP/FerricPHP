@@ -507,6 +507,60 @@ mod tests {
         );
     }
 
+    /// `f` on a message of `len` bytes, `iters` times: the per-call costs
+    /// of the small-message workloads.
+    fn repeat(len: usize, iters: usize, f: impl Fn(&[u8]) -> Vec<u8>) {
+        let m = vec![0x5a_u8; len];
+        let mut acc = 0u8;
+        for _ in 0..iters {
+            acc ^= f(std::hint::black_box(&m))[0];
+        }
+        std::hint::black_box(acc);
+    }
+
+    /// secretbox of 64 bytes, 100 000 times.
+    #[test]
+    #[ignore = "fixed workload for perf stat"]
+    fn workload_secretbox_64b_x100k() {
+        repeat(64, 100_000, |m| {
+            crate::sodium::boxes::secretbox_easy(m, &[7; 24], &[9; 32])
+        });
+    }
+
+    /// secretbox of 1 KiB, 10 000 times.
+    #[test]
+    #[ignore = "fixed workload for perf stat"]
+    fn workload_secretbox_1k_x10k() {
+        repeat(1024, 10_000, |m| {
+            crate::sodium::boxes::secretbox_easy(m, &[7; 24], &[9; 32])
+        });
+    }
+
+    /// XChaCha20-Poly1305 of 64 bytes, 100 000 times.
+    #[test]
+    #[ignore = "fixed workload for perf stat"]
+    fn workload_xchacha20poly1305_64b_x100k() {
+        repeat(64, 100_000, |m| {
+            crate::sodium::aead::xchacha20poly1305_ietf_encrypt(m, b"ad", &[7; 24], &[9; 32])
+        });
+    }
+
+    /// XChaCha20-Poly1305 of 1 KiB, 10 000 times.
+    #[test]
+    #[ignore = "fixed workload for perf stat"]
+    fn workload_xchacha20poly1305_1k_x10k() {
+        repeat(1024, 10_000, |m| {
+            crate::sodium::aead::xchacha20poly1305_ietf_encrypt(m, b"ad", &[7; 24], &[9; 32])
+        });
+    }
+
+    /// The harness and `repeat`'s message alone, to subtract.
+    #[test]
+    #[ignore = "fixed workload for perf stat"]
+    fn workload_nothing() {
+        repeat(1024, 0, <[u8]>::to_vec);
+    }
+
     /// XChaCha20-Poly1305 (IETF) over 16 MiB; see `workload_secretbox_16mib`.
     #[test]
     #[ignore = "fixed workload for perf stat"]
