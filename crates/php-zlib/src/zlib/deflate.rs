@@ -94,6 +94,103 @@ fn rank(f: i32) -> i32 {
     f * 2 - if f > 4 { 9 } else { 0 }
 }
 
+/// The length of the common prefix of `a` and `b`, compared eight bytes
+/// at a time.
+#[inline]
+fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+    let (ca, _) = a.as_chunks::<8>();
+    let (cb, _) = b.as_chunks::<8>();
+    let mut i = 0;
+    for (x, y) in ca.iter().zip(cb) {
+        let d = u64::from_le_bytes(*x) ^ u64::from_le_bytes(*y);
+        if d != 0 {
+            return i + (d.trailing_zeros() / 8) as usize;
+        }
+        i += 8;
+    }
+    i + a[i..]
+        .iter()
+        .zip(&b[i..])
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+/// Zero bytes after the window, never read by deflate: with them a 32K
+/// window (the size PHP uses by default) is `BIG_WINDOW` bytes long, and
+/// every index `longest_match` forms from a chain entry (at most 65535)
+/// plus a match offset (at most 257) is in it, so the compiler drops the
+/// bounds checks of the hot loop.
+const WIN_PAD: usize = 260;
+const BIG_WINDOW: usize = 2 * 32768 + WIN_PAD;
+
+/// The two window bytes at `i` and `i + 1` as one word (C's
+/// `*(ushf*)(window + i)`), with one bounds check.
+#[inline]
+fn pair(w: &[u8], i: usize) -> u16 {
+    let p = &w[i..i + 2];
+    u16::from_ne_bytes([p[0], p[1]])
+}
+
+/// What one `longest_match()` call reads and returns, so the loop can run
+/// over a window of a length known at compile time.
+struct MatchArgs {
+    cur_match: u32,
+    scan: usize,
+    best_len: usize,
+    chain_length: u32,
+    nice_match: i32,
+    limit: u32,
+    match_start: u32,
+}
+
+/// The chain walk of `longest_match()`: returns the best length and sets
+/// `a.match_start`. `best_len` is at least 1 here.
+#[inline]
+fn match_chain(w: &[u8], prev: &[u16], wmask: usize, a: &mut MatchArgs) -> usize {
+    let scan = a.scan;
+    let mut chain_length = a.chain_length;
+    // Chain entries are 16-bit; offsets are below MAX_MATCH. Saying so
+    // lets the compiler bound every index below.
+    let mut cur_match = a.cur_match & 0xffff;
+    let mut off = (a.best_len - 1).min(MAX_MATCH - 1);
+    let strend = scan + MAX_MATCH;
+    // As zlib built with UNALIGNED_OK (Ubuntu's is) compares: the two
+    // bytes ending at best_len, then the first two, as 16-bit words. The
+    // byte-wise build finds the same matches.
+    let mut scan_end = pair(w, scan + off);
+    let scan_start = pair(w, scan);
+    loop {
+        let m = cur_match as usize;
+        if pair(w, m + off) == scan_end && pair(w, m) == scan_start {
+            // C compares bytes 3 to 258, stopping at the first difference
+            // (byte 2 is equal through the hash, and is not compared); the
+            // length is the offset of the first difference, at most
+            // MAX_MATCH. Eight bytes at a time give the same length.
+            let len = 3 + common_prefix(&w[scan + 3..strend], &w[m + 3..m + MAX_MATCH]);
+            if len > off + 1 {
+                a.match_start = cur_match;
+                off = (len - 1).min(MAX_MATCH - 1);
+                if len as i32 >= a.nice_match {
+                    break;
+                }
+                scan_end = pair(w, scan + off);
+            }
+        }
+        // C loads the next entry, ends at the limit, then ends when the
+        // chain count runs out; testing the count first ends the walk at
+        // the same candidate (the load has no effect).
+        chain_length -= 1;
+        if chain_length == 0 {
+            break;
+        }
+        cur_match = u32::from(prev[cur_match as usize & wmask]);
+        if cur_match <= a.limit {
+            break;
+        }
+    }
+    off + 1
+}
+
 /// `deflate_state` together with the `z_stream` fields it owns.
 #[derive(Debug)]
 pub(super) struct State {
@@ -206,7 +303,7 @@ impl State {
             w_size,
             w_bits,
             w_mask: w_size - 1,
-            window: vec![0; 2 * w_size as usize],
+            window: vec![0; 2 * w_size as usize + WIN_PAD],
             window_size: 0,
             prev: vec![0; w_size as usize],
             head: vec![0; hash_size as usize],
@@ -719,11 +816,37 @@ impl State {
         } else {
             NIL
         };
-        let prev = &self.prev;
-        let wmask = self.w_mask;
+        // A slice of exactly wmask + 1 entries: indexing it with a value
+        // masked by wmask needs no bounds check.
+        let wmask = self.w_mask as usize;
+        let prev = &self.prev[..=wmask];
+        let big = <&[u8; BIG_WINDOW]>::try_from(&w[..]);
+        if let (true, Ok(big)) = (best_len > 0, big) {
+            if self.prev_length >= self.good_match {
+                chain_length >>= 2;
+            }
+            if nice_match as u32 > self.lookahead {
+                nice_match = self.lookahead as i32;
+            }
+            let mut a = MatchArgs {
+                cur_match,
+                scan,
+                best_len,
+                chain_length,
+                nice_match,
+                limit,
+                match_start: self.match_start,
+            };
+            let best = match_chain(big, prev, wmask, &mut a) as u32;
+            self.match_start = a.match_start;
+            return best.min(self.lookahead);
+        }
         let strend = scan + MAX_MATCH;
-        let mut scan_end1 = w[scan + best_len - 1];
-        let mut scan_end = w[scan + best_len];
+        // As zlib built with UNALIGNED_OK (Ubuntu's is) compares: the two
+        // bytes ending at best_len, then the first two, as 16-bit words.
+        // The byte-wise build finds the same matches.
+        let mut scan_end = pair(w, scan + best_len - 1);
+        let scan_start = pair(w, scan);
         if self.prev_length >= self.good_match {
             chain_length >>= 2;
         }
@@ -733,37 +856,27 @@ impl State {
         let mut match_start = self.match_start;
         loop {
             let m = cur_match as usize;
-            if w[m + best_len] == scan_end
-                && w[m + best_len - 1] == scan_end1
-                && w[m] == w[scan]
-                && w[m + 1] == w[scan + 1]
-            {
-                let mut s = scan + 2;
-                let mut mm = m + 2;
-                'cmp: loop {
-                    for _ in 0..8 {
-                        s += 1;
-                        mm += 1;
-                        if w[s] != w[mm] {
-                            break 'cmp;
-                        }
-                    }
-                    if s >= strend {
-                        break;
-                    }
-                }
-                let len = MAX_MATCH - (strend - s);
+            // best_len is 0 after a deflateParams() switch from the RLE or
+            // Huffman-only strategy (they leave match_length 0); C then
+            // reads match[-1], which is in the window because a chain
+            // entry is never NIL (0).
+            if pair(w, m + best_len - 1) == scan_end && pair(w, m) == scan_start {
+                // C compares bytes 3 to 258, stopping at the first
+                // difference (byte 2 is equal through the hash, and is not
+                // compared); the length is the offset of the first
+                // difference, at most MAX_MATCH. Eight bytes at a time
+                // give the same length.
+                let len = 3 + common_prefix(&w[scan + 3..strend], &w[m + 3..m + MAX_MATCH]);
                 if len > best_len {
                     match_start = cur_match;
                     best_len = len;
                     if len as i32 >= nice_match {
                         break;
                     }
-                    scan_end1 = w[scan + best_len - 1];
-                    scan_end = w[scan + best_len];
+                    scan_end = pair(w, scan + best_len - 1);
                 }
             }
-            cur_match = u32::from(prev[(cur_match & wmask) as usize]);
+            cur_match = u32::from(prev[cur_match as usize & wmask]);
             if cur_match <= limit {
                 break;
             }
