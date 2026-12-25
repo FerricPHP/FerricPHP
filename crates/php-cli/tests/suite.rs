@@ -136,6 +136,7 @@ mod php_cli_tests {
     mod uconverter_callbacks;
     mod uninit_props;
     mod user_stream_stat_warning;
+    mod zend_mm_custom_handlers_startup;
     mod zts_threads;
 }
 

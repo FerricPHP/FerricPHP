@@ -1564,12 +1564,36 @@ impl<A> CountingAlloc<A> {
         // same value, so a binder that loses the race writes nothing new.
         self.heap.set_home(ptr::from_ref(self).cast::<u8>());
         let me = thread_token();
+        if self.observing.load(Relaxed) == me {
+            return self.bind_observed();
+        }
         // Acquire: see the heap as the previous owner left it.
         match self.owner.compare_exchange(0, me, Acquire, Relaxed) {
             Ok(_) => Bind::Taken,
             Err(current) if current == me => Bind::Owner,
             Err(_) => Bind::Foreign,
         }
+    }
+
+    /// [`bind`](Self::bind) on the [observed](Self::observe) thread, which
+    /// holds no ownership while it is observed (its frees take the
+    /// non-owner path, where they are reported): the heap is marked to be
+    /// given to it when observing stops, as when observing took it. Without
+    /// this a request started after observing began (php-src's `zend_test`
+    /// installs its observed heap at module startup when its directive is
+    /// given on the command line) took the heap back, and its frees went
+    /// unreported.
+    #[cold]
+    #[inline(never)]
+    fn bind_observed(&self) -> Bind {
+        if self.observed_owner.load(Relaxed) {
+            return Bind::Owner;
+        }
+        if self.owner.load(Acquire) != 0 {
+            return Bind::Foreign;
+        }
+        self.observed_owner.store(true, Relaxed);
+        Bind::Taken
     }
 
     /// Gives up ownership if the calling thread is the owner (see

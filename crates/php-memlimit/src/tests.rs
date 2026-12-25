@@ -1482,6 +1482,63 @@ fn observing_takes_the_owner_off_the_heap_and_gives_it_back() {
 }
 
 #[test]
+fn a_request_started_while_observed_keeps_its_frees_reported() {
+    // `-d zend_test.zend_mm_custom_handlers.enabled=1`: php-src installs
+    // the observed heap at module startup, before the request starts. The
+    // request's binding must not take the heap back, or its frees take the
+    // owner's fast path and go unreported.
+    let a = CountingAlloc::new(System);
+    assert!(a.set_observer(record_event));
+    // php-cli binds its thread explicitly before anything else.
+    assert!(a.bind_to_current_thread());
+    a.observe(true);
+    a.request_start(None).expect("unlimited");
+    assert!(!a.is_bound_to_current_thread(), "still parked");
+    let b = alloc(&a, 24);
+    let b_addr = b.p.addr();
+    drop(b);
+    a.observe(false);
+    assert!(a.is_bound_to_current_thread(), "given back");
+    a.request_end();
+    assert!(a.is_bound_to_current_thread(), "bound explicitly: kept");
+    assert_eq!(
+        take_events(),
+        vec![
+            HeapEvent::Alloc {
+                size: 24,
+                addr: b_addr
+            },
+            HeapEvent::Free { addr: b_addr },
+        ]
+    );
+    a.unbind_current_thread();
+    // A thread that `request_start` binds (a php -S request thread),
+    // observed before its request starts: the binding comes with the
+    // give-back and goes with the request.
+    a.observe(true);
+    a.request_start(None).expect("unlimited");
+    assert!(!a.is_bound_to_current_thread());
+    let c = alloc(&a, 40);
+    let c_addr = c.p.addr();
+    drop(c);
+    a.observe(false);
+    assert!(a.is_bound_to_current_thread());
+    a.request_end();
+    assert!(!a.is_bound_to_current_thread());
+    assert_eq!(
+        take_events(),
+        vec![
+            HeapEvent::Alloc {
+                size: 40,
+                addr: c_addr
+            },
+            HeapEvent::Free { addr: c_addr },
+        ]
+    );
+    assert_eq!(a.stats().current, 0);
+}
+
+#[test]
 fn sixteen_aligned_requests_of_odd_sizes_are_served_aligned() {
     let a = CountingAlloc::new(System);
     assert!(a.bind_to_current_thread());
