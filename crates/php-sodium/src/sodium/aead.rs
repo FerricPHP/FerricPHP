@@ -204,8 +204,22 @@ fn gcm_tag(cipher: &aes::Aes256, ej0: &[u8; 16], ad: &[u8], c: &[u8]) -> [u8; 16
     tag
 }
 
-/// `crypto_aead_aes256gcm_encrypt()`.
+/// `crypto_aead_aes256gcm_encrypt()`: the AES-NI kernel when the CPU has
+/// one, else the portable code.
 pub fn aes256gcm_encrypt(m: &[u8], ad: &[u8], npub: &[u8; 12], k: &[u8; 32]) -> Vec<u8> {
+    if let Some(c) = super::aes256gcm::encrypt(m, ad, npub, k) {
+        return c;
+    }
+    aes256gcm_encrypt_portable(m, ad, npub, k)
+}
+
+/// `crypto_aead_aes256gcm_encrypt()` on the `aes` and `ghash` crates.
+pub(super) fn aes256gcm_encrypt_portable(
+    m: &[u8],
+    ad: &[u8],
+    npub: &[u8; 12],
+    k: &[u8; 32],
+) -> Vec<u8> {
     let cipher = aes::Aes256::new(k.into());
     let mut c = m.to_vec();
     let ej0 = gcm_ctr(&cipher, npub, &mut c);
@@ -214,8 +228,22 @@ pub fn aes256gcm_encrypt(m: &[u8], ad: &[u8], npub: &[u8; 12], k: &[u8; 32]) -> 
     c
 }
 
-/// `crypto_aead_aes256gcm_decrypt()`.
+/// `crypto_aead_aes256gcm_decrypt()`: the AES-NI kernel when the CPU has
+/// one, else the portable code.
 pub fn aes256gcm_decrypt(c: &[u8], ad: &[u8], npub: &[u8; 12], k: &[u8; 32]) -> Option<Vec<u8>> {
+    if let Some(m) = super::aes256gcm::decrypt(c, ad, npub, k) {
+        return m;
+    }
+    aes256gcm_decrypt_portable(c, ad, npub, k)
+}
+
+/// `crypto_aead_aes256gcm_decrypt()` on the `aes` and `ghash` crates.
+pub(super) fn aes256gcm_decrypt_portable(
+    c: &[u8],
+    ad: &[u8],
+    npub: &[u8; 12],
+    k: &[u8; 32],
+) -> Option<Vec<u8>> {
     let split = c.len().checked_sub(ABYTES)?;
     let (ct, mac) = c.split_at(split);
     let cipher = aes::Aes256::new(k.into());

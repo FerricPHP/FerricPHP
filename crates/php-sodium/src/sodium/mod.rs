@@ -23,6 +23,7 @@
 )]
 
 pub mod aead;
+mod aes256gcm;
 pub mod argon2;
 pub mod blake2b;
 pub mod boxes;
