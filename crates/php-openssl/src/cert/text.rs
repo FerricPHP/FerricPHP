@@ -50,14 +50,14 @@ fn bio_indent(out: &mut Vec<u8>, n: usize) {
 
 /// `i2a_ASN1_OBJECT`; `None` for an encoding it would print as
 /// `<INVALID>` with a dump.
-fn i2a_object(der: &[u8]) -> Option<String> {
+pub(super) fn i2a_object(der: &[u8]) -> Option<String> {
     let s = obj2txt(der, false, usize::MAX);
     (!s.is_empty()).then_some(s)
 }
 
 /// `c2i_ibuf`: the sign and magnitude `c2i_ASN1_INTEGER` keeps (one pad
 /// octet dropped); `None` where it raises an error.
-fn c2i_ibuf(p: &[u8]) -> Option<(bool, Vec<u8>)> {
+pub(super) fn c2i_ibuf(p: &[u8]) -> Option<(bool, Vec<u8>)> {
     let (&first, rest) = p.split_first()?;
     let neg = first & 0x80 != 0;
     if rest.is_empty() {
@@ -104,7 +104,7 @@ fn integer_get(neg: bool, mag: &[u8]) -> i64 {
 }
 
 /// `i2a_ASN1_INTEGER`.
-fn i2a_integer(out: &mut Vec<u8>, neg: bool, mag: &[u8]) {
+pub(super) fn i2a_integer(out: &mut Vec<u8>, neg: bool, mag: &[u8]) {
     if neg {
         out.push(b'-');
     }
@@ -509,6 +509,33 @@ fn gmtime_adj(tm: &mut Tm, offset: i64) -> Option<()> {
     Some(())
 }
 
+/// Whether `ASN1_TIME_print` can print `t` (it prints "Bad time value" and
+/// returns 0 otherwise, raising nothing).
+pub(super) fn time_ok(t: &Time) -> bool {
+    time_to_tm(t).is_some()
+}
+
+/// The `YYYYMMDDHHMMSSZ` of `ASN1_GENERALIZEDTIME_adj(s, 0, 0, secs)`:
+/// `None` outside the years `OPENSSL_gmtime_adj` allows.
+pub(super) fn generalized_from_epoch(secs: i64) -> Option<String> {
+    let mut tm = Tm {
+        year: 70,
+        mon: 0,
+        mday: 1,
+        ..Tm::default()
+    };
+    gmtime_adj(&mut tm, secs)?;
+    Some(format!(
+        "{:04}{:02}{:02}{:02}{:02}{:02}Z",
+        tm.year + 1900,
+        tm.mon + 1,
+        tm.mday,
+        tm.hour,
+        tm.min,
+        tm.sec
+    ))
+}
+
 /// `ossl_asn1_time_to_tm` for a time without `ASN1_STRING_FLAG_X509_TIME`.
 fn time_to_tm(t: &Time) -> Option<Tm> {
     const MIN: [i32; 9] = [0, 0, 1, 1, 0, 0, 0, 0, 0];
@@ -612,7 +639,7 @@ fn time_to_tm(t: &Time) -> Option<Tm> {
 }
 
 /// `ossl_asn1_time_print_ex(bp, tm, ASN1_DTFLGS_RFC822)`.
-fn time_print(out: &mut Vec<u8>, t: &Time) {
+pub(super) fn time_print(out: &mut Vec<u8>, t: &Time) {
     const MON: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -827,8 +854,9 @@ fn ext_list_print(out: &mut Vec<u8>, exts: &[Extension], indent: usize) -> Optio
         let nid = e.nid();
         match ext::print_at(nid, &e.value, indent + 4) {
             ext::Printed::Text(t) => out.extend(t),
-            // No method: nothing raised, the value printed as a string.
-            ext::Printed::Unprintable if !ext::has_method(nid) => {
+            // Nothing raised: what was printed, then the value as a string.
+            ext::Printed::Failed(partial) => {
+                out.extend(partial);
                 pad(out, indent + 4);
                 ext::asn1_string_print(out, &e.value);
             }
@@ -1136,6 +1164,62 @@ mod tests {
             let c = Cert::decode(&der).expect("decodes");
             let got = x509_print(&c).expect("printed here");
             assert_eq!(String::from_utf8_lossy(&got), want);
+        }
+    }
+
+    fn unhex(h: &str) -> Vec<u8> {
+        h.as_bytes()
+            .chunks(2)
+            .map(|c| u8::from_str_radix(std::str::from_utf8(c).expect("ascii"), 16).expect("hex"))
+            .collect()
+    }
+
+    #[test]
+    fn extensions_print_as_x509v3_ext_print() {
+        // php8.5's openssl_x509_export text, the number of errors it left
+        // queued, and openssl_x509_parse's extension values, of certificates
+        // made with each printer ported here: values C prints, values whose
+        // printer gives up, and values C does not decode.
+        let certs = pem_blocks(include_bytes!("testdata/exts.pem"), "CERTIFICATE");
+        let blocks: Vec<&str> = include_str!("testdata/exts.txt")
+            .split("=== ")
+            .skip(1)
+            .collect();
+        assert_eq!(certs.len(), blocks.len());
+        for (der, block) in certs.iter().zip(blocks) {
+            let (name, rest) = block.split_once('\n').expect("name");
+            let (text, rest) = rest.split_once("--- export errors ").expect("text");
+            let (errors, parse) = rest.split_once("\n--- parse\n").expect("parse");
+            let c = Cert::decode(der).expect("decodes");
+            // Rust prints what C prints raising nothing, and leaves to
+            // libcrypto what raises errors.
+            match x509_print(&c) {
+                Some(t) => {
+                    assert_eq!(errors, "0", "{name}");
+                    assert_eq!(String::from_utf8_lossy(&t), text, "{name}");
+                }
+                None => assert_ne!(errors, "0", "{name}"),
+            }
+            if parse.trim() == "false" {
+                continue;
+            }
+            let lines: Vec<&str> = parse.lines().collect();
+            assert_eq!(lines.len(), c.extensions.len(), "{name}");
+            for (e, line) in c.extensions.iter().zip(lines) {
+                let (sn, hex) = line.split_once(' ').expect("value");
+                let nid = e.nid();
+                if nid == ext::NID_SUBJECT_ALT_NAME {
+                    continue;
+                }
+                let got = match ext::print(nid, &e.value) {
+                    ext::Printed::Text(t) => t,
+                    ext::Printed::Failed(_) => e.value.clone(),
+                    // Errors raised: left to libcrypto.
+                    ext::Printed::Unprintable => continue,
+                    ext::Printed::NotPorted => panic!("{name}: {sn} not ported"),
+                };
+                assert_eq!(got, unhex(hex), "{name}: {sn}");
+            }
         }
     }
 

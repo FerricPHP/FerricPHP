@@ -99,6 +99,21 @@ pub fn obj2txt(der: &[u8], no_name: bool, size: usize) -> String {
     s
 }
 
+/// `ossl_c2i_ASN1_OBJECT`'s encoding checks: contents that end inside a
+/// sub-identifier, or a sub-identifier padded with a leading 0x80, do
+/// not decode.
+pub fn object_ok(c: &[u8]) -> bool {
+    if c.last().is_none_or(|&b| b & 0x80 != 0) {
+        return false;
+    }
+    if obj2nid(c) != 0 {
+        return true;
+    }
+    !c.iter()
+        .enumerate()
+        .any(|(i, &b)| b == 0x80 && (i == 0 || c[i - 1] & 0x80 == 0))
+}
+
 /// `i2t_ASN1_OBJECT(buf, size, obj)`.
 pub fn i2t(der: &[u8], size: usize) -> String {
     obj2txt(der, false, size)
@@ -112,6 +127,39 @@ pub struct Int {
 }
 
 impl Int {
+    /// `c2i_ASN1_INTEGER` of DER contents: `None` where `c2i_ibuf` fails
+    /// (no contents, or an illegal padding octet).
+    pub fn decode(c: &[u8]) -> Option<Int> {
+        let (&first, rest) = c.split_first()?;
+        if let Some(&second) = rest.first() {
+            let neg = first & 0x80 != 0;
+            let pad = first == 0 || (first == 0xff && rest.iter().any(|&b| b != 0));
+            if pad && neg == (second & 0x80 != 0) {
+                return None;
+            }
+        }
+        Some(Int::from_content(c))
+    }
+
+    /// `ASN1_INTEGER_get_int64`: `None` where it raises an error (a value
+    /// past the range of an `int64_t`).
+    pub fn int64(&self) -> Option<i64> {
+        if self.mag.len() > 8 {
+            return None;
+        }
+        let v = self
+            .mag
+            .iter()
+            .fold(0u64, |acc, &b| (acc << 8) | u64::from(b));
+        if !self.neg {
+            return i64::try_from(v).ok();
+        }
+        match i64::try_from(v) {
+            Ok(v) => Some(-v),
+            Err(_) => (v == 1 << 63).then_some(i64::MIN),
+        }
+    }
+
     /// `c2i_ASN1_INTEGER` of DER contents (two's complement).
     pub fn from_content(c: &[u8]) -> Int {
         let neg = c.first().is_some_and(|&b| b & 0x80 != 0);

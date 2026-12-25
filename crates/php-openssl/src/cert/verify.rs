@@ -301,7 +301,7 @@ fn pss_params(params: Option<&[u8]>) -> Option<PssParams> {
     let trailer = field(3).ok()?;
     let int_of = |der: &[u8]| -> Option<i64> {
         let t = Reader::new(der).expect(0x02).ok()?;
-        Some(Int::from_content(t.value).get())
+        Some(Int::decode(t.value)?.get())
     };
     // ossl_x509_algor_mgf1_decode: an MGF1 algorithm whose parameters are
     // an AlgorithmIdentifier.

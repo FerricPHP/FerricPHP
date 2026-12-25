@@ -352,19 +352,6 @@ fn collect(d: &[u8], mut inf: bool, depth: u32, buf: &mut Vec<u8>) -> Option<usi
     Some(p)
 }
 
-/// `ossl_c2i_ASN1_OBJECT`'s encoding checks.
-fn object_ok(c: &[u8]) -> bool {
-    if c.last().is_none_or(|&b| b & 0x80 != 0) {
-        return false;
-    }
-    if super::obj2nid(c) != 0 {
-        return true;
-    }
-    !c.iter()
-        .enumerate()
-        .any(|(i, &b)| b == 0x80 && (i == 0 || c[i - 1] & 0x80 == 0))
-}
-
 /// `c2i_ibuf`'s checks of an INTEGER's contents.
 fn integer_ok(c: &[u8]) -> bool {
     let Some(&first) = c.first() else {
@@ -395,7 +382,7 @@ fn c2i(utype: u32, mut c: Vec<u8>) -> Option<Vec<u8>> {
         None
     };
     match utype {
-        ut::OBJECT if !object_ok(&c) => fail(reason::INVALID_OBJECT_ENCODING),
+        ut::OBJECT if !super::object_ok(&c) => fail(reason::INVALID_OBJECT_ENCODING),
         ut::NULL if !c.is_empty() => fail(reason::NULL_IS_WRONG_LENGTH),
         ut::BOOLEAN if c.len() != 1 => fail(reason::BOOLEAN_IS_WRONG_LENGTH),
         ut::BIT_STRING => {

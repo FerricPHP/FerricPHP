@@ -232,16 +232,24 @@ impl OpenSsl {
                 crit.push(PhpValue::str(&name));
             }
             let text = if nid == cert::ext::NID_SUBJECT_ALT_NAME {
-                let Some(t) = cert::ext::php_subject_alt_name(&e.value) else {
-                    self.store_errors();
-                    return None;
-                };
-                t
+                if let Some(t) = cert::ext::php_subject_alt_name(&e.value) {
+                    t
+                } else {
+                    // libcrypto's decode, which queues C's errors.
+                    let ExtText::Text(t) = cx.extension_text(i) else {
+                        self.store_errors();
+                        return None;
+                    };
+                    t
+                }
             } else {
                 match cert::ext::print(nid, &e.value) {
                     cert::ext::Printed::Text(t) => t,
-                    cert::ext::Printed::Unprintable => e.value.clone(),
-                    cert::ext::Printed::NotPorted => match cx.extension_text(i) {
+                    // Nothing raised: the value as it is.
+                    cert::ext::Printed::Failed(_) => e.value.clone(),
+                    // A value that does not decode, or a printer that fails:
+                    // libcrypto's own print, which queues C's errors.
+                    _ => match cx.extension_text(i) {
                         ExtText::Text(t) => t,
                         ExtText::Unprintable => e.value.clone(),
                         ExtText::Failed => {

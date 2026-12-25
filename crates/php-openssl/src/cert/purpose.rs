@@ -217,12 +217,12 @@ fn compute(x: &Cert) -> Flags {
     if ext_d2i(x, ext::NID_SUBJECT_ALT_NAME, ext::general_names).is_err() {
         f.ex |= EXFLAG_INVALID;
     }
-    // name constraints (666) and the RFC 3779 blocks (290, 291) are only
-    // checked for being single.
-    for nid in [666, 290, 291] {
-        if x.ext_by_nid(nid).is_err() {
-            f.ex |= EXFLAG_INVALID;
-        }
+    // Name constraints and the RFC 3779 blocks: decoded, and kept by C.
+    if ext_d2i(x, 666, ext::name_constraints_decode).is_err()
+        || ext_d2i(x, 290, ext::ip_addr_blocks).is_err()
+        || ext_d2i(x, 291, ext::as_identifiers).is_err()
+    {
+        f.ex |= EXFLAG_INVALID;
     }
     // setup_crldp: each point needs a name or a CRL issuer.
     match ext_d2i(x, ext::NID_CRL_DISTRIBUTION_POINTS, ext::crl_dist_points) {

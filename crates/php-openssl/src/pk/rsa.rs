@@ -148,7 +148,7 @@ pub fn pss_params_decode(der: &[u8]) -> Option<PssParams30> {
     let trailer = field(3)?;
     let int_of = |der: &[u8]| -> Option<i32> {
         let t = Reader::new(der).expect(0x02).ok()?;
-        i32::try_from(crate::cert::Int::from_content(t.value).get()).ok()
+        i32::try_from(crate::cert::Int::decode(t.value)?.get()).ok()
     };
     let md_nid = match hash {
         Some(h) => digest_nid_of(h)?,
