@@ -4291,6 +4291,17 @@ thread_local! {
     static LINK_IMPURE: Cell<bool> = const { Cell::new(false) };
     /// The current request's number ([`end_request`]).
     static EPOCH: Cell<u64> = const { Cell::new(1) };
+    /// Whether a declaration table with classes was dropped since the last
+    /// sweep of [`LINKED`] ([`decls_dropped`]).
+    static DECLS_DROPPED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A script's declaration table with classes in it is being dropped (a
+/// script compiled again, the opcache reset, an `eval()`): the kept links
+/// of its classes are to go ([`end_request`]).
+pub(crate) fn decls_dropped() {
+    // (Perhaps at thread exit.)
+    let _ = DECLS_DROPPED.try_with(|d| d.set(true));
 }
 
 /// The current request's number: what a cache of class lookups
@@ -4401,13 +4412,26 @@ fn take_order_placeholder(key: usize) -> bool {
     })
 }
 
+/// Requests between two sweeps of the kept links that nothing asked for.
+const SWEEP_EVERY: u64 = 256;
+
 /// Ends the request for the kept links ([`Vm::request_reset`]): every
 /// kept class may be handed out again, and the links of declarations no
 /// script holds any more (a script compiled again, the opcache reset) are
-/// dropped.
+/// dropped. That asks each link's class and declaration, three cold cache
+/// lines a class, so it is done only after a script's declarations went
+/// ([`decls_dropped`]), and once in a while for a declaration something
+/// else held longer than its script.
 pub(crate) fn end_request() {
     ORDER_PLACEHOLDERS.with(|p| p.borrow_mut().clear());
-    EPOCH.with(|e| e.set(e.get() + 1));
+    let epoch = EPOCH.with(|e| {
+        e.set(e.get() + 1);
+        e.get()
+    });
+    let asked = DECLS_DROPPED.with(|d| d.replace(false));
+    if !asked && !epoch.is_multiple_of(SWEEP_EVERY) {
+        return;
+    }
     LINKED.with(|l| {
         l.borrow_mut().retain(|_, e| {
             let own = usize::from(e.cls.decl.as_ref().is_some_and(|d| Rc::ptr_eq(d, &e.decl)));

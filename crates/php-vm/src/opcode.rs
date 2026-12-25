@@ -458,6 +458,14 @@ pub struct DeclTable {
     pub anon_class_starts: RefCell<Vec<(u32, u32)>>,
 }
 
+impl Drop for DeclTable {
+    fn drop(&mut self) {
+        if !self.classes.get_mut().is_empty() {
+            crate::classlink::decls_dropped();
+        }
+    }
+}
+
 impl DeclTable {
     /// The attributes of the `const` statement whose first attribute is
     /// number `offset` among the attributes of the file's constants, counted
