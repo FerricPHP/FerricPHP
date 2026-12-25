@@ -156,7 +156,9 @@ fn matches_php() {
     o.t("hex2bin", || util::hex2bin(b"00:01:fe:ff", Some(b":")));
     o.t("hex2bin_bad", || util::hex2bin(b"0g", None));
     o.t("hex2bin_odd", || util::hex2bin(b"abc", None));
-    o.t("hex2bin_ignore_nul", || util::hex2bin(b"ab cd", Some(b" \0x")));
+    o.t("hex2bin_ignore_nul", || {
+        util::hex2bin(b"ab cd", Some(b" \0x"))
+    });
     for v in [1, 3, 5, 7] {
         let long = [&b"\xfb\xff\xfe"[..], msg].concat();
         o.t(&format!("bin2base64_{v}"), || util::bin2base64(&long, v));

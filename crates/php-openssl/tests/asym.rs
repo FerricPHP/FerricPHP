@@ -304,7 +304,10 @@ fn provider_rules_match_php() {
             ["error:1C8000AE:Provider routines::digest not allowed"]
         );
     }
-    assert_eq!(o.sign(b"hello", &rsa, md(b"whirlpool"), 0, -2).unwrap(), None);
+    assert_eq!(
+        o.sign(b"hello", &rsa, md(b"whirlpool"), 0, -2).unwrap(),
+        None
+    );
     assert_eq!(
         errors(&mut o),
         [
@@ -315,9 +318,17 @@ fn provider_rules_match_php() {
     );
     // An out-of-range r: ECDSA raises "bad signature", DSA nothing.
     let bad = b"\x30\x06\x02\x01\x00\x02\x01\x01";
-    assert_eq!(o.verify(b"hello", bad, &dsa_pub, md(b"sha1"), 0, -2).unwrap(), Some(0));
+    assert_eq!(
+        o.verify(b"hello", bad, &dsa_pub, md(b"sha1"), 0, -2)
+            .unwrap(),
+        Some(0)
+    );
     assert_eq!(errors(&mut o), Vec::<String>::new());
-    assert_eq!(o.verify(b"hello", bad, &ec_pub, md(b"sha1"), 0, -2).unwrap(), Some(0));
+    assert_eq!(
+        o.verify(b"hello", bad, &ec_pub, md(b"sha1"), 0, -2)
+            .unwrap(),
+        Some(0)
+    );
     assert_eq!(
         errors(&mut o),
         ["error:0800009C:elliptic curve routines::bad signature"]
