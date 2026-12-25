@@ -1,7 +1,11 @@
 // Derived from Oniguruma 6.9.9 src/utf8.c, src/utf16_be.c, src/utf16_le.c,
 // src/utf32_be.c and src/utf32_le.c, with onigenc_length_check_is_valid_mbc_string
-// of src/regenc.c and onigenc_utf16_32_get_ctype_code_range of src/unicode.c.
+// of src/regenc.c, and the ctype functions of src/unicode.c
+// (onigenc_unicode_is_code_ctype, onigenc_unicode_ctype_code_range,
+// onigenc_utf16_32_get_ctype_code_range, onigenc_unicode_property_name_to_ctype)
+// over the data of src/unicode_property_data.c.
 //   Copyright (c) 2002-2020  K.Kosako (utf16_le.c: 2002-2023)
+//   Copyright (c) 2016-2023  K.Kosako (unicode_property_data.c)
 //   All rights reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: BSD-2-Clause
@@ -11,10 +15,15 @@
 //!
 //! The byte-level code each file has (lengths, conversion to and from code
 //! points, validity, newlines, a character's first byte, the ASCII case
-//! folds) is here; the Unicode data behind them stays the library's: case
-//! folding beyond ASCII, the case-fold enumerations, property names, ctypes
-//! and ctype ranges call `unicode.c`'s exported `onigenc_unicode_*`, as the
-//! C files do, given these encodings in place of the C ones.  UTF-16's
+//! folds) is here, and so are `unicode.c`'s ctypes, ctype ranges and
+//! property names, over its data (`onig_unicode_data.rs`, dumped by
+//! `gen/gen_onig_unicode.c`, and `onig_unicode_names.rs`, extracted from the
+//! source by `gen/gen_onig_unicode_names.py`).  Case folding beyond ASCII
+//! and the case-fold enumerations stay the library's: they call
+//! `unicode.c`'s exported `onigenc_unicode_*`, as the C files do, given
+//! these encodings in place of the C ones.  User-defined properties
+//! (`onig_unicode_define_user_property`) are left out: PHP defines none, so
+//! the C table they would be looked up in is always empty.  UTF-16's
 //! `init`, which registers the built-in callouts under UTF-16 names, is
 //! left out for the reason US-ASCII's is (see [`super`]).
 //!
@@ -26,8 +35,17 @@ use std::ffi::{c_int, c_uint, c_void};
 use super::mb::tables::{ENC_LEN_UTF16, ENC_LEN_UTF8};
 use super::{
     is_allowed_reverse_match, tables::TABLES, ApplyAllCaseFoldFunc, CaseFoldCodeItem, EncodingType,
-    INVALID_CODE_POINT_VALUE,
+    INVALID_CHAR_PROPERTY_NAME, INVALID_CODE_POINT_VALUE,
 };
+
+#[rustfmt::skip]
+#[allow(clippy::unreadable_literal)]
+#[path = "onig_unicode_data.rs"]
+mod data;
+
+#[rustfmt::skip]
+#[path = "onig_unicode_names.rs"]
+mod names;
 
 // SAFETY: the declarations match `regenc.h` of Oniguruma 6.9.x
 // (`OnigEncoding` is `OnigEncodingType*`, mirrored by `EncodingType`), and
@@ -52,6 +70,11 @@ unsafe extern "C" {
         end: *const u8,
         items: *mut CaseFoldCodeItem,
     ) -> c_int;
+}
+
+// The C ctype functions, the tests' oracle.
+#[cfg(test)]
+unsafe extern "C" {
     fn onigenc_unicode_property_name_to_ctype(
         enc: *mut EncodingType,
         p: *mut u8,
@@ -59,6 +82,78 @@ unsafe extern "C" {
     ) -> c_int;
     fn onigenc_unicode_is_code_ctype(code: u32, ctype: c_uint) -> c_int;
     fn onigenc_unicode_ctype_code_range(ctype: c_uint, ranges: *mut *const u32) -> c_int;
+}
+
+/// `ONIGERR_TYPE_BUG`.
+const TYPE_BUG: c_int = -6;
+/// `ONIGENC_MAX_STD_CTYPE`.
+const MAX_STD_CTYPE: c_uint = 14;
+/// `PROPERTY_NAME_MAX_SIZE`.
+const PROPERTY_NAME_MAX_SIZE: usize = 61;
+
+/// `onigenc_unicode_is_code_ctype`: U+0000 to U+00FF by table for the
+/// standard ctypes, the rest by the ctype's ranges.
+unsafe extern "C" fn unicode_is_code_ctype(code: u32, ctype: c_uint) -> c_int {
+    if ctype <= MAX_STD_CTYPE && code < 256 {
+        let c = usize::try_from(code).unwrap_or_default();
+        return c_int::from(data::LATIN1_CTYPE[c] & (1 << ctype) != 0);
+    }
+    match data::CODE_RANGES.get(ctype as usize) {
+        Some(ranges) => c_int::from(super::mb::is_in_code_range(ranges, code)),
+        None => TYPE_BUG,
+    }
+}
+
+/// `onigenc_unicode_ctype_code_range`.
+///
+/// # Safety
+/// `ranges` must be writable.
+unsafe fn unicode_ctype_code_range(ctype: c_uint, ranges: *mut *const u32) -> c_int {
+    match data::CODE_RANGES.get(ctype as usize) {
+        Some(list) => {
+            // SAFETY: the caller's guarantee; the lists are static.
+            unsafe { ranges.write(list.as_ptr()) };
+            0
+        }
+        None => TYPE_BUG,
+    }
+}
+
+/// `onigenc_unicode_property_name_to_ctype`: the name's characters, which
+/// must be ASCII, without spaces, `-` and `_`, looked up case-insensitively.
+unsafe extern "C" fn unicode_property_name_to_ctype(
+    enc: *mut EncodingType,
+    name: *mut u8,
+    end: *mut u8,
+) -> c_int {
+    let mut buf = [0u8; PROPERTY_NAME_MAX_SIZE];
+    let mut len = 0;
+    let mut p = name.cast_const();
+    // SAFETY: the engine passes its encoding and the name `name..end` in
+    // the pattern; the encoding reads whole characters of it.
+    unsafe {
+        let enc = &*enc;
+        while p.addr() < end.addr() {
+            let code = (enc.mbc_to_code)(p, end);
+            if code >= 0x80 {
+                return INVALID_CHAR_PROPERTY_NAME;
+            }
+            if code != u32::from(b' ') && code != u32::from(b'-') && code != u32::from(b'_') {
+                buf[len] = lo(code).to_ascii_lowercase();
+                len += 1;
+                if len >= PROPERTY_NAME_MAX_SIZE {
+                    return INVALID_CHAR_PROPERTY_NAME;
+                }
+            }
+            p = p.wrapping_add(usize::try_from((enc.mbc_enc_len)(p)).unwrap_or(1));
+        }
+    }
+    let key = &buf[..len];
+    names::PROPERTY_NAMES
+        .binary_search_by(|(n, _)| (*n).cmp(key))
+        .map_or(INVALID_CHAR_PROPERTY_NAME, |i| {
+            c_int::from(names::PROPERTY_NAMES[i].1)
+        })
 }
 
 /// `ONIGERR_TOO_BIG_WIDE_CHAR_VALUE`.
@@ -107,8 +202,8 @@ pub(in crate::onig) static UTF8: EncodingType = EncodingType {
     mbc_case_fold: utf8_mbc_case_fold,
     apply_all_case_fold: onigenc_unicode_apply_all_case_fold,
     get_case_fold_codes_by_str: get_case_fold_codes_by_str::<{ usize::MAX }>,
-    property_name_to_ctype: onigenc_unicode_property_name_to_ctype,
-    is_code_ctype: onigenc_unicode_is_code_ctype,
+    property_name_to_ctype: unicode_property_name_to_ctype,
+    is_code_ctype: unicode_is_code_ctype,
     get_ctype_code_range: utf8_get_ctype_code_range,
     left_adjust_char_head: utf8_left_adjust_char_head,
     is_allowed_reverse_match,
@@ -134,8 +229,8 @@ const fn utf16_32_common<const E: usize>() -> EncodingType {
         mbc_case_fold: utf16_32_mbc_case_fold::<E>,
         apply_all_case_fold: onigenc_unicode_apply_all_case_fold,
         get_case_fold_codes_by_str: get_case_fold_codes_by_str::<E>,
-        property_name_to_ctype: onigenc_unicode_property_name_to_ctype,
-        is_code_ctype: onigenc_unicode_is_code_ctype,
+        property_name_to_ctype: unicode_property_name_to_ctype,
+        is_code_ctype: unicode_is_code_ctype,
         get_ctype_code_range: utf16_32_get_ctype_code_range,
         left_adjust_char_head: utf16_left_adjust_char_head::<E>,
         is_allowed_reverse_match: always_false_is_allowed_reverse_match,
@@ -330,7 +425,7 @@ unsafe extern "C" fn utf8_get_ctype_code_range(
     // SAFETY: the engine passes places for both outputs.
     unsafe {
         sb_out.write(0x80);
-        onigenc_unicode_ctype_code_range(ctype, ranges)
+        unicode_ctype_code_range(ctype, ranges)
     }
 }
 
@@ -343,7 +438,7 @@ unsafe extern "C" fn utf16_32_get_ctype_code_range(
     // SAFETY: as above.
     unsafe {
         sb_out.write(0);
-        onigenc_unicode_ctype_code_range(ctype, ranges)
+        unicode_ctype_code_range(ctype, ranges)
     }
 }
 
@@ -650,6 +745,98 @@ mod tests {
         ]
     }
 
+    /// A count-then-pairs range list.
+    ///
+    /// # Safety
+    /// `p` must point at one.
+    unsafe fn range_list<'a>(p: *const u32) -> &'a [u32] {
+        // SAFETY: the caller's guarantee.
+        unsafe { std::slice::from_raw_parts(p, 1 + 2 * (*p as usize)) }
+    }
+
+    /// Every ctype's ranges, and every ctype of codes around each range's
+    /// ends (and a sample of the rest), against `unicode.c`.
+    #[test]
+    fn unicode_ctypes_are_oniguruma_s() {
+        for ctype in 0..700 {
+            let (mut r, mut c): (*const u32, *const u32) = (std::ptr::null(), std::ptr::null());
+            // SAFETY: places for the outputs.
+            let (a, b) = unsafe {
+                (
+                    unicode_ctype_code_range(ctype, &raw mut r),
+                    onigenc_unicode_ctype_code_range(ctype, &raw mut c),
+                )
+            };
+            assert_eq!((a, r.is_null()), (b, c.is_null()), "{ctype}");
+            let mut codes: Vec<u32> = (0..0x300).chain((0..0x11_0000).step_by(997)).collect();
+            if !r.is_null() {
+                // SAFETY: count-then-pairs lists.
+                let (rl, cl) = unsafe { (range_list(r), range_list(c)) };
+                assert_eq!(rl, cl, "{ctype}");
+                for &end in &rl[1..] {
+                    codes.extend([end.wrapping_sub(1), end, end + 1]);
+                }
+            }
+            for code in codes {
+                // SAFETY: plain values.
+                unsafe {
+                    assert_eq!(
+                        unicode_is_code_ctype(code, ctype),
+                        onigenc_unicode_is_code_ctype(code, ctype),
+                        "{ctype} {code:x}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every property name, in upper case, with separators, cut short and
+    /// extended, in each encoding, against `unicode.c`.
+    #[test]
+    fn unicode_property_names_are_oniguruma_s() {
+        let mut variants: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            b"x".to_vec(),
+            b"\xc3\xa9".to_vec(),
+            vec![b'a'; 60],
+            vec![b'a'; 61],
+            b"In Basic Latin".to_vec(),
+            b"Script_Extensions=Latin".to_vec(),
+        ];
+        for (name, _) in &names::PROPERTY_NAMES {
+            variants.push(name.to_vec());
+            variants.push(name.to_ascii_uppercase());
+            let mut spaced = Vec::new();
+            for (i, &b) in name.iter().enumerate() {
+                spaced.push(b);
+                spaced.push(b" -_"[i % 3]);
+            }
+            variants.push(spaced);
+            variants.push(name[..name.len() - 1].to_vec());
+            let mut longer = name.to_vec();
+            longer.push(b'x');
+            variants.push(longer);
+        }
+        for (m, r, _) in pairs() {
+            let enc = std::ptr::from_ref(r).cast_mut();
+            for v in &variants {
+                let mut s = Vec::new();
+                for &b in v {
+                    s.extend(encode(r, u32::from(b)));
+                }
+                let range = s.as_mut_ptr_range();
+                // SAFETY: the name in the encoding, and the encoding.
+                let (a, b) = unsafe {
+                    (
+                        unicode_property_name_to_ctype(enc, range.start, range.end),
+                        onigenc_unicode_property_name_to_ctype(enc, range.start, range.end),
+                    )
+                };
+                assert_eq!(a, b, "{m} {v:?}");
+            }
+        }
+    }
+
     /// Each encoding's form of `code` (UTF-8 for UTF-8, ...).
     fn encode(e: &EncodingType, code: u32) -> Vec<u8> {
         let mut b = [0u8; 8];
@@ -716,7 +903,12 @@ mod tests {
                         (c.get_ctype_code_range)(ctype, &raw mut cs, &raw mut cr),
                     )
                 };
-                assert_eq!((a, rs, rr), (b, cs, cr), "{m} {ctype}");
+                assert_eq!((a, rs, rr.is_null()), (b, cs, cr.is_null()), "{m} {ctype}");
+                if !rr.is_null() {
+                    // SAFETY: count-then-pairs lists.
+                    let (rl, cl) = unsafe { (range_list(rr), range_list(cr)) };
+                    assert_eq!(rl, cl, "{m} {ctype}");
+                }
             }
         }
     }

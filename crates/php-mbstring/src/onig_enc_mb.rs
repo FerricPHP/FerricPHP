@@ -388,7 +388,7 @@ fn properties<const E: usize>() -> &'static [&'static [u32]; 2] {
 }
 
 /// `onig_is_in_code_range` over a count-then-pairs list.
-fn is_in_code_range(ranges: &[u32], code: u32) -> bool {
+pub(super) fn is_in_code_range(ranges: &[u32], code: u32) -> bool {
     let n = ranges[0] as usize;
     let data = &ranges[1..];
     let (mut low, mut high) = (0, n);
