@@ -57,6 +57,7 @@ pub mod cgi;
 pub mod collect;
 pub mod config;
 pub mod http;
+pub mod idle;
 pub mod inotify;
 pub mod listener;
 pub mod php;

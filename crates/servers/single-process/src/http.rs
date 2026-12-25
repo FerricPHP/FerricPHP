@@ -518,11 +518,25 @@ async fn serve_io<I>(
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let svc_state = state.clone();
+    // HTTP/2 only: an HTTP/1 connection waiting for its next request is
+    // closed by the header timeout.
+    let idle_limit = Duration::from_secs(state.cfg.tuning.h2_idle_secs);
+    let activity = (proto == Proto::Http2 && !idle_limit.is_zero())
+        .then(|| Arc::new(crate::idle::Activity::default()));
+    let svc_activity = activity.clone();
     let svc = hyper::service::service_fn(move |mut req: http::Request<Incoming>| {
         if secure {
             req.extensions_mut().insert(tls::Secure);
         }
-        handle(svc_state.clone(), registry.clone(), conn_vars.clone(), req)
+        let stream = svc_activity.as_ref().map(crate::idle::Activity::enter);
+        let answer = handle(svc_state.clone(), registry.clone(), conn_vars.clone(), req);
+        async move {
+            let response = answer.await?;
+            Ok::<_, Infallible>(match stream {
+                Some(s) => response.map(|b| BoxBody::new(crate::idle::Tracked::new(b, s))),
+                None => response,
+            })
+        }
     });
     match proto {
         Proto::Http1 => {
@@ -543,9 +557,16 @@ async fn serve_io<I>(
             let builder = state.cfg.tuning.http2_builder();
             let conn = builder.serve_connection(TokioIo::new(io), svc);
             tokio::pin!(conn);
+            let idle = async {
+                match &activity {
+                    Some(a) => a.idle_for(idle_limit).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 biased;
                 _ = stop.changed() => conn.as_mut().graceful_shutdown(),
+                () = idle => conn.as_mut().graceful_shutdown(),
                 _ = conn.as_mut() => return,
             }
             let _ = conn.await;

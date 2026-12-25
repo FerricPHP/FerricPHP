@@ -9,7 +9,8 @@ use hyper_util::server::conn::auto::Builder;
 use std::time::Duration;
 
 /// What `--help` says about these options.
-pub const USAGE: &str = "      --h2-stream-window BYTES  HTTP/2 initial window of a stream (hyper's default;
+pub const USAGE: &str =
+    "      --h2-stream-window BYTES  HTTP/2 initial window of a stream (hyper's default;
                             a larger one speeds large uploads on a slow path)
       --h2-conn-window BYTES    HTTP/2 initial window of a connection
       --h2-adaptive-window  size HTTP/2 windows from measured bandwidth (BDP);
@@ -21,6 +22,8 @@ pub const USAGE: &str = "      --h2-stream-window BYTES  HTTP/2 initial window o
       --h2-max-header-list BYTES  largest HTTP/2 header list accepted
       --h2-ping SEC         seconds between HTTP/2 keep-alive pings (default 30;
                             0 turns them off)
+      --h2-idle-timeout SEC seconds an HTTP/2 connection may have no stream open
+                            before it is closed (default 75; 0: never)
       --h1-max-buf BYTES    HTTP/1 read buffer limit (at least 8192; also bounds
                             the request head)
       --h1-max-headers N    most headers in an HTTP/1 request (hyper's default 100)
@@ -47,6 +50,9 @@ pub struct Tuning {
     pub h2_max_header_list: Option<u32>,
     /// `--h2-ping`: seconds between keep-alive pings; 0 for none.
     pub h2_ping_secs: u64,
+    /// `--h2-idle-timeout`: seconds a connection may have no stream open
+    /// ([`crate::idle`]); 0 for no limit.
+    pub h2_idle_secs: u64,
     /// `--h1-max-buf`.
     pub h1_max_buf: Option<usize>,
     /// `--h1-max-headers`.
@@ -66,6 +72,7 @@ impl Default for Tuning {
             h2_max_send_buf: None,
             h2_max_header_list: None,
             h2_ping_secs: 30,
+            h2_idle_secs: 75,
             h1_max_buf: None,
             h1_max_headers: None,
             h1_pipeline_flush: false,
@@ -143,6 +150,12 @@ impl Tuning {
             "--h2-ping" => {
                 let v = value()?;
                 self.h2_ping_secs = v
+                    .parse()
+                    .map_err(|_| format!("{name} needs a number of seconds, got {v}"))?;
+            }
+            "--h2-idle-timeout" => {
+                let v = value()?;
+                self.h2_idle_secs = v
                     .parse()
                     .map_err(|_| format!("{name} needs a number of seconds, got {v}"))?;
             }
