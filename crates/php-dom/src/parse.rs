@@ -126,34 +126,38 @@ fn domain_label(domain: i32) -> &'static str {
 
 /// `xmlParserPrintFileContextInternal`: the source line and a caret line.
 fn file_context(input: *mut ffi::xmlParserInput) -> Vec<Vec<u8>> {
-    // SAFETY: input is NULL or a live parser input whose cur/base point
-    // into its NUL-terminated buffer.
+    // SAFETY: input is NULL or a live parser input whose base..end range is
+    // readable. The text ends at `end` as well as at a NUL: libxml2
+    // 2.9.14's buffers have a NUL there, the zero-copy inputs of the Rust
+    // libxml2 do not.
     unsafe {
         if input.is_null() || (*input).cur.is_null() {
             return Vec::new();
         }
         let base = (*input).base;
+        let end = (*input).end;
+        let at = |p: *const u8| if !end.is_null() && p >= end { 0 } else { *p };
         let mut cur = (*input).cur;
-        while cur > base && (*cur == b'\n' || *cur == b'\r') {
+        while cur > base && (at(cur) == b'\n' || at(cur) == b'\r') {
             cur = cur.sub(1);
         }
         let mut n = 0;
         loop {
-            let cont = n < 80 && cur > base && *cur != b'\n' && *cur != b'\r';
+            let cont = n < 80 && cur > base && at(cur) != b'\n' && at(cur) != b'\r';
             n += 1;
             if !cont {
                 break;
             }
             cur = cur.sub(1);
         }
-        if *cur == b'\n' || *cur == b'\r' {
+        if at(cur) == b'\n' || at(cur) == b'\r' {
             cur = cur.add(1);
         }
         let col = usize::try_from((*input).cur.offset_from(cur)).unwrap_or(0);
         let mut content = Vec::new();
         let mut p = cur;
-        while *p != 0 && *p != b'\n' && *p != b'\r' && content.len() < 80 {
-            content.push(*p);
+        while at(p) != 0 && at(p) != b'\n' && at(p) != b'\r' && content.len() < 80 {
+            content.push(at(p));
             p = p.add(1);
         }
         let mut caret = Vec::new();

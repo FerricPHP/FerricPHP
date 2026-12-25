@@ -156,10 +156,13 @@ fn domain_label(domain: i32) -> &'static [u8] {
 }
 
 /// `xmlParserPrintFileContextInternal`: the source line and a caret line.
+/// The text ends at `input->end` as well as at a NUL: libxml2 2.9.14's
+/// buffers have a NUL there, the zero-copy inputs of the Rust libxml2 do
+/// not.
 ///
 /// # Safety
-/// `input` must be NULL or a live parser input whose `base..cur` range is
-/// readable and NUL-terminated after `cur`.
+/// `input` must be NULL or a live parser input whose `base..end` range is
+/// readable (or, with a NULL `end`, NUL-terminated after `cur`).
 unsafe fn file_context(input: *const ffi::xmlParserInput, out: &mut Vec<Vec<u8>>) {
     const SIZE: usize = 81;
     // SAFETY: guaranteed by the caller.
@@ -168,22 +171,24 @@ unsafe fn file_context(input: *const ffi::xmlParserInput, out: &mut Vec<Vec<u8>>
             return;
         }
         let base = (*input).base;
+        let end = (*input).end;
+        let at = |p: *const u8| if !end.is_null() && p >= end { 0 } else { *p };
         let mut cur = (*input).cur;
-        while cur > base && (*cur == b'\n' || *cur == b'\r') {
+        while cur > base && (at(cur) == b'\n' || at(cur) == b'\r') {
             cur = cur.sub(1);
         }
         let mut n = 0;
-        while n < SIZE - 1 && cur > base && *cur != b'\n' && *cur != b'\r' {
+        while n < SIZE - 1 && cur > base && at(cur) != b'\n' && at(cur) != b'\r' {
             n += 1;
             cur = cur.sub(1);
         }
-        if *cur == b'\n' || *cur == b'\r' {
+        if at(cur) == b'\n' || at(cur) == b'\r' {
             cur = cur.add(1);
         }
         let col = usize::try_from((*input).cur.offset_from(cur)).unwrap_or(0);
         let mut content = Vec::new();
-        while *cur != 0 && *cur != b'\n' && *cur != b'\r' && content.len() < SIZE - 1 {
-            content.push(*cur);
+        while at(cur) != 0 && at(cur) != b'\n' && at(cur) != b'\r' && content.len() < SIZE - 1 {
+            content.push(at(cur));
             cur = cur.add(1);
         }
         let mut line = content.clone();
