@@ -21,7 +21,9 @@
 //!   `onig_match_with_param` with a match-stack and retry limit
 //!   (`mbstring.regex_stack_limit` / `mbstring.regex_retry_limit`);
 //! * [`Regex::names`] — `onig_foreach_name` (Oniguruma's own name order);
-//! * the syntax tables `onig_new` reads are Rust statics (`onig_syntax.rs`);
+//! * the syntax tables `onig_new` reads are Rust statics (`onig_syntax.rs`),
+//!   and so are the single-byte encodings, KOI8-R and ISO-8859-x
+//!   (`onig_enc.rs`);
 //! * [`Regex::options`], [`Regex::noname_group_capture_is_active`].
 //!
 //! The development headers are not needed: the few declarations used are
@@ -231,9 +233,23 @@ pub fn version() -> String {
     unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
 }
 
-/// The `OnigEncoding` of an [`crate::mbregex::ENC_NAME_MAP`] index.
+#[path = "onig_enc.rs"]
+mod enc;
+
+/// The `OnigEncoding` of an [`crate::mbregex::ENC_NAME_MAP`] index: the
+/// Rust statics of `onig_enc.rs` for the single-byte encodings, the
+/// library's own for the others.
 fn encoding(mbctype: usize) -> *mut ffi::OnigEncodingType {
-    let enc: *const ffi::OnigEncodingType = match mbctype {
+    match enc::ENCODINGS.get(mbctype.wrapping_sub(enc::FIRST)) {
+        Some(e) => ptr::from_ref(e).cast::<ffi::OnigEncodingType>().cast_mut(),
+        None => c_encoding(mbctype).cast_mut(),
+    }
+}
+
+/// The library's `OnigEncoding` of an [`crate::mbregex::ENC_NAME_MAP`]
+/// index (for the single-byte ones, the tests' oracle).
+fn c_encoding(mbctype: usize) -> *const ffi::OnigEncodingType {
+    match mbctype {
         0 => &raw const ffi::OnigEncodingEUC_JP,
         1 => &raw const ffi::OnigEncodingUTF8,
         2 => &raw const ffi::OnigEncodingUTF16_BE,
@@ -263,8 +279,7 @@ fn encoding(mbctype: usize) -> *mut ffi::OnigEncodingType {
         26 => &raw const ffi::OnigEncodingISO_8859_16,
         // 27: "ASCII".
         _ => &raw const ffi::OnigEncodingASCII,
-    };
-    enc.cast_mut()
+    }
 }
 
 /// `OnigSyntaxType`: the operators a syntax has, its behaviour flags, the
