@@ -24,6 +24,13 @@ impl Write for Sink {
 #[test]
 fn bug81243_exact_reference_output_with_live_allocations() {
     let _memlimit_guard = crate::lock();
+    // First thing on the thread, before the VM exists: the thread's
+    // allocations and `memory_get_usage()` are its own pool allocator's.
+    // On the process-shared `GLOBAL` one, an allocation of any other
+    // thread (a test that does not take the lock, or the test harness
+    // reporting a finished test) between the script's two readings made
+    // them differ now and then.
+    let _attached = php_memlimit::attach_thread().expect("a free memlimit slot");
     // ext/pcre/tests/bug81243.phpt, including both unmodified comparisons.
     let source = br"<?php
 $test_string = str_repeat('Eins zwei drei', 2000);
