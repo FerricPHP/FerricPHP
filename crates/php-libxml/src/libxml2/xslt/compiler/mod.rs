@@ -1412,6 +1412,7 @@ pub(crate) unsafe fn compile_variable(
     }
     // Content (inline value template).
     (*var).tree = (*inst).children;
+    crate::libxml2::xslt::variables::note_global_elem(var, inst);
 
     // Add to the stylesheet's variable list (upstream: `variables` is the
     // xsltStackElem list head).

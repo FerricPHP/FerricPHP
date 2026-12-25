@@ -288,7 +288,10 @@ pub(crate) unsafe fn xsltEvalSortKey(
         (*internal).document = (*(*ctxt).document).doc;
     }
     let select = (*sort).select;
-    let xpath_obj = xmlXPathEvalExpression(select, xpath_ctxt);
+    // xsltComputeSortResult: the xsl:sort element's comp->nsList.
+    let xpath_obj = crate::libxml2::xslt::transform::with_in_scope_ns(ctxt, (*sort).inst, || {
+        xmlXPathEvalExpression(select, xpath_ctxt)
+    });
     (*xpath_ctxt).node = saved_node;
     (*xpath_ctxt).doc = saved_doc;
     if !internal.is_null() {

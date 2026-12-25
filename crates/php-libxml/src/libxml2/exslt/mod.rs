@@ -143,6 +143,27 @@ pub const EXSLT_NS_DYNAMIC: &str = "http://exslt.org/dynamic";
 pub const EXSLT_NS_FUNCTIONS: &str = "http://exslt.org/functions";
 /// Dates-and-times module namespace (`date:date`, `date:format-date`, ...).
 pub const EXSLT_NS_DATES: &str = "http://exslt.org/dates-and-times";
+/// Saxon extensions namespace (libexslt saxon.c `SAXON_NAMESPACE`).
+pub const EXSLT_NS_SAXON: &str = "http://icl.com/saxon";
+
+/// The namespace of the module a registry key's prefix stands for. The
+/// registry keys functions by these conventional prefixes, while libexslt
+/// registers each function under its module's namespace
+/// (xsltRegisterExtModuleFunction), so a stylesheet reaches it through any
+/// prefix bound to that namespace and through no other.
+pub fn module_uri(prefix: &str) -> Option<&'static str> {
+    Some(match prefix {
+        "exsl" => EXSLT_NS_COMMON,
+        "math" => EXSLT_NS_MATH,
+        "set" => EXSLT_NS_SETS,
+        "str" => EXSLT_NS_STRINGS,
+        "dyn" => EXSLT_NS_DYNAMIC,
+        "func" => EXSLT_NS_FUNCTIONS,
+        "date" => EXSLT_NS_DATES,
+        "saxon" => EXSLT_NS_SAXON,
+        _ => return None,
+    })
+}
 
 /// The XPath function signature used throughout the EXSLT modules.
 pub type ExsltFunction = fn(&mut XPathContext, &[XPathValue]) -> Result<XPathValue, String>;

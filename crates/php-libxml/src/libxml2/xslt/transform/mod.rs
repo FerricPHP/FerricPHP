@@ -1210,16 +1210,73 @@ pub(crate) unsafe fn eval_xpath(
         (*internal).context_size = (*xpath_ctxt).contextSize;
         (*internal).context_position = (*xpath_ctxt).proximityPosition;
         (*internal).proximity_position = (*xpath_ctxt).proximityPosition;
-        // UPSTREAM-PARITY (transform.c xsltEvalXPathString): the in-scope
-        // namespace declarations of the current instruction are registered
-        // on the XPath context, so prefixed extension-function names resolve
-        // and unknown ones report "Unregistered function" instead of
-        // "Undefined namespace prefix".
-        if !(*ctxt).inst.is_null() {
-            register_in_scope_ns(internal, (*ctxt).inst);
-        }
     }
-    xmlXPathEvalExpression(expr, xpath_ctxt)
+    with_in_scope_ns(ctxt, (*ctxt).inst, || {
+        xmlXPathEvalExpression(expr, xpath_ctxt)
+    })
+}
+
+/// Run `eval` with the XPath context's namespaces as libxslt 1.1.39 sets
+/// them for an instruction: `xpathCtxt->namespaces` is the instruction's
+/// `comp->nsList` (xmlGetNsList: the declarations in scope at `node`, the
+/// innermost first), which xmlXPathNsLookup reads before the namespaces
+/// registered on the context. The map in force before the call comes back
+/// afterwards, so one instruction's declarations never reach another.
+///
+/// # SAFETY
+///
+/// - `ctxt` must be a valid transform context; `node` NULL or a valid node.
+pub(crate) unsafe fn with_in_scope_ns<R>(
+    ctxt: *mut _xsltTransformContext,
+    node: *mut _xmlNode,
+    eval: impl FnOnce() -> R,
+) -> R {
+    let xpath_ctxt = if ctxt.is_null() {
+        ptr::null_mut()
+    } else {
+        (*ctxt).xpathCtxt
+    };
+    let internal = if xpath_ctxt.is_null() {
+        ptr::null_mut()
+    } else {
+        (*xpath_ctxt).extra as *mut crate::libxml2::xml::xpath::context::XPathContext
+    };
+    if internal.is_null() || node.is_null() {
+        return eval();
+    }
+    let current = std::mem::take(&mut (*internal).namespaces);
+    // Outside any instruction the map holds only the registered namespaces;
+    // inside one (a key table built by key(), a variable computed on first
+    // use) the registered ones are those the outermost scope found, not the
+    // enclosing instruction's declarations.
+    let key = internal as usize;
+    let registered = NS_SCOPES.with(|s| {
+        s.borrow()
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == key)
+            .map(|(_, m)| m.clone())
+    });
+    let registered = registered.unwrap_or_else(|| current.clone());
+    register_in_scope_ns(internal, node);
+    for (prefix, uri) in &registered {
+        (*internal)
+            .namespaces
+            .entry(prefix.clone())
+            .or_insert_with(|| uri.clone());
+    }
+    NS_SCOPES.with(|s| s.borrow_mut().push((key, registered)));
+    let ret = eval();
+    NS_SCOPES.with(|s| s.borrow_mut().pop());
+    (*internal).namespaces = current;
+    ret
+}
+
+thread_local! {
+    /// The registered namespaces of each XPath context (by address) whose
+    /// evaluation is under way, innermost last; see with_in_scope_ns.
+    static NS_SCOPES: core::cell::RefCell<Vec<(usize, std::collections::HashMap<String, String>)>> =
+        const { core::cell::RefCell::new(Vec::new()) };
 }
 
 /// Register the in-scope namespace declarations of `node` (its own nsDef
@@ -1234,26 +1291,29 @@ pub(crate) unsafe fn register_in_scope_ns(
     node: *mut _xmlNode,
 ) {
     unsafe {
+        // libxml2 2.9.14 xmlGetNsList: the nsDef lists of `node`'s element
+        // ancestors, the innermost declaration of a prefix winning.
         let mut cur = node;
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         while !cur.is_null() {
-            let mut ns = (*cur).nsDef;
-            while !ns.is_null() {
-                let prefix = if (*ns).prefix.is_null() {
-                    String::new()
-                } else {
-                    let l = libc::strlen((*ns).prefix as *const libc::c_char);
-                    String::from_utf8_lossy(core::slice::from_raw_parts((*ns).prefix, l))
-                        .into_owned()
-                };
-                if !seen.contains(&prefix) && !(*ns).href.is_null() {
-                    let l = libc::strlen((*ns).href as *const libc::c_char);
-                    let href = String::from_utf8_lossy(core::slice::from_raw_parts((*ns).href, l))
-                        .into_owned();
-                    (*internal).register_namespace(&prefix, &href);
-                    seen.insert(prefix);
+            if (*cur).type_ == XML_ELEMENT_NODE as c_int {
+                let mut ns = (*cur).nsDef;
+                while !ns.is_null() {
+                    if !(*ns).href.is_null() {
+                        let prefix = if (*ns).prefix.is_null() {
+                            String::new()
+                        } else {
+                            let l = libc::strlen((*ns).prefix as *const libc::c_char);
+                            String::from_utf8_lossy(core::slice::from_raw_parts((*ns).prefix, l))
+                                .into_owned()
+                        };
+                        (*internal).namespaces.entry(prefix).or_insert_with(|| {
+                            let l = libc::strlen((*ns).href as *const libc::c_char);
+                            String::from_utf8_lossy(core::slice::from_raw_parts((*ns).href, l))
+                                .into_owned()
+                        });
+                    }
+                    ns = (*ns).next;
                 }
-                ns = (*ns).next;
             }
             cur = (*cur).parent;
         }
@@ -3792,8 +3852,17 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
     // Upstream requires an explicit exsltRegisterAll() before EXSLT
     // functions become available; xsltproc calls it at startup. We mirror
     // that: copy the process-wide EXSLT registry into this context.
+    // libexslt registers each module function under its namespace, so the
+    // context gets them as `{uri}local`, the key a prefixed call resolves to
+    // through the instruction's in-scope declarations.
     for (name, f) in crate::libxml2::exslt::iter_functions() {
-        internal.register_function(&name, f);
+        match name
+            .split_once(':')
+            .and_then(|(prefix, local)| Some((crate::libxml2::exslt::module_uri(prefix)?, local)))
+        {
+            Some((uri, local)) => internal.register_function(&format!("{{{uri}}}{local}"), f),
+            None => internal.register_function(&name, f),
+        }
     }
     // Register <func:function> definitions found in the stylesheet.
     crate::libxml2::exslt::functions::register_stylesheet_functions(
@@ -3816,26 +3885,14 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
         if tctxt.is_null() {
             return None;
         }
-        // Resolve the prefix from the stylesheet's in-scope namespaces.
-        let style = unsafe { (*tctxt).style.as_ref() }?;
-        let style_doc = style.doc;
-        let prefix_c = crate::libxml2::xml::string::bytes_to_xmlstr(prefix.as_bytes());
-        let root = unsafe { (*style_doc).children };
-        let ns = unsafe { crate::libxml2::xml::tree::search_ns(style_doc, root, prefix_c) };
-        if !prefix_c.is_null() {
-            crate::libxml2::abi::allocator::xmlFreeImpl(prefix_c as *mut c_void);
-        }
-        if ns.is_null() {
-            return None;
-        }
-        let href = unsafe { (*ns).href };
-        if href.is_null() {
-            return None;
-        }
-        let href_str = unsafe {
-            std::ffi::CStr::from_ptr(href as *const std::os::raw::c_char)
-                .to_string_lossy()
-                .into_owned()
+        // libxml2 2.9.14 xmlXPathCompOpEval (XPATH_OP_FUNCTION): the prefix
+        // resolves through xmlXPathNsLookup, that is the evaluating
+        // instruction's in-scope declarations (see with_in_scope_ns), then
+        // the context's registered namespaces.
+        let href_str = if prefix == "xml" {
+            "http://www.w3.org/XML/1998/namespace".to_string()
+        } else {
+            ctx.namespaces.get(prefix)?.clone()
         };
         let local_c = crate::libxml2::xml::string::bytes_to_xmlstr(local.as_bytes());
         let href_c = crate::libxml2::xml::string::bytes_to_xmlstr(href_str.as_bytes());
@@ -4740,6 +4797,109 @@ mod tests {
             // document it creates.
             let got = unsafe { transform_text(xsl.as_bytes(), b"<x><y/></x>") };
             assert_eq!(got, format!("{D}{want}\n"), "case {i}: {xsl}");
+        }
+    }
+
+    #[test]
+    /// A prefixed XPath name resolves through the evaluating element's
+    /// in-scope declarations, as libxslt 1.1.39's comp->nsList: the
+    /// instruction's for a select or test, the literal element's for an
+    /// attribute value template, the xsl:sort, xsl:key or global
+    /// xsl:variable element's for theirs, and nothing an earlier sibling or
+    /// a caller declared. EXSLT functions are found by namespace, through
+    /// any prefix. The expected outputs are php8.5's; a `None` is a
+    /// transformation that fails.
+    fn test_xslt_xpath_namespaces_are_the_elements_in_scope_ones() {
+        const H: &str =
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform""#;
+        const S: &str = r#"xmlns:s="http://exslt.org/strings""#;
+        let src = br#"<r><i n="3">ab</i><i n="5">ba</i><i n="1">ca</i></r>"#;
+        let cases: &[(String, Option<&str>)] = &[
+            (
+                format!(
+                    r#"{H} {S}><xsl:template match="/"><o><xsl:value-of select="s:padding(3, 'g')"/></o></xsl:template></xsl:stylesheet>"#
+                ),
+                Some(r#"<o xmlns:s="http://exslt.org/strings">ggg</o>"#),
+            ),
+            (
+                format!(
+                    r#"{H}><xsl:template match="/"><o><xsl:value-of select="str:padding(3, 'g')"/></o></xsl:template></xsl:stylesheet>"#
+                ),
+                None,
+            ),
+            (
+                format!(
+                    r#"{H} xmlns:str="urn:other"><xsl:template match="/"><o><xsl:value-of select="str:padding(3, 'g')"/></o></xsl:template></xsl:stylesheet>"#
+                ),
+                None,
+            ),
+            (
+                format!(
+                    r#"{H}><xsl:template match="/"><o><xsl:value-of {S} select="s:padding(3, 'g')"/>-<xsl:value-of select="s:padding(3, 'g')"/></o></xsl:template></xsl:stylesheet>"#
+                ),
+                None,
+            ),
+            (
+                format!(
+                    r#"{H}><xsl:key {S} name="k" match="i" use="s:padding(1, .)"/><xsl:variable {S} name="g" select="s:padding(3, 'g')"/><xsl:template match="/"><o><xsl:value-of select="$g"/>:<xsl:value-of select="count(key('k', 'b'))"/>:<xsl:for-each select="r/i"><xsl:sort {S} select="s:padding(1, substring(., 2))"/><xsl:value-of select="."/></xsl:for-each></o></xsl:template></xsl:stylesheet>"#
+                ),
+                Some("<o>ggg:1:bacaab</o>"),
+            ),
+            (
+                format!(
+                    r#"{H}><xsl:template match="/"><o {S} a="{{s:padding(2, 'a')}}"/></xsl:template></xsl:stylesheet>"#
+                ),
+                Some(r#"<o xmlns:s="http://exslt.org/strings" a="aa"/>"#),
+            ),
+            (
+                format!(
+                    r#"{H} xmlns:m="http://exslt.org/math" xmlns:e="http://exslt.org/common"><xsl:template match="/"><o><xsl:value-of select="m:max(r/i/@n)"/>,<xsl:value-of select="e:object-type(1)"/></o></xsl:template></xsl:stylesheet>"#
+                ),
+                Some(
+                    r#"<o xmlns:m="http://exslt.org/math" xmlns:e="http://exslt.org/common">5,number</o>"#,
+                ),
+            ),
+        ];
+        crate::libxml2::exslt::register_all();
+        for (i, (xsl, want)) in cases.iter().enumerate() {
+            // SAFETY: both buffers outlive the calls; every document made
+            // here is freed once, after its last use.
+            let got = unsafe {
+                let style = crate::libxml2::xslt::stylesheet::xsltParseStylesheetMemory(
+                    xsl.as_ptr() as *const c_char,
+                    xsl.len() as c_int,
+                    ptr::null(),
+                );
+                assert!(!style.is_null(), "case {i}: stylesheet parse failed");
+                let doc = crate::libxml2::abi::exports_xml2::xmlReadMemory(
+                    src.as_ptr() as *const c_char,
+                    src.len() as c_int,
+                    ptr::null(),
+                    ptr::null(),
+                    0,
+                );
+                assert!(!doc.is_null());
+                let result = xsltApplyStylesheet(style, doc, ptr::null_mut());
+                let out = if result.is_null() {
+                    None
+                } else {
+                    let mut txt: *mut xmlChar = ptr::null_mut();
+                    let mut len: c_int = 0;
+                    crate::libxml2::xslt::serialization::xsltSaveResultToString(
+                        &mut txt, &mut len, result, style,
+                    );
+                    let s = String::from_utf8_lossy(core::slice::from_raw_parts(txt, len as usize))
+                        .into_owned();
+                    libc::free(txt as *mut libc::c_void);
+                    crate::libxml2::xml::tree::free_doc(result);
+                    Some(s)
+                };
+                crate::libxml2::xml::tree::free_doc(doc);
+                crate::libxml2::xslt::stylesheet::xsltFreeStylesheet(style);
+                out
+            };
+            let want = want.map(|w| format!("<?xml version=\"1.0\"?>\n{w}\n"));
+            assert_eq!(got, want, "case {i}: {xsl}");
         }
     }
 

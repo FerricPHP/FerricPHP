@@ -1074,14 +1074,16 @@ pub unsafe extern "C" fn xsltInitCtxtKey(
         crate::libxml2::xslt::patterns::xsltFreePattern(pat);
         return -1;
     }
-    crate::libxml2::xslt::keys::build_key_table(
-        ctxt,
-        doc,
-        doc as *mut _xmlNode,
-        pat,
-        (*keyDef).r#use,
-        table,
-    );
+    crate::libxml2::xslt::transform::with_in_scope_ns(ctxt, (*keyDef).inst, || {
+        crate::libxml2::xslt::keys::build_key_table(
+            ctxt,
+            doc,
+            doc as *mut _xmlNode,
+            pat,
+            (*keyDef).r#use,
+            table,
+        );
+    });
     crate::libxml2::xslt::patterns::xsltFreePattern(pat);
     // Prepend the table to the document's key-table list.
     (*table).next = (*idoc).keys as *mut _xsltKeyTable;
@@ -1119,14 +1121,16 @@ pub unsafe extern "C" fn xsltInitAllDocKeys(ctxt: *mut _xsltTransformContext) ->
                     if pat.is_null() {
                         crate::libxml2::xslt::keys::xsltFreeKeyTable(table);
                     } else {
-                        crate::libxml2::xslt::keys::build_key_table(
-                            ctxt,
-                            (*cur).doc,
-                            (*cur).doc as *mut _xmlNode,
-                            pat,
-                            (*k).r#use,
-                            table,
-                        );
+                        crate::libxml2::xslt::transform::with_in_scope_ns(ctxt, (*k).inst, || {
+                            crate::libxml2::xslt::keys::build_key_table(
+                                ctxt,
+                                (*cur).doc,
+                                (*cur).doc as *mut _xmlNode,
+                                pat,
+                                (*k).r#use,
+                                table,
+                            );
+                        });
                         crate::libxml2::xslt::patterns::xsltFreePattern(pat);
                         (*table).next = (*cur).keys as *mut _xsltKeyTable;
                         (*cur).keys = table as *mut c_void;

@@ -330,7 +330,11 @@ pub unsafe fn xsltInitKeys(ctxt: *mut _xsltTransformContext, style: *mut _xsltSt
         (*table).keys = data as *mut c_void;
 
         // Walk the document tree and build the index.
-        build_key_table(ctxt, doc, root, pat, use_expr, table);
+        // xsltInitCtxtKey: the use expression sees the xsl:key element's
+        // in-scope namespaces (keyd->nsList).
+        crate::libxml2::xslt::transform::with_in_scope_ns(ctxt, (*def).inst, || {
+            build_key_table(ctxt, doc, root, pat, use_expr, table);
+        });
 
         xsltFreePattern(pat);
 

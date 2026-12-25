@@ -2673,11 +2673,19 @@ unsafe fn mirror_context_for_eval(
                         let href_str = CStr::from_ptr(h as *const c_char)
                             .to_string_lossy()
                             .into_owned();
-                        (*internal).namespaces.insert(prefix_str, href_str);
+                        (*internal).namespaces.entry(prefix_str).or_insert(href_str);
                     }
                 }
                 i += 1;
             }
+        }
+        // xmlXPathNsLookup reads nsList first, then the namespaces
+        // registered on the context.
+        for (prefix, uri) in &saved {
+            (*internal)
+                .namespaces
+                .entry(prefix.clone())
+                .or_insert_with(|| uri.clone());
         }
     }
     saved

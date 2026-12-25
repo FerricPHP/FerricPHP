@@ -54,6 +54,30 @@ pub const XSLT_VAR_PARAM: c_int = 1 << 1;
 /// The variable is created internally by the engine (not user-visible).
 pub const XSLT_VAR_INTERNAL: c_int = 1 << 2;
 
+thread_local! {
+    /// The `xsl:variable` or `xsl:param` element of each stylesheet-level
+    /// variable, keyed by the variable's address. libxslt evaluates a
+    /// global with its element's in-scope namespaces (`comp->nsList`);
+    /// here `comp` is the debug dump's type marker, so the element is kept
+    /// aside. Globals have a NULL `comp`, and only they are in this table.
+    static GLOBAL_ELEMS: core::cell::RefCell<std::collections::HashMap<usize, usize>> =
+        core::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Record the element a stylesheet-level variable was compiled from.
+pub(crate) fn note_global_elem(var: *mut _xsltStackElem, inst: *mut _xmlNode) {
+    GLOBAL_ELEMS.with(|m| m.borrow_mut().insert(var as usize, inst as usize));
+}
+
+/// The element a stylesheet-level variable was compiled from, or NULL.
+fn global_elem(var: *mut _xsltStackElem) -> *mut _xmlNode {
+    GLOBAL_ELEMS.with(|m| {
+        m.borrow()
+            .get(&(var as usize))
+            .map_or(ptr::null_mut(), |inst| *inst as *mut _xmlNode)
+    })
+}
+
 /// Push a variable onto the variable stack.
 ///
 /// # SAFETY
@@ -244,7 +268,11 @@ pub unsafe fn xsltFreeStackElem(var: *mut _xsltStackElem) {
     }
     let v = &mut *var;
     // UPSTREAM-PARITY: comp is xsltStylePreComp (opaque); the candidate does
-    // not allocate it, so nothing to free here.
+    // not allocate it, so nothing to free here. A stylesheet-level variable
+    // (NULL comp) leaves the table of elements.
+    if v.comp.is_null() {
+        GLOBAL_ELEMS.with(|m| m.borrow_mut().remove(&(var as usize)));
+    }
     if !v.value.is_null() {
         xmlXPathFreeObject(v.value);
         v.value = ptr::null_mut();
@@ -631,8 +659,14 @@ pub(crate) unsafe fn register_global_value(
             (*internal).context_node = (*(*ctxt).document).doc as *mut _xmlNode;
             (*internal).document = (*(*ctxt).document).doc;
         }
-        let obj =
-            crate::libxml2::abi::exports_xml2::xmlXPathEvalExpression((*var).select, xpath_ctxt);
+        let elem = if (*var).flags & XSLT_VAR_INTERNAL == 0 {
+            global_elem(var)
+        } else {
+            ptr::null_mut()
+        };
+        let obj = crate::libxml2::xslt::transform::with_in_scope_ns(ctxt, elem, || {
+            crate::libxml2::abi::exports_xml2::xmlXPathEvalExpression((*var).select, xpath_ctxt)
+        });
         (*xpath_ctxt).node = saved_node;
         let result = if !obj.is_null() {
             let v = crate::libxml2::abi::exports_xml2::object_to_xpathvalue_pub(obj);
