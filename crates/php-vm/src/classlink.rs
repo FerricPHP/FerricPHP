@@ -8,12 +8,14 @@ use crate::class::{
     cflags, name_map_with_capacity, Class, ClassConst, ClassDecl, ClassKind, ConstExpr,
     InternalKind, Magic, NameMap, PropInfo, StaticProp, TraitRule,
 };
+use crate::class_table::KEPT_NUMBERS;
 use crate::func::{flags, Func, Method, UserFunction};
 use crate::object;
 use crate::opcode::ClassSpec;
 use crate::vm::{Frame, FrameKind, Throw, Vm, VmResult};
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
+use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
 /// Builds magic-method shortcuts from a method table.
@@ -901,6 +903,9 @@ impl Vm {
         if let Some(c) = self.bound_decls.get(&key) {
             return Ok(c.clone());
         }
+        if let Some(c) = self.declare_kept(decl, false) {
+            return Ok(c);
+        }
         let lc = &decl.lc_name;
         if let Some(old) = self.classes.get(lc) {
             // `zend_class_redeclaration_error(E_COMPILE_ERROR, ...)`: names
@@ -934,6 +939,9 @@ impl Vm {
         self.bound_decls.insert(key, cls.clone());
         if !declared {
             self.register_class(cls.clone());
+        }
+        if let Some(e) = decl.kept.entry().filter(|e| Rc::ptr_eq(&e.cls, &cls)) {
+            self.classes.mark_kept(e.number);
         }
         self.observer_declared(lc, true);
         // `zend_emit_recorded_errors`: warnings raised while linking are
@@ -3933,7 +3941,8 @@ fn build_class(
     let _ = is_anon;
     let hooks = parent.as_ref().and_then(|p| p.hooks.clone());
     Class {
-        lc_name: name.to_ascii_lowercase(),
+        // (The declaration's string: the class order is compared with it.)
+        lc_name: decl.lc_name.clone(),
         name,
         flags: cflag,
         parent,
@@ -4068,25 +4077,187 @@ mod with_lc_tests {
 // is in use, its declaration is linked afresh.
 // ---------------------------------------------------------------------
 
+/// The most classes a [`LinkedEntry::usual`] link depends on.
+const USUAL_DEPS: usize = 16;
+
 /// A kept link.
+///
+/// A warm page declares hundreds of classes from links like this one, and
+/// each was checked name by name: a string, a place of the class table and
+/// a class to read for every class it was linked with, none of them in the
+/// CPU's cache. What the usual link needs comes first here, in two cache
+/// lines ([`Vm::declare_kept`]); the rest is for the others.
+#[repr(C, align(64))]
 struct LinkedEntry {
-    /// The declaration (held, so its address keys only it).
-    decl: Rc<ClassDecl>,
     cls: Rc<Class>,
+    /// The class's `lc_name`, its hash and its `name`'s.
+    lc: ZStr,
+    lc_hash: u64,
+    name_hash: u64,
+    /// The request the class was last handed out in.
+    epoch: Cell<u64>,
+    /// The class's number ([`ClassTable::mark_kept`]).
+    ///
+    /// [`ClassTable::mark_kept`]: crate::class_table::ClassTable::mark_kept
+    number: u32,
+    /// Whether the link holds, and the dependency fetch before it has
+    /// nothing to do or to report, when the classes of `deps` are all
+    /// declared ([`usual_deps`]).
+    usual: Cell<bool>,
+    /// Whether the class can be bound early whenever they are.
+    early: Cell<Early>,
+    dep_count: Cell<u8>,
+    /// The numbers of the kept classes the link was made with, and early
+    /// binding asked for.
+    deps: [Cell<u32>; USUAL_DEPS],
+    /// The declaration (held: it points here, see [`KeptSlot`]).
+    decl: Rc<ClassDecl>,
     log: LinkLog,
     /// What linking left in the class's own mutable state.
     fresh: FreshState,
-    /// The request the class was last handed out in.
-    epoch: u64,
 }
+
+/// What [`Vm::can_early_bind`] said of a kept link's declaration.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Early {
+    /// Not asked yet with its lookups recorded.
+    Unknown,
+    /// Yes, going by the classes of [`LinkedEntry::deps`] only.
+    Yes,
+    /// Asked each time.
+    Ask,
+}
+
+impl LinkedEntry {
+    /// Keeps the link of `decl` for the next requests, in the place of an
+    /// earlier one. `usual` are its dependencies when it is a usual one.
+    fn keep(
+        decl: &Rc<ClassDecl>,
+        cls: &Rc<Class>,
+        log: LinkLog,
+        fresh: FreshState,
+        usual: Option<&[u32]>,
+    ) {
+        let number = NEXT_NUMBER.with(|n| {
+            let number = n.get();
+            if number < KEPT_NUMBERS {
+                n.set(number + 1);
+            }
+            number
+        });
+        let entry = Rc::new(LinkedEntry {
+            cls: cls.clone(),
+            lc: cls.lc_name.clone(),
+            lc_hash: cls.lc_name.hash_value(),
+            name_hash: cls.name.hash_value(),
+            epoch: Cell::new(EPOCH.with(Cell::get)),
+            number,
+            usual: Cell::new(false),
+            early: Cell::new(Early::Unknown),
+            dep_count: Cell::new(0),
+            deps: std::array::from_fn(|_| Cell::new(0)),
+            decl: decl.clone(),
+            log,
+            fresh,
+        });
+        entry.usual.set(
+            number < KEPT_NUMBERS
+                && usual.is_some_and(|deps| deps.iter().all(|&d| entry.add_dep(d))),
+        );
+        decl.kept.0.set(Some(NonNull::from(&*entry)));
+        // (Released once the table is no longer borrowed.)
+        let old = LINKED.with(|l| l.borrow_mut().insert(Rc::as_ptr(decl) as usize, entry));
+        drop(old);
+    }
+
+    /// The numbers of the classes the link depends on.
+    #[inline]
+    fn deps(&self) -> impl Iterator<Item = u32> + '_ {
+        self.deps
+            .iter()
+            .take(usize::from(self.dep_count.get()))
+            .map(Cell::get)
+    }
+
+    /// Adds a class the link depends on; `false` when there is no room.
+    fn add_dep(&self, number: u32) -> bool {
+        if self.deps().any(|d| d == number) {
+            return true;
+        }
+        let n = self.dep_count.get();
+        let Some(place) = self.deps.get(usize::from(n)) else {
+            return false;
+        };
+        place.set(number);
+        self.dep_count.set(n + 1);
+        true
+    }
+
+    /// Whether a script still holds the declaration. The link itself does
+    /// twice, by its class too ([`Vm::link_class_cached`] keeps no link of
+    /// another declaration).
+    fn is_of_a_script(&self) -> bool {
+        Rc::strong_count(&self.decl) > 2
+    }
+}
+
+impl Drop for LinkedEntry {
+    fn drop(&mut self) {
+        // (An entry another one replaced is not pointed at any more.)
+        let slot = &self.decl.kept.0;
+        if slot.get() == Some(NonNull::from(&*self)) {
+            slot.set(None);
+        }
+    }
+}
+
+/// A declaration's kept link, which the thread's table [`LINKED`] owns.
+#[derive(Default)]
+pub(crate) struct KeptSlot(Cell<Option<NonNull<LinkedEntry>>>);
+
+impl KeptSlot {
+    /// The kept link, unless its class was emptied ([`forget_links`]).
+    #[inline]
+    fn entry(&self) -> Option<&LinkedEntry> {
+        // SAFETY: the entry is live: the table that owns it is the thread's,
+        // as the declaration is (an `Rc`'s), and leaks it or clears this
+        // slot before it frees it (`Drop for LinkedEntry`). It frees one
+        // when the declaration is linked anew and when a request or a VM
+        // ends; nobody holds the reference across these.
+        let e = unsafe { self.0.get()?.as_ref() };
+        (e.epoch.get() >= FIRST_EPOCH.with(Cell::get)).then_some(e)
+    }
+}
+
+impl Clone for KeptSlot {
+    /// A copied declaration is another one, with no kept link.
+    fn clone(&self) -> Self {
+        KeptSlot::default()
+    }
+}
+
+impl std::fmt::Debug for KeptSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "KeptSlot({})", self.0.get().is_some())
+    }
+}
+
+/// Notes that a declaration table with classes went: some kept link may be
+/// of a declaration no script holds any more ([`end_request`]).
+pub(crate) fn note_decls_gone() {
+    let _ = DECLS_GONE.try_with(|g| g.set(true));
+}
+
+/// The names looked up (lower case), each with the class it found, if any.
+/// (Weak: a class that is gone keeps its address, so no other class is
+/// taken for it.)
+type Lookups = Vec<(ZStr, Option<Weak<Class>>)>;
 
 /// The classes a link consulted.
 #[derive(Default)]
 struct LinkLog {
-    /// Every name looked up (lower case) with the class it found, if any.
-    /// (Weak: a class that is gone keeps its address, so no other class is
-    /// taken for it.)
-    lookups: Vec<(ZStr, Option<Weak<Class>>)>,
+    /// Every name looked up.
+    lookups: Lookups,
     /// The classes a variance check relied on (`track_class_dependency`),
     /// in that order: the name asked for, which a loader is given, and the
     /// class's own in lower case.
@@ -4096,7 +4267,105 @@ struct LinkLog {
     deps_looked_up: bool,
 }
 
-/// What [`LINKED`] has for a declaration.
+/// How a lookup is known to find the same class again.
+enum Dep {
+    /// An internal class by its own name: it is there in every request.
+    Always,
+    /// A kept class by its own name: when the class of this number is in
+    /// the table.
+    Kept(u32),
+}
+
+/// What the lookup of `lc`, which found `found`, depends on; `None` when
+/// the name has to be looked up again to tell (nothing was found, the name
+/// is an alias's, the class is not a kept one).
+fn usual_dep(lc: &ZStr, found: Option<&Weak<Class>>) -> Option<Dep> {
+    let c = found?.upgrade()?;
+    if c.lc_name != *lc {
+        return None;
+    }
+    if c.flags & cflags::INTERNAL != 0 {
+        return Some(Dep::Always);
+    }
+    let e = c.decl.as_ref()?.kept.entry()?;
+    (Rc::ptr_eq(&e.cls, &c) && e.number < KEPT_NUMBERS).then_some(Dep::Kept(e.number))
+}
+
+/// The classes the link `cls` of `decl` depends on, when with them declared
+/// again the declaration is only handing the class out: every lookup is a
+/// [`usual_dep`], the names the dependency fetch asks for among them; no
+/// trait is deprecated, which that fetch reports, and no interface has a
+/// hook to run ([`Vm::reuse_linked_class`]). `log` is all the link looked
+/// up.
+fn usual_deps(decl: &ClassDecl, cls: &Class, log: &LinkLog) -> Option<Vec<u32>> {
+    if !log.deps_looked_up
+        || interface_hooks(cls)
+        || cls.traits.iter().any(|t| {
+            t.attributes
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case(b"Deprecated"))
+        })
+    {
+        return None;
+    }
+    let fetched = decl
+        .parent
+        .iter()
+        .chain(&decl.traits)
+        .chain(&decl.interfaces)
+        .all(|n| {
+            let n = n.as_bytes();
+            let n = n.strip_prefix(b"\\").unwrap_or(n);
+            log.lookups
+                .iter()
+                .any(|(lc, found)| found.is_some() && lc.as_bytes().eq_ignore_ascii_case(n))
+        });
+    if !fetched {
+        return None;
+    }
+    let mut deps = Vec::new();
+    for (lc, found) in &log.lookups {
+        if let Dep::Kept(number) = usual_dep(lc, found.as_ref())? {
+            deps.push(number);
+        }
+    }
+    Some(deps)
+}
+
+/// Whether an interface of `cls` has an `interface_gets_implemented` hook
+/// to run when the class is declared.
+fn interface_hooks(cls: &Class) -> bool {
+    !cls.is_interface()
+        && cls.interfaces.iter().any(|i| {
+            i.hooks
+                .as_ref()
+                .is_some_and(|h| h.interface_gets_implemented.is_some())
+        })
+}
+
+/// Leave to bind a declaration early ([`Vm::early_bind_asked`]), with the
+/// lookups the answer went by when they are to be kept.
+pub(crate) struct EarlyAsked(Option<Lookups>);
+
+impl EarlyAsked {
+    /// Keeps the answer with the link of `decl`, which was then bound: the
+    /// same classes give the same answer, which goes by nothing else.
+    pub(crate) fn keep(self, decl: &ClassDecl) {
+        let (Some(lookups), Some(e)) = (self.0, decl.kept.entry()) else {
+            return;
+        };
+        let known = lookups
+            .iter()
+            .all(|(lc, found)| match usual_dep(lc, found.as_ref()) {
+                Some(Dep::Always) => true,
+                Some(Dep::Kept(number)) => e.add_dep(number),
+                None => false,
+            });
+        e.early.set(if known { Early::Yes } else { Early::Ask });
+    }
+}
+
+/// What a declaration's [`KeptSlot`] has for it.
 enum KeptLink {
     Hit(Rc<Class>),
     /// A kept link that needs these classes loaded first.
@@ -4290,9 +4559,18 @@ impl FreshState {
 }
 
 thread_local! {
-    /// Kept links by declaration address.
-    static LINKED: RefCell<rustc_hash::FxHashMap<usize, LinkedEntry>> =
+    /// Kept links by declaration address. (Asked through the declaration:
+    /// [`KeptSlot`].)
+    static LINKED: RefCell<rustc_hash::FxHashMap<usize, Rc<LinkedEntry>>> =
         RefCell::new(rustc_hash::FxHashMap::default());
+    /// The number of the next kept class.
+    static NEXT_NUMBER: Cell<u32> = const { Cell::new(0) };
+    /// Whether a declaration table went since the kept links were last
+    /// gone through ([`note_decls_gone`]).
+    static DECLS_GONE: Cell<bool> = const { Cell::new(false) };
+    /// The links handed out last before this request are not to be used
+    /// ([`forget_links`]).
+    static FIRST_EPOCH: Cell<u64> = const { Cell::new(0) };
     /// The lookups of the link being recorded, when one is.
     static LOOKUP_LOG: RefCell<Option<LinkLog>> = const { RefCell::new(None) };
     /// Whether [`LOOKUP_LOG`] records (read on every class lookup).
@@ -4362,13 +4640,10 @@ pub(crate) fn track_class_dependency(linking: &Rc<Class>, found: Option<&Rc<Clas
 fn track_class_dependency_slow(linking: &Rc<Class>, found: Option<&Rc<Class>>, name: &ZStr) {
     let decl = match found {
         Some(c) if Rc::ptr_eq(c, linking) || c.flags & cflags::INTERNAL != 0 => return,
-        Some(c) => c.decl.as_ref().filter(|d| {
-            LINKED.with(|l| {
-                l.borrow()
-                    .get(&(Rc::as_ptr(d) as usize))
-                    .is_some_and(|e| Rc::ptr_eq(&e.cls, c))
-            })
-        }),
+        Some(c) => c
+            .decl
+            .as_ref()
+            .filter(|d| d.kept.entry().is_some_and(|e| Rc::ptr_eq(&e.cls, c))),
         None => None,
     };
     let Some(decl) = decl else {
@@ -4414,16 +4689,14 @@ fn take_order_placeholder(key: usize) -> bool {
 /// Ends the request for the kept links ([`Vm::request_reset`]): every
 /// kept class may be handed out again, and the links of declarations no
 /// script holds any more (a script compiled again, the opcache reset) are
-/// dropped.
+/// dropped. Those can only be there when a declaration table went: else
+/// the links, two objects each to look at, are left alone.
 pub(crate) fn end_request() {
     ORDER_PLACEHOLDERS.with(|p| p.borrow_mut().clear());
     EPOCH.with(|e| e.set(e.get() + 1));
-    LINKED.with(|l| {
-        l.borrow_mut().retain(|_, e| {
-            let own = usize::from(e.cls.decl.as_ref().is_some_and(|d| Rc::ptr_eq(d, &e.decl)));
-            Rc::strong_count(&e.decl) > 1 + own
-        });
-    });
+    if DECLS_GONE.with(|g| g.replace(false)) {
+        LINKED.with(|l| l.borrow_mut().retain(|_, e| e.is_of_a_script()));
+    }
 }
 
 /// Leaks this thread's kept links: [`Vm::discard`], for a process that
@@ -4435,6 +4708,12 @@ pub(crate) fn forget_links() {
             std::mem::forget(std::mem::take(&mut *l));
         }
     });
+    // Their declarations still point at them.
+    let next = EPOCH.with(|e| {
+        e.set(e.get() + 1);
+        e.get()
+    });
+    FIRST_EPOCH.with(|f| f.set(next));
 }
 
 /// The last field of a [`Vm`]: when the VM is dropped, the kept links of
@@ -4451,11 +4730,7 @@ impl Drop for LinkedGuard {
         // thread exit.
         let _ = LINKED.try_with(|l| {
             if let Ok(mut l) = l.try_borrow_mut() {
-                l.retain(|_, e| {
-                    let own =
-                        usize::from(e.cls.decl.as_ref().is_some_and(|d| Rc::ptr_eq(d, &e.decl)));
-                    Rc::strong_count(&e.decl) > 1 + own
-                });
+                l.retain(|_, e| e.is_of_a_script());
             }
         });
     }
@@ -4507,12 +4782,7 @@ impl Vm {
         // hook there is nothing to run, and the guard's clones of the
         // declaration would write its count (copying its page into a
         // php-fpm worker that inherited the kept link).
-        let hooked = cls.interfaces.iter().any(|i| {
-            i.hooks
-                .as_ref()
-                .is_some_and(|h| h.interface_gets_implemented.is_some())
-        });
-        if !hooked || cls.is_interface() {
+        if !interface_hooks(&cls) {
             return Ok(Some((cls, Vec::new())));
         }
         // (What they report is recorded with the class, as linking
@@ -4538,43 +4808,103 @@ impl Vm {
     /// The kept link of `decl` as the class table stands: taken for this
     /// request when every class it looked up is there and the same.
     fn kept_link(&self, decl: &Rc<ClassDecl>) -> KeptLink {
-        let key = Rc::as_ptr(decl) as usize;
         let epoch = EPOCH.with(Cell::get);
-        LINKED.with(|l| {
-            let mut l = l.borrow_mut();
-            let Some(e) = l.get_mut(&key) else {
-                return KeptLink::Miss;
-            };
-            if e.epoch == epoch || !Rc::ptr_eq(&e.decl, decl) {
-                return KeptLink::Miss;
+        let Some(e) = decl.kept.entry().filter(|e| e.epoch.get() != epoch) else {
+            return KeptLink::Miss;
+        };
+        if !(e.usual.get() && self.classes.all_kept_here(e.deps())) {
+            if let Some(other) = self.kept_link_by_name(e) {
+                return other;
             }
-            // (A class it only looked at may be missing now: like C, the
-            // link asks for those it relied on.)
-            let mut all_there = e.log.deps_looked_up;
-            for (lc, was) in &e.log.lookups {
-                match (self.classes.get(lc), was) {
-                    (Some(c), Some(w)) if std::ptr::eq(w.as_ptr(), Rc::as_ptr(c)) => {}
-                    (Some(_), _) => return KeptLink::Miss,
-                    (None, Some(_)) => all_there = false,
-                    (None, None) => {}
-                }
+        }
+        e.epoch.set(epoch);
+        e.fresh.restore(&e.cls);
+        KeptLink::Hit(e.cls.clone())
+    }
+
+    /// What there is to do before the kept link `e` holds, every name it
+    /// looked up asked for again; `None` when it holds.
+    fn kept_link_by_name(&self, e: &LinkedEntry) -> Option<KeptLink> {
+        // (A class it only looked at may be missing now: like C, the
+        // link asks for those it relied on.)
+        let mut all_there = e.log.deps_looked_up;
+        for (lc, was) in &e.log.lookups {
+            match (self.classes.get(lc), was) {
+                (Some(c), Some(w)) if std::ptr::eq(w.as_ptr(), Rc::as_ptr(c)) => {}
+                (Some(_), _) => return Some(KeptLink::Miss),
+                (None, Some(_)) => all_there = false,
+                (None, None) => {}
             }
-            if !all_there {
-                let needs: Vec<ZStr> = e
-                    .log
-                    .deps
-                    .iter()
-                    .filter(|(_, lc)| !self.classes.contains_key(lc))
-                    .map(|(n, _)| n.clone())
-                    .collect();
-                if !needs.is_empty() {
-                    return KeptLink::Needs(needs);
-                }
-            }
-            e.epoch = epoch;
-            e.fresh.restore(&e.cls);
-            KeptLink::Hit(e.cls.clone())
-        })
+        }
+        if all_there {
+            return None;
+        }
+        let needs: Vec<ZStr> = e
+            .log
+            .deps
+            .iter()
+            .filter(|(_, lc)| !self.classes.contains_key(lc))
+            .map(|(n, _)| n.clone())
+            .collect();
+        (!needs.is_empty()).then_some(KeptLink::Needs(needs))
+    }
+
+    /// Declares the class of `decl` from its kept link in one step, when
+    /// that is all there is to do: the classes the link depends on are
+    /// known to be declared ([`LinkedEntry::usual`]), the class was not
+    /// handed out in this request yet and its name is free. `None`, with
+    /// nothing changed, leaves it to [`Vm::declare_class`]'s every case.
+    /// For a binding before the file runs (`early`), only a class known to
+    /// allow it. The caller knows that `decl` is not bound yet.
+    pub(crate) fn declare_kept(&mut self, decl: &Rc<ClassDecl>, early: bool) -> Option<Rc<Class>> {
+        let e = decl.kept.entry()?;
+        let epoch = EPOCH.with(Cell::get);
+        if !e.usual.get()
+            || (early && e.early.get() != Early::Yes)
+            || e.epoch.get() == epoch
+            // (A lookup not made would be missing from the record; an
+            // observer is told of the class.)
+            || LOGGING.with(Cell::get)
+            || self.observer.enabled
+            || !self.classes.all_kept_here(e.deps())
+            || !self
+                .classes
+                .insert_kept(&e.lc, e.lc_hash, e.name_hash, &e.cls, e.number)
+        {
+            return None;
+        }
+        // As [`Vm::kept_link`] and [`Vm::register_class`].
+        e.epoch.set(epoch);
+        e.fresh.restore(&e.cls);
+        self.class_order.push(e.lc.clone());
+        crate::builtins::info::note_new_class(&e.lc);
+        let cls = e.cls.clone();
+        self.bound_decls
+            .insert(Rc::as_ptr(decl) as usize, cls.clone());
+        Some(cls)
+    }
+
+    /// Leave to bind `decl` early ([`Vm::can_early_bind`]). The first time
+    /// it is asked for a kept link, what it looks up is recorded, for
+    /// [`EarlyAsked::keep`].
+    pub(crate) fn early_bind_asked(&self, decl: &ClassDecl) -> Option<EarlyAsked> {
+        let record = !LOGGING.with(Cell::get)
+            && decl
+                .kept
+                .entry()
+                .is_some_and(|e| e.usual.get() && e.early.get() == Early::Unknown);
+        if !record {
+            return self.can_early_bind(decl).then_some(EarlyAsked(None));
+        }
+        LOOKUP_LOG.with(|l| *l.borrow_mut() = Some(LinkLog::default()));
+        LOGGING.with(|g| g.set(true));
+        let recording = RecordingGuard;
+        let can = self.can_early_bind(decl);
+        drop(recording);
+        let log = LOOKUP_LOG
+            .with(|l| l.borrow_mut().take())
+            .unwrap_or_default();
+        can.then_some(EarlyAsked(Some(log.lookups)))
     }
 
     /// [`Vm::link_class`], keeping the result for the next requests when
@@ -4613,22 +4943,21 @@ impl Vm {
             .deps
             .iter()
             .all(|(_, dep)| log.lookups.iter().any(|(lc, c)| lc == dep && c.is_some()));
-        // (An internal class is there in every request, the same one.)
-        log.lookups.retain(|(_, c)| {
+        let usual = if keep {
+            usual_deps(decl, &cls, &log)
+        } else {
+            None
+        };
+        // (An internal class is there in every request, the same one; an
+        // alias a request gave it is not.)
+        log.lookups.retain(|(lc, c)| {
             c.as_ref()
                 .and_then(Weak::upgrade)
-                .is_none_or(|c| c.flags & cflags::INTERNAL == 0)
+                .is_none_or(|c| c.flags & cflags::INTERNAL == 0 || c.lc_name != *lc)
         });
         if keep {
             if let Some(fresh) = FreshState::take(&cls) {
-                let entry = LinkedEntry {
-                    decl: decl.clone(),
-                    cls: cls.clone(),
-                    log,
-                    fresh,
-                    epoch: EPOCH.with(Cell::get),
-                };
-                LINKED.with(|l| l.borrow_mut().insert(Rc::as_ptr(decl) as usize, entry));
+                LinkedEntry::keep(decl, &cls, log, fresh, usual.as_deref());
             }
         }
         Ok((cls, recorded))

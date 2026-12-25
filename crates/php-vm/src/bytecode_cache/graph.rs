@@ -1056,6 +1056,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             filename: self.r.zstr()?,
             line_start: self.r.u32()?,
             line_end: self.r.u32()?,
+            kept: crate::classlink::KeptSlot::default(),
         });
         Ok(self.classes.fill(id, c))
     }

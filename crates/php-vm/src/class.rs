@@ -325,6 +325,9 @@ pub struct ClassDecl {
     pub line_start: u32,
     /// Last line.
     pub line_end: u32,
+    /// The class a request before linked from this declaration, kept for
+    /// the next ones.
+    pub(crate) kept: crate::classlink::KeptSlot,
 }
 
 impl ClassDecl {
@@ -1013,6 +1016,7 @@ mod tests {
             filename: ZStr::from("t.php"),
             line_start: 1,
             line_end: 1,
+            kept: crate::classlink::KeptSlot::default(),
         }
     }
 

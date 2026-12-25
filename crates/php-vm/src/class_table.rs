@@ -15,6 +15,12 @@ use std::rc::Rc;
 /// their class's place taken.
 const PLACES: usize = 2048;
 
+/// How many kept classes get a number ([`ClassTable::mark_kept`]) in a
+/// thread's life: numbers are not used again, so that one never stands for
+/// two classes. A server that links more (its files change all day) goes
+/// on without.
+pub(crate) const KEPT_NUMBERS: u32 = 1 << 16;
+
 /// `EG(class_table)`: read as the [`NameMap`] it is, changed only through
 /// its own methods, so that what is remembered of it stays true.
 ///
@@ -34,6 +40,11 @@ pub struct ClassTable {
     /// place at the end of every request.
     taken: Vec<Cell<usize>>,
     taken_len: Cell<usize>,
+    /// A bit for each kept class (`classlink`'s links that outlive a
+    /// request) by its number: set, the class is in the table under its own
+    /// name. Clear says nothing. What a kept link was made with is so
+    /// checked in a few words, without looking up a name or at a class.
+    kept_here: Vec<u64>,
 }
 
 impl std::fmt::Debug for ClassTable {
@@ -79,29 +90,83 @@ impl ClassTable {
     #[inline]
     pub(crate) fn remember(&self, name: &ZStr, class: &Rc<Class>) {
         if class.name == *name {
-            // (Never out of range once the places are there.)
-            #[allow(clippy::cast_possible_truncation)]
-            let at = name.hash_value() as usize % PLACES;
-            let Some(p) = self.known.get(at) else {
-                return;
-            };
-            if p.get().is_null() {
-                // A place taken is listed for `forget`: there is room for
-                // every place, and one that could not be listed stays empty.
-                let n = self.taken_len.get();
-                let Some(t) = self.taken.get(n) else {
-                    return;
-                };
-                t.set(at);
-                self.taken_len.set(n + 1);
-            }
-            // SAFETY: an `Rc` is one pointer, copied without its count.
-            p.set(unsafe { std::mem::transmute_copy::<Rc<Class>, *const Class>(class) });
+            self.remember_at(name.hash_value(), class);
         }
     }
 
-    /// Empties the places that hold a class.
+    /// [`ClassTable::remember`] of a class whose name has the hash `hash`.
+    #[inline]
+    fn remember_at(&self, hash: u64, class: &Rc<Class>) {
+        // (Never out of range once the places are there.)
+        #[allow(clippy::cast_possible_truncation)]
+        let at = hash as usize % PLACES;
+        let Some(p) = self.known.get(at) else {
+            return;
+        };
+        if p.get().is_null() {
+            // A place taken is listed for `forget`: there is room for
+            // every place, and one that could not be listed stays empty.
+            let n = self.taken_len.get();
+            let Some(t) = self.taken.get(n) else {
+                return;
+            };
+            t.set(at);
+            self.taken_len.set(n + 1);
+        }
+        // SAFETY: an `Rc` is one pointer, copied without its count.
+        p.set(unsafe { std::mem::transmute_copy::<Rc<Class>, *const Class>(class) });
+    }
+
+    /// Notes that the kept class numbered `number` is in the table under
+    /// its own lower-case name, which the caller has just seen to.
+    pub(crate) fn mark_kept(&mut self, number: u32) {
+        if number >= KEPT_NUMBERS {
+            return;
+        }
+        let word = number as usize / 64;
+        if word >= self.kept_here.len() {
+            // (The VM's, as the places above.)
+            php_memlimit::persistent(|| self.kept_here.resize(word + 1, 0));
+        }
+        self.kept_here[word] |= 1_u64 << (number % 64);
+    }
+
+    /// Whether all the kept classes of these numbers are known to be in the
+    /// table ([`ClassTable::mark_kept`]).
+    #[inline]
+    pub(crate) fn all_kept_here(&self, mut numbers: impl Iterator<Item = u32>) -> bool {
+        numbers.all(|n| {
+            self.kept_here
+                .get(n as usize / 64)
+                .is_some_and(|w| (*w >> (n % 64)) & 1 != 0)
+        })
+    }
+
+    /// [`ClassTable::insert`] of the kept class numbered `number` under its
+    /// own name `lc`, given the hashes of that and of its declared name;
+    /// `false`, and nothing changed, when the name is taken. Neither string
+    /// is read, nor the class.
+    pub(crate) fn insert_kept(
+        &mut self,
+        lc: &ZStr,
+        lc_hash: u64,
+        name_hash: u64,
+        class: &Rc<Class>,
+        number: u32,
+    ) -> bool {
+        // (The places are there from the first class on, an internal one.)
+        if self.known.is_empty() || !self.classes.insert_vacant(lc, lc_hash, class.clone()) {
+            return false;
+        }
+        self.remember_at(name_hash, class);
+        self.mark_kept(number);
+        true
+    }
+
+    /// Empties the places that hold a class, and the marks of the kept
+    /// ones: some class leaves the table.
     fn forget(&mut self) {
+        self.kept_here.fill(0);
         let n = self.taken_len.replace(0);
         for t in self.taken.iter().take(n) {
             if let Some(p) = self.known.get(t.get()) {
@@ -242,5 +307,34 @@ mod tests {
         }
         vm.classes.remove(&ZStr::from("k0"));
         assert!(vm.classes.known(&ZStr::from("K2999")).is_none());
+    }
+
+    /// A kept class's mark says that it is in the table; it goes when any
+    /// class leaves.
+    #[test]
+    fn the_marks_of_kept_classes_go_when_a_class_leaves() {
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(std::io::sink()));
+        vm.run_script(b"<?php class Ij {} class Kl {}", "t.php");
+        let (ij, lc) = (ZStr::from("Ij"), ZStr::from("ij"));
+        let class = vm.find_class_named(&ij).expect("declared");
+        let put = |vm: &mut Vm| {
+            vm.classes
+                .insert_kept(&lc, lc.hash_value(), ij.hash_value(), &class, 70)
+        };
+        // (The name is taken.)
+        assert!(!put(&mut vm));
+        assert!(!vm.classes.all_kept_here([70].into_iter()));
+        vm.classes.remove(&lc);
+        assert!(put(&mut vm));
+        assert!(vm.classes.all_kept_here([70].into_iter()));
+        assert!(!vm.classes.all_kept_here([70, 3].into_iter()));
+        assert!(std::rc::Rc::ptr_eq(
+            vm.classes.known(&ij).expect("known"),
+            &class
+        ));
+        let found = vm.find_class(b"ij").expect("declared");
+        assert!(std::rc::Rc::ptr_eq(&found, &class));
+        vm.classes.remove(&ZStr::from("kl"));
+        assert!(!vm.classes.all_kept_here([70].into_iter()));
     }
 }

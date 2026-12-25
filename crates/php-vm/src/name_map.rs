@@ -250,6 +250,17 @@ impl<V> NameMap<V> {
         debug_assert!(self.find(&name, hash).is_none());
         self.push(hash, name, value);
     }
+    /// Adds `name`, whose hash the caller has, unless it is there
+    /// (`zend_hash_add`); whether it was added. The string itself is read
+    /// only to compare it with another one of its chain.
+    pub(crate) fn insert_vacant(&mut self, name: &ZStr, hash: u64, value: V) -> bool {
+        debug_assert_eq!(name.hash_value(), hash);
+        let vacant = self.find(name, hash).is_none();
+        if vacant {
+            self.push(hash, name.clone(), value);
+        }
+        vacant
+    }
     /// Takes `name` out.
     pub fn remove<Q: NameQuery + ?Sized>(&mut self, name: &Q) -> Option<V> {
         let i = self.find(name, name.name_hash())?;

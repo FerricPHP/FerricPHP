@@ -1157,19 +1157,34 @@ impl Vm {
                 if self.classes.contains_key(&d.lc_name) {
                     continue;
                 }
-                if self.can_early_bind(d) {
-                    // Early binding; errors surface when the declaration runs.
-                    // (A binding may let another class of the file bind;
-                    // an only one is done.)
-                    if self.bind_early(d)? {
-                        progress = unit.hoisted_classes.len() > 1;
-                    }
+                // Early binding; errors surface when the declaration runs.
+                // (A binding may let another class of the file bind;
+                // an only one is done.)
+                if self.try_early_bind(d)? {
+                    progress = unit.hoisted_classes.len() > 1;
                 }
             }
         }
         self.link_unbound_anon_classes(unit)?;
         self.order_unit_classes(unit, start, &fresh);
         Ok(())
+    }
+
+    /// Binds `d` before its file runs if it can be: whether it did. A
+    /// class an earlier request bound so, with the classes it was bound
+    /// with there again, is bound without asking anew.
+    fn try_early_bind(&mut self, d: &Rc<crate::class::ClassDecl>) -> VmResult<bool> {
+        if self.declare_kept(d, true).is_some() {
+            return Ok(true);
+        }
+        let Some(asked) = self.early_bind_asked(d) else {
+            return Ok(false);
+        };
+        let bound = self.bind_early(d)?;
+        if bound {
+            asked.keep(d);
+        }
+        Ok(bound)
     }
 
     /// Binds `d` before its file runs; whether it did (what it throws is
@@ -1194,11 +1209,16 @@ impl Vm {
         d: &Rc<crate::class::ClassDecl>,
         start: usize,
     ) -> VmResult<()> {
+        let hoisted = !unit.hoisted_classes.is_empty();
+        // (Then its name alone was added to the order.)
+        if hoisted && self.declare_kept(d, true).is_some() {
+            return Ok(());
+        }
         if self.classes.contains_key(&d.lc_name) {
             return Ok(());
         }
-        if !unit.hoisted_classes.is_empty() && self.can_early_bind(d) {
-            self.bind_early(d)?;
+        if hoisted {
+            self.try_early_bind(d)?;
         }
         match self.class_order.get(start..) {
             Some([n]) if *n == d.lc_name => {}
