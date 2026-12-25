@@ -11,7 +11,9 @@
 //!
 //! Requests run through megabytes of code, so its 4 kB pages do not fit the
 //! processor's instruction TLB. Measured 26 Dec 2026 on warm Laravel pages
-//! (`php -S`, all of the code moved): 31.05 -> 30.13 ms of CPU time a round.
+//! (`php -S`, an experiment that moved all of the code), CPU time a round:
+//! 31.05 -> 30.13 ms on the non-PIE BOLT build, 30.59 -> 30.75 ms (nothing)
+//! on the profile-guided one.
 //!
 //! ref: `accel_move_code_to_huge_pages()` and `accel_remap_huge_pages()` of
 //! `ext/opcache/ZendAccelerator.c`: the program's section is found through

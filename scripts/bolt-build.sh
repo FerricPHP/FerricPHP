@@ -16,6 +16,7 @@
 #   non-PIE, BOLT trained on the benchmarks alone                   34.5 ms
 #   non-PIE, BOLT trained on the benchmarks and an application      31.05 ms (-10%)
 #   the same with all of its code on huge pages (an experiment)     30.1 ms
+#   (on the profile-guided build huge pages brought nothing: 30.6 -> 30.8 ms)
 # The benchmarks are tight loops: they say nothing about the flat code an application
 # runs, so the default training has one, Doctrine DBAL (scripts/train/app.sh).
 #
