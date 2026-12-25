@@ -51,8 +51,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 type Body = BoxBody<Bytes, Infallible>;
 
 /// What `--help` says about these options.
-pub const USAGE: &str = "\
-      --response-cache BYTES  memory for cached PHP responses (default 64 MiB; 0
+pub const USAGE: &str =
+    "      --response-cache BYTES  memory for cached PHP responses (default 64 MiB; 0
                             turns the cache off). PHP marks a response cacheable
                             with Cache-Control public, s-maxage or max-age
       --cache-max-entry BYTES  largest cached response body (default 1 MiB)

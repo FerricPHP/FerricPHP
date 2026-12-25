@@ -19,8 +19,8 @@ use http::request::Parts;
 use std::path::PathBuf;
 
 /// What `--help` says about these options.
-pub const USAGE: &str = "\
-      --tls-cert FILE       serve TLS (HTTP/1.1 and HTTP/2 by ALPN) with this
+pub const USAGE: &str =
+    "      --tls-cert FILE       serve TLS (HTTP/1.1 and HTTP/2 by ALPN) with this
                             PEM certificate chain (needs the tls feature)
       --tls-key FILE        the PEM private key (default: the --tls-cert file)
       --tls-no-h2           offer only http/1.1 by ALPN

@@ -9,8 +9,7 @@ use hyper_util::server::conn::auto::Builder;
 use std::time::Duration;
 
 /// What `--help` says about these options.
-pub const USAGE: &str = "\
-      --h2-stream-window BYTES  HTTP/2 initial window of a stream (hyper's default;
+pub const USAGE: &str = "      --h2-stream-window BYTES  HTTP/2 initial window of a stream (hyper's default;
                             a larger one speeds large uploads on a slow path)
       --h2-conn-window BYTES    HTTP/2 initial window of a connection
       --h2-adaptive-window  size HTTP/2 windows from measured bandwidth (BDP);

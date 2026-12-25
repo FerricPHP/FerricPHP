@@ -24,8 +24,8 @@ use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 
 /// What `--help` says about these options.
-pub const USAGE: &str = "\
-      --no-reuse-port       one listener on one runtime for all network threads
+pub const USAGE: &str =
+    "      --no-reuse-port       one listener on one runtime for all network threads
                             (default with more than one: a listener per thread,
                             sharing the port with SO_REUSEPORT)
       --backlog N           pending connections the kernel queues (default 1024)
