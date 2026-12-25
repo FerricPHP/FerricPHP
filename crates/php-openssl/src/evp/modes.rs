@@ -1,5 +1,6 @@
 // Derived from OpenSSL 3.0.13 crypto/modes/cbc128.c, cfb128.c, ofb128.c,
-// ctr128.c, gcm128.c and ccm128.c, crypto/des/cfb_enc.c and crypto/chacha/chacha_enc.c.
+// ctr128.c, gcm128.c, ccm128.c, wrap128.c and xts128.c, crypto/des/cfb_enc.c
+// and crypto/chacha/chacha_enc.c.
 //   Copyright 1995-2021 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -653,4 +654,247 @@ impl Poly {
         tag.copy_from_slice(&t);
         tag
     }
+}
+
+// ---------------------------------------------------------------------------
+// Key wrap (RFC 3394) and key wrap with padding (RFC 5649): wrap128.c
+// ---------------------------------------------------------------------------
+
+/// Which way a `block128_f` runs the cipher: the wrap providers key it for
+/// encryption or decryption depending on the direction and `inverse`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Dir {
+    Encrypt,
+    Decrypt,
+}
+
+/// `CRYPTO128_WRAP_MAX`.
+const WRAP_MAX: usize = 1 << 31;
+const DEFAULT_IV: [u8; 8] = [0xA6; 8];
+const DEFAULT_AIV: [u8; 4] = [0xA6, 0x59, 0x59, 0xA6];
+
+impl BlockCipher {
+    fn block(&self, dir: Dir, b: &mut [u8]) {
+        match dir {
+            Dir::Encrypt => self.encrypt(b),
+            Dir::Decrypt => self.decrypt(b),
+        }
+    }
+}
+
+/// `A ^= t`, the step counter folded into the integrity register.
+fn xor_step(a: &mut [u8], t: usize) {
+    let t = t.to_be_bytes();
+    a[7] ^= t[7];
+    if t[..7].iter().any(|&b| b != 0) {
+        a[6] ^= t[6];
+        a[5] ^= t[5];
+        a[4] ^= t[4];
+    }
+}
+
+/// `CRYPTO_128_wrap`.
+pub(super) fn wrap128(c: &BlockCipher, dir: Dir, iv: Option<&[u8]>, inp: &[u8]) -> Option<Vec<u8>> {
+    let inlen = inp.len();
+    if inlen & 0x7 != 0 || !(16..=WRAP_MAX).contains(&inlen) {
+        return None;
+    }
+    let mut out = vec![0u8; inlen + 8];
+    out[8..].copy_from_slice(inp);
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&iv.unwrap_or(&DEFAULT_IV)[..8]);
+    let mut t = 1;
+    for _ in 0..6 {
+        for r in out[8..].as_chunks_mut::<8>().0 {
+            b[8..].copy_from_slice(r);
+            c.block(dir, &mut b);
+            xor_step(&mut b, t);
+            r.copy_from_slice(&b[8..]);
+            t += 1;
+        }
+    }
+    out[..8].copy_from_slice(&b[..8]);
+    Some(out)
+}
+
+/// `crypto_128_unwrap_raw`: the plaintext and the recovered IV.
+fn unwrap128_raw(c: &BlockCipher, dir: Dir, inp: &[u8]) -> Option<(Vec<u8>, [u8; 8])> {
+    // `inlen -= 8` wraps below 8 in C, and the range check then fails.
+    let inlen = inp.len().checked_sub(8)?;
+    if inlen & 0x7 != 0 || !(16..=WRAP_MAX).contains(&inlen) {
+        return None;
+    }
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&inp[..8]);
+    let mut out = inp[8..].to_vec();
+    let mut t = 6 * (inlen >> 3);
+    for _ in 0..6 {
+        for r in out.as_chunks_mut::<8>().0.iter_mut().rev() {
+            xor_step(&mut b, t);
+            b[8..].copy_from_slice(r);
+            c.block(dir, &mut b);
+            r.copy_from_slice(&b[8..]);
+            t -= 1;
+        }
+    }
+    let mut got = [0u8; 8];
+    got.copy_from_slice(&b[..8]);
+    Some((out, got))
+}
+
+/// `CRYPTO_128_unwrap`.
+pub(super) fn unwrap128(
+    c: &BlockCipher,
+    dir: Dir,
+    iv: Option<&[u8]>,
+    inp: &[u8],
+) -> Option<Vec<u8>> {
+    let (out, got) = unwrap128_raw(c, dir, inp)?;
+    (got[..] == iv.unwrap_or(&DEFAULT_IV)[..8]).then_some(out)
+}
+
+/// `CRYPTO_128_wrap_pad`.
+pub(super) fn wrap128_pad(
+    c: &BlockCipher,
+    dir: Dir,
+    icv: Option<&[u8]>,
+    inp: &[u8],
+) -> Option<Vec<u8>> {
+    let inlen = inp.len();
+    if inlen == 0 || inlen >= WRAP_MAX {
+        return None;
+    }
+    let padded_len = inlen.div_ceil(8) * 8;
+    let mut aiv = [0u8; 8];
+    aiv[..4].copy_from_slice(&icv.unwrap_or(&DEFAULT_AIV)[..4]);
+    aiv[4..].copy_from_slice(&u32::try_from(inlen).ok()?.to_be_bytes());
+    if padded_len == 8 {
+        let mut out = vec![0u8; 16];
+        out[..8].copy_from_slice(&aiv);
+        out[8..8 + inlen].copy_from_slice(inp);
+        c.block(dir, &mut out);
+        return Some(out);
+    }
+    let mut padded = inp.to_vec();
+    padded.resize(padded_len, 0);
+    wrap128(c, dir, Some(&aiv), &padded)
+}
+
+/// `CRYPTO_128_unwrap_pad`.
+pub(super) fn unwrap128_pad(
+    c: &BlockCipher,
+    dir: Dir,
+    icv: Option<&[u8]>,
+    inp: &[u8],
+) -> Option<Vec<u8>> {
+    let inlen = inp.len();
+    if inlen & 0x7 != 0 || !(16..WRAP_MAX).contains(&inlen) {
+        return None;
+    }
+    let n = inlen / 8 - 1;
+    let (mut out, aiv, padded_len) = if inlen == 16 {
+        let mut buff = [0u8; 16];
+        buff.copy_from_slice(inp);
+        c.block(dir, &mut buff);
+        let mut aiv = [0u8; 8];
+        aiv.copy_from_slice(&buff[..8]);
+        (buff[8..].to_vec(), aiv, 8)
+    } else {
+        let (out, aiv) = unwrap128_raw(c, dir, inp)?;
+        (out, aiv, inlen - 8)
+    };
+    if aiv[..4] != icv.unwrap_or(&DEFAULT_AIV)[..4] {
+        return None;
+    }
+    let ptext_len = usize::try_from(u32::from_be_bytes([aiv[4], aiv[5], aiv[6], aiv[7]])).ok()?;
+    if 8 * (n - 1) >= ptext_len || ptext_len > 8 * n {
+        return None;
+    }
+    if out[ptext_len..padded_len].iter().any(|&b| b != 0) {
+        return None;
+    }
+    out.truncate(ptext_len);
+    Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// XTS: xts128.c
+// ---------------------------------------------------------------------------
+
+/// The tweak times x in GF(2^128), little-endian as `CRYPTO_xts128_encrypt`
+/// keeps it.
+fn xts_double(t: [u8; 16]) -> [u8; 16] {
+    let v = u128::from_le_bytes(t);
+    let res = if v >> 127 == 1 { 0x87 } else { 0 };
+    ((v << 1) ^ res).to_le_bytes()
+}
+
+fn xor16(a: &mut [u8; 16], b: &[u8; 16]) {
+    for (x, y) in a.iter_mut().zip(b) {
+        *x ^= y;
+    }
+}
+
+/// `CRYPTO_xts128_encrypt`: `c1` runs `dir1` on the data, `c2` encrypts
+/// the tweak; a partial last block is handled by ciphertext stealing.
+pub(super) fn xts128(
+    c1: &BlockCipher,
+    dir1: Dir,
+    c2: &BlockCipher,
+    iv: &[u8; 16],
+    inp: &[u8],
+    enc: bool,
+) -> Option<Vec<u8>> {
+    let mut len = inp.len();
+    if len < 16 {
+        return None;
+    }
+    let mut tweak = *iv;
+    c2.encrypt(&mut tweak);
+    if !enc && len % 16 != 0 {
+        len -= 16;
+    }
+    let mut out = vec![0u8; inp.len()];
+    let mut pos = 0;
+    let mut scratch = [0u8; 16];
+    while len >= 16 {
+        scratch.copy_from_slice(&inp[pos..pos + 16]);
+        xor16(&mut scratch, &tweak);
+        c1.block(dir1, &mut scratch);
+        xor16(&mut scratch, &tweak);
+        out[pos..pos + 16].copy_from_slice(&scratch);
+        pos += 16;
+        len -= 16;
+        if len == 0 {
+            return Some(out);
+        }
+        tweak = xts_double(tweak);
+    }
+    if enc {
+        for i in 0..len {
+            let c = inp[pos + i];
+            out[pos + i] = scratch[i];
+            scratch[i] = c;
+        }
+        xor16(&mut scratch, &tweak);
+        c1.block(dir1, &mut scratch);
+        xor16(&mut scratch, &tweak);
+        out[pos - 16..pos].copy_from_slice(&scratch);
+    } else {
+        let tweak1 = xts_double(tweak);
+        scratch.copy_from_slice(&inp[pos..pos + 16]);
+        xor16(&mut scratch, &tweak1);
+        c1.block(dir1, &mut scratch);
+        xor16(&mut scratch, &tweak1);
+        for i in 0..len {
+            let c = inp[pos + 16 + i];
+            out[pos + 16 + i] = scratch[i];
+            scratch[i] = c;
+        }
+        xor16(&mut scratch, &tweak);
+        c1.block(dir1, &mut scratch);
+        xor16(&mut scratch, &tweak);
+        out[pos..pos + 16].copy_from_slice(&scratch);
+    }
+    Some(out)
 }

@@ -1297,7 +1297,11 @@ pub(super) static PROVIDED: &[Provided] = &[
             "id-aes128-wrap",
             "AES-128-WRAP",
         ],
-        alg: Alg::Libcrypto,
+        alg: Alg::Wrap {
+            alg: BlockAlg::Aes128,
+            pad: false,
+            inverse: false,
+        },
     },
     Provided {
         name: "DES3-WRAP",
@@ -1361,7 +1365,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 1,
         names: &["1.3.111.2.1619.0.1.1", "AES-128-XTS"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Xts(BlockAlg::Aes128),
     },
     Provided {
         name: "ARIA-256-GCM",
@@ -1456,7 +1460,11 @@ pub(super) static PROVIDED: &[Provided] = &[
             "AES-256-WRAP",
             "AES256-WRAP",
         ],
-        alg: Alg::Libcrypto,
+        alg: Alg::Wrap {
+            alg: BlockAlg::Aes256,
+            pad: false,
+            inverse: false,
+        },
     },
     Provided {
         name: "AES-192-CCM",
@@ -1541,7 +1549,11 @@ pub(super) static PROVIDED: &[Provided] = &[
             "id-aes128-wrap-pad",
             "2.16.840.1.101.3.4.1.8",
         ],
-        alg: Alg::Libcrypto,
+        alg: Alg::Wrap {
+            alg: BlockAlg::Aes128,
+            pad: true,
+            inverse: false,
+        },
     },
     Provided {
         name: "ARIA-128-CTR",
@@ -1690,7 +1702,11 @@ pub(super) static PROVIDED: &[Provided] = &[
             "AES-256-WRAP-PAD",
             "2.16.840.1.101.3.4.1.48",
         ],
-        alg: Alg::Libcrypto,
+        alg: Alg::Wrap {
+            alg: BlockAlg::Aes256,
+            pad: true,
+            inverse: false,
+        },
     },
     Provided {
         name: "AES-192-WRAP",
@@ -1705,7 +1721,11 @@ pub(super) static PROVIDED: &[Provided] = &[
             "id-aes192-wrap",
             "AES192-WRAP",
         ],
-        alg: Alg::Libcrypto,
+        alg: Alg::Wrap {
+            alg: BlockAlg::Aes192,
+            pad: false,
+            inverse: false,
+        },
     },
     Provided {
         name: "SM4-CTR",
@@ -1909,7 +1929,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 1,
         names: &["AES-256-XTS", "1.3.111.2.1619.0.1.2"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Xts(BlockAlg::Aes256),
     },
     Provided {
         name: "AES-192-WRAP-PAD",
@@ -1924,7 +1944,11 @@ pub(super) static PROVIDED: &[Provided] = &[
             "AES-192-WRAP-PAD",
             "id-aes192-wrap-pad",
         ],
-        alg: Alg::Libcrypto,
+        alg: Alg::Wrap {
+            alg: BlockAlg::Aes192,
+            pad: true,
+            inverse: false,
+        },
     },
     Provided {
         name: "NULL",
@@ -2124,7 +2148,11 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 8,
         block_size: 8,
         names: &["AES-256-WRAP-INV", "AES256-WRAP-INV"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Wrap {
+            alg: BlockAlg::Aes256,
+            pad: false,
+            inverse: true,
+        },
     },
     Provided {
         name: "AES-192-WRAP-INV",
@@ -2134,7 +2162,11 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 8,
         block_size: 8,
         names: &["AES192-WRAP-INV", "AES-192-WRAP-INV"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Wrap {
+            alg: BlockAlg::Aes192,
+            pad: false,
+            inverse: true,
+        },
     },
     Provided {
         name: "AES-128-WRAP-INV",
@@ -2144,7 +2176,11 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 8,
         block_size: 8,
         names: &["AES-128-WRAP-INV", "AES128-WRAP-INV"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Wrap {
+            alg: BlockAlg::Aes128,
+            pad: false,
+            inverse: true,
+        },
     },
     Provided {
         name: "AES-256-WRAP-PAD-INV",
@@ -2154,7 +2190,11 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 4,
         block_size: 8,
         names: &["AES256-WRAP-PAD-INV", "AES-256-WRAP-PAD-INV"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Wrap {
+            alg: BlockAlg::Aes256,
+            pad: true,
+            inverse: true,
+        },
     },
     Provided {
         name: "AES-192-WRAP-PAD-INV",
@@ -2164,7 +2204,11 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 4,
         block_size: 8,
         names: &["AES-192-WRAP-PAD-INV", "AES192-WRAP-PAD-INV"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Wrap {
+            alg: BlockAlg::Aes192,
+            pad: true,
+            inverse: true,
+        },
     },
     Provided {
         name: "AES-128-WRAP-PAD-INV",
@@ -2174,7 +2218,11 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 4,
         block_size: 8,
         names: &["AES-128-WRAP-PAD-INV", "AES128-WRAP-PAD-INV"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Wrap {
+            alg: BlockAlg::Aes128,
+            pad: true,
+            inverse: true,
+        },
     },
     Provided {
         name: "AES-128-CBC-HMAC-SHA1",

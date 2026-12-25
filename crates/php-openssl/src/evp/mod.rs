@@ -1,7 +1,8 @@
 // Derived from OpenSSL 3.0.13 crypto/evp/evp_enc.c, crypto/err/err.c,
 // providers/implementations/ciphers/ciphercommon.c, ciphercommon_block.c,
 // ciphercommon_gcm.c, ciphercommon_ccm.c, cipher_chacha20.c,
-// cipher_chacha20_poly1305.c and cipher_null.c.
+// cipher_chacha20_poly1305.c, cipher_aes_wrp.c, cipher_aes_xts.c and
+// cipher_null.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -82,6 +83,15 @@ pub enum Alg {
     ChaCha20Poly1305,
     /// The `NULL` cipher, ported here.
     Null,
+    /// AES key wrap, with or without padding, the inverse variants keying
+    /// the cipher the other way; ported here.
+    Wrap {
+        alg: BlockAlg,
+        pad: bool,
+        inverse: bool,
+    },
+    /// AES-XTS, `BlockAlg` being each half key's cipher; ported here.
+    Xts(BlockAlg),
     /// Not ported: the caller uses libcrypto.
     Libcrypto,
 }
@@ -138,6 +148,11 @@ mod reason {
     pub const PROV_INVALID_TAG_LENGTH: u32 = 118;
     pub const PROV_TAG_NOT_SET: u32 = 119;
     pub const PROV_TAG_NOT_NEEDED: u32 = 120;
+    pub const PROV_INVALID_OUTPUT_LENGTH: u32 = 217;
+    pub const PROV_INVALID_INPUT_LENGTH: u32 = 230;
+    pub const EVP_UPDATE_ERROR: u32 = 189;
+    pub const PROV_XTS_DATA_UNIT_IS_TOO_LARGE: u32 = 148;
+    pub const PROV_XTS_DUPLICATED_KEYS: u32 = 149;
 }
 
 thread_local! {
@@ -405,6 +420,177 @@ struct ChaChaPolyCtx {
     mac: Option<modes::Poly>,
 }
 
+/// `PROV_AES_WRAP_CTX`.
+#[derive(Debug)]
+struct WrapCtx {
+    alg: BlockAlg,
+    keylen: usize,
+    ivlen: usize,
+    pad: bool,
+    inverse: bool,
+    enc: bool,
+    /// `ctx->iv` once `iv_set`.
+    iv: Option<Vec<u8>>,
+    /// The key schedule and the direction `ctx->block` runs it in.
+    cipher: Option<(BlockCipher, modes::Dir)>,
+}
+
+impl WrapCtx {
+    /// `aes_wrap_init`.
+    fn init(&mut self, key: Option<&[u8]>, iv: Option<&[u8]>, enc: bool) -> bool {
+        self.enc = enc;
+        if let Some(iv) = iv {
+            if iv.len() != self.ivlen {
+                prov_err(reason::PROV_INVALID_IV_LENGTH);
+                return false;
+            }
+            self.iv = Some(iv.to_vec());
+        }
+        if let Some(key) = key {
+            if key.len() != self.keylen {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            }
+            // SP 800-38F 5.1: the inverse variants use the AES decryption
+            // function to wrap.
+            let forward = if self.inverse { !enc } else { enc };
+            let Some(c) = BlockCipher::new(self.alg, key) else {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            };
+            let dir = if forward {
+                modes::Dir::Encrypt
+            } else {
+                modes::Dir::Decrypt
+            };
+            self.cipher = Some((c, dir));
+        }
+        true
+    }
+
+    /// `aes_wrap_cipher`: each update wraps or unwraps its whole input. A
+    /// failure inside comes back as `(size_t)-1` output bytes, which
+    /// `EVP_CipherUpdate` then refuses as an update error.
+    fn cipher(&self, input: &[u8], out: &mut Vec<u8>) -> bool {
+        if input.is_empty() {
+            return true;
+        }
+        if let Some(v) = self.cipher_internal(input) {
+            out.extend_from_slice(&v);
+            true
+        } else {
+            evp_err(reason::EVP_UPDATE_ERROR);
+            false
+        }
+    }
+
+    /// `aes_wrap_cipher_internal`.
+    fn cipher_internal(&self, input: &[u8]) -> Option<Vec<u8>> {
+        let inlen = input.len();
+        if (!self.enc && (inlen < 16 || inlen & 0x7 != 0)) || (!self.pad && inlen & 0x7 != 0) {
+            prov_err(reason::PROV_INVALID_INPUT_LENGTH);
+            return None;
+        }
+        let Some((c, dir)) = &self.cipher else {
+            prov_err(reason::PROV_NO_KEY_SET);
+            return None;
+        };
+        let iv = self.iv.as_deref();
+        let r = match (self.pad, self.enc) {
+            (false, true) => modes::wrap128(c, *dir, iv, input),
+            (false, false) => modes::unwrap128(c, *dir, iv, input),
+            (true, true) => modes::wrap128_pad(c, *dir, iv, input),
+            (true, false) => modes::unwrap128_pad(c, *dir, iv, input),
+        };
+        let Some(r) = r else {
+            prov_err(reason::PROV_CIPHER_OPERATION_FAILED);
+            return None;
+        };
+        if i32::try_from(r.len()).is_err() {
+            prov_err(reason::PROV_INVALID_OUTPUT_LENGTH);
+            return None;
+        }
+        Some(r)
+    }
+}
+
+/// `PROV_AES_XTS_CTX`.
+#[derive(Debug)]
+struct XtsCtx {
+    alg: BlockAlg,
+    keylen: usize,
+    enc: bool,
+    iv: Option<[u8; 16]>,
+    /// `key1` with the direction `block1` was set up for, and `key2`.
+    keys: Option<(BlockCipher, modes::Dir, BlockCipher)>,
+}
+
+/// `XTS_MAX_BLOCKS_PER_DATA_UNIT` × `AES_BLOCK_SIZE` (IEEE Std 1619-2018).
+const XTS_MAX_DATA_UNIT: usize = (1 << 20) * 16;
+
+impl XtsCtx {
+    /// `aes_xts_init`.
+    fn init(&mut self, key: Option<&[u8]>, iv: Option<&[u8]>, enc: bool) -> bool {
+        self.enc = enc;
+        if let Some(iv) = iv {
+            let Ok(iv) = <[u8; 16]>::try_from(iv) else {
+                prov_err(reason::PROV_INVALID_IV_LENGTH);
+                return false;
+            };
+            self.iv = Some(iv);
+        }
+        if let Some(key) = key {
+            if key.len() != self.keylen {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            }
+            let (k1, k2) = key.split_at(self.keylen / 2);
+            // aes_xts_check_keys_differ: the default provider allows equal
+            // halves when decrypting.
+            if enc && k1 == k2 {
+                prov_err(reason::PROV_XTS_DUPLICATED_KEYS);
+                return false;
+            }
+            let (Some(c1), Some(c2)) = (
+                BlockCipher::new(self.alg, k1),
+                BlockCipher::new(self.alg, k2),
+            ) else {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            };
+            let dir = if enc {
+                modes::Dir::Encrypt
+            } else {
+                modes::Dir::Decrypt
+            };
+            self.keys = Some((c1, dir, c2));
+        }
+        true
+    }
+
+    /// `aes_xts_stream_update`: one data unit per call.
+    fn cipher(&self, input: &[u8], out: &mut Vec<u8>) -> bool {
+        let r = match (&self.keys, &self.iv) {
+            (Some((c1, dir, c2)), Some(iv)) if input.len() >= 16 => {
+                if input.len() > XTS_MAX_DATA_UNIT {
+                    prov_err(reason::PROV_XTS_DATA_UNIT_IS_TOO_LARGE);
+                    None
+                } else {
+                    modes::xts128(c1, *dir, c2, iv, input, self.enc)
+                }
+            }
+            _ => None,
+        };
+        if let Some(r) = r {
+            out.extend_from_slice(&r);
+            true
+        } else {
+            prov_err(reason::PROV_CIPHER_OPERATION_FAILED);
+            false
+        }
+    }
+}
+
 /// An algorithm context (`ctx->algctx`).
 #[derive(Debug)]
 enum ProvCtx {
@@ -413,6 +599,8 @@ enum ProvCtx {
     Ccm(Box<CcmCtx>),
     ChaCha(Box<ChaChaCtx>),
     ChaChaPoly(Box<ChaChaPolyCtx>),
+    Wrap(Box<WrapCtx>),
+    Xts(Box<XtsCtx>),
     Null { enc: bool },
 }
 
@@ -473,6 +661,23 @@ impl ProvCtx {
                 iv: Vec::new(),
                 pending: Vec::new(),
             }))),
+            Alg::Wrap { alg, pad, inverse } => Some(ProvCtx::Wrap(Box::new(WrapCtx {
+                alg,
+                keylen: usize::from(p.key_len),
+                ivlen: usize::from(p.iv_len),
+                pad,
+                inverse,
+                enc: false,
+                iv: None,
+                cipher: None,
+            }))),
+            Alg::Xts(alg) => Some(ProvCtx::Xts(Box::new(XtsCtx {
+                alg,
+                keylen: usize::from(p.key_len),
+                enc: false,
+                iv: None,
+                keys: None,
+            }))),
             Alg::Null => Some(ProvCtx::Null { enc: false }),
             Alg::Libcrypto => None,
         }
@@ -485,6 +690,8 @@ impl ProvCtx {
             ProvCtx::Gcm(c) => c.keylen,
             ProvCtx::Ccm(c) => c.keylen,
             ProvCtx::ChaCha(_) | ProvCtx::ChaChaPoly(_) => 32,
+            ProvCtx::Wrap(c) => c.keylen,
+            ProvCtx::Xts(c) => c.keylen,
             ProvCtx::Null { .. } => 0,
         }
     }
@@ -495,8 +702,9 @@ impl ProvCtx {
             ProvCtx::Generic(c) => c.ivlen,
             ProvCtx::Gcm(c) => c.ivlen,
             ProvCtx::Ccm(c) => 15 - c.l,
-            ProvCtx::ChaCha(_) => 16,
+            ProvCtx::ChaCha(_) | ProvCtx::Xts(_) => 16,
             ProvCtx::ChaChaPoly(_) => 12,
+            ProvCtx::Wrap(c) => c.ivlen,
             ProvCtx::Null { .. } => 0,
         }
     }
@@ -509,6 +717,8 @@ impl ProvCtx {
             ProvCtx::Ccm(c) => c.init(key, iv, enc),
             ProvCtx::ChaCha(c) => c.init(key, iv, enc),
             ProvCtx::ChaChaPoly(c) => c.init(key, iv, enc),
+            ProvCtx::Wrap(c) => c.init(key, iv, enc),
+            ProvCtx::Xts(c) => c.init(key, iv, enc),
             ProvCtx::Null { enc: e } => {
                 // null_einit sets enc; null_dinit leaves it.
                 if enc {
@@ -1129,15 +1339,20 @@ impl CipherCtx {
     }
 
     /// `EVP_CIPHER_CTX_set_key_length`: of the ciphers ported here only
-    /// `ChaCha20` lists the key length as settable, and it takes only 32.
+    /// `ChaCha20` and XTS list the key length as settable, and they take
+    /// only their own. `ChaCha20` raises an error; XTS refuses silently.
     pub fn set_key_length(&mut self, len: i32) -> bool {
         let current = self.algctx.as_ref().map_or(0, ProvCtx::keylen);
         if usize::try_from(len).is_ok_and(|l| l == current) {
             return true;
         }
-        if matches!(self.algctx, Some(ProvCtx::ChaCha(_))) {
-            prov_err(reason::PROV_INVALID_KEY_LENGTH);
-            return false;
+        match self.algctx {
+            Some(ProvCtx::ChaCha(_)) => {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            }
+            Some(ProvCtx::Xts(_)) => return false,
+            _ => {}
         }
         evp_err(reason::EVP_INVALID_KEY_LENGTH);
         false
@@ -1215,6 +1430,8 @@ impl CipherCtx {
             Some(ProvCtx::ChaChaPoly(c)) => {
                 input.is_empty() || c.cipher(Some(input), Some(&mut out))
             }
+            Some(ProvCtx::Wrap(c)) => c.cipher(input, &mut out),
+            Some(ProvCtx::Xts(c)) => c.cipher(input, &mut out),
             Some(ProvCtx::Null { .. }) => {
                 out.extend_from_slice(input);
                 true
@@ -1245,7 +1462,8 @@ impl CipherCtx {
                 c.key.is_some()
             }
             Some(ProvCtx::ChaChaPoly(c)) => c.cipher(None, None),
-            Some(ProvCtx::Null { .. }) => true,
+            // aes_wrap_final and aes_xts_stream_final: no output.
+            Some(ProvCtx::Wrap(_) | ProvCtx::Xts(_) | ProvCtx::Null { .. }) => true,
             None => {
                 evp_err(reason::EVP_NO_CIPHER_SET);
                 false
