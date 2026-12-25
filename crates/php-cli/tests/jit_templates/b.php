@@ -98,6 +98,58 @@ function all() {
     $g->next();
     show($g->valid());
     try { $g->throw(new LogicException('late')); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    // Omitted trailing parameters: literal defaults, defaults given by
+    // name, parameters without one, with a call among the arguments.
+    $rm = new ReflectionMethod('Attributed', 'm');
+    show(count($rm->getAttributes()));
+    show(count($rm->getAttributes('Tag')));
+    show(count($rm->getAttributes('Nope')));
+    show(count($rm->getAttributes(strtoupper('tag'), ReflectionAttribute::IS_INSTANCEOF)));
+    try { $rm->getAttributes('Tag', 64); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    show($rm->getAttributes('Tag')[0]->newInstance()->v);
+    $ao2 = new ArrayObject(['b' => 1, 'a' => 2, 'C' => 3]);
+    $ao2->ksort();
+    show($ao2->getArrayCopy());
+    $ao2->ksort(SORT_FLAG_CASE | SORT_STRING);
+    show($ao2->getArrayCopy());
+    $ao2->asort();
+    show($ao2->getArrayCopy());
+    $dt = new DateTimeImmutable('2024-03-10 10:00:00', new DateTimeZone('UTC'));
+    show($dt->setTime(5, 6)->format('c'));
+    show($dt->setTime(5, 6, 7)->format('c'));
+    show($dt->setISODate(2024, 2)->format('c'));
+    show($dt->setTimezone(new DateTimeZone('Asia/Tokyo'))->format('c'));
+    show($dt->diff(new DateTimeImmutable('2024-03-01', new DateTimeZone('UTC')))->days);
+    show($dt->diff(new DateTimeImmutable('2024-03-01', new DateTimeZone('UTC')), true)->invert);
+    $it2 = new ArrayIterator([1, 2, 3, 4]);
+    show(iterator_to_array(new LimitIterator($it2, 1)));
+    $ll = new SplDoublyLinkedList;
+    $ll->push(1); $ll->push(2);
+    show($ll->offsetGet(1));
+    $os = new SplObjectStorage;
+    $os->attach($o1);
+    $os->attach(new stdClass, 'inf');
+    show($os->count());
+    show($os->count(COUNT_RECURSIVE));
+    $ex = new RuntimeException('outer', 0, new LogicException('inner'));
+    show($ex->getPrevious()->getMessage());
+    $rc2 = new ReflectionClass('Attributed');
+    show(count($rc2->getMethods()));
+    show(count($rc2->getMethods(ReflectionMethod::IS_PRIVATE)));
+    show(count($rc2->getProperties()));
+    show($rc2->newInstanceWithoutConstructor() instanceof Attributed);
+    show($rc2->getConstants());
+    show($rc2->getConstants(ReflectionClassConstant::IS_PRIVATE));
+}
+#[Attribute]
+class Tag { public function __construct(public int $v = 7) {} }
+class Attributed {
+    const A = 1;
+    private const B = 2;
+    public $p;
+    #[Tag]
+    public function m() {}
+    private function n() {}
 }
 all();
 all();

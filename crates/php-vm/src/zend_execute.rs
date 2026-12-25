@@ -8486,19 +8486,68 @@ unsafe fn method_frame_to_prepared(call: *mut ExecuteData) {
     }
 }
 
+/// The defaults of `b`'s parameters from `n` on, written to the VM stack
+/// after the `n` sent arguments at `slots` as [`Vm::zend_mcall_direct`]
+/// writes them: the number of arguments the handler then gets (`n` when
+/// the first omitted parameter has no default), or `None`, nothing
+/// written, where the frame is not the stack's top or the stack has no
+/// room.
+///
+/// # Safety
+/// `slots[0..n]` are the arguments of the frame being called; `b`'s
+/// `upto` is at most 16.
+#[inline(never)]
+unsafe fn mcall_fill_defaults(
+    vm: &mut Vm,
+    b: &crate::func::Builtin,
+    slots: *mut Value,
+    n: usize,
+) -> Option<usize> {
+    let upto = b.direct_meta_ref().upto as usize;
+    let Some(d0) = vm.builtin_default(b, n) else {
+        return Some(n);
+    };
+    // SAFETY: the caller's; `top == slots + n` with room for `upto - n`
+    // values is tested before anything is written.
+    unsafe {
+        if (*vm.vm_stack).top() != slots.add(n)
+            || !(*vm.vm_stack).has_room((upto - n) * std::mem::size_of::<Value>())
+        {
+            return None;
+        }
+        let mut total = n;
+        slots.add(total).write(d0);
+        total += 1;
+        while total < upto {
+            match vm.builtin_default(b, total) {
+                Some(d) => {
+                    slots.add(total).write(d);
+                    total += 1;
+                }
+                None => break,
+            }
+        }
+        (*vm.vm_stack).set_top(slots.add(total).cast());
+        Some(total)
+    }
+}
+
 /// `ZEND_DO_FCALL` of the builtin method `b` on the object `o`, the frame
-/// `call` holding `n` arguments that are every declared parameter, each as
+/// `call` holding `n` arguments, each as
 /// its parameter takes it and none by reference (what
 /// [`zend_do_fcall_method`] tested): the handler on the frame's slots, as
-/// [`Vm::zend_mcall_direct`] runs it, with nothing to decline and no
-/// default to fill in, in a function small enough to keep its values in
-/// registers.
+/// [`Vm::zend_mcall_direct`] runs it, in a function small enough to keep
+/// its values in registers. Omitted trailing parameters get their
+/// defaults in the VM stack right after the sent arguments
+/// ([`mcall_fill_defaults`], `DEFAULTS`: the caller saw fewer arguments
+/// than the handler reads); where they do not fit there the call is
+/// [`zend_do_fcall_method_general`]'s.
 ///
 /// # Safety
 /// `call` is `EX(call)`, a method record's frame; `o` its object.
 #[inline(never)]
 #[allow(clippy::many_single_char_names)] // the protocol's names (`ex`, `b`, `o`, `n`, `r`)
-unsafe fn zend_do_mcall_lean(
+unsafe fn zend_do_mcall_lean<const DEFAULTS: bool>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -8510,6 +8559,14 @@ unsafe fn zend_do_mcall_lean(
     // SAFETY: the caller's; the frame's object and its `n` arguments, which
     // the caller found to be what the parameters take.
     unsafe {
+        let slots = ExecuteData::var_num(call, 0);
+        let mut total = n;
+        if DEFAULTS {
+            match mcall_fill_defaults(vm, b, slots, n) {
+                Some(t) => total = t,
+                None => return zend_do_fcall_method_general(vm, ex, opline, call),
+            }
+        }
         (*ex).opline = opline.cast();
         (*ex).call = (*call).prev_execute_data;
         (*call).prev_execute_data = ex;
@@ -8522,8 +8579,7 @@ unsafe fn zend_do_mcall_lean(
         }
         vm.pending_call_dst = None;
         crate::callstats::note_native(b.name.as_bytes());
-        let slots = ExecuteData::var_num(call, 0);
-        let mut args = crate::func::Args::borrowed_on_stack(slots.cast_const(), n, n, b);
+        let mut args = crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, b);
         args.this = Some(o.clone());
         // (The frame's `This`: an object of this VM.)
         args.called = Some(std::rc::Rc::clone(&crate::object::data_unchecked(o).class));
@@ -8533,6 +8589,11 @@ unsafe fn zend_do_mcall_lean(
         drop(args.this.take());
         drop(args.called.take());
         crate::func::Args::finish_borrowed(&mut args);
+        if DEFAULTS && total > n {
+            // The defaults released, the stack's top put back.
+            (*vm.vm_stack).set_top(slots.add(n).cast());
+            Vm::free_icall_slots(slots.add(n), total - n);
+        }
         if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
             // (From `ZEND_DO_FCALL`: the VM's interrupt check.)
             r = vm.oom_after_builtin(r, true);
@@ -8601,15 +8662,19 @@ unsafe fn zend_do_fcall_method(
         // sent and taken as it is, none by reference. Its own short
         // function ([`zend_do_mcall_lean`]); everything else goes on below.
         if let Some(o) = this {
-            if !named && f.quick_call.is_none() && f.quick.is_none() && !vm.observer.enabled {
+            let n = (*call).num_args() as usize;
+            if !named
+                && f.quick_call.is_none()
+                && (f.quick.is_none() || n != 0)
+                && !vm.observer.enabled
+            {
                 use crate::func::flags;
                 let b = &f.builtin;
                 let meta = b.direct_meta_ref();
-                let n = (*call).num_args() as usize;
                 if b.flags & (flags::DEPRECATED | flags::NODISCARD | flags::FRAMELESS) == 0
                     && meta.state == 1
                     && n >= meta.required as usize
-                    && n >= meta.upto as usize
+                    && meta.upto <= 16
                     && n <= meta.max_args as usize
                     && n <= meta.first_ref as usize
                     && n <= 16
@@ -8633,7 +8698,13 @@ unsafe fn zend_do_fcall_method(
                         i += 1;
                     }
                     if i == n {
-                        return zend_do_mcall_lean(vm, ex, opline, call, b, o, n);
+                        // Twice, so that the call with every parameter
+                        // sent pays nothing for the defaults.
+                        return if n < meta.upto as usize {
+                            zend_do_mcall_lean::<true>(vm, ex, opline, call, b, o, n)
+                        } else {
+                            zend_do_mcall_lean::<false>(vm, ex, opline, call, b, o, n)
+                        };
                     }
                 }
             }

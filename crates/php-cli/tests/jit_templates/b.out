@@ -95,6 +95,72 @@ got S
 int(2)
 bool(false)
 LogicException: late
+int(1)
+int(1)
+int(0)
+int(1)
+ValueError: ReflectionFunctionAbstract::getAttributes(): Argument #2 ($flags) must be a valid attribute filter flag
+int(7)
+array(3) {
+  ["C"]=>
+  int(3)
+  ["a"]=>
+  int(2)
+  ["b"]=>
+  int(1)
+}
+array(3) {
+  ["a"]=>
+  int(2)
+  ["b"]=>
+  int(1)
+  ["C"]=>
+  int(3)
+}
+array(3) {
+  ["b"]=>
+  int(1)
+  ["a"]=>
+  int(2)
+  ["C"]=>
+  int(3)
+}
+string(25) "2024-03-10T05:06:00+00:00"
+string(25) "2024-03-10T05:06:07+00:00"
+string(25) "2024-01-08T10:00:00+00:00"
+string(25) "2024-03-10T19:00:00+09:00"
+int(9)
+int(0)
+array(3) {
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(4)
+}
+int(2)
+
+Deprecated: Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead in Standard input code on line 130
+
+Deprecated: Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead in Standard input code on line 131
+int(2)
+int(2)
+string(5) "inner"
+int(2)
+int(1)
+int(1)
+bool(true)
+array(2) {
+  ["A"]=>
+  int(1)
+  ["B"]=>
+  int(2)
+}
+array(1) {
+  ["B"]=>
+  int(2)
+}
 int(3)
 bool(true)
 int(2)
@@ -192,3 +258,69 @@ got S
 int(2)
 bool(false)
 LogicException: late
+int(1)
+int(1)
+int(0)
+int(1)
+ValueError: ReflectionFunctionAbstract::getAttributes(): Argument #2 ($flags) must be a valid attribute filter flag
+int(7)
+array(3) {
+  ["C"]=>
+  int(3)
+  ["a"]=>
+  int(2)
+  ["b"]=>
+  int(1)
+}
+array(3) {
+  ["a"]=>
+  int(2)
+  ["b"]=>
+  int(1)
+  ["C"]=>
+  int(3)
+}
+array(3) {
+  ["b"]=>
+  int(1)
+  ["a"]=>
+  int(2)
+  ["C"]=>
+  int(3)
+}
+string(25) "2024-03-10T05:06:00+00:00"
+string(25) "2024-03-10T05:06:07+00:00"
+string(25) "2024-01-08T10:00:00+00:00"
+string(25) "2024-03-10T19:00:00+09:00"
+int(9)
+int(0)
+array(3) {
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(4)
+}
+int(2)
+
+Deprecated: Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead in Standard input code on line 130
+
+Deprecated: Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead in Standard input code on line 131
+int(2)
+int(2)
+string(5) "inner"
+int(2)
+int(1)
+int(1)
+bool(true)
+array(2) {
+  ["A"]=>
+  int(1)
+  ["B"]=>
+  int(2)
+}
+array(1) {
+  ["B"]=>
+  int(2)
+}
