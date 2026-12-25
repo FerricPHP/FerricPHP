@@ -104,7 +104,7 @@ pub const PREG_BAD_UTF8_OFFSET_ERROR: i64 = 5;
 /// `PREG_JIT_STACKLIMIT_ERROR`
 pub const PREG_JIT_STACKLIMIT_ERROR: i64 = 6;
 
-/// `PCRE_VERSION`: the engine's version string, e.g. `"10.50 2026-12-14"`.
+/// `PCRE_VERSION`: the engine's version string, e.g. `"10.44 2024-06-07"`.
 pub fn pcre_version() -> String {
     engine::version()
 }

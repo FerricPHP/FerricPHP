@@ -118,15 +118,18 @@ image-format libraries the libgd port calls: libpng, libjpeg, libwebp,
 libXpm and FreeType, and Oniguruma, which only php-mbstring's
 `onig-oracle` tests link) keep their own licenses, and so do the
 Rust crates it depends on, among them Turso (`turso_core`, `turso_sqlite`,
-MIT), the database engine of `php-sqlite`, and pcre2-oxide 0.1.5, the
-regular-expression engine of `php-pcre`: a port of PCRE2 10.50 to safe Rust
-(PCRE2 © 1997–2007 University of Cambridge, © 2007–2024 Philip Hazel, JIT
-© 2010–2024 Zoltan Herczeg; Unicode data © 1991–2025 Unicode, Inc.), under
-BSD-3-Clause WITH PCRE2-exception AND Unicode-3.0, whose texts are
+MIT), the database engine of `php-sqlite`. Apart from the ports listed in
+the section above, this repository contains none of their code, with one
+exception: pcre2-oxide 0.1.5, the regular-expression engine of `php-pcre`, a
+port of PCRE2 10.50 to safe Rust (PCRE2 © 1997–2007 University of Cambridge,
+© 2007–2024 Philip Hazel, JIT © 2010–2024 Zoltan Herczeg; Unicode data
+© 1991–2025 Unicode, Inc.), under BSD-3-Clause WITH PCRE2-exception AND
+Unicode-3.0, whose texts are
 [pcre2-oxide-BSD-3-Clause-WITH-PCRE2-exception.txt](LICENSES/pcre2-oxide-BSD-3-Clause-WITH-PCRE2-exception.txt)
-and [pcre2-oxide-Unicode-3.0.txt](LICENSES/pcre2-oxide-Unicode-3.0.txt).
-Apart from the ports listed in the section above, this repository contains
-none of their code.
+and [pcre2-oxide-Unicode-3.0.txt](LICENSES/pcre2-oxide-Unicode-3.0.txt), is
+vendored in `crates/php-pcre/pcre2-oxide` with its own notices and licence
+files, its parser patched to PCRE2 10.44's syntax and error offsets; its
+`PATCHES.md` lists the changes.
 
 ## Keeping this file current
 

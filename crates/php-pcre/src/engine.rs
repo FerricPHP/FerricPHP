@@ -271,7 +271,7 @@ impl Drop for Pooled {
     }
 }
 
-/// `PCRE2_CONFIG_VERSION`, e.g. `"10.50 2026-12-14"`.
+/// `PCRE2_CONFIG_VERSION`, e.g. `"10.44 2024-06-07"`.
 pub(crate) fn version() -> String {
     format!(
         "{}.{} {}",
