@@ -1197,12 +1197,14 @@ impl Connection {
     /// any statement (empty, whitespace, comments) succeeds with a NULL
     /// statement, exactly like the C API.
     pub fn prepare(self: &Rc<Self>, sql: &[u8]) -> Result<RawStatement, i32> {
-        let (stmt, _) = self.prepare_engine(until_nul(sql))?;
+        let sql = until_nul(sql);
+        let (stmt, used) = self.prepare_engine(sql)?;
         if stmt.is_some() {
             self.live.set(self.live.get() + 1);
         }
         Ok(RawStatement {
             stmt: RefCell::new(stmt),
+            sql: sql[..used].into(),
             conn: Rc::clone(self),
             stepping: Cell::new(0),
             finalize_pending: Cell::new(false),
@@ -1670,6 +1672,9 @@ fn tail_of(sql: &[u8], consumed: usize) -> usize {
 /// represented too; it behaves like the C API with a NULL pointer.
 pub(crate) struct RawStatement {
     stmt: RefCell<Option<tc::Statement>>,
+    /// The statement's text as given, through its tail (`p->zSql`): the
+    /// engine keeps it trimmed, and as UTF-8.
+    sql: Box<[u8]>,
     conn: Rc<Connection>,
     stepping: Cell<u32>,
     finalize_pending: Cell<bool>,
@@ -2005,14 +2010,33 @@ impl RawStatement {
 
     /// `sqlite3_sql()`.
     pub fn sql(&self) -> Vec<u8> {
-        self.with(|s| s.get_sql().as_bytes().to_vec())
-            .unwrap_or_default()
+        if self.is_null() {
+            return Vec::new();
+        }
+        self.sql.to_vec()
     }
 
-    /// `sqlite3_expanded_sql()`.
+    /// `sqlite3_expanded_sql()`: the text as given, with the bound values in
+    /// place of the parameters. The engine expands its trimmed copy, so the
+    /// whitespace around it comes from the text as given.
     pub fn expanded_sql(&self) -> Vec<u8> {
-        self.with(|s| turso_sqlite::expanded_sql(s).into_bytes())
-            .unwrap_or_default()
+        self.with(|s| {
+            let expanded = turso_sqlite::expanded_sql(s);
+            let trimmed = s.get_sql();
+            match std::str::from_utf8(&self.sql)
+                .ok()
+                .and_then(|raw| raw.find(trimmed).map(|at| (raw, at)))
+            {
+                Some((raw, at)) => {
+                    let mut out = raw.as_bytes()[..at].to_vec();
+                    out.extend_from_slice(expanded.as_bytes());
+                    out.extend_from_slice(&raw.as_bytes()[at + trimmed.len()..]);
+                    out
+                }
+                None => expanded.into_bytes(),
+            }
+        })
+        .unwrap_or_default()
     }
 
     /// `sqlite3_stmt_readonly()`.
@@ -2342,5 +2366,23 @@ mod tests {
             "cannot open indexed column for writing",
         );
         assert!(db.blob_open(b"main", b"T", b"B", 1, false).is_ok());
+    }
+
+    /// `sqlite3_sql()` is the text as given through its tail: whitespace
+    /// before it and after it (when no `;` ends it) is kept, and so is
+    /// `sqlite3_expanded_sql()`'s.
+    #[test]
+    fn sql_is_the_text_as_given() {
+        let db = open();
+        let s = db.prepare(b"  SELECT 1 ;  SELECT 2").expect("prepare");
+        assert_eq!(s.sql(), b"  SELECT 1 ;");
+        let s = db.prepare(b"SELECT :a  ").expect("prepare");
+        assert_eq!(s.sql(), b"SELECT :a  ");
+        assert_eq!(s.bind_text(1, b"x"), SQLITE_OK);
+        assert_eq!(s.expanded_sql(), b"SELECT 'x'  ");
+        let s = db.prepare(b"\tSELECT ?1 + ?2 ;").expect("prepare");
+        assert_eq!(s.bind_int(1, 1), SQLITE_OK);
+        assert_eq!(s.expanded_sql(), b"\tSELECT 1 + NULL ;");
+        assert_eq!(db.prepare(b"  ").expect("empty").sql(), b"");
     }
 }
