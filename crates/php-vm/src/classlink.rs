@@ -3593,20 +3593,6 @@ fn build_class(
                         flags::PROTECTED => pd.flags & flags::PRIVATE != 0,
                         _ => false,
                     };
-                    if weaker && err.is_none() {
-                        *err = Some(format!(
-                            "Access level to {}::${} must be {} (as in class {}){}",
-                            display,
-                            pd.name,
-                            visibility_name(e.flags),
-                            object::display_name(&e.class),
-                            if e.visibility() == flags::PROTECTED {
-                                " or weaker"
-                            } else {
-                                ""
-                            }
-                        ));
-                    }
                     // `do_inherit_property`: an abstract (hooked) parent
                     // property may be implemented by a readonly one.
                     if e.flags & flags::READONLY != pd.flags & flags::READONLY
@@ -3659,6 +3645,22 @@ fn build_class(
                                 }
                             ));
                         }
+                    }
+                    // (After the readonly and set-visibility checks, the
+                    // order `do_inherit_property()` reports them in.)
+                    if weaker && err.is_none() {
+                        *err = Some(format!(
+                            "Access level to {}::${} must be {} (as in class {}){}",
+                            display,
+                            pd.name,
+                            visibility_name(e.flags),
+                            object::display_name(&e.class),
+                            if e.visibility() == flags::PROTECTED {
+                                " or weaker"
+                            } else {
+                                ""
+                            }
+                        ));
                     }
                     // `do_inherit_property()` gives the child the parent's
                     // offset unless the parent's property is virtual: a
