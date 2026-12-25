@@ -3016,11 +3016,13 @@ impl Vm {
             |vm: &Self| vm.func_display(&Func::Builtin(b.clone()), vm.frames[depth - 1].scope());
         // Arity.
         if npassed < b.required as usize && (!call.has_named || !call.named().is_empty()) {
+            self.builtin_before_args(b);
             let name = fname(self);
             let e = self.arg_count_error_builtin(&name, b, npassed);
             return self.builtin_arg_error(depth, e);
         }
         if !variadic && npassed > nparams {
+            self.builtin_before_args(b);
             let name = fname(self);
             let e = self.arg_count_error_builtin(&name, b, npassed);
             return self.builtin_arg_error(depth, e);
@@ -3047,6 +3049,7 @@ impl Vm {
                     }
                 };
                 if !accepted {
+                    self.builtin_before_args(b);
                     if let Some(e) = self.earlier_arg_error(b, &call, i, &values) {
                         return self.builtin_arg_error(depth, e);
                     }
@@ -3198,6 +3201,7 @@ impl Vm {
                 if ty.is_mixed() || accepts_without_coercion(ty.mask, v) {
                     continue;
                 }
+                self.builtin_before_args(b);
                 if let Some(e) = self.earlier_arg_error(b, &call, i, &values[..i]) {
                     return self.builtin_arg_error(depth, e);
                 }
@@ -3692,6 +3696,15 @@ impl Vm {
                 &format!("Cannot call {}() dynamically", b.name.to_string_lossy()),
             )
         })
+    }
+
+    /// Runs the builtin's [`crate::func::BeforeArgsFn`] ahead of an error
+    /// or deprecation its argument parsing raises.
+    #[cold]
+    fn builtin_before_args(&mut self, b: &Builtin) {
+        if let Some(f) = b.before_args() {
+            f(self);
+        }
     }
 
     /// An argument error raised before a builtin's handler ran: the

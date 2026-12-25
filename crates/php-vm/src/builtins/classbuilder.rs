@@ -26,6 +26,8 @@ pub struct ClassBuilder {
     props: Vec<(ZStr, u32, Option<&'static str>, Option<Value>)>,
     statics: Vec<(ZStr, u32, Value)>,
     methods: Vec<(&'static str, u32, BuiltinFn)>,
+    /// Methods' [`crate::func::BeforeArgsFn`]s, by index in `methods`.
+    before_args: Vec<(usize, crate::func::BeforeArgsFn)>,
     internal: InternalKind,
     hooks: Option<Rc<crate::ext::ClassHooks>>,
     enum_backing: EnumBacking,
@@ -113,6 +115,7 @@ impl ClassBuilder {
             props: Vec::new(),
             statics: Vec::new(),
             methods: Vec::new(),
+            before_args: Vec::new(),
             internal: InternalKind::None,
             hooks: None,
             enum_backing: EnumBacking::NotEnum,
@@ -258,6 +261,16 @@ impl ClassBuilder {
             self.methods.reserve_exact(8);
         }
         self.methods.push((sig, fl, f));
+        self
+    }
+
+    /// Gives the method added last `f`, run before its arguments are
+    /// parsed (see [`crate::func::BeforeArgsFn`]).
+    #[must_use]
+    pub fn before_args(mut self, f: crate::func::BeforeArgsFn) -> Self {
+        if let Some(i) = self.methods.len().checked_sub(1) {
+            self.before_args.push((i, f));
+        }
         self
     }
 
@@ -514,8 +527,11 @@ impl ClassBuilder {
             // Methods.
             let mut methods: NameMap<Rc<Method>> = name_map_with_capacity(nmethods);
             let mut order: Vec<ZStr> = Vec::with_capacity(nmethods);
-            for (sig, f, h) in &self.methods {
+            for (i, (sig, f, h)) in self.methods.iter().enumerate() {
                 let b = builtin_method(sig, None, *f, *h);
+                if let Some(&(_, hook)) = self.before_args.iter().find(|(j, _)| *j == i) {
+                    b.set_before_args(hook);
+                }
                 let bfl = b.flags & !flags::PURE;
                 let lc = b.name.to_ascii_lowercase();
                 let proto = parent

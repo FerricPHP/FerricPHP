@@ -32,7 +32,7 @@ pub use crate::builtins::classbuilder::{native_method, ClassBuilder};
 pub use crate::builtins::sig::{parse_sig_borrowed as parse_signature, parse_sig_borrowed, Sig};
 pub use crate::compiler::attrs::ExtAttributeValidator;
 pub use crate::fiber::{register_zend_test_fiber, FiberState};
-pub use crate::func::{Args, BuiltinFn as NativeFn};
+pub use crate::func::{Args, BeforeArgsFn, BuiltinFn as NativeFn};
 pub use crate::observer::{FiberContext, ObservedFrame, ObserverHooks};
 pub use crate::vm::{Throw, VmResult};
 
@@ -977,6 +977,17 @@ impl<'a> ModuleBuilder<'a> {
                     nb.flags |= crate::func::flags::SCRUB_ARG_ERROR_TRACE;
                     *b = Rc::new(nb);
                 }
+            }
+        }
+        self
+    }
+
+    /// Gives the function registered last `f`, run before its arguments
+    /// are parsed (see [`BeforeArgsFn`]).
+    pub fn before_args(&mut self, f: BeforeArgsFn) -> &mut Self {
+        if let Some(lc) = &self.last_function {
+            if let Some(crate::func::Func::Builtin(b)) = self.vm.functions.get(lc) {
+                b.set_before_args(f);
             }
         }
         self

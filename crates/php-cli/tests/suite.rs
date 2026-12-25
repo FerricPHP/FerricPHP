@@ -81,6 +81,7 @@ mod php_cli_tests {
     mod include_reuse_memory;
     mod ini_options;
     mod internal_callbacks;
+    mod intl_error_reset_before_args;
     mod intl_timezone_param_type;
     mod isset_by_name;
     mod isset_globals_free_shared;
