@@ -447,6 +447,14 @@ pub(crate) struct InputBuffer {
     /// `p=2 c=41 abs=43` right after the declaration). This is the switch
     /// offset measured from the start of the materialized data; 0 = none.
     decl_switch_abs: usize,
+    /// UPSTREAM-PARITY (parserInternals.c xmlSwitchInputEncodingInt, libxml2
+    /// 2.9.14): the switch shrinks the raw buffer by `cur - base` WITHOUT
+    /// adding those bytes to `input->consumed` (2.11 added them), so after a
+    /// declared-encoding switch `consumed + (cur - base)` — PHP's
+    /// xml_get_current_byte_index — counts from the switch point. This is
+    /// that uncounted prefix, subtracted when `consumed` is published; 0 =
+    /// no switch.
+    uncounted_prefix: usize,
     /// RAW source bytes received through `push_bytes` — the source-side leg
     /// of the complexity accounting. Materialized/consumed totals live beside
     /// the bytes they describe (`materialized`, `pos`).
@@ -568,6 +576,7 @@ impl InputBuffer {
             pending_source: Vec::new(),
             source_received: 0,
             decl_switch_abs: 0,
+            uncounted_prefix: 0,
             materialized: 0,
             consumed_bias: 0,
             window_base_abs: 0,
@@ -629,6 +638,7 @@ impl InputBuffer {
             pending_source: Vec::new(),
             source_received: 0,
             decl_switch_abs: 0,
+            uncounted_prefix: 0,
             materialized: 0,
             consumed_bias: 0,
             window_base_abs: 0,
@@ -680,6 +690,7 @@ impl InputBuffer {
             pending_source: Vec::new(),
             source_received: 0,
             decl_switch_abs: 0,
+            uncounted_prefix: 0,
             materialized: 0,
             consumed_bias: 0,
             window_base_abs: 0,
@@ -1229,6 +1240,7 @@ impl InputBuffer {
             pending_source: self.pending_source.clone(),
             source_received: self.source_received,
             decl_switch_abs: self.decl_switch_abs,
+            uncounted_prefix: self.uncounted_prefix,
             materialized: self.materialized,
             consumed_bias: self.consumed_bias,
             window_base_abs: self.window_base_abs,
@@ -1276,6 +1288,7 @@ impl InputBuffer {
             pending_source: Vec::new(),
             source_received: 0,
             decl_switch_abs: 0,
+            uncounted_prefix: 0,
             materialized: 0,
             consumed_bias: 0,
             window_base_abs: 0,
@@ -1315,6 +1328,7 @@ impl InputBuffer {
             pending_source: Vec::new(),
             source_received: 0,
             decl_switch_abs: 0,
+            uncounted_prefix: 0,
             materialized: 0,
             consumed_bias: 0,
             window_base_abs: 0,
@@ -1349,6 +1363,7 @@ impl InputBuffer {
             pending_source: Vec::new(),
             source_received: 0,
             decl_switch_abs: 0,
+            uncounted_prefix: 0,
             materialized: 0,
             consumed_bias: 0,
             window_base_abs: 0,
@@ -1585,6 +1600,7 @@ impl InputBuffer {
         }
         if had_switch && self.converted_to_utf8 {
             self.window_base_abs = switch;
+            self.uncounted_prefix = switch;
         }
     }
 
@@ -1643,6 +1659,7 @@ impl InputBuffer {
         // absolute stream position is unchanged and the window base is `sw`
         // (`consumed + (cur - base) == pos` still holds).
         self.window_base_abs = sw;
+        self.uncounted_prefix = sw;
         self.consumed_bias = 0;
         self.bom_consumed = false;
         // Upstream converts with `flush = 0`: a still-incomplete trailing unit
@@ -2421,6 +2438,47 @@ impl InputBuffer {
         self.data.data_len()
     }
 
+    /// Length of a UTF-8 sequence that the end of the materialized data cuts
+    /// off: a lead byte followed by fewer continuation bytes than it needs.
+    ///
+    /// UPSTREAM-PARITY (parserInternals.c xmlCurrentChar, libxml2 2.9.14):
+    /// a sequence the end of the buffer splits is no error in push mode;
+    /// the parser waits for the rest of it. Only meaningful while the data
+    /// is UTF-8 (native, or already converted).
+    pub(crate) fn utf8_cut_tail_len(&self) -> usize {
+        if !(matches!(self.encoding, Encoding::Utf8) || self.converted_to_utf8) {
+            return 0;
+        }
+        let bytes: &[u8] = &self.data;
+        let len = bytes.len();
+        for back in 1..=len.min(3) {
+            let b = bytes[len - back];
+            if b & 0xC0 == 0x80 {
+                continue;
+            }
+            let need = match b {
+                0xC2..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                0xF0..=0xF4 => 4,
+                _ => return 0,
+            };
+            return if back < need { back } else { 0 };
+        }
+        0
+    }
+
+    /// Drop the last `n` bytes of the materialized data. For a reparse
+    /// duplicate only (see [`Self::utf8_cut_tail_len`]).
+    pub(crate) fn drop_tail(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        let v = self.data.make_owned();
+        let keep = v.len().saturating_sub(n);
+        v.truncate(keep);
+        self.materialized = self.materialized.saturating_sub(n as u64);
+    }
+
     /// Return the filename or URI, if known.
     pub fn filename(&self) -> Option<&str> {
         self.filename.as_deref()
@@ -2528,7 +2586,7 @@ impl InputBuffer {
         // `length` is upstream-deprecated and unused; keep it coherent with the
         // buffer, but never make it an authority (the cursor plus `end` is).
         input.length = bytes.len() as c_int;
-        input.consumed = (self.consumed_bias + wb) as c_ulong;
+        input.consumed = (self.consumed_bias + wb).saturating_sub(self.uncounted_prefix) as c_ulong;
     }
 
     /// Create a `_xmlParserInputBuffer` from this buffer's source.

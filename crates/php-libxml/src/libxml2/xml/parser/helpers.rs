@@ -1292,7 +1292,14 @@ pub(crate) unsafe fn parse_chunk(
         // input forms a complete document (clean end or a definitive
         // failure on a complete token), paused at a clean construct
         // boundary (more data may arrive), or is truncated mid-construct.
-        let probe_buf = base.duplicate_for_reparse();
+        // UPSTREAM-PARITY (parserInternals.c xmlCurrentChar, libxml2 2.9.14):
+        // a UTF-8 sequence the end of this non-final feed cuts off waits for
+        // the rest of it, so the parses below see the input without it and
+        // the delivery boundary stops before it.
+        let cut = base.utf8_cut_tail_len();
+        let avail = base.len() - cut;
+        let mut probe_buf = base.duplicate_for_reparse();
+        probe_buf.drop_tail(cut);
         let input_stack = InputStack::new(probe_buf);
         // SAFETY: ctxt is a valid, initialised parser context.
         restore_start_well_formed(ctxt);
@@ -1309,7 +1316,8 @@ pub(crate) unsafe fn parse_chunk(
             // isFinal=false — bug25666/xml009); errors surface live from
             // this parse.
             let delivered = push_state(ctxt).delivered_bytes;
-            let delivery_buf = base.duplicate_for_reparse();
+            let mut delivery_buf = base.duplicate_for_reparse();
+            delivery_buf.drop_tail(cut);
             let input_stack = InputStack::new(delivery_buf);
             // SAFETY: ctxt is a valid, initialised parser context.
             restore_start_well_formed(ctxt);
@@ -1344,7 +1352,7 @@ pub(crate) unsafe fn parse_chunk(
             // FALSE for bug71592 exactly like the oracle.
             let failed = unsafe { (*ctxt).wellFormed } == 0;
             let err = unsafe { (*ctxt).errNo };
-            push_state(ctxt).delivered_bytes = base.len();
+            push_state(ctxt).delivered_bytes = avail;
             // More data may still arrive: stash the accumulated buffer
             // for the next xmlParseChunk call (upstream keeps the data in
             // ctxt->input even after a failed non-final call).
@@ -1356,7 +1364,8 @@ pub(crate) unsafe fn parse_chunk(
             // exactly like upstream's per-chunk parsing, and record how
             // far the delivery got so later calls only fire the new tail.
             let delivered = push_state(ctxt).delivered_bytes;
-            let delivery_buf = base.duplicate_for_reparse();
+            let mut delivery_buf = base.duplicate_for_reparse();
+            delivery_buf.drop_tail(cut);
             let input_stack = InputStack::new(delivery_buf);
             // SAFETY: ctxt is a valid, initialised parser context.
             restore_start_well_formed(ctxt);
@@ -1371,7 +1380,7 @@ pub(crate) unsafe fn parse_chunk(
                         crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_EPILOG as c_int;
                 }
             }
-            push_state(ctxt).delivered_bytes = base.len();
+            push_state(ctxt).delivered_bytes = avail;
             stash_input_buffer(ctxt, Box::into_raw(Box::new(base)));
             return 0;
         }
@@ -1384,7 +1393,8 @@ pub(crate) unsafe fn parse_chunk(
         // truncated construct: the construct itself re-scans from scratch on
         // the next call (where it may complete and fire its own events once).
         let delivered = push_state(ctxt).delivered_bytes;
-        let delivery_buf = base.duplicate_for_reparse();
+        let mut delivery_buf = base.duplicate_for_reparse();
+        delivery_buf.drop_tail(cut);
         let input_stack = InputStack::new(delivery_buf);
         // SAFETY: ctxt is a valid, initialised parser context.
         restore_start_well_formed(ctxt);
@@ -1399,7 +1409,7 @@ pub(crate) unsafe fn parse_chunk(
                     crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_EPILOG as c_int;
             }
         }
-        let boundary = parser.truncated_offset().unwrap_or(base.len());
+        let boundary = parser.truncated_offset().unwrap_or(avail);
         if boundary > delivered {
             push_state(ctxt).delivered_bytes = boundary;
         }
