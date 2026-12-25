@@ -279,18 +279,26 @@ pub fn quoted_len(input: &[u8], delimiter: Option<&[u8]>) -> Option<usize> {
     (extra != 0).then(|| input.len() + extra)
 }
 
+/// [`quote_single_pass`]'s buffer cannot hold the worst-case expansion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferTooSmall;
+
 /// Single-pass `preg_quote()` into a caller-provided stack buffer when the
 /// worst-case expansion (`4 * input.len()`) fits in `out`. Returns `Ok(None)`
 /// when nothing in `input` needed escaping, `Ok(Some(len))` when `out[..len]`
-/// holds the quoted bytes, or `Err(())` when `out` is too small.
+/// holds the quoted bytes, or [`BufferTooSmall`] when `out` is too small.
+///
+/// # Errors
+///
+/// [`BufferTooSmall`] when `out` is shorter than `4 * input.len()`.
 #[inline]
 pub fn quote_single_pass(
     input: &[u8],
     delimiter: Option<&[u8]>,
     out: &mut [u8],
-) -> Result<Option<usize>, ()> {
+) -> Result<Option<usize>, BufferTooSmall> {
     if input.len().saturating_mul(4) > out.len() {
-        return Err(());
+        return Err(BufferTooSmall);
     }
     let delim = delimiter.and_then(|d| d.first().copied()).unwrap_or(0);
     let mut at = 0usize;

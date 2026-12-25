@@ -26,6 +26,11 @@
 //! * Arrays come back as [`MatchArray`] (insertion-ordered [`Key`] →
 //!   [`Value`]) which maps 1:1 onto PHP arrays.
 //!
+//! Parts of PCRE2 itself are in Rust: the error message texts
+//! (`pcre2_get_error_message`), the locale character tables
+//! (`pcre2_maketables`) and the UTF-8 check of `/u` patterns
+//! (`valid_utf`).  Compiling and matching stay with libpcre2.
+//!
 //! Composition notes for the VM:
 //! * `preg_replace()` with a string pattern: compile, then [`replace`] with
 //!   [`Replacement::parse`]; with an array pattern use [`replace_array`].
@@ -44,6 +49,8 @@ mod matching;
 mod regex;
 mod replace;
 mod split;
+mod tables;
+mod valid_utf;
 mod value;
 
 pub use cache::{pattern_hash, MatchConfig, Pcre, RegexCache, PCRE_CACHE_SIZE};
@@ -60,7 +67,7 @@ pub use replace::{
 };
 pub use split::{
     grep, grep_one, quote, quote_if_needed, quote_into, quote_single_pass, quoted_len, split,
-    split_spans, split_with_tail, UNSET_SPAN,
+    split_spans, split_with_tail, BufferTooSmall, UNSET_SPAN,
 };
 pub use value::{Key, MatchArray, Value};
 

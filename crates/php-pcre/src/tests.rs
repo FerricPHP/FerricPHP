@@ -11,14 +11,14 @@ fn version_is_sane() {
     let (major, minor) = version_numbers();
     assert_eq!(major, 10);
     assert!(minor >= 30, "{}", pcre_version());
-    assert!(!unicode_version().is_empty());
+    assert_ne!(unicode_version(), "");
 }
 
 #[test]
 fn jit_compiles_when_supported() {
     let mut pcre = Pcre::new();
     let re = pcre.compile(b"/a+b/").unwrap();
-    assert!(pcre.take_warnings().is_empty());
+    assert_eq!(pcre.take_warnings(), Vec::<Vec<u8>>::new());
     assert_eq!(re.is_jit(), jit_support());
     pcre.set_jit(false);
     let re = pcre.compile(b"/a+c/").unwrap();

@@ -6,6 +6,30 @@ use std::fmt;
 
 use crate::ffi;
 
+// Generated: rustfmt would rewrap the long texts.
+#[rustfmt::skip]
+#[path = "error_texts.rs"]
+mod texts;
+
+/// `pcre2_get_error_message()`: the text of a PCRE2 match or UTF error
+/// (negative) or compile error (100 and up), empty for a code PCRE2 has
+/// no text for (`PCRE2_ERROR_BADDATA`).  Every text fits the 128-byte
+/// buffer `php_pcre.c` passes, so none is cut short.
+pub(crate) fn error_message(code: i32) -> Vec<u8> {
+    let text = if code >= 100 {
+        usize::try_from(code - 100)
+            .ok()
+            .and_then(|k| texts::COMPILE.get(k))
+    } else if code < 0 {
+        usize::try_from(-i64::from(code) - 1)
+            .ok()
+            .and_then(|k| texts::MATCH.get(k))
+    } else {
+        None
+    };
+    text.map(|t| t.as_bytes().to_vec()).unwrap_or_default()
+}
+
 /// The value of `preg_last_error()` (`PHP_PCRE_*_ERROR` in `php_pcre.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(i64)]
@@ -129,8 +153,6 @@ pub enum CompileError {
     /// `\C` in a pattern an in-pattern verb (`(*UTF)`) put in UTF mode,
     /// where it can match half a character (GH-21134).
     BackslashCInUtf,
-    /// `pcre2_maketables()` failed for a locale-aware pattern.
-    LocaleTables,
     /// `pcre2_pattern_info()` failed (should never happen).
     PatternInfo(i32),
 }
@@ -171,7 +193,6 @@ impl CompileError {
             Self::BackslashCInUtf => {
                 b"Compilation failed: using \\C is incompatible with UTF-8 mode".to_vec()
             }
-            Self::LocaleTables => b"Failed to generate locale character tables".to_vec(),
             Self::PatternInfo(rc) => {
                 format!("Internal pcre_pattern_info() error {rc}").into_bytes()
             }
@@ -305,5 +326,25 @@ mod tests {
             CompileError::UnknownModifier(0xE9).message(),
             b"Unknown modifier '\xE9'"
         );
+    }
+}
+
+#[cfg(test)]
+mod texts_tests {
+    use super::error_message;
+
+    /// Every code's text is the linked PCRE2's.
+    #[test]
+    fn error_texts_are_pcre2s() {
+        for code in (-1000..2000).chain([i32::MIN, i32::MAX]) {
+            assert_eq!(
+                error_message(code),
+                crate::ffi::error_message(code),
+                "{code}"
+            );
+        }
+        assert_eq!(error_message(-1), b"no match");
+        assert_eq!(error_message(0), b"");
+        assert_eq!(error_message(99), b"");
     }
 }

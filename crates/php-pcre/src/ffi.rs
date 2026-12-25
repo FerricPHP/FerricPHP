@@ -3,7 +3,7 @@
 //! The only module that talks to libpcre2 directly.
 //!
 //! Every `unsafe` block of the crate lives here, wrapped in small safe types
-//! (`Code`, `MatchData`, `MatchContext`, `Tables`) whose invariants are
+//! (`Code`, `MatchData`, `MatchContext`) whose invariants are
 //! documented next to the type.  The rest of the crate only sees safe Rust.
 
 use core::ffi::c_void;
@@ -29,37 +29,110 @@ const JIT_STACK_MIN_SIZE: usize = 32 * 1024;
 /// Maximum size of the per-thread JIT stack (`PCRE_JIT_STACK_MAX_SIZE`).
 const JIT_STACK_MAX_SIZE: usize = 192 * 1024;
 
-/// Character tables produced by `pcre2_maketables()` for the current C
-/// locale.  Compiled patterns keep a raw pointer to the tables, so a
-/// [`Code`] compiled with them must hold an `Arc<Tables>` (see `regex.rs`).
-#[derive(Debug)]
-pub(crate) struct Tables {
-    ptr: NonNull<u8>,
+/// What `<ctype.h>` says about one byte under the calling thread's
+/// `LC_CTYPE` locale: the input of `pcre2_maketables()` (`tables.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CType {
+    /// `tolower()`.
+    pub(crate) lower: i32,
+    /// `toupper()`.
+    pub(crate) upper: i32,
+    /// The classes the byte is in, as the bits below.
+    classes: u16,
 }
 
-// SAFETY: the tables are an immutable byte block once built; PCRE2 only ever
-// reads them, so sharing the pointer between threads is sound.
-unsafe impl Send for Tables {}
-// SAFETY: see `Send` above — the block is never mutated after creation.
-unsafe impl Sync for Tables {}
+impl CType {
+    pub(crate) const DIGIT: u16 = 1;
+    pub(crate) const UPPER: u16 = 1 << 1;
+    pub(crate) const LOWER: u16 = 1 << 2;
+    pub(crate) const ALNUM: u16 = 1 << 3;
+    pub(crate) const ALPHA: u16 = 1 << 4;
+    pub(crate) const SPACE: u16 = 1 << 5;
+    pub(crate) const XDIGIT: u16 = 1 << 6;
+    pub(crate) const GRAPH: u16 = 1 << 7;
+    pub(crate) const PRINT: u16 = 1 << 8;
+    pub(crate) const PUNCT: u16 = 1 << 9;
+    pub(crate) const CNTRL: u16 = 1 << 10;
 
-impl Tables {
-    /// Builds character tables from the process' current `LC_CTYPE` locale.
-    pub(crate) fn for_current_locale() -> Option<Self> {
-        // SAFETY: a NULL general context makes PCRE2 use malloc(); the call has
-        // no other preconditions.
-        let ptr = unsafe { sys::pcre2_maketables_8(std::ptr::null_mut()) };
-        NonNull::new(ptr.cast_mut()).map(|ptr| Self { ptr })
+    /// Whether the byte is in `class` (one of the bits above).
+    pub(crate) fn has(self, class: u16) -> bool {
+        self.classes & class != 0
     }
 }
 
-impl Drop for Tables {
-    fn drop(&mut self) {
-        // SAFETY: `ptr` came from pcre2_maketables with a NULL context and is
-        // freed exactly once; every Code using it holds an Arc that keeps
-        // `self` alive, so no compiled pattern can still reference it.
-        unsafe { sys::pcre2_maketables_free_8(std::ptr::null_mut(), self.ptr.as_ptr()) };
+/// Asks the C library about byte `c`, as `pcre2_maketables()` does.
+pub(crate) fn ctype(c: u8) -> CType {
+    type Class = unsafe extern "C" fn(libc::c_int) -> libc::c_int;
+    let i = libc::c_int::from(c);
+    let probes: [(Class, u16); 11] = [
+        (libc::isdigit, CType::DIGIT),
+        (libc::isupper, CType::UPPER),
+        (libc::islower, CType::LOWER),
+        (libc::isalnum, CType::ALNUM),
+        (libc::isalpha, CType::ALPHA),
+        (libc::isspace, CType::SPACE),
+        (libc::isxdigit, CType::XDIGIT),
+        (libc::isgraph, CType::GRAPH),
+        (libc::isprint, CType::PRINT),
+        (libc::ispunct, CType::PUNCT),
+        (libc::iscntrl, CType::CNTRL),
+    ];
+    let mut classes = 0;
+    for (probe, bit) in probes {
+        // SAFETY: the <ctype.h> functions take any value an unsigned char
+        // can hold; they only read the calling thread's locale tables.
+        if unsafe { probe(i) } != 0 {
+            classes |= bit;
+        }
     }
+    // SAFETY: as above.
+    let (lower, upper) = unsafe { (libc::tolower(i), libc::toupper(i)) };
+    CType {
+        lower,
+        upper,
+        classes,
+    }
+}
+
+/// libpcre2's own `pcre2_maketables()` under the calling thread's locale:
+/// the oracle of the Rust port.
+#[cfg(test)]
+pub(crate) fn c_maketables() -> Vec<u8> {
+    // SAFETY: a NULL general context makes PCRE2 use malloc().
+    let p = unsafe { sys::pcre2_maketables_8(std::ptr::null_mut()) };
+    assert!(!p.is_null(), "pcre2_maketables");
+    // SAFETY: the block is TABLES_LENGTH bytes long; it is copied, then
+    // freed once with the allocator that made it.
+    unsafe {
+        let v = std::slice::from_raw_parts(p, crate::tables::TABLES_LENGTH).to_vec();
+        sys::pcre2_maketables_free_8(std::ptr::null_mut(), p);
+        v
+    }
+}
+
+/// Runs `f` with the calling thread's `LC_CTYPE` set to `name`
+/// (`uselocale()`, so other threads are not affected); false when the
+/// locale is not installed.
+#[cfg(test)]
+pub(crate) fn with_ctype_locale(name: &core::ffi::CStr, f: impl FnOnce()) -> bool {
+    // SAFETY: `name` is NUL-terminated; a zero base asks for a new object.
+    let loc = unsafe { libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), std::ptr::null_mut()) };
+    if loc.is_null() {
+        return false;
+    }
+    // SAFETY: `loc` is a valid locale object; the previous one is restored
+    // before `loc` is freed.
+    let old = unsafe { libc::uselocale(loc) };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    // SAFETY: as above.
+    unsafe {
+        libc::uselocale(old);
+        libc::freelocale(loc);
+    }
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+    true
 }
 
 /// An owned, compiled PCRE2 pattern.
@@ -88,7 +161,7 @@ impl Code {
         pattern: &[u8],
         options: u32,
         extra_options: u32,
-        tables: Option<&Tables>,
+        tables: Option<&crate::tables::Tables>,
     ) -> Result<Self, RawCompileError> {
         // SAFETY: NULL general context → malloc-based compile context.
         let ctx = unsafe { sys::pcre2_compile_context_create_8(std::ptr::null_mut()) };
@@ -101,7 +174,7 @@ impl Code {
         if let Some(t) = tables {
             // SAFETY: ctx is a valid context; the tables pointer is valid for
             // the lifetime of the resulting code (the caller keeps it alive).
-            unsafe { sys::pcre2_set_character_tables_8(ctx, t.ptr.as_ptr()) };
+            unsafe { sys::pcre2_set_character_tables_8(ctx, t.as_ptr()) };
         }
         // SAFETY: ctx is a valid compile context.
         unsafe { sys::pcre2_set_compile_extra_options_8(ctx, extra_options) };
@@ -564,7 +637,9 @@ impl Drop for MatchData {
     }
 }
 
-/// `pcre2_get_error_message()` for a compile or match error code.
+/// `pcre2_get_error_message()` for a compile or match error code: the
+/// oracle [`crate::error::error_message`]'s test compares with.
+#[cfg(test)]
 pub(crate) fn error_message(code: i32) -> Vec<u8> {
     let mut buf = [0u8; 256];
     // SAFETY: buffer pointer/length describe a writable stack array.

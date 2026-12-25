@@ -8,7 +8,8 @@
 use std::sync::{Arc, OnceLock};
 
 use crate::error::CompileError;
-use crate::ffi::{self, Code, Tables};
+use crate::ffi::{self, Code};
+use crate::tables::Tables;
 
 /// Options PHP derives from a pattern string, before calling PCRE2.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,9 +180,25 @@ impl Regex {
         tables: Option<Arc<Tables>>,
     ) -> Result<(Self, JitOutcome), CompileError> {
         let parsed = parse_pattern(pattern)?;
+        let mut options = parsed.compile_options;
+        if options & ffi::PCRE2_UTF != 0 {
+            // pcre2_compile()'s UTF-8 check of the pattern, in Rust.  Only
+            // the leading (*...) options are read before it, and a bad
+            // (*LIMIT_...=n) one is reported first, so PCRE2 judges those.
+            match crate::valid_utf::valid_utf8(parsed.body) {
+                Ok(()) => options |= ffi::PCRE2_NO_UTF_CHECK,
+                Err(e) if !parsed.body.starts_with(b"(*") => {
+                    return Err(CompileError::Compilation {
+                        message: crate::error::error_message(e.code),
+                        offset: e.offset,
+                    });
+                }
+                Err(_) => {}
+            }
+        }
         let mut code = Code::compile(
             parsed.body,
-            parsed.compile_options,
+            options,
             parsed.extra_options,
             tables.as_deref(),
         )
@@ -190,7 +207,7 @@ impl Regex {
                 if u32::try_from(e.code) == Ok(ffi::PCRE2_ERROR_BACKSLASH_C_CALLER_DISABLED) {
                     b"using \\C is incompatible with the 'u' modifier".to_vec()
                 } else {
-                    ffi::error_message(e.code)
+                    crate::error::error_message(e.code)
                 };
             CompileError::Compilation {
                 message,

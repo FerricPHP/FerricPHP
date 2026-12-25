@@ -10,8 +10,8 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
 use crate::error::CompileError;
-use crate::ffi::Tables;
 use crate::regex::{JitOutcome, Regex};
+use crate::tables::Tables;
 
 /// `PCRE_CACHE_SIZE`.
 pub const PCRE_CACHE_SIZE: usize = 4096;
@@ -415,8 +415,7 @@ impl Pcre {
                 if let Some(t) = self.char_tables.get(loc) {
                     Some(Arc::clone(t))
                 } else {
-                    let t =
-                        Arc::new(Tables::for_current_locale().ok_or(CompileError::LocaleTables)?);
+                    let t = Arc::new(Tables::for_current_locale());
                     self.char_tables.insert(loc.to_vec(), Arc::clone(&t));
                     Some(t)
                 }
@@ -436,7 +435,7 @@ Either grant PHP permission to allocate executable memory, or set pcre.jit=0"
             }
             JitOutcome::Failed(rc) => {
                 let mut m = b"JIT compilation failed: ".to_vec();
-                m.extend_from_slice(&crate::ffi::error_message(rc));
+                m.extend_from_slice(&crate::error::error_message(rc));
                 self.warnings.push(m);
                 self.last_error = crate::PregError::Internal;
             }
