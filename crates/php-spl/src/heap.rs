@@ -206,6 +206,144 @@ pub fn heap_insert(
     cmp.err.map_or(Ok(()), Err)
 }
 
+/// The key [`compare`] looks at, when it is an integer.
+fn int_key(kind: HeapKind, e: &HeapElem) -> Option<i64> {
+    let v = if kind == HeapKind::PriorityQueue {
+        &e.priority
+    } else {
+        &e.data
+    };
+    match v.kind() {
+        php_runtime::Kind::Int(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// [`compare`] of two integer keys, without the host.
+fn int_cmp(kind: HeapKind, a: i64, b: i64) -> std::cmp::Ordering {
+    if kind == HeapKind::Min {
+        b.cmp(&a)
+    } else {
+        a.cmp(&b)
+    }
+}
+
+/// `insert()` done on the state alone: [`heap_insert`] for a heap in
+/// order whose keys along the way up are integers, as the new one is
+/// (their comparison needs no host and cannot throw). The class's
+/// `compare()` must be its own; the caller has seen to that. `None`:
+/// nothing was done.
+pub(crate) fn quick_insert(
+    st: &SplObject,
+    data: &Value,
+    priority: Option<&Value>,
+) -> Option<Value> {
+    st.heap(|h| {
+        let kind = h.kind;
+        if h.corrupted
+            || h.write_locked
+            || (kind == HeapKind::PriorityQueue) != priority.is_some()
+            || data.is_reference()
+            || priority.is_some_and(Value::is_reference)
+            || h.elems.len() < h.count
+        {
+            return None;
+        }
+        let php_runtime::Kind::Int(key) = priority.unwrap_or(data).kind() else {
+            return None;
+        };
+        // Where it goes, before anything moves.
+        let mut pos = h.count;
+        while pos > 0 {
+            let parent = (pos - 1) / 2;
+            if int_cmp(kind, int_key(kind, &h.elems[parent])?, *key).is_lt() {
+                pos = parent;
+            } else {
+                break;
+            }
+        }
+        h.elems.truncate(h.count);
+        h.elems.push(HeapElem {
+            data: data.clone(),
+            priority: priority.cloned().unwrap_or_default(),
+        });
+        let mut at = h.count;
+        while at != pos {
+            let parent = (at - 1) / 2;
+            h.elems.swap(at, parent);
+            at = parent;
+        }
+        h.count += 1;
+        Some(Value::Bool(true))
+    })
+    .ok()
+    .flatten()
+}
+
+/// `extract()` done on the state alone: [`heap_delete_top`] for a heap
+/// in order that has an element, when every key it compares is an
+/// integer. The class's `compare()` must be its own. `None`: nothing was
+/// done (an empty heap's exception is the handler's).
+pub(crate) fn quick_extract(st: &SplObject, pq: bool) -> Option<Value> {
+    let (top, flags) = st
+        .heap(|h| {
+            let kind = h.kind;
+            if h.corrupted
+                || h.write_locked
+                || h.count == 0
+                || h.elems.len() < h.count
+                || (kind == HeapKind::PriorityQueue) != pq
+            {
+                return None;
+            }
+            let n = h.count - 1;
+            // The way down of the hole the top leaves, before anything
+            // moves: a heap of `usize` elements is at most 64 deep.
+            let mut path = [0usize; 64];
+            let mut depth = 0;
+            if n > 0 {
+                let bottom = int_key(kind, &h.elems[n])?;
+                let limit = n / 2;
+                let mut parent = 0usize;
+                while parent < limit {
+                    let mut child = parent * 2 + 1;
+                    let mut ck = int_key(kind, &h.elems[child])?;
+                    if child != n {
+                        let c1 = int_key(kind, &h.elems[child + 1])?;
+                        if int_cmp(kind, c1, ck).is_gt() {
+                            child += 1;
+                            ck = c1;
+                        }
+                    }
+                    if int_cmp(kind, bottom, ck).is_lt() {
+                        *path.get_mut(depth)? = child;
+                        depth += 1;
+                        parent = child;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            h.elems.truncate(h.count);
+            let mut hole = 0;
+            for &child in &path[..depth] {
+                h.elems.swap(hole, child);
+                hole = child;
+            }
+            // The top is at `hole`: the bottom takes its place.
+            h.elems.swap(hole, n);
+            h.count = n;
+            Some((h.elems.pop()?, h.flags))
+        })
+        .ok()
+        .flatten()?;
+    Some(if pq {
+        extract_value(&top, flags)
+    } else {
+        top.data
+    })
+}
+
 /// `spl_ptr_heap_delete_top`: removes and returns the top element (`None`
 /// when empty).
 pub fn heap_delete_top(
@@ -316,21 +454,32 @@ pub(crate) fn call(
         Err(e) => return Some(Err(e)),
     };
     let cls = if pq { "SplPriorityQueue" } else { "SplHeap" };
-    let f = |m: &str| format!("{cls}::{m}");
+    // `Class::method`, as an argument error names the function: a literal
+    // (it was formatted on every call, ~680 instructions for a message
+    // that is rarely raised).
+    macro_rules! f {
+        ($m:literal) => {
+            if pq {
+                concat!("SplPriorityQueue::", $m)
+            } else {
+                concat!("SplHeap::", $m)
+            }
+        };
+    }
     Some((|| -> RtResult<Value> {
         let st = state_of(host, this)?;
         match method {
             "count" => {
-                Args::none(&f("count"), args)?;
+                Args::none(f!("count"), args)?;
                 st.heap(|h| Value::Int(to_long(h.count)))
             }
             "isempty" => {
-                Args::none(&f("isEmpty"), args)?;
+                Args::none(f!("isEmpty"), args)?;
                 st.heap(|h| Value::Bool(h.count == 0))
             }
             "insert" if pq => {
-                let fname = f("insert");
-                let a = Args::new(&fname, args, &["value", "priority"], 2, Some(2))?;
+                let fname = f!("insert");
+                let a = Args::new(fname, args, &["value", "priority"], 2, Some(2))?;
                 validate(&st, true)?;
                 heap_insert(
                     host,
@@ -344,8 +493,8 @@ pub(crate) fn call(
                 Ok(Value::Bool(true))
             }
             "insert" => {
-                let fname = f("insert");
-                let a = Args::new(&fname, args, &["value"], 1, Some(1))?;
+                let fname = f!("insert");
+                let a = Args::new(fname, args, &["value"], 1, Some(1))?;
                 validate(&st, true)?;
                 heap_insert(
                     host,
@@ -359,7 +508,7 @@ pub(crate) fn call(
                 Ok(Value::Bool(true))
             }
             "extract" => {
-                Args::none(&f("extract"), args)?;
+                Args::none(f!("extract"), args)?;
                 validate(&st, true)?;
                 match heap_delete_top(host, this, &st)? {
                     None => Err(runtime("Can't extract from an empty heap")),
@@ -371,7 +520,7 @@ pub(crate) fn call(
                 }
             }
             "top" => {
-                Args::none(&f("top"), args)?;
+                Args::none(f!("top"), args)?;
                 validate(&st, false)?;
                 let (top, flags) = st.heap(|h| {
                     (
@@ -390,8 +539,8 @@ pub(crate) fn call(
                 }
             }
             "setextractflags" if pq => {
-                let fname = f("setExtractFlags");
-                let a = Args::new(&fname, args, &["flags"], 1, Some(1))?;
+                let fname = f!("setExtractFlags");
+                let a = Args::new(fname, args, &["flags"], 1, Some(1))?;
                 let v = a.long(host, 0)? & EXTR_MASK;
                 if v == 0 {
                     return Err(runtime("Must specify at least one extract flag"));
@@ -400,38 +549,38 @@ pub(crate) fn call(
                 Ok(Value::Int(v))
             }
             "getextractflags" if pq => {
-                Args::none(&f("getExtractFlags"), args)?;
+                Args::none(f!("getExtractFlags"), args)?;
                 st.heap(|h| Value::Int(h.flags))
             }
             "recoverfromcorruption" => {
-                Args::none(&f("recoverFromCorruption"), args)?;
+                Args::none(f!("recoverFromCorruption"), args)?;
                 st.heap(|h| h.corrupted = false)?;
                 Ok(Value::Bool(true))
             }
             "iscorrupted" => {
-                Args::none(&f("isCorrupted"), args)?;
+                Args::none(f!("isCorrupted"), args)?;
                 st.heap(|h| Value::Bool(h.corrupted))
             }
             "key" => {
-                Args::none(&f("key"), args)?;
+                Args::none(f!("key"), args)?;
                 st.heap(|h| Value::Int(to_long(h.count) - 1))
             }
             "next" => {
-                Args::none(&f("next"), args)?;
+                Args::none(f!("next"), args)?;
                 validate(&st, true)?;
                 heap_delete_top(host, this, &st)?;
                 Ok(Value::Null)
             }
             "valid" => {
-                Args::none(&f("valid"), args)?;
+                Args::none(f!("valid"), args)?;
                 st.heap(|h| Value::Bool(h.count != 0))
             }
             "rewind" => {
-                Args::none(&f("rewind"), args)?;
+                Args::none(f!("rewind"), args)?;
                 Ok(Value::Null)
             }
             "current" => {
-                Args::none(&f("current"), args)?;
+                Args::none(f!("current"), args)?;
                 st.heap(|h| {
                     if h.count == 0 {
                         Value::Null
@@ -443,16 +592,16 @@ pub(crate) fn call(
                 })
             }
             "__debuginfo" => {
-                Args::none(&f("__debugInfo"), args)?;
+                Args::none(f!("__debugInfo"), args)?;
                 debug_info(host, this, &st, cls).map(Value::Array)
             }
             "__serialize" => {
-                Args::none(&f("__serialize"), args)?;
+                Args::none(f!("__serialize"), args)?;
                 serialize(host, this, &st)
             }
             "__unserialize" => {
-                let fname = f("__unserialize");
-                let a = Args::new(&fname, args, &["data"], 1, Some(1))?;
+                let fname = f!("__unserialize");
+                let a = Args::new(fname, args, &["data"], 1, Some(1))?;
                 let data = a.array(0)?;
                 unserialize(host, this, &st, &data, pq)
             }
@@ -640,6 +789,9 @@ impl HeapIter {
 impl ObjectIterator for HeapIter {
     fn rewind(&mut self, _host: &mut dyn SplHost) -> RtResult<()> {
         Ok(())
+    }
+    fn quick_rewind(&mut self) -> bool {
+        true
     }
     fn valid(&mut self, _host: &mut dyn SplHost) -> RtResult<bool> {
         self.st.heap(|h| h.count != 0)

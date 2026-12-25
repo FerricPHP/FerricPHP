@@ -1849,6 +1849,23 @@ impl Value {
         Some(unsafe { &mut *t })
     }
 
+    /// The table of a counted array, writable where it is, whoever else
+    /// holds the array ([`ZArray::table_mut_shared`]); `None` for anything
+    /// else. Nothing about the handle changes.
+    ///
+    /// # Safety
+    /// As [`ZArray::table_mut_shared`].
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub unsafe fn array_mut_shared(&mut self) -> Option<&mut crate::array::HashTable> {
+        if self.ty() != ty::ARRAY {
+            return None;
+        }
+        // SAFETY: an `IS_ARRAY` value's word is its `ZArray`; the rest is
+        // the caller's.
+        unsafe { self.handle_mut::<ZArray>().table_mut_shared() }
+    }
+
     /// The array's table when this is an array held by this handle alone
     /// (no separation, so the type info stays as it is).
     #[cfg_attr(not(debug_assertions), inline(always))]

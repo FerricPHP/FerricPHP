@@ -1,0 +1,26 @@
+loader: 1 1 "vars" 1
+nothing: [1,["file","n","r"],null,null] [1,["file","n","r"],null,null]
+vars: ["vars",["file","n","r","other","fromFile"],1,"o3"] ["vars",["file","n","r","other","fromFile"],1,"o4"]
+nothing again: [1,["file","n","r"],null,null]
+twice: [2,"o?"] [2,"o?"]
+same name: ["same.php","changed by same.php"] ["same.php","changed by same.php"] true
+through another file: ["outer.php","changed by same.php"] ["outer.php","changed by same.php"]
+extract in the file: [2,"extracted",["file","r","added"]] ["file","r"]
+eval in the file: ["evals.php","evaled",["file","r","seen"]] ["evals.php","evaled",["file","r","seen"]]
+include_once: [true,true,"mine"] [true,true,"mine"]
+unset: ["unsets",false,["r"]] ["unsets",false,["r"]] true
+no variables: 1 1 1
+nested: "d1>d2>end" "end" "d2>end"
+dynamic: [["a","name","value"],{"name":"a"}] [["b","name","value"],{"name":"b"}] [["name","value"],{"name":3}]
+extract: [1,null,2] [null,2,2] [null,null,1]
+eval: {"i":1,"made1":2} {"i":2,"made2":4}
+reads: [{"i":1,"later":null},{"i":1,"later":1,"before":{"i":1,"later":null}},{"i":1,"later":1}] [{"i":2,"later":null},{"i":2,"later":2,"before":{"i":2,"later":null}},{"i":2,"later":2}]
+unset by name: [false,false] [true,true] [false,false]
+methods: ["vars",true,["file","r","fromFile","other"]] [1,true,["file","r"]] ["vars",["file","fromFile","other"]] [1,["file"]]
+generator: ["vars",["file","r","fromFile","other"]]
+generator: [1,["file","r"]]
+throw caught: ["from the file","set before the throw"] null
+throw passed: "from the file"
+after the throw: [1,["file","n","r"],null,null] 1
+[before return][kept destroyed][before return]destructor: "keeps" 1
+loop: 400 ["file,n,r","file,n,r,other,fromFile"]

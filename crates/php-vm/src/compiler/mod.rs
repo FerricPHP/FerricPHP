@@ -174,8 +174,9 @@ pub struct CompiledUnit {
     /// compiled when it was cached (`Vm::compile_zend_ops_for_cache`), or
     /// it has none, never ones compiled later from a source read again.
     pub(crate) in_script_cache: std::cell::Cell<bool>,
-    /// The codes [`CompiledUnit::clear_runtime_caches`] visits, collected on
-    /// its first call (see [`crate::include::ClearList`]).
+    /// What [`CompiledUnit::clear_runtime_caches`] keeps: the request that
+    /// last saw the unit and the functions it visits, collected on its
+    /// first call (see [`crate::include::ClearList`]).
     pub(crate) clear_list: std::cell::RefCell<crate::include::ClearList>,
 }
 
@@ -241,6 +242,24 @@ impl CtConstants {
         self.0.is_empty()
     }
 
+    /// Whether `table` holds the names this one does, each with the value
+    /// it has here: a table listed anew (`Vm::ct_constants`, once per
+    /// request) is then this one again, fingerprint included.
+    pub(crate) fn holds(&self, table: &crate::class::NameMap<Value>) -> bool {
+        self.0.len() == table.len()
+            && table.iter().all(|(name, value)| {
+                self.0
+                    .get(name)
+                    .is_some_and(|mine| same_constant(mine, value))
+            })
+    }
+
+    /// Whether the two are one table, not only equal ones.
+    #[cfg(test)]
+    pub(crate) fn shares_table(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
     /// A hash of every substitutable constant's name and value: code
     /// compiled against one table may only be reused (from the bytecode
     /// cache) where the table is the same. Memoized per table.
@@ -278,6 +297,19 @@ impl CtConstants {
         let fp = h.finish();
         MEMO.with(|m| *m.borrow_mut() = Some((Rc::downgrade(&self.0), fp)));
         fp
+    }
+}
+
+/// Whether two substitutable constants are one value: the scalar types
+/// [`CtConstants::fingerprint`] tells apart, of the same type and bits.
+fn same_constant(a: &Value, b: &Value) -> bool {
+    match (a.kind(), b.kind()) {
+        (Kind::Undef, Kind::Undef) | (Kind::Null, Kind::Null) => true,
+        (Kind::Bool(a), Kind::Bool(b)) => *a == *b,
+        (Kind::Int(a), Kind::Int(b)) => *a == *b,
+        (Kind::Float(a), Kind::Float(b)) => a.to_bits() == b.to_bits(),
+        (Kind::Str(a), Kind::Str(b)) => a.as_bytes() == b.as_bytes(),
+        _ => false,
     }
 }
 

@@ -275,7 +275,7 @@ impl Vm {
             display_errors_off: false,
             eg_exception: None,
             vm_stack: std::ptr::null_mut(),
-            zend_internal_functions: std::collections::HashMap::new(),
+            zend_internal_functions: name_map::NameMap::default(),
             zend_internal_by_ptr: rustc_hash::FxHashMap::default(),
             callable_cache: Box::new(std::array::from_fn(|_| {
                 zend_execute::CallableByName::default()
@@ -292,6 +292,7 @@ impl Vm {
             zend_dim_obj: None,
             zend_gen_link: std::ptr::null_mut(),
             zend_lent: Vec::new(),
+            zend_lent_marks: Vec::new(),
             gc_aliases: Vec::new(),
             magic_rec_pool: Vec::new(),
             zend_including: false,
@@ -387,6 +388,7 @@ impl Vm {
             ini_stage: crate::ext::IniStage::Runtime,
             magic_call_name: None,
             closure_cls: None,
+            generator_cls: None,
             startup_diagnostics: Vec::new(),
             module_diagnostics: Vec::new(),
             log_hook: None,

@@ -469,6 +469,9 @@ pub struct Builtin {
     pub(crate) named_default_absent: Cell<u8>,
     /// [`Builtin::getter`], when the method has one.
     getter: Cell<Option<GetterFn>>,
+    /// The method's [`crate::ext::QuickMethodFn`], once asked for
+    /// ([`Method::quick`]).
+    quick: OnceCell<Option<crate::ext::QuickMethodFn>>,
 }
 
 /// One parameter's entry of [`Builtin::cached_default`].
@@ -517,20 +520,28 @@ const NO_REF_PARAM: u8 = u8::MAX;
 /// it is, the test `call::accepts_without_coercion` makes.
 #[inline]
 pub(crate) fn accept_bit(v: &Value) -> u32 {
-    use crate::types::mask;
-    match v.kind() {
-        Kind::Undef | Kind::Null => mask::NULL,
-        Kind::Bool(false) => mask::FALSE,
-        Kind::Bool(true) => mask::TRUE,
-        Kind::Int(_) => mask::LONG,
-        Kind::Float(_) => mask::DOUBLE,
-        Kind::Str(_) => mask::STRING,
-        Kind::Array(_) => mask::ARRAY,
-        Kind::Object(_) => mask::OBJECT,
-        Kind::Resource(_) => mask::RESOURCE,
-        Kind::Reference(_) => ACCEPT_REF,
-    }
+    // (By type code: a table is read where a `match` jumped.)
+    ACCEPT_BITS[usize::from(v.ty() & 31)]
 }
+
+/// [`accept_bit`] by type code.
+static ACCEPT_BITS: [u32; 32] = {
+    use crate::types::mask;
+    use php_runtime::value::ty;
+    let mut t = [0; 32];
+    t[ty::UNDEF as usize] = mask::NULL;
+    t[ty::NULL as usize] = mask::NULL;
+    t[ty::FALSE as usize] = mask::FALSE;
+    t[ty::TRUE as usize] = mask::TRUE;
+    t[ty::LONG as usize] = mask::LONG;
+    t[ty::DOUBLE as usize] = mask::DOUBLE;
+    t[ty::STRING as usize] = mask::STRING;
+    t[ty::ARRAY as usize] = mask::ARRAY;
+    t[ty::OBJECT as usize] = mask::OBJECT;
+    t[ty::RESOURCE as usize] = mask::RESOURCE;
+    t[ty::REFERENCE as usize] = ACCEPT_REF;
+    t
+};
 
 /// Whether `v` passes a [`Builtin::accepts`] entry `bits`: its
 /// [`accept_bit`], or a Closure at a `callable` parameter (it needs no
@@ -647,11 +658,17 @@ impl Builtin {
             named_defaults: RefCell::new(Vec::new()),
             named_default_absent: Cell::new(0),
             getter: Cell::new(None),
+            quick: OnceCell::new(),
         }
     }
 
     /// Gives the method the [`GetterFn`] `g`, which must answer as its
     /// handler does for a call without arguments.
+    pub(crate) fn getter(&self) -> Option<GetterFn> {
+        self.getter.get()
+    }
+
+    /// Sets [`Builtin::getter`].
     pub(crate) fn set_getter(&self, g: GetterFn) {
         self.getter.set(Some(g));
     }
@@ -664,6 +681,17 @@ impl Builtin {
             return m;
         }
         self.compute_direct_meta()
+    }
+
+    /// [`Self::direct_meta`] read in place.
+    #[inline]
+    pub(crate) fn direct_meta_ref(&self) -> &DirectMeta {
+        if php_runtime::hint::unexpected(self.direct_meta.get().state == 0) {
+            self.compute_direct_meta();
+        }
+        // SAFETY: the record is written once, by `compute_direct_meta`,
+        // which has run; nothing writes it afterwards.
+        unsafe { &*self.direct_meta.as_ptr() }
     }
 
     #[cold]
@@ -749,6 +777,7 @@ impl Builtin {
             named_defaults: RefCell::new(Vec::new()),
             named_default_absent: Cell::new(0),
             getter: Cell::new(None),
+            quick: OnceCell::new(),
         }
     }
 
@@ -772,6 +801,7 @@ impl Builtin {
             named_defaults: RefCell::new(Vec::new()),
             named_default_absent: Cell::new(0),
             getter: Cell::new(None),
+            quick: OnceCell::new(),
         }
     }
 
@@ -1217,6 +1247,22 @@ impl Method {
     /// Panics if the class was dropped (classes live for the whole request).
     pub fn scope(&self) -> Rc<Class> {
         self.scope.upgrade().expect("method scope class alive")
+    }
+
+    /// The [`crate::ext::QuickMethodFn`] of a native instance method (of
+    /// its exceptions, its module), asked for once: what a call without
+    /// arguments answers when it only reads the object's state.
+    #[inline]
+    pub(crate) fn quick(&self) -> Option<crate::ext::QuickMethodFn> {
+        let Func::Builtin(b) = &self.func else {
+            return None;
+        };
+        *b.quick.get_or_init(|| {
+            if self.is_static() || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
+                return None;
+            }
+            crate::zend_execute::quick_method(self.scope().name.as_bytes(), b.name.as_bytes())
+        })
     }
 
     /// Whether `class` is the method's scope (`fbc->common.scope == ce`),

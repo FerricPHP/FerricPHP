@@ -118,10 +118,37 @@ fn php_offset(o: usize) -> i64 {
 
 /// `add_offset_pair()`'s `[match, offset]` array.
 fn offset_pair(first: Value, offset: i64) -> Value {
-    let mut t = HashTable::with_capacity_packed(2);
-    let _ = t.push(first);
-    let _ = t.push(Value::Int(offset));
-    Value::Array(ZArray::from(t))
+    Value::Array(HashTable::pair_packed(first, Value::Int(offset)))
+}
+
+/// Stores the value of group `i` in a `$matches` with named groups, which
+/// is a hash from its first element: under the group's name, if it has
+/// one, then under its number (`add_named()` or
+/// `zend_hash_next_index_insert()` in `populate_subpat_array()`). A name
+/// is never an integer in digits (it starts with a letter or `_`) and the
+/// numbers come in order, each once. An unmatched group does not replace
+/// what its name has (`(?J)`: the group that matched wins).
+#[inline]
+fn add_group(
+    out: &mut HashTable,
+    name: Option<&Arc<[u8]>>,
+    i: usize,
+    val: Value,
+    matched: bool,
+    utf: bool,
+) {
+    if let Some(name) = name {
+        let key = str_utf(name, utf);
+        if matched {
+            drop(out.insert_str_raw(key, val.clone()));
+        } else {
+            let key = ArrayKey::Str(key);
+            if !out.contains_key(&key) {
+                out.insert(key, val.clone());
+            }
+        }
+    }
+    let _ = out.lean_add_int(php_offset(i), val);
 }
 
 /// `populate_subpat_array()` for a pattern without named groups, built
@@ -215,19 +242,15 @@ pub(crate) fn named_subpats_table(
     let count = m.count();
     let mark = m.mark();
     let named = names.iter().take(count).filter(|n| n.is_some()).count();
-    let mut out = HashTable::with_capacity(count + named + usize::from(mark.is_some()));
+    let mut out = HashTable::with_capacity_mixed(count + named + usize::from(mark.is_some()));
     for i in 0..count {
-        let val = Value::Str(match m.group(i) {
+        let group = m.group(i);
+        let val = Value::Str(match group {
             Some(bytes) => str_utf(bytes, utf),
             None => ZStr::empty(),
         });
-        if let Some(Some(name)) = names.get(i) {
-            let key = ArrayKey::Str(str_utf(name, utf));
-            if m.span(i).is_some() || !out.contains_key(&key) {
-                out.insert(key, val.clone());
-            }
-        }
-        let _ = out.push(val);
+        let name = names.get(i).and_then(Option::as_ref);
+        add_group(&mut out, name, i, val, group.is_some(), utf);
     }
     if let Some(mark) = mark {
         out.insert(
@@ -260,7 +283,8 @@ pub(crate) fn named_subpats_table_with(
     };
     let mark = m.mark();
     let named_count = names.iter().take(groups).filter(|n| n.is_some()).count();
-    let mut out = HashTable::with_capacity(groups + named_count + usize::from(mark.is_some()));
+    let mut out =
+        HashTable::with_capacity_mixed(groups + named_count + usize::from(mark.is_some()));
     for i in 0..groups {
         let matched = i < m.count() && m.span(i).is_some();
         let val = if matched {
@@ -282,13 +306,8 @@ pub(crate) fn named_subpats_table_with(
                 unset
             }
         };
-        if let Some(Some(name)) = names.get(i) {
-            let key = ArrayKey::Str(str_utf(name, utf));
-            if matched || !out.contains_key(&key) {
-                out.insert(key, val.clone());
-            }
-        }
-        let _ = out.push(val);
+        let name = names.get(i).and_then(Option::as_ref);
+        add_group(&mut out, name, i, val, matched, utf);
     }
     if let Some(mark) = mark {
         out.insert(
@@ -360,6 +379,32 @@ pub(crate) fn match_all_plain(
         flags,
         utf,
     ))
+}
+
+/// [`match_all_plain`]'s table in pattern order and without flags, from
+/// the offsets [`php_pcre::match_all_flat`] recorded: one list after the
+/// other.
+pub(crate) fn match_all_flat_table(
+    flat: &[usize],
+    n: usize,
+    subject: &[u8],
+    num_subpats: usize,
+    utf: bool,
+) -> HashTable {
+    let mut out = HashTable::with_capacity_packed(num_subpats);
+    for i in 0..num_subpats {
+        let list = ZArray::from_list_sized(
+            n,
+            flat.chunks_exact(2 * num_subpats).map(|m| {
+                Value::Str(match php_pcre::flat_span(m, i) {
+                    Some((start, end)) => str_utf(subject.get(start..end).unwrap_or_default(), utf),
+                    None => ZStr::empty(),
+                })
+            }),
+        );
+        let _ = out.push(Value::Array(list));
+    }
+    out
 }
 
 /// [`match_all_plain`]'s table, for a caller that puts it into an array it
@@ -482,6 +527,34 @@ mod tests {
                 assert_eq!(direct.table_size(), general.table_size());
             }
         }
+    }
+
+    #[test]
+    fn flat_offsets_give_the_same_lists() {
+        let cfg = php_pcre::MatchConfig::default();
+        for pattern in [
+            &b"/(a)(x)?(b)?(y)?/"[..],
+            b"/x*/u",
+            b"/(?=(a))/",
+            b"/zz/",
+            b"/$/m",
+        ] {
+            let re = php_pcre::Regex::compile(pattern).unwrap();
+            for subject in [&b""[..], b"zaaxab y", b"\n\n", "\u{e9}xx\u{e9}".as_bytes()] {
+                let mut flat = Vec::new();
+                let (n, error) =
+                    php_pcre::match_all_flat(&re, &cfg, subject, &mut flat).expect("no mark");
+                let groups = re.capture_count() + 1;
+                let spans = php_pcre::match_all_spans(&re, &cfg, subject, true, 0, 0);
+                assert_eq!(spans.result(), Ok(n));
+                assert_eq!(spans.last_error(), Some(error));
+                let a = match_all_flat_table(&flat, n, subject, groups, re.is_utf());
+                let b = match_all_plain_table(&spans, subject, groups, 0, re.is_utf());
+                assert_eq!(format!("{a:?}"), format!("{b:?}"));
+            }
+        }
+        let re = php_pcre::Regex::compile(b"/a(*MARK:M)/").unwrap();
+        assert!(php_pcre::match_all_flat(&re, &cfg, b"a", &mut Vec::new()).is_none());
     }
 
     /// `match_all_plain` must agree with the general `MatchArray` path for
@@ -608,5 +681,55 @@ mod tests {
         assert!(str_fast(b"").is_interned());
         assert!(str_fast(b"a").is_interned());
         assert!(!str_fast(b"ab").is_interned());
+    }
+
+    #[test]
+    fn named_groups_come_under_their_name_then_their_number() {
+        let re = php_pcre::Regex::compile(b"/(?<a>x)(y)?(?<c>z)?/").unwrap();
+        let cfg = php_pcre::MatchConfig::default();
+        let spans = php_pcre::match_one_spans(&re, &cfg, b"x", true, 0, 0);
+        let m = spans.matches().next().unwrap();
+        let z = ZArray::from(named_subpats_table(m, re.group_names(), false));
+        let keys: Vec<ArrayKey> = z.keys().cloned().collect();
+        assert_eq!(
+            keys,
+            vec![
+                ArrayKey::Int(0),
+                ArrayKey::Str(ZStr::from("a")),
+                ArrayKey::Int(1)
+            ]
+        );
+        assert!(!z.is_packed());
+
+        let flags = PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL;
+        let spans = php_pcre::match_one_spans(&re, &cfg, b"x", true, flags, 0);
+        let m = spans.matches().next().unwrap();
+        let z = ZArray::from(named_subpats_table_with(
+            m,
+            re.group_names(),
+            4,
+            flags,
+            false,
+        ));
+        let keys: Vec<ArrayKey> = z.keys().cloned().collect();
+        assert_eq!(
+            keys,
+            vec![
+                ArrayKey::Int(0),
+                ArrayKey::Str(ZStr::from("a")),
+                ArrayKey::Int(1),
+                ArrayKey::Int(2),
+                ArrayKey::Str(ZStr::from("c")),
+                ArrayKey::Int(3)
+            ]
+        );
+        for i in 0..4 {
+            let Some(Kind::Array(pair)) = z.get_int(i).map(Value::kind) else {
+                panic!("pair {i} missing");
+            };
+            assert!(pair.is_packed());
+            let offset = if i < 2 { 0 } else { -1 };
+            assert!(matches!(pair.get_int(1).map(Value::kind), Some(Kind::Int(o)) if *o == offset));
+        }
     }
 }

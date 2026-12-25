@@ -299,6 +299,7 @@ impl ImageBuilder {
             fn_flags: oa.fn_flags,
             strict_types: oa.strict_types,
             returns_ref: oa.returns_ref,
+            code_scope: Cell::new(crate::zend_execute::CODE_SCOPE_OPEN),
         })
     }
 

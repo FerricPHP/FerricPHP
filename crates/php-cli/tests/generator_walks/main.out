@@ -1,0 +1,108 @@
+-- unpack
+[0,2,4,6]
+["first","in-1","in-2","in-ret","last"]
+["first","in-1","in-2","in-ret","last","o2"]
+["first","in-1","in-2","in-ret","last","o2"]
+[0,0,2,0,2,4]
+a=1 b=2
+-- array unpack, iterator_to_array, foreach
+[0,2,4,"first","in-1","in-2","in-ret","last","o2"]
+["first","in-1","in-2","in-ret","last","o2"]
+{"a":1,"b":2}
+0=>first 0=>in-1 1=>in-2 1=>in-ret 2=>last 0=>o2 
+-- the chain as a backtrace shows it
+  trace
+  leaf
+  mid
+  top
+  trace
+  leaf
+  mid
+  top
+2
+  trace
+  leaf
+  mid
+  top
+v=1
+  trace
+  leaf
+  mid
+  top
+v=2
+  trace
+  leaf
+  mid
+  top
+  iterator_to_array
+  trace
+  leaf
+  mid
+  top
+  iterator_to_array
+2
+  trace
+  leaf
+  mid
+  top
+  Agg->getIterator
+  trace
+  leaf
+  mid
+  top
+  Agg->getIterator
+2
+-- a walk inside a walk
+  trace
+  leaf
+  mid
+  top
+  nested
+  over
+  trace
+  leaf
+  mid
+  top
+  nested
+  over
+  trace
+  leaf
+  mid
+  nested
+  over
+  trace
+  leaf
+  mid
+  nested
+  over
+["n1","n2",2]
+-- a deep chain
+["bottom","floor"]
+77
+bottom floor 
+-- errors
+[1,"caught inside","after"]
+RuntimeException: inside
+Exception: Cannot traverse an already closed generator
+Exception: Cannot rewind a generator that was already run
+Error: Keys must be of type int|string during argument unpacking
+Error: Cannot use positional argument after named argument during unpacking
+-- one generator shared by two delegating ones
+s1 s1
+s2 s2
+s3 s3
+Exception: Cannot rewind a generator that was already run
+true d1:sr true d2:sr
+["s1","s2","s3","d1:sr"]
+Error: Generator passed to yield from was aborted without proper return and is unable to continue
+bool(false)
+-- sends and keys through a chain
+k1=v1
+got A
+v2 k2
+got B
+relay done
+end tail
+bool(false)
+NULL
+NULL

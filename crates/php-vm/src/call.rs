@@ -1493,7 +1493,8 @@ impl Vm {
         b: &Rc<Builtin>,
         slots: *mut Value,
         n: usize,
-        o: &Obj,
+        o: Option<&Obj>,
+        called: Rc<Class>,
     ) -> Option<VmResult<Value>> {
         if self.observer.enabled || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
             return None;
@@ -1570,8 +1571,8 @@ impl Vm {
         // SAFETY: `slots[0..total]` and `b` stay live for the call; `total <= 16`.
         let mut args =
             unsafe { crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, b) };
-        args.this = Some(o.clone());
-        args.called = Some(Rc::clone(object::class_of(o)));
+        args.this = o.cloned();
+        args.called = Some(called);
         let saved = std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
         let mut r = (b.handler)(self, &mut args);
         self.zend_direct_icall_ex = saved;
@@ -1607,13 +1608,36 @@ impl Vm {
     /// callable without a deprecation or a scope, so the handler can
     /// resolve it itself (`Z_PARAM_FUNC` would accept it as it is), and the
     /// call need not take the generic path for its check. So is a method
-    /// [`crate::zend_execute::resolve_fast_callable`] knows.
+    /// [`crate::zend_execute::resolve_fast_callable`] or
+    /// [`Vm::quick_method_callable`] knows.
     #[cold]
     #[inline(never)]
-    fn function_name_callable(&self, v: &Value, mask: u32) -> bool {
-        mask & crate::types::mask::CALLABLE != 0
-            && (matches!(v.kind(), Kind::Str(s) if self.functions.contains_key(s.as_bytes()))
-                || crate::zend_execute::resolve_fast_callable(self, v).is_some())
+    fn function_name_callable(&mut self, v: &Value, mask: u32) -> bool {
+        if mask & crate::types::mask::CALLABLE == 0 {
+            return false;
+        }
+        // A method found without running code: the handler gets what was
+        // found ([`Vm::take_checked_callable`]).
+        if let Some(call) = self.quick_method_callable(v) {
+            self.checked_callable = Some((v.clone(), call));
+            return true;
+        }
+        (matches!(v.kind(), Kind::Str(s) if self.functions.contains_key(s.as_bytes()))
+            || crate::zend_execute::resolve_fast_callable(self, v).is_some())
+    }
+
+    /// Whether `v` is a callback `Z_PARAM_FUNC` accepts as it is, with no
+    /// code run, no deprecation and no scope looked at: a `Closure`, or the
+    /// exact name of a declared function. For a handler that may answer
+    /// without ever calling it (`preg_replace_callback()` of a subject
+    /// without a match), where php-src has still checked the callback.
+    #[inline]
+    pub(crate) fn plainly_callable(&self, v: &Value) -> bool {
+        match v.kind() {
+            Kind::Str(s) => self.functions.contains_key(s.as_bytes()),
+            Kind::Object(o) => crate::object::class_of(o).lc_name.as_bytes() == b"closure",
+            _ => false,
+        }
     }
 
     /// Direct `ExecuteData`-native internal call (`ZEND_DO_ICALL` generic
@@ -1638,7 +1662,7 @@ impl Vm {
             std::hint::cold_path();
             return None;
         }
-        let meta = b.direct_meta();
+        let meta = b.direct_meta_ref();
         if meta.state != 1 {
             std::hint::cold_path();
             return None;
@@ -1648,6 +1672,9 @@ impl Vm {
             return None;
         }
         let first_ref = meta.first_ref as usize;
+        if self.checked_callable.is_some() {
+            self.checked_callable = None;
+        }
         let taken = if php_runtime::hint::expected(n <= first_ref && meta.accepts_len != u8::MAX) {
             let mut ok = true;
             let mut i = 0;
@@ -1699,7 +1726,11 @@ impl Vm {
                 while i < n {
                     let v = &sent[i];
                     let mask = if i < tlen { table[i] } else { last };
-                    let (by_ref, prefer_ref) = b.param_ref_at(i);
+                    let (by_ref, prefer_ref) = if i < first_ref {
+                        (false, false)
+                    } else {
+                        b.param_ref_at(i)
+                    };
                     let pass = if by_ref {
                         if let Kind::Reference(r) = v.kind() {
                             r.is_untyped()
@@ -1726,10 +1757,8 @@ impl Vm {
         };
         if !taken {
             std::hint::cold_path();
-            return None;
-        }
-        if self.checked_callable.is_some() {
             self.checked_callable = None;
+            return None;
         }
         if self.magic_call_name.is_some() {
             self.magic_call_name = None;
@@ -1895,6 +1924,10 @@ impl Vm {
                     (Err(old), _) => Err(old),
                 };
             }
+        }
+        // A resolved callable the handler had no use for.
+        if self.checked_callable.is_some() {
+            self.checked_callable = None;
         }
         // `zend_vm_stack_free_args`: release the `n` argument slots directly on
         // `ExecuteData` without pushing or popping an old `Frame`.
@@ -3449,7 +3482,7 @@ impl Vm {
                 // (`zend_fcall_info_cache`): `call_user_func[_array]()`
                 // takes it instead of resolving the callable again, when
                 // resolving it cannot raise a callable deprecation.
-                if plain_callable(v) {
+                if plain_callable(v) || class_method_pair(v) {
                     self.checked_callable = Some((v.clone(), call));
                 }
                 return Ok(());
@@ -4462,6 +4495,44 @@ impl Vm {
         }
     }
 
+    /// The [`PlainClosure`] that calls what the resolved `call` does, when
+    /// that is a plain function or method (`$o->m()`, `C::m()`) on C's ops,
+    /// by-reference parameters allowed; `None` for anything else.
+    #[must_use]
+    pub fn plain_call_of(&self, call: &PendingCall) -> Option<PlainClosure> {
+        let Func::User(uf) = &call.func else {
+            return None;
+        };
+        if call.extra.is_some()
+            || call.closure.is_some()
+            || call.has_named
+            || call.is_ctor
+            || call.strict
+            || uf.flags & flags::DEPRECATED != 0
+            || uf.hook_prop.is_some()
+            || (uf.call_shape() <= crate::func::CallShape::NOT_PLAIN && !uf.plain_but_by_ref())
+        {
+            return None;
+        }
+        let oa = uf.zend_op_array()?;
+        let fast_this_word = match (&call.this, &call.called) {
+            (Some(o), _) => crate::zend_execute::obj_word(o),
+            (None, Some(c)) if oa.scope_lc.is_some() => crate::zend_execute::called_scope_word(c),
+            (None, None) if oa.scope_lc.is_none() => 0,
+            _ => return None,
+        };
+        Some(PlainClosure {
+            uf: Rc::clone(uf),
+            this: call.this.clone(),
+            scope: call.scope.clone(),
+            called: call.called.clone(),
+            closure: None,
+            fast_oa: std::ptr::from_ref(oa),
+            fast_this_word,
+            fast_has_this: call.this.is_some(),
+        })
+    }
+
     /// [`Vm::call_prepared`] of a [`PlainClosure`].
     pub fn call_plain(&mut self, call: &PlainClosure, args: &mut [Value]) -> VmResult<Value> {
         // Direct Zend-VM execution for pre-resolved plain closures/functions
@@ -4505,6 +4576,22 @@ impl Vm {
     pub fn take_checked_callable(&mut self, callable: &Value) -> Option<PendingCall> {
         let (v, call) = self.checked_callable.take()?;
         same_callable(&v, callable).then_some(call)
+    }
+
+    /// Whether `v` can be called, for a function that checks its callback
+    /// itself (`usort()`): the resolution is kept for
+    /// [`Vm::take_checked_callable`] when finding it again would give the
+    /// same without a deprecation, a class and a plain method name
+    /// (`['C', 'm']`) included. What the function does not take goes when
+    /// its call is over.
+    pub fn is_callable_kept(&mut self, v: &Value) -> bool {
+        let Ok(Ok(call)) = self.zend_is_callable(v, true) else {
+            return false;
+        };
+        if plain_callable(v) || class_method_pair(v) {
+            self.checked_callable = Some((v.clone(), call));
+        }
+        true
     }
 
     /// Calls a template from [`Vm::prepare_call_value`] (or
@@ -4759,7 +4846,7 @@ impl Vm {
     /// instance method that takes nothing by reference and is not
     /// deprecated, called while code on C's ops runs.
     #[inline]
-    fn plain_method(&self, m: &Method) -> Option<*const crate::zend_execute::OpArray> {
+    pub(crate) fn plain_method(&self, m: &Method) -> Option<*const crate::zend_execute::OpArray> {
         let Func::User(uf) = &m.func else {
             return None;
         };
@@ -5026,6 +5113,25 @@ pub(crate) fn same_callable(a: &Value, b: &Value) -> bool {
         (Kind::Array(x), Kind::Array(y)) => php_runtime::ZArray::ptr_eq(x, y),
         _ => false,
     }
+}
+
+/// `['Class', 'method']` with the class by its name (not `self`, `parent`
+/// or `static`) and a method name without `::`.
+fn class_method_pair(v: &Value) -> bool {
+    let Kind::Array(a) = v.kind() else {
+        return false;
+    };
+    let at = |i| match a.get(&php_runtime::ArrayKey::Int(i)).map(Value::kind) {
+        Some(Kind::Str(s)) => Some(s.as_bytes()),
+        _ => None,
+    };
+    a.len() == 2
+        && at(0).is_some_and(|c| {
+            ![&b"self"[..], b"parent", b"static"]
+                .iter()
+                .any(|s| c.eq_ignore_ascii_case(s))
+        })
+        && at(1).is_some_and(|m| !m.contains(&b':'))
 }
 
 /// `v.clone()` with the scalar cases inline: the derived `Clone` of
@@ -5306,7 +5412,14 @@ pub(crate) fn forget_unallocated<T>(v: Vec<T>) {
     }
 }
 
-fn forwarded_called(cur: Option<Rc<Class>>, cls: &Rc<Class>, forward: bool) -> Rc<Class> {
+/// The called scope of a static call through `cls`: the caller's (`cur`)
+/// for `self::` and `parent::` (`forward`) when it is a subclass of `cls`,
+/// else `cls`.
+pub(crate) fn forwarded_called(
+    cur: Option<Rc<Class>>,
+    cls: &Rc<Class>,
+    forward: bool,
+) -> Rc<Class> {
     if forward {
         cur.filter(|c| c.is_subclass_of(cls))
             .unwrap_or_else(|| cls.clone())

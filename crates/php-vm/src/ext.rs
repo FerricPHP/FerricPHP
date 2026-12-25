@@ -145,9 +145,35 @@ pub enum IncludeOpen {
 /// It must not raise, call back into the VM or change the object.
 pub type QuickMethodFn = fn(&php_runtime::Obj) -> Option<php_runtime::Value>;
 
+/// The string `o`'s class's native `__toString()` answers when it only
+/// reads the object's state ([`QuickMethodFn`]); `None` for any other
+/// object.
+#[must_use]
+pub fn string_in_state(o: &php_runtime::Obj) -> Option<php_runtime::ZStr> {
+    let m = crate::object::class_of(o).magic.to_string.as_ref()?;
+    match m.quick()?(o)?.into_owned() {
+        php_runtime::Owned::Str(s) => Some(s),
+        _ => None,
+    }
+}
+
 /// The [`QuickMethodFn`] of method `method` (as declared) of class `class`
 /// (the declaring one), if it has one.
 pub type QuickMethodResolverFn = fn(class: &[u8], method: &[u8]) -> Option<QuickMethodFn>;
+
+/// A builtin method the module carries out on the object alone, given
+/// the call's arguments as passed (none of them by name): it may change
+/// the object's own state, and returns what the call returns. It must
+/// not raise, throw or call back into the VM. `None`: it did nothing and
+/// the VM makes the call as usual, which is how every case with a
+/// diagnostic, an exception, a conversion or user code is left to the
+/// method's handler. Unlike a [`QuickMethodFn`] it is only ever asked
+/// when the script makes that call.
+pub type QuickCallFn = fn(&php_runtime::Obj, &[php_runtime::Value]) -> Option<php_runtime::Value>;
+
+/// The [`QuickCallFn`] of method `method` (as declared) of class `class`
+/// (as declared), if the module has one.
+pub type QuickCallResolverFn = fn(class: &[u8], method: &[u8]) -> Option<QuickCallFn>;
 
 /// `zend_stream_open_function`: opens `include`/`require` targets
 /// (receives the name as written and "`include"/"require_once`"/...).
@@ -489,11 +515,37 @@ pub type PregReplaceInPlaceFn = fn(&ZStr, &ZStr, &ZStr, i64) -> Option<Value>;
 /// frame (see [`PregReplaceInPlaceFn`]).
 pub type PregSplitInPlaceFn = fn(&ZStr, &ZStr, i64, i64) -> Option<Value>;
 
+/// What `preg_replace_callback($pattern, $callback, $subject)` asks before
+/// anything is set up for the callback, installed by the PCRE extension:
+/// whether the subject has no match of the pattern, which makes the
+/// subject itself the call's answer. `true` only for a pattern compiled
+/// and cached for the current settings for which PCRE2 reports no match
+/// and no error; `preg_last_error()` is `PREG_NO_ERROR` then, as after the
+/// call. `false` (nothing done) leaves all of it to the framed call.
+pub type PregNoMatchFn = fn(&ZStr, &ZStr) -> bool;
+
 thread_local! {
+    static PREG_NO_MATCH_HOOK: std::cell::Cell<Option<PregNoMatchFn>> =
+        const { std::cell::Cell::new(None) };
     static PREG_REPLACE_HOOK: std::cell::Cell<Option<PregReplaceInPlaceFn>> =
         const { std::cell::Cell::new(None) };
     static PREG_SPLIT_HOOK: std::cell::Cell<Option<PregSplitInPlaceFn>> =
         const { std::cell::Cell::new(None) };
+}
+
+/// Installs the PCRE extension's [`PregNoMatchFn`].
+pub fn set_preg_no_match_hook(f: PregNoMatchFn) {
+    PREG_NO_MATCH_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed [`PregNoMatchFn`]'s answer; `false` without one.
+#[inline]
+pub(crate) fn preg_no_match(pattern: &ZStr, subject: &ZStr) -> bool {
+    PREG_NO_MATCH_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()
+        .is_some_and(|f| f(pattern, subject))
 }
 
 /// Installs the PCRE extension's [`PregReplaceInPlaceFn`].
@@ -902,6 +954,12 @@ impl<'a> ModuleBuilder<'a> {
         crate::zend_execute::add_quick_method_resolver(f);
     }
 
+    /// Adds a [`QuickCallResolverFn`]: a call of one of the module's
+    /// methods then asks its [`QuickCallFn`] first.
+    pub fn quick_calls(&mut self, f: QuickCallResolverFn) {
+        crate::zend_execute::add_quick_call_resolver(f);
+    }
+
     pub(crate) fn new(vm: &'a mut Vm, name: &'static str) -> Self {
         ModuleBuilder {
             vm,
@@ -1149,6 +1207,18 @@ impl<'a> ModuleBuilder<'a> {
     }
 }
 
+/// What [`NativeIterator::quick_fetch`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickFetch {
+    /// Nothing: this step is not one for the iterator's state alone,
+    /// nothing has moved, and [`NativeIterator::fetch`] is called.
+    No,
+    /// The step, to the end of the iteration.
+    End,
+    /// The step, the element's value (and key) written.
+    Item,
+}
+
 /// A native iterator returned by [`ClassHooks::get_iterator`] (the
 /// `get_iterator` object handler) for `foreach` over native objects.
 pub trait NativeIterator {
@@ -1193,6 +1263,18 @@ pub trait NativeIterator {
         let k = if want_key { Some(self.key(vm)?) } else { None };
         Ok(Some((v, k)))
     }
+    /// [`NativeIterator::fetch`] for a step that needs nothing of the VM
+    /// (it runs no PHP code and cannot fail): the element's value goes to
+    /// `value` and, when one is asked for, its key to `key`. `foreach`
+    /// takes such a step where the iterator is stored.
+    fn quick_fetch(
+        &mut self,
+        _advance: bool,
+        _value: &mut Value,
+        _key: Option<&mut Value>,
+    ) -> QuickFetch {
+        QuickFetch::No
+    }
     /// The `dtor` handler, run when the `InternalIterator` wrapping the
     /// iterator is destroyed.
     fn dtor(&mut self, _vm: &mut Vm) -> VmResult<()> {
@@ -1231,6 +1313,17 @@ pub struct ClassHooks {
     pub has_property: Option<fn(&mut Vm, &Obj, &ZStr, bool) -> VmResult<Option<bool>>>,
     /// `unset_property`; returns `true` if handled.
     pub unset_property: Option<fn(&mut Vm, &Obj, &ZStr) -> VmResult<bool>>,
+    /// The names the property handlers above answer for themselves, when
+    /// the class can list them all: for every other name they decline,
+    /// whatever the object holds, as a php-src handler does that hands the
+    /// name on to `zend_std_read_property`/`zend_std_write_property` with
+    /// the cache slot (`date_interval_read_property`). With the list, a
+    /// declared property of another name is cached at its site as a class's
+    /// without handlers is, a listed name's read calls `read_property` at
+    /// once, and a listed name has no place a reference could point at
+    /// (`get_property_ptr_ptr` returning NULL). `read_property` must not
+    /// run user code for a listed name.
+    pub native_props: Option<&'static [&'static [u8]]>,
     /// `read_dimension` (`$o[$k]`); `Ok(None)` falls back to `ArrayAccess`.
     pub read_dimension: Option<fn(&mut Vm, &Obj, &Value) -> VmResult<Option<Value>>>,
     /// Whether `read_dimension` implements `BP_VAR_IS` itself
@@ -1241,6 +1334,22 @@ pub struct ClassHooks {
     pub write_dimension: Option<fn(&mut Vm, &Obj, Option<&Value>, &Value) -> VmResult<bool>>,
     /// `has_dimension` (`isset`/`empty`, with `check_empty`).
     pub has_dimension: Option<fn(&mut Vm, &Obj, &Value, bool) -> VmResult<Option<bool>>>,
+    /// `$o[$k] = $v` (key `None` for `$o[] = $v`) done on the object's
+    /// state alone, for a value that is no reference: `true` when it
+    /// stored what `write_dimension` would have, `false` when it did
+    /// nothing and `write_dimension` has to. It must not raise, throw or
+    /// call back into the VM, and it sees itself to it that no method of
+    /// a user class is due the call (subclasses inherit the hooks).
+    pub quick_write_dimension: Option<fn(&Obj, Option<&Value>, &Value) -> bool>,
+    /// `has_dimension` answered from the object's state alone, under
+    /// `quick_write_dimension`'s rules: `None` when `has_dimension` has
+    /// to answer.
+    pub quick_has_dimension: Option<fn(&Obj, &Value, bool) -> Option<bool>>,
+    /// A plain read `$o[$k]` (not `??`, not for writing) answered from
+    /// the object's state alone, under the same rules: the element's
+    /// value, never a reference; `None` when `read_dimension` has to
+    /// answer.
+    pub quick_read_dimension: Option<fn(&Obj, &Value) -> Option<Value>>,
     /// `unset_dimension`.
     pub unset_dimension: Option<fn(&mut Vm, &Obj, &Value) -> VmResult<bool>>,
     /// `get_iterator` for `foreach` (by-reference flag given).
@@ -1842,6 +1951,9 @@ impl Vm {
     ) -> VmResult<Value> {
         let cls = crate::object::class_of(o);
         if let Some(m) = cls.named_method(name) {
+            if let Some(v) = self.quick_answer(o, m, &args) {
+                return Ok(v);
+            }
             let m = m.clone();
             return Ok(self.call_method(o, &m, args)?.deref());
         }
@@ -1851,6 +1963,9 @@ impl Vm {
                 .flatten()
         });
         if let Some(m) = hit {
+            if let Some(v) = self.quick_answer(o, &m, &args) {
+                return Ok(v);
+            }
             return Ok(self.call_method(o, &m, args)?.deref());
         }
         if let Some(m) = crate::call::class_method_lc(cls, name) {
@@ -1865,6 +1980,17 @@ impl Vm {
             return Ok(self.call_method(o, &m, args)?.deref());
         }
         self.call_method_name(o, name, args)
+    }
+
+    /// What method `m` of `o` answers without a call of it: it is native,
+    /// only reads the object's state ([`QuickMethodFn`]), gets no argument,
+    /// and nobody observes calls.
+    #[inline]
+    fn quick_answer(&self, o: &Obj, m: &crate::func::Method, args: &[Value]) -> Option<Value> {
+        if !args.is_empty() || self.observer.enabled {
+            return None;
+        }
+        m.quick()?(o)
     }
 
     /// `zend_call_method(NULL, ce, ...)`: calls method `name` of `class`
@@ -2071,6 +2197,14 @@ impl Vm {
             self.bind_slot_ref(&target, pi.slot as usize, &Value::Reference(r.clone()))?;
         }
         Ok(target)
+    }
+
+    /// Gives a new object of a class without properties of its own the
+    /// elements of `t` as its properties, the table itself when its keys
+    /// are all strings (`Z_OBJ_P(o)->properties =
+    /// zend_symtable_to_proptable(t)`).
+    pub fn set_property_table(&mut self, o: &Obj, t: &ZArray) {
+        *crate::object::data(o).dynamic.borrow_mut() = Some(t.symtable_to_proptable());
     }
 
     /// Writes a declared or dynamic property directly (no visibility,

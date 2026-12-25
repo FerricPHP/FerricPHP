@@ -945,6 +945,78 @@ impl PendingCall {
     }
 }
 
+// (`zend_fe_iters` holds one of these per running loop; a variant that
+// grows it past a cache line costs every loop.)
+const _: () = assert!(std::mem::size_of::<ForeachIter>() <= 64);
+
+/// The op arrays of the methods a loop over a user `Iterator` calls at
+/// every step (`current`, `key`, `next`, `valid`, by their
+/// [`crate::class::iter_funcs`] slot), for those a call of which needs
+/// nothing but its frame (`Vm::plain_method`). Each is asked for at its
+/// first call, so that the later ones neither look the method up nor ask
+/// again (`zend_user_it_*` call `ce->iterator_funcs_ptr->zf_*` as
+/// directly).
+#[derive(Debug, Clone, Copy)]
+pub struct IterPlain {
+    /// Bit `i`: slot `i` was asked for.
+    pub(crate) asked: u8,
+    /// The op array of slot `i`; null for a method that is called the
+    /// general way. The iterator's class holds it for as long as the loop
+    /// holds the iterator.
+    pub(crate) ops: [*const crate::zend_execute::OpArray; 4],
+}
+
+impl IterPlain {
+    /// Nothing asked yet.
+    pub(crate) const NEW: Self = IterPlain {
+        asked: 0,
+        ops: [std::ptr::null(); 4],
+    };
+}
+
+/// The walk of [`ForeachIter::PropsTable`] and [`ForeachIter::PropsSlots`]
+/// over what php-src has in one
+/// table, `zobj->properties`: the declared properties' slots in slot order
+/// (its `INDIRECT` entries), then the dynamic properties, at a position
+/// registered with their table (`zend_hash_iterator_add`) when the walk
+/// gets there and released with the loop (`zend_hash_iterator_del`).
+#[derive(Debug)]
+pub struct PropsWalk {
+    /// The object the loop walks.
+    pub obj: Obj,
+    /// The position registered with the dynamic table; [`PropsWalk::NO_ITER`]
+    /// before the walk reaches it.
+    pub id: php_runtime::IterId,
+    /// The next declared property, an index into the class's `props`.
+    pub slot: u32,
+    /// The declared properties the loop's scope may read
+    /// (`zend_check_property_access`): bit `i` for `props[i]`.
+    pub visible: u64,
+}
+
+impl PropsWalk {
+    /// No position registered.
+    pub const NO_ITER: php_runtime::IterId = php_runtime::IterId(u32::MAX);
+}
+
+impl Drop for PropsWalk {
+    fn drop(&mut self) {
+        if self.id.0 == Self::NO_ITER.0 {
+            return;
+        }
+        // The iterator count of the object's table is lowered when the
+        // position is registered with it; one registered with another
+        // table (the object's was replaced) is only released.
+        if let Ok(table) = crate::object::data(&self.obj).dynamic.try_borrow() {
+            if let Some(t) = table.as_ref() {
+                t.iterator_del_in_place(self.id);
+                return;
+            }
+        }
+        php_runtime::array::iterator_del(self.id);
+    }
+}
+
 /// An active foreach loop.
 #[derive(Debug)]
 pub enum ForeachIter {
@@ -975,6 +1047,15 @@ pub enum ForeachIter {
         /// By reference.
         by_ref: bool,
     },
+    /// By value over the properties of an object without declared ones by
+    /// position, as `FE_FETCH_R` walks `zobj->properties`: the dynamic
+    /// table, its position registered when the loop starts.
+    PropsTable(PropsWalk),
+    /// The same for an object of a class with declared properties: its
+    /// slots, then the dynamic table. (A variant of its own so that the
+    /// step of each is a function of its own: in one, a plain object's
+    /// step costs about 30 instructions more.)
+    PropsSlots(PropsWalk),
     /// An `Iterator` object.
     Iterator {
         /// The iterator.
@@ -983,6 +1064,9 @@ pub enum ForeachIter {
         started: bool,
         /// The `zend_object_iterator`'s own handle, released after `obj`.
         handle: crate::object::HandleGuard,
+        /// What the loop found out about the methods it calls at every
+        /// step.
+        plain: IterPlain,
     },
     /// A generator.
     Generator {
@@ -2842,9 +2926,6 @@ impl CodeHandle {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a move and a flag test
     fn new(code: Rc<Code>) -> Self {
-        // Every frame takes its code here: what runs is marked, so that
-        // clearing the caches skips the rest (`Code::clear_runtime_caches`).
-        code.mark_used();
         CodeHandle(ManuallyDrop::new(code))
     }
 }
@@ -4548,7 +4629,10 @@ pub struct Vm {
     /// delegating generators it linked (unlinked by `gen_return_chain`), by
     /// pointer: no handle on the generators (the collector sees them
     /// through the frames).
-    pub(crate) zend_lent: Vec<Vec<*mut crate::vm_stack::ExecuteData>>,
+    pub(crate) zend_lent: Vec<*mut crate::vm_stack::ExecuteData>,
+    /// Where each resume in progress began in [`Vm::zend_lent`] (innermost
+    /// last): the frames from there on are the ones it linked.
+    pub(crate) zend_lent_marks: Vec<usize>,
     /// Object handles native code holds across a call that may suspend a
     /// fiber (a generator being resumed, a delegated iterator taken out of
     /// its generator), as uncounted aliases of those counted handles: a
@@ -4609,8 +4693,7 @@ pub struct Vm {
     pub(crate) zend_include_value: Option<Value>,
     /// The internal functions called on C's ops, their `zend_function`
     /// records by lower-case name.
-    pub(crate) zend_internal_functions:
-        std::collections::HashMap<Vec<u8>, Box<crate::zend_execute::InternalFunction>>,
+    pub(crate) zend_internal_functions: NameMap<Box<crate::zend_execute::InternalFunction>>,
     /// Pointer-keyed cache of [`InternalFunction`] records (`Rc::as_ptr(b)` ->
     /// `Box<InternalFunction>`) for O(1), zero-allocation lookup from
     /// `call_prepared_builtin`, `INIT_USER_CALL`, `INIT_DYNAMIC_CALL`, and
@@ -4891,6 +4974,9 @@ pub struct Vm {
     pub(crate) magic_call_name: Option<ZStr>,
     /// The `Closure` class, found once (the class table never replaces it).
     pub(crate) closure_cls: Option<Rc<Class>>,
+    /// The `Generator` class, found once (as `closure_cls`): every call of
+    /// a generator function makes an object of it.
+    pub(crate) generator_cls: Option<Rc<Class>>,
     /// INI warnings raised while building the registry at startup (the
     /// SAPI reports them as "PHP Startup: ...").
     pub startup_diagnostics: Vec<php_support::Diagnostic>,

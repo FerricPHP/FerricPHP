@@ -8,7 +8,7 @@
 
 use crate::args::Args;
 use crate::exceptions::{error, invalid_argument, out_of_bounds, type_error};
-use crate::host::{ObjectIterator, SplHost};
+use crate::host::{ObjectIterator, QuickStep, SplHost};
 use crate::object::{state_of, SplObject};
 use crate::util::{this_obj, DimKind};
 use php_runtime::convert::dval_to_lval_safe;
@@ -288,6 +288,51 @@ fn simple(host: &mut dyn SplHost, this: &Obj, args: &[Value], method: &str) -> R
         "count" | "getsize" => Value::Int(i64::try_from(f.elements.len()).unwrap_or(i64::MAX)),
         _ => Value::Array(f.to_array()),
     })
+}
+
+/// [`SplObject::quick_dimension_read`] of a fixed array: the element at
+/// an integer index inside it, as [`read_helper`] reads it.
+pub(crate) fn quick_element(f: &FixedArray, offset: &Value) -> Option<Value> {
+    let Kind::Int(index) = offset.kind() else {
+        return None;
+    };
+    usize::try_from(*index)
+        .ok()
+        .and_then(|i| f.elements.get(i).cloned())
+}
+
+/// `$fixed[$i] = $v` done on the state alone, as [`write_helper`] does it
+/// for an integer index in range and a value that is no reference.
+/// Returns what the element held, for the caller to drop once the state
+/// is released; `None`: nothing was done.
+pub(crate) fn quick_store(f: &mut FixedArray, offset: &Value, value: &Value) -> Option<Value> {
+    if value.is_reference() {
+        return None;
+    }
+    let Kind::Int(index) = offset.kind() else {
+        return None;
+    };
+    let slot = usize::try_from(*index)
+        .ok()
+        .and_then(|i| f.elements.get_mut(i))?;
+    Some(std::mem::replace(slot, value.clone()))
+}
+
+/// `isset($fixed[$i])`, `!empty($fixed[$i])` or `offsetExists($i)` (which
+/// is `isset` here) for an integer index, as [`has_helper`] answers;
+/// `None` where the answer takes more.
+pub(crate) fn quick_has(f: &FixedArray, offset: &Value, what: crate::QuickHas) -> Option<bool> {
+    let Kind::Int(index) = offset.kind() else {
+        return None;
+    };
+    let Some(v) = usize::try_from(*index).ok().and_then(|i| f.elements.get(i)) else {
+        return Some(false);
+    };
+    match what {
+        crate::QuickHas::NotEmpty => crate::plain_truth(v),
+        _ if v.is_reference() => None,
+        _ => Some(!v.is_null()),
+    }
 }
 
 /// `getSize()` / `count()`, as [`simple`] answers them.
@@ -632,5 +677,44 @@ impl ObjectIterator for FixedArrayIter {
     fn next(&mut self, _host: &mut dyn SplHost) -> RtResult<()> {
         self.current += 1;
         Ok(())
+    }
+    fn supports_fetch(&self) -> bool {
+        true
+    }
+    fn quick_rewind(&mut self) -> bool {
+        self.current = 0;
+        true
+    }
+    /// The element at the next index, read where it is stored.
+    fn quick_fetch(
+        &mut self,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        let Some(at) = self.current.checked_add(i64::from(advance)) else {
+            return QuickStep::No;
+        };
+        let Ok(found) =
+            self.st.fixed(
+                |f| match usize::try_from(at).ok().and_then(|i| f.elements.get(i)) {
+                    Some(v) => {
+                        *value = v.clone();
+                        true
+                    }
+                    None => false,
+                },
+            )
+        else {
+            return QuickStep::No;
+        };
+        self.current = at;
+        if !found {
+            return QuickStep::End;
+        }
+        if let Some(key) = key {
+            *key = Value::Int(at);
+        }
+        QuickStep::Item
     }
 }
