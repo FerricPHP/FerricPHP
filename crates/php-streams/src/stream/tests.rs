@@ -427,3 +427,16 @@ fn close_hook_runs_only_while_closes_are_watched() {
     set_closes_watched(false);
     set_close_hook(None);
 }
+
+/// `_php_stream_opendir()` attaches no context to a directory stream, not
+/// even an explicitly given one: `stream_context_set_option()` on the
+/// handle then makes the stream its own context instead of changing the
+/// caller's.
+#[test]
+fn opendir_attaches_no_context() {
+    let dir = TempDir::new();
+    let ctx = crate::context::StreamContext::new().shared();
+    let d = open::opendir(&dir.path(), 0, Some(&ctx)).expect("opendir");
+    assert!(d.context.is_none());
+    assert_eq!(std::rc::Rc::strong_count(&ctx), 1);
+}

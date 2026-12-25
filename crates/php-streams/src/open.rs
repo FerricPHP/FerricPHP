@@ -227,8 +227,9 @@ pub fn opendir(path: &[u8], options: u32, context: Option<&ContextRef>) -> Optio
     match wrapper.opendir(&path_to_open, options & !REPORT_ERRORS, context) {
         Ok(mut s) => {
             s.set_wrapper(info_of(&*wrapper));
+            // Unlike `_php_stream_open_wrapper_ex()`, it attaches no
+            // context to the stream, not even an explicitly given one.
             s.add_flags(flags::NO_BUFFER | flags::IS_DIR);
-            s.context = context.cloned();
             Some(s)
         }
         Err(err) => {
