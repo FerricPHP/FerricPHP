@@ -1207,6 +1207,28 @@ pub(crate) mod default_sax_handler {
             if !own_ns.is_null() {
                 (*node).ns = own_ns;
             }
+            // UPSTREAM-PARITY (libxml2 2.9.14 SAX2.c xmlSAX2StartElementNs):
+            // a namespace the parser resolved that the tree above the node
+            // does not declare (an element in entity content whose prefix
+            // is bound outside the entity) gets a declaration with a NULL
+            // href on the node, which stays in no namespace, and a warning.
+            if !URI.is_null() && (*node).ns.is_null() {
+                if !prefix.is_null() && is_xml_prefix(prefix) {
+                    (*node).ns = tree::search_ns(c.myDoc, node, prefix);
+                }
+                if (*node).ns.is_null() && !tree::new_ns(node, ptr::null(), prefix).is_null() {
+                    if prefix.is_null() {
+                        raise_ns_warning(ctxt, c"Namespace default prefix was not found\n", prefix);
+                    } else {
+                        let msg = format!(
+                            "Namespace prefix {} was not found\n",
+                            core::ffi::CStr::from_ptr(prefix.cast()).to_string_lossy()
+                        );
+                        let msg = std::ffi::CString::new(msg).unwrap_or_default();
+                        raise_ns_warning(ctxt, &msg, prefix);
+                    }
+                }
+            }
 
             // UPSTREAM-PARITY (parser.c 2.9.14 nodePush, called here before
             // the node is linked and its attributes built): with more than
@@ -1624,6 +1646,80 @@ pub(crate) mod default_sax_handler {
     unsafe fn is_plain_text_name(name: *const xmlChar) -> bool {
         // SAFETY: a node name is NULL or a NUL-terminated string.
         !name.is_null() && unsafe { core::ffi::CStr::from_ptr(name.cast()) }.to_bytes() == b"text"
+    }
+
+    /// Whether `prefix` (non-NULL, NUL-terminated) is `xml`.
+    unsafe fn is_xml_prefix(prefix: *const xmlChar) -> bool {
+        // SAFETY: the caller passes a NUL-terminated string.
+        unsafe { core::ffi::CStr::from_ptr(prefix.cast()) }.to_bytes() == b"xml"
+    }
+
+    /// libxml2 2.9.14 SAX2.c `xmlNsWarnMsg(ctxt,
+    /// XML_NS_ERR_UNDEFINED_NAMESPACE, msg, prefix, NULL)`: a namespace
+    /// warning at the parser's position. It sets `errNo` but leaves the
+    /// document well-formed, and is dropped once the parser has stopped.
+    ///
+    /// # Safety
+    ///
+    /// - `ctxt` must be a valid parser context; `str1` NULL or a C string.
+    unsafe fn raise_ns_warning(
+        ctxt: *mut _xmlParserCtxt,
+        msg: &core::ffi::CStr,
+        str1: *const xmlChar,
+    ) {
+        const XML_NS_ERR_UNDEFINED_NAMESPACE: c_int = 201;
+        unsafe {
+            if (*ctxt).disableSAX != 0
+                && (*ctxt).instate
+                    == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_EOF as c_int
+            {
+                return;
+            }
+            let mut file_ptr: *const c_char = ptr::null();
+            let mut line: c_int = 0;
+            let mut col: c_int = 0;
+            let mut window: Option<(Vec<u8>, usize)> = None;
+            if !(*ctxt).input.is_null() {
+                let inp = &*(*ctxt).input;
+                file_ptr = inp.filename as *const c_char;
+                line = inp.line;
+                col = inp.col;
+                if !inp.base.is_null()
+                    && !inp.end.is_null()
+                    && (inp.end as usize) >= (inp.base as usize)
+                {
+                    let len = inp.end.offset_from(inp.base) as usize;
+                    let data = core::slice::from_raw_parts(inp.base, len);
+                    let byte_pos = if inp.cur.is_null() {
+                        0
+                    } else {
+                        inp.cur.offset_from(inp.base) as usize
+                    };
+                    window = crate::libxml2::xml::parser::tokenizer::window_at_data(data, byte_pos);
+                }
+            }
+            (*ctxt).errNo = XML_NS_ERR_UNDEFINED_NAMESPACE;
+            let delivery = crate::libxml2::xml::errors::parser_delivery(ctxt);
+            let window_ref = window.as_ref().map(|(w, caret)| (w.as_slice(), *caret));
+            crate::libxml2::xml::errors::raise_error_streamed(
+                ctxt as *mut c_void,
+                crate::libxml2::abi::types::XML_FROM_NAMESPACE,
+                XML_NS_ERR_UNDEFINED_NAMESPACE,
+                crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_WARNING as c_int,
+                file_ptr,
+                line,
+                col,
+                str1.cast(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                msg.as_ptr(),
+                window_ref,
+                None,
+                delivery,
+                None,
+            );
+        }
     }
 
     /// `ignorableWhitespace` handler that behaves like `characters`.

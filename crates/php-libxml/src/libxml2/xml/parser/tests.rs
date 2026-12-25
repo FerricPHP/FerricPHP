@@ -3300,6 +3300,69 @@ fn test_entity_loop_and_failure_as_2_9_14() {
     }
 }
 
+/// libxml2 2.9.14, as php8.5 shows it: a self-reference in text-only
+/// content also recurses to the depth limit; a second reference to an
+/// entity that failed to parse finds it (no "not defined"); and an element
+/// in entity content whose prefix is bound outside the entity stays in no
+/// namespace (nodeName "a", namespaceURI NULL), with a hidden declaration
+/// whose href is NULL and a namespace warning.
+#[test]
+fn test_entity_text_loop_rereference_and_namespaces_as_2_9_14() {
+    unsafe {
+        let (doc, errs) = read_with_errors(b"<!DOCTYPE r [<!ENTITY a \"x&a;\">]><r>&a;</r>", 0);
+        assert!(doc.is_null());
+        assert_eq!(errs.len(), 21, "{errs:?}");
+        assert!(errs.iter().all(|e| e.1 == 89));
+
+        let (doc, errs) = read_with_errors(
+            b"<!DOCTYPE r [<!ENTITY bad \"<b>x</c>\">]><r>&bad;&bad;</r>",
+            0,
+        );
+        assert!(doc.is_null());
+        let msgs: Vec<&str> = errs.iter().map(|e| e.6.as_str()).collect();
+        assert_eq!(
+            msgs,
+            vec![
+                "Opening and ending tag mismatch: b line 1 and c\n",
+                "chunk is not well balanced\n",
+                "Entity 'bad' failed to parse\n"
+            ]
+        );
+
+        for (src, prefix, msg) in [
+            (
+                &b"<!DOCTYPE r [<!ENTITY n \"<p:a>t</p:a>\">]><r xmlns:p=\"urn:p\">&n;</r>"[..],
+                Some(&b"p"[..]),
+                "Namespace prefix p was not found\n",
+            ),
+            (
+                &b"<!DOCTYPE r [<!ENTITY n \"<a>t</a>\">]><r xmlns=\"urn:d\">&n;</r>"[..],
+                None,
+                "Namespace default prefix was not found\n",
+            ),
+        ] {
+            let (doc, errs) = read_with_errors(src, 0);
+            assert!(!doc.is_null());
+            let ns_errs: Vec<_> = errs.iter().map(|e| (e.0, e.1, e.2, e.6.as_str())).collect();
+            assert_eq!(ns_errs, vec![(3, 201, 1, msg)]);
+            let ent = crate::libxml2::xml::tree::get_doc_entity(doc, c"n".as_ptr().cast());
+            assert!(!ent.is_null());
+            let a = (*ent).children;
+            assert_eq!(kids(ent.cast()), vec![(1, b"a".to_vec(), 0)]);
+            assert!((*a).ns.is_null());
+            let def = (*a).nsDef;
+            assert!(!def.is_null() && (*def).href.is_null() && (*def).next.is_null());
+            let def_prefix = if (*def).prefix.is_null() {
+                None
+            } else {
+                Some(crate::libxml2::xml::string::xmlstr_to_bytes((*def).prefix))
+            };
+            assert_eq!(def_prefix, prefix);
+            tree::free_doc(doc);
+        }
+    }
+}
+
 /// libxml2 2.9.14: a text node keeps the line it was created on when later
 /// character data merges into it (php8.5 getLineNo: 3, the element 5, 7).
 #[test]

@@ -308,15 +308,20 @@ fn dump(items: &[Item]) -> String {
                 Item::Node(n) => {
                     let t = (*n).type_;
                     let name = opt_bytes((*n).name.cast()).unwrap_or_default();
-                    let content = if t == ffi::XML_ELEMENT_NODE
-                        || t == ffi::XML_DOCUMENT_NODE
-                        || t == ffi::XML_HTML_DOCUMENT_NODE
-                        || t == ffi::XML_ATTRIBUTE_NODE
-                        || t == ffi::XML_DTD_NODE
-                    {
-                        Vec::new()
-                    } else {
+                    // Only these node types keep a string at `content`'s
+                    // offset: in element and attribute declarations it is a
+                    // content model or two ints.
+                    let content = if matches!(
+                        t,
+                        ffi::XML_TEXT_NODE
+                            | ffi::XML_CDATA_SECTION_NODE
+                            | ffi::XML_PI_NODE
+                            | ffi::XML_COMMENT_NODE
+                            | ffi::XML_ENTITY_DECL
+                    ) {
                         opt_bytes((*n).content.cast()).unwrap_or_default()
+                    } else {
+                        Vec::new()
                     };
                     let _ = writeln!(
                         out,

@@ -1558,7 +1558,10 @@ unsafe fn pi_dispatch_start_element(
                     }
                     i += 2;
                 }
-                let ns = crate::libxml2::xml::tree::search_ns(c.myDoc, c.node, p);
+                let mut ns = crate::libxml2::xml::tree::search_ns(c.myDoc, c.node, p);
+                if ns.is_null() {
+                    ns = entity_scope_search_ns(c.myDoc, p);
+                }
                 if ns.is_null() || (*ns).href.is_null() || *(*ns).href == 0 {
                     ptr::null()
                 } else {
@@ -6279,6 +6282,33 @@ pub unsafe extern "C" fn xmlParseBalancedChunkMemoryRecover(
     })
 }
 
+thread_local! {
+    /// The referencing parsers' current nodes, innermost last, while entity
+    /// content is parsed. libxml2 2.9.14's xmlParseBalancedChunkMemoryInternal
+    /// pushes the referencing parser's namespace bindings (`nsTab`) onto the
+    /// chunk parser, so a prefix bound outside the entity resolves to its
+    /// namespace inside it.
+    static ENTITY_NS_SCOPE: core::cell::RefCell<Vec<*mut _xmlNode>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// The namespace `prefix` is bound to at the point of the entity
+/// references being parsed (see [`ENTITY_NS_SCOPE`]), innermost first.
+unsafe fn entity_scope_search_ns(doc: *mut _xmlDoc, prefix: *const xmlChar) -> *mut _xmlNs {
+    ENTITY_NS_SCOPE.with(|s| {
+        for &node in s.borrow().iter().rev() {
+            if node.is_null() {
+                continue;
+            }
+            let ns = unsafe { crate::libxml2::xml::tree::search_ns(doc, node, prefix) };
+            if !ns.is_null() {
+                return ns;
+            }
+        }
+        ptr::null_mut()
+    })
+}
+
 /// The node list an entity's replacement text parses to, for its first
 /// reference in content (libxml2 2.9.14 parser.c
 /// xmlParseBalancedChunkMemoryInternal). `old` is the referencing parser,
@@ -6346,7 +6376,11 @@ pub(crate) unsafe fn parse_entity_chunk(
         (*input).id = 0;
         (*input).parentConsumed = 0;
         (*input).entity = ptr::null_mut();
+        ENTITY_NS_SCOPE.with(|s| s.borrow_mut().push((*old).node));
         let list = pi_parse_content_node_list(ctxt, input, 0);
+        ENTITY_NS_SCOPE.with(|s| {
+            s.borrow_mut().pop();
+        });
         let ret = if (*ctxt).wellFormed != 0 {
             Ok(list)
         } else {

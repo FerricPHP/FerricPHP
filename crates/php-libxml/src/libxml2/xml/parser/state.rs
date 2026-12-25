@@ -5394,7 +5394,14 @@ impl XmlParser {
                     }
                     found
                 }
-            } else if !self.is_sax_disabled() {
+            } else if unsafe {
+                (*self.ctxt).disableSAX < 2 && (*self.ctxt).instate != XML_PARSER_EOF
+            } {
+                // UPSTREAM-PARITY (libxml2 2.9.14 xmlParseEntityRef): the
+                // entity is asked of sax->getEntity even after a fatal error
+                // has set disableSAX, so a second reference to an entity
+                // whose content failed to parse finds it (no "not defined");
+                // only a stopped parser (EOF) skips the lookup.
                 let name_cstr = Self::vec_to_cstr_null(name);
                 unsafe {
                     let sax = &*(*self.ctxt).sax;
@@ -5794,7 +5801,10 @@ impl XmlParser {
             // declaration an element child (PHP's textContent, XPath string
             // values and the entity's childNodes read through it), not a
             // text node of the raw markup.
-            if bytes.contains(&b'<') {
+            // An internal entity's references are parsed the same way, so a
+            // self-reference in text-only content (`"x&a;"`) recurses to the
+            // depth limit and gives 2.9.14's 21 loop errors.
+            if bytes.contains(&b'<') || (owned_ext.is_none() && bytes.contains(&b'&')) {
                 let ret = crate::libxml2::abi::exports_parserint::parse_entity_chunk(
                     self.ctxt,
                     doc,
