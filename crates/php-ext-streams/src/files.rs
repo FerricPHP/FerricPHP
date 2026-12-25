@@ -65,6 +65,41 @@ pub fn open_stream(
     Ok(Some((s, data)))
 }
 
+/// [`open_stream`] for `fopen()`: the stream becomes its resource inside
+/// the library call (`php_stream_to_zval()` of the stream
+/// `php_stream_open_wrapper_ex()` allocated), so it is not moved out
+/// through each layer of the call: every move of a `Stream` is a
+/// `memcpy()`.
+fn open_resource(
+    vm: &mut Vm,
+    a: &Args,
+    path: &[u8],
+    mode: &str,
+    options: u32,
+    ctx: Option<&ContextRef>,
+) -> VmResult<Option<Value>> {
+    if path.is_empty() {
+        return Err(vm.throw("ValueError", open::EMPTY_PATH_ERROR));
+    }
+    let mut opened = None;
+    crate::userwrap::clear_last_object();
+    let v = bridge::run(vm, || {
+        let s = open::open_wrapper(path, mode, options, &mut opened, ctx)?;
+        let data = if res::is_user_stream(&s) {
+            crate::userwrap::take_last_object()
+        } else {
+            None
+        };
+        Some(res::new_stream(s, data))
+    })?;
+    if v.is_none() {
+        if let Some(e) = php_wrapper::take_exception() {
+            return Err(php_url_exception(vm, a, &e));
+        }
+    }
+    Ok(v)
+}
+
 /// The exception for a failed `php://` open.
 pub fn php_url_exception(vm: &mut Vm, a: &Args, e: &php_wrapper::PhpUrlException) -> Throw {
     match e {
@@ -104,20 +139,19 @@ fn fopen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let path = res::path_zstr(vm, a, 0)?;
     let mode_arg = a.str(1);
     let lossy;
-    let mode = match mode_arg.to_str() {
-        Some(m) => m,
-        None => {
-            lossy = mode_arg.to_string_lossy();
-            &lossy
-        }
+    let mode = if let Some(m) = mode_arg.to_str() {
+        m
+    } else {
+        lossy = mode_arg.to_string_lossy();
+        &lossy
     };
     let use_path = a.bool(2);
     let ctx = context_arg(vm, a, 3, false)?;
     let opts = REPORT_ERRORS | if use_path { USE_PATH } else { 0 };
-    match open_stream(vm, a, path.as_bytes(), mode, opts, ctx.as_ref())? {
-        Some((s, data)) => Ok(res::new_stream(s, data)),
-        None => Ok(Value::Bool(false)),
-    }
+    Ok(
+        open_resource(vm, a, path.as_bytes(), mode, opts, ctx.as_ref())?
+            .unwrap_or(Value::Bool(false)),
+    )
 }
 
 /// Whether `handle` is one of the CLI's `STDIN`/`STDOUT`/`STDERR`

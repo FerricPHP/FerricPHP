@@ -465,11 +465,14 @@ pub fn locate(path: &[u8], options: u32) -> Option<Located> {
     })
 }
 
+/// A located wrapper and the path to pass it ([`locate_borrowed`]).
+pub type LocatedRef<'a> = (Rc<dyn Wrapper>, Cow<'a, [u8]>);
+
 /// [`locate`] with the path to open borrowed from `path` where it is
 /// `path` itself or a tail of it (`path_for_open` points into the URL in
 /// php-src): every stream open locates its wrapper.
 #[allow(clippy::too_many_lines)] // a direct port of the C function
-pub fn locate_borrowed(path: &[u8], options: u32) -> Option<(Rc<dyn Wrapper>, Cow<'_, [u8]>)> {
+pub fn locate_borrowed(path: &[u8], options: u32) -> Option<LocatedRef<'_>> {
     let plain = || crate::builtin::plain_wrapper();
     if options & IGNORE_URL != 0 {
         if options & STREAM_LOCATE_WRAPPERS_ONLY != 0 {
