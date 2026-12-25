@@ -311,12 +311,15 @@ impl OpenSsl {
             }
             None => None,
         };
-        let Some(priv_key) = self.pkey_from_arg_ffi(private_key, false, Some(b""), 3)? else {
+        let Some((rkey, priv_key)) = self
+            .pkey_from_arg(private_key, false, Some(b""), 3)?
+            .and_then(|k| k.to_ffi().map(|f| (k, f)))
+        else {
             self.warn("Cannot get private key from parameter 3");
             return Ok(None);
         };
         if let Some(c) = &ca {
-            if !c.get().check_private_key(&priv_key) {
+            if !Self::check_private_key(c.get(), &rkey) {
                 self.store_errors();
                 self.warn("Private key does not correspond to signing cert");
                 return Ok(None);
