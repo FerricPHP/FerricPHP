@@ -141,31 +141,33 @@ impl Code {
 }
 
 /// The match limits PHP's `pcre.backtrack_limit` and `pcre.recursion_limit`
-/// set (`pcre2_set_match_limit()`, `pcre2_set_depth_limit()`). They are the
-/// settings that `pcre2_match()` reads from a match context, kept as the
-/// plain values: a match of pcre2-oxide reads them so, and a context would
-/// be built and turned into them at each call.
-#[derive(Clone, Copy)]
-pub(crate) struct MatchContext(raw::MatchSettings<'static>);
-
-impl std::fmt::Debug for MatchContext {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MatchContext")
-            .field("match_limit", &self.0.match_limit)
-            .field("depth_limit", &self.0.depth_limit)
-            .finish()
-    }
+/// set (`pcre2_set_match_limit()`, `pcre2_set_depth_limit()`). A match
+/// reads them as pcre2-oxide's settings, which are made on the stack for
+/// each call, as `pcre2_match()` reads a context that PHP keeps: they own
+/// no memory, and the two limits keep a running match small to move.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MatchContext {
+    match_limit: u32,
+    depth_limit: u32,
 }
 
 impl MatchContext {
-    /// A context with PHP's limits. It owns no memory, so one is made for
-    /// each call instead of keeping php-src's `mctx`.
+    /// A context with PHP's limits.
     pub(crate) fn new(match_limit: u32, depth_limit: u32) -> Self {
-        Self(raw::MatchSettings {
+        Self {
             match_limit,
             depth_limit,
+        }
+    }
+
+    /// The settings of a default match context with these limits.
+    #[inline]
+    fn settings(self) -> raw::MatchSettings<'static> {
+        raw::MatchSettings {
+            match_limit: self.match_limit,
+            depth_limit: self.depth_limit,
             ..raw::MatchSettings::default()
-        })
+        }
     }
 }
 
@@ -218,18 +220,21 @@ impl MatchData {
     /// holds a block that big, made otherwise; it goes back to the pool when
     /// the [`Pooled`] guard drops. A match started while another one runs
     /// (from a callback) makes its own. `None` on allocation failure.
+    #[inline]
     pub(crate) fn acquire(pairs: usize) -> Option<Pooled> {
-        let md = match POOL.with(Cell::take) {
+        let pooled = POOL.with(|p| match p.take() {
             Some(mut md) if md.capacity >= pairs => {
                 md.pairs = pairs;
-                md
+                Some(md)
             }
-            other => {
-                if let Some(small) = other {
-                    POOL.with(|p| p.set(Some(small)));
-                }
-                Self::with_capacity(pairs)?
+            small => {
+                p.set(small);
+                None
             }
+        });
+        let md = match pooled {
+            Some(md) => md,
+            None => Self::with_capacity(pairs)?,
         };
         Some(Pooled(Some(md)))
     }
@@ -241,17 +246,20 @@ impl MatchData {
         subject: &[u8],
         start: usize,
         options: u32,
-        ctx: &MatchContext,
+        ctx: MatchContext,
     ) -> i32 {
-        uncharged(|| raw::match_in(&code.0, subject, start, options, &ctx.0, &mut self.md))
+        let settings = ctx.settings();
+        uncharged(|| raw::match_in(&code.0, subject, start, options, &settings, &mut self.md))
     }
 
     /// The `2 * pairs` offsets of the last match.
+    #[inline]
     pub(crate) fn ovector(&self) -> &[usize] {
         &self.md.ovector()[..self.pairs * 2]
     }
 
     /// The `(*MARK)` name of the last match of `code`, if any.
+    #[inline]
     pub(crate) fn mark(&self, code: &Code) -> Option<Vec<u8>> {
         self.md.mark(&code.0).map(<[u8]>::to_vec)
     }
@@ -284,12 +292,16 @@ impl std::ops::DerefMut for Pooled {
 impl Drop for Pooled {
     fn drop(&mut self) {
         let Some(md) = self.0.take() else { return };
-        let old = POOL.with(Cell::take);
-        let (keep, free) = match old {
-            Some(old) if old.capacity >= md.capacity => (old, Some(md)),
-            old => (md, old),
-        };
-        POOL.with(|p| p.set(Some(keep)));
+        let free = POOL.with(|p| match p.take() {
+            Some(old) if old.capacity >= md.capacity => {
+                p.set(Some(old));
+                Some(md)
+            }
+            old => {
+                p.set(Some(md));
+                old
+            }
+        });
         if let Some(free) = free {
             uncharged(|| drop(free));
         }
@@ -337,12 +349,7 @@ mod tests {
 
     /// The result code and offsets of every match from the start of
     /// `subject` on, as a global search finds them, up to the first failure.
-    fn all(
-        code: &Code,
-        subject: &[u8],
-        options: u32,
-        ctx: &MatchContext,
-    ) -> Vec<(i32, Vec<usize>)> {
+    fn all(code: &Code, subject: &[u8], options: u32, ctx: MatchContext) -> Vec<(i32, Vec<usize>)> {
         let pairs = code.capture_count().unwrap() as usize + 1;
         let mut md = MatchData::acquire(pairs).unwrap();
         let mut out = Vec::new();
@@ -377,17 +384,17 @@ mod tests {
         let default = MatchContext::new(1_000_000, 100_000);
         for (pattern, options) in patterns {
             let code = Code::compile(pattern, options, 0, None).unwrap();
-            let expected = all(&code, &subject, PCRE2_NO_JIT, &default);
+            let expected = all(&code, &subject, PCRE2_NO_JIT, default);
             for _ in 0..3 {
-                assert_eq!(all(&code, &subject, 0, &default), expected, "{pattern:?}");
+                assert_eq!(all(&code, &subject, 0, default), expected, "{pattern:?}");
             }
             let native = NATIVE && options & PCRE2_UTF == 0;
             assert_eq!(code.0.is_jit(), native, "{pattern:?}");
             for (match_limit, depth_limit) in [(50, 1000), (1000, 3), (100_000, 5)] {
                 let ctx = MatchContext::new(match_limit, depth_limit);
                 assert_eq!(
-                    all(&code, &subject, 0, &ctx),
-                    all(&code, &subject, PCRE2_NO_JIT, &ctx),
+                    all(&code, &subject, 0, ctx),
+                    all(&code, &subject, PCRE2_NO_JIT, ctx),
                     "{pattern:?} {match_limit}/{depth_limit}"
                 );
             }

@@ -50,6 +50,10 @@ const BAD_BYTE: [i32; 3] = [
     PCRE2_ERROR_UTF8_ERR8,
 ];
 
+/// The length below which a string of ASCII skips the check of the
+/// standard library (php-pcre).
+const SHORT_ASCII: usize = 64;
+
 /// Checks that a string is valid UTF-8. The check runs at the start of a
 /// compile or a match, and the code after it relies on a valid string.
 ///
@@ -57,6 +61,12 @@ const BAD_BYTE: [i32; 3] = [
 /// the surrogates, as RFC 3629 asks. A first byte of the older characters
 /// of five and six bytes is refused by itself.
 pub fn valid_utf(string: &[u8]) -> Result<(), UtfError> {
+    // php-pcre: a short subject of ASCII alone, the most common one of
+    // PHP's preg_* calls, is valid without the setup of the check below,
+    // which is most of its cost for such a string.
+    if string.len() < SHORT_ASCII && string.is_ascii() {
+        return Ok(());
+    }
     // The check of the standard library takes the same strings and runs
     // faster, over whole words of ASCII. The bytes before the first bad
     // character end at a character, and the error comes from there.

@@ -443,6 +443,10 @@ impl<U: CodeUnit, M: Memory> MatchData<U, M> {
     /// of the code of the pattern of the match, as in the original, so
     /// the block keeps no copy of it. Another pattern gives nothing.
     pub fn mark<'a, P: Compiled<U> + ?Sized>(&self, code: &'a P) -> Option<&'a [U]> {
+        // php-pcre: a match without a mark gives nothing before the parts
+        // of the pattern are cut out, which each call of PHP's preg_match()
+        // asks for.
+        self.mark_at?;
         if code.real_code().id() != self.code_id {
             return None;
         }

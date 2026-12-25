@@ -113,6 +113,18 @@ record refers to, added at the end of `UCD_CASELESS_SETS` as 10.50 has them.
 `maint/tables_from_pcre2lib.py` made the three files (`--write`); run again,
 it gives the same text.
 
+## Speed of a call
+
+PHP makes one call of the matcher for each match, so what a call does
+before and after its match is paid by each one. These changes give the
+same results, in less code:
+
+- `valid_utf()` (`src/utf.rs`) passes a string of ASCII shorter than 64
+  bytes without the check of the standard library, whose setup is most of
+  its cost for such a string.
+- `MatchData::mark()` (`src/match_data.rs`) gives nothing for a match
+  without a mark before it cuts out the parts of the pattern.
+
 ## Tests
 
 The crate's own unit tests expect 10.44's codes and offsets wherever the

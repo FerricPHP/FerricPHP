@@ -24,6 +24,7 @@ impl<'a> Exec<'a> {
     /// Takes match data from the pool or allocates it (it goes back to the
     /// pool when the match is done); `None` on allocation failure (PHP
     /// reports `PREG_INTERNAL_ERROR`).
+    #[inline]
     pub(crate) fn new(re: &'a Regex, cfg: &MatchConfig, subject: &'a [u8]) -> Option<Self> {
         let md = MatchData::acquire(re.capture_count() + 1)?;
         Some(Self {
@@ -39,6 +40,7 @@ impl<'a> Exec<'a> {
     /// patterns get their subject validated unless the caller vouched for it
     /// and `start` is not inside a character (`is_known_valid_utf8`);
     /// everything else skips the check.
+    #[inline]
     pub(crate) fn first_options(&self, start: usize) -> u32 {
         if !self.re.is_utf() || self.skip_utf_check(start) {
             engine::PCRE2_NO_UTF_CHECK
@@ -47,6 +49,7 @@ impl<'a> Exec<'a> {
         }
     }
 
+    #[inline]
     fn skip_utf_check(&self, start: usize) -> bool {
         self.known_valid_utf8
             && (start == self.subject.len()
@@ -54,12 +57,14 @@ impl<'a> Exec<'a> {
     }
 
     /// `pcre2_match()` at `start` with `options`.
+    #[inline]
     pub(crate) fn run(&mut self, start: usize, options: u32) -> i32 {
         self.md
-            .run(self.re.code(), self.subject, start, options, &self.ctx)
+            .run(self.re.code(), self.subject, start, options, self.ctx)
     }
 
     /// Plain follow-up match (subject already validated).
+    #[inline]
     pub(crate) fn next(&mut self, start: usize) -> i32 {
         self.run(start, engine::PCRE2_NO_UTF_CHECK)
     }
@@ -72,16 +77,19 @@ impl<'a> Exec<'a> {
         )
     }
 
+    #[inline]
     pub(crate) fn ov(&self) -> &[usize] {
         self.md.ovector()
     }
 
     /// `(start, end)` of the whole match.
+    #[inline]
     pub(crate) fn span(&self) -> (usize, usize) {
         let ov = self.ov();
         (ov[0], ov[1])
     }
 
+    #[inline]
     pub(crate) fn mark(&self) -> Option<Vec<u8>> {
         self.md.mark(self.re.code())
     }
