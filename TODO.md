@@ -21,7 +21,7 @@ liblzma has no row: only libxml2, libxslt, libgd and libmagic load it.
 
 | # | Library | Used by | Status | Started | Check at 2 h |
 |---|---|---|---|---|---|
-| 1 | libxml2 (and libxslt, which works on libxml2's trees) | php-libxml, php-dom, php-xsl, php-simplexml, php-xmlreader, php-soap | in progress | 24 Dec 16:13 | |
+| 1 | libxml2 (and libxslt, which works on libxml2's trees) | php-libxml, php-dom, php-xsl, php-simplexml, php-xmlreader, php-soap | in progress | 24 Dec 16:13 (worked 16:13–17:08 and 25 Dec 04:09–04:15; the clock stops while the session is down; restarted 25 Dec 09:50) | due 25 Dec 10:49 |
 | 2 | ICU | php-intl (and libxml2, libxslt) | | | |
 | 3 | PCRE2 | php-pcre | | | |
 | 4 | Oniguruma | php-mbstring (`mb_ereg*`) | | | |
