@@ -15,6 +15,7 @@ pub mod ext;
 pub mod mbstr;
 pub mod newcert;
 pub mod p7;
+pub mod p7enc;
 pub mod p7verify;
 pub mod pkcs12;
 pub mod pkcs7;

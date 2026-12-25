@@ -259,13 +259,12 @@ pub fn multipart_tail(flags: u32, der: &[u8], random: &[u8; 32]) -> Vec<u8> {
     out
 }
 
-/// `SMIME_write_ASN1_ex` for an opaque `pkcs7-mime` part: `smime_type`
-/// from the content type (none for one it does not know), `cname` the
-/// file name, and the structure encoded as `der`.
-pub fn opaque(flags: u32, smime_type: Option<&str>, cname: &str, der: &[u8]) -> Vec<u8> {
+/// `SMIME_write_ASN1_ex` for an opaque `pkcs7-mime` part, up to the
+/// base64: `smime_type` from the content type (none for one it does not
+/// know) and `cname` the file name.
+pub fn opaque_head(flags: u32, smime_type: Option<&str>, cname: &str) -> Vec<u8> {
     let (prefix, eol, cname) = (prefix(flags), eol(flags), cname.as_bytes());
-    let b64 = pem::encode_base64_lines(der);
-    let mut out = Vec::with_capacity(b64.len() + 256);
+    let mut out = Vec::with_capacity(256);
     for p in [
         &b"MIME-Version: 1.0"[..],
         eol,
@@ -293,11 +292,24 @@ pub fn opaque(flags: u32, smime_type: Option<&str>, cname: &str, der: &[u8]) -> 
         b"Content-Transfer-Encoding: base64",
         eol,
         eol,
-        &b64,
-        eol,
     ] {
         out.extend_from_slice(p);
     }
+    out
+}
+
+/// What follows [`opaque_head`]: the structure encoded as `der` (BER
+/// when streamed) in base64, then the closing end of line.
+pub fn opaque_body(flags: u32, der: &[u8]) -> Vec<u8> {
+    let mut out = pem::encode_base64_lines(der);
+    out.extend_from_slice(eol(flags));
+    out
+}
+
+/// The whole opaque part: [`opaque_head`] then [`opaque_body`].
+pub fn opaque(flags: u32, smime_type: Option<&str>, cname: &str, der: &[u8]) -> Vec<u8> {
+    let mut out = opaque_head(flags, smime_type, cname);
+    out.extend(opaque_body(flags, der));
     out
 }
 

@@ -394,6 +394,29 @@ impl RsaKey {
         r
     }
 
+    /// `RSA_private_decrypt` under `RSA_PKCS1_NO_IMPLICIT_REJECT_PADDING`:
+    /// the provider's decryption once `rsa_pkcs1_implicit_rejection` is 0,
+    /// as `PKCS7_dataDecode` sets it, so a bad block fails instead of
+    /// giving a synthetic message.
+    pub fn private_decrypt_pkcs1_explicit(&self, from: &[u8]) -> Option<Vec<u8>> {
+        let num = self.size();
+        if from.len() > num {
+            rsa_err(reason::DATA_GREATER_THAN_MOD_LEN);
+            return None;
+        }
+        let f = bn::from_be(from);
+        if bn::cmp(&f, &self.n) != std::cmp::Ordering::Less {
+            rsa_err(reason::DATA_TOO_LARGE_FOR_MODULUS);
+            return None;
+        }
+        let buf = self.private_op(&f)?;
+        let r = padding_check_pkcs1_type_2(&buf, num);
+        if r.is_none() {
+            rsa_err(reason::PADDING_CHECK_FAILED);
+        }
+        r
+    }
+
     /// `RSA_public_decrypt` (`rsa_ossl_public_decrypt`).
     pub fn public_decrypt(&self, from: &[u8], pad: i32) -> Option<Vec<u8>> {
         if !self.check_public() {

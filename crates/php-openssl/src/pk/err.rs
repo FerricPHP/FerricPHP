@@ -45,6 +45,8 @@ pub const R_DSA_LIB: u32 = 0xA | COMMON;
 pub const R_PASSED_NULL_PARAMETER: u32 = 0x102 | FATAL;
 /// `ERR_R_INTERNAL_ERROR`.
 pub const R_INTERNAL_ERROR: u32 = 0x103 | FATAL;
+/// `ERR_R_MALLOC_FAILURE`.
+pub const R_MALLOC_FAILURE: u32 = 0x100 | FATAL;
 
 /// `ERR_raise(lib, reason)`.
 pub fn raise(lib: u32, reason: u32) {
@@ -55,6 +57,11 @@ pub fn raise(lib: u32, reason: u32) {
 pub fn raise_sys(errno: i32) {
     let e = u64::from(u32::try_from(errno).unwrap_or(0) & 0x7fff_ffff);
     crate::evp::raise_packed(0x8000_0000 | e);
+}
+
+/// `ERR_clear_error()`.
+pub fn clear() {
+    crate::evp::err_clear();
 }
 
 /// `ERR_set_mark()`.
