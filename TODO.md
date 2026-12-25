@@ -17,7 +17,7 @@ written, move to the next. 20% or more: keep working on it until it is bare mini
 (the extension runs on the Rust code for PHP's used paths and its tests pass), then move on.
 
 Order: first the libraries `php` loads at every start, then the ones it loads on first use.
-Row 12, a second attempt at libxml2 and libxslt, comes after libmagic. Row 11, libgd, started early alongside libmagic, with agents (owner, 25 Dec). Rows 13 and 14, second attempts at PCRE2 and ICU on existing Rust reimplementations, run alongside row 12, one agent each (owner, 25 Dec).
+Row 12, a second attempt at libxml2 and libxslt, comes after libmagic. Row 11, libgd, started early alongside libmagic, with agents (owner, 25 Dec). Rows 13 and 14, second attempts at PCRE2 and ICU on existing Rust reimplementations, run alongside row 12, one agent each (owner, 25 Dec). Owner, 25 Dec 21:08: rows 12, 13 and 14 are larger pieces of work and get 8 hours instead of the 2-hour check, running together until 26 Dec 05:08; each still records its % done at 2 hours, but only as an estimate, and is judged by the rule at the end of the 8 hours.
 liblzma has no row: only libxml2 and libxslt load it.
 
 | # | Library | Used by | Status | Started | Check at 2 h |
