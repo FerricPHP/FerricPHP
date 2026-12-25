@@ -282,6 +282,9 @@ mod imp {
     unsafe impl Send for Area {}
 
     static AREA: OnceLock<Option<Mutex<Area>>> = OnceLock::new();
+    /// The code area's start and length, to tell a template's address
+    /// without taking the lock.
+    static RANGE: OnceLock<(usize, usize)> = OnceLock::new();
 
     fn area() -> Option<&'static Mutex<Area>> {
         AREA.get_or_init(|| {
@@ -303,6 +306,7 @@ mod imp {
             if base == libc::MAP_FAILED {
                 return None;
             }
+            let _ = RANGE.set((base as usize, len));
             Some(Mutex::new(Area {
                 base: base.cast(),
                 len,
@@ -441,8 +445,9 @@ mod imp {
         // possible root already; a closure's and the rest are the handler's.
         a.test_mem32(R13, CALL_INFO, call_info::RELEASE_THIS | call_info::CLOSURE);
         a.jcc(cc::E, l_leave);
+        let l_closure = a.label();
         a.test_mem32(R13, CALL_INFO, call_info::CLOSURE);
-        a.jcc(cc::NE, l_after);
+        a.jcc(cc::NE, l_closure);
         a.load64(RCX, R13, offset_of!(ExecuteData, this) as i32);
         a.load32(RDX, RCX, 0);
         a.raw(&[0x83, 0xFA, 0x01]); // cmp edx, 1
@@ -468,6 +473,23 @@ mod imp {
         a.raw(&[0x49, 0x89, 0xC5]); // mov r13, rax
         a.load64(R14, R13, offset_of!(ExecuteData, opline) as i32);
         a.next_op();
+        // The call's hold on its closure: counted down when the closure
+        // stays and is a possible root already.
+        a.bind(l_closure);
+        a.load64(RAX, R13, offset_of!(ExecuteData, func) as i32);
+        a.load64(
+            RCX,
+            RAX,
+            offset_of!(crate::zend_execute::OpArray, closure_obj) as i32,
+        );
+        a.load32(RDX, RCX, 0);
+        a.raw(&[0x83, 0xFA, 0x01]); // cmp edx, 1
+        a.jcc(cc::BE, l_after);
+        a.test_mem32(RCX, OBJ_FLAGS, crate::object::oflags::GC_ROOTED);
+        a.jcc(cc::E, l_after);
+        a.raw(&[0xFF, 0xCA]); // dec edx
+        a.store32(RCX, 0, RDX);
+        a.jmp(l_leave);
         // No result wanted: nothing to store (a counted temporary is the
         // handler's to release).
         a.bind(l_noret_early);
@@ -785,6 +807,14 @@ mod imp {
 
     pub(super) fn install(ops: &mut [ZendOp], last_var: u32, h: &Handlers) {
         let Some(area) = area() else { return };
+        // Ops that have been through here for another op array (a closure
+        // object's copy of its declaration's): their last op, a
+        // `ZEND_RETURN`, is a template already.
+        if let (Some(o), Some(&(base, len))) = (ops.last(), RANGE.get()) {
+            if o.handler.wrapping_sub(base) < len {
+                return;
+            }
+        }
         let Ok(mut a) = area.lock() else { return };
         for o in ops.iter_mut() {
             // (A template already: ops shared with an op array that has been
