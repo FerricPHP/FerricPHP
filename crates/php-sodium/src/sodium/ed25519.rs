@@ -23,6 +23,9 @@
 use super::ed25519_tables::{BASE, BI};
 use super::utils::is_zero;
 
+#[cfg(target_arch = "x86_64")]
+mod x25519_avx2;
+
 /// `fe25519` (5 limbs of 51 bits).
 pub(crate) type Fe = [u64; 5];
 
@@ -336,27 +339,36 @@ fn fe_sqn(f: &Fe, n: usize) -> Fe {
 
 /// `fe25519_invert()`.
 pub(crate) fn fe_invert(z: &Fe) -> Fe {
+    fe_invert_chain(z, fe_sqn)
+}
+
+/// `fe25519_invert()`'s addition chain, `sqn` running its squarings.
+/// Inlined, so that a caller compiled for more CPU features than the
+/// crate's (the X25519 kernel's, for BMI2) compiles the chain for them.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn fe_invert_chain(z: &Fe, sqn: impl Fn(&Fe, usize) -> Fe) -> Fe {
     let t0 = fe_sq(z);
-    let mut t1 = fe_sqn(&t0, 2);
+    let mut t1 = sqn(&t0, 2);
     t1 = fe_mul(z, &t1);
     let t0 = fe_mul(&t0, &t1);
     let mut t2 = fe_sq(&t0);
     t1 = fe_mul(&t1, &t2);
-    t2 = fe_sqn(&t1, 5);
+    t2 = sqn(&t1, 5);
     t1 = fe_mul(&t2, &t1);
-    t2 = fe_sqn(&t1, 10);
+    t2 = sqn(&t1, 10);
     t2 = fe_mul(&t2, &t1);
-    let mut t3 = fe_sqn(&t2, 20);
+    let mut t3 = sqn(&t2, 20);
     t2 = fe_mul(&t3, &t2);
-    t2 = fe_sqn(&t2, 10);
+    t2 = sqn(&t2, 10);
     t1 = fe_mul(&t2, &t1);
-    t2 = fe_sqn(&t1, 50);
+    t2 = sqn(&t1, 50);
     t2 = fe_mul(&t2, &t1);
-    t3 = fe_sqn(&t2, 100);
+    t3 = sqn(&t2, 100);
     t2 = fe_mul(&t3, &t2);
-    t2 = fe_sqn(&t2, 50);
+    t2 = sqn(&t2, 50);
     t1 = fe_mul(&t2, &t1);
-    t1 = fe_sqn(&t1, 5);
+    t1 = sqn(&t1, 5);
     fe_mul(&t1, &t0)
 }
 
@@ -1250,11 +1262,29 @@ pub fn x25519(n: &[u8; 32], p: &[u8; 32]) -> Option<[u8; 32]> {
     if x25519_has_small_order(p) {
         return None;
     }
+    let t = x25519_clamp(n);
+    let x1 = fe_frombytes(p);
+    #[cfg(target_arch = "x86_64")]
+    if let Some(q) = x25519_avx2::x25519(&t, &x1) {
+        return (is_zero(&q) == 0).then_some(q);
+    }
+    let q = x25519_ladder_ref10(&t, &x1);
+    (is_zero(&q) == 0).then_some(q)
+}
+
+/// The scalar's clamping in `crypto_scalarmult_curve25519_ref10()`.
+fn x25519_clamp(n: &[u8; 32]) -> [u8; 32] {
     let mut t = *n;
     t[0] &= 0xf8;
     t[31] &= 0x7f;
     t[31] |= 0x40;
-    let x1 = fe_frombytes(p);
+    t
+}
+
+/// The Montgomery ladder of `crypto_scalarmult_curve25519_ref10()` on the
+/// clamped scalar `t`, and the affine result.
+fn x25519_ladder_ref10(t: &[u8; 32], x1: &Fe) -> [u8; 32] {
+    let x1 = *x1;
     let mut x2 = FE1;
     let mut z2 = FE0;
     let mut x3 = x1;
@@ -1289,17 +1319,12 @@ pub fn x25519(n: &[u8; 32], p: &[u8; 32]) -> Option<[u8; 32]> {
     fe_cswap(&mut z2, &mut z3, swap);
     z2 = fe_invert(&z2);
     x2 = fe_mul(&x2, &z2);
-    let q = fe_tobytes(&x2);
-    (is_zero(&q) == 0).then_some(q)
+    fe_tobytes(&x2)
 }
 
 /// `crypto_scalarmult_curve25519_base()`.
 pub fn x25519_base(n: &[u8; 32]) -> [u8; 32] {
-    let mut t = *n;
-    t[0] &= 0xf8;
-    t[31] &= 0x7f;
-    t[31] |= 0x40;
-    let a = scalarmult_base(&t);
+    let a = scalarmult_base(&x25519_clamp(n));
     // edwards_to_montgomery(): (Z + Y) / (Z - Y).
     let temp_x = fe_add(&a.z, &a.y);
     let temp_z = fe_invert(&fe_sub(&a.z, &a.y));
@@ -1574,5 +1599,71 @@ mod tests {
             b"6a493210f7499cd17fecb510ae0cea23a110e8d5b901f8acadd3095c73a3b919"
         );
         assert_eq!(ristretto_sub(&two, &b), Some(b));
+    }
+
+    /// The fixed workloads for instruction counts (`perf stat -e
+    /// instructions:u` on the release test binary, run with `--ignored
+    /// --exact sodium::ed25519::tests::<name>`).  Expected values from
+    /// PHP 8.5's `sodium_crypto_scalarmult()`, `_scalarmult_base()` and
+    /// `sodium_crypto_box()`.
+    #[test]
+    #[ignore = "performance workload"]
+    fn workload_x25519_2000() {
+        let pk = x25519_base(&[b'j'; 32]);
+        assert_eq!(
+            bin2hex(&pk),
+            b"a6244664d91d63fce62edf776cbfda72c88b68025f05cb0ca76c460d37fb8d30"
+        );
+        let mut q = None;
+        for _ in 0..2000 {
+            q = x25519(&[b'k'; 32], &pk);
+        }
+        assert_eq!(
+            bin2hex(&q.unwrap()),
+            b"4ad936d23033f38118ee455fa5ca72e32e9aacd6217dd2549a23a359466b261c"
+        );
+    }
+
+    /// [`workload_x25519_2000`] on ref10's ladder alone, the code other
+    /// CPUs run.
+    #[test]
+    #[ignore = "performance workload"]
+    fn workload_x25519_ref10_2000() {
+        let pk = x25519_base(&[b'j'; 32]);
+        let (t, x1) = (x25519_clamp(&[b'k'; 32]), fe_frombytes(&pk));
+        let mut q = [0; 32];
+        for _ in 0..2000 {
+            q = x25519_ladder_ref10(&std::hint::black_box(t), &std::hint::black_box(x1));
+        }
+        assert_eq!(
+            bin2hex(&q),
+            b"4ad936d23033f38118ee455fa5ca72e32e9aacd6217dd2549a23a359466b261c"
+        );
+    }
+
+    #[test]
+    #[ignore = "performance workload"]
+    fn workload_x25519_base_2000() {
+        let mut q = [b'k'; 32];
+        for _ in 0..2000 {
+            q = x25519_base(&q);
+        }
+        assert_eq!(
+            bin2hex(&q),
+            b"6a04a0ded5946c0903a265445a8c9bb9e84ae545027b10b16eceb4ad0da7103a"
+        );
+    }
+
+    #[test]
+    #[ignore = "performance workload"]
+    fn workload_box_2000() {
+        use crate::sodium::boxes::{box_easy, box_seed_keypair};
+        let (_, sk) = box_seed_keypair(&[b'k'; 32]);
+        let (pk, _) = box_seed_keypair(&[b'j'; 32]);
+        let mut c = Vec::new();
+        for i in 0..2000 {
+            c = box_easy(format!("x{i}").as_bytes(), &[b'n'; 24], &pk, &sk).unwrap();
+        }
+        assert_eq!(bin2hex(&c), b"ebdc74dacf2101d921eb90068d6a99e2007e1758a0");
     }
 }
