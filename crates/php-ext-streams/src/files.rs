@@ -100,12 +100,21 @@ fn str_or_false(v: Option<Vec<u8>>) -> Value {
 }
 
 fn fopen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let path = path_arg(vm, a, 0)?;
-    let mode = a.str(1).to_string_lossy();
+    // The arguments' own bytes: no copies.
+    let path = res::path_zstr(vm, a, 0)?;
+    let mode_arg = a.str(1);
+    let lossy;
+    let mode = match mode_arg.to_str() {
+        Some(m) => m,
+        None => {
+            lossy = mode_arg.to_string_lossy();
+            &lossy
+        }
+    };
     let use_path = a.bool(2);
     let ctx = context_arg(vm, a, 3, false)?;
     let opts = REPORT_ERRORS | if use_path { USE_PATH } else { 0 };
-    match open_stream(vm, a, &path, &mode, opts, ctx.as_ref())? {
+    match open_stream(vm, a, path.as_bytes(), mode, opts, ctx.as_ref())? {
         Some((s, data)) => Ok(res::new_stream(s, data)),
         None => Ok(Value::Bool(false)),
     }
@@ -158,8 +167,9 @@ fn fclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
             let id = s.id();
             let rr = r.clone();
-            result = res::fclosing(id, || {
-                bridge::run(vm, || {
+            // Closing consults no INI setting: no re-synchronisation.
+            result = res::fclosing(&cell, || {
+                bridge::run_stream(vm, || {
                     s.close_ex_then(false, &mut || {
                         rr.close();
                     })

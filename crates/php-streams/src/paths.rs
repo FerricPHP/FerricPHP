@@ -164,7 +164,7 @@ pub fn check_open_basedir_ex(path: &[u8], warn: bool) -> bool {
     if state::with_settings(|s| s.open_basedir.is_empty()) {
         return true;
     }
-    let basedir = state::settings().open_basedir;
+    let basedir = state::with_settings(|s| s.open_basedir.clone());
     if path.len() > MAXPATHLEN - 1 {
         diag::warning(diag::msg(&[
             format!("File name is longer than the maximum allowed path length on this platform ({MAXPATHLEN}): ")

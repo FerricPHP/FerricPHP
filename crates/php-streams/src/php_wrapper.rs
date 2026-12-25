@@ -190,9 +190,8 @@ pub struct PhpWrapper;
 
 impl PhpWrapper {
     fn std_stream(which: u8, mode: &str) -> Result<Stream, OpenError> {
-        let settings = state::settings();
         let fd: i32 = i32::from(which);
-        let file = if settings.sapi_is_cli && !state::cli_std_opened(which) {
+        let file = if state::with_settings(|s| s.sapi_is_cli) && !state::cli_std_opened(which) {
             Some(sys::file_from_fd(fd))
         } else {
             None
@@ -227,8 +226,11 @@ impl Wrapper for PhpWrapper {
         if starts_with_ci(p, b"php://") {
             p = &p[6..];
         }
-        let settings = state::settings();
-        let include_denied = options & STREAM_OPEN_FOR_INCLUDE != 0 && !settings.allow_url_include;
+        // Two flags, read in place: every php://memory and php://temp open
+        // comes here.
+        let (sapi_is_cli, allow_url_include) =
+            state::with_settings(|s| (s.sapi_is_cli, s.allow_url_include));
+        let include_denied = options & STREAM_OPEN_FOR_INCLUDE != 0 && !allow_url_include;
         if starts_with_ci(p, b"temp") {
             p = &p[4..];
             let mut max = i64::try_from(MAX_MEM).unwrap_or(i64::MAX);
@@ -285,7 +287,7 @@ impl Wrapper for PhpWrapper {
             return Self::std_stream(2, mode);
         }
         if starts_with_ci(p, b"fd/") {
-            if !settings.sapi_is_cli {
+            if !sapi_is_cli {
                 wrapper_warn(
                     LABEL,
                     options,

@@ -3,6 +3,8 @@
 //! Opening streams and directories through wrappers
 //! (`_php_stream_open_wrapper_ex`, `_php_stream_opendir`, path operations).
 
+use std::borrow::Cow;
+
 use crate::context::ContextRef;
 use crate::diag::{self, Severity, StreamErrorCode};
 use crate::paths;
@@ -24,7 +26,7 @@ pub fn display_wrapper_errors(label: &str, caption: &str, err: &OpenError, code:
     let msg: Vec<u8> = if label == DEFAULT_WRAPPER_NAME {
         b"no suitable wrapper could be found".to_vec()
     } else if !err.messages.is_empty() {
-        let br: &[u8] = if state::settings().html_errors {
+        let br: &[u8] = if state::with_settings(|s| s.html_errors) {
             b"<br />\n"
         } else {
             b"\n"
@@ -75,22 +77,19 @@ pub fn open_wrapper(
         return None;
     }
     let mut options = options;
-    let mut path = path.to_vec();
+    // The caller's bytes unless the include path resolves them.
+    let mut path = Cow::Borrowed(path);
     let mut resolved = None;
     if options & USE_PATH != 0 {
-        let inc = state::settings().include_path;
+        let inc = state::with_settings(|s| s.include_path.clone());
         if let Some(r) = paths::resolve_path(&path, &inc) {
-            path.clone_from(&r);
+            path = Cow::Owned(r.clone());
             resolved = Some(r);
             options |= STREAM_ASSUME_REALPATH;
             options &= !USE_PATH;
         }
     }
-    let Some(Located {
-        wrapper,
-        path: path_to_open,
-    }) = wrapper::locate(&path, options)
-    else {
+    let Some((wrapper, path_to_open)) = wrapper::locate_borrowed(&path, options) else {
         wrapper_warn(
             DEFAULT_WRAPPER_NAME,
             options,

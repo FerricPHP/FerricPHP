@@ -3,7 +3,6 @@
 //! `popen()` / `pclose()`: process pipes as plain streams.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::fs::File;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::ExitStatusExt;
@@ -19,7 +18,8 @@ use crate::res::{self, path_arg, str_arg};
 
 thread_local! {
     /// Children of open `popen()` streams, by library stream id.
-    static CHILDREN: RefCell<HashMap<u64, Child>> = RefCell::new(HashMap::new());
+    static CHILDREN: RefCell<rustc_hash::FxHashMap<u64, Child>> =
+        RefCell::new(rustc_hash::FxHashMap::default());
 }
 
 fn popen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -106,8 +106,18 @@ fn pclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// Reaps the child of a closed `popen()` stream (called by `fclose()`).
 pub fn reap(stream_id: u64) {
-    let child = CHILDREN.with(|m| m.borrow_mut().remove(&stream_id));
-    let _ = exit_code(child);
+    // Every fclose() comes here: most streams are not pipes.
+    let child = CHILDREN.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.is_empty() {
+            None
+        } else {
+            m.remove(&stream_id)
+        }
+    });
+    if child.is_some() {
+        let _ = exit_code(child);
+    }
 }
 
 /// Registers the functions of this module.

@@ -39,8 +39,8 @@ thread_local! {
     static BUCKET_TAG: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The brigade each tagged bucket was last attached to
     /// (`bucket->brigade`).
-    static BUCKET_HOME: RefCell<std::collections::HashMap<u64, Weak<RefCell<Brigade>>>> =
-        RefCell::new(std::collections::HashMap::new());
+    static BUCKET_HOME: RefCell<rustc_hash::FxHashMap<u64, Weak<RefCell<Brigade>>>> =
+        RefCell::new(rustc_hash::FxHashMap::default());
     /// Generation of `BG(user_filter_map)`: bumped when the map is
     /// destroyed at request shutdown (`PHP_RSHUTDOWN(user_filters)`), so
     /// classes registered before that can no longer be instantiated while

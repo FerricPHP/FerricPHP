@@ -5,8 +5,8 @@
 //! the exception hierarchy, over the library's [`PollCtx`].
 
 use php_runtime::{Kind, Owned};
+use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::os::fd::RawFd;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -90,8 +90,8 @@ struct HandleData(Option<Resource>);
 
 thread_local! {
     /// Watchers registered per stream id (`stream->poll_watchers`).
-    static STREAM_WATCHERS: RefCell<HashMap<u64, Vec<Weak<RefCell<WatcherState>>>>> =
-        RefCell::new(HashMap::new());
+    static STREAM_WATCHERS: RefCell<FxHashMap<u64, Vec<Weak<RefCell<WatcherState>>>>> =
+        RefCell::new(FxHashMap::default());
     static WATCHER_CLASS: RefCell<Option<Rc<Class>>> = const { RefCell::new(None) };
 }
 
@@ -308,8 +308,16 @@ fn retire(ctx: &CtxRef, w: &Rc<RefCell<WatcherState>>) {
 
 /// `php_io_poll_stream_notify_close()`: the stream `id` is being closed.
 fn notify_close(id: u64) {
+    // Every stream close comes here: most streams have no watcher.
     let Some(list) = STREAM_WATCHERS
-        .try_with(|m| m.try_borrow_mut().ok().and_then(|mut m| m.remove(&id)))
+        .try_with(|m| {
+            let mut m = m.try_borrow_mut().ok()?;
+            if m.is_empty() {
+                None
+            } else {
+                m.remove(&id)
+            }
+        })
         .ok()
         .flatten()
     else {

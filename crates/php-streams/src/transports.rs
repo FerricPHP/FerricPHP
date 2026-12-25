@@ -504,7 +504,7 @@ pub fn socket_client_ex(
         ("tcp", remote_s.as_str())
     };
     let default = Duration::from_secs(
-        u64::try_from(crate::state::settings().default_socket_timeout).unwrap_or(60),
+        u64::try_from(crate::state::with_settings(|s| s.default_socket_timeout)).unwrap_or(60),
     );
     let timeout = timeout.unwrap_or(default);
     let (sock, label) = match proto {

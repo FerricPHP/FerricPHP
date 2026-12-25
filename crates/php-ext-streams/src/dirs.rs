@@ -268,7 +268,7 @@ fn glob_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let pattern = path_arg(vm, a, 0)?;
     let flags = a.int(1);
     let r = bridge::run(vm, || {
-        let restricted = !state::settings().open_basedir.is_empty();
+        let restricted = !state::with_settings(|s| s.open_basedir.is_empty());
         glob::glob_with_basedir(&pattern, flags, |p| {
             !restricted || paths::check_open_basedir_ex(p, false)
         })

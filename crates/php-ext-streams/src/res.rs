@@ -12,6 +12,7 @@
 //! request shutdown.
 
 use php_runtime::{Kind, Owned};
+use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -48,6 +49,9 @@ pub struct StreamCell {
     /// `fclose()` was called while the stream was in use: close it when
     /// the running operation ends.
     close_requested: Cell<bool>,
+    /// Being closed by `fclose()`: its resource is still valid
+    /// (`_php_stream_free()` flushes before `zend_list_close()`).
+    fclosing: Cell<bool>,
     /// A stand-in for a stream that has no resource of its own (opened by
     /// `file_get_contents()`, `include`, ...) while its user filter runs:
     /// never holds the stream, which is busy.
@@ -155,7 +159,7 @@ impl Drop for StreamCell {
         };
         // The resource is gone: user filters see `$this->stream === null`.
         let id = s.id();
-        let _ = RELEASED.try_with(|r| r.borrow_mut().insert(id));
+        let _ = RELEASED.try_with(|r| r.borrow_mut().push(id));
         if needs_vm(&s) && !bridge::has_vm() {
             // Released by the executor itself (a CV going out of scope):
             // the close runs PHP code, so it waits for the next safe point
@@ -164,7 +168,7 @@ impl Drop for StreamCell {
             php_vm::interrupt::request_release();
         } else {
             s.close();
-            let _ = RELEASED.try_with(|r| r.borrow_mut().remove(&id));
+            unrelease(id);
         }
     }
 }
@@ -215,26 +219,38 @@ impl Drop for CtxCell {
 #[derive(Debug)]
 pub struct CtxRes(pub Rc<CtxCell>);
 
+// The registries keyed by stream id or address hash with `FxHash` (one
+// multiply), not SipHash: every stream open and close touches them.
 thread_local! {
-    static STREAMS: RefCell<HashMap<u64, Weak<StreamCell>>> = RefCell::new(HashMap::new());
-    static CONTEXTS: RefCell<HashMap<usize, Weak<CtxCell>>> = RefCell::new(HashMap::new());
+    static STREAMS: RefCell<FxHashMap<u64, Weak<StreamCell>>> =
+        RefCell::new(FxHashMap::default());
+    static CONTEXTS: RefCell<FxHashMap<usize, Weak<CtxCell>>> =
+        RefCell::new(FxHashMap::default());
     static DEFERRED: RefCell<Vec<Stream>> = const { RefCell::new(Vec::new()) };
     /// Streams a fatal error left open (see [`park_bailed`]).
     static BAILED: RefCell<Vec<Stream>> = const { RefCell::new(Vec::new()) };
-    /// Streams being closed by `fclose()` (their resource is still valid).
-    static FCLOSING: RefCell<std::collections::HashSet<u64>> =
-        RefCell::new(std::collections::HashSet::new());
-    /// Streams whose resource was released while they still close.
-    static RELEASED: RefCell<std::collections::HashSet<u64>> =
-        RefCell::new(std::collections::HashSet::new());
+    /// Streams whose resource was released while they still close (one per
+    /// nested release: a stack, searched from the top).
+    static RELEASED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     /// Persistent ids of open persistent streams.
     static PERSISTENT: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
-    static DEFAULT_CONTEXT: RefCell<Option<Resource>> = const { RefCell::new(None) };
+    /// `FG(default_context)`: the resource and its library context.
+    static DEFAULT_CONTEXT: RefCell<Option<(Resource, ContextRef)>> = const { RefCell::new(None) };
     /// The enclosed-stream resources ([`register_enclosed`]) by the library id of
     /// their enclosing stream.
-    static ENCLOSED: RefCell<HashMap<u64, Resource>> = RefCell::new(HashMap::new());
+    static ENCLOSED: RefCell<FxHashMap<u64, Resource>> = RefCell::new(FxHashMap::default());
     /// [`ENCLOSED`] size at which entries of closed streams are pruned.
     static ENCLOSED_PRUNE_AT: Cell<usize> = const { Cell::new(16) };
+}
+
+/// Stream `id` finished closing after its resource was released.
+fn unrelease(id: u64) {
+    let _ = RELEASED.try_with(|r| {
+        let mut r = r.borrow_mut();
+        if let Some(i) = r.iter().rposition(|&x| x == id) {
+            r.swap_remove(i);
+        }
+    });
 }
 
 /// Whether `php_stream_temp_create()` backs a stream of this type with an
@@ -283,7 +299,15 @@ pub fn is_enclosed(r: &Resource) -> bool {
 /// `php_stream_free_enclosed()`: the enclosing stream `id` was closed, so
 /// its enclosed-stream resource is freed too.
 pub fn release_enclosed(id: u64) {
-    if let Some(r) = ENCLOSED.with(|m| m.borrow_mut().remove(&id)) {
+    let r = ENCLOSED.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.is_empty() {
+            None
+        } else {
+            m.remove(&id)
+        }
+    });
+    if let Some(r) = r {
         r.close();
     }
 }
@@ -295,12 +319,7 @@ pub fn new_stream(stream: Stream, wrapper_data: Option<Value>) -> Value {
 
 /// Whether `ctx` is `FG(default_context)`.
 pub fn is_default_context(ctx: &ContextRef) -> bool {
-    DEFAULT_CONTEXT.with(|d| {
-        d.borrow()
-            .as_ref()
-            .and_then(ctx_cell_of)
-            .is_some_and(|c| Rc::ptr_eq(&c.ctx, ctx))
-    })
+    DEFAULT_CONTEXT.with(|d| d.borrow().as_ref().is_some_and(|(_, c)| Rc::ptr_eq(c, ctx)))
 }
 
 /// Wraps a library stream in a new (optionally persistent) resource.
@@ -321,6 +340,7 @@ pub fn new_stream_ex(mut stream: Stream, wrapper_data: Option<Value>, persistent
         persistent,
         proxy: false,
         close_requested: Cell::new(false),
+        fclosing: Cell::new(false),
     });
     let ty = if persistent {
         PERSISTENT_STREAM
@@ -383,6 +403,7 @@ pub fn new_stream_with_handle(stream: Stream, handle: i64) -> Value {
         ctx_keep: Cell::new(None),
         proxy: false,
         close_requested: Cell::new(false),
+        fclosing: Cell::new(false),
     });
     let r = stream_resource(handle, STREAM, &cell);
     STREAMS.with(|m| m.borrow_mut().insert(id, Rc::downgrade(&cell)));
@@ -430,17 +451,15 @@ pub fn filter_stream_value(id: u64) -> Value {
     let cell = STREAMS.with(|m| m.borrow().get(&id).and_then(Weak::upgrade));
     match cell {
         // fclose(): the resource is still valid while the stream closes.
-        Some(c) if c.is_closed() && FCLOSING.with(|f| f.borrow().contains(&id)) => {
-            Value::Resource(stream_resource(
-                c.handle(),
-                if c.persistent {
-                    PERSISTENT_STREAM
-                } else {
-                    STREAM
-                },
-                &c,
-            ))
-        }
+        Some(c) if c.is_closed() && c.fclosing.get() => Value::Resource(stream_resource(
+            c.handle(),
+            if c.persistent {
+                PERSISTENT_STREAM
+            } else {
+                STREAM
+            },
+            &c,
+        )),
         Some(c) if c.is_closed() => Value::Null,
         Some(_) => stream_value_by_id(id).unwrap_or(Value::Null),
         None => {
@@ -453,6 +472,7 @@ pub fn filter_stream_value(id: u64) -> Value {
                 ctx_keep: Cell::new(None),
                 proxy: true,
                 close_requested: Cell::new(false),
+                fclosing: Cell::new(false),
             });
             let r = stream_resource(Resource::take_number(), STREAM, &cell);
             cell.handle.set(r.handle());
@@ -472,7 +492,7 @@ pub fn close_deferred(vm: &mut Vm) {
         for mut s in pending {
             let id = s.id();
             let _ = bridge::run(vm, || s.close());
-            RELEASED.with(|r| r.borrow_mut().remove(&id));
+            unrelease(id);
         }
     }
 }
@@ -552,12 +572,12 @@ pub fn shutdown(vm: &mut Vm) {
     DEFAULT_CONTEXT.with(|d| *d.borrow_mut() = None);
 }
 
-/// Runs `f` (closing stream `id`) as `fclose()` does: user filters still
-/// see the stream's resource.
-pub fn fclosing<R>(id: u64, f: impl FnOnce() -> R) -> R {
-    FCLOSING.with(|s| s.borrow_mut().insert(id));
+/// Runs `f` (closing the stream of `cell`) as `fclose()` does: user
+/// filters still see the stream's resource.
+pub fn fclosing<R>(cell: &StreamCell, f: impl FnOnce() -> R) -> R {
+    let was = cell.fclosing.replace(true);
     let r = f();
-    FCLOSING.with(|s| s.borrow_mut().remove(&id));
+    cell.fclosing.set(was);
     r
 }
 
@@ -638,10 +658,14 @@ pub fn live_resources() -> Vec<(i64, &'static str, Value)> {
 
 /// Creates a context resource.
 pub fn new_context(ctx: StreamContext) -> Value {
-    let lib = ctx.shared();
+    new_context_shared(&ctx.shared())
+}
+
+/// Creates the context resource of library context `lib`.
+fn new_context_shared(lib: &ContextRef) -> Value {
     let r = Resource::new(CONTEXT, None);
     let cell = Rc::new(CtxCell {
-        ctx: Rc::clone(&lib),
+        ctx: Rc::clone(lib),
         notifier: RefCell::new(None),
         // `array_init(&context->options)`.
         options: RefCell::new(ZArray::init()),
@@ -650,7 +674,7 @@ pub fn new_context(ctx: StreamContext) -> Value {
     *r.data_mut() = Some(Box::new(CtxRes(Rc::clone(&cell))));
     CONTEXTS.with(|m| {
         m.borrow_mut()
-            .insert(Rc::as_ptr(&lib) as usize, Rc::downgrade(&cell));
+            .insert(Rc::as_ptr(lib) as usize, Rc::downgrade(&cell));
     });
     Value::Resource(r)
 }
@@ -723,12 +747,7 @@ pub fn ctx_cell_of_lib(ctx: &ContextRef) -> Option<Rc<CtxCell>> {
 
 /// `FG(default_context)` if it has been created.
 pub fn existing_default_context() -> Option<ContextRef> {
-    DEFAULT_CONTEXT.with(|d| {
-        d.borrow()
-            .as_ref()
-            .and_then(ctx_cell_of)
-            .map(|c| Rc::clone(&c.ctx))
-    })
+    DEFAULT_CONTEXT.with(|d| d.borrow().as_ref().map(|(_, c)| Rc::clone(c)))
 }
 
 /// Worker mode: a default context one client's request created goes with
@@ -750,16 +769,30 @@ pub(crate) fn worker_request(phase: php_vm::ext::WorkerPhase) {
 
 /// `FG(default_context)`, created on first use.
 pub fn default_context() -> Resource {
+    with_default_context(|r, _| r.clone())
+}
+
+/// The library context of `FG(default_context)`, created on first use
+/// (`php_stream_context_from_zval(NULL, 0)`, for every `fopen()` without
+/// a context).
+pub fn default_context_lib() -> ContextRef {
+    with_default_context(|_, c| Rc::clone(c))
+}
+
+fn with_default_context<R>(f: impl FnOnce(&Resource, &ContextRef) -> R) -> R {
     DEFAULT_CONTEXT.with(|d| {
         let mut d = d.borrow_mut();
-        if let Some(r) = d.as_ref() {
-            return r.clone();
+        if let Some((r, c)) = d.as_ref() {
+            return f(r, c);
         }
-        let Owned::Resource(r) = new_context(StreamContext::new()).into_owned() else {
+        let ctx = StreamContext::new();
+        let lib = ctx.shared();
+        let Owned::Resource(r) = new_context_shared(&lib).into_owned() else {
             unreachable!("new_context returns a resource")
         };
-        *d = Some(r.clone());
-        r
+        let out = f(&r, &lib);
+        *d = Some((r, lib));
+        out
     })
 }
 
@@ -789,21 +822,41 @@ pub fn resource_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Resource> {
     }
 }
 
+/// The cell of `r` when both the resource and its stream are open.
+fn open_cell(r: &Resource) -> Option<Rc<StreamCell>> {
+    if r.is_closed() {
+        return None;
+    }
+    cell_of(r).filter(|c| !c.is_closed())
+}
+
 /// `PHP_Z_PARAM_STREAM`: argument `n` as an open stream.
 pub fn stream_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Rc<StreamCell>> {
+    // The argument read in place (`Z_PARAM_RESOURCE` takes no reference):
+    // every stream function comes here.
+    if let Some(Kind::Resource(r)) = a.values.get(n).map(Value::kind) {
+        if let Some(c) = open_cell(r) {
+            return Ok(c);
+        }
+    }
     let r = resource_arg(vm, a, n)?;
-    match cell_of(&r) {
-        Some(c) if !r.is_closed() && !c.is_closed() => Ok(c),
-        _ => Err(a.type_error(vm, n + 1, "must be an open stream resource")),
+    match open_cell(&r) {
+        Some(c) => Ok(c),
+        None => Err(a.type_error(vm, n + 1, "must be an open stream resource")),
     }
 }
 
 /// `PHP_Z_PARAM_STREAM` returning the resource too.
 pub fn stream_arg_res(vm: &mut Vm, a: &Args, n: usize) -> VmResult<(Resource, Rc<StreamCell>)> {
+    if let Some(Kind::Resource(r)) = a.values.get(n).map(Value::kind) {
+        if let Some(c) = open_cell(r) {
+            return Ok((r.clone(), c));
+        }
+    }
     let r = resource_arg(vm, a, n)?;
-    match cell_of(&r) {
-        Some(c) if !r.is_closed() && !c.is_closed() => Ok((r, c)),
-        _ => Err(a.type_error(vm, n + 1, "must be an open stream resource")),
+    match open_cell(&r) {
+        Some(c) => Ok((r, c)),
+        None => Err(a.type_error(vm, n + 1, "must be an open stream resource")),
     }
 }
 
@@ -836,9 +889,9 @@ pub fn context_arg(
                 crate::errors::set_operation_context(None);
                 Ok(None)
             } else {
-                let c = ctx_cell_of(&default_context()).map(|c| Rc::clone(&c.ctx));
-                crate::errors::set_operation_context(c.clone());
-                Ok(c)
+                let c = default_context_lib();
+                crate::errors::set_operation_context(Some(Rc::clone(&c)));
+                Ok(Some(c))
             }
         }
         Owned::Resource(r) => match ctx_cell_of(&r) {

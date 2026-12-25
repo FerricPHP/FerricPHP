@@ -49,7 +49,6 @@ struct State {
     cwd: Option<Vec<u8>>,
     cwd_init: bool,
     mung_list: u32,
-    intercepted: bool,
     openssl_privatekey: Vec<u8>,
     has_zlib: bool,
     has_bz2: bool,
@@ -72,7 +71,6 @@ impl Default for State {
             cwd: None,
             cwd_init: false,
             mung_list: 0,
-            intercepted: false,
             openssl_privatekey: Vec::new(),
             has_zlib: true,
             has_bz2: true,
@@ -83,6 +81,9 @@ impl Default for State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+    /// `PHAR_G(intercepted)`, apart from [`STATE`]: every `fopen()`,
+    /// `file_get_contents()` and stat call reads it.
+    static INTERCEPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -166,12 +167,12 @@ fn openssl_privatekey() -> Vec<u8> {
 
 /// `Phar::interceptFileFuncs()`.
 pub fn intercept_functions() {
-    with(|s| s.intercepted = true);
+    INTERCEPTED.set(true);
 }
 
 /// Whether file functions are intercepted.
 pub fn intercepted() -> bool {
-    with(|s| s.intercepted)
+    INTERCEPTED.get()
 }
 
 /// The `Phar::mungServer()` list.
@@ -213,12 +214,12 @@ pub fn reset_request() {
         s.cwd = None;
         s.cwd_init = false;
         s.mung_list = 0;
-        s.intercepted = false;
         s.openssl_privatekey.clear();
         s.readonly = s.readonly_orig;
         s.require_hash = s.require_hash_orig;
         s.request_done = false;
     });
+    INTERCEPTED.set(false);
 }
 
 /// The open archive registered under `fname` (`phar_fname_map`).

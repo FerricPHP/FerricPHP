@@ -104,7 +104,7 @@ fn get_result(stream: &mut Stream, line: &mut Vec<u8>) -> i64 {
 /// The connect timeout of `php_stream_xport_create(..., NULL timeout)`:
 /// `default_socket_timeout`.
 fn default_timeout() -> Option<Duration> {
-    let secs = crate::state::settings().default_socket_timeout;
+    let secs = crate::state::with_settings(|s| s.default_socket_timeout);
     u64::try_from(secs).ok().map(Duration::from_secs)
 }
 
@@ -314,7 +314,7 @@ fn connect(sess: &mut Session<'_>, path: &[u8]) -> Option<Connection> {
                 return None;
             }
             send_cmd(&mut stream, b"PASS", &password);
-        } else if let Some(from) = crate::state::settings().from_address {
+        } else if let Some(from) = crate::state::with_settings(|s| s.from_address.clone()) {
             send_cmd(&mut stream, b"PASS", &from);
         } else {
             send(&mut stream, b"PASS anonymous\r\n");

@@ -169,7 +169,7 @@ fn stream_supports_lock(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn stream_resolve_include_path(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let p = path_arg(vm, a, 0)?;
     let r = bridge::run(vm, || {
-        let inc = state::settings().include_path;
+        let inc = state::with_settings(|s| s.include_path.clone());
         paths::resolve_path(&p, &inc)
     })?;
     Ok(r.map_or(Value::Bool(false), bytes))

@@ -232,7 +232,7 @@ impl Wrapper for UserWrapper {
         let old_include = state::in_user_include();
         if !self.is_url
             && options & STREAM_OPEN_FOR_INCLUDE != 0
-            && !state::settings().allow_url_include
+            && !state::with_settings(|s| s.allow_url_include)
         {
             state::set_in_user_include(true);
         }

@@ -630,7 +630,7 @@ fn timeout(req: &mut Request<'_>) -> Result<Option<Duration>, ()> {
         d
     } else {
         #[allow(clippy::cast_precision_loss)] // INI seconds
-        let d = crate::state::settings().default_socket_timeout as f64;
+        let d = crate::state::with_settings(|s| s.default_socket_timeout) as f64;
         d
     };
     if secs.is_nan() || secs < 0.0 {
