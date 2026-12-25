@@ -3526,6 +3526,8 @@ impl XmlParser {
     /// - `self.ctxt` must be a valid, initialized `_xmlParserCtxt`; the
     ///   `disableSAX` and `errNo` fields are read.
     fn parse_content(&mut self) -> Result<(), ()> {
+        // The root start tag is read from the prolog, outside content.
+        self.tokenizer.set_in_content(false);
         let token = self.tokenizer.next_token_raw();
         self.raise_pending_errors();
         match token {
@@ -3602,6 +3604,8 @@ impl XmlParser {
     /// - `self.ctxt` must be a valid, initialized `_xmlParserCtxt`; the
     ///   `errNo` field is read to gate the "Extra content" error.
     fn parse_misc_after_root(&mut self) -> Result<(), ()> {
+        // Stray text after the root is not decoded (xmlParseMisc).
+        self.tokenizer.set_in_content(false);
         loop {
             let (token, start) = self.tokenizer.next_token_with_start();
             self.raise_pending_errors();
@@ -3775,6 +3779,8 @@ impl XmlParser {
             if self.element_depth_exceeded() {
                 continue;
             }
+            // libxml2 2.9.14 decodes text only in xmlParseContent.
+            self.tokenizer.set_in_content(true);
             let next = self.tokenizer.next_token_raw();
             self.raise_pending_errors();
             match next {
@@ -3802,7 +3808,7 @@ impl XmlParser {
                             XML_FROM_PARSER,
                             crate::libxml2::abi::types::XML_ERR_GT_REQUIRED,
                             xmlErrorLevel::XML_ERR_FATAL as c_int,
-                            "expected '>'".to_string(),
+                            "expected '>'\n".to_string(),
                             None,
                             None,
                             None,
@@ -3998,7 +4004,12 @@ impl XmlParser {
                         self.paused = true;
                         return Err(());
                     }
-                    let report = if self.pull_document {
+                    // UPSTREAM-PARITY (parser.c 2.9.14 xmlHaltParser): a
+                    // halted parser is at XML_PARSER_EOF, and xmlParseElement
+                    // returns before the "Premature end" check.
+                    let report = if self.tokenizer.halted() {
+                        false
+                    } else if self.pull_document {
                         !self.premature_end_reported
                     } else {
                         (unsafe { (*self.ctxt).wellFormed }) != 0
@@ -5164,8 +5175,49 @@ impl XmlParser {
                 b"apos" => Some(b"'" as &[u8]),
                 _ => None,
             };
+            // UPSTREAM-PARITY (parser.c 2.9.14 xmlParseEntityRef +
+            // xmlParseReference): without XML_PARSE_OLDSAX a predefined
+            // entity is found first and inlined, unless the document is no
+            // longer well-formed (`if (!ctxt->wellFormed) return;`), when it
+            // expands to nothing. With OLDSAX the SAX getEntity handler is
+            // asked first: PHP ext/xml's compat getEntity delivers it itself,
+            // to the default handler as `&amp;` or to the character data
+            // handler as `&`.
+            let unwellformed = self.started_unwellformed || unsafe { (*self.ctxt).wellFormed } == 0;
+            let oldsax = (self.options & crate::libxml2::abi::types::XML_PARSE_OLDSAX) != 0;
             if let Some(replacement) = replacement {
-                self.sax_characters(replacement);
+                if !oldsax
+                    || self.probe
+                    || self.is_sax_disabled()
+                    || self.below_delivery_boundary()
+                    || unsafe { (*(*self.ctxt).sax).getEntity.is_none() }
+                {
+                    if !unwellformed {
+                        self.sax_characters(replacement);
+                    }
+                    return Ok(());
+                }
+                let name_cstr = Self::vec_to_cstr_null(name);
+                unsafe {
+                    let sax = &*(*self.ctxt).sax;
+                    let ent = SaxDispatcher::get_entity(sax, (*self.ctxt).userData, name_cstr);
+                    if !name_cstr.is_null() {
+                        crate::libxml2::abi::allocator::xmlFreeImpl(name_cstr as *mut c_void);
+                    }
+                    // `if ((ctxt->wellFormed == 1) && (ent == NULL) && OLDSAX)
+                    // ent = xmlGetPredefinedEntity(name);` then inlined.
+                    if !unwellformed && ent.is_null() {
+                        self.sax_characters(replacement);
+                    } else if !unwellformed {
+                        let content = (*ent).content;
+                        if !content.is_null() {
+                            let text = std::ffi::CStr::from_ptr(content as *const c_char)
+                                .to_bytes()
+                                .to_vec();
+                            self.sax_characters(&text);
+                        }
+                    }
+                }
                 return Ok(());
             }
 
@@ -6033,6 +6085,8 @@ impl XmlParser {
             // dispatches: a handler reads `ctxt->input`, which must be the
             // ENTITY input at that point (upstream publishes the same).
             unsafe { self.publish_input_window() };
+            // An entity's content is parsed with xmlParseContent.
+            self.tokenizer().set_in_content(true);
             let next = self.tokenizer().next_token_raw();
             self.raise_pending_errors();
             // The token advanced the entity cursor; refresh again so a
@@ -6190,6 +6244,8 @@ impl XmlParser {
     /// Parse the epilog: misc (comments, PIs, whitespace) after the root element.
     fn parse_epilog(&mut self) -> Result<(), ()> {
         loop {
+            // Stray text after the root is not decoded (xmlParseMisc).
+            self.tokenizer.set_in_content(false);
             let token = self.tokenizer.next_token();
             match token {
                 XmlToken::Eof => {

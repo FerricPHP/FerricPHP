@@ -561,9 +561,15 @@ pub(crate) fn document_parser(
     }
     sanitize_ctxt(ctxt);
     // SAFETY: live context.
-    unsafe {
-        ffi::xmlCtxtUseOptions(ctxt, options);
-        ffi::xmlParseDocument(ctxt);
+    unsafe { ffi::xmlCtxtUseOptions(ctxt, options) };
+    // php-src ext/dom/document.c: a recover parse shows its warnings even
+    // where error_reporting hides them (`| E_WARNING`).
+    // SAFETY: live context.
+    let parse = || unsafe { ffi::xmlParseDocument(ctxt) };
+    if recover {
+        lxerr::with_forced_warnings(parse);
+    } else {
+        parse();
     }
     // SAFETY: live context; the document (if any) is taken over.
     let outcome = unsafe {

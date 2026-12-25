@@ -2826,3 +2826,155 @@ fn test_use_options_match_2_9_14() {
         xmlFreeParserCtxt(ctxt);
     }
 }
+
+/// The text content of `doc`'s root element (the doc is freed).
+///
+/// # Safety
+///
+/// - `doc` is a valid document with a root element.
+unsafe fn root_text_and_free(doc: *mut _xmlDoc) -> Vec<u8> {
+    unsafe {
+        let root = tree::doc_get_root_element(doc);
+        assert!(!root.is_null());
+        let c = tree::node_get_content(root);
+        let out = std::ffi::CStr::from_ptr(c.cast()).to_bytes().to_vec();
+        crate::libxml2::abi::allocator::xmlFreeImpl(c.cast());
+        tree::free_doc(doc);
+        out
+    }
+}
+
+/// libxml2 2.9.14 `xmlCurrentChar` on bad UTF-8 in a pull parse
+/// (DOMDocument::loadXML), with the errors as (code, line, column, message)
+/// and, under XML_PARSE_RECOVER, the root's text. Values from
+/// /usr/bin/php8.5 (libxml2 2.9.14): an encoding error with 4 or more bytes
+/// left reports the next 4 bytes, is fatal and switches to Latin-1 (the
+/// bytes stay as they are); an overlong form is one too; a surrogate is "out
+/// of allowed range" and dropped; 1 byte that cannot start a character
+/// halts the parse with nothing more reported; a stray byte after the root
+/// is only "Extra content"; a predefined entity after an error expands to
+/// nothing (`if (!ctxt->wellFormed) return;`).
+#[test]
+fn test_invalid_utf8_matches_2_9_14() {
+    use crate::libxml2::abi::types::XML_PARSE_RECOVER;
+    let utf8 = |b: &str| format!("Input is not proper UTF-8, indicate encoding !\nBytes: {b}\n");
+    let cases: Vec<(&[u8], Vec<(c_int, c_int, c_int, String)>, Option<&[u8]>)> = vec![
+        (
+            b"<a>\xe9\xe9</a>",
+            vec![(9, 1, 4, utf8("0xE9 0xE9 0x3C 0x2F"))],
+            Some(b"\xe9\xe9"),
+        ),
+        (
+            b"<a>\xc0\x80 abc</a>",
+            vec![(9, 1, 4, utf8("0xC0 0x80 0x20 0x61"))],
+            Some(b"\xc0\x80 abc"),
+        ),
+        (
+            b"<a>\xed\xa0\x80 abc</a>",
+            vec![
+                (9, 1, 4, "Char 0xD800 out of allowed range\n".into()),
+                (9, 1, 4, "PCDATA invalid Char value 55296\n".into()),
+            ],
+            Some(b" abc"),
+        ),
+        (
+            b"<a>\xe9",
+            vec![(
+                1,
+                1,
+                4,
+                "internal error: detected an error in element content\n\n".into(),
+            )],
+            Some(b""),
+        ),
+        (
+            b"<a>ok</a>\xe9",
+            vec![(
+                5,
+                1,
+                10,
+                "Extra content at the end of the document\n".into(),
+            )],
+            Some(b"ok"),
+        ),
+        (
+            b"<a>\xe9</a",
+            vec![
+                (9, 1, 4, utf8("0xE9 0x3C 0x2F 0x61")),
+                (73, 1, 8, "expected '>'\n".into()),
+            ],
+            Some(b"\xe9"),
+        ),
+        (
+            b"<a><b></c> &amp; &#65; y</a>",
+            vec![(
+                76,
+                1,
+                11,
+                "Opening and ending tag mismatch: b line 1 and c\n".into(),
+            )],
+            Some(b"  A y"),
+        ),
+    ];
+    for (src, want, text) in cases {
+        unsafe {
+            let mut got = (ptr::null_mut(), 0, 0);
+            let errs = with_depth_errors(|| got = read_memory_ctx(src, 0));
+            let errs: Vec<_> = errs
+                .into_iter()
+                .map(|(_, code, _, line, col, _, msg)| (code, line, col, msg))
+                .collect();
+            assert_eq!(errs, want, "{src:?}");
+            if !got.0.is_null() {
+                tree::free_doc(got.0);
+            }
+            let _ = with_depth_errors(|| got = read_memory_ctx(src, XML_PARSE_RECOVER));
+            match text {
+                Some(t) => assert_eq!(root_text_and_free(got.0), t, "{src:?}"),
+                None => assert!(got.0.is_null()),
+            }
+        }
+    }
+}
+
+/// libxml2 2.9.14 `xmlBufAttrSerializeTxtContent`: with no document (or one
+/// without an encoding) non-ASCII is written as character references, its
+/// UTF-8 read without checking continuation bytes; a continuation byte is
+/// "string is not in UTF-8" and a reference to the byte; a last byte is
+/// copied. A document with an encoding keeps the bytes. Values from
+/// /usr/bin/php8.5.
+#[test]
+fn test_attr_serialize_non_ascii_matches_2_9_14() {
+    use crate::libxml2::abi::exports_treedump::xmlAttrSerializeTxtContent;
+    use crate::libxml2::abi::exports_xml2::{xmlBufferContent, xmlBufferCreate, xmlBufferFree};
+    unsafe {
+        let run = |doc: *mut _xmlDoc, s: &[u8]| -> Vec<u8> {
+            let buf = xmlBufferCreate();
+            let mut z = s.to_vec();
+            z.push(0);
+            xmlAttrSerializeTxtContent(buf, doc, ptr::null_mut(), z.as_ptr());
+            let out = std::ffi::CStr::from_ptr(xmlBufferContent(buf).cast())
+                .to_bytes()
+                .to_vec();
+            xmlBufferFree(buf);
+            out
+        };
+        let mut errs = Vec::new();
+        let got =
+            with_depth_errors(|| errs.push(run(ptr::null_mut(), b"caf\xc3\xa9\x80z\xe9xy\xc3")));
+        assert_eq!(errs[0], b"caf&#xE9;&#x80;z&#x9E39;\xc3");
+        let codes: Vec<_> = got.iter().map(|e| (e.0, e.1, e.2, e.6.as_str())).collect();
+        assert_eq!(codes, [(7, 1400, 2, "string is not in UTF-8\n")]);
+        assert_eq!(
+            run(ptr::null_mut(), b"\xf0\x9f\x98\x80<\"\n"),
+            b"&#x1F600;&lt;&quot;&#10;"
+        );
+
+        let doc = tree::new_doc(c"1.0".as_ptr().cast());
+        assert_eq!(run(doc, b"\xc3\xa9"), b"&#xE9;");
+        (*doc).encoding =
+            crate::libxml2::abi::exports_xml2::xmlStrdup(c"ISO-8859-1".as_ptr().cast());
+        assert_eq!(run(doc, b"\xc3\xa9"), b"\xc3\xa9");
+        tree::free_doc(doc);
+    }
+}

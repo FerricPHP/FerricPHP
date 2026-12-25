@@ -513,6 +513,12 @@ pub(crate) struct InputBuffer {
     /// character-data run is diagnosed; later ones are silently replaced by
     /// U+FFFD (`raw-invalid-utf8` at b1 shows one error for two bad bytes).
     utf8_error_reported: bool,
+    /// libxml2 2.9.14's `ctxt->charset = XML_CHAR_ENCODING_8859_1`: set by
+    /// the first invalid UTF-8 sequence (`xmlCurrentChar`'s encoding_error,
+    /// "Input is not proper UTF-8, indicate encoding !"), the byte offset
+    /// from which every byte is one Latin-1 character, copied into the tree
+    /// as it is.
+    latin1_from: Option<usize>,
     /// Persistent `encoding_rs` decoder for a declared MULTIBYTE or STATEFUL
     /// source encoding (Shift_JIS, EUC-JP, ISO-2022-JP).
     ///
@@ -582,6 +588,7 @@ impl InputBuffer {
             window_base_abs: 0,
             encoding_error: false,
             utf8_error_reported: false,
+            latin1_from: None,
             truncated_source: false,
             registry: None,
         };
@@ -644,6 +651,7 @@ impl InputBuffer {
             window_base_abs: 0,
             encoding_error: false,
             utf8_error_reported: false,
+            latin1_from: None,
             truncated_source: false,
             registry: None,
         }
@@ -696,6 +704,7 @@ impl InputBuffer {
             window_base_abs: 0,
             encoding_error: false,
             utf8_error_reported: false,
+            latin1_from: None,
             truncated_source: false,
             registry: None,
         };
@@ -1094,6 +1103,27 @@ impl InputBuffer {
         self.utf8_error_reported = true;
     }
 
+    /// Whether the bytes are read as Latin-1 (see `latin1_from`).
+    pub(crate) const fn is_latin1(&self) -> bool {
+        self.latin1_from.is_some()
+    }
+
+    /// Read every byte from the current position on as one Latin-1
+    /// character (libxml2 2.9.14 `ctxt->charset = XML_CHAR_ENCODING_8859_1`).
+    pub(crate) fn switch_to_latin1(&mut self) {
+        if self.latin1_from.is_none() {
+            self.latin1_from = Some(self.pos);
+        }
+    }
+
+    /// Whether the byte at `at` is past the switch to Latin-1.
+    pub(crate) const fn latin1_at(&self, at: usize) -> bool {
+        match self.latin1_from {
+            Some(from) => at >= from,
+            None => false,
+        }
+    }
+
     /// RAW source bytes received through `push_bytes`.
     pub(crate) const fn source_bytes_received(&self) -> u64 {
         self.source_received
@@ -1209,7 +1239,11 @@ impl InputBuffer {
                 }
                 b => {
                     col += 1;
-                    i += Self::utf8_char_len(b);
+                    i += if self.latin1_at(i) {
+                        1
+                    } else {
+                        Self::utf8_char_len(b)
+                    };
                 }
             }
         }
@@ -1246,6 +1280,7 @@ impl InputBuffer {
             window_base_abs: self.window_base_abs,
             encoding_error: self.encoding_error,
             utf8_error_reported: self.utf8_error_reported,
+            latin1_from: self.latin1_from,
             truncated_source: self.truncated_source,
             // A reparse duplicate is a PARSE-ONLY artifact: it exists so the
             // accumulated materialized stream can be parsed again (probe /
@@ -1294,6 +1329,7 @@ impl InputBuffer {
             window_base_abs: 0,
             encoding_error: false,
             utf8_error_reported: false,
+            latin1_from: None,
             truncated_source: false,
             registry: None,
         };
@@ -1334,6 +1370,7 @@ impl InputBuffer {
             window_base_abs: 0,
             encoding_error: false,
             utf8_error_reported: false,
+            latin1_from: None,
             truncated_source: false,
             registry: None,
         };
@@ -1369,6 +1406,7 @@ impl InputBuffer {
             window_base_abs: 0,
             encoding_error: false,
             utf8_error_reported: false,
+            latin1_from: None,
             truncated_source: false,
             registry: None,
         }
@@ -2208,6 +2246,11 @@ impl InputBuffer {
         if b == b'\r' {
             return Some('\n');
         }
+        // UPSTREAM-PARITY (parserInternals.c 2.9.14 xmlCurrentChar): once the
+        // charset is Latin-1, every byte is the character of that code point.
+        if b >= 0x80 && self.latin1_at(self.pos) {
+            return Some(char::from(b));
+        }
 
         let remaining = &self.data[self.pos..];
         Self::decode_utf8_char(remaining)
@@ -2222,7 +2265,7 @@ impl InputBuffer {
         }
 
         let byte = bytes[0];
-        let (code_point, _len) = if byte & 0x80 == 0 {
+        let (code_point, len) = if byte & 0x80 == 0 {
             // 1-byte sequence: 0xxxxxxx
             (u32::from(byte), 1)
         } else if byte & 0xE0 == 0xC0 {
@@ -2272,6 +2315,18 @@ impl InputBuffer {
             return None;
         };
 
+        // UPSTREAM-PARITY (parserInternals.c 2.9.14 xmlCurrentChar): an
+        // overlong form (a value the shorter sequence could hold, C0 80 for
+        // U+0000 included) is an encoding error, not a character.
+        let min = match len {
+            2 => 0x80,
+            3 => 0x800,
+            4 => 0x1_0000,
+            _ => 0,
+        };
+        if code_point < min {
+            return None;
+        }
         char::from_u32(code_point)
     }
 
@@ -2279,6 +2334,9 @@ impl InputBuffer {
     fn char_len(&self) -> usize {
         if self.pos >= self.data.len() {
             return 0;
+        }
+        if self.latin1_at(self.pos) {
+            return 1;
         }
         Self::utf8_char_len(self.data[self.pos])
     }
@@ -3007,9 +3065,28 @@ impl InputStack {
     /// Push a new input onto the stack.
     ///
     /// This is used when entering an entity expansion.
-    pub fn push(&mut self, input: InputBuffer) {
+    pub fn push(&mut self, mut input: InputBuffer) {
+        // The Latin-1 switch is the context's (`ctxt->charset`), so an input
+        // opened after it reads Latin-1 too.
+        if self.inputs.iter().any(InputBuffer::is_latin1) {
+            input.latin1_from = Some(0);
+        }
         self.inputs.push(input);
         self.current = self.inputs.len() - 1;
+    }
+
+    /// libxml2 2.9.14's switch of `ctxt->charset` to Latin-1 after invalid
+    /// UTF-8: every input reads its bytes from here on as Latin-1.
+    pub(crate) fn switch_to_latin1(&mut self) {
+        for input in &mut self.inputs {
+            input.switch_to_latin1();
+        }
+    }
+
+    /// Whether the current input reads Latin-1 (see
+    /// [`Self::switch_to_latin1`]).
+    pub(crate) fn is_latin1(&self) -> bool {
+        self.inputs[self.current].is_latin1()
     }
 
     /// Pop the current input from the stack.

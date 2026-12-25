@@ -123,8 +123,23 @@ pub fn flush_diagnostics(vm: &mut Vm) -> VmResult<()> {
 fn emit(vm: &mut Vm, d: &Diagnostic) -> VmResult<()> {
     match d.level {
         DiagnosticLevel::Warning => vm.php_warning_bytes(&d.message),
+        DiagnosticLevel::ForcedWarning => forced_warning(vm, &d.message),
         DiagnosticLevel::Notice => vm.php_error_bytes(E_NOTICE, &d.message),
     }
+}
+
+/// `E_WARNING`.
+const E_WARNING: i64 = 2;
+
+/// A `func(): message` warning raised with `E_WARNING` forced into
+/// `error_reporting` (php-src ext/dom/document.c `dom_document_parser`
+/// around a recover parse), which is restored afterwards.
+pub fn forced_warning(vm: &mut Vm, message: &[u8]) -> VmResult<()> {
+    let old = vm.error_reporting;
+    vm.error_reporting |= E_WARNING;
+    let r = vm.php_warning_bytes(message);
+    vm.error_reporting = old;
+    r
 }
 
 /// The active function's name as `get_active_function_or_method_name()`

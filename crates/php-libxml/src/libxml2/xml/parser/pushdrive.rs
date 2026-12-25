@@ -1102,8 +1102,12 @@ impl XmlParser {
                     }
                 }
             }
-            // COPY_BUF
-            push_utf8(&mut buf, val);
+            // COPY_BUF: one byte as it is when `l == 1` after the switch to
+            // Latin-1, else the character's UTF-8.
+            match u8::try_from(val) {
+                Ok(byte) if dec.raw => buf.push(byte),
+                _ => push_utf8(&mut buf, val),
+            }
             i = dec.next;
             line = dec.next_line;
             col = dec.next_col;
@@ -1117,27 +1121,31 @@ impl XmlParser {
         }
         if i < data_len {
             if val == 0 && self.abs_byte(i, data_len) != 0 {
-                if !partial {
-                    // A truncated UTF-8 sequence left by a terminating call.
-                    // Upstream `xmlFatalErrMsgInt(..., CUR)` reports the leading
-                    // byte as BOTH `int1` and the message argument, then runs
-                    // `NEXTL(1)` — the offending byte IS consumed.
-                    let lead = self.abs_byte(i, data_len);
+                // UPSTREAM-PARITY (parser.c 2.9.14 xmlParseTryOrFinish,
+                // XML_PARSER_CONTENT): xmlCurrentChar returned 0 for UTF-8 cut
+                // short by the end of the input, without a diagnostic. A step
+                // that consumed nothing is "detected an error in element
+                // content" and xmlHaltParser, unless fewer than 2 bytes are
+                // left: the CONTENT state then waits (`avail < 2: goto done`).
+                if i == start {
+                    if data_len.saturating_sub(i) < 2 {
+                        return StepOutcome::Parked;
+                    }
                     self.commit_input_pos(i, line, col);
                     self.raise_error_now(
                         XML_FROM_PARSER,
-                        XML_ERR_INVALID_CHAR,
+                        XML_ERR_INTERNAL_ERROR,
                         xmlErrorLevel::XML_ERR_FATAL as c_int,
-                        format!("Incomplete UTF-8 sequence starting with {lead:02X}\n"),
+                        "internal error: detected an error in element content\n\n".to_string(),
+                        Some(b"detected an error in element content\n".to_vec()),
                         None,
                         None,
-                        None,
-                        c_int::from(lead),
+                        0,
                     );
-                    let (next, next_line, next_col) = self.nextl(i, 1, line, col);
-                    i = next;
-                    line = next_line;
-                    col = next_col;
+                    self.set_phase(machine, xmlParserInputState::XML_PARSER_EOF);
+                    // SAFETY: the driver's context is live for the parse.
+                    unsafe { (*self.ctxt_raw()).disableSAX = 1 };
+                    return StepOutcome::Fatal;
                 }
             } else if val != u32::from(b'<') && val != u32::from(b'&') && val != u32::from(b']') {
                 self.commit_input_pos(i, line, col);
@@ -1181,6 +1189,7 @@ impl XmlParser {
                     next,
                     next_line,
                     next_col,
+                    raw: false,
                 };
             }
             if b == 0 {
@@ -1191,6 +1200,7 @@ impl XmlParser {
                         next: i,
                         next_line: line,
                         next_col: col,
+                        raw: false,
                     };
                 }
                 self.commit_input_pos(i, line, col);
@@ -1210,6 +1220,7 @@ impl XmlParser {
                     next,
                     next_line,
                     next_col,
+                    raw: false,
                 };
             }
             let (next, next_line, next_col) = self.nextl(i, 1, line, col);
@@ -1218,73 +1229,74 @@ impl XmlParser {
                 next,
                 next_line,
                 next_col,
+                raw: false,
             };
         }
-        // Multi-byte UTF-8 (upstream xmlCurrentChar).
-        let avail = data_len.saturating_sub(i);
-        let b1 = self.abs_byte(i + 1, data_len);
-        if avail < 2 || (b1 & 0xC0) != 0x80 {
-            if avail < 2 {
-                return CharAt {
-                    val: 0,
-                    next: i,
-                    next_line: line,
-                    next_col: col,
-                };
-            }
-            return self.encoding_error_char(i, line, col);
+        // UPSTREAM-PARITY (parserInternals.c 2.9.14 xmlCurrentChar): once the
+        // charset is Latin-1, every byte is the character of that code point,
+        // copied into the content as it is.
+        if self.base_input().is_latin1() {
+            let (next, next_line, next_col) = self.nextl(i, 1, line, col);
+            return CharAt {
+                val: u32::from(b),
+                next,
+                next_line,
+                next_col,
+                raw: true,
+            };
         }
-        let code: u32;
-        let len: u64;
-        if b < 0xE0 {
-            if b < 0xC2 {
-                return self.encoding_error_char(i, line, col);
+        // Multi-byte UTF-8, checked as 2.9.14's xmlCurrentChar checks it. A
+        // byte past the available input reads as the NUL sentinel, which is
+        // no continuation byte, so a cut-off sequence is an encoding error
+        // too (one that waits, with fewer than 4 bytes left).
+        let cont = |k: u64| self.abs_byte(i + k, data_len) & 0xC0 == 0x80;
+        if b & 0x40 == 0 || b == 0xC0 || !cont(1) {
+            return self.encoding_error_char(i, data_len, line, col);
+        }
+        let b1 = u32::from(self.abs_byte(i + 1, data_len) & 0x3F);
+        let (code, len) = if b & 0xE0 == 0xE0 {
+            if !cont(2) {
+                return self.encoding_error_char(i, data_len, line, col);
             }
-            code = (u32::from(b & 0x1F) << 6) | u32::from(b1 & 0x3F);
-            len = 2;
-        } else {
-            if avail < 3 {
-                return CharAt {
-                    val: 0,
-                    next: i,
-                    next_line: line,
-                    next_col: col,
-                };
-            }
-            let b2 = self.abs_byte(i + 2, data_len);
-            if (b2 & 0xC0) != 0x80 {
-                return self.encoding_error_char(i, line, col);
-            }
-            if b < 0xF0 {
-                code = (u32::from(b & 0x0F) << 12)
-                    | (u32::from(b1 & 0x3F) << 6)
-                    | u32::from(b2 & 0x3F);
-                if code < 0x800 || (0xD800..0xE000).contains(&code) {
-                    return self.encoding_error_char(i, line, col);
+            let b2 = u32::from(self.abs_byte(i + 2, data_len) & 0x3F);
+            if b & 0xF0 == 0xF0 {
+                if b & 0xF8 != 0xF0 || !cont(3) {
+                    return self.encoding_error_char(i, data_len, line, col);
                 }
-                len = 3;
+                let b3 = u32::from(self.abs_byte(i + 3, data_len) & 0x3F);
+                let v = (u32::from(b & 0x07) << 18) | (b1 << 12) | (b2 << 6) | b3;
+                if v < 0x10000 {
+                    return self.encoding_error_char(i, data_len, line, col);
+                }
+                (v, 4)
             } else {
-                if avail < 4 {
-                    return CharAt {
-                        val: 0,
-                        next: i,
-                        next_line: line,
-                        next_col: col,
-                    };
+                let v = (u32::from(b & 0x0F) << 12) | (b1 << 6) | b2;
+                if v < 0x800 {
+                    return self.encoding_error_char(i, data_len, line, col);
                 }
-                let b3 = self.abs_byte(i + 3, data_len);
-                if (b3 & 0xC0) != 0x80 {
-                    return self.encoding_error_char(i, line, col);
-                }
-                code = (u32::from(b & 0x0F) << 18)
-                    | (u32::from(b1 & 0x3F) << 12)
-                    | (u32::from(b2 & 0x3F) << 6)
-                    | u32::from(b3 & 0x3F);
-                if !(0x10000..0x110000).contains(&code) {
-                    return self.encoding_error_char(i, line, col);
-                }
-                len = 4;
+                (v, 3)
             }
+        } else {
+            let v = (u32::from(b & 0x1F) << 6) | b1;
+            if v < 0x80 {
+                return self.encoding_error_char(i, data_len, line, col);
+            }
+            (v, 2)
+        };
+        if !is_xml_char(code) {
+            // A surrogate, U+FFFE/U+FFFF or past U+10FFFF: decoded, reported,
+            // and returned for the caller's own diagnostic.
+            self.commit_input_pos(i, line, col);
+            self.raise_error_now(
+                XML_FROM_PARSER,
+                XML_ERR_INVALID_CHAR,
+                xmlErrorLevel::XML_ERR_FATAL as c_int,
+                format!("Char 0x{code:X} out of allowed range\n"),
+                None,
+                None,
+                None,
+                c_int::try_from(code).unwrap_or(c_int::MAX),
+            );
         }
         let (next, next_line, next_col) = self.nextl(i, len, line, col);
         CharAt {
@@ -1292,28 +1304,50 @@ impl XmlParser {
             next,
             next_line,
             next_col,
+            raw: false,
         }
     }
 
-    /// Upstream `xmlCurrentChar`'s `encoding_error` arm: report
-    /// `XML_ERR_INVALID_ENCODING` ONCE per input and return the replacement
-    /// character (which `xmlCurrentCharRecover` substitutes for
-    /// `XML_INVALID_CHAR`).
-    fn encoding_error_char(&mut self, i: u64, line: usize, col: usize) -> CharAt {
-        self.commit_input_pos(i, line, col);
-        if !self.base_input().utf8_error_reported() {
-            self.base_input_mut().set_utf8_error_reported();
-            let (l, c, _) = self.base_input().pos();
-            unsafe {
-                helpers::raise_invalid_encoding(self.ctxt_raw(), l as c_int, c as c_int);
-            }
+    /// Upstream 2.9.14 `xmlCurrentChar`'s `encoding_error` arm. With fewer
+    /// than 4 bytes left it returns 0 without a diagnostic (`*len = 0`: the
+    /// sequence may be cut by the end of the chunk). Otherwise it reports
+    /// "Input is not proper UTF-8, indicate encoding !" with the next 4 bytes
+    /// (`XML_ERR_INVALID_CHAR`, fatal), switches the context to Latin-1 and
+    /// returns the byte as a character of its own.
+    fn encoding_error_char(&mut self, i: u64, data_len: u64, line: usize, col: usize) -> CharAt {
+        if data_len.saturating_sub(i) < 4 {
+            return CharAt {
+                val: 0,
+                next: i,
+                next_line: line,
+                next_col: col,
+                raw: false,
+            };
         }
+        let b: [u8; 4] = core::array::from_fn(|k| self.abs_byte(i + k as u64, data_len));
+        let bytes = format!(
+            "Bytes: 0x{:02X} 0x{:02X} 0x{:02X} 0x{:02X}\n",
+            b[0], b[1], b[2], b[3]
+        );
+        self.commit_input_pos(i, line, col);
+        self.raise_error_now(
+            XML_FROM_PARSER,
+            XML_ERR_INVALID_CHAR,
+            xmlErrorLevel::XML_ERR_FATAL as c_int,
+            format!("Input is not proper UTF-8, indicate encoding !\n{bytes}"),
+            Some(bytes.into_bytes()),
+            None,
+            None,
+            0,
+        );
+        self.input_stack_mut().switch_to_latin1();
         let (next, next_line, next_col) = self.nextl(i, 1, line, col);
         CharAt {
-            val: 0xFFFD,
+            val: u32::from(b[0]),
             next,
             next_line,
             next_col,
+            raw: true,
         }
     }
 
@@ -2025,6 +2059,10 @@ struct CharAt {
     next: u64,
     next_line: usize,
     next_col: usize,
+    /// The character is the one source byte it was read from, copied as it
+    /// is (libxml2 2.9.14 `COPY_BUF` with `l == 1` after the switch to
+    /// Latin-1).
+    raw: bool,
 }
 
 /// Upstream `test_char_data` (parser.c): the byte class of the ACCELERATED

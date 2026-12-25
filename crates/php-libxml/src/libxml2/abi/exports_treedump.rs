@@ -124,8 +124,7 @@ use crate::libxml2::xml::io;
 use crate::libxml2::xml::string::{check_utf8, xml_strdup, xml_strlen, xml_strndup};
 use crate::libxml2::xml::tree::{
     copy_node, free_node_list, get_doc_entity, new_ns, new_text, node_get_content, search_ns,
-    search_ns_by_href, serialize_attr_value, serialize_node_opts, serialize_node_opts_xhtml,
-    xml_is_xhtml,
+    search_ns_by_href, serialize_node_opts, serialize_node_opts_xhtml, xml_is_xhtml,
 };
 
 // The FILE* is opaque at the ABI boundary and is passed as *mut c_void; the
@@ -2564,20 +2563,27 @@ pub unsafe extern "C" fn xmlDumpEntitiesTable(buf: *mut _xmlBuffer, table: *mut 
 /// # SAFETY
 ///
 /// - `buf` must be a valid xmlBuffer pointer.
-/// - `doc` / `attr` must be valid pointers or NULL (unused upstream).
+/// - `doc` / `attr` must be valid pointers or NULL.
 /// - `string` must be a valid NUL-terminated string or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xmlAttrSerializeTxtContent(
     buf: *mut _xmlBuffer,
-    _doc: *mut _xmlDoc,
-    _attr: *mut _xmlAttr,
+    doc: *mut _xmlDoc,
+    attr: *mut _xmlAttr,
     string: *const xmlChar,
 ) {
     crate::libxml2::c_heap(|| {
         if buf.is_null() || string.is_null() {
             return;
         }
-        serialize_attr_value(buf, string);
+        // libxml2 2.9.14: non-ASCII becomes character references when the
+        // document declares no encoding.
+        crate::libxml2::xml::tree::serialize_attr_value_for(
+            buf,
+            string,
+            crate::libxml2::xml::tree::attr_escapes_non_ascii(doc),
+            attr.cast(),
+        );
     })
 }
 

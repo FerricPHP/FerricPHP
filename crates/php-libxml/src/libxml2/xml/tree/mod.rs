@@ -4093,35 +4093,129 @@ pub(crate) unsafe fn serialize_text_flags(
     }
 }
 
-/// Serialize an attribute value with XML escaping.
-///
-/// # UPSTREAM-PARITY
-///
-/// Mirrors libxml2 `xmlBufAttrSerializeTxtContent` (xmlsave.c):
-/// `\n` → `&#10;`, `\r` → `&#13;`, `\t` → `&#9;`, `"` → `&quot;`,
-/// `<` → `&lt;`, `>` → `&gt;`, `&` → `&amp;`.
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid pointer to a mutable `_xmlBuffer`.
-/// - `value` must be a valid null-terminated xmlChar string, or NULL.
-pub(crate) unsafe fn serialize_attr_value(buf: *mut _xmlBuffer, value: *const xmlChar) {
-    unsafe { serialize_attr_value_flags(buf, value, false) };
+/// Whether libxml2 2.9.14 `xmlBufAttrSerializeTxtContent` writes the
+/// non-ASCII characters of an attribute of `doc` as character references:
+/// when there is no document or it declares no encoding.
+pub(crate) fn attr_escapes_non_ascii(doc: *mut _xmlDoc) -> bool {
+    doc.is_null() || unsafe { (*doc).encoding }.is_null()
 }
 
-/// Like [`serialize_attr_value`] plus the upstream `XML_ESCAPE_NON_ASCII`
-/// flag (xmlsave.c `xmlSaveWriteText` / `xmlBufAttrSerializeTxtContent`):
-/// non-ASCII bytes become hexadecimal character references when the save
-/// context has no output encoder.
+/// libxml2 2.9.14 xmlsave.c `xmlSaveErr`: an output error about `node`,
+/// reported at the line of its nearest element (`__xmlSimpleError`).
+unsafe fn save_err(code: c_int, node: *mut _xmlNode) {
+    let msg: &core::ffi::CStr = match code {
+        1400 => c"string is not in UTF-8\n",
+        1401 => c"invalid character value\n",
+        _ => c"unexpected error number\n",
+    };
+    let mut n = node;
+    let mut i = 0;
+    while i < 10 && !n.is_null() && unsafe { (*n).type_ } != XML_ELEMENT_NODE as c_int {
+        n = unsafe { (*n).parent };
+        i += 1;
+    }
+    let line = if n.is_null() || unsafe { (*n).type_ } != XML_ELEMENT_NODE as c_int {
+        0
+    } else {
+        c_int::from(unsafe { (*n).line })
+    };
+    let file = if node.is_null() || unsafe { (*node).doc }.is_null() {
+        ptr::null()
+    } else {
+        unsafe { (*(*node).doc).URL as *const c_char }
+    };
+    unsafe {
+        crate::libxml2::xml::errors::raise_error(
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            XML_FROM_OUTPUT,
+            code,
+            xmlErrorLevel::XML_ERR_ERROR as c_int,
+            file,
+            line,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            0,
+            msg.as_ptr(),
+        );
+    }
+}
+
+/// `IS_CHAR` (libxml2 chvalid.h).
+const fn is_xml_char_value(v: u32) -> bool {
+    matches!(v, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x1_0000..=0x10_FFFF)
+}
+
+/// libxml2 2.9.14 `xmlBufAttrSerializeTxtContent`'s non-ASCII branch for
+/// the byte at `bytes[i]`: the UTF-8 sequence it starts, read without
+/// checking its continuation bytes, as a hexadecimal character reference.
+/// A continuation byte (`XML_SAVE_NOT_UTF8`) or a value that is no XML Char
+/// (`XML_SAVE_CHAR_INVALID`) is reported and written as a reference to the
+/// byte alone. Returns the bytes consumed.
+unsafe fn write_attr_hex_char_ref_2914(
+    buf: *mut _xmlBuffer,
+    bytes: &[u8],
+    i: usize,
+    attr: *mut _xmlNode,
+) -> usize {
+    let at = |k: usize| u32::from(bytes.get(i + k).copied().unwrap_or(0));
+    let c = bytes[i];
+    let (val, l) = if c < 0xC0 {
+        unsafe { save_err(1400, attr) };
+        (u32::from(c), 0)
+    } else if c < 0xE0 {
+        ((u32::from(c) & 0x1F) << 6 | (at(1) & 0x3F), 2)
+    } else if c < 0xF0 {
+        (
+            (u32::from(c) & 0x0F) << 12 | (at(1) & 0x3F) << 6 | (at(2) & 0x3F),
+            3,
+        )
+    } else if c < 0xF8 {
+        (
+            (u32::from(c) & 0x07) << 18
+                | (at(1) & 0x3F) << 12
+                | (at(2) & 0x3F) << 6
+                | (at(3) & 0x3F),
+            4,
+        )
+    } else {
+        (0, 1)
+    };
+    let (val, l) = if l == 0 {
+        (val, 1)
+    } else if l == 1 || !is_xml_char_value(val) {
+        unsafe { save_err(1401, attr) };
+        (u32::from(c), 1)
+    } else {
+        (val, l)
+    };
+    let hex = format!("&#x{val:X};");
+    io::buf_add(buf, hex.as_ptr(), hex.len() as c_int);
+    l.min(bytes.len() - i)
+}
+
+/// Serialize an attribute value with XML escaping (libxml2 2.9.14
+/// `xmlBufAttrSerializeTxtContent`): `\n` → `&#10;`, `\r` → `&#13;`, `\t`
+/// → `&#9;`, `"` → `&quot;`, `<` → `&lt;`, `>` → `&gt;`, `&` → `&amp;`, and,
+/// with `escape_non_ascii` (see [`attr_escapes_non_ascii`]), non-ASCII
+/// characters as hexadecimal references. Save errors are reported about
+/// the attribute `attr` (NULL when there is none).
 ///
 /// # SAFETY
 ///
 /// - `buf` must be a valid pointer to a mutable `_xmlBuffer`.
 /// - `value` must be a valid null-terminated xmlChar string, or NULL.
-pub(crate) unsafe fn serialize_attr_value_flags(
+/// - `attr` must be NULL or a valid node.
+pub(crate) unsafe fn serialize_attr_value_for(
     buf: *mut _xmlBuffer,
     value: *const xmlChar,
     escape_non_ascii: bool,
+    attr: *mut _xmlNode,
 ) {
     if buf.is_null() || value.is_null() {
         return;
@@ -4133,10 +4227,10 @@ pub(crate) unsafe fn serialize_attr_value_flags(
     while i < bytes.len() {
         let ch = bytes[i];
 
-        if ch >= 0x80 && escape_non_ascii {
-            // SAFETY: i < bytes.len() holds; the helper decodes the UTF-8
-            // sequence and advances past it.
-            i += unsafe { write_utf8_hex_char_ref(buf, bytes, i) };
+        // `(*cur >= 0x80) && (cur[1] != 0)`: a non-ASCII last byte is copied.
+        if ch >= 0x80 && escape_non_ascii && i + 1 < bytes.len() {
+            // SAFETY: i < bytes.len() holds.
+            i += unsafe { write_attr_hex_char_ref_2914(buf, bytes, i, attr) };
             continue;
         }
 
@@ -4525,7 +4619,12 @@ unsafe fn attr_dump_output(buf: *mut _xmlBuffer, cur: *mut _xmlAttr, escape_non_
     while !child.is_null() {
         let ct = unsafe { (*child).type_ };
         if ct == XML_TEXT_NODE as c_int && !unsafe { (*child).content }.is_null() {
-            serialize_attr_value_flags(buf, unsafe { (*child).content }, escape_non_ascii);
+            serialize_attr_value_for(
+                buf,
+                unsafe { (*child).content },
+                escape_non_ascii,
+                cur.cast(),
+            );
         } else if ct == XML_ENTITY_REF_NODE as c_int && !unsafe { (*child).name }.is_null() {
             io::buf_ccat(buf, b'&');
             io::buf_cat(buf, unsafe { (*child).name });
@@ -5174,9 +5273,9 @@ unsafe fn node_dump_internal(
                 attr_dump_output(
                     buf,
                     attr,
-                    state.explicit_save
-                        && !state.as_html
-                        && save_escapes_non_ascii(state.encoding, unsafe { (*attr).doc }),
+                    // libxml2 2.9.14 xmlAttrDumpOutput: by the document's
+                    // encoding alone, whatever the save (XSLT output too).
+                    !state.as_html && attr_escapes_non_ascii(unsafe { (*attr).doc }),
                 );
                 attr = unsafe { (*attr).next };
             }
@@ -5408,7 +5507,7 @@ unsafe fn node_dump_internal(
             attr_dump_output(
                 buf,
                 cur as *mut _xmlAttr,
-                save_escapes_non_ascii(state.encoding, unsafe { (*cur).doc }),
+                attr_escapes_non_ascii(unsafe { (*cur).doc }),
             );
         }
         t if t == XML_NAMESPACE_DECL as c_int => {

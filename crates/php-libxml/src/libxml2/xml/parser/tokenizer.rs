@@ -348,6 +348,13 @@ pub(crate) struct XmlTokenizer {
     /// a real terminating parse (upstream xmlParseChunk buffers such input on
     /// non-final calls with a clean context).
     silent_truncated: bool,
+    /// The parser was halted (libxml2 2.9.14 `xmlHaltParser`): every token
+    /// from now on is [`XmlToken::Eof`].
+    halted: bool,
+    /// Tokens are scanned as element content. libxml2 2.9.14 decodes the
+    /// characters of text there only (`xmlParseCharData`); in the prolog and
+    /// epilog stray text is reported without being decoded.
+    in_content: bool,
     /// Byte offset at which the most recently scanned token started. The
     /// parser uses it as the eager-delivery boundary when a scan is truncated
     /// mid-construct: every construct completed before this offset was
@@ -401,6 +408,118 @@ impl XmlTokenizer {
         v.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
     }
 
+    /// Append a character read from the input: as UTF-8, or, past a switch
+    /// to Latin-1, as the one source byte it was read from (libxml2 2.9.14
+    /// `COPY_BUF` with `l == 1` copies the byte as it is).
+    fn push_src_char(&self, v: &mut Vec<u8>, c: char) {
+        match u8::try_from(u32::from(c)) {
+            Ok(b) if b >= 0x80 && self.input.is_latin1() => v.push(b),
+            _ => Self::push_char(v, c),
+        }
+    }
+
+    /// UPSTREAM-PARITY (parserInternals.c 2.9.14 `xmlCurrentChar`,
+    /// `encoding_error`): the byte at the cursor starts no valid UTF-8
+    /// character. With fewer than 4 bytes left C returns 0 (a cut-off
+    /// sequence may yet be completed) and this returns false. Otherwise it
+    /// reports "Input is not proper UTF-8, indicate encoding !" with the
+    /// next 4 bytes (`XML_ERR_INVALID_CHAR`, fatal) and switches the context
+    /// to Latin-1, so that the byte now reads as a character, and returns
+    /// true.
+    fn utf8_encoding_error(&mut self) -> bool {
+        let rem = self.input.current_ref().remaining();
+        if rem.len() < 4 {
+            return false;
+        }
+        let bytes = format!(
+            "Bytes: 0x{:02X} 0x{:02X} 0x{:02X} 0x{:02X}\n",
+            rem[0], rem[1], rem[2], rem[3]
+        );
+        self.record_error(
+            crate::libxml2::abi::types::XML_FROM_PARSER,
+            crate::libxml2::abi::types::XML_ERR_INVALID_CHAR,
+            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
+            format!("Input is not proper UTF-8, indicate encoding !\n{bytes}"),
+            Some(bytes.into_bytes()),
+            None,
+            None,
+            0,
+            None,
+        );
+        self.input.switch_to_latin1();
+        true
+    }
+
+    /// UPSTREAM-PARITY (parser.c 2.9.14 xmlParseContent + xmlHaltParser): a
+    /// content step that consumed nothing reports "detected an error in
+    /// element content" (`XML_ERR_INTERNAL_ERROR`) and stops the parser:
+    /// every later token is the end of the input, and nothing more is
+    /// reported (see [`Self::halted`]).
+    fn halt_in_content(&mut self) {
+        self.record_error(
+            crate::libxml2::abi::types::XML_FROM_PARSER,
+            crate::libxml2::abi::types::XML_ERR_INTERNAL_ERROR,
+            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
+            "internal error: detected an error in element content\n\n".to_string(),
+            Some(b"detected an error in element content\n".to_vec()),
+            None,
+            None,
+            0,
+            None,
+        );
+        self.halted = true;
+    }
+
+    /// Whether the parser was halted (see [`Self::halt_in_content`]).
+    pub(crate) const fn halted(&self) -> bool {
+        self.halted
+    }
+
+    /// Set whether tokens are scanned as element content, the only place
+    /// libxml2 2.9.14 decodes the characters of text (see `in_content`).
+    pub(crate) const fn set_in_content(&mut self, on: bool) -> bool {
+        let prev = self.in_content;
+        self.in_content = on;
+        prev
+    }
+
+    /// UPSTREAM-PARITY (parserInternals.c 2.9.14 xmlCurrentChar): a UTF-8
+    /// sequence for a code point that is no XML Char reports "Char 0x%X out
+    /// of allowed range" (`XML_ERR_INVALID_CHAR`, fatal, `int1` the value).
+    fn record_char_out_of_range(&mut self, cp: u32) {
+        self.record_error(
+            crate::libxml2::abi::types::XML_FROM_PARSER,
+            crate::libxml2::abi::types::XML_ERR_INVALID_CHAR,
+            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
+            format!("Char 0x{cp:X} out of allowed range\n"),
+            None,
+            None,
+            None,
+            cp as c_int,
+            None,
+        );
+    }
+
+    /// What libxml2 2.9.14's `xmlCurrentChar` makes of the bad UTF-8 at the
+    /// cursor (see [`BadUtf8`]), with its diagnostic reported.
+    fn bad_utf8(&mut self) -> BadUtf8 {
+        if let Some((cp, len)) = lax_utf8(self.input.current_ref().remaining()) {
+            self.record_char_out_of_range(cp);
+            return BadUtf8::OutOfRange(cp, len);
+        }
+        if self.utf8_encoding_error() {
+            BadUtf8::Switched
+        } else {
+            BadUtf8::Short
+        }
+    }
+
+    /// Whether the cursor is on a byte that starts no valid UTF-8 character
+    /// in UTF-8 mode (past a switch to Latin-1 every byte is a character).
+    fn at_invalid_utf8(&mut self) -> bool {
+        matches!(self.input.peek_raw(), Some(b) if b >= 0x80) && self.input.peek_char().is_none()
+    }
+
     /// Create a new tokenizer over the given input stack.
     pub const fn new(input: InputStack) -> Self {
         XmlTokenizer {
@@ -412,6 +531,8 @@ impl XmlTokenizer {
             max_name_length: 50_000,
             old10: false,
             silent_truncated: false,
+            halted: false,
+            in_content: false,
             last_token_start: 0,
             sax2: true,
             push_start_tag: false,
@@ -872,7 +993,8 @@ impl XmlTokenizer {
     /// (`\r\n` = one break, `\r` = one break, `\n` = one break). The column
     /// counts characters (upstream `input->col` semantics).
     fn line_col_at(&self, byte_pos: usize) -> (c_int, c_int) {
-        let consumed = self.input.current_ref().consumed();
+        let input = self.input.current_ref();
+        let consumed = input.consumed();
         let end = byte_pos.min(consumed.len());
         let mut line = 1i32;
         let mut col = 1i32;
@@ -898,7 +1020,12 @@ impl XmlTokenizer {
                     i += 1;
                 }
                 _ => {
-                    let l = utf8_char_len(&consumed[i..]);
+                    // Past a switch to Latin-1 every byte is a character.
+                    let l = if input.latin1_at(i) {
+                        1
+                    } else {
+                        utf8_char_len(&consumed[i..])
+                    };
                     if l == 0 {
                         col += 1;
                         i += 1;
@@ -966,7 +1093,7 @@ impl XmlTokenizer {
         if let Some(token) = self.push_back.take() {
             return token;
         }
-        if self.input.is_eof() {
+        if self.halted || self.input.is_eof() {
             return XmlToken::Eof;
         }
         self.last_token_start = self.input.current_pos().2;
@@ -1521,17 +1648,29 @@ impl XmlTokenizer {
             if self.input.is_eof() {
                 return (value, false);
             }
-            // Invalid UTF-8 byte: upstream xmlCurrentChar encoding error.
-            if let Some(b) = self.input.peek_raw() {
-                if b >= 0x80 && self.input.peek_char().is_none() {
-                    self.record_encoding_error();
-                    self.input.skip_raw_bytes(1);
-                    // UPSTREAM-PARITY (parserInternals.c xmlCurrentChar
-                    // encoding_error): the byte is consumed and replaced
-                    // with XML_INVALID_CHAR (U+FFFD) in the content — not
-                    // dropped.
-                    value.extend_from_slice(b"\xEF\xBF\xBD");
-                    continue;
+            // Invalid UTF-8 (libxml2 2.9.14 xmlCurrentChar): after the switch
+            // to Latin-1 the byte is part of the value as it is; with fewer
+            // than 4 bytes left the value ends unfinished; a code point that
+            // is no XML Char is "invalid character in attribute value".
+            if self.at_invalid_utf8() {
+                match self.bad_utf8() {
+                    BadUtf8::Switched => continue,
+                    BadUtf8::Short => return (value, false),
+                    BadUtf8::OutOfRange(cp, len) => {
+                        self.record_error(
+                            crate::libxml2::abi::types::XML_FROM_PARSER,
+                            crate::libxml2::abi::types::XML_ERR_INVALID_CHAR,
+                            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
+                            "invalid character in attribute value\n".to_string(),
+                            None,
+                            None,
+                            None,
+                            c_int::try_from(cp).unwrap_or(c_int::MAX),
+                            None,
+                        );
+                        self.input.skip_raw_bytes(len);
+                        continue;
+                    }
                 }
             }
             match self.input.peek_char() {
@@ -1632,43 +1771,13 @@ impl XmlTokenizer {
                     } else {
                         c
                     };
-                    Self::push_char(&mut value, out);
+                    self.push_src_char(&mut value, out);
                     // §16.5.5: already peeked — no second decode.
                     self.input.consume_peeked();
                 }
                 None => return (value, false),
             }
         }
-    }
-
-    /// Record the I/O-domain encoding error (upstream `xmlCurrentChar` /
-    /// `xmlUTF8MultibyteLen` encoding_error path): message "Invalid bytes
-    /// in character encoding\n" (81), carrying the 4 bytes at the current
-    /// position for the "Bytes:" fragment.
-    fn record_encoding_error(&mut self) {
-        let pos = self.input.current_pos().2;
-        let remaining = self.input.current_ref().remaining();
-        // UPSTREAM-PARITY (error.c xmlFormatError "Bytes:" dump): only the
-        // bytes actually present in the input are shown — the loop breaks
-        // at input->end (no zero padding for a sequence truncated by EOF).
-        let mut bytes = [0u8; 4];
-        for (i, slot) in bytes.iter_mut().enumerate() {
-            if i < remaining.len() {
-                *slot = remaining[i];
-            }
-        }
-        self.record_error_at(
-            crate::libxml2::abi::types::XML_FROM_IO,
-            crate::libxml2::abi::types::XML_ERR_INVALID_ENCODING,
-            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
-            "Invalid bytes in character encoding\n".to_string(),
-            None,
-            None,
-            None,
-            0,
-            pos,
-            Some((bytes, remaining.len().min(4))),
-        );
     }
 
     /// Scan a PI or XML declaration after `<?`.
@@ -1854,8 +1963,14 @@ impl XmlTokenizer {
                 data.push(b'?');
                 continue;
             }
+            // Invalid UTF-8 (libxml2 2.9.14 xmlParsePI over xmlCurrentChar):
+            // after the switch to Latin-1 the byte is data as it is;
+            // otherwise the PI never ends.
+            if self.at_invalid_utf8() && !matches!(self.bad_utf8(), BadUtf8::Switched) {
+                break;
+            }
             match self.input.read_char() {
-                Some(c) => Self::push_char(&mut data, c),
+                Some(c) => self.push_src_char(&mut data, c),
                 None => break,
             }
         }
@@ -2318,7 +2433,7 @@ impl XmlTokenizer {
                     closed = true;
                     break;
                 }
-                Some(c) => Self::push_char(&mut content, c),
+                Some(c) => self.push_src_char(&mut content, c),
                 None => break,
             }
         }
@@ -2400,8 +2515,12 @@ impl XmlTokenizer {
                     content.push(b'-');
                     continue;
                 }
+                if self.at_invalid_utf8() && !matches!(self.bad_utf8(), BadUtf8::Switched) {
+                    unterminated = true;
+                    break;
+                }
                 match self.input.read_char() {
-                    Some(c) => Self::push_char(&mut content, c),
+                    Some(c) => self.push_src_char(&mut content, c),
                     None => break,
                 }
             }
@@ -2441,18 +2560,13 @@ impl XmlTokenizer {
                 content_end = self.input.current_pos().2;
                 break;
             }
-            // §2.11/encoding-error patches shared with text scanning.
-            if let Some(b) = self.input.peek_raw() {
-                if b >= 0x80 && self.input.peek_char().is_none() {
-                    self.record_encoding_error();
-                    self.flush_clean_segment(&mut owned, seg_start, self.input.current_pos().2);
-                    self.input.skip_raw_bytes(1);
-                    if let Some(v) = owned.as_mut() {
-                        v.extend_from_slice(b"\xEF\xBF\xBD");
-                    }
-                    seg_start = self.input.current_pos().2;
-                    continue;
-                }
+            // Invalid UTF-8 (libxml2 2.9.14 xmlParseCommentComplex over
+            // xmlCurrentChar): after the switch to Latin-1 the byte stays in
+            // the comment as it is; otherwise the comment is not terminated.
+            if self.at_invalid_utf8() && !matches!(self.bad_utf8(), BadUtf8::Switched) {
+                unterminated = true;
+                content_end = self.input.current_pos().2;
+                break;
             }
             // §16.8 Level A: bulk-consume the verbatim comment-content run
             // (printable ASCII except '-'; CR/LF and non-ASCII are excluded, so
@@ -2610,6 +2724,10 @@ impl XmlTokenizer {
                     unterminated = true;
                     break;
                 }
+                if self.at_invalid_utf8() && !matches!(self.bad_utf8(), BadUtf8::Switched) {
+                    unterminated = true;
+                    break;
+                }
                 match self.input.read_char() {
                     Some(']') => {
                         trailing_rs += 1;
@@ -2622,7 +2740,7 @@ impl XmlTokenizer {
                     }
                     Some(c) => {
                         trailing_rs = 0;
-                        Self::push_char(&mut content, c);
+                        self.push_src_char(&mut content, c);
                     }
                     None => break,
                 }
@@ -2661,19 +2779,13 @@ impl XmlTokenizer {
                 content_end = self.input.current_pos().2;
                 break;
             }
-            // §2.11/encoding-error patches shared with text scanning.
-            if let Some(b) = self.input.peek_raw() {
-                if b >= 0x80 && self.input.peek_char().is_none() {
-                    self.record_encoding_error();
-                    self.flush_clean_segment(&mut owned, seg_start, self.input.current_pos().2);
-                    self.input.skip_raw_bytes(1);
-                    if let Some(v) = owned.as_mut() {
-                        v.extend_from_slice(b"\xEF\xBF\xBD");
-                    }
-                    trailing_rs = 0;
-                    seg_start = self.input.current_pos().2;
-                    continue;
-                }
+            // Invalid UTF-8 (libxml2 2.9.14 xmlParseCDSect over
+            // xmlCurrentChar): after the switch to Latin-1 the byte stays in
+            // the section as it is; otherwise the section is not finished.
+            if self.at_invalid_utf8() && !matches!(self.bad_utf8(), BadUtf8::Switched) {
+                unterminated = true;
+                content_end = self.input.current_pos().2;
+                break;
             }
             // UPSTREAM-PARITY (parser.c xmlParseCDSect): with two `]` already
             // consumed the next byte decides. `>` closes the section and the
@@ -3222,6 +3334,7 @@ impl XmlTokenizer {
         // tail into the same token; break the run when the scan crosses back
         // below its starting depth.
         let start_depth = self.input.depth();
+        let run_start = self.input.current_pos().2;
         let at_base = self.input.at_base_input();
         // SP-14.3.1-6: whether any byte of the CURRENT run was consumed
         // strictly below the split offset. Only a run that begins in the
@@ -3309,66 +3422,59 @@ impl XmlTokenizer {
                     continue;
                 }
             }
-            // Invalid UTF-8 byte. UPSTREAM-PARITY (parserInternals.c 2.15
-            // xmlCurrentChar + parser.c xmlParseCharDataComplex): two
-            // distinct failure modes —
-            //
-            //  incomplete_sequence: fewer bytes remain in the current input
-            //  than the character needs (avail < 2 for any byte >= 0x80,
-            //  < 3 for a 3-byte lead, < 4 for a 4-byte lead). xmlCurrentChar
-            //  returns 0 without raising; xmlParseCharDataComplex then
-            //  raises a FATAL PARSER-domain XML_ERR_INVALID_CHAR
-            //  "Incomplete UTF-8 sequence starting with %02X\n" per
-            //  offending byte, each consumed alone (NEXTL(1) — a truncated
-            //  3-byte sequence at EOF yields one error per remaining byte),
-            //  and the byte is NOT added to the content (no U+FFFD).
-            //  With `partial` (incremental) parsing no error fires at all.
-            //
-            //  encoding_error: enough bytes are present but they are not
-            //  valid UTF-8 (bad continuation, overlong, surrogate, out of
-            //  range). The I/O-domain XML_ERR_INVALID_ENCODING (81) is
-            //  raised once per input; the byte is consumed and the content
-            //  carries a U+FFFD replacement (xmlCurrentChar returns
-            //  XML_INVALID_CHAR, xmlParseCharDataComplex skips it).
-            if let Some(b) = self.input.peek_raw() {
-                if b >= 0x80 && self.input.peek_char().is_none() {
-                    let rem = self.input.current_ref().remaining();
-                    let incomplete = rem.len() < 2
-                        || (b >= 0xE0 && rem.len() < 3)
-                        || (b >= 0xF0 && rem.len() < 4);
-                    if incomplete && !self.silent_truncated {
+            // Invalid UTF-8. UPSTREAM-PARITY (parserInternals.c 2.9.14
+            // xmlCurrentChar + parser.c xmlParseCharDataComplex): a well-formed
+            // sequence for a code point that is no XML Char (a surrogate, or
+            // past U+10FFFF) reports "Char 0x%X out of allowed range" and then
+            // "PCDATA invalid Char value %d", and is dropped. Any other bad
+            // sequence is the encoding error: with 4 or more bytes left it is
+            // reported once and the context reads Latin-1 from here on, so
+            // the bytes stay in the run as they are; with fewer, C's
+            // xmlCurrentChar returns 0 and the run ends here.
+            if self.at_invalid_utf8() {
+                if !self.in_content {
+                    // Outside element content C never decodes text: the byte
+                    // is stray input for "Start tag expected" or "Extra
+                    // content at the end of the document".
+                    self.input.skip_raw_bytes(1);
+                    continue;
+                }
+                match self.bad_utf8() {
+                    // The byte now reads as a Latin-1 character; it stays in
+                    // the clean segment, so the tree gets it as it is.
+                    BadUtf8::Switched => continue,
+                    BadUtf8::OutOfRange(cp, len) => {
                         below_split |= pos_before < self.split_chars_at.unwrap_or(usize::MAX);
                         self.flush_clean_segment(&mut owned, seg_start, pos_before);
                         self.record_error(
                             crate::libxml2::abi::types::XML_FROM_PARSER,
                             crate::libxml2::abi::types::XML_ERR_INVALID_CHAR,
                             crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
-                            format!("Incomplete UTF-8 sequence starting with {:02X}\n", b),
+                            format!("PCDATA invalid Char value {cp}\n"),
                             None,
                             None,
                             None,
-                            b as c_int,
+                            c_int::try_from(cp).unwrap_or(c_int::MAX),
                             None,
                         );
-                        self.input.skip_raw_bytes(1);
+                        self.input.skip_raw_bytes(len);
                         seg_start = self.input.current_pos().2;
                         continue;
                     }
-                    self.record_encoding_error();
-                    below_split |= pos_before < self.split_chars_at.unwrap_or(usize::MAX);
-                    // UPSTREAM-PARITY (parserInternals.c xmlCurrentChar
-                    // encoding_error): the byte is consumed and replaced
-                    // with XML_INVALID_CHAR (U+FFFD) in the character data
-                    // — not dropped (the tree carries the replacement). The
-                    // replacement differs from the source, so the pending
-                    // segment materializes first.
-                    self.flush_clean_segment(&mut owned, seg_start, pos_before);
-                    self.input.skip_raw_bytes(1);
-                    if let Some(v) = owned.as_mut() {
-                        v.extend_from_slice(b"\xEF\xBF\xBD");
+                    BadUtf8::Short => {
+                        // C's xmlParseCharData stops here. A run that
+                        // consumed something ends; the next one, which
+                        // cannot, is xmlParseContent's "detected an error in
+                        // element content", and the parser halts. A probe of
+                        // input that may still grow waits for more instead.
+                        if self.input.depth() != start_depth || pos_before != run_start {
+                            break;
+                        }
+                        if !self.silent_truncated {
+                            self.halt_in_content();
+                        }
+                        return XmlToken::Eof;
                     }
-                    seg_start = self.input.current_pos().2;
-                    continue;
                 }
             }
 
@@ -3553,75 +3659,6 @@ impl XmlTokenizer {
         b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_' || b == b':'
     }
 
-    /// Whether the multi-byte UTF-8 sequence at the current position is
-    /// MALFORMED (as opposed to merely INCOMPLETE). Mirrors every rejection in
-    /// upstream `xmlCurrentChar`: a missing or wrong continuation byte, an
-    /// overlong form, a surrogate code point, or a code point above U+10FFFF.
-    fn utf8_sequence_is_malformed(&self) -> bool {
-        let rem = self.input.current_ref().remaining();
-        let b0 = match rem.first() {
-            Some(&b) => b,
-            None => return false,
-        };
-        if b0 < 0x80 {
-            return false;
-        }
-        let at = |i: usize| rem.get(i).copied().unwrap_or(0);
-        let cont = |b: u8| (b & 0xC0) == 0x80;
-        if rem.len() < 2 {
-            return false;
-        }
-        if !cont(at(1)) {
-            return true;
-        }
-        if b0 < 0xE0 {
-            return b0 < 0xC2;
-        }
-        if rem.len() < 3 {
-            return false;
-        }
-        if !cont(at(2)) {
-            return true;
-        }
-        if b0 < 0xF0 {
-            let val = (u32::from(b0 & 0x0F) << 12)
-                | (u32::from(at(1) & 0x3F) << 6)
-                | u32::from(at(2) & 0x3F);
-            return val < 0x800 || (0xD800..0xE000).contains(&val);
-        }
-        if rem.len() < 4 {
-            return false;
-        }
-        if !cont(at(3)) {
-            return true;
-        }
-        let val = (u32::from(b0 & 0x07) << 18)
-            | (u32::from(at(1) & 0x3F) << 12)
-            | (u32::from(at(2) & 0x3F) << 6)
-            | u32::from(at(3) & 0x3F);
-        !(0x10000..0x110000).contains(&val)
-    }
-
-    /// Record XML_ERR_INVALID_ENCODING for the current byte, ONCE per input
-    /// (upstream `XML_INPUT_ENCODING_ERROR`).
-    fn record_utf8_encoding_error(&mut self) {
-        if self.input.current_ref().utf8_error_reported() {
-            return;
-        }
-        self.input.current().set_utf8_error_reported();
-        self.record_error(
-            crate::libxml2::abi::types::XML_FROM_IO,
-            crate::libxml2::abi::types::XML_ERR_INVALID_ENCODING,
-            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
-            "Invalid bytes in character encoding\n".to_string(),
-            None,
-            None,
-            None,
-            0,
-            None,
-        );
-    }
-
     /// Scan an XML Name.
     fn scan_name(&mut self) -> Vec<u8> {
         let mut name = Vec::new();
@@ -3660,17 +3697,14 @@ impl XmlTokenizer {
             let c = match self.input.peek_char() {
                 Some(c) => c,
                 None => {
-                    // A multi-byte UTF-8 sequence the decoder refused. Upstream
-                    // `xmlParseNameComplex` reads through `xmlCurrentChar`, so a
-                    // MALFORMED sequence raises XML_ERR_INVALID_ENCODING (once
-                    // per input) at the offending byte before the name scan
-                    // fails with XML_ERR_NAME_REQUIRED (`raw-high-name`: error
-                    // 81 then the code-68 start-tag error, both at col 2, with
-                    // the cursor left ON the byte). An INCOMPLETE sequence
-                    // (fewer bytes than the length byte promises) is NOT an
-                    // error — it simply ends the name.
-                    if self.input.peek_raw().is_some() && self.utf8_sequence_is_malformed() {
-                        self.record_utf8_encoding_error();
+                    // A sequence the UTF-8 decoder refused. Upstream
+                    // `xmlParseNameComplex` reads through `xmlCurrentChar`
+                    // (libxml2 2.9.14): with 4 or more bytes left that is the
+                    // encoding error and the switch to Latin-1, after which
+                    // the byte is a character of the name; otherwise it ends
+                    // the name.
+                    if self.at_invalid_utf8() && matches!(self.bad_utf8(), BadUtf8::Switched) {
+                        continue;
                     }
                     break;
                 }
@@ -3696,7 +3730,7 @@ impl XmlTokenizer {
                 // §16.5.5: the char was decoded by the peek above — consume
                 // without a second decode.
                 self.input.consume_peeked();
-                Self::push_char(&mut name, c);
+                self.push_src_char(&mut name, c);
                 first = false;
             } else {
                 break;
@@ -3813,6 +3847,68 @@ const fn is_name_byte(b: u8) -> bool {
 }
 
 /// Upstream `IS_CHAR` (XML Char production).
+/// What libxml2 2.9.14's `xmlCurrentChar` makes of bad UTF-8.
+enum BadUtf8 {
+    /// The encoding error was reported and the context reads Latin-1 now:
+    /// the byte is a character.
+    Switched,
+    /// Fewer than 4 bytes are left: C returns 0, a non-character that ends
+    /// whatever is being scanned, without a diagnostic.
+    Short,
+    /// A well-formed sequence for a code point that is no XML Char (code
+    /// point, length), already reported as "Char 0x%X out of allowed
+    /// range".
+    OutOfRange(u32, usize),
+}
+
+/// UPSTREAM-PARITY (parserInternals.c 2.9.14 xmlCurrentChar): the code
+/// point and length of the UTF-8 sequence at the start of `s` when it is
+/// well formed (no overlong form, continuation bytes where they belong, a
+/// lead byte of at most 0xF7) but the value is no Rust `char`: a surrogate
+/// or a value past U+10FFFF. C decodes these and reports "Char 0x%X out of
+/// allowed range"; every other bad sequence is its encoding error.
+fn lax_utf8(s: &[u8]) -> Option<(u32, usize)> {
+    let at = |i: usize| s.get(i).copied().unwrap_or(0);
+    let cont = |i: usize| at(i) & 0xC0 == 0x80;
+    let c = at(0);
+    if c & 0x80 == 0 || c & 0x40 == 0 || c == 0xC0 || !cont(1) {
+        return None;
+    }
+    let (val, len) = if c & 0xE0 == 0xE0 {
+        if !cont(2) {
+            return None;
+        }
+        if c & 0xF0 == 0xF0 {
+            if c & 0xF8 != 0xF0 || !cont(3) {
+                return None;
+            }
+            let v = (u32::from(c) & 0x7) << 18
+                | (u32::from(at(1)) & 0x3F) << 12
+                | (u32::from(at(2)) & 0x3F) << 6
+                | (u32::from(at(3)) & 0x3F);
+            if v < 0x10000 {
+                return None;
+            }
+            (v, 4)
+        } else {
+            let v = (u32::from(c) & 0xF) << 12
+                | (u32::from(at(1)) & 0x3F) << 6
+                | (u32::from(at(2)) & 0x3F);
+            if v < 0x800 {
+                return None;
+            }
+            (v, 3)
+        }
+    } else {
+        let v = (u32::from(c) & 0x1F) << 6 | (u32::from(at(1)) & 0x3F);
+        if v < 0x80 {
+            return None;
+        }
+        (v, 2)
+    };
+    char::from_u32(val).is_none().then_some((val, len))
+}
+
 fn is_valid_char_ref(codepoint: u32) -> bool {
     matches!(codepoint, 0x09 | 0x0A | 0x0D)
         || (0x20..=0xD7FF).contains(&codepoint)
