@@ -29,12 +29,17 @@ thread_local! {
     /// The first exception (or exit) raised inside a callback, re-raised
     /// when control returns to the native function.
     static PENDING: RefCell<Option<Throw>> = const { RefCell::new(None) };
+    /// Whether [`PENDING`] holds a throw: every stream call asks, almost
+    /// always for none (a `Cell`, no borrow).
+    static PENDING_SET: Cell<bool> = const { Cell::new(false) };
     /// While set, [`flush_diags`] leaves the diagnostics queued (a hook is
     /// running with its stream taken out of the resource).
     static DEFER_FLUSH: Cell<bool> = const { Cell::new(false) };
     /// The contexts of the running (nested) operations.
     static OP_CONTEXTS: RefCell<Vec<Option<php_streams::context::ContextRef>>> =
         const { RefCell::new(Vec::new()) };
+    /// The length of [`OP_CONTEXTS`], read without a borrow.
+    static OP_DEPTH: Cell<usize> = const { Cell::new(0) };
     /// The INI generation and the library settings last derived from it
     /// by [`sync_settings`].
     /// The INI generation the settings were read at, the settings, and
@@ -98,23 +103,28 @@ pub fn set_pending(t: Throw) {
         let mut p = p.borrow_mut();
         if p.is_none() {
             *p = Some(t);
+            PENDING_SET.with(|s| s.set(true));
         }
     });
 }
 
 /// Whether a callback threw.
 pub fn has_pending() -> bool {
-    PENDING.with(|p| p.borrow().is_some())
+    PENDING_SET.with(Cell::get)
 }
 
 /// Whether a callback raised a fatal error (`zend_bailout()`): unlike an
 /// exception, a bailout skips the cleanup of the native frames it crosses.
 pub fn pending_is_fatal() -> bool {
-    PENDING.with(|p| matches!(*p.borrow(), Some(Throw::Fatal)))
+    has_pending() && PENDING.with(|p| matches!(*p.borrow(), Some(Throw::Fatal)))
 }
 
 /// Takes the pending throw.
 pub fn take_pending() -> Option<Throw> {
+    if !has_pending() {
+        return None;
+    }
+    PENDING_SET.with(|s| s.set(false));
     PENDING.with(|p| p.borrow_mut().take())
 }
 
@@ -144,7 +154,7 @@ pub fn run_stream<R>(vm: &mut Vm, f: impl FnOnce() -> R) -> VmResult<R> {
 const MAX_OPERATION_DEPTH: usize = 1000;
 
 fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
-    let depth = OP_CONTEXTS.with(|s| s.borrow().len());
+    let depth = OP_DEPTH.with(Cell::get);
     if depth >= MAX_OPERATION_DEPTH {
         // php_stream_error_operation_begin() refuses the operation: its
         // errors stay with the enclosing one.
@@ -173,7 +183,10 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
     // ends (`php_stream_error_operation_begin/end`).
     // (Inside a callback the VM is lent out, so `has_vm()` is false: the
     // operation depth tells nested calls apart from stray library calls.)
-    let enclosing = if has_vm() || depth > 0 {
+    // (Most operations start with nothing queued: no queue taken.)
+    let enclosing = if diag::is_empty() {
+        Vec::new()
+    } else if has_vm() || depth > 0 {
         diag::take()
     } else {
         let _ = diag::take();
@@ -181,19 +194,25 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
     };
     let outer = take_pending();
     OP_CONTEXTS.with(|s| s.borrow_mut().push(crate::errors::operation_context()));
+    OP_DEPTH.with(|d| d.set(depth + 1));
     let r = if sync {
         enter(vm, f)
     } else {
         enter_nosync(vm, f)
     };
-    flush_diags(vm);
-    for d in enclosing.into_iter().rev() {
-        diag::push_front(d);
+    if !diag::is_empty() {
+        flush_diags(vm);
+    }
+    if !enclosing.is_empty() {
+        for d in enclosing.into_iter().rev() {
+            diag::push_front(d);
+        }
     }
     // The enclosing operation reports with its own context again.
     let enclosing_ctx = OP_CONTEXTS.with(|s| {
         let mut s = s.borrow_mut();
         s.pop();
+        OP_DEPTH.with(|d| d.set(s.len()));
         s.last().cloned()
     });
     match enclosing_ctx {
@@ -215,7 +234,7 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
 /// Whether no stream operation is running: none on the operation stack,
 /// and no VM lent to a callback.
 pub(crate) fn outermost() -> bool {
-    !has_vm() && OP_CONTEXTS.with(|s| s.borrow().is_empty())
+    !has_vm() && OP_DEPTH.with(Cell::get) == 0
 }
 
 /// [`run_stream`] of an outermost operation ([`outermost`]) that runs no
@@ -459,6 +478,23 @@ mod tests {
     fn no_vm_outside_enter() {
         assert!(!has_vm());
         assert!(with_vm(|_| ()).is_none());
+    }
+
+    /// The pending flag follows the slot: the first throw wins, taking it
+    /// empties both.
+    #[test]
+    fn pending_flag_follows_the_slot() {
+        assert!(!has_pending());
+        assert!(take_pending().is_none());
+        set_pending(Throw::Fatal);
+        set_pending(Throw::Fatal);
+        assert!(has_pending());
+        assert!(pending_is_fatal());
+        assert!(matches!(take_pending(), Some(Throw::Fatal)));
+        assert!(!has_pending());
+        assert!(!pending_is_fatal());
+        assert!(take_pending().is_none());
+        assert!(outermost());
     }
 
     #[test]
