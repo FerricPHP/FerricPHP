@@ -50,9 +50,10 @@ use crate::ffi;
 use crate::port::entities::{encode_entities_reentrant, DocState};
 use crate::port::htmltree::{get_meta_encoding, MetaNode};
 use crate::port::tree::{
-    get_node_path, get_ns_list, search_ns as port_search_ns,
-    search_ns_by_href as port_search_ns_by_href, NsListNode, NsLookup, NsSearchNode, NsView,
-    PathNode,
+    get_node_path, get_ns_list, node_get_content as port_node_get_content,
+    node_list_get_string as port_node_list_get_string, search_ns as port_search_ns,
+    search_ns_by_href as port_search_ns_by_href, ContentNode, NsListNode, NsLookup, NsSearchNode,
+    NsView, PathNode,
 };
 
 /// Node types (`xmlElementType`).
@@ -1217,7 +1218,7 @@ impl Node {
     /// `xmlNodeGetContent`: text content (concatenated for elements).
     pub fn content(&self) -> Vec<u8> {
         // SAFETY: the node is live; the result is a fresh allocation.
-        unsafe { take_xml_string(ffi::xmlNodeGetContent(self.ptr.as_ptr())) }.unwrap_or_default()
+        unsafe { node_get_content(self.ptr.as_ptr()) }.unwrap_or_default()
     }
 
     /// Replaces the content (children of elements/attributes are replaced
@@ -1885,4 +1886,80 @@ unsafe fn line_no_internal(node: *const ffi::xmlNode, depth: u32) -> i64 {
 pub unsafe fn line_no(node: *const ffi::xmlNode) -> i64 {
     // SAFETY: per the contract.
     unsafe { line_no_internal(node, 0) }
+}
+
+/// A node as the ports of `xmlNodeGetContent` and `xmlNodeListGetString`
+/// read it: through the fields every libxml2 node struct shares, the
+/// content field only for the node types that have one, and a namespace
+/// declaration as an `xmlNs`.
+#[derive(Clone, Copy)]
+struct ContentPtr(NonNull<ffi::xmlNode>);
+
+impl ContentPtr {
+    fn get(&self) -> &ffi::xmlNode {
+        // SAFETY: built only from live nodes (see `node_get_content`);
+        // every pointer followed from one leads to a live node.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl ContentNode for ContentPtr {
+    fn node_type(&self) -> i32 {
+        self.get().type_
+    }
+
+    fn content(&self) -> Option<&[u8]> {
+        // SAFETY: only read for node types whose content is NULL or a C
+        // string.
+        unsafe { super::opt_slice(self.get().content) }
+    }
+
+    fn children(&self) -> Option<Self> {
+        NonNull::new(self.get().children).map(Self)
+    }
+
+    fn next(&self) -> Option<Self> {
+        NonNull::new(self.get().next).map(Self)
+    }
+
+    fn parent(&self) -> Option<Self> {
+        NonNull::new(self.get().parent).map(Self)
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+
+    fn entity_children(&self) -> Option<Option<Self>> {
+        let n = self.get();
+        // SAFETY: the reference's document and name are live; the entity
+        // found belongs to that document.
+        unsafe {
+            let ent = ffi::xmlGetDocEntity(n.doc, n.name).as_ref()?;
+            Some(NonNull::new(ent.children).map(Self))
+        }
+    }
+
+    fn ns_href(&self) -> Option<&[u8]> {
+        // SAFETY: only read for namespace declarations, which are `xmlNs`.
+        unsafe { super::opt_slice((*self.0.as_ptr().cast::<ffi::xmlNs>()).href) }
+    }
+}
+
+/// `xmlNodeGetContent(node)`, through the Rust port; `None` for NULL.
+///
+/// # Safety
+/// `node` must be NULL or a live node, attribute, document or namespace
+/// declaration, in a tree nothing modifies during the call.
+pub unsafe fn node_get_content(node: *const ffi::xmlNode) -> Option<Vec<u8>> {
+    port_node_get_content(&ContentPtr(NonNull::new(node.cast_mut())?))
+}
+
+/// `xmlNodeListGetString(node->doc, list, 1)`, through the Rust port.
+///
+/// # Safety
+/// `list` must be NULL or a live node, in a tree nothing modifies during
+/// the call.
+pub unsafe fn node_list_get_string(list: *const ffi::xmlNode) -> Option<Vec<u8>> {
+    port_node_list_get_string(NonNull::new(list.cast_mut()).map(ContentPtr))
 }

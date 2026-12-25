@@ -2,10 +2,13 @@
 //   Copyright (C) 1998-2012 Daniel Veillard. All Rights Reserved. Author: Daniel Veillard <daniel@veillard.com>
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: MIT
-//! The name checks, `QName` splitting and node paths of libxml2's
-//! `tree.c`: `xmlValidateName`, `xmlValidateNCName`, `xmlValidateQName`,
-//! `xmlSplitQName2`, `xmlSplitQName3` and `xmlGetNodePath`, with the context-free form of
-//! `xmlStringCurrentChar` (`parserInternals.c`) they read characters with.
+//! The name checks, `QName` splitting, node paths, namespace lookups and
+//! text content of libxml2's `tree.c`: `xmlValidateName`,
+//! `xmlValidateNCName`, `xmlValidateQName`, `xmlSplitQName2`,
+//! `xmlSplitQName3`, `xmlGetNodePath`, `xmlGetNsList`, `xmlSearchNs`,
+//! `xmlSearchNsByHref`, `xmlNodeGetContent` and `xmlNodeListGetString`,
+//! with the context-free form of `xmlStringCurrentChar`
+//! (`parserInternals.c`) the name checks read characters with.
 //!
 //! As in C, a string ends at its first NUL byte, and malformed UTF-8 reads
 //! as that end: `"a\xFF"` is a valid name. A well-formed sequence whose
@@ -285,6 +288,7 @@ mod kind {
     pub const ENTITY_DECL: i32 = 17;
     pub const TEXT: i32 = 3;
     pub const CDATA_SECTION: i32 = 4;
+    pub const DOCUMENT_FRAG: i32 = 11;
     pub const PI: i32 = 7;
     pub const COMMENT: i32 = 8;
     pub const DOCUMENT: i32 = 9;
@@ -600,6 +604,176 @@ pub fn search_ns_by_href<N: NsSearchNode>(node: &N, href: &[u8]) -> NsLookup<N::
     NsLookup::Missing
 }
 
+/// What `xmlNodeGetContent` and `xmlNodeListGetString` read of a node.
+pub trait ContentNode: Sized + Clone {
+    /// `node->type`.
+    fn node_type(&self) -> i32;
+    /// `node->content` of a text, CDATA, comment, processing-instruction
+    /// or entity-reference node.
+    fn content(&self) -> Option<&[u8]>;
+    /// `node->children`.
+    fn children(&self) -> Option<Self>;
+    /// `node->next`.
+    fn next(&self) -> Option<Self>;
+    /// `node->parent`.
+    fn parent(&self) -> Option<Self>;
+    /// Whether `self` and `other` are the same node.
+    fn same(&self, other: &Self) -> bool;
+    /// For an entity reference, the children of
+    /// `xmlGetDocEntity(node->doc, node->name)`; `None` when the entity is
+    /// not declared.
+    fn entity_children(&self) -> Option<Option<Self>>;
+    /// A namespace declaration's `href`.
+    fn ns_href(&self) -> Option<&[u8]>;
+}
+
+/// `xmlStrcat(ret, add)`: NULL stays NULL only while nothing is added.
+fn strcat(ret: &mut Option<Vec<u8>>, add: Option<&[u8]>) {
+    if let Some(add) = add {
+        ret.get_or_insert_with(Vec::new).extend_from_slice(add);
+    }
+}
+
+/// `xmlBufGetNodeContent(buf, cur)`.
+fn buf_get_node_content<N: ContentNode>(buf: &mut Vec<u8>, cur: &N) {
+    let cat = |buf: &mut Vec<u8>, s: Option<&[u8]>| buf.extend_from_slice(s.unwrap_or_default());
+    match cur.node_type() {
+        kind::TEXT | kind::CDATA_SECTION | kind::COMMENT | kind::PI => cat(buf, cur.content()),
+        kind::DOCUMENT_FRAG | kind::ELEMENT => {
+            // A preorder walk of the subtree, not into entity declarations.
+            let mut tmp = Some(cur.clone());
+            while let Some(t) = tmp {
+                match t.node_type() {
+                    kind::TEXT | kind::CDATA_SECTION => cat(buf, t.content()),
+                    kind::ENTITY_REF => buf_get_node_content(buf, &t),
+                    _ => {}
+                }
+                if let Some(c) = t.children().filter(|c| c.node_type() != kind::ENTITY_DECL) {
+                    tmp = Some(c);
+                    continue;
+                }
+                if t.same(cur) {
+                    break;
+                }
+                if let Some(n) = t.next() {
+                    tmp = Some(n);
+                    continue;
+                }
+                let mut up = t.parent();
+                tmp = loop {
+                    let Some(p) = up else { break None };
+                    if p.same(cur) {
+                        break None;
+                    }
+                    if let Some(n) = p.next() {
+                        break Some(n);
+                    }
+                    up = p.parent();
+                };
+            }
+        }
+        kind::ATTRIBUTE => {
+            let mut tmp = cur.children();
+            while let Some(t) = tmp {
+                if t.node_type() == kind::TEXT {
+                    cat(buf, t.content());
+                } else {
+                    buf_get_node_content(buf, &t);
+                }
+                tmp = t.next();
+            }
+        }
+        kind::ENTITY_REF => {
+            let mut tmp = cur.entity_children().flatten();
+            while let Some(t) = tmp {
+                buf_get_node_content(buf, &t);
+                tmp = t.next();
+            }
+        }
+        kind::DOCUMENT | kind::HTML_DOCUMENT => {
+            let mut tmp = cur.children();
+            while let Some(t) = tmp {
+                if matches!(
+                    t.node_type(),
+                    kind::ELEMENT | kind::TEXT | kind::CDATA_SECTION
+                ) {
+                    buf_get_node_content(buf, &t);
+                }
+                tmp = t.next();
+            }
+        }
+        kind::NAMESPACE_DECL => cat(buf, cur.ns_href()),
+        _ => {}
+    }
+}
+
+/// `xmlNodeListGetString(doc, list, 1)`: the text of `list` and its
+/// following siblings, entity references replaced by their entity's text
+/// (or, undeclared, their own content); `None` when there is none.
+#[must_use]
+pub fn node_list_get_string<N: ContentNode>(list: Option<N>) -> Option<Vec<u8>> {
+    let mut ret = None;
+    let mut node = list;
+    while let Some(n) = node {
+        match n.node_type() {
+            kind::TEXT | kind::CDATA_SECTION => strcat(&mut ret, n.content()),
+            kind::ENTITY_REF => match n.entity_children() {
+                Some(children) => {
+                    if let Some(text) = node_list_get_string(children) {
+                        strcat(&mut ret, Some(&text));
+                    }
+                }
+                None => strcat(&mut ret, n.content()),
+            },
+            _ => {}
+        }
+        node = n.next();
+    }
+    ret
+}
+
+/// `xmlGetPropNodeValueInternal(prop)` for an attribute node: at least
+/// the empty string, unless its one text child has no content.
+fn prop_node_value<N: ContentNode>(prop: &N) -> Option<Vec<u8>> {
+    if let Some(first) = prop.children() {
+        if first.next().is_none() && matches!(first.node_type(), kind::TEXT | kind::CDATA_SECTION) {
+            return first.content().map(<[u8]>::to_vec);
+        }
+        if let Some(text) = node_list_get_string(Some(first)) {
+            return Some(text);
+        }
+    }
+    Some(Vec::new())
+}
+
+/// `xmlNodeGetContent(node)`: an element's, fragment's or document's text
+/// (entity references expanded), an attribute's value, a character data
+/// node's, comment's or processing instruction's content, an entity
+/// reference's replacement text, a namespace declaration's URI; `None`
+/// for declarations and DTD nodes.
+#[must_use]
+pub fn node_get_content<N: ContentNode>(cur: &N) -> Option<Vec<u8>> {
+    match cur.node_type() {
+        kind::DOCUMENT_FRAG | kind::ELEMENT | kind::DOCUMENT | kind::HTML_DOCUMENT => {
+            let mut buf = Vec::new();
+            buf_get_node_content(&mut buf, cur);
+            Some(buf)
+        }
+        kind::ATTRIBUTE => prop_node_value(cur),
+        kind::COMMENT | kind::PI | kind::CDATA_SECTION | kind::TEXT => {
+            cur.content().map(<[u8]>::to_vec)
+        }
+        kind::ENTITY_REF => {
+            cur.entity_children()?;
+            let mut buf = Vec::new();
+            buf_get_node_content(&mut buf, cur);
+            Some(buf)
+        }
+        kind::NAMESPACE_DECL => cur.ns_href().map(<[u8]>::to_vec),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,13 +935,15 @@ mod tests {
             let prefixed_x = format!("p:{}", "v".repeat(110));
             for attr in ["x", "p:x", "q:y", long_x.as_str(), prefixed_x.as_str()] {
                 if next(seed, 3) == 0 {
-                    out.extend_from_slice(format!(" {attr}=\"1\"").as_bytes());
+                    let values = ["1", "", "a&e;b", "&amp;&lt;", "&e;"];
+                    let value = values[next(seed, values.len())];
+                    out.extend_from_slice(format!(" {attr}=\"{value}\"").as_bytes());
                 }
             }
             out.push(b'>');
             let children = if depth < 4 { next(seed, 6) } else { 0 };
             for _ in 0..children {
-                match next(seed, 8) {
+                match next(seed, 9) {
                     0..=2 => element(seed, depth + 1, out),
                     3 => out.extend_from_slice(b"t"),
                     4 => out.extend_from_slice(b"<![CDATA[c]]>"),
@@ -778,12 +954,14 @@ mod tests {
                         let target = targets[next(seed, targets.len())];
                         out.extend_from_slice(format!("<?{target} d?>").as_bytes());
                     }
-                    _ => out.extend_from_slice(b"&e;"),
+                    7 => out.extend_from_slice(b"&e;"),
+                    _ => out.extend_from_slice(b"&e2;&amp;"),
                 }
             }
             out.extend_from_slice(format!("</{name}>").as_bytes());
         }
-        let mut out = b"<!DOCTYPE r [<!ENTITY e \"v\">]><!--top-->".to_vec();
+        let mut out =
+            b"<!DOCTYPE r [<!ENTITY e \"v\"><!ENTITY e2 \"<b>x</b>&e;y\">]><!--top-->".to_vec();
         out.extend_from_slice(b"<r xmlns:p=\"urn:p\" xmlns:q=\"urn:q\" xmlns:p2=\"urn:p\">");
         for _ in 0..next(seed, 6) {
             element(seed, 1, &mut out);
@@ -832,6 +1010,29 @@ mod tests {
             }
         }
         assert!(lookups > 50_000, "only {lookups} lookups compared");
+    }
+
+    /// `xmlNodeGetContent` and `xmlNodeListGetString`, with entity
+    /// references kept and substituted (`XML_PARSE_NOENT`).
+    #[test]
+    fn contents_match_libxml2() {
+        let mut seed: u64 = 31;
+        let mut compared = 0;
+        for _ in 0..300 {
+            let doc = gen_doc(&mut seed);
+            for options in [0, 1 << 1] {
+                for (what, want, got) in c::contents(&doc, options) {
+                    assert_eq!(
+                        got,
+                        want,
+                        "{what} with options {options} in {}",
+                        String::from_utf8_lossy(&doc)
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared > 10_000, "only {compared} compared");
     }
 
     /// The tree readers ported in `raw::tree` (`xmlDocGetRootElement`,

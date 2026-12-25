@@ -211,7 +211,9 @@ pub(crate) fn ns_searches(xml: &[u8]) -> Vec<NsSearch> {
                     a = (*a).next;
                 }
             }
-            if t != ffi::XML_DTD_NODE {
+            // An entity reference's children are its entity declaration,
+            // whose siblings and content can lead back to it: not a tree.
+            if t != ffi::XML_DTD_NODE && t != ffi::XML_ENTITY_REF_NODE {
                 let mut c = (*n).children;
                 while !c.is_null() {
                     stack.push(c);
@@ -265,6 +267,66 @@ pub(crate) fn small_helpers(xml: &[u8], options: c_int) -> Vec<(String, i64, i64
                 while !a.is_null() {
                     stack.push(a.cast());
                     a = (*a).next;
+                }
+            }
+            if t != ffi::XML_DTD_NODE && t != ffi::XML_ENTITY_REF_NODE {
+                let mut c = (*n).children;
+                while !c.is_null() {
+                    stack.push(c);
+                    c = (*c).next;
+                }
+            }
+        }
+        ffi::xmlFreeDoc(doc);
+        out
+    }
+}
+
+/// What was asked, C's answer and the port's.
+pub(crate) type ContentCheck = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// `xmlNodeGetContent` at every node, and `xmlNodeListGetString(doc,
+/// children, 1)` under every element and attribute, of the document `xml`
+/// parses to with `options`, against the ports: what was asked, C's
+/// answer and ours.
+pub(crate) fn contents(xml: &[u8], options: c_int) -> Vec<ContentCheck> {
+    ensure_init();
+    let len = c_int::try_from(xml.len()).unwrap_or(c_int::MAX);
+    // SAFETY: the document is parsed, walked and freed here.
+    unsafe {
+        let doc = ffi::xmlReadMemory(xml.as_ptr().cast(), len, ptr::null(), ptr::null(), options);
+        assert!(!doc.is_null(), "unparsable test document");
+        let mut out = Vec::new();
+        let mut stack = vec![doc.cast::<ffi::xmlNode>()];
+        while let Some(n) = stack.pop() {
+            let t = (*n).type_;
+            out.push((
+                format!("xmlNodeGetContent at type {t}"),
+                take_xml_string(ffi::xmlNodeGetContent(n)),
+                super::tree::node_get_content(n),
+            ));
+            if t == ffi::XML_ELEMENT_NODE || t == ffi::XML_ATTRIBUTE_NODE {
+                out.push((
+                    format!("xmlNodeListGetString under type {t}"),
+                    take_xml_string(ffi::xmlNodeListGetString(doc, (*n).children, 1)),
+                    super::tree::node_list_get_string((*n).children),
+                ));
+            }
+            if t == ffi::XML_ELEMENT_NODE {
+                let mut a = (*n).properties;
+                while !a.is_null() {
+                    stack.push(a.cast());
+                    a = (*a).next;
+                }
+                let mut ns = (*n).nsDef;
+                while !ns.is_null() {
+                    let decl = ns.cast::<ffi::xmlNode>();
+                    out.push((
+                        "xmlNodeGetContent of a namespace declaration".to_string(),
+                        take_xml_string(ffi::xmlNodeGetContent(decl)),
+                        super::tree::node_get_content(decl),
+                    ));
+                    ns = (*ns).next;
                 }
             }
             if t != ffi::XML_DTD_NODE && t != ffi::XML_ENTITY_REF_NODE {

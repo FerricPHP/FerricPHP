@@ -775,6 +775,11 @@ extern "C" {
     pub fn xmlFreeNode(node: *mut xmlNode);
     pub fn xmlFreeProp(attr: *mut xmlAttr);
     pub fn xmlNodeGetContent(node: *const xmlNode) -> *mut xmlChar;
+    pub fn xmlNodeListGetString(
+        doc: *mut xmlDoc,
+        list: *const xmlNode,
+        in_line: c_int,
+    ) -> *mut xmlChar;
     #[cfg(not(target_arch = "wasm32"))]
     pub fn xmlNodeSetContent(node: *mut xmlNode, content: *const xmlChar);
     #[cfg(target_arch = "wasm32")]

@@ -8,7 +8,7 @@ use crate::error::{throw, DomError, DomExceptionCode as C, DomResult};
 use crate::ffi;
 use crate::ns;
 use crate::object::{node_list_unlink, set_old_ns, DocRef, Node};
-use crate::raw::{cs, str_eq, take, Ns, N};
+use crate::raw::{cs, str_eq, Ns, N};
 use php_libxml::port::tree as qname;
 
 /// `php_dom_next_in_tree_order`.
@@ -91,7 +91,7 @@ pub(crate) fn attr_value(attr: N) -> Vec<u8> {
         return child.content().to_vec();
     }
     // SAFETY: live attribute.
-    take(unsafe { ffi::xmlNodeGetContent(attr.p()) }).unwrap_or_default()
+    unsafe { php_libxml::raw::tree::node_get_content(attr.p().cast()) }.unwrap_or_default()
 }
 
 /// `php_dom_get_content_into_zval`: `None` means "failure" (PHP returns
@@ -110,14 +110,14 @@ pub(crate) fn get_content(n: N) -> Option<Vec<u8>> {
         }
         ffi::XML_ATTRIBUTE_NODE => Some(attr_value(n)),
         // SAFETY: live node.
-        _ => take(unsafe { ffi::xmlNodeGetContent(n.p()) }),
+        _ => unsafe { php_libxml::raw::tree::node_get_content(n.p().cast()) },
     }
 }
 
 /// `xmlNodeGetContent` (owned copy).
 pub(crate) fn node_get_content(n: N) -> Option<Vec<u8>> {
     // SAFETY: live node.
-    take(unsafe { ffi::xmlNodeGetContent(n.p()) })
+    unsafe { php_libxml::raw::tree::node_get_content(n.p().cast()) }
 }
 
 /// `php_dom_is_node_connected`.

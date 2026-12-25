@@ -49,36 +49,6 @@ pub(crate) unsafe fn opt_bytes(p: *const u8) -> Option<Vec<u8>> {
     }
 }
 
-/// Copies and frees a libxml2-allocated string.
-///
-/// # Safety
-/// `p` must be NULL or a string from libxml2's allocator not used later.
-pub(crate) unsafe fn take_xml_string(p: *mut u8) -> Option<Vec<u8>> {
-    // SAFETY: forwarded contract.
-    let out = unsafe { opt_bytes(p) };
-    if !p.is_null() {
-        // SAFETY: allocated by libxml2, released once.
-        unsafe { xml_free(p.cast()) };
-    }
-    out
-}
-
-/// Releases libxml2-allocated memory.
-///
-/// # Safety
-/// `p` must be NULL or a pointer from libxml2's allocator not freed elsewhere.
-pub(crate) unsafe fn xml_free(p: *mut std::ffi::c_void) {
-    if p.is_null() {
-        return;
-    }
-    // SAFETY: xmlFree is libxml2's initialised deallocator.
-    unsafe {
-        if let Some(free) = lx::xmlFree {
-            free(p);
-        }
-    }
-}
-
 /// A namespace as seen from a node (`node->ns`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NsInfo {
@@ -324,13 +294,7 @@ impl XNode {
     /// at this node.
     pub(crate) fn list_get_string(&self) -> Option<Vec<u8>> {
         // SAFETY: node and document are live; the result is a fresh string.
-        unsafe {
-            take_xml_string(fx::xmlNodeListGetString(
-                self.doc.as_ptr(),
-                self.ptr.as_ptr(),
-                1,
-            ))
-        }
+        unsafe { php_libxml::raw::tree::node_list_get_string(self.ptr.as_ptr()) }
     }
 
     /// A pinned reference to `target`, a node reachable from this node or

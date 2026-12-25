@@ -483,13 +483,12 @@ impl Node {
         let value = match self.get_attribute_or_nsdecl(n, name) {
             Some(AttrOrNs::Attr(a)) if a.t() == ffi::XML_ATTRIBUTE_NODE => {
                 // SAFETY: live attribute.
-                take(unsafe {
-                    ffi::xmlNodeListGetString(
-                        a.doc_ptr(),
-                        a.children().map_or(ptr::null(), |c| c.p().cast_const()),
-                        1,
+                unsafe {
+                    php_libxml::raw::tree::node_list_get_string(
+                        a.children()
+                            .map_or(ptr::null(), |c| c.p().cast_const().cast()),
                     )
-                })
+                }
             }
             Some(AttrOrNs::Ns(ns)) => Some(ns.href().to_vec()),
             Some(AttrOrNs::Attr(decl)) => {
