@@ -942,6 +942,17 @@ pub fn path_zstr(vm: &mut Vm, a: &Args, n: usize) -> VmResult<php_runtime::ZStr>
     Ok(s)
 }
 
+/// Whether an operation on `s` can run no PHP code: a plain-file, memory
+/// or temp stream (no user wrapper, no `php://output`) with no filter (a
+/// user filter's callbacks) and no context (its notifier, called when the
+/// stream reaches EOF).
+pub(crate) fn runs_no_php(s: &Stream) -> bool {
+    s.context.is_none()
+        && s.read_filters.is_empty()
+        && s.write_filters.is_empty()
+        && matches!(s.ops_label(), "STDIO" | "MEMORY" | "TEMP")
+}
+
 /// Runs `f` on the open stream of `cell` inside a library scope. Returns
 /// `None` when the stream is busy (re-entered from its own callback).
 pub fn with_stream<R>(
@@ -949,6 +960,16 @@ pub fn with_stream<R>(
     cell: &StreamCell,
     f: impl FnOnce(&mut Stream) -> R,
 ) -> VmResult<Option<R>> {
+    if let Some(mut s) = cell.get() {
+        if runs_no_php(&s) && bridge::outermost() {
+            // Every fread()/fwrite()/fgets() of a file or memory stream:
+            // no operation stack entry, no VM lent. The closure owns the
+            // borrow, so the stream is free again when its diagnostics
+            // reach an error handler, as in `run_stream`.
+            crate::errors::set_operation_context(None);
+            return bridge::run_self_contained(vm, move || Some(f(&mut s)));
+        }
+    }
     crate::errors::set_operation_context(cell.get().and_then(|s| s.context.clone()));
     let r = bridge::run_stream(vm, || cell.get().map(|mut s| f(&mut s)));
     if cell.close_requested.replace(false) {

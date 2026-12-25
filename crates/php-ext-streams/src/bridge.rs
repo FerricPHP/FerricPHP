@@ -212,6 +212,40 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
     }
 }
 
+/// Whether no stream operation is running: none on the operation stack,
+/// and no VM lent to a callback.
+pub(crate) fn outermost() -> bool {
+    !has_vm() && OP_CONTEXTS.with(|s| s.borrow().is_empty())
+}
+
+/// [`run_stream`] of an outermost operation ([`outermost`]) that runs no
+/// PHP code and needs no VM: an operation on an open plain-file, memory or
+/// temp stream with no filter and no context. It needs no operation stack
+/// entry and no VM lent; its diagnostics are reported once it has ended,
+/// as `php_stream_error_operation_end()` reports them after it lowers the
+/// operation depth.
+pub(crate) fn run_self_contained<R>(vm: &mut Vm, f: impl FnOnce() -> R) -> VmResult<R> {
+    // Diagnostics queued outside an operation belong to no one (`run_ex`).
+    if !diag::is_empty() {
+        let _ = diag::take();
+    }
+    let outer = take_pending();
+    let r = f();
+    if !diag::is_empty() {
+        flush_diags(vm);
+    }
+    // The outermost operation ended (`run_ex`).
+    crate::userwrap::clear_last_object();
+    let inner = take_pending();
+    if let Some(t) = outer {
+        set_pending(t);
+    }
+    match inner {
+        Some(t) => Err(t),
+        None => Ok(r),
+    }
+}
+
 /// For other extensions calling the library directly (outside [`run`]):
 /// the queued diagnostic texts (without the `func(): ` prefix).
 pub fn take_diagnostics() -> Vec<String> {

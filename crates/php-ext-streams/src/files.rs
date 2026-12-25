@@ -201,13 +201,17 @@ fn fclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
             let id = s.id();
             let rr = r.clone();
+            // `_php_stream_free()` reports with the stream's own context.
+            let self_contained = res::runs_no_php(&s) && bridge::outermost();
+            crate::errors::set_operation_context(s.context.clone());
             // Closing consults no INI setting: no re-synchronisation.
             result = res::fclosing(&cell, || {
-                bridge::run_stream(vm, || {
-                    s.close_ex_then(false, &mut || {
-                        rr.close();
-                    })
-                })
+                let close = || s.close_ex_then(false, &mut || rr.close());
+                if self_contained {
+                    bridge::run_self_contained(vm, close)
+                } else {
+                    bridge::run_stream(vm, close)
+                }
             })?;
             Some(id)
         }

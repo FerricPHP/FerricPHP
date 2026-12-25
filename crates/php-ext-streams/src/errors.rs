@@ -512,4 +512,59 @@ try {
             "stream error handler must be a valid callback, function \"no_such_handler\" not found or invalid function name\n"
         );
     }
+
+    /// Operations on open plain-file and memory streams report their
+    /// errors once the operation has ended (`php_stream_error_operation_end`):
+    /// an error handler may use the same stream, and its exception leaves
+    /// the call. Expected output from PHP 8.5.
+    #[test]
+    fn self_contained_operations_report_after_they_end() {
+        let sink = Sink::default();
+        let streams = crate::Streams;
+        let exts: [&dyn Extension; 1] = [&streams];
+        let mut vm = Vm::with_extensions(&VmOptions { ini: vec![] }, Box::new(sink.clone()), &exts);
+        vm.run_script(
+            br#"<?php
+$path = tempnam(sys_get_temp_dir(), 'sc');
+file_put_contents($path, "line1\nline2\n");
+$f = fopen($path, 'r');
+var_dump(fwrite($f, "abc"));
+set_error_handler(function ($no, $str) use (&$f) {
+    echo "handler: $str\n";
+    var_dump(ftell($f), fgets($f));
+    throw new Exception("from handler");
+});
+try { var_dump(fwrite($f, "abc")); } catch (Exception $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+var_dump(fgets($f));
+$m = fopen('php://memory', 'r');
+try { var_dump(fwrite($m, "abc")); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+restore_error_handler();
+var_dump(fwrite($m, "abc"));
+$t = fopen('php://temp', 'w+');
+var_dump(fwrite($t, "xyz"), rewind($t), fread($t, 10), fread($t, 10), feof($t));
+fclose($f); fclose($m); fclose($t);
+unlink($path);
+"#,
+            "test.php",
+        );
+        drop(vm);
+        let bytes = sink.0.borrow().clone();
+        assert_eq!(
+            String::from_utf8_lossy(&bytes),
+            "\nNotice: fwrite(): Write of 3 bytes failed with errno=9 Bad file descriptor in test.php on line 5\n\
+             bool(false)\n\
+             handler: fwrite(): Write of 3 bytes failed with errno=9 Bad file descriptor\n\
+             int(0)\n\
+             string(6) \"line1\n\"\n\
+             Exception: from handler\n\
+             string(6) \"line2\n\"\n\
+             bool(false)\n\
+             bool(false)\n\
+             int(3)\n\
+             bool(true)\n\
+             string(3) \"xyz\"\n\
+             string(0) \"\"\n\
+             bool(true)\n"
+        );
+    }
 }

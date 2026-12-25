@@ -289,6 +289,11 @@ pub fn emit(mut diag: Diagnostic) {
     }
 }
 
+/// Whether no diagnostic is queued.
+pub fn is_empty() -> bool {
+    QUEUE.with(|q| q.borrow().is_empty())
+}
+
 /// Takes all queued diagnostics.
 pub fn take() -> Vec<Diagnostic> {
     QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()))
