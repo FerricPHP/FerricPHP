@@ -5778,30 +5778,39 @@ pub unsafe extern "C" fn xmlParseDTD(
             }
 
             let mut ret: *mut _xmlDtd = ptr::null_mut();
-            let input_buf = match crate::libxml2::abi::exports_parser::open_filename_routed(
+            let input_buf = match crate::libxml2::abi::exports_parser::open_filename_routed_id(
                 system_id as *const c_char,
+                public_id as *const c_char,
                 ctxt,
             ) {
                 crate::libxml2::abi::exports_parser::RoutedFileOpen::Loaded(b) => Ok(b),
-                crate::libxml2::abi::exports_parser::RoutedFileOpen::Failed
-                | crate::libxml2::abi::exports_parser::RoutedFileOpen::EntityLoaderFailed => {
-                    Err(())
+                crate::libxml2::abi::exports_parser::RoutedFileOpen::Failed => Err(true),
+                // The entity loader reports its own failure (php: "Failed to
+                // load external entity ...").
+                crate::libxml2::abi::exports_parser::RoutedFileOpen::EntityLoaderFailed => {
+                    Err(false)
                 }
                 crate::libxml2::abi::exports_parser::RoutedFileOpen::Builtin => {
-                    input_from_file(system_id as *const c_char)
+                    input_from_file(system_id as *const c_char).map_err(|_| true)
                 }
             };
-            if input_buf.is_err() {
-                // UPSTREAM-PARITY (parserInternals.c xmlNewInputFromFile via the
-                // default entity loader): a failed load raises
-                // xmlCtxtErrIO(ctxt, XML_IO_ENOENT, url) — "I/O warning :
-                // failed to load \"%s\": %s\n" (HOSTILE-FAILURE F7).
-                crate::libxml2::abi::exports_parser::emit_io_warning(
-                    ctxt,
-                    crate::libxml2::abi::exports_parser::io_load_failure_message(
-                        system_id as *const c_char,
-                    ),
-                );
+            // UPSTREAM-PARITY (parser.c xmlSAXParseDTD, libxml2 2.9.14): when
+            // resolveEntity gives no input the context is freed and NULL is
+            // returned, so xmlValidateDocument reports "Could not load the
+            // external subset". Only the loader's own message precedes it.
+            if let Err(warn) = input_buf {
+                if warn {
+                    // parserInternals.c xmlNewInputFromFile via the default
+                    // loader: "I/O warning : failed to load ..." (XML_IO_ENOENT).
+                    crate::libxml2::abi::exports_parser::emit_io_warning(
+                        ctxt,
+                        crate::libxml2::abi::exports_parser::io_load_failure_message(
+                            system_id as *const c_char,
+                        ),
+                    );
+                }
+                free_parser_ctxt(ctxt);
+                return ptr::null_mut();
             }
             if let Ok(input_buf) = input_buf {
                 let boxed = Box::into_raw(Box::new(input_buf));

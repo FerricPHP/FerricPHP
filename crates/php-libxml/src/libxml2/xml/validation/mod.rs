@@ -266,16 +266,50 @@ unsafe fn vctxt_raise(
     code: c_int,
     msg: *const c_char,
 ) {
+    unsafe { vctxt_raise_level(ctxt, node, code, msg, false) }
+}
+
+/// Upstream `xmlErrValidWarning` (valid.c, libxml2 2.9.14): as
+/// [`vctxt_raise`], at warning level, through the context's `warning`
+/// callback, and without making the document invalid.
+///
+/// # SAFETY
+///
+/// As [`vctxt_raise`].
+unsafe fn vctxt_warning_node(
+    ctxt: *mut _xmlValidCtxt,
+    node: *mut _xmlNode,
+    code: c_int,
+    msg: *const c_char,
+) {
+    unsafe { vctxt_raise_level(ctxt, node, code, msg, true) }
+}
+
+/// The body of [`vctxt_raise`] and [`vctxt_warning_node`].
+///
+/// # SAFETY
+///
+/// As [`vctxt_raise`].
+unsafe fn vctxt_raise_level(
+    ctxt: *mut _xmlValidCtxt,
+    node: *mut _xmlNode,
+    code: c_int,
+    msg: *const c_char,
+    warning: bool,
+) {
     unsafe {
         let mut channel: Option<xmlGenericErrorFunc> = None;
         let mut data: *mut c_void = ptr::null_mut();
         let mut pctxt: *mut c_void = ptr::null_mut();
         if !ctxt.is_null() {
             let c = &mut *ctxt;
-            c.valid = 0;
-            channel = c
-                .error
-                .map(|f| core::mem::transmute::<_, xmlGenericErrorFunc>(f));
+            let callback = if warning {
+                c.warning
+            } else {
+                c.valid = 0;
+                c.error
+            };
+            channel = callback.map(|f| core::mem::transmute::<_, xmlGenericErrorFunc>(f));
             data = c.userData;
             if !data.is_null()
                 && (data as usize).wrapping_add(core::mem::offset_of!(_xmlParserCtxt, vctxt))
@@ -297,7 +331,11 @@ unsafe fn vctxt_raise(
             node,
             crate::libxml2::abi::types::XML_FROM_VALID,
             code,
-            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
+            if warning {
+                crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_WARNING as c_int
+            } else {
+                crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int
+            },
             ptr::null(),
             0,
             ptr::null(),
@@ -1015,8 +1053,8 @@ pub unsafe fn validate_attribute_decl(
 // xmlValidateElement — Core element validation
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Validate a single element node against its DTD element and attribute
-/// declarations.
+/// Validate a subtree: every node under `root`, with its attributes and
+/// namespace declarations.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -1026,421 +1064,155 @@ pub unsafe fn validate_attribute_decl(
 ///                        xmlNodePtr elem);
 /// ```
 ///
-/// Validates:
-/// 1. Element declaration exists for the element name
-/// 2. Content model matches child elements
-/// 3. Required attributes are present
-/// 4. Attribute values match their declared types
-/// 5. ID uniqueness
-/// 6. IDREF references resolve
+/// libxml2 2.9.14's walk (valid.c): xmlValidateOneElement on each node in
+/// document order, xmlValidateOneAttribute on each attribute (with its
+/// xmlNodeListGetString value) and xmlValidateOneNamespace on each `nsDef`
+/// of an element, descending into element children only. The declarations
+/// are looked up in the internal subset, then the external one.
 ///
 /// Returns 1 if valid, 0 otherwise.
 ///
 /// # SAFETY
 ///
-/// - `ctxt`, `doc`, `elem` may be NULL.
+/// - `ctxt` may be NULL; `doc` and `root` are NULL or valid.
 pub unsafe fn validate_element(
     ctxt: *mut _xmlValidCtxt,
     doc: *mut _xmlDoc,
-    elem: *mut _xmlNode,
+    root: *mut _xmlNode,
 ) -> c_int {
-    if elem.is_null() || doc.is_null() || ctxt.is_null() {
-        return 0;
-    }
-
     unsafe {
-        let e = &*elem;
-
-        // Skip non-element nodes
-        if e.type_ != XML_ELEMENT_NODE as c_int {
-            return 1;
-        }
-
-        // Push node onto stack
-        if vctxt_push_node(ctxt, elem) != 0 {
+        if root.is_null() {
             return 0;
         }
-
-        let mut valid = 1;
-
-        // Get the DTD
-        let dtd = get_valid_dtd(doc);
-        if dtd.is_null() {
-            // No DTD — no validation to perform
-            // UPSTREAM-PARITY: libxml2 returns 1 if there's no DTD.
-            vctxt_pop_node(ctxt);
-            return 1;
-        }
-
-        let dtd_ref = &*dtd;
-
-        // Look up element declaration
-        let elem_name = e.name;
-        let elem_decl = if !dtd_ref.elements.is_null() {
-            hash::hash_lookup(dtd_ref.elements as *mut hash::HashTable, elem_name)
-        } else {
-            ptr::null_mut()
-        };
-
-        if elem_decl.is_null() {
-            let name_str = string::xmlstr_to_string(elem_name);
-            let err_msg = format!("No declaration for element {}\0", name_str);
-            vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-            // UPSTREAM-PARITY (valid.c xmlValidateElement): even when an
-            // element has no declaration, upstream still reports undeclared
-            // attributes and recurses into children so every descendant
-            // violation is counted (nokogiri's DTD#validate expects 45 for
-            // staff.xml: 36 element + 9 attribute errors).
-            if !dtd_ref.attributes.is_null() {
-                let mut attr_prop = e.properties;
-                while !attr_prop.is_null() {
-                    let a_ref = &*attr_prop;
-                    if !a_ref.name.is_null() {
-                        let ad = hash::hash_lookup3(
-                            dtd_ref.attributes as *mut hash::HashTable,
-                            a_ref.name,
-                            ptr::null(),
-                            elem_name,
-                        );
-                        if ad.is_null() {
-                            let aname_str = string::xmlstr_to_string(a_ref.name);
-                            let ename_str = string::xmlstr_to_string(elem_name);
-                            let aerr = format!(
-                                "No declaration for attribute {} of element {}\0",
-                                aname_str, ename_str
-                            );
-                            vctxt_error(ctxt, aerr.as_ptr() as *const c_char);
-                        }
-                    }
-                    attr_prop = (*attr_prop).next;
-                }
-            }
-            let mut child = e.children;
-            while !child.is_null() {
-                if (*child).type_ == XML_ELEMENT_NODE as c_int {
-                    validate_element(ctxt, doc, child);
-                }
-                child = (*child).next;
-            }
-            vctxt_pop_node(ctxt);
+        // CHECK_DTD
+        if doc.is_null() || ((*doc).intSubset.is_null() && (*doc).extSubset.is_null()) {
             return 0;
         }
-
-        let elem_decl_ref = &*(elem_decl as *mut _xmlElement);
-
-        // ── Content model validation ──────────────────────────────────────
-        let elem_type = elem_decl_ref.etype as u32;
-
-        if elem_type == XML_ELEMENT_TYPE_EMPTY as u32 {
-            // Element must have no children (except text nodes)
-            let mut child = e.children;
-            while !child.is_null() {
-                let child_type = (*child).type_ as u32;
-                if child_type != XML_TEXT_NODE as u32 && child_type != XML_CDATA_SECTION_NODE as u32
-                {
-                    valid = 0;
-                    let name_str = string::xmlstr_to_string(elem_name);
-                    let err_msg = format!(
-                        "Element {} was declared EMPTY this one has content\0",
-                        name_str
+        let mut ret = 1;
+        let mut elem = root;
+        loop {
+            ret &= validate_one_element(ctxt, doc, elem);
+            if (*elem).type_ == XML_ELEMENT_NODE as c_int {
+                let mut attr = (*elem).properties;
+                while !attr.is_null() {
+                    let value = crate::libxml2::abi::exports_treedump::xmlNodeListGetString(
+                        doc,
+                        (*attr).children,
+                        0,
                     );
-                    // UPSTREAM-PARITY (valid.c xmlValidateOneElement):
-                    // xmlErrValidNode(ctxt, elem, XML_DTD_NOT_EMPTY, ...).
-                    const XML_DTD_NOT_EMPTY: c_int = 528;
-                    vctxt_error_node_code(
-                        ctxt,
-                        e as *const _xmlNode as *mut _xmlNode,
-                        XML_DTD_NOT_EMPTY,
-                        err_msg.as_ptr() as *const c_char,
-                    );
-                    break;
-                }
-                child = (*child).next;
-            }
-        } else if elem_type == XML_ELEMENT_TYPE_ANY as u32 {
-            // ANY: any content is allowed
-        } else if elem_type == XML_ELEMENT_TYPE_MIXED as u32 {
-            // MIXED: PCDATA plus optionally declared child elements
-            let mut child = e.children;
-            while !child.is_null() {
-                let child_type = (*child).type_ as u32;
-                if child_type == XML_ELEMENT_NODE as u32 {
-                    // Validate that child element name is in the mixed content model
-                    let child_name = (*child).name;
-                    let result = dtd::valid_content_model(elem_decl_ref.content, &[child_name]);
-                    if result != dtd::ContentModelResult::Valid {
-                        let cname_str = string::xmlstr_to_string(child_name);
-                        let ename_str = string::xmlstr_to_string(elem_name);
-                        let err_msg = format!(
-                            "Element '{}' is not allowed in mixed content of '{}'\0",
-                            cname_str, ename_str
-                        );
-                        vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-                        valid = 0;
+                    ret &= validate_one_attribute(ctxt, doc, elem, attr, value);
+                    if !value.is_null() {
+                        allocator::xmlFreeImpl(value.cast());
                     }
+                    attr = (*attr).next;
                 }
-                child = (*child).next;
-            }
-        } else if elem_type == XML_ELEMENT_TYPE_ELEMENT as u32 {
-            // Element-only content: collect child element names and validate
-            let mut child_names: Vec<*const xmlChar> = Vec::new();
-            let mut child = e.children;
-            while !child.is_null() {
-                if (*child).type_ == XML_ELEMENT_NODE as c_int {
-                    child_names.push((*child).name);
+                let mut ns = (*elem).nsDef;
+                while !ns.is_null() {
+                    let prefix = if (*elem).ns.is_null() {
+                        ptr::null()
+                    } else {
+                        (*(*elem).ns).prefix
+                    };
+                    ret &= validate_one_namespace(ctxt, doc, elem, prefix, ns, (*ns).href);
+                    ns = (*ns).next;
                 }
-                child = (*child).next;
-            }
-
-            let result = dtd::valid_content_model(elem_decl_ref.content, &child_names);
-            if result != dtd::ContentModelResult::Valid {
-                let ename_str = string::xmlstr_to_string(elem_name);
-                let err_msg = format!(
-                    "Content model validation failed for element '{}'\0",
-                    ename_str
-                );
-                vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-                valid = 0;
-            }
-        }
-
-        // ── Attribute validation ──────────────────────────────────────────
-        if !dtd_ref.attributes.is_null() {
-            // Walk all attributes on the element node
-            let mut attr_prop = e.properties;
-            while !attr_prop.is_null() {
-                let attr_ref = &*attr_prop;
-                let attr_name = attr_ref.name;
-
-                // Look up the attribute declaration. UPSTREAM-PARITY (valid.c
-                // `xmlValidateOneAttribute`): the attribute table is keyed
-                // `(name, prefix, elem)`; `prefix` is the ATTRIBUTE's namespace
-                // prefix (`xml` for `xml:space`), and a namespaced ELEMENT is
-                // first tried under its QName. Passing a NULL prefix is what
-                // made `xml:space` on `<svg>` report "No declaration for
-                // attribute space of element svg".
-                let aprefix: *const xmlChar = if attr_ref.ns.is_null() {
-                    ptr::null()
-                } else {
-                    (*attr_ref.ns).prefix
-                };
-                let mut attr_decl = ptr::null_mut();
-                let mut qname_buf: Option<Vec<u8>> = None;
-                if !e.ns.is_null() && !(*e.ns).prefix.is_null() {
-                    let p = string::xmlstr_to_string((*e.ns).prefix);
-                    let n = string::xmlstr_to_string(e.name);
-                    let mut q = format!("{p}:{n}").into_bytes();
-                    q.push(0);
-                    qname_buf = Some(q);
-                    attr_decl = hash::hash_lookup3(
-                        dtd_ref.attributes as *mut hash::HashTable,
-                        attr_name,
-                        aprefix,
-                        qname_buf.as_ref().unwrap().as_ptr() as *const xmlChar,
-                    );
-                    let _ = p;
-                }
-                if attr_decl.is_null() {
-                    attr_decl = hash::hash_lookup3(
-                        dtd_ref.attributes as *mut hash::HashTable,
-                        attr_name,
-                        aprefix,
-                        elem_name,
-                    );
-                }
-                drop(qname_buf);
-
-                if attr_decl.is_null() {
-                    // UPSTREAM-PARITY (valid.c xmlValidateElement): an
-                    // attribute with no declaration is reported as an error
-                    // ("No declaration for attribute %s of element %s") —
-                    // not skipped.
-                    let aname_str = string::xmlstr_to_string(attr_name);
-                    let ename_str = string::xmlstr_to_string(elem_name);
-                    let err_msg = format!(
-                        "No declaration for attribute {} of element {}\0",
-                        aname_str, ename_str
-                    );
-                    vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-                    valid = 0;
-                    attr_prop = attr_ref.next;
+                if !(*elem).children.is_null() {
+                    elem = (*elem).children;
                     continue;
                 }
-
-                let attr_decl_ref = &*(attr_decl as *mut _xmlAttribute);
-                let atype = attr_decl_ref.atype as c_int;
-
-                // Get attribute value from content
-                let attr_value = if !attr_ref.children.is_null() {
-                    // Get text content of the attribute node
-                    let text_node = attr_ref.children;
-                    if (*text_node).type_ == XML_TEXT_NODE as c_int
-                        || (*text_node).type_ == XML_CDATA_SECTION_NODE as c_int
-                    {
-                        (*text_node).content
-                    } else {
-                        ptr::null()
-                    }
-                } else {
-                    ptr::null()
-                };
-
-                // Validate the attribute value against its type
-                if !attr_value.is_null() {
-                    if atype == XML_ATTRIBUTE_ENUMERATION as c_int && !attr_decl_ref.tree.is_null()
-                    {
-                        if validate_enumeration(ctxt, attr_value, attr_decl_ref.tree) == 0 {
-                            let aname_str = string::xmlstr_to_string(attr_name);
-                            let aval_str = string::xmlstr_to_string(attr_value);
-                            let err_msg = format!(
-                                "Attribute '{}' has value '{}' not in enumeration\0",
-                                aname_str, aval_str
-                            );
-                            vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-                            valid = 0;
-                        }
-                    } else if atype == XML_ATTRIBUTE_NOTATION as c_int {
-                        if validate_notation_use(ctxt, doc, attr_value) == 0 {
-                            let aname_str = string::xmlstr_to_string(attr_name);
-                            let aval_str = string::xmlstr_to_string(attr_value);
-                            let err_msg = format!(
-                                "Attribute '{}' references undeclared notation '{}'\0",
-                                aname_str, aval_str
-                            );
-                            vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-                            valid = 0;
-                        }
-                    } else if validate_attribute_value(atype, attr_value) == 0 {
-                        let aname_str = string::xmlstr_to_string(attr_name);
-                        let aval_str = string::xmlstr_to_string(attr_value);
-                        let err_msg = format!(
-                            "Attribute '{}' has invalid value '{}' for its type\0",
-                            aname_str, aval_str
-                        );
-                        vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-                        valid = 0;
-                    }
-
-                    // ID/IDREF specific validation
-                    if atype == XML_ATTRIBUTE_ID as c_int {
-                        // UPSTREAM-PARITY (valid.c xmlValidateOneAttribute):
-                        // an ID attribute is registered with xmlAddID, which
-                        // stores an xmlID in doc->ids and reports
-                        // "ID %s already defined" on a duplicate. The
-                        // pre-fix path called a candidate-only validate_id
-                        // that stored the element NODE under the value, which
-                        // free_id_table then misinterpreted as an xmlID
-                        // (segfault) and which disagreed with add_id's
-                        // duplicate detection.
-                        if add_id(ctxt, doc, attr_value, attr_prop).is_null() {
-                            valid = 0;
-                        }
-                    } else if atype == XML_ATTRIBUTE_IDREF as c_int {
-                        if validate_id_ref(ctxt, doc, elem, attr_value) == 0 {
-                            valid = 0;
-                        }
-                    } else if atype == XML_ATTRIBUTE_IDREFS as c_int
-                        && validate_id_refs(ctxt, doc, elem, attr_value) == 0
-                    {
-                        valid = 0;
-                    }
-                }
-
-                attr_prop = attr_ref.next;
             }
-
-            // ── Check for required attributes ─────────────────────────────
-            struct RequiredAttrCheck {
-                ctxt: *mut _xmlValidCtxt,
-                elem_name: *const xmlChar,
-                elem_props: *mut _xmlAttr,
-                valid: *mut c_int,
-            }
-
-            extern "C" fn check_required_attr(
-                payload: *mut c_void,
-                data: *mut c_void,
-                name: *const xmlChar,
-                name2: *const xmlChar,
-                _name3: *const xmlChar,
-            ) {
-                if payload.is_null() || data.is_null() || name2.is_null() {
-                    return;
+            loop {
+                if elem == root {
+                    return ret;
                 }
-
-                // SAFETY: Called from hash_scan_full.
-                let check = unsafe { &*(data as *mut RequiredAttrCheck) };
-                unsafe {
-                    // Only check attributes belonging to this element
-                    if string::xml_strcmp(name, check.elem_name) != 0 {
-                        return;
-                    }
-
-                    let attr_decl = &*(payload as *mut _xmlAttribute);
-
-                    // If the attribute is REQUIRED, check if it's present
-                    if attr_decl.def == XML_ATTRIBUTE_REQUIRED as c_int {
-                        // Check if this attribute name is in the element's properties
-                        let mut found = 0;
-                        let mut prop = check.elem_props;
-                        while !prop.is_null() {
-                            if string::xml_strcmp((*prop).name, name2) == 0 {
-                                found = 1;
-                                break;
-                            }
-                            prop = (*prop).next;
-                        }
-
-                        if found == 0 {
-                            let aname_str = string::xmlstr_to_string(name2);
-                            let ename_str = string::xmlstr_to_string(check.elem_name);
-                            let err_msg = format!(
-                                "Required attribute '{}' missing on element '{}'\0",
-                                aname_str, ename_str
-                            );
-                            vctxt_error(check.ctxt, err_msg.as_ptr() as *const c_char);
-                            *(check.valid) = 0;
-                        }
-                    }
+                if !(*elem).next.is_null() {
+                    break;
                 }
+                elem = (*elem).parent;
             }
-
-            let mut required_valid = valid;
-            let check = RequiredAttrCheck {
-                ctxt,
-                elem_name,
-                elem_props: e.properties,
-                valid: &mut required_valid,
-            };
-
-            hash::hash_scan_full(
-                dtd_ref.attributes as *mut hash::HashTable,
-                Some(check_required_attr),
-                &check as *const RequiredAttrCheck as *mut c_void,
-            );
-
-            valid = required_valid;
+            elem = (*elem).next;
         }
-
-        // ── Recurse into children ─────────────────────────────────────────
-        let mut child = e.children;
-        while !child.is_null() {
-            if (*child).type_ == XML_ELEMENT_NODE as c_int
-                && validate_element(ctxt, doc, child) == 0
-            {
-                valid = 0;
-            }
-            child = (*child).next;
-        }
-
-        vctxt_pop_node(ctxt);
-        valid
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlValidateDocument
 // ═══════════════════════════════════════════════════════════════════════════════
+
+/// The first step of `xmlValidateDocument` (valid.c, libxml2 2.9.14): a
+/// document whose internal subset names an external one that is not loaded
+/// yet gets it from `xmlParseDTD`, which goes through the external entity
+/// loader. Returns false, after raising the error, when there is no DTD at
+/// all or the external subset cannot be loaded.
+///
+/// # SAFETY
+///
+/// - `ctxt` may be NULL; `doc` must be a valid document.
+pub unsafe fn load_external_subset(ctxt: *mut _xmlValidCtxt, doc: *mut _xmlDoc) -> bool {
+    unsafe {
+        let d = &mut *doc;
+        if d.intSubset.is_null() && d.extSubset.is_null() {
+            vctxt_error_node_code(
+                ctxt,
+                ptr::null_mut(),
+                XML_DTD_NO_DTD,
+                c"no DTD found!\n".as_ptr(),
+            );
+            return false;
+        }
+        let int = d.intSubset;
+        if int.is_null()
+            || ((*int).SystemID.is_null() && (*int).ExternalID.is_null())
+            || !d.extSubset.is_null()
+        {
+            return true;
+        }
+        let sys_id = if (*int).SystemID.is_null() {
+            ptr::null_mut()
+        } else {
+            let id =
+                crate::libxml2::abi::exports_uri::xmlBuildURI((*int).SystemID.cast(), d.URL.cast());
+            if id.is_null() {
+                let msg = format!(
+                    "Could not build URI for external subset \"{}\"\n\0",
+                    string::xmlstr_to_string((*int).SystemID)
+                );
+                vctxt_error_node_code(
+                    ctxt,
+                    ptr::null_mut(),
+                    XML_DTD_LOAD_ERROR,
+                    msg.as_ptr().cast(),
+                );
+                return false;
+            }
+            id
+        };
+        d.extSubset =
+            crate::libxml2::abi::exports_parserint::xmlParseDTD((*int).ExternalID, sys_id);
+        if !sys_id.is_null() {
+            allocator::xmlFreeImpl(sys_id.cast());
+        }
+        if d.extSubset.is_null() {
+            let which = if (*int).SystemID.is_null() {
+                (*int).ExternalID
+            } else {
+                (*int).SystemID
+            };
+            let msg = format!(
+                "Could not load the external subset \"{}\"\n\0",
+                string::xmlstr_to_string(which)
+            );
+            vctxt_error_node_code(
+                ctxt,
+                ptr::null_mut(),
+                XML_DTD_LOAD_ERROR,
+                msg.as_ptr().cast(),
+            );
+            return false;
+        }
+        true
+    }
+}
 
 /// Validate an entire document against its DTD.
 ///
@@ -1504,21 +1276,11 @@ pub unsafe fn validate_document(ctxt: *mut _xmlValidCtxt, doc: *mut _xmlDoc) -> 
             root = (*root).next;
         }
 
-        if root.is_null() {
-            vctxt_error(
-                ctxt,
-                b"No root element found in document\0" as *const u8 as *const c_char,
-            );
-            return 0;
-        }
-
-        // Validate the root element
+        // Validate the root element (xmlValidateRoot reports a missing one).
         if validate_root(ctxt, doc) == 0 {
             return 0;
         }
-        if validate_element(ctxt, doc, root) == 0 {
-            return 0;
-        }
+        ret &= validate_element(ctxt, doc, root);
         ret &= validate_document_final(ctxt, doc);
 
         ret & c.valid
@@ -1659,60 +1421,56 @@ pub unsafe fn validate_document_final(ctxt: *mut _xmlValidCtxt, doc: *mut _xmlDo
 ///
 /// - `ctxt`, `doc` may be NULL.
 pub unsafe fn validate_root(ctxt: *mut _xmlValidCtxt, doc: *mut _xmlDoc) -> c_int {
-    if ctxt.is_null() || doc.is_null() {
+    // UPSTREAM-PARITY (valid.c xmlValidateRoot, libxml2 2.9.14).
+    const XML_DTD_NO_ROOT: c_int = 525;
+    const XML_DTD_ROOT_NAME: c_int = 531;
+    if doc.is_null() {
         return 0;
     }
-
     unsafe {
-        let c = &mut *ctxt;
-        c.doc = doc;
-        c.valid = 1;
-
-        let d = &*doc;
-
-        // Find root element
-        let mut root = d.children;
-        while !root.is_null() {
-            if (*root).type_ == XML_ELEMENT_NODE as c_int {
-                break;
-            }
+        let mut root = (*doc).children;
+        while !root.is_null() && (*root).type_ != XML_ELEMENT_NODE as c_int {
             root = (*root).next;
         }
-
-        if root.is_null() {
-            vctxt_error(
+        if root.is_null() || (*root).name.is_null() {
+            vctxt_error_node_code(
                 ctxt,
-                b"No root element found\0" as *const u8 as *const c_char,
+                ptr::null_mut(),
+                XML_DTD_NO_ROOT,
+                c"no root element\n".as_ptr(),
             );
             return 0;
         }
-
-        // UPSTREAM-PARITY (valid.c xmlValidateRoot): the root-name check only
-        // consults the document's INTERNAL subset (`doc->intSubset`), and only
-        // when it has a name. During xmlValidateDtd the internal subset is
-        // NULL (the passed DTD is substituted as the external subset), so the
-        // check is skipped — matching an oracle that reports no root-name
-        // error for post-validation against a separate DTD.
-        let dtd = d.intSubset;
-        if dtd.is_null() {
+        // When validating against a separate DTD there may be no internal
+        // subset; only a named internal subset is checked.
+        let int = (*doc).intSubset;
+        if int.is_null()
+            || (*int).name.is_null()
+            || string::xml_strcmp((*int).name, (*root).name) == 0
+        {
             return 1;
         }
-
-        // UPSTREAM-PARITY: libxml2 checks that the root element name matches
-        // the internal subset's DOCTYPE name.
-        let dtd_ref = &*dtd;
-        if !dtd_ref.name.is_null() && string::xml_strcmp((*root).name, dtd_ref.name) != 0 {
-            let root_str = string::xmlstr_to_string((*root).name);
-            let dtd_str = string::xmlstr_to_string(dtd_ref.name);
-            let err_msg = format!(
-                "Root element '{}' does not match DTD root '{}'\0",
-                root_str, dtd_str
-            );
-            vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-            return 0;
+        // The DOCTYPE may name the root by its QName.
+        if !(*root).ns.is_null() && !(*(*root).ns).prefix.is_null() {
+            let mut full = string::xmlstr_to_bytes((*(*root).ns).prefix).to_vec();
+            full.push(b':');
+            full.extend_from_slice(string::xmlstr_to_bytes((*root).name));
+            if string::xmlstr_to_bytes((*int).name) == full.as_slice() {
+                return 1;
+            }
         }
-
-        c.valid
+        if string::xmlstr_to_bytes((*int).name) == b"HTML"
+            && string::xmlstr_to_bytes((*root).name) == b"html"
+        {
+            return 1;
+        }
+        let msg = format!(
+            "root and DTD name do not match '{}' and '{}'\n\0",
+            string::xmlstr_to_string((*root).name),
+            string::xmlstr_to_string((*int).name)
+        );
+        vctxt_error_node_code(ctxt, root, XML_DTD_ROOT_NAME, msg.as_ptr().cast());
+        0
     }
 }
 
@@ -3995,11 +3753,20 @@ pub unsafe fn validate_one_element(
                 }
                 t if t == XML_ELEMENT_TYPE_ELEMENT as u32 => {
                     // Element-only content: collect child element names and
-                    // check against the content model.
+                    // check against the content model. Text that is not
+                    // blank, and CDATA, fail it (valid.c
+                    // xmlValidateElementContent).
                     let mut names: Vec<*const xmlChar> = Vec::new();
                     let mut owned: Vec<*mut xmlChar> = Vec::new();
+                    let mut stray_text = false;
                     let mut child = (*elem).children;
                     while !child.is_null() {
+                        if ((*child).type_ == XML_TEXT_NODE as c_int
+                            && crate::libxml2::xml::chvalid::xmlIsBlankNode(child) == 0)
+                            || (*child).type_ == XML_CDATA_SECTION_NODE as c_int
+                        {
+                            stray_text = true;
+                        }
                         if (*child).type_ == XML_ELEMENT_NODE as c_int {
                             let mut fullname = (*child).name;
                             if !(*child).ns.is_null() && !(*(*child).ns).prefix.is_null() {
@@ -4022,34 +3789,288 @@ pub unsafe fn validate_one_element(
                     for n in owned {
                         allocator::xmlFreeImpl(n as *mut c_void);
                     }
-                    if result != dtd::ContentModelResult::Valid {
-                        let msg = format!(
-                            "Element {} content does not follow the DTD\0",
-                            string::xmlstr_to_string((*elem).name)
+                    if stray_text || result != dtd::ContentModelResult::Valid {
+                        // UPSTREAM-PARITY (valid.c xmlValidateElementContent,
+                        // libxml2 2.9.14): the message names the model and
+                        // the children found.
+                        const XML_DTD_CONTENT_MODEL: c_int = 504;
+                        let mut expr = [0 as c_char; 5000];
+                        crate::libxml2::abi::exports_misc::xmlSnprintfElementContent(
+                            expr.as_mut_ptr(),
+                            5000,
+                            (*elem_decl).content,
+                            1,
                         );
-                        vctxt_error_node(ctxt, elem, msg.as_ptr() as *const c_char);
+                        let mut list = Vec::new();
+                        snprintf_elements(&mut list, 5000, (*elem).children, true);
+                        let msg = format!(
+                            "Element {} content does not follow the DTD, expecting {}, got {}\n\0",
+                            string::xmlstr_to_string((*elem).name),
+                            core::ffi::CStr::from_ptr(expr.as_ptr()).to_string_lossy(),
+                            String::from_utf8_lossy(&list)
+                        );
+                        vctxt_error_node_code(
+                            ctxt,
+                            elem,
+                            XML_DTD_CONTENT_MODEL,
+                            msg.as_ptr() as *const c_char,
+                        );
                         ret = 0;
                     }
                 }
                 _ => {}
             }
 
-            // Required attributes + attribute value checks
-            let mut attr = (*elem).properties;
-            while !attr.is_null() {
-                let aval = if !(*attr).children.is_null() {
-                    (*(*attr).children).content
-                } else {
-                    ptr::null()
-                };
-                if validate_one_attribute(ctxt, doc, elem, attr, aval) == 0 {
-                    ret = 0;
-                }
-                attr = (*attr).next;
+            // The attribute values are checked by xmlValidateElement's walk
+            // (xmlValidateOneAttribute); here only what the declarations
+            // require of the element.
+            if validate_required_attributes(ctxt, elem, elem_decl) == 0 {
+                ret = 0;
             }
         }
         ret
     }
+}
+
+/// Upstream `xmlSnprintfElements` (valid.c): the children list of a content
+/// model error, `(a b CDATA)`, into a buffer of `size` bytes (`... ` once
+/// it is nearly full).
+///
+/// # SAFETY
+///
+/// - `node` is NULL or a valid node list.
+unsafe fn snprintf_elements(buf: &mut Vec<u8>, size: usize, node: *mut _xmlNode, glob: bool) {
+    let room = |buf: &Vec<u8>| size.saturating_sub(buf.len());
+    let ellipsis = |buf: &mut Vec<u8>| {
+        if room(buf) > 4 && buf.last() != Some(&b'.') {
+            buf.extend_from_slice(b" ...");
+        }
+    };
+    unsafe {
+        if node.is_null() {
+            return;
+        }
+        if glob {
+            buf.push(b'(');
+        }
+        let mut cur = node;
+        while !cur.is_null() {
+            if room(buf) < 50 {
+                ellipsis(buf);
+                return;
+            }
+            let t = (*cur).type_;
+            let has_next = !(*cur).next.is_null();
+            if t == XML_ELEMENT_NODE as c_int {
+                if !(*cur).ns.is_null() && !(*(*cur).ns).prefix.is_null() {
+                    let prefix = string::xmlstr_to_bytes((*(*cur).ns).prefix);
+                    if room(buf) < prefix.len() + 10 {
+                        ellipsis(buf);
+                        return;
+                    }
+                    buf.extend_from_slice(prefix);
+                    buf.push(b':');
+                }
+                let name = string::xmlstr_to_bytes((*cur).name);
+                if room(buf) < name.len() + 10 {
+                    ellipsis(buf);
+                    return;
+                }
+                buf.extend_from_slice(name);
+                if has_next {
+                    buf.push(b' ');
+                }
+            } else if (t == XML_TEXT_NODE as c_int
+                && crate::libxml2::xml::chvalid::xmlIsBlankNode(cur) == 0)
+                || t == XML_CDATA_SECTION_NODE as c_int
+                || t == XML_ENTITY_REF_NODE as c_int
+            {
+                buf.extend_from_slice(b"CDATA");
+                if has_next {
+                    buf.push(b' ');
+                }
+            } else if t == XML_ATTRIBUTE_NODE as c_int
+                || t == XML_DOCUMENT_NODE as c_int
+                || t == XML_HTML_DOCUMENT_NODE as c_int
+                || t == XML_DOCUMENT_TYPE_NODE as c_int
+                || t == XML_DOCUMENT_FRAG_NODE as c_int
+                || t == XML_NOTATION_NODE as c_int
+                || t == XML_NAMESPACE_DECL as c_int
+            {
+                buf.extend_from_slice(b"???");
+                if has_next {
+                    buf.push(b' ');
+                }
+            }
+            cur = (*cur).next;
+        }
+        if glob {
+            buf.push(b')');
+        }
+    }
+}
+
+/// The [VC: Required Attribute] and #FIXED namespace checks at the end of
+/// `xmlValidateOneElement` (valid.c, libxml2 2.9.14).
+///
+/// # SAFETY
+///
+/// - `ctxt` may be NULL; `elem` and `elem_decl` must be valid.
+unsafe fn validate_required_attributes(
+    ctxt: *mut _xmlValidCtxt,
+    elem: *mut _xmlNode,
+    elem_decl: *mut _xmlElement,
+) -> c_int {
+    const XML_DTD_MISSING_ATTRIBUTE: c_int = 518;
+    const XML_DTD_NO_PREFIX: c_int = 524;
+    const XML_DTD_DIFFERENT_PREFIX: c_int = 506;
+    const XML_DTD_ELEM_DEFAULT_NAMESPACE: c_int = 507;
+    const XML_DTD_ELEM_NAMESPACE: c_int = 508;
+    let eq = |a: *const xmlChar, b: &[u8]| !a.is_null() && string::xmlstr_to_bytes(a) == b;
+    let streq = |a: *const xmlChar, b: *const xmlChar| {
+        if a.is_null() || b.is_null() {
+            a == b
+        } else {
+            string::xml_strcmp(a, b) == 0
+        }
+    };
+    let name = |p: *const xmlChar| string::xmlstr_to_string(p);
+    let mut ret = 1;
+    unsafe {
+        let mut attr = (*elem_decl).attributes;
+        while !attr.is_null() {
+            let a = &*attr;
+            if a.def == XML_ATTRIBUTE_REQUIRED as c_int {
+                let mut qualified = -1;
+                let mut found = false;
+                if a.prefix.is_null() && eq(a.name, b"xmlns") {
+                    let mut ns = (*elem).nsDef;
+                    while !ns.is_null() {
+                        if (*ns).prefix.is_null() {
+                            found = true;
+                            break;
+                        }
+                        ns = (*ns).next;
+                    }
+                } else if eq(a.prefix, b"xmlns") {
+                    let mut ns = (*elem).nsDef;
+                    while !ns.is_null() {
+                        if streq(a.name, (*ns).prefix) {
+                            found = true;
+                            break;
+                        }
+                        ns = (*ns).next;
+                    }
+                } else {
+                    let mut attrib = (*elem).properties;
+                    while !attrib.is_null() && !found {
+                        if streq((*attrib).name, a.name) {
+                            if a.prefix.is_null() {
+                                found = true;
+                            } else {
+                                let mut space = (*attrib).ns;
+                                if space.is_null() {
+                                    space = (*elem).ns;
+                                }
+                                if space.is_null() {
+                                    if qualified < 0 {
+                                        qualified = 0;
+                                    }
+                                } else if !streq((*space).prefix, a.prefix) {
+                                    if qualified < 1 {
+                                        qualified = 1;
+                                    }
+                                } else {
+                                    found = true;
+                                }
+                            }
+                        }
+                        attrib = (*attrib).next;
+                    }
+                }
+                if !found {
+                    if qualified == -1 {
+                        let msg = if a.prefix.is_null() {
+                            format!(
+                                "Element {} does not carry attribute {}\n\0",
+                                name((*elem).name),
+                                name(a.name)
+                            )
+                        } else {
+                            format!(
+                                "Element {} does not carry attribute {}:{}\n\0",
+                                name((*elem).name),
+                                name(a.prefix),
+                                name(a.name)
+                            )
+                        };
+                        vctxt_error_node_code(
+                            ctxt,
+                            elem,
+                            XML_DTD_MISSING_ATTRIBUTE,
+                            msg.as_ptr().cast(),
+                        );
+                        ret = 0;
+                    } else {
+                        let (code, what) = if qualified == 0 {
+                            (XML_DTD_NO_PREFIX, "has no prefix")
+                        } else {
+                            (XML_DTD_DIFFERENT_PREFIX, "has different prefix")
+                        };
+                        let msg = format!(
+                            "Element {} required attribute {}:{} {}\n\0",
+                            name((*elem).name),
+                            name(a.prefix),
+                            name(a.name),
+                            what
+                        );
+                        vctxt_warning_node(ctxt, elem, code, msg.as_ptr().cast());
+                    }
+                }
+            } else if a.def == XML_ATTRIBUTE_FIXED as c_int {
+                // #FIXED namespace declarations must carry the declared value
+                // (they are not checked as attributes).
+                let default_ns = a.prefix.is_null() && eq(a.name, b"xmlns");
+                if default_ns || eq(a.prefix, b"xmlns") {
+                    let mut ns = (*elem).nsDef;
+                    while !ns.is_null() {
+                        let matches = if default_ns {
+                            (*ns).prefix.is_null()
+                        } else {
+                            streq(a.name, (*ns).prefix)
+                        };
+                        if matches {
+                            if !streq(a.defaultValue, (*ns).href) {
+                                let msg = if default_ns {
+                                    format!(
+                                        "Element {} namespace name for default namespace does not match the DTD\n\0",
+                                        name((*elem).name)
+                                    )
+                                } else {
+                                    format!(
+                                        "Element {} namespace name for {} does not match the DTD\n\0",
+                                        name((*elem).name),
+                                        name((*ns).prefix)
+                                    )
+                                };
+                                let code = if default_ns {
+                                    XML_DTD_ELEM_DEFAULT_NAMESPACE
+                                } else {
+                                    XML_DTD_ELEM_NAMESPACE
+                                };
+                                vctxt_error_node_code(ctxt, elem, code, msg.as_ptr().cast());
+                                ret = 0;
+                            }
+                            break;
+                        }
+                        ns = (*ns).next;
+                    }
+                }
+            }
+            attr = a.nexth;
+        }
+    }
+    ret
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

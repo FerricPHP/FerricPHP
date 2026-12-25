@@ -5242,15 +5242,11 @@ impl XmlParser {
                             return Ok(());
                         }
                         unsafe {
-                            let base = (*loaded).base;
-                            let end = (*loaded).end;
-                            let len = end.offset_from(base).max(0) as usize;
-                            let bytes = if base.is_null() || len == 0 {
-                                &[][..]
-                            } else {
-                                core::slice::from_raw_parts(base, len)
-                            };
-                            let buf = InputBuffer::from_memory(bytes, None);
+                            // The loader's input may still hold its bytes
+                            // behind a read callback (a php stream).
+                            let bytes =
+                                crate::libxml2::abi::exports_parser::parser_input_contents(loaded);
+                            let buf = InputBuffer::from_memory(&bytes, None);
                             self.tokenizer.push_input(buf);
                             // free_parser_input (xmlFreeInputStream) frees the
                             // owned buffer; no separate buffer free here.

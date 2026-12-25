@@ -3877,10 +3877,26 @@ pub(crate) unsafe fn open_filename_routed(
     uri: *const c_char,
     ctxt: *mut _xmlParserCtxt,
 ) -> RoutedFileOpen {
+    open_filename_routed_id(uri, ptr::null(), ctxt)
+}
+
+/// [`open_filename_routed`] with the public identifier the entity loader
+/// gets: libxml2 2.9.14's `xmlSAXParseDTD` resolves the external subset
+/// with `resolveEntity(ExternalID, SystemID)`, so a PHP resolver sees the
+/// DTD's public ID.
+///
+/// # Safety
+///
+/// As [`open_filename_routed`]; `id` is NULL or a C string.
+pub(crate) unsafe fn open_filename_routed_id(
+    uri: *const c_char,
+    id: *const c_char,
+    ctxt: *mut _xmlParserCtxt,
+) -> RoutedFileOpen {
     // A custom external entity loader governs file/URL opens too.
     if external_entity_loader_active() {
         // SAFETY: uri is a valid C string; ctxt is NULL or valid.
-        let input = xmlLoadExternalEntity(uri, ptr::null(), ctxt);
+        let input = xmlLoadExternalEntity(uri, id, ctxt);
         if input.is_null() {
             return RoutedFileOpen::EntityLoaderFailed;
         }
@@ -3981,22 +3997,18 @@ pub(crate) unsafe fn open_filename_routed_input_only(uri: *const c_char) -> Rout
 ///
 /// - `input` must be a valid `_xmlParserInput` produced by a registered
 ///   loader / `xmlLoadExternalEntity`, not yet freed.
-unsafe fn input_bytes_owned(input: *mut _xmlParserInput) -> Option<Vec<u8>> {
+pub(crate) unsafe fn input_bytes_owned(input: *mut _xmlParserInput) -> Option<Vec<u8>> {
     unsafe {
-        let base = (*input).base;
-        let end = (*input).end;
-        let len = if base.is_null() {
-            0
-        } else {
-            end.offset_from(base).max(0) as usize
-        };
-        let bytes = if base.is_null() || len == 0 {
+        // `parser_input_contents` also drains an input whose bytes are still
+        // behind its buffer's read callback (php's loader returns a stream
+        // as xmlNewIOInputStream, with base/end NULL until it is read).
+        let bytes = parser_input_contents(input);
+        crate::libxml2::abi::exports_xml2::xmlFreeInputStream(input);
+        if bytes.is_empty() {
             None
         } else {
-            Some(core::slice::from_raw_parts(base, len).to_vec())
-        };
-        crate::libxml2::abi::exports_xml2::xmlFreeInputStream(input);
-        bytes
+            Some(bytes)
+        }
     }
 }
 

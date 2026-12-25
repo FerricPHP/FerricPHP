@@ -8540,7 +8540,15 @@ pub unsafe extern "C" fn xmlSetValidErrors(
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn xmlValidateDocument(ctxt: *mut _xmlValidCtxt, doc: *mut _xmlDoc) -> c_int {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::validation::validate_document(ctxt, doc))
+    crate::libxml2::c_heap(|| {
+        if doc.is_null() {
+            return 0;
+        }
+        if !crate::libxml2::xml::validation::load_external_subset(ctxt, doc) {
+            return 0;
+        }
+        crate::libxml2::xml::validation::validate_document(ctxt, doc)
+    })
 }
 
 /// Final validation pass (check ID/IDREF consistency).

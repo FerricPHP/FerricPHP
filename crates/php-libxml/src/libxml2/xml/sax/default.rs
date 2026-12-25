@@ -1791,23 +1791,14 @@ pub(crate) mod default_sax_handler {
                 return;
             }
 
-            // If no internal subset was created, create a DTD with the external info.
-            if (*(c.myDoc)).intSubset.is_null() {
-                let dtd = tree::new_dtd(c.myDoc, name, ext_id, sys_id);
-                if !dtd.is_null() {
-                    (*(c.myDoc)).extSubset = dtd;
-                }
-            } else {
-                // Update the external IDs on the existing DTD.
-                let dtd = (*(c.myDoc)).intSubset;
-                if !ext_id.is_null() {
-                    let ext_copy = tree::xml_strlen(ext_id);
-                    // Only set if non-empty.
-                    if ext_copy > 0 {
-                        (*(c.myDoc)).extSubset = dtd;
-                    }
-                }
-            }
+            // UPSTREAM-PARITY (SAX2.c xmlSAX2ExternalSubset, libxml2
+            // 2.9.14): the handler only loads the external subset (when
+            // validating or XML_PARSE_DTDLOAD is set), which the parser
+            // here does itself (`XmlParser::parse_external_subset`, through
+            // xmlNewDtd). It never makes the internal subset the external
+            // one: `doc->extSubset` stays NULL until the external subset is
+            // loaded, so xmlValidateDocument still loads it later.
+            let _ = (name, ext_id, sys_id);
         }
     }
 
