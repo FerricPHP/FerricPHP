@@ -1274,7 +1274,9 @@ impl Drop for Enumeration {
     }
 }
 
-/// `u_errorName` for any code (unknown codes yield `[BOGUS UErrorCode]`).
+/// `u_errorName` for any code (unknown codes yield `[BOGUS UErrorCode]`):
+/// the oracle [`crate::error::UErrorCode::name`]'s test compares with.
+#[cfg(test)]
 pub fn error_name(code: i32) -> String {
     // SAFETY: u_errorName accepts any int and returns a static string.
     let p = unsafe { u_errorName(UErrorCode(code)) };

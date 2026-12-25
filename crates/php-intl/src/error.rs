@@ -99,9 +99,26 @@ impl UErrorCode {
         self.0 <= 0
     }
 
-    /// `u_errorName(code)` — e.g. `"U_ILLEGAL_ARGUMENT_ERROR"`.
+    /// `u_errorName(code)` — e.g. `"U_ILLEGAL_ARGUMENT_ERROR"`, or
+    /// `"[BOGUS UErrorCode]"` for a code ICU does not name.
     pub fn name(self) -> String {
-        crate::ffi::error_name(self.0)
+        self.name_str().to_owned()
+    }
+
+    /// [`UErrorCode::name`] without the copy, from the names
+    /// `gen/gen_errnames.c` dumps.
+    pub fn name_str(self) -> &'static str {
+        let runs = error_names::RUNS;
+        let k = runs.partition_point(|r| r.0 <= self.0);
+        k.checked_sub(1)
+            .and_then(|k| {
+                let (first, names) = runs[k];
+                usize::try_from(self.0 - first)
+                    .ok()
+                    .and_then(|i| names.get(i))
+            })
+            .copied()
+            .unwrap_or("[BOGUS UErrorCode]")
     }
 
     /// Converts to `Err(self)` when this is a failure code.
@@ -486,16 +503,19 @@ impl IntlSettings {
     }
 }
 
+#[rustfmt::skip]
+#[path = "error_names.rs"]
+mod error_names;
+
 /// The deprecation php-src raises when `intl.error_level` is set to a
 /// non-zero value.
 pub const ERROR_LEVEL_DEPRECATION: &str = "Using a value different than 0 for intl.error_level is deprecated, as the intl.error_level INI setting is deprecated. Instead the intl.use_exceptions INI setting should be enabled to throw exceptions on errors or intl_get_error_code()/intl_get_error_message() should be used to manually deal with errors";
 
-/// `intl_error_name()` — accepts any integer.
+/// `intl_error_name()` — accepts any integer; master names one outside
+/// the `int` range as `INT32_MAX` (`[BOGUS UErrorCode]`), where 8.5 cut it
+/// to an `int`.
 pub fn intl_error_name(code: i64) -> String {
-    i32::try_from(code).map_or_else(
-        |_| "[BOGUS UErrorCode]".to_owned(),
-        |c| UErrorCode(c).name(),
-    )
+    UErrorCode(i32::try_from(code).unwrap_or(i32::MAX)).name()
 }
 
 /// `intl_is_failure()`.
@@ -548,4 +568,35 @@ pub fn parse_error_to_string(pe: &crate::ffi::UParseError) -> String {
         return "no parse error".to_owned();
     }
     ret
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every code's name is ICU's, and `intl_error_name()` names a code
+    /// outside the `int` range as master does (`INT32_MAX`), not as 8.5
+    /// does (cut to an `int`).
+    #[test]
+    fn error_names_are_icus() {
+        for c in (-1100..0x2_0010).chain([i32::MIN, i32::MAX, -129, 0x1_0501, 0x1_0502]) {
+            assert_eq!(UErrorCode(c).name(), crate::ffi::error_name(c), "{c}");
+        }
+        for (code, name) in [
+            (0, "U_ZERO_ERROR"),
+            (1, "U_ILLEGAL_ARGUMENT_ERROR"),
+            (-128, "U_USING_FALLBACK_WARNING"),
+            (-129, "[BOGUS UErrorCode]"),
+            (65536, "U_BAD_VARIABLE_DEFINITION"),
+            (4_294_967_297, "[BOGUS UErrorCode]"),
+            (-4_294_967_295, "[BOGUS UErrorCode]"),
+            (i64::MAX, "[BOGUS UErrorCode]"),
+            (i64::MIN, "[BOGUS UErrorCode]"),
+            (66817, "U_PLUGIN_DIDNT_SET_LEVEL"),
+            (66818, "[BOGUS UErrorCode]"),
+            (2_147_483_648, "[BOGUS UErrorCode]"),
+        ] {
+            assert_eq!(intl_error_name(code), name, "{code}");
+        }
+    }
 }
