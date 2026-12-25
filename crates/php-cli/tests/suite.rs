@@ -153,6 +153,7 @@ mod php_cli_tests {
     mod svg_probe_libxml_errors;
     mod temporary_release;
     mod temporary_releases;
+    mod trace_strings;
     mod trace_text;
     mod typed_param_plain_calls;
     mod uconverter_callbacks;
