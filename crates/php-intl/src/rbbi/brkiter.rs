@@ -17,8 +17,11 @@
 
 use std::borrow::Cow;
 
+use std::sync::Arc;
+
 use super::cache::RuleBased;
 pub use super::cache::DONE;
+use super::filtered::{self, Exceptions};
 use super::{Rules, Text};
 use crate::icu4x::locale_fallback;
 
@@ -79,9 +82,16 @@ fn entries(bundle: &str) -> Option<&'static [(&'static str, &'static str)]> {
 }
 
 /// A locale ID split as ICU's `Locale` holds it: the base name and the
-/// keywords (lower-cased keys).
+/// keywords (lower-cased keys).  After one separator just before the
+/// `@` ("en_@ss=standard"), ICU reads the keywords as a variant, so
+/// there are none.
 fn split_keywords(id: &str) -> (String, Vec<(String, String)>) {
-    let (base, kw) = id.split_once('@').unwrap_or((id, ""));
+    let (base, mut kw) = id.split_once('@').unwrap_or((id, ""));
+    let sep = |c: char| c == '_' || c == '-';
+    let mut tail = base.chars().rev();
+    if tail.next().is_some_and(sep) && !tail.next().is_some_and(sep) {
+        kw = "";
+    }
     let mut base = base.replace('-', "_");
     // Case of each subtag, as uloc_getName() leaves it.
     let mut out = Vec::new();
@@ -113,9 +123,16 @@ fn split_keywords(id: &str) -> (String, Vec<(String, String)>) {
 /// What `BreakIterator::makeInstance()` resolves a kind and locale to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
-    /// The rule file, or `None` for a filtered sentence instance
-    /// (`@ss=standard`: ICU's `FilteredBreakIteratorBuilder`, not ported).
-    file: Option<&'static str>,
+    /// The rule file.
+    file: &'static str,
+    /// `@ss=standard` on a sentence instance, when
+    /// `FilteredBreakIteratorBuilder::createInstance()` succeeds: the
+    /// iterator is ICU's filtered one ([`Exceptions`]).
+    filtered: bool,
+    /// The bundle whose `exceptions/SentenceBreak` it suppresses breaks
+    /// after (`None`: the builder ICU leaves empty for a locale that
+    /// falls back to root).
+    exceptions: Option<&'static str>,
     /// `fIsPhraseBreaking`: the type is a `_phrase` one.
     phrase: bool,
     valid: String,
@@ -123,10 +140,11 @@ pub struct Resolved {
 }
 
 impl Resolved {
-    /// Whether the instance runs here (`false`: `@ss=standard`).
+    /// Whether the instance is ICU's `SimpleFilteredSentenceBreakIterator`
+    /// (PHP's plain `IntlBreakIterator` class), not a rule-based one.
     #[must_use]
-    pub fn supported(&self) -> bool {
-        self.file.is_some()
+    pub fn is_filtered(&self) -> bool {
+        self.filtered
     }
 }
 
@@ -188,21 +206,43 @@ pub fn resolve(kind: i32, locale: &str) -> Option<Resolved> {
             .find(|(t, _)| *t == ty)
             .map(|(_, f)| (b.clone(), *f))
     })?;
-    let filtered = kind == 3 && keywords.iter().any(|(k, v)| k == "ss" && v == "standard");
+    // makeInstance(): FilteredBreakIteratorBuilder::createInstance()
+    // opens the brkitr bundle of the base name.  When that falls back to
+    // root (U_USING_DEFAULT_WARNING), the builder stays empty; otherwise
+    // it needs exceptions/SentenceBreak in the bundle chain, and fails
+    // (no filtering) without one, as it does for root itself.
+    let ss_standard = kind == 3 && keywords.iter().any(|(k, v)| k == "ss" && v == "standard");
+    let requested_root = matches!(base.as_str(), "" | "root" | "und");
+    let (filtered, exceptions) = match &valid {
+        _ if !ss_standard || requested_root => (false, None),
+        None => (true, None),
+        Some(_) => match chain
+            .iter()
+            .find_map(|b| filtered::BUNDLES.iter().copied().find(|e| *e == b.as_str()))
+        {
+            Some(e) => (true, Some(e)),
+            None => (false, None),
+        },
+    };
     let root_empty = |s: String| if s == "root" { String::new() } else { s };
     Some(Resolved {
-        file: (!filtered).then_some(file),
+        file,
+        filtered,
+        exceptions,
         phrase: ty.contains("phrase"),
         valid: root_empty(valid.unwrap_or_default()),
         actual: root_empty(actual),
     })
 }
 
-/// A break iterator over UTF-8 text: ICU's `RuleBasedBreakIterator`
-/// with the locales `makeInstance()` gave it.
+/// A break iterator over UTF-8 text: ICU's `RuleBasedBreakIterator`,
+/// or for `@ss=standard` its `SimpleFilteredSentenceBreakIterator` over
+/// one, with the locales `makeInstance()` gave it.
 #[derive(Debug)]
 pub struct BreakIterator {
     rb: RuleBased,
+    /// The filtered iterator's exceptions, shared by its clones.
+    filter: Option<Arc<Exceptions>>,
     valid: String,
     actual: String,
 }
@@ -212,6 +252,7 @@ impl Clone for BreakIterator {
     fn clone(&self) -> Self {
         Self {
             rb: self.rb.clone_icu(),
+            filter: self.filter.clone(),
             valid: self.valid.clone(),
             actual: self.actual.clone(),
         }
@@ -219,15 +260,22 @@ impl Clone for BreakIterator {
 }
 
 impl BreakIterator {
-    /// Open a resolved instance (`None` for `@ss=standard`).
+    /// Open a resolved instance.
     #[must_use]
     pub fn open(r: &Resolved) -> Option<Self> {
-        let rules = Rules::builtin(r.file?)?;
+        let rules = Rules::builtin(r.file)?;
         Some(Self {
             rb: RuleBased::new(rules, r.phrase),
+            filter: r.filtered.then(|| Exceptions::for_bundle(r.exceptions)),
             valid: r.valid.clone(),
             actual: r.actual.clone(),
         })
+    }
+
+    /// Whether this is ICU's `SimpleFilteredSentenceBreakIterator`.
+    #[must_use]
+    pub fn is_filtered(&self) -> bool {
+        self.filter.is_some()
     }
 
     /// `new RuleBasedBreakIterator(compiledRules, length, status)`.
@@ -238,6 +286,7 @@ impl BreakIterator {
         let rules = Rules::from_binary(Cow::Owned(rules.to_vec()))?;
         Ok(Self {
             rb: RuleBased::new(rules, false),
+            filter: None,
             valid: String::new(),
             actual: String::new(),
         })
@@ -266,17 +315,26 @@ impl BreakIterator {
 
     /// `next()`: `DONE` at the end.
     pub fn next_boundary(&mut self) -> i32 {
-        self.rb.next_boundary()
+        match &self.filter {
+            Some(f) => f.next(&mut self.rb),
+            None => self.rb.next_boundary(),
+        }
     }
 
     /// `next(n)`.
     pub fn next_n(&mut self, n: i32) -> i32 {
-        self.rb.next_n(n)
+        match &self.filter {
+            Some(f) => f.next_n(&mut self.rb, n),
+            None => self.rb.next_n(n),
+        }
     }
 
     /// `previous()`: `DONE` at the start.
     pub fn previous(&mut self) -> i32 {
-        self.rb.previous()
+        match &self.filter {
+            Some(f) => f.previous(&mut self.rb),
+            None => self.rb.previous(),
+        }
     }
 
     /// `current()`.
@@ -287,17 +345,26 @@ impl BreakIterator {
 
     /// `following(offset)`.
     pub fn following(&mut self, offset: i32) -> i32 {
-        self.rb.following(offset)
+        match &self.filter {
+            Some(f) => f.following(&mut self.rb, offset),
+            None => self.rb.following(offset),
+        }
     }
 
     /// `preceding(offset)`.
     pub fn preceding(&mut self, offset: i32) -> i32 {
-        self.rb.preceding(offset)
+        match &self.filter {
+            Some(f) => f.preceding(&mut self.rb, offset),
+            None => self.rb.preceding(offset),
+        }
     }
 
     /// `isBoundary(offset)`.
     pub fn is_boundary(&mut self, offset: i32) -> bool {
-        self.rb.is_boundary(offset)
+        match &self.filter {
+            Some(f) => f.is_boundary(&mut self.rb, offset),
+            None => self.rb.is_boundary(offset),
+        }
     }
 
     /// `getRuleStatus()`.
@@ -369,7 +436,38 @@ mod tests {
         assert_eq!(loc(3, "pt"), " / pt");
         assert_eq!(loc(0, "zh_TW"), " / zh_Hant");
         assert_eq!(loc(4, "en"), " / en");
-        assert!(!resolve(3, "en_US@ss=standard").unwrap().supported());
+        // @ss=standard: filtered when the builder succeeds
+        // (/usr/bin/php8.5: the class is IntlBreakIterator).
+        let filtered = |l: &str| {
+            let r = resolve(3, l).unwrap();
+            (r.is_filtered(), r.exceptions)
+        };
+        assert_eq!(filtered("en_US@ss=standard"), (true, Some("en")));
+        assert_eq!(filtered("en_US_POSIX@ss=standard"), (true, Some("en")));
+        assert_eq!(filtered("de_CH@SS=standard"), (true, Some("de")));
+        assert_eq!(filtered("pt_BR@ss=standard"), (true, Some("pt")));
+        assert_eq!(filtered("xx@ss=standard"), (true, None));
+        assert_eq!(filtered("und_US@ss=standard"), (true, None));
+        assert_eq!(filtered("en__@ss=standard"), (true, Some("en")));
+        for l in [
+            "en@ss=STANDARD",
+            "el@ss=standard",
+            "fi@ss=standard",
+            "zh_Hant_TW@ss=standard",
+            "root@ss=standard",
+            "@ss=standard",
+            "und@ss=standard",
+            "en_@ss=standard",
+            "en-@ss=standard",
+            "en_US_@ss=standard",
+        ] {
+            assert_eq!(filtered(l), (false, None), "{l}");
+        }
+        assert!(!resolve(1, "en@ss=standard").unwrap().is_filtered());
+        // One separator before '@' drops lw too.
+        assert!(resolve(2, "ja@lw=phrase").unwrap().phrase);
+        assert!(!resolve(2, "ja_@lw=phrase").unwrap().phrase);
+        assert!(resolve(2, "ja__@lw=phrase").unwrap().phrase);
     }
 
     /// Boundaries, statuses and navigation as `/usr/bin/php8.5` gives them.

@@ -18,6 +18,7 @@ fn object(vm: &mut Vm, bi: IntlBreakIterator) -> VmResult<Value> {
     let class = match bi.class() {
         Class::RuleBased => "IntlRuleBasedBreakIterator",
         Class::CodePoint => "IntlCodePointBreakIterator",
+        Class::Filtered => "IntlBreakIterator",
     };
     let o = core::instantiate(vm, class)?;
     core::set_data(&o, bi);
@@ -379,6 +380,7 @@ pub(crate) fn debug_info(_vm: &mut Vm, o: &Obj, p: PropertyPurpose) -> VmResult<
             let ty = match class {
                 Class::RuleBased => "N6icu_7422RuleBasedBreakIteratorE",
                 Class::CodePoint => "N3PHP22CodePointBreakIteratorE",
+                Class::Filtered => "N6icu_7435SimpleFilteredSentenceBreakIteratorE",
             };
             h.insert("type", s(ty));
         }
@@ -397,7 +399,8 @@ pub(crate) fn clone(vm: &mut Vm, old: &Obj, new: &Obj) -> VmResult<()> {
     Ok(())
 }
 
-/// `compare`: equal when both wrap equal ICU iterators (same text).
+/// `compare`: equal when both wrap equal ICU iterators (same text); a
+/// filtered iterator equals only itself.
 pub(crate) fn compare(_vm: &mut Vm, x: &Value, y: &Value) -> VmResult<Option<i32>> {
     let (php_runtime::Kind::Object(a), php_runtime::Kind::Object(b)) = (x.kind(), y.kind()) else {
         return Ok(None);
@@ -410,7 +413,7 @@ pub(crate) fn compare(_vm: &mut Vm, x: &Value, y: &Value) -> VmResult<Option<i32
     let tb =
         core::with::<IntlBreakIterator, _>(b, |bi| (bi.class(), bi.text().map(<[u8]>::to_vec)));
     match (ta, tb) {
-        (Some(x), Some(y)) if x == y => Ok(Some(0)),
+        (Some(x), Some(y)) if x.0 != Class::Filtered && x == y => Ok(Some(0)),
         (Some(_), Some(_)) => Ok(Some(1)),
         _ => Ok(None),
     }

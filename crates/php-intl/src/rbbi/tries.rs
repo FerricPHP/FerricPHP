@@ -25,6 +25,16 @@ impl TrieResult {
         self as i32 >= Self::FinalValue as i32
     }
 
+    /// `USTRINGTRIE_HAS_NEXT`.
+    pub fn has_next(self) -> bool {
+        self as i32 & 1 != 0
+    }
+
+    /// `USTRINGTRIE_MATCHES`.
+    pub fn matches(self) -> bool {
+        self != Self::NoMatch
+    }
+
     fn value_result(is_final: bool) -> Self {
         if is_final {
             Self::FinalValue

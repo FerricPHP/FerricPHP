@@ -235,6 +235,11 @@ impl RuleBased {
         &self.rules
     }
 
+    /// The text (`getUText()`).
+    pub(super) fn text(&self) -> &Text {
+        &self.text
+    }
+
     /// `clone()` (`operator=`): the text, position, status and done flag,
     /// with fresh caches that start at the position, and no break engines.
     #[must_use]

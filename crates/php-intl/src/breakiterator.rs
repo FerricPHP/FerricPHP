@@ -41,6 +41,10 @@ pub enum Class {
     RuleBased,
     /// `IntlCodePointBreakIterator`
     CodePoint,
+    /// `IntlBreakIterator`: ICU's `SimpleFilteredSentenceBreakIterator`
+    /// (`@ss=standard` sentence instances), whose `operator==` is
+    /// identity.
+    Filtered,
 }
 
 /// php-src's `CodePointBreakIterator`, driven by a UTF-8 `UText`.
@@ -175,6 +179,7 @@ impl IntlBreakIterator {
     /// The PHP class of this object.
     pub fn class(&self) -> Class {
         match self.inner {
+            Inner::Seg(ref b) if b.bi.is_filtered() => Class::Filtered,
             Inner::Icu(_) | Inner::Seg(_) => Class::RuleBased,
             Inner::CodePoint(_) => Class::CodePoint,
         }

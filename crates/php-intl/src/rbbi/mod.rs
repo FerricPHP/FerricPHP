@@ -30,6 +30,7 @@ use std::borrow::Cow;
 pub mod brkiter;
 pub mod cache;
 mod dictbe;
+mod filtered;
 mod tries;
 
 use cache::SENTINEL;
