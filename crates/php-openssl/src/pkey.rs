@@ -326,6 +326,7 @@ impl OpenSsl {
                     group: group.clone(),
                     pub_key: Some(q),
                     priv_key: Some(d),
+                    conv_form: 4,
                 });
             } else if let (Some(x), Some(y)) = (bn(data, "x"), bn(data, "y")) {
                 let pt = Point { x, y };
@@ -337,6 +338,7 @@ impl OpenSsl {
                     group: group.clone(),
                     pub_key: Some(pt),
                     priv_key: None,
+                    conv_form: 4,
                 });
             }
         }

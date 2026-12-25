@@ -2,7 +2,7 @@
 // v3_bcons.c, v3_bitst.c, v3_extku.c, v3_skid.c, v3_akid.c, v3_crld.c,
 // v3_info.c, v3_ia5.c, v3_int.c, v3_cpols.c, v3_pcons.c, v3_pmaps.c,
 // v3_tlsf.c, v3_pku.c, v3_ncons.c, v3_enum.c, v3_sxnet.c, v3_pci.c,
-// v3_pcia.c, v3_utf8.c, v3_ist.c, v3_addr.c, v3_asid.c,
+// v3_pcia.c, v3_utf8.c, v3_ist.c, v3_addr.c, v3_asid.c, v3_admis.c,
 // crypto/ocsp/v3_ocsp.c, ocsp_asn.c,
 // crypto/ct/ct_x509v3.c, ct_oct.c, ct_sct.c, ct_prn.c,
 // crypto/bio/bio_dump.c and crypto/asn1/a_print.c, f_string.c.
@@ -60,6 +60,7 @@ const NID_SUBJECT_SIGN_TOOL: i32 = 1007;
 const NID_ISSUER_SIGN_TOOL: i32 = 1008;
 const NID_SBGP_IP_ADDR_BLOCK: i32 = 290;
 const NID_SBGP_AUTONOMOUS_SYS_NUM: i32 = 291;
+const NID_X509_EXT_ADMISSION: i32 = 1093;
 const NID_SHA256_WITH_RSA: i32 = 668;
 const NID_ECDSA_WITH_SHA256: i32 = 794;
 const NID_SMTP_UTF8_MAILBOX: i32 = 1208;
@@ -1084,6 +1085,251 @@ fn issuer_sign_tool(der: &[u8], indent: usize) -> Option<Vec<u8>> {
     s.is_empty().then_some(out)
 }
 
+/// A `DIRECTORYSTRING` (`TeletexString`, `PrintableString`,
+/// `UniversalString`, `UTF8String` or `BMPString`): its contents.
+fn directory_string<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
+    let t = r.any().ok()?;
+    let ok = match t.tag {
+        0x14 | 0x13 | 0x0c => true,
+        0x1e => t.value.len() % 2 == 0,
+        0x1c => t.value.len() % 4 == 0,
+        _ => false,
+    };
+    ok.then_some(t.value)
+}
+
+/// A `NAMING_AUTHORITY`: id, URL and text, each optional.
+type NamingAuthority = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
+
+fn naming_authority(r: &mut Reader<'_>) -> Option<NamingAuthority> {
+    let mut s = r.sequence().ok()?;
+    let id = if s.peek_tag() == Some(tag::OID) {
+        Some(object(&mut s)?.to_vec())
+    } else {
+        None
+    };
+    let url = if s.peek_tag() == Some(0x16) {
+        Some(s.any().ok()?.value.to_vec())
+    } else {
+        None
+    };
+    let text = if s.is_empty() {
+        None
+    } else {
+        Some(directory_string(&mut s)?.to_vec())
+    };
+    s.is_empty().then_some((id, url, text))
+}
+
+/// A `PROFESSION_INFO`.
+#[derive(Debug, Clone, Default)]
+struct ProfessionInfo {
+    naming: Option<NamingAuthority>,
+    items: Vec<Vec<u8>>,
+    oids: Option<Vec<Vec<u8>>>,
+    registration: Option<Vec<u8>>,
+}
+
+/// An `ADMISSIONS` entry: its authority, naming authority and
+/// profession infos.
+type Admissions = (
+    Option<GenName>,
+    Option<NamingAuthority>,
+    Vec<ProfessionInfo>,
+);
+
+/// The contents of an optional `[n]` EXPLICIT tag.
+fn explicit_reader<'a>(r: &mut Reader<'a>, n: u8) -> Result<Option<Reader<'a>>, ()> {
+    if r.peek_tag() != Some(0xa0 | n) {
+        return Ok(None);
+    }
+    Ok(Some(Reader::new(r.any().map_err(|_| ())?.value)))
+}
+
+fn profession_info(r: &mut Reader<'_>) -> Option<ProfessionInfo> {
+    let mut s = r.sequence().ok()?;
+    let mut p = ProfessionInfo::default();
+    if let Some(mut e) = explicit_reader(&mut s, 0).ok()? {
+        p.naming = Some(naming_authority(&mut e)?);
+        if !e.is_empty() {
+            return None;
+        }
+    }
+    let mut items = s.sequence().ok()?;
+    while !items.is_empty() {
+        p.items.push(directory_string(&mut items)?.to_vec());
+    }
+    if s.peek_tag() == Some(tag::SEQUENCE) {
+        let mut oids = s.sequence().ok()?;
+        let mut v = Vec::new();
+        while !oids.is_empty() {
+            v.push(object(&mut oids)?.to_vec());
+        }
+        p.oids = Some(v);
+    }
+    if s.peek_tag() == Some(0x13) {
+        p.registration = Some(s.any().ok()?.value.to_vec());
+    }
+    if s.peek_tag() == Some(tag::OCTET_STRING) {
+        s.any().ok()?;
+    }
+    s.is_empty().then_some(p)
+}
+
+/// `ADMISSION_SYNTAX`: its authority and its admissions.
+fn admission_syntax(der: &[u8]) -> Option<(Option<GenName>, Vec<Admissions>)> {
+    let mut s = Reader::new(der).sequence().ok()?;
+    let authority = if s.peek_tag() == Some(tag::SEQUENCE) {
+        None
+    } else {
+        Some(general_name(&s.any().ok()?)?)
+    };
+    let mut contents = s.sequence().ok()?;
+    let mut list = Vec::new();
+    while !contents.is_empty() {
+        let mut a = contents.sequence().ok()?;
+        let auth = match explicit_reader(&mut a, 0).ok()? {
+            Some(mut e) => {
+                let g = general_name(&e.any().ok()?)?;
+                if !e.is_empty() {
+                    return None;
+                }
+                Some(g)
+            }
+            None => None,
+        };
+        let naming = match explicit_reader(&mut a, 1).ok()? {
+            Some(mut e) => {
+                let n = naming_authority(&mut e)?;
+                if !e.is_empty() {
+                    return None;
+                }
+                Some(n)
+            }
+            None => None,
+        };
+        let mut infos = a.sequence().ok()?;
+        let mut v = Vec::new();
+        while !infos.is_empty() {
+            v.push(profession_info(&mut infos)?);
+        }
+        if !a.is_empty() {
+            return None;
+        }
+        list.push((auth, naming, v));
+    }
+    s.is_empty().then_some((authority, list))
+}
+
+/// `"%s%s%s%s"` of `OBJ_nid2ln(OBJ_obj2nid(obj))` and the dotted form
+/// `OBJ_obj2txt(objbuf, 128, obj, 1)` writes: "name (1.2.3)".
+fn ln_and_oid(oid: &[u8]) -> String {
+    let dotted = super::obj2txt(oid, true, 128);
+    match super::nid2ln(obj2nid(oid)) {
+        Some(ln) => format!("{ln} ({dotted})"),
+        None => dotted,
+    }
+}
+
+/// `i2r_NAMING_AUTHORITY`: `None` (a failure) when it has no field.
+fn print_naming_authority(out: &mut Vec<u8>, n: &NamingAuthority, ind: usize) -> Option<()> {
+    let (id, url, text) = n;
+    if id.is_none() && url.is_none() && text.is_none() {
+        return None;
+    }
+    pad(out, ind);
+    out.extend_from_slice(b"namingAuthority: ");
+    if let Some(id) = id {
+        pad(out, ind);
+        out.extend_from_slice(b"  admissionAuthorityId: ");
+        out.extend_from_slice(ln_and_oid(id).as_bytes());
+        out.push(b'\n');
+    }
+    if let Some(t) = text {
+        pad(out, ind);
+        out.extend_from_slice(b"  namingAuthorityText: ");
+        asn1_string_print(out, t);
+        out.push(b'\n');
+    }
+    if let Some(u) = url {
+        pad(out, ind);
+        out.extend_from_slice(b"  namingAuthorityUrl: ");
+        asn1_string_print(out, u);
+        out.push(b'\n');
+    }
+    Some(())
+}
+
+/// `i2r_ADMISSION_SYNTAX`: a failure, raising nothing, at a naming
+/// authority with no field.
+fn print_admission(a: &(Option<GenName>, Vec<Admissions>), ind: usize) -> Printed {
+    let mut out = Vec::new();
+    let (authority, list) = a;
+    if let Some(g) = authority {
+        pad(&mut out, ind);
+        out.extend_from_slice(b"admissionAuthority:\n");
+        pad(&mut out, ind);
+        out.extend_from_slice(b"  ");
+        if gen_print(&mut out, g).is_none() {
+            return Printed::Unprintable;
+        }
+        out.push(b'\n');
+    }
+    for (i, (auth, naming, infos)) in list.iter().enumerate() {
+        pad(&mut out, ind);
+        out.extend_from_slice(format!("Entry {}:\n", i + 1).as_bytes());
+        if let Some(g) = auth {
+            pad(&mut out, ind);
+            out.extend_from_slice(b"  admissionAuthority:\n");
+            pad(&mut out, ind);
+            out.extend_from_slice(b"    ");
+            if gen_print(&mut out, g).is_none() {
+                return Printed::Unprintable;
+            }
+            out.push(b'\n');
+        }
+        if let Some(n) = naming {
+            if print_naming_authority(&mut out, n, ind).is_none() {
+                return Printed::Failed(out);
+            }
+        }
+        for (j, p) in infos.iter().enumerate() {
+            pad(&mut out, ind);
+            out.extend_from_slice(format!("  Profession Info Entry {}:\n", j + 1).as_bytes());
+            if let Some(r) = &p.registration {
+                pad(&mut out, ind);
+                out.extend_from_slice(b"    registrationNumber: ");
+                asn1_string_print(&mut out, r);
+                out.push(b'\n');
+            }
+            if let Some(n) = &p.naming {
+                if print_naming_authority(&mut out, n, ind + 2).is_none() {
+                    return Printed::Failed(out);
+                }
+            }
+            pad(&mut out, ind);
+            out.extend_from_slice(b"    Info Entries:\n");
+            for item in &p.items {
+                pad(&mut out, ind);
+                out.extend_from_slice(b"      ");
+                asn1_string_print(&mut out, item);
+                out.push(b'\n');
+            }
+            if let Some(oids) = &p.oids {
+                pad(&mut out, ind);
+                out.extend_from_slice(b"    Profession OIDs:\n");
+                for o in oids {
+                    pad(&mut out, ind);
+                    out.extend_from_slice(b"      ");
+                    out.extend_from_slice(ln_and_oid(o).as_bytes());
+                    out.push(b'\n');
+                }
+            }
+        }
+    }
+    Printed::Text(out)
+}
+
 /// An `ASIdentifierChoice`: `inherit`, or ids and (min, max) ranges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AsChoice {
@@ -1735,6 +1981,9 @@ pub fn print_at(nid: i32, der: &[u8], indent: usize) -> Printed {
         NID_ISSUER_SIGN_TOOL => text(issuer_sign_tool(der, indent)),
         NID_SBGP_IP_ADDR_BLOCK => {
             ip_addr_blocks(der).map_or(Printed::Unprintable, |b| print_ip_addr_blocks(&b, indent))
+        }
+        NID_X509_EXT_ADMISSION => {
+            admission_syntax(der).map_or(Printed::Unprintable, |a| print_admission(&a, indent))
         }
         NID_SBGP_AUTONOMOUS_SYS_NUM => text(as_identifiers(der).map(|a| {
             let mut out = Vec::new();

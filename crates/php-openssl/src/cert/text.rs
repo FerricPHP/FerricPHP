@@ -744,6 +744,35 @@ fn nist_name(nid: i32) -> Option<&'static str> {
     })
 }
 
+/// `ec_param_explicit_to_text` of a prime-field group, the generator in
+/// the group's form.
+fn ec_explicit_text(t: &mut String, g: &crate::pk::ec::Group) -> Option<()> {
+    let gen = crate::pk::ec::Point {
+        x: g.gx.clone(),
+        y: g.gy.clone(),
+    };
+    let label = match g.form {
+        2 => "Generator (compressed):",
+        4 => "Generator (uncompressed):",
+        6 => "Generator (hybrid):",
+        _ => return None,
+    };
+    // EC_GROUP_get0_cofactor: ec_guess_cofactor's when the parameters
+    // leave it out.
+    let cofactor = g.cofactor.as_ref()?;
+    t.push_str("Field Type: prime-field\n");
+    labeled_bignum(t, "Prime:", &g.p);
+    labeled_bignum(t, "A:   ", &g.a);
+    labeled_bignum(t, "B:   ", &g.b);
+    labeled_buf(t, label, &g.encode_point_form(&gen, g.form));
+    labeled_bignum(t, "Order: ", &g.order);
+    labeled_bignum(t, "Cofactor: ", cofactor);
+    if let Some(seed) = &g.seed {
+        labeled_buf(t, "Seed:", seed);
+    }
+    Some(())
+}
+
 /// The public key's text as `EVP_PKEY_print_public(bp, pkey, 16, NULL)`
 /// writes it through the providers' text encoders (`rsa_to_text`,
 /// `dsa_to_text`, `ec_to_text`, `ecx_to_text` with the public key and all
@@ -805,6 +834,14 @@ fn key_text(pkey: &Pkey, point: &[u8]) -> Option<String> {
             if let Some(n) = nist_name(key.group.nid) {
                 let _ = writeln!(t, "NIST CURVE: {n}");
             }
+        }
+        Key::Ec {
+            key,
+            explicit: true,
+        } if key.pub_key.is_some() => {
+            let _ = writeln!(t, "Public-Key: ({} bit)", bn::bits(&key.group.order));
+            labeled_buf(&mut t, "pub:", point);
+            ec_explicit_text(&mut t, &key.group)?;
         }
         Key::Ecx(k) => {
             let label = match k.kind {

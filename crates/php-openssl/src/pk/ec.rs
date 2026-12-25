@@ -56,6 +56,9 @@ pub struct Group {
     pub order: Bn,
     pub cofactor: Option<Bn>,
     pub seed: Option<Vec<u8>>,
+    /// `EC_GROUP_get_point_conversion_form`: 2, 4 or 6, the form the
+    /// generator is encoded in.
+    pub form: u8,
     fp: BoxedMontyParams,
 }
 
@@ -140,6 +143,7 @@ impl Group {
             order,
             cofactor,
             seed,
+            form: 4,
             fp,
         })
     }
@@ -221,10 +225,28 @@ impl Group {
             cofactor,
             seed,
         )?;
+        // ossl_ec_group_new_from_ecparameters: the form of the base.
+        g.form = base.first().map_or(4, |b| b & !1);
         let gp = g.decode_point(base)?;
         g.gx = gp.x;
         g.gy = gp.y;
         Some(g)
+    }
+
+    /// `EC_POINT_point2oct` in `form` (2 compressed, 6 hybrid, else
+    /// uncompressed).
+    pub fn encode_point_form(&self, pt: &Point, form: u8) -> Vec<u8> {
+        match form {
+            2 => self.encode_point(pt, true),
+            6 => {
+                let mut v = self.encode_point(pt, false);
+                if let Some(b) = v.first_mut() {
+                    *b = 6 | u8::from(bn::is_odd(&pt.y));
+                }
+                v
+            }
+            _ => self.encode_point(pt, false),
+        }
     }
 
     /// `EC_GROUP_get_degree`.
@@ -603,7 +625,8 @@ impl Group {
                 x: self.gx.clone(),
                 y: self.gy.clone(),
             };
-            w.octets(&self.encode_point(&g, false)).uint(&self.order);
+            w.octets(&self.encode_point_form(&g, self.form))
+                .uint(&self.order);
             if let Some(c) = &self.cofactor {
                 w.uint(c);
             }
@@ -617,6 +640,9 @@ pub struct EcKey {
     pub group: Rc<Group>,
     pub pub_key: Option<Point>,
     pub priv_key: Option<Bn>,
+    /// `EC_KEY_get_conv_form`: the form the public key is encoded in
+    /// (4, or that of the encoding it was read from).
+    pub conv_form: u8,
 }
 
 impl EcKey {
@@ -628,6 +654,7 @@ impl EcKey {
             group,
             pub_key: Some(q),
             priv_key: Some(d),
+            conv_form: 4,
         })
     }
 

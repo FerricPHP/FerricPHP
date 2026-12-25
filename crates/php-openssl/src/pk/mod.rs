@@ -312,11 +312,23 @@ fn ec_group(t: &asn1::Tlv<'_>) -> Result<(Rc<Group>, bool), Fail> {
             Group::by_nid(nid).map(|g| (g, false)).ok_or(Fail::Content)
         }
         tag::SEQUENCE => {
-            let mut g = Group::from_explicit(t.raw).ok_or(Fail::Content)?;
-            // EC_GROUP_new_from_ecparameters: a built-in curve is named,
-            // but keeps its explicit encoding.
-            g.nid = g.check_named_curve();
-            Ok((Rc::new(g), true))
+            let g = Group::from_explicit(t.raw).ok_or(Fail::Content)?;
+            // ossl_ec_group_new_from_ecparameters: parameters that match a
+            // built-in curve, seed and cofactor left out of the match, give
+            // that curve's group (its seed only if they carry one), which
+            // keeps its explicit encoding.
+            let mut dup = g.clone();
+            dup.seed = None;
+            dup.cofactor = None;
+            let nid = dup.check_named_curve();
+            if nid == 0 {
+                return Ok((Rc::new(g), true));
+            }
+            let mut named = Group::by_nid(nid).ok_or(Fail::Content)?.as_ref().clone();
+            if g.seed.is_none() {
+                named.seed = None;
+            }
+            Ok((Rc::new(named), true))
         }
         _ => Err(Fail::Der(DerError::WrongTag, 0)),
     }
@@ -354,11 +366,14 @@ fn ec_private(der: &[u8], outer: Option<(Rc<Group>, bool)>) -> Result<Key, Fail>
             Some(b) => Some(group.decode_point(b).ok_or(Fail::Content)?),
             None => Some(group.mul_generator(&priv_key).ok_or(Fail::Content)?),
         };
+        // EC_KEY_oct2key keeps the form of the public key it reads.
+        let conv_form = pub_bits.and_then(<[u8]>::first).map_or(4, |b| b & !1);
         Ok(Key::Ec {
             key: EcKey {
                 group,
                 pub_key,
                 priv_key: Some(priv_key),
+                conv_form,
             },
             explicit,
         })
@@ -595,6 +610,8 @@ fn spki_public(der: &[u8]) -> Result<Key, Fail> {
                     group,
                     pub_key: Some(pt),
                     priv_key: None,
+                    // o2i_ECPublicKey keeps the encoding's form.
+                    conv_form: bits.first().map_or(4, |b| b & !1),
                 },
                 explicit,
             })
@@ -970,7 +987,7 @@ impl Pkey {
             }
             Key::Ec { key, explicit } => {
                 let pt = key.pub_key.as_ref()?;
-                let enc = key.group.encode_point(pt, false);
+                let enc = key.group.encode_point_form(pt, key.conv_form);
                 w.seq(|s| {
                     s.seq(|a| {
                         a.oid(oid::EC);
@@ -1045,7 +1062,7 @@ impl Pkey {
                 let pub_enc = key
                     .pub_key
                     .as_ref()
-                    .map(|p| key.group.encode_point(p, false));
+                    .map(|p| key.group.encode_point_form(p, key.conv_form));
                 let mut inner = Writer::new();
                 inner.seq(|s| {
                     s.small_uint(1).octets(&dbytes);
@@ -1168,6 +1185,69 @@ mod tests {
         assert!(Pkey::read_private(b"junk", Some(b"")).is_none());
         assert_eq!(err::get_error(), 0x1E08_010C);
         assert_eq!(err::get_error(), 0);
+    }
+
+    // EC keys with explicit P-256 parameters (`ecforms.pem`; compressed,
+    // hybrid, PKCS#8) re-exported as /usr/bin/php8.5's
+    // openssl_pkey_export and openssl_pkey_get_details()["key"] write them
+    // (`ecforms.txt`): the public key keeps the form it was read in.
+    #[test]
+    fn ec_keys_keep_their_point_form() {
+        let keys = include_str!("testdata/ecforms.pem");
+        let want = include_str!("testdata/ecforms.txt");
+        let sections = |t: &'static str| {
+            t.split("=== ")
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| s.split_once('\n'))
+                .collect::<Vec<_>>()
+        };
+        let want = sections(want);
+        let keys = sections(keys);
+        assert_eq!(keys.len(), 5);
+        for ((name, key), (wname, text)) in keys.iter().zip(&want) {
+            assert_eq!(name, wname);
+            let k = Pkey::read_private(key.as_bytes(), Some(b"")).unwrap();
+            let mut got = k.private_pem(None).unwrap();
+            got.extend(k.public_pem().unwrap());
+            assert_eq!(String::from_utf8(got).unwrap(), *text, "{name}");
+        }
+    }
+
+    // ossl_ec_group_new_from_ecparameters: explicit parameters equal to a
+    // built-in curve but for the seed decode to that curve, with its seed;
+    // others keep the form their generator is encoded in.
+    #[test]
+    fn explicit_parameters_of_a_built_in_curve() {
+        let mut der = Writer::new();
+        let mut g = Group::by_nid(415).unwrap().as_ref().clone();
+        g.nid = 0;
+        g.seed = Some(vec![0xaa; 20]);
+        g.encode_params(&mut der);
+        let der = der.finish();
+        let (named, explicit) = ec_group(&Reader::new(&der).any().unwrap()).unwrap();
+        assert!(explicit);
+        assert_eq!(named.nid, 415);
+        assert_eq!(named.seed, Group::by_nid(415).unwrap().seed);
+        g.seed = None;
+        let mut der = Writer::new();
+        g.encode_params(&mut der);
+        let der = der.finish();
+        let (named, _) = ec_group(&Reader::new(&der).any().unwrap()).unwrap();
+        assert_eq!((named.nid, named.seed.as_ref()), (415, None));
+        // The generator doubled: a custom curve, its base compressed.
+        let two = bn::from_u64(2);
+        let g2 = g.mul_generator(&two).unwrap();
+        g.gx = g2.x;
+        g.gy = g2.y;
+        g.form = 2;
+        let mut der = Writer::new();
+        g.encode_params(&mut der);
+        let der = der.finish();
+        let (custom, _) = ec_group(&Reader::new(&der).any().unwrap()).unwrap();
+        assert_eq!((custom.nid, custom.form), (0, 2));
+        let mut again = Writer::new();
+        custom.encode_params(&mut again);
+        assert_eq!(again.finish(), der);
     }
 
     #[test]
