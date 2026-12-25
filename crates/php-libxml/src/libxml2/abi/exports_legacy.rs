@@ -1139,12 +1139,16 @@ pub unsafe extern "C" fn __xmlLoaderErr(
 /// Upstream `__xmlRandom(void)`.
 #[no_mangle]
 pub unsafe extern "C" fn __xmlRandom() -> c_int {
-    0
+    crate::libxml2::xml::dictionary::xml_random()
 }
 
-/// Upstream `__xmlInitializeDict(void)`.
+/// Upstream `__xmlInitializeDict(void)`: seeds the generator once; 1, as
+/// 2.9.14 returns whether or not this call did it.
 #[no_mangle]
-pub unsafe extern "C" fn __xmlInitializeDict() {}
+pub unsafe extern "C" fn __xmlInitializeDict() -> c_int {
+    crate::libxml2::xml::dictionary::initialize_dict();
+    1
+}
 
 /// Upstream `__xmlGlobalInitMutexLock(void)`.
 #[no_mangle]

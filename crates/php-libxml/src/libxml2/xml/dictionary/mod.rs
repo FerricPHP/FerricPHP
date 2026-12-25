@@ -1,4 +1,4 @@
-// Derived from libxml2 2.15.3 dict.c, through libxml-rs 0.1.0-alpha.60 src/xml/dictionary/mod.rs.
+// Derived from libxml2 2.15.3 dict.c, through libxml-rs 0.1.0-alpha.60 src/xml/dictionary/mod.rs, and libxml2 2.9.14 dict.c (__xmlRandom).
 //   libxml2: Copyright (C) 2003-2012 Daniel Veillard. Author: Daniel Veillard
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -189,6 +189,78 @@ unsafe impl Send for DictRef {}
 unsafe impl Sync for DictRef {}
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Randomization (2.9.14 DICT_RANDOMIZATION)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+extern "C" {
+    /// glibc's `rand_r`, which 2.9.14's `__xmlRandom` draws from: calling
+    /// the C library's own keeps the sequence C's, the static build
+    /// included (it links glibc too).
+    fn rand_r(seed: *mut std::os::raw::c_uint) -> c_int;
+}
+
+/// 2.9.14's `rand_seed`, `None` until `__xmlInitializeDict` has run
+/// (`xmlDictInitialized`); the mutex is its `xmlDictMutex`.
+static RAND_SEED: std::sync::Mutex<Option<std::os::raw::c_uint>> = std::sync::Mutex::new(None);
+
+/// `time(NULL)` when the process started (0 until then).
+///
+/// 2.9.14 seeds the generator at PHP's module startup, when the process
+/// starts; the library here starts on first use, which can be seconds later,
+/// so the second is taken at load time instead.
+static PROCESS_START: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
+
+/// Records [`PROCESS_START`]; run by the C runtime before `main`.
+extern "C" fn record_process_start() {
+    // SAFETY: time(NULL) only reads the clock.
+    let now = unsafe { libc::time(ptr::null_mut()) };
+    PROCESS_START.store(now, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[used]
+#[link_section = ".init_array"]
+static PROCESS_START_INIT: extern "C" fn() = record_process_start;
+
+/// The seed, initialized as 2.9.14's `__xmlInitializeDict` does: from
+/// `time(NULL)` at startup, then one draw.
+fn seed_locked(state: &mut Option<std::os::raw::c_uint>) -> &mut std::os::raw::c_uint {
+    state.get_or_insert_with(|| {
+        let start = match PROCESS_START.load(core::sync::atomic::Ordering::Relaxed) {
+            // SAFETY: time(NULL) only reads the clock.
+            0 => unsafe { libc::time(ptr::null_mut()) },
+            t => t,
+        };
+        let mut seed = start as std::os::raw::c_uint;
+        // SAFETY: rand_r only reads and writes `seed`.
+        unsafe { rand_r(&raw mut seed) };
+        seed
+    })
+}
+
+/// Upstream 2.9.14 `__xmlInitializeDict`: seed the generator once, from the
+/// current second. `xmlInitParser` calls it, as upstream's `xmlOnceInit`
+/// does at startup.
+pub fn initialize_dict() {
+    let mut state = RAND_SEED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    seed_locked(&mut state);
+}
+
+/// Upstream 2.9.14 `__xmlRandom`: the next `rand_r` value. Every dictionary
+/// and hash table draws one when created, and a hash table's seed decides
+/// its scan order (HASH_RANDOMIZATION), so that order changes with the
+/// second the process started in, as C's does.
+pub fn xml_random() -> c_int {
+    let mut state = RAND_SEED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let seed = seed_locked(&mut state);
+    // SAFETY: rand_r only reads and writes `seed`.
+    unsafe { rand_r(seed) }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // String Hashing
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -223,6 +295,9 @@ fn hash_xml_str(s: *const xmlChar, len: usize) -> u64 {
 ///
 /// Returns a pointer to the newly created dictionary, or NULL on failure.
 pub fn dict_create() -> *mut Dict {
+    // 2.9.14's `dict->seed = __xmlRandom()`: the seed itself is not used
+    // here, but the draw keeps the sequence the hash tables see C's.
+    xml_random();
     let dict = Box::new(Dict {
         table: DictTable::new(),
         entries: Vec::with_capacity(DICT_INIT_SIZE),
@@ -258,6 +333,8 @@ pub unsafe fn dict_create_sub(parent: *mut Dict) -> *mut Dict {
         return dict_create();
     }
 
+    // 2.9.14's xmlDictCreateSub starts with xmlDictCreate, which draws.
+    xml_random();
     let sub = Box::new(Dict {
         table: DictTable::new(),
         entries: Vec::with_capacity(DICT_INIT_SIZE),

@@ -1269,9 +1269,6 @@ mod tests {
 
     #[test]
     fn resolution_matches_libxml2() {
-        if crate::raw::oracle_lib::absent() {
-            return;
-        }
         // RFC 3986 section 5.4's references, against several bases.
         const REFS: &[&str] = &[
             "g:h",
@@ -1334,6 +1331,9 @@ mod tests {
             "a b",
             "x:///p",
         ];
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         let generated = generated(3_000);
         for (i, r) in REFS
             .iter()

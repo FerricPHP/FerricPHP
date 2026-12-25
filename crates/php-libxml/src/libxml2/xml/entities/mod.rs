@@ -192,10 +192,10 @@ unsafe fn add_entity_impl(
         // lazily on first use.
         if is_param {
             if (*dtd).pentities.is_null() {
-                (*dtd).pentities = hash::hash_create(8) as *mut c_void;
+                (*dtd).pentities = hash::hash_create(0) as *mut c_void;
             }
         } else if (*dtd).entities.is_null() {
-            (*dtd).entities = hash::hash_create(8) as *mut c_void;
+            (*dtd).entities = hash::hash_create(0) as *mut c_void;
         }
         let hash_table = if is_param {
             d.pentities as *mut hash::HashTable
@@ -378,12 +378,12 @@ pub unsafe fn add_entity_doc(
                 }
             }
             if (*dtd).entities.is_null() {
-                (*dtd).entities = hash::hash_create(8) as *mut c_void;
+                (*dtd).entities = hash::hash_create(0) as *mut c_void;
             }
             (*dtd).entities as *mut hash::HashTable
         } else if parameter {
             if (*dtd).pentities.is_null() {
-                (*dtd).pentities = hash::hash_create(8) as *mut c_void;
+                (*dtd).pentities = hash::hash_create(0) as *mut c_void;
             }
             (*dtd).pentities as *mut hash::HashTable
         } else {
@@ -1327,8 +1327,8 @@ mod tests {
         (*dtd).type_ = XML_DTD_NODE as c_int;
         (*dtd).parent = doc;
         (*dtd).doc = doc;
-        (*dtd).entities = hash::hash_create(8) as *mut c_void;
-        (*dtd).pentities = hash::hash_create(8) as *mut c_void;
+        (*dtd).entities = hash::hash_create(0) as *mut c_void;
+        (*dtd).pentities = hash::hash_create(0) as *mut c_void;
         (*doc).intSubset = dtd;
         (doc, dtd)
     }

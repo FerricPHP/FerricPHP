@@ -3075,6 +3075,18 @@ impl XmlParser {
             // (valid.c xmlGetDtdElementDesc). A NULL `dtd` (no registry: a
             // pure-SAX push parse) only means there is nowhere to STORE the
             // declaration — the `attributeDecl` callback still fires.
+            if rest.is_empty() {
+                // No attribute: 2.9.14's loop never runs, so nothing is
+                // declared or created.
+                crate::libxml2::abi::allocator::xmlFreeImpl(elem_cstr as *mut c_void);
+                return;
+            }
+            // 2.9.14 xmlAddAttributeDecl creates the attributes table before
+            // xmlGetDtdElementDesc2 creates the elements table; each draws
+            // from __xmlRandom, so the order is kept.
+            if !dtd.is_null() && (*dtd).attributes.is_null() {
+                (*dtd).attributes = crate::libxml2::xml::hash::hash_create(0) as *mut c_void;
+            }
             let elem_decl = if dtd.is_null() {
                 ptr::null_mut()
             } else {
@@ -3280,6 +3292,15 @@ impl XmlParser {
                     dv,
                     tree,
                 );
+                if self.sax2_mode() {
+                    self.record_attlist_attr(
+                        elem_name,
+                        attr_name,
+                        atype,
+                        def,
+                        default_val.is_some(),
+                    );
+                }
                 if !dv.is_null() {
                     crate::libxml2::abi::allocator::xmlFreeImpl(dv as *mut c_void);
                 }
@@ -3289,6 +3310,62 @@ impl XmlParser {
                 crate::libxml2::abi::allocator::xmlFreeImpl(local_cstr as *mut c_void);
             }
             crate::libxml2::abi::allocator::xmlFreeImpl(elem_cstr as *mut c_void);
+        }
+    }
+
+    /// 2.9.14 `xmlAddDefAttrs` and `xmlAddSpecialAttrs` for one attribute of
+    /// an `<!ATTLIST ...>` declaration, as far as their tables go.
+    ///
+    /// `ctxt->attsDefault` is created by the first default kept: one that is
+    /// neither `#IMPLIED` nor `#REQUIRED`, of an attribute not declared
+    /// before. `ctxt->attsSpecial` is created by the first attribute and
+    /// records each `(element, attribute)` with its type, which is how a
+    /// redeclaration is told. Both creations are `xmlHashCreateDict(10)`,
+    /// drawing from `__xmlRandom`; the defaults themselves are kept in
+    /// `dtd_attr_defaults`.
+    ///
+    /// # Safety
+    ///
+    /// `self.ctxt` must be a valid parser context.
+    unsafe fn record_attlist_attr(
+        &mut self,
+        elem: &[u8],
+        attr: &[u8],
+        atype: c_int,
+        def: c_int,
+        has_default: bool,
+    ) {
+        use crate::libxml2::abi::types::xmlAttributeDefault;
+        use crate::libxml2::xml::hash;
+        let mut e = elem.to_vec();
+        e.push(0);
+        let mut a = attr.to_vec();
+        a.push(0);
+        unsafe {
+            let ctxt = self.ctxt;
+            let special = (*ctxt).attsSpecial as *mut hash::HashTable;
+            let declared = !special.is_null()
+                && !hash::hash_lookup2(special, e.as_ptr(), a.as_ptr()).is_null();
+            if has_default
+                && def != xmlAttributeDefault::XML_ATTRIBUTE_IMPLIED as c_int
+                && def != xmlAttributeDefault::XML_ATTRIBUTE_REQUIRED as c_int
+                && !declared
+                && (*ctxt).attsDefault.is_null()
+            {
+                (*ctxt).attsDefault = hash::hash_create(10) as *mut c_void;
+            }
+            if (*ctxt).attsSpecial.is_null() {
+                (*ctxt).attsSpecial = hash::hash_create(10) as *mut c_void;
+            }
+            if !declared {
+                // `(void *) (ptrdiff_t) type`: attribute types start at 1.
+                hash::hash_add_entry2(
+                    (*ctxt).attsSpecial as *mut hash::HashTable,
+                    e.as_ptr(),
+                    a.as_ptr(),
+                    atype as usize as *mut c_void,
+                );
+            }
         }
     }
 

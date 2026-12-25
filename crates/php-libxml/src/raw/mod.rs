@@ -110,6 +110,9 @@ pub fn ensure_init() {
         // process lifetime. The default loader is read before ours is set.
         unsafe {
             ffi::xmlInitParser();
+            // ext/xsl's startup draws, next after the seed as in C, where
+            // PHP's module startup runs libxml's, then xsl's.
+            crate::libxml2::abi::exports_xslt_ext::startup_registry_draws();
             let previous = ffi::xmlGetExternalEntityLoader();
             let _ = DEFAULT_ENTITY_LOADER.set(DefaultLoader(previous));
             ffi::xmlSetExternalEntityLoader(Some(io::entity_loader_trampoline));

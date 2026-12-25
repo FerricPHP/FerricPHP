@@ -1,77 +1,35 @@
-// Derived from libxml2 2.15.3 hash.c, through libxml-rs 0.1.0-alpha.60 src/xml/hash/mod.rs.
+// Derived from libxml2 2.9.14 hash.c, and from libxml2 2.15.3 hash.c through libxml-rs 0.1.0-alpha.60 src/xml/hash/mod.rs.
+//   libxml2 2.9.14 hash.c: Copyright (C) 2000,2012 Bjorn Reese and Daniel Veillard. Author: breese@users.sourceforge.net
 //   libxml2: Copyright (C) 1998-2012 Daniel Veillard.  All Rights Reserved. Copyright (C) The Libxml2 Contributors.
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// SPDX-License-Identifier: MIT AND (MIT OR Apache-2.0)
-//! Hash table — public xmlHash API (§85 Phase 1).
+// SPDX-License-Identifier: LicenseRef-libxml2-dict-list AND MIT AND (MIT OR Apache-2.0)
+//! Hash table: the public xmlHash API, laid out as libxml2 2.9.14 lays it out.
 //!
-//! Implements the libxml2 hash table, used for DTD element/attribute tables,
-//! XPath function lookup, catalog entries, and more.
-//!
-//! # UPSTREAM-PARITY
-//!
-//! The hash table supports:
-//! - Single-key, 2-key, and 3-key lookups
-//! - Custom deallocator and copier functions
-//! - Dictionary-backed keys (for memory efficiency)
-//! - Scanning with callback functions
-//! - Copying with custom copier
-//!
-//! # Phase 1 status
-//!
-//! Complete — all hash table operations are implemented.
+//! Used for the DTD entity, element, attribute and notation tables, the ID
+//! and IDREF tables, XPath function, variable and namespace lookup, and the
+//! XSLT tables.
 //!
 //! # Upstream contract
 //!
-//! Mirrors upstream `hash.c` / `hash.h` (`SRC-LIBXML2-2.15.0-HASH-C`, parity
-//! target libxml2 2.15.3 oracle): `xmlHashCreate` / `xmlHashCreateDict` /
-//! `xmlHashLookup` / `xmlHashAddEntry` / `xmlHashScan` / `xmlHashCopy` /
-//! `xmlHashFree`, including the 1/2/3-key variants and the dict-backed key
-//! mode.
+//! The layout is 2.9.14's `hash.c`, the version Ubuntu's PHP links, because
+//! the order of `xmlHashScan` is visible to PHP programs: it is the order of
+//! `DOMDocumentType::$entities` and `$notations`. That means:
 //!
-//! # Conceptual behavior
+//! - a table of `size` buckets (256 when created with `size <= 0`), seeded
+//!   from `__xmlRandom()` (HASH_RANDOMIZATION), so its order changes with
+//!   the second the process started in, exactly as C's does;
+//! - `xmlHashComputeKey` over the seed and the three names;
+//! - chains in insertion order, the first entry stored in the bucket array;
+//! - growth by eight when a chain has passed `MAX_HASH_LEN` entries, which
+//!   reinserts a chain's tail right after the new head (reversing it);
+//! - removal of a head copying its successor into the bucket;
+//! - `xmlHashScanFull`'s handling of callbacks that change the table;
+//! - `xmlHashCopy` creating a fresh table, with a fresh seed.
 //!
-//! Implements a chained hash table whose keys are NUL-terminated xmlChar
-//! strings (one, two or three of them) with payloads owned per the table
-//! deallocator/copier. Two-key tables are used for DTD element/attribute
-//! declarations (key order (name,prefix,elem), R-000164) and XPath
-//! function lookup; the dictionary-backed variant keeps keys in the dict so
-//! the table never frees them.
-//!
-//! # Ownership & safety invariants
-//!
-//! The table owns its payloads and frees them through the registered
-//! deallocator on `xmlHashFree`/removal; with a copier, `xmlHashCopy`
-//! duplicates payloads. In dict mode the keys are borrowed from the dict
-//! (never freed by the table). Keys are always copied in; the caller keeps
-//! its own strings.
-//!
-//! # Historical quirks & epochs
-//!
-//! The multi-key and dict-backed extensions were added in the 2.6
-//! validation-era expansion and have been stable across the 2.7.8 → 2.15.3
-//! span; the HIST-SURFACE-EPOCH court family (HISTORICAL_SURFACE_EPOCHS.md)
-//! fingerprints the API surface per epoch so a future signature change is
-//! caught.
-//!
-//! # Deliberate oddities
-//!
-//! The 3-key variant (used by the attribute tables) is an upstream
-//! historical extension, not part of any spec — it is kept byte-faithful
-//! because the DTD lookup order depends on it.
-//!
-//! # Proving courts
-//!
-//! HIST-SURFACE-EPOCH fingerprints this module per release epoch; the
-//! TREE-001 structural probe (R-000164) exercises the attribute hash key
-//! order against the oracle; cargo test runs the unit suites.
-//!
-//! # Tempting simplifications that would break parity
-//!
-//! Do not re-key the DTD tables by (elem,name): R-000164 proved the
-//! upstream (name,prefix,elem) order is observable. Do not drop the
-//! deallocator/copier contract: consumers register custom free/copy
-//! functions and observe them firing.
+//! Keys are always copied in and owned by the table. 2.9.14 interns them in
+//! the table's dictionary instead; that changes only where the key bytes
+//! live, not which bucket a key lands in or how keys compare.
 
 use core::ffi::c_void;
 use core::ptr;
@@ -89,21 +47,24 @@ use crate::libxml2::abi::types::xmlChar;
 // Constants
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Default initial hash table size.
-const HASH_INIT_SIZE: usize = 16;
+/// Upstream `xmlHashCreate`'s size when called with `size <= 0`.
+const HASH_DEFAULT_SIZE: usize = 256;
 
-/// Maximum load factor (entries/buckets) before resize.
-#[allow(dead_code)]
-const MAX_LOAD_FACTOR: f64 = 0.75;
+/// Upstream `MAX_HASH_LEN`: a chain longer than this grows the table.
+const MAX_HASH_LEN: usize = 8;
+
+/// Upstream `xmlHashGrow` refuses sizes above `8 * 2048`.
+const HASH_MAX_SIZE: usize = 8 * 2048;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Internal Types
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// A hash table entry.
+/// A hash table entry (upstream `struct _xmlHashEntry`, less `next` and
+/// `valid`, which the bucket vectors stand for).
 #[derive(Debug)]
 struct HashEntry {
-    /// The key string(s), stored as raw C string pointers.
+    /// The key string(s), owned copies.
     key1: *const xmlChar,
     key2: *const xmlChar,
     key3: *const xmlChar,
@@ -111,206 +72,221 @@ struct HashEntry {
     payload: *mut c_void,
 }
 
-/// The hash table struct.
+/// The hash table (upstream `struct _xmlHashTable`).
+///
+/// `buckets[i][0]` is the entry upstream keeps in `table[i]` itself, and
+/// `buckets[i][1..]` its `next` chain in order; an empty vector is a bucket
+/// whose `valid` is 0.
 #[derive(Debug)]
 pub struct HashTable {
-    /// Buckets (each is a vector of entries).
+    /// The buckets; their number is upstream's `size`.
     buckets: Vec<Vec<HashEntry>>,
-    /// Number of entries.
+    /// Number of entries (upstream `nbElems`).
     count: usize,
-    /// Optional deallocator for payloads.
-    deallocator: Option<xmlHashDeallocator>,
-    /// Optional copier for payloads.
-    copier: Option<xmlHashCopier>,
-    /// Whether the keys are dictionary-owned (don't free them).
-    dict_owned: bool,
+    /// Upstream `random_seed`, from `__xmlRandom()` at creation.
+    random_seed: c_int,
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // String Hashing
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Simple FNV-1a hash for xmlChar strings.
-const fn hash_xml_str(s: *const xmlChar) -> u64 {
+/// One step of upstream's string hash over the bytes of `s` (NULL adds
+/// nothing).
+///
+/// # Safety
+///
+/// `s` must be NULL or a NUL-terminated string.
+unsafe fn hash_mix(mut value: u64, s: *const xmlChar) -> u64 {
     if s.is_null() {
-        return 0;
+        return value;
     }
-    let mut hash: u64 = 0xcbf29ce484222325;
-    let mut i = 0;
+    let mut p = s;
     loop {
-        // SAFETY: Caller guarantees null-terminated string.
-        let c = unsafe { *s.add(i) };
-        if c == 0 {
-            break;
+        // SAFETY: the caller guarantees a NUL-terminated string.
+        let ch = unsafe { *p };
+        if ch == 0 {
+            return value;
         }
-        hash ^= c as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-        i += 1;
+        value ^= (value << 5)
+            .wrapping_add(value >> 3)
+            .wrapping_add(u64::from(ch));
+        // SAFETY: still inside the string (ch was not the terminator).
+        p = unsafe { p.add(1) };
     }
-    hash
 }
 
-/// Compute combined hash for 1-3 keys.
-const fn combined_hash(key1: *const xmlChar, key2: *const xmlChar, key3: *const xmlChar) -> u64 {
-    let mut h = hash_xml_str(key1);
-    h = h.wrapping_mul(31).wrapping_add(hash_xml_str(key2));
-    h = h.wrapping_mul(31).wrapping_add(hash_xml_str(key3));
-    h
+/// Upstream `xmlHashComputeKey`: the bucket of `(name, name2, name3)`.
+///
+/// # Safety
+///
+/// Each name must be NULL or a NUL-terminated string.
+unsafe fn compute_key(
+    t: &HashTable,
+    name: *const xmlChar,
+    name2: *const xmlChar,
+    name3: *const xmlChar,
+) -> usize {
+    // `unsigned long value = table->random_seed`: the seed is a rand_r
+    // value, never negative.
+    let mut value = t.random_seed as u64;
+    if !name.is_null() {
+        // SAFETY: a non-NULL name has at least its terminator.
+        value = value.wrapping_add(30 * u64::from(unsafe { *name }));
+        value = unsafe { hash_mix(value, name) };
+    }
+    value ^= (value << 5).wrapping_add(value >> 3);
+    value = unsafe { hash_mix(value, name2) };
+    value ^= (value << 5).wrapping_add(value >> 3);
+    value = unsafe { hash_mix(value, name3) };
+    (value % t.buckets.len() as u64) as usize
+}
+
+/// Copy a key into the table (upstream `xmlStrdup`; NULL stays NULL).
+///
+/// # Safety
+///
+/// `s` must be NULL or a NUL-terminated string.
+unsafe fn dup_key(s: *const xmlChar) -> *const xmlChar {
+    if s.is_null() {
+        ptr::null()
+    } else {
+        #[cfg(test)]
+        tests::KEYS_LIVE.with(|n| n.set(n.get() + 1));
+        unsafe { allocator::xmlMemStrdupImpl(s as *const c_char) as *const xmlChar }
+    }
+}
+
+/// Free an entry's keys.
+///
+/// # Safety
+///
+/// The keys must be the table's own copies, not used afterwards.
+unsafe fn free_keys(entry: &HashEntry) {
+    for k in [entry.key1, entry.key2, entry.key3] {
+        if !k.is_null() {
+            #[cfg(test)]
+            tests::KEYS_LIVE.with(|n| n.set(n.get() - 1));
+            unsafe { allocator::xmlFreeImpl(k as *mut c_void) };
+        }
+    }
+}
+
+/// Whether `entry` has the keys `(name, name2, name3)` (upstream
+/// `xmlStrEqual` on each).
+///
+/// # Safety
+///
+/// Each name must be NULL or a NUL-terminated string.
+unsafe fn entry_matches(
+    entry: &HashEntry,
+    name: *const xmlChar,
+    name2: *const xmlChar,
+    name3: *const xmlChar,
+) -> bool {
+    keys_equal(entry.key1, name) && keys_equal(entry.key2, name2) && keys_equal(entry.key3, name3)
+}
+
+/// Whether two entries are the same entry: their keys are the table's own
+/// copies, so the pointers identify it.
+fn same_entry(a: &HashEntry, b: (*const xmlChar, *const xmlChar, *const xmlChar)) -> bool {
+    ptr::eq(a.key1, b.0) && ptr::eq(a.key2, b.1) && ptr::eq(a.key3, b.2)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Public API
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Create a new hash table.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlHashTablePtr xmlHashCreate(int size);
-/// ```
-///
-/// Creates a hash table with the given initial size.
-/// If size <= 0, uses the default size.
+/// Create a new hash table (upstream `xmlHashCreate`): `size` buckets, 256
+/// when `size <= 0`, seeded from `__xmlRandom()`.
 pub fn hash_create(size: c_int) -> *mut HashTable {
-    let table = Box::new(HashTable {
-        buckets: (0..if size <= 0 {
-            HASH_INIT_SIZE
-        } else {
-            size as usize
-        })
-            .map(|_| Vec::new())
-            .collect(),
-        count: 0,
-        deallocator: None,
-        copier: None,
-        dict_owned: false,
-    });
+    hash_create_seeded(size, crate::libxml2::xml::dictionary::xml_random())
+}
 
+/// [`hash_create`] with a given seed.
+fn hash_create_seeded(size: c_int, random_seed: c_int) -> *mut HashTable {
+    let size = if size <= 0 {
+        HASH_DEFAULT_SIZE
+    } else {
+        size as usize
+    };
+    let table = Box::new(HashTable {
+        buckets: (0..size).map(|_| Vec::new()).collect(),
+        count: 0,
+        random_seed,
+    });
     Box::into_raw(table)
 }
 
-/// Create a hash table with dictionary-backed keys.
+/// Create a hash table for a dictionary (upstream `xmlHashCreateDict`).
 ///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlHashTablePtr xmlHashCreateDict(int size, xmlDictPtr dict);
-/// ```
-///
-/// Creates a hash table where keys are interned in the given dictionary.
-/// The dictionary reference is stored but in this implementation, keys
-/// are still stored as raw pointers for simplicity.
+/// The keys are still the table's own copies (see the module notes), so the
+/// dictionary is not referenced.
 pub fn hash_create_dict(size: c_int, _dict: *mut c_void) -> *mut HashTable {
-    let table = hash_create(size);
-    if !table.is_null() {
-        unsafe { (*table).dict_owned = true };
-    }
-    table
+    hash_create(size)
 }
 
-/// Free a hash table.
+/// Free a hash table (upstream `xmlHashFree`), calling `f` on each non-NULL
+/// payload in scan order.
 ///
-/// # UPSTREAM-PARITY
+/// # Safety
 ///
-/// ```c
-/// void xmlHashFree(xmlHashTablePtr table, xmlHashDeallocator f);
-/// ```
-///
-/// Frees all entries and calls `f` on each payload to free it.
-///
-/// # SAFETY
-///
-/// - `table` must be a valid pointer to a HashTable, or NULL.
-/// - `f` may be NULL (no deallocation of payloads).
+/// `table` must be a valid table from `hash_create`, or NULL.
 pub unsafe fn hash_free(table: *mut HashTable, f: Option<xmlHashDeallocator>) {
     if table.is_null() {
         return;
     }
-
-    let t = unsafe { &mut *table };
-
-    for bucket in t.buckets.iter_mut() {
-        for entry in bucket.drain(..) {
+    // SAFETY: the caller hands the table over; nothing else uses it now.
+    let t = unsafe { Box::from_raw(table) };
+    for bucket in &t.buckets {
+        for entry in bucket {
             if let Some(dealloc) = f {
-                dealloc(entry.payload, entry.key1 as *mut u8);
-            }
-            if !t.dict_owned {
-                if !entry.key1.is_null() {
-                    allocator::xmlFreeImpl(entry.key1 as *mut c_void);
-                }
-                if !entry.key2.is_null() {
-                    allocator::xmlFreeImpl(entry.key2 as *mut c_void);
-                }
-                if !entry.key3.is_null() {
-                    allocator::xmlFreeImpl(entry.key3 as *mut c_void);
+                if !entry.payload.is_null() {
+                    unsafe { dealloc(entry.payload, entry.key1 as *mut xmlChar) };
                 }
             }
+            unsafe { free_keys(entry) };
         }
     }
-
-    drop(Box::from_raw(table));
 }
 
-/// Add an entry with a single key.
+/// Add an entry with a single key (upstream `xmlHashAddEntry`).
 ///
-/// # UPSTREAM-PARITY
+/// # Safety
 ///
-/// ```c
-/// int xmlHashAddEntry(xmlHashTablePtr table, const xmlChar *name, void *userdata);
-/// ```
-///
-/// Returns 0 on success, -1 if the key already exists or on failure.
-///
-/// # SAFETY
-///
-/// - `table` must be a valid pointer to a HashTable, or NULL.
-/// - `name` must be a valid null-terminated string.
+/// As [`hash_add_entry3`].
 pub unsafe fn hash_add_entry(
     table: *mut HashTable,
     name: *const xmlChar,
     userdata: *mut c_void,
 ) -> c_int {
-    hash_add_entry3(table, name, ptr::null(), ptr::null(), userdata)
+    unsafe { hash_add_entry3(table, name, ptr::null(), ptr::null(), userdata) }
 }
 
-/// Add an entry with two keys.
+/// Add an entry with two keys (upstream `xmlHashAddEntry2`).
 ///
-/// # UPSTREAM-PARITY
+/// # Safety
 ///
-/// ```c
-/// int xmlHashAddEntry2(xmlHashTablePtr table, const xmlChar *name,
-///                      const xmlChar *name2, void *userdata);
-/// ```
-///
-/// # SAFETY
-///
-/// Same as `hash_add_entry` with an additional key.
+/// As [`hash_add_entry3`].
 pub unsafe fn hash_add_entry2(
     table: *mut HashTable,
     name: *const xmlChar,
     name2: *const xmlChar,
     userdata: *mut c_void,
 ) -> c_int {
-    hash_add_entry3(table, name, name2, ptr::null(), userdata)
+    unsafe { hash_add_entry3(table, name, name2, ptr::null(), userdata) }
 }
 
-/// Add an entry with three keys.
+/// Add an entry with three keys (upstream `xmlHashAddEntry3`).
 ///
-/// # UPSTREAM-PARITY
+/// Returns 0, or -1 for a NULL table or name, or a key already present.
+/// The entry goes at the end of its chain; a chain that had passed
+/// `MAX_HASH_LEN` entries grows the table eightfold.
 ///
-/// ```c
-/// int xmlHashAddEntry3(xmlHashTablePtr table, const xmlChar *name,
-///                      const xmlChar *name2, const xmlChar *name3,
-///                      void *userdata);
-/// ```
+/// # Safety
 ///
-/// Returns 0 on success, -1 if the key already exists or on failure.
-///
-/// # SAFETY
-///
-/// - `table` must be a valid pointer to a HashTable.
-/// - `name`, `name2`, `name3` must be valid null-terminated strings or NULL.
+/// `table` must be a valid table or NULL; each name NULL or a
+/// NUL-terminated string.
 pub unsafe fn hash_add_entry3(
     table: *mut HashTable,
     name: *const xmlChar,
@@ -318,98 +294,95 @@ pub unsafe fn hash_add_entry3(
     name3: *const xmlChar,
     userdata: *mut c_void,
 ) -> c_int {
-    if table.is_null() {
+    if table.is_null() || name.is_null() {
         return -1;
     }
-
+    // SAFETY: valid table, per the contract.
     let t = unsafe { &mut *table };
-
-    // Check if the key already exists
-    if !hash_find_entry(table, name, name2, name3).is_null() {
+    let key = unsafe { compute_key(t, name, name2, name3) };
+    let bucket = &t.buckets[key];
+    if bucket
+        .iter()
+        .any(|e| unsafe { entry_matches(e, name, name2, name3) })
+    {
         return -1;
     }
-
-    let hash = combined_hash(name, name2, name3);
-    let bucket_idx = (hash as usize) % t.buckets.len();
-
-    // Copy keys
-    let k1 = if name.is_null() {
-        ptr::null()
-    } else {
-        unsafe { allocator::xmlMemStrdupImpl(name as *const c_char) as *const xmlChar }
-    };
-    let k2 = if name2.is_null() {
-        ptr::null()
-    } else {
-        unsafe { allocator::xmlMemStrdupImpl(name2 as *const c_char) as *const xmlChar }
-    };
-    let k3 = if name3.is_null() {
-        ptr::null()
-    } else {
-        unsafe { allocator::xmlMemStrdupImpl(name3 as *const c_char) as *const xmlChar }
-    };
-
-    t.buckets[bucket_idx].push(HashEntry {
-        key1: k1,
-        key2: k2,
-        key3: k3,
+    // Upstream counts the links it walks to reach the chain's end.
+    let len = bucket.len().saturating_sub(1);
+    let entry = HashEntry {
+        key1: unsafe { dup_key(name) },
+        key2: unsafe { dup_key(name2) },
+        key3: unsafe { dup_key(name3) },
         payload: userdata,
-    });
+    };
+    t.buckets[key].push(entry);
     t.count += 1;
-
+    if len > MAX_HASH_LEN {
+        unsafe { hash_grow(t, MAX_HASH_LEN * t.buckets.len()) };
+    }
     0
 }
 
-/// Update an entry (add or replace).
+/// Upstream `xmlHashGrow`: rehash into `size` buckets with the same seed.
 ///
-/// # UPSTREAM-PARITY
+/// The bucket heads move first, each to its own new bucket; then each
+/// chain's tail is reinserted in order, an entry landing in an occupied
+/// bucket going right after its head.
 ///
-/// ```c
-/// int xmlHashUpdateEntry(xmlHashTablePtr table, const xmlChar *name,
-///                        void *userdata, xmlHashDeallocator f);
-/// ```
+/// # Safety
 ///
-/// If the key exists, the old payload is deallocated with `f` and replaced.
-/// If the key doesn't exist, a new entry is added.
+/// The table's keys must be valid strings.
+unsafe fn hash_grow(t: &mut HashTable, size: usize) {
+    if !(8..=HASH_MAX_SIZE).contains(&size) {
+        return;
+    }
+    let old = core::mem::replace(&mut t.buckets, (0..size).map(|_| Vec::new()).collect());
+    let mut tails = Vec::with_capacity(old.len());
+    for mut bucket in old {
+        if bucket.is_empty() {
+            tails.push(Vec::new());
+            continue;
+        }
+        let tail = bucket.split_off(1);
+        let head = bucket.pop();
+        if let Some(head) = head {
+            let key = unsafe { compute_key(t, head.key1, head.key2, head.key3) };
+            t.buckets[key].push(head);
+        }
+        tails.push(tail);
+    }
+    for tail in tails {
+        for entry in tail {
+            let key = unsafe { compute_key(t, entry.key1, entry.key2, entry.key3) };
+            let bucket = &mut t.buckets[key];
+            if bucket.is_empty() {
+                bucket.push(entry);
+            } else {
+                bucket.insert(1, entry);
+            }
+        }
+    }
+}
+
+/// Update or add an entry with a single key (upstream `xmlHashUpdateEntry`).
 ///
-/// Returns 0 on success, -1 on failure.
+/// # Safety
 ///
-/// # SAFETY
-///
-/// Same as `hash_add_entry` with an additional deallocator.
+/// As [`hash_update_entry3`].
 pub unsafe fn hash_update_entry(
     table: *mut HashTable,
     name: *const xmlChar,
     userdata: *mut c_void,
     f: Option<xmlHashDeallocator>,
 ) -> c_int {
-    hash_update_entry3(table, name, ptr::null(), ptr::null(), userdata, f)
+    unsafe { hash_update_entry3(table, name, ptr::null(), ptr::null(), userdata, f) }
 }
 
-/// Update an entry with two keys.
+/// Update or add an entry with two keys (upstream `xmlHashUpdateEntry2`).
 ///
-/// # SAFETY
+/// # Safety
 ///
-/// - `table`, `userdata` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `name`, `name2` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// - `f` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
+/// As [`hash_update_entry3`].
 pub unsafe fn hash_update_entry2(
     table: *mut HashTable,
     name: *const xmlChar,
@@ -417,22 +390,18 @@ pub unsafe fn hash_update_entry2(
     userdata: *mut c_void,
     f: Option<xmlHashDeallocator>,
 ) -> c_int {
-    hash_update_entry3(table, name, name2, ptr::null(), userdata, f)
+    unsafe { hash_update_entry3(table, name, name2, ptr::null(), userdata, f) }
 }
 
-/// Update an entry with three keys.
+/// Update or add an entry with three keys (upstream `xmlHashUpdateEntry3`).
 ///
-/// # UPSTREAM-PARITY
+/// An existing entry has its payload freed with `f` and replaced; a new
+/// one goes at the end of its chain. Unlike adding, updating never grows
+/// the table.
 ///
-/// ```c
-/// int xmlHashUpdateEntry3(xmlHashTablePtr table, const xmlChar *name,
-///                         const xmlChar *name2, const xmlChar *name3,
-///                         void *userdata, xmlHashDeallocator f);
-/// ```
+/// # Safety
 ///
-/// # SAFETY
-///
-/// Same as `hash_add_entry3` with an additional deallocator.
+/// As [`hash_add_entry3`].
 pub unsafe fn hash_update_entry3(
     table: *mut HashTable,
     name: *const xmlChar,
@@ -441,226 +410,124 @@ pub unsafe fn hash_update_entry3(
     userdata: *mut c_void,
     f: Option<xmlHashDeallocator>,
 ) -> c_int {
-    if table.is_null() {
+    if table.is_null() || name.is_null() {
         return -1;
     }
-
+    // SAFETY: valid table, per the contract.
     let t = unsafe { &mut *table };
-
-    let hash = combined_hash(name, name2, name3);
-    let bucket_idx = (hash as usize) % t.buckets.len();
-
-    // Look for existing entry
-    for entry in t.buckets[bucket_idx].iter_mut() {
-        if keys_equal(entry.key1, name)
-            && keys_equal(entry.key2, name2)
-            && keys_equal(entry.key3, name3)
-        {
-            // Replace payload
-            if let Some(dealloc) = f {
-                dealloc(entry.payload, entry.key1 as *mut u8);
-            }
-            entry.payload = userdata;
-            return 0;
+    let key = unsafe { compute_key(t, name, name2, name3) };
+    if let Some(entry) = t.buckets[key]
+        .iter_mut()
+        .find(|e| unsafe { entry_matches(e, name, name2, name3) })
+    {
+        if let Some(dealloc) = f {
+            unsafe { dealloc(entry.payload, entry.key1 as *mut xmlChar) };
         }
+        entry.payload = userdata;
+        return 0;
     }
-
-    // Not found — add new entry
-    hash_add_entry3(table, name, name2, name3, userdata)
+    let entry = HashEntry {
+        key1: unsafe { dup_key(name) },
+        key2: unsafe { dup_key(name2) },
+        key3: unsafe { dup_key(name3) },
+        payload: userdata,
+    };
+    t.buckets[key].push(entry);
+    t.count += 1;
+    0
 }
 
-/// Look up an entry by single key.
+/// Look up a single-key entry (upstream `xmlHashLookup`).
 ///
-/// # UPSTREAM-PARITY
+/// # Safety
 ///
-/// ```c
-/// void *xmlHashLookup(xmlHashTablePtr table, const xmlChar *name);
-/// ```
-///
-/// Returns the payload, or NULL if not found.
-///
-/// # SAFETY
-///
-/// - `table` must be a valid pointer to a HashTable, or NULL.
-/// - `name` must be a valid null-terminated string.
+/// As [`hash_lookup3`].
 pub unsafe fn hash_lookup(table: *mut HashTable, name: *const xmlChar) -> *mut c_void {
-    hash_lookup3(table, name, ptr::null(), ptr::null())
+    unsafe { hash_lookup3(table, name, ptr::null(), ptr::null()) }
 }
 
-/// Look up an entry by two keys.
+/// Look up a two-key entry (upstream `xmlHashLookup2`).
 ///
-/// # SAFETY
+/// # Safety
 ///
-/// - `table` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `name`, `name2` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
+/// As [`hash_lookup3`].
 pub unsafe fn hash_lookup2(
     table: *mut HashTable,
     name: *const xmlChar,
     name2: *const xmlChar,
 ) -> *mut c_void {
-    hash_lookup3(table, name, name2, ptr::null())
+    unsafe { hash_lookup3(table, name, name2, ptr::null()) }
 }
 
-/// Look up an entry by three keys.
+/// Look up a three-key entry (upstream `xmlHashLookup3`); NULL when absent.
 ///
-/// # UPSTREAM-PARITY
+/// # Safety
 ///
-/// ```c
-/// void *xmlHashLookup3(xmlHashTablePtr table, const xmlChar *name,
-///                      const xmlChar *name2, const xmlChar *name3);
-/// ```
-///
-/// Returns the payload, or NULL if not found.
-///
-/// # SAFETY
-///
-/// - `table` must be a valid pointer to a HashTable, or NULL.
-/// - `name`, `name2`, `name3` must be valid null-terminated strings or NULL.
+/// `table` must be a valid table or NULL; each name NULL or a
+/// NUL-terminated string.
 pub unsafe fn hash_lookup3(
     table: *mut HashTable,
     name: *const xmlChar,
     name2: *const xmlChar,
     name3: *const xmlChar,
 ) -> *mut c_void {
-    hash_find_entry(table, name, name2, name3)
-}
-
-/// Internal: find an entry's payload.
-///
-/// # Safety
-///
-/// - `table` must be NULL or a valid, initialized `HashTable` that stays
-///   alive for the call; `name`, `name2` and `name3` must be NULL or valid
-///   NUL-terminated strings readable for the hash/key comparisons.
-unsafe fn hash_find_entry(
-    table: *mut HashTable,
-    name: *const xmlChar,
-    name2: *const xmlChar,
-    name3: *const xmlChar,
-) -> *mut c_void {
-    if table.is_null() {
+    if table.is_null() || name.is_null() {
         return ptr::null_mut();
     }
-
+    // SAFETY: valid table, per the contract.
     let t = unsafe { &*table };
-
-    let hash = combined_hash(name, name2, name3);
-    let bucket_idx = (hash as usize) % t.buckets.len();
-
-    for entry in &t.buckets[bucket_idx] {
-        if keys_equal(entry.key1, name)
-            && keys_equal(entry.key2, name2)
-            && keys_equal(entry.key3, name3)
-        {
-            return entry.payload;
-        }
-    }
-
-    ptr::null_mut()
+    let key = unsafe { compute_key(t, name, name2, name3) };
+    t.buckets[key]
+        .iter()
+        .find(|e| unsafe { entry_matches(e, name, name2, name3) })
+        .map_or(ptr::null_mut(), |e| e.payload)
 }
 
-/// Get the number of entries in the hash table.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlHashSize(xmlHashTablePtr table);
-/// ```
+/// The number of entries (upstream `xmlHashSize`), -1 for NULL.
 pub fn hash_size(table: *mut HashTable) -> c_int {
     if table.is_null() {
         return -1;
     }
+    // SAFETY: a non-NULL table is valid, per the callers' contract.
     unsafe { (*table).count as c_int }
 }
 
-/// Remove an entry by single key.
+/// Remove a single-key entry (upstream `xmlHashRemoveEntry`).
 ///
-/// # UPSTREAM-PARITY
+/// # Safety
 ///
-/// ```c
-/// int xmlHashRemoveEntry(xmlHashTablePtr table, const xmlChar *name,
-///                        xmlHashDeallocator f);
-/// ```
-///
-/// Returns 0 on success, -1 if not found.
-///
-/// # SAFETY
-///
-/// - `table` must be a valid pointer to a HashTable, or NULL.
-/// - `name` must be a valid null-terminated string.
-/// - `f` may be NULL.
+/// As [`hash_remove_entry3`].
 pub unsafe fn hash_remove_entry(
     table: *mut HashTable,
     name: *const xmlChar,
     f: Option<xmlHashDeallocator>,
 ) -> c_int {
-    hash_remove_entry3(table, name, ptr::null(), ptr::null(), f)
+    unsafe { hash_remove_entry3(table, name, ptr::null(), ptr::null(), f) }
 }
 
-/// Remove an entry by two keys.
+/// Remove a two-key entry (upstream `xmlHashRemoveEntry2`).
 ///
-/// # SAFETY
+/// # Safety
 ///
-/// - `table` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `name`, `name2` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// - `f` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
+/// As [`hash_remove_entry3`].
 pub unsafe fn hash_remove_entry2(
     table: *mut HashTable,
     name: *const xmlChar,
     name2: *const xmlChar,
     f: Option<xmlHashDeallocator>,
 ) -> c_int {
-    hash_remove_entry3(table, name, name2, ptr::null(), f)
+    unsafe { hash_remove_entry3(table, name, name2, ptr::null(), f) }
 }
 
-/// Remove an entry by three keys.
+/// Remove a three-key entry (upstream `xmlHashRemoveEntry3`), freeing a
+/// non-NULL payload with `f`. Returns 0, or -1 when absent.
 ///
-/// # UPSTREAM-PARITY
+/// The rest of the chain keeps its order: removing a head moves its
+/// successor into the bucket, as upstream's `memcpy` does.
 ///
-/// ```c
-/// int xmlHashRemoveEntry3(xmlHashTablePtr table, const xmlChar *name,
-///                         const xmlChar *name2, const xmlChar *name3,
-///                         xmlHashDeallocator f);
-/// ```
+/// # Safety
 ///
-/// Returns 0 on success, -1 if not found.
-///
-/// # SAFETY
-///
-/// - `table` must be a valid pointer to a HashTable, or NULL.
-/// - `name`, `name2`, `name3` must be valid null-terminated strings or NULL.
-/// - `f` may be NULL.
+/// As [`hash_lookup3`].
 pub unsafe fn hash_remove_entry3(
     table: *mut HashTable,
     name: *const xmlChar,
@@ -668,188 +535,171 @@ pub unsafe fn hash_remove_entry3(
     name3: *const xmlChar,
     f: Option<xmlHashDeallocator>,
 ) -> c_int {
-    if table.is_null() {
+    if table.is_null() || name.is_null() {
         return -1;
     }
-
+    // SAFETY: valid table, per the contract.
     let t = unsafe { &mut *table };
-
-    let hash = combined_hash(name, name2, name3);
-    let bucket_idx = (hash as usize) % t.buckets.len();
-
-    let bucket = &mut t.buckets[bucket_idx];
-    let pos = bucket.iter().position(|entry| {
-        keys_equal(entry.key1, name)
-            && keys_equal(entry.key2, name2)
-            && keys_equal(entry.key3, name3)
-    });
-
-    if let Some(idx) = pos {
-        let entry = bucket.remove(idx);
-        if let Some(dealloc) = f {
-            dealloc(entry.payload, entry.key1 as *mut u8);
+    let key = unsafe { compute_key(t, name, name2, name3) };
+    let Some(idx) = t.buckets[key]
+        .iter()
+        .position(|e| unsafe { entry_matches(e, name, name2, name3) })
+    else {
+        return -1;
+    };
+    let entry = t.buckets[key].remove(idx);
+    t.count -= 1;
+    if let Some(dealloc) = f {
+        if !entry.payload.is_null() {
+            unsafe { dealloc(entry.payload, entry.key1 as *mut xmlChar) };
         }
-        if !t.dict_owned {
-            if !entry.key1.is_null() {
-                allocator::xmlFreeImpl(entry.key1 as *mut c_void);
-            }
-            if !entry.key2.is_null() {
-                allocator::xmlFreeImpl(entry.key2 as *mut c_void);
-            }
-            if !entry.key3.is_null() {
-                allocator::xmlFreeImpl(entry.key3 as *mut c_void);
-            }
-        }
-        t.count -= 1;
-        0
-    } else {
-        -1
     }
+    unsafe { free_keys(&entry) };
+    0
 }
 
-/// Scan all entries with a scanner function.
+/// Scan the table (upstream `xmlHashScan`), calling `f(payload, data, name)`
+/// for each entry with a non-NULL payload.
 ///
-/// # UPSTREAM-PARITY
+/// # Safety
 ///
-/// ```c
-/// void xmlHashScan(xmlHashTablePtr table, xmlHashScanner f, void *data);
-/// ```
-///
-/// # SAFETY
-///
-/// - `table` must be a valid pointer to a HashTable, or NULL.
-/// - `f` must be a valid function pointer or NULL.
-/// - `data` may be NULL.
+/// As [`hash_scan_full`].
 pub unsafe fn hash_scan(table: *mut HashTable, f: Option<xmlHashScanner>, data: *mut c_void) {
-    if table.is_null() || f.is_none() {
-        return;
+    struct Stub {
+        f: xmlHashScanner,
+        data: *mut c_void,
     }
-    let f = f.unwrap();
-
-    let t = unsafe { &*table };
-    for bucket in &t.buckets {
-        for entry in bucket {
-            f(entry.payload, data, entry.key1 as *const xmlChar);
-        }
+    /// Upstream `stubHashScannerFull`.
+    unsafe extern "C" fn stub(
+        payload: *mut c_void,
+        data: *mut c_void,
+        name: *const xmlChar,
+        _name2: *const xmlChar,
+        _name3: *const xmlChar,
+    ) {
+        // SAFETY: `data` is the `Stub` below, alive for the scan.
+        let s = unsafe { &*(data as *const Stub) };
+        unsafe { (s.f)(payload, s.data, name) };
     }
+    let Some(f) = f else { return };
+    let mut s = Stub { f, data };
+    unsafe { hash_scan_full(table, Some(stub), (&raw mut s).cast()) };
 }
 
-/// Scan all entries with a full scanner function (includes all keys).
+/// Scan the table (upstream `xmlHashScanFull`), calling
+/// `f(payload, data, name, name2, name3)` for each entry with a non-NULL
+/// payload, in bucket order and chain order.
 ///
-/// # UPSTREAM-PARITY
+/// The callback may change the table, as php-dom's entity unlinking does
+/// (`xmlHashRemoveEntry` on the entry scanned). As upstream, a change made
+/// while a bucket's head is scanned rescans that bucket's head, now its old
+/// successor, unless the bucket became empty; one made at a later entry
+/// goes on with the entry that followed it.
 ///
-/// ```c
-/// void xmlHashScanFull(xmlHashTablePtr table, xmlHashScannerFull f, void *data);
-/// ```
+/// # Safety
 ///
-/// # SAFETY
-///
-/// - `table` must be a valid pointer to a HashTable, or NULL.
-/// - `f` must be a valid function pointer or NULL.
-/// - `data` may be NULL.
+/// `table` must be a valid table or NULL; `f` must be safe to call with
+/// `data`. A callback must not free the table.
 pub unsafe fn hash_scan_full(
     table: *mut HashTable,
     f: Option<xmlHashScannerFull>,
     data: *mut c_void,
 ) {
-    if table.is_null() || f.is_none() {
+    if table.is_null() {
         return;
     }
-    let f = f.unwrap();
-
-    let t = unsafe { &*table };
-    for bucket in &t.buckets {
-        for entry in bucket {
-            f(entry.payload, data, entry.key1, entry.key2, entry.key3);
+    let Some(f) = f else { return };
+    let mut i = 0;
+    loop {
+        // Re-read the table each step: the callback may have changed it.
+        // SAFETY: valid table, per the contract; no reference is held
+        // across the callback.
+        let size = unsafe { (*table).buckets.len() };
+        if i >= size {
+            break;
         }
+        let mut j = 0;
+        loop {
+            let (payload, keys, next, nb) = {
+                let t = unsafe { &*table };
+                let Some(e) = t.buckets[i].get(j) else { break };
+                let next = t.buckets[i].get(j + 1).map(|n| (n.key1, n.key2, n.key3));
+                (e.payload, (e.key1, e.key2, e.key3), next, t.count)
+            };
+            if !payload.is_null() {
+                unsafe { f(payload, data, keys.0, keys.1, keys.2) };
+            }
+            let t = unsafe { &*table };
+            if i >= t.buckets.len() {
+                break;
+            }
+            if nb == t.count {
+                j += 1;
+            } else if j == 0 {
+                // The head's bucket: done if it emptied, else its head is
+                // scanned again (upstream `iter = &(table->table[i])`).
+            } else {
+                // Upstream goes on with the `next` it saved; find where
+                // that entry is now.
+                match next {
+                    Some(n) => match t.buckets[i].iter().position(|e| same_entry(e, n)) {
+                        Some(p) => j = p,
+                        None => break,
+                    },
+                    None => break,
+                }
+            }
+        }
+        i += 1;
     }
 }
 
-/// Copy a hash table.
+/// Copy the table (upstream `xmlHashCopy`), copying each payload with `f`.
 ///
-/// # UPSTREAM-PARITY
+/// The copy is a new table of the same size, with its own seed; the entries
+/// are added in scan order. NULL without a copier, as upstream.
 ///
-/// ```c
-/// xmlHashTablePtr xmlHashCopy(xmlHashTablePtr table, xmlHashCopier f);
-/// ```
+/// # Safety
 ///
-/// Creates a new hash table with copied entries. The `f` function is called
-/// for each entry to create a copy of the payload.
-///
-/// Returns the new hash table, or NULL on failure.
-///
-/// # SAFETY
-///
-/// - `table` must be a valid pointer to a HashTable, or NULL.
-/// - `f` may be NULL (payloads are copied by pointer).
+/// `table` must be a valid table or NULL; `f` must be safe to call on each
+/// payload.
 pub unsafe fn hash_copy(table: *mut HashTable, f: Option<xmlHashCopier>) -> *mut HashTable {
     if table.is_null() {
         return ptr::null_mut();
     }
-
-    let t = unsafe { &*table };
-    let new_table = hash_create(t.buckets.len() as c_int);
-    if new_table.is_null() {
+    let Some(f) = f else {
         return ptr::null_mut();
-    }
-
-    let new_t = unsafe { &mut *new_table };
-    new_t.deallocator = t.deallocator;
-    new_t.copier = t.copier;
-    new_t.dict_owned = t.dict_owned;
-
+    };
+    // SAFETY: valid table, per the contract.
+    let t = unsafe { &*table };
+    let ret = hash_create(t.buckets.len() as c_int);
     for bucket in &t.buckets {
-        for entry in bucket {
-            let payload = match f {
-                Some(copier) => copier(entry.payload, entry.key1 as *const xmlChar),
-                None => entry.payload,
-            };
-
-            let k1 = if entry.key1.is_null() {
-                ptr::null()
-            } else {
-                allocator::xmlMemStrdupImpl(entry.key1 as *const c_char) as *const xmlChar
-            };
-            let k2 = if entry.key2.is_null() {
-                ptr::null()
-            } else {
-                allocator::xmlMemStrdupImpl(entry.key2 as *const c_char) as *const xmlChar
-            };
-            let k3 = if entry.key3.is_null() {
-                ptr::null()
-            } else {
-                allocator::xmlMemStrdupImpl(entry.key3 as *const c_char) as *const xmlChar
-            };
-
-            let hash = combined_hash(k1, k2, k3);
-            let bucket_idx = (hash as usize) % new_t.buckets.len();
-
-            new_t.buckets[bucket_idx].push(HashEntry {
-                key1: k1,
-                key2: k2,
-                key3: k3,
-                payload,
-            });
-            new_t.count += 1;
+        for e in bucket {
+            let payload = unsafe { f(e.payload, e.key1) };
+            unsafe { hash_add_entry3(ret, e.key1, e.key2, e.key3, payload) };
         }
     }
-
-    new_table
+    // `ret->nbElems = table->nbElems`.
+    unsafe { (*ret).count = t.count };
+    ret
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Helper Functions
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Compare two xmlChar strings for equality (null-safe).
-const fn keys_equal(a: *const xmlChar, b: *const xmlChar) -> bool {
+/// Upstream `xmlStrEqual`: byte equality of two strings, NULL equal only to
+/// NULL.
+fn keys_equal(a: *const xmlChar, b: *const xmlChar) -> bool {
     if a.is_null() && b.is_null() {
         return true;
     }
     if a.is_null() || b.is_null() {
         return false;
     }
-    // Compare byte by byte
+    if a == b {
+        return true;
+    }
     let mut i = 0;
     loop {
         // SAFETY: Both are null-terminated strings.
@@ -872,6 +722,12 @@ const fn keys_equal(a: *const xmlChar, b: *const xmlChar) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Key copies made by this thread's tables and not yet freed.
+        pub(super) static KEYS_LIVE: Cell<isize> = const { Cell::new(0) };
+    }
 
     /// Allocate a NUL-terminated xmlChar key buffer with the libxml2 allocator.
     ///
@@ -1100,5 +956,266 @@ mod tests {
             assert_eq!(hash_size(ptr::null_mut()), -1);
             hash_free(ptr::null_mut(), None); // Should not crash
         }
+    }
+
+    /// A non-NULL payload: the scanners skip NULL ones, as upstream.
+    const PAYLOAD: *mut c_void = 1 as *mut c_void;
+
+    /// Add `names` to `t` in order, each with [`PAYLOAD`].
+    unsafe fn add_names(t: *mut HashTable, names: &[String]) {
+        for n in names {
+            let c = std::ffi::CString::new(n.as_str()).unwrap();
+            assert_eq!(
+                unsafe { hash_add_entry(t, c.as_ptr().cast(), PAYLOAD) },
+                0,
+                "{n}"
+            );
+        }
+    }
+
+    /// Scanner collecting each entry's first name.
+    unsafe extern "C" fn collect_names(
+        _payload: *mut c_void,
+        data: *mut c_void,
+        name: *const xmlChar,
+    ) {
+        let out = unsafe { &mut *data.cast::<Vec<String>>() };
+        let name = unsafe { std::ffi::CStr::from_ptr(name.cast()) };
+        out.push(name.to_string_lossy().into_owned());
+    }
+
+    /// The names of `t` in scan order.
+    unsafe fn scan_names(t: *mut HashTable) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        unsafe { hash_scan(t, Some(collect_names), (&raw mut out).cast()) };
+        out
+    }
+
+    fn owned(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// The scan order of 2.9.14 for a given seed. The seed and the order are
+    /// php8.5's (libxml2 2.9.14), read with gdb at the `xmlHashScan` of
+    /// `DOMDocumentType::$entities` for a DTD declaring these entities in
+    /// this order.
+    #[test]
+    fn test_scan_order_is_2_9_14_for_the_seed_of_c() {
+        let mut names: Vec<String> = (0..40).map(|i| format!("ent{i}")).collect();
+        names.extend(owned(&[
+            "a", "b", "c", "dd", "e", "f", "copy", "nbsp", "x:y",
+        ]));
+        let expected = "ent24 ent22 ent20 ent13 ent33 ent31 ent18 ent17 copy ent1 ent23 \
+            ent27 ent28 ent5 ent34 ent0 ent38 ent37 x:y b a ent30 ent4 ent6 ent9 c ent15 \
+            ent19 nbsp ent11 ent25 ent7 f ent21 ent35 ent29 ent39 ent36 ent14 ent16 dd ent8 \
+            ent3 ent10 ent32 ent12 ent2 ent26 e";
+        unsafe {
+            let t = hash_create_seeded(0, 158_468_059);
+            assert_eq!((*t).buckets.len(), 256);
+            add_names(t, &names);
+            assert_eq!(scan_names(t).join(" "), expected);
+            hash_free(t, None);
+        }
+    }
+
+    /// Growth as 2.9.14's: 3000 entities grow the 256 buckets to 2048, and
+    /// the scan order is php8.5's for the same seed (read as above; the
+    /// FNV-1a digest is of the names joined by spaces).
+    #[test]
+    fn test_growth_order_is_2_9_14_for_the_seed_of_c() {
+        let names: Vec<String> = (0..3000).map(|i| format!("n{i}")).collect();
+        unsafe {
+            let t = hash_create_seeded(0, 617_289_614);
+            add_names(t, &names);
+            assert_eq!((*t).buckets.len(), 2048);
+            assert_eq!(hash_size(t), 3000);
+            let order = scan_names(t).join(" ");
+            assert!(
+                order.starts_with("n664 n1377 n1967 n734 n851 n415 n2739 n2954 n2973 n520"),
+                "{}",
+                &order[..80]
+            );
+            assert_eq!(order.len(), 16889);
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in order.bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            assert_eq!(h, 0x2ea9_c454_60ad_3bed);
+            // Every entry is still found after the growth.
+            for n in &names {
+                let c = std::ffi::CString::new(n.as_str()).unwrap();
+                assert_eq!(hash_lookup(t, c.as_ptr().cast()), PAYLOAD, "{n}");
+            }
+            hash_free(t, None);
+        }
+    }
+
+    /// The table and the visits of a scan whose callback may remove entries.
+    struct Unlinking {
+        table: *mut HashTable,
+        visits: Vec<String>,
+        /// `(when visiting, remove)`; `None` removes the entry visited.
+        remove: Option<(&'static str, &'static str)>,
+    }
+
+    unsafe extern "C" fn unlinking_scanner(
+        _payload: *mut c_void,
+        data: *mut c_void,
+        name: *const xmlChar,
+    ) {
+        let u = unsafe { &mut *data.cast::<Unlinking>() };
+        let visited = unsafe { std::ffi::CStr::from_ptr(name.cast()) }
+            .to_string_lossy()
+            .into_owned();
+        u.visits.push(visited.clone());
+        let target = match u.remove {
+            None => Some(visited),
+            Some((when, what)) => (when == visited).then(|| what.to_owned()),
+        };
+        if let Some(target) = target {
+            let c = std::ffi::CString::new(target).unwrap();
+            unsafe { hash_remove_entry(u.table, c.as_ptr().cast(), None) };
+        }
+    }
+
+    /// A callback removing the entry it is given, as php-dom's
+    /// `unlink_entity_scanner` does, sees every entry once and leaves the
+    /// table empty: heads and chain entries alike (one bucket holds a whole
+    /// chain; 256 buckets hold heads).
+    #[test]
+    fn test_scan_survives_removing_the_scanned_entry() {
+        for size in [1, 0] {
+            let names: Vec<String> = (0..50).map(|i| format!("k{i}")).collect();
+            unsafe {
+                let t = hash_create_seeded(size, 12_345);
+                add_names(t, &names);
+                let before = scan_names(t);
+                let mut u = Unlinking {
+                    table: t,
+                    visits: Vec::new(),
+                    remove: None,
+                };
+                hash_scan(t, Some(unlinking_scanner), (&raw mut u).cast());
+                assert_eq!(u.visits, before, "size {size}");
+                assert_eq!(hash_size(t), 0, "size {size}");
+                assert!(scan_names(t).is_empty());
+                hash_free(t, None);
+            }
+        }
+    }
+
+    /// 2.9.14's xmlHashScanFull rescans a bucket's head when the callback
+    /// changed the table while at that head, even when it removed another
+    /// entry; at a later entry it goes on with the one that followed it.
+    #[test]
+    fn test_scan_after_a_change_goes_on_as_2_9_14() {
+        unsafe {
+            let t = hash_create_seeded(1, 1);
+            add_names(t, &owned(&["a", "b", "c"]));
+            let mut u = Unlinking {
+                table: t,
+                visits: Vec::new(),
+                remove: Some(("a", "c")),
+            };
+            hash_scan(t, Some(unlinking_scanner), (&raw mut u).cast());
+            assert_eq!(u.visits, owned(&["a", "a", "b"]));
+            hash_free(t, None);
+
+            let t = hash_create_seeded(1, 1);
+            add_names(t, &owned(&["a", "b", "c", "d"]));
+            let mut u = Unlinking {
+                table: t,
+                visits: Vec::new(),
+                remove: Some(("b", "a")),
+            };
+            hash_scan(t, Some(unlinking_scanner), (&raw mut u).cast());
+            assert_eq!(u.visits, owned(&["a", "b", "c", "d"]));
+            hash_free(t, None);
+        }
+    }
+
+    /// Removal keeps the rest of a chain in order, a removed head's
+    /// successor taking its place.
+    #[test]
+    fn test_remove_keeps_the_chain_order() {
+        unsafe {
+            let t = hash_create_seeded(1, 7);
+            add_names(t, &owned(&["a", "b", "c", "d"]));
+            assert_eq!(hash_remove_entry(t, c"a".as_ptr().cast(), None), 0);
+            assert_eq!(scan_names(t), owned(&["b", "c", "d"]));
+            assert_eq!(hash_remove_entry(t, c"c".as_ptr().cast(), None), 0);
+            assert_eq!(scan_names(t), owned(&["b", "d"]));
+            add_names(t, &owned(&["a"]));
+            assert_eq!(scan_names(t), owned(&["b", "d", "a"]));
+            hash_free(t, None);
+        }
+    }
+
+    /// A dictionary table owns copies of its keys and frees them: on
+    /// removal and with the table. (The copies used to be made and never
+    /// freed.)
+    #[test]
+    fn test_dict_tables_free_their_keys() {
+        unsafe {
+            let live = KEYS_LIVE.with(Cell::get);
+            let t = hash_create_dict(0, ptr::null_mut());
+            for (a, b) in [(c"x", c"1"), (c"y", c"2"), (c"z", c"3")] {
+                assert_eq!(
+                    hash_add_entry2(t, a.as_ptr().cast(), b.as_ptr().cast(), PAYLOAD),
+                    0
+                );
+            }
+            assert_eq!(hash_update_entry(t, c"w".as_ptr().cast(), PAYLOAD, None), 0);
+            assert_eq!(KEYS_LIVE.with(Cell::get) - live, 7);
+            assert_eq!(
+                hash_remove_entry2(t, c"y".as_ptr().cast(), c"2".as_ptr().cast(), None),
+                0
+            );
+            assert_eq!(KEYS_LIVE.with(Cell::get) - live, 5);
+            hash_free(t, None);
+            assert_eq!(KEYS_LIVE.with(Cell::get), live);
+        }
+    }
+
+    unsafe extern "C" fn copy_payload(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
+        payload
+    }
+
+    /// xmlHashCopy: every entry, same size and count; NULL without a copier.
+    #[test]
+    fn test_copy_as_2_9_14() {
+        unsafe {
+            let t = hash_create_seeded(0, 99);
+            let names: Vec<String> = (0..20).map(|i| format!("c{i}")).collect();
+            add_names(t, &names);
+            assert!(hash_copy(t, None).is_null());
+            let c = hash_copy(t, Some(copy_payload));
+            assert_eq!((*c).buckets.len(), 256);
+            assert_eq!(hash_size(c), 20);
+            let mut got = scan_names(c);
+            got.sort();
+            let mut want = names.clone();
+            want.sort();
+            assert_eq!(got, want);
+            hash_free(c, None);
+            hash_free(t, None);
+        }
+    }
+
+    /// Payload deallocation in hash_free skips NULL payloads, as upstream.
+    #[test]
+    fn test_free_skips_null_payloads() {
+        static FREED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        unsafe extern "C" fn count(_p: *mut c_void, _n: *mut xmlChar) {
+            FREED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        unsafe {
+            let t = hash_create_seeded(0, 3);
+            hash_add_entry(t, c"p".as_ptr().cast(), PAYLOAD);
+            hash_add_entry(t, c"q".as_ptr().cast(), ptr::null_mut());
+            hash_free(t, Some(count));
+        }
+        assert_eq!(FREED.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 }

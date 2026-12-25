@@ -650,8 +650,10 @@ impl XmlTextReader {
             return -1;
         };
 
-        // SAFETY: create_parser_ctxt returns a valid context or NULL.
-        let ctxt = unsafe { create_parser_ctxt() };
+        // SAFETY: create_parser_ctxt_without_dict returns a valid context or
+        // NULL. (No dictionary: libxml2 has no such parse to draw for.)
+        let ctxt =
+            unsafe { crate::libxml2::xml::parser::helpers::create_parser_ctxt_without_dict() };
         if ctxt.is_null() {
             return -1;
         }

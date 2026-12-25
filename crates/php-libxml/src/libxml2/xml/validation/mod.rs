@@ -837,7 +837,7 @@ pub unsafe fn validate_id(
     // Register the ID in the document's ID hash table
     unsafe {
         if (*doc).ids.is_null() {
-            (*doc).ids = hash::hash_create(16) as *mut c_void;
+            (*doc).ids = hash::hash_create(0) as *mut c_void;
         }
         hash::hash_add_entry(
             (*doc).ids as *mut hash::HashTable,

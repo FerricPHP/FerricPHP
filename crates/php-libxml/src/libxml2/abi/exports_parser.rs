@@ -293,6 +293,9 @@ unsafe fn init_sax_parser_ctxt(
         c.loadsubset = globals::get_load_ext_dtd_default();
         c.docdict = 1;
         c.options = 0;
+        // UPSTREAM-PARITY (parserInternals.c xmlInitParserCtxt): the
+        // context's dictionary, created here (a draw from __xmlRandom).
+        c.dict = crate::libxml2::abi::exports_xml2::xmlDictCreate();
 
         c.vctxt.userData = ctxt as *mut c_void;
         c.vctxt.valid = 1;
@@ -870,6 +873,8 @@ pub unsafe extern "C" fn xmlCtxtReset(ctxt: *mut _xmlParserCtxt) {
             helpers::free_stashed_input_buffer(ctxt);
             // Drop any incremental-push state (SP-14.3.1-3).
             helpers::free_push_state(ctxt);
+            // The ATTLIST tables (2.9.14 xmlCtxtReset frees both).
+            helpers::free_attlist_tables(ctxt);
 
             // Node stack (array only; nodes are owned by the doc).
             if !c.nodeTab.is_null() {

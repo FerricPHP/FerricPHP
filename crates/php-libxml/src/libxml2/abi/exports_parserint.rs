@@ -6444,6 +6444,12 @@ pub(crate) unsafe fn parse_entity_chunk(
         if ctxt.is_null() {
             return Err(XML_WAR_UNDECLARED_ENTITY);
         }
+        // 2.9.14 xmlParseBalancedChunkMemoryInternal frees the new context's
+        // own dictionary at once (it parses with the referencing parser's).
+        if !(*ctxt).dict.is_null() {
+            crate::libxml2::abi::exports_xml2::xmlDictFree((*ctxt).dict);
+            (*ctxt).dict = ptr::null_mut();
+        }
         crate::libxml2::abi::exports_xml2::xmlCtxtUseOptions(ctxt, options);
         // The chunk runs on the referencing parser's SAX handler (so its
         // errors reach the same error callbacks) and user data, unless that

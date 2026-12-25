@@ -163,6 +163,47 @@ static EXT_FUNCTIONS: once_cell::sync::Lazy<RwLock<HashMap<Vec<u8>, usize>>> =
 static EXT_TOPLEVELS: once_cell::sync::Lazy<RwLock<HashMap<Vec<u8>, usize>>> =
     once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
 
+/// Which of libxslt's global extension registries ([`registry_first_use`]).
+#[derive(Clone, Copy)]
+enum Registry {
+    Modules,
+    Elements,
+    Functions,
+    TopLevels,
+}
+
+/// Whether each registry has had its first use.
+static REGISTRY_USED: [core::sync::atomic::AtomicBool; 4] =
+    [const { core::sync::atomic::AtomicBool::new(false) }; 4];
+
+/// libxslt 1.1.39 creates each global registry (`xsltExtensionsHash`,
+/// `xsltElementsHash`, `xsltFunctionsHash`, `xsltTopLevelsHash`) with
+/// `xmlHashCreate(10)` on first use, and that draws from `__xmlRandom`.
+/// The registries here are Rust maps, but their first use draws all the
+/// same, so the sequence later tables are seeded from is C's: with ext/xsl
+/// loaded, PHP's startup makes these four draws. (Nothing here empties the
+/// registries, so they are never created twice.)
+/// The four draws of PHP's ext/xsl startup: its `exsltRegisterAll` makes
+/// the first use of the function, element, module and top-level registries,
+/// in that order. Registration itself waits for the first stylesheet here
+/// (`php-xsl`'s `ensure_init`), so the library's start makes the draws.
+pub(crate) fn startup_registry_draws() {
+    for r in [
+        Registry::Functions,
+        Registry::Elements,
+        Registry::Modules,
+        Registry::TopLevels,
+    ] {
+        registry_first_use(r);
+    }
+}
+
+fn registry_first_use(which: Registry) {
+    if !REGISTRY_USED[which as usize].swap(true, core::sync::atomic::Ordering::Relaxed) {
+        crate::libxml2::xml::dictionary::xml_random();
+    }
+}
+
 /// `xsltRegisterExtModule` (extensions.c): register a module by URI.
 ///
 /// # UPSTREAM-PARITY
@@ -184,6 +225,7 @@ pub unsafe extern "C" fn xsltRegisterExtModule(
     if URI.is_null() || initFunc.is_none() {
         return -1;
     }
+    registry_first_use(Registry::Modules);
     let key = unsafe { CStr::from_ptr(URI as *const c_char).to_bytes().to_vec() };
     EXT_MODULES.write().insert(
         key,
@@ -220,6 +262,7 @@ pub unsafe extern "C" fn xsltRegisterExtModuleFull(
     if URI.is_null() || initFunc.is_none() {
         return -1;
     }
+    registry_first_use(Registry::Modules);
     let key = unsafe { CStr::from_ptr(URI as *const c_char).to_bytes().to_vec() };
     EXT_MODULES.write().insert(
         key,
@@ -253,6 +296,10 @@ pub unsafe extern "C" fn xsltRegisterExtModuleElement(
     let Some(key) = ext_key(name, URI) else {
         return -1;
     };
+    if transform.is_none() {
+        return -1;
+    }
+    registry_first_use(Registry::Elements);
     EXT_ELEMENTS.write().insert(
         key,
         ExtElement {
@@ -281,6 +328,10 @@ pub unsafe extern "C" fn xsltRegisterExtModuleFunction(
     let Some(key) = ext_key(name, URI) else {
         return -1;
     };
+    if function.is_none() {
+        return -1;
+    }
+    registry_first_use(Registry::Functions);
     EXT_FUNCTIONS
         .write()
         .insert(key, function.map_or(0, |f| f as usize));
@@ -305,6 +356,10 @@ pub unsafe extern "C" fn xsltRegisterExtModuleTopLevel(
     let Some(key) = ext_key(name, URI) else {
         return -1;
     };
+    if function.is_none() {
+        return -1;
+    }
+    registry_first_use(Registry::TopLevels);
     EXT_TOPLEVELS
         .write()
         .insert(key, function.map_or(0, |f| f as usize));

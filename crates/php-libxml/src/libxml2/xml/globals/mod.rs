@@ -870,6 +870,10 @@ pub unsafe fn init_parser() {
         // 4. Initialize thread support.
         init_threads();
 
+        // 5. Seed the dictionary generator from the current second, as
+        //    2.9.14's xmlOnceInit does through __xmlInitializeDict.
+        crate::libxml2::xml::dictionary::initialize_dict();
+
         #[cfg(test)]
         PARSER_INIT_RUNS.fetch_add(1, Ordering::Relaxed);
         PARSER_INITIALIZED.store(true, Ordering::Release);

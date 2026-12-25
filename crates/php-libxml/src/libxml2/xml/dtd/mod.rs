@@ -313,6 +313,10 @@ pub unsafe fn copy_dtd(dtd: *const _xmlDtd) -> *mut _xmlDtd {
         (*copy).name = string::xml_strdup(d.name);
         (*copy).ExternalID = string::xml_strdup(d.ExternalID);
         (*copy).SystemID = string::xml_strdup(d.SystemID);
+        // 2.9.14 xmlCopyDtd's order: each copy is a new table drawing its
+        // seed from __xmlRandom.
+        (*copy).entities =
+            hash::hash_copy(d.entities as *mut hash::HashTable, Some(copy_ent_cb)) as *mut c_void;
         (*copy).notations =
             hash::hash_copy(d.notations as *mut hash::HashTable, Some(copy_notation_cb))
                 as *mut c_void;
@@ -321,8 +325,6 @@ pub unsafe fn copy_dtd(dtd: *const _xmlDtd) -> *mut _xmlDtd {
         (*copy).attributes =
             hash::hash_copy(d.attributes as *mut hash::HashTable, Some(copy_attr_cb))
                 as *mut c_void;
-        (*copy).entities =
-            hash::hash_copy(d.entities as *mut hash::HashTable, Some(copy_ent_cb)) as *mut c_void;
         (*copy).pentities =
             hash::hash_copy(d.pentities as *mut hash::HashTable, Some(copy_ent_cb)) as *mut c_void;
     }
@@ -512,7 +514,7 @@ pub unsafe fn add_notation_decl(
         // UPSTREAM-PARITY (valid.c xmlAddNotationDecl): the table is
         // created lazily on first use.
         if (*dtd).notations.is_null() {
-            (*dtd).notations = hash::hash_create(8) as *mut c_void;
+            (*dtd).notations = hash::hash_create(0) as *mut c_void;
         }
         let d = &*dtd;
 
@@ -804,7 +806,7 @@ pub unsafe fn add_element_decl(
         // UPSTREAM-PARITY (valid.c xmlAddElementDecl): the table is created
         // lazily on first use.
         if (*dtd).elements.is_null() {
-            (*dtd).elements = hash::hash_create(8) as *mut c_void;
+            (*dtd).elements = hash::hash_create(0) as *mut c_void;
         }
         let d = &*dtd;
 
@@ -938,7 +940,7 @@ pub unsafe fn get_element_decl_created(
 
     unsafe {
         if (*dtd).elements.is_null() {
-            (*dtd).elements = hash::hash_create(8) as *mut c_void;
+            (*dtd).elements = hash::hash_create(0) as *mut c_void;
         }
         let existing = hash::hash_lookup((*dtd).elements as *mut hash::HashTable, name);
         if !existing.is_null() {
@@ -1184,7 +1186,7 @@ pub unsafe fn add_attribute_decl(
         // UPSTREAM-PARITY (valid.c xmlAddAttributeDecl): the table is
         // created lazily on first use.
         if (*dtd).attributes.is_null() {
-            (*dtd).attributes = hash::hash_create(8) as *mut c_void;
+            (*dtd).attributes = hash::hash_create(0) as *mut c_void;
         }
         let d = &*dtd;
         let elem_name = if elem.is_null() {

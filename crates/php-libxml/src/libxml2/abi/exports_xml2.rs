@@ -7045,6 +7045,11 @@ pub unsafe extern "C" fn xmlXPathNewContext(doc: *mut _xmlDoc) -> *mut _xmlXPath
             return ptr::null_mut();
         }
 
+        // 2.9.14 creates `funcHash` here with xmlHashCreate(0), which draws
+        // from __xmlRandom; the functions live elsewhere in this port, but the
+        // draw keeps the seed sequence of later tables C's.
+        crate::libxml2::xml::dictionary::xml_random();
+
         // Initialise the C ABI context fields.
         (*ctxt).doc = doc;
         (*ctxt).node = ptr::null_mut();

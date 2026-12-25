@@ -537,6 +537,25 @@ pub(crate) fn free_stashed_input_buffer(ctxt: *mut _xmlParserCtxt) {
 /// The returned pointer may be null if allocation fails.
 #[allow(non_snake_case)]
 pub(crate) unsafe fn create_parser_ctxt() -> *mut _xmlParserCtxt {
+    let ctxt = unsafe { create_parser_ctxt_without_dict() };
+    if !ctxt.is_null() {
+        // UPSTREAM-PARITY (parserInternals.c xmlInitParserCtxt): every
+        // context gets its dictionary at creation, which draws from
+        // __xmlRandom; a document shares it only under dictNames
+        // (xmlSAX2StartDocument).
+        unsafe { (*ctxt).dict = crate::libxml2::abi::exports_xml2::xmlDictCreate() };
+    }
+    ctxt
+}
+
+/// [`create_parser_ctxt`] without the dictionary, for the internal parses
+/// that have no context of their own in libxml2 (the reader's final
+/// re-parse), so they draw nothing from `__xmlRandom`.
+///
+/// # Safety
+///
+/// As [`create_parser_ctxt`].
+pub(crate) unsafe fn create_parser_ctxt_without_dict() -> *mut _xmlParserCtxt {
     // SAFETY: xmlMallocZero returns zero-initialised memory or NULL.
     let ctxt = unsafe { xmlMallocZero(size_of::<_xmlParserCtxt>()) } as *mut _xmlParserCtxt;
     if ctxt.is_null() {
@@ -686,6 +705,10 @@ pub(crate) unsafe fn free_parser_ctxt(ctxt: *mut _xmlParserCtxt) {
         (*ctxt).space = ptr::null_mut();
         (*ctxt).spaceNr = 0;
         (*ctxt).spaceMax = 0;
+
+        // UPSTREAM-PARITY (parserInternals.c xmlFreeParserCtxt): the ATTLIST
+        // tables (see `StreamParser::record_attlist_attr`).
+        free_attlist_tables(ctxt);
 
         // UPSTREAM-PARITY (parserInternals.c xmlFreeParserCtxt): the
         // declaration strings recorded on the context (xmlParseXMLDecl) are
@@ -1807,6 +1830,26 @@ mod tests {
             );
             crate::libxml2::xml::tree::free_doc(doc);
             free_parser_ctxt(ctxt);
+        }
+    }
+}
+
+/// Free the parser's ATTLIST tables, `ctxt->attsDefault` and
+/// `ctxt->attsSpecial` (upstream `xmlFreeParserCtxt` and `xmlCtxtReset`).
+///
+/// # Safety
+///
+/// `ctxt` must be a valid parser context.
+pub(crate) unsafe fn free_attlist_tables(ctxt: *mut _xmlParserCtxt) {
+    unsafe {
+        for t in [&mut (*ctxt).attsDefault, &mut (*ctxt).attsSpecial] {
+            if !t.is_null() {
+                crate::libxml2::xml::hash::hash_free(
+                    (*t).cast::<crate::libxml2::xml::hash::HashTable>(),
+                    None,
+                );
+                *t = ptr::null_mut();
+            }
         }
     }
 }

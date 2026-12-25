@@ -26,7 +26,7 @@ pub mod libxml2;
 
 /// Runs `f`, a callback from libxml2 into PHP (a SAX handler, an I/O
 /// callback, the entity loader, an error handler, a PHP function called
-/// from XPath or XSLT), with its allocations counted against
+/// from `XPath` or XSLT), with its allocations counted against
 /// `memory_limit`: in C it allocates from the Zend heap, while the
 /// libxml2 code around it allocates from `malloc` (`libxml2::c_heap`).
 pub fn php_heap<R>(f: impl FnOnce() -> R) -> R {
