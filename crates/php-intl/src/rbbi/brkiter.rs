@@ -278,6 +278,14 @@ impl BreakIterator {
         self.filter.is_some()
     }
 
+    /// `operator==` once the texts are known to be the same source: a
+    /// filtered iterator equals only itself (never another object), a
+    /// rule-based one another on the same rules in the same state.
+    #[must_use]
+    pub fn equals(&self, other: &Self) -> bool {
+        self.filter.is_none() && other.filter.is_none() && self.rb.equals(&other.rb)
+    }
+
     /// `new RuleBasedBreakIterator(compiledRules, length, status)`.
     ///
     /// # Errors
@@ -530,6 +538,46 @@ mod tests {
         assert_eq!(
             (copy.next_boundary(), copy.previous(), copy.previous()),
             (DONE, 2, 1)
+        );
+    }
+
+    /// `operator==` over one source text, and what a clone keeps, as
+    /// `/usr/bin/php8.5` gives them (beq.php, la.php).
+    #[test]
+    fn equality_and_clones_match_icu74() {
+        let mut orig = open(1, "en", "xxx def");
+        let mut other = open(1, "en", "xxx def");
+        assert!(orig.equals(&other));
+        orig.next_boundary();
+        assert!(!orig.equals(&other));
+        other.next_boundary();
+        assert!(orig.equals(&other));
+        let mut copy = orig.clone();
+        assert!(copy.equals(&orig));
+        // Same position, but ICU's UText was left elsewhere.
+        copy.first();
+        copy.next_boundary();
+        assert!(!copy.equals(&orig));
+        orig.following(1);
+        copy.following(1);
+        assert!(copy.equals(&orig));
+        orig.is_boundary(5);
+        copy.is_boundary(5);
+        assert!(!copy.equals(&orig));
+        orig.last();
+        copy.first();
+        copy.last();
+        assert!(copy.equals(&orig));
+        assert!(open(1, "de", "xxx def").equals(&open(1, "en", "xxx def")));
+        // A filtered iterator equals only itself.
+        let filt = open(3, "en@ss=standard", "Mr. Smith. Hi");
+        assert!(!filt.clone().equals(&filt));
+        // A clone does not keep fIsPhraseBreaking.
+        let mut phrase = open(2, "ja@lw=phrase", "สวัสดี中文((42a?!42テキストé'é😀");
+        let mut phrase_copy = phrase.clone();
+        assert_eq!(
+            (phrase_copy.next_boundary(), phrase.next_boundary()),
+            (31, 24)
         );
     }
 }

@@ -196,6 +196,9 @@ impl DictionaryCache {
 pub struct RuleBased {
     rules: Rules,
     text: Text,
+    /// `fText`'s native index: where ICU's engine last left its `UText`
+    /// (part of `operator==`).
+    utext_index: i32,
     position: i32,
     rule_status_index: usize,
     done: bool,
@@ -217,6 +220,7 @@ impl RuleBased {
         Self {
             rules,
             text: Text::default(),
+            utext_index: 0,
             position: 0,
             rule_status_index: 0,
             done: false,
@@ -242,10 +246,13 @@ impl RuleBased {
 
     /// `clone()` (`operator=`): the text, position, status and done flag,
     /// with fresh caches that start at the position, and no break engines.
+    /// `fIsPhraseBreaking` is not copied: a clone of an `@lw=phrase`
+    /// instance breaks as a plain one.
     #[must_use]
     pub fn clone_icu(&self) -> Self {
-        let mut c = Self::new(self.rules.clone(), self.phrase_breaking);
+        let mut c = Self::new(self.rules.clone(), false);
         c.text = self.text.clone();
+        c.utext_index = self.utext_index;
         c.position = self.position;
         c.rule_status_index = self.rule_status_index;
         c.done = self.done;
@@ -258,7 +265,26 @@ impl RuleBased {
         self.cache.reset(0, 0);
         self.dictionary_cache.reset();
         self.text = text;
+        self.utext_index = 0;
         self.first();
+    }
+
+    /// `operator==` past the type and text-source checks: the `UText`'s
+    /// position, the iterator's, its status and done flag, and the rules.
+    #[must_use]
+    pub fn equals(&self, other: &Self) -> bool {
+        self.utext_index == other.utext_index
+            && self.position == other.position
+            && self.rule_status_index == other.rule_status_index
+            && self.done == other.done
+            && self.rules.binary() == other.rules.binary()
+    }
+
+    /// `utext_setNativeIndex(&fText, native)`: the code point index there.
+    fn set_utext(&mut self, native: i32) -> usize {
+        let k = self.text.index(native);
+        self.utext_index = self.text.native_at(k);
+        k
     }
 
     fn native_length(&self) -> i32 {
@@ -286,6 +312,7 @@ impl RuleBased {
         let mut result = initial_position;
         let mut c = self.text.next32(&mut ut);
         if c == SENTINEL {
+            self.utext_index = self.text.native_at(ut);
             self.done = true;
             return DONE;
         }
@@ -326,6 +353,7 @@ impl RuleBased {
                     .unwrap_or(-1);
                 if la >= 0 {
                     self.rule_status_index = usize::from(t.field(b, state, 2));
+                    self.utext_index = self.text.native_at(ut);
                     self.position = la;
                     return la;
                 }
@@ -346,11 +374,13 @@ impl RuleBased {
                 mode = Mode::Run;
             }
         }
+        self.utext_index = self.text.native_at(ut);
         // Rules that match nothing advance by one character.
         if result == initial_position {
-            let mut ut = self.text.index(initial_position);
+            let mut ut = self.set_utext(initial_position);
             self.text.next32(&mut ut);
             result = self.text.native_at(ut);
+            self.utext_index = result;
             self.rule_status_index = 0;
         }
         self.position = result;
@@ -359,8 +389,8 @@ impl RuleBased {
 
     /// `handleSafePrevious()`: a safe position before `from_position`, by
     /// the reverse rules.
-    fn handle_safe_previous(&self, from_position: i32) -> i32 {
-        let mut ut = self.text.index(from_position);
+    fn handle_safe_previous(&mut self, from_position: i32) -> i32 {
+        let mut ut = self.set_utext(from_position);
         if self.text.native_at(ut) == 0 {
             return DONE;
         }
@@ -381,7 +411,8 @@ impl RuleBased {
             }
             c = self.text.previous32(&mut ut);
         }
-        self.text.native_at(ut)
+        self.utext_index = self.text.native_at(ut);
+        self.utext_index
     }
 
     // ---- BreakCache (rbbi_cache.cpp) ----
@@ -501,7 +532,7 @@ impl RuleBased {
                 self.position = backup_pos;
                 a_boundary = self.handle_next();
                 if a_boundary != DONE && a_boundary <= backup_pos + 4 {
-                    let ut = self.text.index(a_boundary);
+                    let ut = self.set_utext(a_boundary);
                     if backup_pos == self.text.previous_native(ut) {
                         a_boundary = self.handle_next();
                     }
@@ -606,7 +637,7 @@ impl RuleBased {
                 self.position = backup_position;
                 position = self.handle_next();
                 if position <= backup_position + 4 {
-                    let ut = self.text.index(position);
+                    let ut = self.set_utext(position);
                     if backup_position == self.text.previous_native(ut) {
                         position = self.handle_next();
                     }
@@ -733,7 +764,7 @@ impl RuleBased {
         let dict_start = self.rules.forward.dict_start;
         let mut breaks = std::mem::take(&mut self.dictionary_cache.breaks);
         let mut found_break_count: i32 = 0;
-        let mut ut = self.text.index(start_pos);
+        let mut ut = self.set_utext(start_pos);
         let mut c = self.text.current32(ut);
         let mut category = self.rules.category(c.cast_unsigned());
         loop {
@@ -764,6 +795,7 @@ impl RuleBased {
             c = self.text.current32(ut);
             category = self.rules.category(c.cast_unsigned());
         }
+        self.utext_index = self.text.native_at(ut);
         if found_break_count > 0 {
             if start_pos < breaks.first().copied().unwrap_or(0) {
                 breaks.insert(0, start_pos);
@@ -842,7 +874,8 @@ impl RuleBased {
         if start_pos < 0 {
             return self.first();
         }
-        let start_pos = self.text.native_at(self.text.index(start_pos));
+        let k = self.set_utext(start_pos);
+        let start_pos = self.text.native_at(k);
         self.cache_following(start_pos);
         if self.done {
             DONE
@@ -856,7 +889,8 @@ impl RuleBased {
         if offset > self.native_length() {
             return self.last();
         }
-        let adjusted = self.text.native_at(self.text.index(offset));
+        let k = self.set_utext(offset);
+        let adjusted = self.text.native_at(k);
         self.cache_preceding(adjusted);
         if self.done {
             DONE
@@ -871,13 +905,18 @@ impl RuleBased {
             self.first();
             return false;
         }
-        let adjusted = self.text.native_at(self.text.index(offset));
+        let k = self.set_utext(offset);
+        let adjusted = self.text.native_at(k);
         let mut result = false;
         if self.seek(adjusted) || self.populate_near(adjusted) {
             result = self.current_boundary() == offset;
         }
-        if result && adjusted < offset && self.text.current32(self.text.index(offset)) == SENTINEL {
-            return false;
+        // utext_char32At() moves the UText too.
+        if result && adjusted < offset {
+            let k = self.set_utext(offset);
+            if self.text.current32(k) == SENTINEL {
+                return false;
+            }
         }
         if !result {
             self.next_boundary();

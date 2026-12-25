@@ -9,6 +9,8 @@
 
 use std::sync::Arc;
 
+use php_runtime::ZStr;
+
 use crate::common;
 use crate::error::{Error, Result, StatusExt, UErrorCode};
 use crate::rbbi::brkiter;
@@ -82,6 +84,9 @@ enum Inner {
 pub struct IntlBreakIterator {
     inner: Inner,
     text: Option<Arc<[u8]>>,
+    /// The PHP string the text came from: the `UText`'s context, which
+    /// `operator==` compares by identity.
+    source: Option<ZStr>,
 }
 
 fn i32_arg(v: i64) -> Result<i32> {
@@ -105,6 +110,7 @@ impl IntlBreakIterator {
                 Self {
                     inner: Inner::Seg(Box::new(Seg { bi })),
                     text: None,
+                    source: None,
                 },
                 UErrorCode::ZERO,
             ));
@@ -115,6 +121,7 @@ impl IntlBreakIterator {
             Self {
                 inner: Inner::Icu(bi),
                 text: None,
+                source: None,
             },
             st,
         ))
@@ -126,6 +133,7 @@ impl IntlBreakIterator {
         Self {
             inner: Inner::CodePoint(cp),
             text: None,
+            source: None,
         }
     }
 
@@ -142,6 +150,7 @@ impl IntlBreakIterator {
             return Ok(Self {
                 inner: Inner::Seg(Box::new(Seg { bi })),
                 text: None,
+                source: None,
             });
         }
         let u = ustr::to_u16(rules).map_err(|c| {
@@ -168,11 +177,13 @@ impl IntlBreakIterator {
             return Ok(Self {
                 inner: Inner::Seg(Box::new(Seg { bi: rb })),
                 text: None,
+                source: None,
             });
         }
         Ok(Self {
             inner: Inner::Icu(bi),
             text: None,
+            source: None,
         })
     }
 
@@ -204,6 +215,7 @@ impl IntlBreakIterator {
         Ok(Self {
             inner,
             text: self.text.clone(),
+            source: self.source.clone(),
         })
     }
 
@@ -232,7 +244,37 @@ impl IntlBreakIterator {
             }
         }
         self.text = Some(bytes);
+        self.source = None;
         Ok(())
+    }
+
+    /// `setText($text)` from a PHP string, which the iterator keeps (as
+    /// php's `bio->text` does).
+    pub fn set_text_source(&mut self, text: &ZStr) -> Result<()> {
+        self.set_text(text.as_bytes())?;
+        self.source = Some(text.clone());
+        Ok(())
+    }
+
+    /// `*biter == *other.biter` (`BreakIterator_compare_objects`), ICU's
+    /// `operator==` for the iterators PHP makes: `utext_equals()` (the
+    /// same provider, source string and position), then each type's
+    /// state.
+    pub fn equals(&self, other: &Self) -> bool {
+        let same_source = match (&self.source, &other.source) {
+            (Some(a), Some(b)) => ZStr::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        same_source
+            && match (&self.inner, &other.inner) {
+                (Inner::Seg(a), Inner::Seg(b)) => a.bi.equals(&b.bi),
+                (Inner::CodePoint(a), Inner::CodePoint(b)) => {
+                    a.text.native_index() == b.text.native_index()
+                }
+                (Inner::Icu(_), Inner::Icu(_)) => self.text == other.text,
+                _ => false,
+            }
     }
 
     /// `first()`.
