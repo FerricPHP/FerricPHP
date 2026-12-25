@@ -133,6 +133,14 @@ pub fn is_backup(name: &str) -> bool {
             .is_some_and(|(stem, ext)| !stem.is_empty() && COPIES.contains(&ext))
 }
 
+/// Whether `file`, its symbolic links followed, lies under `root` (which
+/// is canonical): `--no-symlinks-out`. A file that cannot be resolved is
+/// not.
+#[must_use]
+pub fn is_beneath(root: &Path, file: &Path) -> bool {
+    std::fs::canonicalize(file).is_ok_and(|real| real.starts_with(root))
+}
+
 /// Whether `file` is one of `files`, by device and inode: through a link,
 /// under another name, and after either was replaced.
 #[must_use]
@@ -466,6 +474,23 @@ mod tests {
         assert_eq!(target("/empty/"), Target::NotFound);
         assert_eq!(target("/a%00b"), Target::BadRequest);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_link_out_of_the_root_is_not_beneath_it() {
+        let base = std::env::temp_dir().join(format!("php-server-beneath-{}", std::process::id()));
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(base.join("outside.txt"), b"x").unwrap();
+        std::fs::write(root.join("sub/inside.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(base.join("outside.txt"), root.join("out.txt")).unwrap();
+        std::os::unix::fs::symlink("sub/inside.txt", root.join("in.txt")).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        assert!(is_beneath(&root, &root.join("sub/inside.txt")));
+        assert!(is_beneath(&root, &root.join("in.txt")));
+        assert!(!is_beneath(&root, &root.join("out.txt")));
+        assert!(!is_beneath(&root, &root.join("missing.txt")));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

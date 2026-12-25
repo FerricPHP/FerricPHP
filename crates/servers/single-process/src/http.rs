@@ -848,6 +848,20 @@ async fn handle(
             }
         }
     };
+    // `--no-symlinks-out`: nothing whose real path is outside the document
+    // root. A file in the static cache was checked when it was first served.
+    let target = match target {
+        Target::Static(ref f)
+        | Target::Script {
+            filename: ref f, ..
+        } if state.cfg.no_symlinks_out
+            && !state.statics.is_fresh_file(f)
+            && !route::is_beneath(&state.cfg.document_root, f) =>
+        {
+            Target::NotFound
+        }
+        t => t,
+    };
     let target = match target {
         // `.git/config`, `.env`, `php.ini`: a document root often has them,
         // the more so as it is the working directory by default. A router
