@@ -93,6 +93,15 @@ fn is_big(size: usize) -> bool {
     size > 255 * crate::limit::PAGE_SIZE && size <= MAX_LARGE_SIZE
 }
 
+/// `sizeof(zend_mm_huge_list)` (`ptr`, `size`, `next` and `prev` in
+/// php-src master; PHP 8.5's has no `prev` and is 24 bytes): the node
+/// `zend_mm_add_huge_block()` takes from the small bins for each huge
+/// block, without a limit check (`heap->fallible = false`), and
+/// `zend_mm_del_huge_block()` frees before the block. It shows in
+/// `memory_get_usage()` as a small block of a chunk, not among the huge
+/// block's own pages.
+pub(crate) const HUGE_NODE: usize = 32;
+
 /// The "tried to allocate %zu bytes" figure of a limit error for a request
 /// charged `size` bytes ([`heap::charge`]): `zend_mm_check_limit`'s
 /// `add_size`, which is the huge block's page-rounded size (or, for a huge
@@ -1744,6 +1753,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                     bump(&self.reallocs);
                     if old_size > MAX_LARGE_SIZE {
                         self.huge_change(0, old_charged);
+                        self.release(HUGE_NODE);
                     }
                     if is_big(old_size) {
                         self.big_change(0, 1);
@@ -1837,6 +1847,15 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 if new_huge { new_size } else { 0 },
                 if old_huge { old_size } else { 0 },
             );
+            // A block that becomes huge gets its node, one that stops being
+            // huge loses it (`zend_mm_realloc_slow` allocates the new block
+            // and frees the old); a huge block resized in place, or moved,
+            // keeps one.
+            if new_huge && !old_huge {
+                self.count_granted(HUGE_NODE);
+            } else if old_huge && !new_huge {
+                self.release(HUGE_NODE);
+            }
         }
         let (old_big, new_big) = (is_big(old_size), is_big(new_size));
         if old_big != new_big {
@@ -1895,6 +1914,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             bump(&self.allocs);
             if layout.size() > MAX_LARGE_SIZE {
                 self.huge_change(charged, 0);
+                self.count_granted(HUGE_NODE);
             }
         }
         self.notify(HeapEvent::Alloc {
@@ -2232,6 +2252,9 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             bump(&self.allocs);
             if huge {
                 self.huge_change(size, 0);
+                // Admitted on its pages alone, as `zend_mm_check_limit()`
+                // checks them; the node follows.
+                self.count_granted(HUGE_NODE);
             }
             if big {
                 self.big_change(1, 0);
@@ -2261,11 +2284,17 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         // with `layout`.
         unsafe { self.raw_dealloc(ptr, layout, owner) };
         if !uncounted {
+            // A huge block's node goes with it.
+            let live = if size > MAX_LARGE_SIZE {
+                size + HUGE_NODE
+            } else {
+                size
+            };
             if owner {
                 self.owned
-                    .store(self.owned.load(Relaxed).wrapping_sub(size), Relaxed);
+                    .store(self.owned.load(Relaxed).wrapping_sub(live), Relaxed);
             } else {
-                self.release_foreign(ptr, size);
+                self.release_foreign(ptr, live);
             }
             if size > MAX_LARGE_SIZE {
                 self.huge_change(0, size);

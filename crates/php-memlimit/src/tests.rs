@@ -4,6 +4,7 @@
 //! is not installed in the library's test binary).
 
 use super::*;
+use crate::counting::HUGE_NODE;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr;
 
@@ -151,19 +152,20 @@ fn inner_failure_rolls_back() {
 fn baseline_and_real_usage() {
     let a = CountingAlloc::new(System);
     let _vm = alloc(&a, 5 * M); // "VM structures" before the request
-    assert_eq!(a.usage(), PHP_BASELINE + 5 * M);
+                                // Each live huge block also holds its `zend_mm_huge_list` node.
+    assert_eq!(a.usage(), PHP_BASELINE + 5 * M + HUGE_NODE);
     a.set_baseline();
     assert_eq!(a.usage(), PHP_BASELINE);
     assert_eq!(a.peak(), PHP_BASELINE);
     assert_eq!(a.real_usage(), CHUNK_SIZE);
     let b = alloc(&a, 2 * M);
-    assert_eq!(a.usage(), PHP_BASELINE + 2 * M);
+    assert_eq!(a.usage(), PHP_BASELINE + 2 * M + HUGE_NODE);
     assert_eq!(a.real_usage(), 2 * CHUNK_SIZE);
     assert_eq!(a.memory_usage(true), 2 * CHUNK_SIZE);
     drop(b);
     assert_eq!(a.real_usage(), CHUNK_SIZE);
     assert_eq!(a.peak_usage(true), 2 * CHUNK_SIZE);
-    assert_eq!(a.peak_usage(false), PHP_BASELINE + 2 * M);
+    assert_eq!(a.peak_usage(false), PHP_BASELINE + 2 * M + HUGE_NODE);
 }
 
 #[test]
@@ -576,7 +578,11 @@ fn request_lifecycle() {
     a.request_end();
     assert_eq!(a.limit(), None);
     assert_eq!(a.check(), None);
-    assert_eq!(a.usage(), PHP_BASELINE + 12 * M, "baseline cleared");
+    assert_eq!(
+        a.usage(),
+        PHP_BASELINE + 12 * M + 2 * HUGE_NODE,
+        "baseline cleared"
+    );
     assert_eq!(a.peak(), a.usage());
     // A failed start leaves the request unlimited.
     let err = a.request_start(Some(M)).expect_err("too small");
@@ -733,12 +739,35 @@ fn uncounted_blocks_freed_outside_the_scope() {
 fn huge_blocks_outside_the_scope_stay_counted() {
     let a = CountingAlloc::new(System);
     let mut b = alloc(&a, 8 * M);
-    assert_eq!(a.stats().current, 8 * M);
+    assert_eq!(a.stats().current, 8 * M + HUGE_NODE);
     grow(&mut b, 16 * M);
-    assert_eq!(a.stats().current, 16 * M);
+    assert_eq!(a.stats().current, 16 * M + HUGE_NODE);
     assert_eq!(a.uncounted_bytes(), 0);
     drop(b);
     assert_eq!(a.stats().current, 0);
+}
+
+#[test]
+fn huge_blocks_hold_their_list_node() {
+    // php-src master's zend_mm_add_huge_block() takes a 32-byte
+    // `zend_mm_huge_list` node from the small bins for every huge block
+    // (PHP 8.5's node has no `prev` and is 24 bytes), and
+    // zend_mm_del_huge_block() frees it with the block.
+    let a = CountingAlloc::new(System);
+    let mut b = alloc(&a, M);
+    assert_eq!(a.stats().current, M);
+    grow(&mut b, 8 * M);
+    assert_eq!(a.stats().current, 8 * M + HUGE_NODE, "large grown huge");
+    grow(&mut b, 16 * M);
+    assert_eq!(a.stats().current, 16 * M + HUGE_NODE, "still one node");
+    grow(&mut b, M);
+    assert_eq!(a.stats().current, M, "huge shrunk large: the node is freed");
+    drop(b);
+    assert_eq!(a.stats().current, 0);
+    let c = alloc(&a, 4 * M);
+    assert_eq!(a.stats().current, 4 * M + HUGE_NODE);
+    drop(c);
+    assert_eq!(a.stats().current, 0, "a freed huge block frees its node");
 }
 
 #[test]
@@ -764,7 +793,11 @@ fn full_uncounted_registry_falls_back_to_counting() {
     assert_eq!(a.uncounted_bytes(), 64 * size);
     assert_eq!(a.stats().current, 0);
     let extra = uncounted(|| alloc(&a, size));
-    assert_eq!(a.stats().current, size, "the 65th huge block is counted");
+    assert_eq!(
+        a.stats().current,
+        size + HUGE_NODE,
+        "the 65th huge block is counted"
+    );
     drop(blocks);
     assert_eq!(a.uncounted_bytes(), 0);
     drop(extra);
