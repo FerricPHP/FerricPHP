@@ -14,9 +14,10 @@
 
 use core::arch::x86_64::{
     __m256i, _mm256_add_epi64, _mm256_blend_epi32, _mm256_loadu_si256, _mm256_mul_epu32,
-    _mm256_permute4x64_epi64, _mm256_setr_epi8, _mm256_setzero_si256, _mm256_shuffle_epi32,
-    _mm256_shuffle_epi8, _mm256_srli_epi64, _mm256_storeu_si256, _mm256_xor_si256,
+    _mm256_permute4x64_epi64, _mm256_setr_epi8, _mm256_setzero_si256, _mm256_shuffle_epi8,
+    _mm256_srli_epi64, _mm256_storeu_si256, _mm256_xor_si256,
 };
+use core::hint::black_box;
 
 use super::{Block, Instance, Kernel, Position, QWORDS_IN_BLOCK};
 
@@ -55,10 +56,11 @@ pub(super) fn fill_segment(inst: &mut Instance, pos: Position, pseudo_rands: &mu
 /// `fill_segment_avx2()`.
 #[target_feature(enable = "avx2")]
 fn fill_segment_avx2(inst: &mut Instance, pos: Position, pseudo_rands: &mut [u64]) {
+    let rot = Rot::new();
     Kernel {
         state: [_mm256_setzero_si256(); HWORDS_IN_BLOCK],
         load: |s: &mut State, b: &Block| load_block(s, b),
-        fill: |s: &mut State, r: &Block, n: &mut Block, x: bool| fill_block(s, r, n, x),
+        fill: |s: &mut State, r: &Block, n: &mut Block, x: bool| fill_block(s, r, n, x, rot),
     }
     .fill_segment(inst, pos, pseudo_rands);
 }
@@ -102,53 +104,63 @@ fn fblamka(x: __m256i, y: __m256i) -> __m256i {
     _mm256_add_epi64(x, _mm256_add_epi64(y, _mm256_add_epi64(ml, ml)))
 }
 
-/// `rotr24()`.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn rotr24(x: __m256i) -> __m256i {
-    _mm256_shuffle_epi8(
-        x,
-        _mm256_setr_epi8(
-            3, 4, 5, 6, 7, 0, 1, 2, 11, 12, 13, 14, 15, 8, 9, 10, 3, 4, 5, 6, 7, 0, 1, 2, 11, 12,
-            13, 14, 15, 8, 9, 10,
-        ),
-    )
+/// The byte shuffles of the 64-bit rotations by 16, 24 and 32 bits
+/// (`rotr16()`, `rotr24()` and the `_mm256_shuffle_epi32()` of
+/// `G1_AVX2()`).
+///
+/// They pass through [`black_box`], so that LLVM sees a `vpshufb` by an
+/// unknown mask rather than a fixed shuffle.  Knowing the shuffle, it
+/// moves the rotation in front of the XOR that feeds it and shuffles both
+/// operands: up to four instructions where libsodium has one.
+#[derive(Clone, Copy)]
+struct Rot {
+    r16: __m256i,
+    r24: __m256i,
+    r32: __m256i,
 }
 
-/// `rotr16()`.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn rotr16(x: __m256i) -> __m256i {
-    _mm256_shuffle_epi8(
-        x,
-        _mm256_setr_epi8(
-            2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9, 2, 3, 4, 5, 6, 7, 0, 1, 10, 11,
-            12, 13, 14, 15, 8, 9,
-        ),
-    )
+impl Rot {
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn new() -> Self {
+        black_box(Rot {
+            r16: _mm256_setr_epi8(
+                2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9, 2, 3, 4, 5, 6, 7, 0, 1, 10,
+                11, 12, 13, 14, 15, 8, 9,
+            ),
+            r24: _mm256_setr_epi8(
+                3, 4, 5, 6, 7, 0, 1, 2, 11, 12, 13, 14, 15, 8, 9, 10, 3, 4, 5, 6, 7, 0, 1, 2, 11,
+                12, 13, 14, 15, 8, 9, 10,
+            ),
+            r32: _mm256_setr_epi8(
+                4, 5, 6, 7, 0, 1, 2, 3, 12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3, 12,
+                13, 14, 15, 8, 9, 10, 11,
+            ),
+        })
+    }
 }
 
 /// `G1_AVX2()`.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn g1(v: &mut Quarter) {
+fn g1(v: &mut Quarter, rot: Rot) {
     for k in 0..2 {
         let [a, b, c, d] = [k, 2 + k, 4 + k, 6 + k];
         v[a] = fblamka(v[a], v[b]);
-        v[d] = _mm256_shuffle_epi32::<{ mm_shuffle(2, 3, 0, 1) }>(_mm256_xor_si256(v[d], v[a]));
+        v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), rot.r32);
         v[c] = fblamka(v[c], v[d]);
-        v[b] = rotr24(_mm256_xor_si256(v[b], v[c]));
+        v[b] = _mm256_shuffle_epi8(_mm256_xor_si256(v[b], v[c]), rot.r24);
     }
 }
 
 /// `G2_AVX2()`.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn g2(v: &mut Quarter) {
+fn g2(v: &mut Quarter, rot: Rot) {
     for k in 0..2 {
         let [a, b, c, d] = [k, 2 + k, 4 + k, 6 + k];
         v[a] = fblamka(v[a], v[b]);
-        v[d] = rotr16(_mm256_xor_si256(v[d], v[a]));
+        v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), rot.r16);
         v[c] = fblamka(v[c], v[d]);
         let x = _mm256_xor_si256(v[b], v[c]);
         v[b] = _mm256_xor_si256(_mm256_srli_epi64::<63>(x), _mm256_add_epi64(x, x));
@@ -217,13 +229,13 @@ fn undiagonalize_2(v: &mut Quarter) {
 /// rounds are expanded in [`fill_block`] at constant indices, as the C
 /// macros are.
 macro_rules! blake2_round {
-    ($state:ident, [$($i:literal),+], $diagonalize:ident, $undiagonalize:ident) => {{
+    ($state:ident, $rot:ident, [$($i:literal),+], $diagonalize:ident, $undiagonalize:ident) => {{
         let mut v: Quarter = [$($state[$i]),+];
-        g1(&mut v);
-        g2(&mut v);
+        g1(&mut v, $rot);
+        g2(&mut v, $rot);
         $diagonalize(&mut v);
-        g1(&mut v);
-        g2(&mut v);
+        g1(&mut v, $rot);
+        g2(&mut v, $rot);
         $undiagonalize(&mut v);
         for (i, x) in [$($i),+].into_iter().zip(v) {
             $state[i] = x;
@@ -234,65 +246,72 @@ macro_rules! blake2_round {
 /// `fill_block()`, and `fill_block_with_xor()` when `with_xor`.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn fill_block(state: &mut State, reference: &Block, next: &mut Block, with_xor: bool) {
+fn fill_block(state: &mut State, reference: &Block, next: &mut Block, with_xor: bool, rot: Rot) {
     let (r, _) = reference.as_chunks::<4>();
-    let mut block_xy = [_mm256_setzero_si256(); HWORDS_IN_BLOCK];
-    if with_xor {
+    let block_xy: State = if with_xor {
         let (n, _) = next.as_chunks::<4>();
-        for (((s, xy), r), n) in state.iter_mut().zip(&mut block_xy).zip(r).zip(n) {
-            *s = _mm256_xor_si256(*s, loadu(r));
-            *xy = _mm256_xor_si256(*s, loadu(n));
-        }
+        core::array::from_fn(|i| {
+            state[i] = _mm256_xor_si256(state[i], loadu(&r[i]));
+            _mm256_xor_si256(state[i], loadu(&n[i]))
+        })
     } else {
-        for ((s, xy), r) in state.iter_mut().zip(&mut block_xy).zip(r) {
-            *s = _mm256_xor_si256(*s, loadu(r));
-            *xy = *s;
-        }
-    }
+        core::array::from_fn(|i| {
+            state[i] = _mm256_xor_si256(state[i], loadu(&r[i]));
+            state[i]
+        })
+    };
     blake2_round!(
         state,
+        rot,
         [0, 4, 1, 5, 2, 6, 3, 7],
         diagonalize_1,
         undiagonalize_1
     );
     blake2_round!(
         state,
+        rot,
         [8, 12, 9, 13, 10, 14, 11, 15],
         diagonalize_1,
         undiagonalize_1
     );
     blake2_round!(
         state,
+        rot,
         [16, 20, 17, 21, 18, 22, 19, 23],
         diagonalize_1,
         undiagonalize_1
     );
     blake2_round!(
         state,
+        rot,
         [24, 28, 25, 29, 26, 30, 27, 31],
         diagonalize_1,
         undiagonalize_1
     );
     blake2_round!(
         state,
+        rot,
         [0, 4, 8, 12, 16, 20, 24, 28],
         diagonalize_2,
         undiagonalize_2
     );
     blake2_round!(
         state,
+        rot,
         [1, 5, 9, 13, 17, 21, 25, 29],
         diagonalize_2,
         undiagonalize_2
     );
     blake2_round!(
         state,
+        rot,
         [2, 6, 10, 14, 18, 22, 26, 30],
         diagonalize_2,
         undiagonalize_2
     );
     blake2_round!(
         state,
+        rot,
         [3, 7, 11, 15, 19, 23, 27, 31],
         diagonalize_2,
         undiagonalize_2
@@ -308,7 +327,7 @@ fn fill_block(state: &mut State, reference: &Block, next: &mut Block, with_xor: 
 mod tests {
     use super::super::tests::{random_blocks, segments_match_portable};
     use super::super::{fill_block_ref, Block};
-    use super::{State, HWORDS_IN_BLOCK};
+    use super::{Rot, State, HWORDS_IN_BLOCK};
     use core::arch::x86_64::_mm256_setzero_si256;
 
     /// Two chained `fill_block()`s from random blocks, with and without
@@ -332,9 +351,10 @@ mod tests {
             fill_block_ref(&mut want_state, &b[0], &mut want_next2, with_xor);
             let mut state: State = [_mm256_setzero_si256(); HWORDS_IN_BLOCK];
             let (mut next, mut next2): (Block, Block) = (b[2], b[3]);
+            let rot = Rot::new();
             super::load_block(&mut state, &b[0]);
-            super::fill_block(&mut state, &b[1], &mut next, with_xor);
-            super::fill_block(&mut state, &b[0], &mut next2, with_xor);
+            super::fill_block(&mut state, &b[1], &mut next, with_xor, rot);
+            super::fill_block(&mut state, &b[0], &mut next2, with_xor, rot);
             assert_eq!(next, want_next, "block {k}");
             assert_eq!(next2, want_next2, "block {k}");
         }

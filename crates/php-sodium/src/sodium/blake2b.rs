@@ -193,6 +193,10 @@ impl State {
     /// `blake2b_update()`.
     pub fn update(&mut self, mut input: &[u8]) {
         while !input.is_empty() {
+            if self.buflen == BLOCKBYTES && input.len() > BLOCKBYTES {
+                input = self.update_blocks(input);
+                continue;
+            }
             let left = self.buflen;
             let fill = 2 * BLOCKBYTES - left;
             if input.len() > fill {
@@ -209,6 +213,32 @@ impl State {
                 input = &[];
             }
         }
+    }
+
+    /// The steady state of `blake2b_update()`'s loop, with one block
+    /// waiting in the buffer and more than a block of input.  The loop
+    /// copies each input block into the second half of the buffer,
+    /// compresses the first half and moves the second half down; this
+    /// compresses the same blocks, the waiting one and then all but the
+    /// last that the loop takes from `input`, straight from `input`, and
+    /// then leaves the buffer as the loop's copies would: the last block
+    /// it took in both halves.  Returns the rest of `input`, 1 to 128
+    /// bytes, which the loop then appends to the buffer.
+    fn update_blocks<'a>(&mut self, input: &'a [u8]) -> &'a [u8] {
+        let taken = (input.len() - 1) / BLOCKBYTES * BLOCKBYTES;
+        let (blocks, _) = input[..taken].as_chunks::<BLOCKBYTES>();
+        let Some((last, rest)) = blocks.split_last() else {
+            return input;
+        };
+        self.increment_counter(BLOCKBYTES as u64);
+        compress(&mut self.h, &self.t, &self.f, first_block(&self.buf));
+        for block in rest {
+            self.increment_counter(BLOCKBYTES as u64);
+            compress(&mut self.h, &self.t, &self.f, block);
+        }
+        self.buf[..BLOCKBYTES].copy_from_slice(last);
+        self.buf[BLOCKBYTES..].copy_from_slice(last);
+        &input[taken..]
     }
 
     /// `blake2b_final()`: -1 when the state was already finalised.
@@ -435,6 +465,49 @@ mod tests {
             let mut out = [0u8; 64];
             assert_eq!(generichash(&mut out, &msg, b"0123456789abcdef"), 0);
             assert_eq!(bin2hex(&out), want, "length {n}");
+        }
+    }
+
+    /// `blake2b_update()` as libsodium writes it, a block at a time
+    /// through the buffer.
+    fn update_ref(s: &mut State, mut input: &[u8]) {
+        while !input.is_empty() {
+            let left = s.buflen;
+            let fill = 2 * BLOCKBYTES - left;
+            if input.len() > fill {
+                s.buf[left..].copy_from_slice(&input[..fill]);
+                s.buflen += fill;
+                s.increment_counter(BLOCKBYTES as u64);
+                compress_ref(&mut s.h, &s.t, &s.f, first_block(&s.buf));
+                s.buf.copy_within(BLOCKBYTES.., 0);
+                s.buflen -= BLOCKBYTES;
+                input = &input[fill..];
+            } else {
+                s.buf[left..left + input.len()].copy_from_slice(input);
+                s.buflen += input.len();
+                input = &[];
+            }
+        }
+    }
+
+    /// The whole state, buffer bytes included (PHP hands it to scripts),
+    /// after updates of every length up to five blocks, from every buffer
+    /// fill, matches libsodium's loop.
+    #[test]
+    fn update_state_matches_libsodium_loop() {
+        let msg: Vec<u8> = (0..2000u32).map(|i| (i * 13 + 5) as u8).collect();
+        for first in [0usize, 1, 127, 128, 129, 200, 255, 256] {
+            for n in 0..=5 * BLOCKBYTES + 1 {
+                let mut want = State::new(64, b"k", None, None);
+                update_ref(&mut want, &msg[..first]);
+                let mut got = want.clone();
+                update_ref(&mut want, &msg[first..first + n]);
+                got.update(&msg[first..first + n]);
+                let (mut w, mut g) = ([0u8; STATEBYTES], [0u8; STATEBYTES]);
+                want.store(&mut w);
+                got.store(&mut g);
+                assert_eq!(w, g, "after {first} bytes, {n} more");
+            }
         }
     }
 

@@ -1,5 +1,5 @@
-// Derived from libsodium 1.0.18 src/libsodium/crypto_generichash/blake2b/ref/blake2b-compress-avx2.c,
-//   blake2b-compress-avx2.h and blake2b-load-avx2.h
+// Derived from libsodium 1.0.18 src/libsodium/crypto_generichash/blake2b/ref/blake2b-compress-avx2.c
+//   and blake2b-compress-avx2.h
 //   BLAKE2 (crypto_generichash/blake2b): Jean-Philippe Aumasson, Christian Winnerlein,
 //   Samuel Neves and Zooko Wilcox-O'Hearn (CC0-1.0)
 //   Copyright (c) 2013-2019 Frank Denis <j at pureftpd dot org>
@@ -9,20 +9,28 @@
 //! state's four rows in four 256-bit registers, chosen at run time as
 //! libsodium's `blake2b_pick_best_implementation()` does.
 //!
-//! The diagonal step rotates rows a, c and d and leaves b in place, so the
-//! message words are not loaded in `SIGMA` order: each of the 48 message
-//! vectors is assembled from the eight 128-bit halves of the block by the
-//! unpack/align/blend recipes of `blake2b-load-avx2.h`.
+//! The diagonal step rotates rows a, c and d and leaves b in place, as
+//! libsodium's does, so each lane of the diagonal step's message vectors
+//! follows row b's word: `[σ14, σ8, σ10, σ12]` and `[σ15, σ9, σ11, σ13]`,
+//! after the column step's `[σ0, σ2, σ4, σ6]` and `[σ1, σ3, σ5, σ7]`.
+//!
+//! The message is gathered differently from libsodium's
+//! `blake2b-load-avx2.h`, which broadcasts each of the block's eight
+//! 128-bit halves to a register of its own: here the block stays in four
+//! registers, and each message vector is one in-lane shuffle of two
+//! registers that hold the 128-bit halves it draws on (see [`msg`]).
+//! Four registers fewer stay live through the rounds, and LLVM spills
+//! far less.
 
 use core::arch::x86_64::{
-    __m128i, __m256i, _mm256_add_epi64, _mm256_alignr_epi8, _mm256_blend_epi32,
-    _mm256_broadcastsi128_si256, _mm256_loadu_si256, _mm256_or_si256, _mm256_permute4x64_epi64,
-    _mm256_set_epi64x, _mm256_setr_epi8, _mm256_shuffle_epi32, _mm256_shuffle_epi8,
-    _mm256_srli_epi64, _mm256_storeu_si256, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64,
-    _mm256_xor_si256, _mm_loadu_si128,
+    __m256i, _mm256_add_epi64, _mm256_castpd_si256, _mm256_castsi256_pd, _mm256_loadu_si256,
+    _mm256_or_si256, _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_set_epi64x,
+    _mm256_setr_epi8, _mm256_shuffle_epi8, _mm256_shuffle_pd, _mm256_srli_epi64,
+    _mm256_storeu_si256, _mm256_xor_si256,
 };
+use core::hint::black_box;
 
-use super::{BLOCKBYTES, IV};
+use super::{BLOCKBYTES, IV, SIGMA};
 
 /// `_MM_SHUFFLE(z, y, x, w)`: the immediate that picks element `w` for
 /// lane 0, `x` for lane 1, `y` for lane 2 and `z` for lane 3.
@@ -48,18 +56,27 @@ pub(super) fn compress(
         return false;
     }
     // SAFETY: the CPU has AVX2, detected at run time just above.
-    unsafe { compress_avx2(h, t, f, block) };
+    unsafe { compress_avx2(h, t, f, block, black_box(&ROT_MASKS)) };
     true
 }
 
 /// `LOADU()`: four words, unaligned.
-// The pointer cast feeds `loadu`, which takes any alignment.
+// The pointer casts feed `loadu`, which takes any alignment.
 #[allow(clippy::cast_ptr_alignment)]
 #[inline]
 #[target_feature(enable = "avx2")]
 fn loadu(w: &[u64; 4]) -> __m256i {
     // SAFETY: `w` is 32 readable bytes; `vmovdqu` needs no alignment.
     unsafe { _mm256_loadu_si256(w.as_ptr().cast::<__m256i>()) }
+}
+
+/// `LOADU()` of 32 message bytes.
+#[allow(clippy::cast_ptr_alignment)]
+#[inline]
+#[target_feature(enable = "avx2")]
+fn loadu_bytes(b: &[u8; 32]) -> __m256i {
+    // SAFETY: `b` is 32 readable bytes; `vmovdqu` needs no alignment.
+    unsafe { _mm256_loadu_si256(b.as_ptr().cast::<__m256i>()) }
 }
 
 /// `STOREU()`: four words, unaligned.
@@ -73,15 +90,40 @@ fn storeu(w: &mut [u64; 4], v: __m256i) {
     }
 }
 
-/// `_mm256_broadcastsi128_si256(LOADU128())`: two message words in both
-/// 128-bit lanes.
-#[allow(clippy::cast_ptr_alignment)]
-#[inline]
-#[target_feature(enable = "avx2")]
-fn broadcast(b: &[u8; 16]) -> __m256i {
-    // SAFETY: `b` is 16 readable bytes; `vmovdqu` needs no alignment.
-    _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(b.as_ptr().cast::<__m128i>()) })
+/// The byte shuffles of the 64-bit rotations by 16 and 32 bits (`ROT16()`
+/// and the `_mm256_shuffle_epi32()` of `BLAKE2B_G1_V1()`), loaded from
+/// [`ROT_MASKS`] through a reference LLVM cannot see into.
+///
+/// LLVM must see a `vpshufb` by an unknown mask here rather than a fixed
+/// shuffle.  Row d, the operand of both, comes from a diagonal permute or
+/// from the other rotation, and knowing both shuffles LLVM moves the
+/// rotation in front of the XOR that feeds it, shuffling both of its
+/// operands; and a known rotation by 16 it makes two word shuffles.
+/// libsodium has one `vpshufb` (or `vpshufd`) for each.  The rotation by
+/// 24 works on row b, which is never permuted, so its mask stays a
+/// constant.
+#[derive(Clone, Copy)]
+struct Rot {
+    r16: __m256i,
+    r32: __m256i,
 }
+
+/// The masks of [`Rot`] as little-endian words: bytes `2, 3, .., 0, 1`
+/// and `4, 5, .., 2, 3` of each word.
+static ROT_MASKS: [[u64; 4]; 2] = [
+    [
+        0x0100_0706_0504_0302,
+        0x0908_0f0e_0d0c_0b0a,
+        0x0100_0706_0504_0302,
+        0x0908_0f0e_0d0c_0b0a,
+    ],
+    [
+        0x0302_0100_0706_0504,
+        0x0b0a_0908_0f0e_0d0c,
+        0x0302_0100_0706_0504,
+        0x0b0a_0908_0f0e_0d0c,
+    ],
+];
 
 /// `ROT24()`.
 #[inline]
@@ -96,26 +138,13 @@ fn rot24(x: __m256i) -> __m256i {
     )
 }
 
-/// `ROT16()`.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn rot16(x: __m256i) -> __m256i {
-    _mm256_shuffle_epi8(
-        x,
-        _mm256_setr_epi8(
-            2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9, 2, 3, 4, 5, 6, 7, 0, 1, 10, 11,
-            12, 13, 14, 15, 8, 9,
-        ),
-    )
-}
-
 /// `BLAKE2B_G1_V1()` on the rows `[a, b, c, d]`.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn g1(v: &mut [__m256i; 4], m: __m256i) {
+fn g1(v: &mut [__m256i; 4], m: __m256i, rot: Rot) {
     let [a, b, c, d] = v;
     *a = _mm256_add_epi64(_mm256_add_epi64(*a, m), *b);
-    *d = _mm256_shuffle_epi32::<{ mm_shuffle(2, 3, 0, 1) }>(_mm256_xor_si256(*d, *a));
+    *d = _mm256_shuffle_epi8(_mm256_xor_si256(*d, *a), rot.r32);
     *c = _mm256_add_epi64(*c, *d);
     *b = rot24(_mm256_xor_si256(*b, *c));
 }
@@ -123,10 +152,10 @@ fn g1(v: &mut [__m256i; 4], m: __m256i) {
 /// `BLAKE2B_G2_V1()` on the rows `[a, b, c, d]`.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn g2(v: &mut [__m256i; 4], m: __m256i) {
+fn g2(v: &mut [__m256i; 4], m: __m256i, rot: Rot) {
     let [a, b, c, d] = v;
     *a = _mm256_add_epi64(_mm256_add_epi64(*a, m), *b);
-    *d = rot16(_mm256_xor_si256(*d, *a));
+    *d = _mm256_shuffle_epi8(_mm256_xor_si256(*d, *a), rot.r16);
     *c = _mm256_add_epi64(*c, *d);
     let x = _mm256_xor_si256(*b, *c);
     *b = _mm256_or_si256(_mm256_srli_epi64::<63>(x), _mm256_add_epi64(x, x));
@@ -137,64 +166,113 @@ fn g2(v: &mut [__m256i; 4], m: __m256i) {
 /// vectors.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn round(v: &mut [__m256i; 4], m: [__m256i; 4]) {
-    g1(v, m[0]);
-    g2(v, m[1]);
+fn round(rot: Rot, v: &mut [__m256i; 4], m: [__m256i; 4]) {
+    g1(v, m[0], rot);
+    g2(v, m[1], rot);
     v[0] = _mm256_permute4x64_epi64::<{ mm_shuffle(2, 1, 0, 3) }>(v[0]);
     v[3] = _mm256_permute4x64_epi64::<{ mm_shuffle(1, 0, 3, 2) }>(v[3]);
     v[2] = _mm256_permute4x64_epi64::<{ mm_shuffle(0, 3, 2, 1) }>(v[2]);
-    g1(v, m[2]);
-    g2(v, m[3]);
+    g1(v, m[2], rot);
+    g2(v, m[3], rot);
     v[0] = _mm256_permute4x64_epi64::<{ mm_shuffle(0, 3, 2, 1) }>(v[0]);
     v[3] = _mm256_permute4x64_epi64::<{ mm_shuffle(1, 0, 3, 2) }>(v[3]);
     v[2] = _mm256_permute4x64_epi64::<{ mm_shuffle(2, 1, 0, 3) }>(v[2]);
 }
 
-/// One half of a `BLAKE2B_LOAD_MSG_r_k()` recipe: `lo`/`hi` unpack the
-/// low/high words of two message vectors, `al` is `alignr(x, y, 8)`, `bl`
-/// is `blend_epi32(x, y, 0x33)` and `sh` swaps a vector's two words.
-macro_rules! half {
-    (lo $x:ident $y:ident) => {
-        _mm256_unpacklo_epi64($x, $y)
-    };
-    (hi $x:ident $y:ident) => {
-        _mm256_unpackhi_epi64($x, $y)
-    };
-    (al $x:ident $y:ident) => {
-        _mm256_alignr_epi8::<8>($x, $y)
-    };
-    (bl $x:ident $y:ident) => {
-        _mm256_blend_epi32::<0x33>($x, $y)
-    };
-    (sh $x:ident) => {
-        _mm256_shuffle_epi32::<{ mm_shuffle(1, 0, 3, 2) }>($x)
+/// The `_mm256_permute2x128_si256()` selector that puts the 128-bit half
+/// holding message word `x` in the low lane and the half holding `y` in
+/// the high lane, from the registers `n[x / 4]` and `n[y / 4]`.
+const fn halves(x: usize, y: usize) -> i32 {
+    ((x / 2 % 2) | ((2 + y / 2 % 2) << 4)) as i32
+}
+
+/// The `_mm256_shuffle_pd()` immediate that takes words `w0` and `w2`
+/// from the first operand and `w1` and `w3` from the second, each from
+/// its 128-bit half.
+const fn words(w0: usize, w1: usize, w2: usize, w3: usize) -> i32 {
+    ((w0 % 2) | ((w1 % 2) << 1) | ((w2 % 2) << 2) | ((w3 % 2) << 3)) as i32
+}
+
+/// `_mm256_permute2x128_si256()`.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn permute2x128<const SEL: i32>(x: __m256i, y: __m256i) -> __m256i {
+    _mm256_permute2x128_si256::<SEL>(x, y)
+}
+
+/// `_mm256_shuffle_pd()` on words.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn shuffle_words<const IMM: i32>(x: __m256i, y: __m256i) -> __m256i {
+    _mm256_castpd_si256(_mm256_shuffle_pd::<IMM>(
+        _mm256_castsi256_pd(x),
+        _mm256_castsi256_pd(y),
+    ))
+}
+
+/// The message vector of words `[w0, w1, w2, w3]` from the block in
+/// registers `n` (words `4k..4k + 4` in `n[k]`): words `w0` and `w2` come
+/// from a register holding their 128-bit halves in its low and high lane,
+/// `w1` and `w3` from another, made by `vperm2i128` unless the halves are
+/// already a register.  LLVM may lower the pair of shuffles to others,
+/// and it shares the registers rounds have in common.
+macro_rules! msg {
+    ($n:ident, $w0:expr, $w1:expr, $w2:expr, $w3:expr) => {
+        shuffle_words::<{ words($w0, $w1, $w2, $w3) }>(
+            permute2x128::<{ halves($w0, $w2) }>($n[$w0 / 4], $n[$w2 / 4]),
+            permute2x128::<{ halves($w1, $w3) }>($n[$w1 / 4], $n[$w3 / 4]),
+        )
     };
 }
 
-/// The four `BLAKE2B_LOAD_MSG_r_1()`..`_4()` of a round: each message
-/// vector takes its low 128 bits from `t0` and its high 128 from `t1`.
-macro_rules! msg {
-    ($($o0:ident $($x:ident)+, $o1:ident $($y:ident)+);+ $(;)?) => {
-        [$(_mm256_blend_epi32::<0xF0>(half!($o0 $($x)+), half!($o1 $($y)+))),+]
+/// `BLAKE2B_ROUND_V1()` for round `$r`, with its message vectors.
+macro_rules! round {
+    ($rot:ident, $v:ident, $n:ident, $r:literal) => {
+        round(
+            $rot,
+            &mut $v,
+            [
+                msg!($n, SIGMA[$r][0], SIGMA[$r][2], SIGMA[$r][4], SIGMA[$r][6]),
+                msg!($n, SIGMA[$r][1], SIGMA[$r][3], SIGMA[$r][5], SIGMA[$r][7]),
+                msg!(
+                    $n,
+                    SIGMA[$r][14],
+                    SIGMA[$r][8],
+                    SIGMA[$r][10],
+                    SIGMA[$r][12]
+                ),
+                msg!(
+                    $n,
+                    SIGMA[$r][15],
+                    SIGMA[$r][9],
+                    SIGMA[$r][11],
+                    SIGMA[$r][13]
+                ),
+            ],
+        )
     };
 }
 
 /// `blake2b_compress_avx2()`.
 #[target_feature(enable = "avx2")]
-fn compress_avx2(h: &mut [u64; 8], t: &[u64; 2], f: &[u64; 2], block: &[u8; BLOCKBYTES]) {
-    let (b, _) = block.as_chunks::<16>();
-    let (m0, m1, m2, m3) = (
-        broadcast(&b[0]),
-        broadcast(&b[1]),
-        broadcast(&b[2]),
-        broadcast(&b[3]),
-    );
-    let (m4, m5, m6, m7) = (
-        broadcast(&b[4]),
-        broadcast(&b[5]),
-        broadcast(&b[6]),
-        broadcast(&b[7]),
-    );
+fn compress_avx2(
+    h: &mut [u64; 8],
+    t: &[u64; 2],
+    f: &[u64; 2],
+    block: &[u8; BLOCKBYTES],
+    masks: &[[u64; 4]; 2],
+) {
+    let (b, _) = block.as_chunks::<32>();
+    let n = [
+        loadu_bytes(&b[0]),
+        loadu_bytes(&b[1]),
+        loadu_bytes(&b[2]),
+        loadu_bytes(&b[3]),
+    ];
+    let rot = Rot {
+        r16: loadu(&masks[0]),
+        r32: loadu(&masks[1]),
+    };
     let iv0 = loadu(&[h[0], h[1], h[2], h[3]]);
     let iv1 = loadu(&[h[4], h[5], h[6], h[7]]);
     let mut v = [
@@ -206,55 +284,18 @@ fn compress_avx2(h: &mut [u64; 8], t: &[u64; 2], f: &[u64; 2], block: &[u8; BLOC
             _mm256_set_epi64x(f[1] as i64, f[0] as i64, t[1] as i64, t[0] as i64),
         ),
     ];
-    round(
-        &mut v,
-        msg![lo m0 m1, lo m2 m3; hi m0 m1, hi m2 m3; lo m7 m4, lo m5 m6; hi m7 m4, hi m5 m6],
-    );
-    round(
-        &mut v,
-        msg![lo m7 m2, hi m4 m6; lo m5 m4, al m3 m7; hi m2 m0, bl m5 m0; al m6 m1, bl m3 m1],
-    );
-    round(
-        &mut v,
-        msg![al m6 m5, hi m2 m7; lo m4 m0, bl m6 m1; al m5 m4, hi m1 m3; lo m2 m7, bl m0 m3],
-    );
-    round(
-        &mut v,
-        msg![hi m3 m1, hi m6 m5; hi m4 m0, lo m6 m7; al m1 m7, sh m2; lo m4 m3, lo m5 m0],
-    );
-    round(
-        &mut v,
-        msg![hi m4 m2, lo m1 m5; bl m3 m0, bl m7 m2; al m7 m1, al m3 m5; hi m6 m0, lo m6 m4],
-    );
-    round(
-        &mut v,
-        msg![lo m1 m3, lo m0 m4; lo m6 m5, hi m5 m1; al m2 m0, hi m3 m7; hi m4 m6, al m7 m2],
-    );
-    round(
-        &mut v,
-        msg![bl m0 m6, lo m7 m2; hi m2 m7, al m5 m6; lo m4 m0, bl m4 m3; hi m5 m3, sh m1],
-    );
-    round(
-        &mut v,
-        msg![hi m6 m3, bl m1 m6; al m7 m5, hi m0 m4; bl m2 m1, al m4 m7; lo m5 m0, lo m2 m3],
-    );
-    round(
-        &mut v,
-        msg![lo m3 m7, al m0 m5; hi m7 m4, al m4 m1; lo m5 m6, hi m6 m0; al m1 m2, al m2 m3],
-    );
-    round(
-        &mut v,
-        msg![lo m5 m4, hi m3 m0; lo m1 m2, bl m2 m3; hi m6 m7, hi m4 m1; bl m5 m0, lo m7 m6],
-    );
-    // Rounds 10 and 11 repeat rounds 0 and 1.
-    round(
-        &mut v,
-        msg![lo m0 m1, lo m2 m3; hi m0 m1, hi m2 m3; lo m7 m4, lo m5 m6; hi m7 m4, hi m5 m6],
-    );
-    round(
-        &mut v,
-        msg![lo m7 m2, hi m4 m6; lo m5 m4, al m3 m7; hi m2 m0, bl m5 m0; al m6 m1, bl m3 m1],
-    );
+    round!(rot, v, n, 0);
+    round!(rot, v, n, 1);
+    round!(rot, v, n, 2);
+    round!(rot, v, n, 3);
+    round!(rot, v, n, 4);
+    round!(rot, v, n, 5);
+    round!(rot, v, n, 6);
+    round!(rot, v, n, 7);
+    round!(rot, v, n, 8);
+    round!(rot, v, n, 9);
+    round!(rot, v, n, 10);
+    round!(rot, v, n, 11);
     let (hw, _) = h.as_chunks_mut::<4>();
     storeu(
         &mut hw[0],
