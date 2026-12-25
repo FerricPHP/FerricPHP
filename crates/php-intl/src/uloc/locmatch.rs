@@ -657,6 +657,14 @@ mod tests {
     }
 
     #[test]
+    fn installed_locales_match_icu4c() {
+        let ours: Vec<String> = INSTALLED_LOCALES.iter().map(|&l| l.to_owned()).collect();
+        assert_eq!(ours, crate::sys::loc::available());
+        assert_eq!(ours, crate::sys::ucal::available_locales());
+        assert_eq!(Ok(ours), crate::sys::ures::available_locales(None));
+    }
+
+    #[test]
     fn priority_lists() {
         let names = |s: &str| -> Result<Vec<String>, UErrorCode> {
             priority_list(s.as_bytes()).map(|v| {

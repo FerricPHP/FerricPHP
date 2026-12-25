@@ -192,12 +192,14 @@ pub fn get_locales(bundle: &str) -> Result<Vec<String>> {
     if bundle.len() >= MAXPATHLEN {
         return Err(Error::arg_value(1, "is too long"));
     }
-    let b = if bundle.is_empty() {
-        None
-    } else {
-        Some(bundle)
-    };
-    ures::available_locales(b).map_err(|c| Error::global(c, "Cannot fetch locales list"))
+    if bundle.is_empty() {
+        // ICU's default data: the installed locales of the locales tree.
+        return Ok(crate::uloc::installed_locales()
+            .iter()
+            .map(|&l| l.to_owned())
+            .collect());
+    }
+    ures::available_locales(Some(bundle)).map_err(|c| Error::global(c, "Cannot fetch locales list"))
 }
 
 #[cfg(test)]

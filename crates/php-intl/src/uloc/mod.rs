@@ -40,6 +40,13 @@ pub use keytype::{to_legacy_key, to_legacy_type};
 pub use langtag::for_language_tag;
 pub use likely::{add_likely_subtags, is_right_to_left, minimize_subtags, script_is_right_to_left};
 pub use locmatch::accept_language_from_http;
+
+/// `uloc_getAvailable()` over `uloc_countAvailable()`, which is also
+/// `ures_openAvailableLocales(NULL)` and `Calendar::getAvailableLocales()`:
+/// the installed locales of ICU 74.2's locales tree, in key order.
+pub fn installed_locales() -> &'static [&'static str] {
+    locmatch_data::INSTALLED_LOCALES
+}
 pub use uscript::script_codes;
 
 use crate::error::UErrorCode;

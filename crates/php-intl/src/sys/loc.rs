@@ -317,7 +317,9 @@ pub fn for_language_tag(tag: &str) -> Result<(String, i32), UErrorCode> {
     Ok((String::from_utf8_lossy(&v).into_owned(), parsed))
 }
 
-/// `uloc_countAvailable()` / `uloc_getAvailable()`.
+/// ICU4C's `uloc_countAvailable()` / `uloc_getAvailable()`, the oracle of
+/// `uloc::installed_locales`.
+#[cfg(test)]
 pub fn available() -> Vec<String> {
     // SAFETY: no preconditions.
     let n = unsafe { ffi::uloc_countAvailable() };

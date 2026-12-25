@@ -532,7 +532,9 @@ pub fn keyword_values_for_locale(
     drain(p, st)
 }
 
-/// `ucal_countAvailable()` / `ucal_getAvailable()`.
+/// ICU4C's `ucal_countAvailable()` / `ucal_getAvailable()`, the oracle of
+/// `calendar::available_locales`.
+#[cfg(test)]
 pub fn available_locales() -> Vec<String> {
     // SAFETY: no preconditions.
     let n = unsafe { ffi::ucal_countAvailable() };

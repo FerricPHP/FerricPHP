@@ -798,7 +798,11 @@ pub fn now() -> f64 {
 
 /// `IntlCalendar::getAvailableLocales()`.
 pub fn available_locales() -> Vec<String> {
-    ucal::available_locales()
+    // `Calendar::getAvailableLocales()` is `Locale::getAvailableLocales()`.
+    crate::uloc::installed_locales()
+        .iter()
+        .map(|&l| l.to_owned())
+        .collect()
 }
 
 #[cfg(test)]
