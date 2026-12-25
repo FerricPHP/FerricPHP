@@ -15,8 +15,8 @@
 
 use core::arch::x86_64::{
     __m128i, _mm_add_epi64, _mm_and_si128, _mm_cvtsi128_si32, _mm_mul_epu32, _mm_or_si128,
-    _mm_set1_epi32, _mm_set_epi32, _mm_set_epi64x, _mm_setzero_si128, _mm_slli_epi64,
-    _mm_srli_epi64, _mm_srli_si128,
+    _mm_set_epi32, _mm_set_epi64x, _mm_setzero_si128, _mm_shuffle_epi32, _mm_slli_epi64,
+    _mm_srli_epi64, _mm_srli_si128, _mm_unpackhi_epi32, _mm_unpacklo_epi32,
 };
 
 /// `poly1305_block_size`: the two blocks one pass takes.
@@ -51,6 +51,11 @@ fn limbs26(r0: u64, r1: u64, r2: u64) -> [u32; 5] {
     ]
 }
 
+/// `5·r1`..`5·r4` of 26-bit limbs (the top one a little over: under 2^29).
+fn times5(r: &[u32; 5]) -> [u32; 4] {
+    [r[1] * 5, r[2] * 5, r[3] * 5, r[4] * 5]
+}
+
 /// `poly1305_state_internal_t`.
 #[derive(Debug)]
 pub(super) struct State {
@@ -61,20 +66,33 @@ pub(super) struct State {
     r: [u32; 5],
     r2: [u32; 5],
     r4: [u32; 5],
+    /// `5·r1`..`5·r4` of `r`, `r2` and `r4`, which C multiplies out on each
+    /// call of `poly1305_blocks()`.
+    s: [u32; 4],
+    s2: [u32; 4],
+    s4: [u32; 4],
     pad: [u64; 2],
     flags: u64,
     leftover: usize,
     buffer: [u8; BLOCK],
 }
 
+/// Proof that the CPU has SSE2: only [`Sse2::detect`] makes one.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Sse2(());
+
+impl Sse2 {
+    pub(super) fn detect() -> Option<Self> {
+        is_x86_feature_detected!("sse2").then_some(Sse2(()))
+    }
+}
+
 impl State {
-    /// `poly1305_init_ext()`, when the CPU has SSE2: `bytes` is the
-    /// message length when known (0 for a stream), which spares the powers
-    /// of `r` a short message does not use.
-    pub(super) fn new(key: &[u8; 32], bytes: usize) -> Option<Self> {
-        if !is_x86_feature_detected!("sse2") {
-            return None;
-        }
+    /// `poly1305_init_ext()`: `bytes` is the message length when known (0
+    /// for a stream), which spares the powers of `r` a short message does
+    /// not use. (The state comes back whole, not in an `Option`, which
+    /// would be copied out of.)
+    pub(super) fn new(_: Sse2, key: &[u8; 32], bytes: usize) -> Self {
         let bytes = if bytes == 0 { usize::MAX } else { bytes };
         let mut t0 = le64(&key[0..]);
         let mut t1 = le64(&key[8..]);
@@ -84,13 +102,17 @@ impl State {
         let r1 = t0 & 0xfff_ffc0_ffff;
         t1 >>= 24;
         let r2 = t1 & 0x00f_ffff_fc0f;
+        let r = limbs26(r0, r1, r2);
 
         let mut st = State {
             hh: [0; 10],
             hfinal: [0; 3],
-            r: limbs26(r0, r1, r2),
+            r,
             r2: [0; 5],
             r4: [0; 5],
+            s: times5(&r),
+            s2: [0; 4],
+            s4: [0; 4],
             pad: [le64(&key[16..]), le64(&key[24..])],
             flags: 0,
             leftover: 0,
@@ -128,18 +150,20 @@ impl State {
 
             if i == 0 {
                 st.r2 = limbs26(rt0, rt1, rt2);
+                st.s2 = times5(&st.r2);
             } else {
                 st.r4 = limbs26(rt0, rt1, rt2);
+                st.s4 = times5(&st.r4);
             }
         }
-        Some(st)
+        st
     }
 
     /// `poly1305_blocks()` over `m`, a non-empty multiple of 32 bytes, or
     /// the final pass (`None`).
     fn blocks(&mut self, m: Option<&[u8]>) {
-        // SAFETY: a `State` is only made by `new`, after the CPU was found
-        // to have SSE2.
+        // SAFETY: a `State` is only made by `new`, from an `Sse2`, which
+        // only `Sse2::detect` makes, after finding that the CPU has SSE2.
         unsafe { blocks_sse2(self, m) }
     }
 
@@ -169,7 +193,7 @@ impl State {
     }
 
     /// `poly1305_finish_ext()` over the last `m` (under 32 bytes).
-    fn finish_ext(mut self, m: &[u8]) -> [u8; 16] {
+    fn finish_ext(&mut self, m: &[u8]) -> [u8; 16] {
         let leftover = m.len();
         if leftover != 0 {
             let mut last = [0u8; BLOCK];
@@ -199,7 +223,7 @@ impl State {
     }
 
     /// `poly1305_finish()`.
-    pub(super) fn finish(self) -> [u8; 16] {
+    pub(super) fn finish(&mut self) -> [u8; 16] {
         let (buffer, leftover) = (self.buffer, self.leftover);
         self.finish_ext(&buffer[..leftover])
     }
@@ -207,7 +231,7 @@ impl State {
 
 /// `crypto_onetimeauth_poly1305_sse2()`, when the CPU has SSE2.
 pub(super) fn onetimeauth(m: &[u8], key: &[u8; 32]) -> Option<[u8; 16]> {
-    let mut st = State::new(key, m.len())?;
+    let mut st = State::new(Sse2::detect()?, key, m.len());
     let blocks = m.len() & !(BLOCK - 1);
     if blocks > 0 {
         st.blocks(Some(&m[..blocks]));
@@ -311,17 +335,33 @@ fn reduce(t: &mut [__m128i; 5]) {
     *t = [t0, t1, t2, t3, t4];
 }
 
-/// `5·r1`..`5·r4`.
+/// Limbs 0 to 3 of `x` in the low lanes and of `y` in the high ones,
+/// each 32-bit value twice, as C's `unpacklo/hi_epi32` and
+/// `shuffle_epi32` lay them out (`pmuludq` reads the low copy).
 #[target_feature(enable = "sse2")]
 #[inline]
-fn times5(r: &[__m128i; 5]) -> [__m128i; 4] {
-    let five = _mm_set_epi32(0, 5, 0, 5);
+fn lanes4(x: &[u32], y: &[u32]) -> [__m128i; 4] {
+    let v = |a: &[u32]| _mm_set_epi32(a[3] as i32, a[2] as i32, a[1] as i32, a[0] as i32);
+    let (tx, ty) = (v(x), v(y));
+    let lo = _mm_unpacklo_epi32(tx, ty);
+    let hi = _mm_unpackhi_epi32(tx, ty);
     [
-        _mm_mul_epu32(r[1], five),
-        _mm_mul_epu32(r[2], five),
-        _mm_mul_epu32(r[3], five),
-        _mm_mul_epu32(r[4], five),
+        _mm_shuffle_epi32::<0x50>(lo),
+        _mm_shuffle_epi32::<0xfa>(lo),
+        _mm_shuffle_epi32::<0x50>(hi),
+        _mm_shuffle_epi32::<0xfa>(hi),
     ]
+}
+
+/// `lanes4` of all five limbs. The top limb is doubled like the others,
+/// though C leaves zeros above it: with the high halves known to be zero
+/// on one side only, LLVM multiplies the lanes out in 64 bits.
+#[target_feature(enable = "sse2")]
+#[inline]
+fn lanes5(x: &[u32; 5], y: &[u32; 5]) -> [__m128i; 5] {
+    let [l0, l1, l2, l3] = lanes4(x, y);
+    let l4 = _mm_set_epi32(y[4] as i32, y[4] as i32, x[4] as i32, x[4] as i32);
+    [l0, l1, l2, l3, l4]
 }
 
 /// `poly1305_blocks()`.
@@ -342,41 +382,42 @@ fn blocks_sse2(st: &mut State, msg: Option<&[u8]>) {
             st.flags |= STARTED;
             split26(first, hibit)
         }
-        _ => core::array::from_fn(|k| {
-            _mm_set_epi64x(i64::from(st.hh[2 * k + 1]), i64::from(st.hh[2 * k]))
-        }),
+        _ => {
+            // Limb `k` of the two lanes is at `hh[2k]` and `hh[2k + 1]`.
+            let hh = &st.hh;
+            let w = |i: usize| {
+                _mm_set_epi32(
+                    hh[i + 3] as i32,
+                    hh[i + 2] as i32,
+                    hh[i + 1] as i32,
+                    hh[i] as i32,
+                )
+            };
+            let (t0, t1) = (w(0), w(4));
+            let t2 = _mm_set_epi32(0, 0, hh[9] as i32, hh[8] as i32);
+            [
+                _mm_shuffle_epi32::<0x50>(t0),
+                _mm_shuffle_epi32::<0xfa>(t0),
+                _mm_shuffle_epi32::<0x50>(t1),
+                _mm_shuffle_epi32::<0xfa>(t1),
+                _mm_shuffle_epi32::<0x50>(t2),
+            ]
+        }
     };
 
-    let (r, rr) = (&st.r, &st.r2);
-    let r2: [__m128i; 5] = if st.flags & FINAL_R2_R != 0 {
+    let (r2, s2) = if st.flags & FINAL_R2_R != 0 {
         // [r², r]
-        let l = |k: usize| _mm_set_epi32(r[k] as i32, r[k] as i32, rr[k] as i32, rr[k] as i32);
-        [
-            l(0),
-            l(1),
-            l(2),
-            l(3),
-            _mm_set_epi32(0, r[4] as i32, 0, rr[4] as i32),
-        ]
+        (lanes5(&st.r2, &st.r), lanes4(&st.s2, &st.s))
     } else if st.flags & FINAL_R_1 != 0 {
         // [r, 1]
-        let l = |k: usize| _mm_set_epi32(0, 0, r[k] as i32, r[k] as i32);
-        [
-            _mm_set_epi32(1, 1, r[0] as i32, r[0] as i32),
-            l(1),
-            l(2),
-            l(3),
-            l(4),
-        ]
+        (lanes5(&st.r, &[1, 0, 0, 0, 0]), lanes4(&st.s, &[0; 4]))
     } else {
         // [r², r²]
-        rr.map(|w| _mm_set1_epi32(w as i32))
+        (lanes5(&st.r2, &st.r2), lanes4(&st.s2, &st.s2))
     };
-    let s2 = times5(&r2);
 
     if m.len() >= 64 {
-        let r4 = st.r4.map(|w| _mm_set1_epi32(w as i32));
-        let s4 = times5(&r4);
+        let (r4, s4) = (lanes5(&st.r4, &st.r4), lanes4(&st.s4, &st.s4));
         // H = H·[r⁴, r⁴] + [Mx, My]·[r², r²] + [Mx', My'] over 64 bytes.
         let round = |h: &[__m128i; 5], b: &[u8; 64]| {
             let mut t = mul(h, &r4, &s4);
@@ -405,11 +446,13 @@ fn blocks_sse2(st: &mut State, msg: Option<&[u8]>) {
         }
     }
 
-    if msg.is_none() || m.len() >= BLOCK {
+    // As an array, so that the words of `add32` load without bounds checks.
+    let last = m.first_chunk::<BLOCK>();
+    if msg.is_none() || last.is_some() {
         // H = H·[r², r²] + [Mx, My], or the final H·[r², r] or H·[r, 1]
         let mut t = mul(&h, &r2, &s2);
-        if msg.is_some() {
-            add32(&mut t, m, hibit);
+        if let Some(b) = last {
+            add32(&mut t, b, hibit);
         }
         reduce(&mut t);
         h = t;

@@ -35,8 +35,8 @@ impl State {
     /// `crypto_onetimeauth_poly1305_init()`.
     pub fn new(key: &[u8; 32]) -> Self {
         #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-        if let Some(st) = sse2::State::new(key, 0) {
-            return State(Imp::Sse2(st));
+        if let Some(cpu) = sse2::Sse2::detect() {
+            return State(Imp::Sse2(sse2::State::new(cpu, key, 0)));
         }
         State(Imp::Donna(Donna::new(key)))
     }
@@ -50,9 +50,11 @@ impl State {
         }
     }
 
-    /// `crypto_onetimeauth_poly1305_final()`.
-    pub fn finish(self) -> [u8; 16] {
-        match self.0 {
+    /// `crypto_onetimeauth_poly1305_final()`. Inline, as the state moved
+    /// into an out-of-line call is copied first.
+    #[inline]
+    pub fn finish(mut self) -> [u8; 16] {
+        match &mut self.0 {
             Imp::Donna(st) => st.finish(),
             #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             Imp::Sse2(st) => st.finish(),
@@ -149,7 +151,7 @@ impl Donna {
     }
 
     /// `poly1305_finish()`.
-    fn finish(mut self) -> [u8; 16] {
+    fn finish(&mut self) -> [u8; 16] {
         if self.leftover != 0 {
             let i = self.leftover;
             self.buffer[i] = 1;
@@ -355,7 +357,7 @@ mod tests {
                 .collect();
             let want = donna(&m, &key);
             assert_eq!(sse2::onetimeauth(&m, &key), Some(want), "{len} bytes");
-            let mut st = sse2::State::new(&key, 0).unwrap();
+            let mut st = sse2::State::new(sse2::Sse2::detect().unwrap(), &key, 0);
             let mut rest = &m[..];
             while !rest.is_empty() {
                 let n = ((rng.next() % 80) as usize).min(rest.len());
