@@ -352,11 +352,12 @@ pub unsafe extern "C" fn xsltAttrListTemplateProcess(
                 XSLT_NAMESPACE.as_ptr() as *const xmlChar,
             ) != 0
         {
-            let value = crate::libxml2::xml::tree::node_get_content((*attr).children);
-            if !value.is_null() {
-                crate::libxml2::xslt::attributes::xsltApplyAttrSets(ctxt, target, value);
-                xmlFreeImpl(value as *mut c_void);
-            }
+            crate::libxml2::xslt::attributes::xslt_apply_attribute_set(
+                ctxt,
+                (*ctxt).node,
+                attr as *mut _xmlNode,
+                ptr::null(),
+            );
         }
         attr = (*attr).next;
         if attr.is_null() {
@@ -1237,12 +1238,24 @@ pub unsafe extern "C" fn xsltGetSpecialNamespace(
             loop {
                 if (*ns).prefix.is_null() {
                     if !(*ns).href.is_null() && *(*ns).href != 0 {
+                        let mut m = b"Namespace normalization error: Cannot undeclare the default namespace, since the default namespace '".to_vec();
+                        m.extend_from_slice(core::slice::from_raw_parts(
+                            (*ns).href,
+                            libc::strlen((*ns).href as *const c_char),
+                        ));
+                        m.extend_from_slice(b"' is already declared on the result element '");
+                        if !(*target).name.is_null() {
+                            m.extend_from_slice(core::slice::from_raw_parts(
+                                (*target).name,
+                                libc::strlen((*target).name as *const c_char),
+                            ));
+                        }
+                        m.extend_from_slice(b"'.\n\0");
                         crate::libxml2::xslt::errors::xsltTransformError(
                             ctxt,
                             ptr::null_mut(),
                             invocNode,
-                            c"Namespace normalization error: Cannot undeclare the default namespace, since the default namespace is already declared on the result element.\n"
-                                .as_ptr() as *const c_char,
+                            m.as_ptr() as *const c_char,
                         );
                         return ptr::null_mut();
                     } else {
@@ -1385,16 +1398,16 @@ unsafe fn xslt_declare_new_prefix(
     } else {
         nsPrefix
     };
-    let base_str = String::from_utf8_lossy(core::slice::from_raw_parts(
-        base,
-        libc::strlen(base as *const c_char) as usize,
-    ))
-    .into_owned();
+    let base_bytes = core::slice::from_raw_parts(base, libc::strlen(base as *const c_char));
     let mut counter: c_int = 1;
     loop {
-        let pref = format!("{}_{}", base_str, counter);
+        // snprintf(pref, 30, "%s_%d", nsPrefix, counter++): 29 bytes at most.
+        let mut pref = base_bytes.to_vec();
+        pref.push(b'_');
+        pref.extend_from_slice(counter.to_string().as_bytes());
+        pref.truncate(29);
         counter += 1;
-        let pref_c = crate::libxml2::xml::string::bytes_to_xmlstr(pref.as_bytes());
+        let pref_c = crate::libxml2::xml::string::bytes_to_xmlstr(&pref);
         if pref_c.is_null() {
             return ptr::null_mut();
         }
@@ -1411,8 +1424,11 @@ unsafe fn xslt_declare_new_prefix(
             return ptr::null_mut();
         }
         if ns.is_null() {
-            let pref_c = crate::libxml2::xml::string::bytes_to_xmlstr(pref.as_bytes());
-            return xmlNewNs(target, nsName, pref_c);
+            // xmlNewNs copies the prefix.
+            let pref_c = crate::libxml2::xml::string::bytes_to_xmlstr(&pref);
+            let ns = xmlNewNs(target, nsName, pref_c);
+            xmlFreeImpl(pref_c as *mut c_void);
+            return ns;
         }
     }
 }

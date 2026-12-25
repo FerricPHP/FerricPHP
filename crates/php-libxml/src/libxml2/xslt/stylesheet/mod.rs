@@ -142,8 +142,6 @@ pub(crate) enum CTable {
     /// `style->stripSpaces` (xslt.c xsltParseStylesheetStripSpace and
     /// xsltParseStylesheetPreserveSpace).
     StripSpaces = 1 << 3,
-    /// `style->attributeSets` (attributes.c xsltParseStylesheetAttributeSet).
-    AttributeSets = 1 << 4,
     /// `style->nsAliases` (namespaces.c xsltNamespaceAlias).
     NsAliases = 1 << 5,
     /// `style->extInfos` (extensions.c xsltStyleInitializeStylesheetModule).
@@ -539,8 +537,9 @@ pub unsafe extern "C" fn xsltFreeStylesheet(style: *mut _xsltStylesheet) {
     crate::libxml2::xslt::keys::xsltFreeKeys(style);
     // Free namespace aliases.
     crate::libxml2::xslt::namespace_alias::xsltFreeNsAliases(style);
-    // Free attribute sets.
-    crate::libxml2::xslt::attributes::xsltFreeAttrSets(style);
+    // Free attribute sets, then the precomputed instructions.
+    crate::libxml2::xslt::attributes::xslt_free_attribute_sets_hashes(style);
+    crate::libxml2::abi::exports_xslt_compile::xsltFreeStylePreComps(style);
     // Free strip/preserve-space rules.
     crate::libxml2::xslt::whitespace::xsltFreeStripSpaces(style);
     // Free global variables and parameters (both live in `variables`).
@@ -706,12 +705,8 @@ pub(crate) unsafe fn parse_stylesheet_doc_as(
     // libxslt 1.1.39 xsltParseStylesheetUser: the principal stylesheet
     // resolves the attribute sets of its whole import tree into its own
     // table, which it creates if only imports had one.
-    if ret == 0
-        && kind == StyleKind::Principal
-        && !has_table(style.cast(), CTable::AttributeSets)
-        && import_tree_has(style, CTable::AttributeSets)
-    {
-        draw_for_table(style.cast(), CTable::AttributeSets);
+    if ret == 0 && kind == StyleKind::Principal {
+        crate::libxml2::xslt::attributes::xslt_resolve_stylesheet_attribute_set(style);
     }
     if ret != 0 {
         // UPSTREAM-PARITY (xslt.c xsltParseStylesheetDoc): on failure the
@@ -727,6 +722,11 @@ pub(crate) unsafe fn parse_stylesheet_doc_as(
     // detached before the shell is freed so the caller remains its sole
     // owner (lxml, on seeing NULL, frees its own copy).
     if (*style).errors != 0 {
+        // C parses an include into the including stylesheet: the errors
+        // are that stylesheet's.
+        if kind == StyleKind::Include && !parent.is_null() {
+            (*parent).errors += (*style).errors;
+        }
         (*style).doc = ptr::null_mut();
         xsltFreeStylesheet(style);
         return ptr::null_mut();

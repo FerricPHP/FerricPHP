@@ -1005,17 +1005,7 @@ pub unsafe extern "C" fn xsltAttribute(
     inst: *mut _xmlNode,
     castedComp: *mut c_void,
 ) {
-    let _ = castedComp;
-    if ctxt.is_null() || contextNode.is_null() || inst.is_null() {
-        return;
-    }
-    if (*inst).type_ != XML_ELEMENT_NODE as c_int {
-        return;
-    }
-    let old_node = (*ctxt).node;
-    (*ctxt).node = contextNode;
-    crate::libxml2::xslt::transform::process_attribute(ctxt, inst);
-    (*ctxt).node = old_node;
+    crate::libxml2::xslt::attributes::xslt_attribute(ctxt, contextNode, inst, castedComp);
 }
 
 /// Execute an `xsl:element` instruction.

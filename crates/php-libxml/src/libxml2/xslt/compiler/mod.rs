@@ -202,8 +202,13 @@ pub unsafe fn compile(style: *mut _xsltStylesheet, doc: *mut _xmlDoc) -> c_int {
     0
 }
 
-/// Validate the select/test expressions of every select-bearing XSLT
-/// instruction in document order (upstream preproc.c xsltPreCompute).
+/// Precompute the instructions of `node` and its following siblings, and
+/// their descendants, in document order, each before its content, as
+/// xslt.c xsltParseTemplateContent calls xsltStylePreCompute: the
+/// select/test expressions are checked and each `xsl:attribute` gets its
+/// precomputed data. The content of a top-level `xsl:attribute-set` is
+/// left to attributes.c xsltParseStylesheetAttributeSet, which
+/// precomputes it only for a set it accepts.
 ///
 /// # SAFETY
 ///
@@ -212,11 +217,30 @@ unsafe fn validate_content_selects(style: *mut _xsltStylesheet, node: *mut _xmlN
     let mut cur = node;
     while !cur.is_null() {
         unsafe {
-            validate_content_selects(style, (*cur).children);
             validate_one_select(style, cur);
+            if is_xslt_element(cur, "attribute") {
+                crate::libxml2::xslt::attributes::xslt_attribute_comp(style, cur);
+            }
+            let top_level_set = is_xslt_element(cur, "attribute-set")
+                && (is_xslt_element((*cur).parent, "stylesheet")
+                    || is_xslt_element((*cur).parent, "transform"));
+            if !top_level_set {
+                validate_content_selects(style, (*cur).children);
+            }
         }
         cur = unsafe { (*cur).next };
     }
+}
+
+/// [`validate_content_selects`] for the content of an instruction that is
+/// precomputed outside the stylesheet walk (an `xsl:attribute` of an
+/// attribute set).
+///
+/// # SAFETY
+///
+/// - `style` and `node` must be valid pointers.
+pub(crate) unsafe fn precompute_content(style: *mut _xsltStylesheet, node: *mut _xmlNode) {
+    validate_content_selects(style, node);
 }
 
 /// Validate one instruction's select/test expression (upstream preproc.c
@@ -333,9 +357,7 @@ unsafe fn validate_one_select(style: *mut _xsltStylesheet, inst: *mut _xmlNode) 
         } else {
             format!("XSLT-param: could not compile select expression '{}'.\n", s)
         };
-        // "XPath error : Invalid expression" (xpath.c xmlXPathErr).
-        let xerr = "XPath error : Invalid expression\n";
-        libc::write(2, xerr.as_ptr() as *const libc::c_void, xerr.len());
+        report_invalid_expression();
         let mut cmsg = msg.into_bytes();
         let msg_len = cmsg.len();
         cmsg.push(0);
@@ -349,6 +371,33 @@ unsafe fn validate_one_select(style: *mut _xsltStylesheet, inst: *mut _xmlNode) 
         (*style).errors += 1;
     }
     libc::free(prop as *mut libc::c_void);
+}
+
+/// The "Invalid expression" of xpath.c xmlXPathErr for an expression
+/// that does not compile: libxslt compiles it in a context without an
+/// error handler, so it goes to the generic channel, which hands a
+/// registered handler the message alone (PHP's, here the XSLT channel, as
+/// for the XPath errors of a transformation) and prints it with its
+/// "XPath error : " prefix otherwise.
+unsafe fn report_invalid_expression() {
+    let installed = crate::libxml2::abi::data_globals::xsltGenericError;
+    let default = crate::libxml2::abi::data_globals::xslt_default_generic_error_func()
+        .map_or(ptr::null(), |d| d as *const ());
+    if let Some(handler) = installed {
+        if handler as *const () != default {
+            // SAFETY: a variadic C callback (xmlGenericErrorFunc).
+            let hv: unsafe extern "C" fn(*mut c_void, *const c_char, ...) =
+                core::mem::transmute(handler);
+            hv(
+                crate::libxml2::abi::data_globals::xsltGenericErrorContext,
+                c"%s".as_ptr(),
+                c"Invalid expression\n".as_ptr(),
+            );
+            return;
+        }
+    }
+    let xerr = "XPath error : Invalid expression\n";
+    libc::write(2, xerr.as_ptr() as *const libc::c_void, xerr.len());
 }
 
 /// Get the document URL (or NULL).
@@ -419,6 +468,10 @@ unsafe fn load_style_doc(
     );
     if doc.is_null() {
         let mut m: Vec<u8> = Vec::new();
+        m.extend_from_slice(match kind {
+            crate::libxml2::xslt::stylesheet::StyleKind::Include => b"xsl:include : ".as_slice(),
+            _ => b"xsl:import : ".as_slice(),
+        });
         m.extend_from_slice(b"unable to load ");
         m.extend_from_slice(
             crate::libxml2::abi::versioning::c_str_to_bytes(uri as *const c_char).unwrap_or(b""),
@@ -802,6 +855,7 @@ pub(crate) unsafe fn compile_top_level(
     while !child.is_null() {
         let next = (*child).next;
         if is_xslt_element(child, "import") {
+            let errors_before = (*style).errors;
             let href = get_prop(child, c"href".as_ptr() as *const xmlChar);
             if !href.is_null() {
                 // UPSTREAM-PARITY (imports.c): resolve against the
@@ -821,6 +875,11 @@ pub(crate) unsafe fn compile_top_level(
                     (*style).imports = imported;
                     // Compile the imported stylesheet's top-level into its
                     // own templates (already done during its parse).
+                } else if (*style).errors == errors_before {
+                    // xslt.c xsltParseStylesheetTop: an import that does not
+                    // compile is an error of the importing stylesheet (one
+                    // that does not load is counted already).
+                    (*style).errors += 1;
                 }
                 libc::free(href as *mut libc::c_void);
             }
@@ -878,6 +937,10 @@ pub(crate) unsafe fn compile_top_level(
                         move_templates(included, style);
                         // Merge strip/preserve spaces.
                         merge_strip_spaces(included, style);
+                        // The included doc's nodes point at their
+                        // precomputed data: it goes to this style, which C
+                        // computes it for.
+                        move_pre_comps(included, style);
                         // Free the included stylesheet shell (not the doc).
                         (*included).doc = ptr::null_mut();
                         crate::libxml2::xslt::stylesheet::xsltFreeStylesheet(included);
@@ -1735,38 +1798,14 @@ unsafe fn compile_namespace_alias(style: *mut _xsltStylesheet, inst: *mut _xmlNo
 /// # SAFETY
 ///
 /// - All pointers must be valid.
-unsafe fn compile_attribute_set(style: *mut _xsltStylesheet, inst: *mut _xmlNode, depth: c_int) {
-    let name = get_prop(inst, c"name".as_ptr() as *const xmlChar);
-    if name.is_null() {
+unsafe fn compile_attribute_set(style: *mut _xsltStylesheet, inst: *mut _xmlNode, _depth: c_int) {
+    // The stylesheet an xsl:include is first parsed into has no C
+    // counterpart: its sets are compiled once, into the including
+    // stylesheet, which C parses the include into.
+    if crate::libxml2::xslt::stylesheet::draws_nothing(style as *const c_void) {
         return;
     }
-    // libxslt 1.1.39 xsltParseStylesheetAttributeSet creates
-    // style->attributeSets once the name is a QName whose prefix is bound.
-    if *name != 0 && crate::libxml2::xml::validation::validate_qname(name, 0) == 0 {
-        let bytes = core::slice::from_raw_parts(name, libc::strlen(name as *const c_char));
-        let bound = match bytes.iter().position(|b| *b == b':') {
-            Some(colon) => {
-                let mut prefix = bytes[..colon].to_vec();
-                prefix.push(0);
-                !search_ns((*style).doc, inst, prefix.as_ptr()).is_null()
-            }
-            None => true,
-        };
-        if bound {
-            draw_for_table(style as *const c_void, CTable::AttributeSets);
-        }
-    }
-    let set = libc::calloc(1, core::mem::size_of::<_xsltAttrSet>()) as *mut _xsltAttrSet;
-    if set.is_null() {
-        libc::free(name as *mut libc::c_void);
-        return;
-    }
-    (*set).name = name;
-    (*set).inst = inst;
-    (*set).style = style;
-    (*set).depth = depth;
-    (*set).next = (*style).attributeSets as *mut _xsltAttrSet;
-    (*style).attributeSets = set as *mut c_void;
+    crate::libxml2::xslt::attributes::xslt_parse_stylesheet_attribute_set(style, inst);
 }
 
 /// Compile `xsl:strip-space` or `xsl:preserve-space` elements.
@@ -1919,6 +1958,27 @@ unsafe fn move_templates(src: *mut _xsltStylesheet, dst: *mut _xsltStylesheet) {
         cur = next;
     }
     (*src).templates = ptr::null_mut();
+}
+
+/// Move the precomputed instructions (`style->preComps`) of an included
+/// stylesheet to the including one, ahead of its own.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn move_pre_comps(src: *mut _xsltStylesheet, dst: *mut _xsltStylesheet) {
+    use crate::libxml2::abi::exports_xslt_compile::_xsltElemPreComp;
+    let head = (*src).preComps as *mut _xsltElemPreComp;
+    if head.is_null() {
+        return;
+    }
+    let mut last = head;
+    while !(*last).next.is_null() {
+        last = (*last).next;
+    }
+    (*last).next = (*dst).preComps as *mut _xsltElemPreComp;
+    (*dst).preComps = head as *mut c_void;
+    (*src).preComps = ptr::null_mut();
 }
 
 /// Merge strip/preserve-space rules from an included stylesheet.

@@ -1429,13 +1429,7 @@ pub unsafe extern "C" fn xsltParseStylesheetOutput(
 /// xsltParseStylesheetAttributeSet(xsltStylesheetPtr style, xmlNodePtr cur);
 /// ```
 ///
-/// # ENGINE-WIRING
-///
-/// Wired to `crate::libxml2::xslt::attributes::xsltCompileAttrSet`, which records
-/// the set (name/instruction/stylesheet) on `style->attributeSets`. The
-/// upstream QName validation and `use-attribute-sets` processing are
-/// subsumed: the engine resolves referenced sets by name at apply time
-/// (`xsltApplyAttrSets`). The QName check is kept for parity.
+/// The port is `crate::libxml2::xslt::attributes`.
 ///
 /// # SAFETY
 ///
@@ -1446,30 +1440,7 @@ pub unsafe extern "C" fn xsltParseStylesheetAttributeSet(
     style: *mut _xsltStylesheet,
     cur: *mut _xmlNode,
 ) {
-    if cur.is_null() || style.is_null() || (*cur).type_ != XML_ELEMENT_NODE as c_int {
-        return;
-    }
-
-    let value = xmlGetNsProp(cur, c"name".as_ptr() as *const xmlChar, ptr::null());
-    if value.is_null() || *value == 0 {
-        if !value.is_null() {
-            xmlFreeImpl(value as *mut c_void);
-        }
-        return;
-    }
-    if xmlValidateQName(value, 0) != 0 {
-        report_error(
-            style,
-            cur,
-            b"xsl:attribute-set : The name is not a valid QName.\n",
-        );
-        (*style).errors += 1;
-        xmlFreeImpl(value as *mut c_void);
-        return;
-    }
-    xmlFreeImpl(value as *mut c_void);
-
-    crate::libxml2::xslt::attributes::xsltCompileAttrSet(style, cur);
+    crate::libxml2::xslt::attributes::xslt_parse_stylesheet_attribute_set(style, cur);
 }
 
 /// Parse a global XSLT `variable` declaration at compilation time and
@@ -1836,6 +1807,13 @@ pub unsafe extern "C" fn xsltCompileAttr(style: *mut _xsltStylesheet, attr: *mut
 /// freed.
 unsafe fn xslt_free_style_pre_comp(comp: *mut c_void) {
     if comp.is_null() {
+        return;
+    }
+    // An xsl:attribute's precomputed name and namespace are its own.
+    if (*(comp as *mut _xsltElemPreComp)).type_
+        == crate::libxml2::xslt::attributes::XSLT_FUNC_ATTRIBUTE
+    {
+        crate::libxml2::xslt::attributes::free_attribute_comp(comp.cast());
         return;
     }
     xmlFreeImpl(comp);

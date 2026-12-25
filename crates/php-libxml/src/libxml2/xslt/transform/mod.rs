@@ -2493,6 +2493,17 @@ pub(crate) unsafe fn process_copy(ctxt: *mut _xsltTransformContext, inst: *mut _
             );
         }
         (*ctxt).insert = new_elem;
+        // transform.c xsltCopy: the element's use-attribute-sets, as
+        // preproc.c xsltCopyComp reads it (no attribute value template).
+        let use_sets = crate::libxml2::abi::exports_xslt_avt::xsltGetNsProp(
+            inst,
+            c"use-attribute-sets".as_ptr() as *const xmlChar,
+            c"http://www.w3.org/1999/XSL/Transform".as_ptr() as *const xmlChar,
+        );
+        if !use_sets.is_null() {
+            crate::libxml2::xslt::attributes::xslt_apply_attribute_set(ctxt, node, inst, use_sets);
+            xmlFreeImpl(use_sets as *mut c_void);
+        }
     } else if typ == XML_TEXT_NODE as c_int || typ == XML_CDATA_SECTION_NODE as c_int {
         if !(*node).content.is_null() {
             append_text_node(ctxt, (*node).content);
@@ -2577,6 +2588,26 @@ pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mu
     let name_attr = get_prop(inst, c"name".as_ptr() as *const xmlChar);
     if name_attr.is_null() {
         return;
+    }
+    // preproc.c xsltElementComp: a static QName whose prefix begins with
+    // "xml", in any case, marks the instruction to be skipped, content and
+    // all.
+    {
+        let name = core::slice::from_raw_parts(name_attr, libc::strlen(name_attr as *const c_char));
+        if !name.contains(&b'{')
+            && crate::libxml2::xml::validation::validate_qname(name_attr, 0) == 0
+        {
+            if let Some(colon) = name.iter().position(|&b| b == b':') {
+                if colon > 0
+                    && name.len() >= 3
+                    && name[..3].eq_ignore_ascii_case(b"xml")
+                    && colon >= 3
+                {
+                    libc::free(name_attr as *mut libc::c_void);
+                    return;
+                }
+            }
+        }
     }
     // Evaluate the name attribute (it may be an AVT).
     let name_str = eval_avt(ctxt, name_attr);
@@ -2676,14 +2707,34 @@ pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mu
         // prefix is free; mints ns_1.. when the default is taken).
         // NOTE: `name_str` must stay alive until here because qname_prefix
         // points into it.
+        // A prefix of "xmlns" is not used: "ns_1" instead.
+        let prefix = if !borrowed_prefix.is_null()
+            && libc::strcmp(borrowed_prefix as *const c_char, c"xmlns".as_ptr()) == 0
+        {
+            c"ns_1".as_ptr() as *const xmlChar
+        } else {
+            borrowed_prefix
+        };
         let bound = crate::libxml2::abi::exports_xslt_avt::xsltGetSpecialNamespace(
             ctxt,
             inst,
             borrowed_href,
-            borrowed_prefix,
+            prefix,
             elem,
         );
         (*elem).ns = bound;
+    } else if !(*elem).parent.is_null()
+        && (*(*elem).parent).type_ == XML_ELEMENT_NODE as c_int
+        && !(*(*elem).parent).ns.is_null()
+    {
+        // transform.c xsltElement: "undeclare" the default namespace.
+        crate::libxml2::abi::exports_xslt_avt::xsltGetSpecialNamespace(
+            ctxt,
+            inst,
+            ptr::null(),
+            ptr::null(),
+            elem,
+        );
     }
     libc::free(name_str as *mut libc::c_void);
     if !ns_str.is_null() {
@@ -2694,70 +2745,42 @@ pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mu
     }
     let saved_insert = (*ctxt).insert;
     (*ctxt).insert = elem;
+    // transform.c xsltElement: the use-attribute-sets first (an attribute
+    // value template, as preproc.c xsltElementComp reads it), then the
+    // content.
+    let use_sets = get_prop(inst, c"use-attribute-sets".as_ptr() as *const xmlChar);
+    if !use_sets.is_null() {
+        let has_brace = !libc::strchr(use_sets as *const libc::c_char, b'{' as c_int).is_null();
+        let value = if has_brace {
+            eval_avt(ctxt, use_sets)
+        } else {
+            use_sets
+        };
+        if !value.is_null() {
+            crate::libxml2::xslt::attributes::xslt_apply_attribute_set(
+                ctxt,
+                (*ctxt).node,
+                inst,
+                value,
+            );
+            if has_brace {
+                xmlFreeImpl(value as *mut c_void);
+            }
+        }
+        libc::free(use_sets as *mut libc::c_void);
+    }
     execute_content(ctxt, (*inst).children);
     (*ctxt).insert = saved_insert;
 }
 
-/// Process `xsl:attribute`.
+/// Process `xsl:attribute` (attributes.c xsltAttribute, for the current
+/// node).
 ///
 /// # SAFETY
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_attribute(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let name_attr = get_prop(inst, c"name".as_ptr() as *const xmlChar);
-    if name_attr.is_null() {
-        return;
-    }
-    // The name attribute may be an AVT (XSLT 1.0 §7.6.2).
-    let name_str = eval_avt(ctxt, name_attr);
-    libc::free(name_attr as *mut libc::c_void);
-    if name_str.is_null() {
-        return;
-    }
-    let insert = (*ctxt).insert;
-    if insert.is_null() {
-        xmlFreeImpl(name_str as *mut c_void);
-        return;
-    }
-    // Evaluate the content into a temporary buffer.
-    let saved_insert = (*ctxt).insert;
-    let buf = libc::calloc(1, core::mem::size_of::<_xmlBuffer>()) as *mut _xmlBuffer;
-    if buf.is_null() {
-        xmlFreeImpl(name_str as *mut c_void);
-        return;
-    }
-    (*buf).content = libc::calloc(1, 64) as *mut xmlChar;
-    (*buf).size = 64;
-    (*buf).use_ = 0;
-    let frag_doc = libc::calloc(1, core::mem::size_of::<_xmlDoc>()) as *mut _xmlDoc;
-    if frag_doc.is_null() {
-        libc::free(buf as *mut libc::c_void);
-        xmlFreeImpl(name_str as *mut c_void);
-        return;
-    }
-    (*frag_doc).type_ = XML_DOCUMENT_NODE as c_int;
-    (*frag_doc).doc = frag_doc;
-    (*ctxt).insert = frag_doc as *mut _xmlNode;
-    execute_content(ctxt, (*inst).children);
-    // Collect the text from the fragment.
-    let mut value: Vec<u8> = Vec::new();
-    let mut child = (*frag_doc).children;
-    while !child.is_null() {
-        if (*child).type_ == XML_TEXT_NODE as c_int && !(*child).content.is_null() {
-            let len = libc::strlen((*child).content as *const libc::c_char) as usize;
-            value.extend_from_slice(core::slice::from_raw_parts((*child).content, len));
-        }
-        child = (*child).next;
-    }
-    // Free the fragment.
-    free_doc(frag_doc);
-    (*ctxt).insert = saved_insert;
-
-    // Set the attribute on the current result element.
-    let mut cvalue = value.clone();
-    cvalue.push(0);
-    set_prop(insert, name_str, cvalue.as_ptr() as *const xmlChar);
-    xmlFreeImpl(name_str as *mut c_void);
+    crate::libxml2::xslt::attributes::xslt_attribute(ctxt, (*ctxt).node, inst, (*inst).psvi);
 }
 
 /// Process `xsl:text`.

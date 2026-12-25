@@ -436,18 +436,8 @@ pub unsafe extern "C" fn xsltCallTemplate(
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Apply the attribute sets named in `attrSets` (a whitespace-separated
-/// list of QNames) to the current result element.
-///
-/// If `attrSets` is NULL the value is extracted from `inst` when `inst` is
-/// an attribute node (upstream reads the attribute value from the node's
-/// text child). The lookup/application is delegated to the engine's
-/// `xsltApplyAttrSets`.
-///
-/// Simplified relative to upstream: the candidate's compiler stores
-/// attribute-set names as raw QName tokens (no prefix/namespace
-/// resolution), so the name comparison is lexical rather than
-/// namespace-aware, and invalid-QName validation is not performed. This
-/// matches the candidate's compile-time representation.
+/// list of QNames), or, when it is NULL, in the value of the attribute
+/// node `inst`.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -457,10 +447,12 @@ pub unsafe extern "C" fn xsltCallTemplate(
 ///                       xmlNodePtr inst, const xmlChar *attrSets);
 /// ```
 ///
+/// The port is `crate::libxml2::xslt::attributes`.
+///
 /// # SAFETY
 ///
-/// - `ctxt` must be a valid pointer; `node`, `inst` and `attrSets` may be
-///   NULL (see upstream's extraction rules).
+/// - `ctxt` must be a valid pointer or NULL; `node`, `inst` and `attrSets`
+///   may be NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xsltApplyAttributeSet(
     ctxt: *mut _xsltTransformContext,
@@ -468,45 +460,11 @@ pub unsafe extern "C" fn xsltApplyAttributeSet(
     inst: *mut _xmlNode,
     attrSets: *const xmlChar,
 ) {
-    if ctxt.is_null() {
-        return;
-    }
-    let mut sets = attrSets;
-    if sets.is_null() {
-        // Extract the value from @inst (only meaningful for an attribute
-        // node; upstream leaves it NULL for element nodes and does nothing).
-        if inst.is_null() {
-            return;
-        }
-        if (*inst).type_ == XML_ATTRIBUTE_NODE as c_int {
-            let attr = inst as *mut _xmlAttr;
-            if !(*attr).children.is_null() {
-                sets = (*(*attr).children).content;
-            }
-        }
-        if sets.is_null() {
-            return;
-        }
-    }
-    crate::libxml2::xslt::attributes::xsltApplyAttrSets(ctxt, node, sets);
+    crate::libxml2::xslt::attributes::xslt_apply_attribute_set(ctxt, node, inst, attrSets);
 }
 
-/// Resolve the `use-attribute-sets` references of a stylesheet.
-///
-/// Upstream (attributes.c 1.1.45) walks the stylesheet and its imports,
-/// merges referenced attribute sets into the referencing ones at compile
-/// time, and moves every imported stylesheet's sets into the top
-/// stylesheet's hash so apply-time lookup only consults the top level.
-///
-/// The candidate keeps attribute sets as a per-stylesheet linked list
-/// keyed by name and resolves references at apply time (`xsltApplyAttrSets`
-/// looks each referenced set up by name), so the compile-time work needed
-/// here is the migration only: imported sets must live on the top
-/// stylesheet's list or apply-time lookup (which consults only
-/// `style->attributeSets`) will miss them. Sets are moved so that
-/// higher-precedence stylesheets (earlier in the `xsltNextImport` walk)
-/// end up closer to the list head, preserving "higher import precedence
-/// wins" for duplicate names.
+/// Resolve the references between the attribute sets of a stylesheet and
+/// its imports, moving every set into the stylesheet's table.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -520,33 +478,7 @@ pub unsafe extern "C" fn xsltApplyAttributeSet(
 /// - `style` must be a valid `_xsltStylesheet`, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xsltResolveStylesheetAttributeSet(style: *mut _xsltStylesheet) {
-    if style.is_null() {
-        return;
-    }
-    // Collect the stylesheets that own attribute sets, in import walk
-    // order (decreasing import precedence).
-    let mut visited: Vec<*mut _xsltStylesheet> = Vec::new();
-    let mut cur = xsltNextImport(style);
-    while !cur.is_null() {
-        if !(*cur).attributeSets.is_null() {
-            visited.push(cur);
-        }
-        cur = xsltNextImport(cur);
-    }
-    // Move the lists, lowest precedence first, so that the highest
-    // precedence sets end up at the head of the top stylesheet's list.
-    for st in visited.iter().rev() {
-        // Detach the whole list first (upstream frees the imported hash
-        // entry after migrating it).
-        let mut set = (*(*st)).attributeSets as *mut _xsltAttrSet;
-        (*(*st)).attributeSets = ptr::null_mut();
-        while !set.is_null() {
-            let next = (*set).next;
-            (*set).next = (*style).attributeSets as *mut _xsltAttrSet;
-            (*style).attributeSets = set as *mut c_void;
-            set = next;
-        }
-    }
+    crate::libxml2::xslt::attributes::xslt_resolve_stylesheet_attribute_set(style);
 }
 
 /// Free the memory used by a stylesheet's attribute sets.
@@ -563,7 +495,7 @@ pub unsafe extern "C" fn xsltResolveStylesheetAttributeSet(style: *mut _xsltStyl
 /// - `style` must be a valid `_xsltStylesheet`, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xsltFreeAttributeSetsHashes(style: *mut _xsltStylesheet) {
-    crate::libxml2::xslt::attributes::xsltFreeAttrSets(style);
+    crate::libxml2::xslt::attributes::xslt_free_attribute_sets_hashes(style);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
