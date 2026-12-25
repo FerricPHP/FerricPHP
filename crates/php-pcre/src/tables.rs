@@ -7,12 +7,15 @@
 //! locale, which `php_pcre.c` builds for every pattern compiled under a
 //! locale other than C.
 //!
-//! The linked PCRE2 10.42 builds the same block, which the tests check.
+//! libpcre2 10.42's `pcre2_maketables()` builds the same block, which the
+//! tests check (the C library is a test-only dependency).
 //! It has PCRE2's layout (`pcre2_internal.h`): the lower-casing
 //! table, the case-flipping table, the character class bitmaps and the
 //! character type table, filled from the C library's `<ctype.h>` answers.
 
-use crate::ffi::{ctype, CType};
+use std::sync::Arc;
+
+use crate::ctype::{ctype, CType};
 
 /// Offsets of the class bitmaps inside the class table (`cbit_*`).
 const CBIT_SPACE: usize = 0;
@@ -42,21 +45,20 @@ const CTYPES_OFFSET: usize = CBITS_OFFSET + CBIT_LENGTH;
 /// Size of the whole block (`TABLES_LENGTH`).
 pub(crate) const TABLES_LENGTH: usize = CTYPES_OFFSET + 256;
 
-/// Character tables for one locale.  A compiled pattern keeps a raw pointer
-/// to them, so a [`crate::regex::Regex`] compiled with them holds an
-/// `Arc<Tables>`.
+/// Character tables for one locale, shared by the patterns compiled with
+/// them (each holds a reference).
 #[derive(Debug)]
-pub(crate) struct Tables(Box<[u8; TABLES_LENGTH]>);
+pub(crate) struct Tables(Arc<[u8; TABLES_LENGTH]>);
 
 impl Tables {
     /// Builds the tables from the calling thread's `LC_CTYPE` locale.
     pub(crate) fn for_current_locale() -> Self {
-        Self(make_tables())
+        Self(Arc::from(make_tables()))
     }
 
-    /// The block, for `pcre2_set_character_tables()`.
-    pub(crate) fn as_ptr(&self) -> *const u8 {
-        self.0.as_ptr()
+    /// The tables for `pcre2_set_character_tables()`.
+    pub(crate) fn shared(&self) -> pcre2_oxide::raw::Tables {
+        pcre2_oxide::raw::Tables::Shared(Arc::clone(&self.0))
     }
 }
 
@@ -132,7 +134,22 @@ fn make_tables() -> Box<[u8; TABLES_LENGTH]> {
 #[cfg(test)]
 mod tests {
     use super::{make_tables, TABLES_LENGTH};
-    use crate::ffi::{c_maketables, with_ctype_locale};
+    use crate::ctype::with_ctype_locale;
+
+    /// libpcre2's own `pcre2_maketables()` under the calling thread's
+    /// locale: the oracle of the Rust port.
+    fn c_maketables() -> Vec<u8> {
+        // SAFETY: a NULL general context makes PCRE2 use malloc().
+        let p = unsafe { pcre2_sys::pcre2_maketables_8(std::ptr::null_mut()) };
+        assert!(!p.is_null(), "pcre2_maketables");
+        // SAFETY: the block is TABLES_LENGTH bytes long; it is copied, then
+        // freed once with the allocator that made it.
+        unsafe {
+            let v = std::slice::from_raw_parts(p, TABLES_LENGTH).to_vec();
+            pcre2_sys::pcre2_maketables_free_8(std::ptr::null_mut(), p);
+            v
+        }
+    }
 
     /// Set in the child process `latin1_tables_are_pcre2s` starts.
     const CHILD: &str = "PHP_PCRE_TABLES_CHILD";

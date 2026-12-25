@@ -8,9 +8,9 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::cache::{MatchConfig, Pcre};
+use crate::engine;
 use crate::error::{CompileError, PregError};
 use crate::exec::{pairs, populate_subpat_array, Exec};
-use crate::ffi;
 use crate::matching::MatchRef;
 use crate::regex::Regex;
 use crate::value::MatchArray;
@@ -158,7 +158,7 @@ impl<'a> Replacement<'a> {
             .map(|piece| match piece {
                 ReplacementPiece::Literal(l) => l.len(),
                 ReplacementPiece::Group(n) => {
-                    if *n < count && ov[2 * n] != ffi::PCRE2_UNSET {
+                    if *n < count && ov[2 * n] != engine::PCRE2_UNSET {
                         ov[2 * n + 1].saturating_sub(ov[2 * n])
                     } else {
                         0
@@ -175,7 +175,7 @@ impl<'a> Replacement<'a> {
             match piece {
                 ReplacementPiece::Literal(l) => out.extend_from_slice(l),
                 ReplacementPiece::Group(n) => {
-                    if *n < count && ov[2 * n] != ffi::PCRE2_UNSET {
+                    if *n < count && ov[2 * n] != engine::PCRE2_UNSET {
                         if let Some(group) = subject.get(ov[2 * n]..ov[2 * n + 1]) {
                             out.extend_from_slice(group);
                         }
@@ -394,7 +394,7 @@ fn replace_loop(
                     if count >= 0 && limit > 0 {
                         n = pairs(count, num_subpats);
                         continue;
-                    } else if count == ffi::PCRE2_ERROR_NOMATCH || limit == 0 {
+                    } else if count == engine::PCRE2_ERROR_NOMATCH || limit == 0 {
                         if start < len {
                             start += ex.unit_length(start);
                         } else {
@@ -409,7 +409,7 @@ fn replace_loop(
                 }
                 break;
             }
-        } else if count == ffi::PCRE2_ERROR_NOMATCH || limit == 0 {
+        } else if count == engine::PCRE2_ERROR_NOMATCH || limit == 0 {
             return finish(out, last_end, replaced);
         } else {
             return ReplaceSplit {
@@ -632,7 +632,7 @@ mod tests {
         let r = Replacement::parse(b"<$1|$2|$9>");
         let subject = b"xxabyy";
         // Group 1 = "ab" (2..4), group 2 unset; count 3.
-        let ov = [2, 4, 2, 4, ffi::PCRE2_UNSET, ffi::PCRE2_UNSET];
+        let ov = [2, 4, 2, 4, engine::PCRE2_UNSET, engine::PCRE2_UNSET];
         let mut out = Vec::new();
         r.expand(&mut out, subject, &ov, 3);
         assert_eq!(out, b"<ab||>");

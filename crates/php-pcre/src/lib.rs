@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! PHP's `ext/pcre` (`preg_*`) semantics on top of the real PCRE2 engine.
+//! PHP's `ext/pcre` (`preg_*`) semantics on top of the PCRE2 engine.
 //!
 //! This crate reproduces `ext/pcre/php_pcre.c` — pattern delimiter and
 //! modifier parsing with PHP's exact warnings, the compiled-pattern cache,
@@ -26,11 +26,12 @@
 //! * Arrays come back as [`MatchArray`] (insertion-ordered [`Key`] →
 //!   [`Value`]) which maps 1:1 onto PHP arrays.
 //!
-//! Parts of PCRE2 itself are in Rust: the error message texts
-//! (`pcre2_get_error_message`), the locale character tables
-//! (`pcre2_maketables`) and the UTF-8 checks of `/u` patterns and of
-//! their subjects before JIT matching (`valid_utf`).  Compiling and
-//! matching stay with libpcre2.
+//! The engine is pcre2-oxide, a port of PCRE2 to safe Rust (`engine`), so
+//! no C runs in a match. It has no JIT compiler: this is php-src built
+//! against a PCRE2 without one (`PCRE_JIT_SUPPORT` false, no `pcre.jit`).
+//! The error message texts (`pcre2_get_error_message`) are php-src master's
+//! bundled 10.44's, and the locale character tables (`pcre2_maketables`)
+//! are built here from the C library's `<ctype.h>`.
 //!
 //! Composition notes for the VM:
 //! * `preg_replace()` with a string pattern: compile, then [`replace`] with
@@ -43,15 +44,15 @@
 //! * `preg_last_error()`: every outcome documents what to store.
 
 mod cache;
+mod ctype;
+mod engine;
 mod error;
 mod exec;
-mod ffi;
 mod matching;
 mod regex;
 mod replace;
 mod split;
 mod tables;
-mod valid_utf;
 mod value;
 
 pub use cache::{pattern_hash, MatchConfig, Pcre, RegexCache, PCRE_CACHE_SIZE};
@@ -103,9 +104,9 @@ pub const PREG_BAD_UTF8_OFFSET_ERROR: i64 = 5;
 /// `PREG_JIT_STACKLIMIT_ERROR`
 pub const PREG_JIT_STACKLIMIT_ERROR: i64 = 6;
 
-/// `PCRE_VERSION`: the engine's version string, e.g. `"10.42 2022-12-11"`.
+/// `PCRE_VERSION`: the engine's version string, e.g. `"10.50 2026-12-14"`.
 pub fn pcre_version() -> String {
-    ffi::version()
+    engine::version()
 }
 
 /// `(PCRE_VERSION_MAJOR, PCRE_VERSION_MINOR)` parsed from [`pcre_version`].
@@ -122,19 +123,15 @@ pub fn version_numbers() -> (i64, i64) {
     (major, minor)
 }
 
-/// `PCRE_JIT_SUPPORT`: whether the engine was built with JIT.
-pub fn jit_support() -> bool {
-    ffi::jit_support()
+/// `PCRE_JIT_SUPPORT` (php-src's `HAVE_PCRE_JIT_SUPPORT`): whether the
+/// engine has a JIT compiler. pcre2-oxide has none.
+pub const fn jit_support() -> bool {
+    false
 }
 
 /// "PCRE Unicode Version" from `phpinfo()`.
 pub fn unicode_version() -> String {
-    ffi::unicode_version()
-}
-
-/// "PCRE JIT Target" from `phpinfo()`, if JIT is available.
-pub fn jit_target() -> Option<String> {
-    ffi::jit_target()
+    engine::unicode_version()
 }
 
 #[cfg(test)]

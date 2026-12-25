@@ -33,5 +33,4 @@ runs:
           libzip-dev \
           libcurl4-openssl-dev \
           libbz2-dev \
-          zlib1g-dev \
-          libpcre2-dev
+          zlib1g-dev

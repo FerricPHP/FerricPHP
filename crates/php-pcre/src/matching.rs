@@ -15,9 +15,9 @@
 use std::sync::Arc;
 
 use crate::cache::MatchConfig;
+use crate::engine;
 use crate::error::PregError;
 use crate::exec::{match_value, off, offset_pair, pairs, populate_subpat_array, Exec};
-use crate::ffi;
 use crate::regex::Regex;
 use crate::value::{Key, MatchArray, Value};
 use crate::{PREG_OFFSET_CAPTURE, PREG_PATTERN_ORDER, PREG_SET_ORDER, PREG_UNMATCHED_AS_NULL};
@@ -130,7 +130,7 @@ impl<'a> MatchRef<'a> {
     /// `(start, end)` byte offsets of group `i`, or `None` when unmatched.
     pub fn span(&self, i: usize) -> Option<(usize, usize)> {
         let s = *self.ov.get(2 * i)?;
-        if s == ffi::PCRE2_UNSET {
+        if s == engine::PCRE2_UNSET {
             None
         } else {
             Some((s, self.ov[2 * i + 1]))
@@ -285,7 +285,7 @@ impl MatchSpans<'_> {
                         let (s, e) = if i < r.count {
                             (ov[2 * i], ov[2 * i + 1])
                         } else {
-                            (ffi::PCRE2_UNSET, ffi::PCRE2_UNSET)
+                            (engine::PCRE2_UNSET, engine::PCRE2_UNSET)
                         };
                         set.push(if offset_capture {
                             offset_pair(subject, s, e, unmatched_as_null)
@@ -404,11 +404,11 @@ pub fn match_first<R>(
             // Without `$matches` php-src still looks for a non-empty match
             // at this position, and reports a PCRE2 error from that.
             let retry = ex.retry_not_empty(e);
-            if retry < 0 && retry != ffi::PCRE2_ERROR_NOMATCH {
+            if retry < 0 && retry != engine::PCRE2_ERROR_NOMATCH {
                 error = PregError::from_pcre2(retry);
             }
         }
-    } else if count != ffi::PCRE2_ERROR_NOMATCH {
+    } else if count != engine::PCRE2_ERROR_NOMATCH {
         error = PregError::from_pcre2(count);
     }
     let ok = error == PregError::NoError;
@@ -579,7 +579,7 @@ fn match_impl<'s>(
                             continue;
                         }
                         break 'outer;
-                    } else if count == ffi::PCRE2_ERROR_NOMATCH {
+                    } else if count == engine::PCRE2_ERROR_NOMATCH {
                         if pos < len {
                             pos += ex.unit_length(pos);
                         } else {
@@ -592,7 +592,7 @@ fn match_impl<'s>(
                 }
                 break;
             }
-        } else if count == ffi::PCRE2_ERROR_NOMATCH {
+        } else if count == engine::PCRE2_ERROR_NOMATCH {
             break;
         } else {
             error = PregError::from_pcre2(count);

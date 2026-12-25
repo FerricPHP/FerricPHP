@@ -468,9 +468,11 @@ fileinfo/tests/oom_cdf_sector_chain.phpt	16	text/plain
 fileinfo/tests/oom_cdf_sector_chain.phpt	1024	us-ascii
 fileinfo/tests/oom_cdf_sector_chain.phpt	16777216	phpt
 fileinfo/tests/oom_cdf_sector_chain.phpt	2048	UNKNUNKN
+fileinfo/tests/precedural_finfo_in_method.phpt	0	ASCII text
 fileinfo/tests/precedural_finfo_in_method.phpt	1040	text/plain; charset=us-ascii
 fileinfo/tests/precedural_finfo_in_method.phpt	16	text/plain
 fileinfo/tests/precedural_finfo_in_method.phpt	1024	us-ascii
+fileinfo/tests/precedural_finfo_in_method.phpt	16777216	???
 fileinfo/tests/precedural_finfo_in_method.phpt	2048	UNKNUNKN
 fileinfo/tests/remote_resource.phpt	0	HTML document, ASCII text
 fileinfo/tests/remote_resource.phpt	1040	text/html; charset=us-ascii

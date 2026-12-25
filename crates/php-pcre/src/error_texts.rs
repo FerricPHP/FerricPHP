@@ -1,7 +1,7 @@
-// Generated from PCRE2 10.42 2022-12-11's error texts (pcre2_error.c) by
+// Generated from PCRE2 10.44 2024-06-07's error texts (pcre2_error.c) by
 // crates/php-pcre/gen/gen_errors.c; do not edit.
 //   Written by Philip Hazel. Copyright (c) 1997-2012 University of Cambridge;
-//   new API code Copyright (c) 2016-2022 University of Cambridge.
+//   new API code Copyright (c) 2016-2024 University of Cambridge.
 // SPDX-License-Identifier: BSD-3-Clause
 //! The texts `pcre2_get_error_message` gives, for [`super`].
 
@@ -73,6 +73,7 @@ pub(super) static MATCH: &[&str] = &[
     "invalid syntax",
     "internal error - duplicate substitution match",
     "PCRE2_MATCH_INVALID_UTF is not supported for DFA matching",
+    "INTERNAL ERROR: invalid substring offset",
 ];
 
 /// Compile errors: code 100 (`COMPILE_ERROR_BASE`) first.
@@ -93,7 +94,7 @@ pub(super) static COMPILE: &[&str] = &[
     "POSIX collating elements are not supported",
     "missing closing parenthesis",
     "reference to non-existent subpattern",
-    "pattern passed as NULL",
+    "pattern passed as NULL with non-zero length",
     "unrecognised compile-time option bit(s)",
     "missing ) after (?# comment",
     "parentheses are too deeply nested",
@@ -102,7 +103,7 @@ pub(super) static COMPILE: &[&str] = &[
     "unmatched closing parenthesis",
     "internal error: code overflow",
     "missing closing parenthesis for condition",
-    "lookbehind assertion is not fixed length",
+    "length of lookbehind assertion is not limited",
     "a relative value of zero is not allowed",
     "conditional subpattern contains more than two branches",
     "assertion expected after (?( or (?(?C)",
@@ -125,7 +126,7 @@ pub(super) static COMPILE: &[&str] = &[
     "this version of PCRE2 does not have support for \\P, \\p, or \\X",
     "malformed \\P or \\p sequence",
     "unknown property after \\P or \\p",
-    "subpattern name is too long (maximum 32 code units)",
+    "subpattern name is too long (maximum 128 code units)",
     "too many named subpatterns (maximum 10000)",
     "invalid range in character class",
     "octal value is greater than \\377 in 8-bit non-UTF-8 mode",
@@ -177,4 +178,6 @@ pub(super) static COMPILE: &[&str] = &[
     "too many capturing groups (maximum 65535)",
     "atomic assertion expected after (?( or (?(?C)",
     "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)",
+    "branch too long in variable-length lookbehind assertion",
+    "compiled pattern would be longer than the limit set by the application",
 ];

@@ -32,8 +32,7 @@ development packages:
 sudo apt install build-essential pkg-config \
     libicu-dev libzip-dev \
     libpng-dev libjpeg-dev libwebp-dev libxpm-dev libfreetype-dev \
-    libcurl4-openssl-dev libssl-dev \
-    libpcre2-dev
+    libcurl4-openssl-dev libssl-dev
 ```
 
 | Package | Used by |
@@ -45,7 +44,6 @@ sudo apt install build-essential pkg-config \
 | `libzip-dev` | php-zip |
 | `libcurl4-openssl-dev` | php-curl |
 | `libssl-dev` | php-openssl |
-| `libpcre2-dev` | php-pcre |
 
 ## 3. Optional: for extended testing
 

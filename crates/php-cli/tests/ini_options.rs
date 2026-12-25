@@ -89,7 +89,7 @@ fn ini_get_all_core_lists_every_extensions_directives() {
     let output = php(&[
         "-r",
         "$c = ini_get_all('core', false); $a = ini_get_all(null, false); \
-         var_dump(isset($c['pcre.jit'], $c['session.name'], $c['precision']), \
+         var_dump(isset($c['pcre.backtrack_limit'], $c['session.name'], $c['precision']), \
          count($c) === count($a), isset(ini_get_all('pcre')['precision']));",
     ]);
     assert!(output.status.success());

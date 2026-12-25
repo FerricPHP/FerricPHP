@@ -157,7 +157,6 @@ fn compile_regex(vm: &mut Vm, regex: &[u8]) -> Option<RegexMatcher> {
         let mut p = p.borrow_mut();
         p.set_backtrack_limit(vm.ini_long("pcre.backtrack_limit"));
         p.set_recursion_limit(vm.ini_long("pcre.recursion_limit"));
-        p.set_jit(vm.ini_bool("pcre.jit"));
         let r = p.compile(regex);
         (r, p.take_warnings(), p.config())
     });

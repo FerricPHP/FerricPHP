@@ -1,16 +1,15 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! The per-request compiled pattern cache and the `pcre.*` INI settings
-//! (`PCRE_G(pcre_cache)`, `pcre.backtrack_limit`, `pcre.recursion_limit`,
-//! `pcre.jit`).
+//! (`PCRE_G(pcre_cache)`, `pcre.backtrack_limit`, `pcre.recursion_limit`;
+//! without JIT support there is no `pcre.jit`).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::Arc;
 
 use crate::error::CompileError;
-use crate::regex::{JitOutcome, Regex};
+use crate::regex::Regex;
 use crate::tables::Tables;
 
 /// `PCRE_CACHE_SIZE`.
@@ -24,8 +23,6 @@ pub struct MatchConfig {
     pub backtrack_limit: u32,
     /// `pcre.recursion_limit` as handed to `pcre2_set_depth_limit()`.
     pub recursion_limit: u32,
-    /// `pcre.jit`: whether the shared JIT stack is attached to the match context.
-    pub jit: bool,
     /// The caller guarantees the subject is valid UTF-8 (PHP's
     /// `IS_STR_VALID_UTF8` string flag), so `/u` patterns may skip PCRE2's
     /// per-call validation (`PCRE2_NO_UTF_CHECK`).  A start offset that
@@ -42,11 +39,10 @@ impl MatchConfig {
     /// Builds a config from the raw INI integers; PHP truncates them with a
     /// `(uint32_t)` cast, which is reproduced here.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    pub fn from_ini(backtrack_limit: i64, recursion_limit: i64, jit: bool) -> Self {
+    pub fn from_ini(backtrack_limit: i64, recursion_limit: i64) -> Self {
         Self {
             backtrack_limit: backtrack_limit as u32,
             recursion_limit: recursion_limit as u32,
-            jit,
             known_valid_utf8: false,
         }
     }
@@ -63,12 +59,11 @@ impl MatchConfig {
 }
 
 impl Default for MatchConfig {
-    /// PHP's defaults: `1000000`, `100000`, JIT on.
+    /// PHP's defaults: `1000000`, `100000`.
     fn default() -> Self {
         Self {
             backtrack_limit: 1_000_000,
             recursion_limit: 100_000,
-            jit: true,
             known_valid_utf8: false,
         }
     }
@@ -259,7 +254,7 @@ pub struct Pcre {
     cache: RegexCache,
     config: MatchConfig,
     last_error: crate::PregError,
-    char_tables: HashMap<Vec<u8>, Arc<Tables>>,
+    char_tables: HashMap<Vec<u8>, Tables>,
     warnings: Vec<Vec<u8>>,
 }
 
@@ -306,16 +301,6 @@ impl Pcre {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn set_recursion_limit(&mut self, value: i64) {
         self.config.recursion_limit = value as u32;
-    }
-
-    /// `pcre.jit` changed.  Already-cached patterns keep their JIT code, as in PHP.
-    pub fn set_jit(&mut self, jit: bool) {
-        self.config.jit = jit;
-    }
-
-    /// Current `pcre.jit` value (PHP may switch it off after a JIT allocation failure).
-    pub fn jit(&self) -> bool {
-        self.config.jit
     }
 
     /// `preg_last_error()`.
@@ -412,35 +397,14 @@ impl Pcre {
         let tables = match ctype_locale {
             None => None,
             Some(loc) => {
-                if let Some(t) = self.char_tables.get(loc) {
-                    Some(Arc::clone(t))
-                } else {
-                    let t = Arc::new(Tables::for_current_locale());
-                    self.char_tables.insert(loc.to_vec(), Arc::clone(&t));
-                    Some(t)
+                if !self.char_tables.contains_key(loc) {
+                    self.char_tables
+                        .insert(loc.to_vec(), Tables::for_current_locale());
                 }
+                self.char_tables.get(loc)
             }
         };
-        let (re, jit) = Regex::compile_with(pattern, self.config.jit, tables)?;
-        match jit {
-            JitOutcome::Disabled | JitOutcome::Ok => {}
-            JitOutcome::NoMemory => {
-                self.warnings.push(
-                    b"Allocation of JIT memory failed, PCRE JIT will be disabled. \
-This is likely caused by security restrictions. \
-Either grant PHP permission to allocate executable memory, or set pcre.jit=0"
-                        .to_vec(),
-                );
-                self.config.jit = false;
-            }
-            JitOutcome::Failed(rc) => {
-                let mut m = b"JIT compilation failed: ".to_vec();
-                m.extend_from_slice(&crate::error::error_message(rc));
-                self.warnings.push(m);
-                self.last_error = crate::PregError::Internal;
-            }
-        }
-        Ok(re)
+        Regex::compile_with(pattern, tables)
     }
 }
 
@@ -479,7 +443,6 @@ mod tests {
     #[test]
     fn eviction_drops_oldest_unused() {
         let mut pcre = Pcre::new();
-        pcre.set_jit(false);
         let first = pcre.compile(b"/0/").unwrap(); // stays in use
         for i in 1..PCRE_CACHE_SIZE {
             pcre.compile(format!("/{i}/").as_bytes()).unwrap();
@@ -559,7 +522,7 @@ mod tests {
 
     #[test]
     fn ini_truncation() {
-        let c = MatchConfig::from_ini(-1, 1 << 33 | 5, false);
+        let c = MatchConfig::from_ini(-1, 1 << 33 | 5);
         assert_eq!(c.backtrack_limit, u32::MAX);
         assert_eq!(c.recursion_limit, 5);
     }

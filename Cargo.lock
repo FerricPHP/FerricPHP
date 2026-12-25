@@ -1707,6 +1707,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcre2-oxide"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b81e62b10c4dd64b5f4ed46fe1ee4940982b52263a6f2011534a495f5c04403a"
+
+[[package]]
 name = "pcre2-sys"
 version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2685,7 +2691,9 @@ name = "php-pcre"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "pcre2-oxide",
  "pcre2-sys",
+ "php-memlimit",
  "php-runtime",
 ]
 

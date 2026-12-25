@@ -3,9 +3,9 @@
 //! `preg_split()` (`php_pcre_split_impl`), `preg_grep()` and `preg_quote()`.
 
 use crate::cache::MatchConfig;
+use crate::engine;
 use crate::error::PregError;
 use crate::exec::{off, pairs, Exec};
-use crate::ffi;
 use crate::regex::Regex;
 use crate::value::{MatchArray, Value};
 use crate::{PREG_SPLIT_DELIM_CAPTURE, PREG_SPLIT_NO_EMPTY, PREG_SPLIT_OFFSET_CAPTURE};
@@ -55,7 +55,7 @@ pub fn split_with_tail(
     let whole_tail = split_spans(re, cfg, subject, limit, flags, &mut spans)?;
     let mut out = MatchArray::with_capacity(spans.len());
     for (start, end) in spans {
-        out.push(if start == ffi::PCRE2_UNSET {
+        out.push(if start == engine::PCRE2_UNSET {
             // An unset delimiter group.
             if offset_capture {
                 Value::pair(Value::Str(Vec::new()), -1)
@@ -139,7 +139,7 @@ pub fn split_spans(
                         if count >= 0 {
                             n = pairs(count, num_subpats);
                             continue;
-                        } else if count == ffi::PCRE2_ERROR_NOMATCH {
+                        } else if count == engine::PCRE2_ERROR_NOMATCH {
                             if start < len {
                                 start += ex.unit_length(start);
                             } else {
@@ -151,7 +151,7 @@ pub fn split_spans(
                     }
                     break;
                 }
-            } else if count == ffi::PCRE2_ERROR_NOMATCH {
+            } else if count == engine::PCRE2_ERROR_NOMATCH {
                 break;
             } else {
                 return Err(PregError::from_pcre2(count));
@@ -174,7 +174,7 @@ pub fn split_spans(
 }
 
 /// The start of a [`split_spans`] range standing for an unset group.
-pub const UNSET_SPAN: usize = ffi::PCRE2_UNSET;
+pub const UNSET_SPAN: usize = engine::PCRE2_UNSET;
 
 /// Whether `re` matches `subject` (`php_pcre_grep_impl()` for one entry,
 /// where `invert` keeps the entries that do not match).
@@ -190,7 +190,7 @@ pub fn grep_one(
     let count = ex.run(0, ex.first_options(0));
     if count >= 0 {
         Ok(!invert)
-    } else if count == ffi::PCRE2_ERROR_NOMATCH {
+    } else if count == engine::PCRE2_ERROR_NOMATCH {
         Ok(invert)
     } else {
         Err(PregError::from_pcre2(count))
@@ -219,7 +219,7 @@ where
             if !invert {
                 kept.push(idx);
             }
-        } else if count == ffi::PCRE2_ERROR_NOMATCH {
+        } else if count == engine::PCRE2_ERROR_NOMATCH {
             if invert {
                 kept.push(idx);
             }

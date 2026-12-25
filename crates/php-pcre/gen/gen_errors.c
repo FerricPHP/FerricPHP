@@ -1,10 +1,12 @@
 /* buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
  * Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE. */
 /* Dumps the texts pcre2_get_error_message gives the match (negative) and
- * compile (100 and up) error codes of the PCRE2 that php-pcre links, as
- * tables in a Rust source file.
- * Build: gcc gen_errors.c $(pkg-config --cflags --libs libpcre2-8)
- * Run: ./a.out > ../src/error_texts.rs */
+ * compile (100 and up) error codes of a PCRE2, as tables in a Rust source
+ * file. php-pcre's are php-src master's bundled 10.44's: build that as a
+ * shared library from modules/php-src/ext/pcre/pcre2lib (its config.h with
+ * empty php_compat.h and php_config.h), then
+ * Build: gcc -I <pcre2lib> gen_errors.c -L <dir> -l:libpcre2-8.so.0
+ * Run: LD_LIBRARY_PATH=<dir> ./a.out > ../src/error_texts.rs */
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <stdio.h>
 #include <pcre2.h>
@@ -38,7 +40,7 @@ int main(void) {
     printf("// Generated from PCRE2 %s's error texts (pcre2_error.c) by\n", v);
     printf("// crates/php-pcre/gen/gen_errors.c; do not edit.\n");
     printf("//   Written by Philip Hazel. Copyright (c) 1997-2012 University of Cambridge;\n");
-    printf("//   new API code Copyright (c) 2016-2022 University of Cambridge.\n");
+    printf("//   new API code Copyright (c) 2016-2024 University of Cambridge.\n");
     printf("// SPDX-License-Identifier: BSD-3-Clause\n");
     printf("//! The texts `pcre2_get_error_message` gives, for [`super`].\n\n");
     int m = table("MATCH", "/// Match and UTF errors: code -1 first, then -2, ...", -1, -1);

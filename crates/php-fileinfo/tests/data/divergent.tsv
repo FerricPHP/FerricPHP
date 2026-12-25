@@ -1,11 +1,9 @@
 # Fixtures that master's libmagic 5.48 database describes differently from PHP 8.5.13's
-# bundled 5.46 (master wins): zip details, text/javascript, the phpt entry, WebP, ARJ dates
+# bundled 5.46 (master wins): zip details, text/javascript, WebP, ARJ dates
 # (as upstream/arj.result). Columns: path, flags, this crate (5.48), /usr/bin/php8.5 (5.46).
 fileinfo/tests/68398.zip	0	Zip archive data, made by v6.3 UNIX, extract using at least v2.0, last modified Jun 14 2014 04:07:48, uncompressed size 0, method=store	Zip archive data, at least v2.0 to extract, compression method=store
 fileinfo/tests/gh17039.phpt	1040	text/javascript; charset=us-ascii	application/javascript; charset=us-ascii
 fileinfo/tests/gh17039.phpt	16	text/javascript	application/javascript
-fileinfo/tests/precedural_finfo_in_method.phpt	0	PHP core test, ASCII text	ASCII text
-fileinfo/tests/precedural_finfo_in_method.phpt	16777216	phpt	???
 fileinfo/tests/resources/dir.zip	0	Zip archive data, made by v3.0 UNIX, extract using at least v1.0, last modified Feb 14 2011 15:43:12, uncompressed size 0, method=store	Zip archive data, at least v1.0 to extract, compression method=store
 fileinfo/tests/upstream/arj.testfile	0	ARJ archive data, v11, slash-switched, created Jan 05 2028 07:31:08, modified Jan 05 2028 07:31:08, original name: example_m0.arj, os: Unix	ARJ archive data, v11, slash-switched, created 5 1980+48, original name: example_m0.arj, os: Unix
 standard/tests/image/iptcembed_reentrant.phpt	1040	text/javascript; charset=us-ascii	application/javascript; charset=us-ascii

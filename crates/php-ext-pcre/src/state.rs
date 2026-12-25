@@ -112,11 +112,9 @@ pub(crate) fn sync_config(vm: &Vm) -> MatchConfig {
     }
     let backtrack = vm.ini_long("pcre.backtrack_limit");
     let recursion = vm.ini_long("pcre.recursion_limit");
-    let jit = vm.ini_bool("pcre.jit");
     with(|p| {
         p.set_backtrack_limit(backtrack);
         p.set_recursion_limit(recursion);
-        p.set_jit(jit);
         p.config()
     })
 }

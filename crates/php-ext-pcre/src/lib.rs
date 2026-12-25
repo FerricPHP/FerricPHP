@@ -51,20 +51,20 @@ impl Extension for Pcre {
 }
 
 /// `PHP_INI_BEGIN()` of `php_pcre.c`. (Directives the VM core already
-/// registered keep their existing definition.)
+/// registered keep their existing definition.) The engine has no JIT, so
+/// there is no `pcre.jit`, as in a build without `HAVE_PCRE_JIT_SUPPORT`.
 fn register_ini(m: &mut ModuleBuilder<'_>) {
     let d = |name: &str, default: &str, handler| {
         IniDirective::new(name, Some(default), Access::ALL, handler, "pcre")
     };
     m.ini(d("pcre.backtrack_limit", "1000000", ModifyHandler::Long))
-        .ini(d("pcre.recursion_limit", "100000", ModifyHandler::Long))
-        .ini(d("pcre.jit", "1", ModifyHandler::Bool));
-    for name in ["pcre.backtrack_limit", "pcre.recursion_limit", "pcre.jit"] {
+        .ini(d("pcre.recursion_limit", "100000", ModifyHandler::Long));
+    for name in ["pcre.backtrack_limit", "pcre.recursion_limit"] {
         m.ini_on_modify(name, on_modify);
     }
 }
 
-/// `OnUpdateBacktrackLimit` / `OnUpdateRecursionLimit` / `OnUpdateJit`:
+/// `OnUpdateBacktrackLimit` / `OnUpdateRecursionLimit`:
 /// the value itself is parsed by the registry; the cached match
 /// configuration is refreshed before the next operation.
 #[allow(clippy::unnecessary_wraps)] // the `IniModifyFn` signature
@@ -89,19 +89,10 @@ fn info_items() -> Vec<InfoItem> {
         ),
         row("PCRE Library Version", php_pcre::pcre_version()),
         row("PCRE Unicode Version", php_pcre::unicode_version()),
-        row(
-            "PCRE JIT Support",
-            if php_pcre::jit_support() {
-                "enabled"
-            } else {
-                "disabled"
-            }
-            .into(),
-        ),
+        // Without `HAVE_PCRE_JIT_SUPPORT`, php_pcre.c prints this row and
+        // no "PCRE JIT Target".
+        row("PCRE JIT Support", "not compiled in".into()),
     ];
-    if let Some(target) = php_pcre::jit_target() {
-        items.push(row("PCRE JIT Target", target));
-    }
     items.push(InfoItem::TableEnd);
     items.push(InfoItem::IniEntries);
     items
