@@ -4133,10 +4133,16 @@ impl SuspendedLink {
 /// it owns (shared cells of a parent or trait belong to that class).
 struct FreshState {
     statics: Vec<FreshStatic>,
-    /// Each own constant, and whether it was evaluated at link time.
-    consts: Vec<(Rc<ClassConst>, bool)>,
+    /// The own constants linking did not evaluate. (An evaluated one never
+    /// changes again: a request leaves nothing in it to put back.)
+    consts: Vec<Rc<ClassConst>>,
     defaults: Option<Vec<Value>>,
-    /// Its trait methods' copies (`zend_add_trait_method`): its own code.
+    /// Whether the class is an enum, the only user class with cases.
+    is_enum: bool,
+    /// Its trait methods' copies (`zend_add_trait_method`) that declare
+    /// static variables: its own code. The others hold nothing between
+    /// calls (as `CompiledUnit::collect_functions` has it), and a class
+    /// using a few traits has dozens of them, each two objects to look at.
     trait_methods: Vec<Rc<crate::func::UserFunction>>,
 }
 
@@ -4232,14 +4238,19 @@ impl FreshState {
                 m.flags & flags::FROM_TRAIT != 0 && std::ptr::eq(m.scope.as_ptr(), &raw const **cls)
             })
             .filter_map(|m| match &m.func {
-                Func::User(u) => Some(u.clone()),
+                Func::User(u) => (u.code.num_statics != 0).then(|| u.clone()),
                 Func::Builtin(_) => None,
             })
             .collect();
         Some(FreshState {
             statics,
-            consts,
+            consts: consts
+                .into_iter()
+                .filter(|(_, evaluated)| !evaluated)
+                .map(|(k, _)| k)
+                .collect(),
             defaults,
+            is_enum: cls.is_enum(),
             trait_methods,
         })
     }
@@ -4251,28 +4262,29 @@ impl FreshState {
         }
         // Only what a request wrote since: an untouched class keeps its
         // pages shared with the php-fpm master (see `ResetCell`).
-        for (k, evaluated) in &self.consts {
+        for k in &self.consts {
             // One the request evaluated is evaluated again by the next.
-            if !*evaluated {
-                k.value.restore_with(|| None);
-            }
+            k.value.restore_with(|| None);
             if k.evaluating.get() {
                 k.evaluating.set(false);
             }
         }
-        if !cls.defaults_last.get() {
+        // (Linked without defaults and not written since, it has none.)
+        if (self.defaults.is_some() || cls.defaults.is_dirty()) && !cls.defaults_last.get() {
             cls.defaults.restore_with(|| self.defaults.clone());
             cls.sync_defaults_raw();
         }
-        cls.enum_cases.restore_with(NameMap::default);
-        // Its trait methods' caches and static variables start the request
-        // empty, as a unit's functions' do
-        // (`CompiledUnit::clear_runtime_caches`).
+        if self.is_enum {
+            cls.enum_cases.restore_with(NameMap::default);
+        }
+        // Its trait methods' static variables start the request empty, as a
+        // unit's functions' do (`CompiledUnit::clear_runtime_caches`; the
+        // run-time caches start every request empty by themselves).
         for u in &self.trait_methods {
             if u.code.was_used() {
+                u.code.clear_mark(false);
                 u.statics.borrow_mut().clear();
             }
-            u.code.clear_caches(false);
         }
     }
 }
