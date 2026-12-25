@@ -71,6 +71,7 @@ mod php_cli_tests {
     mod filter_default_jit_globals;
     mod first_call_lookups;
     mod first_output_memory;
+    mod foreach_in_a_generator_body;
     mod fork_threads;
     mod fpm_e2e;
     mod frameless_calls;

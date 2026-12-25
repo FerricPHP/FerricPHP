@@ -5083,7 +5083,14 @@ unsafe fn fe_fetch_object(
     // SAFETY: the op's operands, result slot and jump.
     unsafe {
         (*ex).opline = opline.cast();
-        let Some(mut it) = vm.zend_fe_iters.get_mut(idx).and_then(Option::take) else {
+        // The iteration is taken out for the fetch, which may run PHP code
+        // (`next()`/`current()`, a generator's body), and its slot stays
+        // taken meanwhile: a `foreach` that code starts must not be given
+        // this loop's slot (C's iterator lives in the loop's own variable).
+        let Some(mut it) = vm.zend_fe_iters.get_mut(idx).and_then(|s| {
+            s.as_mut()
+                .map(|it| std::mem::replace(it, crate::vm::ForeachIter::Empty))
+        }) else {
             return Ok(Flow::Jump(
                 opline
                     .cast::<u8>()
