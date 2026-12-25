@@ -5,7 +5,7 @@
 use std::ffi::c_char;
 
 use crate::error::UErrorCode;
-use crate::ffi::{self, cstring, fill_c};
+use crate::ffi::{self, cstring};
 use crate::locdisp;
 use crate::uloc;
 
@@ -156,13 +156,25 @@ pub fn iso_countries() -> Vec<String> {
 
 /// `uloc_toLegacyKey()`.
 pub fn to_legacy_key(keyword: &str) -> Option<String> {
+    uloc::to_legacy_key(keyword.as_bytes()).map(|v| lossy(&v))
+}
+
+/// `uloc_toLegacyType()`.
+pub fn to_legacy_type(legacy_key: &str, value: &str) -> Option<String> {
+    uloc::to_legacy_type(legacy_key.as_bytes(), value.as_bytes()).map(|v| lossy(&v))
+}
+
+/// ICU4C's `uloc_toLegacyKey()`, the oracle of the port's tests.
+#[cfg(test)]
+pub fn icu4c_to_legacy_key(keyword: &str) -> Option<String> {
     let k = cstring(keyword);
     // SAFETY: k is NUL-terminated; ICU returns a static C string or NULL.
     unsafe { ffi::cstr_to_string(ffi::uloc_toLegacyKey(k.as_ptr())) }
 }
 
-/// `uloc_toLegacyType()`.
-pub fn to_legacy_type(legacy_key: &str, value: &str) -> Option<String> {
+/// ICU4C's `uloc_toLegacyType()`, the oracle of the port's tests.
+#[cfg(test)]
+pub fn icu4c_to_legacy_type(legacy_key: &str, value: &str) -> Option<String> {
     let k = cstring(legacy_key);
     let v = cstring(value);
     // SAFETY: k and v are NUL-terminated; ICU returns a static C string or NULL.
@@ -280,21 +292,24 @@ pub fn display_keyword_value(
     })
 }
 
-/// `uloc_toLanguageTag(locale, strict)`.
+/// ICU4C's `uloc_toLanguageTag(locale, strict)`, unused by ext/intl.
+#[cfg(test)]
 pub fn to_language_tag(locale: &str, strict: bool) -> Result<String, UErrorCode> {
     let l = cstring(locale);
-    let v = fill_c(|b, cap, st| {
+    let v = ffi::fill_c(|b, cap, st| {
         // SAFETY: b has `cap` bytes; l is NUL-terminated.
         unsafe { ffi::uloc_toLanguageTag(l.as_ptr(), b, cap, i8::from(strict), st) }
     })?;
     Ok(String::from_utf8_lossy(&v).into_owned())
 }
 
-/// `uloc_forLanguageTag(tag)` → `(locale id, parsed length)`.
+/// ICU4C's `uloc_forLanguageTag(tag)` → `(locale id, parsed length)`,
+/// the oracle of the port's tests.
+#[cfg(test)]
 pub fn for_language_tag(tag: &str) -> Result<(String, i32), UErrorCode> {
     let t = cstring(tag);
     let mut parsed = 0i32;
-    let v = fill_c(|b, cap, st| {
+    let v = ffi::fill_c(|b, cap, st| {
         // SAFETY: b has `cap` bytes; t is NUL-terminated.
         unsafe { ffi::uloc_forLanguageTag(t.as_ptr(), b, cap, &mut parsed, st) }
     })?;

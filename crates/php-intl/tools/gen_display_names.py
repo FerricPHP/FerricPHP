@@ -217,4 +217,5 @@ def main():
     aliases(os.path.join(data, 'misc', 'metadata.txt'), os.path.join(out, 'alias.txt'))
 
 
-main()
+if __name__ == '__main__':
+    main()

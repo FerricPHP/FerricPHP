@@ -16,20 +16,25 @@
 //! `getBaseName` and `canonicalize`, keywords, `getParent` and the ISO
 //! tables, the default locale (`default.rs`), likely subtags and
 //! `uloc_isRightToLeft` (`likely.rs`) and `uscript_getCode` (`uscript.rs`).
-//! IDs with a BCP 47 extension still go through ICU4C's
-//! `uloc_forLanguageTag` first, as `uloc.cpp` sends them to
-//! `ulocimp_forLanguageTag`.
+//! IDs with a BCP 47 extension go through `ulocimp_forLanguageTag` first
+//! (`langtag.rs`, with the extension keys and types of `keytype.rs`), as
+//! `uloc.cpp` sends them.
 //!
 //! The functions take the bytes before the first NUL, as the C functions
 //! see a `char *`, and return the bytes ICU would append to its sink.
 
 mod default;
+mod keytype;
+mod keytype_data;
+mod langtag;
 mod likely;
 mod likely_data;
 mod tables;
 mod uscript;
 
 pub use default::default_locale;
+pub use keytype::{to_legacy_key, to_legacy_type};
+pub use langtag::for_language_tag;
 pub use likely::{add_likely_subtags, is_right_to_left, minimize_subtags, script_is_right_to_left};
 pub use uscript::script_codes;
 
@@ -147,16 +152,14 @@ fn has_bcp47_extension(id: &[u8]) -> bool {
     !id.contains(&b'@') && shortest_subtag_length(id) == 1
 }
 
-/// `ulocimp_forLanguageTag(id, -1, sink, nullptr, status)` through ICU4C:
-/// the ID to parse from then on (`id` itself when the result is empty).
+/// `ulocimp_forLanguageTag(id, -1, sink, nullptr, status)`: the ID to
+/// parse from then on (`id` itself when the result is empty).
 fn from_language_tag(id: &[u8]) -> Result<Vec<u8>, UErrorCode> {
-    let tag = String::from_utf8_lossy(id);
-    let (v, _) = crate::sys::loc::for_language_tag(&tag)?;
-    Ok(if v.is_empty() {
-        id.to_vec()
-    } else {
-        v.into_bytes()
-    })
+    let (v, _, st) = for_language_tag(head(id));
+    if st.is_failure() {
+        return Err(st);
+    }
+    Ok(if v.is_empty() { id.to_vec() } else { v })
 }
 
 /// The ID that `uloc_getVariant`, `uloc_openKeywords` and
