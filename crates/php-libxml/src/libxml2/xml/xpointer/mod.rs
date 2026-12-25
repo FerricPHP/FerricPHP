@@ -1,4 +1,4 @@
-// Derived from libxml2 2.15.3 xpointer.c, through libxml-rs 0.1.0-alpha.60 src/xml/xpointer/mod.rs.
+// Derived from libxml2 2.15.3 xpointer.c through libxml-rs 0.1.0-alpha.60 src/xml/xpointer/mod.rs, and from libxml2 2.9.14 xpointer.c (the shorthand ID lookup and the XInclude evaluation).
 //   libxml2: Copyright (C) 1998-2012 Daniel Veillard.  All Rights Reserved. Copyright (C) The Libxml2 Contributors. Author: Daniel Veillard
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -70,9 +70,8 @@
 //! depends on it. Do not strip the `#` inside the module — callers that
 //! pass a full fragment would silently break.
 
-use crate::libxml2::abi::structs::{_xmlAttr, _xmlDoc, _xmlNode};
-use crate::libxml2::abi::types::xmlAttributeType::XML_ATTRIBUTE_ID;
-use crate::libxml2::abi::types::xmlElementType::{XML_ELEMENT_NODE, XML_TEXT_NODE};
+use crate::libxml2::abi::structs::{_xmlDoc, _xmlNode};
+use crate::libxml2::abi::types::xmlElementType::{XML_ATTRIBUTE_NODE, XML_ELEMENT_NODE};
 use crate::libxml2::xml::xpath::context::XPathContext;
 use crate::libxml2::xml::xpath::types::NodeSet;
 use std::ffi::CStr;
@@ -153,6 +152,121 @@ pub unsafe fn xptr_eval_all(expr: &str, doc: *mut _xmlDoc) -> Vec<*mut _xmlNode>
         };
     }
     unsafe { xptr_eval(expr, doc) }.into_iter().collect()
+}
+
+/// What libxml2 2.9.14's `xmlXPtrEval` hands XInclude for an XPointer.
+pub(crate) enum XPtrOutcome {
+    /// The evaluation failed (upstream returns NULL).
+    Failed,
+    /// The selected nodes, in document order.
+    NodeSet(Vec<*mut _xmlNode>),
+}
+
+/// libxml2 2.9.14 xmlerror.h `XML_XPTR_UNKNOWN_SCHEME`.
+const XML_XPTR_UNKNOWN_SCHEME: std::os::raw::c_int = 1900;
+
+/// Report an XPath compile failure as upstream's `xmlXPathErr` does: the
+/// error-table message for its code, "Invalid expression" for most.
+///
+/// # Safety
+///
+/// `doc` must be a valid document.
+unsafe fn raise_xpath_compile_error(doc: *mut _xmlDoc, code: std::os::raw::c_int, expr: &str) {
+    use crate::libxml2::abi::types::{
+        XPATH_EXPR_ERROR, XPATH_INVALID_PREDICATE_ERROR, XPATH_RECURSION_LIMIT_EXCEEDED,
+    };
+    let (code, msg) = if code == XPATH_INVALID_PREDICATE_ERROR {
+        (code, "Invalid predicate")
+    } else if code == XPATH_RECURSION_LIMIT_EXCEEDED {
+        (code, "Recursion limit exceeded")
+    } else {
+        (XPATH_EXPR_ERROR, "Invalid expression")
+    };
+    unsafe {
+        let ctxt = crate::libxml2::abi::exports_xml2::xmlXPathNewContext(doc);
+        if ctxt.is_null() {
+            return;
+        }
+        crate::libxml2::abi::exports_xml2::raise_xpath_error(ctxt, code, msg, expr);
+        crate::libxml2::abi::exports_xml2::xmlXPathFreeContext(ctxt);
+    }
+}
+
+/// Evaluate an XPointer for XInclude (xinclude.c `xmlXIncludeLoadDoc`): an
+/// `xpointer(...)` scheme yields its XPath node-set, `element(...)` and a
+/// shorthand pointer the node they name, if any; an unknown scheme, or an
+/// expression that does not give a node-set, fails.
+///
+/// # Safety
+///
+/// `doc` must be NULL or a valid pointer to a fully parsed `_xmlDoc`.
+pub(crate) unsafe fn xptr_eval_for_xinclude(expr: &[u8], doc: *mut _xmlDoc) -> XPtrOutcome {
+    let Ok(expr) = std::str::from_utf8(expr) else {
+        return XPtrOutcome::Failed;
+    };
+    if doc.is_null() {
+        return XPtrOutcome::Failed;
+    }
+    let inner = strip_scheme(expr, "xpointer").or_else(|| strip_scheme(expr, "xpointer1"));
+    if let Some(inner) = inner {
+        let compiled = match crate::libxml2::xml::xpath::compile_result(inner) {
+            Ok(compiled) => compiled,
+            Err(e) => {
+                unsafe { raise_xpath_compile_error(doc, e.error_code, inner) };
+                return XPtrOutcome::Failed;
+            }
+        };
+        let mut ctx = crate::libxml2::xml::xpath::context::XPathContext::new(doc);
+        ctx.set_context_node(doc as *mut crate::libxml2::abi::structs::_xmlNode);
+        return match crate::libxml2::xml::xpath::evaluate(&compiled, &mut ctx) {
+            Some(mut value) => {
+                crate::libxml2::xml::xpath::sort_result(&mut value);
+                match value {
+                    crate::libxml2::xml::xpath::types::XPathValue::NodeSet(ns) => {
+                        XPtrOutcome::NodeSet(ns.iter().collect())
+                    }
+                    _ => XPtrOutcome::Failed,
+                }
+            }
+            None => XPtrOutcome::Failed,
+        };
+    }
+    if let Some(inner) = strip_scheme(expr, "element") {
+        return XPtrOutcome::NodeSet(
+            unsafe { eval_element_scheme(inner, doc) }
+                .into_iter()
+                .collect(),
+        );
+    }
+    if let Some(open) = expr.find('(') {
+        // xmlXPtrEvalXPtrPart: "unsupported scheme '%s'".
+        let name = &expr[..open];
+        let msg = format!("unsupported scheme '{name}'\n");
+        let name_c = std::ffi::CString::new(name).unwrap_or_default();
+        unsafe {
+            crate::libxml2::xml::errors::raise_ctxt_error(
+                None,
+                ptr::null_mut(),
+                None,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                crate::libxml2::abi::types::XML_FROM_XPOINTER,
+                XML_XPTR_UNKNOWN_SCHEME,
+                crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as std::os::raw::c_int,
+                ptr::null(),
+                0,
+                name_c.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                0,
+                msg.as_bytes(),
+            );
+        }
+        return XPtrOutcome::Failed;
+    }
+    XPtrOutcome::NodeSet(unsafe { shorthand_lookup(expr, doc) }.into_iter().collect())
 }
 
 /// Evaluate an XPointer using the full XPath/XPointer context.
@@ -422,154 +536,32 @@ unsafe fn shorthand_lookup(name: &str, doc: *mut _xmlDoc) -> Option<*mut _xmlNod
 // Element-by-ID lookup
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Find an element by its ID attribute.
-///
-/// This function searches the document tree for an element whose `id`
-/// attribute (case-insensitive name match) has the given value.
-///
-/// It also checks the DTD-declared ID type (`_xmlAttr.atype ==
-/// XML_ATTRIBUTE_ID`) as a secondary identification mechanism.
-///
-/// # Parameters
-///
-/// * `id` — the ID value to search for.
-/// * `doc` — the document to search.
-///
-/// # Returns
-///
-/// The first matching element node, or `None`.
+/// The element holding ID `id`, as libxml2 2.9.14's `xmlXPathIdFunction`
+/// finds it for a shorthand pointer: through the document's ID table
+/// (`xmlGetID`), so only attributes declared or detected as IDs (a DTD's ID
+/// type, `xml:id`, HTML `id`) count.
 ///
 /// # Safety
 ///
-/// - `doc` must be NULL or a valid pointer to a live `_xmlDoc`; the search
-///   dereferences `(*doc).children` and recurses through the node tree via
-///   `walk_for_id`, so every node visited must belong to the live document.
+/// - `doc` must be NULL or a valid pointer to a live `_xmlDoc`.
 unsafe fn find_element_by_id(id: &str, doc: *mut _xmlDoc) -> Option<*mut _xmlNode> {
     if doc.is_null() || id.is_empty() {
         return None;
     }
-
-    // Walk the document tree searching for an element with a matching ID
-    // attribute.
-    let root = unsafe { (*doc).children };
-    if root.is_null() {
-        return None;
-    }
-
-    unsafe { walk_for_id(root, id) }
-}
-
-/// Recursively walk the tree looking for an element with the given ID.
-///
-/// # Safety
-///
-/// - `node` must be NULL or a pointer to a valid, live `_xmlNode` whose
-///   `children` and `next` links form the subtree to search; `id` is a
-///   borrowed `&str` that must stay valid for the whole walk.
-unsafe fn walk_for_id(node: *mut _xmlNode, id: &str) -> Option<*mut _xmlNode> {
-    if node.is_null() {
-        return None;
-    }
-
-    // Check if this node is an element with a matching ID attribute
-    let ty = unsafe { (*node).type_ };
-    if ty == XML_ELEMENT_NODE as std::os::raw::c_int && unsafe { element_has_id(node, id) } {
-        return Some(node);
-    }
-
-    // Recurse into children
-    let mut child = unsafe { (*node).children };
-    while !child.is_null() {
-        if let Some(found) = unsafe { walk_for_id(child, id) } {
-            return Some(found);
-        }
-        child = unsafe { (*child).next };
-    }
-
-    None
-}
-
-/// Check if an element node has an attribute whose ID value matches.
-///
-/// Checks:
-/// 1. If the attribute's `atype` is `XML_ATTRIBUTE_ID`, compare its value.
-/// 2. If the attribute's name is "id" (case-insensitive), compare its value.
-///
-/// # Safety
-///
-/// - `node` must be NULL or a pointer to a valid, live `_xmlNode`; the
-///   function walks `(*node).properties` through the `next` links and reads
-///   each attribute's `atype`, `name`, and value, so every visited attribute
-///   must belong to the live node.
-unsafe fn element_has_id(node: *mut _xmlNode, id: &str) -> bool {
-    if node.is_null() {
-        return false;
-    }
-
-    let mut prop = unsafe { (*node).properties };
-    while !prop.is_null() {
-        let attr = unsafe { &*prop };
-
-        // Check 1: DTD-declared ID type
-        if attr.atype == XML_ATTRIBUTE_ID as std::os::raw::c_int {
-            if let Some(val) = unsafe { get_attr_value(prop) } {
-                if val == id {
-                    return true;
-                }
-            }
-        }
-
-        // Check 2: attribute named "id" (case-insensitive)
-        if !attr.name.is_null() {
-            let name_str = unsafe { c_xmlchar_to_str(attr.name) };
-            if name_str.as_deref() == Some("id") || name_str.as_deref() == Some("ID") {
-                if let Some(val) = unsafe { get_attr_value(prop) } {
-                    if val == id {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        prop = unsafe { (*prop).next };
-    }
-
-    false
-}
-
-/// Extract the string value of an attribute.
-unsafe fn get_attr_value(attr: *mut _xmlAttr) -> Option<String> {
+    let id_c = std::ffi::CString::new(id).ok()?;
+    let attr = unsafe { crate::libxml2::xml::validation::get_id(doc, id_c.as_ptr().cast()) };
     if attr.is_null() {
         return None;
     }
-
-    let children = unsafe { (*attr).children };
-    if children.is_null() {
-        return None;
-    }
-
-    let text = unsafe { &*children };
-    if text.type_ == XML_TEXT_NODE as std::os::raw::c_int && !text.content.is_null() {
-        let val = unsafe { c_xmlchar_to_str(text.content) };
-        return val;
-    }
-
-    None
-}
-
-/// Convert a `*const xmlChar` (C string) to a Rust `String`.
-///
-/// SAFETY: `ptr` must point to a null-terminated sequence of bytes.
-unsafe fn c_xmlchar_to_str(ptr: *const crate::libxml2::abi::types::xmlChar) -> Option<String> {
-    if ptr.is_null() {
-        return None;
-    }
-
-    // xmlChar is `c_uchar`; we reinterpret as `*const c_char` for CStr.
-    let c_str = unsafe { CStr::from_ptr(ptr as *const c_char) };
-    match c_str.to_str() {
-        Ok(s) => Some(s.to_string()),
-        Err(_) => None,
+    // xmlXPathGetElementsByIds: an attribute stands for its element.
+    let ty = unsafe { (*attr).type_ };
+    if ty == XML_ATTRIBUTE_NODE as std::os::raw::c_int {
+        let parent = unsafe { (*attr).parent };
+        (!parent.is_null()).then_some(parent)
+    } else if ty == XML_ELEMENT_NODE as std::os::raw::c_int {
+        Some(attr.cast())
+    } else {
+        None
     }
 }
 
@@ -581,6 +573,7 @@ unsafe fn c_xmlchar_to_str(ptr: *const crate::libxml2::abi::types::xmlChar) -> O
 mod tests {
     use super::*;
     use crate::libxml2::abi::allocator::xmlMallocZero;
+    use crate::libxml2::abi::structs::_xmlAttr;
     use crate::libxml2::abi::types::xmlElementType::*;
     use std::mem;
     use std::os::raw::c_int;
@@ -762,6 +755,18 @@ mod tests {
             (*text).doc = (*node).doc;
             (*text).next = ptr::null_mut();
             (*text).prev = ptr::null_mut();
+        }
+        if name == "id" {
+            // Detected as an ID, as a DTD declaring it one would make it.
+            let value_c = std::ffi::CString::new(value).unwrap();
+            unsafe {
+                crate::libxml2::xml::validation::add_id(
+                    ptr::null_mut(),
+                    (*node).doc,
+                    value_c.as_ptr().cast(),
+                    attr,
+                );
+            }
         }
 
         attr

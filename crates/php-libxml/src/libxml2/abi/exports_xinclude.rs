@@ -251,7 +251,18 @@ pub unsafe extern "C" fn xmlXIncludeProcessNode(
     if ctxt.is_null() || tree.is_null() {
         return XINCLUDE_ERROR;
     }
-    unsafe { process_ctxt_doc(ctxt) }
+    let ret = unsafe {
+        xinclude::xinclude_process_tree(
+            tree,
+            (*ctxt).flags,
+            (*ctxt).data,
+            xinclude::XIncludeBase::Unset,
+        )
+    };
+    if ret < 0 {
+        unsafe { (*ctxt).lastError = XML_ERR_INTERNAL_ERROR };
+    }
+    ret
 }
 
 /// Process all XInclude nodes in the document containing `tree`.
@@ -276,13 +287,7 @@ pub unsafe extern "C" fn xmlXIncludeProcessTree(tree: *mut _xmlNode) -> c_int {
     if doc.is_null() {
         return XINCLUDE_ERROR;
     }
-    let ctxt = unsafe { xmlXIncludeNewContext(doc) };
-    if ctxt.is_null() {
-        return XINCLUDE_ERROR;
-    }
-    let ret = unsafe { xmlXIncludeProcessNode(ctxt, tree) };
-    unsafe { xmlXIncludeFreeContext(ctxt) };
-    ret
+    unsafe { xmlXIncludeProcessTreeFlags(tree, 0) }
 }
 
 /// Process all XInclude nodes in the document containing `tree`, with flags.
@@ -307,16 +312,9 @@ pub unsafe extern "C" fn xmlXIncludeProcessTreeFlags(tree: *mut _xmlNode, flags:
     if doc.is_null() {
         return XINCLUDE_ERROR;
     }
-    let ctxt = unsafe { xmlXIncludeNewContext(doc) };
-    if ctxt.is_null() {
-        return XINCLUDE_ERROR;
-    }
     unsafe {
-        (*ctxt).flags = flags;
+        xinclude::xinclude_process_tree(tree, flags, ptr::null_mut(), xinclude::XIncludeBase::Node)
     }
-    let ret = unsafe { xmlXIncludeProcessNode(ctxt, tree) };
-    unsafe { xmlXIncludeFreeContext(ctxt) };
-    ret
 }
 
 /// Process all XInclude nodes in the document containing `tree`, with flags
@@ -347,21 +345,7 @@ pub unsafe extern "C" fn xmlXIncludeProcessTreeFlagsData(
     if doc.is_null() {
         return XINCLUDE_ERROR;
     }
-    let ctxt = unsafe { xmlXIncludeNewContext(doc) };
-    if ctxt.is_null() {
-        return XINCLUDE_ERROR;
-    }
-    unsafe {
-        (*ctxt).flags = flags;
-        (*ctxt).data = data;
-        // Upstream also clears the handler function when only data is
-        // supplied; the candidate engine never invokes the handler, so the
-        // data pointer is the only observable part.
-        (*ctxt).error = None;
-    }
-    let ret = unsafe { xmlXIncludeProcessNode(ctxt, tree) };
-    unsafe { xmlXIncludeFreeContext(ctxt) };
-    ret
+    unsafe { xinclude::xinclude_process_tree(tree, flags, data, xinclude::XIncludeBase::DocUrl) }
 }
 
 /// Process all XInclude nodes in `doc`, with flags and an error-handler data

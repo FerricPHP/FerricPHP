@@ -1,99 +1,40 @@
-// Derived from libxml2 2.15.3 xinclude.c and xmlIO.c, through libxml-rs 0.1.0-alpha.60 src/xml/xinclude/mod.rs.
+// Derived from libxml2 2.9.14 xinclude.c (the processing driver), and from libxml2 2.15.3 xinclude.c and xmlIO.c through libxml-rs 0.1.0-alpha.60 src/xml/xinclude/mod.rs.
 //   libxml2: Copyright (C) 1998-2012 Daniel Veillard.  All Rights Reserved. Copyright (C) The Libxml2 Contributors. Author: Daniel Veillard
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: MIT AND (MIT OR Apache-2.0)
-//! XInclude implementation (§26, §85 Phase 5).
+//! XInclude processing, as libxml2 2.9.14's xinclude.c does it.
 //!
-//! XML Inclusions (XInclude) v1.0 (W3C Recommendation):
-//! Process `<xi:include>` elements in an XML document, replacing them
-//! with content from external resources.
+//! [`xinclude_process_tree`] runs upstream's three phases over a tree:
+//! the include elements are found and checked (`xmlXIncludeTestNode`,
+//! `xmlXIncludeAddNode`: the `parse` value, a fragment in `href` (only
+//! allowed under the 2001 namespace, where it becomes the XPointer), local
+//! and URL-stack recursion), then each one's resource is loaded
+//! (`xmlXIncludeLoadNode`: the local document, a document already loaded, or
+//! a new parse whose own includes are processed first; a text resource; else
+//! the `xi:fallback`), and finally the results are spliced in
+//! (`xmlXIncludeIncludeNode`, keeping `XML_XINCLUDE_START` /
+//! `XML_XINCLUDE_END` markers unless `XML_PARSE_NOXINCNODE` is set). Every
+//! diagnostic is raised as upstream raises it, in the XInclude domain, and
+//! any error makes the result -1.
 //!
-//! # XInclude 1.0 support
-//!
-//! - `href` attribute for referencing external documents
-//! - `parse="xml"` (default) and `parse="text"` modes
-//! - `xpointer` attribute with XPointer expressions
-//! - `accept` and `accept-language` attributes for content negotiation
-//! - `<xi:fallback>` child element for fallback content
-//! - Recursive processing (includes within included documents)
-//! - Circular reference detection via URL tracking
-//! - Proper namespace handling (`http://www.w3.org/2003/XInclude`)
-//! - `XML_XINCLUDE_START` / `XML_XINCLUDE_END` sentinel node handling
-//!
-//! # C ABI
-//!
-//! - `xmlXIncludeProcess(doc)` — process all XInclude nodes in a document
-//! - `xmlXIncludeProcessFlags(doc, flags)` — process with flags
-//!
-//! # UPSTREAM-PARITY
-//!
-//! This implementation follows the XInclude 1.0 W3C Recommendation:
-//! <https://www.w3.org/TR/xinclude/>
-//!
-//! # Upstream contract
-//!
-//! Mirrors upstream `xinclude.c` (`SRC-LIBXML2-2.15.0-XINCLUDE-C`, parity
-//! target libxml2 2.15.3 oracle): `xmlXIncludeProcess`, `xmlXIncludeProcess
-//! Flags`, `xmlXIncludeProcessNode` and the resource-loader setter
-//! `xmlXIncludeSetResourceLoader` (R-000165 closed the loader surface).
-//!
-//! # Conceptual behavior
-//!
-//! Implements the XInclude processing model: locate `<xi:include>` in the
-//! XInclude namespace, resolve `href` through the loader, parse
-//! `parse="xml"` (default) or `parse="text"`, honor the `xpointer`
-//! attribute, apply `<xi:fallback>` when resolution fails, recurse into
-//! included documents, and detect circular references via URL tracking.
-//! Processed nodes are replaced by `XML_XINCLUDE_START` / `XML_XINCLUDE_END`
-//! sentinel nodes per upstream.
-//!
-//! # Ownership & safety invariants
-//!
-//! The document is owned by the caller and borrowed during processing;
-//! included content is parsed into fresh nodes that are spliced into the
-//! document (owned by it from then on). Loaded documents from the loader
-//! cache are owned per the loader contract; the sentinel nodes are owned
-//! by the document like any other node.
-//!
-//! # Historical quirks & epochs
-//!
-//! The crate targets the libxml2 2.15.3 oracle epoch: the XINCLUDE
-//! differential probes compare processed output byte-identical against the
-//! oracle DSO, and the xpointer-attribute path rides on the XPointer
-//! module (SEC-0009 hardened that path in the 2016 epoch).
-//!
-//! # Deliberate oddities
-//!
-//! The sentinel-node model (XML_XINCLUDE_START/END wrappers with the
-//! XInclude namespace) is upstream-specific — a plain splice would lose
-//! the include boundaries that downstream consumers (e.g. XSLT
-//! document() and debug dumps) observe.
-//!
-//! # Proving courts
-//!
-//! The XINCLUDE court family and the XINCLUDE differential probes compare
-//! processed trees/output byte-identical against the oracle; XPointer
-//! courts cover the xpointer-attribute path.
-//!
-//! # Tempting simplifications that would break parity
-//!
-//! Do not drop the sentinel nodes: consumers detect include boundaries
-//! through them. Do not skip the loader hook (R-000165): custom resource
-//! loaders must fire. Do not inline `parse="text"` content as XML:
-//! text inclusion must bypass the XML parser.
+//! Not ported: `xmlXIncludeMergeEntities` (an included document's entity
+//! declarations are not merged into the including document's DTD) and the
+//! XPointer range and location-set results, which our XPath does not
+//! produce.
 
 use core::ffi::c_void;
 use core::ptr;
 use std::os::raw::{c_char, c_int};
+use std::os::unix::ffi::OsStrExt;
+
+use crate::libxml2::abi::{exports_tree, exports_treedump, exports_uri, exports_xml2};
 
 use crate::libxml2::abi::allocator;
 use crate::libxml2::abi::structs::*;
-use crate::libxml2::abi::types::xmlDocProperties::XML_DOC_XINCLUDE;
 use crate::libxml2::abi::types::xmlElementType::*;
 use crate::libxml2::abi::types::*;
 use crate::libxml2::xml::string::*;
-use crate::libxml2::xml::tree;
 use crate::libxml2::xml::xpointer;
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -110,11 +51,9 @@ const XINCLUDE_NS: &[u8] = b"http://www.w3.org/2003/XInclude\0";
 const XINCLUDE_OLD_NS: &[u8] = b"http://www.w3.org/2001/XInclude\0";
 
 /// The XInclude local element name.
-#[allow(dead_code)]
 const XINCLUDE_INCLUDE: &[u8] = b"include\0";
 
 /// The fallback element local name.
-#[allow(dead_code)]
 const XINCLUDE_FALLBACK: &[u8] = b"fallback\0";
 
 /// The `href` attribute name.
@@ -130,41 +69,52 @@ const ATTR_XPOINTER: &[u8] = b"xpointer\0";
 const ATTR_ENCODING: &[u8] = b"encoding\0";
 
 /// The `accept` attribute name (HTTP Accept header).
+#[cfg(test)]
 const ATTR_ACCEPT: &[u8] = b"accept\0";
 
 /// The `accept-language` attribute name (HTTP Accept-Language header).
+#[cfg(test)]
 const ATTR_ACCEPT_LANGUAGE: &[u8] = b"accept-language\0";
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// XInclude Error Codes
+// XInclude error codes (libxml2 2.9.14 xmlerror.h)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Success.
-#[allow(dead_code)]
-const XINCLUDE_SUCCESS: c_int = 0;
-
-/// General failure.
+/// The failure return of the processing functions.
 const XINCLUDE_FAILURE: c_int = -1;
 
-/// No XInclude nodes found.
-const XINCLUDE_NO_NODES: c_int = 0;
+const XML_XINCLUDE_RECURSION: c_int = 1600;
+const XML_XINCLUDE_PARSE_VALUE: c_int = 1601;
+const XML_XINCLUDE_NO_FALLBACK: c_int = 1604;
+const XML_XINCLUDE_HREF_URI: c_int = 1605;
+const XML_XINCLUDE_TEXT_FRAGMENT: c_int = 1606;
+const XML_XINCLUDE_TEXT_DOCUMENT: c_int = 1607;
+const XML_XINCLUDE_INVALID_CHAR: c_int = 1608;
+const XML_XINCLUDE_BUILD_FAILED: c_int = 1609;
+const XML_XINCLUDE_UNKNOWN_ENCODING: c_int = 1610;
+const XML_XINCLUDE_MULTIPLE_ROOT: c_int = 1611;
+const XML_XINCLUDE_XPTR_FAILED: c_int = 1612;
+const XML_XINCLUDE_XPTR_RESULT: c_int = 1613;
+const XML_XINCLUDE_INCLUDE_IN_INCLUDE: c_int = 1614;
+const XML_XINCLUDE_FALLBACKS_IN_INCLUDE: c_int = 1615;
+const XML_XINCLUDE_FALLBACK_NOT_IN_INCLUDE: c_int = 1616;
+const XML_XINCLUDE_FRAGMENT_ID: c_int = 1618;
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// XInclude Process Flags
-// ═══════════════════════════════════════════════════════════════════════════════
+/// Upstream `XINCLUDE_MAX_DEPTH`: the deepest the URL stack may grow.
+const XINCLUDE_MAX_DEPTH: usize = 40;
 
-/// Do not process XInclude.
-#[allow(dead_code)]
-const XML_XINCLUDE_NO_INCLUDE: c_int = 0;
+/// The XML namespace, for `xml:base`.
+const XML_XML_NAMESPACE: &[u8] = b"http://www.w3.org/XML/1998/namespace\0";
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Public API — Process XInclude nodes in a document
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Process all `<xi:include>` elements in a document, replacing them with
-/// content from the referenced resources.
+/// Upstream `xmlXIncludeProcess`: process every `<xi:include>` of a
+/// document.
 ///
-/// Returns the number of XInclude nodes processed, or -1 on failure.
+/// Returns the number of substitutions, 0 when there were none, or -1 when
+/// any processing failed.
 ///
 /// # SAFETY
 ///
@@ -173,16 +123,14 @@ pub unsafe fn xinclude_process(doc: *mut _xmlDoc) -> c_int {
     unsafe { xinclude_process_flags(doc, 0, ptr::null_mut()) }
 }
 
-/// Process XInclude nodes with flags.
+/// Upstream `xmlXIncludeProcessFlagsData`: process the tree under the
+/// document element, with `flags` as the parser options of every included
+/// document (`XML_PARSE_NOXINCNODE` also drops the `XML_XINCLUDE_START` /
+/// `XML_XINCLUDE_END` markers).
 ///
-/// Supported flags:
-/// - `XML_PARSE_NOXINCNODE` (0x8000) — do not generate XInclude start/end nodes
-/// - `XML_PARSE_NONET` (0x800) — disallow network access when fetching resources
-///
-/// `private` is the xinclude context's `_private` (upstream
-/// `xmlXIncludeProcessTreeFlagsData` passes it through to every
-/// included-document parser context so a consumer's document loader — lxml's
-/// `_local_resolver` — resolves through the consumer's own resolver registry).
+/// `private` is the xinclude context's `_private`, passed to every
+/// included-document parser context so a consumer's document loader (lxml's
+/// `_local_resolver`) resolves through the consumer's own resolver registry.
 ///
 /// # SAFETY
 ///
@@ -196,920 +144,1257 @@ pub unsafe fn xinclude_process_flags(
     if doc.is_null() {
         return XINCLUDE_FAILURE;
     }
-
-    // XML_PARSE_NOXINCNODE (0x8000) controls whether XInclude start/end
-    // marker nodes are kept — it does NOT suppress processing (upstream
-    // xmlXIncludeProcessFlags processes and only the tree-level markers
-    // differ). php's DOMDocument::xinclude() always passes NOXINCNODE;
-    // returning early here left every <xi:include> untouched.
-
-    // Track visited URLs to detect circular references.
-    let mut visited: Vec<Vec<u8>> = Vec::new();
-
-    let count = unsafe { process_doc(doc, &mut visited, flags, private) };
-
-    if count > 0 {
-        unsafe { mark_doc_xinclude_processed(doc) };
+    let tree = unsafe { find_root_element(doc) };
+    if tree.is_null() {
+        return XINCLUDE_FAILURE;
     }
-
-    count
+    unsafe { xinclude_process_tree(tree, flags, private, XIncludeBase::DocUrl) }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Internal Implementation
-// ═══════════════════════════════════════════════════════════════════════════════
+/// Where the processing of a tree starts its base URI from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum XIncludeBase {
+    /// The document's URL (`xmlXIncludeProcessTreeFlagsData`).
+    DocUrl,
+    /// The tree's base (`xmlXIncludeProcessTreeFlags`).
+    Node,
+    /// None (`xmlXIncludeProcessNode` on a new context).
+    Unset,
+}
 
-/// Mark a document as having been XInclude-processed.
+/// Upstream `xmlXIncludeProcessTreeFlagsData`, `xmlXIncludeProcessTreeFlags`
+/// and `xmlXIncludeProcessNode`, told apart by `base`: process the includes
+/// in `tree`.
 ///
 /// # SAFETY
 ///
-/// `doc` must be a valid, non-null pointer.
-unsafe fn mark_doc_xinclude_processed(doc: *mut _xmlDoc) {
-    unsafe {
-        let d = &mut *doc;
-        d.properties |= XML_DOC_XINCLUDE as c_int;
-    }
-}
-
-/// Process XInclude nodes in a document. Returns the count of processed includes.
-///
-/// # SAFETY
-///
-/// `doc` must be a valid, non-null pointer.
-/// `visited` tracks URLs to detect circular references.
-/// `flags`/`private` are forwarded to every included-document parse.
-unsafe fn process_doc(
-    doc: *mut _xmlDoc,
-    visited: &mut Vec<Vec<u8>>,
+/// `tree` must be NULL or a live node of a live document; `private` as for
+/// [`xinclude_process_flags`].
+pub unsafe fn xinclude_process_tree(
+    tree: *mut _xmlNode,
     flags: c_int,
     private: *mut c_void,
+    base: XIncludeBase,
 ) -> c_int {
-    let mut count: c_int = 0;
-
-    // Find the root element (first child that is an element node).
-    let root = unsafe { find_root_element(doc) };
-    if root.is_null() {
-        return XINCLUDE_NO_NODES;
-    }
-
-    // Recursively process the tree.
-    unsafe {
-        count += process_node_tree(root, doc, visited, flags, private);
-    }
-
-    count
-}
-
-/// Recursively process a node and its children for XInclude elements.
-///
-/// Returns the number of XInclude nodes processed.
-///
-/// # SAFETY
-///
-/// All pointers must be valid or NULL.
-unsafe fn process_node_tree(
-    node: *mut _xmlNode,
-    doc: *mut _xmlDoc,
-    visited: &mut Vec<Vec<u8>>,
-    flags: c_int,
-    private: *mut c_void,
-) -> c_int {
-    if node.is_null() {
-        return 0;
-    }
-
-    let mut count: c_int = 0;
-
-    // Handle XML_XINCLUDE_START / XML_XINCLUDE_END sentinel nodes.
-    // The parser may insert these when XML_PARSE_XINCLUDE is used.
-    // We skip them during processing; they will be handled by the
-    // replacement mechanism.
-    let node_type = unsafe { (*node).type_ };
-    if node_type == XML_XINCLUDE_START as c_int || node_type == XML_XINCLUDE_END as c_int {
-        // Skip sentinel nodes — they mark boundaries of previously-included content.
-        // Process children of XML_XINCLUDE_START though.
-        if node_type == XML_XINCLUDE_START as c_int {
-            let mut child = unsafe { (*node).children };
-            while !child.is_null() {
-                count += unsafe { process_node_tree(child, doc, visited, flags, private) };
-                child = unsafe { (*child).next };
-            }
-        }
-        return count;
-    }
-
-    // We must be careful: processing an XInclude node replaces it,
-    // so we collect children first, then process them.
-    let mut children: Vec<*mut _xmlNode> = Vec::new();
-    let mut child = unsafe { (*node).children };
-    while !child.is_null() {
-        children.push(child);
-        child = unsafe { (*child).next };
-    }
-
-    for child_node in children {
-        // Check if this is an XInclude element.
-        if unsafe { is_xinclude_element(child_node) } {
-            let processed =
-                unsafe { process_single_include(child_node, doc, visited, flags, private) };
-            if processed >= 0 {
-                count += processed;
-            } else {
-                count = -1; // Error occurred
-            }
-        } else {
-            // Recurse into non-XInclude elements and documents.
-            let child_type = unsafe { (*child_node).type_ };
-            if child_type == XML_ELEMENT_NODE as c_int
-                || child_type == XML_DOCUMENT_NODE as c_int
-                || child_type == XML_DOCUMENT_FRAG_NODE as c_int
-                || child_type == XML_XINCLUDE_START as c_int
-            {
-                count += unsafe { process_node_tree(child_node, doc, visited, flags, private) };
-            }
-        }
-    }
-
-    count
-}
-
-/// Check if a node is an `<xi:include>` element.
-///
-/// The parser may store the full qualified name (e.g. "xi:include") in
-/// `node.name` without setting `node.ns`. We check both the `ns` field
-/// and the namespace declarations on the node and its ancestors.
-///
-/// # SAFETY
-///
-/// `node` must be a valid pointer or NULL.
-unsafe fn is_xinclude_element(node: *mut _xmlNode) -> bool {
-    if node.is_null() {
-        return false;
-    }
-
-    let n = unsafe { &*node };
-    if n.type_ != XML_ELEMENT_NODE as c_int {
-        return false;
-    }
-
-    if n.name.is_null() {
-        return false;
-    }
-
-    // Check if the node has the XInclude namespace set directly.
-    let has_xinclude_ns = if !n.ns.is_null() {
-        let ns = unsafe { &*n.ns };
-        !ns.href.is_null() && unsafe { is_xinclude_ns_uri(ns.href) }
-    } else {
-        // Try to find the XInclude namespace by looking at namespace declarations
-        // on the node or its ancestors. The element name may be "xi:include"
-        // (qualified name stored as-is).
-        check_namespace_declaration(node, XINCLUDE_NS.as_ptr() as *const xmlChar)
-            || check_namespace_declaration(node, XINCLUDE_OLD_NS.as_ptr() as *const xmlChar)
-    };
-
-    if !has_xinclude_ns {
-        return false;
-    }
-
-    // Check that the local name (after any prefix) is "include".
-    let name_bytes = unsafe { xmlstr_to_bytes(n.name) };
-    let local_name = if let Some(pos) = name_bytes.iter().position(|&b| b == b':') {
-        &name_bytes[pos + 1..]
-    } else {
-        name_bytes
-    };
-
-    local_name == b"include"
-}
-
-/// Check if a node is an `<xi:fallback>` element.
-///
-/// # SAFETY
-///
-/// `node` must be a valid pointer or NULL.
-unsafe fn is_fallback_element(node: *mut _xmlNode) -> bool {
-    if node.is_null() {
-        return false;
-    }
-
-    let n = unsafe { &*node };
-    if n.type_ != XML_ELEMENT_NODE as c_int {
-        return false;
-    }
-
-    if n.name.is_null() {
-        return false;
-    }
-
-    // Check if the node has the XInclude namespace set directly.
-    let has_xinclude_ns = if !n.ns.is_null() {
-        let ns = unsafe { &*n.ns };
-        !ns.href.is_null() && unsafe { is_xinclude_ns_uri(ns.href) }
-    } else {
-        check_namespace_declaration(node, XINCLUDE_NS.as_ptr() as *const xmlChar)
-            || check_namespace_declaration(node, XINCLUDE_OLD_NS.as_ptr() as *const xmlChar)
-    };
-
-    if !has_xinclude_ns {
-        return false;
-    }
-
-    // Check that the local name (after any prefix) is "fallback".
-    let name_bytes = unsafe { xmlstr_to_bytes(n.name) };
-    let local_name = if let Some(pos) = name_bytes.iter().position(|&b| b == b':') {
-        &name_bytes[pos + 1..]
-    } else {
-        name_bytes
-    };
-
-    local_name == b"fallback"
-}
-
-/// Process a single `<xi:include>` element.
-///
-/// Returns 1 if processed, 0 if fallback was used, -1 on error.
-///
-/// # SAFETY
-///
-/// All pointers must be valid or NULL.
-unsafe fn process_single_include(
-    include_node: *mut _xmlNode,
-    doc: *mut _xmlDoc,
-    visited: &mut Vec<Vec<u8>>,
-    flags: c_int,
-    private: *mut c_void,
-) -> c_int {
-    // Get the `href` attribute.
-    let href = unsafe { tree::get_prop(include_node, ATTR_HREF.as_ptr() as *const xmlChar) };
-
-    // Get the `xpointer` attribute (optional).
-    let mut xpointer_attr =
-        unsafe { tree::get_prop(include_node, ATTR_XPOINTER.as_ptr() as *const xmlChar) };
-
-    // If no href, try fallback.
-    if href.is_null() {
-        // UPSTREAM-PARITY (xinclude.c xmlXIncludeProcessNode): a bare
-        // `xpointer` attribute (no href) selects the node from the CURRENT
-        // document — bug43364 includes `<xi:include xpointer="xpointer(/root/a)"/>`
-        // against the same tree.
-        if !xpointer_attr.is_null() {
-            let xptr_bytes = unsafe { xmlstr_to_bytes(xpointer_attr) };
-            let xptr_utf8 = match std::str::from_utf8(&xptr_bytes) {
-                Ok(s) => s.to_string(),
-                Err(_) => {
-                    allocator::xmlFreeImpl(xpointer_attr as *mut c_void);
-                    return unsafe { apply_fallback(include_node, doc, visited, flags, private) };
-                }
-            };
-            allocator::xmlFreeImpl(xpointer_attr as *mut c_void);
-            if let Some(target) = unsafe { xpointer::xptr_eval(&xptr_utf8, doc) } {
-                let copy = unsafe { tree::copy_node(target, 1) };
-                if copy.is_null() {
-                    return unsafe { apply_fallback(include_node, doc, visited, flags, private) };
-                }
-                unsafe { set_doc_recursive(copy, doc) };
-                unsafe { replace_node_with_content(include_node, copy, doc) };
-                return 1;
-            }
-        } else {
-            if !xpointer_attr.is_null() {
-                allocator::xmlFreeImpl(xpointer_attr as *mut c_void);
-            }
-        }
-        return unsafe { apply_fallback(include_node, doc, visited, flags, private) };
-    }
-
-    // Resolve a relative href against the including document's URL. Upstream
-    // xinclude.c xmlXIncludeLoadDoc builds `xmlBuildURI(href, ctxt->base)`;
-    // reading the raw attribute failed for every relative href
-    // (`include/test_xinclude.xml` -> "../test.xml"), so the include was left
-    // unexpanded and xmlXIncludeProcess returned 0.
-    let resolved_href = if !(*doc).URL.is_null() {
-        unsafe {
-            crate::libxml2::abi::exports_uri::xmlBuildURI(
-                href as *const c_char,
-                (*doc).URL as *const c_char,
-            )
-        }
-    } else {
-        ptr::null_mut()
-    };
-    let mut effective_href: *mut xmlChar = if resolved_href.is_null() {
-        href
-    } else {
-        resolved_href
-    };
-    // UPSTREAM-PARITY (xinclude.c xmlXIncludeAddNode, libxml2 2.9.14): the
-    // fragment is removed from the URI before the document is loaded; under
-    // the legacy 2001 namespace it is the xpointer when the element has no
-    // xpointer attribute.
-    let legacy = unsafe {
-        let ns = (*include_node).ns;
-        !ns.is_null() && xml_str_equal((*ns).href, XINCLUDE_OLD_NS.as_ptr() as *const xmlChar)
-    };
-    let mut unfragmented: Option<Vec<u8>> = None;
-    if legacy {
-        if let Some(mut uri) =
-            crate::port::uri::parse_uri(unsafe { xmlstr_to_bytes(effective_href) })
-        {
-            if let Some(fragment) = uri.fragment.take() {
-                if let Some(mut url) = crate::port::uri::save_uri(&uri) {
-                    url.push(0);
-                    unfragmented = Some(url);
-                }
-                if xpointer_attr.is_null() {
-                    let mut f = fragment;
-                    f.push(0);
-                    xpointer_attr =
-                        unsafe { crate::libxml2::abi::exports_xml2::xmlStrdup(f.as_ptr()) };
-                }
-            }
-        }
-    }
-    if let Some(url) = unfragmented.as_mut() {
-        effective_href = url.as_mut_ptr();
-    }
-    let href_str = unsafe { xmlstr_to_bytes(effective_href) };
-
-    // Check for circular reference.
-    if visited.iter().any(|v| v.as_slice() == href_str) {
-        allocator::xmlFreeImpl(href as *mut c_void);
-        if !resolved_href.is_null() {
-            allocator::xmlFreeImpl(resolved_href as *mut c_void);
-        }
-        if !xpointer_attr.is_null() {
-            allocator::xmlFreeImpl(xpointer_attr as *mut c_void);
-        }
-        return unsafe { apply_fallback(include_node, doc, visited, flags, private) };
-    }
-
-    // Get the `parse` attribute (default is "xml").
-    let mut parse_attr =
-        unsafe { tree::get_prop(include_node, ATTR_PARSE.as_ptr() as *const xmlChar) };
-    let is_text_mode = if !parse_attr.is_null() {
-        let parse_str = unsafe { xmlstr_to_bytes(parse_attr) };
-        let result = parse_str == b"text";
-        // parse_attr is CONSUMED here (freed); the tail cleanup below must
-        // not free it again (the double free corrupted the heap whenever an
-        // xi:include carried a parse attribute — xinclude/xinclude crashed in
-        // xsltLoadDocument's XInclude step under malloc checks).
-        allocator::xmlFreeImpl(parse_attr as *mut c_void);
-        parse_attr = ptr::null_mut();
-        result
-    } else {
-        false
-    };
-
-    // Get the `accept` attribute (optional, for content negotiation).
-    let accept_attr =
-        unsafe { tree::get_prop(include_node, ATTR_ACCEPT.as_ptr() as *const xmlChar) };
-
-    // Get the `accept-language` attribute (optional, for content negotiation).
-    let accept_language_attr = unsafe {
-        tree::get_prop(
-            include_node,
-            ATTR_ACCEPT_LANGUAGE.as_ptr() as *const xmlChar,
-        )
-    };
-
-    // Mark this URL as visited.
-    visited.push(href_str.to_vec());
-
-    let result = if is_text_mode {
-        unsafe {
-            process_text_include(
-                include_node,
-                doc,
-                effective_href,
-                accept_attr,
-                visited,
-                private,
-            )
-        }
-    } else {
-        unsafe {
-            process_xml_include(
-                include_node,
-                doc,
-                effective_href,
-                xpointer_attr,
-                visited,
-                flags,
-                private,
-            )
-        }
-    };
-
-    // Remove this URL from visited.
-    visited.pop();
-
-    // Free allocated attribute strings.
-    allocator::xmlFreeImpl(href as *mut c_void);
-    if !resolved_href.is_null() {
-        allocator::xmlFreeImpl(resolved_href as *mut c_void);
-    }
-
-    if !parse_attr.is_null() {
-        allocator::xmlFreeImpl(parse_attr as *mut c_void);
-    }
-    if !xpointer_attr.is_null() {
-        allocator::xmlFreeImpl(xpointer_attr as *mut c_void);
-    }
-    if !accept_attr.is_null() {
-        allocator::xmlFreeImpl(accept_attr as *mut c_void);
-    }
-    if !accept_language_attr.is_null() {
-        allocator::xmlFreeImpl(accept_language_attr as *mut c_void);
-    }
-
-    match result {
-        Ok(processed) => processed,
-        Err(()) => unsafe { apply_fallback(include_node, doc, visited, flags, private) },
-    }
-}
-
-/// Process an XInclude with `parse="text"`.
-///
-/// Reads the referenced file as raw text and creates a text node.
-///
-/// # SAFETY
-///
-/// `include_node` must be a valid pointer.
-/// `href` must be a valid null-terminated xmlChar string.
-unsafe fn process_text_include(
-    include_node: *mut _xmlNode,
-    doc: *mut _xmlDoc,
-    href: *mut xmlChar,
-    _accept: *mut xmlChar,
-    _visited: &mut Vec<Vec<u8>>,
-    private: *mut c_void,
-) -> Result<c_int, ()> {
-    // Read the file content.
-    let content = unsafe { io_read_file(href, private) };
-
-    if content.is_null() {
-        return Err(());
-    }
-
-    // Get the encoding attribute (optional).
-    let encoding_attr =
-        unsafe { tree::get_prop(include_node, ATTR_ENCODING.as_ptr() as *const xmlChar) };
-
-    // Create a text node with the file content.
-    let text_node = unsafe { tree::new_text(content as *const xmlChar) };
-    if text_node.is_null() {
-        allocator::xmlFreeImpl(content as *mut c_void);
-        if !encoding_attr.is_null() {
-            allocator::xmlFreeImpl(encoding_attr as *mut c_void);
-        }
-        return Err(());
-    }
-
-    // Replace the include node with the text node.
-    unsafe { replace_node_with_content(include_node, text_node, doc) };
-
-    allocator::xmlFreeImpl(content as *mut c_void);
-    if !encoding_attr.is_null() {
-        allocator::xmlFreeImpl(encoding_attr as *mut c_void);
-    }
-
-    Ok(1)
-}
-
-/// Process an XInclude with `parse="xml"`.
-///
-/// Parses the referenced document as XML and includes its content.
-///
-/// # SAFETY
-///
-/// `include_node` must be a valid pointer.
-/// `href` must be a valid null-terminated xmlChar string.
-unsafe fn process_xml_include(
-    include_node: *mut _xmlNode,
-    doc: *mut _xmlDoc,
-    href: *mut xmlChar,
-    xpointer_attr: *mut xmlChar,
-    visited: &mut Vec<Vec<u8>>,
-    flags: c_int,
-    private: *mut c_void,
-) -> Result<c_int, ()> {
-    // Parse the referenced document.
-    let included_doc = unsafe { parse_xml_document(href, flags, private) };
-    if included_doc.is_null() {
-        return Err(());
-    }
-
-    // UPSTREAM-PARITY (xinclude.c xmlXIncludeAddNode): the xml:base fixup
-    // is armed unless XML_PARSE_NOBASEFIX is set on the process flags or
-    // on the including document. `target_base` is the base of the
-    // xi:include node (empty when the including document has no URL);
-    // NULL disables the fixup entirely.
-    let target_base = if flags & XML_PARSE_NOBASEFIX == 0
-        && (unsafe { (*doc).parseFlags } & XML_PARSE_NOBASEFIX == 0)
+    if tree.is_null()
+        || unsafe { (*tree).type_ } == XML_NAMESPACE_DECL as c_int
+        || unsafe { (*tree).doc }.is_null()
     {
-        Some(unsafe { crate::libxml2::abi::exports_tree::xmlNodeGetBase(doc, include_node) })
-    } else {
-        None
-    };
-    let result = if !xpointer_attr.is_null() {
-        // Use XPointer to select specific content.
-        let xptr_str = unsafe { xmlstr_to_bytes(xpointer_attr) };
-        let xptr_utf8 = unsafe { std::str::from_utf8_unchecked(xptr_str) };
-        unsafe { include_via_xpointer(include_node, doc, included_doc, xptr_utf8, target_base) }
-    } else {
-        unsafe { include_document_element(include_node, doc, included_doc, visited, target_base) }
-    };
-    if let Some(b) = target_base {
-        if !b.is_null() {
-            allocator::xmlFreeImpl(b as *mut c_void);
-        }
+        return XINCLUDE_FAILURE;
     }
-
-    // Recursively process includes in the included document.
-    let _ = unsafe { process_doc(included_doc, visited, flags, private) };
-
-    // Free the included document now that its nodes have been moved
-    // into the main tree via deep-copy.
-    unsafe { tree::free_doc(included_doc) };
-
-    result
-}
-
-/// Include the root element of a referenced document.
-///
-/// # SAFETY
-///
-/// All pointers must be valid or NULL.
-unsafe fn include_document_element(
-    include_node: *mut _xmlNode,
-    doc: *mut _xmlDoc,
-    included_doc: *mut _xmlDoc,
-    _visited: &mut Vec<Vec<u8>>,
-    target_base: Option<*mut xmlChar>,
-) -> Result<c_int, ()> {
-    let root = unsafe { find_root_element(included_doc) };
-    if root.is_null() {
-        return Err(());
-    }
-
-    // Deep-copy the root element and its subtree.
-    let copy = unsafe { tree::copy_node(root, 1) };
-    if copy.is_null() {
-        return Err(());
-    }
-
-    // Set the document pointer on the copy.
-    unsafe { set_doc_recursive(copy, doc) };
-
-    // UPSTREAM-PARITY (xinclude.c xmlXIncludeDoProcess loaded: branch): the
-    // copied root gets an xml:base relative to the including node's base when
-    // the included document's base differs, so relative references inside the
-    // included content keep resolving against the included document.
-    if let Some(tb) = target_base {
-        unsafe { xinclude_base_fixup(root, copy, included_doc, tb) };
-    }
-
-    // Replace the include node with the copied content.
-    unsafe { replace_node_with_content(include_node, copy, doc) };
-
-    Ok(1)
-}
-
-/// Upstream `xmlXIncludeBaseFixup` (xinclude.c): set or drop the copy's
-/// `xml:base` so it is relative to the including node's base.
-///
-/// # SAFETY
-///
-/// - `source_root`/`copy` must be valid element nodes; `target_base` a valid
-///   NUL-terminated string or NULL.
-unsafe fn xinclude_base_fixup(
-    source_root: *mut _xmlNode,
-    copy: *mut _xmlNode,
-    included_doc: *mut _xmlDoc,
-    target_base: *const xmlChar,
-) {
-    // Upstream XML_MAX_URI_LENGTH.
-    const XML_MAX_URI_LENGTH: usize = 100_000;
-    let xml_ns = c"http://www.w3.org/XML/1998/namespace";
-    let mut base: *mut xmlChar = ptr::null_mut();
-    // SAFETY: source_root/included_doc are valid; base is an out-param.
-    let _ = unsafe {
-        crate::libxml2::abi::exports_tree::xmlNodeGetBaseSafe(included_doc, source_root, &mut base)
-    };
-    let mut set_ok = false;
-    if !base.is_null() {
-        let equal =
-            unsafe { crate::libxml2::abi::exports_xml2::xmlStrEqual(base, target_base) != 0 };
-        if !equal {
-            let blen = unsafe { crate::libxml2::xml::string::xml_strlen(base) };
-            let tlen = unsafe { crate::libxml2::xml::string::xml_strlen(target_base) };
-            let rel = if blen > XML_MAX_URI_LENGTH || tlen > XML_MAX_URI_LENGTH {
-                unsafe { crate::libxml2::abi::exports_xml2::xmlStrdup(base) }
+    let doc = unsafe { (*tree).doc };
+    let mut ctxt = XIncludeCtxt::new(doc, flags, private);
+    ctxt.base = match base {
+        XIncludeBase::DocUrl => {
+            let url = unsafe { (*doc).URL };
+            if url.is_null() {
+                ptr::null_mut()
             } else {
-                // SAFETY: both are valid NUL-terminated strings.
-                unsafe {
-                    crate::libxml2::abi::exports_uri::xmlBuildRelativeURI(
-                        base as *const c_char,
-                        target_base as *const c_char,
-                    )
-                }
-            };
-            if !rel.is_null() {
-                // Upstream: a relative base without a slash can be omitted.
-                let mut has_slash = false;
-                let mut p = rel;
-                unsafe {
-                    while *p != 0 {
-                        if *p == b'/' {
-                            has_slash = true;
-                            break;
-                        }
-                        p = p.add(1);
-                    }
-                }
-                if has_slash {
-                    unsafe { crate::libxml2::abi::exports_tree::xmlNodeSetBase(copy, rel) };
-                    set_ok = true;
-                }
-                allocator::xmlFreeImpl(rel as *mut c_void);
+                unsafe { exports_xml2::xmlStrdup(url) }
             }
         }
+        XIncludeBase::Node => unsafe { exports_tree::xmlNodeGetBase(doc, tree) },
+        XIncludeBase::Unset => ptr::null_mut(),
+    };
+    let mut urls = Vec::new();
+    let mut ret = unsafe { do_process(&mut ctxt, &mut urls, doc, tree, false) };
+    if ret >= 0 && ctxt.nb_errors > 0 {
+        ret = XINCLUDE_FAILURE;
     }
-    if !set_ok {
-        // UPSTREAM-PARITY: delete an existing xml:base when the bases match (or
-        // no relative base was produced).
+    ret
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// The processing context
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// One `xi:include` element being processed (upstream `xmlXIncludeRef`).
+struct IncludeRef {
+    /// The resource's URL without its fragment (`URI`).
+    uri: Vec<u8>,
+    /// The XPointer selecting the included part (`fragment`).
+    fragment: Option<Vec<u8>>,
+    /// The `xi:include` element (`ref`).
+    node: *mut _xmlNode,
+    /// The loaded document, kept while a later reference reuses it (`doc`).
+    doc: *mut _xmlDoc,
+    /// `parse="xml"` rather than `parse="text"` (`xml`).
+    xml: bool,
+    /// The references sharing `doc` (`count`).
+    count: c_int,
+    /// The replacement node list (`inc`).
+    inc: *mut _xmlNode,
+    /// The fallback was used (`fallback`).
+    fallback: bool,
+    /// The fallback was empty (`emptyFb`).
+    empty_fb: bool,
+}
+
+/// Upstream `xmlXIncludeCtxt`.
+struct XIncludeCtxt {
+    /// The document being processed (`doc`).
+    doc: *mut _xmlDoc,
+    /// The URL and loaded document of the references of the contexts this one
+    /// recurses from (upstream copies them into `incTab` below `incBase`).
+    inherited: Vec<(Vec<u8>, *mut _xmlDoc)>,
+    /// This context's references (`incTab` from `incBase`).
+    refs: Vec<IncludeRef>,
+    /// Text resources already read, by URL (`txturlTab`, `txtTab`).
+    txts: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The current base URI, owned (`base`).
+    base: *mut xmlChar,
+    /// The 2001 namespace was seen (`legacy`).
+    legacy: bool,
+    /// Errors raised on this context (`nbErrors`).
+    nb_errors: c_int,
+    /// Parser options for included documents (`parseFlags`).
+    parse_flags: c_int,
+    /// The consumer's data for its loaders (`_private`).
+    private: *mut c_void,
+}
+
+impl XIncludeCtxt {
+    /// Upstream `xmlXIncludeNewContext` plus `xmlXIncludeSetFlags`.
+    fn new(doc: *mut _xmlDoc, parse_flags: c_int, private: *mut c_void) -> Self {
+        Self {
+            doc,
+            inherited: Vec::new(),
+            refs: Vec::new(),
+            txts: Vec::new(),
+            base: ptr::null_mut(),
+            legacy: false,
+            nb_errors: 0,
+            parse_flags,
+            private,
+        }
+    }
+}
+
+impl Drop for XIncludeCtxt {
+    /// Upstream `xmlXIncludeFreeContext` / `xmlXIncludeFreeRef`.
+    fn drop(&mut self) {
+        for r in &mut self.refs {
+            // SAFETY: the context owns each reference's loaded document and
+            // replacement list; both are NULL once handed over.
+            unsafe {
+                if !r.doc.is_null() {
+                    exports_xml2::xmlFreeDoc(r.doc);
+                }
+                if !r.inc.is_null() {
+                    exports_xml2::xmlFreeNodeList(r.inc);
+                }
+            }
+        }
+        if !self.base.is_null() {
+            // SAFETY: the context owns its base string.
+            unsafe { allocator::xmlFreeImpl(self.base.cast()) };
+        }
+    }
+}
+
+/// `value` with a NUL terminator, for the C entry points.
+fn nul_terminated(value: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(value.len() + 1);
+    v.extend_from_slice(value);
+    v.push(0);
+    v
+}
+
+/// The bytes of an owned libxml2 string, which is freed.
+unsafe fn take_xml_string(s: *mut xmlChar) -> Option<Vec<u8>> {
+    if s.is_null() {
+        return None;
+    }
+    let v = unsafe { xmlstr_to_bytes(s) }.to_vec();
+    allocator::xmlFreeImpl(s.cast());
+    Some(v)
+}
+
+/// The document's URL, if it has one.
+unsafe fn doc_url<'a>(doc: *mut _xmlDoc) -> Option<&'a [u8]> {
+    if doc.is_null() || unsafe { (*doc).URL }.is_null() {
+        None
+    } else {
+        Some(unsafe { xmlstr_to_bytes((*doc).URL) })
+    }
+}
+
+/// Upstream `xmlXIncludeErr`: raise an XInclude error at `node`, `extra`
+/// standing for the message's `%s`.
+unsafe fn xinclude_err(
+    ctxt: &mut XIncludeCtxt,
+    node: *mut _xmlNode,
+    code: c_int,
+    msg: &str,
+    extra: Option<&[u8]>,
+) {
+    ctxt.nb_errors += 1;
+    let mut text = Vec::with_capacity(msg.len() + extra.map_or(0, <[u8]>::len));
+    match (msg.find("%s"), extra) {
+        (Some(at), Some(extra)) => {
+            text.extend_from_slice(&msg.as_bytes()[..at]);
+            text.extend_from_slice(extra);
+            text.extend_from_slice(&msg.as_bytes()[at + 2..]);
+        }
+        (Some(at), None) => {
+            text.extend_from_slice(&msg.as_bytes()[..at]);
+            text.extend_from_slice(b"(null)");
+            text.extend_from_slice(&msg.as_bytes()[at + 2..]);
+        }
+        (None, _) => text.extend_from_slice(msg.as_bytes()),
+    }
+    let extra_c = extra.map(nul_terminated);
+    let str1 = extra_c
+        .as_ref()
+        .map_or(ptr::null(), |e| e.as_ptr().cast::<c_char>());
+    unsafe {
+        crate::libxml2::xml::errors::raise_ctxt_error(
+            None,
+            ptr::null_mut(),
+            None,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            node,
+            XML_FROM_XINCLUDE,
+            code,
+            xmlErrorLevel::XML_ERR_ERROR as c_int,
+            ptr::null(),
+            0,
+            str1,
+            ptr::null(),
+            ptr::null(),
+            0,
+            0,
+            &text,
+        );
+    }
+}
+
+/// Upstream `xmlXIncludeGetProp`: the attribute in the XInclude namespace,
+/// else (once the 2001 namespace was seen) in that one, else without one.
+unsafe fn xinclude_get_prop(
+    ctxt: &XIncludeCtxt,
+    cur: *mut _xmlNode,
+    name: &[u8],
+) -> Option<Vec<u8>> {
+    let name = name.as_ptr();
+    unsafe {
+        let mut ret = exports_xml2::xmlGetNsProp(cur, name, XINCLUDE_NS.as_ptr());
+        if ret.is_null() && ctxt.legacy {
+            ret = exports_xml2::xmlGetNsProp(cur, name, XINCLUDE_OLD_NS.as_ptr());
+        }
+        if ret.is_null() {
+            ret = exports_xml2::xmlGetProp(cur, name);
+        }
+        take_xml_string(ret)
+    }
+}
+
+/// `href` resolved against the base of `cur` (or the document's URL), with
+/// upstream's escaping retry; also returns that base, owned (NULL when the
+/// node has none).
+unsafe fn include_uri(
+    ctxt: &XIncludeCtxt,
+    cur: *mut _xmlNode,
+    href: &[u8],
+) -> (Option<Vec<u8>>, *mut xmlChar) {
+    let href_c = nul_terminated(href);
+    unsafe {
+        let base = exports_tree::xmlNodeGetBase(ctxt.doc, cur);
+        let mut uri = if base.is_null() {
+            exports_uri::xmlBuildURI(href_c.as_ptr().cast(), (*ctxt.doc).URL.cast())
+        } else {
+            exports_uri::xmlBuildURI(href_c.as_ptr().cast(), base.cast())
+        };
+        if uri.is_null() {
+            // Some escaping may be needed.
+            let escbase = exports_uri::xmlURIEscape(base.cast());
+            let eschref = exports_uri::xmlURIEscape(href_c.as_ptr().cast());
+            uri = exports_uri::xmlBuildURI(eschref.cast(), escbase.cast());
+            if !escbase.is_null() {
+                allocator::xmlFreeImpl(escbase.cast());
+            }
+            if !eschref.is_null() {
+                allocator::xmlFreeImpl(eschref.cast());
+            }
+        }
+        (take_xml_string(uri), base)
+    }
+}
+
+/// Whether `node` is an element in one of the XInclude namespaces named
+/// `name`.
+unsafe fn is_xinclude_named(node: *mut _xmlNode, name: &[u8]) -> bool {
+    unsafe {
+        !node.is_null()
+            && (*node).type_ == XML_ELEMENT_NODE as c_int
+            && !(*node).ns.is_null()
+            && is_xinclude_ns_uri((*(*node).ns).href)
+            && xml_str_equal((*node).name, name.as_ptr())
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// The three phases
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// Upstream `xmlXIncludeDoProcess`: find the includes in `tree` (below it
+/// with `skip_root`), load what each refers to, then splice the results in.
+/// Returns the number of includes found, or -1.
+unsafe fn do_process(
+    ctxt: &mut XIncludeCtxt,
+    urls: &mut Vec<Vec<u8>>,
+    doc: *mut _xmlDoc,
+    tree: *mut _xmlNode,
+    skip_root: bool,
+) -> c_int {
+    unsafe {
+        if doc.is_null() || tree.is_null() || (*tree).type_ == XML_NAMESPACE_DECL as c_int {
+            return XINCLUDE_FAILURE;
+        }
+        if skip_root && (*tree).children.is_null() {
+            return XINCLUDE_FAILURE;
+        }
+        let pushed = if let Some(url) = doc_url(doc) {
+            // Upstream xmlXIncludeURLPush.
+            if urls.len() > XINCLUDE_MAX_DEPTH {
+                let url = url.to_vec();
+                xinclude_err(
+                    ctxt,
+                    ptr::null_mut(),
+                    XML_XINCLUDE_RECURSION,
+                    "detected a recursion in %s\n",
+                    Some(&url),
+                );
+                return XINCLUDE_FAILURE;
+            }
+            urls.push(url.to_vec());
+            true
+        } else {
+            false
+        };
+        let start = ctxt.refs.len();
+
+        // First phase: look up the include elements.
+        let mut cur = if skip_root { (*tree).children } else { tree };
+        loop {
+            if test_node(ctxt, cur) {
+                add_node(ctxt, urls, cur);
+            } else if !(*cur).children.is_null()
+                && ((*cur).type_ == XML_DOCUMENT_NODE as c_int
+                    || (*cur).type_ == XML_ELEMENT_NODE as c_int)
+            {
+                cur = (*cur).children;
+                continue;
+            }
+            loop {
+                if cur == tree {
+                    break;
+                }
+                if !(*cur).next.is_null() {
+                    cur = (*cur).next;
+                    break;
+                }
+                cur = (*cur).parent;
+                if cur.is_null() {
+                    break;
+                }
+            }
+            if cur.is_null() || cur == tree {
+                break;
+            }
+        }
+
+        // Second phase: collect the infoset fragments.
+        let mut ret: c_int = 0;
+        for nr in start..ctxt.refs.len() {
+            load_node(ctxt, urls, nr);
+            ret += 1;
+        }
+
+        // Third phase: extend the original document infoset.
+        for nr in 0..ctxt.refs.len() {
+            if !ctxt.refs[nr].inc.is_null() || ctxt.refs[nr].empty_fb {
+                include_node(ctxt, nr);
+            }
+        }
+
+        if pushed {
+            urls.pop();
+        }
+        ret
+    }
+}
+
+/// Upstream `xmlXIncludeTestNode`: whether `node` is an include element to
+/// process, reporting misplaced XInclude elements.
+unsafe fn test_node(ctxt: &mut XIncludeCtxt, node: *mut _xmlNode) -> bool {
+    unsafe {
+        if node.is_null()
+            || (*node).type_ != XML_ELEMENT_NODE as c_int
+            || (*node).ns.is_null()
+            || !is_xinclude_ns_uri((*(*node).ns).href)
+        {
+            return false;
+        }
+        if xml_str_equal((*(*node).ns).href, XINCLUDE_OLD_NS.as_ptr()) {
+            ctxt.legacy = true;
+        }
+        if xml_str_equal((*node).name, XINCLUDE_INCLUDE.as_ptr()) {
+            let mut child = (*node).children;
+            let mut nb_fallback = 0;
+            while !child.is_null() {
+                if is_xinclude_named(child, XINCLUDE_INCLUDE) {
+                    xinclude_err(
+                        ctxt,
+                        node,
+                        XML_XINCLUDE_INCLUDE_IN_INCLUDE,
+                        "%s has an 'include' child\n",
+                        Some(b"include"),
+                    );
+                    return false;
+                }
+                if is_xinclude_named(child, XINCLUDE_FALLBACK) {
+                    nb_fallback += 1;
+                }
+                child = (*child).next;
+            }
+            if nb_fallback > 1 {
+                xinclude_err(
+                    ctxt,
+                    node,
+                    XML_XINCLUDE_FALLBACKS_IN_INCLUDE,
+                    "%s has multiple fallback children\n",
+                    Some(b"include"),
+                );
+                return false;
+            }
+            return true;
+        }
+        if xml_str_equal((*node).name, XINCLUDE_FALLBACK.as_ptr())
+            && !is_xinclude_named((*node).parent, XINCLUDE_INCLUDE)
+        {
+            xinclude_err(
+                ctxt,
+                node,
+                XML_XINCLUDE_FALLBACK_NOT_IN_INCLUDE,
+                "%s is not the child of an 'include'\n",
+                Some(b"fallback"),
+            );
+        }
+        false
+    }
+}
+
+/// Upstream `xmlXIncludeAddNode`: check an include element and add it to the
+/// context.
+unsafe fn add_node(ctxt: &mut XIncludeCtxt, urls: &[Vec<u8>], cur: *mut _xmlNode) -> c_int {
+    unsafe {
+        let href = xinclude_get_prop(ctxt, cur, ATTR_HREF).unwrap_or_default();
+        let mut xml = true;
+        if let Some(parse) = xinclude_get_prop(ctxt, cur, ATTR_PARSE) {
+            if parse == b"xml" {
+                xml = true;
+            } else if parse == b"text" {
+                xml = false;
+            } else {
+                xinclude_err(
+                    ctxt,
+                    cur,
+                    XML_XINCLUDE_PARSE_VALUE,
+                    "invalid value %s for 'parse'\n",
+                    Some(&parse),
+                );
+                return XINCLUDE_FAILURE;
+            }
+        }
+        let (uri, base) = include_uri(ctxt, cur, &href);
+        if !base.is_null() {
+            allocator::xmlFreeImpl(base.cast());
+        }
+        let Some(uri) = uri else {
+            xinclude_err(ctxt, cur, XML_XINCLUDE_HREF_URI, "failed build URL\n", None);
+            return XINCLUDE_FAILURE;
+        };
+        let mut fragment = xinclude_get_prop(ctxt, cur, ATTR_XPOINTER);
+
+        // Check the URL and remove any fragment identifier.
+        let Some(mut parsed) = crate::port::uri::parse_uri(&uri) else {
+            xinclude_err(
+                ctxt,
+                cur,
+                XML_XINCLUDE_HREF_URI,
+                "invalid value URI %s\n",
+                Some(&uri),
+            );
+            return XINCLUDE_FAILURE;
+        };
+        if let Some(uri_fragment) = parsed.fragment.take() {
+            if !ctxt.legacy {
+                xinclude_err(
+                    ctxt,
+                    cur,
+                    XML_XINCLUDE_FRAGMENT_ID,
+                    "Invalid fragment identifier in URI %s use the xpointer attribute\n",
+                    Some(&uri),
+                );
+                return XINCLUDE_FAILURE;
+            }
+            if fragment.is_none() {
+                fragment = Some(uri_fragment);
+            }
+        }
+        let Some(url) = crate::port::uri::save_uri(&parsed) else {
+            xinclude_err(
+                ctxt,
+                cur,
+                XML_XINCLUDE_HREF_URI,
+                "invalid value URI %s\n",
+                Some(&uri),
+            );
+            return XINCLUDE_FAILURE;
+        };
+
+        let local = doc_url(ctxt.doc) == Some(url.as_slice());
+        // A local XML include needs a fragment.
+        if local && xml && fragment.as_ref().is_none_or(Vec::is_empty) {
+            xinclude_err(
+                ctxt,
+                cur,
+                XML_XINCLUDE_RECURSION,
+                "detected a local recursion with no xpointer in %s\n",
+                Some(&url),
+            );
+            return XINCLUDE_FAILURE;
+        }
+        // Check the URL against the stack for recursions.
+        if !local && xml && urls.iter().any(|u| *u == url) {
+            xinclude_err(
+                ctxt,
+                cur,
+                XML_XINCLUDE_RECURSION,
+                "detected a recursion in %s\n",
+                Some(&url),
+            );
+            return XINCLUDE_FAILURE;
+        }
+        ctxt.refs.push(IncludeRef {
+            uri: url,
+            fragment,
+            node: cur,
+            doc: ptr::null_mut(),
+            xml,
+            count: 1,
+            inc: ptr::null_mut(),
+            fallback: false,
+            empty_fb: false,
+        });
+        0
+    }
+}
+
+/// Upstream `xmlXIncludeLoadNode`: load what include `nr` refers to, or its
+/// fallback.
+unsafe fn load_node(ctxt: &mut XIncludeCtxt, urls: &mut Vec<Vec<u8>>, nr: usize) -> c_int {
+    unsafe {
+        let cur = ctxt.refs[nr].node;
+        if cur.is_null() {
+            return XINCLUDE_FAILURE;
+        }
+        let href = xinclude_get_prop(ctxt, cur, ATTR_HREF).unwrap_or_default();
+        let xml = ctxt.refs[nr].xml;
+        let (uri, base) = include_uri(ctxt, cur, &href);
+        let Some(uri) = uri else {
+            xinclude_err(ctxt, cur, XML_XINCLUDE_HREF_URI, "failed build URL\n", None);
+            if !base.is_null() {
+                allocator::xmlFreeImpl(base.cast());
+            }
+            return XINCLUDE_FAILURE;
+        };
+
+        // Save the base for this include (saving the current one).
+        let old_base = core::mem::replace(&mut ctxt.base, base);
+        let mut ret = if xml {
+            load_doc(ctxt, urls, &uri, nr)
+        } else {
+            load_txt(ctxt, &uri, nr)
+        };
+        // Restore the original base before checking for a fallback.
+        let base = core::mem::replace(&mut ctxt.base, old_base);
+        if !base.is_null() {
+            allocator::xmlFreeImpl(base.cast());
+        }
+
+        if ret < 0 {
+            // Time to try a fallback if available.
+            let mut child = (*cur).children;
+            while !child.is_null() {
+                if is_xinclude_named(child, XINCLUDE_FALLBACK) {
+                    ret = load_fallback(ctxt, child, nr);
+                    break;
+                }
+                child = (*child).next;
+            }
+        }
+        if ret < 0 {
+            xinclude_err(
+                ctxt,
+                cur,
+                XML_XINCLUDE_NO_FALLBACK,
+                "could not load %s, and no fallback was found\n",
+                Some(&uri),
+            );
+        }
+        0
+    }
+}
+
+/// Upstream `xmlXIncludeLoadDoc`: load the document at `url` (or use the
+/// current one) and make the replacement list of include `nr` from it.
+unsafe fn load_doc(
+    ctxt: &mut XIncludeCtxt,
+    urls: &mut Vec<Vec<u8>>,
+    url: &[u8],
+    nr: usize,
+) -> c_int {
+    unsafe {
+        let node = ctxt.refs[nr].node;
+        // Check the URL and remove any fragment identifier.
+        let Some(mut parsed) = crate::port::uri::parse_uri(url) else {
+            xinclude_err(
+                ctxt,
+                node,
+                XML_XINCLUDE_HREF_URI,
+                "invalid value URI %s\n",
+                Some(url),
+            );
+            return XINCLUDE_FAILURE;
+        };
+        let mut fragment = parsed.fragment.take();
+        if let Some(f) = &ctxt.refs[nr].fragment {
+            fragment = Some(f.clone());
+        }
+        let Some(mut url_bytes) = crate::port::uri::save_uri(&parsed) else {
+            xinclude_err(
+                ctxt,
+                node,
+                XML_XINCLUDE_HREF_URI,
+                "invalid value URI %s\n",
+                Some(url),
+            );
+            return XINCLUDE_FAILURE;
+        };
+
+        // References to the local document go through ctxt.doc; a document
+        // already loaded for another reference is reused.
+        let doc = if url_bytes.is_empty()
+            || url_bytes[0] == b'#'
+            || doc_url(ctxt.doc) == Some(url_bytes.as_slice())
+        {
+            ctxt.doc
+        } else if let Some(doc) = ctxt
+            .inherited
+            .iter()
+            .map(|(u, d)| (u, *d))
+            .chain(ctxt.refs.iter().map(|r| (&r.uri, r.doc)))
+            .find(|(u, d)| **u == url_bytes && !d.is_null())
+            .map(|(_, d)| d)
+        {
+            doc
+        } else {
+            // Make sure the entities are resolved when an XPointer will be
+            // evaluated.
+            let mut flags = ctxt.parse_flags;
+            if fragment.is_some() {
+                flags |= XML_PARSE_NOENT as c_int;
+            }
+            let url_c = nul_terminated(&url_bytes);
+            let doc = parse_xml_document(url_c.as_ptr(), flags, ctxt.private);
+            if doc.is_null() {
+                return XINCLUDE_FAILURE;
+            }
+            ctxt.refs[nr].doc = doc;
+            // The URL may have been mapped elsewhere (a catalog entry).
+            if let Some(loaded) = doc_url(doc) {
+                if loaded != url_bytes.as_slice() {
+                    url_bytes = loaded.to_vec();
+                }
+            }
+            if (nr + 1..ctxt.refs.len()).any(|i| ctxt.refs[i].uri == url_bytes) {
+                ctxt.refs[nr].count += 1;
+            }
+            recurse_doc(ctxt, urls, doc);
+            doc
+        };
+
+        if let Some(fragment) = fragment {
+            // Compute the XPointer expression and copy what it selects.
+            let nodes = match xpointer::xptr_eval_for_xinclude(&fragment, doc) {
+                xpointer::XPtrOutcome::Failed => {
+                    xinclude_err(
+                        ctxt,
+                        node,
+                        XML_XINCLUDE_XPTR_FAILED,
+                        "XPointer evaluation failed: #%s\n",
+                        Some(&fragment),
+                    );
+                    return XINCLUDE_FAILURE;
+                }
+                xpointer::XPtrOutcome::NodeSet(nodes) => nodes,
+            };
+            if nodes.is_empty() {
+                return XINCLUDE_FAILURE;
+            }
+            let mut kept = Vec::with_capacity(nodes.len());
+            for n in nodes {
+                let t = (*n).type_;
+                if t == XML_ATTRIBUTE_NODE as c_int {
+                    xinclude_err(
+                        ctxt,
+                        node,
+                        XML_XINCLUDE_XPTR_RESULT,
+                        "XPointer selects an attribute: #%s\n",
+                        Some(&fragment),
+                    );
+                } else if t == XML_NAMESPACE_DECL as c_int {
+                    xinclude_err(
+                        ctxt,
+                        node,
+                        XML_XINCLUDE_XPTR_RESULT,
+                        "XPointer selects a namespace: #%s\n",
+                        Some(&fragment),
+                    );
+                } else if t == XML_DOCUMENT_TYPE_NODE as c_int
+                    || t == XML_DOCUMENT_FRAG_NODE as c_int
+                    || t == XML_NOTATION_NODE as c_int
+                    || t == XML_DTD_NODE as c_int
+                    || t == XML_ELEMENT_DECL as c_int
+                    || t == XML_ATTRIBUTE_DECL as c_int
+                    || t == XML_ENTITY_DECL as c_int
+                    || t == XML_XINCLUDE_START as c_int
+                    || t == XML_XINCLUDE_END as c_int
+                {
+                    xinclude_err(
+                        ctxt,
+                        node,
+                        XML_XINCLUDE_XPTR_RESULT,
+                        "XPointer selects unexpected nodes: #%s\n",
+                        Some(&fragment),
+                    );
+                } else {
+                    kept.push(n);
+                }
+            }
+            ctxt.refs[nr].inc = copy_xpointer(ctxt.doc, &kept);
+        } else {
+            // The top children list is the replacement copy.
+            ctxt.refs[nr].inc = copy_node_list(ctxt.doc, (*doc).children);
+        }
+
+        // Do the xml:base fixup if needed.
+        if !doc.is_null()
+            && ctxt.parse_flags & XML_PARSE_NOBASEFIX as c_int == 0
+            && (*doc).parseFlags & XML_PARSE_NOBASEFIX as c_int == 0
+        {
+            base_fixup(ctxt, nr, &url_bytes);
+        }
+        let r = &mut ctxt.refs[nr];
+        if !r.doc.is_null() && r.count <= 1 {
+            exports_xml2::xmlFreeDoc(r.doc);
+            r.doc = ptr::null_mut();
+        }
+        0
+    }
+}
+
+/// The `xml:base` fixup of upstream `xmlXIncludeLoadDoc`: the top elements of
+/// include `nr`'s replacement get a base relative to the including node's.
+unsafe fn base_fixup(ctxt: &mut XIncludeCtxt, nr: usize, url: &[u8]) {
+    unsafe {
+        let node = ctxt.refs[nr].node;
+        let mut base =
+            exports_xml2::xmlGetNsProp(node, c"base".as_ptr().cast(), XML_XML_NAMESPACE.as_ptr());
+        if base.is_null() {
+            // No xml:base on the xinclude node, so check whether the URI
+            // base differs from (is relative to) the context base.
+            let url_c = nul_terminated(url);
+            let cur_base =
+                exports_uri::xmlBuildRelativeURI(url_c.as_ptr().cast(), ctxt.base.cast());
+            if cur_base.is_null() {
+                xinclude_err(
+                    ctxt,
+                    node,
+                    XML_XINCLUDE_HREF_URI,
+                    "trying to build relative URI from %s\n",
+                    Some(url),
+                );
+            } else if xmlstr_to_bytes(cur_base).contains(&b'/') {
+                base = cur_base;
+            } else {
+                // Without a slash it is not relative.
+                allocator::xmlFreeImpl(cur_base.cast());
+            }
+        }
+        if base.is_null() {
+            return;
+        }
+        let mut n = ctxt.refs[nr].inc;
+        while !n.is_null() {
+            if (*n).type_ == XML_ELEMENT_NODE as c_int {
+                let cur_base = exports_tree::xmlNodeGetBase((*n).doc, n);
+                if cur_base.is_null() {
+                    exports_tree::xmlNodeSetBase(n, base);
+                } else {
+                    if xml_str_equal(cur_base, (*(*n).doc).URL) {
+                        exports_tree::xmlNodeSetBase(n, base);
+                    } else {
+                        // The element has its own xml:base: rebuild it.
+                        let xml_base = exports_xml2::xmlGetNsProp(
+                            n,
+                            c"base".as_ptr().cast(),
+                            XML_XML_NAMESPACE.as_ptr(),
+                        );
+                        if let Some(xml_base) = take_xml_string(xml_base) {
+                            let xml_base_c = nul_terminated(&xml_base);
+                            let rel_base =
+                                exports_uri::xmlBuildURI(xml_base_c.as_ptr().cast(), base.cast());
+                            if rel_base.is_null() {
+                                xinclude_err(
+                                    ctxt,
+                                    node,
+                                    XML_XINCLUDE_HREF_URI,
+                                    "trying to rebuild base from %s\n",
+                                    Some(&xml_base),
+                                );
+                            } else {
+                                exports_tree::xmlNodeSetBase(n, rel_base);
+                                allocator::xmlFreeImpl(rel_base.cast());
+                            }
+                        }
+                    }
+                    allocator::xmlFreeImpl(cur_base.cast());
+                }
+            }
+            n = (*n).next;
+        }
+        allocator::xmlFreeImpl(base.cast());
+    }
+}
+
+/// Upstream `xmlXIncludeRecurseDoc`: process the includes of a loaded
+/// document, in a context that knows the documents loaded so far.
+unsafe fn recurse_doc(ctxt: &mut XIncludeCtxt, urls: &mut Vec<Vec<u8>>, doc: *mut _xmlDoc) {
+    unsafe {
+        let mut newctxt = XIncludeCtxt::new(doc, ctxt.parse_flags, ctxt.private);
+        newctxt.inherited = ctxt
+            .inherited
+            .iter()
+            .cloned()
+            .chain(ctxt.refs.iter().map(|r| (r.uri.clone(), r.doc)))
+            .collect();
+        if !ctxt.base.is_null() {
+            newctxt.base = exports_xml2::xmlStrdup(ctxt.base);
+        }
+        let root = find_root_element(doc);
+        if !root.is_null() {
+            do_process(&mut newctxt, urls, doc, root, false);
+        }
+    }
+}
+
+/// Upstream `xmlXIncludeLoadTxt`: read the text resource at `url` into a text
+/// node for include `nr`.
+unsafe fn load_txt(ctxt: &mut XIncludeCtxt, url: &[u8], nr: usize) -> c_int {
+    unsafe {
+        let node = ctxt.refs[nr].node;
+        // Don't read from stdin.
+        let url: &[u8] = if url == b"-" { b"./-" } else { url };
+        let Some(mut parsed) = crate::port::uri::parse_uri(url) else {
+            xinclude_err(
+                ctxt,
+                node,
+                XML_XINCLUDE_HREF_URI,
+                "invalid value URI %s\n",
+                Some(url),
+            );
+            return XINCLUDE_FAILURE;
+        };
+        if let Some(fragment) = parsed.fragment.take() {
+            xinclude_err(
+                ctxt,
+                node,
+                XML_XINCLUDE_TEXT_FRAGMENT,
+                "fragment identifier forbidden for text: %s\n",
+                Some(&fragment),
+            );
+            return XINCLUDE_FAILURE;
+        }
+        let Some(url_bytes) = crate::port::uri::save_uri(&parsed) else {
+            xinclude_err(
+                ctxt,
+                node,
+                XML_XINCLUDE_HREF_URI,
+                "invalid value URI %s\n",
+                Some(url),
+            );
+            return XINCLUDE_FAILURE;
+        };
+        if url_bytes.is_empty() {
+            xinclude_err(
+                ctxt,
+                node,
+                XML_XINCLUDE_TEXT_DOCUMENT,
+                "text serialization of document not available\n",
+                None,
+            );
+            return XINCLUDE_FAILURE;
+        }
+
+        // Prevent reading the resource twice.
+        let content = if let Some((_, text)) = ctxt.txts.iter().find(|(u, _)| *u == url_bytes) {
+            text.clone()
+        } else {
+            let mut enc = xmlCharEncoding::XML_CHAR_ENCODING_NONE as c_int;
+            let encoding = take_xml_string(exports_xml2::xmlGetProp(node, ATTR_ENCODING.as_ptr()));
+            if let Some(encoding) = &encoding {
+                let encoding_c = nul_terminated(encoding);
+                enc = exports_xml2::xmlParseCharEncoding(encoding_c.as_ptr().cast());
+                if enc == xmlCharEncoding::XML_CHAR_ENCODING_ERROR as c_int {
+                    xinclude_err(
+                        ctxt,
+                        node,
+                        XML_XINCLUDE_UNKNOWN_ENCODING,
+                        "encoding %s not supported\n",
+                        Some(encoding),
+                    );
+                    return XINCLUDE_FAILURE;
+                }
+            }
+            let url_c = nul_terminated(&url_bytes);
+            let Some(raw) = io_read_bytes(url_c.as_ptr(), ctxt.private) else {
+                return XINCLUDE_FAILURE;
+            };
+            let Some(text) = decode_text(enc, encoding.as_deref(), raw) else {
+                xinclude_err(
+                    ctxt,
+                    node,
+                    XML_XINCLUDE_INVALID_CHAR,
+                    "%s contains invalid char\n",
+                    Some(&url_bytes),
+                );
+                return XINCLUDE_FAILURE;
+            };
+            let Some(text) = checked_text(text) else {
+                xinclude_err(
+                    ctxt,
+                    node,
+                    XML_XINCLUDE_INVALID_CHAR,
+                    "%s contains invalid char\n",
+                    Some(&url_bytes),
+                );
+                return XINCLUDE_FAILURE;
+            };
+            ctxt.txts.push((url_bytes, text.clone()));
+            text
+        };
+        let content_c = nul_terminated(&content);
+        ctxt.refs[nr].inc = exports_xml2::xmlNewText(content_c.as_ptr());
+        0
+    }
+}
+
+/// The resource decoded to UTF-8 from the encoding the `encoding`
+/// attribute names, `enc` being its number (upstream installs
+/// `xmlGetCharEncodingHandler(enc)` on the input buffer: none for UTF-8).
+fn decode_text(enc: c_int, name: Option<&[u8]>, raw: Vec<u8>) -> Option<Vec<u8>> {
+    match name {
+        Some(name)
+            if enc != xmlCharEncoding::XML_CHAR_ENCODING_NONE as c_int
+                && enc != xmlCharEncoding::XML_CHAR_ENCODING_UTF8 as c_int =>
+        {
+            crate::libxml2::xml::encoding::decode_whole_buffer_declared(name, &raw).ok()
+        }
+        _ => Some(raw),
+    }
+}
+
+/// Upstream `xmlStringCurrentChar(NULL, cur, &len)`: the character at the
+/// start of `s` and its length, `(0, 0)` for malformed UTF-8. A multi-byte
+/// character outside the XML range is reported, and returned.
+fn string_current_char(s: &[u8]) -> (u32, usize) {
+    let at = |i: usize| s.get(i).copied().unwrap_or(0);
+    let c = at(0);
+    if c & 0x80 == 0 {
+        return (u32::from(c), 1);
+    }
+    let cont = |i: usize| at(i) & 0xc0 == 0x80;
+    let byte = |i: usize| u32::from(at(i));
+    if !cont(1) {
+        return (0, 0);
+    }
+    let (val, len) = if c & 0xe0 == 0xe0 {
+        if !cont(2) {
+            return (0, 0);
+        }
+        if c & 0xf0 == 0xf0 {
+            if c & 0xf8 != 0xf0 || !cont(3) {
+                return (0, 0);
+            }
+            (
+                (byte(0) & 0x7) << 18
+                    | (byte(1) & 0x3f) << 12
+                    | (byte(2) & 0x3f) << 6
+                    | byte(3) & 0x3f,
+                4,
+            )
+        } else {
+            (
+                (byte(0) & 0xf) << 12 | (byte(1) & 0x3f) << 6 | byte(2) & 0x3f,
+                3,
+            )
+        }
+    } else {
+        ((byte(0) & 0x1f) << 6 | byte(1) & 0x3f, 2)
+    };
+    if !crate::port::chvalid::is_char(val) {
+        // xmlErrEncodingInt(NULL, XML_ERR_INVALID_CHAR, ..., val).
+        let text = format!("Char 0x{val:X} out of allowed range\n");
+        // SAFETY: no context or node; the message is a complete line.
         unsafe {
-            crate::libxml2::abi::exports_xml2::xmlUnsetNsProp(
-                copy,
-                xml_ns.as_ptr() as *const xmlChar,
-                c"base".as_ptr() as *const xmlChar,
+            crate::libxml2::xml::errors::raise_ctxt_error(
+                None,
+                ptr::null_mut(),
+                None,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                XML_FROM_PARSER,
+                XML_ERR_INVALID_CHAR,
+                xmlErrorLevel::XML_ERR_FATAL as c_int,
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                c_int::try_from(val).unwrap_or(0),
+                0,
+                text.as_bytes(),
             );
         }
     }
-    if !base.is_null() {
-        allocator::xmlFreeImpl(base as *mut c_void);
-    }
+    (val, len)
 }
 
-/// Include content selected by an XPointer expression.
-///
-/// # SAFETY
-///
-/// All pointers must be valid or NULL.
-unsafe fn include_via_xpointer(
-    include_node: *mut _xmlNode,
-    doc: *mut _xmlDoc,
-    included_doc: *mut _xmlDoc,
-    xpointer_expr: &str,
-    target_base: Option<*mut xmlChar>,
-) -> Result<c_int, ()> {
-    // Evaluate the XPointer expression against the included document; an
-    // `xpointer(...)` node-set includes a copy of every node, in document
-    // order (xinclude.c xmlXIncludeCopyXPointer).
-    let targets = unsafe { xpointer::xptr_eval_all(xpointer_expr, included_doc) };
-    if targets.is_empty() {
-        return Err(());
-    }
-
-    let mut copies: Vec<*mut _xmlNode> = Vec::with_capacity(targets.len());
-    for target_node in targets {
-        let node_type = unsafe { (*target_node).type_ };
-        // A document node stands for its children; attribute and namespace
-        // nodes cannot be included (xinclude.c XML_XINCLUDE_XPTR_RESULT).
-        let sources: Vec<*mut _xmlNode> = if node_type == XML_DOCUMENT_NODE as c_int
-            || node_type == XML_HTML_DOCUMENT_NODE as c_int
-        {
-            let mut v = Vec::new();
-            let mut c = unsafe { (*target_node).children };
-            while !c.is_null() {
-                let t = unsafe { (*c).type_ };
-                if t != XML_DTD_NODE as c_int {
-                    v.push(c);
-                }
-                c = unsafe { (*c).next };
+/// The text with every character checked as upstream's scan does
+/// (`IS_CHAR` on each `xmlStringCurrentChar`): None when a character is
+/// invalid, except that one within the last three bytes ends the text there
+/// (upstream waits for the rest of a split character, and reaches the end).
+fn checked_text(mut text: Vec<u8>) -> Option<Vec<u8>> {
+    let len = text.len();
+    let mut i = 0;
+    while i < len {
+        let (c, l) = string_current_char(&text[i..]);
+        if l == 0 || !crate::port::chvalid::is_char(c) {
+            if len - i < 4 {
+                text.truncate(i);
+                return Some(text);
             }
-            v
-        } else if node_type == XML_ATTRIBUTE_NODE as c_int
-            || node_type == XML_NAMESPACE_DECL as c_int
-        {
-            Vec::new()
+            return None;
+        }
+        i += l;
+    }
+    Some(text)
+}
+
+/// Upstream `xmlXIncludeLoadFallback`: the fallback's children (with their
+/// own includes processed) become include `nr`'s replacement.
+unsafe fn load_fallback(ctxt: &mut XIncludeCtxt, fallback: *mut _xmlNode, nr: usize) -> c_int {
+    unsafe {
+        if fallback.is_null() || (*fallback).type_ == XML_NAMESPACE_DECL as c_int {
+            return XINCLUDE_FAILURE;
+        }
+        let mut ret = 0;
+        if (*fallback).children.is_null() {
+            ctxt.refs[nr].inc = ptr::null_mut();
+            ctxt.refs[nr].empty_fb = true;
         } else {
-            vec![target_node]
-        };
-        for source in sources {
-            let copy = unsafe { tree::copy_node(source, 1) };
-            if copy.is_null() {
-                for c in copies {
-                    unsafe { tree::free_node(c) };
-                }
-                return Err(());
+            // The fallback may have includes of its own.
+            let mut newctxt = XIncludeCtxt::new(ctxt.doc, ctxt.parse_flags, ctxt.private);
+            if !ctxt.base.is_null() {
+                newctxt.base = exports_xml2::xmlStrdup(ctxt.base);
             }
-            unsafe { set_doc_recursive(copy, doc) };
-            if let Some(tb) = target_base {
-                if unsafe { (*copy).type_ } == XML_ELEMENT_NODE as c_int {
-                    unsafe { xinclude_base_fixup(source, copy, included_doc, tb) };
-                }
+            let mut urls = Vec::new();
+            if do_process(&mut newctxt, &mut urls, ctxt.doc, fallback, true) < 0 {
+                ret = XINCLUDE_FAILURE;
             }
-            copies.push(copy);
+            drop(newctxt);
+            let inc = exports_treedump::xmlDocCopyNodeList(ctxt.doc, (*fallback).children);
+            ctxt.refs[nr].inc = inc;
+            if inc.is_null() {
+                ctxt.refs[nr].empty_fb = true;
+            }
+        }
+        ctxt.refs[nr].fallback = true;
+        ret
+    }
+}
+
+/// Upstream `xmlXIncludeIncludeNode`: put include `nr`'s replacement where
+/// the include element is.
+unsafe fn include_node(ctxt: &mut XIncludeCtxt, nr: usize) -> c_int {
+    unsafe {
+        let mut cur = ctxt.refs[nr].node;
+        if cur.is_null() || (*cur).type_ == XML_NAMESPACE_DECL as c_int {
+            return XINCLUDE_FAILURE;
+        }
+        let mut list = core::mem::replace(&mut ctxt.refs[nr].inc, ptr::null_mut());
+        ctxt.refs[nr].empty_fb = false;
+
+        // Check against the risk of generating a multi-rooted document.
+        if !(*cur).parent.is_null() && (*(*cur).parent).type_ != XML_ELEMENT_NODE as c_int {
+            let mut nb_elem = 0;
+            let mut tmp = list;
+            while !tmp.is_null() {
+                if (*tmp).type_ == XML_ELEMENT_NODE as c_int {
+                    nb_elem += 1;
+                }
+                tmp = (*tmp).next;
+            }
+            if nb_elem > 1 {
+                xinclude_err(
+                    ctxt,
+                    cur,
+                    XML_XINCLUDE_MULTIPLE_ROOT,
+                    "XInclude error: would result in multiple root nodes\n",
+                    None,
+                );
+                exports_xml2::xmlFreeNodeList(list);
+                return XINCLUDE_FAILURE;
+            }
+        }
+
+        if ctxt.parse_flags & XML_PARSE_NOXINCNODE as c_int != 0 {
+            // Add the list of nodes.
+            while !list.is_null() {
+                let end = list;
+                list = (*list).next;
+                exports_tree::xmlAddPrevSibling(cur, end);
+            }
+            exports_xml2::xmlUnlinkNode(cur);
+            exports_xml2::xmlFreeNode(cur);
+        } else {
+            // Make the include element an XInclude start node, and add an
+            // end node.
+            if ctxt.refs[nr].fallback {
+                exports_xml2::xmlUnsetProp(cur, ATTR_HREF.as_ptr());
+            }
+            (*cur).type_ = XML_XINCLUDE_START as c_int;
+            // Remove the fallback children.
+            let mut child = (*cur).children;
+            while !child.is_null() {
+                let next = (*child).next;
+                exports_xml2::xmlUnlinkNode(child);
+                exports_xml2::xmlFreeNode(child);
+                child = next;
+            }
+            let end = exports_tree::xmlNewDocNode((*cur).doc, (*cur).ns, (*cur).name, ptr::null());
+            if end.is_null() {
+                xinclude_err(
+                    ctxt,
+                    ctxt.refs[nr].node,
+                    XML_XINCLUDE_BUILD_FAILED,
+                    "failed to build node\n",
+                    None,
+                );
+                exports_xml2::xmlFreeNodeList(list);
+                return XINCLUDE_FAILURE;
+            }
+            (*end).type_ = XML_XINCLUDE_END as c_int;
+            exports_tree::xmlAddNextSibling(cur, end);
+            // Add the list of nodes.
+            while !list.is_null() {
+                cur = list;
+                list = (*list).next;
+                exports_tree::xmlAddPrevSibling(end, cur);
+            }
+        }
+        0
+    }
+}
+
+/// Upstream `xmlXIncludeCopyNode`: a copy of `elem` for `target` (a
+/// document stands for its children; a DTD is not copied).
+unsafe fn copy_node(target: *mut _xmlDoc, elem: *mut _xmlNode) -> *mut _xmlNode {
+    unsafe {
+        if target.is_null() || elem.is_null() || (*elem).type_ == XML_DTD_NODE as c_int {
+            return ptr::null_mut();
+        }
+        if (*elem).type_ == XML_DOCUMENT_NODE as c_int {
+            copy_node_list(target, (*elem).children)
+        } else {
+            exports_treedump::xmlDocCopyNode(elem, target, 1)
         }
     }
+}
 
-    // Put the copies where the include node was, in order, then drop it.
-    let parent = unsafe { (*include_node).parent };
-    for copy in copies {
-        unsafe {
-            if parent.is_null() {
-                tree::add_sibling(include_node, copy);
+/// Upstream `xmlXIncludeCopyNodeList`.
+unsafe fn copy_node_list(target: *mut _xmlDoc, elem: *mut _xmlNode) -> *mut _xmlNode {
+    unsafe {
+        let mut result: *mut _xmlNode = ptr::null_mut();
+        let mut last: *mut _xmlNode = ptr::null_mut();
+        let mut cur = elem;
+        while !cur.is_null() {
+            let res = copy_node(target, cur);
+            if !res.is_null() {
+                if result.is_null() {
+                    result = res;
+                } else {
+                    (*last).next = res;
+                    (*res).prev = last;
+                }
+                last = res;
+            }
+            cur = (*cur).next;
+        }
+        result
+    }
+}
+
+/// Upstream `xmlXIncludeCopyXPointer` for a node-set: copies of the selected
+/// nodes, in order.
+unsafe fn copy_xpointer(target: *mut _xmlDoc, nodes: &[*mut _xmlNode]) -> *mut _xmlNode {
+    unsafe {
+        let mut list: *mut _xmlNode = ptr::null_mut();
+        let mut last: *mut _xmlNode = ptr::null_mut();
+        for &n in nodes {
+            let copy = copy_node(target, n);
+            if last.is_null() {
+                list = copy;
+                last = copy;
             } else {
-                tree::add_sibling_before(include_node, copy);
-            }
-        }
-    }
-    unsafe {
-        tree::unlink_node(include_node);
-        tree::free_node(include_node);
-    }
-    Ok(1)
-}
-
-/// Apply fallback content from `<xi:fallback>` child.
-///
-/// Returns 1 if fallback was applied, 0 if no fallback, -1 on error.
-///
-/// # SAFETY
-///
-/// `include_node` must be a valid pointer or NULL.
-unsafe fn apply_fallback(
-    include_node: *mut _xmlNode,
-    doc: *mut _xmlDoc,
-    visited: &mut Vec<Vec<u8>>,
-    flags: c_int,
-    private: *mut c_void,
-) -> c_int {
-    if include_node.is_null() {
-        return XINCLUDE_FAILURE;
-    }
-
-    // Find the `<xi:fallback>` child.
-    let fallback = unsafe { find_fallback_child(include_node) };
-    if fallback.is_null() {
-        return 0; // No fallback available — nothing to include.
-    }
-
-    // Collect children of the fallback element.
-    let mut fallback_children: Vec<*mut _xmlNode> = Vec::new();
-    let mut child = unsafe { (*fallback).children };
-    while !child.is_null() {
-        let next = unsafe { (*child).next };
-        fallback_children.push(child);
-        child = next;
-    }
-
-    if fallback_children.is_empty() {
-        // No fallback children — just remove the include node.
-        unsafe { remove_node(include_node) };
-        return 1;
-    }
-
-    // Deep-copy each fallback child and insert before the include node.
-    let parent = unsafe { (*include_node).parent };
-    if parent.is_null() {
-        return XINCLUDE_FAILURE;
-    }
-
-    let mut first_inserted: *mut _xmlNode = ptr::null_mut();
-    let mut last_inserted: *mut _xmlNode = ptr::null_mut();
-
-    for fb_child in &fallback_children {
-        let copy = unsafe { tree::copy_node(*fb_child, 1) };
-        if copy.is_null() {
-            continue;
-        }
-        unsafe { set_doc_recursive(copy, doc) };
-
-        // Insert before the include node (as a sibling).
-        unsafe {
-            let inserted = tree::add_sibling_before(include_node, copy);
-            if !inserted.is_null() {
-                if first_inserted.is_null() {
-                    first_inserted = inserted;
+                exports_tree::xmlAddNextSibling(last, copy);
+                if !(*last).next.is_null() {
+                    last = (*last).next;
                 }
-                last_inserted = inserted;
             }
         }
-    }
-
-    // Recursively process the inserted fallback content for nested includes.
-    if !first_inserted.is_null() {
-        let mut cur = first_inserted;
-        loop {
-            unsafe {
-                let _ = process_node_tree(cur, doc, visited, flags, private);
-            }
-            if cur == last_inserted {
-                break;
-            }
-            cur = unsafe { (*cur).next };
-            if cur.is_null() {
-                break;
-            }
-        }
-    }
-
-    // Remove the include node.
-    unsafe { remove_node(include_node) };
-
-    1
-}
-
-/// Find the `<xi:fallback>` child of an element.
-///
-/// # SAFETY
-///
-/// `node` must be a valid pointer or NULL.
-unsafe fn find_fallback_child(node: *mut _xmlNode) -> *mut _xmlNode {
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-
-    let mut child = unsafe { (*node).children };
-    while !child.is_null() {
-        if unsafe { is_fallback_element(child) } {
-            return child;
-        }
-        child = unsafe { (*child).next };
-    }
-
-    ptr::null_mut()
-}
-
-/// Replace a node with new content (insert content in its place and remove the node).
-///
-/// # SAFETY
-///
-/// All pointers must be valid or NULL.
-unsafe fn replace_node_with_content(
-    old_node: *mut _xmlNode,
-    new_content: *mut _xmlNode,
-    _doc: *mut _xmlDoc,
-) {
-    if old_node.is_null() || new_content.is_null() {
-        return;
-    }
-
-    let parent = unsafe { (*old_node).parent };
-    if parent.is_null() {
-        // Old node is a direct child of the document.
-        // Add new content as a sibling after old_node, then remove old_node.
-        unsafe {
-            tree::add_sibling(old_node, new_content);
-            tree::unlink_node(old_node);
-            tree::free_node(old_node);
-        }
-        return;
-    }
-
-    // Insert new content before the old node.
-    unsafe {
-        tree::add_sibling_before(old_node, new_content);
-        tree::unlink_node(old_node);
-        tree::free_node(old_node);
+        list
     }
 }
 
-/// Remove a node from the tree and free it.
-///
-/// # SAFETY
-///
-/// `node` must be a valid pointer or NULL.
-unsafe fn remove_node(node: *mut _xmlNode) {
-    if node.is_null() {
-        return;
-    }
-    unsafe {
-        tree::unlink_node(node);
-        tree::free_node(node);
-    }
-}
-
-/// Read a file from disk into memory.
-///
-/// Returns a null-terminated xmlChar string, or NULL on failure.
+/// Read a resource through the loaders, as upstream's
+/// `xmlLoadExternalEntity` input does; None when it cannot be read.
 ///
 /// # SAFETY
 ///
 /// `filename` must be a valid null-terminated xmlChar string or NULL.
-unsafe fn io_read_file(filename: *const xmlChar, private: *mut c_void) -> *mut xmlChar {
+unsafe fn io_read_bytes(filename: *const xmlChar, private: *mut c_void) -> Option<Vec<u8>> {
     if filename.is_null() {
-        return ptr::null_mut();
+        return None;
     }
 
     // Convert xmlChar* to C string for IO functions.
-    let c_filename = match std::ffi::CString::new(unsafe { xmlstr_to_bytes(filename) }) {
-        Ok(s) => s,
-        Err(_) => return ptr::null_mut(),
-    };
+    let c_filename = std::ffi::CString::new(unsafe { xmlstr_to_bytes(filename) }).ok()?;
 
     // UPSTREAM-PARITY (xmlIO.c xmlLoadResource -> xmlCurrentExternalEntityLoader):
     // the registered external entity loader goes FIRST, so a consumer resolver
@@ -1121,18 +1406,7 @@ unsafe fn io_read_file(filename: *const xmlChar, private: *mut c_void) -> *mut x
         c_filename.as_ptr(),
         private,
     ) {
-        if data.is_empty() {
-            return ptr::null_mut();
-        }
-        let result = unsafe { allocator::xmlMallocImpl(data.len() + 1) as *mut xmlChar };
-        if result.is_null() {
-            return ptr::null_mut();
-        }
-        unsafe {
-            ptr::copy_nonoverlapping(data.as_ptr(), result, data.len());
-            *result.add(data.len()) = 0; // null-terminate
-        }
-        return result;
+        return Some(data);
     }
 
     // UPSTREAM-PARITY (xmlIO.c xmlParserInputBufferCreateFilename + the
@@ -1140,95 +1414,30 @@ unsafe fn io_read_file(filename: *const xmlChar, private: *mut c_void) -> *mut x
     // create-filename loader (php's VCWD-aware stream loader) is consulted
     // FIRST. This is REQUIRED under ZTS php, where chdir() is virtualized
     // per-thread and a raw relative libc open resolves against the process's
-    // real (startup) directory — the Phase-14.26 ZTS gate lost
-    // xsltLoadDocument's doXInclude (xinclude/xinclude.phpt) exactly there:
-    // xincluded.xml opened relative to php-src instead of the test dir. The
-    // slot is read through the R-000177 cross-DSO bridge so the whole-archive
-    // libxslt facade's private core copy observes the loader php installed
-    // through the core DSO's exported setter.
+    // real (startup) directory. The slot is read through the R-000177
+    // cross-DSO bridge so the whole-archive libxslt facade's private core copy
+    // observes the loader php installed through the core DSO's exported
+    // setter.
     if let Ok(data) =
         crate::libxml2::abi::exports_parser::call_loader_materialize(c_filename.as_ptr())
     {
-        if data.is_empty() {
-            return ptr::null_mut();
-        }
-        let result = unsafe { allocator::xmlMallocImpl(data.len() + 1) as *mut xmlChar };
-        if result.is_null() {
-            return ptr::null_mut();
-        }
-        unsafe {
-            ptr::copy_nonoverlapping(data.as_ptr(), result, data.len());
-            *result.add(data.len()) = 0; // null-terminate
-        }
-        return result;
+        return Some(data);
     }
 
     // UPSTREAM-PARITY (xmlIO.c xmlParserInputBufferCreateFilename): a URI
     // accepted by a registered input callback pair (xmlRegisterInputCallbacks)
     // is read through that pair instead of the file path — XInclude hrefs
-    // like "sql:..." (io1.c) route here (Phase-12 EXTERNAL-CONSUMERS court).
+    // like "sql:..." (io1.c) route here.
     if let Some(data) =
         crate::libxml2::abi::exports_parser::read_uri_via_input_callbacks(c_filename.as_ptr())
     {
-        if data.is_empty() {
-            return ptr::null_mut();
-        }
-        let result = unsafe { allocator::xmlMallocImpl(data.len() + 1) as *mut xmlChar };
-        if result.is_null() {
-            return ptr::null_mut();
-        }
-        unsafe {
-            ptr::copy_nonoverlapping(data.as_ptr(), result, data.len());
-            *result.add(data.len()) = 0; // null-terminate
-        }
-        return result;
+        return Some(data);
     }
 
-    let fd = unsafe {
-        let path_bytes = crate::libxml2::xml::uri::convert_uri_to_path(c_filename.to_bytes())
-            .unwrap_or_else(|| c_filename.to_bytes().to_vec());
-        match std::ffi::CString::new(path_bytes) {
-            Ok(p) => libc::open(p.as_ptr(), libc::O_RDONLY),
-            Err(_) => -1,
-        }
-    };
-    if fd < 0 {
-        return ptr::null_mut();
-    }
-
-    let mut data = Vec::new();
-    let mut buf = [0u8; 4096];
-
-    loop {
-        let ret = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut c_void, buf.len()) };
-        if ret < 0 {
-            unsafe { libc::close(fd) };
-            return ptr::null_mut();
-        }
-        if ret == 0 {
-            break;
-        }
-        data.extend_from_slice(&buf[..ret as usize]);
-    }
-
-    unsafe { libc::close(fd) };
-
-    if data.is_empty() {
-        return ptr::null_mut();
-    }
-
-    // Allocate via xmlMalloc and copy with null terminator.
-    let result = unsafe { allocator::xmlMallocImpl(data.len() + 1) as *mut xmlChar };
-    if result.is_null() {
-        return ptr::null_mut();
-    }
-
-    unsafe {
-        ptr::copy_nonoverlapping(data.as_ptr(), result, data.len());
-        *result.add(data.len()) = 0; // null-terminate
-    }
-
-    result
+    let path_bytes = crate::libxml2::xml::uri::convert_uri_to_path(c_filename.to_bytes())
+        .unwrap_or_else(|| c_filename.to_bytes().to_vec());
+    let path = std::ffi::OsStr::from_bytes(&path_bytes);
+    std::fs::read(path).ok()
 }
 
 /// Parse an XML document from a file.
@@ -1265,21 +1474,21 @@ unsafe fn parse_xml_document(
 
     // Read the content through the external entity loader with `pctxt` so the
     // resolver sees its own context.
-    let content = unsafe { io_read_file(filename, private) };
-    if content.is_null() {
+    let Some(content) = (unsafe { io_read_bytes(filename, private) }) else {
         unsafe { crate::libxml2::xml::parser::helpers::free_parser_ctxt(pctxt) };
         return ptr::null_mut();
-    }
-
-    let content_bytes = unsafe { xmlstr_to_bytes(content) };
-    let size = content_bytes.len() as c_int;
+    };
+    let Ok(size) = c_int::try_from(content.len()) else {
+        unsafe { crate::libxml2::xml::parser::helpers::free_parser_ctxt(pctxt) };
+        return ptr::null_mut();
+    };
 
     // Parse the content as XML with the prepared context (the URL keeps the
     // included document's own base for its relative references).
     let doc = unsafe {
         crate::libxml2::abi::exports_parser::xmlCtxtReadMemory(
             pctxt,
-            content as *const c_char,
+            content.as_ptr().cast(),
             size,
             filename as *const c_char,
             ptr::null(), // encoding
@@ -1287,7 +1496,6 @@ unsafe fn parse_xml_document(
         )
     };
 
-    allocator::xmlFreeImpl(content as *mut c_void);
     unsafe { crate::libxml2::xml::parser::helpers::free_parser_ctxt(pctxt) };
 
     doc
@@ -1350,35 +1558,6 @@ unsafe fn set_doc_recursive(node: *mut _xmlNode, doc: *mut _xmlDoc) {
     }
 }
 
-/// Check if a node or any of its ancestors has a namespace declaration
-/// with the given URI.
-///
-/// # SAFETY
-///
-/// `node` must be a valid pointer or NULL.
-/// `ns_uri` must be a valid null-terminated xmlChar string.
-unsafe fn check_namespace_declaration(node: *mut _xmlNode, ns_uri: *const xmlChar) -> bool {
-    if node.is_null() {
-        return false;
-    }
-
-    let mut cur: *mut _xmlNode = node;
-    while !cur.is_null() {
-        let n = unsafe { &*cur };
-        let mut ns_def = n.nsDef;
-        while !ns_def.is_null() {
-            let ns = unsafe { &*ns_def };
-            if !ns.href.is_null() && unsafe { xml_str_equal(ns.href, ns_uri) } {
-                return true;
-            }
-            ns_def = ns.next;
-        }
-        cur = n.parent;
-    }
-
-    false
-}
-
 /// Compare two null-terminated xmlChar strings for equality.
 ///
 /// # SAFETY
@@ -1416,8 +1595,28 @@ unsafe fn is_xinclude_ns_uri(href: *const xmlChar) -> bool {
 mod tests {
     use super::*;
     use crate::libxml2::abi::allocator;
-
     use crate::libxml2::xml::tree;
+
+    /// Whether `node` is an `xi:include` element (upstream `xmlXIncludeTestNode`'s test).
+    unsafe fn is_xinclude_element(node: *mut _xmlNode) -> bool {
+        unsafe { is_xinclude_named(node, XINCLUDE_INCLUDE) }
+    }
+
+    /// The first `xi:fallback` child of `node`, or NULL.
+    unsafe fn find_fallback_child(node: *mut _xmlNode) -> *mut _xmlNode {
+        if node.is_null() {
+            return ptr::null_mut();
+        }
+        let mut child = unsafe { (*node).children };
+        while !child.is_null() {
+            if unsafe { is_xinclude_named(child, XINCLUDE_FALLBACK) } {
+                return child;
+            }
+            child = unsafe { (*child).next };
+        }
+        ptr::null_mut()
+    }
+
     use std::os::raw::{c_char, c_int};
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -1471,7 +1670,16 @@ mod tests {
         prefix: *const xmlChar,
         href: *const xmlChar,
     ) -> *mut _xmlNs {
-        tree::new_ns(node, href, prefix)
+        // The declaration in scope, else a new one on `node` (xmlNewNs
+        // refuses a prefix the node already declares).
+        let found = unsafe {
+            crate::libxml2::abi::exports_xml2::xmlSearchNsByHref((*node).doc, node, href)
+        };
+        if found.is_null() {
+            tree::new_ns(node, href, prefix)
+        } else {
+            found
+        }
     }
 
     /// Create a doc with a root and an XInclude namespace.
@@ -1782,8 +1990,10 @@ mod tests {
             // Create doc with xi:include that references a nonexistent file.
             let (doc, root) = create_doc_with_xinclude_ns();
             create_include_child(root, Some(b"nonexistent.xml"), None);
+            // libxml2 2.9.14: "could not load ..., and no fallback was
+            // found", an error, so -1.
             let result = xinclude_process(doc);
-            assert!(result >= 0, "Should handle missing files: {}", result);
+            assert_eq!(result, -1, "A missing file without a fallback");
             tree::free_doc(doc);
         }
     }
@@ -1832,8 +2042,9 @@ mod tests {
         unsafe {
             let (doc, root) = create_doc_with_xinclude_ns();
             create_include_child(root, Some(b"self-ref.xml"), None);
+            // The file does not exist: an error without a fallback, so -1.
             let result = xinclude_process(doc);
-            assert!(result >= 0, "Circular ref should not crash: {}", result);
+            assert_eq!(result, -1, "A missing file without a fallback");
             tree::free_doc(doc);
         }
     }
@@ -1888,7 +2099,8 @@ mod tests {
     }
 
     #[test]
-    /// Tests an include with no href and a fallback child.
+    /// Tests an include with no href and a fallback child in a document
+    /// without a URL.
     ///
     /// # Safety
     ///
@@ -1900,8 +2112,11 @@ mod tests {
             let (doc, root) = create_doc_with_xinclude_ns();
             let include = create_include_child(root, None, None);
             create_fallback_child(include);
+            // Without a document URL, libxml2 2.9.14's xmlBuildURI("", NULL)
+            // gives NULL: "failed build URL", an error, so -1 (the fallback
+            // is for loading failures).
             let result = xinclude_process(doc);
-            assert!(result >= 0, "Empty href with fallback: {}", result);
+            assert_eq!(result, -1, "Empty href without a base");
             tree::free_doc(doc);
         }
     }
@@ -2144,25 +2359,7 @@ mod tests {
     }
 
     #[test]
-    /// Tests that `mark_doc_xinclude_processed` sets the XInclude flag.
-    ///
-    /// # Safety
-    ///
-    /// - `doc` is created by `create_simple_doc` and freed with `tree::free_doc`;
-    ///   the `(*doc).properties` field is read and written only while `doc` is
-    ///   alive.
-    fn test_mark_doc_xinclude_processed() {
-        unsafe {
-            let doc = create_simple_doc();
-            assert_eq!((*doc).properties & XML_DOC_XINCLUDE as c_int, 0);
-            mark_doc_xinclude_processed(doc);
-            assert_ne!((*doc).properties & XML_DOC_XINCLUDE as c_int, 0);
-            tree::free_doc(doc);
-        }
-    }
-
-    #[test]
-    /// Tests that `process_node_tree` skips XInclude start/end sentinel nodes.
+    /// Tests that the walk skips XInclude start/end sentinel nodes.
     ///
     /// # Safety
     ///
@@ -2170,7 +2367,7 @@ mod tests {
     ///   end of the test; the sentinel node is allocated by `tree::new_node`,
     ///   manually linked into `root`'s sibling list, and unlinked again before
     ///   `tree::free_node`; every dereference during linking, the
-    ///   `process_node_tree` walk, and unlinking touches nodes that are still
+    ///   processing walk, and unlinking touches nodes that are still
     ///   allocated.
     fn test_xinclude_xinclude_start_end_nodes() {
         unsafe {
@@ -2200,8 +2397,7 @@ mod tests {
                 }
             }
 
-            let mut visited = Vec::new();
-            let count = { process_node_tree(root, doc, &mut visited, 0, ptr::null_mut()) };
+            let count = xinclude_process_tree(root, 0, ptr::null_mut(), XIncludeBase::DocUrl);
             assert_eq!(count, 0, "Should not process sentinel nodes");
 
             // Unlink sentinel before freeing
@@ -2218,5 +2414,167 @@ mod tests {
             tree::free_node(sentinel);
             tree::free_doc(doc);
         }
+    }
+
+    /// The result of processing `<r xmlns:xi="{ns}">{body}</r>` (its URL
+    /// `{dir}/main.xml`), what the document element then holds, and the last
+    /// error's message.
+    unsafe fn run_case(dir: &std::path::Path, ns: &str, body: &str) -> (c_int, String, String) {
+        let xml = format!("<r xmlns:xi=\"{ns}\">{body}</r>");
+        let url = format!("{}/main.xml\0", dir.display());
+        unsafe {
+            crate::libxml2::xml::globals::reset_last_error();
+            let doc = crate::libxml2::abi::exports_xml2::xmlReadMemory(
+                xml.as_ptr().cast(),
+                c_int::try_from(xml.len()).unwrap(),
+                url.as_ptr().cast(),
+                ptr::null(),
+                0,
+            );
+            assert!(!doc.is_null());
+            let ret = xinclude_process_flags(doc, XML_PARSE_NOXINCNODE, ptr::null_mut());
+            let mut out = String::new();
+            let mut child = (*find_root_element(doc)).children;
+            while !child.is_null() {
+                let name = String::from_utf8_lossy(xmlstr_to_bytes((*child).name)).into_owned();
+                if (*child).type_ == XML_TEXT_NODE as c_int {
+                    out.push_str(&String::from_utf8_lossy(xmlstr_to_bytes((*child).content)));
+                } else {
+                    out.push_str(&format!("<{name}>"));
+                }
+                child = (*child).next;
+            }
+            let err = crate::libxml2::xml::globals::get_last_error();
+            let msg = if err.is_null() || (*err).message.is_null() {
+                String::new()
+            } else {
+                std::ffi::CStr::from_ptr((*err).message)
+                    .to_string_lossy()
+                    .replace(&dir.display().to_string(), "DIR")
+            };
+            tree::free_doc(doc);
+            (ret, out, msg)
+        }
+    }
+
+    #[test]
+    /// libxml2 2.9.14's XInclude rules, with the results php8.5 gives: a
+    /// fragment in `href` is the XPointer only under the 2001 namespace, a
+    /// shorthand XPointer names an ID (not a plain `id` attribute), a failed
+    /// include without a fallback is an error and makes the result -1, and
+    /// a text include reads its resource as is.
+    fn test_xinclude_matches_libxml2_2_9_14() {
+        let dir = std::env::temp_dir().join(format!("xinclude-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("inc.xml"),
+            "<doc><p id=\"a\">A</p><p xml:id=\"x\">X</p></doc>",
+        )
+        .unwrap();
+        std::fs::write(dir.join("t.txt"), "hello & <text>").unwrap();
+        std::fs::write(
+            dir.join("bad.txt"),
+            "bad\u{1}char in the middle of the text",
+        )
+        .unwrap();
+        let old = "http://www.w3.org/2001/XInclude";
+        let new = "http://www.w3.org/2003/XInclude";
+        let cases: &[(&str, &str, c_int, &str, &str)] = &[
+            (old, r#"<xi:include href="inc.xml"/>"#, 1, "<doc>", ""),
+            (
+                old,
+                r#"<xi:include href="inc.xml#xpointer(/doc)"/>"#,
+                1,
+                "<doc>",
+                "",
+            ),
+            (
+                old,
+                r#"<xi:include href="inc.xml#a"/>"#,
+                -1,
+                "<include>",
+                "could not load DIR/inc.xml#a, and no fallback was found\n",
+            ),
+            (old, r#"<xi:include href="inc.xml#x"/>"#, 1, "<p>", ""),
+            (
+                new,
+                r#"<xi:include href="inc.xml#a"/>"#,
+                -1,
+                "<include>",
+                "Invalid fragment identifier in URI DIR/inc.xml#a use the xpointer attribute\n",
+            ),
+            (
+                old,
+                r##"<xi:include href="#a"/>"##,
+                -1,
+                "<include>",
+                "could not load DIR/main.xml#a, and no fallback was found\n",
+            ),
+            (
+                old,
+                r#"<xi:include href="t.txt" parse="text"/>"#,
+                1,
+                "hello & <text>",
+                "",
+            ),
+            (
+                old,
+                r#"<xi:include href="t.txt#a" parse="text"/>"#,
+                -1,
+                "<include>",
+                "could not load DIR/t.txt#a, and no fallback was found\n",
+            ),
+            (
+                old,
+                r#"<xi:include href="bad.txt" parse="text"/>"#,
+                -1,
+                "<include>",
+                "could not load DIR/bad.txt, and no fallback was found\n",
+            ),
+            (
+                old,
+                r#"<xi:include href="t.txt" parse="html"/>"#,
+                -1,
+                "<include>",
+                "invalid value html for 'parse'\n",
+            ),
+            (
+                old,
+                r#"<xi:include href="main.xml"/>"#,
+                -1,
+                "<include>",
+                "detected a local recursion with no xpointer in DIR/main.xml\n",
+            ),
+            (
+                old,
+                r#"<xi:include href="nope.xml"><xi:fallback><f/></xi:fallback></xi:include>"#,
+                1,
+                "<f>",
+                "",
+            ),
+            (
+                old,
+                r#"<xi:include href="nope.xml"><xi:fallback/><xi:fallback/></xi:include>"#,
+                -1,
+                "<include>",
+                "include has multiple fallback children\n",
+            ),
+            (
+                old,
+                r#"<a/><xi:include xpointer="xpointer(/r/a)"/>"#,
+                1,
+                "<a><a>",
+                "",
+            ),
+        ];
+        for &(ns, body, ret, out, msg) in cases {
+            let (got_ret, got_out, got_msg) = unsafe { run_case(&dir, ns, body) };
+            assert_eq!(got_ret, ret, "{body}");
+            assert_eq!(got_out, out, "{body}");
+            if !msg.is_empty() {
+                assert_eq!(got_msg, msg, "{body}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
