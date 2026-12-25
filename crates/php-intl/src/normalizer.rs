@@ -3,7 +3,7 @@
 //! `Normalizer` / `normalizer_*` (php-src `ext/intl/normalizer`).
 
 use crate::error::{Error, Result, UErrorCode};
-use crate::sys::unorm::{Form, Normalizer};
+use crate::norm::{self, Form};
 use crate::ustr;
 
 /// `Normalizer::FORM_*` values.
@@ -37,10 +37,7 @@ pub fn normalize(s: &[u8], f: i64) -> Result<String> {
         to_form(f).ok_or_else(|| Error::arg_value(2, "must be a valid normalization form"))?;
     let u =
         ustr::to_u16(s).map_err(|c| Error::global(c, "Error converting input string to UTF-16"))?;
-    let n = Normalizer::get(form).map_err(|c| Error::global(c, "Error normalizing string"))?;
-    let out = n
-        .normalize(&u)
-        .map_err(|c| Error::global(c, "Error normalizing string"))?;
+    let out = norm::normalize(form, &u);
     ustr::from_u16(&out).map_err(|c| Error::global(c, "error converting normalized text UTF-8"))
 }
 
@@ -49,18 +46,7 @@ pub fn is_normalized(s: &[u8], f: i64) -> Result<bool> {
     let form =
         to_form(f).ok_or_else(|| Error::arg_value(2, "must be a valid normalization form"))?;
     let u = ustr::to_u16(s).map_err(|c| Error::global(c, "Error converting string to UTF-16."))?;
-    let n = Normalizer::get(form).map_err(|c| {
-        Error::global(
-            c,
-            "Error testing if string is the given normalization form.",
-        )
-    })?;
-    n.is_normalized(&u).map_err(|c| {
-        Error::global(
-            c,
-            "Error testing if string is the given normalization form.",
-        )
-    })
+    Ok(norm::is_normalized(form, &u))
 }
 
 /// `Normalizer::getRawDecomposition($string, $form)` (`Ok(None)` →
@@ -82,10 +68,8 @@ pub fn raw_decomposition(s: &[u8], f: i64) -> Result<Option<String>> {
     let Some(form) = to_form(f) else {
         return Ok(Some(String::new()));
     };
-    let Ok(norm) = Normalizer::get(form) else {
-        return Ok(Some(String::new()));
-    };
-    Ok(norm.raw_decomposition(cp).map(|d| ustr::from_u16_lossy(&d)))
+    let cp = u32::try_from(cp).unwrap_or_default();
+    Ok(norm::raw_decomposition(form, cp).map(|d| ustr::from_u16_lossy(&d)))
 }
 
 #[cfg(test)]

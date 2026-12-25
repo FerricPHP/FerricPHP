@@ -27,6 +27,7 @@ pub mod listformatter;
 pub mod locale;
 pub mod msgformat;
 pub mod msgpattern;
+pub mod norm;
 pub mod normalizer;
 pub mod numberformatter;
 pub mod numfmt;
