@@ -1,0 +1,459 @@
+array(3) {
+  [0]=>
+  string(4) "dflt"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  array(2) {
+    [0]=>
+    int(2)
+    [1]=>
+    int(3)
+  }
+  [2]=>
+  string(3) "Inv"
+}
+array(3) {
+  [0]=>
+  string(5) "named"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Sub"
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+  [2]=>
+  string(3) "Sub"
+}
+Inv gone 1
+array(3) {
+  [0]=>
+  string(3) "tmp"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+string(8) "UsesT:5s"
+string(8) "UsesT:78"
+TypeError: UsesT::__invoke(): Argument #1 ($x) must be of type int, string given, called in Standard input code on line 27
+ArgumentCountError: Too few arguments to function UsesT::__invoke(), 0 passed in Standard input code on line 28 and at least 1 expected
+array(2) {
+  [0]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(1)
+  }
+  [1]=>
+  int(3)
+}
+RuntimeException: no t
+#0 Standard input code(31): Tracer->__invoke()
+#1 Standard input code(16): {closure:Standard input code:31}()
+#2 Standard input code(31): show(Object(Closure))
+string(169) "#0 Standard input code(31): Tracer->__invoke()
+#1 Standard input code(16): {closure:Standard input code:31}()
+#2 Standard input code(31): show(Object(Closure))
+#3 {main}"
+
+Deprecated: Method Dep::__invoke() is deprecated, use other in Standard input code on line 32
+string(3) "dep"
+int(10)
+array(3) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+}
+Error: Object of type ViaCall is not callable
+Error: Object of type Plain is not callable
+array(2) {
+  [0]=>
+  array(3) {
+    [0]=>
+    int(1)
+    [1]=>
+    array(0) {
+    }
+    [2]=>
+    string(3) "Inv"
+  }
+  [1]=>
+  array(3) {
+    [0]=>
+    int(2)
+    [1]=>
+    array(0) {
+    }
+    [2]=>
+    string(3) "Inv"
+  }
+}
+array(3) {
+  [0]=>
+  string(3) "fcc"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+array(3) {
+  [0]=>
+  string(3) "cuf"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+bool(true)
+array(3) {
+  [0]=>
+  string(3) "dim"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+array(3) {
+  [0]=>
+  string(4) "prop"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Sub"
+}
+int(7)
+int(3)
+Inv gone 7
+Inv gone 3
+end of round
+array(3) {
+  [0]=>
+  string(4) "dflt"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  array(2) {
+    [0]=>
+    int(2)
+    [1]=>
+    int(3)
+  }
+  [2]=>
+  string(3) "Inv"
+}
+array(3) {
+  [0]=>
+  string(5) "named"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Sub"
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+  [2]=>
+  string(3) "Sub"
+}
+Inv gone 1
+array(3) {
+  [0]=>
+  string(3) "tmp"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+string(8) "UsesT:5s"
+string(8) "UsesT:78"
+TypeError: UsesT::__invoke(): Argument #1 ($x) must be of type int, string given, called in Standard input code on line 27
+ArgumentCountError: Too few arguments to function UsesT::__invoke(), 0 passed in Standard input code on line 28 and at least 1 expected
+array(2) {
+  [0]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(1)
+  }
+  [1]=>
+  int(3)
+}
+RuntimeException: no t
+#0 Standard input code(31): Tracer->__invoke()
+#1 Standard input code(16): {closure:Standard input code:31}()
+#2 Standard input code(31): show(Object(Closure))
+string(169) "#0 Standard input code(31): Tracer->__invoke()
+#1 Standard input code(16): {closure:Standard input code:31}()
+#2 Standard input code(31): show(Object(Closure))
+#3 {main}"
+
+Deprecated: Method Dep::__invoke() is deprecated, use other in Standard input code on line 32
+string(3) "dep"
+int(10)
+array(3) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+}
+Error: Object of type ViaCall is not callable
+Error: Object of type Plain is not callable
+array(2) {
+  [0]=>
+  array(3) {
+    [0]=>
+    int(1)
+    [1]=>
+    array(0) {
+    }
+    [2]=>
+    string(3) "Inv"
+  }
+  [1]=>
+  array(3) {
+    [0]=>
+    int(2)
+    [1]=>
+    array(0) {
+    }
+    [2]=>
+    string(3) "Inv"
+  }
+}
+array(3) {
+  [0]=>
+  string(3) "fcc"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+array(3) {
+  [0]=>
+  string(3) "cuf"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+bool(true)
+array(3) {
+  [0]=>
+  string(3) "dim"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+array(3) {
+  [0]=>
+  string(4) "prop"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Sub"
+}
+int(7)
+int(3)
+Inv gone 7
+Inv gone 3
+end of round
+array(3) {
+  [0]=>
+  string(4) "dflt"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  array(2) {
+    [0]=>
+    int(2)
+    [1]=>
+    int(3)
+  }
+  [2]=>
+  string(3) "Inv"
+}
+array(3) {
+  [0]=>
+  string(5) "named"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Sub"
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+  [2]=>
+  string(3) "Sub"
+}
+Inv gone 1
+array(3) {
+  [0]=>
+  string(3) "tmp"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+string(8) "UsesT:5s"
+string(8) "UsesT:78"
+TypeError: UsesT::__invoke(): Argument #1 ($x) must be of type int, string given, called in Standard input code on line 27
+ArgumentCountError: Too few arguments to function UsesT::__invoke(), 0 passed in Standard input code on line 28 and at least 1 expected
+array(2) {
+  [0]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(1)
+  }
+  [1]=>
+  int(3)
+}
+RuntimeException: no t
+#0 Standard input code(31): Tracer->__invoke()
+#1 Standard input code(16): {closure:Standard input code:31}()
+#2 Standard input code(31): show(Object(Closure))
+string(169) "#0 Standard input code(31): Tracer->__invoke()
+#1 Standard input code(16): {closure:Standard input code:31}()
+#2 Standard input code(31): show(Object(Closure))
+#3 {main}"
+
+Deprecated: Method Dep::__invoke() is deprecated, use other in Standard input code on line 32
+string(3) "dep"
+int(10)
+array(3) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+}
+Error: Object of type ViaCall is not callable
+Error: Object of type Plain is not callable
+array(2) {
+  [0]=>
+  array(3) {
+    [0]=>
+    int(1)
+    [1]=>
+    array(0) {
+    }
+    [2]=>
+    string(3) "Inv"
+  }
+  [1]=>
+  array(3) {
+    [0]=>
+    int(2)
+    [1]=>
+    array(0) {
+    }
+    [2]=>
+    string(3) "Inv"
+  }
+}
+array(3) {
+  [0]=>
+  string(3) "fcc"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+array(3) {
+  [0]=>
+  string(3) "cuf"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+bool(true)
+array(3) {
+  [0]=>
+  string(3) "dim"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Inv"
+}
+array(3) {
+  [0]=>
+  string(4) "prop"
+  [1]=>
+  array(0) {
+  }
+  [2]=>
+  string(3) "Sub"
+}
+int(7)
+int(3)
+Inv gone 7
+Inv gone 3
+end of round

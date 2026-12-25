@@ -118,6 +118,10 @@ pub mod call_info {
     pub const OBSERVED: u32 = 1 << 28;
     /// `ZEND_CALL_JIT_RESERVED`
     pub const JIT_RESERVED: u32 = 1 << 29;
+    /// On the frame of an internal constructor `new` calls: an object whose
+    /// constructor fails is never destructed
+    /// (`zend_object_store_ctor_failed`). (There is no JIT frame here.)
+    pub const NEW_CTOR: u32 = JIT_RESERVED;
     /// `ZEND_CALL_NEEDS_REATTACH`
     pub const NEEDS_REATTACH: u32 = 1 << 30;
     /// `ZEND_CALL_SEND_ARG_BY_REF`
@@ -273,6 +277,11 @@ pub struct VmStack {
 }
 
 impl VmStack {
+    /// Byte offset of `EG(vm_stack_top)`, for generated code.
+    pub(crate) const TOP_OFFSET: usize = std::mem::offset_of!(VmStack, top);
+    /// Byte offset of `EG(vm_stack_end)`, for generated code.
+    pub(crate) const END_OFFSET: usize = std::mem::offset_of!(VmStack, end);
+
     /// `zend_vm_stack_init`: one page of [`PAGE_SIZE`].
     #[must_use]
     pub fn new() -> VmStack {

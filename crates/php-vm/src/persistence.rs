@@ -288,6 +288,7 @@ impl ImageBuilder {
             scope_lc: oa.scope_lc.clone(),
             arg_info: self.params(&oa.arg_info),
             has_type_hints: oa.has_type_hints,
+            templated: std::cell::Cell::new(false),
             return_type: oa.return_type.clone(),
             scope_ptr: Cell::new(0),
             closure_data: std::ptr::null(),
@@ -299,6 +300,7 @@ impl ImageBuilder {
             fn_flags: oa.fn_flags,
             strict_types: oa.strict_types,
             returns_ref: oa.returns_ref,
+            code_scope: Cell::new(crate::zend_execute::CODE_SCOPE_OPEN),
         })
     }
 

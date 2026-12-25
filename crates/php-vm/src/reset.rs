@@ -39,11 +39,15 @@ pub fn release_dropped_vm_objects() {
 /// A user class at the end of its request: what its static variables,
 /// static properties, constants, defaults and enum cases hold is dropped.
 fn clear_user_class(c: &crate::class::Class) {
-    for m in c.methods.values() {
-        // Unrun methods' static variables are empty (`clear_function`).
-        if let Func::User(u) = &m.func {
-            if u.code.was_used() {
-                u.statics.borrow_mut().clear();
+    // Few classes have a method that declares static variables; a request
+    // of an application ends with thousands of methods that do not.
+    if c.has_method_statics() {
+        for m in c.methods.values() {
+            // Unrun methods' static variables are empty (`clear_function`).
+            if let Func::User(u) = &m.func {
+                if u.code.was_used() {
+                    u.statics.borrow_mut().clear();
+                }
             }
         }
     }
@@ -433,7 +437,12 @@ impl Vm {
             self.const_names.remove(&name);
         }
         self.const_deprecation_guard.clear();
-        self.ct_constants = None;
+        // The constants the compiler substitutes are listed again by the
+        // next request (no count of them is this one's); the table stays
+        // to be compared with (`Vm::ct_constants`).
+        if let Some((key, _)) = &mut self.ct_constants {
+            *key = (usize::MAX, usize::MAX);
+        }
         *self.const_deprecation_filter.borrow_mut() = (0, Vec::new());
 
         // 4. Superglobals: fresh symbol table.
@@ -492,6 +501,7 @@ impl Vm {
         // 12. Execution state.
         self.frames.clear();
         crate::include::forget_seen_units();
+        crate::zend_execute::drop_spare_symbol_table();
         self.included.clear();
         self.included_set.clear();
         self.attribute_call_sites.clear();
@@ -617,6 +627,56 @@ echo g(), "\n";
         sink.0.borrow_mut().clear();
         vm.run_script(b"<?php class foo {} echo get_class(new foo);", "req2.php");
         assert_eq!(sink.0.borrow().as_slice(), b"foo");
+    }
+
+    /// The constants the compiler substitutes are listed again by each
+    /// request, and the table stays the one it was while nothing in it
+    /// changed: its fingerprint (a sort and a hash of some 2 700 names,
+    /// asked for by every request that stores or loads a cached script)
+    /// is then the one already taken. A table that did change is not the
+    /// kept one: code compiled after it has the new value.
+    #[test]
+    fn request_reset_keeps_an_unchanged_table_of_substituted_constants() {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        let first = vm.ct_constants();
+        let fingerprint = vm.compile_fingerprint();
+        assert!(fingerprint.is_some());
+        // A user constant is not in the table and leaves with its request.
+        vm.run_script(b"<?php define('MINE', 1); const OTHER = 'x';", "req1.php");
+        vm.request_reset();
+        let second = vm.ct_constants();
+        assert!(
+            first.shares_table(&second),
+            "an equal table was listed anew"
+        );
+        assert_eq!(vm.compile_fingerprint(), fingerprint);
+
+        // One more internal constant: another table and fingerprint.
+        vm.request_reset();
+        vm.constants
+            .insert(ZStr::from("BUZZS_CT_TEST"), php_runtime::Value::from(7_i64));
+        let third = vm.ct_constants();
+        assert!(!first.shares_table(&third), "a stale table was kept");
+        let with_one_more = vm.compile_fingerprint();
+        assert_ne!(with_one_more, fingerprint);
+        sink.0.borrow_mut().clear();
+        vm.run_script(b"<?php echo BUZZS_CT_TEST;", "req3.php");
+        assert_eq!(sink.0.borrow().as_slice(), b"7");
+
+        // The same names, one with another value.
+        vm.request_reset();
+        vm.constants
+            .insert(ZStr::from("BUZZS_CT_TEST"), php_runtime::Value::from(8_i64));
+        assert_ne!(vm.compile_fingerprint(), with_one_more);
+        sink.0.borrow_mut().clear();
+        vm.run_script(b"<?php echo BUZZS_CT_TEST;", "req4.php");
+        assert_eq!(sink.0.borrow().as_slice(), b"8");
+
+        // Back to the first request's constants: its fingerprint again.
+        vm.request_reset();
+        vm.constants.remove(&ZStr::from("BUZZS_CT_TEST"));
+        assert_eq!(vm.compile_fingerprint(), fingerprint);
     }
 
     /// `f(...)` of the next request's `func` is not the closure the cache
@@ -827,6 +887,143 @@ echo g(), "\n";
         let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(out, "2\nClass \"A\" not found\n");
+    }
+
+    /// The static variables of a method start over with each request, and
+    /// what they hold goes with the request that set it: in a class the
+    /// script cache keeps, for an inherited method and one of a trait. A
+    /// class none of whose methods declares one is not walked
+    /// ([`Class::has_method_statics`](crate::class::Class)); the closure
+    /// cached for one of its methods still goes with the request.
+    #[test]
+    fn request_reset_clears_the_static_variables_of_methods() {
+        let dir = std::env::temp_dir().join(format!("phprust-mstat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("c.php"),
+            "<?php
+            class P {
+                function n() { static $n = 0, $o; $o ??= new stdClass; return ++$n; }
+                static function s() { static $a = []; $a[] = new stdClass; return count($a); }
+            }
+            class K extends P { function plain() { return 1; } }
+            trait T { function t() { static $t = 0, $o; $o ??= new stdClass; return ++$t; } }
+            class U { use T; }
+            class Q { function f() { return 7; } function g() { return $this->f(...); } }",
+        )
+        .unwrap();
+        let req = format!(
+            "<?php require '{}/c.php';
+            $p = new P; $k = new K; $u = new U; $q = new Q;
+            $p->n(); $k->n(); $u->t(); P::s(); K::s();
+            echo $p->n(), $k->n(), $u->t(), P::s(), K::s(), ' ', $k->plain(), ($q->g())(), \"\\n\";",
+            dir.display()
+        );
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        for name in ["req1.php", "req2.php", "req3.php"] {
+            vm.run_script(req.as_bytes(), name);
+            // Its own method, an inherited one, one of a trait; none.
+            let walked = ["p", "k", "u", "q"].map(|c| {
+                let class = vm.classes.get(&ZStr::from(c)).expect("declared");
+                class.has_method_statics()
+            });
+            assert_eq!(walked, [true, true, true, false]);
+            // (Debug builds: the reset asserts that no object is left.)
+            vm.request_reset();
+        }
+        let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out, "34234 17\n".repeat(3));
+    }
+
+    /// A file's functions declared when their `if` runs are bound under the
+    /// compiler's own lower-case name, the same string in every request:
+    /// each request of the compiled file still starts without them, finds
+    /// them in any case once declared, and runs the namespace's function
+    /// or the global one at each call site anew.
+    #[test]
+    fn request_reset_forgets_the_functions_a_file_declares_on_the_way() {
+        let dir = std::env::temp_dir().join(format!("phprust-cfn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("h.php"),
+            "<?php
+            namespace App;
+            echo function_exists('App\\Helper') ? 'stale ' : '';
+            echo function_exists('app\\lower') ? 'stale ' : '';
+            if (!function_exists('App\\Helper')) {
+                function Helper($s) { return strlen($s) . count([$s]); }
+            }
+            if (!function_exists('app\\lower')) {
+                function lower() { static $n = 0; return ++$n; }
+            }
+            echo Helper('abc'), ' ', helper('de'), ' ', lower(), LOWER(), ' ',
+                \\function_exists('app\\helper') ? 'y' : 'n',
+                function_exists('app\\lower') ? 'y' : 'n',
+                function_exists('App\\strlen') ? 'y' : 'n', \"\\n\";",
+        )
+        .unwrap();
+        let req = format!("<?php require '{}/h.php';", dir.display());
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        let builtins = vm.functions.len();
+        for name in ["req1.php", "req2.php", "req3.php"] {
+            vm.run_script(req.as_bytes(), name);
+            for lc in ["app\\helper", "app\\lower"] {
+                assert!(
+                    matches!(
+                        vm.functions.get(&ZStr::from(lc)),
+                        Some(crate::func::Func::User(_))
+                    ),
+                    "{lc} in {name}"
+                );
+            }
+            assert_eq!(vm.functions.len(), builtins + 2);
+            vm.request_reset();
+            assert_eq!(vm.functions.len(), builtins);
+        }
+        let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        // (`/usr/bin/php8.5` prints this line for the file.)
+        assert_eq!(out, "31 21 12 yyn\n".repeat(3));
+    }
+
+    /// The defaults of a class are told to be the same in every request
+    /// (`Class::defaults_last`) when they are literals and nothing is
+    /// computed with them: static properties with literal defaults, or
+    /// without one, do not change that (its own, a parent's, a trait's);
+    /// a static property, a constant or a default with an expression does.
+    #[test]
+    fn literal_static_properties_leave_a_class_its_lasting_defaults() {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        vm.run_script(
+            b"<?php
+            const N = 2;
+            trait Macros { protected static $macros = []; }
+            class Lit { use Macros; public $p = [1]; public int $n = 3; static $s = 1; static ?int $t; }
+            class Sub extends Lit { public $q = 'q'; }
+            class StatExpr { public $p = 1; static $s = N + 1; }
+            class SubExpr extends StatExpr { public $q = 'q'; }
+            class ConstExpr_ { const C = N * 2; public $p = 1; static $s = 1; }
+            class PropExpr { public $p = N; static $s = 1; }
+            foreach (['Lit', 'Sub', 'StatExpr', 'SubExpr', 'ConstExpr_', 'PropExpr'] as $c) { new $c; }
+            echo Lit::$s, StatExpr::$s, SubExpr::$s, ConstExpr_::C, (new PropExpr)->p;",
+            "defaults.php",
+        );
+        let last = |vm: &Vm, name: &str| {
+            let cls = vm.find_class(name.as_bytes()).expect("the class");
+            cls.defaults_last.get()
+        };
+        assert!(last(&vm, "lit"));
+        assert!(last(&vm, "sub"));
+        assert!(!last(&vm, "statexpr"));
+        assert!(!last(&vm, "subexpr"));
+        assert!(!last(&vm, "constexpr_"));
+        assert!(!last(&vm, "propexpr"));
+        // (`/usr/bin/php8.5` prints this for the script.)
+        assert_eq!(String::from_utf8_lossy(&sink.0.borrow()), "13342");
     }
 
     /// A reset after a request that declared no function skips its pass

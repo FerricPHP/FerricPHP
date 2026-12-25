@@ -220,8 +220,10 @@ pub struct StaticVarDecl {
 pub struct Code {
     /// The compiled metadata.
     data: Rc<OpArray>,
-    /// Whether this code ran (or its function's static variables were set)
-    /// since its caches were last cleared.
+    /// Whether the function of this code was given something to hold
+    /// between calls (a static variable bound, a closure cached) since
+    /// that was last dropped: the functions without the mark are not
+    /// looked at, nor written, when a request ends or a unit is cleared.
     used: Cell<bool>,
     /// The function's op array on C's ops (`zend_execute::OpArray`).
     pub(crate) zend: std::cell::OnceCell<Box<crate::zend_execute::OpArray>>,
@@ -301,7 +303,7 @@ impl Code {
         self.zend.get().map(|b| &**b)
     }
 
-    /// Marks the code as run.
+    /// Marks the code's function as holding something between calls.
     #[inline(always)]
     #[allow(clippy::inline_always)]
     pub(crate) fn mark_used(&self) {
@@ -310,7 +312,7 @@ impl Code {
         }
     }
 
-    /// Whether the code ran since its caches were last cleared.
+    /// Whether the code's function may hold something between calls.
     #[inline]
     pub(crate) fn was_used(&self) -> bool {
         self.used.get()

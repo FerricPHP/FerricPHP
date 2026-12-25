@@ -616,7 +616,7 @@ fn clone_error(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 pub(crate) fn register(vm: &mut Vm) {
     ClassBuilder::new("ReflectionAttribute")
         .implements(vm, &["Reflector"])
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .hooks(super::constant::hooks())
         .constant("IS_INSTANCEOF", Value::Int(2))
         .prop("name", super::RO, Some("string"), None)

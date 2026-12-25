@@ -64,6 +64,11 @@ pub mod cflags {
     /// needs to probe an ancestor scope's map for hidden parent-private
     /// properties.
     pub const HAS_ANCESTOR_PRIVATE: u32 = 1 << 16;
+    /// Instances carry boxed internal state (`object::set_internal`): an
+    /// internal class that says so, and every class extending it (as
+    /// `create_object` is inherited). Their blocks have room for the
+    /// state's cell (`oflags::TAIL_ROOM`).
+    pub const NATIVE_STATE: u32 = 1 << 17;
 }
 
 /// An attribute applied to a declaration (for Reflection).
@@ -482,6 +487,32 @@ pub struct Magic {
     /// The methods extensions call by name over and over (SPL's
     /// iterators), worked out on first use ([`Class::named_method`]).
     pub named: NamedMethodCache,
+    /// Which of the traversal interfaces the class is an instance of,
+    /// worked out on first use ([`Class::traversal`]).
+    pub traversal: TraversalCache,
+}
+
+/// [`Magic::traversal`]: bits of [`traversal`], 0 until asked. A copy
+/// starts empty, like [`ArrayAccessCache`].
+#[derive(Debug, Default)]
+pub struct TraversalCache(Cell<u8>);
+
+impl Clone for TraversalCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// The bits of [`Class::traversal`].
+pub mod traversal {
+    /// The class was asked (set with the answer).
+    pub const KNOWN: u8 = 1;
+    /// An instance of `Traversable` (`ce->get_iterator` is set).
+    pub const TRAVERSABLE: u8 = 1 << 1;
+    /// An instance of `Iterator`.
+    pub const ITERATOR: u8 = 1 << 2;
+    /// An instance of `IteratorAggregate`.
+    pub const AGGREGATE: u8 = 1 << 3;
 }
 
 /// [`Magic::array_access`]: filled on first use. A copy starts empty (a
@@ -613,6 +644,9 @@ pub struct Class {
     /// `ReflectionClass::isAbstract()` scanned every method of the class
     /// (its parents' included) on each call.
     pub implicit_abstract: std::cell::OnceCell<bool>,
+    /// Whether a method of the class declares `static` variables, worked
+    /// out on first use ([`Self::has_method_statics`]).
+    pub method_statics: std::cell::OnceCell<bool>,
     /// Magic methods.
     pub magic: Magic,
     /// Default slot values, resolved on first instantiation.
@@ -667,7 +701,10 @@ impl Class {
             } else {
                 v.as_ptr()
             };
-            let all_plain = v.iter().all(|x| !x.is_refcounted());
+            // (Never of a class with `NATIVE_STATE`: see
+            // `object::new_object_from_defaults_fast`.)
+            let all_plain =
+                self.flags & cflags::NATIVE_STATE == 0 && v.iter().all(|x| !x.is_refcounted());
             self.defaults_raw.set((ptr, v.len(), all_plain));
         } else {
             self.defaults_raw.set((std::ptr::null(), 0, false));
@@ -773,6 +810,42 @@ impl Class {
             .as_ref()
     }
 
+    /// Which of `Traversable`, `Iterator` and `IteratorAggregate` the
+    /// class is an instance of ([`traversal`] bits), asked of its names
+    /// once: `foreach` asks at every loop over an object
+    /// (`zend_class_entry.get_iterator` and `iterator_funcs_ptr` answer
+    /// it in C).
+    #[inline]
+    pub fn traversal(self: &Rc<Class>) -> u8 {
+        let known = self.magic.traversal.0.get();
+        if known != 0 {
+            return known;
+        }
+        self.traversal_asked()
+    }
+
+    #[cold]
+    fn traversal_asked(self: &Rc<Class>) -> u8 {
+        let mut bits = traversal::KNOWN;
+        for (lc, bit) in [
+            (&b"traversable"[..], traversal::TRAVERSABLE),
+            (b"iterator", traversal::ITERATOR),
+            (b"iteratoraggregate", traversal::AGGREGATE),
+        ] {
+            if self.instance_of_name(lc) {
+                bits |= bit;
+            }
+        }
+        self.magic.traversal.0.set(bits);
+        bits
+    }
+
+    /// Whether the class is an instance of `Traversable`.
+    #[inline]
+    pub fn is_traversable(self: &Rc<Class>) -> bool {
+        self.traversal() & traversal::TRAVERSABLE != 0
+    }
+
     pub fn instance_of_name(self: &Rc<Class>, lc: &[u8]) -> bool {
         if self.lc_name.as_bytes() == lc {
             return true;
@@ -814,26 +887,27 @@ impl Class {
 
     /// Finds a method by (any case) name.
     pub fn find_method(&self, name: &[u8]) -> Option<&Rc<Method>> {
-        // The table is keyed by lower-case names: a name without capitals
-        // is one lookup. One with capitals (`getName`, most method names
-        // as written) was looked up as it is, missed, and was lower-cased
-        // into a new allocation for a second lookup: it is lower-cased on
-        // the stack and looked up once (the name as written only after a
-        // miss).
-        if !name.iter().any(u8::is_ascii_uppercase) {
-            return self.methods.get(name);
-        }
-        let mut buf = [0u8; 64];
-        let found = match buf.get_mut(..name.len()) {
-            Some(dst) => {
-                for (d, s) in dst.iter_mut().zip(name) {
-                    *d = s.to_ascii_lowercase();
-                }
-                self.methods.get(&*dst)
+        // The table is keyed by lower-case names: one lookup, of the name
+        // lower-cased on the stack (the name as written only after a miss).
+        crate::classlink::with_lc(name, |lc| self.methods.get(lc)).or_else(|| {
+            if name.iter().any(u8::is_ascii_uppercase) {
+                self.methods.get(name)
+            } else {
+                None
             }
-            None => self.methods.get(name.to_ascii_lowercase().as_slice()),
-        };
-        found.or_else(|| self.methods.get(name))
+        })
+    }
+
+    /// Whether a method of the class (an inherited one included) declares
+    /// `static` variables: the only methods that hold values between
+    /// calls which the end of a request has to drop. (The closure cached
+    /// for a method without any goes with `closure::drop_cached_closures`.)
+    pub(crate) fn has_method_statics(&self) -> bool {
+        *self.method_statics.get_or_init(|| {
+            self.methods
+                .values()
+                .any(|m| matches!(&m.func, Func::User(u) if u.code.num_statics != 0))
+        })
     }
 
     /// Finds a constant.

@@ -242,6 +242,19 @@ pub fn deprecation_message(class: &str, method: &str) -> Option<String> {
 /// The deprecation message of an SPL function (`spl_object_hash()`...).
 #[must_use]
 pub fn function_deprecation_message(name: &str) -> Option<String> {
+    // The few deprecated ones, listed once: every call of an SPL function
+    // asks, and the answer is nearly always no.
+    static DEPRECATED: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    let deprecated = DEPRECATED.get_or_init(|| {
+        FUNCTIONS
+            .iter()
+            .filter(|f| f.deprecated.is_some())
+            .map(|f| f.name)
+            .collect()
+    });
+    if !deprecated.iter().any(|d| d.eq_ignore_ascii_case(name)) {
+        return None;
+    }
     let f = FUNCTIONS
         .iter()
         .find(|f| f.name.eq_ignore_ascii_case(name))?;

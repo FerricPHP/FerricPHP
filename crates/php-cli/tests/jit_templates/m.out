@@ -1,0 +1,147 @@
+int(20)
+int(10)
+bool(true)
+int(30)
+int(15)
+int(32)
+Exception: Cannot rewind a generator that was already run
+Exception: Cannot get return value of a generator that hasn't returned
+NULL
+bool(false)
+string(7) "stopped"
+NULL
+NULL
+NULL
+#0 [internal function]: tracer()
+#1 Standard input code(25): Generator->next()
+#2 {main}
+#0 [internal function]: tracer()
+#1 Standard input code(25): Generator->next()
+int(2)
+caught L
+int(99)
+RuntimeException: from gen
+bool(false)
+LogicException: late
+inner got S
+outer got inner-ret
+string(2) "i1"
+string(2) "o1"
+bool(true)
+bool(false)
+NULL
+Error: Cannot resume an already running generator
+int(2)
+int(0)
+finally 0
+D0 gone
+after unset
+finally 100
+D100 gone
+int(100)
+finally 200
+D200 gone
+NULL
+int(14)
+int(8)
+ArgumentCountError: Generator::send() expects exactly 1 argument, 0 given
+TypeError: Generator::throw(): Argument #1 ($exception) must be of type Throwable, string given
+int(20)
+int(10)
+bool(true)
+int(30)
+int(15)
+int(32)
+Exception: Cannot rewind a generator that was already run
+Exception: Cannot get return value of a generator that hasn't returned
+NULL
+bool(false)
+string(7) "stopped"
+NULL
+NULL
+NULL
+#0 [internal function]: tracer()
+#1 Standard input code(25): Generator->next()
+#2 {main}
+#0 [internal function]: tracer()
+#1 Standard input code(25): Generator->next()
+int(2)
+caught L
+int(99)
+RuntimeException: from gen
+bool(false)
+LogicException: late
+inner got S
+outer got inner-ret
+string(2) "i1"
+string(2) "o1"
+bool(true)
+bool(false)
+NULL
+Error: Cannot resume an already running generator
+int(2)
+int(1)
+finally 1
+D1 gone
+after unset
+finally 101
+D101 gone
+int(101)
+finally 201
+D201 gone
+NULL
+int(14)
+int(8)
+ArgumentCountError: Generator::send() expects exactly 1 argument, 0 given
+TypeError: Generator::throw(): Argument #1 ($exception) must be of type Throwable, string given
+int(20)
+int(10)
+bool(true)
+int(30)
+int(15)
+int(32)
+Exception: Cannot rewind a generator that was already run
+Exception: Cannot get return value of a generator that hasn't returned
+NULL
+bool(false)
+string(7) "stopped"
+NULL
+NULL
+NULL
+#0 [internal function]: tracer()
+#1 Standard input code(25): Generator->next()
+#2 {main}
+#0 [internal function]: tracer()
+#1 Standard input code(25): Generator->next()
+int(2)
+caught L
+int(99)
+RuntimeException: from gen
+bool(false)
+LogicException: late
+inner got S
+outer got inner-ret
+string(2) "i1"
+string(2) "o1"
+bool(true)
+bool(false)
+NULL
+Error: Cannot resume an already running generator
+int(2)
+int(2)
+finally 2
+D2 gone
+after unset
+finally 102
+D102 gone
+int(102)
+finally 202
+D202 gone
+NULL
+int(14)
+int(8)
+ArgumentCountError: Generator::send() expects exactly 1 argument, 0 given
+TypeError: Generator::throw(): Argument #1 ($exception) must be of type Throwable, string given
+string(3) "sus"
+string(1) "v"
+done

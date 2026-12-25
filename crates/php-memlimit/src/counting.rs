@@ -1888,8 +1888,8 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     /// [`bind_to_current_thread`](Self::bind_to_current_thread) keeps it, so
     /// its teardown frees stay on the owner path).
     ///
-    /// A thread that `request_start` bound (`php -S` request threads,
-    /// `mod_php`) first [collects](Self::collect_heap) the heap: `zend_mm`
+    /// A thread that `request_start` bound (a SAPI whose requests move
+    /// between threads) first [collects](Self::collect_heap) the heap: `zend_mm`
     /// resets its whole heap at the end of every request
     /// (`zend_mm_shutdown`), which Rust's object lifetimes do not allow,
     /// so a long-running SAPI gives back at least the runs and chunks its

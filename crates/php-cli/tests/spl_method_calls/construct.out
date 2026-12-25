@@ -1,0 +1,116 @@
+== 1 the array is copied
+ArrayObject: {"a":"changed","b":[1,2],"5":"five","6":"added"} {"a":1,"b":"through the object","5":"five","new":true} 4
+ArrayIterator: {"a":"changed","b":[1,2],"5":"five","6":"added"} {"a":1,"b":"through the object","5":"five","new":true} 4
+RecursiveArrayIterator: {"a":"changed","b":[1,2],"5":"five","6":"added"} {"a":1,"b":"through the object","5":"five","new":true} 4
+{"1":20,"2":30,"3":40} [10,20,30,"x"]
+{"0":1,"2":3,"3":4,"4":"next"} {"0":1,"2":3,"3":4}
+{"0":1,"k":2} []
+{"made":1,"0":2,"1":3}
+[1,2,3,4] [1,2,3]
+{"c":1,"d":2} {"c":1}
+== 2 references and objects inside
+1 1 q {"ref":2,"obj":{"p":"q"},"plain":2}
+2
+[1,2,3] [1,2,"own"]
+[1,"in"] [1,"after"]
+{"ref":3,"obj":{"p":"q"},"plain":"set in loop"} 1
+== 3 the position and the internal pointer
+1 2 0
+3 1 true
+== 4 constructed again
+{"x":"X","y":"Y"} flags 2 "X" true "Y"
+[7] flags 2
+0=1 q=Q r=R | {"p":"P","q":"Q","r":"R"}
+before <first gone><second gone> after ["kept"]
+"c" "C" "d" falsenullnull 9 false "b"
+__construct: 0=1 1=2 z=Z 0=1 1=2 y=Y z=Z x=X y=Y
+exchangeArray: 0=1 1=2 z=Z 0=1 1=2 2=3 x=X y=Y
+{"s":1}
+== 5 other arguments
+1 ArrayIterator
+0 RecursiveArrayIterator RecursiveArrayIterator
+[1,2]
+[1,2] 2
+[] 0
+TypeError: ArrayObject::__construct(): Argument #1 ($array) must be of type array, int given
+TypeError: ArrayObject::__construct(): Argument #1 ($array) must be of type array, string given
+TypeError: ArrayObject::__construct(): Argument #1 ($array) must be of type array, null given
+TypeError: ArrayIterator::__construct(): Argument #1 ($array) must be of type array, float given
+TypeError: ArrayObject::__construct(): Argument #2 ($flags) must be of type int, string given
+ArgumentCountError: ArrayObject::__construct() expects at most 3 arguments, 4 given
+ArgumentCountError: ArrayIterator::__construct() expects at most 2 arguments, 3 given
+no error
+no error
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in construct.php on line 152
+{"prop":"v","more":1} {"prop":"v","more":1}
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in construct.php on line 156
+{"in":1,"out":2} 2 2
+
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in construct.php on line 159
+[1,2]
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in construct.php on line 162
+InvalidArgumentException: Enums are not compatible with ArrayObject
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in construct.php on line 163
+InvalidArgumentException: Overloaded object of type SplFixedArray is not compatible with ArrayObject
+== 6 subclasses
+(set "u") {"s":1,"t":2} {"s":1,"0":3} ["ctor"] {"s":1}
+102 {"s":1,"u":4}
+no error
+no error
+{"s":1,"0":"late"} {"s":1} {"s":1}
+{"s":1,"0":"appended"}
+{"s":1,"t":2} {"s":1,"t":2,"only in clone":1}
+O:11:"ArrayObject":4:{i:0;i:0;i:1;a:1:{s:1:"s";i:1;}i:2;a:0:{}i:3;N;} {"s":1}
+object(ArrayObject)#21 (1) {
+  ["storage":"ArrayObject":private]=>
+  array(1) {
+    ["s"]=>
+    int(1)
+  }
+}
+== 7 what a loop asks of the class
+OnlyAgg | true | true | false | true | [agg=1] | ok | {"agg":1} | [agg=1] | {"agg":1} | {"OnlyAgg":1,"n":1}
+AggOfAgg | true | true | false | true | [agg=1] | ok | {"agg":1} | [agg=1] | {"agg":1} | {"AggOfAgg":1,"n":1}
+OnlyIt | true | true | true | false | [0=it0 1=it1] | ok | ["it0","it1"] | [0=it0 1=it1] | ["it0","it1"] | {"OnlyIt":1,"n":2}
+SubIt | true | true | true | false | [0=it0 1=it1] | ok | ["it0","it1"] | [0=it0 1=it1] | ["it0","it1"] | {"SubIt":1,"n":2}
+SubAgg | true | true | false | true | [agg=1] | ok | {"agg":1} | [agg=1] | {"agg":1} | {"SubAgg":1,"n":1}
+ViaInterface | true | true | false | true | [via=interface] | ok | {"via":"interface"} | [via=interface] | {"via":"interface"} | {"ViaInterface":1,"n":1}
+NeverValid | true | true | true | false | [] | ok | [] | [] | [] | {"NeverValid":1,"n":0}
+NotAtAll | false | false | false | false | [a=1 c=3] | TypeError | TypeError: Only arrays and Traversables can be unpacked, NotAtAll given | Error: Can use "yield from" only with arrays and Traversables | TypeError | TypeError
+AliasedIt | true | true | true | false | [0=it0 1=it1] | ok | ["it0","it1"] | [0=it0 1=it1] | ["it0","it1"] | {"AliasedIt":1,"n":2}
+generator | true | true | true | false | [g=1] | ok | {"g":1} | [g=1] | {"g":1} | {"generator":1,"n":1}
+ArrayObject | true | true | false | true | [ao=1] | ok | {"ao":1} | [ao=1] | {"ao":1} | {"ArrayObject":1,"n":1}
+ArrayIterator | true | true | true | false | [ai=1] | ok | {"ai":1} | [ai=1] | {"ai":1} | {"ArrayIterator":1,"n":1}
+SplFixedArray | true | true | false | true | [0=7] | ok | [7] | [0=7] | [7] | {"SplFixedArray":1,"n":1}
+SplObjectStorage | true | true | true | false | [] | ok | [] | [] | [] | {"SplObjectStorage":1,"n":0}
+stdClass | false | false | false | false | [p=1] | TypeError | TypeError: Only arrays and Traversables can be unpacked, stdClass given | Error: Can use "yield from" only with arrays and Traversables | TypeError | TypeError
+closure | false | false | false | false | [] | TypeError | TypeError: Only arrays and Traversables can be unpacked, Closure given | Error: Can use "yield from" only with arrays and Traversables | TypeError | TypeError
+DatePeriod | true | true | false | true | [0=DateTime 1=DateTime] | ok | [{"date":"2024-01-01 00:00:00.000000","timezone_type":3,"timezone":"UTC"},{"date":"2024-01-02 00:00:00.000000","timezone_type":3,"timezone":"UTC"}] | [0=DateTime 1=DateTime] | [{"date":"2024-01-01 00:00:00.000000","timezone_type":3,"timezone":"UTC"},{"date":"2024-01-02 00:00:00.000000","timezone_type":3,"timezone":"UTC"}] | {"DatePeriod":1,"n":2}
+anonymous | true | true | false | true | [] | ok | [] | [] | [] | {"anonymous":1,"n":0}
+WeakMap | true | true | false | true | [] | ok | [] | [] | [] | {"WeakMap":1,"n":0}
+OnlyAgg | true | true | false | true | [agg=1] | ok | {"agg":1} | [agg=1] | {"agg":1} | {"OnlyAgg":1,"n":1}
+AggOfAgg | true | true | false | true | [agg=1] | ok | {"agg":1} | [agg=1] | {"agg":1} | {"AggOfAgg":1,"n":1}
+OnlyIt | true | true | true | false | [0=it0 1=it1] | ok | ["it0","it1"] | [0=it0 1=it1] | ["it0","it1"] | {"OnlyIt":1,"n":2}
+SubIt | true | true | true | false | [0=it0 1=it1] | ok | ["it0","it1"] | [0=it0 1=it1] | ["it0","it1"] | {"SubIt":1,"n":2}
+SubAgg | true | true | false | true | [agg=1] | ok | {"agg":1} | [agg=1] | {"agg":1} | {"SubAgg":1,"n":1}
+ViaInterface | true | true | false | true | [via=interface] | ok | {"via":"interface"} | [via=interface] | {"via":"interface"} | {"ViaInterface":1,"n":1}
+NeverValid | true | true | true | false | [] | ok | [] | [] | [] | {"NeverValid":1,"n":0}
+NotAtAll | false | false | false | false | [a=1 c=3] | TypeError | TypeError: Only arrays and Traversables can be unpacked, NotAtAll given | Error: Can use "yield from" only with arrays and Traversables | TypeError | TypeError
+AliasedIt | true | true | true | false | [0=it0 1=it1] | ok | ["it0","it1"] | [0=it0 1=it1] | ["it0","it1"] | {"AliasedIt":1,"n":2}
+generator | true | true | true | false | [g=1] | ok | {"g":1} | [g=1] | {"g":1} | {"generator":1,"n":1}
+ArrayObject | true | true | false | true | [ao=1] | ok | {"ao":1} | [ao=1] | {"ao":1} | {"ArrayObject":1,"n":1}
+ArrayIterator | true | true | true | false | [ai=1] | ok | {"ai":1} | [ai=1] | {"ai":1} | {"ArrayIterator":1,"n":1}
+SplFixedArray | true | true | false | true | [0=7] | ok | [7] | [0=7] | [7] | {"SplFixedArray":1,"n":1}
+SplObjectStorage | true | true | true | false | [] | ok | [] | [] | [] | {"SplObjectStorage":1,"n":0}
+stdClass | false | false | false | false | [p=1] | TypeError | TypeError: Only arrays and Traversables can be unpacked, stdClass given | Error: Can use "yield from" only with arrays and Traversables | TypeError | TypeError
+closure | false | false | false | false | [] | TypeError | TypeError: Only arrays and Traversables can be unpacked, Closure given | Error: Can use "yield from" only with arrays and Traversables | TypeError | TypeError
+DatePeriod | true | true | false | true | [0=DateTime 1=DateTime] | ok | [{"date":"2024-01-01 00:00:00.000000","timezone_type":3,"timezone":"UTC"},{"date":"2024-01-02 00:00:00.000000","timezone_type":3,"timezone":"UTC"}] | [0=DateTime 1=DateTime] | [{"date":"2024-01-01 00:00:00.000000","timezone_type":3,"timezone":"UTC"},{"date":"2024-01-02 00:00:00.000000","timezone_type":3,"timezone":"UTC"}] | {"DatePeriod":1,"n":2}
+anonymous | true | true | false | true | [] | ok | [] | [] | [] | {"anonymous":1,"n":0}
+WeakMap | true | true | false | true | [] | ok | [] | [] | [] | {"WeakMap":1,"n":0}
+== 8 many constructions
+12320500 53
+done

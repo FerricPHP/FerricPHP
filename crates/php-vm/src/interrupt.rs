@@ -294,6 +294,20 @@ pub(crate) fn safe_point_due() -> bool {
     }
 }
 
+/// Where [`safe_point_due`]'s flag is, for generated code: the address of
+/// this thread's flag (under ZTS every thread has its own) and whether it
+/// is a thread-local.
+pub(crate) fn due_flag() -> (usize, bool) {
+    #[cfg(not(feature = "zts"))]
+    {
+        (std::ptr::from_ref(&SAFE_POINT.due) as usize, false)
+    }
+    #[cfg(feature = "zts")]
+    {
+        (DUE.with(|d| std::ptr::from_ref(d) as usize), true)
+    }
+}
+
 /// Asks for a safe point after the current instruction: called by whoever
 /// queues work for it (a destructor, a due collection), after setting its
 /// own source. Async-signal-safe.
@@ -747,8 +761,13 @@ impl Vm {
     pub(crate) fn check_interrupt(&mut self) -> VmResult<()> {
         #[cfg(not(feature = "zts"))]
         let pending = INTERRUPT.load(Ordering::Relaxed);
+        // (Under ZTS every store of the request raises this thread's `DUE`
+        // as well, and `resync_safe_point` keeps it up while the request
+        // stands: the flag the executor polls is tested first, one load off
+        // the thread pointer, where the signals' thread-local is a call.)
         #[cfg(feature = "zts")]
-        let pending = THREAD_SIGNALS.with(|s| s.interrupt.load(Ordering::Relaxed));
+        let pending =
+            safe_point_due() && THREAD_SIGNALS.with(|s| s.interrupt.load(Ordering::Relaxed));
         if php_runtime::hint::unexpected(pending) {
             self.handle_interrupt()?;
         }

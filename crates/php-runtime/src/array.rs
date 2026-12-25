@@ -1067,10 +1067,16 @@ impl HashTable {
         let heads = cap as usize * 4;
         // SAFETY: caller owns `heads` bytes at `p` (8-byte aligned).
         unsafe {
+            // (Volatile: as plain stores LLVM makes both cases a `memset`
+            // and joins them with the general one.)
             if heads == 32 {
-                p.cast::<[u64; 4]>().write([u64::MAX; 4]);
+                for i in 0..4 {
+                    p.cast::<u64>().add(i).write_volatile(u64::MAX);
+                }
             } else if heads == 64 {
-                p.cast::<[u64; 8]>().write([u64::MAX; 8]);
+                for i in 0..8 {
+                    p.cast::<u64>().add(i).write_volatile(u64::MAX);
+                }
             } else {
                 ptr::write_bytes(p, 0xff, heads);
             }
@@ -1122,6 +1128,29 @@ impl HashTable {
                 );
             }
         }
+    }
+
+    /// A table with packed room for `n` elements, none there yet: the
+    /// smallest block, which nearly every list fits, allocated inline.
+    #[inline(always)]
+    fn packed_with_room(n: usize) -> HashTable {
+        let mut t = HashTable::new();
+        if n > MIN_SIZE as usize {
+            t.packed_resize(size_for(n));
+            return t;
+        }
+        // SAFETY: a new block of `MIN_SIZE` slots, its two heads in front
+        // of them written.
+        unsafe {
+            let p = alloc::alloc(packed_layout(MIN_SIZE));
+            if p.is_null() {
+                alloc::handle_alloc_error(packed_layout(MIN_SIZE));
+            }
+            p.cast::<[u32; 2]>().write([INVALID; 2]);
+            t.data = NonNull::new_unchecked(p.add(8));
+        }
+        t.cap = MIN_SIZE;
+        t
     }
 
     /// `zend_hash_real_init_packed` / `zend_hash_packed_grow`: a packed
@@ -2487,6 +2516,62 @@ impl HashTable {
         }
     }
 
+    /// Whether the table holds nothing but the entries of the compiled
+    /// variables `names`, in their order, each an `IS_INDIRECT`: what
+    /// [`append_ind`](Self::append_ind) of each leaves, and what a
+    /// function's symbol table is again when the code that ran with it
+    /// left no variable of its own behind. Such a table serves another
+    /// frame of the function once
+    /// [`symtab_point_at`](Self::symtab_point_at) has given it that
+    /// frame's slots (`EG(symtable_cache)` keeps emptied tables instead;
+    /// here the entries stay, so the next frame appends none).
+    #[must_use]
+    pub fn symtab_holds_only(&self, names: &[ZStr]) -> bool {
+        if self.is_packed()
+            || self.used as usize != names.len()
+            || self.count as usize != names.len()
+            || self.flags & ITER_MASK != 0
+        {
+            return false;
+        }
+        names.iter().zip(0..self.used).all(|(name, i)| {
+            // SAFETY: a bucket below `used`, which holds a value and a key.
+            unsafe {
+                let b = self.bucket(i);
+                // (The key is the name's own handle when the table was
+                // made for this function: seen without reading either.)
+                let (bits, same) = name.identity();
+                (*b).val.as_indirect().is_some()
+                    && ((*b_key(b) != 0 && (*b_key(b) ^ bits) & same == 0)
+                        || (*b)
+                            .key
+                            .key
+                            .as_ref()
+                            .is_some_and(|k| k.as_bytes() == name.as_bytes()))
+            }
+        })
+    }
+
+    /// Points the entries of a table that
+    /// [`symtab_holds_only`](Self::symtab_holds_only) `n` compiled
+    /// variables at the slots of another frame: entry `i` at `first + i`.
+    ///
+    /// # Safety
+    /// The table holds only those `n` entries; `first` is the first of `n`
+    /// slots that stay live as [`append_ind`](Self::append_ind)'s targets
+    /// must.
+    pub unsafe fn symtab_point_at(&mut self, first: *mut Value, n: usize) {
+        debug_assert!(self.used as usize == n && self.count as usize == n);
+        for i in 0..self.used {
+            // SAFETY: a bucket below `used`; an `IS_INDIRECT` owns nothing,
+            // so the old one is only overwritten (`u2`, the chain link, kept).
+            unsafe {
+                let b = self.bucket(i);
+                let _ = (*b).val.replace(Value::indirect(first.add(i as usize)));
+            }
+        }
+    }
+
     /// Zero-call fast-path probe for `ZEND_BIND_GLOBAL` when the cached
     /// bucket index hits by string identity (`p->key == varname`) and the
     /// bucket (and any `IS_INDIRECT` target) is defined.
@@ -3252,6 +3337,28 @@ impl HashTable {
     #[inline]
     pub fn keys(&self) -> impl DoubleEndedIterator<Item = &ArrayKey> + '_ {
         self.iter().map(|(k, _)| k)
+    }
+
+    /// Whether every key is a string, and with `names` none of them one
+    /// array access takes for an integer (`"12"`).
+    #[must_use]
+    pub fn has_string_keys_only(&self, names: bool) -> bool {
+        if self.is_packed() {
+            return self.is_empty();
+        }
+        (0..self.used).all(|i| {
+            // SAFETY: indices below `used` are initialised elements.
+            let b = unsafe { &*self.bucket(i) };
+            match &b.key.key {
+                Some(s) => {
+                    !names
+                        || s.as_bytes().first().is_none_or(|&c| c > b'9')
+                        || b.val.is_undef()
+                        || crate::numeric::handle_numeric_str(s.as_bytes()).is_none()
+                }
+                None => b.val.is_undef(),
+            }
+        })
     }
 
     /// The values in order (`ZEND_HASH_FOREACH_VAL`).
@@ -4448,6 +4555,16 @@ fn with_iters<R>(f: impl FnOnce(&mut Vec<HtIter>) -> R) -> Option<R> {
         .flatten()
 }
 
+/// [`with_iters`], inlined into its caller.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn with_iters_here<R>(f: impl FnOnce(&mut Vec<HtIter>) -> R) -> Option<R> {
+    ITERS
+        .try_with(|t| t.try_borrow_mut().ok().map(|mut t| f(&mut t)))
+        .ok()
+        .flatten()
+}
+
 /// `zend_hash_iterators_remove`: the iterators of the destroyed table at
 /// `ht` match nothing any more.
 #[cold]
@@ -4611,6 +4728,63 @@ impl HashTable {
             self.iters_inc();
         }
         pos
+    }
+
+    /// The position of iterator `id` for a caller that reads
+    /// `EG(ht_iterators)[idx].pos` itself instead of asking
+    /// `zend_hash_iterator_pos()` (`spl_array_get_pos_ptr`): the
+    /// iterator's own position, whichever table it was registered with.
+    /// An iterator of another table (this one is a copy of it, or took
+    /// its place) is attached to this one as [`Self::iterator_pos`]
+    /// attaches it, with the position it has.
+    pub fn iterator_pos_kept(&mut self, id: IterId) -> u32 {
+        let ht = self.ident();
+        let found = with_iters_here(|t| {
+            let it = t.get(id.0 as usize).copied()?;
+            if it.ht == ht {
+                return Some((it.pos, false));
+            }
+            remove_iterator_copies(t, id.0);
+            t[id.0 as usize].ht = ht;
+            Some((it.pos, true))
+        })
+        .flatten();
+        match found {
+            Some((pos, attached)) => {
+                if attached {
+                    self.iters_inc();
+                }
+                pos
+            }
+            None => self.valid_pos(self.pos),
+        }
+    }
+
+    /// Whether iterator `id` is attached to this table or has a copy
+    /// registered for it (`iter->ht == ht`, else
+    /// `zend_hash_iterator_find_copy_pos`): [`Self::iterator_pos`] then
+    /// answers without php-src separating the array first.
+    #[must_use]
+    pub fn iterator_knows(&self, id: IterId) -> bool {
+        let ht = self.ident();
+        with_iters(|t| {
+            let Some(it) = t.get(id.0 as usize) else {
+                return false;
+            };
+            if it.ht == ht {
+                return true;
+            }
+            let mut next = it.next_copy;
+            while next != id.0 {
+                let c = t[next as usize];
+                if c.ht == ht {
+                    return true;
+                }
+                next = c.next_copy;
+            }
+            false
+        })
+        .unwrap_or(false)
     }
 
     /// The position of iterator `id` when it is attached to this table;
@@ -5164,8 +5338,7 @@ impl HashTable {
         if count == 0 {
             return ZArray::new();
         }
-        let mut t = HashTable::new();
-        t.packed_resize(size_for(count));
+        let mut t = HashTable::packed_with_room(count);
         let mut all_leaf = true;
         // SAFETY: `t` has packed room for `count` elements; `self.used <= self.cap`.
         unsafe {
@@ -5278,6 +5451,7 @@ impl HashTable {
     pub fn merge_first(&mut self, src: &HashTable) {
         // SAFETY: `src.used <= src.cap`.
         unsafe {
+            let done = self.append_string_keys(src);
             if src.flags & PACKED != 0 {
                 let slots = src.slots();
                 for i in 0..src.used {
@@ -5287,7 +5461,7 @@ impl HashTable {
                     }
                 }
             } else {
-                for i in 0..src.used {
+                for i in done..src.used {
                     let b = src.bucket(i);
                     let vp = ptr::from_ref(&(*b).val);
                     if (*vp).is_undef() {
@@ -5306,6 +5480,67 @@ impl HashTable {
                     }
                 }
             }
+        }
+    }
+
+    /// [`Self::merge_first`] up to the first integer key, into an empty
+    /// hash made for `src`: the buckets written one after the other
+    /// (`_zend_hash_append`), the counts once. The number of places of
+    /// `src` it saw to: none for anything else.
+    ///
+    /// # Safety
+    /// `src.used <= src.cap`, and the two tables are not the same.
+    #[inline]
+    unsafe fn append_string_keys(&mut self, src: &HashTable) -> u32 {
+        if (self.flags | src.flags) & PACKED != 0 || self.used != 0 {
+            return 0;
+        }
+        if self.cap == 0 {
+            self.hash_grow();
+        }
+        let n = src.used;
+        if n > self.cap {
+            return 0;
+        }
+        // SAFETY: the buckets below `src.used` are initialised, there is
+        // room for as many here, and what is written is counted at the end
+        // (nothing in between can panic or drop).
+        unsafe {
+            let mut seen = n;
+            let mut used = 0;
+            let mut counted_key = false;
+            for i in 0..n {
+                let from = src.bucket(i);
+                let vp = ptr::from_ref(&(*from).val);
+                if (*vp).is_undef() {
+                    continue;
+                }
+                let (key, h) = (*b_key(from), *b_h(from));
+                if key == 0 {
+                    seen = i;
+                    break;
+                }
+                if key & 3 == 0 {
+                    // (A counted string: its block starts with the count.)
+                    let rc = key as *mut u32;
+                    *rc = (*rc).wrapping_add(1);
+                    counted_key = true;
+                }
+                let to = self.bucket(used);
+                ptr::write(&raw mut (*to).val, dup_merge_val(vp));
+                let head = self.head(h as u32);
+                *b_next(to) = *head;
+                *b_h(to) = h;
+                *b_key(to) = key;
+                *head = used;
+                used += 1;
+            }
+            self.used = used;
+            self.count = used;
+            if counted_key {
+                self.flags &= !STATIC_KEYS;
+            }
+            seen
         }
     }
 
@@ -6585,6 +6820,32 @@ impl HashTable {
         Some(p)
     }
 
+    /// `ZEND_FE_FETCH_R`'s step over an object's properties table for
+    /// iterator `id` when it is attached to this table: the position of
+    /// the next element, the iterator moved past it, or `Some(None)` at
+    /// the end. The table is only read, as php-src reads a properties
+    /// table others share. `None` for an iterator of another table, which
+    /// [`Self::iterator_fetch`] attaches to this one.
+    ///
+    /// (Inlined with its access to the iterator table: it is a loop's
+    /// step, and as a call of its own it costs half of that again.)
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    #[must_use]
+    pub fn iterator_fetch_here(&self, id: IterId) -> Option<Option<u32>> {
+        let ht = self.ident();
+        with_iters_here(|t| {
+            let it = t.get_mut(id.0 as usize).filter(|it| it.ht == ht)?;
+            let p = self.valid_pos(it.pos);
+            if p >= self.used {
+                return Some(None);
+            }
+            it.pos = p + 1;
+            Some(Some(p))
+        })
+        .flatten()
+    }
+
     /// Moves the iterators of `foreach` by reference registered with
     /// `other` over to this table, which takes `other`'s place (both are
     /// tables in their arrays' blocks, which do not move).
@@ -7197,7 +7458,13 @@ impl ZArray {
     #[must_use]
     pub fn new_mutable(size: usize, mixed: bool) -> ZArray {
         let table = if mixed {
-            HashTable::with_capacity_mixed(size)
+            // `zend_hash_real_init_mixed`: the block now, so that the
+            // first element goes in as every other does (found absent in
+            // a table with room) instead of through the insert's slow
+            // path and its first allocation.
+            let mut t = HashTable::with_capacity_mixed(size);
+            t.hash_grow();
+            t
         } else {
             HashTable::with_capacity(size)
         };
@@ -7213,9 +7480,8 @@ impl ZArray {
         if len == 0 {
             return ZArray::new();
         }
-        let mut t = HashTable::new();
-        t.packed_resize(size_for(len));
-        // SAFETY: `packed_resize(size_for(len))` allocated capacity `>= len`.
+        let mut t = HashTable::packed_with_room(len);
+        // SAFETY: the table has room for `len` elements.
         unsafe {
             let dst = t.slots();
             for (i, v) in src.iter().enumerate() {
@@ -7535,7 +7801,7 @@ impl ZArray {
     #[must_use]
     pub fn symtable_to_proptable(&self) -> ZArray {
         let t = self.table();
-        if !t.is_packed_initialized() && t.keys().all(|k| matches!(k.kind(), KeyRef::Str(_))) {
+        if !t.is_packed_initialized() && t.has_string_keys_only(false) {
             return if self.is_uncounted() {
                 ZArray::from_table(t.clone())
             } else {
@@ -7599,6 +7865,12 @@ impl ZArray {
 
     /// The offset of `GC_INFO` in an array's block, which the JIT tests.
     pub const GC_ROOT_OFFSET: usize = std::mem::offset_of!(ArrBox, gc);
+
+    /// Byte offset of `GC_INFO` in an array's block and the bits of it
+    /// that say the array is buffered, for generated code.
+    pub const GC_INFO_OFFSET: usize = std::mem::offset_of!(ArrBox, gc);
+    /// See [`Self::GC_INFO_OFFSET`].
+    pub const GC_INFO_BUFFERED: u32 = !WATCHED;
 
     /// Whether a refcounted (non-empty) `ZArray` whose `ArrBox` pointer is
     /// `block` needs no GC root buffering when decremented while shared
@@ -7735,6 +8007,50 @@ impl ZArray {
                 t.rechain();
             }
         }
+    }
+
+    /// The table, writable where it is, whoever else holds the array;
+    /// `None` for an uncounted (empty or immutable) one. A walk by
+    /// reference writes an array others share as long as its iterator is
+    /// attached to it: php-src's `zend_hash_iterator_pos_ex` separates only
+    /// an array the iterator knows nothing of.
+    ///
+    /// # Safety
+    /// No borrow of the table through another handle of the array is
+    /// alive, and none is taken while the returned one is.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    #[must_use]
+    pub unsafe fn table_mut_shared(&mut self) -> Option<&mut HashTable> {
+        if self.is_uncounted() {
+            return None;
+        }
+        // SAFETY: a counted handle's block is live; the caller's rule
+        // makes this the only borrow of its table.
+        let t = unsafe { &mut (*self.0.as_ptr()).table };
+        t.flags &= !IMMUTABLE_LEAF;
+        Some(t)
+    }
+
+    /// The table a walk by reference with iterator `id` writes
+    /// (`zend_hash_iterator_pos_ex`): where it is, whoever else holds the
+    /// array, when the iterator is attached to it or has a copy registered
+    /// for it; else this handle's own (`SEPARATE_ARRAY`), which
+    /// [`HashTable::iterator_pos`] then attaches the iterator to.
+    ///
+    /// # Safety
+    /// As [`Self::table_mut_shared`].
+    pub unsafe fn walk_table_mut(&mut self, id: IterId) -> &mut HashTable {
+        if !self.is_uncounted() {
+            // SAFETY: a counted handle's block is live; the caller's rule
+            // makes this the only borrow of its table.
+            let t = unsafe { &mut (*self.0.as_ptr()).table };
+            if t.iterator_knows(id) {
+                t.flags &= !IMMUTABLE_LEAF;
+                return t;
+            }
+        }
+        self.make_mut()
     }
 
     /// The table, writable, if this handle is its only one (`Rc::get_mut`):
@@ -8818,6 +9134,121 @@ mod tests {
         other.make_mut().iterator_del(theirs);
     }
 
+    /// The read-only step of a `foreach` over an object's properties
+    /// table: holes are passed over, what is appended after the end is
+    /// met, and an iterator of another table is left for
+    /// `iterator_fetch` to attach.
+    #[test]
+    fn iterator_fetch_here_steps_an_attached_iterator_only() {
+        let mut a = ZArray::new();
+        for (i, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            let v = Value::Int(i64::try_from(i).unwrap_or(0));
+            a.make_mut().insert(ArrayKey::Str(ZStr::from(name)), v);
+        }
+        let id = a.make_mut().iterator_add(0);
+        let shared = a.clone();
+        assert_eq!(shared.iterator_fetch_here(id), Some(Some(0)));
+        drop(shared);
+        a.make_mut().remove(&ArrayKey::Str(ZStr::from("b")));
+        assert_eq!(a.iterator_fetch_here(id), Some(Some(2)));
+        assert_eq!(a.iterator_fetch_here(id), Some(Some(3)));
+        assert_eq!(a.iterator_fetch_here(id), Some(None));
+        assert_eq!(a.iterator_fetch_here(id), Some(None));
+        a.make_mut()
+            .insert(ArrayKey::Str(ZStr::from("e")), Value::Int(9));
+        assert_eq!(a.iterator_fetch_here(id), Some(Some(4)));
+        assert_eq!(a.iterator_fetch_here(id), Some(None));
+        // Another table: nothing is stepped until the iterator is
+        // attached to it, at its internal pointer.
+        let mut b = ZArray::from_list_sized(1, [Value::Int(3)]);
+        assert_eq!(b.iterator_fetch_here(id), None);
+        assert_eq!(b.make_mut().iterator_fetch(id), Some(0));
+        assert_eq!(b.iterator_fetch_here(id), Some(None));
+        assert_eq!(a.iterator_fetch_here(id), None);
+        b.make_mut().iterator_del(id);
+        assert!(!b.has_iterators());
+    }
+
+    /// `iterator_pos_kept`: an iterator met by a table it was not
+    /// registered with keeps its position (`iterator_pos` moves it to that
+    /// table's internal pointer), and belongs to that table from then on.
+    #[test]
+    fn iterator_pos_kept_keeps_the_position_in_another_table() {
+        let mut a = ZArray::from_list_sized(3, [Value::Int(1), Value::Int(2), Value::Int(3)]);
+        let kept = a.make_mut().iterator_add(2);
+        let moved = a.make_mut().iterator_add(2);
+        assert_eq!(a.make_mut().iterator_pos_kept(kept), 2);
+        let mut b = ZArray::from_list_sized(3, [Value::Int(7), Value::Int(8), Value::Int(9)]);
+        assert_eq!(b.make_mut().iterator_pos_kept(kept), 2);
+        assert_eq!(b.make_mut().iterator_pos(moved), 0);
+        assert_eq!(b.iterator_pos_here(kept), Some(2));
+        assert_eq!(a.iterator_pos_here(kept), None);
+        b.make_mut().iterator_set_pos(kept, 1);
+        assert_eq!(b.make_mut().iterator_pos_kept(kept), 1);
+        // A position past the end of the table it meets is kept as it is:
+        // the caller finds nothing there.
+        let mut c = ZArray::from_list_sized(1, [Value::Int(0)]);
+        b.make_mut().iterator_set_pos(kept, 2);
+        assert_eq!(c.make_mut().iterator_pos_kept(kept), 2);
+        assert!(c.table().valid_pos(2) >= c.table().used());
+        c.make_mut().iterator_del(kept);
+        b.make_mut().iterator_del(moved);
+        assert!(!c.has_iterators());
+    }
+
+    /// A walk by reference writes the array where it is while its
+    /// iterator is attached to it or has a copy registered for it, whoever
+    /// else holds the array (`zend_hash_iterator_pos_ex`); only an array
+    /// the iterator knows nothing of is separated first.
+    #[test]
+    fn walk_table_mut_separates_only_an_array_the_iterator_does_not_know() {
+        let mut walked = ZArray::from_list_sized(3, [Value::Int(1), Value::Int(2), Value::Int(3)]);
+        let id = walked.make_mut().iterator_add(0);
+        assert!(walked.table().iterator_knows(id));
+        // A second holder: the attached iterator's table is written in
+        // place, so the other holder sees the write.
+        let holder = walked.clone();
+        assert!(ZArray::ptr_eq(&walked, &holder));
+        // SAFETY: no borrow of the table is alive.
+        let t = unsafe { walked.walk_table_mut(id) };
+        assert_eq!(t.iterator_fetch(id), Some(0));
+        t.at_mut(0).unwrap().set(Value::Int(10));
+        assert!(ZArray::ptr_eq(&walked, &holder));
+        assert!(matches!(
+            holder.get_int(0).map(Value::kind),
+            Some(Kind::Int(10))
+        ));
+        // SAFETY: as above.
+        assert!(unsafe { walked.table_mut_shared() }.is_some());
+        // The holder that writes gets a copy, with a copy of the iterator
+        // registered for it: that one is walked in place too, from the
+        // position the iterator had.
+        let mut grown = walked.clone();
+        grown.make_mut().push(Value::Int(4)).unwrap();
+        assert!(!ZArray::ptr_eq(&walked, &grown) && grown.table().iterator_knows(id));
+        let keeper = grown.clone();
+        // SAFETY: as above.
+        let t = unsafe { grown.walk_table_mut(id) };
+        assert_eq!(t.iterator_fetch(id), Some(1));
+        assert!(ZArray::ptr_eq(&grown, &keeper));
+        assert!(!walked.table().iterator_knows(id));
+        // An array the iterator knows nothing of is this handle's own
+        // first, and walked from its internal pointer.
+        let mut fresh = ZArray::from_list_sized(2, [Value::Int(7), Value::Int(8)]);
+        let other = fresh.clone();
+        assert!(!fresh.table().iterator_knows(id));
+        // SAFETY: as above.
+        let t = unsafe { fresh.walk_table_mut(id) };
+        assert_eq!(t.iterator_fetch(id), Some(0));
+        assert!(!ZArray::ptr_eq(&fresh, &other));
+        // Nothing uncounted is written.
+        let mut empty = ZArray::new();
+        // SAFETY: as above.
+        assert!(unsafe { empty.table_mut_shared() }.is_none());
+        fresh.make_mut().iterator_del(id);
+        assert!(!fresh.has_iterators());
+    }
+
     #[test]
     fn packed_and_hash() {
         let mut t = HashTable::new();
@@ -9612,6 +10043,52 @@ mod tests {
         for p in targets {
             drop(unsafe { Box::from_raw(p) });
         }
+    }
+
+    #[test]
+    fn a_symbol_table_left_with_its_compiled_variables_serves_another_frame() {
+        let names = [ZStr::from("file"), ZStr::from("n")];
+        let (a0, a1) = (slot(Value::Int(1)), slot(Value::UNDEF));
+        let mut t = HashTable::with_capacity_mixed(names.len());
+        t.append_ind(names[0].clone(), a0);
+        t.append_ind(names[1].clone(), a1);
+        assert!(t.symtab_holds_only(&names));
+        assert!(!t.symtab_holds_only(&names[..1]));
+        assert!(!t.symtab_holds_only(&[names[1].clone(), names[0].clone()]));
+
+        // A variable of the code that ran with it: not while it is there,
+        // again once it is gone.
+        t.symtab_set(ZStr::from("extra"), Value::Int(5));
+        assert!(!t.symtab_holds_only(&names));
+        assert!(t.symtab_del(&ZStr::from("extra")).is_some());
+        assert!(t.symtab_holds_only(&names));
+
+        // An included file's variable of the same name takes the entry
+        // over and leaves a value in it, or takes it away.
+        let inc = slot(Value::UNDEF);
+        // SAFETY: the slots live through the test.
+        unsafe {
+            t.symtab_attach_cv(names[0].clone(), inc);
+            assert_eq!((*inc).as_int(), Some(1));
+            assert!(t.symtab_detach_cv(&names[0], inc).is_none());
+            assert!(!t.symtab_holds_only(&names), "a value, not an indirect");
+            t.symtab_attach_cv(names[0].clone(), a0);
+            assert!(t.symtab_holds_only(&names));
+
+            // The frame of the next call.
+            let (b0, b1) = (slot(Value::Int(7)), slot(Value::Int(8)));
+            let both = [std::ptr::read(b0), std::ptr::read(b1)];
+            let block = Box::leak(Box::new(both)).as_mut_ptr();
+            t.symtab_point_at(block, 2);
+            assert!(t.symtab_holds_only(&names));
+            assert_eq!(t.symtab_find_slot(&names[0]), Some(block));
+            assert_eq!(t.symtab_find_slot(&names[1]), Some(block.add(1)));
+            assert_eq!(t.symtab_get(b"n").and_then(Value::as_int), Some(8));
+            drop(Box::from_raw(block.cast::<[Value; 2]>()));
+        }
+        // No compiled variables at all.
+        let empty = HashTable::with_capacity_mixed(0);
+        assert!(empty.symtab_holds_only(&[]));
     }
 
     #[test]

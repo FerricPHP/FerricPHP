@@ -266,6 +266,7 @@ impl<'w> Encoder<'w> {
             scope_lc,
             arg_info,
             has_type_hints,
+            templated: _,
             return_type,
             scope_ptr: _,
             closure_data,
@@ -277,6 +278,7 @@ impl<'w> Encoder<'w> {
             fn_flags,
             strict_types,
             returns_ref,
+            code_scope: _,
         } = oa;
         if !closure_data.is_null() || *closure_obj != 0 {
             return Err(EncodeError("a closure's op array in compiled data"));
@@ -895,6 +897,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             scope_lc,
             arg_info,
             has_type_hints,
+            templated: std::cell::Cell::new(false),
             return_type,
             scope_ptr: Cell::new(0),
             closure_data: std::ptr::null(),
@@ -906,6 +909,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             fn_flags,
             strict_types,
             returns_ref,
+            code_scope: Cell::new(crate::zend_execute::CODE_SCOPE_OPEN),
         };
         Ok((Box::new(oa), statics))
     }

@@ -9374,10 +9374,13 @@ impl ZendCompile {
                     // (In a function outside a class the compile error is
                     // the old compiler's; a file's own code and a constant
                     // expression (`function f($x = new self)`) fetch the
-                    // class at run time, `zend_compile_const_expr_new`.)
+                    // class at run time, `zend_compile_const_expr_new`, and
+                    // so does a closure, which may be bound to a class
+                    // later: `zend_is_scope_known`.)
                     if self.class_lc.is_none()
                         && fetch_type != ZEND_FETCH_CLASS_STATIC
                         && !self.function_name.is_empty()
+                        && !self.in_closure
                         && !self.const_expr
                     {
                         return Err(unsup());
@@ -15162,9 +15165,11 @@ mod tests {
             ref_args: 0,
             arg_info: Vec::new(),
             has_type_hints: false,
+            templated: std::cell::Cell::new(false),
             return_type: None,
             strict_types: false,
             returns_ref: false,
+            code_scope: std::cell::Cell::new(crate::zend_execute::CODE_SCOPE_OPEN),
             return_mask: 0,
             closure_data: std::ptr::null(),
             closure_obj: 0,

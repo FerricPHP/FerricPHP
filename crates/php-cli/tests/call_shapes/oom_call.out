@@ -1,0 +1,5 @@
+
+Fatal error: Allowed memory size of 4194304 bytes exhausted (tried to allocate 2101248 bytes) in oom_call.php on line 5
+Stack trace:
+#0 oom_call.php(5): C->test(1, 2, 3, 4, 'aaaaaaaaaaaaaaa...')
+#1 {main}
