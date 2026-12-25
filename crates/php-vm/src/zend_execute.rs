@@ -20646,8 +20646,15 @@ unsafe fn globals_key_asked<'a>(ex: *mut ExecuteData, opline: *const ZendOp) -> 
                         op::DO_FCALL | op::DO_ICALL | op::DO_FCALL_BY_NAME
                     ) =>
             {
+                // (A pending call's `func` is an internal function's record
+                // only by its `type`: a user function's, a trampoline's or
+                // a prepared call's, as a static method called with `->`
+                // has, is another record.)
                 let call = (*ex).call;
-                if call.is_null() || (*call).func.is_null() || is_user_code((*call).func) {
+                if call.is_null()
+                    || (*call).func.is_null()
+                    || *(*call).func != ZEND_INTERNAL_FUNCTION
+                {
                     return None;
                 }
                 let f = &*(*call).func.cast::<InternalFunction>();
@@ -27964,7 +27971,7 @@ unsafe fn frameless_frame(
         }
         let func = (*flf_func(vm, (*opline).extended_value)).clone();
         if !last_call.is_null()
-            && !is_user_code((*last_call).func)
+            && *(*last_call).func == ZEND_INTERNAL_FUNCTION
             && std::rc::Rc::ptr_eq(
                 &(*(*last_call).func.cast::<InternalFunction>()).builtin,
                 &func,
