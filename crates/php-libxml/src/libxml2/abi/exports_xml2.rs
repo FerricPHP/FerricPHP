@@ -4544,8 +4544,8 @@ pub unsafe extern "C" fn xmlOutputBufferWriteEscape(
 ///
 /// Stored per-thread in the same cell the I/O layer consults
 /// (`xml::globals::OUTPUT_CREATE_FILENAME`, upstream's
-/// `xmlOutputBufferCreateFilenameValue`); the deprecated plain-global
-/// accessor `__xmlOutputBufferCreateFilename` returns a pointer to it.
+/// `xmlOutputBufferCreateFilenameValue`), which
+/// `__xmlOutputBufferCreateFilenameValue` points at.
 ///
 /// # SAFETY
 ///
@@ -4579,17 +4579,28 @@ pub unsafe extern "C" fn xmlOutputBufferCreateFilenameDefault(
     })
 }
 
-/// `__xmlOutputBufferCreateFilename` — accessor returning a pointer to the
-/// default callback (upstream xmlIO.c).
+/// `xmlOutputBufferPtr __xmlOutputBufferCreateFilename(const char *URI,
+/// xmlCharEncodingHandlerPtr encoder, int compression)`: libxml2's own
+/// output factory, which `xmlOutputBufferCreateFilename` calls when no
+/// default callback is registered (xmlIO.c, 2.9.14 and later), and which a
+/// registered callback may fall back to (php-libxml's `raw/io.rs` does). On
+/// failure it returns NULL and leaves the encoder to the caller, as 2.9.14
+/// does. The pointer to the registered callback is
+/// `__xmlOutputBufferCreateFilenameValue` (data_globals.rs).
+///
+/// # SAFETY
+///
+/// - `URI` must be NULL or a valid NUL-terminated string; `encoder` NULL or
+///   a valid handler that outlives the buffer.
 #[no_mangle]
-pub unsafe extern "C" fn __xmlOutputBufferCreateFilename() -> *mut Option<
-    unsafe extern "C" fn(
-        *const c_char,
-        *mut crate::libxml2::abi::structs::_xmlCharEncodingHandler,
-        c_int,
-    ) -> *mut _xmlOutputBuffer,
-> {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::globals::output_create_filename_ptr())
+pub unsafe extern "C" fn __xmlOutputBufferCreateFilename(
+    URI: *const c_char,
+    encoder: *mut crate::libxml2::abi::structs::_xmlCharEncodingHandler,
+    compression: c_int,
+) -> *mut _xmlOutputBuffer {
+    crate::libxml2::c_heap(|| {
+        crate::libxml2::xml::io::output_buffer_create_filename(URI, encoder, compression)
+    })
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
