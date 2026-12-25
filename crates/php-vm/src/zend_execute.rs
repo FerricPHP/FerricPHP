@@ -1421,6 +1421,49 @@ unsafe fn assign_op_apply(
     // SAFETY: the caller's.
     unsafe {
         let opcode = (*opline).extended_value as u8;
+        if let php_runtime::Kind::Reference(r) = (*var_ptr).kind() {
+            let r = r.clone();
+            if r.meta().is_none() {
+                // `ZVAL_DEREF(var_ptr)`: the referenced value is worked on
+                // in place (`zend_binary_op(var_ptr, var_ptr, value)`), so
+                // `.=` extends its string as `zend_string_extend` does.
+                // Copied out and back, a string a reference holds was copied
+                // whole at every `.=`: growing to a 16M limit took minutes.
+                // The handle keeps the value's slot alive meanwhile.
+                return assign_op_in_place(vm, opcode, r.as_ptr(), b);
+            }
+            let cur = r.get();
+            let new = match zend_binary_op(vm, opcode, &cur, b) {
+                Ok(v) => v,
+                // (`.=` on a string works in place: nothing is stored.)
+                Err(e) if !(opcode == op::CONCAT && cur.is_string()) => {
+                    return Err(vm.failed_assign_op_ref(&r, e))
+                }
+                Err(e) => return Err(e),
+            };
+            // `zend_binary_assign_op_typed_ref`: the result checked (and
+            // coerced) against the properties the reference is held by.
+            return vm.assign_ref_ex(&r, new, Some(frame_strict(ex)));
+        }
+        assign_op_in_place(vm, opcode, var_ptr, b)
+    }
+}
+
+/// [`assign_op_apply`] on the value itself (a variable's, or an untyped
+/// reference's): `opcode`'s `*_function` with `result == op1`.
+///
+/// # Safety
+/// `var_ptr` is a live value slot that is not a reference, which stays
+/// live while the operation runs.
+#[inline(always)]
+unsafe fn assign_op_in_place(
+    vm: &mut Vm,
+    opcode: u8,
+    var_ptr: *mut Value,
+    b: &Value,
+) -> VmResult<Value> {
+    // SAFETY: the caller's.
+    unsafe {
         if opcode == op::CONCAT && (*var_ptr).ty() == ty::STRING {
             let bd = b.deref();
             if bd.ty() == ty::STRING {
@@ -1434,25 +1477,6 @@ unsafe fn assign_op_apply(
                 r?;
                 return Ok((*var_ptr).clone());
             }
-        }
-        if let php_runtime::Kind::Reference(r) = (*var_ptr).kind() {
-            let r = r.clone();
-            let cur = r.get();
-            let new = match zend_binary_op(vm, opcode, &cur, b) {
-                Ok(v) => v,
-                // (`.=` on a string works in place: nothing is stored.)
-                Err(e) if r.meta().is_some() && !(opcode == op::CONCAT && cur.is_string()) => {
-                    return Err(vm.failed_assign_op_ref(&r, e))
-                }
-                Err(e) => return Err(e),
-            };
-            if r.meta().is_some() {
-                // `zend_binary_assign_op_typed_ref`: the result checked (and
-                // coerced) against the properties the reference is held by.
-                return vm.assign_ref_ex(&r, new, Some(frame_strict(ex)));
-            }
-            r.set(new.clone());
-            return Ok(new);
         }
         // The `*_function` with `result == op1`: the variable keeps its
         // value while the operands are converted (a `__toString()` or an
