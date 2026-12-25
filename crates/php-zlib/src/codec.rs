@@ -9,7 +9,7 @@ use crate::constants::{
     ZLIB_ENCODING_RAW,
 };
 use crate::error::{arg_value_error, Error, Result};
-use crate::ffi::ZStream;
+use crate::zlib::ZStream;
 
 const Z_OK: i32 = 0;
 const Z_STREAM_END: i32 = 1;
@@ -130,7 +130,7 @@ pub(crate) fn fallible_resize(buf: &mut Vec<u8>, new_len: usize) -> bool {
 
 /// The failure of a [`fallible_resize`] (`RETURN_OOM()`): zlib's
 /// `"insufficient memory"` warning, which the VM drops while the
-/// memory_limit fatal is pending.
+/// `memory_limit` fatal is pending.
 pub(crate) fn oom_error() -> Error {
     Error::Warning(z_error(Z_MEM_ERROR).into())
 }

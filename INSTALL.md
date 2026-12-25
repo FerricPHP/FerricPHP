@@ -33,7 +33,7 @@ sudo apt install build-essential pkg-config \
     libonig5 libonig-dev \
     libxml2-dev libxslt1-dev libicu-dev libgd-dev libzip-dev \
     libsodium-dev libmagic-dev libcurl4-openssl-dev libssl-dev \
-    libbz2-dev zlib1g-dev libpcre2-dev
+    libbz2-dev libpcre2-dev
 ```
 
 | Package | Used by |
@@ -51,7 +51,6 @@ sudo apt install build-essential pkg-config \
 | `libcurl4-openssl-dev` | php-curl |
 | `libssl-dev` | php-openssl |
 | `libbz2-dev` | php-bz2 |
-| `zlib1g-dev` | php-zlib |
 | `libpcre2-dev` | php-pcre |
 
 ## 3. Optional: for extended testing
@@ -69,6 +68,7 @@ it.
 | Caddy | `sudo apt install caddy` (CI uses a release binary from https://github.com/caddyserver/caddy/releases) | `perf/bench/timing.py --webservers`, and the curl extension's tests, which start it with `modules/php-src/ext/curl/tests/Caddyfile` |
 | `ab` | `sudo apt install apache2-utils` | `perf/bench/timing.py --webservers`, which loads each server stack with it |
 | PostgreSQL | `sudo apt install postgresql` | nothing yet. pgsql is out of scope (`phpt-scope.txt`) and untested: the project tests against MySQL. A pull request that makes it work, with tests, is welcome |
+| `zlib1g-dev` | `sudo apt install zlib1g-dev` | php-zlib's oracle tests, which check its Rust zlib against the system's C zlib call by call (`crates/php-zlib/src/zlib/oracle_tests.rs`). Without it they build the zlib that `libz-sys` bundles, a different version |
 | `apache2-dev` | `sudo apt install apache2-dev` | php-sapi-apache2, the Apache module. Without it, that crate is skipped with a warning |
 
 ## 4. Optional: for special builds
@@ -81,6 +81,6 @@ it.
 ## Keeping this list current
 
 CI installs its packages in `.github/actions/apt-x64/action.yml`. Section 2 is that list
-without the test tools (`strace`, `valgrind`, `language-pack-de` and `apache2-dev`), plus
+without the test tools (`strace`, `valgrind`, `language-pack-de`, `zlib1g-dev` and `apache2-dev`), plus
 `build-essential`, which the CI runners already have, and `libonig5`, which `libonig-dev`
 brings in. When a crate starts linking another system library, add its package to both.

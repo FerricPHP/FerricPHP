@@ -14,7 +14,7 @@ use php_streams::filter::{
 use php_streams::value::Value;
 
 use crate::constants::{z_error, MAX_MEM_LEVEL, MAX_WBITS};
-use crate::ffi::ZStream;
+use crate::zlib::ZStream;
 
 const Z_OK: i32 = 0;
 const Z_STREAM_END: i32 = 1;
@@ -304,6 +304,7 @@ fn check_level(tmp: i64) -> Option<i32> {
 }
 
 impl FilterFactory for ZlibFilterFactory {
+    #[allow(clippy::too_many_lines)]
     fn create(
         &self,
         name: &str,
@@ -471,7 +472,7 @@ mod tests {
         let mut d = create("zlib.deflate", None).unwrap();
         let (st, mid) = run(d.as_mut(), &[text], FilterFlags::Normal);
         assert_eq!(st, FilterStatus::FeedMe);
-        assert!(mid.is_empty());
+        assert_eq!(mid, [] as [u8; 0]);
         let (st, packed) = run(d.as_mut(), &[], FilterFlags::FlushClose);
         assert_eq!(st, FilterStatus::PassOn);
         assert_eq!(crate::codec::gzinflate(&packed, 0).unwrap(), text);

@@ -25,7 +25,8 @@
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use crate::constants::{DEF_MEM_LEVEL, MAX_WBITS, Z_DEFAULT_COMPRESSION};
-use crate::ffi::{strerror, ZStream};
+use crate::ffi::strerror;
+use crate::zlib::ZStream;
 
 const Z_OK: i32 = 0;
 const Z_STREAM_END: i32 = 1;
@@ -1066,7 +1067,7 @@ mod tests {
         assert_eq!(back, b"just plain text\nline 2\n");
         assert!(eof);
         let (back, _) = read_all(Vec::new(), 5);
-        assert!(back.is_empty());
+        assert_eq!(back, [] as [u8; 0]);
     }
 
     #[test]
@@ -1160,7 +1161,7 @@ mod tests {
         let cut = packed[..packed.len() - 10].to_vec();
         let (back, eof) = read_all(cut, 100);
         assert!(eof);
-        assert!(!back.is_empty());
+        assert_ne!(back, [] as [u8; 0]);
     }
 
     #[test]
@@ -1178,7 +1179,7 @@ mod tests {
     }
 
     fn crc32b(data: &[u8]) -> u32 {
-        crate::ffi::crc32(0, data)
+        crate::zlib::crc32(0, data)
     }
 
     #[test]

@@ -82,7 +82,7 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-bcmath`   — arbitrary-precision decimal arithmetic for bc* functions and BcMath\\Number (ref: ext/bcmath)
 - `crates/php-gmp`      — big-integer engine behind GMP objects/functions (ref: ext/gmp)
 - `crates/php-calendar` — calendar conversions (ref: ext/calendar)
-- `crates/php-zlib`     — zlib binding with ext/zlib semantics (gz*, deflate/inflate contexts, zlib.* filters)
+- `crates/php-zlib`     — ext/zlib (gz*, deflate/inflate contexts, zlib.* filters) on a safe Rust port of zlib 1.3 (`src/zlib/`; ref: zlib deflate.c, trees.c, inflate.c, inffast.c, inftrees.c)
 - `crates/php-bz2`      — libbz2 binding with ext/bz2 semantics
 - `crates/php-iconv`    — glibc iconv binding with ext/iconv semantics
 - `crates/php-posix`    — ext/posix over libc

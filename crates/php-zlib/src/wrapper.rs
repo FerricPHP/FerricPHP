@@ -365,7 +365,7 @@ mod tests {
         let _ = diag::take();
         let mut opened = None;
         let err = gzopen(false, b"whatever", "r+", REPORT_ERRORS, &mut opened, None).unwrap_err();
-        assert!(err.messages.is_empty());
+        assert_eq!(err.messages, [] as [std::vec::Vec<u8>; 0]);
         assert_eq!(
             diag::take()[0].text(),
             "Cannot open a zlib stream for reading and writing at the same time!"
