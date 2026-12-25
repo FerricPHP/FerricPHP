@@ -127,8 +127,8 @@ out for now: the libxml family (dom, simplexml, xml, xmlreader, xmlwriter, soap,
 no static libxslt), zip (no static libzip), curl and gd (not tried: large dependency
 trees), iconv and gettext (glibc loads their data from the host). Extensions are Cargo
 features of `php-cli` (`ext-*`); `STATIC_FEATURES` chooses them. What still comes from
-the host at run time: `/etc/resolv.conf` and friends for DNS, CA certificates for TLS,
-and libmagic's database for fileinfo (without it everything is `text/plain`).
+the host at run time: `/etc/resolv.conf` and friends for DNS, and CA certificates for
+TLS (fileinfo's libmagic database is built into the binary).
 
 ## Performance
 
