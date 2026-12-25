@@ -29030,6 +29030,7 @@ pub fn set_handlers(ops: &mut [ZendOp]) -> bool {
             None => return false,
         }
     }
+    crate::jit_templates::install(ops, tc::<Recv> as Handler as usize);
     true
 }
 

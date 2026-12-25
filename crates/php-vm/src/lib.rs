@@ -56,6 +56,7 @@ mod generator;
 pub mod include;
 pub mod interrupt;
 mod iter;
+mod jit_templates;
 mod lazy;
 pub mod name_map;
 pub mod object;
