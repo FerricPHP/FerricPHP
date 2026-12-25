@@ -1388,6 +1388,7 @@ async fn serve_php(
         content_length: content.len(),
         conn: call.conn,
         document_root: &state.cfg.document_root,
+        server_name: state.cfg.server_name.as_deref(),
     };
     let mut vars = cgi::variables(&facts, call.target);
     if tls::is_secure(parts) {

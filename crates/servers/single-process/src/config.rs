@@ -26,6 +26,8 @@ usage: php-server [options]
                             (default under sudo: the user who ran sudo;
                             otherwise root is refused)
       --allow-root          let PHP run as root
+      --server-name NAME    the SERVER_NAME scripts get (default: the address
+                            the connection came in on; never the Host header)
   -d NAME=VALUE             an INI setting (repeatable)
       --index-page F        script for paths that are no file (default index.php;
                             'none' answers 404 instead)
@@ -167,6 +169,8 @@ pub struct Config {
     pub user: Option<String>,
     /// `--allow-root`: PHP may run as root.
     pub allow_root: bool,
+    /// `--server-name`: `SERVER_NAME`; the local address when `None`.
+    pub server_name: Option<String>,
 }
 
 /// The command line's outcome.
@@ -228,6 +232,7 @@ impl Default for Config {
             ini: Vec::new(),
             user: None,
             allow_root: false,
+            server_name: None,
         }
     }
 }
@@ -269,6 +274,13 @@ impl Config {
                 "-t" | "--docroot" => cfg.document_root = PathBuf::from(value(&arg)?),
                 "-u" | "--user" => cfg.user = Some(value(&arg)?),
                 "--allow-root" => cfg.allow_root = true,
+                "--server-name" => {
+                    let v = value(&arg)?;
+                    if v.is_empty() || v.bytes().any(|b| b.is_ascii_control()) {
+                        return Err(format!("invalid {arg}: {v:?}"));
+                    }
+                    cfg.server_name = Some(v);
+                }
                 "-d" => {
                     let v = value(&arg)?;
                     let (k, val) = v.split_once('=').unwrap_or((v.as_str(), "1"));
@@ -488,6 +500,8 @@ mod tests {
             "--error-page=404.html",
             "--static-cache",
             "1000",
+            "--server-name",
+            "www.example.com",
         ])) else {
             panic!("not parsed");
         };
@@ -510,6 +524,7 @@ mod tests {
         assert_eq!(cfg.static_max, 16 << 20);
         assert_eq!(cfg.router, None);
         assert_eq!(cfg.body_timeout, 30);
+        assert_eq!(cfg.server_name.as_deref(), Some("www.example.com"));
     }
 
     #[test]
@@ -629,6 +644,8 @@ mod tests {
         assert!(Config::from_args(&args(&["-t", "/no/such/dir/here"])).is_err());
         assert!(Config::from_args(&args(&["--worker", "/no/such/worker.php"])).is_err());
         assert!(Config::from_args(&args(&["--max-requests", "x"])).is_err());
+        assert!(Config::from_args(&args(&["--server-name", ""])).is_err());
+        assert!(Config::from_args(&args(&["--server-name", "a\nb"])).is_err());
         assert!(matches!(
             Config::from_args(&args(&["--help"])),
             Ok(Parsed::Help)
