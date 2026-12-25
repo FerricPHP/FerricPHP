@@ -8,7 +8,7 @@
 
 use std::io::{self, Read, Write};
 
-use crate::ffi::RawStream;
+use crate::bzip2::BzStream;
 use crate::{
     BZ_DATA_ERROR, BZ_FINISH, BZ_FINISH_OK, BZ_IO_ERROR, BZ_OK, BZ_RUN, BZ_RUN_OK,
     BZ_SEQUENCE_ERROR, BZ_STREAM_END, BZ_UNEXPECTED_EOF,
@@ -52,7 +52,7 @@ pub struct BzFile<F> {
     buf: Vec<u8>,
     in_next: usize,
     in_avail: usize,
-    strm: RawStream,
+    strm: BzStream,
     last_err: i32,
     /// The byte `myfeof()` pushed back with `ungetc()`.
     peeked: Option<u8>,
@@ -130,9 +130,9 @@ impl<F: Read + Write> BzFile<F> {
     pub fn open(handle: F, mode: &str) -> Option<Self> {
         let m = OpenMode::parse(mode);
         let strm = if m.writing {
-            RawStream::compress_init(m.block_size_100k, 30).ok()?
+            BzStream::compress_init(m.block_size_100k, 30, false).ok()?
         } else {
-            RawStream::decompress_init(m.small).ok()?
+            BzStream::decompress_init(m.small, false).ok()?
         };
         Some(BzFile {
             handle,

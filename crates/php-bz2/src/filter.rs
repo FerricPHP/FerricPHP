@@ -13,8 +13,8 @@ use php_streams::filter::{
 };
 use php_streams::value::Value;
 
+use crate::bzip2::BzStream;
 use crate::conv::{find, try_get_long, type_name};
-use crate::ffi::RawStream;
 use crate::{
     BZ_FINISH, BZ_FINISH_OK, BZ_FLUSH, BZ_FLUSH_OK, BZ_OK, BZ_RUN, BZ_RUN_OK, BZ_STREAM_END,
 };
@@ -50,9 +50,12 @@ fn emit(outbuf: &[u8], produced: usize, output: &mut Brigade) -> bool {
 /// The `bzip2.decompress` filter.
 #[derive(Debug)]
 pub struct DecompressFilter {
-    strm: Option<RawStream>,
+    strm: Option<BzStream>,
     state: State,
     small: bool,
+    /// Whether bzip2's memory counts toward `memory_limit` (C allocates
+    /// it with `pemalloc()`: counted unless the stream is persistent).
+    counted: bool,
     concatenated: bool,
     outbuf: Vec<u8>,
     write_seekable: Seekable,
@@ -60,12 +63,14 @@ pub struct DecompressFilter {
 
 impl DecompressFilter {
     /// Creates the filter (`small` = low-memory decompression,
-    /// `concatenated` = keep decoding after the end of a stream).
-    pub fn new(small: bool, concatenated: bool, write_seekable: Seekable) -> Self {
+    /// `concatenated` = keep decoding after the end of a stream,
+    /// `counted` = bzip2's memory counts toward `memory_limit`).
+    pub fn new(small: bool, concatenated: bool, write_seekable: Seekable, counted: bool) -> Self {
         DecompressFilter {
             strm: None,
             state: State::Uninitialized,
             small,
+            counted,
             concatenated,
             outbuf: vec![0; BUF_LEN],
             write_seekable,
@@ -112,7 +117,7 @@ impl StreamFilter for DecompressFilter {
                     break;
                 }
                 if self.state == State::Uninitialized {
-                    match RawStream::decompress_init(self.small) {
+                    match BzStream::decompress_init(self.small, self.counted) {
                         Ok(s) => self.strm = Some(s),
                         Err(_) => return FilterStatus::ErrFatal,
                     }
@@ -181,22 +186,31 @@ impl StreamFilter for DecompressFilter {
 /// The `bzip2.compress` filter.
 #[derive(Debug)]
 pub struct CompressFilter {
-    strm: RawStream,
+    strm: BzStream,
     block_size: i32,
     work_factor: i32,
+    /// As [`DecompressFilter`]'s.
+    counted: bool,
     is_flushed: bool,
     outbuf: Vec<u8>,
     write_seekable: Seekable,
 }
 
 impl CompressFilter {
-    /// Creates the filter; `None` if libbz2 rejects the parameters.
-    pub fn new(block_size: i32, work_factor: i32, write_seekable: Seekable) -> Option<Self> {
-        let strm = RawStream::compress_init(block_size, work_factor).ok()?;
+    /// Creates the filter; `None` if bzip2 rejects the parameters
+    /// (`counted` as for [`DecompressFilter::new`]).
+    pub fn new(
+        block_size: i32,
+        work_factor: i32,
+        write_seekable: Seekable,
+        counted: bool,
+    ) -> Option<Self> {
+        let strm = BzStream::compress_init(block_size, work_factor, counted).ok()?;
         Some(CompressFilter {
             strm,
             block_size,
             work_factor,
+            counted,
             is_flushed: true,
             outbuf: vec![0; BUF_LEN],
             write_seekable,
@@ -272,7 +286,7 @@ impl StreamFilter for CompressFilter {
     fn seek(&mut self, _env: &mut FilterEnv, _offset: i64, _whence: i32) -> bool {
         self.strm.end();
         self.is_flushed = true;
-        if let Ok(s) = RawStream::compress_init(self.block_size, self.work_factor) {
+        if let Ok(s) = BzStream::compress_init(self.block_size, self.work_factor, self.counted) {
             self.strm = s;
             true
         } else {
@@ -311,7 +325,7 @@ fn table(params: &Value) -> &[(php_streams::value::Key, Value)] {
     params.as_array().unwrap_or(&[])
 }
 
-fn create_decompress(params: Option<&Value>) -> Option<Box<dyn StreamFilter>> {
+fn create_decompress(params: Option<&Value>, persistent: bool) -> Option<Box<dyn StreamFilter>> {
     let mut write_seekable = Seekable::Always;
     let mut small = false;
     let mut concatenated = false;
@@ -343,6 +357,7 @@ fn create_decompress(params: Option<&Value>) -> Option<Box<dyn StreamFilter>> {
         small,
         concatenated,
         write_seekable,
+        !persistent,
     )))
 }
 
@@ -370,7 +385,7 @@ fn int_param(
     Ok(i32::try_from(n).ok())
 }
 
-fn create_compress(params: Option<&Value>) -> Option<Box<dyn StreamFilter>> {
+fn create_compress(params: Option<&Value>, persistent: bool) -> Option<Box<dyn StreamFilter>> {
     let mut write_seekable = Seekable::Always;
     let mut block_size = DEFAULT_BLOCKSIZE;
     let mut work_factor = DEFAULT_WORKFACTOR;
@@ -409,7 +424,7 @@ fn create_compress(params: Option<&Value>) -> Option<Box<dyn StreamFilter>> {
             work_factor = w;
         }
     }
-    CompressFilter::new(block_size, work_factor, write_seekable)
+    CompressFilter::new(block_size, work_factor, write_seekable, !persistent)
         .map(|f| Box::new(f) as Box<dyn StreamFilter>)
 }
 
@@ -418,12 +433,12 @@ impl FilterFactory for Bz2FilterFactory {
         &self,
         name: &str,
         params: Option<&Value>,
-        _persistent: bool,
+        persistent: bool,
     ) -> Option<Box<dyn StreamFilter>> {
         if name.eq_ignore_ascii_case("bzip2.decompress") {
-            create_decompress(params)
+            create_decompress(params, persistent)
         } else if name.eq_ignore_ascii_case("bzip2.compress") {
-            create_compress(params)
+            create_compress(params, persistent)
         } else {
             None
         }
@@ -544,7 +559,7 @@ mod tests {
         let mut d = create("bzip2.decompress", None).unwrap();
         let (st, out) = run(d.as_mut(), &[&c[..61]], FilterFlags::FlushClose);
         assert_eq!(st, FilterStatus::FeedMe);
-        assert!(out.is_empty());
+        assert_eq!(out, b"");
     }
 
     #[test]

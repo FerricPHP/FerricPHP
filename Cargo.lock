@@ -2445,8 +2445,8 @@ dependencies = [
 name = "php-phar"
 version = "0.1.0"
 dependencies = [
- "bzip2-sys",
  "libc",
+ "php-bz2",
  "php-hash",
  "php-runtime",
  "php-streams",

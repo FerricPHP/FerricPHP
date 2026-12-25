@@ -2,12 +2,13 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! PHP's `ext/bz2` for phprust.
 //!
-//! Bound to libbz2 through `bzip2-sys`; all `unsafe` code lives in the
-//! private `ffi` module.
+//! bzip2 1.0.8 itself is ported to safe Rust in [`bzip2`] (compressed
+//! output is byte for byte libbz2's; [`BzStream`] is its `bz_stream`); the
+//! only `unsafe` left is `dup()` in the private `ffi` module.
 //!
 //! * [`codec`] — `bzcompress()` / `bzdecompress()` (string or `int` error
 //!   code results, see [`codec::Output`]).
-//! * [`file`] — [`file::BzFile`], libbz2's `BZFILE` (`BZ2_bzread`,
+//! * [`file`] — [`file::BzFile`], bzip2's `BZFILE` (`BZ2_bzread`,
 //!   `BZ2_bzwrite`, `BZ2_bzerror`, …) over any `Read`/`Write`.
 //! * [`wrapper`] — `bzopen()`, the `compress.bzip2://` wrapper and the
 //!   PHP stream ops (`php_stream_bz2io_ops`), `bzerrno()`/`bzerrstr()`/
@@ -17,6 +18,7 @@
 //! Failures are reported as [`Error`]: warnings without the `function(): `
 //! prefix (the VM adds it), exceptions with PHP's full message.
 
+pub mod bzip2;
 mod conv;
 mod ffi;
 
@@ -26,6 +28,7 @@ pub mod file;
 pub mod filter;
 pub mod wrapper;
 
+pub use bzip2::{BzStream, Step};
 pub use codec::{bzcompress, bzdecompress, Output};
 pub use error::{Error, Result};
 
@@ -64,5 +67,5 @@ pub const BZ_OUTBUFF_FULL: i32 = -8;
 /// `BZ_CONFIG_ERROR`.
 pub const BZ_CONFIG_ERROR: i32 = -9;
 
-/// `BZ2_bzlibVersion()` of the bundled/linked libbz2 (shown by `phpinfo()`).
+/// `BZ2_bzlibVersion()` of the bzip2 release ported here (shown by `phpinfo()`).
 pub const BZLIB_VERSION: &str = "1.0.8, 13-Jul-2019";

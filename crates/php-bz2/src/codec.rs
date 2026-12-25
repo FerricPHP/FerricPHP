@@ -2,8 +2,8 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `bzcompress()` and `bzdecompress()`.
 
+use crate::bzip2::BzStream;
 use crate::error::{arg_value_error, Result};
-use crate::ffi::RawStream;
 use crate::{BZ_FINISH, BZ_FINISH_OK, BZ_OK, BZ_OUTBUFF_FULL, BZ_STREAM_END};
 
 /// What a bz2 function returns on "success": PHP returns either a string
@@ -25,7 +25,7 @@ fn buff_to_buff_compress(
     block_size: i32,
     work_factor: i32,
 ) -> std::result::Result<Vec<u8>, i32> {
-    let mut z = RawStream::compress_init(block_size, work_factor)?;
+    let mut z = BzStream::compress_init(block_size, work_factor, false)?;
     let mut dest = vec![0u8; dest_len];
     let step = z.compress(source, &mut dest, BZ_FINISH);
     z.end();
@@ -108,7 +108,7 @@ pub fn bzdecompress(data: &[u8], small: bool) -> Result<Output> {
             &format!("must have a length less than or equal to {}", u32::MAX),
         ));
     }
-    let Ok(mut z) = RawStream::decompress_init(small) else {
+    let Ok(mut z) = BzStream::decompress_init(small, false) else {
         return Ok(Output::False);
     };
     // In most cases bz2 offers at least 2:1 compression. Both this buffer
@@ -160,7 +160,7 @@ mod tests {
         }
     }
 
-    /// bzdecompress() grows its output by the input length at a time
+    /// `bzdecompress()` grows its output by the input length at a time
     /// (`zend_string_safe_frealloc(dest, 1, source_len + 1, size, ...)`),
     /// never by doubling.
     #[test]
