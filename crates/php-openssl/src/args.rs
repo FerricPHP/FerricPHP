@@ -84,6 +84,10 @@ impl Certificate {
 #[derive(Debug)]
 pub struct CertificateSigningRequest {
     pub(crate) req: X509Req,
+    /// The attribute types in the order `openssl_csr_new` added them,
+    /// which `X509_REQ_print` follows and the DER sorts, for a request
+    /// built in Rust (`None`: built by libcrypto, which keeps the order).
+    pub(crate) attr_order: Option<Vec<Vec<u8>>>,
 }
 
 /// `OpenSSLAsymmetricKey`.
@@ -337,7 +341,7 @@ impl OpenSsl {
         arg_num: u32,
     ) -> PhpResult<Option<CsrRef<'c>>> {
         let s = match arg {
-            CsrArg::Object(o) => return Ok(Some(CsrRef::Borrowed(&o.req))),
+            CsrArg::Object(o) => return Ok(Some(CsrRef::Borrowed(o))),
             CsrArg::Str(s) => s,
         };
         let bio = if s.len() > 7 && s.starts_with(b"file://") {
@@ -797,14 +801,15 @@ impl CertRef<'_> {
 /// A CSR that is either borrowed from an object or freshly parsed.
 #[derive(Debug)]
 pub(crate) enum CsrRef<'a> {
-    Borrowed(&'a X509Req),
+    /// An `OpenSSLCertificateSigningRequest`, made by `openssl_csr_new`.
+    Borrowed(&'a CertificateSigningRequest),
     Owned(X509Req),
 }
 
 impl CsrRef<'_> {
     pub(crate) fn get(&self) -> &X509Req {
         match self {
-            CsrRef::Borrowed(c) => c,
+            CsrRef::Borrowed(c) => &c.req,
             CsrRef::Owned(c) => c,
         }
     }

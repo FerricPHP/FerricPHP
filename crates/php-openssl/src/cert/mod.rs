@@ -23,6 +23,7 @@ pub mod text;
 pub mod v3conf;
 pub mod verify;
 pub mod vfy;
+pub mod x509att;
 pub mod x509name;
 
 use std::cmp::Ordering;

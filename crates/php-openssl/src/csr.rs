@@ -5,6 +5,10 @@
 use crate::args::{
     AsymmetricKey, CertArg, Certificate, CertificateSigningRequest, CsrArg, CsrRef, KeyArg,
 };
+use crate::cert::mbstr::Inform;
+use crate::cert::v3conf::{self, Fail};
+use crate::cert::x509att::{self, Attrs};
+use crate::cert::x509name::NameBuilder;
 use crate::config::{conf_get_string, ConfigArgs, ReqConfig};
 use crate::error::PhpResult;
 use crate::ffi::{self, Bio, ExtTarget, Pkey, X509Cert, X509Name, X509Req};
@@ -17,6 +21,14 @@ fn lossy(b: &[u8]) -> String {
 
 /// `LONG_MAX / 86400`.
 const MAX_DAYS: i64 = i64::MAX / 86400;
+
+/// `NID_sm2`: SM2 signatures are not ported and still go to libcrypto.
+const NID_SM2: i32 = 1172;
+
+/// A C string's bytes: up to the first NUL.
+fn cstr(b: &[u8]) -> &[u8] {
+    b.iter().position(|&c| c == 0).map_or(b, |i| &b[..i])
+}
 
 /// Return value of `openssl_csr_new`.
 #[derive(Debug)]
@@ -44,7 +56,10 @@ impl OpenSsl {
     fn value_string(&mut self, v: &PhpValue) -> Vec<u8> {
         v.to_php_string().unwrap_or_else(|| {
             if matches!(v, PhpValue::Array(_)) {
-                self.warn("Array to string conversion");
+                self.diagnostics.push(crate::error::Diagnostic {
+                    level: crate::error::Level::EngineWarning,
+                    message: "Array to string conversion".into(),
+                });
                 b"Array".to_vec()
             } else {
                 Vec::new()
@@ -64,6 +79,241 @@ impl OpenSsl {
             "dn: add_entry_by_NID {nid} -> {shown} (failed; check error queue and value of string_mask OpenSSL option if illegal characters are reported)"
         ));
         false
+    }
+
+    /// `php_openssl_csr_add_subj_entry` over the name built here.
+    fn csr_add_subj_entry_rust(
+        &mut self,
+        item: &PhpValue,
+        subj: &mut NameBuilder,
+        nid: i32,
+    ) -> bool {
+        let s = self.value_string(item);
+        // X509_NAME_add_entry_by_NID(…, -1, -1, 0): the C string.
+        if subj.add_entry_by_nid(nid, Inform::Utf8, cstr(&s), -1, 0) {
+            return true;
+        }
+        self.store_errors();
+        let shown = lossy(cstr(&s));
+        self.warn(format!(
+            "dn: add_entry_by_NID {nid} -> {shown} (failed; check error queue and value of string_mask OpenSSL option if illegal characters are reported)"
+        ));
+        false
+    }
+
+    /// `php_openssl_csr_make` over a request built here: its subject and
+    /// attributes, or `None` after the failure's diagnostics.
+    fn csr_make_rust(
+        &mut self,
+        req: &ReqConfig,
+        dn: &PhpArray,
+        attribs: Option<&PhpArray>,
+    ) -> Option<(NameBuilder, Attrs)> {
+        let conf = &req.req_config;
+        let sec = Some(&req.section_name[..]);
+        let Some(dn_sect) = conf.get_string(sec, b"distinguished_name") else {
+            self.store_errors();
+            return None;
+        };
+        let Some(dn_sk) = conf.section(&dn_sect) else {
+            self.store_errors();
+            return None;
+        };
+        let attr_sk: Option<&[crate::nconf::ConfValue]> =
+            match conf_get_string(conf, sec, "attributes") {
+                None => None,
+                Some(s) => {
+                    let Some(sk) = conf.section(&s) else {
+                        self.store_errors();
+                        return None;
+                    };
+                    Some(sk)
+                }
+            };
+        let mut subj = NameBuilder::new();
+        for (k, item) in dn.iter() {
+            let Key::Str(name) = k else { continue };
+            let nid = crate::obj::txt2nid_raising(name);
+            if nid == 0 {
+                self.warn(format!("dn: {} is not a recognized name", lossy(name)));
+                continue;
+            }
+            if let PhpValue::Array(items) = item {
+                for sub in items.values() {
+                    if !self.csr_add_subj_entry_rust(sub, &mut subj, nid) {
+                        return None;
+                    }
+                }
+            } else if !self.csr_add_subj_entry_rust(item, &mut subj, nid) {
+                return None;
+            }
+        }
+        for v in dn_sk {
+            let name = cstr(&v.name);
+            if name.len() < 9 || !name.ends_with(b"_default") {
+                continue;
+            }
+            let mut ty = &name[..(name.len() - 8).min(200)];
+            if let Some(p) = ty.iter().position(|&c| c == b':' || c == b',' || c == b'.') {
+                if p + 1 < ty.len() {
+                    ty = &ty[p + 1..];
+                }
+            }
+            let nid = crate::obj::txt2nid_raising(ty);
+            if subj.index_by_nid(nid, -1) >= 0 {
+                continue;
+            }
+            if !subj.add_entry_by_txt(ty, Inform::Utf8, cstr(&v.value), -1, 0) {
+                self.store_errors();
+                self.warn(format!(
+                    "add_entry_by_txt {} -> {} (failed)",
+                    lossy(ty),
+                    lossy(cstr(&v.value))
+                ));
+                return None;
+            }
+            if subj.entry_count() == 0 {
+                self.warn("No objects specified in config file");
+                return None;
+            }
+        }
+        let mut attrs = Attrs::default();
+        if let Some(attribs) = attribs {
+            for (k, item) in attribs.iter() {
+                let Key::Str(name) = k else {
+                    self.warn("attributes: numeric fild names are not supported");
+                    continue;
+                };
+                let nid = crate::obj::txt2nid_raising(name);
+                if nid == 0 {
+                    self.warn(format!(
+                        "attributes: {} is not a recognized attribute name",
+                        lossy(name)
+                    ));
+                    continue;
+                }
+                let s = self.value_string(item);
+                if !attrs.add1_by_nid(nid, Inform::Utf8, &s) {
+                    self.store_errors();
+                    self.warn(format!(
+                        "attributes: add_attr_by_NID {nid} -> {} (failed)",
+                        lossy(&s)
+                    ));
+                    return None;
+                }
+            }
+            for v in attr_sk.into_iter().flatten() {
+                let nid = crate::obj::txt2nid_raising(&v.name);
+                if attrs.index_by_nid(nid) >= 0 {
+                    continue;
+                }
+                if !attrs.add1_by_txt(&v.name, Inform::Utf8, cstr(&v.value)) {
+                    self.store_errors();
+                    self.warn(format!(
+                        "add1_attr_by_txt {} -> {} (failed; check error queue and value of string_mask OpenSSL option if illegal characters are reported)",
+                        lossy(cstr(&v.name)),
+                        lossy(cstr(&v.value))
+                    ));
+                    return None;
+                }
+            }
+        }
+        Some((subj, attrs))
+    }
+
+    /// `openssl_csr_new` from the key on, with the request built and
+    /// signed here; `None` where libcrypto has to build it.
+    fn csr_new_rust(
+        &mut self,
+        req: &ReqConfig,
+        rkey: &crate::pk::Pkey,
+        dn: &PhpArray,
+        attribs: Option<&PhpArray>,
+    ) -> Option<CsrNewReturn> {
+        #[cfg(test)]
+        if tests::FFI_ONLY.with(std::cell::Cell::get) {
+            return None;
+        }
+        if crate::cert::verify::key_type(rkey) == NID_SM2 {
+            return None;
+        }
+        let md = req.md?;
+        // X509_REQ_set_pubkey's encoding.
+        let spki = rkey.spki_der()?;
+        let Some((mut subj, mut attrs)) = self.csr_make_rust(req, dn, attribs) else {
+            return Some(CsrNewReturn::False);
+        };
+        // An object from a name with no OID does not encode, which
+        // libcrypto finds only when it signs.
+        if !subj.encodable() || !attrs.encodable() {
+            return None;
+        }
+        if let Some(sect) = &req.request_extensions_section {
+            // X509V3_EXT_REQ_add_nconf(conf, ctx, sect, csr).
+            let mut exts = Vec::new();
+            let r = {
+                let mut ctx = v3conf::Ctx {
+                    test: false,
+                    subject: Some(v3conf::Subject {
+                        name: &mut subj,
+                        spki: &spki,
+                    }),
+                    issuer: v3conf::Issuer::None,
+                };
+                v3conf::add_nconf_sk(&req.req_config, &mut ctx, sect, Some(&mut exts))
+            };
+            let ok = match r {
+                Ok(()) => exts.is_empty() || attrs.add_extensions(&v3conf::extensions_der(&exts)),
+                Err(Fail::Error) => false,
+                Err(Fail::Unsupported) => return None,
+            };
+            if !ok {
+                self.store_errors();
+                self.warn(format!("Error loading extension section {}", lossy(sect)));
+                return Some(CsrNewReturn::False);
+            }
+        }
+        let subject = subj.to_der();
+        let Some(signed) = crate::cert::spki::sign_item(rkey, md, |_| {
+            x509att::req_info_der(&subject, &spki, &attrs)
+        }) else {
+            self.store_errors();
+            self.warn("Error signing request");
+            return Some(CsrNewReturn::True);
+        };
+        let der = signed.to_der();
+        let order: Vec<Vec<u8>> = attrs.list.iter().map(|a| a.oid.clone()).collect();
+        // X509_REQ_print follows the order the attributes were added in;
+        // where the DER's differs, the text must come from here.
+        let decoded = crate::cert::req::Req::decode(&der)?;
+        if !Self::printable_in_order(&decoded, &order) {
+            return None;
+        }
+        let x = X509Req::from_der(&der)?;
+        Some(CsrNewReturn::Csr(CertificateSigningRequest {
+            req: x,
+            attr_order: Some(order),
+        }))
+    }
+
+    /// Whether `r`, built with its attributes added in `order`, prints the
+    /// same from its DER: the attributes other than the requested
+    /// extensions (printed apart) keep that order there, or the printer
+    /// here takes it.
+    fn printable_in_order(r: &crate::cert::req::Req, order: &[Vec<u8>]) -> bool {
+        let shown =
+            |oid: &&Vec<u8>| !crate::cert::req::EXT_NIDS.contains(&crate::cert::obj2nid(oid));
+        let built: Vec<&Vec<u8>> = order.iter().filter(shown).collect();
+        let stored: Vec<&Vec<u8>> = r.attributes.iter().map(|a| &a.oid).filter(shown).collect();
+        built == stored
+            || crate::cert::text::req_print(&Self::reordered(r.clone(), order)).is_some()
+    }
+
+    /// `r` with its attributes in `order`.
+    fn reordered(mut r: crate::cert::req::Req, order: &[Vec<u8>]) -> crate::cert::req::Req {
+        r.attributes
+            .sort_by_key(|a| order.iter().position(|o| *o == a.oid));
+        r
     }
 
     /// `php_openssl_csr_make`.
@@ -251,6 +501,23 @@ impl OpenSsl {
             self.warn("Unable to generate a private key");
             return Ok(result);
         };
+        // Built here, or by libcrypto with the attempt's diagnostics and
+        // errors taken back.
+        let (diagnostics, errors) = (self.diagnostics.len(), self.errors);
+        let saved = crate::evp::err_snapshot();
+        if let Some(ret) = self.csr_new_rust(&req, &rkey, dn, extra_attributes) {
+            if we_made_the_key && !matches!(ret, CsrNewReturn::False) {
+                result.generated_key = Some(AsymmetricKey {
+                    pkey: rkey,
+                    is_private: true,
+                });
+            }
+            result.ret = ret;
+            return Ok(result);
+        }
+        self.diagnostics.truncate(diagnostics);
+        self.errors = errors;
+        crate::evp::err_restore(saved);
         let Some(key) = rkey.to_ffi() else {
             self.store_errors();
             return Ok(result);
@@ -274,7 +541,10 @@ impl OpenSsl {
         }
         result.ret = CsrNewReturn::True;
         if csr.sign(&key, req.digest.as_ref()) {
-            result.ret = CsrNewReturn::Csr(CertificateSigningRequest { req: csr });
+            result.ret = CsrNewReturn::Csr(CertificateSigningRequest {
+                req: csr,
+                attr_order: None,
+            });
         } else {
             self.store_errors();
             self.warn("Error signing request");
@@ -453,15 +723,23 @@ impl OpenSsl {
     }
 
     /// `X509_REQ_print`: the text printed here, or by libcrypto where it
-    /// is not ported yet. A request `openssl_csr_new` built (`built`)
-    /// keeps its attributes in the order they were added, which its DER
-    /// sorts, so one with several goes to libcrypto.
-    fn req_print(x: &X509Req, bio: &Bio<'_>, built: bool) -> bool {
-        let rust = Self::rust_req(x).filter(|r| {
-            let ext = |a: &crate::cert::req::Attribute| {
-                crate::cert::req::EXT_NIDS.contains(&crate::cert::obj2nid(&a.oid))
-            };
-            !built || r.attributes.iter().filter(|a| !ext(a)).count() < 2
+    /// is not ported yet. A request `openssl_csr_new` built keeps its
+    /// attributes in the order they were added, which its DER sorts: one
+    /// built here is put back in that order, and one libcrypto built with
+    /// several goes to libcrypto.
+    fn req_print(c: &CsrRef<'_>, bio: &Bio<'_>) -> bool {
+        let x = c.get();
+        let rust = Self::rust_req(x).and_then(|r| match c {
+            CsrRef::Owned(_) => Some(r),
+            CsrRef::Borrowed(o) => {
+                if let Some(order) = &o.attr_order {
+                    return Some(Self::reordered(r, order));
+                }
+                let ext = |a: &crate::cert::req::Attribute| {
+                    crate::cert::req::EXT_NIDS.contains(&crate::cert::obj2nid(&a.oid))
+                };
+                (r.attributes.iter().filter(|a| !ext(a)).count() < 2).then_some(r)
+            }
         });
         match rust.and_then(|r| crate::cert::text::req_print(&r)) {
             Some(t) => bio.write(&t) > 0,
@@ -510,8 +788,7 @@ impl OpenSsl {
         let Some(bio) = Bio::mem() else {
             return Ok(None);
         };
-        let built = matches!(c, CsrRef::Borrowed(_));
-        if !no_text && !Self::req_print(c.get(), &bio, built) {
+        if !no_text && !Self::req_print(&c, &bio) {
             self.store_errors();
             return Ok(None);
         }
@@ -542,8 +819,7 @@ impl OpenSsl {
             self.warn(format!("Error opening file {}", lossy(&path)));
             return Ok(false);
         };
-        let built = matches!(c, CsrRef::Borrowed(_));
-        if !no_text && !Self::req_print(c.get(), &bio, built) {
+        if !no_text && !Self::req_print(&c, &bio) {
             self.store_errors();
             Ok(false)
         } else if !c.get().write_pem(&bio) {
@@ -553,5 +829,265 @@ impl OpenSsl {
         } else {
             Ok(true)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Diagnostic;
+
+    thread_local! {
+        /// Sends `openssl_csr_new` to libcrypto, for the comparison.
+        pub(super) static FFI_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    const RSA: &[u8] = include_bytes!("../tests/fixtures/private_rsa_2048.key");
+    const EC: &[u8] = include_bytes!("../tests/fixtures/private_ec.key");
+
+    struct Case {
+        cnf: &'static str,
+        dn: &'static [(&'static str, &'static [u8])],
+        opts: &'static [(&'static str, &'static str)],
+        attrs: Option<&'static [(&'static str, &'static [u8])]>,
+        key: &'static [u8],
+    }
+
+    const DN: &str = "[ req ]\ndistinguished_name = dn\n[ dn ]\n";
+    const ATTRS: &str = "[ req ]\ndistinguished_name = dn\nattributes = attrs\n[ dn ]\n[ attrs ]\nchallengePassword = fromcnf\nunstructuredAddress = addr\n1.2.3.4 = numeric\n";
+    const DEFAULTS: &str = "[ req ]\ndistinguished_name = dn\n[ dn ]\ncountryName_default = AU\n0.organizationName_default = Org0\n1.organizationName_default = Org1\ncommonName_default = def\n";
+    const EXTS: &str = "[ req ]\ndistinguished_name = dn\nreq_extensions = v3\n[ dn ]\n[ v3 ]\nbasicConstraints = CA:FALSE\nkeyUsage = digitalSignature, keyEncipherment\nsubjectAltName = email:move, DNS:example.com, IP:10.0.0.1\nsubjectKeyIdentifier = hash\n[ bad ]\nkeyUsage = bogus\n[ empty ]\n";
+
+    const CASES: &[Case] = &[
+        Case {
+            cnf: DN,
+            dn: &[
+                ("CN", b"example.com"),
+                ("O", b"Org"),
+                ("C", b"AU"),
+                ("emailAddress", b"a@b.c"),
+            ],
+            opts: &[("digest_alg", "sha256")],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: DN,
+            dn: &[
+                ("foo", b"x"),
+                ("CN", b"x"),
+                ("1.2.3.4", b"num"),
+                ("2.5.4.3", b"cn2"),
+                ("ST", b"ab\0cd"),
+            ],
+            opts: &[],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: DN,
+            dn: &[("CN", b"a\xffb")],
+            opts: &[],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: DN,
+            dn: &[("C", b"AUS")],
+            opts: &[],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: DN,
+            dn: &[],
+            opts: &[],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: DEFAULTS,
+            dn: &[("CN", b"given")],
+            opts: &[],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: "[ req ]\ndistinguished_name = dn\n[ dn ]\nbogus_default = x\n",
+            dn: &[("CN", b"x")],
+            opts: &[],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: "[ req ]\nfoo = bar\n",
+            dn: &[("CN", b"x")],
+            opts: &[],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: ATTRS,
+            dn: &[("CN", b"x")],
+            opts: &[],
+            attrs: Some(&[
+                ("challengePassword", b"secret"),
+                ("unstructuredName", b"un"),
+            ]),
+            key: RSA,
+        },
+        Case {
+            cnf: ATTRS,
+            dn: &[("CN", b"x")],
+            opts: &[],
+            attrs: Some(&[
+                ("unstructuredName", b"un"),
+                ("challengePassword", b"secret"),
+            ]),
+            key: RSA,
+        },
+        Case {
+            cnf: DN,
+            dn: &[("CN", b"x")],
+            opts: &[],
+            attrs: Some(&[
+                ("bogus", b"y"),
+                ("challengePassword", b"p"),
+                ("1.2.840.113549.1.9.7", b"q"),
+            ]),
+            key: RSA,
+        },
+        Case {
+            cnf: DN,
+            dn: &[("CN", b"x")],
+            opts: &[],
+            attrs: Some(&[("challengePassword", b"")]),
+            key: RSA,
+        },
+        Case {
+            cnf: EXTS,
+            dn: &[("CN", b"x"), ("emailAddress", b"m@n.o")],
+            opts: &[],
+            attrs: Some(&[("challengePassword", b"p")]),
+            key: RSA,
+        },
+        Case {
+            cnf: EXTS,
+            dn: &[("CN", b"x")],
+            opts: &[],
+            attrs: Some(&[("extensionRequest", b"x")]),
+            key: RSA,
+        },
+        Case {
+            cnf: EXTS,
+            dn: &[("CN", b"x")],
+            opts: &[("req_extensions", "bad")],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: EXTS,
+            dn: &[("CN", b"x")],
+            opts: &[("req_extensions", "empty")],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: DN,
+            dn: &[("CN", b"x")],
+            opts: &[("digest_alg", "md5")],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: DN,
+            dn: &[("CN", b"x")],
+            opts: &[("digest_alg", "nonexistent")],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: DN,
+            dn: &[("CN", b"x")],
+            opts: &[("digest_alg", "shake128")],
+            attrs: None,
+            key: RSA,
+        },
+        Case {
+            cnf: DN,
+            dn: &[("CN", b"ec")],
+            opts: &[("digest_alg", "sha384")],
+            attrs: Some(&[("challengePassword", b"p")]),
+            key: EC,
+        },
+        Case {
+            cnf: DN,
+            dn: &[("CN", b"ec")],
+            opts: &[("digest_alg", "md5")],
+            attrs: None,
+            key: EC,
+        },
+    ];
+
+    fn run(case: &Case, cnf: &str, ffi_only: bool) -> (String, Vec<Diagnostic>, Vec<String>) {
+        FFI_ONLY.with(|f| f.set(ffi_only));
+        let mut o = OpenSsl::new();
+        let mut dn = PhpArray::new();
+        for (k, v) in case.dn {
+            dn.set(*k, PhpValue::str(v));
+        }
+        let mut opts = PhpArray::new();
+        opts.set("config", PhpValue::str(cnf));
+        for (k, v) in case.opts {
+            opts.set(*k, PhpValue::str(v));
+        }
+        let attrs = case.attrs.map(|a| {
+            let mut arr = PhpArray::new();
+            for (k, v) in a {
+                arr.set(*k, PhpValue::str(v));
+            }
+            arr
+        });
+        let key = KeyArg::Str(case.key);
+        let r = o
+            .csr_new(&dn, Some(&key), Some(&opts), attrs.as_ref())
+            .unwrap_or_else(|_| panic!("throw"));
+        FFI_ONLY.with(|f| f.set(false));
+        let text = match r.ret {
+            CsrNewReturn::False => "false".to_owned(),
+            CsrNewReturn::True => "true".to_owned(),
+            CsrNewReturn::Csr(c) => {
+                let out = o
+                    .csr_export(CsrArg::Object(&c), false)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let out = String::from_utf8_lossy(&out).into_owned();
+                // ECDSA signatures differ from one signing to the next.
+                match out.find("    Signature Value:") {
+                    Some(i) if case.key == EC => out[..i].to_owned(),
+                    _ => out,
+                }
+            }
+        };
+        let errors = std::iter::from_fn(|| o.error_string()).collect();
+        (text, o.take_diagnostics(), errors)
+    }
+
+    /// Requests built here print, encode, warn and fail as libcrypto's.
+    #[test]
+    fn requests_as_libcrypto() {
+        crate::ffi::init();
+        let dir = std::env::temp_dir().join(format!("csrnew-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        for (i, case) in CASES.iter().enumerate() {
+            let path = dir.join(format!("{i}.cnf"));
+            std::fs::write(&path, case.cnf).unwrap_or_else(|e| panic!("{e}"));
+            let cnf = path.to_string_lossy().into_owned();
+            let ours = run(case, &cnf, false);
+            let theirs = run(case, &cnf, true);
+            assert_eq!(ours, theirs, "case {i}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

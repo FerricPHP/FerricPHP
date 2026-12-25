@@ -827,22 +827,48 @@ fn signature_aid(pkey: &Pkey, md: Option<MdAlg>) -> Option<Vec<u8>> {
 /// `pubkey` (its `SubjectPublicKeyInfo`). `None` once the signing errors
 /// are raised.
 pub fn sign_new(pubkey: &[u8], challenge: &[u8], pkey: &Pkey, md: Md) -> Option<String> {
-    // ASN1_item_sign_ex: EVP_DigestSignInit, then ASN1_item_sign_ctx.
+    let signed = sign_item(pkey, md, |_| spkac_der(pubkey, challenge))?;
+    Some(pem::encode_base64(&signed.to_der()))
+}
+
+/// What [`sign_item`] makes: the signed encoding, the signature's
+/// `AlgorithmIdentifier` and the contents of its BIT STRING.
+pub(crate) struct Signed {
+    pub tbs: Vec<u8>,
+    pub aid: Vec<u8>,
+    pub bits: Vec<u8>,
+}
+
+impl Signed {
+    /// The SEQUENCE of the three, as `X509`, `X509_REQ` and
+    /// `NETSCAPE_SPKI` encode them.
+    pub fn to_der(&self) -> Vec<u8> {
+        let mut w = asn1::Writer::new();
+        w.seq(|s| {
+            s.raw(&self.tbs)
+                .raw(&self.aid)
+                .tlv(asn1::tag::BIT_STRING, &self.bits);
+        });
+        w.finish()
+    }
+}
+
+/// `ASN1_item_sign_ex(it, …, pkey, md)`: `EVP_DigestSignInit`, then
+/// `ASN1_item_sign_ctx`, which sets the signature's `AlgorithmIdentifier`
+/// before it encodes the item (`tbs`, given the identifier, which a
+/// certificate carries inside). `None` once the errors are raised.
+pub(crate) fn sign_item(pkey: &Pkey, md: Md, tbs: impl FnOnce(&[u8]) -> Vec<u8>) -> Option<Signed> {
     let alg = crate::asym::sign_init(Some(md), pkey)?;
     let aid = signature_aid(pkey, alg)?;
-    let spkac = spkac_der(pubkey, challenge);
-    let Some(sig) = crate::asym::digest_sign(alg, pkey, &spkac, None) else {
+    let tbs = tbs(&aid);
+    let Some(sig) = crate::asym::digest_sign(alg, pkey, &tbs, None) else {
         err::raise(lib::ASN1, 6 | err::COMMON); // ERR_R_EVP_LIB
         return None;
     };
     let mut bits = Vec::with_capacity(sig.len() + 1);
     bits.push(0);
     bits.extend_from_slice(&sig);
-    let mut w = asn1::Writer::new();
-    w.seq(|s| {
-        s.raw(&spkac).raw(&aid).tlv(asn1::tag::BIT_STRING, &bits);
-    });
-    Some(pem::encode_base64(&w.finish()))
+    Some(Signed { tbs, aid, bits })
 }
 
 #[cfg(test)]

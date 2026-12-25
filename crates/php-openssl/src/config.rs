@@ -77,6 +77,9 @@ pub(crate) struct ReqConfig {
     pub ffi_conf: std::cell::OnceCell<Option<ffi::Conf>>,
     pub section_name: Vec<u8>,
     pub digest: Option<Md>,
+    /// `digest` for the code signing in Rust (`None` for `EVP_md_null`
+    /// or a digest not found here).
+    pub md: Option<crate::evp::digest::Md>,
     pub extensions_section: Option<Vec<u8>>,
     pub request_extensions_section: Option<Vec<u8>>,
     pub priv_key_bits: i64,
@@ -281,15 +284,27 @@ impl OpenSsl {
         if digest_name.is_none() {
             digest_name = conf_get_string(&req_config, sec, "default_md");
         }
+        // strcmp(digest_name, "null"): the C string ends at a NUL.
+        let is_null = |n: &[u8]| n.split(|&b| b == 0).next() == Some(&b"null"[..]);
         let mut digest = match &digest_name {
-            Some(n) if n == b"null" => ffi::md_null(),
+            Some(n) if is_null(n) => ffi::md_null(),
             Some(n) => ffi::md_by_name(n),
             None => None,
         };
+        let mut md_name = digest_name.as_deref().filter(|_| digest.is_some());
         if digest.is_none() {
             digest = ffi::md_by_name(b"sha1");
             self.store_errors();
+            md_name = Some(&b"sha1"[..]);
         }
+        // The same digest for the code signing in Rust, looked up without
+        // raising again; none for EVP_md_null.
+        let md = md_name.filter(|n| !is_null(n)).and_then(|n| {
+            let mark = crate::pk::err::set_mark();
+            let md = crate::evp::digest::Md::by_name(n);
+            crate::pk::err::pop_to_mark(mark);
+            md
+        });
 
         if let Some(s) = &extensions_section {
             if !self.config_check_syntax(
@@ -343,6 +358,7 @@ impl OpenSsl {
             ffi_conf,
             section_name,
             digest,
+            md,
             extensions_section,
             request_extensions_section,
             priv_key_bits: i64::from(priv_key_bits),

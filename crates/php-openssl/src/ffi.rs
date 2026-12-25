@@ -2438,6 +2438,11 @@ extern "C" {
     fn i2d_X509(x: *const X509, out: *mut *mut c_uchar) -> c_int;
     fn d2i_X509(a: *mut *mut X509, pp: *mut *const c_uchar, length: c_long) -> *mut X509;
     fn i2d_X509_REQ(x: *const X509_REQ, out: *mut *mut c_uchar) -> c_int;
+    fn d2i_X509_REQ(
+        a: *mut *mut X509_REQ,
+        pp: *mut *const c_uchar,
+        length: c_long,
+    ) -> *mut X509_REQ;
     fn X509_check_private_key(x: *const X509, k: *const EVP_PKEY) -> c_int;
     fn X509_verify(x: *mut X509, k: *mut EVP_PKEY) -> c_int;
     fn X509_get_pubkey(x: *mut X509) -> *mut EVP_PKEY;
@@ -3390,6 +3395,14 @@ impl X509Req {
     pub fn print(&self, bio: &Bio<'_>) -> bool {
         // SAFETY: valid objects.
         unsafe { X509_REQ_print(bio.as_ptr(), self.as_ptr()) == 1 }
+    }
+    /// `d2i_X509_REQ(NULL, &p, len)` over `der`.
+    pub fn from_der(der: &[u8]) -> Option<Self> {
+        let len = c_long::try_from(der.len()).ok()?;
+        let mut p = der.as_ptr();
+        // SAFETY: `p` points at `len` readable bytes, which d2i_X509_REQ
+        // reads at most, advancing `p`.
+        Self::from_raw(unsafe { d2i_X509_REQ(ptr::null_mut(), &raw mut p, len) })
     }
     /// `i2d_X509_REQ`: the DER encoding.
     pub fn to_der(&self) -> Option<Vec<u8>> {
