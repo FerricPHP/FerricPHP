@@ -6,7 +6,7 @@
 //!
 //! ICU failures are recorded with `intl.use_exceptions` forced on and
 //! `intl.error_level` forced off, so they always throw `IntlException`
-//! (the returned [`IntlError`](crate::error::IntlError)s have
+//! (the returned [`IntlError`]s have
 //! `always_throw` set).  Creation errors are global; `format()` errors are
 //! recorded on the object and globally.
 

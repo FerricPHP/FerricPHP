@@ -6,7 +6,7 @@
 //!
 //! ICU exports every C symbol with a version suffix (`ucol_open_74` for
 //! ICU 74.x).  `build.rs` detects the installed version via pkg-config and
-//! exports the suffix as `PHP_INTL_ICU_SUFFIX`; the [`icu!`] macro below
+//! exports the suffix as `PHP_INTL_ICU_SUFFIX`; the `icu!` macro below
 //! attaches it to every declaration with `#[link_name]`.
 //!
 //! This module (together with the thin RAII wrappers in the service modules,
