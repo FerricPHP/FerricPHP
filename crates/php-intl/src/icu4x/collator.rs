@@ -1665,6 +1665,155 @@ mod tests {
         assert!(changed > 1000, "{changed}");
     }
 
+    /// The same text with normalization on: what ICU4C's FCD segments
+    /// (see [`fcd_segments_match_icu4c`]) make of precomposed letters before
+    /// supplementary marks. Not Vietnamese: there ICU4C 74.2's
+    /// `ucol_getSortKey()` never returns for `o\u{344}\u{1D167}\u{344}`
+    /// (normalization on, any strength), where this collator returns a key.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn fcd_matches_icu4c_random() {
+        use crate::sys::ucol::Collator as Icu;
+        let parts: Vec<Vec<u16>> = [
+            "a",
+            "o",
+            "u",
+            "e",
+            "c",
+            "h",
+            "l",
+            "L",
+            "·",
+            " ",
+            "日",
+            "ཀ",
+            "ä",
+            "é",
+            "ǅ",
+            "å",
+            "ě",
+            "ö",
+            "ü",
+            "ǖ",
+            "ạ",
+            "ṩ",
+            "\u{300}",
+            "\u{301}",
+            "\u{308}",
+            "\u{30C}",
+            "\u{316}",
+            "\u{323}",
+            "\u{327}",
+            "\u{334}",
+            "\u{1DFA}",
+            "\u{1DF9}",
+            "\u{1AC1}",
+            "\u{10EFD}",
+            "\u{1D167}",
+            "\u{F73}",
+            "\u{F71}",
+            "\u{F72}",
+            "\u{344}",
+            "\u{FFFE}",
+        ]
+        .iter()
+        .map(|s| s.encode_utf16().collect())
+        .collect();
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).unwrap_or(0)
+        };
+        let attrs: [(i32, &[i32]); 5] = [
+            (NUMERIC, &[OFF, ON]),
+            (FRENCH, &[OFF, ON]),
+            (ALTERNATE, &[NON_IGNORABLE, SHIFTED]),
+            (CASE_FIRST, &[OFF, LOWER_FIRST, UPPER_FIRST]),
+            (
+                STRENGTH,
+                &[PRIMARY, SECONDARY, TERTIARY, QUATERNARY, IDENTICAL],
+            ),
+        ];
+        let mut bad = Vec::new();
+        for loc in [
+            "root",
+            "en",
+            "zh",
+            "cs",
+            "ca",
+            "es@collation=traditional",
+            "de",
+            "fr_CA",
+            "th",
+        ] {
+            for round in 0..4 {
+                let (mut ours, _) = Collator::open(loc).unwrap();
+                let (mut icu, _) = Icu::open(loc).unwrap();
+                ours.set_attribute(NORMALIZATION, ON).unwrap();
+                icu.set_attribute(NORMALIZATION, ON).unwrap();
+                let mut chosen = Vec::new();
+                for (attr, values) in attrs {
+                    let v = values[if round == 0 { 0 } else { next(values.len()) }];
+                    ours.set_attribute(attr, v).unwrap();
+                    icu.set_attribute(attr, v).unwrap();
+                    chosen.push(v);
+                }
+                for _ in 0..1000 {
+                    let mut piece = |k: usize| {
+                        let mut v = Vec::new();
+                        for _ in 0..next(k) {
+                            v.extend_from_slice(&parts[next(parts.len())]);
+                        }
+                        v
+                    };
+                    let prefix = piece(3);
+                    let (sa, sb) = (piece(5), piece(5));
+                    let a = [prefix.as_slice(), &sa].concat();
+                    let b = [prefix.as_slice(), &sb].concat();
+                    let show = |s: &[u16]| String::from_utf16_lossy(s);
+                    if ours.strcoll(&a, &b) != icu.strcoll(&a, &b) {
+                        bad.push(format!("{loc} {chosen:?} {:?} {:?}", show(&a), show(&b)));
+                    }
+                    for s in [&a, &b] {
+                        if ours.sort_key(s) != icu.sort_key(s) {
+                            bad.push(format!("{loc} {chosen:?} key {:?}", show(s)));
+                        }
+                    }
+                }
+            }
+        }
+        // What a grapheme joiner cannot reproduce of ICU4C's raw-order
+        // iterator: a discontiguous contraction (zh's pinyin vowels, Tibetan
+        // U+0F71 with U+0F72) that ICU4C's previous-ccc test completes past
+        // the out-of-order point, and U+0344 and the Tibetan composite
+        // vowels, one code point each to ICU4C and two marks to ICU4X
+        // (TODO.md section F row 14). Each entry is attributes (numeric,
+        // French, alternate, case first, strength) and the texts.
+        // ICU4C's FCD segments around a supplementary mark: sort keys only.
+        let known = [
+            r#"zh [16, 16, 21, 16, 0] key "äöä\u{10efd}\u{344}""#,
+            r#"zh [16, 16, 21, 25, 2] key "öü\u{1d167}\u{344}ཀe""#,
+            r#"zh [16, 16, 21, 25, 2] key "ö\u{316}\u{10efd}\u{327}""#,
+            r#"zh [16, 16, 21, 25, 2] key "å\u{f73}\u{10efd}\u{f72}é""#,
+            r#"zh [17, 17, 21, 24, 1] key "ä\u{1d167}\u{f72}·\u{1d167}""#,
+            r#"zh [17, 17, 21, 24, 1] key "ä\u{1d167}\u{323}日\u{f73}""#,
+            r#"zh [17, 17, 21, 24, 1] key "\u{327}ä\u{1d167}\u{323}ü""#,
+            r#"zh [17, 17, 21, 24, 1] key "ö\u{10efd}\u{1dfa}hǖ""#,
+            r#"zh [17, 17, 21, 24, 1] key "éạ\u{1d167}\u{327}""#,
+            r#"zh [16, 16, 21, 25, 3] key "ö\u{10efd}\u{334}\u{fffe}eü""#,
+            r#"zh [16, 16, 21, 25, 3] key "oạö\u{1df9}\u{10efd}\u{344}""#,
+            r#"zh [16, 16, 21, 25, 3] key "\u{fffe}uạ\u{10efd}\u{1dfa}""#,
+            r#"zh [16, 16, 21, 25, 3] key "\u{f71}\u{1ac1}\u{1d167}\u{334}""#,
+            r#"ca [17, 17, 20, 25, 1] key "\u{30c}\u{f71}\u{300}\u{10efd}\u{1df9}h""#,
+            r#"ca [17, 16, 21, 25, 2] key "\u{f71}\u{10efd}\u{334}""#,
+            r#"es@collation=traditional [17, 17, 21, 25, 2] key "\u{f71}\u{1dfa}\u{1d167}\u{334}""#,
+            r#"th [17, 16, 20, 24, 2] key "ǖ\u{f71}\u{300}\u{334}\u{1d167}\u{334}""#,
+        ];
+        assert_eq!(bad, known, "{bad:#?}");
+    }
+
     /// [`raw_order`]'s shortcuts: nothing below U+00C0 has a tccc, nothing
     /// below U+0300 an lccc, and only three Tibetan vowels an lccc other
     /// than their ccc.
