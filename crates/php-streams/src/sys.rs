@@ -315,7 +315,7 @@ pub fn access(path: &[u8], mode: i32) -> io::Result<()> {
     if path.len() < 256 && (cfg!(not(feature = "zts")) || path.first() == Some(&b'/')) {
         let mut buf = [0u8; 256];
         buf[..path.len()].copy_from_slice(path);
-        if path.contains(&0) {
+        if crate::util::has_nul(path) {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
         // SAFETY: `buf` holds the path and a NUL after it.

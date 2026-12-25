@@ -35,9 +35,18 @@ pub fn starts_with_ci(s: &[u8], prefix: &[u8]) -> bool {
     s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
-/// `memchr`.
+/// `memchr`: the C library's vectorised one, as php-src calls it (a byte
+/// loop took ~4 instructions a byte).
+#[inline]
 pub fn find_byte(s: &[u8], b: u8) -> Option<usize> {
-    s.iter().position(|&c| c == b)
+    php_stdstr::search::find_byte(s, b)
+}
+
+/// Whether `s` holds a NUL byte: the `Z_PARAM_PATH` check, which C makes
+/// with `strlen()` (vectorised) against the known length.
+#[inline]
+pub fn has_nul(s: &[u8]) -> bool {
+    find_byte(s, 0).is_some()
 }
 
 /// `php_memnstr` / `strstr` for byte strings.
@@ -102,5 +111,23 @@ mod tests {
         assert_eq!(find_bytes(b"abcabc", b"ca"), Some(2));
         assert_eq!(find_bytes(b"ab", b"abc"), None);
         assert!(starts_with_ci(b"FILE://x", b"file://"));
+    }
+
+    /// The `memchr()` search and the `Z_PARAM_PATH` NUL check, at the
+    /// short, word-sized and long lengths its vector code splits on.
+    #[test]
+    fn byte_search() {
+        assert_eq!(find_byte(b"", b'\n'), None);
+        assert_eq!(find_byte(b"hello\n", b'\n'), Some(5));
+        let mut long = vec![b'a'; 137];
+        assert_eq!(find_byte(&long, b'\n'), None);
+        assert!(!has_nul(&long));
+        long[136] = 0;
+        assert!(has_nul(&long));
+        assert_eq!(find_byte(&long, 0), Some(136));
+        long[40] = 0;
+        assert_eq!(find_byte(&long, 0), Some(40));
+        assert!(has_nul(b"\0"));
+        assert!(!has_nul(b"/tmp/x"));
     }
 }

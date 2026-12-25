@@ -5,7 +5,7 @@
 //! [`UserStreamObject`].
 
 use php_runtime::Owned;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::os::fd::RawFd;
 use std::rc::Rc;
 
@@ -25,6 +25,10 @@ thread_local! {
     /// The most recently instantiated wrapper object (becomes the stream's
     /// `wrapper_data` when an open succeeds).
     static LAST_OBJECT: RefCell<Option<Obj>> = const { RefCell::new(None) };
+    /// Whether [`LAST_OBJECT`] holds an object: asked at the end of every
+    /// outermost stream operation (a `Cell`, which needs no destructor
+    /// registered, unlike the object's slot).
+    static LAST_SET: Cell<bool> = const { Cell::new(false) };
     /// `le_protocols` resources allocated by `stream_wrapper_register()`.
     /// (protocol, resource), released by `stream_wrapper_unregister()`
     /// (GH-8548).
@@ -51,20 +55,17 @@ pub fn live_factories() -> Vec<Resource> {
 }
 
 /// Forgets the last instantiated object.
+#[inline]
 pub fn clear_last_object() {
     // Every outermost stream operation ends here; most made no object.
-    let old = LAST_OBJECT.with(|l| {
-        if l.borrow().is_some() {
-            l.borrow_mut().take()
-        } else {
-            None
-        }
-    });
-    drop(old);
+    if LAST_SET.with(Cell::get) {
+        drop(take_last_object());
+    }
 }
 
 /// Takes the last instantiated object as a value.
 pub fn take_last_object() -> Option<Value> {
+    LAST_SET.with(|f| f.set(false));
     LAST_OBJECT
         .with(|l| l.borrow_mut().take())
         .map(Value::Object)
@@ -118,6 +119,7 @@ impl UserWrapperClass for WrapperClass {
                 }
             }
             LAST_OBJECT.with(|l| *l.borrow_mut() = Some(obj.clone()));
+            LAST_SET.with(|f| f.set(true));
             Some(Box::new(WrapperObject { obj }) as Box<dyn UserStreamObject>)
         })
         .flatten()

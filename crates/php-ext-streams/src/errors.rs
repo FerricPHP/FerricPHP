@@ -11,7 +11,7 @@
 //! reported when it ends, according to the context of the call.
 
 use php_runtime::Kind;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use php_runtime::{Obj, Value, ZArray};
@@ -53,6 +53,9 @@ thread_local! {
     /// The context of the running operation (set by `context_arg` and
     /// stream operations).
     static OP_CONTEXT: RefCell<Option<ContextRef>> = const { RefCell::new(None) };
+    /// Whether [`OP_CONTEXT`] holds a context: asked by every stream call
+    /// (a `Cell`, which needs no destructor registered, unlike the slot).
+    static OP_CONTEXT_SET: Cell<bool> = const { Cell::new(false) };
     /// Stored error groups, most recent last.
     static STORED: RefCell<Vec<Vec<Entry>>> = const { RefCell::new(Vec::new()) };
     static CLASSES: RefCell<Vec<Rc<Class>>> = const { RefCell::new(Vec::new()) };
@@ -64,24 +67,31 @@ thread_local! {
 /// the request.
 pub(crate) fn shutdown() {
     STORED.with(|s| s.borrow_mut().clear());
+    OP_CONTEXT_SET.with(|f| f.set(false));
     OP_CONTEXT.with(|c| *c.borrow_mut() = None);
 }
 
 /// The context of the running operation, without consuming it.
 pub fn operation_context() -> Option<ContextRef> {
+    if !OP_CONTEXT_SET.with(Cell::get) {
+        return None;
+    }
     OP_CONTEXT.with(|c| c.borrow().clone())
 }
 
 /// Records the context of the running operation.
+#[inline]
 pub fn set_operation_context(ctx: Option<ContextRef>) {
-    let old = OP_CONTEXT.with(|c| {
-        // Most operations are on streams with no context, after another.
-        if ctx.is_none() && c.borrow().is_none() {
-            None
-        } else {
-            c.replace(ctx)
-        }
-    });
+    // Most operations are on streams with no context, after another.
+    if ctx.is_none() && !OP_CONTEXT_SET.with(Cell::get) {
+        return;
+    }
+    replace_operation_context(ctx);
+}
+
+fn replace_operation_context(ctx: Option<ContextRef>) {
+    OP_CONTEXT_SET.with(|f| f.set(ctx.is_some()));
+    let old = OP_CONTEXT.with(|c| c.replace(ctx));
     drop(old);
 }
 
@@ -140,6 +150,7 @@ fn emit(vm: &mut Vm, level: i64, text: &str) {
 
 /// Reports the diagnostics of one operation.
 pub fn report(vm: &mut Vm, diags: Vec<Diagnostic>) {
+    OP_CONTEXT_SET.with(|f| f.set(false));
     let ctx = OP_CONTEXT
         .with(|c| c.borrow_mut().take())
         .or_else(res::existing_default_context);
@@ -489,6 +500,26 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// The operation context is read from its flag first: it must follow
+    /// every way the slot fills and empties.
+    #[test]
+    fn operation_context_flag_follows_the_slot() {
+        use php_streams::context::StreamContext;
+        super::set_operation_context(None);
+        assert!(super::operation_context().is_none());
+        let ctx = StreamContext::new().shared();
+        super::set_operation_context(Some(Rc::clone(&ctx)));
+        let got = super::operation_context().expect("set");
+        assert!(Rc::ptr_eq(&got, &ctx));
+        super::set_operation_context(None);
+        assert!(super::operation_context().is_none());
+        super::set_operation_context(Some(Rc::clone(&ctx)));
+        super::shutdown();
+        assert!(super::operation_context().is_none());
+        // Only `ctx` and `got` hold it: the slot let its reference go.
+        assert_eq!(Rc::strong_count(&ctx), 2);
     }
 
     /// `php_stream_call_error_handler()`: the `TypeError` for a handler that

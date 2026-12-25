@@ -355,3 +355,22 @@ fn orig_path_keeps_its_nul() {
     assert_eq!(&*p, b"/tmp/x");
     assert_eq!(p.0.len(), 7);
 }
+
+/// Only a plain stream on descriptor 1 or 2 writes the standard output,
+/// and plain, memory and temp streams run no PHP code.
+#[test]
+fn ops_kinds_for_the_call_fast_paths() {
+    let m = memory_create(TempMode::Default);
+    assert!(m.ops_run_no_php() && !m.ops_write_std_output());
+    let t = temp_create(TempMode::Default, crate::memory::MAX_MEM, None);
+    assert!(t.ops_run_no_php() && !t.ops_write_std_output());
+    let dir = TempDir::new();
+    let path = dir.file("f.txt");
+    std::fs::write(crate::util::os_path(&path), b"hello\n").expect("write");
+    let mut opened = None;
+    let mut f = open::open_wrapper(&path, "r", 0, &mut opened, None).expect("open");
+    assert!(f.ops_run_no_php() && !f.ops_write_std_output());
+    // fgets() finds the line end with memchr().
+    assert_eq!(f.get_line(None).as_deref(), Some(&b"hello\n"[..]));
+    f.close();
+}

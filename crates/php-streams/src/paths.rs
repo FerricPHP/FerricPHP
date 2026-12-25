@@ -206,7 +206,7 @@ fn has_url_scheme(s: &[u8]) -> Option<usize> {
 /// path of the first match.
 #[allow(clippy::too_many_lines)] // a direct port of the C function
 pub fn resolve_path(filename: &[u8], include_path: &[u8]) -> Option<Vec<u8>> {
-    if filename.contains(&0) {
+    if crate::util::has_nul(filename) {
         return None;
     }
     if has_url_scheme(filename).is_some() {

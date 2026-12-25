@@ -104,7 +104,9 @@ impl StdioOps {
 /// `_php_stream_fopen_from_fd()`: wraps an open file in a STDIO stream.
 /// `zero_position` asserts the descriptor is at offset 0.
 pub fn stream_from_file(file: File, mode: &str, zero_position: bool) -> Stream {
-    let mut ops = StdioOps::new(file);
+    // Built in its heap block, as C's `emalloc()`ed `php_stdio_stream_data`
+    // is filled in place (a 160-byte value moved twice otherwise).
+    let mut ops = Box::new(StdioOps::new(file));
     ops.detect_is_seekable();
     let seekable = ops.is_seekable;
     let pos = if seekable && !zero_position {
@@ -115,7 +117,7 @@ pub fn stream_from_file(file: File, mode: &str, zero_position: bool) -> Stream {
     } else {
         Some(0)
     };
-    let mut s = Stream::new(Box::new(ops), mode);
+    let mut s = Stream::new(ops, mode);
     if !seekable {
         s.add_flags(flags::NO_SEEK);
         s.position = -1;
@@ -183,6 +185,10 @@ impl StreamOps for StdioOps {
 
     fn runs_no_php(&self) -> bool {
         true
+    }
+
+    fn writes_std_output(&self) -> bool {
+        matches!(self.fd(), 1 | 2)
     }
 
     fn read(&mut self, st: &mut StreamState, buf: &mut [u8]) -> Result<usize, OpFailed> {

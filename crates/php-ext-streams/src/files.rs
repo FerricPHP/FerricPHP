@@ -120,8 +120,7 @@ pub fn sync_stdio(vm: &mut Vm, cell: &StreamCell) {
 
 /// Whether `s` is a plain stream on file descriptor 1 or 2.
 fn is_std_output(s: &Stream) -> bool {
-    s.ops_as::<plain::StdioOps>()
-        .is_some_and(|o| matches!(o.fd(), 1 | 2))
+    s.ops_write_std_output()
 }
 
 fn opt_int(a: &Args, n: usize) -> Option<i64> {
@@ -221,7 +220,11 @@ fn fclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
     })?;
     drop(s);
-    drop(cell.take());
+    if self_contained {
+        cell.drop_in_place();
+    } else {
+        drop(cell.take());
+    }
     res::release_enclosed(id);
     crate::process::reap(cell.id());
     Ok(Value::Bool(result == 0))

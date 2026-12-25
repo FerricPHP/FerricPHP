@@ -25,6 +25,7 @@ use crate::filter::{
 };
 use crate::stat::StatBuf;
 use crate::sys::ByteBuf;
+use crate::util::find_byte;
 use crate::value::Value;
 
 /// Converts a byte count to a stream offset (saturating).
@@ -300,6 +301,13 @@ pub trait StreamOps: fmt::Debug + Any {
     /// plain files, memory and temp streams (not a user wrapper's, not
     /// `php://output`'s, whose writes go through the output layer).
     fn runs_no_php(&self) -> bool {
+        false
+    }
+
+    /// Whether the ops write to file descriptor 1 or 2 (a plain stream on
+    /// the process' standard output or error), whose writes must follow
+    /// the output the VM has buffered.
+    fn writes_std_output(&self) -> bool {
         false
     }
 
@@ -764,6 +772,11 @@ impl Stream {
         self.ops.runs_no_php()
     }
 
+    /// [`StreamOps::writes_std_output`] of the stream's ops.
+    pub fn ops_write_std_output(&self) -> bool {
+        self.ops.writes_std_output()
+    }
+
     /// Access to the ops implementation.
     pub fn ops(&self) -> &dyn StreamOps {
         &*self.ops
@@ -1085,8 +1098,8 @@ impl Stream {
     fn locate_eol(&mut self) -> Option<usize> {
         let avail = &self.readbuf[self.readpos..self.writepos];
         if self.has_flag(flags::DETECT_EOL) {
-            let cr = avail.iter().position(|&c| c == b'\r');
-            let lf = avail.iter().position(|&c| c == b'\n');
+            let cr = find_byte(avail, b'\r');
+            let lf = find_byte(avail, b'\n');
             if let Some(cr) = cr {
                 if lf != Some(cr + 1) && lf.is_none_or(|lf| lf >= cr) {
                     self.state.flags ^= flags::DETECT_EOL;
@@ -1100,9 +1113,9 @@ impl Stream {
             }
             None
         } else if self.has_flag(flags::EOL_MAC) {
-            avail.iter().position(|&c| c == b'\r')
+            find_byte(avail, b'\r')
         } else {
-            avail.iter().position(|&c| c == b'\n')
+            find_byte(avail, b'\n')
         }
     }
 

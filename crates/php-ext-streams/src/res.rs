@@ -87,6 +87,15 @@ impl StreamCell {
         self.stream.try_borrow_mut().ok()?.take()
     }
 
+    /// Drops the stream where it lies (no move out of the cell): only for
+    /// a stream whose drop runs no PHP code ([`runs_no_php`]), which
+    /// therefore cannot find its cell still borrowed.
+    pub(crate) fn drop_in_place(&self) {
+        if let Ok(mut s) = self.stream.try_borrow_mut() {
+            *s = None;
+        }
+    }
+
     /// Asks for the stream to be closed when its running operation ends.
     pub fn request_close(&self) {
         self.close_requested.set(true);
@@ -413,6 +422,7 @@ pub fn new_stream_with_handle(stream: Stream, handle: i64) -> Value {
 
 /// The cell of a stream resource (open or not). An enclosed-stream
 /// resource gives its enclosing stream's.
+#[inline]
 pub fn cell_of(r: &Resource) -> Option<Rc<StreamCell>> {
     r.rc::<StreamCell>().or_else(|| r.upgrade::<StreamCell>())
 }
@@ -927,7 +937,7 @@ pub fn str_arg(a: &Args, n: usize) -> Vec<u8> {
 /// A path argument (`Z_PARAM_PATH`): rejects embedded NUL bytes.
 pub fn path_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Vec<u8>> {
     let s = str_arg(a, n);
-    if s.contains(&0) {
+    if php_streams::util::has_nul(&s) {
         return Err(a.value_error(vm, n + 1, "must not contain any null bytes"));
     }
     Ok(s)
@@ -937,7 +947,7 @@ pub fn path_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Vec<u8>> {
 /// (the stat family runs for every `file_exists()`).
 pub fn path_zstr(vm: &mut Vm, a: &Args, n: usize) -> VmResult<php_runtime::ZStr> {
     let s = a.str(n);
-    if s.as_bytes().contains(&0) {
+    if php_streams::util::has_nul(s.as_bytes()) {
         return Err(a.value_error(vm, n + 1, "must not contain any null bytes"));
     }
     Ok(s)
@@ -1013,6 +1023,24 @@ mod tests {
         drop(alias);
         drop(v);
         assert!(stream_value_by_id(id).is_none());
+    }
+
+    /// `fclose()` of a memory stream drops it inside its cell: the cell
+    /// reads as closed, as after a `take()`.
+    #[test]
+    fn stream_dropped_in_place_leaves_a_closed_cell() {
+        let s = php_streams::memory::memory_create(php_streams::mode::TempMode::Default);
+        let v = new_stream(s, None);
+        let Kind::Resource(r) = &v.kind() else {
+            panic!()
+        };
+        let cell = cell_of(r).expect("cell");
+        assert!(cell.get().is_some_and(|s| runs_no_php(&s)));
+        assert!(!cell.is_closed());
+        cell.drop_in_place();
+        assert!(cell.is_closed());
+        assert!(cell.get().is_none());
+        assert!(cell.take().is_none());
     }
 
     #[test]

@@ -244,6 +244,10 @@ pub type Handler = Box<dyn FnMut(Diagnostic)>;
 thread_local! {
     static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Vec<Diagnostic>> = const { RefCell::new(Vec::new()) };
+    /// Whether [`QUEUE`] holds a diagnostic: asked before and after every
+    /// stream call (a `Cell`, which needs no destructor registered, unlike
+    /// the queue's slot).
+    static QUEUED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Installs the diagnostics handler for this thread, returning the previous
@@ -286,17 +290,22 @@ pub fn emit(mut diag: Diagnostic) {
         });
     } else {
         QUEUE.with(|q| q.borrow_mut().push(diag));
+        QUEUED.with(|f| f.set(true));
     }
 }
 
 /// Whether no diagnostic is queued.
 #[inline]
 pub fn is_empty() -> bool {
-    QUEUE.with(|q| q.borrow().is_empty())
+    !QUEUED.with(Cell::get)
 }
 
 /// Takes all queued diagnostics.
 pub fn take() -> Vec<Diagnostic> {
+    if is_empty() {
+        return Vec::new();
+    }
+    QUEUED.with(|f| f.set(false));
     QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()))
 }
 
@@ -304,6 +313,7 @@ pub fn take() -> Vec<Diagnostic> {
 /// operation's error kept while a nested one reports its own).
 pub fn push_front(diag: Diagnostic) {
     QUEUE.with(|q| q.borrow_mut().insert(0, diag));
+    QUEUED.with(|f| f.set(true));
 }
 
 /// Emits an `E_WARNING` via plain `php_error_docref()`.
@@ -365,6 +375,29 @@ mod tests {
         set_handler(None);
         assert_eq!(&*seen.borrow(), &["outer".to_string()]);
         assert_eq!(take()[0].text(), "inner");
+    }
+
+    /// `is_empty()` answers from its flag: it must follow every way the
+    /// queue fills and empties.
+    #[test]
+    fn emptiness_follows_the_queue() {
+        let _ = take();
+        assert!(is_empty());
+        assert!(take().is_empty());
+        warning("a");
+        assert!(!is_empty());
+        let got = take();
+        assert_eq!(got.len(), 1);
+        assert!(is_empty());
+        push_front(got.into_iter().next().expect("one"));
+        assert!(!is_empty());
+        warning("b");
+        let got = take();
+        assert_eq!(
+            got.iter().map(Diagnostic::text).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert!(is_empty());
     }
 
     #[test]
