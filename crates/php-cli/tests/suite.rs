@@ -59,6 +59,7 @@ mod php_cli_tests {
     mod curl_stream_options;
     mod curl_verbose_log;
     mod date_interval_props;
+    mod debug_zval_dump_prop_refs;
     mod dimension_exceptions;
     mod dom_read_only_nodes;
     mod dom_register_node_class;
