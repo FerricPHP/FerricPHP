@@ -66,6 +66,29 @@ pub(crate) fn chain_previous(exc: &Obj, prev: &Obj) {
 
 fn base_slot(o: &Obj, name: &str) -> Option<usize> {
     let cls = object::class_of(o);
+    // The base class's properties come first, in their declared order
+    // (`zend_ce_exception`'s and `zend_ce_error`'s): the usual answer is
+    // one comparison away, without the search.
+    let at = match name {
+        "message" => 0,
+        "string" => 1,
+        "code" => 2,
+        "file" => 3,
+        "line" => 4,
+        "trace" => 5,
+        "previous" => 6,
+        _ => usize::MAX,
+    };
+    if let Some(p) = cls.props.get(at) {
+        if p.name.as_bytes() == name.as_bytes()
+            && matches!(
+                p.class.as_bytes(),
+                b"Exception" | b"Error" | b"ErrorException"
+            )
+        {
+            return Some(p.slot as usize);
+        }
+    }
     cls.props
         .iter()
         .find(|p| {
