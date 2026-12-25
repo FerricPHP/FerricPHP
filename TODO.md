@@ -216,13 +216,13 @@ liblzma has no row: only libxml2 and libxslt load it.
   `SapiModule` trait after `sapi_module_struct`. `crates/php-vm/src/include.rs` still
   resolves include paths with `std::fs::canonicalize`, not the realpath cache
   (`tsrm_realpath`); measure before changing it, it is on the include path.
-- [ ] A long-running `php -S` dies (`_exit(137)` from the memory limit's hard-limit path)
-  after scripts that exhaust a lowered `memory_limit` (`Zend/tests/oom_*`,
-  `json_decode_oom_utf8_substitute`); C ends only the request with "Allowed memory size
-  exhausted". Found by the shared-server check (every php-src test script in order on one
-  `php -S`), which otherwise showed 19 differences against fresh servers before
-  `c6419b5a` fixed 5 of them (mbstring regex state), 11 of them also in C's own `php -S`;
-  the rest: `Zend/tests/gc/bug70805*`, `generators/gh9801`. Run it again after this.
+- [ ] The shared-server check (every php-src test script in order on one `php -S`, against
+  fresh servers) to be run again in full (about 3 h to rebuild the harness and run it on a
+  release build). Its earlier findings are settled: the 66 `Zend/tests/oom_*` and
+  `json_decode_oom_utf8_substitute` scripts in order on one server end their request as C's
+  server does, and the server dies only where master's C dies too (the hard limit:
+  `oom_hard_limit_exceeded*`, `oom_stale_opline_002`); `gc/bug70805*` and
+  `generators/gh9801`, run repeatedly on one server, give C's output.
 - [ ] One `#[ignore]`d server test (`TEST_PHP_EXECUTABLE=<debug php> cargo test -p php-cli
   --test suite php_cli_server_tests::server -- --ignored`):
   `header_callback_exception_reaches_the_script` (an exception the header callback throws at

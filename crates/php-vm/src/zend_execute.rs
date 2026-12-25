@@ -11613,10 +11613,17 @@ unsafe fn zend_clone_handler<const T1: u8>(
         }
         let r = vm.clone_value(v);
         free_op::<T1>(p);
-        ptr::write(ex_var(ex, (*opline).result), r?);
+        let result = ex_var(ex, (*opline).result);
+        ptr::write(result, r?);
         // The copy's allocation over `memory_limit` is this op's fatal
-        // (`emalloc` fails in `clone_obj`).
-        poll_oom(vm)?;
+        // (`emalloc` fails in `clone_obj`), and the copy goes with it: the
+        // unwinding frees the result of the op that threw
+        // (`zend_handle_exception_helper`) only for the ops that may leave
+        // it unwritten, which this one does not.
+        if let Err(t) = poll_oom(vm) {
+            zval_ptr_dtor_nogc(ptr::replace(result, Value::UNDEF));
+            return Err(t);
+        }
         next(opline)
     }
 }
@@ -11657,10 +11664,16 @@ unsafe fn zend_include_or_eval_handler<const T1: u8>(
         } else {
             vm.zend_include(kind, v)?
         };
-        if (*opline).result_type != IS_UNUSED {
+        if (*opline).result_type == IS_UNUSED {
+            poll_oom(vm)?;
+        } else {
             ptr::write(ex_var(ex, (*opline).result), r);
+            // (The value goes with this op's fatal, as `ZEND_CLONE`'s.)
+            if let Err(t) = poll_oom(vm) {
+                zval_ptr_dtor_nogc(ptr::replace(ex_var(ex, (*opline).result), Value::UNDEF));
+                return Err(t);
+            }
         }
-        poll_oom(vm)?;
         next(opline)
     }
 }
