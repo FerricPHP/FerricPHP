@@ -4979,6 +4979,51 @@ impl Vm {
         Ok(self.call_method_name_raw_n(o, name, args)?.deref())
     }
 
+    /// Whether `o` may be used as an array through `ArrayAccess`: answered
+    /// from the class's own record where it has one
+    /// ([`Class::user_array_access`]), by name otherwise.
+    #[inline]
+    pub(crate) fn is_array_access(&self, o: &Obj) -> bool {
+        object::class_of(o).user_array_access().is_some() || self.instance_of(o, b"arrayaccess")
+    }
+
+    /// Calls `offsetGet`, `offsetSet` or `offsetExists` (`name`) of `o`:
+    /// the method the class recorded when it was first asked
+    /// ([`Class::user_array_access`], as `zend_class_arrayaccess_funcs`),
+    /// where every dimension looked the name up in the method table;
+    /// by name for the classes without that record.
+    #[inline]
+    pub(crate) fn offset_call_raw_n<const N: usize>(
+        &mut self,
+        o: &Obj,
+        name: &str,
+        args: [Value; N],
+    ) -> VmResult<Value> {
+        if let Some(f) = object::class_of(o).user_array_access() {
+            let m = match name {
+                "offsetGet" => f.get.as_ref(),
+                "offsetSet" => f.set.as_ref(),
+                "offsetExists" => f.exists.as_ref(),
+                _ => None,
+            };
+            if let Some(m) = m {
+                return self.call_method_n(o, m, args);
+            }
+        }
+        self.call_method_name_raw_n(o, name, args)
+    }
+
+    /// [`Vm::offset_call_raw_n`], dereferencing the result.
+    #[inline]
+    pub(crate) fn offset_call_n<const N: usize>(
+        &mut self,
+        o: &Obj,
+        name: &str,
+        args: [Value; N],
+    ) -> VmResult<Value> {
+        Ok(self.offset_call_raw_n(o, name, args)?.deref())
+    }
+
     /// [`Vm::call_method_name_raw`] with a fixed number of arguments (see
     /// [`Vm::call_method_name_n`]).
     pub(crate) fn call_method_name_raw_n<const N: usize>(

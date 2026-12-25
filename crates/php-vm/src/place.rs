@@ -3008,7 +3008,7 @@ impl Vm {
                         }
                     }
                 }
-                if !self.instance_of(&obj, b"arrayaccess") {
+                if !self.is_array_access(&obj) {
                     // `ZEND_ASSIGN_DIM` reads OP_DATA before
                     // `zend_std_write_dimension` throws.
                     let held = if last && matches!(&wop, WOp::Assign(v) if v.is_null()) {
@@ -3029,7 +3029,7 @@ impl Vm {
                             // (`zend_call_function()` with an exception
                             // pending calls nothing.)
                             if self.eg_exception_pending.is_none() {
-                                self.call_method_name_n(&obj, "offsetSet", [key, v.clone()])?;
+                                self.offset_call_n(&obj, "offsetSet", [key, v.clone()])?;
                             }
                             Ok(v)
                         }
@@ -3037,8 +3037,7 @@ impl Vm {
                         // `offsetGet(null)` (bug69955); the write-back then
                         // calls `offsetSet(null, ...)`.
                         WOp::FetchRw => {
-                            let v =
-                                self.call_method_name_raw_n(&obj, "offsetGet", [key.clone()])?;
+                            let v = self.offset_call_raw_n(&obj, "offsetGet", [key.clone()])?;
                             OVERLOADED_RW.with(|c| c.set(Some((obj, key))));
                             Ok(v)
                         }
@@ -3046,23 +3045,18 @@ impl Vm {
                             // `zend_binary_assign_op_obj_dim` over
                             // `zend_std_read_dimension`/`write_dimension`
                             // (`$o[] op= v` passes a null offset to both).
-                            let cur =
-                                match self.call_method_name_raw_n(&obj, "offsetGet", [key.clone()])
-                                {
-                                    Ok(cur) => cur,
-                                    // (`zend_std_read_dimension` gave `NULL`.)
-                                    Err(t) => {
-                                        std::hint::cold_path();
-                                        return Err(self.object_as_array_error(
-                                            &obj,
-                                            Some(t),
-                                            false,
-                                        ));
-                                    }
-                                };
+                            let cur = match self.offset_call_raw_n(&obj, "offsetGet", [key.clone()])
+                            {
+                                Ok(cur) => cur,
+                                // (`zend_std_read_dimension` gave `NULL`.)
+                                Err(t) => {
+                                    std::hint::cold_path();
+                                    return Err(self.object_as_array_error(&obj, Some(t), false));
+                                }
+                            };
                             let nv = self.assign_op_value(op, &cur.deref(), &rhs)?;
                             drop(cur);
-                            self.call_method_name_n(&obj, "offsetSet", [key, nv.clone()])?;
+                            self.offset_call_n(&obj, "offsetSet", [key, nv.clone()])?;
                             Ok(nv)
                         }
                         WOp::Unset => {
@@ -3070,7 +3064,7 @@ impl Vm {
                             Ok(Value::Null)
                         }
                         WOp::MakeRef | WOp::AssignRef(_) => {
-                            let r = self.call_method_name_raw_n(&obj, "offsetGet", [key])?;
+                            let r = self.offset_call_raw_n(&obj, "offsetGet", [key])?;
                             let r = match r.into_owned() {
                                 Owned::Reference(r) => r,
                                 other => {
@@ -3101,7 +3095,7 @@ impl Vm {
                         }
                     };
                 }
-                let r = self.call_method_name_raw_n(&obj, "offsetGet", [key])?;
+                let r = self.offset_call_raw_n(&obj, "offsetGet", [key])?;
                 match r.into_owned() {
                     Owned::Object(o2) => self.obj_walk(o2, segs, i + 1, wop),
                     Owned::Reference(rf) => {
@@ -3606,7 +3600,7 @@ impl Vm {
                         }
                     }
                 }
-                if !self.instance_of(&o, b"arrayaccess") {
+                if !self.is_array_access(&o) {
                     std::hint::cold_path();
                     return Err(self.make_throw(
                         "Error",
@@ -3617,12 +3611,12 @@ impl Vm {
                     ));
                 }
                 if mode == FetchMode::Is {
-                    let e = self.call_method_name_n(&o, "offsetExists", [k.clone()])?;
+                    let e = self.offset_call_n(&o, "offsetExists", [k.clone()])?;
                     if !self.to_bool(&e)? {
                         return Ok(Value::Null);
                     }
                 }
-                self.call_method_name_n(&o, "offsetGet", [k.clone()])
+                self.offset_call_n(&o, "offsetGet", [k.clone()])
             }
             Owned::Undef | Owned::Null => {
                 if mode == FetchMode::Read {
@@ -3723,7 +3717,7 @@ impl Vm {
                         return Ok(if empty { !r } else { r });
                     }
                 }
-                if !self.instance_of(&o, b"arrayaccess") {
+                if !self.is_array_access(&o) {
                     std::hint::cold_path();
                     return Err(self.make_throw(
                         "Error",
@@ -3733,7 +3727,7 @@ impl Vm {
                         ),
                     ));
                 }
-                let e = self.call_method_name_n(&o, "offsetExists", [k.clone()])?;
+                let e = self.offset_call_n(&o, "offsetExists", [k.clone()])?;
                 let exists = self.to_bool(&e)?;
                 if !empty {
                     return Ok(exists);
@@ -3741,7 +3735,7 @@ impl Vm {
                 if !exists {
                     return Ok(true);
                 }
-                let v = self.call_method_name_n(&o, "offsetGet", [k.clone()])?;
+                let v = self.offset_call_n(&o, "offsetGet", [k.clone()])?;
                 Ok(!self.to_bool(&v)?)
             }
             _ => Ok(empty),

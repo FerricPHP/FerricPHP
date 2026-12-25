@@ -17,7 +17,10 @@
 //! by a call), array literals with literal string keys (`a.php`: a key
 //! twice, a key holding a reference, numeric strings, destructors of
 //! replaced elements), compound assignments to static properties
-//! (`c.php`), with the templates on and with
+//! (`c.php`), `count()` of objects and `ArrayAccess` dimensions
+//! (`d.php`), readonly properties initialized by their class (`e.php`:
+//! a second write, clones, `__set`, lazy objects, values the type
+//! coerces or refuses), with the templates on and with
 //! `BUZZS_JIT_TEMPLATES=0`.
 //! Expected: `/usr/bin/php8.5 -n -d display_errors=1 -d log_errors=0
 //! -d html_errors=0 -d zend.exception_ignore_args=0 -d extension=posix
@@ -31,7 +34,8 @@ use std::process::Command;
 fn templates_answer_as_the_handlers_do() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/jit_templates");
     for name in [
-        "a", "b", "c", "f", "i", "j", "k", "l", "q", "r", "s", "t", "u", "v", "w", "x", "y",
+        "a", "b", "c", "d", "e", "f", "i", "j", "k", "l", "q", "r", "s", "t", "u", "v", "w", "x",
+        "y",
     ] {
         let expected = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("fixture");
         for templates in ["1", "0"] {

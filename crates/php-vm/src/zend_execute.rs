@@ -2098,6 +2098,21 @@ unsafe fn zend_count_handler<const T1: u8>(
             }
             return next(opline);
         }
+        zend_count_other::<T1>(vm, ex, opline, op1)
+    }
+}
+
+/// [`zend_count_handler`] for anything but an array, out of line: the
+/// array's count keeps a handler without a frame.
+#[inline(never)]
+unsafe fn zend_count_other<const T1: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    op1: *mut Value,
+) -> Body {
+    // SAFETY: the op's operand and result slot.
+    unsafe {
         (*ex).opline = opline.cast();
         let v = if T1 == IS_CV && (*op1).is_undef() {
             zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
@@ -2107,8 +2122,14 @@ unsafe fn zend_count_handler<const T1: u8>(
         } else {
             (*op1).clone()
         };
-        let r = if v.as_object().is_some() {
-            // `zend_count` of an object: `count_elements`, `Countable`.
+        let counted = match v.as_object() {
+            Some(o) => zend_count_object(vm, o)?,
+            None => None,
+        };
+        let r = if let Some(n) = counted {
+            Value::Int(n)
+        } else if v.as_object().is_some() {
+            // An object that cannot be counted: the function's `TypeError`.
             vm.call_function(
                 if (*opline).extended_value != 0 {
                     "sizeof"
@@ -2126,6 +2147,24 @@ unsafe fn zend_count_handler<const T1: u8>(
         }
         next(opline)
     }
+}
+
+/// `zend_count` of an object: its class's `count_elements` handler, else
+/// `Countable::count()` called on it and its result as a long
+/// (`zval_get_long`); `None` for an object that is neither. As `count()`
+/// the function gets there, without the call of a function by name.
+#[inline(never)]
+fn zend_count_object(vm: &mut Vm, o: &php_runtime::Obj) -> VmResult<Option<i64>> {
+    if let Some(f) = crate::ext::hooks_of(o).and_then(|h| h.count) {
+        if let Some(n) = f(vm, o)? {
+            return Ok(Some(n));
+        }
+    }
+    if crate::object::class_of(o).instance_of_name(b"countable") {
+        let r = vm.call_method_name(o, "count", Vec::new())?;
+        return vm.to_long(&r).map(Some);
+    }
+    Ok(None)
 }
 
 /// [`zend_fetch_dim_handler`]'s mode: `ZEND_FETCH_DIM_R`.
@@ -12149,7 +12188,10 @@ unsafe fn prop_cache_write(
         } else {
             match prop_cache_fill(vm, ex, opline, o, true) {
                 Some(x) => x,
-                None => return Ok(Err(value)),
+                None => match prop_cache_fill_readonly(vm, ex, opline, pair, o) {
+                    Some(x) => x,
+                    None => return Ok(Err(value)),
+                },
             }
         };
         if slot >= SPECIAL_WORD_MIN {
@@ -12162,11 +12204,17 @@ unsafe fn prop_cache_write(
             // (The native word; any other is no slot: the slow path's.)
             return prop_cache_write_native(vm, opline, o, slot, value, used);
         }
-        if accept != u32::MAX
-            && !crate::place::propcache::accepts(accept, &value)
-            && !object_fits_prop(&data.class, slot, &value)
-        {
-            return Ok(Err(value));
+        if accept != u32::MAX && !crate::place::propcache::accepts(accept, &value) {
+            // (A readonly entry's mask is empty: no value gets past here.)
+            // (The upper half of the word: it fits.)
+            #[allow(clippy::cast_possible_truncation)]
+            let readonly = (*pair.add(2) >> 32) as u32;
+            if readonly != 0 {
+                return Ok(prop_cache_init_readonly(data, slot, readonly, value, used));
+            }
+            if !object_fits_prop(&data.class, slot, &value) {
+                return Ok(Err(value));
+            }
         }
         let Some(cur) = data.slots.slot_for_write(slot) else {
             return Ok(Err(value));
@@ -12191,6 +12239,90 @@ unsafe fn prop_cache_write(
         let old = ptr::replace(cur, value);
         zval_ptr_dtor(old);
         Ok(Ok(r))
+    }
+}
+
+/// [`prop_cache_fill`] for the property `ZEND_ASSIGN_OBJ` alone may cache:
+/// a readonly one, declared by the object's own class and assigned by that
+/// class's code (`$this->id = $id` in a constructor), which has the right
+/// to set it whatever its `set` visibility (`zend_std_write_property`:
+/// the readonly checks pass for an uninitialized property written from
+/// the declaring scope). The entry's type mask is empty, so that no
+/// handler stores through it as it does through a plain entry; the mask
+/// of the property's type is in the upper half of that word, for
+/// [`prop_cache_init_readonly`].
+#[cold]
+#[inline(never)]
+unsafe fn prop_cache_fill_readonly(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    pair: *mut usize,
+    o: &php_runtime::Obj,
+) -> Option<(usize, u32)> {
+    use crate::func::flags;
+    // SAFETY: the caller's.
+    unsafe {
+        let cls = crate::object::class_of(o);
+        let name = (*rt_constant(opline, (*opline).op2)).as_str()?;
+        if frame_scope_ptr(vm, ex) != Some(std::rc::Rc::as_ptr(cls)) || cls.hooks.is_some() {
+            return None;
+        }
+        let info = cls.prop_map.get(name)?;
+        if info.flags & (flags::STATIC | flags::VIRTUAL) != 0
+            || info.flags & flags::READONLY == 0
+            || info.hooks.is_some()
+            || !ZStr::ptr_eq(&info.class, &cls.name)
+        {
+            return None;
+        }
+        let accept = info.ty.as_ref()?.mask;
+        if accept == u32::MAX || accept == 0 {
+            return None;
+        }
+        *pair = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(cls);
+        *pair.add(1) = info.slot as usize;
+        *pair.add(2) = (accept as usize) << 32;
+        Some((info.slot as usize, 0))
+    }
+}
+
+/// [`prop_cache_write`] through a readonly entry
+/// ([`prop_cache_fill_readonly`]): the value stored when the property is
+/// not initialized yet and its type (`accept`) takes the value as it is.
+/// One that is set (the error, or the one write a clone may make), an
+/// object being cloned (the write spends `IS_PROP_REINITABLE`), an unset
+/// property of a class with `__set`, and a lazy object are the slow
+/// path's: the value back.
+#[inline(never)]
+unsafe fn prop_cache_init_readonly(
+    data: &crate::object::ObjectData,
+    slot: usize,
+    accept: u32,
+    value: Value,
+    used: bool,
+) -> Result<Option<Value>, Value> {
+    if !crate::place::propcache::accepts(accept, &value)
+        && !object_fits_prop(&data.class, slot, &value)
+    {
+        return Err(value);
+    }
+    // SAFETY: the slot is written at once, nothing runs in between.
+    unsafe {
+        let Some(cur) = data.slots.slot_for_write(slot) else {
+            return Err(value);
+        };
+        if !(*cur).is_undef()
+            || (data.class.magic.set.is_some() && data.slot_unset(slot))
+            || !data.not_lazy()
+            || data.flags.get() & crate::object::oflags::CLONING != 0
+        {
+            return Err(value);
+        }
+        let r = if used { Some(value.clone()) } else { None };
+        ptr::write(cur, value);
+        data.set_slot_unset(slot, false);
+        Ok(r)
     }
 }
 
