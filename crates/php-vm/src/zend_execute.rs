@@ -631,8 +631,12 @@ pub const ZEND_USER_FUNCTION: u8 = 2;
 /// What a frame's `EX(func)` points to for an internal function
 /// (`zend_internal_function`): its `type` first, as [`OpArray`]'s, then the
 /// function.
+///
+/// All that `ZEND_DO_ICALL` reads of the function is in the record, and the
+/// record in one cache line: most functions are called a few times a
+/// request, so what a call waits for is their memory.
 #[derive(Debug)]
-#[repr(C)]
+#[repr(C, align(64))]
 pub struct InternalFunction {
     /// `type`: [`ZEND_INTERNAL_FUNCTION`].
     pub ty: u8,
@@ -654,9 +658,46 @@ pub struct InternalFunction {
     pub quick: Option<crate::ext::QuickMethodFn>,
     /// The method's [`crate::ext::QuickCallFn`], if its module gave one.
     pub quick_call: Option<crate::ext::QuickCallFn>,
+    /// `zend_internal_function.handler`: at first [`zend_icall_resolve`],
+    /// which puts the function's own entry here.
+    pub(crate) handler: std::cell::Cell<crate::func::ZendIcallFn>,
+    /// The function [`zend_icall_direct_fn`] calls, where that is the entry.
+    pub(crate) direct_fn: std::cell::Cell<Option<crate::direct::DirectFn>>,
+}
+
+impl InternalFunction {
+    /// The record of `b`, a function (`method` `None`) or a method of the
+    /// class, with its quick entries.
+    pub(crate) fn new(
+        b: std::rc::Rc<crate::func::Builtin>,
+        method: Option<std::rc::Rc<crate::class::Class>>,
+        quick: Option<crate::ext::QuickMethodFn>,
+        quick_call: Option<crate::ext::QuickCallFn>,
+    ) -> Box<Self> {
+        Box::new(InternalFunction {
+            ty: ZEND_INTERNAL_FUNCTION,
+            fn_flags: b.flags,
+            ref_args: builtin_ref_args(&b),
+            builtin: b,
+            scope: method,
+            quick,
+            quick_call,
+            handler: std::cell::Cell::new(zend_icall_resolve),
+            direct_fn: std::cell::Cell::new(None),
+        })
+    }
+}
+
+impl std::ops::Deref for InternalFunction {
+    type Target = std::rc::Rc<crate::func::Builtin>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.builtin
+    }
 }
 
 const _: () = {
+    assert!(size_of::<InternalFunction>() == 64);
     assert!(std::mem::offset_of!(OpArray, ty) == 0);
     assert!(std::mem::offset_of!(InternalFunction, ty) == 0);
     assert!(std::mem::offset_of!(OpArray, ref_args) == 8);
@@ -8805,15 +8846,7 @@ fn new_method_rec(
     } else {
         (None, None)
     };
-    let rec = Box::new(InternalFunction {
-        ty: ZEND_INTERNAL_FUNCTION,
-        fn_flags: b.flags,
-        ref_args: builtin_ref_args(b),
-        builtin: std::rc::Rc::clone(b),
-        scope: Some(m.scope()),
-        quick,
-        quick_call,
-    });
+    let rec = InternalFunction::new(std::rc::Rc::clone(b), Some(m.scope()), quick, quick_call);
     (std::rc::Rc::clone(m), rec)
 }
 
@@ -18828,29 +18861,10 @@ fn site_callee_lookup(vm: &mut Vm, lc: &ZStr) -> Callee {
 /// The [`InternalFunction`] record of internal function `lc` (its
 /// `EG(function_table)` entry), made on first use.
 fn internal_function(vm: &mut Vm, lc: &ZStr) -> *const InternalFunction {
-    if let Some(f) = vm.zend_internal_functions.get(lc) {
-        return std::ptr::from_ref::<InternalFunction>(f);
-    }
     let Some(crate::func::Func::Builtin(b)) = vm.functions.get(lc).cloned() else {
         unreachable!("no function {lc:?}: the compiler had found it");
     };
-    // C's function table is persistent memory: not the request's
-    // (`memory_get_usage()`, `memory_limit`).
-    php_memlimit::persistent(|| {
-        let f = Box::new(InternalFunction {
-            scope: None,
-            quick: None,
-            quick_call: None,
-            ty: ZEND_INTERNAL_FUNCTION,
-            fn_flags: b.flags,
-            ref_args: builtin_ref_args(&b),
-            builtin: b,
-        });
-        let p = std::ptr::from_ref::<InternalFunction>(&*f);
-        vm.zend_internal_functions
-            .insert(ZStr::new(lc.as_bytes()), f);
-        p
-    })
+    internal_function_for_builtin(vm, &b)
 }
 
 /// Pointer-keyed O(1) lookup for a builtin's persistent [`InternalFunction`]
@@ -18864,16 +18878,10 @@ pub(crate) fn internal_function_for_builtin(
     if let Some(f) = vm.zend_internal_by_ptr.get(&key) {
         return std::ptr::from_ref::<InternalFunction>(f);
     }
+    // C's function table is persistent memory: not the request's
+    // (`memory_get_usage()`, `memory_limit`).
     php_memlimit::persistent(|| {
-        let f = Box::new(InternalFunction {
-            scope: None,
-            quick: None,
-            quick_call: None,
-            ty: ZEND_INTERNAL_FUNCTION,
-            fn_flags: b.flags,
-            ref_args: builtin_ref_args(b),
-            builtin: b.clone(),
-        });
+        let f = InternalFunction::new(b.clone(), None, None, None);
         let p = std::ptr::from_ref::<InternalFunction>(&*f);
         vm.zend_internal_by_ptr.insert(key, f);
         p
@@ -18941,9 +18949,7 @@ pub(crate) fn zend_fiber_function(vm: &mut Vm) -> *const InternalFunction {
     fn none(_: &mut Vm, _: &mut crate::func::Args) -> crate::vm::VmResult<Value> {
         Ok(Value::Null)
     }
-    // The key no function's lower-case name can be.
-    const KEY: &[u8] = b"\0fiber";
-    if let Some(f) = vm.zend_internal_functions.get(KEY) {
+    if let Some(f) = &vm.zend_fiber_function {
         return std::ptr::from_ref::<InternalFunction>(f);
     }
     php_memlimit::persistent(|| {
@@ -18953,18 +18959,8 @@ pub(crate) fn zend_fiber_function(vm: &mut Vm) -> *const InternalFunction {
             0,
             none,
         ));
-        let f = Box::new(InternalFunction {
-            scope: None,
-            quick: None,
-            quick_call: None,
-            ty: ZEND_INTERNAL_FUNCTION,
-            fn_flags: b.flags,
-            ref_args: builtin_ref_args(&b),
-            builtin: b,
-        });
-        let p = std::ptr::from_ref::<InternalFunction>(&*f);
-        vm.zend_internal_functions.insert(ZStr::new(KEY), f);
-        p
+        let f = InternalFunction::new(b, None, None, None);
+        std::ptr::from_ref::<InternalFunction>(vm.zend_fiber_function.insert(f))
     })
 }
 
@@ -19090,7 +19086,7 @@ unsafe fn icall_interrupt_after(vm: &mut Vm, ret: *mut Value) -> IcallRet {
 #[inline(always)]
 unsafe fn icall_direct(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19138,15 +19134,15 @@ macro_rules! legacy_icall {
     }};
 }
 
-/// Self-patching resolver for `Builtin::zend_handler` (`ZEND_DO_ICALL`):
-/// runs once per `Builtin` on its first `DO_ICALL` and installs the exact
-/// C-style `ZendIcallFn` handler directly on `Builtin` so every subsequent
+/// Self-patching resolver for `InternalFunction::handler` (`ZEND_DO_ICALL`):
+/// runs once per function on its first `DO_ICALL` and installs the exact
+/// C-style `ZendIcallFn` handler in the function's record so every subsequent
 /// call dispatches in one indirect call without `fast_eval_id`, `leaf_id`,
 /// `do_icall_special_leaf`, or `GROUPS` table lookups.
 #[inline(never)]
 pub(crate) unsafe fn zend_icall_resolve(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19246,7 +19242,6 @@ pub(crate) unsafe fn zend_icall_resolve(
         name => {
             if let Some(df) = crate::direct::fn_of_name(name) {
                 b.direct_fn.set(Some(df));
-                let _ = b.direct_meta();
                 zend_icall_direct_fn
             } else if b.fast_eval_id() != crate::call::fe::NONE {
                 zend_icall_fe_handler(b.fast_eval_id())
@@ -19255,12 +19250,12 @@ pub(crate) unsafe fn zend_icall_resolve(
                 if meta.state == 1 && meta.required == 0 && meta.max_args == 0 && meta.upto == 0 {
                     zend_icall_zero_arg
                 } else {
-                    Vm::zend_icall_direct_ex::<false>
+                    icall_direct
                 }
             }
         }
     };
-    b.zend_handler.set(h);
+    b.handler.set(h);
     // SAFETY: forwarded contract.
     unsafe { h(vm, b, slots, n, ret) }
 }
@@ -19276,7 +19271,7 @@ fn float1(b: &crate::func::Builtin, f: u8) -> bool {
 /// here, one function per `F`; anything else as [`zend_icall_fast_eval`].
 unsafe fn zend_icall_float1<const F: u8>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19307,7 +19302,7 @@ unsafe fn zend_icall_float1<const F: u8>(
 /// [`Vm::zend_icall_run`] without a look at the function's record.
 unsafe fn zend_icall_zero_arg(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19332,7 +19327,7 @@ fn symtable_exists(ht: &php_runtime::HashTable, s: &ZStr) -> bool {
 /// `array_key_exists($key, $array)` directly on `ExecuteData` slots.
 unsafe fn zend_icall_key_exists(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19370,7 +19365,7 @@ unsafe fn zend_icall_key_exists(
 /// `ExecuteData` slots (zero `Args`, zero `direct::*` double indirection).
 unsafe fn zend_icall_strcmp(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19394,7 +19389,7 @@ unsafe fn zend_icall_strcmp(
 
 unsafe fn zend_icall_strcasecmp(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19418,7 +19413,7 @@ unsafe fn zend_icall_strcasecmp(
 
 unsafe fn zend_icall_strncmp<const CI: bool>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19451,7 +19446,7 @@ unsafe fn zend_icall_strncmp<const CI: bool>(
 /// Direct `ZEND_DO_ICALL` handler for `stripos` (0), `strrpos` (1), `strripos` (2).
 unsafe fn zend_icall_strsearch<const WHICH: u8>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19497,7 +19492,7 @@ unsafe fn zend_icall_strsearch<const WHICH: u8>(
 
 unsafe fn zend_icall_strspn<const COMPLEMENT: bool>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19552,7 +19547,7 @@ unsafe fn zend_icall_strspn<const COMPLEMENT: bool>(
 
 unsafe fn zend_icall_substr_compare(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19608,7 +19603,7 @@ unsafe fn zend_icall_substr_compare(
 
 unsafe fn zend_icall_first_case<const UPPER: bool>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19667,7 +19662,7 @@ unsafe fn zend_icall_first_case<const UPPER: bool>(
 
 unsafe fn zend_icall_levenshtein(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19711,7 +19706,7 @@ unsafe fn zend_icall_levenshtein(
 
 unsafe fn zend_icall_soundex(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19732,7 +19727,7 @@ unsafe fn zend_icall_soundex(
 
 unsafe fn zend_icall_unpack(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19765,7 +19760,7 @@ unsafe fn zend_icall_unpack(
 
 unsafe fn zend_icall_urldecode<const PLUS_IS_SPACE: bool>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19804,7 +19799,7 @@ unsafe fn zend_icall_urldecode<const PLUS_IS_SPACE: bool>(
 
 unsafe fn zend_icall_explode(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19837,7 +19832,7 @@ unsafe fn zend_icall_explode(
 
 unsafe fn zend_icall_implode(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19872,7 +19867,7 @@ unsafe fn zend_icall_implode(
 #[allow(clippy::cast_possible_wrap)]
 unsafe fn zend_icall_hrtime(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19917,7 +19912,7 @@ unsafe fn zend_icall_hrtime(
 
 unsafe fn zend_icall_get_cfg_var(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19940,7 +19935,7 @@ unsafe fn zend_icall_get_cfg_var(
 
 unsafe fn zend_icall_mb_list_encodings(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19960,7 +19955,7 @@ unsafe fn zend_icall_mb_list_encodings(
 
 unsafe fn zend_icall_mb_encoding_aliases(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -19982,7 +19977,7 @@ unsafe fn zend_icall_mb_encoding_aliases(
 
 unsafe fn zend_icall_mb_ord(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20062,7 +20057,7 @@ fn parse_ipv4_canonical(bytes: &[u8]) -> Option<i64> {
 
 unsafe fn zend_icall_ip2long(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20084,7 +20079,7 @@ unsafe fn zend_icall_ip2long(
 
 unsafe fn zend_icall_date_get_last_errors(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20102,7 +20097,7 @@ unsafe fn zend_icall_date_get_last_errors(
 
 unsafe fn zend_icall_get_mangled_object_vars(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20126,7 +20121,7 @@ unsafe fn zend_icall_get_mangled_object_vars(
 /// zero `free_icall_slots` since numeric operands are non-refcounted).
 unsafe fn zend_icall_float2(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20215,7 +20210,7 @@ fn zend_icall_fe_handler(id: u8) -> crate::func::ZendIcallFn {
 /// per call.
 unsafe fn zend_icall_fe<const ID: u8>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20245,7 +20240,7 @@ unsafe fn zend_icall_fe<const ID: u8>(
 #[inline(never)]
 unsafe fn zend_icall_fe_full<const ID: u8>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20263,7 +20258,7 @@ unsafe fn zend_icall_fe_full<const ID: u8>(
 
 unsafe fn zend_icall_fast_eval(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20290,7 +20285,7 @@ unsafe fn zend_icall_fast_eval(
 
 unsafe fn zend_icall_array_keys(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20339,7 +20334,7 @@ unsafe fn zend_icall_array_keys(
 
 unsafe fn zend_icall_array_values(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20363,7 +20358,7 @@ unsafe fn zend_icall_array_values(
 
 unsafe fn zend_icall_array_is_list(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20384,7 +20379,7 @@ unsafe fn zend_icall_array_is_list(
 /// `array_key_first` (2), `array_key_last` (3).
 unsafe fn zend_icall_array_edge<const WHICH: u8>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20408,7 +20403,7 @@ unsafe fn zend_icall_array_edge<const WHICH: u8>(
 
 unsafe fn zend_icall_array_slice(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20467,7 +20462,7 @@ unsafe fn zend_icall_array_slice(
 
 unsafe fn zend_icall_array_pad(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20501,7 +20496,7 @@ unsafe fn zend_icall_array_pad(
 
 unsafe fn zend_icall_array_reverse(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20540,7 +20535,7 @@ unsafe fn zend_icall_array_reverse(
 
 unsafe fn zend_icall_array_replace(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20609,7 +20604,7 @@ unsafe fn zend_icall_array_replace(
 
 unsafe fn zend_icall_array_flip(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20641,7 +20636,7 @@ unsafe fn zend_icall_array_flip(
 
 unsafe fn zend_icall_array_column(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20686,7 +20681,7 @@ unsafe fn zend_icall_array_column(
 /// `array_intersect_key` (1), `array_diff_assoc` (2), `array_intersect_assoc` (3).
 unsafe fn zend_icall_array_setop<const WHICH: u8>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20768,7 +20763,7 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
 
 unsafe fn zend_icall_array_merge(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20834,7 +20829,7 @@ unsafe fn zend_icall_array_merge(
 /// is the framed call's.
 unsafe fn zend_icall_preg_replace_callback(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20857,7 +20852,7 @@ unsafe fn zend_icall_preg_replace_callback(
 
 unsafe fn zend_icall_preg_match(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20917,7 +20912,7 @@ unsafe fn zend_icall_preg_match(
 
 unsafe fn zend_icall_preg_match_all(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20947,7 +20942,7 @@ unsafe fn zend_icall_preg_match_all(
 
 unsafe fn zend_icall_json_decode(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -20979,22 +20974,22 @@ unsafe fn zend_icall_json_decode(
 }
 
 /// `ZEND_DO_ICALL` of a builtin with a direct function
-/// ([`crate::direct`], `Builtin::direct_fn`): up to four arguments, none a
+/// ([`crate::direct`], `InternalFunction::direct_fn`): up to four arguments, none a
 /// reference, lent to it where they were sent. What it does not answer,
 /// and arguments whose result may not fit the memory limit
 /// ([`flf_budget_ok`]), is the handler's.
 unsafe fn zend_icall_direct_fn(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
 ) -> IcallRet {
     // SAFETY: forwarded contract; `zend_icall_resolve` set `b.direct_fn` to
-    // `Some` and made the record; `refs[..i]` are written.
+    // `Some`; `refs[..i]` are written.
     unsafe {
         let df = b.direct_fn.get().unwrap_unchecked();
-        if php_runtime::hint::expected(n <= 4 && n <= b.direct_meta_now().first_ref as usize) {
+        if php_runtime::hint::expected(n <= 4 && b.ref_args & ((1 << n) - 1) == 0) {
             let mut refs = [const { std::mem::MaybeUninit::<&Value>::uninit() }; 4];
             let mut budget = 0usize;
             let mut i = 0;
@@ -21029,7 +21024,7 @@ unsafe fn zend_icall_direct_fn(
 
 unsafe fn zend_icall_defined(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -21052,7 +21047,7 @@ unsafe fn zend_icall_defined(
 
 unsafe fn zend_icall_function_exists(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -21085,7 +21080,7 @@ unsafe fn zend_icall_function_exists(
 
 unsafe fn zend_icall_class_exists(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -21114,7 +21109,7 @@ unsafe fn zend_icall_class_exists(
 
 unsafe fn zend_icall_method_exists(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -21143,7 +21138,7 @@ unsafe fn zend_icall_method_exists(
 
 unsafe fn zend_icall_property_exists(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -21807,7 +21802,7 @@ unsafe fn zend_icall_array_find<const MODE: u8>(
 /// arrays directly on `ExecuteData` slots.
 unsafe fn zend_icall_sort<const KIND: u8>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -21884,7 +21879,7 @@ unsafe fn zend_icall_sort<const KIND: u8>(
 /// on all-string arrays directly on `ExecuteData` slots.
 unsafe fn zend_icall_natsort<const FOLD_CASE: bool>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -21970,7 +21965,7 @@ unsafe fn icall_usort_non_int(
 /// on `ExecuteData` slots.
 unsafe fn zend_icall_usort<const KIND: u8>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -22087,7 +22082,7 @@ unsafe fn zend_icall_usort<const KIND: u8>(
 /// As [`crate::func::ZendIcallFn`].
 unsafe fn zend_icall_call_user_func<const ARRAY: bool>(
     vm: &mut Vm,
-    _b: &std::rc::Rc<crate::func::Builtin>,
+    _b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -22159,7 +22154,7 @@ unsafe fn zend_icall_call_user_func<const ARRAY: bool>(
 /// directly on `ExecuteData` slots.
 unsafe fn zend_icall_array_splice(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -22227,7 +22222,7 @@ unsafe fn zend_icall_array_splice(
 
 unsafe fn zend_icall_array_pop(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -22249,7 +22244,7 @@ unsafe fn zend_icall_array_pop(
 
 unsafe fn zend_icall_array_shift(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -22271,7 +22266,7 @@ unsafe fn zend_icall_array_shift(
 
 unsafe fn zend_icall_mt_rand<const IS_RAND: bool>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -22314,7 +22309,7 @@ unsafe fn zend_icall_mt_rand<const IS_RAND: bool>(
 /// kept. Any other argument takes the function's own way.
 unsafe fn zend_icall_minmax<const MAX: bool>(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -22347,7 +22342,7 @@ unsafe fn zend_icall_minmax<const MAX: bool>(
 
 unsafe fn zend_icall_array_push(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -22395,7 +22390,7 @@ unsafe fn zend_icall_array_push(
 
 unsafe fn zend_icall_array_unshift(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -22433,7 +22428,7 @@ unsafe fn zend_icall_array_unshift(
 
 unsafe fn zend_icall_array_ptr(
     vm: &mut Vm,
-    b: &std::rc::Rc<crate::func::Builtin>,
+    b: &InternalFunction,
     slots: *mut Value,
     n: usize,
     ret: *mut Value,
@@ -22517,7 +22512,7 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
         (*call).prev_execute_data = ex;
         vm.current_execute_data = call;
         let n = (*call).num_args() as usize;
-        let handler = fbc.builtin.zend_handler.get();
+        let handler = fbc.handler.get();
         // The result goes straight to its slot (C's `ret`), or to a
         // scratch slot released after the call when unused.
         let used = (*opline).result_type != IS_UNUSED;
@@ -22527,7 +22522,7 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
         } else {
             scratch.as_mut_ptr()
         };
-        match handler(vm, &fbc.builtin, ExecuteData::var_num(call, 0), n, ret) {
+        match handler(vm, fbc, ExecuteData::var_num(call, 0), n, ret) {
             IcallRet::Done => {
                 vm.current_execute_data = ex;
                 (*vm.vm_stack).free_call_frame(call);

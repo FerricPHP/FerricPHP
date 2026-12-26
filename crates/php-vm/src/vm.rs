@@ -4834,13 +4834,11 @@ pub struct Vm {
     pub(crate) zend_include_code: Option<std::rc::Rc<crate::opcode::Code>>,
     /// The value of such an include that ran nothing.
     pub(crate) zend_include_value: Option<Value>,
-    /// The internal functions called on C's ops, their `zend_function`
-    /// records by lower-case name.
-    pub(crate) zend_internal_functions: NameMap<Box<crate::zend_execute::InternalFunction>>,
-    /// Pointer-keyed cache of [`InternalFunction`] records (`Rc::as_ptr(b)` ->
-    /// `Box<InternalFunction>`) for O(1), zero-allocation lookup from
-    /// `call_prepared_builtin`, `INIT_USER_CALL`, `INIT_DYNAMIC_CALL`, and
-    /// `push_internal_call_frame`.
+    /// The function a fiber's bottom frame runs
+    /// ([`crate::zend_execute::zend_fiber_function`]).
+    pub(crate) zend_fiber_function: Option<Box<crate::zend_execute::InternalFunction>>,
+    /// The internal functions called on C's ops: their one `zend_function`
+    /// record each, by the function's address.
     pub(crate) zend_internal_by_ptr:
         rustc_hash::FxHashMap<usize, Box<crate::zend_execute::InternalFunction>>,
     /// The methods the call sites' first calls found, by class and

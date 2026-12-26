@@ -283,7 +283,7 @@ impl Vm {
             display_errors_off: false,
             eg_exception: None,
             vm_stack: std::ptr::null_mut(),
-            zend_internal_functions: name_map::NameMap::default(),
+            zend_fiber_function: None,
             zend_internal_by_ptr: rustc_hash::FxHashMap::default(),
             method_memo: lookup_memo::LookupMemo::default(),
             prop_memo: lookup_memo::LookupMemo::default(),
