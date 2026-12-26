@@ -4228,7 +4228,8 @@ fn build_class(
         implicit_abstract: std::cell::OnceCell::new(),
         magic,
         defaults: crate::class::ResetCell::new(None),
-        defaults_raw: Cell::new((std::ptr::null(), 0, false)),
+        defaults_at: Cell::default(),
+        new_with: Cell::new(0),
         defaults_last: Cell::new(false),
         backing: decl.backing,
         enum_cases: crate::class::ResetCell::new(NameMap::default()),
@@ -4457,7 +4458,7 @@ impl LinkedEntry {
         // (Defaults that do not last go at the end of their request; a VM
         // dropped without that end leaves them. `defaults_raw` is null
         // exactly when there are none.)
-        let evaluated = !cls.defaults_raw.get().0.is_null() && !cls.defaults_last.get();
+        let evaluated = !cls.defaults_raw().0.is_null() && !cls.defaults_last.get();
         if evaluated || self.stale.get() {
             self.fresh.restore(cls);
             self.stale.set(!self.fresh.is_plain());

@@ -3044,7 +3044,7 @@ impl Vm {
         // evaluated (`ZEND_ACC_CONSTANTS_UPDATED`), they are copied straight
         // into the new object's inline slots. The `Ref` is released before
         // the slow path, which fills the cache.
-        let (dptr, dlen, all_plain) = cls.defaults_raw.get();
+        let (dptr, dlen, all_plain) = cls.defaults_raw();
         let o = if !dptr.is_null() {
             // SAFETY: `defaults_raw` mirrors `cls.defaults` which stays live for the request.
             let d = unsafe { std::slice::from_raw_parts(dptr, dlen) };

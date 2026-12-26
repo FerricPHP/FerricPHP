@@ -26581,55 +26581,39 @@ impl OpBody for New {
                 if php_runtime::hint::expected(raw != 0) {
                     let cls_ptr = raw as *const crate::class::Class;
                     let cls = &*cls_ptr;
-                    let (dptr, dlen, all_plain) = cls.defaults_raw.get();
+                    let (dptr, dlen, all_plain) = cls.defaults_raw();
+                    let with = cls.new_ctor();
                     if php_runtime::hint::expected(
                         !dptr.is_null()
-                            && cls.flags & crate::props::NOT_INSTANTIABLE == 0
-                            && cls.internal == crate::class::InternalKind::None
-                            && cls.hooks.is_none(),
+                            && (with > crate::class::NEW_BARE
+                                || with == crate::class::NEW_BARE
+                                    && (*opline).extended_value == 0
+                                    && (*opline.add(1)).opcode == op::DO_FCALL),
                     ) {
                         let defaults = std::slice::from_raw_parts(dptr, dlen);
-                        match &cls.magic.construct {
-                            None => {
-                                let argc = (*opline).extended_value;
-                                if argc == 0 && (*opline.add(1)).opcode == op::DO_FCALL {
-                                    std::rc::Rc::increment_strong_count(cls_ptr);
-                                    let cls_rc = std::rc::Rc::from_raw(cls_ptr);
-                                    let o = crate::object::new_object_from_defaults_fast(
-                                        cls_rc, defaults, all_plain,
-                                    );
-                                    ptr::write(ex_var(ex, (*opline).result), Value::Object(o));
-                                    return Ok(Flow::Next(opline.add(2)));
-                                }
-                            }
-                            Some(ctor) => {
-                                if ctor.visibility() == crate::func::flags::PUBLIC
-                                    && !ctor.is_static()
-                                {
-                                    if let crate::func::Func::User(u) = &ctor.func {
-                                        if let Some(oa) = u.zend_op_array() {
-                                            std::rc::Rc::increment_strong_count(cls_ptr);
-                                            let cls_rc = std::rc::Rc::from_raw(cls_ptr);
-                                            let o = crate::object::new_object_from_defaults_fast(
-                                                cls_rc, defaults, all_plain,
-                                            );
-                                            ptr::write(
-                                                ex_var(ex, (*opline).result),
-                                                Value::Object(o.clone()),
-                                            );
-                                            return init_method_frame::<false>(
-                                                vm,
-                                                ex,
-                                                opline,
-                                                o,
-                                                ptr::from_ref(oa),
-                                                (*opline).extended_value,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
+                        std::rc::Rc::increment_strong_count(cls_ptr);
+                        let cls_rc = std::rc::Rc::from_raw(cls_ptr);
+                        // (Its lines come while the object is made.)
+                        if with > crate::class::NEW_BARE {
+                            php_runtime::hint::prefetch(with as *const OpArray);
                         }
+                        let o = crate::object::new_object_from_defaults_fast(
+                            cls_rc, defaults, all_plain,
+                        );
+                        let result = ex_var(ex, (*opline).result);
+                        if with == crate::class::NEW_BARE {
+                            ptr::write(result, Value::Object(o));
+                            return Ok(Flow::Next(opline.add(2)));
+                        }
+                        ptr::write(result, Value::Object(o.clone()));
+                        return init_method_frame::<false>(
+                            vm,
+                            ex,
+                            opline,
+                            o,
+                            with as *const OpArray,
+                            (*opline).extended_value,
+                        );
                     }
                 }
             }
