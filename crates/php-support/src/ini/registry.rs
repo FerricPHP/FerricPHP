@@ -815,9 +815,9 @@ impl IniRegistry {
     }
 
     /// `zend_ini_deactivate()`: restores every modified directive at the
-    /// end of the request.
+    /// end of the request. When there is none, the generation stays: what
+    /// was derived from the values holds for the next request too.
     pub fn deactivate(&mut self, diag: &mut dyn DiagnosticSink) {
-        self.generation = next_generation();
         for name in std::mem::take(&mut self.modified) {
             if let Some(e) = self.entries.get(&name) {
                 let mut e = e.clone();

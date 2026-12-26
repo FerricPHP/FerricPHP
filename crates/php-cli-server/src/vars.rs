@@ -18,6 +18,7 @@ use php_vm::ext::{ParseBodyOptions, Rfc1867Event};
 use php_vm::{Throw, Vm, VmResult};
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// How a `$_SERVER` entry is registered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,14 +137,31 @@ pub fn display_errors(vm: &Vm) -> bool {
     php_support::ini::display_errors_mode(Some(&ini_bytes(vm, "display_errors"))) != 0
 }
 
-fn input_settings(vm: &Vm) -> InputSettings {
-    let sep = ini_bytes(vm, "arg_separator.input");
-    InputSettings {
-        arg_separator_input: if sep.is_empty() { b"&".to_vec() } else { sep },
-        max_input_vars: vm.ini_long("max_input_vars"),
-        max_input_nesting_level: vm.ini_long("max_input_nesting_level"),
-        display_errors: display_errors(vm),
+/// The settings of variable registration, read again only once a directive
+/// changed (`IniRegistry::generation`).
+fn input_settings(vm: &Vm) -> Rc<InputSettings> {
+    thread_local! {
+        static READ: std::cell::RefCell<Option<(u64, Rc<InputSettings>)>> =
+            const { std::cell::RefCell::new(None) };
     }
+    let generation = vm.ini.generation();
+    READ.with(|r| {
+        let mut r = r.borrow_mut();
+        if let Some((_, settings)) = r.as_ref().filter(|(g, _)| *g == generation) {
+            return settings.clone();
+        }
+        let settings = php_memlimit::persistent(|| {
+            let sep = ini_bytes(vm, "arg_separator.input");
+            Rc::new(InputSettings {
+                arg_separator_input: if sep.is_empty() { b"&".to_vec() } else { sep },
+                max_input_vars: vm.ini_long("max_input_vars"),
+                max_input_nesting_level: vm.ini_long("max_input_nesting_level"),
+                display_errors: display_errors(vm),
+            })
+        });
+        *r = Some((generation, settings.clone()));
+        settings
+    })
 }
 
 fn startup_warning(vm: &mut Vm, message: &str, docref: bool) {
@@ -713,7 +731,7 @@ fn handle_urlencoded(
     }
     let settings = InputSettings {
         max_input_vars: limits.max_input_vars,
-        ..input_settings(vm)
+        ..(*input_settings(vm)).clone()
     };
     query::treat_data(
         ParseKind::Post,
