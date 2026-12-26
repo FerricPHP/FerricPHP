@@ -678,6 +678,7 @@ name = "php-cli-server"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "php-ext-opcache",
  "php-ext-streams",
  "php-lexer",
  "php-memlimit",
@@ -966,6 +967,7 @@ dependencies = [
 name = "php-ext-opcache"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "php-opcache",
  "php-runtime",
  "php-streams",

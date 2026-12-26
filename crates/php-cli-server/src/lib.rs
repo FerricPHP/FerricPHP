@@ -32,6 +32,7 @@ pub mod server;
 pub mod status;
 pub mod vars;
 
+pub use php_ext_opcache::preload;
 pub use php_ext_streams::sapi_is_not_cli;
 pub use sapi::ExtensionFactory;
 
@@ -154,6 +155,19 @@ pub fn run(opts: &Options, extensions: ExtensionFactory) -> i32 {
     // The SAPI is "cli-server" from here on, not "cli".
     php_ext_streams::sapi_is_not_cli();
     log::set_level(log::LOG_MESSAGE - opts.quiet);
+    let mut ini: Vec<(String, String)> = SAPI_INI
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    ini.extend(opts.ini.iter().cloned());
+    // `php_module_startup()` comes before everything `do_cli_server()` does,
+    // so in the parent of the workers.
+    for e in extensions() {
+        e.process_startup(&ini);
+    }
+    if let Err(status) = sapi::preload_subprocess(&ini, extensions) {
+        return status;
+    }
     let document_root: Vec<u8> = if let Some(dr) = &opts.document_root {
         let p = std::path::Path::new(std::ffi::OsStr::from_bytes(dr));
         match std::fs::metadata(p) {
@@ -204,15 +218,6 @@ pub fn run(opts: &Options, extensions: ExtensionFactory) -> i32 {
         return 1;
     }
     let port = listener.local_addr().map_or(port, |a| a.port());
-    let mut ini: Vec<(String, String)> = SAPI_INI
-        .iter()
-        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-        .collect();
-    ini.extend(opts.ini.iter().cloned());
-    // `php_module_startup()` runs in the parent, before the workers fork.
-    for e in extensions() {
-        e.process_startup(&ini);
-    }
     let workers = server::startup_workers();
 
     let post_max_size = post_max_size(&ini);

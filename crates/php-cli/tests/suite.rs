@@ -104,6 +104,7 @@ mod php_cli_tests {
     mod pfa_const_args_opt;
     mod preload_as_another_user;
     mod preload_declared_classes;
+    mod preload_user;
     mod prop_refs;
     mod property_table_sharing;
     mod quick_includes;
