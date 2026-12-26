@@ -186,9 +186,15 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
     // (Inside a callback the VM is lent out, so `has_vm()` is false: the
     // operation depth tells nested calls apart from stray library calls.)
     // (Most operations start with nothing queued: no queue taken.)
+    // A hook that defers its diagnostics ([`deferring_flush`]) is an
+    // enclosing operation too: what it queued stays its own, and an
+    // operation PHP code runs from it (a `cafile` object's `__toString()`
+    // calling `fopen()`) reports its errors when it ends, under its own
+    // function and line, as `php_stream_error_operation_end()` does.
+    let deferred = DEFER_FLUSH.with(Cell::get);
     let enclosing = if diag::is_empty() {
         Vec::new()
-    } else if has_vm() || depth > 0 {
+    } else if has_vm() || depth > 0 || deferred {
         diag::take()
     } else {
         let _ = diag::take();
@@ -201,6 +207,9 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
         OP_CONTEXTS.with(|s| s.borrow_mut().push((depth, ctx)));
     }
     OP_DEPTH.with(|d| d.set(depth + 1));
+    if deferred {
+        DEFER_FLUSH.with(|d| d.set(false));
+    }
     let r = if sync {
         enter(vm, f)
     } else {
@@ -208,6 +217,9 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
     };
     if !diag::is_empty() {
         flush_diags(vm);
+    }
+    if deferred {
+        DEFER_FLUSH.with(|d| d.set(true));
     }
     if !enclosing.is_empty() {
         for d in enclosing.into_iter().rev() {
@@ -244,9 +256,11 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
 }
 
 /// Whether no stream operation is running: none on the operation stack,
-/// and no VM lent to a callback.
+/// no VM lent to a callback, and no hook deferring its diagnostics
+/// ([`deferring_flush`]), whose queue a self-contained operation would
+/// take as nobody's.
 pub(crate) fn outermost() -> bool {
-    !has_vm() && OP_DEPTH.with(Cell::get) == 0
+    !has_vm() && OP_DEPTH.with(Cell::get) == 0 && !DEFER_FLUSH.with(Cell::get)
 }
 
 /// [`run_stream`] of an outermost operation ([`outermost`]) that runs no
@@ -506,6 +520,19 @@ mod tests {
         assert!(!has_pending());
         assert!(!pending_is_fatal());
         assert!(take_pending().is_none());
+        assert!(outermost());
+    }
+
+    /// A hook deferring its diagnostics is an enclosing operation: an
+    /// operation run from it is not outermost, and the queue is kept.
+    #[test]
+    fn a_deferring_hook_encloses_operations() {
+        assert!(outermost());
+        deferring_flush(|| {
+            assert!(!outermost());
+            deferring_flush(|| assert!(!outermost()));
+            assert!(!outermost());
+        });
         assert!(outermost());
     }
 
