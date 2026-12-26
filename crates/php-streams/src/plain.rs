@@ -824,7 +824,10 @@ pub fn plain_mkdir(dir: &[u8], mode: i64, options: u32) -> bool {
         }
         return true;
     }
-    let Some(mut buf) = paths::expand_filepath(dir) else {
+    // `expand_filepath_with_mode(dir, ..., CWD_EXPAND)`: a symbolic link
+    // in the path is created through, not resolved first.
+    let Some(mut buf) = paths::expand_filepath_with_mode(dir, None, crate::vcwd::Resolve::Expand)
+    else {
         wrapper_warn(LABEL, options, StreamErrorCode::InvalidPath, "Invalid path");
         return false;
     };

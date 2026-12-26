@@ -55,6 +55,21 @@ pub fn expand_filepath(path: &[u8]) -> Option<Vec<u8>> {
 
 /// `expand_filepath_ex()` with an explicit base directory.
 pub fn expand_filepath_relative(path: &[u8], relative_to: Option<&[u8]>) -> Option<Vec<u8>> {
+    // `CWD_FILEPATH`: what exists is resolved like realpath() (symbolic
+    // links followed), through the realpath cache as in php-src (a libc
+    // realpath() per file open cost ~2,500 instructions and a lexical pass
+    // another ~2,400).
+    expand_filepath_with_mode(path, relative_to, crate::vcwd::Resolve::FilePath)
+}
+
+/// `expand_filepath_with_mode()`: [`expand_filepath_relative`] resolving
+/// `path` as `mode` says; `CWD_EXPAND` ([`crate::vcwd::Resolve::Expand`])
+/// only normalises it, following no symbolic link (a recursive `mkdir()`).
+pub fn expand_filepath_with_mode(
+    path: &[u8],
+    relative_to: Option<&[u8]>,
+    mode: crate::vcwd::Resolve,
+) -> Option<Vec<u8>> {
     if path.is_empty() {
         return None;
     }
@@ -65,14 +80,17 @@ pub fn expand_filepath_relative(path: &[u8], relative_to: Option<&[u8]>) -> Opti
             return None;
         }
         r.to_vec()
+    } else if let Some(cwd) = sys::getcwd() {
+        cwd
     } else {
-        sys::getcwd().unwrap_or_default()
+        // No current directory: a relative path that opens is returned
+        // as it is.
+        if std::fs::File::open(os_path(path)).is_ok() {
+            return Some(path[..path.len().min(MAXPATHLEN - 1)].to_vec());
+        }
+        Vec::new()
     };
-    // `virtual_file_ex(..., CWD_FILEPATH)`: what exists is resolved like
-    // realpath() (symbolic links followed), through the realpath cache as
-    // in php-src (a libc realpath() per file open cost ~2,500
-    // instructions and a lexical pass another ~2,400).
-    let out = crate::vcwd::virtual_file_ex(&cwd, path, crate::vcwd::Resolve::FilePath)?;
+    let out = crate::vcwd::virtual_file_ex(&cwd, path, mode)?;
     if out.len() >= MAXPATHLEN {
         return None;
     }
@@ -368,6 +386,35 @@ mod tests {
         assert_eq!(
             resolve_path(b"file:///etc/passwd", b"").as_deref(),
             Some(&b"/etc/passwd"[..])
+        );
+    }
+
+    /// `CWD_EXPAND` follows no symbolic link: a recursive `mkdir()` creates
+    /// through `link` as C's does, where `CWD_FILEPATH` names its target.
+    #[test]
+    fn expand_mode_keeps_symbolic_links() {
+        use std::os::unix::ffi::OsStrExt;
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .expect("temp dir")
+            .join(format!("expand_mode_{}", std::process::id()));
+        let _ = std::fs::remove_file(base.join("link"));
+        let _ = std::fs::remove_dir(base.join("target"));
+        std::fs::create_dir_all(base.join("target")).expect("mkdir");
+        std::os::unix::fs::symlink(base.join("target"), base.join("link")).expect("symlink");
+        let b = base.as_os_str().as_bytes();
+        let path = [b, b"/link/./sub/../sub"].concat();
+        let expanded = expand_filepath_with_mode(&path, None, crate::vcwd::Resolve::Expand);
+        let resolved = expand_filepath(&path);
+        let _ = std::fs::remove_file(base.join("link"));
+        let _ = std::fs::remove_dir(base.join("target"));
+        let _ = std::fs::remove_dir(&base);
+        assert_eq!(expanded, Some([b, b"/link/sub"].concat()));
+        assert_eq!(resolved, Some([b, b"/target/sub"].concat()));
+        assert!(expand_filepath_with_mode(b"", None, crate::vcwd::Resolve::Expand).is_none());
+        assert_eq!(
+            expand_filepath_with_mode(b"x/../y", Some(b"/r"), crate::vcwd::Resolve::Expand),
+            Some(b"/r/y".to_vec())
         );
     }
 }
