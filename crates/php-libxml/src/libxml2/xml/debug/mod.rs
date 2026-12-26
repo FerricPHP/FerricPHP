@@ -696,7 +696,7 @@ unsafe fn dump_debug_content_model(
     }
 }
 
-/// Collect the leaves of a same-type chain (left-leaning trees flatten).
+/// Collect the leaves of a same-type chain, either leaning.
 ///
 /// # Safety
 ///

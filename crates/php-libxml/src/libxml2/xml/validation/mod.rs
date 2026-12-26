@@ -295,9 +295,12 @@ const XML_DTD_ELEM_REDEFINED: c_int = 509;
 const XML_DTD_EMPTY_NOTATION: c_int = 510;
 const XML_DTD_ELEM_NAMESPACE: c_int = 508;
 const XML_DTD_ENTITY_TYPE: c_int = 511;
+const XML_DTD_ID_FIXED: c_int = 512;
 const XML_DTD_ID_REDEFINED: c_int = 513;
+const XML_DTD_ID_SUBSET: c_int = 514;
 const XML_DTD_INVALID_CHILD: c_int = 515;
 const XML_DTD_INVALID_DEFAULT: c_int = 516;
+const XML_DTD_NOTATION_REDEFINED: c_int = 526;
 const XML_DTD_NOTATION_VALUE: c_int = 527;
 const XML_DTD_NOT_EMPTY: c_int = 528;
 const XML_DTD_NOT_PCDATA: c_int = 529;
@@ -1002,87 +1005,233 @@ pub unsafe fn validate_id_refs(
 // xmlValidateAttributeDecl
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Validate an attribute's value against its declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlValidateAttributeDecl(xmlValidCtxtPtr ctxt,
-///                              xmlDocPtr doc,
-///                              xmlNodePtr elem,
-///                              xmlAttributePtr attr);
-/// ```
-///
-/// Checks:
-/// - Attribute value type (CDATA, ID, IDREF, etc.)
-/// - Enumeration membership
-/// - NOTATION declaration
-/// - Default value validity
+/// Upstream `xmlValidateAttributeDecl(ctxt, doc, attr)` (valid.c, libxml2
+/// 2.9.14): the checks of one `<!ATTLIST>` attribute declaration, that its
+/// default fits its type and its enumeration, that an ID is #IMPLIED or
+/// #REQUIRED, and that its element has one ID attribute only.
 ///
 /// Returns 1 if valid, 0 otherwise.
 ///
 /// # SAFETY
 ///
-/// - `ctxt`, `doc`, `attr` may be NULL.
+/// - `ctxt` may be NULL; `doc` and `attr` are NULL or valid.
 pub unsafe fn validate_attribute_decl(
     ctxt: *mut _xmlValidCtxt,
     doc: *mut _xmlDoc,
     attr: *mut _xmlAttribute,
 ) -> c_int {
-    if attr.is_null() {
-        return 0;
-    }
-
+    // UPSTREAM-PARITY (valid.c 2.9.14 xmlValidateAttributeDecl).
     unsafe {
-        let a = &*attr;
-        let atype = a.atype as c_int;
-
-        // Validate the default value if present
-        if !a.defaultValue.is_null() && validate_attribute_value(atype, a.defaultValue) == 0 {
-            let name_str = string::xmlstr_to_string(a.name);
-            let val_str = string::xmlstr_to_string(a.defaultValue);
-            let err_msg = format!(
-                "Default value '{}' for attribute '{}' is not valid for its type\0",
-                val_str, name_str
-            );
-            vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
+        if doc.is_null() || ((*doc).intSubset.is_null() && (*doc).extSubset.is_null()) {
             return 0;
         }
+        if attr.is_null() {
+            return 1;
+        }
+        let mut ret = 1;
+        let node = attr.cast::<_xmlNode>();
+        let name = string::xmlstr_to_string((*attr).name);
+        let elem = string::xmlstr_to_string((*attr).elem);
 
-        // Validate enumeration values
-        if atype == XML_ATTRIBUTE_ENUMERATION as c_int && !a.tree.is_null() {
-            // Validate each enumeration value is a valid NMTOKEN
-            let mut cur = a.tree;
-            while !cur.is_null() {
-                if !(*cur).name.is_null() && validate_nmtoken_value((*cur).name) == 0 {
-                    let val_str = string::xmlstr_to_string((*cur).name);
-                    let err_msg =
-                        format!("Enumeration value '{}' is not a valid NMTOKEN\0", val_str);
-                    vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-                    return 0;
-                }
-                cur = (*cur).next;
+        // Attribute Default Legal
+        if !(*attr).defaultValue.is_null() {
+            let val = validate_attribute_value_internal(doc, (*attr).atype, (*attr).defaultValue);
+            if val == 0 {
+                let msg = format!(
+                    "Syntax of default value for attribute {name} of {elem} is not valid\0"
+                );
+                vctxt_error_node_code(ctxt, node, XML_DTD_ATTRIBUTE_DEFAULT, msg.as_ptr().cast());
             }
+            ret &= val;
         }
 
-        // Validate NOTATION values reference declared notations
-        if atype == XML_ATTRIBUTE_NOTATION as c_int && !a.tree.is_null() {
-            let mut cur = a.tree;
-            while !cur.is_null() {
-                if !(*cur).name.is_null() && validate_notation_use(ctxt, doc, (*cur).name) == 0 {
-                    let val_str = string::xmlstr_to_string((*cur).name);
-                    let err_msg = format!(
-                        "NOTATION value '{}' references undeclared notation\0",
-                        val_str
+        // ID Attribute Default
+        if (*attr).atype == XML_ATTRIBUTE_ID as c_int
+            && (*attr).def != XML_ATTRIBUTE_IMPLIED as c_int
+            && (*attr).def != XML_ATTRIBUTE_REQUIRED as c_int
+        {
+            let msg = format!(
+                "ID attribute {name} of {elem} is not valid must be #IMPLIED or #REQUIRED\0"
+            );
+            vctxt_error_node_code(ctxt, node, XML_DTD_ID_FIXED, msg.as_ptr().cast());
+            ret = 0;
+        }
+
+        // One ID per Element Type
+        if (*attr).atype == XML_ATTRIBUTE_ID as c_int {
+            // "the trick is that we parse DtD as their own internal subset"
+            let decl = get_dtd_element_desc((*doc).intSubset, (*attr).elem);
+            let nb_id = if decl.is_null() {
+                // The attribute may be declared in the internal subset and
+                // the element in the external one.
+                let mut count = 0;
+                if !(*doc).intSubset.is_null() {
+                    let mut scan = (count, (*attr).elem);
+                    hash::hash_scan_full(
+                        (*(*doc).intSubset).attributes as *mut hash::HashTable,
+                        Some(count_id_attribute_decls),
+                        (&raw mut scan).cast(),
                     );
-                    vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-                    return 0;
+                    count = scan.0;
                 }
-                cur = (*cur).next;
+                count
+            } else {
+                scan_id_attribute_decls(decl)
+            };
+            if nb_id > 1 {
+                let msg = format!(
+                    "Element {elem} has {nb_id} ID attribute defined in the internal subset : {name}\0"
+                );
+                vctxt_error_node_code(ctxt, node, XML_DTD_ID_SUBSET, msg.as_ptr().cast());
+            } else if !(*doc).extSubset.is_null() {
+                let ext_decl = get_dtd_element_desc((*doc).extSubset, (*attr).elem);
+                let ext_id = scan_id_attribute_decls(ext_decl);
+                if ext_id > 1 {
+                    let msg = format!(
+                        "Element {elem} has {ext_id} ID attribute defined in the external subset : {name}\0"
+                    );
+                    vctxt_error_node_code(ctxt, node, XML_DTD_ID_SUBSET, msg.as_ptr().cast());
+                } else if ext_id + nb_id > 1 {
+                    let msg = format!(
+                        "Element {elem} has ID attributes defined in the internal and external subset : {name}\0"
+                    );
+                    vctxt_error_node_code(ctxt, node, XML_DTD_ID_SUBSET, msg.as_ptr().cast());
+                }
             }
         }
 
-        1
+        // Validity Constraint: Enumeration
+        if !(*attr).defaultValue.is_null() && !(*attr).tree.is_null() {
+            let mut tree = (*attr).tree;
+            while !tree.is_null() && string::xml_strcmp((*tree).name, (*attr).defaultValue) != 0 {
+                tree = (*tree).next;
+            }
+            if tree.is_null() {
+                let msg = format!(
+                    "Default value \"{}\" for attribute {name} of {elem} is not among the enumerated set\0",
+                    string::xmlstr_to_string((*attr).defaultValue)
+                );
+                vctxt_error_node_code(ctxt, node, XML_DTD_ATTRIBUTE_VALUE, msg.as_ptr().cast());
+                ret = 0;
+            }
+        }
+        ret
+    }
+}
+
+/// Upstream `xmlScanIDAttributeDecl(NULL, elem, 0)` (valid.c, libxml2
+/// 2.9.14): how many ID attributes the element declaration `elem` has.
+///
+/// # SAFETY
+///
+/// `elem` is NULL or a valid element declaration.
+unsafe fn scan_id_attribute_decls(elem: *mut _xmlElement) -> c_int {
+    let mut ret = 0;
+    unsafe {
+        if elem.is_null() {
+            return 0;
+        }
+        let mut cur = (*elem).attributes;
+        while !cur.is_null() {
+            if (*cur).atype == XML_ATTRIBUTE_ID as c_int {
+                ret += 1;
+            }
+            cur = (*cur).nexth;
+        }
+    }
+    ret
+}
+
+/// Upstream `xmlValidateAttributeIdCallback` under
+/// `xmlHashScan3(table, NULL, NULL, elem, ...)`: counts the ID attribute
+/// declarations of one element. `data` is a `(count, element name)` pair.
+extern "C" fn count_id_attribute_decls(
+    payload: *mut c_void,
+    data: *mut c_void,
+    _name: *const xmlChar,
+    _name2: *const xmlChar,
+    name3: *const xmlChar,
+) {
+    // SAFETY: hash_scan_full passes an attribute declaration of a DTD's
+    // attribute table, keyed (name, prefix, element), and the pair above.
+    unsafe {
+        let scan = &mut *data.cast::<(c_int, *const xmlChar)>();
+        if string::xml_strcmp(name3, scan.1) == 0
+            && (*payload.cast::<_xmlAttribute>()).atype == XML_ATTRIBUTE_ID as c_int
+        {
+            scan.0 += 1;
+        }
+    }
+}
+
+/// Upstream `xmlAddElementDecl(ctxt, dtd, name, type, content)` (valid.c,
+/// libxml2 2.9.14) as the parser reaches it: a declaration of an element
+/// already declared in `dtd` is reported, its content model is dropped and
+/// NULL is returned; anything else is added by [`dtd::add_element_decl`].
+///
+/// # SAFETY
+///
+/// `ctxt` is NULL or a valid validation context, `dtd` a valid DTD, `name` a
+/// valid NUL-terminated string and `content` NULL or a content model the
+/// call takes over.
+pub unsafe fn add_element_decl_checked(
+    ctxt: *mut _xmlValidCtxt,
+    dtd: *mut _xmlDtd,
+    name: *const xmlChar,
+    etype: c_int,
+    content: *mut _xmlElementContent,
+) -> *mut _xmlElement {
+    unsafe {
+        let existing = get_dtd_element_desc(dtd, name);
+        if !existing.is_null() && (*existing).etype != XML_ELEMENT_TYPE_UNDEFINED as c_int {
+            let msg = format!(
+                "Redefinition of element {}\0",
+                string::xmlstr_to_string(name)
+            );
+            vctxt_error_node_code(
+                ctxt,
+                dtd.cast(),
+                XML_DTD_ELEM_REDEFINED,
+                msg.as_ptr().cast(),
+            );
+            if !content.is_null() {
+                dtd::free_content_model(content);
+            }
+            return ptr::null_mut();
+        }
+        dtd::add_element_decl(dtd, name, etype, content)
+    }
+}
+
+/// Upstream `xmlAddNotationDecl(ctxt, dtd, name, PublicID, SystemID)`
+/// (valid.c, libxml2 2.9.14) as the parser reaches it: a notation already
+/// declared in `dtd` is reported, through no context, and NULL is returned.
+///
+/// # SAFETY
+///
+/// `dtd` is a valid DTD and the strings valid NUL-terminated strings or
+/// NULL.
+pub unsafe fn add_notation_decl_checked(
+    dtd: *mut _xmlDtd,
+    name: *const xmlChar,
+    public_id: *const xmlChar,
+    system_id: *const xmlChar,
+) -> *mut _xmlNotation {
+    unsafe {
+        if !name.is_null() && !get_dtd_notation_desc(dtd, name).is_null() {
+            let msg = format!(
+                "xmlAddNotationDecl: {} already defined\0",
+                string::xmlstr_to_string(name)
+            );
+            vctxt_raise(
+                ptr::null_mut(),
+                ptr::null_mut(),
+                XML_DTD_NOTATION_REDEFINED,
+                msg.as_ptr().cast(),
+            );
+            return ptr::null_mut();
+        }
+        dtd::add_notation_decl(dtd, name, public_id, system_id)
     }
 }
 
@@ -3342,6 +3491,51 @@ pub const unsafe fn validate_notation_decl(
     1
 }
 
+/// Upstream `xmlValidateAttributeValueInternal(doc, type, value)`
+/// (valid.c, libxml2 2.9.14): the syntax check of a value against its
+/// declared type, with the XML 1.0 name classes of an old document.
+///
+/// # SAFETY
+///
+/// `doc` is a valid document and `value` a valid NUL-terminated string.
+unsafe fn validate_attribute_value_internal(
+    doc: *mut _xmlDoc,
+    atype: c_int,
+    value: *const xmlChar,
+) -> c_int {
+    unsafe {
+        if (*doc).properties & crate::libxml2::abi::types::xmlDocProperties::XML_DOC_OLD10 as c_int
+            != 0
+        {
+            // OLD10 name classes are not implemented; the modern classes are
+            // a superset for ASCII and match for all BMP ranges used here.
+            match atype as u32 {
+                t if t == XML_ATTRIBUTE_ENTITIES as u32 || t == XML_ATTRIBUTE_IDREFS as u32 => {
+                    validate_values_internal(value, 0)
+                }
+                t if t == XML_ATTRIBUTE_ENTITY as u32
+                    || t == XML_ATTRIBUTE_IDREF as u32
+                    || t == XML_ATTRIBUTE_ID as u32
+                    || t == XML_ATTRIBUTE_NOTATION as u32 =>
+                {
+                    validate_value_internal(value, 0)
+                }
+                t if t == XML_ATTRIBUTE_NMTOKENS as u32
+                    || t == XML_ATTRIBUTE_ENUMERATION as u32 =>
+                {
+                    validate_values_internal(value, XML_SCAN_NMTOKEN)
+                }
+                t if t == XML_ATTRIBUTE_NMTOKEN as u32 => {
+                    validate_value_internal(value, XML_SCAN_NMTOKEN)
+                }
+                _ => 1,
+            }
+        } else {
+            validate_attribute_value(atype, value)
+        }
+    }
+}
+
 /// Upstream `xmlValidateAttributeValue2(ctxt, doc, name, type, value)`
 /// (valid.c, libxml2 2.9.14): the checks of an attribute value that need
 /// the document, that an ENTITY or ENTITIES value names declared unparsed
@@ -3524,37 +3718,7 @@ pub unsafe fn validate_one_attribute(
         }
         (*attr).atype = (*attr_decl).atype;
 
-        // syntax check against the declared type (with OLD10 doc flag)
-        let val = if (*doc).properties
-            & crate::libxml2::abi::types::xmlDocProperties::XML_DOC_OLD10 as c_int
-            != 0
-        {
-            // OLD10 name classes are not implemented; the modern classes are
-            // a superset for ASCII and match for all BMP ranges used here.
-            match (*attr_decl).atype as u32 {
-                t if t == XML_ATTRIBUTE_ENTITIES as u32 || t == XML_ATTRIBUTE_IDREFS as u32 => {
-                    validate_values_internal(value, 0)
-                }
-                t if t == XML_ATTRIBUTE_ENTITY as u32
-                    || t == XML_ATTRIBUTE_IDREF as u32
-                    || t == XML_ATTRIBUTE_ID as u32
-                    || t == XML_ATTRIBUTE_NOTATION as u32 =>
-                {
-                    validate_value_internal(value, 0)
-                }
-                t if t == XML_ATTRIBUTE_NMTOKENS as u32
-                    || t == XML_ATTRIBUTE_ENUMERATION as u32 =>
-                {
-                    validate_values_internal(value, XML_SCAN_NMTOKEN)
-                }
-                t if t == XML_ATTRIBUTE_NMTOKEN as u32 => {
-                    validate_value_internal(value, XML_SCAN_NMTOKEN)
-                }
-                _ => 1,
-            }
-        } else {
-            validate_attribute_value((*attr_decl).atype, value)
-        };
+        let val = validate_attribute_value_internal(doc, (*attr_decl).atype, value);
         if val == 0 {
             let msg = format!(
                 "Syntax of value for attribute {} of {} is not valid\0",
@@ -3794,7 +3958,7 @@ pub unsafe fn validate_one_namespace(
             return 0;
         }
 
-        let val = validate_attribute_value((*attr_decl).atype, value);
+        let val = validate_attribute_value_internal(doc, (*attr_decl).atype, value);
         if val == 0 {
             let msg = if !(*ns).prefix.is_null() {
                 format!(

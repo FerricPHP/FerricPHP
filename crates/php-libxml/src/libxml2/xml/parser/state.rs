@@ -2040,8 +2040,12 @@ impl XmlParser {
                     abs_base.map(|b| b + i + 2 + kw_end),
                     false,
                 );
+                // SAX2.c xmlSAX2NotationDecl: a notation not added makes the
+                // document invalid.
                 if let Some(d) = *dtd {
-                    Self::parse_notation_decl(d, args);
+                    if !Self::parse_notation_decl(d, args) {
+                        unsafe { (*self.ctxt).valid = 0 };
+                    }
                 }
                 // UPSTREAM-PARITY (parser.c xmlParseNotationDecl): the
                 // SAX notationDecl event fires for a DTD notation.
@@ -2737,9 +2741,51 @@ impl XmlParser {
                         self.publish_input_window();
                     }
                 }
-                let _ = crate::libxml2::xml::dtd::add_element_decl(dtd, name_cstr, etype, content);
+                // The checks report from the end of the declaration too.
+                if !dtd.is_null() {
+                    self.at_position(decl_end_abs, |p| {
+                        p.add_element_decl(dtd, name_cstr, etype, content);
+                    });
+                }
             }
             crate::libxml2::abi::allocator::xmlFreeImpl(name_cstr as *mut c_void);
+        }
+    }
+
+    /// SAX2.c `xmlSAX2ElementDecl` (libxml2 2.9.14) past the callback: the
+    /// declaration is added (a redefinition is reported and makes the
+    /// document invalid) and, when validating, checked.
+    ///
+    /// # Safety
+    ///
+    /// `self.ctxt` is a valid parser context, `dtd` a valid DTD, `name` a
+    /// valid NUL-terminated string and `content` NULL or a content model the
+    /// call takes over.
+    unsafe fn add_element_decl(
+        &mut self,
+        dtd: *mut _xmlDtd,
+        name: *const xmlChar,
+        etype: c_int,
+        content: *mut _xmlElementContent,
+    ) {
+        unsafe {
+            let vctxt = ptr::addr_of_mut!((*self.ctxt).vctxt);
+            let elem = crate::libxml2::xml::validation::add_element_decl_checked(
+                vctxt, dtd, name, etype, content,
+            );
+            if elem.is_null() {
+                (*self.ctxt).valid = 0;
+            }
+            let c = &*self.ctxt;
+            if c.validate != 0
+                && c.wellFormed != 0
+                && !c.myDoc.is_null()
+                && !(*c.myDoc).intSubset.is_null()
+            {
+                let ok =
+                    crate::libxml2::xml::validation::validate_element_decl(vctxt, c.myDoc, elem);
+                (*self.ctxt).valid &= ok;
+            }
         }
     }
 
@@ -2853,22 +2899,9 @@ impl XmlParser {
                 }
                 break;
             }
-            // Build a left-leaning chain so the dump flattens to
-            // `(#PCDATA | a | b)`.
-            let mut node = items[0];
-            for item in &items[1..] {
-                let group = unsafe {
-                    crate::libxml2::xml::dtd::create_content_model(ptr::null(), group_type)
-                };
-                unsafe {
-                    (*group).c1 = node;
-                    (*node).parent = group;
-                    (*group).c2 = *item;
-                    (*(*item)).parent = group;
-                    (*group).ocur = XML_ELEMENT_CONTENT_ONCE as c_int;
-                }
-                node = group;
-            }
+            // parser.c xmlParseElementMixedContentDecl: a right-leaning
+            // chain, `OR(#PCDATA, OR(a, b))`, its occurrence on the top.
+            let (node, _) = Self::chain_right(&items, group_type);
             apply_occurrence(node, s, idx);
             return node;
         }
@@ -2911,22 +2944,48 @@ impl XmlParser {
         } else {
             XML_ELEMENT_CONTENT_SEQ as c_int
         };
-        // Build a left-leaning chain: ((a,b),c) with OR/SEQ connectors.
-        let mut node = items[0];
-        for item in &items[1..] {
+        // parser.c xmlParseElementChildrenContentDeclPriv: a right-leaning
+        // chain, `SEQ(a, SEQ(b, c))`; a single particle is the group itself.
+        let (node, cur) = Self::chain_right(&items, group_type);
+        apply_group_occurrence(node, cur, s, idx);
+        node
+    }
+
+    /// Link `items` into the right-leaning chain libxml2's content-model
+    /// parsers build, `T(x1, T(x2, ... T(xn-1, xn)))`, every connector
+    /// `ONCE`. Returns the top of the chain and its deepest connector (the
+    /// one item when there is no connector), which is where parser.c's `cur`
+    /// is left when the group's `)` is reached.
+    ///
+    /// # Safety
+    ///
+    /// - every entry of `items` is a valid, parentless content-model node;
+    ///   `items` is not empty.
+    fn chain_right(
+        items: &[*mut _xmlElementContent],
+        group_type: c_int,
+    ) -> (*mut _xmlElementContent, *mut _xmlElementContent) {
+        let Some((&last, rest)) = items.split_last() else {
+            return (ptr::null_mut(), ptr::null_mut());
+        };
+        let mut node = last;
+        let mut deepest = last;
+        for (i, &item) in rest.iter().enumerate().rev() {
             let group =
                 unsafe { crate::libxml2::xml::dtd::create_content_model(ptr::null(), group_type) };
             unsafe {
-                (*group).c1 = node;
+                (*group).c1 = item;
+                (*item).parent = group;
+                (*group).c2 = node;
                 (*node).parent = group;
-                (*group).c2 = *item;
-                (*(*item)).parent = group;
                 (*group).ocur = XML_ELEMENT_CONTENT_ONCE as c_int;
+            }
+            if i + 1 == rest.len() {
+                deepest = group;
             }
             node = group;
         }
-        apply_occurrence(node, s, idx);
-        node
+        (node, deepest)
     }
 
     /// Whether a general `<!ENTITY ...>` declaration must be registered into
@@ -3735,6 +3794,7 @@ impl XmlParser {
                     );
                     (*self.ctxt).valid = valid;
                 }
+                let mut redefined = false;
                 if !dtd.is_null() {
                     // UPSTREAM-PARITY (libxml2 2.9.14 valid.c
                     // xmlAddAttributeDecl): a default the type rejects is
@@ -3773,7 +3833,7 @@ impl XmlParser {
                     } else {
                         (*elem_decl).name
                     };
-                    let redefined = !table.is_null()
+                    redefined = !table.is_null()
                         && !crate::libxml2::xml::hash::hash_lookup3(
                             table,
                             local_cstr,
@@ -3831,7 +3891,7 @@ impl XmlParser {
                         );
                     }
                 }
-                crate::libxml2::xml::dtd::add_attribute_decl(
+                let attr_decl = crate::libxml2::xml::dtd::add_attribute_decl(
                     dtd,
                     elem_decl,
                     local_cstr,
@@ -3841,6 +3901,26 @@ impl XmlParser {
                     dv,
                     tree,
                 );
+                // SAX2.c xmlSAX2AttributeDecl: a declaration that was added
+                // is checked when validating (a redeclaration is not added).
+                let c = &*self.ctxt;
+                if !redefined
+                    && !attr_decl.is_null()
+                    && c.validate != 0
+                    && c.wellFormed != 0
+                    && !c.myDoc.is_null()
+                    && !(*c.myDoc).intSubset.is_null()
+                {
+                    let doc = c.myDoc;
+                    let ok = self.at_position(at, |p| {
+                        crate::libxml2::xml::validation::validate_attribute_decl(
+                            ptr::addr_of_mut!((*p.ctxt).vctxt),
+                            doc,
+                            attr_decl,
+                        )
+                    });
+                    (*self.ctxt).valid &= ok;
+                }
                 if self.sax2_mode() {
                     self.record_attlist_attr(
                         elem_name,
@@ -3960,17 +4040,18 @@ impl XmlParser {
         }
     }
 
-    /// Parse a `<!NOTATION ...>` declaration.
+    /// Parse a `<!NOTATION ...>` declaration. Returns whether it was added:
+    /// a notation declared before is reported and is not.
     ///
     /// # Safety
     ///
     /// - `dtd` must be a valid, non-NULL `_xmlDtd`; `args` is a caller-owned
     ///   byte slice live for the call; temporary C strings are freed before
     ///   returning.
-    fn parse_notation_decl(dtd: *mut _xmlDtd, args: &[u8]) {
+    fn parse_notation_decl(dtd: *mut _xmlDtd, args: &[u8]) -> bool {
         let args = trim_ascii(args);
         if args.is_empty() {
-            return;
+            return false;
         }
         let name_end = args
             .iter()
@@ -3994,7 +4075,9 @@ impl XmlParser {
             };
             let pub_c = pub_id.map(Self::vec_to_cstr_null).unwrap_or(ptr::null());
             let sys_c = sys_id.map(Self::vec_to_cstr_null).unwrap_or(ptr::null());
-            crate::libxml2::xml::dtd::add_notation_decl(dtd, name_cstr, pub_c, sys_c);
+            let nota = crate::libxml2::xml::validation::add_notation_decl_checked(
+                dtd, name_cstr, pub_c, sys_c,
+            );
             if !pub_c.is_null() {
                 crate::libxml2::abi::allocator::xmlFreeImpl(pub_c as *mut c_void);
             }
@@ -4002,6 +4085,7 @@ impl XmlParser {
                 crate::libxml2::abi::allocator::xmlFreeImpl(sys_c as *mut c_void);
             }
             crate::libxml2::abi::allocator::xmlFreeImpl(name_cstr as *mut c_void);
+            !nota.is_null()
         }
     }
 
@@ -8131,6 +8215,37 @@ impl XmlParser {
         }
     }
 
+    /// Runs `f` with the C input standing at `at`, an offset in the current
+    /// input (as the C parser's input stands when it calls back there), and
+    /// puts the tokenizer's position back afterwards.
+    ///
+    /// # Safety
+    ///
+    /// `self.ctxt` is a valid parser context.
+    unsafe fn at_position<R>(&mut self, at: Option<usize>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let (line, col, saved) = self.tokenizer.input_mut().current_ref().pos();
+        let moved = at.filter(|_| !self.probe);
+        unsafe {
+            if let Some(abs) = moved {
+                let (l, c) = self.tokenizer.line_col_at(abs);
+                self.tokenizer
+                    .input_mut()
+                    .current()
+                    .set_diagnostic_position(abs, l.max(1) as usize, c.max(1) as usize);
+                self.publish_input_window();
+            }
+            let r = f(self);
+            if moved.is_some() {
+                self.tokenizer
+                    .input_mut()
+                    .current()
+                    .set_diagnostic_position(saved, line, col);
+                self.publish_input_window();
+            }
+            r
+        }
+    }
+
     /// Raise one validity error of an `<!ATTLIST>` declaration (upstream
     /// xmlErrValidNode / xmlErrValidWarning from xmlAddAttributeDecl) at
     /// `at`, or at the current position.
@@ -9823,6 +9938,86 @@ fn read_name<'a>(s: &'a [u8], idx: &mut usize) -> &'a [u8] {
     &s[start..*idx]
 }
 
+/// The occurrence suffix of an element-content group, as parser.c
+/// `xmlParseElementChildrenContentDeclPriv` (libxml2 2.9.14) applies it past
+/// the group's `)`: it combines with the occurrence `ret` already has (a
+/// one-particle group is that particle), and `*` and `+` normalize the
+/// particles of a choice, `(a | b* | c?)* == (a | b | c)*`. `+` walks the
+/// choice from `cur`, the deepest connector, as the C does, so only the last
+/// two particles of a longer choice are normalized.
+///
+/// # Safety
+///
+/// - `ret` and `cur` are NULL or valid nodes of one content-model tree whose
+///   `ocur` fields are written; `s` is a caller-owned byte slice; `idx` is a
+///   valid writable index into `s`.
+fn apply_group_occurrence(
+    ret: *mut crate::libxml2::abi::structs::_xmlElementContent,
+    cur: *mut crate::libxml2::abi::structs::_xmlElementContent,
+    s: &[u8],
+    idx: &mut usize,
+) {
+    use crate::libxml2::abi::types::xmlElementContentOccur::{
+        XML_ELEMENT_CONTENT_MULT, XML_ELEMENT_CONTENT_ONCE, XML_ELEMENT_CONTENT_OPT,
+        XML_ELEMENT_CONTENT_PLUS,
+    };
+    use crate::libxml2::abi::types::xmlElementContentType::XML_ELEMENT_CONTENT_OR;
+    const ONCE: c_int = XML_ELEMENT_CONTENT_ONCE as c_int;
+    const OPT: c_int = XML_ELEMENT_CONTENT_OPT as c_int;
+    const MULT: c_int = XML_ELEMENT_CONTENT_MULT as c_int;
+    const PLUS: c_int = XML_ELEMENT_CONTENT_PLUS as c_int;
+    if ret.is_null() {
+        return;
+    }
+    skip_ws(s, idx);
+    let Some(&suffix) = s.get(*idx) else {
+        return;
+    };
+    // Resets the optional particles of the choice starting at `from`;
+    // whether any was reset.
+    let normalize = |from: *mut crate::libxml2::abi::structs::_xmlElementContent| unsafe {
+        let mut found = false;
+        let mut cur = from;
+        while !cur.is_null() && (*cur).type_ == XML_ELEMENT_CONTENT_OR as c_int {
+            for child in [(*cur).c1, (*cur).c2] {
+                if !child.is_null() && ((*child).ocur == OPT || (*child).ocur == MULT) {
+                    (*child).ocur = ONCE;
+                    found = true;
+                }
+            }
+            cur = (*cur).c2;
+        }
+        found
+    };
+    unsafe {
+        match suffix {
+            b'?' => {
+                (*ret).ocur = if (*ret).ocur == PLUS || (*ret).ocur == MULT {
+                    MULT
+                } else {
+                    OPT
+                };
+            }
+            b'*' => {
+                (*ret).ocur = MULT;
+                normalize(ret);
+            }
+            b'+' => {
+                (*ret).ocur = if (*ret).ocur == OPT || (*ret).ocur == MULT {
+                    MULT
+                } else {
+                    PLUS
+                };
+                if normalize(cur) {
+                    (*ret).ocur = MULT;
+                }
+            }
+            _ => return,
+        }
+    }
+    *idx += 1;
+}
+
 /// Apply an occurrence suffix (`?`, `*`, `+`) to a content-model node.
 ///
 /// # Safety
@@ -10301,141 +10496,6 @@ fn hex_val(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
-}
-
-/// Snprintf a content-model expression (upstream valid.c
-/// `xmlSnprintfElementContent`): `(title , author)`, `(#PCDATA | a | b)*`, etc.
-///
-/// # SAFETY
-///
-/// - `content` must be NULL or a valid `_xmlElementContent` tree whose
-///   `type_`/`ocur`/`name`/`prefix`/`c1`/`c2` fields are valid for a walk.
-unsafe fn snprintf_element_content(
-    content: *mut crate::libxml2::abi::structs::_xmlElementContent,
-    englob: bool,
-) -> String {
-    use crate::libxml2::abi::types::xmlElementContentOccur::*;
-    use crate::libxml2::abi::types::xmlElementContentType::*;
-    let mut out = String::new();
-    unsafe fn walk(
-        out: &mut String,
-        content: *mut crate::libxml2::abi::structs::_xmlElementContent,
-        englob: bool,
-    ) {
-        if content.is_null() {
-            return;
-        }
-        let c = unsafe { &*content };
-        if englob {
-            out.push('(');
-        }
-        match c.type_ {
-            t if t == XML_ELEMENT_CONTENT_PCDATA as c_int => {
-                out.push_str("#PCDATA");
-            }
-            t if t == XML_ELEMENT_CONTENT_ELEMENT as c_int => {
-                if !c.prefix.is_null() {
-                    out.push_str(&crate::libxml2::xml::string::xmlstr_to_string(c.prefix));
-                    out.push(':');
-                }
-                if !c.name.is_null() {
-                    out.push_str(&crate::libxml2::xml::string::xmlstr_to_string(c.name));
-                }
-            }
-            t if t == XML_ELEMENT_CONTENT_SEQ as c_int || t == XML_ELEMENT_CONTENT_OR as c_int => {
-                let c1_is_group = !c.c1.is_null()
-                    && ((*(c.c1)).type_ == XML_ELEMENT_CONTENT_SEQ as c_int
-                        || (*(c.c1)).type_ == XML_ELEMENT_CONTENT_OR as c_int);
-                walk(out, c.c1, c1_is_group);
-                out.push_str(if c.type_ == XML_ELEMENT_CONTENT_SEQ as c_int {
-                    " , "
-                } else {
-                    " | "
-                });
-                let c2_is_group = !c.c2.is_null()
-                    && (((*(c.c2)).type_ == XML_ELEMENT_CONTENT_OR as c_int
-                        || (*(c.c2)).type_ == XML_ELEMENT_CONTENT_SEQ as c_int)
-                        || ((*(c.c2)).ocur != XML_ELEMENT_CONTENT_ONCE as c_int
-                            && (*(c.c2)).type_ != XML_ELEMENT_CONTENT_ELEMENT as c_int));
-                walk(out, c.c2, c2_is_group);
-            }
-            _ => {}
-        }
-        if englob {
-            out.push(')');
-        }
-        match c.ocur {
-            t if t == XML_ELEMENT_CONTENT_OPT as c_int => out.push('?'),
-            t if t == XML_ELEMENT_CONTENT_MULT as c_int => out.push('*'),
-            t if t == XML_ELEMENT_CONTENT_PLUS as c_int => out.push('+'),
-            _ => {}
-        }
-    }
-    walk(&mut out, content, englob);
-    out
-}
-
-/// Snprintf the "got" children list of an element (upstream valid.c
-/// `xmlSnprintfElements`): blank text is skipped, elements print (qualified)
-/// names, non-blank text/CDATA/entity references print `CDATA`, and every
-/// printed token is followed by a space when a sibling follows.
-///
-/// # SAFETY
-///
-/// - `first` must be NULL or the first child of a valid node list whose
-///   `next` links are valid; `name`/`ns`/`content` of the visited nodes must
-///   be valid per node type.
-unsafe fn snprintf_children_list(first: *mut crate::libxml2::abi::structs::_xmlNode) -> String {
-    let mut out = String::new();
-    out.push('(');
-    let mut cur = first;
-    while !cur.is_null() {
-        let c = unsafe { &*cur };
-        match c.type_ {
-            t if t == crate::libxml2::abi::types::xmlElementType::XML_ELEMENT_NODE as c_int => {
-                if !c.ns.is_null() && !(*(c.ns)).prefix.is_null() {
-                    out.push_str(&crate::libxml2::xml::string::xmlstr_to_string(
-                        (*(c.ns)).prefix,
-                    ));
-                    out.push(':');
-                }
-                if !c.name.is_null() {
-                    out.push_str(&crate::libxml2::xml::string::xmlstr_to_string(c.name));
-                }
-                if !c.next.is_null() {
-                    out.push(' ');
-                }
-            }
-            t if t == crate::libxml2::abi::types::xmlElementType::XML_TEXT_NODE as c_int => {
-                let blank = if c.content.is_null() {
-                    true
-                } else {
-                    let s = crate::libxml2::xml::string::xmlstr_to_string(c.content);
-                    s.trim().is_empty()
-                };
-                if !blank {
-                    out.push_str("CDATA");
-                    if !c.next.is_null() {
-                        out.push(' ');
-                    }
-                }
-            }
-            t if t
-                == crate::libxml2::abi::types::xmlElementType::XML_CDATA_SECTION_NODE as c_int
-                || t == crate::libxml2::abi::types::xmlElementType::XML_ENTITY_REF_NODE
-                    as c_int =>
-            {
-                out.push_str("CDATA");
-                if !c.next.is_null() {
-                    out.push(' ');
-                }
-            }
-            _ => {}
-        }
-        cur = c.next;
-    }
-    out.push(')');
-    out
 }
 
 /// Upstream `areBlanks` step 3 (parser.c 2.15.3): the DTD content model of the

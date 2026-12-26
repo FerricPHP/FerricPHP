@@ -5,6 +5,7 @@
 //! with LIBXML_DTDVALID (by the line of the referring element, column 0,
 //! for the IDREF check at the end of the document), by node line in
 //! DOMDocument::validate(), and in the streaming form for an XMLReader.
+//! Declaration checks and content-model trees are covered too.
 //! Expected output: php8.5 -n.
 
 fn php(code: &str) -> String {
@@ -211,6 +212,124 @@ reader valid=false
   2 508 1 131 Value for attribute xmlns:p of root must be "urn:a"
   2 502 1 131 Value "c" for attribute xmlns of root is not among the enumerated set
   2 508 1 133 Element root namespace name for p does not match the DTD
+"##
+    );
+}
+
+/// The declaration checks of xmlSAX2ElementDecl, xmlSAX2AttributeDecl and
+/// xmlAddNotationDecl, and content models built as parser.c builds them:
+/// right-leaning connector chains, occurrences combined and normalized, as
+/// the DTD dump and the "expecting" text of a content error show them.
+#[test]
+fn declarations_and_content_models_are_checked_as_c_checks_them() {
+    let out = php(r##"libxml_use_internal_errors(true);
+$errs = function () {
+  foreach (libxml_get_errors() as $e) echo '  ', $e->level, ' ', $e->code, ' ', $e->line, ' ', $e->column, ' ', $e->message;
+  libxml_clear_errors();
+};
+$decls = [
+  "<!ELEMENT root EMPTY><!ATTLIST root a NMTOKEN '#bad'>",
+  "<!ELEMENT root EMPTY><!ATTLIST root i ID 'x'>",
+  "<!ELEMENT root EMPTY><!ATTLIST root i ID #IMPLIED j ID #IMPLIED>",
+  "<!ELEMENT root EMPTY><!ATTLIST root a (x|y) 'z'>",
+  "<!ELEMENT root EMPTY><!ELEMENT root ANY>",
+  "<!ELEMENT root (#PCDATA|a|a)*><!ELEMENT a EMPTY>",
+  "<!ELEMENT root EMPTY><!NOTATION n SYSTEM 'x'><!NOTATION n SYSTEM 'y'>",
+  "<!ELEMENT root EMPTY><!ATTLIST root a CDATA #IMPLIED><!ATTLIST root a CDATA #REQUIRED>",
+];
+foreach ($decls as $dtd) {
+  $x = "<!DOCTYPE root [$dtd]><root/>";
+  $d = new DOMDocument; echo var_export($d->loadXML($x, LIBXML_DTDVALID), true), "\n"; $errs();
+  $d = new DOMDocument; $d->loadXML($x); $errs();
+  echo "validate=", var_export($d->validate(), true), "\n"; $errs();
+}
+foreach (["(a,b,c)", "(a|b|c)", "(a,(b|c),d)", "((a,b),c)", "(a,b?,c*)", "(a|(b,c)|d)+",
+  "(#PCDATA|a|b)*", "((a|b),(c|d))", "(a|b*)+", "(a*|b|c)+", "(a|b|c?)+", "(a?)+", "(a+)?",
+  "(a|b?|c*)*", "((a,b))*", "(a)", "((a|b)+)?", "(a,(b|c?)*)", "(a|(b|c)*|d)", "((a|b?)+,c)",
+  "(#PCDATA)*", "(a,b,c,d)?", "((a,b)|c)", "(a,(b,c))"] as $m) {
+  $x = "<!DOCTYPE root [<!ELEMENT root $m><!ELEMENT a EMPTY><!ELEMENT b EMPTY><!ELEMENT c EMPTY><!ELEMENT d EMPTY>]><root><d/></root>";
+  $d = new DOMDocument; $d->loadXML($x, LIBXML_DTDVALID);
+  echo explode("\n", $d->saveXML())[2], "\n"; $errs();
+}
+"##);
+    assert_eq!(
+        out,
+        r##"true
+  2 500 1 69 Attribute root of a: invalid default value
+  2 500 1 69 Attribute root of a: invalid default value
+validate=true
+true
+  2 512 1 61 ID attribute i of root is not valid must be #IMPLIED or #REQUIRED
+validate=true
+true
+  2 520 1 80 Element root has too may ID attributes defined : j
+  2 514 1 80 Element root has 2 ID attribute defined in the internal subset : j
+  2 520 1 80 Element root has too may ID attributes defined : j
+validate=true
+true
+  2 502 1 64 Default value "z" for attribute a of root is not among the enumerated set
+validate=true
+true
+  2 509 1 57 Redefinition of element root
+  2 509 1 57 Redefinition of element root
+validate=true
+true
+  2 503 1 47 Definition of root has duplicate references of a
+validate=true
+true
+  2 526 0 0 xmlAddNotationDecl: n already defined
+  2 526 0 0 xmlAddNotationDecl: n already defined
+validate=true
+true
+  1 501 1 102 Attribute a of element root: already defined
+  1 501 1 102 Attribute a of element root: already defined
+validate=true
+<!ELEMENT root (a , b , c)>
+  2 504 1 131 Element root content does not follow the DTD, expecting (a , b , c), got (d)
+<!ELEMENT root (a | b | c)>
+  2 504 1 131 Element root content does not follow the DTD, expecting (a | b | c), got (d)
+<!ELEMENT root (a , (b | c) , d)>
+  2 504 1 135 Element root content does not follow the DTD, expecting (a , (b | c) , d), got (d)
+<!ELEMENT root (a , b , c)>
+  2 504 1 133 Element root content does not follow the DTD, expecting ((a , b) , c), got (d)
+<!ELEMENT root (a , b? , c*)>
+  2 504 1 133 Element root content does not follow the DTD, expecting (a , b? , c*), got (d)
+<!ELEMENT root (a | (b , c) | d)+>
+<!ELEMENT root (#PCDATA | a | b)*>
+  2 515 1 138 Element d is not declared in root list of possible children
+<!ELEMENT root ((a | b) , (c | d))>
+  2 504 1 137 Element root content does not follow the DTD, expecting ((a | b) , (c | d)), got (d)
+<!ELEMENT root (a | b)*>
+  2 504 1 131 Element root content does not follow the DTD, expecting (a | b)*, got (d)
+<!ELEMENT root (a* | b | c)+>
+  2 504 1 133 Element root content does not follow the DTD, expecting (a* | b | c)+, got (d)
+<!ELEMENT root (a | b | c)*>
+  2 504 1 133 Element root content does not follow the DTD, expecting (a | b | c)*, got (d)
+<!ELEMENT root (a)*>
+  2 504 1 129 Element root content does not follow the DTD, expecting (a)*, got (d)
+<!ELEMENT root (a)*>
+  2 504 1 129 Element root content does not follow the DTD, expecting (a)*, got (d)
+<!ELEMENT root (a | b | c)*>
+  2 504 1 134 Element root content does not follow the DTD, expecting (a | b | c)*, got (d)
+<!ELEMENT root (a , b)*>
+  2 504 1 132 Element root content does not follow the DTD, expecting (a , b)*, got (d)
+<!ELEMENT root (a)>
+  2 504 1 127 Element root content does not follow the DTD, expecting (a), got (d)
+<!ELEMENT root (a | b)*>
+  2 504 1 133 Element root content does not follow the DTD, expecting (a | b)*, got (d)
+<!ELEMENT root (a , (b | c)*)>
+  2 504 1 135 Element root content does not follow the DTD, expecting (a , (b | c)*), got (d)
+<!ELEMENT root (a | (b | c)* | d)>
+<!ELEMENT root ((a | b)* , c)>
+  2 504 1 135 Element root content does not follow the DTD, expecting ((a | b)* , c), got (d)
+<!ELEMENT root (#PCDATA)*>
+  2 529 1 134 Element root was declared #PCDATA but contains non text nodes
+<!ELEMENT root (a , b , c , d)?>
+  2 504 1 134 Element root content does not follow the DTD, expecting (a , b , c , d)?, got (d)
+<!ELEMENT root ((a , b) | c)>
+  2 504 1 133 Element root content does not follow the DTD, expecting ((a , b) | c), got (d)
+<!ELEMENT root (a , b , c)>
+  2 504 1 133 Element root content does not follow the DTD, expecting (a , b , c), got (d)
 "##
     );
 }
