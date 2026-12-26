@@ -32923,6 +32923,7 @@ pub unsafe fn call_plain_fast(
     unsafe {
         let stack = crate::vm_stack::current();
         let n = args.len();
+        #[allow(clippy::cast_possible_truncation)] // only a hint depends on it
         prefetch_callee(oa, n as u32);
         let extra = n.saturating_sub(oa.num_args as usize);
         let slots = (oa.last_var + oa.t) as usize + extra;
