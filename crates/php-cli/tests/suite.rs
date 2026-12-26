@@ -135,12 +135,14 @@ mod php_cli_tests {
     mod release;
     mod release_roots;
     mod request_objects_end;
+    mod row_objects;
     mod server_client_abort;
     mod short_circuit_conditions;
     mod short_merges;
     mod single_file_app;
     mod sites_between_requests;
     mod sites_kept_between_requests;
+    mod slow_paths;
     mod socket_peek;
     mod spl_constant_defaults;
     mod spl_many_files;
