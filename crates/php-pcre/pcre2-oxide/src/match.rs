@@ -27,7 +27,7 @@ pub(crate) mod work;
 
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, skip_continuation};
-use crate::compile::{Compiled, RealCode};
+use crate::compile::{Compiled, Header, RealCode};
 use crate::consts::*;
 use crate::context::{MatchContext, MatchSettings};
 use crate::find::{find_in_map, find_unit, in_map};
@@ -89,6 +89,47 @@ pub fn match_in<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     match_with(
         code,
         None,
+        subject,
+        start_offset,
+        options,
+        settings,
+        data,
+        scan,
+    )
+}
+
+/// php-pcre: the direct way of `match_in()` alone, for a pattern with
+/// native code and a block whose buffer of frames is large enough for it.
+/// Such a match asks for no memory and gives none back, so php-pcre runs
+/// it outside the scope that keeps the blocks of PCRE2 out of
+/// `memory_get_usage()`, which costs a short match more than its own code.
+/// `None` for any other match, or one that the direct way gives back,
+/// which `match_in()` then makes from the start as it would have. Not part
+/// of the API and outside semver.
+#[doc(hidden)]
+#[inline]
+pub fn match_direct_in<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
+    code: &P,
+    subject: &[U],
+    start_offset: usize,
+    options: u32,
+    settings: &MatchSettings<'_, U>,
+    data: &mut D,
+) -> Option<i32> {
+    let native = code.native()?;
+    let plan = native.direct()?;
+    // A larger buffer, or the release of a copy of an earlier subject,
+    // takes the memory functions.
+    if data.size() < plan.size() || data.keeps_copy() {
+        return None;
+    }
+    // With native code the pattern is not warming, so `match_with()` has
+    // nothing to count after it.
+    let scan = &GlobalSearch::default();
+    direct::run(
+        code,
+        native,
+        plan,
         subject,
         start_offset,
         options,
@@ -277,18 +318,8 @@ impl GlobalSearch {
 /// of a part comes after the errors that the original finds before it.
 pub(crate) struct Prepared<'a, U: CodeUnit = u8> {
     re: &'a RealCode<'a, U>,
-    /// The form of the newline, or nothing for a pattern with a newline
-    /// convention that is not one, which is an error of the match,
-    /// `pcre2_match()`.
-    newline: Option<Newline>,
-    /// The look that a try can have before its first frame is made.
-    first_look: FirstLook,
-    /// The pattern has one branch, which the first frame of a try can run
-    /// itself.
-    one_branch: bool,
-    /// What the optimizations of the start know from the pattern,
-    /// `pcre2_match()`.
-    units: StartUnits<'a>,
+    /// The parts that come from the pattern alone.
+    plan: Plan,
     /// The native code of the pattern, which `re` alone does not have.
     native: Option<&'a NativeCode>,
 }
@@ -296,15 +327,9 @@ pub(crate) struct Prepared<'a, U: CodeUnit = u8> {
 impl<'a, U: CodeUnit> Prepared<'a, U> {
     /// The parts for a pattern.
     pub(crate) fn new(re: &'a RealCode<'a, U>) -> Self {
-        let utf = re.overall_options & PCRE2_UTF != 0;
-        let ucp = re.overall_options & PCRE2_UCP != 0;
-        let (first_look, one_branch) = first_look(re.code);
         Prepared {
             re,
-            newline: Newline::from_convention(u32::from(re.newline_convention)),
-            first_look,
-            one_branch,
-            units: StartUnits::of(*re, utf, ucp),
+            plan: Plan::of(*re),
             native: None,
         }
     }
@@ -314,6 +339,63 @@ impl<'a, U: CodeUnit> Prepared<'a, U> {
         Prepared {
             native,
             ..Prepared::new(re)
+        }
+    }
+}
+
+/// What a match works out from its pattern alone at the start of
+/// `pcre2_match()`: the form of the newline, the look of a try before its
+/// first frame and what the optimizations of the start know. php-pcre: a
+/// compiled pattern works it out at its first match and keeps it
+/// ([`Compiled::plan`]); the original works it out at each match. Not part
+/// of the API and outside semver.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// The form of the newline, or nothing for a pattern with a newline
+    /// convention that is not one, which is an error of the match,
+    /// `pcre2_match()`.
+    newline: Option<Newline>,
+    /// The look that a try can have before its first frame is made.
+    first_look: FirstLook,
+    /// The pattern has one branch, which the first frame of a try can run
+    /// itself.
+    one_branch: bool,
+    /// The parts of [`StartUnits`], with whether it takes the map of the
+    /// first code units, which stays in the pattern.
+    first: Option<(u32, u32)>,
+    mapped: bool,
+    required: Option<(u32, u32)>,
+    startline: bool,
+}
+
+impl Plan {
+    /// The plan of a pattern.
+    pub(crate) fn of<U: CodeUnit>(re: RealCode<'_, U>) -> Plan {
+        let utf = re.overall_options & PCRE2_UTF != 0;
+        let ucp = re.overall_options & PCRE2_UCP != 0;
+        let (first_look, one_branch) = first_look(re.code);
+        let units = StartUnits::of(re, utf, ucp);
+        Plan {
+            newline: Newline::from_convention(u32::from(re.newline_convention)),
+            first_look,
+            one_branch,
+            first: units.first,
+            mapped: units.start_bits.is_some(),
+            required: units.required,
+            startline: units.startline,
+        }
+    }
+
+    /// The [`StartUnits`] of the plan, with the map of `header`, the
+    /// header of its pattern.
+    #[inline(always)]
+    fn units<'a>(&self, header: &'a Header) -> StartUnits<'a> {
+        StartUnits {
+            first: self.first,
+            start_bits: self.mapped.then_some(&header.start_bitmap),
+            required: self.required,
+            startline: self.startline,
         }
     }
 }
@@ -496,11 +578,13 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         limit => limit,
     };
 
-    let newline = match prepared {
-        Some(prepared) => prepared.newline,
-        None => Newline::from_convention(u32::from(re.newline_convention)),
+    // php-pcre: the parts of the pattern alone come from its plan, here,
+    // where the original works out the first of them.
+    let plan = match prepared {
+        Some(prepared) => prepared.plan,
+        None => code.plan(),
     };
-    let Some(newline) = newline else {
+    let Some(newline) = plan.newline else {
         return Err(PCRE2_ERROR_INTERNAL);
     };
 
@@ -532,10 +616,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         return Err(PCRE2_ERROR_INTERNAL);
     };
 
-    let (first_look, one_branch) = match prepared {
-        Some(prepared) => (prepared.first_look, prepared.one_branch),
-        None => first_look(re.code),
-    };
+    let (first_look, one_branch) = (plan.first_look, plan.one_branch);
     // Native code runs each try where it covers the pattern and the
     // match. It keeps the captures at the start of the buffer. It counts
     // neither the budget of work nor the failures, and never calls the
@@ -654,10 +735,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
 
     // The start positions are tried one after another. The optimizations
     // of the start skip the ones where no match can begin.
-    let units = match prepared {
-        Some(prepared) => prepared.units,
-        None => StartUnits::of(re, utf, ucp),
-    };
+    let units = plan.units(re.header);
     // Native code tries its branches faster than a look rules them out. The
     // look still pays where a first code unit brings the search here.
     if native.is_some() && units.first.is_none() {
@@ -1286,6 +1364,26 @@ mod tests {
 
     fn rc(pattern: &[u8], subject: &[u8], options: u32) -> i32 {
         found_with(pattern, subject, options, 0).0
+    }
+
+    /// A compiled pattern keeps the plan of its first match until its
+    /// header changes, and a match answers with the kept plan as it does
+    /// with a plan of its own.
+    #[test]
+    fn a_pattern_keeps_its_plan_until_its_header_changes() {
+        let mut code = compile(b"(?i)abc|abd", 0, None).unwrap();
+        let kept = code.plan();
+        assert_eq!(kept, Plan::of(code.real_code()));
+        assert_eq!(code.plan(), kept);
+        assert!(kept.first.is_some());
+        let mut data = MatchData::from_pattern(&code);
+        let kept_rc = match_pattern(&code, b"xxABD", 0, 0, &mut data, None);
+        let own_rc = match_pattern(&code.real_code(), b"xxABD", 0, 0, &mut data, None);
+        assert_eq!((kept_rc, own_rc), (1, 1));
+        assert_eq!(data.ovector()[..2], [2, 5]);
+        code.header_mut().flags &= !PCRE2_FIRSTSET;
+        assert!(code.plan().first.is_none());
+        assert_eq!(code.plan(), Plan::of(code.real_code()));
     }
 
     #[test]
@@ -3791,9 +3889,13 @@ mod tests {
         // `pcre2_match()`.
         let code = compile(b"a", PCRE2_UTF, None).unwrap();
         let re = code.real_code();
+        let base = Prepared::new(&re);
         let prepared = Prepared {
-            newline: None,
-            ..Prepared::new(&re)
+            plan: Plan {
+                newline: None,
+                ..base.plan
+            },
+            ..base
         };
         let mut data = MatchData::from_pattern(&code);
         let mut tight = MatchContext::new();

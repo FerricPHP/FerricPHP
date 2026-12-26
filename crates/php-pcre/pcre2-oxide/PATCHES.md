@@ -133,6 +133,22 @@ same results, in less code:
   besides the text that it looks at (`src/match/native.rs`,
   `match_with()` in `src/match.rs`), so a pattern searched often on short
   subjects gets its code too.
+- A compiled pattern keeps what each match works out from its header and
+  code before it looks at the subject (`Plan` in `src/match.rs`: the
+  newline, the first opcode, the first and required code units, the start
+  bitmap and the start of a line) in a `OnceLock` of `Code`
+  (`src/compile.rs`), made by its first match. `Code::header_mut()` drops
+  it, so a header changed after compiling gets a new one.
+- `match_direct_in()` (`src/match.rs`, in `raw`) runs the direct way of
+  native code alone, when the block's buffer of frames is large enough
+  for it and keeps no copy of a subject, and gives `None` for any other
+  match. Such a match takes nothing from the memory functions, so
+  php-pcre runs it outside the scope that keeps PCRE2's blocks out of
+  `memory_get_usage()`, and the other matches through `match_in()` inside
+  it. `the_direct_way_alone_answers_as_the_whole_match` in
+  pcre2-oxide-jit tests it.
+- `lean::rest()` (`src/match/direct/lean.rs`) takes its `Search` by
+  reference instead of a copy.
 
 ## Native code
 

@@ -480,6 +480,66 @@ mod tests {
         assert!(!re.is_jit());
     }
 
+    /// php-pcre: `match_direct_in()` gives what `match_in()` gives, or
+    /// leaves the match to it.
+    #[test]
+    fn the_direct_way_alone_answers_as_the_whole_match() {
+        use pcre2_oxide::raw::{
+            self, MatchData, MatchSettings, PCRE2_ANCHORED, PCRE2_NOTBOL, PCRE2_NOTEMPTY_ATSTART,
+            PCRE2_PARTIAL_SOFT,
+        };
+        let settings = MatchSettings::default();
+        let cases: [(&str, &[u8]); 6] = [
+            (r"\G\w", b"ab c"),
+            (r"(?<=.)/+", b"a//b///c"),
+            (r"(a)|(b)", b"xxbxa"),
+            (r"\d+$", b"12 345"),
+            (r"^x|y", b"yx\nx"),
+            (r"(\w+)\s*=\s*(\w*)", b"a = b; cc=; =d"),
+        ];
+        for (pattern, subject) in cases {
+            let native = raw::compile(pattern.as_bytes(), 0, None).unwrap();
+            let plain = raw::compile(pattern.as_bytes(), 0, None).unwrap();
+            native.jit().unwrap();
+            assert_eq!(native.has_native(), NATIVE, "{pattern}");
+            let (mut data, mut whole) = (MatchData::new(32), MatchData::new(32));
+            let mut direct = 0;
+            for start in 0..=subject.len() {
+                for options in [0, PCRE2_NOTBOL, PCRE2_ANCHORED, PCRE2_NOTEMPTY_ATSTART] {
+                    let at = |code: &Code, data: &mut MatchData| {
+                        raw::match_in(code, subject, start, options, &settings, data)
+                    };
+                    let rc = at(&plain, &mut whole);
+                    let alone = raw::match_direct_in(
+                        &native, subject, start, options, &settings, &mut data,
+                    );
+                    direct += usize::from(alone.is_some());
+                    let got = alone.unwrap_or_else(|| at(&native, &mut data));
+                    let case = format!("{pattern} at {start} with {options:#x}");
+                    assert_eq!(got, rc, "{case}");
+                    assert_eq!(data.ovector(), whole.ovector(), "{case}");
+                    assert_eq!(data.startchar(), whole.startchar(), "{case}");
+                }
+            }
+            // Once the first match gave the block its buffer, the direct
+            // way takes every match.
+            let all = 4 * (subject.len() + 1);
+            assert!(!NATIVE || direct + 1 >= all, "{pattern}: {direct} of {all}");
+            // A pattern without native code, or a match that the direct
+            // way does not take, is left to the whole match.
+            assert_eq!(
+                raw::match_direct_in(&plain, subject, 0, 0, &settings, &mut whole),
+                None
+            );
+            let partial = PCRE2_PARTIAL_SOFT;
+            assert_eq!(
+                raw::match_direct_in(&native, subject, 0, partial, &settings, &mut data),
+                None,
+                "{pattern}"
+            );
+        }
+    }
+
     #[test]
     fn errors_read_as_text() {
         assert_eq!(

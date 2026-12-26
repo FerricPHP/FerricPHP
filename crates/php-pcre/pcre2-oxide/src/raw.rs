@@ -99,6 +99,8 @@ pub use crate::convert::{pattern_convert_into, pattern_convert_length};
 #[doc(hidden)]
 pub use crate::dfa_match::dfa_match_in;
 #[doc(hidden)]
+pub use crate::r#match::match_direct_in;
+#[doc(hidden)]
 pub use crate::r#match::match_in;
 #[doc(hidden)]
 pub use crate::serialize::serialize_decode_in;

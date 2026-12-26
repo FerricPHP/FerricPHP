@@ -246,7 +246,14 @@ impl MatchData {
         options: u32,
         ctx: &MatchContext,
     ) -> i32 {
-        uncharged(|| raw::match_in(&code.0, subject, start, options, &ctx.0, &mut self.md))
+        // Native code that needs no larger buffer of frames asks for no
+        // memory, so it runs without the scopes of `uncharged`, which
+        // cost a short match more than its code.
+        let (code, md) = (&code.0, &mut self.md);
+        if let Some(rc) = raw::match_direct_in(code, subject, start, options, &ctx.0, md) {
+            return rc;
+        }
+        uncharged(|| raw::match_in(code, subject, start, options, &ctx.0, md))
     }
 
     /// The `2 * pairs` offsets of the last match.

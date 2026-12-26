@@ -32,7 +32,7 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
     let (from, end) = (search.start_offset, search.bytes.len());
     let mut call = Call::new(search.bytes, from, search.re.tables, captures);
     let (rc, start) = if !search.at_once() {
-        rest(*search, &mut call, from)
+        rest(search, &mut call, from)
     } else if let Some(last) = search.last_start() {
         search.begin(&mut call, from, last);
         if plan.required.is_some() {
@@ -43,7 +43,7 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
         if done < from || done > end {
             (PCRE2_ERROR_INTERNAL, from)
         } else if rc == MATCH_NOMATCH && done < end && plan.takes_end() {
-            rest(*search, &mut call, done + 1)
+            rest(search, &mut call, done + 1)
         } else {
             (rc, done)
         }
@@ -61,9 +61,10 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
     Some(outcome.rc)
 }
 
-/// The loop of the starts from `from` on.
+/// The loop of the starts from `from` on. php-pcre: it takes the search
+/// by reference, which costs a call less than a copy of it.
 #[inline(never)]
-fn rest<U: CodeUnit>(search: Search<'_, '_, U>, call: &mut Call<'_>, from: usize) -> (i32, usize) {
+fn rest<U: CodeUnit>(search: &Search<'_, '_, U>, call: &mut Call<'_>, from: usize) -> (i32, usize) {
     search.starts().run(from, |first, last| {
         search.begin(call, first, last);
         (search.native.quick(call), call.start())

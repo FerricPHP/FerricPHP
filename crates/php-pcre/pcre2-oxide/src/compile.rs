@@ -47,6 +47,7 @@ use crate::internal::{
 use crate::memory::{Block, Heap, Memory};
 use crate::newline::Newline;
 use crate::r#match::native::{Hot, NativeCode};
+use crate::r#match::Plan;
 use crate::reader;
 use crate::tables::{Tables, DEFAULT_TABLES};
 use crate::ucd::ucd_othercase;
@@ -206,6 +207,9 @@ pub struct Code<U: CodeUnit = u8, M: Memory = Heap> {
     native: OnceLock<NativeCode>,
     /// The native code that the pattern gets once it is hot.
     hot: OnceLock<Hot<U>>,
+    /// php-pcre: what a match works out from the pattern alone, worked out
+    /// at its first match.
+    plan: OnceLock<Plan>,
 }
 
 // A pattern in the memory of Rust can go to another thread and be shared
@@ -323,6 +327,7 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
             layout,
             native: OnceLock::new(),
             hot: OnceLock::new(),
+            plan: OnceLock::new(),
         })
     }
 
@@ -358,6 +363,7 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
             layout: self.layout,
             native: OnceLock::new(),
             hot: OnceLock::new(),
+            plan: OnceLock::new(),
         })
     }
 
@@ -455,8 +461,10 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
     /// compiled pattern as the one of the original does.
     #[doc(hidden)]
     pub fn header_mut(&mut self) -> &mut Header {
-        // A change of the header may leave the native code behind.
+        // A change of the header may leave the native code and the plan
+        // behind.
         self.native = OnceLock::new();
+        self.plan = OnceLock::new();
         &mut self.header
     }
 
@@ -522,6 +530,7 @@ impl<U: CodeUnit> Code<U> {
             layout,
             native: OnceLock::new(),
             hot: OnceLock::new(),
+            plan: OnceLock::new(),
         }
     }
 }
@@ -677,6 +686,14 @@ pub trait Compiled<U: CodeUnit> {
         None
     }
 
+    /// What a match works out from the pattern alone. php-pcre: a compiled
+    /// pattern keeps it.
+    #[doc(hidden)]
+    #[inline]
+    fn plan(&self) -> Plan {
+        Plan::of(self.real_code())
+    }
+
     /// Counts a search that looked at `len` code units, and gives the
     /// pattern the native code that it was promised once it is hot.
     #[doc(hidden)]
@@ -701,6 +718,11 @@ impl<U: CodeUnit, M: Memory> Compiled<U> for Code<U, M> {
     #[inline]
     fn native(&self) -> Option<&NativeCode> {
         self.native.get()
+    }
+
+    #[inline]
+    fn plan(&self) -> Plan {
+        *self.plan.get_or_init(|| Plan::of(self.real_code()))
     }
 
     #[inline]
@@ -733,6 +755,11 @@ macro_rules! compiled_through {
             #[inline]
             fn native(&self) -> Option<&NativeCode> {
                 (**self).native()
+            }
+
+            #[inline]
+            fn plan(&self) -> Plan {
+                (**self).plan()
             }
 
             #[inline]

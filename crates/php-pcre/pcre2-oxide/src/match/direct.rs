@@ -123,6 +123,13 @@ impl Direct {
 }
 
 impl Direct {
+    /// php-pcre: the size in bytes of the first buffer of the frames,
+    /// which a block needs for a match that asks for no memory.
+    #[inline]
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+
     /// Whether a match may start at the end of the subject, which a
     /// pattern has to match the empty string for.
     #[inline]
