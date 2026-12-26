@@ -377,6 +377,8 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
                 let cache: Box<[std::cell::Cell<u64>]> =
                     base.cache.iter().map(|_| std::cell::Cell::new(0)).collect();
                 (&raw mut (*oa).cache).write(cache);
+                // (Its own cache goes with it: nothing of it is kept.)
+                (&raw mut (*oa).kept_gen).write(std::cell::Cell::new(0));
             }
             (&raw mut (*oa).statics_of).write(std::ptr::null());
             // (Its scope found again: it may not be the declaration's.)

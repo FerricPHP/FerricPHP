@@ -282,6 +282,8 @@ impl ImageBuilder {
             required_num_args: oa.required_num_args,
             cache: (0..oa.cache.len()).map(|_| Cell::new(0)).collect(),
             cache_epoch: Cell::new(0),
+            kept_from: oa.kept_from,
+            kept_gen: Cell::new(0),
             try_catch: oa.try_catch.clone(),
             live_range: oa.live_range.clone(),
             decls: oa.decls.as_ref().map(|t| self.table(t)),

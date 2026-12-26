@@ -284,6 +284,7 @@ impl Vm {
             prop_memo: lookup_memo::LookupMemo::default(),
             function_memo: lookup_memo::FunctionMemo::default(),
             kept_caches: kept_cache::KeptCaches::default(),
+            zend_method_recs: std::cell::RefCell::default(),
             callable_cache: Box::new(std::array::from_fn(|_| {
                 zend_execute::CallableByName::default()
             })),
