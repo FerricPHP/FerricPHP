@@ -705,7 +705,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
             ConstValue::Int(i) => Value::Int(i),
             ConstValue::Str(s) => bytes(s),
             ConstValue::LibzipVersion => {
-                cb = cb.lazy_constant(c.name, libzip_version);
+                cb = cb.lazy_constant(c.name, "string", libzip_version);
                 continue;
             }
         };

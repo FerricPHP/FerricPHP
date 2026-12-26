@@ -148,6 +148,7 @@ mod php_cli_tests {
     mod tiny_block_charge;
     mod trace_text;
     mod trait_property_types;
+    mod typed_internal_constants;
     mod typed_param_plain_calls;
     mod typed_property_strictness;
     mod uconverter_callbacks;
