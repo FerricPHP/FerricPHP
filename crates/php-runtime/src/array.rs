@@ -695,6 +695,7 @@ const _: () = assert!(size_of::<HashTable>() == 40);
 /// sixteen bytes at a time, so that a hash probe with a long key (a class
 /// name built anew) needs no call.
 #[inline(always)]
+#[allow(clippy::inline_always)] // a loop in the probe, in place of a call
 fn eq_long_in_place(a: &ZStr, b: &ZStr) -> bool {
     std::hint::cold_path();
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -5333,6 +5334,8 @@ impl HashTable {
     }
 
     #[inline(always)]
+    #[allow(clippy::inline_always)] // one copy a stride
+    #[allow(clippy::cast_ptr_alignment)] // slots are aligned `Value`s
     fn contains_text_loose_stride<const STRIDE: usize>(
         &self,
         needle: &ZStr,
@@ -5340,6 +5343,7 @@ impl HashTable {
     ) -> Option<bool> {
         // What an element that is no string answers: `None` to go on.
         #[inline(always)]
+        #[allow(clippy::inline_always, clippy::option_option)] // two tests in the scan
         fn other(t: u8) -> Option<Option<bool>> {
             if t == ty::TRUE {
                 return Some(Some(true));

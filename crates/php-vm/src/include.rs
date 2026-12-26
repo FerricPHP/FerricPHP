@@ -4553,6 +4553,7 @@ enum Opening {
 /// taken from the unit, its functions and its declaration table, each a few
 /// cache lines away, once the unit is whole ([`CompiledUnit::brief`]).
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // facts of the unit, side by side
 pub(crate) struct UnitBrief {
     /// The code of `main`.
     code: Rc<crate::opcode::Code>,

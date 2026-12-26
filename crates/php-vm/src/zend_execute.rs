@@ -7100,6 +7100,7 @@ unsafe fn zend_new_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Zen
 /// As [`zend_new_handler`]'s; `o` is the new object of class `cls`, in the
 /// op's result too.
 #[inline(never)]
+#[allow(clippy::needless_pass_by_value)] // the object is handed over
 unsafe fn zend_new_general(
     vm: &mut Vm,
     ex: *mut ExecuteData,
@@ -9016,9 +9017,9 @@ unsafe fn zend_do_mcall_lean(
         let o = &*ptr::addr_of!((*call).this.word).cast::<php_runtime::Obj>();
         // (Written over `None`s, which hold nothing to drop; the frame's
         // `This` is an object of this VM.)
-        ptr::write(&mut args.this, Some(ptr::read(o)));
+        ptr::write(&raw mut args.this, Some(ptr::read(o)));
         let class = std::rc::Rc::clone(&crate::object::data_unchecked(o).class);
-        ptr::write(&mut args.called, Some(class));
+        ptr::write(&raw mut args.called, Some(class));
         let saved = std::mem::replace(&mut vm.zend_direct_icall_ex, call);
         let mut r = (b.handler)(vm, &mut args);
         vm.zend_direct_icall_ex = saved;
@@ -11989,6 +11990,7 @@ unsafe fn dyn_entry_at<'t>(
 /// # Safety
 /// `ex` is the live frame of a running op.
 #[inline]
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
 unsafe fn running_op_array<'a>(ex: *mut ExecuteData) -> &'a OpArray {
     // SAFETY: the caller's: ops run in a user function's frame or in a
     // trampoline's, on the magic method's op array.
@@ -24068,6 +24070,7 @@ unsafe fn zend_leave_due(vm: &mut Vm, prev: *mut ExecuteData, unwinding: bool) -
 /// them when only `$this` or the closure is left) without re-scanning
 /// already-decremented CVs or re-testing rare `call_info` bits.
 #[inline(never)]
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
 unsafe fn zend_leave_resume_cvs(vm: &mut Vm, ex: *mut ExecuteData, start_cv: *mut Value) -> Flow {
     // SAFETY: `LeaveFast` verified no uncommon `call_info` flags; the
     // variables from `start_cv` on are still the frame's.
@@ -24746,6 +24749,7 @@ impl OpBody for LeaveResumeCvs {
 struct LeaveAfterCvs;
 impl OpBody for LeaveAfterCvs {
     #[inline(always)]
+    #[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, _opline: *const ZendOp) -> Body {
         // SAFETY: `LeaveFast` already released all CVs.
         Ok(unsafe {
@@ -26817,6 +26821,7 @@ impl OpBody for DoFcallExtra {
 struct DoFcallOther<const OBS: bool>;
 impl<const OBS: bool> OpBody for DoFcallOther<OBS> {
     #[inline(always)]
+    #[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `InternalFunction`
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe {
