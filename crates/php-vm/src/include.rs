@@ -3988,7 +3988,7 @@ impl Vm {
                             self.units.push(unit);
                             Ok(Value::Int(1))
                         }
-                        HandOut::Missing => self.load_alone(kind, unit, ex),
+                        HandOut::Missing => self.load_alone(kind, &unit, ex),
                         HandOut::No => self.run_quick_unit(kind, unit, ex),
                     }
                 }
@@ -4043,7 +4043,7 @@ impl Vm {
     unsafe fn load_alone(
         &mut self,
         kind: IncludeKind,
-        unit: Rc<CompiledUnit>,
+        unit: &Rc<CompiledUnit>,
         ex: *mut crate::vm_stack::ExecuteData,
     ) -> VmResult<Value> {
         let (oa, d) = match (unit.op_array(), &unit.brief().class) {

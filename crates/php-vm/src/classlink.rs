@@ -1066,16 +1066,13 @@ impl Vm {
         if let Some(c) = self.declare_kept(decl, false) {
             return Ok(c);
         }
-        match self.load_and_hand_out(decl)? {
-            Err(guard) => self.declare_class_linking(decl, is_anon, guard),
-            Ok(()) => {
-                let e = decl.kept.entry().ok_or(Throw::Fatal)?;
-                let cls = e.cls.clone();
-                self.bound_decls
-                    .insert(Rc::as_ptr(decl) as usize, cls.clone());
-                Ok(cls)
-            }
+        if let Err(guard) = self.load_and_hand_out(decl)? {
+            return self.declare_class_linking(decl, is_anon, guard);
         }
+        let cls = decl.kept.entry().ok_or(Throw::Fatal)?.cls.clone();
+        self.bound_decls
+            .insert(Rc::as_ptr(decl) as usize, cls.clone());
+        Ok(cls)
     }
 
     /// For a declaration that is not bound and whose class could not be
@@ -1758,7 +1755,7 @@ impl Vm {
     /// Whether the parent, traits and interfaces a declaration names are
     /// all loaded: its dependency fetch then autoloads nothing.
     fn link_dependencies_loaded(&self, decl: &ClassDecl) -> bool {
-        let marked = self.usual_link(decl).is_some();
+        let marked = Self::usual_link(decl).is_some();
         decl.dependencies().enumerate().all(|(i, n)| {
             if marked {
                 self.dependency_marked(decl, i)
@@ -1772,7 +1769,7 @@ impl Vm {
     /// of its dependencies are declared. (A lookup not made would be
     /// missing from a record.)
     #[inline]
-    fn usual_link<'d>(&self, decl: &'d ClassDecl) -> Option<&'d LinkedEntry> {
+    fn usual_link(decl: &ClassDecl) -> Option<&LinkedEntry> {
         let e = decl.kept.entry()?;
         (e.usual.get() && !LOGGING.with(Cell::get)).then_some(e)
     }
@@ -1782,7 +1779,7 @@ impl Vm {
     /// its mark alone: neither the name nor the class is read.
     #[inline]
     fn dependency_marked(&self, decl: &ClassDecl, i: usize) -> bool {
-        self.usual_link(decl).is_some_and(|e| {
+        Self::usual_link(decl).is_some_and(|e| {
             let number = e.direct_dep(i);
             self.classes.all_kept_here(number.into_iter())
         })
