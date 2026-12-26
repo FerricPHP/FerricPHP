@@ -29,8 +29,8 @@
 //!   first fit over its page bitmap (`zend_mm` searches best-fit). A new
 //!   chunk is obtained only when no chunk has room.
 //! * [`Heap::gc`] is `zend_mm_gc` (`gc_mem_caches()`, `collect_heap()`,
-//!   and the end of a request whose thread `request_start` bound, as in
-//!   `php -S` and `mod_php`): it counts the free elements of every run
+//!   and the end of a request whose thread `request_start` bound): it
+//!   counts the free elements of every run
 //!   through the page map, unlinks the elements of runs that are entirely
 //!   free, returns their pages to the chunk (any bin reuses them) and
 //!   gives chunks left without a used page back to the inner allocator,
@@ -931,6 +931,8 @@ impl Heap {
             unsafe { inner.dealloc(raw, CHUNK_LAYOUT) };
             return ptr::null_mut();
         }
+        // (Before its first write: the page that write brings in is the huge one.)
+        crate::huge_pages::advise_chunk(raw, CHUNK_SIZE);
         // The chunk is aligned to 2 MiB, far more than the header needs.
         let chunk = raw.cast::<Chunk>();
         // SAFETY: `chunk` is a fresh 2 MiB block that holds the header, and

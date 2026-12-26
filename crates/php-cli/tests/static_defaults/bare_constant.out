@@ -1,0 +1,44 @@
+0 Undefined constant "N\UNDEF" @20
+#0 /bare_constant.php(34): {closure:/bare_constant.php:20}()
+#1 {main}
+1 Undefined constant "N\UNDEF" @21
+#0 /bare_constant.php(34): {closure:/bare_constant.php:21}()
+#1 {main}
+2 Undefined constant "N\UNDEF" @7
+#0 /bare_constant.php(22): [constant expression]()
+#1 /bare_constant.php(34): {closure:/bare_constant.php:22}()
+#2 {main}
+3 Undefined constant "N\Deep\UNDEF" @23
+#0 /bare_constant.php(34): {closure:/bare_constant.php:23}()
+#1 {main}
+4 Undefined constant "N\Deep\UNDEF" @24
+#0 /bare_constant.php(34): {closure:/bare_constant.php:24}()
+#1 {main}
+5 Undefined constant "N\UNDEF" @9
+#0 /bare_constant.php(25): N\f()
+#1 /bare_constant.php(34): {closure:/bare_constant.php:25}()
+#2 {main}
+6 Class "N\Missing" not found @10
+#0 /bare_constant.php(26): [constant expression]()
+#1 /bare_constant.php(34): {closure:/bare_constant.php:26}()
+#2 {main}
+7 Undefined constant "N\UNDEF" @12
+#0 /bare_constant.php(27): ReflectionAttribute->newInstance()
+#1 /bare_constant.php(34): {closure:/bare_constant.php:27}()
+#2 {main}
+8 Undefined constant "N\UNDEF" @28
+#0 /bare_constant.php(28): ReflectionClass->getDefaultProperties()
+#1 /bare_constant.php(34): {closure:/bare_constant.php:28}()
+#2 {main}
+[16384] Constant N\OLD is deprecated @29
+[16384] Constant N\OLD is deprecated @29
+[16384] Constant N\OLD is deprecated @29
+int(5)
+object(N\O)#15 (1) {
+  ["p"]=>
+  int(5)
+}
+string(1) "N"
+string(6) "global"
+string(12) "not this one"
+string(1) "N"

@@ -166,7 +166,14 @@ impl Vm {
         }
         // `zend_get_executed_lineno`: the innermost frame of user code.
         // SAFETY: the chain of live frames on C's ops.
-        while !ex.is_null() && unsafe { !crate::zend_execute::is_user_code((*ex).func) } {
+        while !ex.is_null() {
+            // `zend_get_attribute_object`'s dummy frame, pushed above `ex`.
+            if let Some(site) = self.attribute_call_sites.iter().rev().find(|s| s.3 == ex) {
+                return Some((site.1.clone(), site.2));
+            }
+            if unsafe { crate::zend_execute::is_user_code((*ex).func) } {
+                break;
+            }
             ex = unsafe { (*ex).prev_execute_data };
         }
         if !ex.is_null() {
@@ -338,6 +345,16 @@ impl Vm {
         None
     }
 
+    /// The class whose builtin method runs directly on `ExecuteData`
+    /// (`EX(func)->common.scope`), without a legacy `Frame`.
+    #[must_use]
+    pub fn top_zend_builtin_scope(&self) -> Option<std::rc::Rc<crate::class::Class>> {
+        let ex = self.zend_internal_on_top()?;
+        // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
+        let fbc = unsafe { &*(*ex).func.cast::<crate::zend_execute::InternalFunction>() };
+        fbc.scope.clone()
+    }
+
     /// Name of the innermost active builtin function (checking `ExecuteData`
     /// frames as well as legacy `Frame`s).
     #[must_use]
@@ -352,7 +369,8 @@ impl Vm {
 
     /// The function `php_error_docref()` names (`get_active_function_name()`):
     /// the innermost builtin frame, as `Class::method` for methods.
-    pub(crate) fn docref_function_name(&self) -> Option<String> {
+    #[must_use]
+    pub fn docref_function_name(&self) -> Option<String> {
         // A frameless call running bare is the active function while no
         // frame was pushed since it began.
         let (b, depth, _, _) = self.zend_bare_icall;

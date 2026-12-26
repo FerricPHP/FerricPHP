@@ -85,6 +85,8 @@ const fn aligned16(size: usize) -> usize {
 /// An op array's ops followed by its literals in one allocation
 /// (`op_array->opcodes`, `op_array->literals` after `pass_two`).
 #[derive(Debug)]
+// (The pointer first: it is in the cache line of an op array's hot fields.)
+#[repr(C)]
 pub struct OpBlock {
     base: NonNull<u8>,
     last: usize,
@@ -92,6 +94,9 @@ pub struct OpBlock {
 }
 
 impl OpBlock {
+    /// Byte offset of the pointer to the ops, for generated code.
+    pub(crate) const BASE_OFFSET: usize = std::mem::offset_of!(OpBlock, base);
+
     /// The block's layout: the ops, padded to 16 bytes, then the literals.
     fn layout(last: usize, last_literal: usize) -> Layout {
         let size = aligned16(size_of::<ZendOp>() * last) + size_of::<Value>() * last_literal;

@@ -207,19 +207,19 @@ fn ob_start(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn ob_get_clean(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
-    let r = ob::ob_get_clean(vm);
+    let r = ob::ob_get_clean_with(vm, |b| sv(b));
     vm.take_pending_throw()?;
-    Ok(r.map_or(Value::Bool(false), sv))
+    Ok(r.unwrap_or(Value::Bool(false)))
 }
 
 fn ob_get_flush(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
-    let r = ob::ob_get_flush(vm);
+    let r = ob::ob_get_flush_with(vm, |b| sv(b));
     vm.take_pending_throw()?;
-    Ok(r.map_or(Value::Bool(false), sv))
+    Ok(r.unwrap_or(Value::Bool(false)))
 }
 
 fn ob_get_contents(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
-    Ok(ob::ob_get_contents(vm).map_or(Value::Bool(false), sv))
+    Ok(ob::ob_get_contents_with(vm, |b| sv(b)).unwrap_or(Value::Bool(false)))
 }
 
 fn ob_get_length(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {

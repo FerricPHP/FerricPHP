@@ -69,6 +69,8 @@ impl Vm {
             units,
             bound_decls,
             call_bufs,
+            method_memo,
+            prop_memo,
             autoloaders,
             user_opcode_handlers,
             ..
@@ -154,6 +156,8 @@ impl Vm {
             units,
             bound_decls,
             call_bufs,
+            method_memo,
+            prop_memo,
             autoloaders,
             user_opcode_handlers,
         ));

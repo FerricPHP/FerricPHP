@@ -869,10 +869,55 @@ fn extract_overwrite(vm: &mut Vm, a: &Args) -> Option<VmResult<Value>> {
     Some(Ok(Value::Int(count)))
 }
 
+/// `extract($array, EXTR_SKIP)` (`php_extract_skip()`), what a template
+/// engine calls for every view it renders: a variable that is set stays,
+/// and each other one is added through its name's own hash. `None` for
+/// anything else (`EXTR_REFS`, a prefix, no array), which the general way
+/// handles from the start: up to here nothing was observable.
+fn extract_skip(vm: &mut Vm, a: &Args) -> Option<Value> {
+    let v = a.values.first()?;
+    if a.values.len() > 3
+        || !matches!(
+            a.values.get(1).map(Value::kind),
+            Some(Kind::Int(&sa::EXTR_SKIP))
+        )
+        || a.values
+            .get(2)
+            .is_some_and(|p| !matches!(p.kind(), Kind::Str(p) if p.is_empty()))
+    {
+        return None;
+    }
+    let arr = match v.kind() {
+        Kind::Array(arr) => arr.clone(),
+        Kind::Reference(r) => match r.get().kind() {
+            Kind::Array(arr) => arr.clone(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mut table = vm.zend_caller_table()?;
+    let mut count = 0i64;
+    for (k, v) in &arr {
+        let php_runtime::KeyRef::Str(name) = k.kind() else {
+            continue;
+        };
+        if !sa::symbols::valid_var_name(name.as_bytes()) || name.as_bytes() == b"this" {
+            continue;
+        }
+        if table.add(name, || v.deref()) {
+            count += 1;
+        }
+    }
+    Some(Value::Int(count))
+}
+
 pub fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     forbid_dynamic_call(vm, a)?;
     if let Some(r) = extract_overwrite(vm, a) {
         return r;
+    }
+    if let Some(count) = extract_skip(vm, a) {
+        return Ok(count);
     }
     let arr = a.values.first().cloned().unwrap_or_default();
     let prefix = a.get(2).map(|_| a.str(2));

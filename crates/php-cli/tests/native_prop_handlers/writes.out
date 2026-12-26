@@ -1,0 +1,55 @@
+DateInterval
+int: [1,1] | [2,2] | [3,3]
+each: [0,1,2,3,4,0,"0 1 2 3 4 +"] | [1,2,3,4,5,1,"1 2 3 4 5 -"] | [2,3,4,5,6,0,"2 3 4 5 6 +"]
+numeric string: ["10",10] | ["11",11] | ["12",12]
+float: [0.9,0] | [1.9,1] | [2.9,2]
+bool and null: [1,0] | [1,0] | [1,0]
+text: ["x0",0] | ["x1",0] | ["x2",0]
+array: [[0],1] | [[1],1] | [[2],1]
+object: [{},1] | [{},1] | [{},1]
+f: [0,0,"0 000000"] | [0.125,0.125,"125000 125000"] | [0.25,0.25,"250000 250000"]
+f, text: 0 | 0.1 | 0.2
+
+Warning: The float 1.0E+306 is not representable as an int, cast occurred in writes.php on line 32
+
+Warning: The float 1.0E+306 is not representable as an int, cast occurred in writes.php on line 32
+
+Warning: The float 1.0E+306 is not representable as an int, cast occurred in writes.php on line 32
+f, large: 0 | 0 | 0
+invert, large: 1 | 2 | 3
+compound: [3,-1,4,0.5] | [5,-2,8,1] | [7,-3,16,1.5]
+incdec: [7,3,5,8,3,4] | [8,4,4,9,4,3] | [9,5,3,10,5,2]
+days: [0,false] | [1,false] | [2,false]
+variable name: 7 | 7 | 7
+handler: Object of class stdClass could not be converted to int
+NULL
+a diff: [429,0,"429 0"] | [429,1,"429 1"] | [429,2,"429 2"]
+Span
+int: [1,1] | [2,2] | [3,3]
+each: [0,1,2,3,4,0,"0 1 2 3 4 +"] | [1,2,3,4,5,1,"1 2 3 4 5 -"] | [2,3,4,5,6,0,"2 3 4 5 6 +"]
+numeric string: ["10",10] | ["11",11] | ["12",12]
+float: [0.9,0] | [1.9,1] | [2.9,2]
+bool and null: [1,0] | [1,0] | [1,0]
+text: ["x0",0] | ["x1",0] | ["x2",0]
+array: [[0],1] | [[1],1] | [[2],1]
+object: [{},1] | [{},1] | [{},1]
+f: [0,0,"0 000000"] | [0.125,0.125,"125000 125000"] | [0.25,0.25,"250000 250000"]
+f, text: 0 | 0.1 | 0.2
+
+Warning: The float 1.0E+306 is not representable as an int, cast occurred in writes.php on line 32
+
+Warning: The float 1.0E+306 is not representable as an int, cast occurred in writes.php on line 32
+
+Warning: The float 1.0E+306 is not representable as an int, cast occurred in writes.php on line 32
+f, large: 0 | 0 | 0
+invert, large: 1 | 2 | 3
+compound: [3,-1,4,0.5] | [5,-2,8,1] | [7,-3,16,1.5]
+incdec: [7,3,5,8,3,4] | [8,4,4,9,4,3] | [9,5,3,10,5,2]
+days: [0,false] | [1,false] | [2,false]
+variable name: 7 | 7 | 7
+inside: [0,5,0,0] | [1,6,1,1] | [2,7,2,2]
+[16,1,7,7,2,-3,7,3,false]
+handler: Object of class stdClass could not be converted to int
+NULL
+a diff: [429,0,"429 0"] | [429,1,"429 1"] | [429,2,"429 2"]
+not constructed: [0,0,{"d":0}] | [1,1,{"d":1}] | [2,2,{"d":2}]

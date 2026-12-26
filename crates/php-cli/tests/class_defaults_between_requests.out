@@ -24,3 +24,9 @@
 bool(false)
 bool(false)
 <Utf8éName_with_letters9>bool(false)
+[{"list":["a","b"],"n":5},1,2]
+[{"more":[1,2],"own":"own","shared":["base"],"count":0,"unset":null,"late":null},{"shared":["base"],"typed":null,"count":0,"unset":null},{"shared":["base"],"typed":null,"count":0,"unset":null,"more":[1,2],"own":"own"}]
+122["base"]set
+Typed static property Base::$late must not be accessed before initialization
+[["base","one"],"one",7,{"own":"own","more":[1,2]},{"own":"own","more":[1,2,3]}]
+[{"p":"lit","q":[true]},"one?","one?"]

@@ -286,8 +286,10 @@ pub(crate) fn static_vars(vm: &Vm, f: &FnRef) -> Vec<(ZStr, Value)> {
                 .collect()
         };
         match &closure_statics {
-            Some(store) => read(&store.borrow()),
-            None => read(&u.statics.borrow()),
+            Some(Some(store)) => read(&store.borrow()),
+            // (A closure without a store is a fake one, which uses its
+            // function's, or has no static variables.)
+            _ => read(&u.statics.borrow()),
         }
     };
     for (idx, decl) in u.code.static_vars.iter().enumerate() {
@@ -1195,7 +1197,8 @@ pub(crate) fn register_abstract(vm: &mut Vm) {
             cflags::ABSTRACT
                 | cflags::EXPLICIT_ABSTRACT
                 | cflags::NOT_SERIALIZABLE
-                | cflags::NO_CLONE,
+                | cflags::NO_CLONE
+                | cflags::NATIVE_STATE,
         )
         .implements(vm, &["Reflector"])
         .prop("name", RO, Some("string"), None)
@@ -1325,7 +1328,11 @@ pub(crate) fn register_abstract(vm: &mut Vm) {
     // (Inherited by `ReflectionFunction` and `ReflectionMethod`.)
     super::set_getters(
         &cls,
-        &[("getname", rf_name_of), ("isstatic", rf_is_static_of)],
+        &[
+            ("getname", rf_name_of),
+            ("isstatic", rf_is_static_of),
+            ("getattributes", rf_no_attributes_of),
+        ],
     );
 }
 
@@ -1337,6 +1344,14 @@ fn with_fn_of<R>(o: &Obj, f: impl FnOnce(&FnRef) -> R) -> Option<R> {
         _ => None,
     })
     .flatten()
+}
+
+/// [`rf_get_attributes`] as a [`GetterFn`], of a user function without any.
+fn rf_no_attributes_of(o: &Obj) -> Option<Value> {
+    with_fn_of(o, |f| {
+        f.closure.is_none() && matches!(&f.func, Func::User(u) if u.attributes.is_empty())
+    })?
+    .then(Value::empty_array)
 }
 
 /// [`rf_get_name`] as a [`GetterFn`].
@@ -1373,7 +1388,7 @@ fn rm_is_final_of(o: &Obj) -> Option<Value> {
 pub(crate) fn register_function(vm: &mut Vm) {
     ClassBuilder::new("ReflectionFunction")
         .extends(vm, "ReflectionFunctionAbstract")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .constant("IS_DEPRECATED", Value::Int(super::acc::DEPRECATED))
         .method("__construct(Closure|string $function)", PUB, rf_construct)
         .method("__toString(): string", PUB, rf_to_string)
@@ -1389,7 +1404,7 @@ pub(crate) fn register_function(vm: &mut Vm) {
 pub(crate) fn register_method(vm: &mut Vm) {
     let cls = ClassBuilder::new("ReflectionMethod")
         .extends(vm, "ReflectionFunctionAbstract")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .prop("class", RO, Some("string"), None)
         .constant("IS_STATIC", Value::Int(16))
         .constant("IS_PUBLIC", Value::Int(1))

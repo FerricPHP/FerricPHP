@@ -8,13 +8,13 @@ use std::cell::Cell;
 use php_pcre::{limit_from_php, MatchConfig, MatchFailure, PregError, Regex, Replacement};
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
 use php_vm::ext::{Args, ModuleBuilder, Throw, VmResult};
-use php_vm::vm::PendingCall;
+use php_vm::vm::{PendingCall, PlainClosure};
 use php_vm::Vm;
 
 use crate::convert::{
-    match_all_named_table, match_all_plain, match_all_plain_table, named_subpats_table,
-    named_subpats_table_with, split_spans_to_zarray, to_zarray, unnamed_subpats,
-    unnamed_subpats_table,
+    match_all_flat_table, match_all_named_table, match_all_plain, match_all_plain_table,
+    named_subpats_table, named_subpats_table_with, split_spans_to_zarray, to_zarray,
+    unnamed_subpats, unnamed_subpats_table,
 };
 use crate::memory;
 use crate::state;
@@ -258,19 +258,19 @@ pub(crate) fn match_in_place(
         return None;
     }
     let utf_known = state::known_valid_utf8(subject);
+    if !global {
+        if flags == 0 && offset == 0 {
+            return in_place_first::<true>(pattern, subject, 0, 0, utf_known, slot);
+        }
+        return in_place_first_any(pattern, subject, flags, offset, utf_known, slot);
+    }
+    if flags != 0 || offset != 0 {
+        return None;
+    }
     let built = state::try_with_ref(|p| {
         let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
         let cfg = p.config().with_known_valid_utf8(utf_known);
-        if global {
-            if flags != 0 || offset != 0 {
-                return None;
-            }
-            in_place_all(re, &cfg, subject)
-        } else if flags == 0 && offset == 0 {
-            in_place_first(re, &cfg, subject)
-        } else {
-            in_place_first_with(re, &cfg, subject, flags, offset)
-        }
+        in_place_all(re, &cfg, subject)
     })??;
     if built.valid_utf8 {
         state::remember_valid_utf8(subject);
@@ -331,84 +331,105 @@ fn value_drops_quietly(v: &Value, depth: u8) -> bool {
     }
 }
 
+/// The `$flags` of a single `preg_match()` the in-place paths build
+/// `$matches` for: they change what the array holds, not how the match runs.
+const FIRST_FLAGS: i64 = php_pcre::PREG_OFFSET_CAPTURE | php_pcre::PREG_UNMATCHED_AS_NULL;
+
 /// The single match of [`do_match`]'s common `preg_match()`, read from the
 /// PCRE2 ovector into the table of `$matches`.
-fn in_place_first(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPlace> {
-    let num_subpats = re.capture_count() + 1;
-    let utf = re.is_utf();
-    let names = (re.name_count() != 0).then(|| re.group_names());
-    let mut over = false;
-    let fits = memory::match_fits_cheaply(re, subject.len());
-    let found = php_pcre::match_first(re, cfg, subject.as_bytes(), true, |m| {
-        if fits || memory::try_check(memory::match_size(&m, re, 0)) {
-            Some(match names {
-                Some(names) => named_subpats_table(m, names, utf),
-                None => unnamed_subpats_table(m, num_subpats, 0, utf),
+///
+/// The pattern is looked up, the subject matched, the array stored in the
+/// variable `slot` and the last error noted under one borrow of the
+/// request's state: nothing of the program runs in between (the old value
+/// of the variable drops quietly, the caller has seen to that). The sizes
+/// `memory_limit` is asked about are only worked out for a match.
+///
+/// `PLAIN`: the call has no flags and starts at the subject's start
+/// (`flags` and `start` are not looked at). The common call gets a copy of
+/// this with both folded in, which is as small as it was before the other
+/// shapes came here, and small enough to run in [`match_in_place`]'s frame.
+#[inline]
+fn in_place_first<const PLAIN: bool>(
+    pattern: &ZStr,
+    subject: &ZStr,
+    flags: i64,
+    start: usize,
+    utf_known: bool,
+    slot: &mut Value,
+) -> Option<Value> {
+    let (flags, start) = if PLAIN { (0, 0) } else { (flags, start) };
+    state::try_with_mut(|p| {
+        let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
+        let cfg = p.config().with_known_valid_utf8(utf_known);
+        let utf = re.is_utf();
+        let found = php_pcre::match_first_at(re, &cfg, subject.as_bytes(), start, true, |m| {
+            if !memory::match_fits_cheaply(re, subject.len(), flags)
+                && !memory::try_check(memory::match_size(&m, re, flags))
+            {
+                return None;
+            }
+            let num_subpats = re.capture_count() + 1;
+            Some(if re.name_count() == 0 {
+                unnamed_subpats_table(m, num_subpats, flags, utf)
+            } else if flags == 0 {
+                named_subpats_table(m, re.group_names(), utf)
+            } else {
+                named_subpats_table_with(m, re.group_names(), num_subpats, flags, utf)
             })
-        } else {
-            over = true;
-            None
+        })?;
+        match found.visited {
+            Some(Some(table)) => store_table(slot, table),
+            // The array would not fit: the framed call reports that.
+            Some(None) => return None,
+            None => {
+                if !store_empty(slot) {
+                    return None;
+                }
+            }
         }
-    })?;
-    if over {
-        return None;
-    }
-    let matches = match found.visited.flatten() {
-        Some(m) => m,
-        None if memory::try_check(0) => HashTable::new(),
-        None => return None,
-    };
-    Some(InPlace {
-        matches,
-        result: match found.result {
+        if found.subject_valid_utf8 {
+            state::remember_valid_utf8(subject);
+        }
+        p.set_last_error(found.last_error);
+        Some(match found.result {
             Ok(n) => Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
             Err(_) => Value::Bool(false),
-        },
-        last_error: Some(found.last_error),
-        valid_utf8: found.subject_valid_utf8,
+        })
     })
+    .flatten()
 }
 
-/// Single `preg_match()` with non-zero `$flags` (`PREG_OFFSET_CAPTURE` /
-/// `PREG_UNMATCHED_AS_NULL`) or non-zero `$offset`, without `Args` framing.
-fn in_place_first_with(
-    re: &Regex,
-    cfg: &MatchConfig,
+/// [`in_place_first`] for a call with `$flags` or an `$offset`.
+#[inline(never)]
+fn in_place_first_any(
+    pattern: &ZStr,
     subject: &ZStr,
     flags: i64,
     offset: i64,
-) -> Option<InPlace> {
-    const ALLOWED: i64 = php_pcre::PREG_OFFSET_CAPTURE | php_pcre::PREG_UNMATCHED_AS_NULL;
-    if flags & !ALLOWED != 0 || offset == i64::MIN {
+    utf_known: bool,
+    slot: &mut Value,
+) -> Option<Value> {
+    if flags & !FIRST_FLAGS != 0 {
         return None;
     }
-    let spans = php_pcre::match_one_spans(re, cfg, subject.as_bytes(), true, flags, offset);
-    if spans.warning().is_some() {
-        return None;
+    let start = first_start(offset, subject.len())?;
+    in_place_first::<false>(pattern, subject, flags, start, utf_known, slot)
+}
+
+/// `preg_match()`'s `$offset` as a position in a subject of `len` bytes, as
+/// `php_pcre_match_impl()` makes it: a negative one counts from the end and
+/// stops at the start. `None` for what the framed call reports: an offset
+/// past the end, and `PHP_INT_MIN`.
+fn first_start(offset: i64, len: usize) -> Option<usize> {
+    if offset >= 0 {
+        let start = usize::try_from(offset).ok()?;
+        (start <= len).then_some(start)
+    } else if offset == i64::MIN {
+        None
+    } else {
+        let back = usize::try_from(offset.unsigned_abs()).unwrap_or(usize::MAX);
+        Some(len.saturating_sub(back))
     }
-    let res = match spans.result() {
-        Ok(n) => Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
-        Err(MatchFailure::Failed) => Value::Bool(false),
-        Err(MatchFailure::InvalidFlags | MatchFailure::InvalidOffset) => return None,
-    };
-    if !memory::try_check(memory::spans_size(&spans, re, false, flags)) {
-        return None;
-    }
-    let utf = re.is_utf();
-    let num_subpats = re.capture_count() + 1;
-    let matches = spans.matches().next().map_or_else(HashTable::new, |m| {
-        if re.name_count() == 0 {
-            unnamed_subpats_table(m, num_subpats, flags, utf)
-        } else {
-            named_subpats_table_with(m, re.group_names(), num_subpats, flags, utf)
-        }
-    });
-    Some(InPlace {
-        matches,
-        result: res,
-        last_error: spans.last_error(),
-        valid_utf8: spans.subject_valid_utf8(),
-    })
 }
 
 /// The `$matches` of a plain `preg_match_all()` (pattern order, no named
@@ -417,6 +438,11 @@ fn in_place_all(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPlace
     let bytes = subject.as_bytes();
     if !memory::match_all_fits(re, cfg, bytes) {
         return None;
+    }
+    if re.name_count() == 0 {
+        if let Some(found) = in_place_all_flat(re, cfg, bytes) {
+            return Some(found);
+        }
     }
     let spans = php_pcre::match_all_spans(re, cfg, bytes, true, 0, 0);
     if spans.warning().is_some() || !spans.is_recorded() || spans.has_marks() {
@@ -446,6 +472,36 @@ fn in_place_all(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPlace
     })
 }
 
+thread_local! {
+    /// The offsets [`in_place_all_flat`] collects, kept between calls so
+    /// each one does not allocate its own.
+    static FLAT: Cell<Vec<usize>> = const { Cell::new(Vec::new()) };
+}
+
+/// [`in_place_all`] without named groups, for a result that certainly
+/// fits; `None` leaves the call to the general way.
+fn in_place_all_flat(re: &Regex, cfg: &MatchConfig, subject: &[u8]) -> Option<InPlace> {
+    let mut flat = FLAT.try_with(Cell::take).unwrap_or_default();
+    flat.clear();
+    let found = php_pcre::match_all_flat(re, cfg, subject, &mut flat)
+        .filter(|&(n, _)| memory::matches_fit_cheaply(n, re, subject.len()))
+        .map(|(n, error)| InPlace {
+            matches: match_all_flat_table(&flat, n, subject, re.capture_count() + 1, re.is_utf()),
+            result: if error == PregError::NoError {
+                Value::Int(i64::try_from(n).unwrap_or(i64::MAX))
+            } else {
+                Value::Bool(false)
+            },
+            last_error: Some(error),
+            valid_utf8: error == PregError::NoError && re.is_utf(),
+        });
+    // A runaway result is not kept around.
+    if flat.capacity() <= 1 << 14 {
+        let _ = FLAT.try_with(|c| c.set(flat));
+    }
+    found
+}
+
 /// Stores `table` as the new value of the variable: into the old array's
 /// block when the variable is its only holder.
 fn store_table(slot: &mut Value, table: HashTable) {
@@ -456,6 +512,29 @@ fn store_table(slot: &mut Value, table: HashTable) {
         }
     }
     slot.set(Value::Array(ZArray::from(table)));
+}
+
+/// `$matches` after a call without a match: an empty array. A variable
+/// that is the only holder of its array keeps the block, and the table too
+/// when nothing was ever stored in it (the array an earlier call without a
+/// match left). `false`, nothing changed, when a new array would not fit
+/// in `memory_limit`.
+fn store_empty(slot: &mut Value) -> bool {
+    if let KindMut::Array(mut old) = slot.kind_mut() {
+        if old.refcount() == 1 && old.gc_root_mark() == 0 && !old.table().has_iterators() {
+            let t = old.table();
+            let untouched = t.is_empty() && t.used() == 0 && t.next_free_element() == i64::MIN;
+            if !untouched {
+                drop(old.make_mut().replace_contents(HashTable::new()));
+            }
+            return true;
+        }
+    }
+    if !memory::try_check(0) {
+        return false;
+    }
+    slot.set(Value::Array(ZArray::from(HashTable::new())));
+    true
 }
 
 thread_local! {
@@ -481,39 +560,71 @@ pub(crate) fn replace_in_place(
     }
     let utf_known = state::known_valid_utf8(subject);
     let limit = limit_from_php(limit);
-    let repl = Replacement::parse(replacement.as_bytes());
-    if !memory::replace_fits(memory::literal_len(&repl), subject.len(), limit) {
+    // (Its literal parts are at most as long as the string itself.)
+    let repl = replacement.as_bytes();
+    if !memory::replace_fits(repl.len() as u64, subject.len(), limit) {
         return None;
     }
-    let head = REPLACE_HEAD.try_with(Cell::take).unwrap_or_default();
-    let (value, head) = state::try_with_ref(|p| {
+    // The head's buffer is only taken out of its cell for a match, and the
+    // last error noted under the borrow the pattern is looked up with.
+    REPLACE_HEAD
+        .try_with(|spare| {
+            state::try_with_mut(|p| {
+                let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
+                let cfg = p.config().with_known_valid_utf8(utf_known);
+                let out =
+                    php_pcre::replace_split_with(re, &cfg, subject.as_bytes(), repl, limit, spare);
+                let value = match out.result {
+                    Err(_) => return None,
+                    Ok(None) => Value::Str(subject.clone()),
+                    Ok(Some((head, rest))) => {
+                        let len = head.len() + subject.len().saturating_sub(rest);
+                        let value = memory::try_check(memory::string_size(len)).then(|| {
+                            let tail = subject.as_bytes().get(rest..).unwrap_or_default();
+                            Value::Str(ZStr::concat(&head, tail))
+                        });
+                        // A runaway buffer is not kept around.
+                        if head.capacity() <= 1 << 16 {
+                            spare.set(head);
+                        }
+                        value?
+                    }
+                };
+                p.set_last_error(PregError::NoError);
+                Some(value)
+            })
+            .flatten()
+        })
+        .ok()
+        .flatten()
+}
+
+/// [`php_vm::ext::PregNoMatchFn`]: whether `subject` has no match of the
+/// cached `pattern`, with `preg_last_error()` set as
+/// `preg_replace_callback()` leaves it then (`php_pcre_replace_func_impl()`
+/// goes to `not_matched:` at once and gives the subject back). `false`
+/// with nothing done for a match (the framed call finds it again), an
+/// error PCRE2 reports, a pattern not cached and settings to read again.
+pub(crate) fn no_match_in_place(pattern: &ZStr, subject: &ZStr) -> bool {
+    if state::config_stale() || !state::ctype_is_c() {
+        return false;
+    }
+    let utf_known = state::known_valid_utf8(subject);
+    state::try_with_mut(|p| {
         let Some(re) = p.cached_ref(pattern.as_bytes(), pattern.hash_value()) else {
-            return (None, head);
+            return false;
         };
         let cfg = p.config().with_known_valid_utf8(utf_known);
-        let out = php_pcre::replace_split_with(re, &cfg, subject.as_bytes(), &repl, limit, head);
-        match out.result {
-            Err(_) => (None, Vec::new()),
-            Ok(None) => (Some(Value::Str(subject.clone())), Vec::new()),
-            Ok(Some((head, rest))) => {
-                let len = head.len() + subject.len().saturating_sub(rest);
-                if !memory::try_check(memory::string_size(len)) {
-                    return (None, head);
-                }
-                let tail = subject.as_bytes().get(rest..).unwrap_or_default();
-                (Some(Value::Str(ZStr::concat(&head, tail))), head)
-            }
+        // With `capture`, so that a match is only reported: without it an
+        // empty one is looked at again, as `preg_match()` does.
+        let found = php_pcre::match_first(re, &cfg, subject.as_bytes(), true, |_| ());
+        if !found.is_some_and(|f| f.result == Ok(0) && f.last_error == PregError::NoError) {
+            return false;
         }
+        p.set_last_error(PregError::NoError);
+        true
     })
-    .unwrap_or((None, Vec::new()));
-    // A runaway buffer is not kept around.
-    if head.capacity() <= 1 << 16 {
-        let _ = REPLACE_HEAD.try_with(|c| c.set(head));
-    }
-    if value.is_some() {
-        state::set_last_error(PregError::NoError);
-    }
-    value
+    .unwrap_or(false)
 }
 
 /// `preg_split($pattern, $subject [, $limit [, $flags]])` for a pattern
@@ -812,7 +923,9 @@ fn replaced(
 
 fn preg_replace_callback(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let regex = a.at(0);
-    let callback = resolve_callback(vm, a, &a.at(1))?;
+    let callable = a.at(1);
+    let callback = resolve_callback(vm, a, &callable)?;
+    let callback = Callback::new(vm, &callable, callback);
     let subject = a.at(2);
     let limit = limit_from_php(a.int(3));
     let flags = a.int(5);
@@ -840,6 +953,7 @@ fn preg_replace_callback_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             Ok(call) => dynamic(call),
             Err(_) => return Err(a.type_error(vm, 1, "must contain only valid callbacks")),
         };
+        let call = Callback::new(vm, &callback, call);
         let result = replace_func_impl(
             vm,
             &Value::Str(pattern),
@@ -867,6 +981,13 @@ fn preg_replace_callback_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// already rejected what does not resolve, unless resolving it again
 /// failed.
 fn resolve_callback(vm: &mut Vm, a: &Args, callback: &Value) -> VmResult<PendingCall> {
+    // What the `callable` check found, when nothing can differ.
+    if let Some(call) = vm.take_checked_callable(callback) {
+        return Ok(dynamic(call));
+    }
+    if let Some(call) = vm.closure_value_call(callback) {
+        return Ok(dynamic(call));
+    }
     match vm.resolve_callable(callback)? {
         Ok(call) => Ok(dynamic(call)),
         Err(reason) => Err(a.type_error(vm, 2, &format!("must be a valid callback, {reason}"))),
@@ -884,7 +1005,7 @@ fn dynamic(mut call: PendingCall) -> PendingCall {
 fn replace_func_impl(
     vm: &mut Vm,
     regex: &Value,
-    callback: &PendingCall,
+    callback: &Callback,
     subject: &Value,
     limit: usize,
     flags: i64,
@@ -920,7 +1041,7 @@ fn replace_func_impl(
 fn replace_func_in_subject(
     vm: &mut Vm,
     regex: &Value,
-    callback: &PendingCall,
+    callback: &Callback,
     subject_str: &ZStr,
     limit: usize,
     flags: i64,
@@ -958,7 +1079,7 @@ fn replace_func_in_subject(
 fn replace_func(
     vm: &mut Vm,
     pattern: &ZStr,
-    callback: &PendingCall,
+    callback: &Callback,
     subject: &[u8],
     valid_utf8: bool,
     limit: usize,
@@ -1010,16 +1131,47 @@ fn replace_func(
     replaced(vm, out, subject)
 }
 
+/// The callback of one `php_pcre_replace_func()`: the resolved call, and
+/// what calls it directly when it is a closure or a plain user function
+/// ([`Vm::call_plain`]).
+struct Callback {
+    call: PendingCall,
+    plain: Option<PlainClosure>,
+}
+
+impl Callback {
+    /// `call` is what `callable` resolved to. A closure given as it is, or
+    /// a plain user function or method, is called without the pending
+    /// call, as the array functions call theirs; `[$closure, '__invoke']`
+    /// and the rest keep the resolved call (and the frames it shows).
+    fn new(vm: &Vm, callable: &Value, call: PendingCall) -> Self {
+        let plain = match callable.kind() {
+            Kind::Object(_) => vm.prepare_plain_closure(callable),
+            _ => None,
+        }
+        .or_else(|| vm.plain_call_of(&call));
+        Callback { call, plain }
+    }
+
+    fn call(&self, vm: &mut Vm, matches: ZArray) -> VmResult<Value> {
+        let args = &mut [Value::Array(matches)];
+        match &self.plain {
+            Some(p) => vm.call_plain(p, args),
+            None => vm.call_prepared(&self.call, args),
+        }
+    }
+}
+
 /// `preg_do_repl_func()`: calls the resolved user callback with the match
 /// array and converts its return value to a string.
 fn call_replacement(
     vm: &mut Vm,
-    callback: &PendingCall,
+    callback: &Callback,
     m: php_pcre::MatchArray,
 ) -> VmResult<Vec<u8>> {
     // The resolved callable as a prepared call (`zend_fcall_info_cache`):
     // no copy of the template and no argument vector per match.
-    let ret = vm.call_prepared(callback, &mut [Value::Array(to_zarray(m, false))])?;
+    let ret = callback.call(vm, to_zarray(m, false))?;
     match ret.deref().into_owned() {
         Owned::Str(s) => Ok(s.as_bytes().to_vec()),
         other => Ok(vm.value_to_string(&Value::from(other))?.as_bytes().to_vec()),
@@ -1030,11 +1182,11 @@ fn call_replacement(
 /// callback's return value, as a string, to `out`.
 fn call_replacement_into(
     vm: &mut Vm,
-    callback: &PendingCall,
+    callback: &Callback,
     arr: ZArray,
     out: &mut Vec<u8>,
 ) -> VmResult<()> {
-    let ret = vm.call_prepared(callback, &mut [Value::Array(arr)])?;
+    let ret = callback.call(vm, arr)?;
     match ret.deref().into_owned() {
         Owned::Str(s) => out.extend_from_slice(s.as_bytes()),
         other => out.extend_from_slice(vm.value_to_string(&Value::from(other))?.as_bytes()),

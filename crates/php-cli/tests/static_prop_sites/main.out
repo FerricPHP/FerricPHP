@@ -1,0 +1,113 @@
+-- a typed property assigned at one site
+1 1
+2 2
+3 3
+1 1
+4 4
+TypeError: Cannot assign string to property App\Base::$n of type int
+
+Deprecated: Implicit conversion from float 5.5 to int loses precision in main.php on line 23
+5 5
+TypeError: Cannot assign null to property App\Base::$n of type int
+TypeError: Cannot assign array to property App\Base::$n of type int
+6 6
+7 7
+8 8
+Cannot assign string to property App\Base::$n of type int
+-- values of every kind of operand
+'lit' array (
+  0 => 0,
+  1 => 1,
+) 0 0
+'lit' array (
+  0 => 1,
+  1 => 2,
+) 2 2
+'lit' array (
+  0 => 2,
+  1 => 3,
+) 4 4
+
+Warning: Undefined variable $undefined in main.php on line 70
+Cannot assign null to property App\Base::$n of type int
+
+Warning: Undefined variable $undefined in main.php on line 74
+8 NULL
+
+Warning: Undefined variable $undefined in main.php on line 70
+Cannot assign null to property App\Base::$n of type int
+
+Warning: Undefined variable $undefined in main.php on line 74
+8 NULL
+
+Warning: Undefined variable $undefined in main.php on line 70
+Cannot assign null to property App\Base::$n of type int
+
+Warning: Undefined variable $undefined in main.php on line 74
+8 NULL
+-- the value replaced is released at once
+(set 0)[gone o0](set 1)[gone o1](set 2)[gone o2]
+-- a property that holds a reference
+10 10
+Cannot assign string to property App\Base::$n of type int
+10 10
+12 12
+99
+-- before it is initialized
+Typed static property App\Base::$late must not be accessed before initialization
+Typed static property App\Base::$late must not be accessed before initialization
+40
+41
+-- from inside and outside the class
+5 5 5
+Cannot access protected property App\Base::$prot
+Cannot access private property App\Base::$priv
+Cannot modify private(set) property App\Base::$ro from global scope
+Cannot access protected property App\Base::$prot
+5
+6 6 6
+Cannot access protected property App\Base::$prot
+Cannot access private property App\Base::$priv
+Cannot modify private(set) property App\Base::$ro from global scope
+Cannot access protected property App\Base::$prot
+6
+-- one site, the called class's property
+0 0 0 30
+1 1 0 1
+2 2 2 1
+3 3 2 3
+-- an argument by value or by reference at one site
+1 'p' NULL
+ref ref ref
+2 'p!' '!'
+ref ref ref
+3 'p!!' '!!'
+array (
+  0 => 1,
+  1 => 1,
+  2 => 2,
+) 'p!!' '!!'
+'p!!+'
+'p!!++'
+113
+223
+-- what is told each time
+Access to undeclared static property App\Base::$nope
+Cannot access private property App\Base::$priv
+
+Deprecated: Accessing static trait property App\Counts::$hits is deprecated, it should only be accessed on a class using the trait in main.php on line 171
+0
+
+Deprecated: Accessing static trait property App\Counts::$hits is deprecated, it should only be accessed on a class using the trait in main.php on line 172
+0
+Access to undeclared static property App\Base::$nope
+Cannot access private property App\Base::$priv
+
+Deprecated: Accessing static trait property App\Counts::$hits is deprecated, it should only be accessed on a class using the trait in main.php on line 171
+1
+
+Deprecated: Accessing static trait property App\Counts::$hits is deprecated, it should only be accessed on a class using the trait in main.php on line 172
+10
+
+Deprecated: Accessing static trait property App\Counts::$hits is deprecated, it should only be accessed on a class using the trait in main.php on line 176
+2 20

@@ -260,12 +260,16 @@ impl<'w> Encoder<'w> {
             required_num_args,
             cache,
             cache_epoch: _,
+            kept_from,
+            kept_gen: _,
             try_catch,
             live_range,
             decls,
             scope_lc,
             arg_info,
             has_type_hints,
+            templated: _,
+            strikes: _,
             return_type,
             scope_ptr: _,
             closure_data,
@@ -277,6 +281,7 @@ impl<'w> Encoder<'w> {
             fn_flags,
             strict_types,
             returns_ref,
+            code_scope: _,
         } = oa;
         if !closure_data.is_null() || *closure_obj != 0 {
             return Err(EncodeError("a closure's op array in compiled data"));
@@ -309,6 +314,7 @@ impl<'w> Encoder<'w> {
         self.w.u32(*num_args);
         self.w.u32(*required_num_args);
         self.w.count(cache.len());
+        self.w.u32(u32::from(*kept_from));
         self.w.count(try_catch.len());
         for tc in try_catch {
             self.w.u32(tc.try_op);
@@ -821,6 +827,8 @@ impl<'r, 'a> Decoder<'r, 'a> {
         let num_args = self.r.u32()?;
         let required_num_args = self.r.u32()?;
         let cache_len = self.r.count()?;
+        let kept_from =
+            u16::try_from(self.r.u32()?).map_err(|_| DecodeError("kept cache slots"))?;
         let n = self.r.count()?;
         let mut try_catch = prealloc(n);
         for _ in 0..n {
@@ -889,12 +897,16 @@ impl<'r, 'a> Decoder<'r, 'a> {
             required_num_args,
             cache: (0..cache_len).map(|_| Cell::new(0)).collect(),
             cache_epoch: Cell::new(0),
+            kept_from,
+            kept_gen: Cell::new(0),
             try_catch,
             live_range,
             decls,
             scope_lc,
             arg_info,
             has_type_hints,
+            templated: Cell::new(false),
+            strikes: Cell::new(0),
             return_type,
             scope_ptr: Cell::new(0),
             closure_data: std::ptr::null(),
@@ -906,6 +918,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             fn_flags,
             strict_types,
             returns_ref,
+            code_scope: Cell::new(crate::zend_execute::CODE_SCOPE_OPEN),
         };
         Ok((Box::new(oa), statics))
     }
@@ -1052,6 +1065,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             filename: self.r.zstr()?,
             line_start: self.r.u32()?,
             line_end: self.r.u32()?,
+            kept: crate::classlink::KeptSlot::default(),
         });
         Ok(self.classes.fill(id, c))
     }
@@ -1111,7 +1125,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             },
             // Read back from the script cache.
             in_script_cache: Cell::new(true),
-            clear_list: std::cell::RefCell::default(),
+            brief: std::cell::OnceCell::new(),
         };
         self.tables()?;
         self.zend_all_attached()?;
