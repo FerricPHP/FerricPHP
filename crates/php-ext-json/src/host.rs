@@ -205,6 +205,14 @@ impl JsonHost for VmJsonHost<'_> {
         self.vm.standard_json_properties(obj)
     }
 
+    fn json_declared(&mut self, obj: &Obj) -> Option<usize> {
+        self.vm.plain_declared_props(obj)
+    }
+
+    fn json_declared_at(&mut self, obj: &Obj, i: usize) -> Option<(ZStr, Value)> {
+        self.vm.plain_declared_prop(obj, i)
+    }
+
     fn json_native_properties(&mut self, obj: &Obj) -> RtResult<Option<(ZArray, GuardKey)>> {
         let cls = class_of(obj);
         let Some(handler) = cls.hooks.as_ref().and_then(|h| h.properties_for) else {

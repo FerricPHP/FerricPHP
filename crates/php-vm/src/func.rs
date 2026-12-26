@@ -1623,6 +1623,19 @@ pub struct Args {
 }
 
 impl Args {
+    /// Whether the record is as [`crate::vm::CallBufs`] makes one (room for
+    /// eight arguments): it holds nothing and did not grow.
+    pub(crate) fn is_new_record(&self) -> bool {
+        self.values.is_empty()
+            && self.values.owned.capacity() == 8
+            && self.passed.bits.is_empty()
+            && self.passed.bits.capacity() == 8
+            && self.named.capacity() == 0
+            && self.this.is_none()
+            && self.called.is_none()
+            && self.func.is_none()
+    }
+
     /// Constructs a zero-allocation, zero-drop stack `Args` borrowing
     /// `slots[0..total]` directly from `ExecuteData` (`ZEND_CALL_ARG`) and
     /// holding a non-owning bitwise copy of `func` (matching C's raw

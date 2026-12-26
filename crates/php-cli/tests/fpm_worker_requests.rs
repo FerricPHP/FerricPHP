@@ -34,6 +34,13 @@ struct Fpm {
     clock: std::cell::Cell<u64>,
 }
 
+/// `close_range()` marks the descriptors close-on-exec.
+const CLOSE_RANGE_CLOEXEC: i32 = 4;
+
+extern "C" {
+    fn close_range(first: u32, last: u32, flags: i32) -> i32;
+}
+
 impl Fpm {
     fn start(tag: &str, ini: &[&str]) -> Fpm {
         let dir = std::env::temp_dir().join(format!("fpmw-{tag}-{}", std::process::id()));
@@ -58,6 +65,15 @@ impl Fpm {
         c.arg(dir.join("conf"));
         for i in ["memory_limit=1G", "opcache.enable=1"].iter().chain(ini) {
             c.args(["-d", i]);
+        }
+        // Sockets and pipes the tests beside this one have open are not to
+        // stay open in php-fpm: they wait for each other's ends.
+        // SAFETY: between fork and exec, one system call.
+        unsafe {
+            c.pre_exec(|| {
+                close_range(3, u32::MAX, CLOSE_RANGE_CLOEXEC);
+                Ok(())
+            });
         }
         let child = c
             .env_remove("STATE_X")
@@ -371,6 +387,33 @@ fn the_script_is_in_the_realpath_cache() {
     for _ in 0..3 {
         assert_eq!(fpm.get(&script, &[]), "true");
     }
+}
+
+/// What one large request took is not the worker's for good.
+#[test]
+fn a_large_request_gives_its_memory_back() {
+    let fpm = Fpm::start("memory", &[]);
+    let script = fpm.write(
+        "x.php",
+        "<?php $a = []; for ($i = 0; isset($_GET['big']) && $i < 600000; $i++) $a[] = [$i, \"n$i\"]; \
+         echo intdiv((int) explode(' ', file_get_contents('/proc/self/statm'))[1], 256);",
+    );
+    let resident = |query: &str| -> u32 {
+        fpm.get(&script, &[("QUERY_STRING", query)])
+            .parse()
+            .unwrap()
+    };
+    let mut before = 0;
+    for _ in 0..3 {
+        before = resident("");
+    }
+    let big = resident("big");
+    assert!(big > before + 100, "{before} MB, then {big} MB");
+    let mut after = big;
+    for _ in 0..5 {
+        after = resident("");
+    }
+    assert!(after < before + 30, "{before}, {big}, then {after} MB");
 }
 
 const QUIET: &str = r"<?php

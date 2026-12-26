@@ -398,13 +398,37 @@ impl RequestCtx {
 
     /// Re-reads the INI values cached by the SAPI.
     pub fn refresh_facts(&self, vm: &Vm) {
-        let mut f = self.facts.borrow_mut();
-        f.default_mimetype = vm.ini_string("default_mimetype").unwrap_or_default();
-        f.default_charset = vm.ini_string("default_charset").unwrap_or_default();
-        if let Some(cgi) = &self.cgi {
-            cgi.rfc2616_headers.set(vm.ini_bool("cgi.rfc2616_headers"));
-            cgi.nph.set(vm.ini_bool("cgi.nph"));
+        /// The values, as of an INI generation (`IniRegistry::generation`).
+        #[derive(Default)]
+        struct Read {
+            generation: u64,
+            mimetype: Vec<u8>,
+            charset: Vec<u8>,
+            rfc2616_headers: bool,
+            nph: bool,
         }
+        thread_local! {
+            static READ: RefCell<Read> = RefCell::default();
+        }
+        READ.with(|r| {
+            let mut r = r.borrow_mut();
+            if r.generation != vm.ini.generation() {
+                *r = php_memlimit::persistent(|| Read {
+                    generation: vm.ini.generation(),
+                    mimetype: vm.ini_string("default_mimetype").unwrap_or_default(),
+                    charset: vm.ini_string("default_charset").unwrap_or_default(),
+                    rfc2616_headers: vm.ini_bool("cgi.rfc2616_headers"),
+                    nph: vm.ini_bool("cgi.nph"),
+                });
+            }
+            let mut f = self.facts.borrow_mut();
+            f.default_mimetype.clone_from(&r.mimetype);
+            f.default_charset.clone_from(&r.charset);
+            if let Some(cgi) = &self.cgi {
+                cgi.rfc2616_headers.set(r.rfc2616_headers);
+                cgi.nph.set(r.nph);
+            }
+        });
     }
 }
 
@@ -1341,8 +1365,9 @@ fn cleanup_uploads(vm: &mut Vm) {
 /// A VM created ahead of its request (module startup is the expensive
 /// part of a request, so the server prepares the next VM while idle).
 pub struct PreparedVm {
-    /// The VM.
-    pub vm: Vm,
+    /// The VM, in a place of its own: a worker hands it from step to step
+    /// of every request, and the struct is some 12 KB.
+    pub vm: Box<Vm>,
     /// The request its [`ServerOutput`] writes to.
     pub slot: Rc<RefCell<Option<Rc<RequestCtx>>>>,
 }
@@ -1363,7 +1388,11 @@ pub fn prepare_vm(cfg: &ServerConfig) -> PreparedVm {
     exts.push(Box::new(CliServerModule::default()));
     let refs: Vec<&dyn Extension> = exts.iter().map(AsRef::as_ref).collect();
     let slot = Rc::new(RefCell::new(None));
-    let mut vm = Vm::with_extensions(&opts, Box::new(ServerOutput(slot.clone())), &refs);
+    let mut vm = Box::new(Vm::with_extensions(
+        &opts,
+        Box::new(ServerOutput(slot.clone())),
+        &refs,
+    ));
     install_preload(&mut vm);
     PreparedVm { vm, slot }
 }
@@ -1458,7 +1487,7 @@ pub fn run_request(
     ctx: &Rc<RequestCtx>,
     cfg: &ServerConfig,
     is_static: bool,
-) -> (Outcome, Vm) {
+) -> (Outcome, Box<Vm>) {
     CURRENT.with(|c| *c.borrow_mut() = Some(ctx.clone()));
     *vm.slot.borrow_mut() = Some(ctx.clone());
     // The CGI SAPI logs to its own stderr (`sapi_cgi_log_message`).

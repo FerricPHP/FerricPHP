@@ -9493,6 +9493,15 @@ pub(crate) struct CallableByName {
     target: usize,
 }
 
+impl CallableByName {
+    /// Empties the entry: it answers for no name.
+    pub(crate) fn forget(&mut self) {
+        if self.name.is_some() {
+            *self = CallableByName::default();
+        }
+    }
+}
+
 /// The callee of the string callable `s`: whether it is a user function,
 /// and its op array or its internal function record (what a frame's
 /// `func` points at). `None` when no function has that name.

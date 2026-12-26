@@ -193,6 +193,23 @@ pub trait JsonHost: RuntimeContext {
         self.object_properties(obj, PropertyPurpose::Json)
     }
 
+    /// How many properties the class of `obj` declares, when they are all
+    /// the object has and reading them runs no code (no hooks, no dynamic
+    /// properties, no handler of the class, not lazy): the encoder then asks
+    /// for one after the other ([`json_declared_at`](Self::json_declared_at))
+    /// instead of a table of them ([`json_properties`](Self::json_properties)).
+    fn json_declared(&mut self, obj: &Obj) -> Option<usize> {
+        let _ = obj;
+        None
+    }
+
+    /// The name and the present value of the declared property `i` of `obj`;
+    /// `None` when it is not public or has no value.
+    fn json_declared_at(&mut self, obj: &Obj, i: usize) -> Option<(ZStr, Value)> {
+        let _ = (obj, i);
+        None
+    }
+
     /// A native property handler's table and recursion identity. Unhooked
     /// handlers protect the table, which may be rebuilt on each visit;
     /// hooked properties protect the object instead. `None` falls back to

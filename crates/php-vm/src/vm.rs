@@ -646,9 +646,33 @@ impl CallBufs {
     /// The buffers for the next request: pools as [`CallBufs::prewarmed`]
     /// fills them, the method table emptied and kept.
     pub(crate) fn renew(&mut self, empty_code: &Rc<Code>) {
-        let mut methods = std::mem::replace(&mut self.methods, crate::call::MethodCache::none());
-        methods.clear();
+        self.methods.clear();
+        if self.as_prewarmed(empty_code) {
+            return;
+        }
+        let methods = std::mem::replace(&mut self.methods, crate::call::MethodCache::none());
         *self = Self::with_methods(empty_code, methods);
+    }
+
+    /// Whether the pools are as [`CallBufs::prewarmed`] fills them (a
+    /// request that called no user function): nothing held, nothing grown.
+    fn as_prewarmed(&self, empty_code: &Rc<Code>) -> bool {
+        fn four<T>(pool: &[Vec<T>]) -> bool {
+            pool.len() == 4 && pool.iter().all(|v| v.is_empty() && v.capacity() == 8)
+        }
+        four(&self.args)
+            && four(&self.values)
+            && four(&self.passed)
+            && (self.lent_values.is_empty() && self.lent_values.capacity() == 8)
+            && (self.lent_passed.is_empty() && self.lent_passed.capacity() == 8)
+            && self
+                .args_spare
+                .as_deref()
+                .is_some_and(crate::func::Args::is_new_record)
+            && self.args_pool.len() == 4
+            && self.args_pool.iter().all(|a| a.is_new_record())
+            && self.user_frames.len() == 4
+            && self.user_frames.iter().all(|f| f.is_new_pooled(empty_code))
     }
 
     fn with_methods(empty_code: &Rc<Code>, methods: crate::call::MethodCache) -> Self {
@@ -3795,6 +3819,41 @@ impl Frame {
             released_direct: false,
             return_value: None,
         }
+    }
+
+    /// Whether the frame is as [`Frame::new_pooled`] made it: no call took
+    /// it, so it holds nothing and its buffers have their first size.
+    pub(crate) fn is_new_pooled(&self, empty_code: &Rc<Code>) -> bool {
+        fn first<T>(buffer: &Vec<T>, capacity: usize) -> bool {
+            buffer.is_empty() && buffer.capacity() == capacity
+        }
+        matches!(self.kind, FrameKind::Function)
+            && Rc::ptr_eq(&self.code.0, empty_code)
+            && !self.code_borrowed
+            && !self.scopes_borrowed
+            && !self.func_borrowed
+            && self.call_info.get() == 0
+            && self.slots.block.is_null()
+            && first(&self.slots.tmps, 16)
+            && first(&self.slots.cvs, 8)
+            && first(&self.iters, 4)
+            && first(&self.fins, 2)
+            && first(&self.calls, 4)
+            && first(&self.args, 8)
+            && self
+                .cold
+                .as_ref()
+                .is_some_and(|c| c.is_empty() && first(&c.named, 4) && first(&c.silence_saved, 2))
+            && self.this.is_none()
+            && self.closure.is_none()
+            && self.statics.is_none()
+            && self.func.is_none()
+            && self.ufn.is_none()
+            && self.scope.is_none()
+            && self.called.is_none()
+            && self.builtin_name.is_none()
+            && self.magic_name.is_none()
+            && self.return_value.is_none()
     }
 
     /// Releases everything the frame holds, in the order a dropped `Frame`

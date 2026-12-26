@@ -323,20 +323,16 @@ pub fn localeconv() -> ZArray {
 /// PHP's `%f`/`%g` formatting uses (`LCONV_DECIMAL_POINT`).
 #[must_use]
 pub fn decimal_point() -> u8 {
-    sys::localeconv()
-        .strings
-        .iter()
-        .find(|(k, _)| *k == "decimal_point")
-        .map_or(b'.', |(_, v)| v.first().copied().unwrap_or(0))
+    sys::decimal_point().unwrap_or(b'.')
 }
 
 /// Whether `LC_CTYPE` is currently a C/POSIX locale.
 #[must_use]
 pub fn ctype_is_c() -> bool {
-    sys::setlocale(libc::LC_CTYPE, None).is_none_or(|name| {
+    sys::with_locale_name(libc::LC_CTYPE, |name| {
         matches!(
-            name.as_slice(),
-            b"C" | b"POSIX" | b"C.UTF-8" | b"C.utf8" | b"C.UTF8" | b"C.utf-8"
+            name,
+            None | Some(b"C" | b"POSIX" | b"C.UTF-8" | b"C.utf8" | b"C.UTF8" | b"C.utf-8")
         )
     })
 }

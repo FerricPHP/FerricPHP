@@ -379,8 +379,9 @@ impl Vm {
         self.executor_active = true;
         self.zend_direct_icall_ex = std::ptr::null_mut();
         crate::zend_execute::clear_method_recs();
-        *self.callable_cache =
-            std::array::from_fn(|_| crate::zend_execute::CallableByName::default());
+        for c in &mut *self.callable_cache {
+            c.forget();
+        }
 
         // 1. User functions: the static variables that were bound (methods'
         // too) are cleared and the functions leave the table, internal
