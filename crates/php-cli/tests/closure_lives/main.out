@@ -1,0 +1,105 @@
+-- what a closure holds goes with it, in order
+this
+~this |
+thisabrefstatic
+~static | the clone holds the variables
+~a ~b ~ref ~this |
+~a ~in array ~ref ~never called |
+-- handles come back last freed first
+bool(true)
+bool(true)
+-- weak references and maps
+bool(true)
+int(1)
+~in the map |
+NULL
+int(0)
+int(1)
+~key | 0
+-- cycles through closures
+| ~one ~two bool(true)
+three
+| ~three int(2)
+0
+four
+| ~four 2
+-- scopes
+["A's","A's own","A::m","A","B","B"]
+["B's","B's own","B::m","B","B","B"]
+["C2's","C2's own","C2::m","C2","C2","C2"]
+["A's","A's own","A::m","A","B","B"]
+["C2's","C2's own","C2::m","C2","C2","C2"]
+"A'sA's ownA::mB"
+"C2'sC2's ownC2::mC2"
+[["A's own","A"],["A's own","B"],["A's own","A"]]
+["C2's own","C2"]
+"A'sAB"
+"anon same"
+["none","C2","none"]
+Cannot access private property C2::$p
+-- closures kept for their declaration
+bool(false)
+["K","L","K"]
+[1,2,1,false]
+[3,3,4]
+-- bound variables
+[[2,3,"ssst"],[2,3,"ssstt"],1,2,"ssstt"]
+[1,"unset"]
+[2,3]
+
+Warning: Undefined variable $missing in main.php on line 181
+NULL
+-- generators and fibers
+yielded
+| 2
+~yielded in fiber
+~in fiber in fiber
+|
+-- reflection objects
+reflected D
+~reflected |
+D
+~object |
+x
+A::m A::f A::nested A::s A::code 
+{"one":1,"arr":[1,2],"u":5}
+{"one":1}
+[]
+[{"v":2},3,{"v":3}]
+-- shown
+Closure Object
+(
+    [name] => {closure:main.php:232}
+    [file] => main.php
+    [line] => 232
+    [static] => Array
+        (
+            [one] => 1
+            [arr] => Array
+                (
+                    [0] => 1
+                    [1] => 2
+                )
+
+            [t] => t
+        )
+
+    [parameter] => Array
+        (
+            [$a] => <required>
+            [&$b] => <optional>
+        )
+
+)
+Closure Object
+(
+    [function] => strlen
+    [parameter] => Array
+        (
+            [$string] => <required>
+        )
+
+)
+-- memory
+int(0)
+end

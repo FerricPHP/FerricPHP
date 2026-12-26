@@ -427,7 +427,7 @@ fn get_object_vars(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     };
     let d = object::data(o);
-    if !d.not_lazy() || d.extra().is_some() {
+    if !d.not_lazy() || d.has_side_state() {
         return None;
     }
     let cls = &d.class;

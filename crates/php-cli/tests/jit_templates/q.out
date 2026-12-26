@@ -1,0 +1,8 @@
+31753756 k29993000
+Error: App\r(): Argument #1 ($a) could not be passed by reference
+Error: App\r(): Argument #1 ($a) could not be passed by reference
+Error: sort(): Argument #1 ($array) could not be passed by reference
+App\typed(): Argument #1 ($a) must be of type int, string given, called in Standard input code on line 32
+Call to undefined function App\nofn()
+20000
+1,2,3 003.1|z1

@@ -1,0 +1,84 @@
+WnewInstance Undefined constant "UNDEF" @7
+#0 /attributes.php(19): ReflectionAttribute->newInstance()
+#1 {main}
+WgetArguments Undefined constant "UNDEF" @19
+#0 /attributes.php(19): ReflectionAttribute->getArguments()
+#1 {main}
+string(71) "Attribute [ At ] {
+  - Arguments [1] {
+    Argument #0 [ UNDEF ]
+  }
+}
+"
+XnewInstance Undefined constant "UNDEF" @8
+#0 /attributes.php(19): ReflectionAttribute->newInstance()
+#1 {main}
+XgetArguments Undefined constant "UNDEF" @8
+#0 /attributes.php(19): [constant expression]()
+#1 /attributes.php(19): ReflectionAttribute->getArguments()
+#2 {main}
+string(73) "Attribute [ At ] {
+  - Arguments [1] {
+    Argument #0 [ [UNDEF] ]
+  }
+}
+"
+YnewInstance Undefined constant "UNDEF" @9
+#0 /attributes.php(19): ReflectionAttribute->newInstance()
+#1 {main}
+YgetArguments Undefined constant "UNDEF" @19
+#0 /attributes.php(19): ReflectionAttribute->getArguments()
+#1 {main}
+string(93) "Attribute [ At ] {
+  - Arguments [2] {
+    Argument #0 [ 1 ]
+    Argument #1 [ UNDEF ]
+  }
+}
+"
+ZnewInstance  @12
+#0 /attributes.php(19): ReflectionAttribute->newInstance()
+#1 {main}
+array(1) {
+  [0]=>
+  int(1)
+}
+string(67) "Attribute [ Ex ] {
+  - Arguments [1] {
+    Argument #0 [ 1 ]
+  }
+}
+"
+VnewInstance Undefined constant "UNDEF" @13
+#0 /attributes.php(19): ReflectionAttribute->newInstance()
+#1 {main}
+VgetArguments Undefined constant "UNDEF" @13
+#0 /attributes.php(19): [constant expression]()
+#1 /attributes.php(19): ReflectionAttribute->getArguments()
+#2 {main}
+string(70) "Attribute [ At ] {
+  - Arguments [1] {
+    Argument #0 [ K::V ]
+  }
+}
+"
+[16384] Constant OLD is deprecated @15
+[16384] Constant OLD is deprecated @19
+array(1) {
+  [0]=>
+  int(5)
+}
+string(69) "Attribute [ At ] {
+  - Arguments [1] {
+    Argument #0 [ OLD ]
+  }
+}
+"
+FnewInstance Too few arguments to function At::__construct(), 0 passed in /attributes.php on line 16 and exactly 1 expected @3
+#0 /attributes.php(16): At->__construct()
+#1 /attributes.php(19): ReflectionAttribute->newInstance()
+#2 {main}
+array(0) {
+}
+string(17) "Attribute [ At ]
+"

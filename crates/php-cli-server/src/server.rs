@@ -73,6 +73,9 @@ pub struct Server {
     post_max_size: i64,
     /// Runs the PHP requests.
     php: Option<PhpThread>,
+    /// Where a read of a client's socket lands (C's `char buf[16383]` on
+    /// the stack): kept, so that no read pays for clearing it.
+    read_buf: Box<[u8]>,
 }
 
 /// `php_cli_server_parse_addr()`: `host:port` or `[host]:port`.
@@ -170,6 +173,7 @@ impl Server {
             config,
             post_max_size,
             php,
+            read_buf: vec![0u8; 16383].into_boxed_slice(),
         }
     }
 
@@ -259,12 +263,11 @@ impl Server {
     }
 
     /// `php_cli_server_client_read_request()`.
-    fn read_request(c: &mut Client) -> ReadResult {
+    fn read_request(c: &mut Client, buf: &mut [u8]) -> ReadResult {
         if c.reader.request_read {
             return ReadResult::Complete;
         }
-        let mut buf = vec![0u8; 16383];
-        let n = match c.stream.read(&mut buf) {
+        let n = match c.stream.read(buf) {
             Ok(0) => return ReadResult::Failed(Some("Unexpected EOF".to_string())),
             Ok(n) => n,
             Err(e) if e.kind() == ErrorKind::WouldBlock => return ReadResult::Pending,
@@ -298,7 +301,7 @@ impl Server {
         let Some(c) = self.clients.get_mut(&fd) else {
             return;
         };
-        match Self::read_request(c) {
+        match Self::read_request(c, &mut self.read_buf) {
             ReadResult::Pending => {}
             ReadResult::Failed(err) => {
                 if let Some(err) = err {
@@ -523,6 +526,14 @@ impl PhpThread {
             .name("php-request".to_string())
             .stack_size(256 << 20)
             .spawn(move || {
+                // This thread runs every request of the process, so it owns
+                // php-memlimit's request heap from module startup on, as
+                // php-cli's and FPM's request threads do (php-memlimit's
+                // INTEGRATION.md, "Where the memory comes from"). Taken per
+                // request (`request_start`), the heap is given up before the
+                // request's teardown, whose frees then go to the remote
+                // lists, and is collected in full after every request.
+                let _heap = RequestHeap::take();
                 // A preload script that fails ends the server at startup.
                 if let Err(status) = crate::sapi::preload_startup(&config) {
                     std::process::exit(status);
@@ -546,6 +557,9 @@ impl PhpThread {
                     }
                     drop(ctx);
                     used.request_reset();
+                    // What a large request took goes back; the blocks an
+                    // ordinary one freed stay for the next.
+                    php_memlimit::collect_at_request_end();
                     // The reset discards every user declaration, the
                     // preloaded ones too (php-src keeps them persistent).
                     crate::sapi::install_preload(&mut used);
@@ -561,6 +575,24 @@ impl PhpThread {
             jobs: jtx,
             done: drx,
         })
+    }
+}
+
+/// The request heap, owned by the request thread for as long as it runs: a
+/// thread that ends (a panic) gives it up for the one that replaces it.
+struct RequestHeap(bool);
+
+impl RequestHeap {
+    fn take() -> Self {
+        Self(php_memlimit::bind_to_current_thread())
+    }
+}
+
+impl Drop for RequestHeap {
+    fn drop(&mut self) {
+        if self.0 {
+            php_memlimit::unbind_current_thread();
+        }
     }
 }
 

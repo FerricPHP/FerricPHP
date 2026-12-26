@@ -151,6 +151,15 @@ fn rc_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn rc_get_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Str(this_class(vm, a)?.name.clone()))
 }
+/// [`rc_get_attributes`] as a [`GetterFn`](crate::func::GetterFn), of a
+/// user class without any.
+fn rc_no_attributes_of(o: &Obj) -> Option<Value> {
+    crate::object::internal::<Refl, _>(o, |r| {
+        matches!(r, Refl::Class { cls, .. }
+            if cls.flags & cflags::INTERNAL == 0 && cls.attributes.is_empty())
+    })?
+    .then(Value::empty_array)
+}
 /// [`rc_get_name`] as a [`GetterFn`](crate::func::GetterFn).
 fn rc_name_of(o: &Obj) -> Option<Value> {
     crate::object::internal::<Refl, _>(o, |r| match r {
@@ -228,7 +237,7 @@ fn rc_is_cloneable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let uncloneable = c.flags & cflags::NO_CLONE != 0
         || matches!(
             c.lc_name.as_bytes(),
-            b"generator" | b"fiber" | b"weakreference" | b"weakmap"
+            b"generator" | b"fiber" | b"weakreference"
         )
         || c.instance_of_name(b"reflector")
         || c.instance_of_name(b"reflectiontype");
@@ -1047,11 +1056,20 @@ fn rc_get_default_properties(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let props = order::props(vm, &c);
     let mut t = HashTable::new();
     for p in props.iter().filter(|p| p.is_static) {
-        let cell = with_scope(vm, Some(c.clone()), |vm| vm.static_prop_cell(&c, &p.name))?;
-        if p.ty.is_some() && cell.borrow().is_null() && p.default.is_none() {
-            continue;
-        }
-        t.insert(ArrayKey::Str(p.name.clone()), cell.borrow().deref());
+        // (`add_class_vars`: out of `ce->default_static_members_table`, so
+        // as declared, whatever was assigned since; a constant expression
+        // is evaluated on a copy, in the reflected class.)
+        let v = match &p.default {
+            Some(e) => vm.eval_const_expr(e, Some(&c))?,
+            None if p.internal => {
+                let cell = with_scope(vm, Some(c.clone()), |vm| vm.static_prop_cell(&c, &p.name))?;
+                let v = cell.borrow().deref();
+                v
+            }
+            None if p.ty.is_some() => continue,
+            None => Value::Null,
+        };
+        t.insert(ArrayKey::Str(p.name.clone()), v);
     }
     let defs = vm.class_defaults(&c)?;
     for p in props.iter().filter(|p| !p.is_static) {
@@ -1179,7 +1197,7 @@ pub(crate) fn register(vm: &mut Vm) {
     let cls = ClassBuilder::new("ReflectionClass")
         .implements(vm, &["Reflector"])
         .hooks(super::constant::hooks())
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .prop("name", RO, Some("string"), None)
         .constant("IS_IMPLICIT_ABSTRACT", Value::Int(16))
         .constant("IS_EXPLICIT_ABSTRACT", Value::Int(64))
@@ -1426,10 +1444,16 @@ pub(crate) fn register(vm: &mut Vm) {
             rc_get_attributes,
         )
         .register(vm);
-    super::set_getters(&cls, &[("getname", rc_name_of)]);
+    super::set_getters(
+        &cls,
+        &[
+            ("getname", rc_name_of),
+            ("getattributes", rc_no_attributes_of),
+        ],
+    );
     ClassBuilder::new("ReflectionObject")
         .extends(vm, "ReflectionClass")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method("__construct(object $object)", PUB, ro_construct)
         .register(vm);
 }
@@ -1438,7 +1462,7 @@ pub(crate) fn register(vm: &mut Vm) {
 pub(crate) fn register_enum(vm: &mut Vm) {
     ClassBuilder::new("ReflectionEnum")
         .extends(vm, "ReflectionClass")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method(
             "__construct(object|string $objectOrClass)",
             PUB,

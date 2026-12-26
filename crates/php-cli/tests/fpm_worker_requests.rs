@@ -1,0 +1,694 @@
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! Requests one after the other on one `php-fpm` worker, over `FastCGI`:
+//! what a request leaves behind must not show in the next, on a connection
+//! of its own or a kept one, in one piece or in many.
+//!
+//! The expected answers are those of C's php-fpm 8.5.4; the tests run
+//! against it with `PHP_FPM_ORACLE=<php-fpm8.5>` (the ones about the watch
+//! of the connection, which php-src does not have, are skipped then).
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const BEGIN: u8 = 1;
+const ABORT: u8 = 2;
+const END: u8 = 3;
+const PARAMS: u8 = 4;
+const STDIN: u8 = 5;
+const STDOUT: u8 = 6;
+
+fn oracle() -> Option<String> {
+    std::env::var("PHP_FPM_ORACLE").ok()
+}
+
+/// A php-fpm master with one worker, its directory and socket.
+struct Fpm {
+    child: Child,
+    dir: PathBuf,
+    socket: PathBuf,
+    clock: std::cell::Cell<u64>,
+}
+
+/// `close_range()` marks the descriptors close-on-exec.
+const CLOSE_RANGE_CLOEXEC: i32 = 4;
+
+extern "C" {
+    fn close_range(first: u32, last: u32, flags: i32) -> i32;
+}
+
+impl Fpm {
+    fn start(tag: &str, ini: &[&str]) -> Fpm {
+        let dir = std::env::temp_dir().join(format!("fpmw-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let socket = dir.join("s");
+        std::fs::write(
+            dir.join("conf"),
+            format!(
+                "[global]\ndaemonize = no\nerror_log = {0}/log\n[www]\nlisten = {0}/s\npm = static\n\
+                 pm.max_children = 1\nclear_env = no\nchdir = /\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        let mut c = match oracle() {
+            Some(bin) => Command::new(bin),
+            None => Command::new(env!("CARGO_BIN_EXE_php")),
+        };
+        c.arg0("php-fpm").args(["-n", "-F", "-O", "-y"]);
+        c.arg(dir.join("conf"));
+        for i in ["memory_limit=1G", "opcache.enable=1"].iter().chain(ini) {
+            c.args(["-d", i]);
+        }
+        // Sockets and pipes the tests beside this one have open are not to
+        // stay open in php-fpm: they wait for each other's ends.
+        // SAFETY: between fork and exec, one system call.
+        unsafe {
+            c.pre_exec(|| {
+                close_range(3, u32::MAX, CLOSE_RANGE_CLOEXEC);
+                Ok(())
+            });
+        }
+        let child = c
+            .env_remove("STATE_X")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let fpm = Fpm {
+            child,
+            dir,
+            socket,
+            clock: std::cell::Cell::new(0),
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while UnixStream::connect(&fpm.socket).is_err() {
+            assert!(Instant::now() < deadline, "php-fpm did not start");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        fpm
+    }
+
+    fn write(&self, name: &str, text: &str) -> PathBuf {
+        let p = self.dir.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+        // Each file a second later than the one before it: a script's age is
+        // told in seconds.
+        let at = self.clock.get() + 1;
+        self.clock.set(at);
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + at);
+        std::fs::File::options()
+            .append(true)
+            .open(&p)
+            .and_then(|f| f.set_modified(at))
+            .unwrap();
+        p
+    }
+
+    fn connect(&self) -> UnixStream {
+        let s = UnixStream::connect(&self.socket).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        s
+    }
+
+    /// One request on a connection of its own: the body of the answer.
+    fn get(&self, script: &Path, params: &[(&str, &str)]) -> String {
+        let mut s = self.connect();
+        s.write_all(&request(1, false, script, params, b""))
+            .unwrap();
+        answer(&mut s, 1).1
+    }
+
+    /// The worker's process.
+    fn worker(&self) -> u32 {
+        let pid = self.child.id();
+        let list = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"));
+        let list = list.unwrap_or_default();
+        list.split_whitespace()
+            .next()
+            .map_or(0, |p| p.parse().unwrap())
+    }
+}
+
+impl Drop for Fpm {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .arg(self.child.id().to_string())
+            .status();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn record(kind: u8, id: u8, content: &[u8]) -> Vec<u8> {
+    let pad = content.len().wrapping_neg() % 8;
+    let len = u16::try_from(content.len()).unwrap().to_be_bytes();
+    let mut r = vec![
+        1,
+        kind,
+        0,
+        id,
+        len[0],
+        len[1],
+        u8::try_from(pad).unwrap(),
+        0,
+    ];
+    r.extend_from_slice(content);
+    r.resize(r.len() + pad, 0);
+    r
+}
+
+/// The records of a request; `body` in records of 40,000 bytes.
+fn request(id: u8, keep: bool, script: &Path, params: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+    let len = body.len().to_string();
+    let mut all = vec![
+        ("SCRIPT_FILENAME", script.to_str().unwrap()),
+        ("SCRIPT_NAME", "/x.php"),
+        (
+            "REQUEST_METHOD",
+            if body.is_empty() { "GET" } else { "POST" },
+        ),
+        ("CONTENT_LENGTH", if body.is_empty() { "" } else { &len }),
+    ];
+    all.extend_from_slice(params);
+    let mut p = Vec::new();
+    for (k, v) in all {
+        p.push(u8::try_from(k.len()).unwrap());
+        p.extend_from_slice(&(u32::try_from(v.len()).unwrap() | 1 << 31).to_be_bytes());
+        p.extend_from_slice(k.as_bytes());
+        p.extend_from_slice(v.as_bytes());
+    }
+    let mut wire = record(BEGIN, id, &[0, 1, u8::from(keep), 0, 0, 0, 0, 0]);
+    wire.extend(record(PARAMS, id, &p));
+    wire.extend(record(PARAMS, id, b""));
+    for part in body.chunks(40_000) {
+        wire.extend(record(STDIN, id, part));
+    }
+    wire.extend(record(STDIN, id, b""));
+    wire
+}
+
+/// The head and body of the answer to request `id`.
+fn answer(s: &mut UnixStream, id: u8) -> (String, String) {
+    let mut out = Vec::new();
+    loop {
+        let mut h = [0u8; 8];
+        s.read_exact(&mut h).expect("a record");
+        let mut c = vec![0u8; usize::from(u16::from_be_bytes([h[4], h[5]])) + usize::from(h[6])];
+        s.read_exact(&mut c).unwrap();
+        assert_eq!(h[3], id);
+        c.truncate(usize::from(u16::from_be_bytes([h[4], h[5]])));
+        match h[1] {
+            STDOUT => out.extend(c),
+            END => break,
+            _ => {}
+        }
+    }
+    let all = String::from_utf8(out).unwrap();
+    // (An aborted request ends without any.)
+    let (head, body) = all.split_once("\r\n\r\n").unwrap_or(("", &all));
+    (head.to_string(), body.to_string())
+}
+
+const STATE: &str = r#"<?php
+echo getcwd() === __DIR__ ? 'dir' : getcwd(), ' ';
+chdir('/'); echo getcwd(), ' ';
+echo ini_get('precision'), '>'; ini_set('precision', '5'); echo ini_get('precision'), ' ';
+var_export(getenv('STATE_X')); putenv('STATE_X=1'); echo ' ';
+echo json_encode([array_key_exists('_SERVER', $GLOBALS), array_key_exists('_ENV', $GLOBALS)]), ' ';
+echo include __DIR__ . '/late.php', ' ';
+echo json_encode([array_key_exists('_SERVER', $GLOBALS), array_key_exists('_ENV', $GLOBALS)]), ' ';
+echo json_encode(apache_request_headers()), ' ', count(get_included_files()), ' ';
+require_once __DIR__ . '/x.php';
+class A { static $n = 0; } echo ++A::$n;
+register_shutdown_function(function () { echo ' ', getcwd() === '/' ? 'root' : getcwd(); });
+"#;
+const LATE: &str = r"<?php return json_encode([$_SERVER['STATE_X'] ?? null, $_SERVER['HTTP_A_B'] ?? null,
+    $_SERVER['PHP_SELF'], $_SERVER['argv'] ?? null, $_SERVER['PHP_AUTH_USER'] ?? null,
+    is_int($_SERVER['REQUEST_TIME']), $_SERVER['REQUEST_TIME'] === (int) $_SERVER['REQUEST_TIME_FLOAT'],
+    $_ENV['STATE_X'] ?? null, $_ENV['HTTP_A_B'] ?? null]);";
+
+/// The working directory, INI settings, environment and declarations of a
+/// request are gone in the next; `$_SERVER` and `$_ENV` are made when code
+/// that names them is loaded, and have the environment of that moment.
+#[test]
+fn a_request_leaves_nothing_behind() {
+    let fpm = Fpm::start("state", &["precision=14"]);
+    let script = fpm.write("d/x.php", STATE);
+    fpm.write("d/late.php", LATE);
+    let want = "dir / 14>5 false [false,false] \
+        [\"1\",\"q\",\"\\/x.php\",null,\"me\",true,true,\"1\",\"q\"] [true,true] \
+        {\"C\":\"2\",\"Authorization\":\"Basic bWU6cHc=\",\"A-B\":\"q\",\"Content-Length\":\"\"} 2 1 root";
+    let params = [
+        ("HTTP_A_B", "q"),
+        ("HTTP_AUTHORIZATION", "Basic bWU6cHc="),
+        ("HTTP_C", "2"),
+    ];
+    for i in 0..5 {
+        assert_eq!(fpm.get(&script, &params), want, "request {i}");
+    }
+}
+
+/// `PHP_VALUE` and `PHP_ADMIN_VALUE` stay for the worker's later requests.
+#[test]
+fn request_values_stay_for_the_worker() {
+    let fpm = Fpm::start("values", &["precision=14"]);
+    let script = fpm.write(
+        "x.php",
+        "<?php echo ini_get('precision'), ' ', var_export(ini_set('precision', '3'), true), ' ', \
+         ini_get('precision'), ' ', ini_get('user_agent');",
+    );
+    assert_eq!(fpm.get(&script, &[]), "14 '14' 3 ");
+    let v = [("PHP_VALUE", "precision=7\nuser_agent=u")];
+    assert_eq!(fpm.get(&script, &v), "7 '7' 3 u");
+    assert_eq!(fpm.get(&script, &[]), "7 '7' 3 u");
+    let v = [("PHP_ADMIN_VALUE", "precision=9")];
+    for v in [&v[..], &[], &[]] {
+        assert_eq!(fpm.get(&script, v), "9 false 9 u");
+    }
+}
+
+const BODY: &str = "<?php $b = file_get_contents('php://input'); \
+    echo $_SERVER['REQUEST_METHOD'], ' ', strlen($b), ' ', md5($b), ' ', json_encode($_GET);";
+
+/// Requests on one kept connection, with and without a body, the records in
+/// one piece, byte by byte, and with the end of the body sent late.
+#[test]
+fn requests_on_a_kept_connection() {
+    let fpm = Fpm::start("keep", &[]);
+    let script = fpm.write("x.php", BODY);
+    let big: Vec<u8> = (0..200_000u32).map(|i| b'a' + (i % 23) as u8).collect();
+    let big_want = "POST 200000 d2c19e434c534fa2f60e11227aee2835 {\"a\":\"1\"}";
+    let bodies: [(&[u8], &str); 4] = [
+        (b"", "GET 0 d41d8cd98f00b204e9800998ecf8427e {\"a\":\"1\"}"),
+        (
+            b"abc",
+            "POST 3 900150983cd24fb0d6963f7d28e17f72 {\"a\":\"1\"}",
+        ),
+        (&big, ""),
+        (b"", "GET 0 d41d8cd98f00b204e9800998ecf8427e {\"a\":\"1\"}"),
+    ];
+    let params = [("QUERY_STRING", "a=1"), ("CONTENT_TYPE", "text/plain")];
+    let mut s = fpm.connect();
+    for round in 0..3 {
+        for (i, (body, want)) in bodies.iter().enumerate() {
+            let wire = request(1, true, &script, &params, body);
+            if round == 1 && wire.len() < 10_000 {
+                for b in &wire {
+                    s.write_all(&[*b]).unwrap();
+                }
+            } else if round == 2 {
+                let (first, last) = wire.split_at(wire.len() - 8);
+                s.write_all(first).unwrap();
+                std::thread::sleep(Duration::from_millis(30));
+                s.write_all(last).unwrap();
+            } else {
+                s.write_all(&wire).unwrap();
+            }
+            let got = answer(&mut s, 1).1;
+            if body.len() == big.len() {
+                assert_eq!(got, big_want, "round {round}, request {i}");
+            } else {
+                assert_eq!(got, *want, "round {round}, request {i}");
+            }
+        }
+    }
+    // (The worker waits for the kept connection's next request until then.)
+    drop(s);
+    assert_eq!(fpm.get(&script, &params), bodies[0].1);
+}
+
+/// A changed script is run as changed, a removed one is not found, and a
+/// link to its directory is followed anew for the working directory.
+#[test]
+fn changed_scripts_and_links() {
+    let ini = [
+        "opcache.revalidate_freq=0",
+        "opcache.file_update_protection=0",
+    ];
+    let fpm = Fpm::start("changed", &ini);
+    let script = fpm.write("a/x.php", "<?php echo 'one ', basename(getcwd());");
+    fpm.write("b/x.php", "<?php echo 'other ', basename(getcwd());");
+    for _ in 0..3 {
+        assert_eq!(fpm.get(&script, &[]), "one a");
+    }
+    fpm.write("a/x.php", "<?php echo 'second ', basename(getcwd());");
+    for _ in 0..3 {
+        assert_eq!(fpm.get(&script, &[]), "second a");
+    }
+    let link = fpm.dir.join("link");
+    std::os::unix::fs::symlink(fpm.dir.join("a"), &link).unwrap();
+    let linked = link.join("x.php");
+    for _ in 0..3 {
+        assert_eq!(fpm.get(&linked, &[]), "second a");
+    }
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(fpm.dir.join("b"), &link).unwrap();
+    // The realpath cache holds the link's old target (`realpath_cache_ttl`),
+    // `chdir()` does not go through it.
+    for _ in 0..3 {
+        assert_eq!(fpm.get(&linked, &[]), "second b");
+    }
+    std::fs::remove_file(&script).unwrap();
+    // The cached script was opened before it is found gone.
+    let gone = fpm.get(&script, &[]);
+    assert!(
+        gone.starts_with(
+            "<br />\n<b>Warning</b>:  Unknown: Failed to open stream: No such file or directory \
+             in <b>Unknown</b> on line <b>0</b><br />\n<br />\n<b>Fatal error</b>:  \
+             Failed opening required '/"
+        ) && gone.ends_with(" in <b>Unknown</b> on line <b>0</b><br />\n"),
+        "{gone}"
+    );
+    for _ in 0..3 {
+        assert_eq!(fpm.get(&script, &[]), "No input file specified.\n");
+    }
+    fpm.write("a/x.php", "<?php echo 'third';");
+    assert_eq!(fpm.get(&script, &[]), "third");
+}
+
+/// `$_SERVER` and `$_ENV` import the environment once: the one a script names
+/// first is what the other starts from, as it was made. Neither has the
+/// client's `Proxy:` header as `HTTP_PROXY` (CVE-2016-5385).
+#[test]
+fn server_and_env_start_from_each_other() {
+    // Named in files of their own: each is made when its file is compiled.
+    let show = "<?php $seen = []; foreach (['HTTP_PROXY', 'REQUEST_METHOD', 'PHP_SELF', \
+                'REQUEST_TIME', 'argc', 'LATE', 'MINE'] as $k) if (isset($a[$k])) $seen[] = $k; \
+                echo $name, ': ', implode(' ', $seen), \"\\n\";";
+    let scripts = [
+        ("server_env", "include 'server'; include 'env';"),
+        ("env_server", "include 'env'; include 'server';"),
+        (
+            "server_changed",
+            "putenv('LATE=1'); include 'server'; include 'change'; include 'env';",
+        ),
+        (
+            "env_changed",
+            "include 'env'; putenv('LATE=1'); include 'server'; putenv('LATE');",
+        ),
+    ];
+    let both = "S: REQUEST_METHOD PHP_SELF REQUEST_TIME\nE: REQUEST_METHOD PHP_SELF REQUEST_TIME\n";
+    let env_first = "E: REQUEST_METHOD\nS: REQUEST_METHOD PHP_SELF REQUEST_TIME\n";
+    let with_argc = both.replace("REQUEST_TIME", "REQUEST_TIME argc");
+    let swapped = |s: &str| {
+        let (server, env) = s.split_once('\n').unwrap();
+        format!("{env}{server}\n")
+    };
+    let runs: [(&str, &[&str], [String; 4]); 5] = [
+        (
+            "lazy",
+            &["variables_order=EGPCS"],
+            [
+                both.to_string(),
+                env_first.to_string(),
+                both.replace("REQUEST_TIME", "REQUEST_TIME LATE"),
+                env_first.to_string(),
+            ],
+        ),
+        (
+            "argc",
+            &[
+                "variables_order=EGPCS",
+                "register_argc_argv=1",
+                "error_reporting=0",
+            ],
+            [
+                with_argc.clone(),
+                swapped(&with_argc),
+                with_argc.clone(),
+                swapped(&with_argc),
+            ],
+        ),
+        (
+            "eager",
+            &["variables_order=EGPCS", "auto_globals_jit=0"],
+            [
+                both.to_string(),
+                swapped(both),
+                both.to_string(),
+                swapped(both),
+            ],
+        ),
+        (
+            "no_env",
+            &["variables_order=GPCS"],
+            [
+                "S: REQUEST_METHOD PHP_SELF REQUEST_TIME\nE: \n".to_string(),
+                "E: \nS: REQUEST_METHOD PHP_SELF REQUEST_TIME\n".to_string(),
+                "S: REQUEST_METHOD PHP_SELF REQUEST_TIME LATE\nE: \n".to_string(),
+                "E: \nS: REQUEST_METHOD PHP_SELF REQUEST_TIME LATE\n".to_string(),
+            ],
+        ),
+        (
+            "no_server",
+            &["variables_order=EGPC"],
+            [
+                "S: \nE: REQUEST_METHOD\n".to_string(),
+                "E: REQUEST_METHOD\nS: \n".to_string(),
+                "S: \nE: REQUEST_METHOD LATE\n".to_string(),
+                "E: REQUEST_METHOD\nS: \n".to_string(),
+            ],
+        ),
+    ];
+    for (tag, ini, expected) in runs {
+        let fpm = Fpm::start(tag, ini);
+        for (name, code) in scripts {
+            // Files of its own: opcache keeps with a script which of the
+            // arrays existed when it was compiled, and makes those again.
+            let file = |f: &str, code: &str| fpm.write(&format!("{name}/{f}"), code);
+            file("show", show);
+            file(
+                "server",
+                "<?php $a = $_SERVER; $name = 'S'; include 'show';",
+            );
+            file("env", "<?php $a = $_ENV; $name = 'E'; include 'show';");
+            file("change", "<?php $_SERVER['MINE'] = 1;");
+            file("x.php", &format!("<?php {code}"));
+        }
+        for _ in 0..3 {
+            for ((name, _), want) in scripts.iter().zip(&expected) {
+                let script = fpm.dir.join(name).join("x.php");
+                let got = fpm.get(&script, &[("HTTP_PROXY", "http://client/")]);
+                assert_eq!(&got, want, "{tag} {name}");
+            }
+        }
+    }
+}
+
+/// The realpath cache holds the script, looked up for the request's
+/// information, and nothing is looked up again by later requests.
+#[test]
+fn the_script_is_in_the_realpath_cache() {
+    let fpm = Fpm::start("realpath", &[]);
+    let script = fpm.write(
+        "x.php",
+        "<?php echo json_encode(isset(realpath_cache_get()[__FILE__]));",
+    );
+    for _ in 0..3 {
+        assert_eq!(fpm.get(&script, &[]), "true");
+    }
+}
+
+/// What one large request took is not the worker's for good: of a list of
+/// arrays (small blocks and a large one), and of one string (C's worker is
+/// at its first size again at once after the string, some ten requests
+/// after the list).
+#[test]
+fn a_large_request_gives_its_memory_back() {
+    let fpm = Fpm::start("memory", &[]);
+    let script = fpm.write(
+        "x.php",
+        "<?php $a = []; for ($i = 0; $_GET['q'] === 'list' && $i < 600000; $i++) $a[] = [$i, \"n$i\"]; \
+         if ($_GET['q'] === 'string') { $a = str_repeat('x', 150 << 20); $a[5] = 'y'; } \
+         echo intdiv((int) explode(' ', file_get_contents('/proc/self/statm'))[1], 256);",
+    );
+    let resident = |query: &str| -> u32 {
+        fpm.get(&script, &[("QUERY_STRING", query)])
+            .parse()
+            .unwrap()
+    };
+    for large in ["q=list", "q=string"] {
+        let before = (0..3).map(|_| resident("q=")).last().unwrap();
+        let big = resident(large);
+        assert!(big > before + 100, "{before} MB, then {big} MB");
+        let after = (0..12).map(|_| resident("q=")).last().unwrap();
+        assert!(
+            after < before + 15,
+            "{large}: {before}, {big}, then {after} MB"
+        );
+    }
+}
+
+const QUIET: &str = r"<?php
+$log = $_SERVER['LOG'];
+register_shutdown_function(function () use ($log) {
+    file_put_contents($log, connection_status() . ';', FILE_APPEND);
+});
+for ($i = 0; $i < 400 && !isset($_GET['quick']); $i++) usleep(20000);
+echo 'done';";
+
+fn wait_for_log(log: &Path, want: &str) {
+    let started = Instant::now();
+    loop {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        if text == want {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{text:?} is not {want:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// An abort is noticed in every request of the worker, one after others that
+/// ended well or were aborted too, on new and kept connections.
+#[test]
+fn aborts_are_noticed_in_later_requests() {
+    if oracle().is_some() {
+        return;
+    }
+    let fpm = Fpm::start("abort", &[]);
+    let script = fpm.write("x.php", QUIET);
+    let log = fpm.dir.join("abort.log");
+    let slow = [("LOG", log.to_str().unwrap())];
+    let quick = [("LOG", log.to_str().unwrap()), ("QUERY_STRING", "quick")];
+    let mut want = String::new();
+    for round in 0..3 {
+        assert_eq!(fpm.get(&script, &quick), "done");
+        want.push_str("0;");
+        // The connection is closed while the script waits.
+        let mut s = fpm.connect();
+        s.write_all(&request(1, false, &script, &slow, b""))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        drop(s);
+        want.push_str("1;");
+        wait_for_log(&log, &want);
+        if round > 0 {
+            continue;
+        }
+        // FCGI_ABORT_REQUEST, with the request and later; the kept
+        // connection goes on.
+        let mut kept = fpm.connect();
+        for late in [false, true, false] {
+            let mut wire = request(1, true, &script, &slow, b"ab");
+            let abort = record(ABORT, 1, b"");
+            if !late {
+                wire.extend(&abort);
+            }
+            kept.write_all(&wire).unwrap();
+            if late {
+                std::thread::sleep(Duration::from_millis(60));
+                kept.write_all(&abort[..3]).unwrap();
+                std::thread::sleep(Duration::from_millis(60));
+                kept.write_all(&abort[3..]).unwrap();
+            }
+            answer(&mut kept, 1);
+            // (An abort that came with the request ends the script before its
+            // first call: it registered no shutdown function.)
+            if late {
+                want.push_str("1;");
+            }
+            wait_for_log(&log, &want);
+            kept.write_all(&request(1, true, &script, &quick, b""))
+                .unwrap();
+            assert_eq!(answer(&mut kept, 1).1, "done");
+            want.push_str("0;");
+        }
+    }
+}
+
+/// A child of `pcntl_fork()` that ends without a request shutdown leaves the
+/// parent's watch, and the worker's next requests, alone.
+#[test]
+fn a_forked_child_leaves_the_worker_alone() {
+    if oracle().is_some() {
+        return;
+    }
+    let fpm = Fpm::start("fork", &[]);
+    let fork = fpm.write(
+        "fork.php",
+        "<?php $p = pcntl_fork(); if ($p === 0) { usleep(20000); posix_kill(posix_getpid(), 9); } \
+         pcntl_waitpid($p, $st); echo pcntl_wtermsig($st);",
+    );
+    let script = fpm.write("x.php", QUIET);
+    let log = fpm.dir.join("fork.log");
+    let slow = [("LOG", log.to_str().unwrap())];
+    let mut want = String::new();
+    for _ in 0..3 {
+        assert_eq!(fpm.get(&fork, &[]), "9");
+        let mut s = fpm.connect();
+        s.write_all(&request(1, false, &script, &slow, b""))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        drop(s);
+        want.push_str("1;");
+        wait_for_log(&log, &want);
+    }
+}
+
+/// `fastcgi_finish_request()` ends the answer, the script goes on, and the
+/// next requests are served.
+#[test]
+fn a_finished_request_goes_on() {
+    let fpm = Fpm::start("finish", &[]);
+    let script = fpm.write(
+        "x.php",
+        "<?php echo 'a'; var_dump(fastcgi_finish_request()); echo 'b'; usleep(30000); \
+         file_put_contents($_SERVER['LOG'], connection_status() . ';', FILE_APPEND);",
+    );
+    let log = fpm.dir.join("finish.log");
+    let params = [("LOG", log.to_str().unwrap())];
+    for i in 1..4 {
+        assert_eq!(fpm.get(&script, &params), "a");
+        wait_for_log(&log, &"0;".repeat(i));
+    }
+}
+
+/// SIGQUIT ends a worker that waits for its next request, and a new one
+/// takes its place; the master's own SIGQUIT ends all.
+#[test]
+fn a_waiting_worker_is_told_to_quit() {
+    let mut fpm = Fpm::start("quit", &[]);
+    let script = fpm.write("x.php", "<?php echo getmypid();");
+    for _ in 0..3 {
+        let pid = fpm.get(&script, &[]);
+        assert_eq!(pid, fpm.get(&script, &[]));
+        assert_eq!(pid, fpm.worker().to_string());
+        std::thread::sleep(Duration::from_millis(50));
+        Command::new("kill").args(["-QUIT", &pid]).status().unwrap();
+        let started = Instant::now();
+        while matches!(fpm.worker().to_string(), p if p == pid || p == "0") {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the worker stays"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fpm.get(&script, &[]);
+    let master = fpm.child.id().to_string();
+    Command::new("kill")
+        .args(["-QUIT", &master])
+        .status()
+        .unwrap();
+    let started = Instant::now();
+    while fpm.child.try_wait().unwrap().is_none() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the master stays"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

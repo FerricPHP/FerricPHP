@@ -1,0 +1,33 @@
+12
+array(3) {
+  [0]=>
+  int(3)
+  [1]=>
+  NULL
+  [2]=>
+  bool(false)
+}
+array(3) {
+  [0]=>
+  int(5)
+  [1]=>
+  string(1) "s"
+  [2]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+float(2)
+int(2)
+int(2)
+int(3)
+ArgumentCountError: Too few arguments to function a(), 1 passed in Standard input code on line 9 and exactly 2 expected @2
+TypeError: b(): Argument #1 ($x) must be of type int, string given, called in Standard input code on line 10 @3
+TypeError: K::m(): Argument #1 ($o) must be of type K, stdClass given, called in Standard input code on line 12
+int(3)
+float(7.5)
+string(2) "Kz"
+int(1)
+string(1) "x"
+200098890

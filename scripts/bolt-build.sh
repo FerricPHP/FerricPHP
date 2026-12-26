@@ -9,23 +9,30 @@
 # same: instruction counts (perf/bench/acceptance.py) do not show the gain; CPU time and
 # perf/bench/cycles.sh do.
 #
-# Measured 19 Dec 2026 (eeb64f97), the non-PIE build trained on the benchmarks (the
-# default training), WordPress pages (not trained on) through php-server: simulated
-# cycles (callgrind cache and branch simulation) 1627M -> 1596M (-1.9%), first-level
-# instruction-cache misses 23.4M -> 19.9M (-15%), CPU time a round 171 -> 165 ms.
+# Measured 26 Dec 2026 on warm Laravel pages (five pages through `php -S`, not trained on),
+# CPU time of the server a round, C PHP 15.86 ms (all with BUZZS_JIT_TEMPLATES=0):
+#   plain release build                                             35.9 ms
+#   non-PIE                                                         34.7 ms
+#   non-PIE, BOLT trained on the benchmarks alone                   34.5 ms
+#   non-PIE, BOLT trained on the benchmarks and an application      31.05 ms (-10%)
+#   (moving the program's code to huge pages at start, as C's opcache.huge_code_pages does,
+#   brought nothing on the laid-out builds in two of three measurements: not done)
+# The benchmarks are tight loops: they say nothing about the flat code an application
+# runs, so the default training has one, Doctrine DBAL (scripts/train/app.sh).
 #
 #   1. an instrumented copy of the executable (counts every branch itself: no `perf`,
 #      no hardware counters needed)
-#   2. training: BOLT_TRAIN (default: Zend/bench.php, Zend/micro_bench.php and
-#      perf/bench/suite) runs with BOLT_BIN set to that copy,
-#      in the repository's root; every process of it
-#      writes its own counts when it ends, and the counts are added up
+#   2. training: BOLT_TRAIN (default: Zend/bench.php, Zend/micro_bench.php,
+#      perf/bench/suite and scripts/train/app.sh, which needs Doctrine DBAL:
+#      `app-tests/run-all-app-tests.sh --fetch-only doctrine-dbal`; without it the
+#      benchmarks alone) runs with BOLT_BIN set to that copy, in the repository's root;
+#      every process of it writes its own counts when it ends, and the counts are added up
 #   3. the executable rewritten from the profile
 #
 # Usage: [BOLT_TRAIN='<command using $BOLT_BIN>'] scripts/bolt-build.sh IN OUT
 #   e.g. scripts/bolt-build.sh target/nopie/<host>/release/php.nobolt target/nopie/<host>/release/php
-# Train on the benchmarks, never on WordPress or MediaWiki: they are measurement
-# benchmarks, not training targets (owner's rule of 18 Dec 2026, TODO.md).
+# Never train on WordPress or MediaWiki: they are measurement benchmarks, not training
+# targets (owner's rule of 18 Dec 2026, TODO.md). Nor on Laravel, measured on above.
 # IN must be a non-PIE build linked with its relocations kept (-Wl,--emit-relocs), as
 # scripts/nopie-build.sh and `PGO_NOPIE=1 scripts/pgo-build.sh` make it (both run this
 # script themselves when llvm-bolt is installed). A PIE
@@ -40,7 +47,7 @@ set -u
 [ $# -eq 2 ] || { sed -n '/^# Usage:/,/^#   e.g./p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 in=$(realpath "$1") out=$(realpath -m "$2")
 cd "$(dirname "$0")/.." || exit 2
-: "${BOLT_TRAIN:=for s in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do \"\$BOLT_BIN\" -d memory_limit=1G \"\$s\" > /dev/null 2>&1; done}"
+: "${BOLT_TRAIN:=for s in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do \"\$BOLT_BIN\" -d memory_limit=1G \"\$s\" > /dev/null 2>&1; done; scripts/train/app.sh \"\$BOLT_BIN\"}"
 [ -f modules/php-src/Zend/bench.php ] || { echo "bolt-build: no php-src tests: run scripts/fetch-phpt-tests.sh" >&2; exit 2; }
 bolt=${BOLT:-$(command -v llvm-bolt-21 || command -v llvm-bolt)}
 [ -x "$bolt" ] || { echo "bolt-build: no llvm-bolt (apt install bolt-21)" >&2; exit 2; }
@@ -56,15 +63,30 @@ echo "bolt-build: 1/3 instrumented copy"
     > "$out.bolt-inst.log" 2>&1 ||
     { echo "bolt-build: instrumenting failed, see $out.bolt-inst.log" >&2; exit 2; }
 echo "bolt-build: 2/3 training"
-BOLT_BIN=$inst sh -c "$BOLT_TRAIN"
+# BUZZS_JIT_TEMPLATES=0 (unless set): what runs
+# as a template is not counted, and the handlers it stands for would be laid out as cold.
+# BUZZS_OP_PAIRS: the op handlers count themselves. BOLT gives up on a function that ends in
+# an indirect jump from a block without a `pop` (it might be a jump table it did not
+# recognise; -v 2 says "rejected potential indirect tail call"), and so end two thirds of
+# the handlers: neither counted nor, without a count, moved. (-strict, which trusts such
+# jumps, wants every function of the executable rewritten, assembly too, and crashes.)
+BUZZS_OP_PAIRS=$prof.pairs BUZZS_JIT_TEMPLATES=${BUZZS_JIT_TEMPLATES-0} BOLT_BIN=$inst sh -c "$BOLT_TRAIN"
+# The benchmarks' loops must not decide the order of the application's functions.
+scripts/bolt-op-pairs.py --weigh "$prof" "$prof.pairs" ||
+    { echo "bolt-build: the training wrote no profile ($prof.<pid>.fdata)" >&2; exit 2; }
+scripts/bolt-op-pairs.py "$inst" "$in" "$prof".pairs.* > "$out.handlers.fdata" ||
+    { echo "bolt-build: the training counted no op handlers ($prof.pairs.<pid>)" >&2; exit 2; }
+rm -f "$prof".pairs.*
 ls "$prof".* > /dev/null 2>&1 || { echo "bolt-build: the training wrote no profile ($prof.<pid>)" >&2; exit 2; }
 # One file per process (`<prof>.<pid>.fdata`): the same branch's counts added up.
-"$merge" -o "$prof" "$prof".* > /dev/null 2>&1 || { echo "bolt-build: merging the profiles failed" >&2; exit 2; }
+"$merge" -o "$prof" "$out.handlers.fdata" "$prof".* > /dev/null 2>&1 || { echo "bolt-build: merging the profiles failed" >&2; exit 2; }
 echo "bolt-build: profile of $(ls "$prof".* | wc -l) process(es), $(wc -l < "$prof") branches"
 rm -f "$prof".*
 echo "bolt-build: 3/3 rewrite"
 "$bolt" "$in" -o "$out" -data="$prof" -reorder-blocks=ext-tsp -reorder-functions=cdsort \
     -split-functions -split-all-cold -split-eh -dyno-stats > "$out.bolt.log" 2>&1 ||
     { echo "bolt-build: rewrite failed, see $out.bolt.log" >&2; exit 2; }
-[ -n "${BOLT_KEEP:-}" ] || rm -f "$inst" "$prof" "$out.bolt-inst.log"
+scripts/bolt-op-pairs.py --check "$out" ||
+    { echo "bolt-build: hot op handlers are missing from the layout (see BUZZS_OP_PAIRS above)" >&2; exit 2; }
+[ -n "${BOLT_KEEP:-}" ] || rm -f "$inst" "$prof" "$out.handlers.fdata" "$out.bolt-inst.log"
 echo "bolt-build: done: $out (log: $out.bolt.log)"

@@ -470,7 +470,11 @@ fn new_vm(cfg: &ServerConfig) -> PreparedVm {
     }));
     let refs: Vec<&dyn Extension> = exts.iter().map(AsRef::as_ref).collect();
     let slot = Rc::new(RefCell::new(None));
-    let vm = Vm::with_extensions(&opts, Box::new(ServerOutput(slot.clone())), &refs);
+    let vm = Box::new(Vm::with_extensions(
+        &opts,
+        Box::new(ServerOutput(slot.clone())),
+        &refs,
+    ));
     PreparedVm { vm, slot }
 }
 
@@ -494,7 +498,7 @@ fn job_ctx(
         .and_then(|(scripts, path)| scripts.get(std::path::Path::new(OsStr::from_bytes(path))));
     let cgi = CgiInfo {
         php_self: job.php_self,
-        fcgi_env: Some(job.vars),
+        fcgi_env: Some(Rc::new(job.vars)),
         preread,
         ..CgiInfo::default()
     };
@@ -778,7 +782,7 @@ fn log_ctx(script: &str, name: &str, server: &ServerConfig) -> Rc<RequestCtx> {
     .collect();
     let cgi = CgiInfo {
         php_self: name,
-        fcgi_env: Some(vars),
+        fcgi_env: Some(Rc::new(vars)),
         ..CgiInfo::default()
     };
     let streams: Rc<dyn FastCgiStreams> = Rc::new(LogStreams::default());

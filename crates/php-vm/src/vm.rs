@@ -15,7 +15,7 @@ use php_runtime::Owned;
 use php_runtime::{HashTable, Obj, PhpRef, Value, ZStr};
 use php_support::ini::IniRegistry;
 use php_support::output::OutputStack;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::mem::ManuallyDrop;
@@ -101,6 +101,65 @@ pub struct ClassLoader {
     pub callable: Value,
     /// The resolved call; `None` resolves `callable` at call time.
     pub fcc: Option<PendingCall>,
+    /// `fcc` as a frame is made for it, once it was called so.
+    pub direct: Cell<Option<DirectLoader>>,
+}
+
+/// The call of a [`ClassLoader`] that needs no more than a frame, as
+/// `zend_execute::registered_fast_call` answers it for the loader's `fcc`:
+/// every class of a page is loaded by the same one or two.
+#[derive(Debug, Clone, Copy)]
+pub struct DirectLoader {
+    oa: *const crate::zend_execute::OpArray,
+    this_word: u64,
+    has_this: bool,
+    /// The method's class (`fcc`'s scope), 0 for none.
+    scope: usize,
+}
+
+impl DirectLoader {
+    /// `call`, answered for an `fcc` of scope `scope`.
+    pub(crate) fn new(
+        (oa, this_word, has_this): (*const crate::zend_execute::OpArray, u64, bool),
+        scope: Option<&Rc<Class>>,
+    ) -> Self {
+        Self {
+            oa,
+            this_word,
+            has_this,
+            scope: scope.map_or(0, |c| Rc::as_ptr(c) as usize),
+        }
+    }
+
+    /// The call, unless the op array serves another class now.
+    ///
+    /// # Safety
+    /// The `fcc` it was made for, which holds the op array, is alive.
+    #[inline]
+    pub(crate) unsafe fn call(&self) -> Option<(*const crate::zend_execute::OpArray, u64, bool)> {
+        if self.scope != 0 {
+            // (Emptied with the run-time cache, once a request.)
+            // SAFETY: the caller's.
+            let at = unsafe { &(*self.oa).scope_ptr };
+            match at.get() {
+                0 => at.set(self.scope),
+                same if same == self.scope => {}
+                _ => return None,
+            }
+        }
+        Some((self.oa, self.this_word, self.has_this))
+    }
+}
+
+/// A class being autoloaded ([`Vm::autoloading`]).
+#[derive(Debug)]
+pub(crate) struct Autoload {
+    /// Its name as it was asked for, without a leading backslash.
+    pub(crate) name: ZStr,
+    /// How many old frames there were as the autoload began
+    /// (`zend_lookup_class_ex` clears `EG(filename_override)` for the
+    /// autoload, whichever interpreter its loaders run on).
+    pub(crate) depth: usize,
 }
 
 impl ClassLoader {
@@ -110,6 +169,7 @@ impl ClassLoader {
         Self {
             callable,
             fcc: None,
+            direct: Cell::new(None),
         }
     }
 
@@ -580,6 +640,42 @@ impl CallBufs {
     /// allocate while user code runs (`memory_get_usage()` deltas, e.g.
     /// Zend/tests/bug79514.phpt, must not see the pools grow).
     pub(crate) fn prewarmed(empty_code: &Rc<Code>) -> Self {
+        Self::with_methods(empty_code, crate::call::MethodCache::default())
+    }
+
+    /// The buffers for the next request: pools as [`CallBufs::prewarmed`]
+    /// fills them, the method table emptied and kept.
+    pub(crate) fn renew(&mut self, empty_code: &Rc<Code>) {
+        self.methods.clear();
+        if self.as_prewarmed(empty_code) {
+            return;
+        }
+        let methods = std::mem::replace(&mut self.methods, crate::call::MethodCache::none());
+        *self = Self::with_methods(empty_code, methods);
+    }
+
+    /// Whether the pools are as [`CallBufs::prewarmed`] fills them (a
+    /// request that called no user function): nothing held, nothing grown.
+    fn as_prewarmed(&self, empty_code: &Rc<Code>) -> bool {
+        fn four<T>(pool: &[Vec<T>]) -> bool {
+            pool.len() == 4 && pool.iter().all(|v| v.is_empty() && v.capacity() == 8)
+        }
+        four(&self.args)
+            && four(&self.values)
+            && four(&self.passed)
+            && (self.lent_values.is_empty() && self.lent_values.capacity() == 8)
+            && (self.lent_passed.is_empty() && self.lent_passed.capacity() == 8)
+            && self
+                .args_spare
+                .as_deref()
+                .is_some_and(crate::func::Args::is_new_record)
+            && self.args_pool.len() == 4
+            && self.args_pool.iter().all(|a| a.is_new_record())
+            && self.user_frames.len() == 4
+            && self.user_frames.iter().all(|f| f.is_new_pooled(empty_code))
+    }
+
+    fn with_methods(empty_code: &Rc<Code>, methods: crate::call::MethodCache) -> Self {
         let mut b = CallBufs {
             args: Vec::with_capacity(128),
             values: Vec::with_capacity(16),
@@ -589,7 +685,7 @@ impl CallBufs {
             args_pool: Vec::with_capacity(ARGS_POOL),
             args_spare: Some(CallBufs::new_args()),
             user_frames: Vec::with_capacity(8),
-            methods: crate::call::MethodCache::default(),
+            methods,
         };
         for _ in 0..4 {
             b.args.push(Vec::with_capacity(8));
@@ -945,6 +1041,78 @@ impl PendingCall {
     }
 }
 
+// (`zend_fe_iters` holds one of these per running loop; a variant that
+// grows it past a cache line costs every loop.)
+const _: () = assert!(std::mem::size_of::<ForeachIter>() <= 64);
+
+/// The op arrays of the methods a loop over a user `Iterator` calls at
+/// every step (`current`, `key`, `next`, `valid`, by their
+/// [`crate::class::iter_funcs`] slot), for those a call of which needs
+/// nothing but its frame (`Vm::plain_method`). Each is asked for at its
+/// first call, so that the later ones neither look the method up nor ask
+/// again (`zend_user_it_*` call `ce->iterator_funcs_ptr->zf_*` as
+/// directly).
+#[derive(Debug, Clone, Copy)]
+pub struct IterPlain {
+    /// Bit `i`: slot `i` was asked for.
+    pub(crate) asked: u8,
+    /// The op array of slot `i`; null for a method that is called the
+    /// general way. The iterator's class holds it for as long as the loop
+    /// holds the iterator.
+    pub(crate) ops: [*const crate::zend_execute::OpArray; 4],
+}
+
+impl IterPlain {
+    /// Nothing asked yet.
+    pub(crate) const NEW: Self = IterPlain {
+        asked: 0,
+        ops: [std::ptr::null(); 4],
+    };
+}
+
+/// The walk of [`ForeachIter::PropsTable`] and [`ForeachIter::PropsSlots`]
+/// over what php-src has in one
+/// table, `zobj->properties`: the declared properties' slots in slot order
+/// (its `INDIRECT` entries), then the dynamic properties, at a position
+/// registered with their table (`zend_hash_iterator_add`) when the walk
+/// gets there and released with the loop (`zend_hash_iterator_del`).
+#[derive(Debug)]
+pub struct PropsWalk {
+    /// The object the loop walks.
+    pub obj: Obj,
+    /// The position registered with the dynamic table; [`PropsWalk::NO_ITER`]
+    /// before the walk reaches it.
+    pub id: php_runtime::IterId,
+    /// The next declared property, an index into the class's `props`.
+    pub slot: u32,
+    /// The declared properties the loop's scope may read
+    /// (`zend_check_property_access`): bit `i` for `props[i]`.
+    pub visible: u64,
+}
+
+impl PropsWalk {
+    /// No position registered.
+    pub const NO_ITER: php_runtime::IterId = php_runtime::IterId(u32::MAX);
+}
+
+impl Drop for PropsWalk {
+    fn drop(&mut self) {
+        if self.id.0 == Self::NO_ITER.0 {
+            return;
+        }
+        // The iterator count of the object's table is lowered when the
+        // position is registered with it; one registered with another
+        // table (the object's was replaced) is only released.
+        if let Ok(table) = crate::object::data(&self.obj).dynamic.try_borrow() {
+            if let Some(t) = table.as_ref() {
+                t.iterator_del_in_place(self.id);
+                return;
+            }
+        }
+        php_runtime::array::iterator_del(self.id);
+    }
+}
+
 /// An active foreach loop.
 #[derive(Debug)]
 pub enum ForeachIter {
@@ -975,6 +1143,15 @@ pub enum ForeachIter {
         /// By reference.
         by_ref: bool,
     },
+    /// By value over the properties of an object without declared ones by
+    /// position, as `FE_FETCH_R` walks `zobj->properties`: the dynamic
+    /// table, its position registered when the loop starts.
+    PropsTable(PropsWalk),
+    /// The same for an object of a class with declared properties: its
+    /// slots, then the dynamic table. (A variant of its own so that the
+    /// step of each is a function of its own: in one, a plain object's
+    /// step costs about 30 instructions more.)
+    PropsSlots(PropsWalk),
     /// An `Iterator` object.
     Iterator {
         /// The iterator.
@@ -983,6 +1160,9 @@ pub enum ForeachIter {
         started: bool,
         /// The `zend_object_iterator`'s own handle, released after `obj`.
         handle: crate::object::HandleGuard,
+        /// What the loop found out about the methods it calls at every
+        /// step.
+        plain: IterPlain,
     },
     /// A generator.
     Generator {
@@ -2842,9 +3022,6 @@ impl CodeHandle {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a move and a flag test
     fn new(code: Rc<Code>) -> Self {
-        // Every frame takes its code here: what runs is marked, so that
-        // clearing the caches skips the rest (`Code::clear_runtime_caches`).
-        code.mark_used();
         CodeHandle(ManuallyDrop::new(code))
     }
 }
@@ -3642,6 +3819,41 @@ impl Frame {
             released_direct: false,
             return_value: None,
         }
+    }
+
+    /// Whether the frame is as [`Frame::new_pooled`] made it: no call took
+    /// it, so it holds nothing and its buffers have their first size.
+    pub(crate) fn is_new_pooled(&self, empty_code: &Rc<Code>) -> bool {
+        fn first<T>(buffer: &Vec<T>, capacity: usize) -> bool {
+            buffer.is_empty() && buffer.capacity() == capacity
+        }
+        matches!(self.kind, FrameKind::Function)
+            && Rc::ptr_eq(&self.code.0, empty_code)
+            && !self.code_borrowed
+            && !self.scopes_borrowed
+            && !self.func_borrowed
+            && self.call_info.get() == 0
+            && self.slots.block.is_null()
+            && first(&self.slots.tmps, 16)
+            && first(&self.slots.cvs, 8)
+            && first(&self.iters, 4)
+            && first(&self.fins, 2)
+            && first(&self.calls, 4)
+            && first(&self.args, 8)
+            && self
+                .cold
+                .as_ref()
+                .is_some_and(|c| c.is_empty() && first(&c.named, 4) && first(&c.silence_saved, 2))
+            && self.this.is_none()
+            && self.closure.is_none()
+            && self.statics.is_none()
+            && self.func.is_none()
+            && self.ufn.is_none()
+            && self.scope.is_none()
+            && self.called.is_none()
+            && self.builtin_name.is_none()
+            && self.magic_name.is_none()
+            && self.return_value.is_none()
     }
 
     /// Releases everything the frame holds, in the order a dropped `Frame`
@@ -4502,6 +4714,11 @@ impl<T> std::ops::DerefMut for Versioned<T> {
     }
 }
 
+/// The dummy call frame of a `ReflectionAttribute::newInstance()`: the index
+/// of its builtin frame, the attribute's file and line, and the frame on C's
+/// ops it runs above.
+pub(crate) type AttributeSite = (usize, ZStr, u32, *mut crate::vm_stack::ExecuteData);
+
 /// The PHP virtual machine (one request).
 pub struct Vm {
     /// Call frames.
@@ -4548,7 +4765,10 @@ pub struct Vm {
     /// delegating generators it linked (unlinked by `gen_return_chain`), by
     /// pointer: no handle on the generators (the collector sees them
     /// through the frames).
-    pub(crate) zend_lent: Vec<Vec<*mut crate::vm_stack::ExecuteData>>,
+    pub(crate) zend_lent: Vec<*mut crate::vm_stack::ExecuteData>,
+    /// Where each resume in progress began in [`Vm::zend_lent`] (innermost
+    /// last): the frames from there on are the ones it linked.
+    pub(crate) zend_lent_marks: Vec<usize>,
     /// Object handles native code holds across a call that may suspend a
     /// fiber (a generator being resumed, a delegated iterator taken out of
     /// its generator), as uncounted aliases of those counted handles: a
@@ -4586,6 +4806,13 @@ pub struct Vm {
     /// Current request epoch for `OpArray::cache_epoch` checks (mirrors
     /// `REQUEST_EPOCH` without a TLS read on every `ZEND_DO_UCALL`).
     pub(crate) cache_epoch: usize,
+    /// The events (a user frame entered, a jump back) until the next
+    /// sample of what runs (`crate::zend_execute`'s `hot_sample`), which
+    /// finds the functions worth machine-code templates. Set anew with
+    /// each request, so that a request counts alike every time.
+    pub(crate) hot_left: u32,
+    /// The samples of this request that found a function without templates.
+    pub(crate) hot_samples: u32,
     /// The last class `class_exists()` found by name
     /// ([`crate::zend_execute::ClassExistsMemo`]).
     pub(crate) class_exists_memo: crate::zend_execute::ClassExistsMemo,
@@ -4609,18 +4836,35 @@ pub struct Vm {
     pub(crate) zend_include_value: Option<Value>,
     /// The internal functions called on C's ops, their `zend_function`
     /// records by lower-case name.
-    pub(crate) zend_internal_functions:
-        std::collections::HashMap<Vec<u8>, Box<crate::zend_execute::InternalFunction>>,
+    pub(crate) zend_internal_functions: NameMap<Box<crate::zend_execute::InternalFunction>>,
     /// Pointer-keyed cache of [`InternalFunction`] records (`Rc::as_ptr(b)` ->
     /// `Box<InternalFunction>`) for O(1), zero-allocation lookup from
     /// `call_prepared_builtin`, `INIT_USER_CALL`, `INIT_DYNAMIC_CALL`, and
     /// `push_internal_call_frame`.
     pub(crate) zend_internal_by_ptr:
         rustc_hash::FxHashMap<usize, Box<crate::zend_execute::InternalFunction>>,
+    /// The methods the call sites' first calls found, by class and
+    /// lower-case name: an op array, with its declaring class as the scope.
+    /// Kept over requests, as the classes are.
+    pub(crate) method_memo: crate::lookup_memo::LookupMemo,
+    /// The declared slots the property sites found, by class and name: the
+    /// slot in the answer's low half, the accepted type bits in the high.
+    pub(crate) prop_memo: crate::lookup_memo::LookupMemo,
+    /// The internal functions the call sites' names were found to be.
+    pub(crate) function_memo: crate::lookup_memo::FunctionMemo,
+    /// What the run-time caches kept over requests rely on.
+    pub(crate) kept_caches: crate::kept_cache::KeptCaches,
+    /// The call records of the internal classes' methods, by the method's
+    /// address (each holds its method): as the internal functions' above,
+    /// they live as long as the VM, and call sites keep them over requests.
+    pub(crate) zend_method_recs:
+        std::cell::RefCell<rustc_hash::FxHashMap<usize, crate::zend_execute::MethodRec>>,
     /// The callees of string callables (`call_user_func('name', ...)`),
     /// by name: see
     /// [`crate::zend_execute::CallableByName`].
     pub(crate) callable_cache: Box<[crate::zend_execute::CallableByName; 64]>,
+    /// What this request wrote into functions and classes, for its end.
+    pub(crate) written: crate::reset::Written,
     /// Functions by lower-case name (`EG(function_table)`). A [`NameMap`],
     /// like php-src's tables hashed with the unseeded
     /// `zend_inline_hash_func`; nothing depends on its iteration order
@@ -4684,16 +4928,11 @@ pub struct Vm {
     pub autoloaders: Vec<ClassLoader>,
     /// Classes currently being autoloaded (`EG(in_autoload)`), innermost
     /// last: as many as autoloads are nested, so a scan beats hashing.
-    pub autoloading: Vec<ZStr>,
-    /// How many old frames there were as each autoload under way began
-    /// (`zend_lookup_class_ex` clears `EG(filename_override)` for the
-    /// autoload, whichever interpreter its loaders run on).
-    pub(crate) autoload_depths: Vec<usize>,
+    pub(crate) autoloading: Vec<Autoload>,
     /// The dummy call frames of `ReflectionAttribute::newInstance()`
-    /// (`zend_get_attribute_object`): the index of the builtin frame and
-    /// the attribute's file and line, which calls made from it report as
-    /// their call site.
-    pub attribute_call_sites: Vec<(usize, ZStr, u32)>,
+    /// (`zend_get_attribute_object`): their location is the executed one,
+    /// and the call site of the calls made from them.
+    pub(crate) attribute_call_sites: Vec<AttributeSite>,
     /// Exit status.
     pub exit_status: i32,
     /// Shutdown functions.
@@ -4891,6 +5130,9 @@ pub struct Vm {
     pub(crate) magic_call_name: Option<ZStr>,
     /// The `Closure` class, found once (the class table never replaces it).
     pub(crate) closure_cls: Option<Rc<Class>>,
+    /// The `Generator` class, found once (as `closure_cls`): every call of
+    /// a generator function makes an object of it.
+    pub(crate) generator_cls: Option<Rc<Class>>,
     /// INI warnings raised while building the registry at startup (the
     /// SAPI reports them as "PHP Startup: ...").
     pub startup_diagnostics: Vec<php_support::Diagnostic>,
@@ -5231,7 +5473,7 @@ mod tests {
     fn user_function(code: Rc<Code>) -> Rc<crate::func::UserFunction> {
         Rc::new(crate::func::UserFunction {
             name: ZStr::from("f"),
-            params: Vec::new(),
+            params: Rc::default(),
             required: 0,
             return_type: None,
             flags: 0,

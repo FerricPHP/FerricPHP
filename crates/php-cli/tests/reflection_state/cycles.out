@@ -1,0 +1,41 @@
+-- ReflectionObject
+~a
+~b
+int(4)
+-- with a method's reflection and a bound closure beside it
+~c
+int(4)
+-- a reflected closure that uses the object
+~d
+int(3)
+-- a parameter of such a closure
+~e
+int(3)
+-- a generator that holds the object
+~g
+int(4)
+-- a fiber whose function uses the object
+~h
+int(4)
+-- weak references to a collected reflection object
+int(1)
+bool(true)
+~i
+int(2)
+int(0)
+NULL
+-- a reflection object held from outside keeps the cycle
+int(0)
+string(4) "Node"
+~j
+int(2)
+-- a subclass with properties of its own
+~k
+int(2)
+-- what a freed reflection object held is a possible root
+int(1)
+int(1)
+int(1)
+~l
+int(1)
+end

@@ -93,12 +93,13 @@ pub(crate) type DoneHook<'a> = &'a dyn Fn(&RequestDone);
 /// `init_request_info()`.
 pub(crate) type RequestInfoFn = fn(&mut env::Env, &env::Settings, &dyn env::Fs) -> env::RequestInfo;
 
+/// The INI entries a worker's VM is made from ([`sapi_ini`]). Made again
+/// only when the configuration changed (FPM's `PHP_VALUE`).
+pub(crate) type IniList = Rc<Vec<(String, String)>>;
+
 /// What a SAPI adds to a `FastCGI` request.
 #[derive(Default)]
 pub(crate) struct RequestHooks<'a> {
-    /// INI entries after the configuration's (FPM: the pool's
-    /// `php_value`s, the request's `PHP_VALUE`).
-    pub extra_ini: Vec<(String, String)>,
     /// A response instead of the script, decided once the request's
     /// variables are known (FPM's status and ping pages, its "File not
     /// found." and `security.limit_extensions`).
@@ -117,7 +118,7 @@ pub(crate) struct RequestHooks<'a> {
     pub request_info: Option<RequestInfoFn>,
     /// Entries no script may change (`ini_set()` fails): FPM's
     /// `php_admin_value`s and `PHP_ADMIN_VALUE`s.
-    pub locked: Vec<String>,
+    pub locked: &'a [String],
     /// The SAPI's `log_message` for `log_errors` messages, in place of
     /// php-cgi's (each message as its own `FCGI_STDERR` line when
     /// `fastcgi.logging` is on): FPM logs them itself.
@@ -134,7 +135,7 @@ pub(crate) struct RequestDone {
     /// `SG(sapi_headers).http_response_code`.
     pub response_code: i32,
     /// The request's environment after `init_request_info()`.
-    pub env: Vec<(Vec<u8>, Vec<u8>)>,
+    pub env: Rc<php_cli_server::sapi::Variables>,
     /// The request's information.
     pub info: env::RequestInfo,
     /// The response's header lines (`SG(sapi_headers).headers`).
@@ -148,8 +149,10 @@ pub(crate) struct RequestDone {
 /// body from its `STDIN` stream, the script with output and log messages
 /// as records, then `fcgi_finish_request()` (before the VM is torn down,
 /// as `sapi_cgi_deactivate()` ends the request in request shutdown).
+/// `ini` are the entries of `cfg` ([`sapi_ini`]).
 pub(crate) fn fastcgi_request(
     cfg: &Config,
+    ini: &IniList,
     settings: &env::Settings,
     logging: bool,
     params: fastcgi::Env,
@@ -172,18 +175,18 @@ pub(crate) fn fastcgi_request(
         .ok()
         .filter(|&n| n > 0)
         .map(|n| conn.read_body(n));
-    // `apache_request_headers()` walks the request's variables as
-    // `fcgi_loadenv()` does: newest name first (the hash prepends).
-    let newest_first: Vec<(Vec<u8>, Vec<u8>)> = environment.vars().iter().rev().cloned().collect();
-    let request = build_request(&info, content, &newest_first);
+    let request = base_request(&info, content, environment.get("HTTP_COOKIE"));
     let php_self = env::php_self(
         info.request_uri.as_deref(),
         environment.get("PATH_INFO").as_deref(),
         settings.fix_pathinfo,
     );
+    let server_name = environment.get("SERVER_NAME");
+    let document_root = environment.get("DOCUMENT_ROOT");
+    let variables = Rc::new(environment.into_vars());
     let cgi_info = CgiInfo {
         php_self,
-        fcgi_env: Some(environment.vars().to_vec()),
+        fcgi_env: Some(variables.clone()),
         reply,
         fpm_log: hooks.open_failure_log,
         ..CgiInfo::default()
@@ -195,19 +198,18 @@ pub(crate) fn fastcgi_request(
             info.response_code,
         ));
     }
-    let mut ini = sapi_ini(cfg);
-    ini.extend(hooks.extra_ini.iter().cloned());
+    // (Its INI entries and extensions are for making a VM.)
     let server_cfg = php_cli_server::sapi::ServerConfig {
         document_root: Vec::new(),
         host: String::new(),
         port: 0,
         router: None,
-        ini: ini.clone(),
+        ini: Vec::new(),
         extensions: extensions::all,
     };
-    let mut prepared = worker_vm(cfg, &ini, hooks.vm_setup);
+    let mut prepared = worker_vm(cfg, ini, hooks.vm_setup);
     let slot = prepared.slot.clone();
-    for name in &hooks.locked {
+    for name in hooks.locked {
         // `fpm_php_zend_ini_alter_master()` with `ZEND_INI_SYSTEM`: the
         // entry's `modifiable` becomes `PHP_INI_SYSTEM`.
         if let Some(v) = prepared.vm.ini.get(name).map(<[u8]>::to_vec) {
@@ -227,8 +229,8 @@ pub(crate) fn fastcgi_request(
             &mut prepared.vm,
             cfg,
             pt,
-            environment.get("SERVER_NAME").as_deref(),
-            environment.get("DOCUMENT_ROOT").as_deref(),
+            server_name.as_deref(),
+            document_root.as_deref(),
         );
     }
     if let Some(f) = hooks.log {
@@ -249,7 +251,7 @@ pub(crate) fn fastcgi_request(
     let done = RequestDone {
         exit_status: ctx.exit_status.get(),
         response_code: ctx.headers.borrow().response_code,
-        env: environment.vars().to_vec(),
+        env: variables,
         info,
         headers: ctx.headers.borrow().headers.clone(),
         startup_failed: ctx.startup_failed.get(),
@@ -271,12 +273,12 @@ pub(crate) fn fastcgi_request(
     vm.ini_deactivate();
     conn.finish_request(false);
     drop(ctx);
-    keep_worker_vm(ini, PreparedVm { vm, slot });
+    keep_worker_vm(ini.clone(), PreparedVm { vm, slot });
     done
 }
 
 /// A worker's VM and the INI settings it was made from.
-pub(crate) type KeptVm = (Vec<(String, String)>, PreparedVm);
+pub(crate) type KeptVm = (IniList, PreparedVm);
 
 thread_local! {
     /// The FastCGI worker's VM between requests (see [`worker_vm`]).
@@ -286,13 +288,9 @@ thread_local! {
 /// The VM for a `FastCGI` request: the worker's from its earlier requests
 /// when it was made from the same INI settings (module startup runs once
 /// per process, as in php-src), else a new one, set up by `setup`.
-pub(crate) fn worker_vm(
-    cfg: &Config,
-    ini: &[(String, String)],
-    setup: Option<fn(&mut Vm)>,
-) -> PreparedVm {
+pub(crate) fn worker_vm(cfg: &Config, ini: &IniList, setup: Option<fn(&mut Vm)>) -> PreparedVm {
     match WORKER_VM.with(|w| w.borrow_mut().take()) {
-        Some((made_from, p)) if made_from.as_slice() == ini => return p,
+        Some((made_from, p)) if Rc::ptr_eq(&made_from, ini) || made_from == *ini => return p,
         Some(old) => {
             // Made from other INI settings: dropped, and the new VM's
             // request starts with a fresh objects store and collector.
@@ -301,7 +299,7 @@ pub(crate) fn worker_vm(
         }
         None => {}
     }
-    let mut p = new_prepared_vm(cfg, ini.to_vec());
+    let mut p = new_prepared_vm(cfg, ini.as_ref().clone());
     if let Some(f) = setup {
         f(&mut p.vm);
     }
@@ -309,35 +307,35 @@ pub(crate) fn worker_vm(
 }
 
 /// The VM [`worker_vm`] would make for a request with these settings
-/// (`cfg` and the hooks' `extra_ini`), made ahead: php-fpm's master and
+/// (`cfg`'s), made ahead: php-fpm's master and
 /// php-cgi's parent make it before they fork, so module startup runs once
 /// and the workers share its pages copy-on-write (`fpm_php_init_main()`).
-pub(crate) fn prepare_worker_vm(
-    cfg: &Config,
-    extra_ini: &[(String, String)],
-    setup: Option<fn(&mut Vm)>,
-) -> KeptVm {
-    let mut ini = sapi_ini(cfg);
-    ini.extend(extra_ini.iter().cloned());
+pub(crate) fn prepare_worker_vm(cfg: &Config, setup: Option<fn(&mut Vm)>) -> KeptVm {
+    let ini = sapi_ini(cfg);
     let mut p = new_prepared_vm(cfg, ini.clone());
     if let Some(f) = setup {
         f(&mut p.vm);
     }
-    (ini, p)
+    (Rc::new(ini), p)
 }
 
 /// Makes `kept` (from [`prepare_worker_vm`]) the worker's VM: its first
 /// request takes it instead of making one.
 pub(crate) fn adopt_worker_vm(kept: KeptVm) {
+    // What the streams layer copied from the INI is the last made VM's.
+    php_ext_streams::bridge::sync_settings(&kept.1.vm);
     WORKER_VM.with(|w| *w.borrow_mut() = Some(kept));
 }
 
 /// `php_request_shutdown()` for the worker: its VM goes back to its
 /// start-of-request state for the next request (`Vm::request_reset`, as
 /// `mod_php` and `php -S` do), without the connection's log hook.
-pub(crate) fn keep_worker_vm(ini: Vec<(String, String)>, mut prepared: PreparedVm) {
+pub(crate) fn keep_worker_vm(ini: IniList, mut prepared: PreparedVm) {
     prepared.vm.log_hook = None;
     prepared.vm.request_reset();
+    // What a large request took goes back, as `zend_mm_shutdown()` gives it
+    // back; the blocks an ordinary one freed stay for the next.
+    php_memlimit::collect_at_request_end();
     // The reset discards every user declaration, the preloaded ones too.
     php_cli_server::sapi::install_preload(&mut prepared.vm);
     WORKER_VM.with(|w| *w.borrow_mut() = Some((ini, prepared)));
@@ -567,9 +565,27 @@ pub(crate) fn build_request(
     content: Option<Vec<u8>>,
     vars: &[(Vec<u8>, Vec<u8>)],
 ) -> Request {
-    let method_name = info.request_method.clone().unwrap_or_default();
+    // `read_cookies`: `HTTP_COOKIE` of the request's environment.
+    let cookie = vars.iter().find(|(k, _)| k == b"HTTP_COOKIE");
+    let mut request = base_request(info, content, cookie.map(|(_, v)| v.clone()));
+    for (k, v) in vars {
+        if let Some(name) = env::request_header_name(k) {
+            request.headers_original_case.push((name, v.clone()));
+        }
+    }
+    request
+}
+
+/// [`build_request`] without the headers `apache_request_headers()` lists:
+/// it takes a `FastCGI` request's from the request's environment.
+fn base_request(
+    info: &env::RequestInfo,
+    content: Option<Vec<u8>>,
+    cookie: Option<Vec<u8>>,
+) -> Request {
+    let method_name = info.request_method.as_deref().unwrap_or_default();
     let mut request = Request {
-        method: method_from(&method_name),
+        method: method_from(method_name),
         protocol_version: 100,
         query_string: info.query_string.clone(),
         path_translated: info.path_translated.clone(),
@@ -581,19 +597,13 @@ pub(crate) fn build_request(
             .headers
             .push((b"content-type".to_vec(), info.content_type.clone()));
     }
-    // `read_cookies`: `HTTP_COOKIE` of the request's environment.
-    if let Some((_, cookie)) = vars.iter().find(|(k, _)| k == b"HTTP_COOKIE") {
-        request.headers.push((b"cookie".to_vec(), cookie.clone()));
+    if let Some(cookie) = cookie {
+        request.headers.push((b"cookie".to_vec(), cookie));
     }
     if let Some(auth) = &info.authorization {
         request
             .headers
             .push((b"authorization".to_vec(), auth.clone()));
-    }
-    for (k, v) in vars {
-        if let Some(name) = env::request_header_name(k) {
-            request.headers_original_case.push((name, v.clone()));
-        }
     }
     request
 }
@@ -675,8 +685,13 @@ pub(crate) fn new_prepared_vm(cfg: &Config, ini: Vec<(String, String)>) -> Prepa
     exts.push(Box::new(sapi_module()));
     let refs: Vec<&dyn Extension> = exts.iter().map(AsRef::as_ref).collect();
     let slot = Rc::new(RefCell::new(None));
-    let mut vm = Vm::with_extensions(&opts, Box::new(ServerOutput(slot.clone())), &refs);
+    let mut vm = Box::new(Vm::with_extensions(
+        &opts,
+        Box::new(ServerOutput(slot.clone())),
+        &refs,
+    ));
     configure(&mut vm, cfg);
+    php_ext_streams::bridge::sync_settings(&vm);
     // What `opcache.preload` declared at startup is every request's.
     php_cli_server::sapi::install_preload(&mut vm);
     vm.register_interrupt_handler(peer_interrupt);
@@ -694,9 +709,9 @@ fn run_watched(
     prepared: PreparedVm,
     ctx: &Rc<RequestCtx>,
     server_cfg: &php_cli_server::sapi::ServerConfig,
-    conn: &fastcgi::Connection,
-) -> Vm {
-    peer_watch::arm_for_request(conn.raw_fd());
+    conn: &Rc<fastcgi::Connection>,
+) -> Box<Vm> {
+    peer_watch::arm_for_request(conn);
     let (outcome, vm) = php_cli_server::sapi::run_request(prepared, ctx, server_cfg, false);
     peer_watch::end_request();
     // Only the built-in server's router serves static files.

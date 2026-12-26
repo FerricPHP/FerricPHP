@@ -778,7 +778,7 @@ fn assert_builder_oracle(src: &str, check_table_order_against_old: bool) {
         assert_eq!(nf.class_name, of.class_name, "fn class_name");
         assert_eq!(nf.return_type, of.return_type, "fn return_type");
         assert_eq!(nf.params.len(), of.params.len(), "fn param count");
-        for (np, op) in nf.params.iter().zip(&of.params) {
+        for (np, op) in nf.params.iter().zip(of.params.iter()) {
             assert_eq!(np.name, op.name);
             assert_eq!(np.by_ref, op.by_ref);
             assert_eq!(np.variadic, op.variadic);

@@ -29,8 +29,8 @@
 //!   first fit over its page bitmap (`zend_mm` searches best-fit). A new
 //!   chunk is obtained only when no chunk has room.
 //! * [`Heap::gc`] is `zend_mm_gc` (`gc_mem_caches()`, `collect_heap()`,
-//!   and the end of a request whose thread `request_start` bound, as in
-//!   `php -S` and `mod_php`): it counts the free elements of every run
+//!   and the end of a request whose thread `request_start` bound): it
+//!   counts the free elements of every run
 //!   through the page map, unlinks the elements of runs that are entirely
 //!   free, returns their pages to the chunk (any bin reuses them) and
 //!   gives chunks left without a used page back to the inner allocator,
@@ -396,6 +396,24 @@ pub(crate) unsafe fn read_next(p: *mut u8) -> *mut u8 {
     unsafe { p.cast::<*mut u8>().read() }
 }
 
+/// Asks for the cache line of the free block `p` (null: nothing), which the
+/// bin's next allocation hands out. The blocks a request frees lie scattered
+/// over the chunks, so the links lead to memory that left the caches, and
+/// the pop that reads one waits for it; `zend_mm` starts every request with
+/// runs carved in order of address, which the hardware fetches ahead by
+/// itself. A hint: no memory is read as far as the program can tell.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one instruction in every allocation's fast path
+pub(crate) fn prefetch(p: *const u8) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: a prefetch never faults, whatever the address.
+    unsafe {
+        std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(p.cast());
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = p;
+}
+
 /// Stores the next-block link in the free block `p`.
 ///
 /// # Safety
@@ -741,7 +759,9 @@ impl Heap {
         if !p.is_null() {
             // SAFETY: `p` heads this bin's free list, which only the owner
             // (the caller) touches, so it is a free block holding a link.
-            head.store(unsafe { read_next(p) }, Relaxed);
+            let next = unsafe { read_next(p) };
+            head.store(next, Relaxed);
+            prefetch(next);
         }
         p
     }
@@ -931,6 +951,8 @@ impl Heap {
             unsafe { inner.dealloc(raw, CHUNK_LAYOUT) };
             return ptr::null_mut();
         }
+        // (Before its first write: the page that write brings in is the huge one.)
+        crate::huge_pages::advise_chunk(raw, CHUNK_SIZE);
         // The chunk is aligned to 2 MiB, far more than the header needs.
         let chunk = raw.cast::<Chunk>();
         // SAFETY: `chunk` is a fresh 2 MiB block that holds the header, and

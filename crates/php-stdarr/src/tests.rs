@@ -516,6 +516,22 @@ fn extract_argument_errors() {
     assert!(!symbols::valid_var_name(b""));
 }
 
+/// `php_valid_var_name()` byte by byte: `[a-zA-Z_\x80-\xff]` first, those
+/// and digits after.
+#[test]
+fn valid_var_name_knows_every_byte() {
+    for c in 0..=u8::MAX {
+        let first = c.is_ascii_alphabetic() || c == b'_' || c >= 0x80;
+        let later = first || c.is_ascii_digit();
+        assert_eq!(symbols::valid_var_name(&[c]), first, "first byte {c:#x}");
+        assert_eq!(symbols::valid_var_name(&[b'a', c]), later, "byte {c:#x}");
+        assert_eq!(symbols::valid_var_name(&[c, b'a']), first, "then a: {c:#x}");
+    }
+    assert!(symbols::valid_var_name(b"__data9"));
+    assert!(!symbols::valid_var_name(b"9data"));
+    assert!(!symbols::valid_var_name(b"a b"));
+}
+
 // ---------------------------------------------------------------------------
 // php-src master semantics (differ from PHP 8.3)
 // ---------------------------------------------------------------------------

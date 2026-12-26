@@ -1,0 +1,72 @@
+OnlyGet
+  isset years: __get(years) bool(true)
+  empty years: __get(years) bool(false)
+  ?? years: __get(years) string(9) "got years"
+  isset null: __get(null) bool(false)
+  empty null: __get(null) bool(true)
+  ?? null: __get(null) string(7) "default"
+  isset no: __get(no) bool(true)
+  empty no: __get(no) bool(false)
+  ?? no: __get(no) string(6) "got no"
+  isset d: bool(true)
+  empty d: bool(false)
+  ?? d: int(1)
+  literal: __get(years) __get(years) __get(years) __get(years) __get(years) bool(true)
+bool(true)
+bool(false)
+string(9) "got years"
+bool(true)
+GetIsset
+  isset years: __isset(years) __get(years) bool(true)
+  empty years: __isset(years) __get(years) bool(false)
+  ?? years: __isset(years) __get(years) string(9) "got years"
+  isset null: __isset(null) __get(null) bool(false)
+  empty null: __isset(null) __get(null) bool(true)
+  ?? null: __isset(null) __get(null) string(7) "default"
+  isset no: __isset(no) __isset(no) bool(false)
+  empty no: __isset(no) __isset(no) bool(true)
+  ?? no: __isset(no) string(7) "default"
+  isset d: bool(true)
+  empty d: bool(false)
+  ?? d: int(1)
+  literal: __isset(years) __get(years) __isset(years) __get(years) __isset(years) __get(years) __isset(years) __get(years) __isset(years) __get(years) bool(true)
+bool(true)
+bool(false)
+string(9) "got years"
+bool(true)
+OnlyIsset
+  isset years: __isset(years) __isset(years) bool(true)
+  empty years: __isset(years) __isset(years) bool(true)
+  ?? years: __isset(years) string(7) "default"
+  isset null: __isset(null) __isset(null) bool(true)
+  empty null: __isset(null) __isset(null) bool(true)
+  ?? null: __isset(null) string(7) "default"
+  isset no: __isset(no) __isset(no) bool(false)
+  empty no: __isset(no) __isset(no) bool(true)
+  ?? no: __isset(no) string(7) "default"
+  isset d: bool(true)
+  empty d: bool(false)
+  ?? d: int(1)
+  literal: __isset(years) __isset(years) __isset(years) __isset(years) __isset(years) __isset(years) __isset(years) __isset(years) bool(true)
+bool(true)
+bool(true)
+string(7) "default"
+bool(false)
+PlainGet
+  isset years: bool(false)
+  empty years: bool(true)
+  ?? years: __get(years) string(9) "got years"
+  isset null: bool(false)
+  empty null: bool(true)
+  ?? null: __get(null) string(8) "got null"
+  isset no: bool(false)
+  empty no: bool(true)
+  ?? no: __get(no) string(6) "got no"
+  isset d: bool(false)
+  empty d: bool(true)
+  ?? d: __get(d) string(5) "got d"
+  literal: __get(years) bool(false)
+bool(false)
+bool(true)
+string(9) "got years"
+bool(false)

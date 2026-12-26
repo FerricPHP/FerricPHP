@@ -44,9 +44,31 @@ pub fn unexpected(cond: bool) -> bool {
     cond
 }
 
+/// Asks for the cache line at `p`, which is about to be needed, without
+/// waiting for it (`__builtin_prefetch`). A hint: any address will do, and
+/// nothing is read as far as the program can tell.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one instruction
+pub fn prefetch<T>(p: *const T) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: a prefetch never faults, whatever the address.
+    unsafe {
+        std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(p.cast());
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = p;
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{expected, unexpected};
+    use super::{expected, prefetch, unexpected};
+
+    #[test]
+    fn any_address_can_be_prefetched() {
+        prefetch(std::ptr::null::<u8>());
+        prefetch(std::ptr::without_provenance::<u64>(usize::MAX));
+        prefetch("text".as_ptr());
+    }
 
     #[test]
     fn hints_return_the_condition() {

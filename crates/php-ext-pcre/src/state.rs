@@ -77,14 +77,41 @@ pub(crate) fn config_stale() -> bool {
     CONFIG_STALE.with(Cell::get)
 }
 
+/// The request's [`Pcre`] cell; `None` once the thread-local is gone.
+///
+/// Its address leaves `try_with` so that what the callers do with it (a
+/// whole `preg_*` call) runs in their own frame: with the call inside the
+/// closure, the closure became a function of its own, about 35
+/// instructions per call for its frame.
+#[inline(always)]
+#[allow(clippy::inline_always)] // an address and a state check, in its callers
+fn state_cell() -> Option<&'static RefCell<Pcre>> {
+    let cell = STATE.try_with(std::ptr::from_ref).ok()?;
+    // SAFETY: `try_with` just found the thread-local alive. It is only
+    // destroyed when the thread ends, after every call running on it has
+    // returned, and a `&RefCell` cannot leave the thread; the callers use
+    // the reference within their own call and keep nothing of it.
+    Some(unsafe { &*cell })
+}
+
 /// Runs `f` with a shared borrow of the request's [`Pcre`]; `None` when it
 /// is borrowed for writing (or the thread-local is gone). `f` must not
 /// call back into [`with`] or the setters here.
+#[inline(always)]
+#[allow(clippy::inline_always)] // `f` is a whole `preg_*` call: it runs in its caller's frame
 pub(crate) fn try_with_ref<R>(f: impl FnOnce(&Pcre) -> R) -> Option<R> {
-    STATE
-        .try_with(|s| s.try_borrow().ok().map(|p| f(&p)))
-        .ok()
-        .flatten()
+    let p = state_cell()?.try_borrow().ok()?;
+    Some(f(&p))
+}
+
+/// Runs `f` with the request's [`Pcre`] borrowed for writing; `None` when
+/// it is borrowed already (or the thread-local is gone). `f` must not call
+/// back into [`with`], [`try_with_ref`] or the setters here.
+#[inline(always)]
+#[allow(clippy::inline_always)] // `f` is a whole `preg_*` call: it runs in its caller's frame
+pub(crate) fn try_with_mut<R>(f: impl FnOnce(&mut Pcre) -> R) -> Option<R> {
+    let mut p = state_cell()?.try_borrow_mut().ok()?;
+    Some(f(&mut p))
 }
 
 /// Stores the value `preg_last_error()` returns.
