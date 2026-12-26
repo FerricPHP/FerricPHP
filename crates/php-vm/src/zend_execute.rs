@@ -10289,7 +10289,27 @@ unsafe fn init_method_frame<const BORROW: bool>(
         set_frame_this(frame, o);
         (*frame).prev_execute_data = (*ex).call;
         (*ex).call = frame;
+        prefetch_callee(oa, argc);
         next(opline)
+    }
+}
+
+/// Asks for what a user function reads first when its frame, just pushed
+/// with `argc` arguments, is entered: its first op (`ZEND_DO_FCALL` jumps to
+/// that op's handler) and the start of its run-time cache. Most functions
+/// run for the first time in a while when they are called, and the
+/// arguments are sent in the meantime.
+///
+/// # Safety
+/// `oa` is a live op array.
+#[inline(always)]
+unsafe fn prefetch_callee(oa: *const OpArray, argc: u32) {
+    // SAFETY: the caller's; `wrapping_add`: with more arguments than
+    // parameters the address may lie past the ops.
+    unsafe {
+        let skipped = if (*oa).has_type_hints { 0 } else { argc };
+        php_runtime::hint::prefetch((*oa).block.ops().as_ptr().wrapping_add(skipped as usize));
+        php_runtime::hint::prefetch((*oa).cache.as_ptr());
     }
 }
 
@@ -18182,6 +18202,7 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
         let call = (*vm.vm_stack).push_call_frame(used, call_info::NESTED, fbc.cast(), num_args, 0);
         (*call).prev_execute_data = (*ex).call;
         (*ex).call = call;
+        prefetch_callee(fbc, num_args);
         next(opline)
     }
 }
@@ -29077,6 +29098,7 @@ impl<const NS: bool> OpBody for InitFcallByName<NS> {
                     CALL_FRAME_SLOT + num_args as usize
                 } else {
                     let f = &*fbc.cast::<OpArray>();
+                    prefetch_callee(f, num_args);
                     CALL_FRAME_SLOT
                         + (num_args + f.t + f.last_var - f.num_args.min(num_args)) as usize
                 }) * size_of::<Value>();
