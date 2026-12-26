@@ -280,6 +280,34 @@ liblzma has no row: only libxml2 and libxslt load it.
   core). Each is a structure of ours sized or grown otherwise than C's (php-json's
   decoder, SplFixedArray, the unserializer above, the frame's extra arguments); about
   45 min each to trace and port, 5 h in all.
+- [ ] **memory_get_usage() at a script's first statement** (found 26 Dec 11:20):
+  `php -n -r 'echo memory_get_usage();'` gives 682840 here and 474712 under php8.5, +208K,
+  and every script starts from it. Ours is `PHP_BASELINE` (`php-memlimit/src/limit.rs`, 98
+  pages, 401408, taken from PHP 8.3) plus what the request counts before the first
+  statement: zend_test's trace and gdb put most of it in two tables each compile builds
+  that C has no equivalent of in its heap. `ct_constants()` (php-vm `include.rs:577`)
+  clones the whole constants table: 89376 + 32768 bytes, charged 122880. C's compiler
+  reads `EG(zend_constants)`. `zend_internal_lookup()` (`zend_execute.rs:28929`) builds a
+  map of every internal function: 69648, charged 73728. C's internal functions are in the
+  persistent `CG(function_table)`, which `heap->size` does not count. Then there are the
+  request's interned strings, a 64 KiB block and a 16 KiB entry table, against C's
+  1024-bucket table of 40960 (`zend_interned_strings_activate`). C's 474712 is mostly
+  the VM stack page (262144, `init_executor`), `CG(arena)` (65536, `init_compiler`) and
+  that table, all sized the same in master's source (`ZEND_VM_STACK_PAGE_SLOTS` 16 K
+  zvals, `zend_arena_create(64 * 1024)`, `zend_hash_init(..., 1024, ...)` made on the
+  request's first intern), so 8.5's figure stands for master's. To do: keep the two
+  tables out of the request's count, or share them across compiles. Then replace `PHP_BASELINE` with C's
+  parts, made at the points C makes them, and check the figure under `-r`, under a file
+  script and under `php -S`. About 4-6 h.
+- [ ] **The peak of compiling, against C's AST arena** (found 26 Dec 11:05): C compiles
+  into `CG(ast_arena)` (`zend_arena_create(32 * 1024)` per compile, freed after it), so its
+  peak at a script's first statement lies ~36K above the usage (35296 for a file script,
+  36016 under `-r`, php8.5 `-n`). Ours is ~28K for `pw.php`-sized scripts and ~1K for a
+  one-line script: only our compile's own transients. A script whose first
+  `memory_get_peak_usage()` delta C hides under that arena peak shows it here, as
+  php-sodium's `pwhash_memory_outside_memory_limit` did once the VM stack page moved.
+  Port: charge the arena blocks C's AST would take (32 KiB each, a larger one for a node
+  over it) as a transient of each compile. Needs C's node sizes for our AST; about 3-4 h.
 - [ ] **Reflection of internal functions against C** (27 Nov;
   `crates/php-cli/tests/differential/refldiff.py` dumps every parameter of every internal
   function and method under both and compares). Of 5,594 parameters both know, 154 differ

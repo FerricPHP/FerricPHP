@@ -131,7 +131,9 @@ fn assert_trace_names_only_blocks_it_made(out: &str) {
     let mut named = 0;
     for line in out.lines() {
         if let Some(rest) = line.strip_prefix("Allocated ") {
-            let (_, addr) = rest.split_once(" bytes at ").expect("an address");
+            let (size, addr) = rest.split_once(" bytes at ").expect("an address");
+            // `init_executor` made the VM stack's 256 KiB page before RINIT.
+            assert_ne!(size, "262144", "the VM stack page in the trace: {out}");
             known.insert(addr.to_owned());
         } else if let Some(addr) = line.strip_prefix("Freed memory at ") {
             assert!(known.remove(addr), "{line}: never reported made in {out}");

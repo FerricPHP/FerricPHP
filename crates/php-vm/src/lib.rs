@@ -540,6 +540,11 @@ impl Vm {
         // `PG(connection_status) = PHP_CONNECTION_NORMAL`.
         php_sapi::connection::request_startup();
         gc::mark_activated();
+        // `init_executor`'s `zend_vm_stack_init`: the main VM stack's first
+        // page is there before any module's RINIT and before the script
+        // compiles, outside the request's count and the observed heap's
+        // trace, and a compile's peak lies above it.
+        let _ = crate::vm_stack::current();
         self.request_timer();
     }
 
