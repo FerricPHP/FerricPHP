@@ -140,6 +140,7 @@ mod php_cli_tests {
     mod short_merges;
     mod single_file_app;
     mod sites_between_requests;
+    mod sites_kept_between_requests;
     mod socket_peek;
     mod spl_constant_defaults;
     mod spl_many_files;
