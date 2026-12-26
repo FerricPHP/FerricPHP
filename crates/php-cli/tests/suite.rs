@@ -39,6 +39,7 @@ mod php_cli_tests {
     mod builtin_method_short_ways;
     mod builtin_named_skips;
     mod builtin_new;
+    mod cached_constant_expressions;
     mod call_plans;
     mod call_shapes;
     mod callback_names;

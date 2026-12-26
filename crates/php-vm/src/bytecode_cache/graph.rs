@@ -30,8 +30,8 @@
 use super::body::{Bodies, Body, Shared, SharedImage, Stored};
 use super::codec::{prealloc, Codec, DResult, DecodeError, EResult, EncodeError, Reader, Writer};
 use crate::class::{
-    AttributeInfo, ClassDecl, ClassKind, ConstDecl, ConstExpr, MethodDecl, PropDecl, PropHooks,
-    TraitRule,
+    AttributeInfo, AttributeSource, ClassDecl, ClassKind, ConstDecl, ConstExpr, MethodDecl,
+    PropDecl, PropHooks, TraitRule,
 };
 use crate::compiler::CompiledUnit;
 use crate::few::Few;
@@ -195,6 +195,14 @@ impl<'w> Encoder<'w> {
             }
             self.w.u32(a.line);
             self.w.bool(a.strict);
+            match a.source.as_deref() {
+                None => self.w.u8(0),
+                Some(AttributeSource { namespace, args }) => {
+                    self.w.u8(1);
+                    self.w.zstr(namespace);
+                    args.encode(self.w)?;
+                }
+            }
         }
         Ok(())
     }
@@ -360,6 +368,9 @@ impl<'w> Encoder<'w> {
                 b[20..].copy_from_slice(&o.lineno.to_le_bytes());
                 b
             });
+            let checks = crate::zend_execute::const_expr_checks(ops);
+            w.count(checks.len());
+            w.records(&checks, |i| i.to_le_bytes());
             let literals = block.literals();
             w.count(literals.len());
             for v in literals {
@@ -766,7 +777,14 @@ impl<'r, 'a> Decoder<'r, 'a> {
                 args,
                 line: self.r.u32()?,
                 strict: self.r.bool()?,
-                source: None,
+                source: match self.r.u8()? {
+                    0 => None,
+                    1 => Some(Rc::new(AttributeSource {
+                        namespace: self.r.zstr()?,
+                        args: Vec::decode(self.r)?,
+                    })),
+                    _ => return Err(DecodeError("invalid option tag")),
+                },
                 class_cache: crate::class::AttrClassCache::default(),
             });
         }
@@ -1122,6 +1140,11 @@ pub(super) fn decode_op_array(r: &mut Reader<'_>, shared: Shared) -> DResult<Box
         });
     }
     let n = r.count()?;
+    let mut checks = prealloc(n);
+    for _ in 0..n {
+        checks.push(r.u32()?);
+    }
+    let n = r.count()?;
     let mut literals: Vec<Value> = prealloc(n);
     for _ in 0..n {
         let v = Value::decode(r)?;
@@ -1200,6 +1223,9 @@ pub(super) fn decode_op_array(r: &mut Reader<'_>, shared: Shared) -> DResult<Box
     };
     if !crate::zend_execute::set_handlers(ops) {
         return Err(DecodeError("C op without a handler"));
+    }
+    if !crate::zend_execute::set_const_expr_checks(ops, &checks) {
+        return Err(DecodeError("constant expression's op out of its op array"));
     }
     let oa = ZendOpArray {
         ty,

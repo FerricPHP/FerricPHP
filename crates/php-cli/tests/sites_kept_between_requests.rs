@@ -180,9 +180,7 @@ fn kept_static_properties_have_the_request_s_values() {
 
 #[test]
 fn kept_class_constants_have_the_request_s_values() {
-    let versions = [
-        1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 1, 3, 2, 5, 4, 6, 1, 1,
-    ];
+    let versions = [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 1, 3, 2, 5, 4, 6, 1, 1];
     for env in WAYS {
         requests_answer_as_in_php("kept_constants", &versions, env);
     }
@@ -190,9 +188,7 @@ fn kept_class_constants_have_the_request_s_values() {
 
 #[test]
 fn kept_class_tests_ask_for_the_request_s_class() {
-    let versions = [
-        1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 1, 2, 4, 3, 1, 1,
-    ];
+    let versions = [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 1, 2, 4, 3, 1, 1];
     for env in WAYS {
         requests_answer_as_in_php("kept_tests", &versions, env);
     }
