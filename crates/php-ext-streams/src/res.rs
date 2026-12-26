@@ -226,19 +226,19 @@ impl Drop for CtxCell {
 #[derive(Debug)]
 pub struct CtxRes(pub Rc<CtxCell>);
 
-/// The live streams by library id: the streams of `EG(regular_list)`.
-///
-/// php-src makes `EG(regular_list)` at each request start
-/// (`zend_init_rsrc_list()`), allocates its buckets at the request's first
-/// resource and destroys it at the request's end: all of it is the
-/// request's own memory, which `zend_test`'s custom heap handlers see made
-/// before they see it freed. The table here is the same: it allocates
-/// nothing until the request's first stream and is dropped at request
-/// shutdown ([`Registry::end_request`]). The CLI opens `STDIN`, `STDOUT`
-/// and `STDERR` when it makes the VM, before the request starts (php-src's
-/// `cli_register_file_handles()` runs after `RINIT`), so their entries are
-/// in slots of their own, which allocate nothing: a table made then would
-/// be freed by the request's first growth.
+/// The live streams by library id, which php-src has no table of: it
+/// finds a stream from its resource, which `EG(regular_list)` holds
+/// (php-runtime's [`Resource::find`]). So the table's own blocks are not
+/// the request's memory: they are made and freed in
+/// [`persistent_if`](php_streams::sys::persistent_if)'s scope, as
+/// `pemalloc()` blocks are, which `memory_get_usage()` does not count. It
+/// allocates nothing until the request's first stream and is dropped at
+/// request shutdown ([`Registry::end_request`]). The CLI opens `STDIN`,
+/// `STDOUT` and `STDERR` when it makes the VM, before the request starts
+/// (php-src's `cli_register_file_handles()` runs after `RINIT`), so their
+/// entries are in slots of their own, which allocate nothing: a table made
+/// then would be freed by the request's first growth, which `zend_test`'s
+/// custom heap handlers would see as a block they never saw made.
 struct Registry {
     /// Resources 1 to 3, by handle: the CLI's `STDIN`, `STDOUT` and
     /// `STDERR` (in another SAPI, the request's first streams).
@@ -266,7 +266,18 @@ impl Registry {
                 return;
             }
         }
+        if self.table.len() == self.table.capacity() {
+            self.make_room();
+        }
         self.table.insert(id, Rc::downgrade(cell));
+    }
+
+    /// Room for one more stream: the table grows, or rehashes in place,
+    /// outside the request's memory (see [`Registry`]).
+    #[cold]
+    #[inline(never)]
+    fn make_room(&mut self) {
+        php_streams::sys::persistent_if(true, || self.table.reserve(1));
     }
 
     /// Unregisters stream `id`.
@@ -310,7 +321,11 @@ impl Registry {
         self.table
             .retain(|_, w| w.upgrade().is_some_and(|c| !c.is_closed()));
         if self.table.is_empty() {
-            self.table = FxHashMap::with_hasher(rustc_hash::FxBuildHasher);
+            let old = std::mem::replace(
+                &mut self.table,
+                FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
+            );
+            php_streams::sys::persistent_if(true, || drop(old));
         }
     }
 }
@@ -532,12 +547,7 @@ pub fn stream_value_by_id(id: u64) -> Option<Value> {
     if cell.is_closed() {
         return None;
     }
-    let ty = if cell.persistent {
-        PERSISTENT_STREAM
-    } else {
-        STREAM
-    };
-    Some(Value::Resource(stream_resource(cell.handle(), ty, &cell)))
+    Some(Value::Resource(resource_of_cell(&cell)))
 }
 
 /// `$this->stream` for a user filter of stream `id`: its resource; `null`
@@ -551,15 +561,7 @@ pub fn filter_stream_value(id: u64) -> Value {
     let cell = STREAMS.with(|m| m.borrow().get(id));
     match cell {
         // fclose(): the resource is still valid while the stream closes.
-        Some(c) if c.is_closed() && c.fclosing.get() => Value::Resource(stream_resource(
-            c.handle(),
-            if c.persistent {
-                PERSISTENT_STREAM
-            } else {
-                STREAM
-            },
-            &c,
-        )),
+        Some(c) if c.is_closed() && c.fclosing.get() => Value::Resource(resource_of_cell(&c)),
         Some(c) if c.is_closed() => Value::Null,
         Some(_) => stream_value_by_id(id).unwrap_or(Value::Null),
         None => {
@@ -699,60 +701,15 @@ fn report_uncaught(vm: &mut Vm, e: &php_runtime::Obj) {
     let _ = vm.raise(1, &format!("Uncaught {text}\n  thrown"));
 }
 
-/// A function adding another extension's live resources to the
-/// `get_resources()` list (`EG(regular_list)` holds every extension's).
-pub type ResourceLister = fn(&mut Vec<(i64, &'static str, Value)>);
-
-/// The listers other extensions registered with [`add_resource_lister`].
-static LISTERS: std::sync::Mutex<Vec<ResourceLister>> = std::sync::Mutex::new(Vec::new());
-
-/// Registers `f` to add its resources to `get_resources()`; call it once
-/// per process (e.g. under a `std::sync::Once`).
-pub fn add_resource_lister(f: ResourceLister) {
-    if let Ok(mut l) = LISTERS.lock() {
-        l.push(f);
-    }
-}
-
-/// `get_resources()`: the live resources by handle: this extension's
-/// streams, contexts, filters and stream factories, then those of the
-/// registered listers.
+/// `get_resources()`: the resources of `EG(regular_list)`, by number,
+/// closed ones included (as `Unknown`). The filters detached from their
+/// streams lose the reference their attaching kept first.
 pub fn live_resources() -> Vec<(i64, &'static str, Value)> {
-    let mut out: Vec<(i64, &'static str, Value)> = Vec::new();
-    crate::userfilter::live_filters(&mut out);
-    let listers: Vec<ResourceLister> = LISTERS.lock().map(|l| l.to_vec()).unwrap_or_default();
-    for f in listers {
-        f(&mut out);
-    }
-    let cells: Vec<Rc<StreamCell>> = STREAMS.with(|m| m.borrow().cells());
-    for c in cells {
-        if c.is_closed() {
-            continue;
-        }
-        let ty = if c.persistent {
-            PERSISTENT_STREAM
-        } else {
-            STREAM
-        };
-        let r = stream_resource(c.handle(), ty, &c);
-        out.push((c.handle(), ty, Value::Resource(r)));
-        if let Some(inner) = ENCLOSED.with(|m| m.borrow().get(&c.id()).cloned()) {
-            out.push((inner.handle(), STREAM, Value::Resource(inner)));
-        }
-    }
-    let ctxs: Vec<Rc<CtxCell>> =
-        CONTEXTS.with(|m| m.borrow().values().filter_map(Weak::upgrade).collect());
-    for c in ctxs {
-        let h = c.handle;
-        let r = Resource::with_handle(h, CONTEXT, Some(Box::new(CtxRes(c))));
-        out.push((h, CONTEXT, Value::Resource(r)));
-    }
-    // `stream_wrapper_register()`'s `le_protocols` entries.
-    for r in crate::userwrap::live_factories() {
-        out.push((r.handle(), "stream factory", Value::Resource(r)));
-    }
-    out.sort_by_key(|(h, _, _)| *h);
-    out
+    crate::userfilter::prune_filters();
+    Resource::listed()
+        .into_iter()
+        .map(|(h, r)| (h, r.kind(), Value::Resource(r)))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -818,24 +775,41 @@ pub fn ctx_cell_of(r: &Resource) -> Option<Rc<CtxCell>> {
         .map(|s| Rc::clone(&s.0))
 }
 
-/// A resource value for a library context (user wrappers' `$context`).
+/// The resource of a library context (user wrappers' `$context`): the
+/// context's own, one more reference to it (`GC_ADDREF(context->res)` in
+/// `user_stream_create_object()`).
 pub fn context_value(ctx: &ContextRef) -> Value {
     let cell = CONTEXTS.with(|m| {
         m.borrow()
             .get(&(Rc::as_ptr(ctx) as usize))
             .and_then(Weak::upgrade)
     });
-    match cell {
-        Some(c) => {
-            let handle = c.handle;
-            Value::Resource(Resource::with_handle(
-                handle,
-                CONTEXT,
-                Some(Box::new(CtxRes(c))),
-            ))
-        }
-        None => Value::Null,
-    }
+    cell.and_then(|c| {
+        own_resource(c.handle, |r| {
+            ctx_cell_of(r).is_some_and(|o| Rc::ptr_eq(&o, &c))
+        })
+    })
+    .map_or(Value::Null, Value::Resource)
+}
+
+/// The listed resource numbered `handle`, if `is_it` says it is the one
+/// sought (the number of a resource that was freed may be another's now).
+fn own_resource(handle: i64, is_it: impl FnOnce(&Resource) -> bool) -> Option<Resource> {
+    Resource::find(handle).filter(|r| is_it(r))
+}
+
+/// The resource of stream `cell`: its own, one more reference to it
+/// (`stream->res`), or, if that went, a new one with its number.
+fn resource_of_cell(cell: &Rc<StreamCell>) -> Resource {
+    let ty = if cell.persistent {
+        PERSISTENT_STREAM
+    } else {
+        STREAM
+    };
+    own_resource(cell.handle(), |r| {
+        r.rc::<StreamCell>().is_some_and(|c| Rc::ptr_eq(&c, cell))
+    })
+    .unwrap_or_else(|| stream_resource(cell.handle(), ty, cell))
 }
 
 /// The context cell of a library context.

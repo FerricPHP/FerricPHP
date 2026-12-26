@@ -224,6 +224,9 @@ fn fclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         drop(cell.take());
     }
     res::release_enclosed(id);
+    // `_php_stream_free()` removes the stream's filters, and with them the
+    // references their attaching kept.
+    crate::userfilter::release_filters_of(id);
     crate::process::reap(cell.id());
     Ok(Value::Bool(result == 0))
 }

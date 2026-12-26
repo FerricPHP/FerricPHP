@@ -48,12 +48,6 @@ pub fn shutdown() {
     }
 }
 
-/// The `stream factory` resources still open, in order of creation.
-#[must_use]
-pub fn live_factories() -> Vec<Resource> {
-    PROTOCOL_RESOURCES.with(|p| p.borrow().iter().map(|(_, r)| r.clone()).collect())
-}
-
 /// Forgets the last instantiated object.
 #[inline]
 pub fn clear_last_object() {
@@ -287,9 +281,9 @@ mod tests {
             p.borrow_mut().push((b"a".to_vec(), a.clone()));
             p.borrow_mut().push((b"b".to_vec(), b.clone()));
         });
-        assert_eq!(live_factories().len(), 2);
+        assert_eq!(PROTOCOL_RESOURCES.with(|p| p.borrow().len()), 2);
         shutdown();
         assert!(a.is_closed() && b.is_closed());
-        assert!(live_factories().is_empty());
+        assert!(PROTOCOL_RESOURCES.with(|p| p.borrow().is_empty()));
     }
 }

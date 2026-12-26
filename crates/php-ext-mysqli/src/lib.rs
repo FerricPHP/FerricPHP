@@ -688,6 +688,9 @@ impl Extension for Mysqli {
     }
 
     fn register(&self, m: &mut ModuleBuilder<'_>) {
+        // `le_pmysqli = zend_register_list_destructors_ex(..., "MySqli
+        // persistent connection", ...)`: a type `get_resources()` accepts.
+        php_runtime::Resource::register_type("MySqli persistent connection");
         for &(name, v) in MYSQLI_CONSTANTS {
             if let Some((_, since, msg)) = DEPRECATED_CONSTANTS.iter().find(|d| d.0 == name) {
                 m.constant_deprecated(name, Value::Int(v), since, msg);

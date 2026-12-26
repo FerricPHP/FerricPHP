@@ -107,6 +107,8 @@ fn register_std_streams(m: &mut ModuleBuilder<'_>) {
 /// installed by a later `RINIT`, see only blocks the request made freed.
 fn request_startup(_vm: &mut Vm) {
     bridge::invalidate_settings();
+    // `zend_init_rsrc_list()`.
+    Resource::begin_request();
 }
 
 fn shutdown(vm: &mut Vm) {
@@ -134,7 +136,26 @@ fn shutdown(vm: &mut Vm) {
     // and without stored stream errors (`php_stream_error_state_cleanup()`).
     php_streams::state::reset_request();
     errors::shutdown();
+    // `zend_deactivate()`: `zend_destroy_rsrc_list(&EG(regular_list))`,
+    // after every module's `RSHUTDOWN` (this module's runs last).
+    Resource::destroy_list();
 }
+
+/// The resource types php-src registers at startup
+/// (`zend_register_list_destructors_ex()`): `main/streams/streams.c`,
+/// `main/streams/userspace.c`, `ext/standard/file.c`,
+/// `ext/standard/user_filters.c` and `main/main.c`'s `le_index_ptr`.
+/// `get_resources($type)` knows them before a resource of them exists.
+const RESOURCE_TYPES: [&str; 8] = [
+    res::STREAM,
+    res::PERSISTENT_STREAM,
+    "stream filter",
+    "stream factory",
+    res::CONTEXT,
+    "userfilter.bucket brigade",
+    "userfilter.bucket",
+    "index pointer",
+];
 
 impl Extension for Streams {
     fn name(&self) -> &'static str {
@@ -143,6 +164,12 @@ impl Extension for Streams {
 
     fn register(&self, m: &mut ModuleBuilder<'_>) {
         bridge::install_hooks();
+        for t in RESOURCE_TYPES {
+            Resource::register_type(t);
+        }
+        // `EG(regular_list)`'s first block, made with the CLI's `STDIN` &
+        // co. before the script runs, is not the script's memory.
+        Resource::set_list_prealloc(|f| php_streams::sys::persistent_if(true, f));
         // First of this module's `RINIT` work (the realpath cache's priming
         // reads the settings).
         m.on_request_startup(request_startup);

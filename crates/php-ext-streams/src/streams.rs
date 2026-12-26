@@ -706,11 +706,29 @@ pub fn lib_context(v: &Value) -> Option<ContextRef> {
     ctx_from_value(v).map(|c| Rc::clone(&c.ctx))
 }
 
-fn get_resources(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let filter = a.opt(0).map(|_| a.str(0).to_string_lossy());
+/// `get_resources()` (ref: `Zend/zend_builtin_functions.c`): every entry of
+/// the regular list, or those closed (`Unknown`), or those of one
+/// registered type.
+fn get_resources(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let filter = if a.opt(0).is_some() {
+        let s = a.str(0);
+        let s = s.as_bytes();
+        if s == b"Unknown" {
+            Some(s.to_vec())
+        } else {
+            // `zend_fetch_list_dtor_id()` compares C strings.
+            let name = s.split(|&b| b == 0).next().unwrap_or_default();
+            if !Resource::type_registered(name) {
+                return Err(a.value_error(vm, 1, "must be a valid resource type"));
+            }
+            Some(name.to_vec())
+        }
+    } else {
+        None
+    };
     let mut arr = ZArray::new();
     for (h, ty, v) in res::live_resources() {
-        if filter.as_deref().is_none_or(|f| f == ty) {
+        if filter.as_deref().is_none_or(|f| f == ty.as_bytes()) {
             arr.make_mut().insert(h, v);
         }
     }

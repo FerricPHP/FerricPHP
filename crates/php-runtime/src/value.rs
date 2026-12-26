@@ -2742,6 +2742,13 @@ thread_local! {
     static KIND_LAST: Cell<Option<(&'static str, u32)>> = const { Cell::new(None) };
 }
 
+/// The list entry of block `p`: its address, with its provenance exposed
+/// for [`Resource::find`].
+#[inline]
+fn list_entry(p: NonNull<ResBox>) -> u64 {
+    p.as_ptr().expose_provenance() as u64
+}
+
 /// Bits of [`ResBox::meta`] holding the type index.
 const KIND_BITS: u32 = 10;
 /// The most resource types a process registers.
@@ -2770,7 +2777,8 @@ static KINDS_LEN: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 
 /// The index of type name `kind` (`zend_register_list_destructors_ex`
 /// hands it out once per type).
-#[inline]
+#[allow(clippy::inline_always)] // in every resource's registration
+#[inline(always)]
 fn kind_index(kind: &'static str) -> u32 {
     if let Ok(Some((last, i))) = KIND_LAST.try_with(Cell::get) {
         if std::ptr::eq(last, kind) {
@@ -3034,7 +3042,73 @@ impl Resource {
             handle,
             data: UnsafeCell::new(data),
         });
-        Resource(NonNull::from(Box::leak(b)))
+        let p = NonNull::from(Box::leak(b));
+        crate::rsrc_list::insert(handle, list_entry(p));
+        Resource(p)
+    }
+
+    /// `zend_hash_index_find(&EG(regular_list), handle)`: the live resource
+    /// numbered `handle`, as one more reference to it.
+    #[must_use]
+    pub fn find(handle: i64) -> Option<Resource> {
+        let e = crate::rsrc_list::get(handle)?;
+        let p = NonNull::new(std::ptr::with_exposed_provenance_mut::<ResBox>(
+            usize::try_from(e).ok()?,
+        ))?;
+        // SAFETY: a listed block is live: `free_resource` takes its entry
+        // out before it frees it. The handle made here is a borrowed one,
+        // which is cloned and never dropped.
+        let listed = ManuallyDrop::new(Resource(p));
+        Some(Resource::clone(&listed))
+    }
+
+    /// The resources of `EG(regular_list)` in its order, by number
+    /// (`get_resources()`), closed ones included.
+    #[must_use]
+    pub fn listed() -> Vec<(i64, Resource)> {
+        crate::rsrc_list::entries()
+            .into_iter()
+            .filter_map(|(h, _)| Resource::find(h).map(|r| (h, r)))
+            .collect()
+    }
+
+    /// `zend_destroy_rsrc_list(&EG(regular_list))` at the end of a request:
+    /// the list's block is freed and the next request's starts empty. A
+    /// resource that outlives the request is in no list.
+    pub fn destroy_list() {
+        crate::rsrc_list::destroy();
+    }
+
+    /// `zend_init_rsrc_list()`: a request starts, and its first resource
+    /// makes the list's table (`rsrc_list`).
+    pub fn begin_request() {
+        crate::rsrc_list::begin_request();
+    }
+
+    /// Sets the scope the list's first block is made in when resources
+    /// made before the request wait for it: one whose allocation does not
+    /// count as the script's memory (`rsrc_list`). Once per process.
+    pub fn set_list_prealloc(scope: fn(&mut dyn FnMut())) {
+        crate::rsrc_list::set_prealloc(scope);
+    }
+
+    /// `zend_register_list_destructors_ex()`: registers the type name
+    /// `kind`, as a module does at startup, so that `get_resources($kind)`
+    /// knows it before a resource of it exists.
+    pub fn register_type(kind: &'static str) {
+        let _ = kind_index(kind);
+    }
+
+    /// `zend_fetch_list_dtor_id()`: whether a type named `name` is
+    /// registered.
+    #[must_use]
+    pub fn type_registered(name: &[u8]) -> bool {
+        let len = *KINDS_LEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        KINDS[..len]
+            .iter()
+            .any(|k| k.get().is_some_and(|k| k.as_bytes() == name))
     }
 
     /// Takes the number the next [`new`](Self::new) resource would get, so
@@ -3182,6 +3256,12 @@ impl Resource {
     pub fn refcount(&self) -> u32 {
         self.inner().count.get()
     }
+
+    /// The block's address: the resource's identity.
+    #[must_use]
+    pub fn addr(&self) -> usize {
+        self.0.as_ptr() as usize
+    }
 }
 
 impl Clone for Resource {
@@ -3211,6 +3291,10 @@ impl Drop for Resource {
 #[cold]
 #[inline(never)]
 fn free_resource(p: NonNull<ResBox>) {
+    // SAFETY: the block is live until it is freed below.
+    let handle = unsafe { p.as_ref() }.handle;
+    // Out of the list first: dropping the data may free other resources.
+    crate::rsrc_list::remove(handle, list_entry(p));
     // SAFETY: the last handle is gone; the block came from a `Box`.
     drop(unsafe { Box::from_raw(p.as_ptr()) });
 }
@@ -3293,6 +3377,71 @@ mod tests {
     /// A resource has the type it was made with however the types of the
     /// resources made alternate: the last-hit cache of `kind_index`
     /// answers only for the name it holds.
+    /// `EG(regular_list)` lists each resource under its number while a
+    /// handle to it lives, closed or not; a second block made with a
+    /// listed number is not listed. Resources made outside a request wait
+    /// aside; the request's first resource builds the table with them, in
+    /// the prealloc scope. After `zend_destroy_rsrc_list` a resource of the
+    /// old list is in none.
+    #[test]
+    fn regular_list_holds_live_resources_by_number() {
+        thread_local! {
+            static HIDDEN: Cell<u32> = const { Cell::new(0) };
+        }
+        Resource::set_list_prealloc(|f| {
+            HIDDEN.with(|h| h.set(h.get() + 1));
+            f();
+        });
+        Resource::destroy_list();
+        let a = Resource::with_handle(901, "list-test", None);
+        let b = Resource::with_handle(902, "list-test", None);
+        let dup = Resource::with_handle(901, "list-test", None);
+        let found = Resource::find(901).expect("listed");
+        assert!(Resource::ptr_eq(&found, &a) && !Resource::ptr_eq(&found, &dup));
+        assert_eq!(a.refcount(), 2);
+        drop(found);
+        b.close();
+        let numbers = || -> Vec<i64> { Resource::listed().into_iter().map(|(h, _)| h).collect() };
+        assert_eq!(numbers(), [901, 902]);
+        drop(b);
+        assert!(Resource::find(902).is_none());
+        drop(dup);
+        assert!(Resource::find(901).is_some_and(|r| Resource::ptr_eq(&r, &a)));
+
+        Resource::begin_request();
+        let hidden = HIDDEN.with(Cell::get);
+        let c = Resource::with_handle(903, "list-test", None);
+        assert_eq!(HIDDEN.with(Cell::get), hidden + 1);
+        let more: Vec<Resource> = (904..=920)
+            .map(|h| Resource::with_handle(h, "list-test", None))
+            .collect();
+        assert_eq!(HIDDEN.with(Cell::get), hidden + 1);
+        assert_eq!(
+            numbers(),
+            [901].into_iter().chain(903..=920).collect::<Vec<_>>()
+        );
+        assert!(Resource::find(910).is_some_and(|r| Resource::ptr_eq(&r, &more[6])));
+        drop(more);
+        assert_eq!(numbers(), [901, 903]);
+
+        Resource::destroy_list();
+        assert!(Resource::find(901).is_none());
+        drop(a);
+        let d = Resource::with_handle(901, "list-test", None);
+        assert!(Resource::find(901).is_some_and(|r| Resource::ptr_eq(&r, &d)));
+        drop((c, d));
+        assert!(Resource::listed().is_empty());
+        Resource::destroy_list();
+    }
+
+    /// A type a module registers is known before any resource of it.
+    #[test]
+    fn registered_types_are_known_before_use() {
+        assert!(!Resource::type_registered(b"list-test-registered"));
+        Resource::register_type("list-test-registered");
+        assert!(Resource::type_registered(b"list-test-registered"));
+    }
+
     #[test]
     fn resource_types_survive_alternating_kinds() {
         const A: &str = "kind-cache-test-a";

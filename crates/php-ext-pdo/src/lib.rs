@@ -45,6 +45,9 @@ impl Extension for Pdo {
     }
 
     fn register(&self, m: &mut ModuleBuilder<'_>) {
+        // `le_ppdo = zend_register_list_destructors_ex(..., "PDO persistent
+        // database", ...)`: a type `get_resources()` accepts.
+        php_runtime::Resource::register_type("PDO persistent database");
         for &(name, v) in php_sqlite::constants::SQLITE3_GLOBAL_CONSTANTS {
             m.constant(name, Value::Int(v));
         }

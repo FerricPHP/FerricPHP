@@ -565,11 +565,12 @@ pub(crate) fn reset() {
     DZ_STATE.with(|d| *d.borrow_mut() = None);
 }
 
-/// The identity of a refcounted value (`None` for scalars, resources and
-/// interned or empty strings).
+/// The identity of a refcounted value (`None` for scalars and interned or
+/// empty strings).
 fn identity(v: &Value) -> Option<usize> {
     match v.kind() {
         Kind::Array(a) => Some(a.addr()),
+        Kind::Resource(r) => Some(r.addr()),
         Kind::Str(s) if !s.is_interned() && !s.is_empty() => Some(s.as_bytes().as_ptr() as usize),
         Kind::Object(o) => Some(o.addr()),
         Kind::Reference(r) => Some(r.addr()),
@@ -909,13 +910,12 @@ pub(crate) fn var_dump(
             out.put(format!("resource({}) of type (", r.handle()).as_bytes());
             out.put(&t);
             match zv {
-                // Resources do not expose their handle count: report the
-                // usual "variable + argument" (or "container") count, plus
-                // the references the owning extension holds (GH-10885: a
-                // stream keeps its context).
-                Some(_) => {
-                    let base = if level == 1 { 2 } else { 1 };
-                    let n = base + resource_internal_refs(r);
+                // `GC_REFCOUNT()` of the `zend_resource`: its own count,
+                // plus the references its extension holds outside PHP
+                // values (GH-10885: a stream keeps its context, here as
+                // the context's cell rather than its resource).
+                Some(z) => {
+                    let n = rc_of(r.refcount() as usize, z, r.addr()) + resource_internal_refs(r);
                     out.put(format!(") refcount({n})\n").as_bytes());
                 }
                 None => out.put(b")\n"),
