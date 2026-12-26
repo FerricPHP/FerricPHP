@@ -27,12 +27,14 @@
 //! ref: `ext/opcache/zend_file_cache.c` (`zend_file_cache_serialize_op_array`,
 //! `zend_file_cache_serialize_class`, `zend_file_cache_serialize_func`)
 
+use super::body::{Body, Shared, SharedImage, Stored};
 use super::codec::{prealloc, Codec, DResult, DecodeError, EResult, EncodeError, Reader, Writer};
 use crate::class::{
     AttributeInfo, ClassDecl, ClassKind, ConstDecl, ConstExpr, MethodDecl, PropDecl, PropHooks,
     TraitRule,
 };
 use crate::compiler::CompiledUnit;
+use crate::few::Few;
 use crate::func::{ClosureUse, UserFunction};
 use crate::opcode::{Code, DeclTable, OpArray, ParamInfo};
 use crate::persistence::{PersistentDeclarations, PreloadInfo};
@@ -41,10 +43,17 @@ use crate::zend_compile::TryCatch;
 use crate::zend_execute::OpArray as ZendOpArray;
 use crate::zend_op::ZendOp;
 use crate::zend_opcode::{LiveRange, OpBlock};
-use php_runtime::{Owned, Value};
-use std::cell::{Cell, RefCell};
+use php_runtime::{Owned, Value, ZStr};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+
+/// The id of a table without declarations.
+const NO_DECLARATIONS: u32 = u32::MAX;
+
+/// The longest run-time cache of an op array that is cached: past what any
+/// script has, and small enough to allocate for a damaged image.
+const MAX_CACHE_SLOTS: u32 = 1 << 24;
 
 /// Shared objects already written, by the address of their `Rc`, with
 /// the id they were given.
@@ -131,6 +140,14 @@ impl<'w> Encoder<'w> {
     }
 
     fn table(&mut self, table: &Rc<DeclTable>) {
+        // Most functions declare nothing (`num_dynamic_func_defs`).
+        if table.functions.borrow().is_empty()
+            && table.classes.borrow().is_empty()
+            && table.const_attributes.borrow().is_empty()
+        {
+            self.w.u32(NO_DECLARATIONS);
+            return;
+        }
         let (id, new) = self.tables.get(Rc::as_ptr(table));
         self.w.u32(id);
         if new {
@@ -204,7 +221,7 @@ impl<'w> Encoder<'w> {
             p.default_text.encode(self.w)?;
             self.w.u32(p.promote);
             self.w.bool(p.sensitive);
-            self.opt_expr(p.default_expr.as_ref())?;
+            self.opt_expr(p.default_expr.as_deref())?;
             p.doc_comment.encode(self.w)?;
             self.attributes(&p.attributes)?;
         }
@@ -294,48 +311,21 @@ impl<'w> Encoder<'w> {
         if !closure_data.is_null() || *closure_obj != 0 {
             return Err(EncodeError("a closure's op array in compiled data"));
         }
-        self.w.u8(*ty);
-        let ops = block.ops();
-        self.w.count(ops.len());
-        for o in ops {
-            self.w.u8(o.opcode);
-            self.w.u8(o.op1_type);
-            self.w.u8(o.op2_type);
-            self.w.u8(o.result_type);
-            self.w.u32(o.op1);
-            self.w.u32(o.op2);
-            self.w.u32(o.result);
-            self.w.u32(o.extended_value);
-            self.w.u32(o.lineno);
-        }
-        let literals = block.literals();
-        self.w.count(literals.len());
-        for v in literals {
-            v.encode(self.w)?;
-            self.w.u32(u32::from(v.extra()));
-        }
-        vars.encode(self.w)?;
-        self.w.u32(*last_var);
-        self.w.u32(*t);
-        self.w.zstr(filename);
-        self.w.zstr(function_name);
-        self.w.u32(*num_args);
-        self.w.u32(*required_num_args);
-        self.w.count(cache.len());
-        self.w
-            .u32(u32::from(crate::zend_execute::first_kept(kept_from)));
-        self.w.count(try_catch.len());
-        for tc in try_catch {
-            self.w.u32(tc.try_op);
-            self.w.u32(tc.catch_op);
-            self.w.u32(tc.finally_op);
-            self.w.u32(tc.finally_end);
-        }
-        self.w.count(live_range.len());
-        for lr in live_range {
-            self.w.u32(lr.var);
-            self.w.u32(lr.start);
-            self.w.u32(lr.end);
+        // What the reader would refuse is refused here: the process that has
+        // the image reads an op array long after it took the script, when it
+        // can no longer compile it instead.
+        if *ty != crate::zend_execute::ZEND_USER_FUNCTION
+            || vars.len() != *last_var as usize
+            || !zend_ops_in_range(
+                block.ops(),
+                block.literals(),
+                *last_var,
+                *t,
+                try_catch,
+                live_range,
+            )
+        {
+            return Err(EncodeError("a C op out of its op array"));
         }
         match decls {
             None => self.w.u8(0),
@@ -344,20 +334,72 @@ impl<'w> Encoder<'w> {
                 self.table(table);
             }
         }
-        scope_lc.encode(self.w)?;
         self.params(arg_info)?;
-        self.w.bool(*has_type_hints);
-        return_type.as_deref().cloned().encode(self.w)?;
-        self.w.u32(*return_mask);
-        static_variables.encode(self.w)?;
-        self.w.u64(*ref_args);
-        self.w.u32(*fn_flags);
         // Its static variables are those of the function whose code this
         // is (`static_variables_ptr`), found again when that is read back.
         self.w.bool(!statics_of.is_null());
-        self.w.bool(*strict_types);
-        self.w.bool(*returns_ref);
-        Ok(())
+        // The rest names nothing of the unit but strings: it can be left
+        // where it is until the function runs ([`super::body`]).
+        self.w.sized(|w| {
+            w.u8(*ty);
+            let ops = block.ops();
+            w.count(ops.len());
+            for o in ops {
+                w.u8(o.opcode);
+                w.u8(o.op1_type);
+                w.u8(o.op2_type);
+                w.u8(o.result_type);
+                w.u32(o.op1);
+                w.u32(o.op2);
+                w.u32(o.result);
+                w.u32(o.extended_value);
+                w.u32(o.lineno);
+            }
+            let literals = block.literals();
+            w.count(literals.len());
+            for v in literals {
+                v.encode(w)?;
+                w.u32(u32::from(v.extra()));
+            }
+            vars.encode(w)?;
+            w.u32(*last_var);
+            w.u32(*t);
+            w.zstr(filename);
+            w.zstr(function_name);
+            w.u32(*num_args);
+            w.u32(*required_num_args);
+            // (Not a count of what follows: it has no bound in the input.)
+            w.u32(
+                u32::try_from(cache.len())
+                    .ok()
+                    .filter(|&n| n <= MAX_CACHE_SLOTS)
+                    .ok_or(EncodeError("run-time cache size"))?,
+            );
+            w.u32(u32::from(crate::zend_execute::first_kept(kept_from)));
+            w.count(try_catch.len());
+            for tc in try_catch {
+                w.u32(tc.try_op);
+                w.u32(tc.catch_op);
+                w.u32(tc.finally_op);
+                w.u32(tc.finally_end);
+            }
+            w.count(live_range.len());
+            for lr in live_range {
+                w.u32(lr.var);
+                w.u32(lr.start);
+                w.u32(lr.end);
+            }
+            scope_lc.encode(w)?;
+            w.bool(*has_type_hints);
+            return_type.encode(w)?;
+            w.u32(*return_mask);
+            static_variables.encode(w)?;
+            w.u64(*ref_args);
+            w.u32(*fn_flags);
+            w.bool(*strict_types);
+            w.bool(*returns_ref);
+            Ok(())
+        })
     }
 
     fn function(&mut self, f: &Rc<UserFunction>) -> EResult {
@@ -580,14 +622,18 @@ struct Decoder<'r, 'a> {
     /// Tables are created empty at first reference and filled later.
     tables: Vec<Rc<DeclTable>>,
     filled: Vec<bool>,
+    /// The table of every code that declares nothing.
+    nothing: Rc<DeclTable>,
     /// C's op arrays whose static variables are their function's, by the
     /// address of the code that holds them: each attached when the
     /// function whose code it is has been read (`static_variables_ptr`).
-    zend_pending: rustc_hash::FxHashMap<usize, Box<ZendOpArray>>,
+    zend_pending: rustc_hash::FxHashMap<usize, Body>,
+    /// The image, when op arrays can be left in it until they are needed.
+    image: Option<Rc<SharedImage>>,
 }
 
 impl<'r, 'a> Decoder<'r, 'a> {
-    fn new(r: &'r mut Reader<'a>) -> Self {
+    fn new(r: &'r mut Reader<'a>, image: Option<Rc<SharedImage>>) -> Self {
         Decoder {
             r,
             functions: Slots::default(),
@@ -598,7 +644,9 @@ impl<'r, 'a> Decoder<'r, 'a> {
             param_lists: Slots::default(),
             tables: Vec::new(),
             filled: Vec::new(),
+            nothing: Rc::new(DeclTable::default()),
             zend_pending: rustc_hash::FxHashMap::default(),
+            image,
         }
     }
 
@@ -660,7 +708,11 @@ impl<'r, 'a> Decoder<'r, 'a> {
     }
 
     fn table(&mut self) -> DResult<Rc<DeclTable>> {
-        let idx = self.r.u32()? as usize;
+        let id = self.r.u32()?;
+        if id == NO_DECLARATIONS {
+            return Ok(self.nothing.clone());
+        }
+        let idx = id as usize;
         match idx.cmp(&self.tables.len()) {
             std::cmp::Ordering::Less => Ok(self.tables[idx].clone()),
             std::cmp::Ordering::Equal => {
@@ -740,9 +792,9 @@ impl<'r, 'a> Decoder<'r, 'a> {
                 default_text: Option::decode(self.r)?,
                 promote: self.r.u32()?,
                 sensitive: self.r.bool()?,
-                default_expr: self.opt_expr()?,
+                default_expr: self.opt_expr()?.map(Box::new),
                 doc_comment: Option::decode(self.r)?,
-                attributes: self.attributes()?,
+                attributes: self.attributes()?.into(),
             });
         }
         Ok(self.param_lists.fill(id, out.into()))
@@ -756,7 +808,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
         let code = OpArray {
             cv_names: Vec::decode(self.r)?,
             num_statics: self.r.u32()?,
-            static_vars: Vec::decode(self.r)?,
+            static_vars: Few::decode(self.r)?,
             filename: self.r.zstr()?,
             strict_types: self.r.bool()?,
             decls: self.table()?,
@@ -767,175 +819,53 @@ impl<'r, 'a> Decoder<'r, 'a> {
             1 => Some(self.zend_op_array()?),
             _ => return Err(DecodeError("invalid option tag")),
         };
-        let code = self.code.fill(id, Code::new(code));
-        match zend {
-            // Its function's static variables: attached with the function.
-            Some((oa, true)) => {
-                self.zend_pending.insert(Rc::as_ptr(&code) as usize, oa);
-            }
-            Some((oa, false)) => {
-                let _ = code.zend.set(oa);
-            }
-            None => {}
+        // Its function's static variables: attached with the function.
+        let (own, pending) = match zend {
+            Some((oa, true)) => (None, Some(oa)),
+            Some((oa, false)) => (Some(oa), None),
+            None => (None, None),
+        };
+        let code = Code::with_ops(code, own.map(Body::into_slot).unwrap_or_default());
+        let code = self.code.fill(id, code);
+        if let Some(oa) = pending {
+            self.zend_pending.insert(Rc::as_ptr(&code) as usize, oa);
         }
         Ok(code)
     }
 
-    /// Reads what [`Encoder::zend_op_array`] wrote: the ops laid out as
-    /// `pass_two` lays them out, each given its handler again
-    /// (`zend_file_cache_unserialize_op_array`), every literal string
-    /// interned as the compiler interns it (`zend_insert_literal`), the
-    /// run-time cache empty. With it, whether its static variables are its
-    /// function's (set when that function has been read).
-    #[allow(clippy::too_many_lines)] // every field, in the order written
-    fn zend_op_array(&mut self) -> DResult<(Box<ZendOpArray>, bool)> {
-        let ty = self.r.u8()?;
-        let n = self.r.count()?;
-        let mut ops: Vec<ZendOp> = prealloc(n);
-        for _ in 0..n {
-            let opcode = self.r.u8()?;
-            let op1_type = self.r.u8()?;
-            let op2_type = self.r.u8()?;
-            let result_type = self.r.u8()?;
-            let op1 = self.r.u32()?;
-            let op2 = self.r.u32()?;
-            let result = self.r.u32()?;
-            let extended_value = self.r.u32()?;
-            let lineno = self.r.u32()?;
-            ops.push(ZendOp {
-                handler: 0,
-                op1,
-                op2,
-                result,
-                extended_value,
-                lineno,
-                opcode,
-                op1_type,
-                op2_type,
-                result_type,
-            });
-        }
-        let n = self.r.count()?;
-        let mut literals: Vec<Value> = prealloc(n);
-        for _ in 0..n {
-            let v = Value::decode(self.r)?;
-            let extra = u16::try_from(self.r.u32()?).map_err(|_| DecodeError("literal extra"))?;
-            let mut v = match v.into_owned() {
-                Owned::Str(s) => Value::Str(s.into_interned()),
-                Owned::Array(mut a) => {
-                    crate::compiler::intern_array_strings(&mut a);
-                    Value::Array(a)
-                }
-                other => Value::from(other),
-            };
-            v.set_extra(extra);
-            literals.push(v);
-        }
-        let mut vars: Vec<php_runtime::ZStr> = Vec::decode(self.r)?;
-        for v in &mut vars {
-            *v = std::mem::take(v).into_interned();
-        }
-        let last_var = self.r.u32()?;
-        let t = self.r.u32()?;
-        let filename = self.r.zstr()?;
-        let function_name = self.r.zstr()?;
-        let num_args = self.r.u32()?;
-        let required_num_args = self.r.u32()?;
-        let cache_len = self.r.count()?;
-        let kept_from =
-            u16::try_from(self.r.u32()?).map_err(|_| DecodeError("kept cache slots"))?;
-        let n = self.r.count()?;
-        let mut try_catch = prealloc(n);
-        for _ in 0..n {
-            try_catch.push(TryCatch {
-                try_op: self.r.u32()?,
-                catch_op: self.r.u32()?,
-                finally_op: self.r.u32()?,
-                finally_end: self.r.u32()?,
-            });
-        }
-        let n = self.r.count()?;
-        let mut live_range = prealloc(n);
-        for _ in 0..n {
-            live_range.push(LiveRange {
-                var: self.r.u32()?,
-                start: self.r.u32()?,
-                end: self.r.u32()?,
-            });
-        }
+    /// Reads what [`Encoder::zend_op_array`] wrote, or with an image that
+    /// can be read later, only what the op array shares with its unit. With
+    /// it, whether its static variables are its function's (set when that
+    /// function has been read).
+    fn zend_op_array(&mut self) -> DResult<(Body, bool)> {
         let decls = match self.r.u8()? {
             0 => None,
             1 => Some(self.table()?),
             _ => return Err(DecodeError("invalid option tag")),
         };
-        let scope_lc = Option::decode(self.r)?;
         let arg_info = self.params()?;
-        let has_type_hints = self.r.bool()?;
-        let return_type: Option<crate::types::TypeDecl> = Option::decode(self.r)?;
-        let return_type = return_type.map(std::rc::Rc::new);
-        let return_mask = self.r.u32()?;
-        let static_variables = Vec::decode(self.r)?;
-        let ref_args = self.r.u64()?;
-        let fn_flags = self.r.u32()?;
+        let shared = Shared { decls, arg_info };
         let statics = self.r.bool()?;
-        let strict_types = self.r.bool()?;
-        let returns_ref = self.r.bool()?;
-        if ty != crate::zend_execute::ZEND_USER_FUNCTION
-            || vars.len() != last_var as usize
-            || !zend_ops_in_range(&ops, &literals, last_var, t, &try_catch, &live_range)
-        {
-            return Err(DecodeError(
-                "C op operand, jump or range out of its op array",
-            ));
-        }
-        let block = {
-            let _persist = crate::zend_opcode::PersistImmutableLiterals::new(true);
-            OpBlock::from_parts(&ops, literals)
+        let len = self.r.sized()?;
+        let at = self.r.position();
+        let small = |n: usize| u32::try_from(n).map_err(|_| DecodeError("length overflow"));
+        let body = if let Some(image) = &self.image {
+            self.r.skip(len)?;
+            Body::Stored(Stored {
+                image: image.clone(),
+                at: small(at)?,
+                len: small(len)?,
+                shared,
+                statics_of: std::ptr::null(),
+            })
+        } else {
+            let oa = decode_op_array(self.r, shared)?;
+            if self.r.position() != at + len {
+                return Err(DecodeError("length of a C op array"));
+            }
+            Body::Made(oa)
         };
-        // SAFETY: the block's ops, written only through this view, before
-        // anything runs them.
-        let ops = unsafe {
-            std::slice::from_raw_parts_mut(block.ops().as_ptr().cast_mut(), block.ops().len())
-        };
-        if !crate::zend_execute::set_handlers(ops) {
-            return Err(DecodeError("C op without a handler"));
-        }
-        let oa = ZendOpArray {
-            ty,
-            block,
-            vars,
-            last_var,
-            t,
-            filename,
-            function_name,
-            num_args,
-            required_num_args,
-            cache: crate::run_time_cache::RunTimeCache::new(cache_len),
-            cache_epoch: Cell::new(0),
-            kept_from: Cell::new(kept_from),
-            try_catch,
-            live_range,
-            decls,
-            scope_lc,
-            arg_info,
-            has_type_hints,
-            templated: Cell::new(false),
-            strikes: Cell::new(0),
-            return_type,
-            scope_ptr: Cell::new(0),
-            closure_data: std::ptr::null(),
-            closure_obj: 0,
-            lambdas: Cell::new(std::ptr::null()),
-            return_mask,
-            static_variables,
-            ref_args,
-            statics_of: std::ptr::null(),
-            fn_flags,
-            strict_types,
-            returns_ref,
-            code_scope: Cell::new(crate::zend_execute::CODE_SCOPE_OPEN),
-        };
-        Ok((Box::new(oa), statics))
+        Ok((body, statics))
     }
 
     fn function(&mut self) -> DResult<Rc<UserFunction>> {
@@ -953,18 +883,18 @@ impl<'r, 'a> Decoder<'r, 'a> {
             line_start: self.r.u32()?,
             line_end: self.r.u32()?,
             doc_comment: Option::decode(self.r)?,
-            statics: RefCell::new(Vec::new()),
-            uses: Vec::decode(self.r)?,
+            statics: crate::func::Statics::default(),
+            uses: Vec::<ClosureUse>::decode(self.r)?.into(),
             class_name: Option::decode(self.r)?,
-            attributes: self.attributes()?,
+            attributes: self.attributes()?.into(),
             hook_prop: Option::decode(self.r)?,
             call_shape: crate::func::CallShape::default(),
         });
         // Its code's op array on C's ops, its static variables this
         // function's.
         if let Some(mut oa) = self.zend_pending.remove(&(Rc::as_ptr(&f.code) as usize)) {
-            oa.statics_of = Rc::as_ptr(&f);
-            let _ = f.code.zend.set(oa);
+            oa.belongs_to(Rc::as_ptr(&f));
+            f.code.zend.fill(oa.into_slot());
         }
         Ok(self.functions.fill(id, f))
     }
@@ -1043,7 +973,8 @@ impl<'r, 'a> Decoder<'r, 'a> {
         for _ in 0..n {
             let name = self.r.zstr()?;
             methods.push(MethodDecl {
-                lc_name: name.to_ascii_lowercase(),
+                // (Interned as `zend_begin_method_decl()` has it.)
+                lc_name: ZStr::intern_permanent(name.to_ascii_lowercase()),
                 name,
                 func: self.function()?,
                 flags: self.r.u32()?,
@@ -1148,12 +1079,176 @@ impl<'r, 'a> Decoder<'r, 'a> {
     }
 }
 
+/// Reads the part of an op array [`Encoder::zend_op_array`] wrote for
+/// itself, `shared` being the rest: the ops laid out as
+/// `pass_two` lays them out, each given its handler again
+/// (`zend_file_cache_unserialize_op_array`), every literal string
+/// interned as the compiler interns it (`zend_insert_literal`), the
+/// run-time cache empty.
+#[allow(clippy::too_many_lines)] // every field, in the order written
+pub(super) fn decode_op_array(r: &mut Reader<'_>, shared: Shared) -> DResult<Box<ZendOpArray>> {
+    let Shared { decls, arg_info } = shared;
+    let ty = r.u8()?;
+    let n = r.count()?;
+    let mut ops: Vec<ZendOp> = prealloc(n);
+    for _ in 0..n {
+        let opcode = r.u8()?;
+        let op1_type = r.u8()?;
+        let op2_type = r.u8()?;
+        let result_type = r.u8()?;
+        let op1 = r.u32()?;
+        let op2 = r.u32()?;
+        let result = r.u32()?;
+        let extended_value = r.u32()?;
+        let lineno = r.u32()?;
+        ops.push(ZendOp {
+            handler: 0,
+            op1,
+            op2,
+            result,
+            extended_value,
+            lineno,
+            opcode,
+            op1_type,
+            op2_type,
+            result_type,
+        });
+    }
+    let n = r.count()?;
+    let mut literals: Vec<Value> = prealloc(n);
+    for _ in 0..n {
+        let v = Value::decode(r)?;
+        let extra = u16::try_from(r.u32()?).map_err(|_| DecodeError("literal extra"))?;
+        let mut v = match v.into_owned() {
+            Owned::Str(s) => Value::Str(s.into_interned()),
+            Owned::Array(mut a) => {
+                crate::compiler::intern_array_strings(&mut a);
+                Value::Array(a)
+            }
+            other => Value::from(other),
+        };
+        v.set_extra(extra);
+        literals.push(v);
+    }
+    let mut vars: Vec<php_runtime::ZStr> = Vec::decode(r)?;
+    for v in &mut vars {
+        *v = std::mem::take(v).into_interned();
+    }
+    let last_var = r.u32()?;
+    let t = r.u32()?;
+    let filename = r.zstr()?;
+    let function_name = r.zstr()?;
+    let num_args = r.u32()?;
+    let required_num_args = r.u32()?;
+    let cache_len = r.u32()?;
+    if cache_len > MAX_CACHE_SLOTS {
+        return Err(DecodeError("run-time cache size"));
+    }
+    let cache_len = cache_len as usize;
+    let kept_from = u16::try_from(r.u32()?).map_err(|_| DecodeError("kept cache slots"))?;
+    let n = r.count()?;
+    let mut try_catch = prealloc(n);
+    for _ in 0..n {
+        try_catch.push(TryCatch {
+            try_op: r.u32()?,
+            catch_op: r.u32()?,
+            finally_op: r.u32()?,
+            finally_end: r.u32()?,
+        });
+    }
+    let n = r.count()?;
+    let mut live_range = prealloc(n);
+    for _ in 0..n {
+        live_range.push(LiveRange {
+            var: r.u32()?,
+            start: r.u32()?,
+            end: r.u32()?,
+        });
+    }
+    let scope_lc = Option::decode(r)?;
+    let has_type_hints = r.bool()?;
+    let return_type = Option::decode(r)?;
+    let return_mask = r.u32()?;
+    let static_variables = Vec::decode(r)?;
+    let ref_args = r.u64()?;
+    let fn_flags = r.u32()?;
+    let strict_types = r.bool()?;
+    let returns_ref = r.bool()?;
+    if ty != crate::zend_execute::ZEND_USER_FUNCTION
+        || vars.len() != last_var as usize
+        || !zend_ops_in_range(&ops, &literals, last_var, t, &try_catch, &live_range)
+    {
+        return Err(DecodeError(
+            "C op operand, jump or range out of its op array",
+        ));
+    }
+    let block = {
+        let _persist = crate::zend_opcode::PersistImmutableLiterals::new(true);
+        OpBlock::from_parts(&ops, literals)
+    };
+    // SAFETY: the block's ops, written only through this view, before
+    // anything runs them.
+    let ops = unsafe {
+        std::slice::from_raw_parts_mut(block.ops().as_ptr().cast_mut(), block.ops().len())
+    };
+    if !crate::zend_execute::set_handlers(ops) {
+        return Err(DecodeError("C op without a handler"));
+    }
+    let oa = ZendOpArray {
+        ty,
+        block,
+        vars,
+        last_var,
+        t,
+        filename,
+        function_name,
+        num_args,
+        required_num_args,
+        cache: crate::run_time_cache::RunTimeCache::new(cache_len),
+        cache_epoch: Cell::new(0),
+        kept_from: Cell::new(kept_from),
+        try_catch,
+        live_range,
+        decls,
+        scope_lc,
+        arg_info,
+        has_type_hints,
+        templated: Cell::new(false),
+        strikes: Cell::new(0),
+        return_type,
+        scope_ptr: Cell::new(0),
+        closure_data: std::ptr::null(),
+        closure_obj: 0,
+        lambdas: Cell::new(std::ptr::null()),
+        return_mask,
+        static_variables,
+        ref_args,
+        statics_of: std::ptr::null(),
+        fn_flags,
+        strict_types,
+        returns_ref,
+        code_scope: Cell::new(crate::zend_execute::CODE_SCOPE_OPEN),
+    };
+    Ok(Box::new(oa))
+}
+
 /// Reads a unit written by [`encode_unit`].
 ///
 /// # Errors
 /// When the input is truncated or malformed.
 pub fn decode_unit(r: &mut Reader<'_>) -> DResult<CompiledUnit> {
-    Decoder::new(r).unit()
+    Decoder::new(r, None).unit()
+}
+
+/// [`decode_unit`] of `image`, in which the op arrays are left.
+///
+/// # Errors
+/// When the rest is truncated or malformed.
+pub(super) fn decode_unit_in_place(
+    r: &mut Reader<'_>,
+    image: Rc<SharedImage>,
+) -> DResult<CompiledUnit> {
+    Decoder::new(r, Some(image)).unit()
 }
 
 /// Reads a preload image written by [`encode_declarations`].
@@ -1161,7 +1256,7 @@ pub fn decode_unit(r: &mut Reader<'_>) -> DResult<CompiledUnit> {
 /// # Errors
 /// When the input is truncated or malformed.
 pub(crate) fn decode_declarations(r: &mut Reader<'_>) -> DResult<PersistentDeclarations> {
-    Decoder::new(r).declarations()
+    Decoder::new(r, None).declarations()
 }
 
 impl Codec for ClassKind {
@@ -1255,6 +1350,27 @@ impl Codec for TypeMember {
     }
 }
 
+/// `members`, or for those of a type naming one class, as most do that name
+/// any, the one list all such types have.
+fn one_list(members: Few<TypeMember>) -> Few<TypeMember> {
+    thread_local! {
+        static ONE_CLASS: Few<TypeMember> = vec![TypeMember::Class(0)].into();
+    }
+    if members == [TypeMember::Class(0)] {
+        return ONE_CLASS.with(Few::clone);
+    }
+    members
+}
+
+impl Codec for Rc<TypeDecl> {
+    fn encode(&self, w: &mut Writer) -> EResult {
+        (**self).encode(w)
+    }
+    fn decode(r: &mut Reader<'_>) -> DResult<Self> {
+        TypeDecl::decode(r).map(Rc::new)
+    }
+}
+
 impl Codec for TypeDecl {
     fn encode(&self, w: &mut Writer) -> EResult {
         w.u32(self.mask);
@@ -1267,9 +1383,9 @@ impl Codec for TypeDecl {
         Ok(TypeDecl {
             mask: r.u32()?,
             classes: Vec::decode(r)?,
-            intersections: Vec::decode(r)?,
+            intersections: Few::decode(r)?,
             pure_intersection: r.bool()?,
-            members: Vec::decode(r)?,
+            members: one_list(Few::decode(r)?),
             lc_cache: std::cell::OnceCell::new(),
             alias_ok: std::cell::RefCell::default(),
         })

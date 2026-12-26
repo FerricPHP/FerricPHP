@@ -102,6 +102,9 @@ struct ThreadGlobals {
     accelerator_enabled: bool,
     /// `ZCG(counted)`: whether this request holds the SHM byte-1 read lock.
     counted: bool,
+    /// Whether this thread may have strings of the segment that a restart
+    /// gives up ([`forget_segment_strings`]).
+    knows_strings: bool,
     /// `ZCG(request_time)`: `(time_t)sapi_get_request_time()`.
     request_time: i64,
     /// `ZCG(last_restart_time)`: last SHM restart observed by this thread.
@@ -475,7 +478,7 @@ impl Extension for Opcache {
         // Register INI directives and lifecycle hooks
         register_ini(module);
         module.on_request_startup(opcache_request_startup);
-        module.on_request_shutdown(opcache_request_shutdown);
+        module.on_post_deactivate(opcache_post_deactivate);
 
         // Includes of deleted files served from the cache (`validate_timestamps=0`).
         Vm::set_cached_include_hook(opcache_cached_include);
@@ -874,6 +877,7 @@ fn opcache_request_startup(vm: &mut Vm) {
     let dirs = Directives::current(vm);
     if !ACCEL_STARTUP_OK.load(Ordering::Acquire) || !dirs.enable || !dirs.for_sapi {
         ZCG.with(|g| g.borrow_mut().accelerator_enabled = false);
+        forget_segment_strings(vm);
         return;
     }
     if FILE_CACHE_ONLY.load(Ordering::Acquire) {
@@ -934,10 +938,14 @@ fn opcache_request_startup(vm: &mut Vm) {
         }
     }
     let shm_last_restart = shm.last_restart_time();
+    if !accel_enabled || ZCG.with(|g| g.borrow().last_restart_time) != shm_last_restart {
+        forget_segment_strings(vm);
+    }
     let mut clean_realpath = false;
     ZCG.with(|g| {
         let mut g = g.borrow_mut();
         g.accelerator_enabled = accel_enabled;
+        g.knows_strings = accel_enabled;
         if accel_enabled && shm_last_restart != g.last_restart_time {
             g.last_restart_time = shm_last_restart;
             g.clear_quick();
@@ -949,16 +957,16 @@ fn opcache_request_startup(vm: &mut Vm) {
         }
     });
     if clean_realpath {
-        let (v_start, v_end) = shm.interned_volatile_addr_range();
-        php_runtime::string::drop_intern_entries_in_range(v_start, v_end);
         php_streams::vcwd::cache_clean();
     }
 }
 
 /// `accel_post_deactivate` (`ZendAccelerator.c:3206`): releases the
 /// per-request SHM byte-1 read lock and turns `ZCG(accelerator_enabled)`
-/// off until the next RINIT.
-fn opcache_request_shutdown(_vm: &mut Vm) {
+/// off until the next RINIT. After the other modules' shutdown: a session's
+/// save handler is code of the request, whose functions may still have to
+/// be read from the segment.
+fn opcache_post_deactivate(_vm: &mut Vm) {
     let was_counted = ZCG.with(|g| {
         let mut g = g.borrow_mut();
         g.pending_key = None;
@@ -970,9 +978,39 @@ fn opcache_request_shutdown(_vm: &mut Vm) {
     });
     if was_counted {
         if let Some(shm) = SHM.get() {
+            // `accel_interned_strings_save_state()` at the end of
+            // `accel_preload()`: a restart keeps what was preloaded, so also
+            // the strings compiled into it. (Before the lock is given up:
+            // no other process's restart comes between. What preloading
+            // still interns after this is the process's own.)
+            if Vm::is_preloading() && shm.interned_buffer_size() > 0 {
+                shm.save_interned_strings_state();
+            }
             shm.reader_leave();
         }
     }
+}
+
+/// Forgets the segment's strings a restart gives up, in this thread's intern
+/// table and wherever a string is known by its address: that may be another
+/// string's by now. For the first request after a restart, and for one that
+/// is no reader of the segment: a restart does not wait for it (the strings
+/// are looked up under `ZCG(counted)` in `ZendAccelerator.c`).
+fn forget_segment_strings(vm: &mut Vm) {
+    if !ZCG.with(|g| std::mem::take(&mut g.borrow_mut().knows_strings)) {
+        return;
+    }
+    if let Some(shm) = SHM.get() {
+        let (start, end) = shm.interned_volatile_addr_range();
+        php_runtime::string::drop_intern_entries_in_range(start, end);
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            php_vm::installed_strings_within(start..end),
+            [""; 0],
+            "preloaded code has strings a restart overwrites"
+        );
+    }
+    vm.forget_name_addresses();
 }
 
 /// `ZCG(counted)`: whether this request is a reader of the segment. A
@@ -2693,6 +2731,7 @@ fn persistent_compile(
 
     // (Its parse kept for the compile to C's ops below.)
     vm.keep_next_parse_for_cache();
+    let mut in_segment = None;
     let res = vm.with_ignore_other_files(|vm| {
         vm.compile_source_default(src.clone(), filename, false, skip_shebang)
     })?;
@@ -2721,8 +2760,17 @@ fn persistent_compile(
                     s.touch(request_time);
                     if stored {
                         store_shm_payload(vm, shm, s, unit);
+                        // From now on the script in the segment, as in every
+                        // other process (`cache_script_in_shared_memory` moves
+                        // it there and frees the compiler's copy): only the
+                        // functions this one needs are read back.
+                        // (Preloading keeps every function anyway.)
+                        if !Vm::is_preloading() {
+                            in_segment = unit_from_shm_payload(vm, s);
+                        }
                     }
                     ZCG.with(|g| {
+                        let unit = in_segment.as_ref().unwrap_or(unit);
                         g.borrow_mut().keep_unit(s.id, unit);
                     });
                 }
@@ -2736,7 +2784,7 @@ fn persistent_compile(
             }
         }
     }
-    Ok(res)
+    Ok(in_segment.map_or(res, CompileOutcome::Ok))
 }
 
 /// Compiles `src` and stores only in the file cache (when SHM is bypassed or
@@ -2904,7 +2952,33 @@ fn unit_from_shm_payload(vm: &mut Vm, script: &SharedScript) -> Option<Rc<Compil
     if u64::from_le_bytes(*stored) != fingerprint {
         return None;
     }
-    php_vm::bytecode_cache::decode(image).ok().map(Rc::new)
+    // What preloading declares outlives a restart, after which the segment's
+    // place of these scripts may be another one's.
+    if Vm::is_preloading() {
+        return php_vm::bytecode_cache::decode(image).ok().map(Rc::new);
+    }
+    let place = php_vm::bytecode_cache::body::Place {
+        image: std::ptr::NonNull::from(image),
+        generation: SHM.get()?.last_restart_time(),
+        is_current: segment_is_of,
+    };
+    // SAFETY: the payload was stored by `store_shm_payload` (made by
+    // `encode_after`) or from a file cache entry `load_cached_unit` had
+    // decoded. It lies in the segment, which stays mapped (`SHM` is never
+    // dropped), and is written once, before `payload()` finds it: its place
+    // is handed out again only after a restart, which marks itself as
+    // running first and changes `last_restart_time` before it ends.
+    unsafe { php_vm::bytecode_cache::decode_in_place(place) }
+        .ok()
+        .map(Rc::new)
+}
+
+/// Whether the segment was not restarted since `last_restart_time` was
+/// `generation`.
+fn segment_is_of(generation: i64) -> bool {
+    debug_assert!(counted(), "the segment is read without the reader lock");
+    SHM.get()
+        .is_some_and(|shm| !shm.restart_in_progress() && shm.last_restart_time() == generation)
 }
 
 /// An include of a file that cannot be opened: with

@@ -18,7 +18,10 @@
 //!   another class; a class asked about is alive (an object or the caller
 //!   has it), and its tables never change once it is linked;
 //! * the name is one whose word stands for it as long as the thread lives
-//!   ([`ZStr::is_permanent`]); lookups by other names are not kept;
+//!   ([`ZStr::is_permanent`]); lookups by other names are not kept. The
+//!   strings in opcache's segment are such, but for a restart, which gives
+//!   their places to others: then everything here is forgotten
+//!   ([`Vm::forget_name_addresses`](crate::Vm::forget_name_addresses));
 //! * whatever the answer depends on besides the two (who asks, for what) is
 //!   in the entry, for the reader to test.
 
@@ -159,6 +162,33 @@ impl LookupMemo {
         );
         release(gone);
     }
+
+    /// Forgets every answer.
+    fn clear(&self) {
+        if let Some(sets) = self.0.get() {
+            for e in sets.0.iter().flat_map(|s| &s.0) {
+                e.name.set(0);
+                release(e.class.replace(0));
+            }
+        }
+    }
+}
+
+impl crate::Vm {
+    /// Forgets what is known by the address of a name, before a permanent
+    /// string's address may be another string's: opcache's segment is
+    /// restarted, or used no more.
+    pub fn forget_name_addresses(&mut self) {
+        self.method_memo.clear();
+        self.prop_memo.clear();
+        self.function_memo.clear();
+        self.classes.forget_asked();
+        LOWER.with(|table| {
+            for (known, _) in table.get().into_iter().flat_map(|t| t.iter()) {
+                known.set(0);
+            }
+        });
+    }
 }
 
 /// Gives up an entry's hold on its class. (Of a class that is gone this
@@ -194,11 +224,7 @@ unsafe fn zeroed_table<T>() -> Box<T> {
 
 impl Drop for LookupMemo {
     fn drop(&mut self) {
-        if let Some(sets) = self.0.get() {
-            for e in sets.0.iter().flat_map(|s| &s.0) {
-                release(e.class.replace(0));
-            }
-        }
+        self.clear();
     }
 }
 
@@ -294,6 +320,13 @@ impl FunctionMemo {
         e.tag.set(crate::name_map::tag_of(name.hash_value()));
         e.fallback.set(fallback);
     }
+
+    /// Forgets every name.
+    fn clear(&self) {
+        for e in self.0.get().into_iter().flat_map(|t| t.iter()) {
+            e.name.set(0);
+        }
+    }
 }
 
 /// The number of names [`lower_tag`] remembers, a power of two.
@@ -307,7 +340,7 @@ type LowerTag = (Cell<usize>, Cell<u32>);
 thread_local! {
     /// The names [`lower_tag`] was asked for. Neither the word nor the
     /// letters of a permanent string ever change: an entry is good for the
-    /// thread's life.
+    /// thread's life, or until [`crate::Vm::forget_name_addresses`].
     static LOWER: OnceCell<Box<[LowerTag; LOWER_TAGS]>> = const { OnceCell::new() };
 }
 

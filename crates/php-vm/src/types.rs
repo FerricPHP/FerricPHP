@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Type declarations (`zend_type`).
 
+use crate::few::Few;
 use php_runtime::Kind;
 use php_runtime::ZStr;
 use std::cell::OnceCell;
@@ -105,11 +106,11 @@ pub struct TypeDecl {
     /// lower-case).
     pub classes: Vec<ZStr>,
     /// Intersection groups (`A&B`, or DNF members `(A&B)|C`).
-    pub intersections: Vec<Vec<ZStr>>,
+    pub intersections: Few<Vec<ZStr>>,
     /// Whether the type is a pure intersection type (`A&B`).
     pub pure_intersection: bool,
     /// Class-like members in source order; empty for legacy builtin declarations.
-    pub members: Vec<TypeMember>,
+    pub members: Few<TypeMember>,
     /// [`Self::class_refs`], computed by the first runtime check of the
     /// finished declaration; cloned along, ignored by equality. Boxed: it
     /// is built for few declarations, and inline it made a `TypeDecl`

@@ -1,0 +1,32 @@
+none: lib|.
+none: lib|.
+reflect: lib|/** one */21{"n":5}3-3;genParameter #1 [ <optional> ?T $t = NULL ];/** in trait */Child{"calls":0}you;6$hooked::get.
+reflect,one: lib|/** one */21{"n":5}3-3;genParameter #1 [ <optional> ?T $t = NULL ];/** in trait */Child{"calls":0}you;6$hooked::getone:1:0:6one:2:2:7.
+one,reflect: lib|one:1:0:6one:2:2:7/** one */21{"n":7}3-3;genParameter #1 [ <optional> ?T $t = NULL ];/** in trait */Child{"calls":0}you;6$hooked::get.
+two: lib|p,two2.
+gen: lib|0g01g1end[s]g1.
+outer: lib|1512inner:1.
+child: lib|over Child/Child/T:c:1:1;over Child/Child/T:w:2:2;h1h44.
+base: lib|child2{"0":1,"a":"Base"}other7{"0":1,"a":"Base"}Other/Base/T:o:1:1.
+child,base,child: lib|over Child/Child/T:c:1:1;over Child/Child/T:w:2:2;h1h44child2{"0":1,"a":"Base"}other7{"0":1,"a":"Base"}Other/Base/T:o:1:1over Child/Child/T:c:3:3;over Child/Child/T:w:4:4;h1h44.
+callable: lib|baone:9:0:6other3{"0":1,"a":"Base"}one:1:0:7.
+throw: lib|17lib.php1.
+outer,gen,two: lib|1512inner:10g01g1end[s]g1p,two2.
+reset,one,child: lib|bool(true)
+one:1:0:6one:2:2:7over Child/Child/T:c:1:1;over Child/Child/T:w:2:2;h1h44.
+none: lib|.
+base,outer: lib|child2{"0":1,"a":"Base"}other7{"0":1,"a":"Base"}Other/Base/T:o:1:11512inner:1.
+none: lib|.
+reset: lib|bool(true)
+.
+one,gen: lib|one:1:0:6one:2:2:70g01g1end[s]g1.
+callable: lib|baone:9:0:6other3{"0":1,"a":"Base"}one:1:0:7.
+invalidate,one,child: lib|bool(true)
+one:1:0:6one:2:2:7over Child/Child/T:c:1:1;over Child/Child/T:w:2:2;h1h44.
+base: lib|child2{"0":1,"a":"Base"}other7{"0":1,"a":"Base"}Other/Base/T:o:1:1.
+invalidate: lib|bool(true)
+.
+reflect,throw: lib|/** one */21{"n":5}3-3;genParameter #1 [ <optional> ?T $t = NULL ];/** in trait */Child{"calls":0}you;6$hooked::get17lib.php1.
+change,one,child: lib|one:1:0:6one:2:2:7over Child/Child/T:c:1:1;over Child/Child/T:w:2:2;h1h44.
+one: lib|ONE:1:0:6ONE:2:2:7.
+one,base: lib|ONE:1:0:6ONE:2:2:7child2{"0":1,"a":"Base"}other7{"0":1,"a":"Base"}Other/Base/T:o:1:1.

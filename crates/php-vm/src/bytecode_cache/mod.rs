@@ -14,6 +14,7 @@
 //!
 //! ref: `ext/opcache/zend_file_cache.c`
 
+pub mod body;
 pub mod codec;
 mod graph;
 
@@ -65,7 +66,15 @@ pub fn encode(unit: &CompiledUnit) -> EResult<Vec<u8>> {
 pub fn encode_after(prefix: &[u8], unit: &CompiledUnit) -> EResult<Vec<u8>> {
     let mut w = Writer::new();
     graph::encode_unit(unit, &mut w)?;
-    Ok(w.finish(prefix))
+    let image = w.finish(prefix);
+    // The functions are read from it one by one, when it is too late for an
+    // error ([`body`]).
+    #[cfg(debug_assertions)]
+    php_memlimit::persistent(|| {
+        let back = decode(&image[prefix.len()..]);
+        assert!(back.is_ok(), "{}: {back:?}", unit.main.code.filename);
+    });
+    Ok(image)
 }
 
 /// Reads a unit written by [`encode`]. The result shares nothing with
@@ -81,6 +90,30 @@ pub fn decode(image: &[u8]) -> DResult<CompiledUnit> {
     Ok(unit)
 }
 
+/// [`decode`], but leaves the op array of each function where it is until it
+/// is first needed ([`body`]).
+///
+/// # Errors
+/// When what is read now is truncated or malformed, or the place was given up.
+///
+/// # Safety
+/// `place.image` was written by [`encode`] (of this build) or read back by
+/// [`decode`] before; it can be read and is not written while
+/// `place.is_current` answers `true` for `place.generation`, and stays mapped
+/// for the life of the process.
+pub unsafe fn decode_in_place(place: body::Place) -> DResult<CompiledUnit> {
+    php_memlimit::persistent(|| {
+        // SAFETY: the caller's.
+        let image = unsafe { body::SharedImage::new(place) };
+        image.read(|table, body, counted| {
+            let mut r = Reader::asking(table, body, counted, true);
+            let unit = graph::decode_unit_in_place(&mut r, image.clone())?;
+            r.expect_end()?;
+            Ok(unit)
+        })
+    })
+}
+
 /// Serializes a preload image: the functions and classes an
 /// `opcache.preload` script declared, and the units it compiled
 /// (`zend_persist_script` of the `$PRELOAD$` script).
@@ -92,6 +125,19 @@ pub fn encode_declarations(declarations: &PersistentDeclarations) -> EResult<Vec
     let mut w = Writer::new();
     graph::encode_declarations(declarations, &mut w)?;
     Ok(w.finish(&[]))
+}
+
+/// The strings `declarations` hold at an address in `range`, by what
+/// [`encode_declarations`] comes across until it is done or refuses one.
+#[cfg(debug_assertions)]
+pub(crate) fn strings_within(
+    declarations: &PersistentDeclarations,
+    range: std::ops::Range<usize>,
+) -> Vec<String> {
+    let mut w = Writer::new();
+    w.watch(range);
+    let _ = graph::encode_declarations(declarations, &mut w);
+    w.watched()
 }
 
 /// Reads a preload image written by [`encode_declarations`]. The result
@@ -277,6 +323,113 @@ mod tests {
         }
         // Runtime state starts empty.
         assert!(back.main.statics.borrow().is_empty());
+    }
+
+    /// `image` as a segment of its own holds it, at the generation 7.
+    fn placed(image: Vec<u8>, is_current: fn(i64) -> bool) -> body::Place {
+        body::Place {
+            image: std::ptr::NonNull::from(Vec::leak(image)),
+            generation: 7,
+            is_current,
+        }
+    }
+
+    /// Every op array of the unit left in the image, until it is asked for;
+    /// then the unit is the one read in one go.
+    #[test]
+    fn units_read_in_place_are_the_same_unit() {
+        for level in [0, DEFAULT_OPTIMIZATION_LEVEL] {
+            let unit = compile_src(PROGRAM, level);
+            let image = encode(&unit).expect("encode");
+            // (Where no string can stay: a string that does is an interned
+            // one when it is encoded again.)
+            let mut place = placed([&[0; 4], &image[..]].concat(), |g| g == 7);
+            // SAFETY: within the leaked bytes.
+            place.image = std::ptr::NonNull::from(unsafe { &place.image.as_ref()[4..] });
+            // SAFETY: the image was leaked, and nothing writes it.
+            let back = unsafe { decode_in_place(place) }.expect("decode");
+            for f in back.decls.functions.borrow().iter() {
+                assert!(
+                    format!("{:?}", f.code.zend).starts_with('('),
+                    "not read yet"
+                );
+            }
+            let again = encode(&back).expect("re-encode");
+            assert_eq!(image, again, "level {level}: re-encoding differs");
+            for f in back.decls.functions.borrow().iter() {
+                let oa = f.zend_op_array().expect("on C's ops");
+                assert!(Rc::ptr_eq(&oa.arg_info, &f.params), "one parameter list");
+                assert!(oa.statics_of.is_null() || oa.statics_of == Rc::as_ptr(f));
+            }
+        }
+    }
+
+    /// Doc comments are not copied out of an image that stays, and are what
+    /// they were in one that is copied.
+    #[test]
+    fn long_strings_stay_in_the_image() {
+        let src = "<?php /** a comment longer than a word \u{e4} */ function f() {}\n\
+                   class C { /** another one, of the method */ function M() {} }";
+        let unit = compile_src(src, 0);
+        let image = encode(&unit).expect("encode");
+        let docs = |u: &CompiledUnit| {
+            let f = u.decls.functions.borrow()[0].doc_comment.clone();
+            let m = u.decls.classes.borrow()[0].methods[0]
+                .func
+                .doc_comment
+                .clone();
+            [f.expect("comment"), m.expect("comment")]
+        };
+        let copied = docs(&decode(&image).expect("decode"));
+        let place = placed(image, |_| true);
+        // SAFETY: the image was leaked, and nothing writes it.
+        let kept = docs(&unsafe { decode_in_place(place) }.expect("decode"));
+        for ((a, b), was) in copied.iter().zip(&kept).zip(&docs(&unit)) {
+            assert_eq!(
+                (a.as_bytes(), b.as_bytes()),
+                (was.as_bytes(), was.as_bytes())
+            );
+            assert_eq!(b.hash_value(), a.hash_value());
+            assert_eq!(b.is_valid_utf8(), was.is_valid_utf8());
+            assert!(a.is_counted() && !b.is_counted() && !b.is_permanent());
+        }
+    }
+
+    /// A run-time cache longer than what is left of the function's bytes.
+    #[test]
+    fn a_function_with_many_calls_is_read_in_place() {
+        use std::fmt::Write as _;
+        let mut src = String::from("<?php function f($o) {");
+        for i in 0..500 {
+            let _ = write!(src, "$o->m{i}(C{i}::X, g{i}());");
+        }
+        let unit = compile_src(&(src + "}"), DEFAULT_OPTIMIZATION_LEVEL);
+        let image = encode(&unit).expect("encode");
+        // SAFETY: the image was leaked, and nothing writes it.
+        let back = unsafe { decode_in_place(placed(image.clone(), |g| g == 7)) };
+        assert_eq!(encode(&back.expect("decode")).expect("again"), image);
+    }
+
+    /// Bytes of another generation than the unit's are not used.
+    #[test]
+    fn an_image_given_up_is_not_read() {
+        thread_local! {
+            static NOW: std::cell::Cell<i64> = const { std::cell::Cell::new(7) };
+        }
+        let unit = compile_src(PROGRAM, 0);
+        let place = placed(encode(&unit).expect("encode"), |g| NOW.get() == g);
+        // SAFETY: the image was leaked, and nothing writes it.
+        let image = unsafe { body::SharedImage::new(place) };
+        assert_eq!(image.read(|_, _, _| Ok(1)).ok(), Some(1));
+        // Given up while it is read, and before.
+        let r = image.read(|_, _, _| {
+            NOW.set(8);
+            Ok(1)
+        });
+        assert!(r.is_err());
+        assert!(image.read(|_, _, _| Ok(1)).is_err());
+        // SAFETY: as above.
+        assert!(unsafe { decode_in_place(place) }.is_err());
     }
 
     #[test]

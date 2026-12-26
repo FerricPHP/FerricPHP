@@ -127,6 +127,20 @@ impl Fpm {
         answer(&mut s, 1).1
     }
 
+    /// Another worker in the first one's place: of the scripts it has only
+    /// what the shared segment holds.
+    fn next_worker(&self) {
+        let old = self.worker();
+        let _ = Command::new("kill")
+            .args(["-QUIT", &old.to_string()])
+            .status();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while [old, 0].contains(&self.worker()) {
+            assert!(Instant::now() < deadline, "no other worker");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// The worker's process.
     fn worker(&self) -> u32 {
         let pid = self.child.id();
@@ -690,5 +704,301 @@ fn a_waiting_worker_is_told_to_quit() {
             "the master stays"
         );
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+const LATE_INI: [&str; 3] = [
+    "opcache.revalidate_freq=0",
+    "opcache.file_update_protection=0",
+    "opcache.validate_timestamps=1",
+];
+
+/// The scripts of [`functions_first_needed_late`].
+const LATE_LIB: &str = r#"<?php
+/** one */
+function one(int $a, string ...$rest) { static $n = 5; $n++; return "one:$a:" . count($rest) . ":$n"; }
+function two(array &$x, ?T $t = null): ?string { $x[] = __FUNCTION__; return implode(",", $x); }
+function gen($n) { for ($i = 0; $i < $n; $i++) { $got = yield $i => "g$i"; if ($got) echo "[$got]"; } return "end"; }
+function outer() { function inner($v) { return "inner:$v"; } $k = 3; return [fn($x) => $x * $k, function () { static $c = 0; return ++$c; }]; }
+trait T {
+    protected static int $made = 0;
+    /** in trait */
+    public function hello(string $who = PHP_VERSION_ID > 1 ? "you" : "me") { static $calls = 0; $calls++; self::$made++; return static::class . "/" . self::class . "/" . __TRAIT__ . ":$who:$calls:" . self::$made; }
+    abstract function need(): string;
+}
+abstract class Base { use T; const K = [1, 'a' => self::class]; public function __construct(protected int $v = 7) {}
+    public function shared() { return $this->need() . $this->v . json_encode(static::K); } public static function make(...$a) { return new static(...$a); } }
+class Child extends Base { use T { hello as protected hi; } public string $hooked { get => "h" . $this->v; set { $this->v = (int)$value; } }
+    function need(): string { return "child"; } function hello(string $who = "c") { return "over " . $this->hi($who); } }
+final class Other extends Base { function need(): string { return "other"; } function fails() { throw new LogicException("x"); } }
+return "lib";
+"#;
+
+const LATE_MAIN: &str = r#"<?php
+echo include_once __DIR__ . "/lib.php", "|";
+foreach (explode(",", $_GET['q'] ?? $_SERVER['QUERY_STRING']) as $what) switch ($what) {
+case 'none': break;
+case 'reflect':
+    $f = new ReflectionFunction('one');
+    echo $f->getDocComment(), $f->getNumberOfParameters(), $f->getNumberOfRequiredParameters(), json_encode($f->getStaticVariables()), $f->getStartLine(), "-", $f->getEndLine(), ";";
+    echo (new ReflectionFunction('gen'))->isGenerator() ? "gen" : "", new ReflectionParameter('two', 1), ";";
+    $m = new ReflectionMethod('Child', 'hi'); echo $m->getDocComment(), $m->class, json_encode($m->getStaticVariables()), $m->getParameters()[0]->getDefaultValue(), ";";
+    echo count((new ReflectionClass('Other'))->getMethods()), (new ReflectionProperty('Child', 'hooked'))->getHook(PropertyHookType::Get)->name; break;
+case 'one': echo one(1), one(2, "a", "b"); break;
+case 'two': $x = ["p"]; echo two($x), count($x); break;
+case 'gen': $g = gen(2); foreach ($g as $k => $v) echo $k, $v; echo $g->getReturn(); $g = gen(3); $g->current(); echo $g->send("s"); break;
+case 'outer': [$a, $b] = outer(); echo $a(5), $b(), $b(), inner(1); break;
+case 'child': $c = new Child(1); echo $c->hello(), ";", $c->hello("w"), ";", $c->hooked; $c->hooked = "44"; echo $c->hooked; break;
+case 'base': echo Child::make(2)->shared(), Other::make()->shared(), (new Other)->hello("o"); break;
+case 'callable': $f = strrev(...); $g = one(...); echo $f("ab"), $g(9), Closure::fromCallable([new Other(3), 'shared'])(), implode(",", array_map('one', [1])); break;
+case 'throw': try { (new Other)->fails(); } catch (LogicException $e) { echo $e->getLine(), basename($e->getFile()), $e->getTraceAsString() === "" ? "" : count($e->getTrace()); } break;
+case 'reset': var_dump(opcache_reset()); break;
+case 'invalidate': var_dump(opcache_invalidate(__DIR__ . "/lib.php", true)); break;
+case 'change': file_put_contents(__DIR__ . "/lib.php", str_replace("one:", "ONE:", file_get_contents(__DIR__ . "/lib.php"))); touch(__DIR__ . "/lib.php", 1700001000); clearstatcache(); break;
+case 'fork': $p = pcntl_fork(); if (!$p) { usleep(300000); echo one(3); file_put_contents(__DIR__ . "/forked", one(4) . (new Child(8))->hello()); posix_kill(getmypid(), 9); } break;
+case 'forked': for ($i = 0; $i < 100 && !is_file(__DIR__ . "/forked"); $i++) usleep(50000); echo file_get_contents(__DIR__ . "/forked"); break;
+}
+echo ".";
+"#;
+
+/// A worker that finds a script in the segment another one filled reads each
+/// function when it is first needed: here after a reflection, an override, a
+/// reset, an invalidation or a changed file came between, in one request or
+/// over several.
+#[test]
+fn functions_first_needed_late() {
+    let fpm = Fpm::start("late", &LATE_INI);
+    let lib = fpm.write("lib.php", LATE_LIB);
+    let main = fpm.write("main.php", LATE_MAIN);
+    let ask = |q: &str| fpm.get(&main, &[("QUERY_STRING", q)]);
+    let next_worker = || fpm.next_worker();
+    let mut got = String::new();
+    let mut run = |what: &[&str]| {
+        for q in what {
+            got += &format!("{q}: {}\n", ask(q));
+        }
+    };
+    run(&["none"]);
+    next_worker();
+    run(&[
+        "none",
+        "reflect",
+        "reflect,one",
+        "one,reflect",
+        "two",
+        "gen",
+        "outer",
+        "child",
+        "base",
+    ]);
+    next_worker();
+    run(&["child,base,child", "callable", "throw", "outer,gen,two"]);
+    next_worker();
+    // The restart comes with the next request; what this one needs after
+    // asking for it is still what it included.
+    run(&["reset,one,child", "none", "base,outer"]);
+    next_worker();
+    run(&["none", "reset", "one,gen", "callable"]);
+    next_worker();
+    run(&[
+        "invalidate,one,child",
+        "base",
+        "invalidate",
+        "reflect,throw",
+    ]);
+    next_worker();
+    run(&["change,one,child", "one"]);
+    next_worker();
+    run(&["one,base"]);
+    drop(lib);
+    let want = include_str!("fpm_late_functions.out");
+    if std::env::var_os("PHP_FPM_WRITE").is_some() {
+        std::fs::write("tests/fpm_late_functions.out", &got).unwrap();
+        return;
+    }
+    assert_eq!(got, want);
+}
+
+/// A child of `pcntl_fork()` that outlives its parent's request, and the
+/// restart of the cache after it, calls functions nothing had called before.
+/// (Not against the oracle: Ubuntu's php-fpm has no pcntl.)
+#[test]
+fn a_forked_child_needs_functions_after_a_restart() {
+    if oracle().is_some() {
+        return;
+    }
+    let fpm = Fpm::start("latefork", &LATE_INI);
+    fpm.write("lib.php", LATE_LIB);
+    let main = fpm.write("main.php", LATE_MAIN);
+    let ask = |q: &str| fpm.get(&main, &[("QUERY_STRING", q)]);
+    assert_eq!(ask("none"), "lib|.");
+    fpm.next_worker();
+    assert_eq!(ask("fork"), "lib|.");
+    assert_eq!(ask("reset"), "lib|bool(true)\n.");
+    // The restart, and other scripts in the place of these.
+    fpm.write("lib.php", &LATE_LIB.replace("one", "eno"));
+    assert_eq!(ask("none"), "lib|.");
+    assert_eq!(ask("forked"), "lib|one:4:0:7over Child/Child/T:c:1:1.");
+}
+
+/// A session's save handler, run by the module's request shutdown, is code of
+/// the request like any other: the cache is still on, and a function of it
+/// that nothing had called is there.
+#[test]
+fn a_save_handler_runs_before_the_cache_is_left() {
+    let fpm = Fpm::start("latesave", &LATE_INI);
+    fpm.write(
+        "handler.php",
+        r#"<?php class H implements SessionHandlerInterface, SessionIdInterface, SessionUpdateTimestampHandlerInterface {
+        function open($p, $n): bool { return true; } function close(): bool { return note("close"); }
+        function read($id): string { return ""; } function gc($t): int { return 0; }
+        function write($id, $d): bool { return note("write:$d:" . json_encode(opcache_get_status(false)["opcache_enabled"] ?? null)); }
+        function destroy($id): bool { return true; } function create_sid(): string { return "abc"; }
+        function validateId($id): bool { return true; } function updateTimestamp($id, $d): bool { return true; } }
+        function note($s) { return (bool)file_put_contents(__DIR__ . "/notes", "$s;", FILE_APPEND); }"#,
+    );
+    let main = fpm.write(
+        "main.php",
+        r#"<?php if ($_SERVER["QUERY_STRING"] === "notes") { echo file_get_contents(__DIR__ . "/notes"); return; }
+        require __DIR__ . "/handler.php"; ini_set("session.use_cookies", 0); session_id("abc");
+        session_set_save_handler(new H, false); session_start(); $_SESSION["a"] = 1; echo "ok";"#,
+    );
+    let ask = |q: &str| fpm.get(&main, &[("QUERY_STRING", q)]);
+    assert_eq!(ask("save"), "ok");
+    fpm.next_worker();
+    assert_eq!(ask("save"), "ok");
+    let once = "write:a|i:1;:true;close;";
+    assert_eq!(ask("notes"), format!("{once}{once}"));
+}
+
+/// The answers of `scripts` (folder, file and query) from the worker that
+/// compiled them and from one that found them in the segment.
+fn from_two_workers(tag: &str, fixture: &str, queries: &[&str]) -> [Vec<String>; 2] {
+    let ini = ["html_errors=0", "display_errors=1", "error_reporting=-1"];
+    let fpm = Fpm::start(tag, &[&LATE_INI[..], &ini].concat());
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(fixture);
+    for entry in std::fs::read_dir(&src).unwrap().flatten() {
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        fpm.write(entry.file_name().to_str().unwrap(), &text);
+    }
+    let main = fpm.dir.join("main.php");
+    [(); 2].map(|()| {
+        let ask = |q: &&str| fpm.get(&main, &[("QUERY_STRING", q)]);
+        let answers = queries.iter().map(ask).collect();
+        fpm.next_worker();
+        answers
+    })
+}
+
+/// A file with a jump table in its main code (`match`), whose array's layout
+/// is not what its keys would make: read from the segment by the worker that
+/// stored it and by the next.
+#[test]
+fn a_jump_table_read_by_another_worker() {
+    let [first, second] = from_two_workers("sites", "kept_sites", &["v=1&n=1", "v=2&n=2"]);
+    assert!(first.iter().all(|a| a.contains("\nmany: ")), "{first:?}");
+    assert_eq!(first, second);
+}
+
+/// Constant arrays of all layouts and jump tables, in functions first called
+/// by another worker than the one that compiled them.
+#[test]
+fn constant_arrays_read_by_another_worker() {
+    let [first, second] = from_two_workers("arrays", "late_arrays", &["none", "all"]);
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/late_arrays/expected.out");
+    if std::env::var_os("PHP_FPM_WRITE").is_some() {
+        std::fs::write(out, &first[1]).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(out).unwrap();
+    assert_eq!((first[0].as_str(), first[1].as_str()), ("none", &*want));
+    assert_eq!(first, second);
+}
+
+/// A preloaded script of everything a script can declare, all of it first used
+/// after the restart of the cache, when other strings are where the segment
+/// had those of the scripts before; by the worker that restarted it and by the
+/// next. The expected text is C's answer.
+#[test]
+fn preloaded_code_first_used_after_a_restart() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preload_restart");
+    let preload = format!("opcache.preload={}", src.join("preload.php").display());
+    let ini = ["html_errors=0", "display_errors=1", "error_reporting=-1"];
+    let fpm = Fpm::start("latepre", &[&LATE_INI[..], &ini, &[&preload]].concat());
+    let copy = |name: &str| fpm.write(name, &std::fs::read_to_string(src.join(name)).unwrap());
+    copy("lib.php");
+    let main = copy("main.php");
+    let ask = |q: &str| {
+        let answer = fpm.get(&main, &[("QUERY_STRING", q)]);
+        answer.replace(&*src.to_string_lossy(), "")
+    };
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        assert_eq!(
+            [ask("none"), ask("reset"), ask("none")],
+            ["none", "true", "none"]
+        );
+        answers.extend([ask("all"), ask("all"), ask("reset"), ask("all")]);
+        fpm.next_worker();
+        answers.push(ask("all"));
+    }
+    let out = src.join("expected.out");
+    if std::env::var_os("PHP_FPM_WRITE").is_some() {
+        std::fs::write(&out, &answers[0]).unwrap();
+    }
+    let want = std::fs::read_to_string(out).unwrap();
+    for (i, got) in answers.iter().enumerate() {
+        assert_eq!(
+            got,
+            if [2, 7].contains(&i) { "true" } else { &want },
+            "answer {i}"
+        );
+    }
+}
+
+/// After a restart of the cache the strings of a script lie where another
+/// script's were: names of the same lengths, in the same order. What a worker
+/// knew of a name by its address is not said of the other one, nor in a
+/// request that runs without the cache.
+#[test]
+fn names_at_the_address_of_another_after_a_restart() {
+    let fpm = Fpm::start("names", &LATE_INI);
+    let script = |function: &str, method: &str, class: &str| {
+        format!(
+            r#"<?php $list = [3, 1, 2]; $e = new ErrorException("message", 1, 2, "file of it", 77, new Error("previous"));
+            class Known{class} {{ public $some{class} = "{class}"; function call{class}() {{ return "{method}"; }} }}
+            $o = new Known{class}; $o->some{class} .= "!";
+            echo json_encode([{function}($list), $e->{method}(), class_exists("Unknown{class}"), $o->some{class}, $o->call{class}()]);"#
+        )
+    };
+    let scripts = [
+        (
+            script("array_reverse", "getMessage", "Alpha"),
+            r#"[[2,1,3],"message",false,"Alpha!","getMessage"]"#,
+        ),
+        (
+            script("array_product", "getPrevious", "Gamma"),
+            r#"[6,{},false,"Gamma!","getPrevious"]"#,
+        ),
+        (
+            script("array_unshift", "getSeverity", "Delta"),
+            r#"[3,2,false,"Delta!","getSeverity"]"#,
+        ),
+    ];
+    let reset = fpm.write("reset.php", "<?php echo json_encode(opcache_reset());");
+    for (i, (text, want)) in scripts.iter().cycle().take(6).enumerate() {
+        let main = fpm.write("main.php", text);
+        for _ in 0..3 {
+            assert_eq!(fpm.get(&main, &[]), *want, "script {i}");
+        }
+        assert_eq!(fpm.get(&reset, &[]), "true");
+    }
+    // (A worker given this value keeps it.)
+    let off = [("PHP_VALUE", "opcache.enable=0")];
+    for (i, (text, want)) in scripts.iter().enumerate() {
+        let main = fpm.write("main.php", text);
+        assert_eq!(fpm.get(&main, &off), *want, "script {i} without the cache");
     }
 }

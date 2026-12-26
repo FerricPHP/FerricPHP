@@ -1154,6 +1154,13 @@ impl<'a> ModuleBuilder<'a> {
         self
     }
 
+    /// Registers a callback run when every module's request shutdown is done
+    /// (`post_deactivate_func`): no code of the request runs after it.
+    pub fn on_post_deactivate(&mut self, f: fn(&mut Vm)) -> &mut Self {
+        self.vm.post_deactivate_hooks.push(f);
+        self
+    }
+
     /// Registers a callback run before and after each request a
     /// long-running worker script handles. The worker's own request goes on,
     /// so neither `RSHUTDOWN` nor `RINIT` runs between two clients: what one

@@ -247,12 +247,14 @@ fn finish(idx: usize, e: &Entry, res: &lower_zend::Resolver<'_>) -> Done {
         ret: e
             .func
             .return_type
-            .as_ref()
+            .as_deref()
             .filter(|_| e.func.flags & flags::RETURN_REF == 0)
             .map(passes::pure_type),
-        ret_classes: passes::ret_classes(e.func.return_type.as_ref(), e.scope.as_deref(), &|lc| {
-            res.class_decl(lc).is_some()
-        }),
+        ret_classes: passes::ret_classes(
+            e.func.return_type.as_deref(),
+            e.scope.as_deref(),
+            &|lc| res.class_decl(lc).is_some(),
+        ),
         scope: e.scope.clone(),
         overloading: res.level & passes::IGNORE_OVERLOADING == 0,
     };
@@ -874,7 +876,7 @@ fn record_return_info(
     let t = if e.func.is_generator() {
         passes::ty::OBJECT
     } else {
-        passes::return_type(lines, types, e.func.return_type.as_ref())
+        passes::return_type(lines, types, e.func.return_type.as_deref())
     };
     if t != 0 {
         res.inferred_ret.borrow_mut().insert(idx, t);

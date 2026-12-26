@@ -839,7 +839,7 @@ fn class_refs_are_computed_once_per_declaration() {
             ZStr::from("Parent"),
             ZStr::from("\\Foo\\BAR"),
         ],
-        intersections: vec![vec![ZStr::from("Countable"), ZStr::from("iterator")]],
+        intersections: vec![vec![ZStr::from("Countable"), ZStr::from("iterator")]].into(),
         ..Default::default()
     };
     let fresh = ty.clone();

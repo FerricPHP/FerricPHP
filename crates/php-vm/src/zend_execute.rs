@@ -409,10 +409,10 @@ fn may_be_mask(ty: &crate::types::TypeDecl) -> u32 {
 pub fn attach_arg_info(
     oa: &mut OpArray,
     params: &std::rc::Rc<[crate::opcode::ParamInfo]>,
-    return_type: Option<&crate::types::TypeDecl>,
+    return_type: Option<&std::rc::Rc<crate::types::TypeDecl>>,
 ) {
-    oa.return_type = return_type.cloned().map(std::rc::Rc::new);
-    oa.return_mask = return_type.map_or(0, may_be_mask);
+    oa.return_type = return_type.cloned();
+    oa.return_mask = return_type.map_or(0, |t| may_be_mask(t));
     oa.arg_info = params.clone();
     oa.has_type_hints = params.iter().any(|p| p.ty.is_some());
     oa.ref_args = params
@@ -13893,7 +13893,7 @@ unsafe fn static_store<'o>(
             vm.written
                 .note_function(std::rc::Rc::from_raw(oa.statics_of));
         }
-        Some((&uf.statics, 0))
+        Some((&*uf.statics, 0))
     }
 }
 
@@ -18778,7 +18778,7 @@ fn internal_function(vm: &mut Vm, lc: &ZStr) -> *const InternalFunction {
         return std::ptr::from_ref::<InternalFunction>(f);
     }
     let Some(crate::func::Func::Builtin(b)) = vm.functions.get(lc).cloned() else {
-        unreachable!("the compiler checked the internal function exists");
+        unreachable!("no function {lc:?}: the compiler had found it");
     };
     // C's function table is persistent memory: not the request's
     // (`memory_get_usage()`, `memory_limit`).
@@ -24170,7 +24170,7 @@ unsafe fn zend_recv_init_ast_handler(
                 let e = oa
                     .arg_info
                     .get(arg_num as usize - 1)
-                    .and_then(|p| p.default_expr.clone());
+                    .and_then(|p| p.default_expr.as_deref().cloned());
                 let scope = oa
                     .scope_lc
                     .as_ref()
@@ -24896,7 +24896,7 @@ unsafe fn hot_sample(vm: &mut Vm, ex: *mut ExecuteData) {
         // A closure object's copy shares its declaration's ops, and may
         // live for one call only: the declaration counts.
         let decl = match oa.closure_data.as_ref().map(|d| &d.func) {
-            Some(crate::func::Func::User(u)) => u.code.zend.get().map_or(oa, |b| &**b),
+            Some(crate::func::Func::User(u)) => u.code.zend.get().unwrap_or(oa),
             _ => oa,
         };
         if !decl.templated.get() {
@@ -32930,7 +32930,11 @@ fn inline_candidate_for(
     let mut min_sent = u.required;
     for (idx, p) in u.params.iter().enumerate() {
         let idx_u32 = u32::try_from(idx).ok()?;
-        if idx_u32 >= min_sent && !matches!(p.default_expr, Some(crate::class::ConstExpr::Value(_)))
+        if idx_u32 >= min_sent
+            && !matches!(
+                p.default_expr.as_deref(),
+                Some(crate::class::ConstExpr::Value(_))
+            )
         {
             min_sent = idx_u32 + 1;
         }
@@ -32950,7 +32954,7 @@ fn inline_candidate_for(
         unsafe { (*rt_constant(std::ptr::from_ref(first), first.op1)).clone() }
     } else if first.op1_type == IS_UNUSED
         && u.return_type
-            .as_ref()
+            .as_deref()
             .is_none_or(crate::types::TypeDecl::is_void)
     {
         Value::Null
@@ -33787,7 +33791,7 @@ pub(crate) fn attach_unit_op_arrays(
             .iter()
             .find(|u| u.name.as_bytes().eq_ignore_ascii_case(lc.as_bytes()))
             .cloned()?;
-        if u.code.zend.get().is_none() {
+        if !u.code.zend.is_set() {
             let mut f = f;
             if localize_decls(&mut f, &decls, &u.code.decls).is_none() {
                 continue;
@@ -33844,10 +33848,10 @@ pub(crate) fn build_unit_op_array(
                     line_start: 0,
                     line_end: 0,
                     doc_comment: None,
-                    statics: std::cell::RefCell::new(Vec::new()),
-                    uses: Vec::new(),
+                    statics: crate::func::Statics::default(),
+                    uses: Box::default(),
                     class_name: None,
-                    attributes: Vec::new(),
+                    attributes: crate::few::Few::new(),
                     hook_prop: None,
                     call_shape: crate::func::CallShape::default(),
                 });
@@ -33856,7 +33860,7 @@ pub(crate) fn build_unit_op_array(
                 u
             }
         };
-        if u.code.zend.get().is_none() {
+        if !u.code.zend.is_set() {
             let mut f = f;
             // Its `ZEND_DECLARE_*` ops index its own declarations (a
             // function not declared by an old unit: the file's).
@@ -33944,7 +33948,7 @@ pub(crate) fn attach_closure_body(
     let Some(u) = d.functions.borrow().get(idx as usize).cloned() else {
         return;
     };
-    if u.code.zend.get().is_some() {
+    if u.code.zend.is_set() {
         return;
     }
     if localize_decls(&mut f, d, &u.code.decls).is_none() {
@@ -35330,7 +35334,7 @@ pub(crate) fn in_magic_closure_frame(
             sensitive: false,
             default_expr: None,
             doc_comment: None,
-            attributes: Vec::new(),
+            attributes: crate::few::Few::new(),
         }])),
         name: call.magic_name().cloned().unwrap_or_else(ZStr::empty),
         class: call.scope.as_ref().map(|c| c.name.clone()),
@@ -36795,7 +36799,10 @@ pub(crate) unsafe fn zend_handle_undef_args_user(
                         );
                         Ok(v)
                     } else {
-                        let e = oa.arg_info.get(i).and_then(|p| p.default_expr.clone());
+                        let e = oa
+                            .arg_info
+                            .get(i)
+                            .and_then(|p| p.default_expr.as_deref().cloned());
                         let scope = oa
                             .scope_lc
                             .as_ref()

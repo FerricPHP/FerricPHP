@@ -888,10 +888,8 @@ impl Vm {
                 facts: told.take(),
             });
         }
-        let need_zend_parse = keep_for_zend
-            && !compiled
-                .as_ref()
-                .is_ok_and(|u| u.main.code.zend.get().is_some());
+        let need_zend_parse =
+            keep_for_zend && !compiled.as_ref().is_ok_and(|u| u.main.code.zend.is_set());
         let kept = (multibyte || keep_for_cache || need_zend_parse).then_some(program);
         let lookups = record.map(|r| r.take());
         let auto_globals = self.activate_compiled_auto_globals();
@@ -992,7 +990,7 @@ impl Vm {
             // conversion below normally runs from `zend_include_op_array`
             // only after this returns `Ok`, so it happens here too, before
             // the exception propagates.
-            if matches!(t, Throw::Exception(_)) && unit.main.code.zend.get().is_none() {
+            if matches!(t, Throw::Exception(_)) && !unit.main.code.zend.is_set() {
                 let Some(c) =
                     self.zend_compile_file(&warn_src, filename, &unit, false, None, false)
                 else {
@@ -1515,9 +1513,7 @@ impl Vm {
         let hook = PRECOMPILED_HOOK.with(std::cell::Cell::get)?;
         self.script_path = path.clone();
         match hook(self, path) {
-            Ok(unit) => unit
-                .filter(|u| u.main.code.zend.get().is_some())
-                .map(VmResult::Ok),
+            Ok(unit) => unit.filter(|u| u.main.code.zend.is_set()).map(VmResult::Ok),
             Err(t) => Some(Err(t)),
         }
     }
@@ -1657,7 +1653,7 @@ impl Vm {
         };
         self.declare_hoisted(&unit)?;
         // `zend_execute` of the file's op array, in the global symbol table.
-        let cached_oa = unit.main.code.zend.get().map(|oa| &raw const **oa);
+        let cached_oa = unit.main.code.zend.get().map(|oa| &raw const *oa);
         let fresh_oa = if cached_oa.is_none() {
             self.zend_compile_file(&src, path, &unit, false, None, false)
                 .and_then(|c| crate::zend_execute::build_unit_op_array(self, c, path, Some(&unit)))
@@ -1712,7 +1708,7 @@ impl Vm {
     ) -> VmResult<Value> {
         use crate::vm_stack::call_info;
         self.declare_hoisted(unit)?;
-        let cached_oa = unit.main.code.zend.get().map(|oa| &raw const **oa);
+        let cached_oa = unit.main.code.zend.get().map(|oa| &raw const *oa);
         let fresh_oa = if cached_oa.is_none() {
             self.zend_compile_file(src, path, unit, false, Some(parsed), false)
                 .and_then(|c| crate::zend_execute::build_unit_op_array(self, c, path, Some(unit)))
@@ -1787,7 +1783,7 @@ impl Vm {
         // The op array the script cache keeps with the unit (compiled when
         // the script was cached), as opcache serves its persistent script.
         if let Some(oa) = unit.main.code.zend.get() {
-            let oa: *const crate::zend_execute::OpArray = &raw const **oa;
+            let oa: *const crate::zend_execute::OpArray = &raw const *oa;
             // SAFETY: the unit (the caller's) holds the op array while it runs.
             return Some(crate::zend_execute::run_code(self, unsafe { &*oa }, false));
         }
@@ -1811,7 +1807,7 @@ impl Vm {
             .take()
             .filter(|(f, _)| f.as_bytes() == path.as_bytes())
             .map(|(_, p)| p);
-        if unit.main.code.zend.get().is_some() {
+        if unit.main.code.zend.is_set() {
             return;
         }
         let _persist = crate::zend_opcode::PersistImmutableLiterals::new(true);
@@ -1962,7 +1958,7 @@ impl Vm {
             self.error_at(*level, msg, filename, *line)?;
         }
         let f = unit.decls.functions.borrow().first().cloned();
-        Ok(f.filter(|f| f.code.zend.get().is_some()))
+        Ok(f.filter(|f| f.code.zend.is_set()))
     }
 
     /// Scans top-level statements for `declare(strict_types=...)` (matching
@@ -2596,7 +2592,8 @@ pub(crate) fn compile_standalone_core(
             let string_ret;
             let ret = match uf.return_type.as_ref() {
                 None if !is_hook && m_name.eq_ignore_ascii_case(b"__tostring") => {
-                    string_ret = crate::types::TypeDecl::simple(crate::types::mask::STRING);
+                    string_ret =
+                        Rc::new(crate::types::TypeDecl::simple(crate::types::mask::STRING));
                     Some(&string_ret)
                 }
                 r => r,
@@ -3122,8 +3119,9 @@ impl Vm {
                         let string_ret;
                         let ret = match old.func.return_type.as_ref() {
                             None if md.name.name.eq_ignore_ascii_case(b"__tostring") => {
-                                string_ret =
-                                    crate::types::TypeDecl::simple(crate::types::mask::STRING);
+                                string_ret = Rc::new(crate::types::TypeDecl::simple(
+                                    crate::types::mask::STRING,
+                                ));
                                 Some(&string_ret)
                             }
                             r => r,
@@ -3850,7 +3848,7 @@ impl Vm {
             let code = unit.main_code_to_run();
             // On C's ops already: it runs in a frame of theirs
             // (`Vm::zend_include_in_function`), none is made here.
-            if code.zend.get().is_some() {
+            if code.zend.is_set() {
                 self.zend_include_code = Some(code);
                 return;
             }
@@ -3894,7 +3892,7 @@ impl Vm {
         // file, or when the script cache cached it (a unit the cache holds
         // without them is not compiled again: `zend_compile_file`).
         if let Some(oa) = code.zend.get() {
-            return Some(&raw const **oa);
+            return Some(&raw const *oa);
         }
         let (unit, src, path) = stash?;
         if !Rc::ptr_eq(&unit.main.code, &code) {
@@ -3906,7 +3904,7 @@ impl Vm {
         let c = self.zend_compile_file(&src, &path, &unit, false, parsed, eval)?;
         let oa = crate::zend_execute::build_unit_op_array(self, c, &path, Some(&unit))?;
         let _ = code.zend.set(oa);
-        code.zend.get().map(|oa| &raw const **oa)
+        code.zend.get().map(|oa| &raw const *oa)
     }
 
     /// `zend_include_or_eval` from the main script on C's ops: the include
@@ -4281,7 +4279,7 @@ impl Vm {
         unit: &CompiledUnit,
     ) -> Option<VmResult<Value>> {
         if let Some(oa) = unit.main.code.zend.get() {
-            let oa: *const crate::zend_execute::OpArray = &raw const **oa;
+            let oa: *const crate::zend_execute::OpArray = &raw const *oa;
             // SAFETY: the unit (the caller's) holds the op array while it runs.
             return Some(crate::zend_execute::run_code_nested(self, unsafe { &*oa }));
         }
@@ -4799,7 +4797,7 @@ impl CompiledUnit {
             code.clear_mark();
             // Dropped with nothing borrowed: a value's destructor may run
             // code that includes the unit.
-            let own = std::mem::take(&mut *self.main.statics.borrow_mut());
+            let own = self.main.statics.take();
             drop(own);
         }
     }
@@ -4812,7 +4810,7 @@ pub(crate) fn clear_function(f: &crate::func::UserFunction, keep: bool) {
     // `Code::mark_used`): without a run since the last clear they are
     // empty, and borrowing them would write to the function's page.
     if f.code.was_used() {
-        f.statics.borrow_mut().clear();
+        f.statics.clear();
     }
     f.code.clear_caches(keep);
     for p in f.params.iter() {
