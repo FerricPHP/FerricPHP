@@ -1,8 +1,9 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Methods that do nothing but return a property or a literal, which a call
-//! site may answer without a frame: every case where the missing frame, or
-//! the value read, could show. Properties that are unset, uninitialised,
+//! Methods that do nothing but return a property or a literal. A call site
+//! that answers them without a frame is tempting (it was tried: no gain in
+//! time); these are the cases where the missing frame, or the value read,
+//! would show, and where any shortcut of a call would. Properties that are unset, uninitialised,
 //! readonly, hooked, magic, references, of another type than the method
 //! returns, private in a parent and a child; one site with objects of
 //! several classes; temporaries whose release runs a destructor (and its
@@ -12,7 +13,7 @@
 //! Expected: `/usr/bin/php8.5 -n` (with ext/posix for the signals).
 //! `observed.php`: what `zend_test`'s observer and its user opcode handlers
 //! see of such calls. The C binary at hand has no `zend_test`: its output
-//! is that of our binary before call sites did this, all frames pushed.
+//! is that of our own binary, which pushes every frame.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};

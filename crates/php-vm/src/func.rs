@@ -139,11 +139,6 @@ pub mod flags {
     pub const FRAMELESS_SHIFT: u32 = 27;
     /// Mask of the frameless-call class bits (see [`FRAMELESS_SHIFT`]).
     pub const FRAMELESS: u32 = 0x1f << FRAMELESS_SHIFT;
-    /// In an op array's `fn_flags` only (a user function has no frameless
-    /// class): a method without parameters that does nothing but `return
-    /// $this->p;` or return a literal. A call site that found it may do that
-    /// without a frame (`zend_execute`'s `trivial_site_word`).
-    pub const TRIVIAL_READ: u32 = 1 << FRAMELESS_SHIFT;
 }
 
 /// A closure `use` binding.

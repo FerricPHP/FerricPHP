@@ -1,7 +1,7 @@
 <?php
 // A signal sent while the arguments of a call are evaluated, between calls
 // of methods that only return a property or a literal: its handler runs
-// where it ran with their frames, and what it changes is seen by the next.
+// where their frames let it run, and what it changes is seen by the next.
 class S
 {
     public $v = 'start';
