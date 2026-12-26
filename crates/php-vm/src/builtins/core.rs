@@ -880,8 +880,8 @@ fn get_class_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     // Static properties report their declared defaults
     // (`ce->default_static_members_table`), not their current values; a
-    // constant expression is evaluated on a copy, in the declaring class
-    // (where `ConstExpr` code runs).
+    // constant expression is evaluated on a copy, in the class asked for
+    // (`zval_update_constant_ex(prop, ce)`).
     for (n, decl, _, slot) in &shown {
         if slot.is_some() {
             continue;
@@ -895,7 +895,7 @@ fn get_class_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             .find(|sp| sp.name == *n && sp.class.eq_ignore_ascii_case(decl))
             .and_then(|sp| sp.default.clone());
         let v = match default {
-            Some(e) => vm.eval_const_expr(&e, Some(&dc))?,
+            Some(e) => vm.eval_const_expr(&e, Some(&cls))?,
             None => Value::Null,
         };
         t.insert(ArrayKey::Str(n.clone()), v);

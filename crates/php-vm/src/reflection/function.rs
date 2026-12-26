@@ -287,9 +287,9 @@ pub(crate) fn static_vars(vm: &Vm, f: &FnRef) -> Vec<(ZStr, Value)> {
         };
         match &closure_statics {
             Some(Some(store)) => read(&store.borrow()),
-            // A closure that writes none: every variable as declared.
-            Some(None) => Vec::new(),
-            None => read(&u.statics.borrow()),
+            // (A closure without a store is a fake one, which uses its
+            // function's, or has no static variables.)
+            _ => read(&u.statics.borrow()),
         }
     };
     for (idx, decl) in u.code.static_vars.iter().enumerate() {

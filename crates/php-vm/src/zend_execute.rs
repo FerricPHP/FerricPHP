@@ -19086,7 +19086,7 @@ unsafe fn zend_icall_strcmp(
             if (*p0).ty() == ty::STRING && (*p1).ty() == ty::STRING {
                 let s0 = &*p0.cast::<ZStr>();
                 let s1 = &*p1.cast::<ZStr>();
-                let ord = s0.as_bytes().cmp(s1.as_bytes()) as i64;
+                let ord = php_stdstr::compare::strcmp(s0.as_bytes(), s1.as_bytes());
                 Vm::free_icall_slots(slots, 2);
                 return icall_done(vm, Value::Int(ord), ret);
             }

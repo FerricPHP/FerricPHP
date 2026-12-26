@@ -1056,11 +1056,20 @@ fn rc_get_default_properties(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let props = order::props(vm, &c);
     let mut t = HashTable::new();
     for p in props.iter().filter(|p| p.is_static) {
-        let cell = with_scope(vm, Some(c.clone()), |vm| vm.static_prop_cell(&c, &p.name))?;
-        if p.ty.is_some() && cell.borrow().is_null() && p.default.is_none() {
-            continue;
-        }
-        t.insert(ArrayKey::Str(p.name.clone()), cell.borrow().deref());
+        // (`add_class_vars`: out of `ce->default_static_members_table`, so
+        // as declared, whatever was assigned since; a constant expression
+        // is evaluated on a copy, in the reflected class.)
+        let v = match &p.default {
+            Some(e) => vm.eval_const_expr(e, Some(&c))?,
+            None if p.internal => {
+                let cell = with_scope(vm, Some(c.clone()), |vm| vm.static_prop_cell(&c, &p.name))?;
+                let v = cell.borrow().deref();
+                v
+            }
+            None if p.ty.is_some() => continue,
+            None => Value::Null,
+        };
+        t.insert(ArrayKey::Str(p.name.clone()), v);
     }
     let defs = vm.class_defaults(&c)?;
     for p in props.iter().filter(|p| !p.is_static) {
