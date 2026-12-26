@@ -6398,9 +6398,12 @@ unsafe fn zend_catch_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Z
             return Ok(Flow::Jump(op_jmp_addr(opline, (*opline).op2)));
         };
         let lc = rt_constant(opline, (*opline).op1).add(1);
+        // `zend_fetch_class_by_name(..., ZEND_FETCH_CLASS_NO_AUTOLOAD)`: the
+        // name may be an alias of the class; a missing one catches nothing.
         let matches = (*lc)
             .as_str()
-            .is_some_and(|n| vm.instance_of(o, n.as_bytes()));
+            .and_then(|n| vm.find_class_named(n))
+            .is_some_and(|c| crate::object::class_of(o).is_subclass_of(&c));
         if !matches {
             if (*opline).extended_value & 1 != 0 {
                 // Rethrown (`zend_rethrow_exception`).
