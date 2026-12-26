@@ -464,7 +464,7 @@ fn setup(
     }
     sess::callbacks_set();
     if ops.is_client {
-        match ctx::rtls_client(vm, opts, method_flags, ops.url_name.as_deref())? {
+        match ctx::rtls_client(vm, opts, method_flags)? {
             ctx::ClientTls::Rustls(rctx) => {
                 // No callbacks and no early data (`early_data` is unset).
                 ops.callbacks = sess::callbacks_set();

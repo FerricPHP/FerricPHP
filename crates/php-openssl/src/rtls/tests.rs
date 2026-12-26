@@ -387,3 +387,171 @@ fn a_write_that_blocks_is_retried_to_the_end() {
     assert_eq!(&buf, b"done!");
     assert_eq!(h.join().unwrap().unwrap(), data);
 }
+
+#[test]
+fn no_protocol_left_fails_as_libssl() {
+    let rsa = rsa_key();
+    let cert = self_signed(&rsa, "rsa.test");
+    let ctx = ClientCtx::new(ClientOptions {
+        alpn: Vec::new(),
+        verify: None,
+        tls12: false,
+        tls13: false,
+    })
+    .unwrap();
+    let (port, h) = server(&cert, &rsa, |_| {});
+    let mut s = connect(port, &ctx, None);
+    let e = drive(|| s.connect()).unwrap_err();
+    assert_eq!(e.code, Code::Ssl);
+    assert_eq!(
+        e.lines(),
+        vec!["error:0A0000BF:SSL routines::no protocols available".to_string()]
+    );
+    drop(s);
+    assert!(h.join().unwrap().is_none());
+    let sock = TcpStream::connect(("127.0.0.1", server(&cert, &rsa, |_| {}).0)).unwrap();
+    let e = super::Blocking::connect(&ctx, None, sock).unwrap_err();
+    assert_eq!(e.errors, vec![0x0A00_00BF]);
+}
+
+#[test]
+fn a_stream_cafile_is_a_trust_store() {
+    let rsa = rsa_key();
+    let cert = self_signed(&rsa, "rsa.test");
+    let mut pem = b"junk\n".to_vec();
+    pem.extend_from_slice(&cert.to_pem().unwrap());
+    let trust = Trust {
+        cafile: Some(b"phar://x/ca.pem".to_vec()),
+        capath: None,
+    };
+    // The file lookup cannot read the name; the stream's contents can.
+    assert!(TrustStore::load(trust.clone()).is_none());
+    assert!(TrustStore::from_pem(trust.clone(), b"no certificate\n").is_none());
+    let store = TrustStore::from_pem(trust, &pem).unwrap();
+    let ctx = ClientCtx::new(ClientOptions {
+        alpn: Vec::new(),
+        verify: Some((
+            VerifySettings {
+                allow_self_signed: false,
+                depth: 9,
+            },
+            store,
+        )),
+        tls12: true,
+        tls13: true,
+    })
+    .unwrap();
+    let (port, h) = server(&cert, &rsa, |_| {});
+    let mut s = connect(port, &ctx, None);
+    echo(&mut s).unwrap();
+    assert_eq!(s.verify_result(), 0);
+    assert!(h.join().unwrap().is_some());
+    // Without a cafile, a capath that cannot be read leaves an empty store.
+    let trust = Trust {
+        cafile: None,
+        capath: Some(Vec::new()),
+    };
+    assert!(TrustStore::load(trust).is_some());
+}
+
+/// A libssl server for `n` connections, each echoing 5 bytes: whether
+/// each resumed a session.
+fn resuming_server(
+    cert: &X509,
+    key: &PKey<Private>,
+    max: SslVersion,
+    n: usize,
+) -> (u16, JoinHandle<Vec<bool>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut b = SslContextBuilder::new(SslMethod::tls_server()).unwrap();
+    b.set_certificate(cert).unwrap();
+    b.set_private_key(key).unwrap();
+    b.set_max_proto_version(Some(max)).unwrap();
+    b.set_session_id_context(b"rtls").unwrap();
+    let ctx = b.build();
+    let h = std::thread::spawn(move || {
+        let mut reused = Vec::new();
+        for _ in 0..n {
+            let Ok((sock, _)) = listener.accept() else {
+                break;
+            };
+            sock.set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let Ok(mut s) = Ssl::new(&ctx).unwrap().accept(sock) else {
+                break;
+            };
+            reused.push(s.ssl().session_reused());
+            let mut buf = [0u8; 5];
+            if s.read_exact(&mut buf).is_err() || s.write_all(&buf).is_err() {
+                break;
+            }
+            let _ = s.shutdown();
+        }
+        reused
+    });
+    (port, h)
+}
+
+#[test]
+fn a_blocking_client_resumes_on_its_context() {
+    let rsa = rsa_key();
+    let cert = self_signed(&rsa, "rsa.test");
+    for max in [SslVersion::TLS1_3, SslVersion::TLS1_2] {
+        let (port, h) = resuming_server(&cert, &rsa, max, 2);
+        let ctx = plain_ctx(Vec::new());
+        for _ in 0..2 {
+            let sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut s = super::Blocking::connect(&ctx, None, sock).unwrap();
+            s.write_all(b"hello").unwrap();
+            let mut buf = [0u8; 5];
+            s.read_exact(&mut buf).unwrap();
+            assert_eq!(&buf, b"hello");
+            assert_eq!(s.pending(), 0);
+            // The server's close_notify reads as the end of the data.
+            assert_eq!(s.read(&mut buf).unwrap(), 0);
+            s.shutdown().unwrap();
+            assert!(s.peer_leaf().is_some());
+        }
+        assert_eq!(h.join().unwrap(), vec![false, true], "{max:?}");
+    }
+}
+
+#[test]
+fn a_server_that_demands_a_certificate_fails_the_connection() {
+    use openssl::ssl::SslVerifyMode;
+    let rsa = rsa_key();
+    let cert = self_signed(&rsa, "rsa.test");
+    let demand = |b: &mut SslContextBuilder| {
+        b.set_verify_callback(
+            SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT,
+            |_, _| true,
+        );
+    };
+    // TLS 1.3: the client's handshake ends before the server's alert
+    // (certificate_required), which the first read reports, as libssl's.
+    let (port, h) = server(&cert, &rsa, demand);
+    let mut s = connect(port, &plain_ctx(Vec::new()), None);
+    drive(|| s.connect()).unwrap();
+    let mut buf = [0u8; 4];
+    let e = drive(|| s.read(&mut buf)).unwrap_err();
+    assert_eq!(
+        e.lines(),
+        vec!["error:0A00045C:SSL routines::tlsv13 alert certificate required".to_string()]
+    );
+    assert!(h.join().unwrap().is_none());
+    // TLS 1.2: the handshake fails on the server's alert.
+    let (port, h) = server(&cert, &rsa, |b| {
+        demand(b);
+        b.set_max_proto_version(Some(SslVersion::TLS1_2)).unwrap();
+    });
+    let mut s = connect(port, &plain_ctx(Vec::new()), None);
+    let e = drive(|| s.connect()).unwrap_err();
+    assert_eq!(
+        e.lines(),
+        vec!["error:0A000410:SSL routines::sslv3 alert handshake failure".to_string()]
+    );
+    assert!(h.join().unwrap().is_none());
+}

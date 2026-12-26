@@ -196,11 +196,10 @@ fn resolve_path(vm: &Vm, p: &str, option: &str) -> Option<String> {
     Some(php_runtime::message::text(&real).into_owned())
 }
 
-/// `php_openssl_load_stream_cafile`: reads `cafile` through the stream
-/// layer (so `phar://` and other local wrappers work) and adds its PEM
-/// certificates to the context's store; streams of URL wrappers are
-/// refused.
-fn load_stream_cafile(vm: &mut Vm, b: &mut SslContextBuilder, cafile: &str) -> bool {
+/// The reading half of `php_openssl_load_stream_cafile`: `cafile`
+/// through the stream layer (so `phar://` and other local wrappers work),
+/// with its warning when it cannot be opened or is a URL wrapper's.
+fn read_stream_cafile(vm: &mut Vm, cafile: &str) -> Option<Vec<u8>> {
     let read = php_ext_streams::bridge::enter(vm, || {
         let mut opened = None;
         let mut s = php_streams::open::open_wrapper(cafile.as_bytes(), "rb", 0, &mut opened, None)?;
@@ -212,29 +211,42 @@ fn load_stream_cafile(vm: &mut Vm, b: &mut SslContextBuilder, cafile: &str) -> b
         s.close();
         Some(Some(data))
     });
-    let data = match read {
+    match read {
         None => {
             warn(
                 Code::OpenFailed,
                 format!("failed loading cafile stream: `{cafile}'"),
             );
-            return false;
+            None
         }
         Some(None) => {
             warn(
                 Code::PermissionDenied,
                 "remote cafile streams are disabled for security purposes",
             );
-            return false;
+            None
         }
-        Some(Some(data)) => data,
+        Some(Some(data)) => Some(data),
+    }
+}
+
+/// The warning of `php_openssl_load_stream_cafile` finding no certificate.
+fn warn_no_cafile_certs(cafile: &str) {
+    warn(
+        Code::DecodingFailed,
+        format!("no valid certs found cafile stream: '{cafile}'"),
+    );
+}
+
+/// `php_openssl_load_stream_cafile`: [`read_stream_cafile`], then its
+/// PEM certificates added to the context's store.
+fn load_stream_cafile(vm: &mut Vm, b: &mut SslContextBuilder, cafile: &str) -> bool {
+    let Some(data) = read_stream_cafile(vm, cafile) else {
+        return false;
     };
     let added = php_openssl::tls::add_cafile_certs(b.cert_store_mut(), &data);
     if added == 0 {
-        warn(
-            Code::DecodingFailed,
-            format!("no valid certs found cafile stream: '{cafile}'"),
-        );
+        warn_no_cafile_certs(cafile);
     }
     added > 0
 }
@@ -680,52 +692,10 @@ pub(crate) fn create_ctx(
 pub(crate) enum ClientTls {
     /// On rustls, with this context.
     Rustls(Arc<rtls::ClientCtx>),
-    /// On libssl: [`create_ctx`] reads the options again, which
-    /// [`rtls_client`] has read only where reading them is not observable.
+    /// On libssl: the `rustls-tls` feature is off.
     Libssl,
     /// Failed as [`create_ctx`] fails, with its warnings.
     Failed,
-}
-
-/// Options only libssl implements: a client context with any of them
-/// stays on libssl.
-const LIBSSL_ONLY: [&str; 9] = [
-    "ciphers",
-    "security_level",
-    "local_cert",
-    "local_pk",
-    "no_ticket",
-    "session_data",
-    "session_new_cb",
-    "psk_client_cb",
-    "early_data",
-];
-
-/// The other options a client context and its `SSL` handle read.
-const CLIENT_READS: [&str; 12] = [
-    "min_proto_version",
-    "max_proto_version",
-    "num_tickets",
-    "disable_compression",
-    "verify_peer",
-    "cafile",
-    "capath",
-    "allow_self_signed",
-    "verify_depth",
-    "alpn_protocols",
-    "SNI_enabled",
-    "peer_name",
-];
-
-/// Whether reading `v` as `zend_is_true`, `zval_get_long` or
-/// `zval_get_string` read it runs no PHP code and raises nothing.
-fn quiet(v: Option<&Value>) -> bool {
-    v.is_none_or(|v| {
-        matches!(
-            v.kind(),
-            Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_)
-        )
-    })
 }
 
 /// The name `php_openssl_enable_client_sni` gives
@@ -751,26 +721,13 @@ fn ini_path(vm: &Vm, name: &str) -> Option<String> {
 }
 
 /// `php_openssl_create_server_ctx` of a client on rustls, reading the
-/// options in its order ([`create_ctx`]); [`ClientTls::Libssl`], before
-/// anything observable, where rustls would not do what libssl does.
-pub(crate) fn rtls_client(
-    vm: &mut Vm,
-    opts: &SslOpts,
-    method_flags: i64,
-    url_name: Option<&str>,
-) -> VmResult<ClientTls> {
-    if !rtls::ENABLED
-        || LIBSSL_ONLY.iter().any(|n| opts.get(n).is_some())
-        || !CLIENT_READS.iter().all(|n| quiet(opts.get(n).as_ref()))
-    {
+/// options in its order ([`create_ctx`]). The options rustls has no use
+/// for are not read (TODO.md row 15): `ciphers`, `security_level`,
+/// `local_cert`, `local_pk`, `passphrase`, `no_ticket`, `num_tickets`,
+/// `session_data`, `session_new_cb`, `psk_client_cb` and `early_data`.
+pub(crate) fn rtls_client(vm: &mut Vm, opts: &SslOpts, method_flags: i64) -> VmResult<ClientTls> {
+    if !rtls::ENABLED {
         return Ok(ClientTls::Libssl);
-    }
-    // rustls must send the SNI name libssl sends (libssl refuses an empty
-    // name or one over 255 bytes, queueing an error).
-    if let Some(name) = client_sni(vm, opts, url_name)? {
-        if name.is_empty() || name.len() > 255 || !rtls::sends_sni(&name) {
-            return Ok(ClientTls::Libssl);
-        }
     }
     let min = opts.long(vm, "min_proto_version")?.unwrap_or(0);
     let max = opts.long(vm, "max_proto_version")?.unwrap_or(0);
@@ -780,11 +737,6 @@ pub(crate) fn rtls_client(
     let (lo, hi) = (min_proto_flag(flags), max_proto_flag(flags));
     let tls12 = lo <= TLS1_2 && TLS1_2 <= hi;
     let tls13 = hi >= TLS1_3;
-    if !tls12 && !tls13 {
-        return Ok(ClientTls::Libssl);
-    }
-    // num_tickets and disable_compression change nothing for a client
-    // (no compression is built in).
     let verify = if opts.bool(vm, "verify_peer")? == Some(false) {
         None
     } else {
@@ -797,11 +749,22 @@ pub(crate) fn rtls_client(
             None => ini_path(vm, "openssl.capath"),
         };
         let trust = rtls::Trust {
-            cafile: cafile.map(String::into_bytes),
+            cafile: cafile.clone().map(String::into_bytes),
             capath: capath.map(String::into_bytes),
         };
-        let Some(store) = rtls::TrustStore::load(trust) else {
-            return Ok(ClientTls::Libssl);
+        let store = if let Some(s) = rtls::TrustStore::load(trust.clone()) {
+            s
+        } else {
+            // A cafile the file lookup cannot read: through a stream.
+            let f = cafile.unwrap_or_default();
+            let Some(data) = read_stream_cafile(vm, &f) else {
+                return Ok(ClientTls::Failed);
+            };
+            let Some(s) = rtls::TrustStore::from_pem(trust, &data) else {
+                warn_no_cafile_certs(&f);
+                return Ok(ClientTls::Failed);
+            };
+            s
         };
         let settings = rtls::VerifySettings {
             allow_self_signed: opts.bool(vm, "allow_self_signed")?.unwrap_or(false),
@@ -837,7 +800,11 @@ pub(crate) fn rtls_client(
         tls12,
         tls13,
     });
-    Ok(ctx.map_or(ClientTls::Libssl, |c| ClientTls::Rustls(Arc::new(c))))
+    let Some(ctx) = ctx else {
+        warn(Code::CreateFailed, "SSL context creation failure");
+        return Ok(ClientTls::Failed);
+    };
+    Ok(ClientTls::Rustls(Arc::new(ctx)))
 }
 
 /// Policy options read before verifying the peer.

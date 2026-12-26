@@ -7,15 +7,14 @@
 //! [`Stream::shutdown`], each failing with the `SSL_get_error` code and
 //! the OpenSSL error codes libssl would have queued.
 //!
-//! [`ENABLED`] is the one switch: the `rustls-tls` feature, off by
-//! default, so that every connection stays on libssl until the owner
-//! decides on the divergences of this path (TODO.md row 15). The module is
-//! built and tested either way.
+//! [`ENABLED`] is the one switch: the `rustls-tls` feature (TODO.md row
+//! 15). The module is built and tested either way. [`Blocking`] is the
+//! same client over a blocking transport, for ext/ftp and mysqlnd.
 //!
-//! Only a client is here so far. Callers keep libssl for what this does
-//! not do: client certificates, sessions and PSK, early data, cipher
-//! strings other than the default, security levels other than the
-//! default, and TLS 1.0/1.1.
+//! What this does not do, its callers ignore (TODO.md row 15 lists it):
+//! client certificates, sessions and PSK, early data, cipher strings,
+//! security levels, renegotiation, and TLS 1.0/1.1, whose handshake fails
+//! as libssl's does at security level 2 (`SSL_R_NO_PROTOCOLS_AVAILABLE`).
 
 pub mod provider;
 pub mod verify;
@@ -107,6 +106,7 @@ mod reason {
     pub const WRONG_VERSION_NUMBER: u64 = 267;
     pub const UNSUPPORTED_PROTOCOL: u64 = 258;
     pub const DECRYPTION_FAILED_OR_BAD_RECORD_MAC: u64 = 281;
+    pub const NO_PROTOCOLS_AVAILABLE: u64 = 191;
     pub const WRONG_SIGNATURE_TYPE: u64 = 370;
     /// `SSL_AD_REASON_OFFSET`: a received alert's reason is this plus its
     /// description.
@@ -165,6 +165,8 @@ pub struct ClientOptions {
 pub struct ClientCtx {
     config: Arc<ClientConfig>,
     verifier: Arc<verify::ServerVerifier>,
+    /// The error every handshake fails with: no protocol version left.
+    refuse: Option<u64>,
 }
 
 impl std::fmt::Debug for ClientCtx {
@@ -182,7 +184,8 @@ pub fn sends_sni(name: &str) -> bool {
 }
 
 impl ClientCtx {
-    /// The context of `opts`; `None` when no protocol version is left.
+    /// The context of `opts`. With no protocol version left, every
+    /// handshake fails as libssl's does (`ssl_get_min_max_version`).
     #[must_use]
     pub fn new(opts: ClientOptions) -> Option<ClientCtx> {
         let mut versions: Vec<&'static rustls::SupportedProtocolVersion> = Vec::new();
@@ -192,8 +195,11 @@ impl ClientCtx {
         if opts.tls12 {
             versions.push(&rustls::version::TLS12);
         }
+        let refuse = versions
+            .is_empty()
+            .then_some(ssl_err(reason::NO_PROTOCOLS_AVAILABLE));
         if versions.is_empty() {
-            return None;
+            versions.push(&rustls::version::TLS13);
         }
         let verifier = Arc::new(verify::ServerVerifier::new(opts.verify));
         let mut config = ClientConfig::builder_with_provider(Arc::new(provider::provider()))
@@ -206,8 +212,27 @@ impl ClientCtx {
         Some(ClientCtx {
             config: Arc::new(config),
             verifier,
+            refuse,
         })
     }
+
+    fn refused(&self) -> Option<Error> {
+        self.refuse.map(|e| Error {
+            code: Code::Ssl,
+            io: None,
+            errors: vec![e],
+        })
+    }
+}
+
+/// The name rustls connects to: peers are verified here, not by name, so
+/// the name only decides the SNI extension, and a name that is not a DNS
+/// name sends none.
+fn server_name(sni: Option<&str>) -> ServerName<'static> {
+    sni.and_then(|n| ServerName::try_from(n.to_owned()).ok())
+        .unwrap_or(ServerName::IpAddress(
+            std::net::Ipv4Addr::UNSPECIFIED.into(),
+        ))
 }
 
 /// A TLS connection over a non-blocking socket (`SSL` with its socket BIO).
@@ -245,20 +270,13 @@ impl Stream {
         sni: Option<&str>,
         sock: TcpStream,
     ) -> Result<Stream, TcpStream> {
-        // Peers are verified here, not by name, so the name only decides
-        // the SNI extension: an address sends none.
-        let name = sni
-            .and_then(|n| ServerName::try_from(n.to_owned()).ok())
-            .unwrap_or(ServerName::IpAddress(
-                std::net::Ipv4Addr::UNSPECIFIED.into(),
-            ));
-        match ClientConnection::new(ctx.config.clone(), name) {
+        match ClientConnection::new(ctx.config.clone(), server_name(sni)) {
             Ok(conn) => Ok(Stream {
                 conn,
                 sock,
                 verifier: ctx.verifier.clone(),
                 unsent: None,
-                failed: None,
+                failed: ctx.refused().map(|e| (e.code, e.errors)),
                 shut: false,
             }),
             Err(_) => Err(sock),
@@ -509,5 +527,129 @@ impl Stream {
     #[must_use]
     pub fn verify_result(&self) -> i32 {
         self.verifier.result()
+    }
+}
+
+/// A TLS client over a blocking transport (`SSL_connect` and
+/// `SSL_read`/`SSL_write` on a blocking socket), as ext/ftp and mysqlnd
+/// use one; reading and writing are those of [`rustls::Stream`].
+pub struct Blocking<S: Read + Write> {
+    conn: ClientConnection,
+    sock: S,
+    verifier: Arc<verify::ServerVerifier>,
+}
+
+impl<S: Read + Write> std::fmt::Debug for Blocking<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Blocking").finish_non_exhaustive()
+    }
+}
+
+impl<S: Read + Write> Blocking<S> {
+    /// The handshake, sending `sni`, to its end.
+    ///
+    /// # Errors
+    ///
+    /// As `SSL_get_error` reports it, with the codes libssl would have
+    /// queued.
+    pub fn connect(ctx: &ClientCtx, sni: Option<&str>, mut sock: S) -> Result<Self, Error> {
+        if let Some(e) = ctx.refused() {
+            return Err(e);
+        }
+        let Ok(mut conn) = ClientConnection::new(ctx.config.clone(), server_name(sni)) else {
+            return Err(Error::code(Code::Ssl));
+        };
+        while conn.is_handshaking() {
+            match conn.complete_io(&mut sock) {
+                Ok((0, 0)) if conn.is_handshaking() => return Err(Error::code(Code::ZeroReturn)),
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    let tls = e
+                        .get_ref()
+                        .and_then(|i| i.downcast_ref::<rustls::Error>())
+                        .cloned();
+                    return Err(match tls {
+                        Some(t) => Error {
+                            code: Code::Ssl,
+                            io: None,
+                            errors: vec![queued(&t, ctx.verifier.take_failure())],
+                        },
+                        None if e.kind() == io::ErrorKind::UnexpectedEof => {
+                            Error::code(Code::ZeroReturn)
+                        }
+                        None => Error::io(e),
+                    });
+                }
+            }
+        }
+        Ok(Blocking {
+            conn,
+            sock,
+            verifier: ctx.verifier.clone(),
+        })
+    }
+
+    /// The transport.
+    pub fn get_ref(&self) -> &S {
+        &self.sock
+    }
+
+    /// The transport.
+    pub fn get_mut(&mut self) -> &mut S {
+        &mut self.sock
+    }
+
+    /// `SSL_pending`: decrypted bytes not yet read.
+    pub fn pending(&mut self) -> usize {
+        std::io::BufRead::fill_buf(&mut self.conn.reader()).map_or(0, <[u8]>::len)
+    }
+
+    /// `SSL_shutdown` once: the `close_notify` alert, sent.
+    ///
+    /// # Errors
+    ///
+    /// The transport's.
+    pub fn shutdown(&mut self) -> io::Result<()> {
+        self.conn.send_close_notify();
+        while self.conn.wants_write() {
+            self.conn.write_tls(&mut self.sock)?;
+        }
+        self.sock.flush()
+    }
+
+    /// The peer's certificate, as sent.
+    #[must_use]
+    pub fn peer_leaf(&self) -> Option<Vec<u8>> {
+        self.conn
+            .peer_certificates()
+            .and_then(|c| c.first())
+            .map(|d| d.as_ref().to_vec())
+    }
+
+    /// `SSL_get_verify_result`.
+    #[must_use]
+    pub fn verify_result(&self) -> i32 {
+        self.verifier.result()
+    }
+}
+
+impl<S: Read + Write> Read for Blocking<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match rustls::Stream::new(&mut self.conn, &mut self.sock).read(buf) {
+            // A close without close_notify ends the data too.
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
+            r => r,
+        }
+    }
+}
+
+impl<S: Read + Write> Write for Blocking<S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        rustls::Stream::new(&mut self.conn, &mut self.sock).write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        rustls::Stream::new(&mut self.conn, &mut self.sock).flush()
     }
 }

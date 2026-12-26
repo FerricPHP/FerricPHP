@@ -213,6 +213,21 @@ impl Store {
         Ok(())
     }
 
+    /// `X509_STORE_add_cert` of each certificate block of `pem` that
+    /// decodes (`php_openssl_load_stream_cafile`): how many.
+    pub fn add_pem(&mut self, pem: &[u8]) -> usize {
+        let mut added = 0;
+        for block in crate::tls::cafile_pem_blocks(pem) {
+            if let Ok(certs) = read_infos(block) {
+                for c in certs {
+                    self.add_cert(Entry::new(c));
+                    added += 1;
+                }
+            }
+        }
+        added
+    }
+
     /// `X509_LOOKUP_add_dir(lookup, dir, X509_FILETYPE_PEM)`: each
     /// `:`-separated directory not yet listed.
     pub fn add_dir(&mut self, dir: &[u8]) -> Res<()> {

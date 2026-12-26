@@ -10,6 +10,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use openssl::ssl::{ShutdownResult, SslStream};
+use php_openssl::rtls;
 
 /// `ETIMEDOUT`.
 pub(crate) const ETIMEDOUT: i32 = 110;
@@ -21,6 +22,8 @@ pub(crate) enum Channel {
     Plain(TcpStream),
     /// TLS over TCP.
     Tls(Box<SslStream<TcpStream>>),
+    /// TLS over TCP on rustls (`php_openssl::rtls::ENABLED`).
+    Rtls(Box<rtls::Blocking<TcpStream>>),
 }
 
 impl Channel {
@@ -29,18 +32,20 @@ impl Channel {
         match self {
             Channel::Plain(s) => s,
             Channel::Tls(s) => s.get_ref(),
+            Channel::Rtls(s) => s.get_ref(),
         }
     }
 
     /// Whether TLS is active on this channel.
     pub(crate) fn is_tls(&self) -> bool {
-        matches!(self, Channel::Tls(_))
+        matches!(self, Channel::Tls(_) | Channel::Rtls(_))
     }
 
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Channel::Plain(s) => s.read(buf),
             Channel::Tls(s) => s.read(buf),
+            Channel::Rtls(s) => s.read(buf),
         }
     }
 
@@ -48,6 +53,7 @@ impl Channel {
         match self {
             Channel::Plain(s) => s.write(buf),
             Channel::Tls(s) => s.write(buf),
+            Channel::Rtls(s) => s.write(buf),
         }
     }
 
@@ -110,10 +116,13 @@ impl Channel {
         silent: bool,
         warns: &mut Vec<Vec<u8>>,
     ) -> bool {
-        if let Channel::Tls(s) = self {
-            if s.ssl().pending() > 0 {
-                return true;
-            }
+        let pending = match self {
+            Channel::Tls(s) => s.ssl().pending(),
+            Channel::Rtls(s) => s.pending(),
+            Channel::Plain(_) => 0,
+        };
+        if pending > 0 {
+            return true;
         }
         let tcp = self.tcp();
         let _ = tcp.set_read_timeout(Some(timeout));
@@ -139,6 +148,19 @@ impl Channel {
     /// Closes the channel; a TLS channel performs PHP's bidirectional
     /// shutdown (`ftp_ssl_shutdown`), draining session tickets.
     pub(crate) fn close(self, warns: &mut Vec<Vec<u8>>) {
+        if let Channel::Rtls(mut s) = self {
+            // close_notify, then read until the peer's, EOF or an error.
+            if s.shutdown().is_ok() {
+                let _ = s.get_ref().set_read_timeout(Some(Duration::from_secs(1)));
+                let mut buf = [0u8; 256];
+                while let Ok(n) = s.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            }
+            return;
+        }
         if let Channel::Tls(mut s) = self {
             let done = match s.shutdown() {
                 Ok(ShutdownResult::Received) => true,

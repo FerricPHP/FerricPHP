@@ -64,16 +64,36 @@ pub struct TrustStore {
 }
 
 impl TrustStore {
-    /// The store of `trust`, read here; `None` when a location holds what
-    /// [`vfy`] does not read, or cannot be read (libssl then makes the
-    /// connection, and reports what it reports).
+    /// The store of `trust`, read here; `None` when the `cafile` given
+    /// cannot be read (`SSL_CTX_load_verify_locations` failing, which
+    /// `php_openssl_enable_peer_verification` ignores without a cafile).
+    /// The default locations load what they can, as
+    /// `X509_STORE_set_default_paths` does.
     #[must_use]
     pub fn load(trust: Trust) -> Option<TrustStore> {
         let mark = err::set_mark();
         let mut store = vfy::Store::new();
-        let ok = trust.locations().iter().all(|l| store.add(l).is_ok());
+        let ok = trust.locations().iter().all(|l| {
+            store.add(l).is_ok() || matches!(l, Location::File(None) | Location::Dir(None))
+        });
         err::pop_to_mark(mark);
-        ok.then_some(TrustStore { store, trust })
+        (ok || trust.cafile.is_none()).then_some(TrustStore { store, trust })
+    }
+
+    /// The store of a `cafile` read through a stream (`pem`, its
+    /// contents) and `capath`: `php_openssl_load_stream_cafile` after
+    /// `SSL_CTX_load_verify_locations` failed. `None` when no certificate
+    /// decodes.
+    #[must_use]
+    pub fn from_pem(trust: Trust, pem: &[u8]) -> Option<TrustStore> {
+        let mark = err::set_mark();
+        let mut store = vfy::Store::new();
+        let added = store.add_pem(pem);
+        if let Some(d) = &trust.capath {
+            let _ = store.add(&Location::Dir(Some(d.clone())));
+        }
+        err::pop_to_mark(mark);
+        (added > 0).then_some(TrustStore { store, trust })
     }
 }
 

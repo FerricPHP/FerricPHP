@@ -2699,6 +2699,7 @@ name = "php-ftp"
 version = "0.1.0"
 dependencies = [
  "openssl",
+ "php-openssl",
  "php-support",
 ]
 
@@ -2809,6 +2810,7 @@ dependencies = [
  "openssl",
  "php-hash",
  "php-memlimit",
+ "php-openssl",
  "php-runtime",
  "php-support",
 ]

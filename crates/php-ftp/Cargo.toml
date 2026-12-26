@@ -14,6 +14,8 @@ php-support = { path = "../php-support", default-features = false }
 # connection on every data connection (`SSL_CTX_sess_set_new_cb` +
 # `SSL_set_session`), which ext/ftp requires.
 openssl = "0.10"
+# FTPS on rustls (`php_openssl::rtls`), with the same session reuse.
+php-openssl = { path = "../php-openssl" }
 
 [lints]
 workspace = true

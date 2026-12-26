@@ -13,6 +13,8 @@ php-hash = { path = "../php-hash" }
 php-memlimit = { path = "../php-memlimit", default-features = false }
 php-support = { path = "../php-support", default-features = false }
 openssl = "0.10"
+# TLS on rustls (`php_openssl::rtls`), as ext/mysqlnd gets it from xp_ssl.c.
+php-openssl = { path = "../php-openssl" }
 
 [lints]
 workspace = true
