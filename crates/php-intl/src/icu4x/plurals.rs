@@ -45,7 +45,15 @@ impl PluralRules {
 
     fn select_decimal(&self, d: Option<Decimal>) -> Vec<u16> {
         // NaN and the infinities are "other".
-        keyword(d.map_or(PluralCategory::Other, |d| self.0.category_for(&d)))
+        keyword(d.map_or(PluralCategory::Other, |mut d| {
+            // ICU's integer operand is DecimalQuantity::toLong(true), which
+            // keeps the digits below 10^18 only: 1e20 has i = 0, a French
+            // "one". (icu_plurals adds 10^18 instead.)
+            if !d.absolute.is_zero() {
+                d.absolute.set_max_position(18);
+            }
+            self.0.category_for(&d)
+        }))
     }
 
     /// `uplrules_select()`: the keyword for `n` with the fraction digits
@@ -85,6 +93,16 @@ mod tests {
         assert_eq!(kw(&ru, 1.5), "other");
         let unknown = PluralRules::open("xx_YY", 0).unwrap();
         assert_eq!(kw(&unknown, 1.0), "other");
+        // ICU's integer operand keeps the digits below 10^18: php8.5's
+        // MessageFormatter('fr_FR', '{0,plural,one{one} other{other}}')
+        // gives "one" for 1e20.
+        let fr = PluralRules::open("fr_FR", 0).unwrap();
+        assert_eq!(kw(&fr, 1e20), "one");
+        assert_eq!(kw(&fr, 2e20), "one");
+        assert_eq!(kw(&fr, 1e18), "one");
+        assert_eq!(kw(&fr, 3e17), "many");
+        assert_eq!(kw(&fr, 2e6), "many");
+        assert_eq!(kw(&en, 1e20), "other");
     }
 
     #[test]

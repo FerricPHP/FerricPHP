@@ -808,7 +808,11 @@ impl Df {
             if m.fail_if_more && m.max_int < magnitude(&d) {
                 return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
             }
-            d.absolute.set_max_position(i16c(m.max_int));
+            // A zero has no digits to drop, and fixed_decimal's
+            // set_max_position() asserts that some remain.
+            if !d.absolute.is_zero() {
+                d.absolute.set_max_position(i16c(m.max_int));
+            }
         }
         Ok((d, exponent))
     }

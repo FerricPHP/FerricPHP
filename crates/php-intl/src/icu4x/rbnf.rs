@@ -48,8 +48,9 @@ const NAN_INDEX: usize = 5;
 const RECURSION_LIMIT: u32 = 64;
 /// `MAX_INT64_IN_DOUBLE`.
 const MAX_INT64_IN_DOUBLE: i64 = 0x001F_FFFF_FFFF_FFFF;
-/// `uprv_maxMantissa()`.
-const MAX_MANTISSA: f64 = 9_007_199_254_740_991.0;
+/// `uprv_maxMantissa()`: `pow(2.0, DBL_MANT_DIG + 1.0) - 1.0`, which
+/// rounds to 2^54 in a double.
+const MAX_MANTISSA: f64 = 18_014_398_509_481_984.0;
 
 /// Which rules to open.
 #[derive(Debug, Clone)]

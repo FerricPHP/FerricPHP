@@ -163,6 +163,11 @@ pub struct NumberFormatter {
 }
 
 impl NumberFormatter {
+    /// `format(double)` as UTF-16, the status unmapped.
+    pub(crate) fn format_f64_u16(&self, n: f64) -> std::result::Result<Vec<u16>, UErrorCode> {
+        self.fmt.format_f64(n)
+    }
+
     /// `new NumberFormatter($locale, $style, $pattern)` /
     /// `numfmt_create()`.  Errors: the locale-length intl error,
     /// `ValueError` for an unknown locale, and
