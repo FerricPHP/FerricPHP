@@ -569,12 +569,12 @@ fn run(argv: &[Vec<u8>]) -> i32 {
                 if warmup == 0 {
                     start = std::time::Instant::now();
                 }
-                request::keep_worker_vm(sapi_ini(&cfg), prepared);
+                request::keep_worker_vm(Rc::new(sapi_ini(&cfg)), prepared);
                 continue;
             }
             repeats -= 1;
             if repeats > 0 {
-                request::keep_worker_vm(sapi_ini(&cfg), prepared);
+                request::keep_worker_vm(Rc::new(sapi_ini(&cfg)), prepared);
                 continue;
             }
         }
@@ -649,7 +649,7 @@ fn run_once(
     };
     // `-T` runs its requests on one VM, as php-src runs module startup
     // once: the VM the previous run left ([`request::keep_worker_vm`]).
-    let mut prepared = request::worker_vm(cfg, &ini, None);
+    let mut prepared = request::worker_vm(cfg, &Rc::new(ini.clone()), None);
     let slot = prepared.slot.clone();
     if let Some(pt) = &info.path_translated {
         activate_config(
@@ -776,7 +776,7 @@ fn fastcgi_main(
         // The parent makes the children's VM before it forks them: module
         // startup runs once, and the children share its pages
         // copy-on-write (each takes it for its first request).
-        request::adopt_worker_vm(request::prepare_worker_vm(cfg, &[], None));
+        request::adopt_worker_vm(request::prepare_worker_vm(cfg, None));
     }
     if children > 0
         && sys::prefork(u32::try_from(children).unwrap_or(u32::MAX)) == sys::Role::Parent
@@ -790,7 +790,10 @@ fn fastcgi_main(
         return status;
     }
 
+    // This thread is the process's only one that runs PHP.
+    php_support::vcwd::use_process_cwd();
     let settings = request_settings(cfg);
+    let ini = Rc::new(sapi_ini(cfg));
     let logging = cfg_bool(cfg, "fastcgi.logging", true);
     let server = fastcgi::Server::new(listener, allowed, mgmt);
     let mut conn = None;
@@ -802,6 +805,7 @@ fn fastcgi_main(
         };
         let status = fastcgi_request(
             cfg,
+            &ini,
             &settings,
             logging,
             params,

@@ -83,6 +83,7 @@ mod php_cli_tests {
     mod foreach_user_iterator;
     mod fork_threads;
     mod fpm_e2e;
+    mod fpm_worker_requests;
     mod frameless_calls;
     mod frameless_strtr;
     mod gc_array_owners;

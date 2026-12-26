@@ -170,6 +170,9 @@ thread_local! {
     /// number: taken when the file is compiled, not when a script cache
     /// serves it (opcache does not open a file it has cached).
     static NUMBER_ON_COMPILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The script cache found a script out of date or gone and dropped it
+    /// ([`note_script_discarded`]).
+    static SCRIPT_DISCARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// `ZEND_COMPILE_IGNORE_OTHER_FILES`: while set, the compiler does not
     /// see user functions declared by other files, so the code it produces
     /// does not depend on what happened to be declared before (opcache sets
@@ -1491,18 +1494,68 @@ impl Vm {
         self.run_top_level(src, path, true)
     }
 
-    fn run_top_level(&mut self, src: &[u8], path: &ZStr, is_eval: bool) -> Result<(), Throw> {
+    /// The unit the script cache holds for the primary script `path` (its
+    /// opened path), when it runs without its source: C's ops were kept with
+    /// it. `None`: the caller reads the script and runs it with
+    /// [`Vm::run_main`], which does not ask the cache again.
+    pub fn cached_main(&mut self, path: &ZStr) -> Option<VmResult<Rc<CompiledUnit>>> {
+        SCRIPT_DISCARDED.with(|d| d.set(false));
+        let hook = PRECOMPILED_HOOK.with(std::cell::Cell::get)?;
+        self.script_path = path.clone();
+        match hook(self, path) {
+            Ok(unit) => unit
+                .filter(|u| u.main.code.zend.get().is_some())
+                .map(VmResult::Ok),
+            Err(t) => Some(Err(t)),
+        }
+    }
+
+    /// Whether the last [`Vm::cached_main`] dropped the script it asked for
+    /// from the cache (`persistent_script->corrupted`).
+    pub fn cached_main_discarded(&self) -> bool {
+        SCRIPT_DISCARDED.with(std::cell::Cell::get)
+    }
+
+    /// [`Vm::run_main`] for a unit from [`Vm::cached_main`].
+    pub fn run_cached_main(&mut self, unit: &Rc<CompiledUnit>, path: &ZStr) -> Result<(), Throw> {
+        self.begin_top_level(path, false);
+        self.run_top_level_unit(unit, &[], path, false)
+    }
+
+    /// What an error raised before the primary script could run ends it
+    /// with, as [`Vm::run_main`] reports one.
+    pub fn end_main(&mut self, t: Throw) -> Result<(), Throw> {
+        self.handle_top_throw(t)
+    }
+
+    /// The state a top-level script starts with.
+    fn begin_top_level(&mut self, path: &ZStr, is_eval: bool) {
+        use std::os::unix::ffi::OsStrExt;
         self.script_path = path.clone();
         self.apply_compare_depth_limit();
-        if !is_eval {
-            // php_execute_script adds the primary script to
-            // EG(included_files): `require_once` of it is a no-op (bug60825).
-            use std::os::unix::ffi::OsStrExt;
-            if let Ok(real) = std::fs::canonicalize(std::ffi::OsStr::from_bytes(path.as_bytes())) {
-                self.included_set
-                    .insert(ZStr::from(real.as_os_str().as_bytes()));
-            }
+        if is_eval {
+            return;
         }
+        // php_execute_script adds the primary script to
+        // EG(included_files), by `expand_filepath()`'s name for it:
+        // `require_once` of it is a no-op (bug60825).
+        let real = match REALPATH_HOOK.with(std::cell::Cell::get) {
+            Some(hook) => hook(path.as_bytes()),
+            None => std::fs::canonicalize(std::ffi::OsStr::from_bytes(path.as_bytes()))
+                .ok()
+                .map(|p| p.as_os_str().as_bytes().to_vec()),
+        };
+        if let Some(real) = real {
+            self.included_set.insert(if real == path.as_bytes() {
+                path.clone()
+            } else {
+                ZStr::from(real)
+            });
+        }
+    }
+
+    fn run_top_level(&mut self, src: &[u8], path: &ZStr, is_eval: bool) -> Result<(), Throw> {
+        self.begin_top_level(path, is_eval);
         let src = if is_eval {
             src.to_vec()
         } else {
@@ -1531,10 +1584,22 @@ impl Vm {
             Ok(CompileOutcome::Fatal) => return Err(Throw::Fatal),
             Err(t) => return self.handle_top_throw(t),
         };
+        self.run_top_level_unit(&unit, &zend_src, path, is_eval)
+    }
+
+    /// Runs the unit of a top-level script. `zend_src` is its source, asked
+    /// for when the unit has no ops of C's yet.
+    fn run_top_level_unit(
+        &mut self,
+        unit: &Rc<CompiledUnit>,
+        zend_src: &[u8],
+        path: &ZStr,
+        is_eval: bool,
+    ) -> Result<(), Throw> {
         let f = Frame::new(unit.main_code_to_run(), FrameKind::Main);
         self.frames.push(f);
         let base = self.frames.len() - 1;
-        if let Err(t) = self.declare_hoisted(&unit) {
+        if let Err(t) = self.declare_hoisted(unit) {
             self.frames.truncate(base);
             return self.handle_top_throw(t);
         }
@@ -1542,7 +1607,7 @@ impl Vm {
         // (ALIGNING_DATA.md, step 3), after the old unit declared what it
         // hoists.
         {
-            if let Some(r) = self.try_zend_main(&zend_src, path, &unit, is_eval) {
+            if let Some(r) = self.try_zend_main(zend_src, path, unit, is_eval) {
                 self.frames.truncate(base);
                 return match r {
                     Ok(v) => {
@@ -4444,6 +4509,11 @@ fn read_shared(path: &std::path::Path) -> std::io::Result<Rc<[u8]>> {
     }
     file.read_to_end(&mut head)?;
     Ok(Rc::from(head))
+}
+
+/// The script cache dropped a script whose file changed or is gone.
+pub fn note_script_discarded() {
+    SCRIPT_DISCARDED.with(|d| d.set(true));
 }
 
 fn opened_path(path: &std::path::Path) -> std::path::PathBuf {
