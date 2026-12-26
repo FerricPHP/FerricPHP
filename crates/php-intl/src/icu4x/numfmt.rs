@@ -282,6 +282,7 @@ struct Macros {
 
 /// A `DecimalFormat` (or `CompactDecimalFormat`).
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // ICU's flags, one field each
 struct Df {
     props: Props,
     currency: Option<String>,
@@ -513,10 +514,10 @@ impl Df {
                 max_frac.max(min_frac)
             };
             min_int = 0;
-            max_int = if max_int < 0 || max_int > MAX_INT_FRAC_SIG {
-                -1
-            } else {
+            max_int = if (0..=MAX_INT_FRAC_SIG).contains(&max_int) {
                 max_int
+            } else {
+                -1
             };
         } else {
             min_frac = min_frac.max(0);
@@ -530,10 +531,10 @@ impl Df {
             } else {
                 min_int
             };
-            max_int = if max_int < 0 || max_int > MAX_INT_FRAC_SIG {
-                -1
-            } else {
+            max_int = if (0..=MAX_INT_FRAC_SIG).contains(&max_int) {
                 max_int.max(min_int)
+            } else {
+                -1
             };
         }
         let mut precision = Prec::Bogus;
@@ -677,6 +678,7 @@ impl Df {
     }
 
     /// `RoundingImpl::apply()`.
+    #[allow(clippy::many_single_char_names)]
     fn round(&self, d: &mut Decimal) -> Result<(), UErrorCode> {
         let m = &self.m;
         let before = (m.mode == UNNECESSARY).then(|| d.clone());
@@ -961,7 +963,7 @@ impl Df {
     /// Formats a number.
     fn format(&self, data: &LocaleData, n: Num) -> Result<String, UErrorCode> {
         if let (Some(long), Num::Finite(d)) = (self.compact, &n) {
-            return Ok(self.compact(data, long, d));
+            return Ok(Self::compact(data, long, d));
         }
         let (body, negative, value) = match n {
             Num::NaN => (self.symbols[sym::NAN].clone(), false, None),
@@ -1007,12 +1009,18 @@ impl Df {
     }
 
     /// `CompactDecimalFormat`, on `icu_decimal`.
-    fn compact(&self, data: &LocaleData, long: bool, d: &Decimal) -> String {
+    fn compact(data: &LocaleData, long: bool, d: &Decimal) -> String {
         let prefs = CompactDecimalFormatterPreferences::from(&data.locale);
         let f = if long {
-            CompactDecimalFormatter::try_new_long(prefs, Default::default())
+            CompactDecimalFormatter::try_new_long(
+                prefs,
+                icu_decimal::options::CompactDecimalFormatterOptions::default(),
+            )
         } else {
-            CompactDecimalFormatter::try_new_short(prefs, Default::default())
+            CompactDecimalFormatter::try_new_short(
+                prefs,
+                icu_decimal::options::CompactDecimalFormatterOptions::default(),
+            )
         };
         match f {
             Ok(f) => f.format(d).write_to_string().into_owned(),
@@ -1185,7 +1193,9 @@ impl NumberFormat {
                 return rbnf(RbnfKind::Rules(rules));
             }
             style::PATTERN_DECIMAL => (pattern.unwrap_or_default(), true),
-            style::DECIMAL => (data.decimal.clone(), true),
+            style::DECIMAL | style::COMPACT_SHORT | style::COMPACT_LONG => {
+                (data.decimal.clone(), true)
+            }
             style::PERCENT => (data.percent.clone(), true),
             style::SCIENTIFIC => (data.scientific.clone(), true),
             style::CURRENCY | style::CASH_CURRENCY | style::CURRENCY_STANDARD => {
@@ -1194,7 +1204,6 @@ impl NumberFormat {
             style::CURRENCY_ISO => (data.currency_pattern.replace('¤', "¤¤"), true),
             style::CURRENCY_ACCOUNTING => (data.accounting.clone(), true),
             style::CURRENCY_PLURAL => ("#,##0.00 ¤¤¤".to_owned(), true),
-            style::COMPACT_SHORT | style::COMPACT_LONG => (data.decimal.clone(), true),
             _ => return Err(fail(UErrorCode::UNSUPPORTED_ERROR)),
         };
         let mut df = Df::new(&data);
@@ -1392,7 +1401,7 @@ impl NumberFormat {
     }
 
     /// `unum_setAttribute()`.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
     pub fn set_attribute(&mut self, a: i32, v: i32) {
         let data = Arc::clone(&self.data);
         let df = match &mut self.kind {
@@ -1705,7 +1714,7 @@ impl NumberFormat {
                 *pos = char_index_to_utf16(&chars, end);
                 // `RuleBasedNumberFormat::parse()`: an integral double in
                 // int32 range is a long.
-                #[allow(clippy::cast_possible_truncation)]
+                #[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
                 return Ok(
                     if !v.is_nan()
                         && v == v.trunc()
@@ -1938,7 +1947,7 @@ impl Df {
 
     /// The parse loop: affixes, digits, separators and exponent from
     /// `start`; `with_currency` also matches any currency symbol or code.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
     fn parse_inner(
         &self,
         data: &LocaleData,
@@ -2100,7 +2109,7 @@ impl Df {
             }
             break;
         }
-        if !seen_digit && !(seen_decimal && !frac.is_empty()) {
+        if !seen_digit && (!seen_decimal || frac.is_empty()) {
             return Err(UErrorCode::PARSE_ERROR);
         }
         if seen_decimal && frac.is_empty() && !seen_digit {
@@ -2351,7 +2360,8 @@ mod tests {
         f.set_attribute(attr::GROUPING_USED, 0);
         assert_eq!(s(f.to_pattern()), "0.#");
         assert_eq!(s(f.format_f64(12345.2)), "12345.2");
-        f.set_symbol(sym::DECIMAL as i32, &u("*")).unwrap();
+        f.set_symbol(i32::try_from(sym::DECIMAL).unwrap(), &u("*"))
+            .unwrap();
         assert_eq!(s(f.format_f64(12345.2)), "12345*2");
         f.set_text_attribute(text::POSITIVE_PREFIX, &u("+"))
             .unwrap();

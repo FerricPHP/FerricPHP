@@ -275,6 +275,59 @@ pub fn unicode_version() -> [u8; 4] {
     props::UNICODE_VERSION
 }
 
+/// The code points where property `which` has `value`, as inclusive
+/// ranges: a binary property's 0 or 1, an enumerated property's value, or
+/// (for `UCHAR_GENERAL_CATEGORY_MASK`) the categories of a mask, as
+/// `UnicodeSet::applyIntPropertyValue()` collects them. `None` for a
+/// property without a table here.
+#[must_use]
+pub fn property_ranges(which: i32, value: i32) -> Option<Vec<(u32, u32)>> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    let mut push = |lo: u32, limit: u32| {
+        if lo >= limit {
+            return;
+        }
+        match out.last_mut() {
+            Some((_, h)) if *h + 1 == lo => *h = limit - 1,
+            _ => out.push((lo, limit - 1)),
+        }
+    };
+    if (0..props::BINARY_LIMIT).contains(&which) {
+        let flips = props::BINARY.get(usize::try_from(which).ok()?)?;
+        let want = value != 0;
+        let (mut prev, mut inside) = (0u32, false);
+        for &f in *flips {
+            if inside == want {
+                push(prev, f.min(0x11_0000));
+            }
+            inside = !inside;
+            prev = f;
+        }
+        if inside == want {
+            push(prev, 0x11_0000);
+        }
+        return Some(out);
+    }
+    if which == prop::GENERAL_CATEGORY_MASK {
+        for (start, limit, gc) in char_type_runs() {
+            if value & (1 << gc) != 0 {
+                push(start, limit);
+            }
+        }
+        return Some(out);
+    }
+    let t = int_table(which)?;
+    if value == 0 {
+        push(0, t.first().map_or(0x11_0000, |e| e.0));
+    }
+    for (i, &(start, v)) in t.iter().enumerate() {
+        if i32::from(v) == value {
+            push(start, t.get(i + 1).map_or(0x11_0000, |n| n.0));
+        }
+    }
+    Some(out)
+}
+
 /// The maximal runs of one general category, as `u_enumCharTypes`
 /// reports them: (start, limit, `UCharCategory`).
 pub fn char_type_runs() -> impl Iterator<Item = (u32, u32, u8)> {

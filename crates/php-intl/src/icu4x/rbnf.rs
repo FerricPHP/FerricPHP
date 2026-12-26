@@ -146,7 +146,7 @@ fn find_rules(locale: &str, tag: &str) -> Option<(String, &'static str)> {
             continue;
         };
         if let Some(target) = b.alias {
-            cur = target.to_owned();
+            target.clone_into(&mut cur);
             continue;
         }
         if valid.is_none() {
@@ -380,8 +380,7 @@ impl Plural {
         let exact = format!("={n}");
         let keyword = PluralRules::open(locale, i32::from(self.ordinal))
             .and_then(|r| r.select(f64::from(n)))
-            .map(|k| String::from_utf16_lossy(&k))
-            .unwrap_or_else(|_| "other".to_owned());
+            .map_or_else(|_| "other".to_owned(), |k| String::from_utf16_lossy(&k));
         let pick = |sel: &str| self.messages.iter().find(|(s, _)| s == sel);
         let msg = pick(&exact)
             .or_else(|| pick(&keyword))
@@ -397,6 +396,7 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    #[allow(clippy::unused_self)]
     fn new_rule(&mut self, text: &[char]) -> Result<Rule, UErrorCode> {
         let mut rule = Rule {
             base: 0,
@@ -977,6 +977,7 @@ fn insert_str(buf: &mut Vec<char>, pos: usize, s: &str) {
 impl Rbnf {
     /// `RuleBasedNumberFormat(tag, locale)` and
     /// `RuleBasedNumberFormat(rules, locale)`.
+    #[allow(clippy::needless_pass_by_value)] // callers build the kind in place
     pub fn open(kind: RbnfKind, locale: &str) -> Result<Self, UErrorCode> {
         let (valid, rules) = match &kind {
             RbnfKind::Rules(text) => (locale.to_owned(), text.clone()),
@@ -1135,8 +1136,11 @@ impl Rbnf {
         self.sets
             .iter()
             .filter(|s| s.public)
-            .map(|s| format!("{};", s.name))
-            .collect()
+            .fold(String::new(), |mut out, s| {
+                out.push_str(&s.name);
+                out.push(';');
+                out
+            })
     }
 
     /// `setDefaultRuleSet()`.
@@ -1194,9 +1198,21 @@ impl Rbnf {
         };
         match rule.base {
             NEGATIVE => out.push_str("-x"),
-            IMPROPER_FRACTION => out.push_str(&format!("x{point}x")),
-            PROPER_FRACTION => out.push_str(&format!("0{point}x")),
-            DEFAULT_RULE => out.push_str(&format!("x{point}0")),
+            IMPROPER_FRACTION => {
+                out.push('x');
+                out.push(point);
+                out.push('x');
+            }
+            PROPER_FRACTION => {
+                out.push('0');
+                out.push(point);
+                out.push('x');
+            }
+            DEFAULT_RULE => {
+                out.push('x');
+                out.push(point);
+                out.push('0');
+            }
             INFINITY => out.push_str("Inf"),
             NAN => out.push_str("NaN"),
             _ => {
@@ -1285,6 +1301,7 @@ impl Rbnf {
     }
 
     /// `findDoubleRule()`.
+    #[allow(clippy::float_cmp)] // ICU's exact tests for an integral value
     fn find_double_rule(&self, set: usize, n: f64) -> Option<usize> {
         let s = &self.sets[set];
         if s.fraction {
@@ -1339,14 +1356,11 @@ impl Rbnf {
         }
         let (mut lo, mut hi) = (0usize, rules.len());
         while lo < hi {
-            let mid = (lo + hi) / 2;
-            let b = self.rules[rules[mid]].base;
-            if b == n {
-                return Some(rules[mid]);
-            } else if b > n {
-                hi = mid;
-            } else {
-                lo = mid + 1;
+            let mid = usize::midpoint(lo, hi);
+            match self.rules[rules[mid]].base.cmp(&n) {
+                std::cmp::Ordering::Equal => return Some(rules[mid]),
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Less => lo = mid + 1,
             }
         }
         if hi == 0 {
@@ -1410,6 +1424,7 @@ impl Rbnf {
         buf: &mut Vec<char>,
         pos: usize,
     ) -> (usize, isize) {
+        #[allow(clippy::single_match_else)]
         match (&rule.plural, rule.plural_bounds()) {
             (Some(pl), Some((ps, pe))) => {
                 let initial = buf.len();
@@ -1527,6 +1542,7 @@ impl Rbnf {
     }
 
     /// `doSubstitution(double)`.
+    #[allow(clippy::float_cmp)] // ICU's exact tests for an integral value
     fn sub_format_f64(&self, sub: &Sub, n: f64, buf: &mut Vec<char>, pos: isize, depth: u32) {
         let at = Self::sub_at(pos, sub);
         match sub.kind {
@@ -1806,6 +1822,7 @@ impl Rbnf {
 
     /// `NFRule::findText()`: where `key` (or, for a plural rule, one of
     /// its messages with the text around it) starts, and its length.
+    #[allow(clippy::unused_self)]
     fn find_text(
         &self,
         rule: &Rule,

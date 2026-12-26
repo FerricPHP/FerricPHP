@@ -86,8 +86,8 @@ enum Order {
     Mark,
 }
 
-/// An algorithmic converter (ICU's ucnvlat1.cpp, ucnv_u16.cpp and
-/// ucnv_u32.cpp): one `encoding_rs` lacks.
+/// An algorithmic converter (ICU's `ucnvlat1.cpp`, `ucnv_u16.cpp` and
+/// `ucnv_u32.cpp`): one `encoding_rs` lacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Algo {
     Ascii,
@@ -765,6 +765,7 @@ fn push_u16(out: &mut Vec<u16>, c: u32) {
 /// One to-Unicode run of an algorithmic converter. Every error is
 /// `REASON_ILLEGAL`: `U_TRUNCATED_CHAR_FOUND` for an incomplete character
 /// at the end, `U_ILLEGAL_CHAR_FOUND` otherwise.
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
 fn decode_algo(
     algo: Algo,
     src: &[u8],
@@ -790,11 +791,10 @@ fn decode_algo(
         }
         Algo::Utf16(order) => {
             let (big, mut i) = match (order, src) {
-                (Order::Big, _) => (true, 0),
                 (Order::Little, _) => (false, 0),
                 (Order::Mark, [0xfe, 0xff, ..]) => (true, 2),
                 (Order::Mark, [0xff, 0xfe, ..]) => (false, 2),
-                (Order::Mark, _) => (true, 0),
+                (Order::Big | Order::Mark, _) => (true, 0),
             };
             let unit = |j: usize| {
                 let (a, b) = (src[j], src[j + 1]);
@@ -858,11 +858,10 @@ fn decode_algo(
         }
         Algo::Utf32(order) => {
             let (big, mut i) = match (order, src) {
-                (Order::Big, _) => (true, 0),
                 (Order::Little, _) => (false, 0),
                 (Order::Mark, [0, 0, 0xfe, 0xff, ..]) => (true, 4),
                 (Order::Mark, [0xff, 0xfe, 0, 0, ..]) => (false, 4),
-                (Order::Mark, _) => (true, 0),
+                (Order::Big | Order::Mark, _) => (true, 0),
             };
             while i < src.len() {
                 let Some(&[a, b, c, d]) = src.get(i..i + 4) else {
@@ -901,6 +900,7 @@ fn decode_algo(
 /// One from-Unicode run of an algorithmic converter: a lone surrogate is
 /// `REASON_ILLEGAL`, a character US-ASCII or ISO-8859-1 lacks
 /// `REASON_UNASSIGNED`; without callbacks both write `subst`.
+#[allow(clippy::many_single_char_names)]
 fn encode_algo(
     algo: Algo,
     src: &[u16],
@@ -1183,8 +1183,11 @@ mod tests {
         }
     }
 
-    /// Each to-Unicode error's (code, rest, units).
-    struct Errs(std::rc::Rc<RefCell<Vec<(i32, Vec<u8>, Vec<u8>)>>>);
+    /// One to-Unicode error: (code, rest, units).
+    type ErrLog = std::rc::Rc<RefCell<Vec<(i32, Vec<u8>, Vec<u8>)>>>;
+
+    /// Each to-Unicode error.
+    struct Errs(ErrLog);
 
     impl Callbacks for Errs {
         fn to_u(&mut self, r: i32, s: &[u8], u: &[u8], e: &mut i32, _: &mut U16Sink<'_>) {

@@ -35,6 +35,9 @@ libc = "0.2"
 # The bidi algorithm behind the relative date formatter's and others'
 # reordering (src/sys/ubidi.rs).
 unicode-bidi = "0.3.18"
+# Locale-aware titlecasing of the relative date formatter's sentences
+# (src/sys/ureldatefmt.rs).
+icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 # UnicodeSet patterns of Spoofchecker::setAllowedChars (src/sys/uspoof.rs).
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data", "unstable", "alloc"] }
 

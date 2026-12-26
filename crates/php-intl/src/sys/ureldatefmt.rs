@@ -4,7 +4,9 @@
 //! on ICU4X's relative time formatter (`icu_experimental::relativetime`),
 //! and the sentence-start titlecasing php-src applies to its result.
 
-use fixed_decimal::{Decimal, SignedRoundingMode, UnsignedRoundingMode};
+use fixed_decimal::{Decimal, Sign, SignedRoundingMode, UnsignedRoundingMode};
+use icu_casemap::options::{LeadingAdjustment, TitlecaseOptions, TrailingCase};
+use icu_casemap::TitlecaseMapper;
 use icu_experimental::relativetime::options::Numeric;
 use icu_experimental::relativetime::{
     RelativeTimeFormatter, RelativeTimeFormatterOptions, RelativeTimeFormatterPreferences,
@@ -27,6 +29,7 @@ type Ctor = fn(
 /// 0 long, 1 short, 2 narrow).
 #[derive(Debug)]
 pub struct RelDateFormatter {
+    locale: String,
     prefs: RelativeTimeFormatterPreferences,
     width: i32,
 }
@@ -42,6 +45,7 @@ impl RelDateFormatter {
         }
         let loc = crate::icu4x::loc::locale(locale);
         Ok(Self {
+            locale: locale.to_owned(),
             prefs: RelativeTimeFormatterPreferences::from(&loc),
             width,
         })
@@ -94,30 +98,111 @@ impl RelDateFormatter {
         ctor(p, o).map_err(|_| UErrorCode::MISSING_RESOURCE_ERROR)
     }
 
-    fn run(&self, offset: f64, unit: i32, numeric: Numeric) -> Result<Vec<u16>, UErrorCode> {
+    /// `formatNumericImpl()`: `offset` with the locale's decimal format
+    /// (at most three fraction digits, rounded half-even), past when its
+    /// sign bit is set (so for -0 too), future otherwise (NaN too).
+    fn numeric(&self, offset: f64, unit: i32) -> Result<Vec<u16>, UErrorCode> {
+        let f = self.formatter(unit, Numeric::Always)?;
+        let sign = if offset.is_sign_negative() {
+            Sign::Negative
+        } else {
+            Sign::None
+        };
         if !offset.is_finite() {
-            return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+            return self.non_finite(&f, offset, sign);
         }
-        let f = self.formatter(unit, numeric)?;
-        // The locale's decimal format: at most three fraction digits,
-        // rounded half-even.
-        let mut d: Decimal =
-            crate::icu4x::decimal::shortest(offset).ok_or(UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
+        let mut d: Decimal = crate::icu4x::decimal::shortest(offset.abs())
+            .ok_or(UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
         d.round_with_mode(
             -3,
             SignedRoundingMode::Unsigned(UnsignedRoundingMode::HalfEven),
         );
         d.absolute.trim_end();
+        d.sign = sign;
         Ok(f.format(d).write_to_string().encode_utf16().collect())
     }
 
-    /// `ureldatefmt_format()`: "yesterday" and the like where the locale
-    /// has a phrase for the offset.
+    /// An infinite or NaN offset: ICU writes the decimal format's `∞` or
+    /// `NaN` into the pattern of plural form "other", the form
+    /// `PluralRules::select()` gives them. ICU4X formats only finite
+    /// numbers, so a finite number of form "other" is formatted and its
+    /// text replaced.
+    fn non_finite(
+        &self,
+        f: &RelativeTimeFormatter,
+        offset: f64,
+        sign: Sign,
+    ) -> Result<Vec<u16>, UErrorCode> {
+        const CANDIDATES: [f64; 12] = [
+            10.0, 100.0, 1000.0, 2.0, 5.0, 11.0, 20.0, 0.0, 1.5, 0.5, 1.0, 1e6,
+        ];
+        let rules = crate::icu4x::plurals::PluralRules::open(&self.locale, 0)?;
+        let other: Vec<u16> = "other".encode_utf16().collect();
+        let stand_in = CANDIDATES
+            .into_iter()
+            .find(|&c| rules.select(c).is_ok_and(|k| k == other))
+            .unwrap_or(10.0);
+        let nf =
+            crate::numfmt::NumberFormatter::new(&self.locale, crate::numfmt::style::DECIMAL, None)
+                .map_err(|_| UErrorCode::MISSING_RESOURCE_ERROR)?;
+        let stand_in_text = nf.format_f64_u16(stand_in)?;
+        let text = nf.format_f64_u16(offset.abs())?;
+        let mut d: Decimal =
+            crate::icu4x::decimal::shortest(stand_in).ok_or(UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
+        d.sign = sign;
+        let out: Vec<u16> = f.format(d).write_to_string().encode_utf16().collect();
+        let Some(at) = out
+            .windows(stand_in_text.len())
+            .position(|w| w == stand_in_text.as_slice())
+        else {
+            return Ok(out);
+        };
+        let mut v = out[..at].to_vec();
+        v.extend_from_slice(&text);
+        v.extend_from_slice(&out[at + stand_in_text.len()..]);
+        Ok(v)
+    }
+
+    /// `ureldatefmt_format()` (`formatRelativeImpl()`): an offset within 1%
+    /// of -2, -1, 0, 1 or 2 takes the locale's phrase for it ("yesterday",
+    /// "now"), where there is one; any other offset, or one without a
+    /// phrase, is formatted as [`Self::format_numeric`] formats it.
     ///
     /// # Errors
     /// `U_UNSUPPORTED_ERROR` for the weekday units.
+    #[allow(clippy::cast_possible_truncation)]
     pub fn format(&self, offset: f64, unit: i32) -> Result<Vec<u16>, UErrorCode> {
-        self.run(offset, unit, Numeric::Auto)
+        const SECOND: i32 = 7;
+        if offset > -2.1 && offset < 2.1 {
+            let x100 = offset * 100.0;
+            // C's (int32_t) cast truncates toward zero.
+            let rounded = if x100 < 0.0 { x100 - 0.5 } else { x100 + 0.5 } as i32;
+            let direction = match rounded {
+                -200 => Some(-2),
+                -100 => Some(-1),
+                0 => Some(0),
+                100 => Some(1),
+                200 => Some(2),
+                _ => None,
+            };
+            // Seconds have a phrase only for "now".
+            if let Some(n) = direction.filter(|&n| unit != SECOND || n == 0) {
+                let phrase = self
+                    .formatter(unit, Numeric::Auto)?
+                    .format(Decimal::from(n))
+                    .write_to_string()
+                    .into_owned();
+                let plain = self
+                    .formatter(unit, Numeric::Always)?
+                    .format(Decimal::from(n))
+                    .write_to_string()
+                    .into_owned();
+                if phrase != plain {
+                    return Ok(phrase.encode_utf16().collect());
+                }
+            }
+        }
+        self.numeric(offset, unit)
     }
 
     /// `ureldatefmt_formatNumeric()`.
@@ -125,7 +210,7 @@ impl RelDateFormatter {
     /// # Errors
     /// As [`Self::format`].
     pub fn format_numeric(&self, offset: f64, unit: i32) -> Result<Vec<u16>, UErrorCode> {
-        self.run(offset, unit, Numeric::Always)
+        self.numeric(offset, unit)
     }
 
     /// `ureldatefmt_combineDateAndTime()`: the locale's date-time glue
@@ -151,23 +236,21 @@ pub fn check_sentence_iterator(_locale: &str) -> Result<(), UErrorCode> {
 /// `UnicodeString::toTitle(sentenceIterator, locale,
 /// U_TITLECASE_NO_LOWERCASE | U_TITLECASE_NO_BREAK_ADJUSTMENT)` on a
 /// formatter's result, one sentence: the code point at its start is
-/// titlecased and the rest is left as it is.
+/// titlecased under the locale's rules (Turkish `i` is `İ`, Dutch `ij` is
+/// `IJ`) and the rest is left as it is.
 ///
 /// # Errors
 /// None.
-pub fn title_sentences(text: &[u16], _locale: &str) -> Result<Vec<u16>, UErrorCode> {
-    let mut it = char::decode_utf16(text.iter().copied());
-    let Some(Ok(first)) = it.next() else {
+pub fn title_sentences(text: &[u16], locale: &str) -> Result<Vec<u16>, UErrorCode> {
+    let Ok(s) = String::from_utf16(text) else {
         return Ok(text.to_vec());
     };
-    let c = u32::from(first);
-    let t = uprops::char_mapping("totitle", c).unwrap_or(c);
-    let t = char::from_u32(t).unwrap_or(first);
-    let mut out = Vec::with_capacity(text.len());
-    let mut buf = [0u16; 2];
-    out.extend_from_slice(t.encode_utf16(&mut buf));
-    out.extend_from_slice(&text[first.len_utf16()..]);
-    Ok(out)
+    let id = crate::icu4x::loc::locale(locale).id;
+    let mut options = TitlecaseOptions::default();
+    options.leading_adjustment = Some(LeadingAdjustment::None);
+    options.trailing_case = Some(TrailingCase::Unchanged);
+    let titled = TitlecaseMapper::new().titlecase_segment_to_string(&s, &id, options);
+    Ok(titled.encode_utf16().collect())
 }
 
 /// `u_islower()`: general category Ll.

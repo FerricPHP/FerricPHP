@@ -16,6 +16,7 @@ use crate::error::UErrorCode;
 /// `DecimalFormatProperties`: what a pattern and the attribute setters
 /// configure.  `-1` and `None` are ICU's "unset".
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // ICU's flags, one field each
 pub struct Props {
     pub decimal_always_shown: bool,
     pub exponent_sign_always_shown: bool,
@@ -114,6 +115,7 @@ struct Endpoints {
 
 /// `ParsedSubpatternInfo`.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // ICU's flags, one field each
 struct Sub {
     grouping_sizes: i64,
     integer_leading_hash: i32,
@@ -403,7 +405,11 @@ impl Parser<'_> {
 }
 
 /// The 16-bit grouping width in the low bits of `v` (-1 when unset).
-#[allow(clippy::cast_possible_truncation)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
 fn sized(v: i64) -> i32 {
     i32::from((v & 0xffff) as u16 as i16)
 }
@@ -758,15 +764,16 @@ fn increment_digits(incr: f64, min_int: i32) -> (String, i32) {
 }
 
 /// `PatternStringUtils::propertiesToPatternString()`.
+#[allow(clippy::too_many_lines)]
 pub fn to_pattern(p: &Props) -> String {
     const DOS_MAX: i32 = 100;
-    let mut grouping1 = p.grouping_size.min(DOS_MAX).max(0);
-    let mut grouping2 = p.secondary_grouping_size.min(DOS_MAX).max(0);
+    let mut grouping1 = p.grouping_size.clamp(0, DOS_MAX);
+    let mut grouping2 = p.secondary_grouping_size.clamp(0, DOS_MAX);
     let use_grouping = p.grouping_used;
     let padding_width = p.format_width.min(DOS_MAX);
-    let min_int = p.min_int.min(DOS_MAX).max(0);
+    let min_int = p.min_int.clamp(0, DOS_MAX);
     let max_int = p.max_int.min(DOS_MAX);
-    let min_frac = p.min_frac.min(DOS_MAX).max(0);
+    let min_frac = p.min_frac.clamp(0, DOS_MAX);
     let max_frac = p.max_frac.min(DOS_MAX);
     let min_sig = p.min_sig.min(DOS_MAX);
     let max_sig = p.max_sig.min(DOS_MAX);
@@ -846,9 +853,10 @@ pub fn to_pattern(p: &Props) -> String {
         if p.exponent_sign_always_shown {
             sb.push('+');
         }
-        for _ in 0..exponent_digits {
-            sb.push('0');
-        }
+        sb.extend(std::iter::repeat_n(
+            '0',
+            usize::try_from(exponent_digits).unwrap_or(0),
+        ));
     }
 
     let mut before_suffix = sb.len();

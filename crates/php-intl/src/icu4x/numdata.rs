@@ -346,6 +346,7 @@ impl LocaleData {
         d
     }
 
+    #[allow(clippy::too_many_lines)]
     fn build(id: &str) -> Self {
         let locale = super::loc::locale(id);
         let rb = resbund::open(num(), id.as_bytes(), &default_locale());
@@ -406,16 +407,18 @@ impl LocaleData {
                 .lookup(&format!("NumberElements/{sym_ns}/symbols/{key}"))
                 .or_else(|| rb.lookup(&format!("NumberElements/latn/symbols/{key}")));
             if let Some(v) = found {
-                symbols[i] = v.to_owned();
+                v.clone_into(&mut symbols[i]);
                 seen[i] = true;
             }
         }
         // resolveMissingMonetarySeparators()
         if !seen[sym::MONETARY_SEPARATOR] {
-            symbols[sym::MONETARY_SEPARATOR] = symbols[sym::DECIMAL].clone();
+            let decimal = symbols[sym::DECIMAL].clone();
+            symbols[sym::MONETARY_SEPARATOR] = decimal;
         }
         if !seen[sym::MONETARY_GROUPING] {
-            symbols[sym::MONETARY_GROUPING] = symbols[sym::GROUPING].clone();
+            let grouping = symbols[sym::GROUPING].clone();
+            symbols[sym::MONETARY_GROUPING] = grouping;
         }
         data.decimal = pattern(&rb, &ns.name, "decimalFormat");
         data.percent = pattern(&rb, &ns.name, "percentFormat");
@@ -428,8 +431,8 @@ impl LocaleData {
             symbols[sym::CURRENCY] = currency_symbol(id, &iso, false);
             symbols[sym::INTL_CURRENCY].clone_from(&iso);
             if let Some((p, d, g)) = currency_format(id, &iso) {
-                symbols[sym::MONETARY_GROUPING] = g.to_owned();
-                symbols[sym::MONETARY_SEPARATOR] = d.to_owned();
+                g.clone_into(&mut symbols[sym::MONETARY_GROUPING]);
+                d.clone_into(&mut symbols[sym::MONETARY_SEPARATOR]);
                 p.clone_into(&mut data.currency_pattern);
                 p.clone_into(&mut data.accounting);
             }
