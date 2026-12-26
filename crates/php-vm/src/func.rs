@@ -157,29 +157,39 @@ pub struct ClosureUse {
 }
 
 /// A compiled user function, method or closure body.
+///
+/// (In this order: what `new`, making a closure and a closure's first call
+/// ask a function for is on the first cache line of its allocation, after
+/// the counts of the `Rc`, 16 bytes.)
+#[repr(C)]
 pub struct UserFunction {
+    /// The code.
+    pub code: Rc<Code>,
+    /// Closure `use` variables.
+    pub uses: Vec<ClosureUse>,
+    /// `ZEND_ACC_*` flags (visibility etc. for methods).
+    pub flags: u32,
+    /// What the plain-call test of `Vm::push_simple_ucall` needs to know
+    /// about the declaration, worked out on the first call
+    /// ([`UserFunction::call_shape`]), and what else is asked over and over.
+    pub call_shape: CallShape,
+    // The rest is what compiling, errors and reflection read.
     /// Name as declared (namespaced for functions; `{closure}` for closures).
     pub name: ZStr,
     /// Parameters, one list with the op array's `arg_info`.
     pub params: Rc<[ParamInfo]>,
     /// Number of required parameters.
     pub required: u32,
-    /// Return type.
-    pub return_type: Option<TypeDecl>,
-    /// `ZEND_ACC_*` flags (visibility etc. for methods).
-    pub flags: u32,
-    /// The code.
-    pub code: Rc<Code>,
     /// First line.
     pub line_start: u32,
     /// Last line.
     pub line_end: u32,
+    /// Return type.
+    pub return_type: Option<TypeDecl>,
     /// Doc comment.
     pub doc_comment: Option<ZStr>,
     /// Static variables (`static $x`), shared by all calls.
     pub statics: RefCell<Vec<Option<PhpRef>>>,
-    /// Closure `use` variables.
-    pub uses: Vec<ClosureUse>,
     /// Name of the class the function was declared in (methods, closures in
     /// methods), as written.
     pub class_name: Option<ZStr>,
@@ -187,11 +197,11 @@ pub struct UserFunction {
     pub attributes: Vec<crate::class::AttributeInfo>,
     /// For property hooks: the property name.
     pub hook_prop: Option<ZStr>,
-    /// What the plain-call test of `Vm::push_simple_ucall` needs to know
-    /// about the declaration, worked out on the first call
-    /// ([`UserFunction::call_shape`]).
-    pub call_shape: CallShape,
 }
+
+/// The first cache line of a function's allocation.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::offset_of!(UserFunction, name) == 64 - 16);
 
 /// [`UserFunction::call_shape`]'s answer, cached in the function: whether
 /// the declaration rules out the plain call path of `Vm::push_simple_ucall`
@@ -203,12 +213,23 @@ pub struct UserFunction {
 /// Plain-call shape of a [`UserFunction`], filled once on first call and
 /// read as one byte thereafter.
 #[derive(Debug, Default)]
+#[repr(C)]
 pub struct CallShape {
     kind: Cell<u8>,
     /// [`UserFunction::has_statics`], worked out once: unknown,
     /// [`CallShape::NO_STATICS`] or [`CallShape::STATICS`].
     statics: Cell<u8>,
+    /// [`UserFunction::use_cv`]: the compiled variable of the first of the
+    /// `uses`, plus one; 0 when not worked out.
+    first_use: Cell<u16>,
+    /// [`UserFunction::zend_op_array`]'s address, once there is one: the
+    /// code keeps it as long as it lives. (In halves, for the function's
+    /// flags to fit in front of it.)
+    op_array: Cell<AddressHalves>,
 }
+
+/// An address that is aligned as a `u32`.
+type AddressHalves = [u32; size_of::<usize>() / size_of::<u32>()];
 
 impl CallShape {
     /// Not worked out yet.
@@ -238,7 +259,56 @@ impl UserFunction {
     /// from the trait's when first asked: `Code::zend_op_array_of`).
     #[inline]
     pub(crate) fn zend_op_array(&self) -> Option<&crate::zend_execute::OpArray> {
-        self.code.zend_op_array_of(std::ptr::from_ref(self))
+        // SAFETY: a word of the same size.
+        let at =
+            unsafe { std::mem::transmute::<AddressHalves, usize>(self.call_shape.op_array.get()) };
+        // SAFETY: null, or the op array `first_op_array` found in this
+        // function's code: a box in a cell that is set once, so it stays
+        // where it is as long as the code, which the function holds.
+        match unsafe { (at as *const crate::zend_execute::OpArray).as_ref() } {
+            Some(oa) => Some(oa),
+            None => self.first_op_array(),
+        }
+    }
+
+    /// [`Self::zend_op_array`] until there is one.
+    #[inline(never)]
+    fn first_op_array(&self) -> Option<&crate::zend_execute::OpArray> {
+        let oa = self.code.zend_op_array_of(std::ptr::from_ref(self))?;
+        let at = std::ptr::from_ref(oa) as usize;
+        // SAFETY: as in `zend_op_array`.
+        self.call_shape
+            .op_array
+            .set(unsafe { std::mem::transmute::<usize, AddressHalves>(at) });
+        Some(oa)
+    }
+
+    /// The compiled variable bound variable `idx` of the closure is in:
+    /// they follow the parameters, in their order (`zend_compile_closure_uses`).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // two loads of a line at hand
+    pub(crate) fn use_cv(&self, idx: usize) -> Option<u32> {
+        if idx >= self.uses.len() {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        // below `uses.len()`, which `find_first_use` saw fit
+        match self.call_shape.first_use.get() {
+            0 => self.find_first_use(idx),
+            at => Some(u32::from(at) - 1 + idx as u32),
+        }
+    }
+
+    /// [`Self::use_cv`] until it is known that they are in a row.
+    #[cold]
+    #[inline(never)]
+    fn find_first_use(&self, idx: usize) -> Option<u32> {
+        let first = self.uses.first()?.cv;
+        let in_a_row = (first..).zip(&self.uses).all(|(cv, u)| u.cv == cv);
+        if let (true, Ok(at)) = (in_a_row, u16::try_from(first + 1)) {
+            self.call_shape.first_use.set(at);
+        }
+        self.uses.get(idx).map(|u| u.cv)
     }
 
     /// The plain-call shape of the declaration ([`CallShape`]): computed

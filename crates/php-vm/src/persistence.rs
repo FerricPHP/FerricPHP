@@ -305,6 +305,7 @@ impl ImageBuilder {
             scope_ptr: Cell::new(0),
             closure_data: std::ptr::null(),
             closure_obj: 0,
+            lambdas: Cell::new(std::ptr::null()),
             return_mask: oa.return_mask,
             static_variables: oa.static_variables.clone(),
             ref_args: oa.ref_args,

@@ -15230,6 +15230,7 @@ mod tests {
             return_mask: 0,
             closure_data: std::ptr::null(),
             closure_obj: 0,
+            lambdas: std::cell::Cell::new(std::ptr::null()),
             scope_ptr: std::cell::Cell::new(0),
             block,
             vars: c.vars,
