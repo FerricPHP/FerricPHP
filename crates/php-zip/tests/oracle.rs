@@ -271,6 +271,9 @@ fn class_tables_match_reflection() {
             let v = match c.value {
                 php_zip::consts::ConstValue::Int(i) => serde_json::Value::from(i),
                 php_zip::consts::ConstValue::Str(s) => serde_json::Value::from(s),
+                php_zip::consts::ConstValue::LibzipVersion => {
+                    serde_json::Value::from(php_zip::consts::libzip_version())
+                }
             };
             (c.name.to_string(), v)
         })
