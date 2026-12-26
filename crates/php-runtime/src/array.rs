@@ -2123,28 +2123,27 @@ impl HashTable {
     ) -> Result<Option<Value>, Value> {
         if self.flags & PACKED == 0 {
             if let Some((h, bits, same)) = s.sym_key_fast() {
-                if let Ok(b) = self.find_str_fast_with(s, h, bits, same) {
-                    if !b.is_null() {
-                        // SAFETY: live bucket; `replace` keeps `u2` intact.
-                        let slot = unsafe { &mut (*b).val };
-                        if slot.is_reference() {
-                            return Err(value);
-                        }
-                        return Ok(slot.replace(value));
+                let b = self.find_str_fast_with(s, h, bits, same);
+                if !b.is_null() {
+                    // SAFETY: live bucket; `replace` keeps `u2` intact.
+                    let slot = unsafe { &mut (*b).val };
+                    if slot.is_reference() {
+                        return Err(value);
                     }
-                    if self.used < self.cap {
-                        if bits & 3 == 0 {
-                            // SAFETY: as in `append_str_ref`.
-                            unsafe {
-                                let rc = bits as *mut u32;
-                                *rc = (*rc).wrapping_add(1);
-                            }
-                            self.flags &= !STATIC_KEYS;
+                    return Ok(slot.replace(value));
+                }
+                if self.used < self.cap {
+                    if bits & 3 == 0 {
+                        // SAFETY: as in `append_str_ref`.
+                        unsafe {
+                            let rc = bits as *mut u32;
+                            *rc = (*rc).wrapping_add(1);
                         }
-                        // SAFETY: key is absent, and there is room.
-                        unsafe { self.append_in_room(h, bits, value) };
-                        return Ok(None);
+                        self.flags &= !STATIC_KEYS;
                     }
+                    // SAFETY: key is absent, and there is room.
+                    unsafe { self.append_in_room(h, bits, value) };
+                    return Ok(None);
                 }
             }
         }
