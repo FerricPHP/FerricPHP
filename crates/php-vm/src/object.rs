@@ -1395,15 +1395,15 @@ pub(crate) fn free_object_storage() {
         let d = data(o);
         d.flags.set(d.flags.get() | oflags::DESTRUCTED);
     }
+    let mut old = php_runtime::array::DeepRelease::new();
+    let mut slots: Vec<Value> = Vec::new();
     for o in live.iter().rev() {
         let d = data(o);
         // Everything is taken out before anything is released; the
         // objects themselves are freed once `live` goes.
-        let slots: Vec<Value> = d
-            .slots
-            .try_borrow_mut()
-            .map(|mut s| s.iter_mut().map(Value::take_undef).collect())
-            .unwrap_or_default();
+        if let Ok(mut s) = d.slots.try_borrow_mut() {
+            slots.extend(s.iter_mut().map(Value::take_undef));
+        }
         let dynamic = d.dynamic.try_borrow_mut().ok().and_then(|mut t| t.take());
         let (mut internal, lazy) = match d.extra() {
             Some(e) => (
@@ -1425,8 +1425,15 @@ pub(crate) fn free_object_storage() {
                 (ops.clear_shutdown)(d);
             }
         }
-        drop((slots, dynamic, internal, lazy));
+        for v in slots.drain(..) {
+            old.push(v);
+        }
+        if let Some(t) = dynamic {
+            old.push(Value::Array(t));
+        }
+        drop((internal, lazy));
     }
+    old.finish();
     for r in &refs {
         if let Some(r) = r.as_php_ref() {
             r.set(Value::Null);
@@ -1436,6 +1443,65 @@ pub(crate) fn free_object_storage() {
     drop(live);
     // The references the releases above buffered.
     drop(php_runtime::ref_roots::take());
+}
+
+/// How many handles ahead [`empty_objects`] asks for the objects it is
+/// about to come to.
+const OBJECTS_AHEAD: usize = 8;
+
+/// Takes the properties out of every object still alive when a request ends,
+/// newest first, and releases them, before the tables that hold the objects
+/// go: whatever its handles are in, an object is then freed without a
+/// release within the release. php-src frees none of them, it drops the
+/// request's memory; here the objects are come to in the store's order, so
+/// that they can be asked for ahead, and what they held is released many
+/// blocks at a time ([`DeepRelease`](php_runtime::array::DeepRelease)).
+///
+/// The destructors are off by then (see [`free_object_storage`]): nothing
+/// can look at a property any more. Native state stays with its object: a
+/// generator's or a fiber's frames may run the op array a closure's state
+/// owns, and go before it as they always did.
+pub(crate) fn empty_objects() {
+    let mut old = php_runtime::array::DeepRelease::new();
+    let mut i = store_len();
+    while i != 0 {
+        i -= 1;
+        // (The store is not borrowed while a value is released: what is
+        // freed gives its handle back.)
+        let o = STORE.with(|s| {
+            let s = s.borrow();
+            if let Some(p) = i
+                .checked_sub(OBJECTS_AHEAD)
+                .and_then(|j| s.objects.get(j))
+                .and_then(StoreSlot::weak)
+            {
+                // The block's head, the fixed part and the first slots.
+                let p = p.as_ptr().cast::<u8>();
+                for line in [0, 64, 128] {
+                    php_runtime::hint::prefetch(p.wrapping_add(line));
+                }
+            }
+            s.objects.get(i).and_then(StoreSlot::upgrade)
+        });
+        let Some(o) = o else {
+            continue;
+        };
+        let d = data(&o);
+        d.flags.set(d.flags.get() | oflags::DESTRUCTED);
+        for i in 0..d.slots.len() {
+            // (Not borrowed while a value is released.)
+            let v = match d.slots.try_borrow_mut() {
+                Ok(mut s) if s[i].is_refcounted() => s[i].take_undef(),
+                _ => continue,
+            };
+            old.push(v);
+        }
+        let dynamic = d.dynamic.try_borrow_mut().ok().and_then(|mut t| t.take());
+        if let Some(t) = dynamic {
+            old.push(Value::Array(t));
+        }
+    }
+    old.finish();
 }
 
 /// Debug builds: nothing holds an object of the request that ends. One

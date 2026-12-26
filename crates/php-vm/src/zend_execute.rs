@@ -8120,11 +8120,15 @@ unsafe fn remembered_method(e: &crate::lookup_memo::Entry) -> *const OpArray {
 }
 
 /// `init_func_run_time_cache` of a method's op array, with its scope, the
-/// class `declaring`, which is known here.
+/// class `declaring`, which is known here. (A function already entered in
+/// this request has its scope, or finds it by name when asked,
+/// [`frame_scope_ptr`]: it is not looked at, its cache line is another one
+/// than the call's.)
 #[inline(always)]
 fn ready_method(oa: &OpArray, declaring: *const crate::class::Class) -> *const OpArray {
-    fresh_run_time_cache(oa);
-    if oa.scope_ptr.get() == 0 {
+    let e = request_epoch();
+    if php_runtime::hint::unexpected(oa.cache_epoch.get() != e) {
+        reset_run_time_cache(oa, e);
         oa.scope_ptr.set(declaring as usize);
     }
     std::ptr::from_ref(oa)
@@ -10305,9 +10309,10 @@ unsafe fn init_method_frame<const BORROW: bool>(
 
 /// Asks for what a user function reads first when its frame, just pushed
 /// with `argc` arguments, is entered: its first op (`ZEND_DO_FCALL` jumps to
-/// that op's handler) and the start of its run-time cache. Most functions
-/// run for the first time in a while when they are called, and the
-/// arguments are sent in the meantime.
+/// that op's handler), the start of its run-time cache, and the second line
+/// of its op array (its scope, its return type's mask). Most functions run
+/// for the first time in a while when they are called, and the arguments
+/// are sent in the meantime.
 ///
 /// # Safety
 /// `oa` is a live op array.
@@ -10319,6 +10324,7 @@ unsafe fn prefetch_callee(oa: *const OpArray, argc: u32) {
         let skipped = if (*oa).has_type_hints { 0 } else { argc };
         php_runtime::hint::prefetch((*oa).block.ops().as_ptr().wrapping_add(skipped as usize));
         php_runtime::hint::prefetch((*oa).cache.as_ptr());
+        php_runtime::hint::prefetch(&raw const (*oa).scope_ptr);
     }
 }
 

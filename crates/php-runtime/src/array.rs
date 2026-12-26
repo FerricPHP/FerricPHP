@@ -8501,6 +8501,24 @@ unsafe fn release_slot_last_other<H: ElementRelease>(slot: *mut u8, rc: *mut u32
     }
 }
 
+/// Asks for the block of the element three after the one at `at`, which
+/// [`free_array_with`] is about to release: it reads each block's count,
+/// and most blocks left the caches since they were written.
+///
+/// # Safety
+/// `at` is an element of a table whose elements end at `end`, `step` bytes
+/// each.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a few instructions of the release loop
+unsafe fn ask_ahead(at: *mut u8, end: *mut u8, step: usize) {
+    let next = at.wrapping_add(3 * step);
+    if next < end {
+        // SAFETY: an initialised element. (Its first word is an address or
+        // a number: asking for a line that isn't there does nothing.)
+        unsafe { crate::hint::prefetch(next.cast::<*const u8>().read()) };
+    }
+}
+
 /// `zend_array_destroy` of the block `p`, whose last handle is gone: out
 /// of the root buffer only if it is in it (`GC_REMOVE_FROM_BUFFER`; no
 /// root bookkeeping otherwise), the elements released in place by
@@ -8551,11 +8569,13 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
                     // `arPacked` (zvals only), or
                     // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
                     while at != end {
+                        ask_ahead(at, end, step);
                         release_slot::<H>(at);
                         at = at.add(step);
                     }
                 } else {
                     while at != end {
+                        ask_ahead(at, end, step);
                         release_slot::<H>(at);
                         let kw = *b_key(at.cast());
                         if kw != 0 && (kw & 3) == 0 {
@@ -8578,6 +8598,293 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
         }
         // `FREE_HASHTABLE`: the table's contents are released above.
         alloc::dealloc(b.cast::<u8>(), Layout::new::<ArrBox>());
+    }
+}
+
+/// How many counted blocks are asked for ahead of their release.
+const AHEAD: usize = 16;
+
+/// How many arrays found after it an array's elements wait for.
+const ARRAYS_AHEAD: usize = 8;
+
+/// Releases values as dropping them does ([`PlainRelease`]), but in no
+/// particular order: for what a request leaves behind when nothing can
+/// watch any more (its destructors have run, its output is gone). php-src
+/// does not release that at all, it empties the heap (`zend_mm_shutdown`).
+///
+/// Dropping an array of arrays goes from block to block, each found through
+/// the one before, and most of them left the caches long ago: the thread
+/// waits for one line after the other. Here a counted block is asked for
+/// ([`prefetch`](crate::hint::prefetch)) when its handle is found and
+/// looked at [`AHEAD`] handles later, an array's elements likewise after
+/// [`ARRAYS_AHEAD`] other arrays, so that many lines are under way at a time.
+///
+/// What was pushed is released by [`finish`](Self::finish) at the latest.
+#[derive(Debug)]
+pub struct DeepRelease {
+    /// Handles taken over: the block's address (null: none) and the type
+    /// word of the value that held it.
+    ring: [(*mut u32, u32); AHEAD],
+    at: usize,
+    /// The last arrays whose last handle went (null: none), their elements
+    /// just asked for.
+    asked: [*mut ArrBox; ARRAYS_AHEAD],
+    asked_at: usize,
+    /// The arrays found before them, whose elements are to be released now.
+    arrays: Vec<*mut ArrBox>,
+}
+
+impl Default for DeepRelease {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DeepRelease {
+    #[must_use]
+    pub fn new() -> Self {
+        DeepRelease {
+            ring: [(ptr::null_mut(), 0); AHEAD],
+            at: 0,
+            asked: [ptr::null_mut(); ARRAYS_AHEAD],
+            asked_at: 0,
+            arrays: Vec::new(),
+        }
+    }
+
+    /// Takes over a value.
+    #[inline]
+    pub fn push(&mut self, v: Value) {
+        self.take(v);
+        self.free_arrays();
+    }
+
+    /// [`push`](Self::push) without going on to the arrays found (inside a
+    /// release).
+    #[inline]
+    fn take(&mut self, v: Value) {
+        if v.is_refcounted() {
+            let v = std::mem::ManuallyDrop::new(v);
+            let p = ptr::from_ref(&*v).cast::<u8>();
+            // SAFETY: a counted value's first word is its block's address,
+            // its type word lies at `TYPE_OFFSET`; the handle is moved.
+            unsafe {
+                self.counted(
+                    p.cast::<*mut u32>().read(),
+                    p.add(crate::value::TYPE_OFFSET).cast::<u32>().read(),
+                );
+            }
+        }
+    }
+
+    /// Takes over a table's elements and frees its data.
+    pub fn push_table(&mut self, t: HashTable) {
+        let t = std::mem::ManuallyDrop::new(t);
+        // SAFETY: the table is not dropped again.
+        unsafe { self.elements(&t) };
+        self.free_arrays();
+    }
+
+    /// Releases everything pushed.
+    pub fn finish(&mut self) {
+        loop {
+            self.free_arrays();
+            // The handle taken over first, else the array found first; what
+            // they held comes after them.
+            if let Some((block, info)) = (0..AHEAD)
+                .map(|_| self.next_in_ring((ptr::null_mut(), 0)))
+                .find(|(block, _)| !block.is_null())
+            {
+                // SAFETY: a handle taken over, released once.
+                unsafe { self.release(block, info) };
+            } else if !(0..ARRAYS_AHEAD).any(|_| self.found(ptr::null_mut())) {
+                return;
+            }
+        }
+    }
+
+    /// Releases the elements of the arrays found, but for the last few.
+    #[inline]
+    fn free_arrays(&mut self) {
+        while let Some(b) = self.arrays.pop() {
+            // SAFETY: the array's last handle went; it was found once.
+            unsafe { self.free_array(b) };
+        }
+    }
+
+    /// Puts the array `b` (null: none) among the last found, in place of the
+    /// one found [`ARRAYS_AHEAD`] ago; whether there was one, which is next
+    /// then.
+    #[inline]
+    fn found(&mut self, b: *mut ArrBox) -> bool {
+        let old = std::mem::replace(&mut self.asked[self.asked_at % ARRAYS_AHEAD], b);
+        self.asked_at = self.asked_at.wrapping_add(1);
+        if old.is_null() {
+            return false;
+        }
+        self.arrays.push(old);
+        true
+    }
+
+    /// [`free_array_with`], the elements taken over.
+    ///
+    /// # Safety
+    ///
+    /// The last handle of the array at `b` is gone.
+    unsafe fn free_array(&mut self, b: *mut ArrBox) {
+        // SAFETY: the caller's.
+        unsafe {
+            let gc = (*b).gc.get();
+            if gc != 0 {
+                if unexpected(gc & WATCHED != 0) {
+                    array_unwatch(b);
+                }
+                let mark = gc & !WATCHED;
+                if mark != 0 {
+                    crate::ref_roots::array_freed(b, mark);
+                }
+                (*b).gc.set(0);
+            }
+            self.elements(&(*b).table);
+            alloc::dealloc(b.cast::<u8>(), Layout::new::<ArrBox>());
+        }
+    }
+
+    /// Puts `new` in the ring for the handle taken over [`AHEAD`] ago.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // in the walk over the elements
+    fn next_in_ring(&mut self, new: (*mut u32, u32)) -> (*mut u32, u32) {
+        let old = std::mem::replace(&mut self.ring[self.at % AHEAD], new);
+        self.at = self.at.wrapping_add(1);
+        old
+    }
+
+    /// Takes over the handle of `block` (a value with the type word `info`)
+    /// and releases the one taken over [`AHEAD`] handles ago.
+    ///
+    /// # Safety
+    ///
+    /// `block` is a live counted block; the caller's handle is not used
+    /// again.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // in the walk over the elements
+    unsafe fn counted(&mut self, block: *mut u32, info: u32) {
+        crate::hint::prefetch(block);
+        let old = self.next_in_ring((block, info));
+        if !old.0.is_null() {
+            // SAFETY: a handle taken over, released once.
+            unsafe { self.release(old.0, old.1) };
+        }
+    }
+
+    /// Releases one handle.
+    ///
+    /// # Safety
+    ///
+    /// As [`counted`](Self::counted).
+    unsafe fn release(&mut self, block: *mut u32, info: u32) {
+        // SAFETY: a counted block starts with its count; the type word says
+        // what it is.
+        unsafe {
+            match info.to_le_bytes()[0] {
+                t @ (ty::STRING | ty::ARRAY) => {
+                    let n = (*block).wrapping_sub(1);
+                    *block = n;
+                    if n != 0 {
+                        return;
+                    }
+                    if t == ty::STRING {
+                        crate::string::free_block(block.cast());
+                    } else {
+                        let b = block.cast::<ArrBox>();
+                        (*b).table.ask_for_elements();
+                        self.found(b);
+                    }
+                    return;
+                }
+                ty::REFERENCE => {
+                    if let Some(v) = crate::reference::into_inner(block) {
+                        self.take(v);
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            // Anything else as dropping the value does it.
+            let mut value = [block.expose_provenance() as u64, u64::from(info)];
+            crate::value::drop_raw(value.as_mut_ptr().cast());
+        }
+    }
+
+    /// Takes over the elements and keys of `t` and frees its data
+    /// ([`free_array_with`]).
+    ///
+    /// # Safety
+    ///
+    /// The table's last holder is gone: it is not read again.
+    unsafe fn elements(&mut self, t: &HashTable) {
+        if unexpected(t.flags & ITER_MASK != 0) {
+            iterators_remove(t.ident());
+        }
+        let cap = t.cap;
+        if cap == 0 {
+            return;
+        }
+        // SAFETY: the caller's; every element below `used` is initialised
+        // and its handles are taken over once, and the data block has the
+        // layout of its kind and size.
+        unsafe {
+            let data = t.data.as_ptr();
+            let (block, layout, step) = if t.flags & PACKED != 0 {
+                (data.sub(8), packed_layout(cap), 16)
+            } else {
+                (data.sub(cap as usize * 4), hash_layout(cap), 32)
+            };
+            if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
+                let keys = t.flags & (PACKED | STATIC_KEYS) == 0;
+                for i in 0..t.used as usize {
+                    let at = data.add(i * step);
+                    if *at.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
+                        self.counted(
+                            at.cast::<*mut u32>().read(),
+                            at.add(crate::value::TYPE_OFFSET).cast::<u32>().read(),
+                        );
+                    }
+                    if keys {
+                        let kw = *b_key(at.cast());
+                        if kw != 0 && kw & 3 == 0 {
+                            self.counted(kw as *mut u32, u32::from(ty::STRING));
+                        }
+                    }
+                }
+            }
+            alloc::dealloc(block, layout);
+        }
+    }
+}
+
+impl HashTable {
+    /// Asks for the lines the release of the table's data is about to touch:
+    /// where its block starts (the freed block's link goes there) and the
+    /// elements, of which the processor finds the later ones itself.
+    #[inline]
+    fn ask_for_elements(&self) {
+        let data = self.data.as_ptr();
+        let (start, step) = if self.flags & PACKED != 0 {
+            (8, 16)
+        } else {
+            (self.cap as usize * 4, 32)
+        };
+        crate::hint::prefetch(data.wrapping_sub(start));
+        for line in (0..(self.used as usize * step).min(256)).step_by(64) {
+            crate::hint::prefetch(data.wrapping_add(line));
+        }
+    }
+}
+
+impl Drop for DeepRelease {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -8917,6 +9224,82 @@ mod tests {
         take_seen();
         a.release_last_with::<Recording>();
         assert_eq!(take_seen(), vec![ty::ARRAY, ty::ARRAY, ty::ARRAY]);
+        assert_eq!(s.refcount(), 1);
+    }
+
+    /// [`DeepRelease`] releases what dropping does: nested arrays, strings
+    /// as values and as keys, sole and shared references, objects, a list
+    /// longer than its ring; what is held elsewhere keeps its count.
+    #[test]
+    fn deep_release_releases_what_dropping_does() {
+        let s = ZStr::from(String::from("a string that needs a block"));
+        let shared = ZArray::from_values([Value::Str(s.clone())]);
+        let held = crate::PhpRef::new(Value::Str(s.clone()));
+        let make = || {
+            let mut inner = HashTable::new();
+            inner.insert(ArrayKey::Str(s.clone()), Value::Str(s.clone()));
+            inner.insert(ArrayKey::Int(7), Value::Array(shared.clone()));
+            inner.insert(ArrayKey::Int(8), Value::Reference(held.clone()));
+            let sole =
+                crate::PhpRef::new(Value::Array(ZArray::from_values([Value::Str(s.clone())])));
+            inner.insert(ArrayKey::Int(9), Value::Reference(sole));
+            let mut list = vec![Value::Array(ZArray::from(inner)), Value::Int(3)];
+            list.extend(
+                (0..100).map(|_| Value::Array(ZArray::from_values([Value::Str(s.clone())]))),
+            );
+            ZArray::from_values(list)
+        };
+        let before = (s.refcount(), shared.refcount(), held.refcount());
+        for _ in 0..3 {
+            let (a, b) = (make(), make());
+            assert!(s.refcount() > before.0 + 200);
+            let mut deep = DeepRelease::new();
+            deep.push(Value::Array(a.clone()));
+            deep.push(Value::Int(1));
+            deep.finish();
+            assert_eq!(a.refcount(), 1);
+            assert_eq!(a.len(), 102);
+            deep.push(Value::Array(a));
+            let mut t = HashTable::new();
+            t.insert(ArrayKey::Str(s.clone()), Value::Array(b));
+            deep.push_table(t);
+            drop(deep);
+            assert_eq!((s.refcount(), shared.refcount(), held.refcount()), before);
+        }
+    }
+
+    /// [`DeepRelease`] takes a reference and an array the collector buffered
+    /// out of its buffer, and goes on with what the reference holds; arrays
+    /// nested deeper than the stack could follow are released too.
+    #[test]
+    fn deep_release_of_buffered_roots_and_deep_nesting() {
+        use crate::ref_roots;
+        ref_roots::set_recording(true);
+        drop(ref_roots::take());
+        let s = ZStr::from(String::from("a string that needs a block"));
+        let list = || ZArray::from_values([Value::Str(s.clone())]);
+        let r = crate::PhpRef::new(Value::Array(list()));
+        drop(r.clone());
+        let other = crate::PhpRef::new(Value::Array(list()));
+        drop(other.clone());
+        assert_eq!((ref_roots::len(), s.refcount()), (2, 3));
+        let mut deep = DeepRelease::new();
+        deep.push(Value::Reference(r));
+        deep.finish();
+        assert_eq!((ref_roots::len(), s.refcount()), (1, 2));
+        drop(ref_roots::take());
+        ref_roots::set_recording(false);
+        drop(other);
+
+        let mut nested = Value::Str(s.clone());
+        for i in 0..200_000 {
+            nested = Value::Array(ZArray::from_values([nested]));
+            if i % 3 == 0 {
+                nested = Value::Reference(crate::PhpRef::new(nested));
+            }
+        }
+        deep.push(nested);
+        deep.finish();
         assert_eq!(s.refcount(), 1);
     }
 

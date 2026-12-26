@@ -6,6 +6,7 @@
 use crate::class::{cflags, Class, ClassConst, ConstExpr, StaticProp};
 use crate::func::{Func, UserFunction};
 use crate::vm::{Throw, Vm};
+use php_runtime::array::DeepRelease;
 use php_runtime::{Value, ZStr};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -115,11 +116,15 @@ impl Written {
     /// Drops the static variables of the request's functions, methods and
     /// property hooks.
     fn clear_functions(&self) {
+        let mut old = DeepRelease::new();
         Self::take_each(&self.functions, |f| {
             f.code.clear_mark();
             let held = std::mem::take(&mut *f.statics.borrow_mut());
-            drop(held);
+            for r in held.into_iter().flatten() {
+                old.push(Value::Reference(r));
+            }
         });
+        old.finish();
     }
 
     /// Drops the static properties, constants, property defaults and enum
@@ -128,7 +133,9 @@ impl Written {
     /// closures are the request's objects, and a function of the next
     /// request may have the same name.
     fn clear_classes(&self) {
-        Self::take_each(&self.statics, |cell| drop(cell.replace(Value::Null)));
+        let mut old = DeepRelease::new();
+        Self::take_each(&self.statics, |cell| old.push(cell.replace(Value::Null)));
+        old.finish();
         // (A constant or default evaluated while its class was linked is
         // the class's fresh state since: it is kept, see `ResetCell`.)
         Self::take_each(&self.consts, |k| k.value.clear_with(|| None));
@@ -383,6 +390,9 @@ impl Vm {
             c.forget();
         }
 
+        // What the objects hold, before the tables that hold the objects.
+        crate::object::empty_objects();
+
         // 1. User functions: the static variables that were bound (methods'
         // too) are cleared and the functions leave the table, internal
         // functions stay. Nothing a drop runs here can reach the table:
@@ -527,7 +537,10 @@ impl Vm {
         *self.const_deprecation_filter.borrow_mut() = (0, Vec::new());
 
         // 4. Superglobals: fresh symbol table.
-        self.globals = php_runtime::HashTable::with_capacity_mixed(64);
+        let globals = php_runtime::HashTable::with_capacity_mixed(64);
+        let mut old = DeepRelease::new();
+        old.push_table(std::mem::replace(&mut self.globals, globals));
+        old.finish();
         self.request_id = crate::vm::next_request_id();
 
         // 5. Autoloaders.
