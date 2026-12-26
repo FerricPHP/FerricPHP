@@ -2544,6 +2544,17 @@ impl Obj {
         unsafe { give_block(head, block_layout(head)) }
     }
 
+    /// [`free_block`](Self::free_block) of a block the caller knows to be
+    /// a `T`'s: its layout is the compiler's to know.
+    ///
+    /// # Safety
+    /// As [`free_block`](Self::free_block); the payload was a `T`.
+    #[inline]
+    pub unsafe fn free_block_of<T: PhpObject>(&self) {
+        // SAFETY: the caller's.
+        unsafe { give_block(self.0.as_ptr(), Layout::new::<ObjBox<T>>()) }
+    }
+
     /// A handle that does not keep the object alive (`WeakReference`).
     #[inline]
     #[must_use]

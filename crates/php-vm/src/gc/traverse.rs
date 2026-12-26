@@ -253,6 +253,17 @@ pub(crate) fn free_block_state(state: Box<dyn Any>) {
     }
 }
 
+/// The static variables' part of [`root_closure_state`].
+#[cold]
+#[inline(never)]
+pub(crate) fn root_statics(s: &Rc<RefCell<Vec<Option<PhpRef>>>>) {
+    let mut v = GcVisitor {
+        graph: None,
+        from: super::graph::NONE,
+    };
+    statics(&mut v, s);
+}
+
 /// Native object state whose references the collector can enumerate (the
 /// `get_gc` object handler). See the module documentation for the
 /// contract.
@@ -442,7 +453,9 @@ impl GcTraverse for ClosureData {
             v.obj(o);
         }
         v.values(self.vars.iter().map(|(_, x)| x));
-        statics(v, &self.statics);
+        if let Some(s) = &self.statics {
+            statics(v, s);
+        }
     }
 }
 
