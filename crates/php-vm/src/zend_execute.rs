@@ -20475,18 +20475,25 @@ unsafe fn zend_icall_array_merge(
     // SAFETY: forwarded contract.
     unsafe {
         if n == 2 {
-            let v0 = &*slots;
-            let v1 = &*slots.add(1);
-            if v0.ty() == ty::ARRAY && v1.ty() == ty::ARRAY {
-                let len =
-                    v0.as_array().map_or(0, |a| a.len()) + v1.as_array().map_or(0, |a| a.len());
-                if len == 0
-                    || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16))
-                {
-                    if let Some(res) = crate::direct::arrays::array_merge(vm, &[v0, v1]) {
-                        Vm::free_icall_slots(slots, 2);
-                        return icall_done(vm, res, ret);
-                    }
+            if let (php_runtime::Kind::Array(a), php_runtime::Kind::Array(b)) =
+                ((*slots).kind(), (*slots.add(1)).kind())
+            {
+                // One of them empty (every second call): the other one, no
+                // memory to ask for.
+                let res = if let Some(whole) = php_stdarr::merge::merge_two_shared(a, b) {
+                    Some(Value::Array(whole.clone()))
+                } else if php_memlimit::would_fit(
+                    (a.len() + b.len())
+                        .saturating_mul(256)
+                        .saturating_add(1 << 16),
+                ) {
+                    crate::direct::arrays::array_merge_two(a, b)
+                } else {
+                    None
+                };
+                if let Some(res) = res {
+                    Vm::free_icall_slots(slots, 2);
+                    return icall_done(vm, res, ret);
                 }
             }
         } else if n <= 4 {
