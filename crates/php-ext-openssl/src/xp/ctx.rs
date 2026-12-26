@@ -178,10 +178,21 @@ fn resolve_path(vm: &Vm, p: &str, option: &str) -> Option<String> {
     Some(php_runtime::message::text(&real).into_owned())
 }
 
+/// `E_WARNING`.
+const E_WARNING: i64 = 2;
+
+/// The warning of `php_openssl_load_stream_cafile` for a `cafile` no
+/// stream opens.
+fn cafile_open_failure(cafile: &str) -> String {
+    format!("failed loading cafile stream: `{cafile}'")
+}
+
 /// The reading half of `php_openssl_load_stream_cafile`: `cafile`
 /// through the stream layer (so `phar://` and other local wrappers work),
-/// with its warning when it cannot be opened or is a URL wrapper's.
-fn read_stream_cafile(vm: &mut Vm, cafile: &str) -> Option<Vec<u8>> {
+/// with its warning when it cannot be opened or is a URL wrapper's. The
+/// first is `php_error()`'s, raised at once and without the function's
+/// prefix (no stream to warn on); the second `php_stream_warn()`'s.
+fn read_stream_cafile(vm: &mut Vm, cafile: &str) -> VmResult<Option<Vec<u8>>> {
     let read = php_ext_streams::bridge::enter(vm, || {
         let mut opened = None;
         let mut s = php_streams::open::open_wrapper(cafile.as_bytes(), "rb", 0, &mut opened, None)?;
@@ -193,12 +204,9 @@ fn read_stream_cafile(vm: &mut Vm, cafile: &str) -> Option<Vec<u8>> {
         s.close();
         Some(Some(data))
     });
-    match read {
+    Ok(match read {
         None => {
-            warn(
-                Code::OpenFailed,
-                format!("failed loading cafile stream: `{cafile}'"),
-            );
+            vm.raise_bytes(E_WARNING, cafile_open_failure(cafile).as_bytes())?;
             None
         }
         Some(None) => {
@@ -209,7 +217,7 @@ fn read_stream_cafile(vm: &mut Vm, cafile: &str) -> Option<Vec<u8>> {
             None
         }
         Some(Some(data)) => Some(data),
-    }
+    })
 }
 
 /// The warning of `php_openssl_load_stream_cafile` finding no certificate.
@@ -298,7 +306,7 @@ pub(crate) fn rtls_client(
         } else {
             // A cafile the file lookup cannot read: through a stream.
             let f = cafile.unwrap_or_default();
-            let Some(data) = read_stream_cafile(vm, &f) else {
+            let Some(data) = read_stream_cafile(vm, &f)? else {
                 return Ok(ClientTls::Failed);
             };
             let Some(s) = rtls::TrustStore::from_pem(trust, &data) else {

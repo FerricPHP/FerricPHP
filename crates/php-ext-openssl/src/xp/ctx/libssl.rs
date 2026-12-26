@@ -45,15 +45,15 @@ fn select_alpn<'c>(server: &[u8], client: &'c [u8]) -> Option<&'c [u8]> {
 
 /// `php_openssl_load_stream_cafile`: [`read_stream_cafile`], then its
 /// PEM certificates added to the context's store.
-fn load_stream_cafile(vm: &mut Vm, b: &mut SslContextBuilder, cafile: &str) -> bool {
-    let Some(data) = read_stream_cafile(vm, cafile) else {
-        return false;
+fn load_stream_cafile(vm: &mut Vm, b: &mut SslContextBuilder, cafile: &str) -> VmResult<bool> {
+    let Some(data) = read_stream_cafile(vm, cafile)? else {
+        return Ok(false);
     };
     let added = php_openssl::tls::add_cafile_certs(b.cert_store_mut(), &data);
     if added == 0 {
         warn_no_cafile_certs(cafile);
     }
-    added > 0
+    Ok(added > 0)
 }
 
 /// `php_openssl_enable_peer_verification`.
@@ -97,7 +97,7 @@ fn enable_peer_verification(
             .is_ok();
         if !ok {
             if let Some(f) = &cafile {
-                if !load_stream_cafile(vm, b, f) {
+                if !load_stream_cafile(vm, b, f)? {
                     return Ok(false);
                 }
             }
