@@ -24,10 +24,10 @@ fn php_cgi() -> Command {
 }
 
 /// A scratch directory, removed on drop.
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl TempDir {
-    fn new(tag: &str) -> TempDir {
+    pub(super) fn new(tag: &str) -> TempDir {
         let p = std::env::temp_dir().join(format!("phprust-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
@@ -42,7 +42,7 @@ impl Drop for TempDir {
 }
 
 /// A child process, killed on drop.
-struct Proc(Child);
+pub(super) struct Proc(pub(super) Child);
 
 impl Drop for Proc {
     fn drop(&mut self) {
@@ -68,7 +68,11 @@ fn free_port() -> u16 {
 }
 
 /// Waits until `ready()` or `child` exits; the failure says why.
-fn wait_for(child: &mut Child, what: &str, ready: impl Fn() -> bool) -> Result<(), String> {
+pub(super) fn wait_for(
+    child: &mut Child,
+    what: &str,
+    ready: impl Fn() -> bool,
+) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         if ready() {
@@ -147,14 +151,14 @@ fn read_record(s: &mut impl Read) -> Option<(u8, u16, Vec<u8>)> {
 
 /// The response of one request: `FCGI_STDOUT` and `FCGI_STDERR` data.
 #[derive(Debug, Default)]
-struct FcgiResponse {
+pub(super) struct FcgiResponse {
     stdout: String,
     stderr: String,
     ended: bool,
 }
 
 impl FcgiResponse {
-    fn body(&self) -> &str {
+    pub(super) fn body(&self) -> &str {
         self.stdout.split_once("\r\n\r\n").map_or("", |(_, b)| b)
     }
 
@@ -165,7 +169,7 @@ impl FcgiResponse {
 
 /// Sends a request (`params`, then `body` as `STDIN`) and reads records
 /// until `END_REQUEST`.
-fn fcgi(
+pub(super) fn fcgi(
     s: &mut (impl Read + Write),
     id: u16,
     keep: bool,

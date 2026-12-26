@@ -4,10 +4,8 @@
 
 use crate::config::Config;
 use crate::startup::Reporter;
-use php_ext_opcache::AccelLog;
 use php_vm::{PersistentDeclarations, Throw, Vm};
 use std::cell::RefCell;
-use std::ffi::CString;
 use std::rc::Rc;
 
 thread_local! {
@@ -32,176 +30,22 @@ pub(crate) fn startup(cfg: &Config) -> Result<(), i32> {
         return Ok(());
     }
     let reporter = Reporter::new(cfg);
-    // `zend_accel_error()`: opcache's own log, not a PHP error.
-    let verbosity = cfg
-        .get("opcache.log_verbosity_level")
-        .map_or(1, |v| php_support::ini::parse_quantity(v.as_bytes()).0);
-    let error_log = cfg.get("opcache.error_log").unwrap_or_default().to_string();
-    let accel_log = |kind, message: &str| {
-        php_ext_opcache::accel_log(verbosity, &error_log, kind, message);
-    };
-    // `ACCEL_LOG_FATAL` exits with -2.
-    let accel_fatal = |message: &str| {
-        accel_log(AccelLog::Fatal, message);
-        Err(254)
-    };
-    if cfg
-        .get("opcache.file_cache_only")
-        .is_some_and(|v| php_support::ini::parse_bool(v.as_bytes()))
-    {
-        accel_log(
-            AccelLog::Warning,
-            "Preloading doesn't work in \"file_cache_only\" mode",
-        );
-        return Ok(());
-    }
-    // SAFETY: geteuid has no pointer arguments or side effects.
-    let uid = unsafe { libc::geteuid() };
-    let mut run_as = None;
-    if let Some(user) = cfg.get("opcache.preload_user").filter(|u| !u.is_empty()) {
-        if uid != 0 {
-            accel_log(
-                AccelLog::Warning,
-                "\"opcache.preload_user\" is ignored because the current user is not \"root\"",
-            );
-        } else {
-            let Ok(name) = CString::new(user) else {
-                return accel_fatal(&format!("Preloading failed to getpwnam(\"{user}\")"));
-            };
-            // SAFETY: name is NUL-terminated; copy the numeric ids before
-            // another libc lookup can overwrite the static passwd entry.
-            let target = unsafe {
-                let entry = libc::getpwnam(name.as_ptr());
-                (!entry.is_null()).then(|| ((*entry).pw_uid, (*entry).pw_gid))
-            };
-            let Some((target, gid)) = target else {
-                return accel_fatal(&format!("Preloading failed to getpwnam(\"{user}\")"));
-            };
-            if target != uid {
-                run_as = Some(User {
-                    name,
-                    uid: target,
-                    gid,
-                });
-            }
-        }
-    }
     let mut startup_config = cfg.clone();
     startup_config
         .entries
         .push(("open_basedir".to_string(), String::new()));
-    // The declarations, and what tells whether they fit a VM.
-    let preload = || -> Result<(PersistentDeclarations, Option<u64>), i32> {
+    let run = |mut vm: Vm| -> Result<PersistentDeclarations, i32> {
         let source = read_source(path, cfg, &reporter)?;
-        let mut vm = crate::new_vm(&startup_config);
-        // Taken in the state a VM of this process starts in, which is also
-        // the state of the VM that loads the image (the settings, not what
-        // the script does).
-        let fingerprint = vm.compile_fingerprint();
         crate::request_startup(&mut vm);
         let path = php_runtime::ZStr::from(crate::real_path(path.as_bytes()));
         let result = vm.run_preload(&source, &path);
         // A preload script that fails, or exits, fails the module startup,
         // whatever its own status (`exit_status = 1`, sapi/cli/php_cli.c).
-        let persistent = vm.finish_preload(result).map_err(|_| 1)?;
-        Ok((persistent, fingerprint))
+        vm.finish_preload(result).map_err(|_| 1)
     };
-    let persistent = if let Some(user) = run_as {
-        // `accel_finish_startup_preload_subprocess()`: the preload runs in a
-        // child that dropped root, and stores what it preloaded in the
-        // shared segment, which the parent then loads from.
-        // Buffered output is flushed first so that the child does not write
-        // it a second time.
-        let _ = std::io::Write::flush(&mut std::io::stdout());
-        let _ = std::io::Write::flush(&mut std::io::stderr());
-        // Maps the shared segment (`accel_post_startup()`), which the child
-        // then has in common with this process.
-        let mut vm = crate::new_vm(&startup_config);
-        // SAFETY: the CLI is single-threaded at module startup, so the child
-        // may keep running Rust code after the fork.
-        let pid = unsafe { libc::fork() };
-        if pid < 0 {
-            return accel_fatal("Preloading failed to fork()");
-        }
-        if pid == 0 {
-            drop(vm);
-            let status = preload_in_child(&user, &accel_log, &preload);
-            // `exit(ret == SUCCESS ? 0 : 1)` of the child's copy of the process.
-            std::process::exit(status);
-        }
-        let mut status = 0;
-        // SAFETY: pid is our child; status is a valid out pointer.
-        if unsafe { libc::waitpid(pid, &raw mut status, 0) } < 0 {
-            return accel_fatal(&format!("Preloading failed to waitpid({pid})"));
-        }
-        if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
-            return Err(1);
-        }
-        let Some(loaded) = vm.load_shared_preload() else {
-            return accel_fatal("Preloading failed to load the preloaded code from shared memory");
-        };
-        loaded
-    } else {
-        preload()?.0
-    };
-    DECLARATIONS.with(|d| *d.borrow_mut() = Some(Rc::new(persistent)));
+    let preloaded = php_ext_opcache::preload::finish_startup(crate::new_vm(&startup_config), &run)?;
+    DECLARATIONS.with(|d| *d.borrow_mut() = preloaded.map(Rc::new));
     Ok(())
-}
-
-/// The account `opcache.preload_user` names.
-struct User {
-    name: CString,
-    uid: libc::uid_t,
-    gid: libc::gid_t,
-}
-
-/// The forked child: drops root (`setgid`, `initgroups`, `setuid`), runs the
-/// preload and keeps its declarations in the shared segment. Its exit status.
-fn preload_in_child(
-    user: &User,
-    accel_log: &dyn Fn(AccelLog, &str),
-    preload: &dyn Fn() -> Result<(PersistentDeclarations, Option<u64>), i32>,
-) -> i32 {
-    // SAFETY: plain libc credential calls; the name is NUL-terminated.
-    unsafe {
-        if libc::setgid(user.gid) < 0 {
-            accel_log(
-                AccelLog::Warning,
-                &format!("Preloading failed to setgid({})", user.gid),
-            );
-            return 1;
-        }
-        if libc::initgroups(user.name.as_ptr(), user.gid) < 0 {
-            accel_log(
-                AccelLog::Warning,
-                &format!(
-                    "Preloading failed to initgroups(\"{}\", {})",
-                    user.name.to_string_lossy(),
-                    user.uid
-                ),
-            );
-            return 1;
-        }
-        if libc::setuid(user.uid) < 0 {
-            accel_log(
-                AccelLog::Warning,
-                &format!("Preloading failed to setuid({})", user.uid),
-            );
-            return 1;
-        }
-    }
-    let stored = match preload() {
-        Ok((persistent, fingerprint)) => php_vm::publish_shared_preload(fingerprint, &persistent),
-        Err(status) => return status,
-    };
-    if !stored {
-        accel_log(
-            AccelLog::Fatal,
-            "Preloading failed to store the preloaded code in shared memory",
-        );
-        return 254;
-    }
-    0
 }
 
 /// The preload script's source, or the failure startup reports for it.
