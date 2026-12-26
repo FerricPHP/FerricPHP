@@ -13,6 +13,7 @@
 
 pub mod cmsenv;
 pub mod cmssd;
+pub mod cmsvfy;
 pub mod ext;
 pub mod mbstr;
 pub mod newcert;

@@ -307,6 +307,18 @@ pub(super) fn decode_signed(der: &[u8]) -> Option<Signed> {
     r
 }
 
+/// `d2i_CMS_ContentInfo` of `der` reading a signed-data structure as
+/// Rust reads it (see the module notes). `None`, raising nothing, for
+/// anything else.
+pub(super) fn decode_signed_cms(der: &[u8]) -> Option<Signed> {
+    let mark = err::set_mark();
+    let r = content_info(Flavour::Cms, der);
+    if r.is_none() {
+        err::pop_to_mark(mark);
+    }
+    r
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

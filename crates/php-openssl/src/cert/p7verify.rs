@@ -62,7 +62,7 @@ const DIGESTS: [(i32, MdAlg); 10] = [
     (1099, MdAlg::Sha3_512),
 ];
 
-fn md_of_nid(nid: i32) -> Option<MdAlg> {
+pub(super) fn md_of_nid(nid: i32) -> Option<MdAlg> {
     DIGESTS.iter().find(|(n, _)| *n == nid).map(|(_, a)| *a)
 }
 
@@ -73,9 +73,9 @@ fn oid(nid: i32) -> &'static [u8] {
 /// One `X509_ATTRIBUTE`: its type and its values' encodings, in the
 /// order read.
 #[derive(Debug, Clone)]
-struct Attribute {
-    oid: Vec<u8>,
-    values: Vec<Vec<u8>>,
+pub(super) struct Attribute {
+    pub(super) oid: Vec<u8>,
+    pub(super) values: Vec<Vec<u8>>,
 }
 
 /// A `PKCS7_SIGNER_INFO` as `PKCS7_verify` uses it.
@@ -108,7 +108,7 @@ pub struct Received {
 }
 
 /// A SET OF as `i2d` writes it: the encodings sorted.
-fn set_of(w: &mut Writer, items: &[Vec<u8>]) {
+pub(super) fn set_of(w: &mut Writer, items: &[Vec<u8>]) {
     let mut v: Vec<&Vec<u8>> = items.iter().collect();
     v.sort();
     w.cons(tag::SET, |w| {
@@ -119,7 +119,7 @@ fn set_of(w: &mut Writer, items: &[Vec<u8>]) {
 }
 
 /// An `X509_ALGOR`: its algorithm's NID and its `i2d` encoding.
-fn algor(r: &mut Reader<'_>) -> Option<(i32, Vec<u8>)> {
+pub(super) fn algor(r: &mut Reader<'_>) -> Option<(i32, Vec<u8>)> {
     let mut a = r.sequence().ok()?;
     let o = a.oid().ok()?;
     if !object_ok(o) {
@@ -150,7 +150,7 @@ fn algor(r: &mut Reader<'_>) -> Option<(i32, Vec<u8>)> {
 
 /// The `X509_ATTRIBUTE`s of an implicitly tagged list: as read, and each
 /// one's `i2d` encoding.
-fn attributes(t: &Tlv<'_>) -> Option<(Vec<Attribute>, Vec<Vec<u8>>)> {
+pub(super) fn attributes(t: &Tlv<'_>) -> Option<(Vec<Attribute>, Vec<Vec<u8>>)> {
     let mut l = Reader::new(t.value);
     let (mut out, mut enc) = (Vec::new(), Vec::new());
     while !l.is_empty() {
