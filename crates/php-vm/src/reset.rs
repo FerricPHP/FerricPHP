@@ -520,7 +520,6 @@ impl Vm {
 
         // Clear bound class declarations, units, parsed sources, anonymous counter.
         self.bound_decls.clear();
-        self.quick_decl = (std::ptr::null(), std::ptr::null());
         self.units.clear();
         crate::include::clear_reused_units();
         // `EG(partial_function_application_cache)`.

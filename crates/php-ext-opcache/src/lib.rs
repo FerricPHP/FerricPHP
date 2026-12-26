@@ -135,15 +135,32 @@ struct ThreadGlobals {
     /// in `local_units`: compiled locally without counting a miss or
     /// re-adding to SHM.
     hydrate_hit: Option<(ZStr, u64)>,
-    /// What [`opcache_quick_include`] answered before, by the hash of the
-    /// name asked for ([`ThreadGlobals::quick_slot`]); empty until then.
-    quick: Vec<Option<QuickSlot>>,
+    /// What [`opcache_quick_include`] answered before.
+    quick: QuickSlots,
     /// [`Shm::changes`] and `root_hash` as `quick` was filled under.
     quick_tag: Option<(u64, u64)>,
 }
 
-/// The places of [`ThreadGlobals::quick`], a power of two.
-const QUICK_SLOTS: usize = 2048;
+/// The files [`opcache_quick_include`] answered for, by the name asked for.
+///
+/// The slots are in the order the files were first included in, not where
+/// their hashes put them: a page includes much the same files in the same
+/// order every time, so the slot after the one asked for is most likely the
+/// next one, and what including that file reads can be asked for ahead
+/// ([`QuickSlots::prefetch_after`]). Each of these lines is cold, and one
+/// leads to the other.
+#[derive(Default)]
+struct QuickSlots {
+    slots: Vec<QuickSlot>,
+    /// Open addressing by the low bits of a name's hash, at most half full,
+    /// a power of two long: a slot's number plus one, below the hash's top
+    /// 16 bits; 0 is free.
+    index: Vec<u32>,
+}
+
+/// The most [`QuickSlots`] (their numbers have 16 bits); it starts again
+/// when they are used up.
+const QUICK_SLOTS: usize = 1 << 14;
 
 /// A file included by [`opcache_quick_include`], under the name it was
 /// asked for by: all that including it again needs to find, in one cache
@@ -151,8 +168,6 @@ const QUICK_SLOTS: usize = 2048;
 /// `local_units` and the unit's code to its path takes ten.
 #[repr(C, align(64))]
 struct QuickSlot {
-    /// `name`'s hash.
-    hash: u64,
     /// The name; one of its own unless the string is there for good.
     name: ZStr,
     /// The script the segment has for `name`.
@@ -163,6 +178,95 @@ struct QuickSlot {
     /// The file's own path (the unit's), and its hash.
     path: ZStr,
     path_hash: u64,
+    /// [`CompiledUnit::read_next`]; null until it is known.
+    ahead: Cell<[*const u8; 3]>,
+}
+
+const _: () = assert!(size_of::<QuickSlot>() == 64);
+
+impl QuickSlots {
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.index.clear();
+    }
+
+    /// The part of a name's hash that is kept in the index.
+    fn tag(hash: u64) -> u32 {
+        (hash >> 32) as u32 & 0xffff_0000
+    }
+
+    /// The number of the slot for `name`.
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)] // the low bits are meant
+    fn find(&self, name: &ZStr) -> Option<usize> {
+        let mask = self.index.len().checked_sub(1)?;
+        let hash = name.hash_value();
+        let mut at = hash as usize & mask;
+        loop {
+            // (Always there; an entry is free, so this ends.)
+            let e = *self.index.get(at)?;
+            if e == 0 {
+                return None;
+            }
+            if e & 0xffff_0000 == Self::tag(hash) {
+                let i = (e & 0xffff) as usize - 1;
+                let s = self.slots.get(i)?;
+                if ZStr::ptr_eq(&s.name, name) || s.name == *name {
+                    return Some(i);
+                }
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    /// Keeps `slot`, in the place of one of the same name.
+    fn keep(&mut self, slot: QuickSlot) {
+        if let Some(i) = self.find(&slot.name) {
+            self.slots[i] = slot;
+            return;
+        }
+        if self.slots.len() == QUICK_SLOTS {
+            self.clear();
+        }
+        self.slots.push(slot);
+        if self.slots.len() * 2 > self.index.len() {
+            let len = (self.index.len() * 2).max(1024);
+            self.index.clear();
+            self.index.resize(len, 0);
+            for i in 0..self.slots.len() {
+                self.list(i);
+            }
+        } else {
+            self.list(self.slots.len() - 1);
+        }
+    }
+
+    /// Lists the slot `i` in the index, which has room.
+    #[allow(clippy::cast_possible_truncation)] // as in `find`; `QUICK_SLOTS`
+    fn list(&mut self, i: usize) {
+        let hash = self.slots[i].name.hash_value();
+        let mask = self.index.len() - 1;
+        let mut at = hash as usize & mask;
+        while self.index[at] != 0 {
+            at = (at + 1) & mask;
+        }
+        self.index[at] = Self::tag(hash) | (i as u32 + 1);
+    }
+
+    /// Asks for what including the file of the slot after `i` reads, and
+    /// for the slot after that one.
+    #[inline]
+    fn prefetch_after(&self, i: usize) {
+        use php_runtime::hint::prefetch;
+        if let Some(next) = self.slots.get(i + 1) {
+            prefetch(next.script);
+            prefetch(Rc::as_ptr(&next.unit));
+            for line in next.ahead.get() {
+                prefetch(line);
+            }
+            prefetch(self.slots.as_ptr().wrapping_add(i + 2));
+        }
+    }
 }
 
 impl ThreadGlobals {
@@ -180,23 +284,6 @@ impl ThreadGlobals {
         php_vm::include::beyond_request(|| self.quick.clear());
     }
 
-    /// The first of the two places for a name of this hash; the other one
-    /// is its neighbour (`^ 1`).
-    #[allow(clippy::cast_possible_truncation)]
-    fn quick_place(hash: u64) -> usize {
-        hash as usize % QUICK_SLOTS
-    }
-
-    /// What was answered for `name`.
-    fn quick_slot(&self, name: &ZStr) -> Option<&QuickSlot> {
-        let hash = name.hash_value();
-        let at = Self::quick_place(hash);
-        [at, at ^ 1]
-            .into_iter()
-            .filter_map(|i| self.quick.get(i)?.as_ref())
-            .find(|s| s.hash == hash && (ZStr::ptr_eq(&s.name, name) || s.name == *name))
-    }
-
     /// Keeps `slot`, found while the segment was at `tag`. (The caller
     /// runs it in `beyond_request`, which does not nest.)
     fn keep_quick(&mut self, tag: (u64, u64), slot: QuickSlot) {
@@ -204,12 +291,7 @@ impl ThreadGlobals {
             self.quick.clear();
             self.quick_tag = Some(tag);
         }
-        if self.quick.is_empty() {
-            self.quick.resize_with(QUICK_SLOTS, || None);
-        }
-        let at = Self::quick_place(slot.hash);
-        let at = if self.quick[at].is_none() { at } else { at ^ 1 };
-        self.quick[at] = Some(slot);
+        self.quick.keep(slot);
     }
 }
 
@@ -1745,7 +1827,9 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
         {
             return None;
         }
-        let slot = g.quick_slot(filename)?;
+        let at = g.quick.find(filename)?;
+        g.quick.prefetch_after(at);
+        let slot = g.quick.slots.get(at)?;
         if slot.script.corrupted()
             || !quick_timestamp_good(vm, slot.script, &slot.path, once, dirs, g.request_time)
         {
@@ -1756,6 +1840,11 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
         }
         shm.count_hit();
         slot.script.record_hit(g.request_time);
+        if slot.ahead.get()[0].is_null() {
+            if let Some(ahead) = slot.unit.read_next() {
+                slot.ahead.set(ahead);
+            }
+        }
         Some(QuickInclude::Unit(slot.unit.clone()))
     });
     match kept {
@@ -1834,7 +1923,6 @@ fn quick_include_first(
             let mut g = g.borrow_mut();
             let tag = (changes, g.root_hash);
             let slot = QuickSlot {
-                hash: filename.hash_value(),
                 name: if filename.is_permanent() {
                     filename.clone()
                 } else {
@@ -1844,6 +1932,7 @@ fn quick_include_first(
                 unit: unit.clone(),
                 path: path.clone(),
                 path_hash,
+                ahead: Cell::new([std::ptr::null(); 3]),
             };
             g.keep_quick(tag, slot);
         });

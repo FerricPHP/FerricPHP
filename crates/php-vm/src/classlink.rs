@@ -1066,18 +1066,24 @@ impl Vm {
         if let Some(c) = self.declare_kept(decl, false) {
             return Ok(c);
         }
-        self.declare_class_loading(decl, is_anon)
+        if let Err(guard) = self.load_and_hand_out(decl)? {
+            return self.declare_class_linking(decl, is_anon, guard);
+        }
+        let cls = decl.kept.entry().ok_or(Throw::Fatal)?.cls.clone();
+        self.bound_decls
+            .insert(Rc::as_ptr(decl) as usize, cls.clone());
+        Ok(cls)
     }
 
-    /// [`Vm::declare_class`] of a declaration that is not bound and whose
-    /// class could not be handed out at once: loads what it extends and
-    /// uses, after which most can be.
+    /// For a declaration that is not bound and whose class could not be
+    /// handed out at once: loads what it extends and uses, after which most
+    /// can be, and are, not bound to the declaration. `Err` leaves the
+    /// class to be linked ([`Vm::declare_class_linking`]).
     #[inline(never)]
-    fn declare_class_loading(
+    fn load_and_hand_out(
         &mut self,
         decl: &Rc<ClassDecl>,
-        is_anon: bool,
-    ) -> VmResult<Rc<Class>> {
+    ) -> VmResult<Result<(), Option<LinkingGuard>>> {
         if self.classes.contains_key(&decl.lc_name) {
             return Err(self.class_redeclared(decl));
         }
@@ -1091,12 +1097,32 @@ impl Vm {
         self.fetch_link_dependencies(decl)?;
         // (A usual link has nothing more to do than to be handed out, as
         // [`Vm::reuse_linked_class`] and what follows it below do.)
-        if guard.is_some() {
-            if let Some(c) = self.declare_kept(decl, false) {
-                return Ok(c);
-            }
+        if guard.is_some() && self.hand_out_kept(decl, false) {
+            return Ok(Ok(()));
         }
-        self.declare_class_linking(decl, is_anon, guard)
+        Ok(Err(guard))
+    }
+
+    /// `ZEND_DECLARE_CLASS` of a class that could not be handed out at
+    /// once and is not bound; nor is it afterwards.
+    fn declare_class_loading(&mut self, decl: &Rc<ClassDecl>) -> VmResult<()> {
+        if let Err(guard) = self.load_and_hand_out(decl)? {
+            self.declare_class_linking(decl, false, guard)?;
+            self.bound_decls.remove(&(Rc::as_ptr(decl) as usize));
+        }
+        Ok(())
+    }
+
+    /// Declares the class of a file with nothing else in it, whose name is
+    /// free, after the classes [`Vm::hand_out`] found missing. It keeps the
+    /// place in the declaration order it had before them
+    /// ([`Vm::order_unit_classes`]).
+    pub(crate) fn declare_alone_loading(&mut self, decl: &Rc<ClassDecl>) -> VmResult<()> {
+        let at = self.class_order.len();
+        self.class_order.push(decl.lc_name.clone());
+        self.declare_class_loading(decl)?;
+        self.drop_placeholder_duplicate(decl, at);
+        Ok(())
     }
 
     /// `zend_class_redeclaration_error(E_COMPILE_ERROR, ...)`: names the
@@ -1181,8 +1207,7 @@ impl Vm {
         let key = Rc::as_ptr(decl) as usize;
         let placed = take_order_placeholder(key);
         if !self.hand_out_kept(decl, false) {
-            self.declare_class_loading(decl, false)?;
-            self.bound_decls.remove(&key);
+            self.declare_class_loading(decl)?;
         }
         if let Some(at) = placed {
             self.drop_placeholder_duplicate(decl, at);
@@ -1730,10 +1755,34 @@ impl Vm {
     /// Whether the parent, traits and interfaces a declaration names are
     /// all loaded: its dependency fetch then autoloads nothing.
     fn link_dependencies_loaded(&self, decl: &ClassDecl) -> bool {
-        let has = |n: &ZStr| self.find_class_named(n).is_some();
-        decl.parent.as_ref().is_none_or(has)
-            && decl.traits.iter().all(has)
-            && decl.interfaces.iter().all(has)
+        let marked = Self::usual_link(decl).is_some();
+        decl.dependencies().enumerate().all(|(i, n)| {
+            if marked {
+                self.dependency_marked(decl, i)
+            } else {
+                self.find_class_named(n).is_some()
+            }
+        })
+    }
+
+    /// The kept link of `decl` when the marks of the class table tell which
+    /// of its dependencies are declared. (A lookup not made would be
+    /// missing from a record.)
+    #[inline]
+    fn usual_link(decl: &ClassDecl) -> Option<&LinkedEntry> {
+        let e = decl.kept.entry()?;
+        (e.usual.get() && !LOGGING.with(Cell::get)).then_some(e)
+    }
+
+    /// Whether the dependency `i` of `decl` ([`ClassDecl::dependencies`])
+    /// is known to be declared, the class its kept link was made with, by
+    /// its mark alone: neither the name nor the class is read.
+    #[inline]
+    fn dependency_marked(&self, decl: &ClassDecl, i: usize) -> bool {
+        Self::usual_link(decl).is_some_and(|e| {
+            let number = e.direct_dep(i);
+            self.classes.all_kept_here(number.into_iter())
+        })
     }
 
     /// The dependency fetch that opens `zend_do_link_class`
@@ -1744,8 +1793,12 @@ impl Vm {
     /// missing dependency, a trait that is not one and a deprecated trait
     /// are reported here, where C's fetch reports them.
     fn fetch_link_dependencies(&mut self, decl: &Rc<ClassDecl>) -> VmResult<()> {
+        // (A dependency that is marked needs none of the checks: they were
+        // made when the class was linked with it.)
         if let Some(p) = &decl.parent {
-            if self.lookup_class_for_inheritance(p, decl)?.is_none() {
+            if !self.dependency_marked(decl, 0)
+                && self.lookup_class_for_inheritance(p, decl)?.is_none()
+            {
                 let kind = if decl.kind == ClassKind::Interface {
                     "Interface"
                 } else {
@@ -1754,7 +1807,11 @@ impl Vm {
                 return Err(self.missing_dependency(kind, p));
             }
         }
-        for tn in &decl.traits {
+        let first = usize::from(decl.parent.is_some());
+        for (i, tn) in (first..).zip(&decl.traits) {
+            if self.dependency_marked(decl, i) {
+                continue;
+            }
             let Some(tc) = self.lookup_class(tn)? else {
                 return Err(self.missing_dependency("Trait", tn));
             };
@@ -1769,8 +1826,10 @@ impl Vm {
                 self.report_deprecated_trait(decl, &tc)?;
             }
         }
-        for iname in &decl.interfaces {
-            if self.lookup_class_for_inheritance(iname, decl)?.is_none() {
+        for (i, iname) in (first + decl.traits.len()..).zip(&decl.interfaces) {
+            if !self.dependency_marked(decl, i)
+                && self.lookup_class_for_inheritance(iname, decl)?.is_none()
+            {
                 return Err(self.missing_dependency("Interface", iname));
             }
         }
@@ -4357,7 +4416,7 @@ const USUAL_DEPS: usize = 16;
 /// each was checked name by name: a string, a place of the class table and
 /// a class to read for every class it was linked with, none of them in the
 /// CPU's cache. What the usual link needs comes first here, in one cache
-/// line, two with more than three classes to look for
+/// line, two with more than five classes to look for
 /// ([`Vm::hand_out_kept`]); the rest is for the others.
 #[repr(C, align(64))]
 struct LinkedEntry {
@@ -4388,9 +4447,14 @@ struct LinkedEntry {
     /// The VM whose run-time caches hold the class's address
     /// ([`crate::kept_cache::KeptCaches::class_handed_out`]).
     held_by: Cell<u32>,
+    /// Which of the declaration's dependencies ([`ClassDecl::dependencies`],
+    /// a bit for each) are internal classes, there in every request.
+    always: u16,
     /// The numbers of the kept classes the link was made with, and early
-    /// binding asked for.
-    deps: [Cell<u32>; USUAL_DEPS],
+    /// binding asked for: first those of the declaration's dependencies, in
+    /// their order. (A number of a kept class has 16 bits:
+    /// [`KEPT_NUMBERS`].)
+    deps: [Cell<u16>; USUAL_DEPS],
     /// The declaration (held: it points here, see [`KeptSlot`]).
     decl: Rc<ClassDecl>,
     log: LinkLog,
@@ -4411,13 +4475,14 @@ enum Early {
 
 impl LinkedEntry {
     /// Keeps the link of `decl` for the next requests, in the place of an
-    /// earlier one. `usual` are its dependencies when it is a usual one.
+    /// earlier one. `usual` are its dependencies when it is a usual one
+    /// (`deps` and `always`).
     fn keep(
         decl: &Rc<ClassDecl>,
         cls: &Rc<Class>,
         log: LinkLog,
         fresh: FreshState,
-        usual: Option<&[u32]>,
+        usual: Option<(&[u32], u16)>,
     ) {
         let number = NEXT_NUMBER.with(|n| {
             let number = n.get();
@@ -4439,13 +4504,14 @@ impl LinkedEntry {
             stale: Cell::new(!fresh.is_plain()),
             deps: std::array::from_fn(|_| Cell::new(0)),
             held_by: Cell::new(0),
+            always: usual.map_or(0, |(_, always)| always),
             decl: decl.clone(),
             log,
             fresh,
         });
         entry.usual.set(
             number < KEPT_NUMBERS
-                && usual.is_some_and(|deps| deps.iter().all(|&d| entry.add_dep(d))),
+                && usual.is_some_and(|(deps, _)| deps.iter().all(|&d| entry.add_dep(d))),
         );
         decl.kept.0.set(Some(NonNull::from(&*entry)));
         // (Released once the table is no longer borrowed.)
@@ -4474,7 +4540,21 @@ impl LinkedEntry {
         self.deps
             .iter()
             .take(usize::from(self.dep_count.get()))
-            .map(Cell::get)
+            .map(|d| u32::from(d.get()))
+    }
+
+    /// The number of the declaration's dependency `i`, of a usual link;
+    /// `None` when it is an internal class.
+    #[inline]
+    fn direct_dep(&self, i: usize) -> Option<u32> {
+        // (A usual link's declaration has no more of them than there are
+        // bits: `usual_deps`.)
+        let bit = 1_u16 << i;
+        if self.always & bit != 0 {
+            return None;
+        }
+        let internal = (self.always & (bit - 1)).count_ones() as usize;
+        self.deps.get(i - internal).map(|d| u32::from(d.get()))
     }
 
     /// Adds a class the link depends on; `false` when there is no room.
@@ -4483,7 +4563,8 @@ impl LinkedEntry {
             return true;
         }
         let n = self.dep_count.get();
-        let Some(place) = self.deps.get(usize::from(n)) else {
+        let (Some(place), Ok(number)) = (self.deps.get(usize::from(n)), u16::try_from(number))
+        else {
             return false;
         };
         place.set(number);
@@ -4517,6 +4598,17 @@ impl KeptSlot {
     /// Whether the declaration has a kept link.
     pub(crate) fn is_some(&self) -> bool {
         self.0.get().is_some()
+    }
+
+    /// Where the slot, the kept link and its class are in memory, once
+    /// there is a link: to be asked for ahead of a declaration, not read.
+    pub(crate) fn addresses(&self) -> Option<[*const u8; 3]> {
+        let e = self.entry()?;
+        Some([
+            std::ptr::from_ref(self).cast(),
+            std::ptr::from_ref(e).cast(),
+            Rc::as_ptr(&e.cls).cast(),
+        ])
     }
 
     /// The kept link, unless its class was emptied ([`forget_links`]).
@@ -4601,8 +4693,9 @@ fn usual_dep(lc: &ZStr, found: Option<&Weak<Class>>) -> Option<Dep> {
 /// [`usual_dep`], the names the dependency fetch asks for among them; no
 /// trait is deprecated, which that fetch reports, and no interface has a
 /// hook to run ([`Vm::reuse_linked_class`]). `log` is all the link looked
-/// up.
-fn usual_deps(decl: &ClassDecl, cls: &Class, log: &LinkLog) -> Option<Vec<u32>> {
+/// up. The numbers of the kept ones, the declaration's own dependencies
+/// first, and which of these are internal ([`LinkedEntry::always`]).
+fn usual_deps(decl: &ClassDecl, cls: &Class, log: &LinkLog) -> Option<(Vec<u32>, u16)> {
     if !log.deps_looked_up
         || interface_hooks(cls)
         || cls.traits.iter().any(|t| {
@@ -4613,28 +4706,29 @@ fn usual_deps(decl: &ClassDecl, cls: &Class, log: &LinkLog) -> Option<Vec<u32>> 
     {
         return None;
     }
-    let fetched = decl
-        .parent
-        .iter()
-        .chain(&decl.traits)
-        .chain(&decl.interfaces)
-        .all(|n| {
-            let n = n.as_bytes();
-            let n = n.strip_prefix(b"\\").unwrap_or(n);
-            log.lookups
-                .iter()
-                .any(|(lc, found)| found.is_some() && lc.as_bytes().eq_ignore_ascii_case(n))
-        });
-    if !fetched {
-        return None;
+    let (mut deps, mut always) = (Vec::new(), 0_u16);
+    for (i, n) in decl.dependencies().enumerate() {
+        let n = n.as_bytes();
+        let n = n.strip_prefix(b"\\").unwrap_or(n);
+        let (lc, found) = log
+            .lookups
+            .iter()
+            .find(|(lc, found)| found.is_some() && lc.as_bytes().eq_ignore_ascii_case(n))?;
+        match usual_dep(lc, found.as_ref())? {
+            _ if i >= USUAL_DEPS => return None,
+            Dep::Always => always |= 1 << i,
+            // (A trait used twice: the places would not be the names'.)
+            Dep::Kept(number) if deps.contains(&number) => return None,
+            Dep::Kept(number) => deps.push(number),
+        }
     }
-    let mut deps = Vec::new();
+    // (One listed already is left out by `LinkedEntry::add_dep`.)
     for (lc, found) in &log.lookups {
         if let Dep::Kept(number) = usual_dep(lc, found.as_ref())? {
             deps.push(number);
         }
     }
-    Some(deps)
+    Some((deps, always))
 }
 
 /// Whether an interface of `cls` has an `interface_gets_implemented` hook
@@ -4668,6 +4762,18 @@ impl EarlyAsked {
             });
         e.early.set(if known { Early::Yes } else { Early::Ask });
     }
+}
+
+/// What came of [`Vm::hand_out`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HandOut {
+    /// The class is declared.
+    Done,
+    /// Nothing changed: it would be, but for classes it was linked with
+    /// that are not known to be declared.
+    Missing,
+    /// Nothing changed.
+    No,
 }
 
 /// What a declaration's [`KeptSlot`] has for it.
@@ -5198,11 +5304,20 @@ impl Vm {
     /// For a binding before the file runs (`early`), only a class known to
     /// allow it. The class is not bound to its declaration: for a caller
     /// that runs its statement now, or has nothing else to run.
-    #[inline(never)]
+    #[inline]
     pub(crate) fn hand_out_kept(&mut self, decl: &ClassDecl, early: bool) -> bool {
+        matches!(self.hand_out(decl, early), HandOut::Done)
+    }
+
+    /// [`Vm::hand_out_kept`], telling when it is only for classes that are
+    /// not declared yet that it was not done.
+    #[inline(never)]
+    pub(crate) fn hand_out(&mut self, decl: &ClassDecl, early: bool) -> HandOut {
         let Some(e) = decl.kept.entry() else {
-            return false;
+            return HandOut::No;
         };
+        // (Its count is written below.)
+        php_runtime::hint::prefetch(Rc::as_ptr(&e.cls));
         let epoch = EPOCH.with(Cell::get);
         if !e.usual.get()
             || (early && e.early.get() != Early::Yes)
@@ -5211,12 +5326,17 @@ impl Vm {
             // observer is told of the class.)
             || LOGGING.with(Cell::get)
             || self.observer.enabled
-            || !self.classes.all_kept_here(e.deps())
-            || !self
-                .classes
-                .insert_kept(&e.lc, e.lc_hash, e.name_hash, &e.cls, e.number)
         {
-            return false;
+            return HandOut::No;
+        }
+        if !self.classes.all_kept_here(e.deps()) {
+            return HandOut::Missing;
+        }
+        if !self
+            .classes
+            .insert_kept(&e.lc, e.lc_hash, e.name_hash, &e.cls, e.number)
+        {
+            return HandOut::No;
         }
         // As [`Vm::kept_link`] and [`Vm::register_class`].
         e.epoch.set(epoch);
@@ -5224,7 +5344,7 @@ impl Vm {
         self.kept_caches.class_handed_out(&e.cls, &e.held_by);
         self.class_order.push(e.lc.clone());
         crate::builtins::info::note_new_class(&e.lc);
-        true
+        HandOut::Done
     }
 
     /// Leave to bind `decl` early ([`Vm::can_early_bind`]). The first time
@@ -5300,7 +5420,8 @@ impl Vm {
         });
         if keep {
             if let Some(fresh) = FreshState::take(&cls) {
-                LinkedEntry::keep(decl, &cls, log, fresh, usual.as_deref());
+                let usual = usual.as_ref().map(|(deps, always)| (&deps[..], *always));
+                LinkedEntry::keep(decl, &cls, log, fresh, usual);
             }
         }
         Ok((cls, recorded))

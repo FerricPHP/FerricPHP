@@ -17,7 +17,9 @@ use std::rc::Rc;
 const PLACES: usize = 2048;
 
 /// Places of the names remembered with no class ([`ClassTable::note_asked`]).
-const ASKED: usize = 2048;
+/// Each name can be in two of them, side by side: with one, a name in three
+/// of a large site's took the place of another.
+const ASKED: usize = 4096;
 
 /// How many kept classes get a number ([`ClassTable::mark_kept`]) in a
 /// thread's life: numbers are not used again, so that one never stands for
@@ -107,23 +109,33 @@ impl ClassTable {
     /// the table has it in any case; `false` says nothing.
     #[inline]
     pub(crate) fn lacks_asked(&self, name: &ZStr) -> bool {
+        let word = name.identity().0;
+        self.asked_places(name)
+            .find(|p| p.get().0 == word)
+            .is_some_and(|p| self.classes.lacks(tag_of(p.get().1)))
+    }
+
+    /// The two places of `name` among the names asked for: none before the
+    /// first class.
+    #[inline]
+    fn asked_places(&self, name: &ZStr) -> impl Iterator<Item = &Cell<(usize, u64)>> {
         // (Never out of range once the places are there.)
         #[allow(clippy::cast_possible_truncation)]
-        let Some(place) = self.asked.get(name.hash_value() as usize % ASKED) else {
-            return false;
-        };
-        let (word, lc_hash) = place.get();
-        word == name.identity().0 && self.classes.lacks(tag_of(lc_hash))
+        let at = name.hash_value() as usize % ASKED;
+        self.asked.get(at).into_iter().chain(self.asked.get(at ^ 1))
     }
 
     /// Remembers `name`, a permanent string, a valid class name without a
     /// leading backslash, with the hash of its lower case.
     pub(crate) fn note_asked(&self, name: &ZStr, lc_hash: u64) {
         debug_assert!(name.is_permanent());
-        // (As above.)
-        #[allow(clippy::cast_possible_truncation)]
-        if let Some(place) = self.asked.get(name.hash_value() as usize % ASKED) {
-            place.set((name.identity().0, lc_hash));
+        let word = name.identity().0;
+        let place = self
+            .asked_places(name)
+            .find(|p| matches!(p.get().0, w if w == word || w == 0))
+            .or_else(|| self.asked_places(name).next());
+        if let Some(place) = place {
+            place.set((word, lc_hash));
         }
     }
 
