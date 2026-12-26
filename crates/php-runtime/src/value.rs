@@ -428,6 +428,35 @@ impl Clone for Value {
     }
 }
 
+impl Value {
+    /// `ZVAL_COPY_VALUE(dst, src)`: the value word and `u1.type_info`, `u2`
+    /// neither read nor written.
+    ///
+    /// Two loads, not one of 16 bytes as a move of a `Value` compiles to: a
+    /// value is mostly read right after it was written, in these two parts,
+    /// and a load of both waits until the two stores have left for the
+    /// cache (store forwarding takes a load from one store), a dozen cycles
+    /// each time.
+    ///
+    /// # Safety
+    /// `src` points at a value and `dst` at 16 bytes that are writable and
+    /// hold nothing that needs releasing. What `src` holds is `dst`'s
+    /// afterwards: only one of them may be released.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[allow(clippy::cast_ptr_alignment)] // the type info of an 8-aligned value
+    pub unsafe fn copy_value(dst: *mut Value, src: *const Value) {
+        // SAFETY: the caller's; the word is at 0 and `type_info` at 8 of a
+        // value's 16 bytes, which are 8-aligned.
+        unsafe {
+            let word = src.cast::<u64>().read();
+            let info = src.cast::<u8>().add(TYPE_OFFSET).cast::<u32>().read();
+            dst.cast::<u64>().write(word);
+            dst.cast::<u8>().add(TYPE_OFFSET).cast::<u32>().write(info);
+        }
+    }
+}
+
 impl Drop for Value {
     /// `i_zval_ptr_dtor` of a value nothing uses again ([`drop_raw`]): the
     /// `Z_REFCOUNTED_P` test, the count decremented in line, and the last

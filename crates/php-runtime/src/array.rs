@@ -1886,7 +1886,8 @@ impl HashTable {
         // SAFETY: `i` is below `cap`; the bucket is written whole.
         unsafe {
             let b = self.bucket(i);
-            ptr::write(&raw mut (*b).val, value);
+            let value = std::mem::ManuallyDrop::new(value);
+            Value::copy_value(&raw mut (*b).val, &raw const *value);
             let head = self.head(h as u32);
             *b_next(b) = *head;
             *b_h(b) = h;
