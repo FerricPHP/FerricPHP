@@ -1644,6 +1644,14 @@ impl Directives {
                 Some(dirs) if dirs.generation == generation => dirs.clone(),
                 _ => {
                     let dirs = Rc::new(Directives::read(vm));
+                    QUICK_DIRECTIVES.with(|q| {
+                        q.set(QuickDirectives {
+                            generation,
+                            quick: dirs.quick,
+                            validate: dirs.validate_timestamps,
+                            freq: dirs.revalidate_freq,
+                        });
+                    });
                     *d = Some(dirs.clone());
                     dirs
                 }
@@ -1655,6 +1663,26 @@ impl Directives {
 thread_local! {
     /// [`Directives::current`]'s.
     static DIRECTIVES: RefCell<Option<Rc<Directives>>> = const { RefCell::new(None) };
+    /// What [`opcache_quick_include`] asks of them.
+    static QUICK_DIRECTIVES: Cell<QuickDirectives> = const {
+        Cell::new(QuickDirectives {
+            generation: 0,
+            quick: false,
+            validate: true,
+            freq: 0,
+        })
+    };
+}
+
+/// The [`Directives`] every include of a cached file asks for.
+#[derive(Clone, Copy)]
+struct QuickDirectives {
+    generation: u64,
+    quick: bool,
+    /// `opcache.validate_timestamps`.
+    validate: bool,
+    /// `opcache.revalidate_freq`.
+    freq: i64,
 }
 
 /// The usual include of a cached file ([`php_vm::include::QuickIncludeHookFn`]):
@@ -1664,21 +1692,15 @@ thread_local! {
 /// timestamp is still good. Anything else is left to them, with nothing
 /// changed.
 fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclude {
-    let generation = vm.ini.generation();
-    let Some((validate, freq)) = DIRECTIVES.with(|d| {
-        d.borrow()
-            .as_ref()
-            .filter(|d| d.quick && d.generation == generation)
-            .map(|d| (d.validate_timestamps, d.revalidate_freq))
-    }) else {
-        return QuickInclude::No;
-    };
-    // (Another name is a wrapper's, or looked for in the include path.)
-    if filename.as_bytes().first() != Some(&b'/') {
-        return QuickInclude::No;
-    }
-    // (`file` may have another wrapper, which then opens the file.)
-    if FILE_CACHE_ONLY.load(Ordering::Acquire) || php_streams::wrapper::has_volatile() {
+    let dirs = QUICK_DIRECTIVES.with(Cell::get);
+    if !dirs.quick
+        || dirs.generation != vm.ini.generation()
+        // (Another name is a wrapper's, or looked for in the include path.)
+        || filename.as_bytes().first() != Some(&b'/')
+        // (`file` may have another wrapper, which then opens the file.)
+        || FILE_CACHE_ONLY.load(Ordering::Acquire)
+        || php_streams::wrapper::has_volatile()
+    {
         return QuickInclude::No;
     }
     let Some(shm) = SHM.get().filter(|shm| !shm.restart_in_progress()) else {
@@ -1696,28 +1718,60 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
             return None;
         }
         let slot = g.quick_slot(filename)?;
-        if slot.script.corrupted() {
+        if slot.script.corrupted()
+            || !quick_timestamp_good(vm, slot.script, &slot.path, once, dirs, g.request_time)
+        {
             return None;
         }
-        // An `_once` of a file included before does not look at it.
-        if validate && !(once && vm.is_included(&slot.path)) {
-            let path = std::path::Path::new(std::ffi::OsStr::from_bytes(slot.script.path()));
-            // (A changed file is discarded there.)
-            if !validate_timestamp_and_record(slot.script, path, g.request_time, freq) {
-                return None;
-            }
+        if !vm.note_included_hashed(&slot.path, slot.path_hash) && once {
+            return Some(QuickInclude::Included);
         }
-        Some(QuickHit {
-            script: slot.script,
-            unit: slot.unit.clone(),
-            path: slot.path.clone(),
-            path_hash: slot.path_hash,
-            request_time: g.request_time,
-        })
+        shm.count_hit();
+        slot.script.record_hit(g.request_time);
+        Some(QuickInclude::Unit(slot.unit.clone()))
     });
-    if let Some(hit) = kept {
-        return quick_hit(vm, shm, hit, once);
+    match kept {
+        Some(answer) => answer,
+        None => quick_include_first(vm, shm, filename, once, dirs, changes),
     }
+}
+
+/// Whether the file of `script`, whose own path is `path`, is what was
+/// cached, as far as an include has to know: an `_once` of a file included
+/// before does not look at it. (A changed file is discarded by the hooks
+/// asked next.)
+#[inline]
+fn quick_timestamp_good(
+    vm: &Vm,
+    script: &SharedScript,
+    path: &ZStr,
+    once: bool,
+    dirs: QuickDirectives,
+    request_time: i64,
+) -> bool {
+    if !dirs.validate
+        // (As `validate_timestamp_and_record` sees first.)
+        || (dirs.freq > 0 && script.revalidate() >= request_time)
+        || (once && vm.is_included(path))
+    {
+        return true;
+    }
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(script.path()));
+    validate_timestamp_and_record(script, path, request_time, dirs.freq)
+}
+
+/// [`opcache_quick_include`] of a name it has not answered for since the
+/// segment changed: found in the segment, and kept for the next time.
+#[cold]
+#[inline(never)]
+fn quick_include_first(
+    vm: &mut Vm,
+    shm: &'static Shm,
+    filename: &ZStr,
+    once: bool,
+    dirs: QuickDirectives,
+    changes: u64,
+) -> QuickInclude {
     let name = filename.as_bytes();
     let found = ZCG.with(|g| {
         let g = g.borrow();
@@ -1739,16 +1793,8 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
         if !unfiltered || local.unit.anon_end != local.unit.meta.anon_base {
             return None;
         }
-        // An `_once` of a file included before does not look at it.
-        let seen = once && vm.is_included(path);
-        if validate && !seen {
-            let path = std::path::Path::new(std::ffi::OsStr::from_bytes(script.path()));
-            // (A changed file is discarded there.)
-            if !validate_timestamp_and_record(script, path, g.request_time, freq) {
-                return None;
-            }
-        }
-        Some((script, local.unit.clone(), g.request_time))
+        quick_timestamp_good(vm, script, path, once, dirs, g.request_time)
+            .then(|| (script, local.unit.clone(), g.request_time))
     });
     let Some((script, unit, request_time)) = found else {
         return QuickInclude::No;
@@ -1774,40 +1820,9 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
             g.keep_quick(tag, slot);
         });
     });
-    let hit = QuickHit {
-        script,
-        unit,
-        path,
-        path_hash,
-        request_time,
-    };
-    quick_hit(vm, shm, hit, once)
-}
-
-/// A file [`opcache_quick_include`] found good to include.
-struct QuickHit {
-    script: &'static SharedScript,
-    unit: Rc<CompiledUnit>,
-    path: ZStr,
-    path_hash: u64,
-    request_time: i64,
-}
-
-/// Notes and installs what [`opcache_quick_include`] found.
-fn quick_hit(vm: &mut Vm, shm: &Shm, hit: QuickHit, once: bool) -> QuickInclude {
-    let QuickHit {
-        script,
-        unit,
-        path,
-        path_hash,
-        request_time,
-    } = hit;
     if !vm.note_included_hashed(&path, path_hash) && once {
         return QuickInclude::Included;
     }
-    unit.clear_runtime_caches();
-    let installed = vm.install_cached_unit(&unit, &path);
-    debug_assert!(installed, "a unit without anonymous classes");
     shm.count_hit();
     script.record_hit(request_time);
     QuickInclude::Unit(unit)

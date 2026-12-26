@@ -131,8 +131,9 @@ pub enum QuickInclude {
     No,
     /// An `_once` of a file included before.
     Included,
-    /// The cached unit, counted as a hit, installed, and its path among the
-    /// included files.
+    /// The cached unit, counted as a hit, and its path among the included
+    /// files. It has no anonymous classes, and is not installed yet
+    /// ([`Vm::install_cached_unit`]): the VM does it.
     Unit(Rc<CompiledUnit>),
 }
 
@@ -543,6 +544,15 @@ impl Vm {
     /// then compiles the file) when the unit declares anonymous classes
     /// named for a different counter than the current one.
     pub fn install_cached_unit(&mut self, unit: &Rc<CompiledUnit>, filename: &ZStr) -> bool {
+        // The usual file did nothing but to declare: known by its first
+        // lines.
+        let brief = unit.brief();
+        if brief.bare && !crate::auto_globals::any_compiled() {
+            if brief.declares {
+                self.units.push(unit.clone());
+            }
+            return true;
+        }
         let meta = &unit.meta;
         let declares_anon = unit.anon_end != meta.anon_base;
         if declares_anon && meta.anon_base != self.anon_counter {
@@ -558,7 +568,7 @@ impl Vm {
         if let Some(off) = meta.halt_offset {
             self.ext.halt_offsets.insert(filename.clone(), off);
         }
-        if unit.brief().declares {
+        if brief.declares {
             self.units.push(unit.clone());
         }
         true
@@ -3331,40 +3341,48 @@ impl Vm {
         }
     }
 
-    /// `include`/`require`/`eval`. Returns `true` if a frame was pushed.
-    pub(crate) fn op_include(&mut self, kind: IncludeKind, v: Value, dst: u32) -> VmResult<bool> {
-        // The usual include, of a file the script cache holds: every class
-        // of an application comes this way.
-        if kind != IncludeKind::Eval && self.url_openers_only && self.plain_file_runs() {
-            if let (Some(hook), Some(s)) =
-                (QUICK_INCLUDE_HOOK.with(std::cell::Cell::get), v.as_str())
-            {
-                let once = matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce);
-                match hook(self, s, once) {
-                    QuickInclude::No => {}
-                    QuickInclude::Included => {
-                        self.include_result(dst, Value::Bool(true));
-                        return Ok(false);
-                    }
-                    QuickInclude::Unit(unit) => {
-                        self.declare_hoisted(&unit)?;
-                        let code = &unit.brief().code;
-                        if self.zend_include_ctx.is_some() && code.zend.get().is_some() {
-                            self.zend_include_ctx = None;
-                            self.zend_include_code = Some(code.clone());
-                        } else {
-                            let name = Some(include_name(kind));
-                            self.push_include_frame(&unit, FrameKind::Include, dst, name);
-                        }
-                        return Ok(true);
-                    }
-                }
-            }
+    /// The usual include, of a file the script cache holds, asked of the
+    /// cache: every class of an application comes this way.
+    #[inline]
+    fn quick_include(&mut self, kind: IncludeKind, v: &Value) -> QuickInclude {
+        if kind == IncludeKind::Eval || !self.url_openers_only || !self.plain_file_runs() {
+            return QuickInclude::No;
         }
-        self.op_include_full(kind, &v, dst)
+        let (Some(hook), Some(s)) = (QUICK_INCLUDE_HOOK.with(std::cell::Cell::get), v.as_str())
+        else {
+            return QuickInclude::No;
+        };
+        let once = matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce);
+        hook(self, s, once)
     }
 
-    /// [`Vm::op_include`] with every case.
+    /// Installs a unit [`Vm::quick_include`] answered with.
+    #[inline]
+    fn install_quick_unit(&mut self, unit: &Rc<CompiledUnit>) {
+        unit.clear_runtime_caches();
+        let installed = self.install_cached_unit(unit, &unit.brief().code.filename);
+        debug_assert!(installed, "a unit without anonymous classes");
+    }
+
+    /// `include`/`require`/`eval`. Returns `true` if a frame was pushed.
+    pub(crate) fn op_include(&mut self, kind: IncludeKind, v: Value, dst: u32) -> VmResult<bool> {
+        match self.quick_include(kind, &v) {
+            QuickInclude::No => self.op_include_full(kind, &v, dst),
+            QuickInclude::Included => {
+                self.include_result(dst, Value::Bool(true));
+                Ok(false)
+            }
+            QuickInclude::Unit(unit) => {
+                self.install_quick_unit(&unit);
+                self.declare_hoisted(&unit)?;
+                self.push_include_frame(&unit, FrameKind::Include, dst, Some(include_name(kind)));
+                Ok(true)
+            }
+        }
+    }
+
+    /// [`Vm::op_include`] of a file the script cache does not answer for by
+    /// itself, with every case.
     #[inline(never)]
     #[allow(clippy::too_many_lines)]
     fn op_include_full(&mut self, kind: IncludeKind, v: &Value, dst: u32) -> VmResult<bool> {
@@ -3891,6 +3909,109 @@ impl Vm {
         v: Value,
         ex: *mut crate::vm_stack::ExecuteData,
     ) -> VmResult<Value> {
+        // SAFETY: the caller's, handed on.
+        unsafe {
+            match self.quick_include(kind, &v) {
+                QuickInclude::No => self.include_in_function_full(kind, Opening::File(v), ex),
+                QuickInclude::Included => Ok(Value::Bool(true)),
+                QuickInclude::Unit(unit) => {
+                    drop(v);
+                    if self.declares_alone(&unit, ex) {
+                        // (As `Vm::install_cached_unit` keeps it.)
+                        self.units.push(unit);
+                        return Ok(Value::Int(1));
+                    }
+                    self.run_quick_unit(kind, unit, ex)
+                }
+            }
+        }
+    }
+
+    /// Whether the include of `unit` from frame `ex` is done by declaring
+    /// its class: that is all its code does ([`UnitBrief::alone`]), and the
+    /// class is one an earlier request linked, handed out here. Its code
+    /// then does not run: it would find the class declared, and return 1.
+    /// Nothing is changed when it is not.
+    ///
+    /// (Left to the usual way while the function has no symbol table and
+    /// none is kept for it either: making one is memory a program can see
+    /// taken, and it is kept for the next include.)
+    ///
+    /// # Safety
+    /// `ex` is the live frame on C's ops running the include.
+    #[inline]
+    unsafe fn declares_alone(
+        &mut self,
+        unit: &CompiledUnit,
+        ex: *mut crate::vm_stack::ExecuteData,
+    ) -> bool {
+        let brief = unit.brief();
+        let Some(d) = &brief.class else {
+            return false;
+        };
+        // SAFETY: the caller's.
+        brief.alone.get().unwrap_or_else(|| unit.is_alone())
+            && !crate::auto_globals::any_compiled()
+            && unsafe { crate::zend_execute::symbol_table_at_hand(ex) }
+            && self.hand_out_kept(d, true)
+    }
+
+    /// [`Vm::zend_include_in_function`] of a unit the script cache answered
+    /// with, whose code runs.
+    ///
+    /// # Safety
+    /// `ex` is the live frame on C's ops running the include.
+    #[inline(never)]
+    unsafe fn run_quick_unit(
+        &mut self,
+        kind: IncludeKind,
+        unit: Rc<CompiledUnit>,
+        ex: *mut crate::vm_stack::ExecuteData,
+    ) -> VmResult<Value> {
+        self.install_quick_unit(&unit);
+        // (The unit, which holds the op array, is kept while it runs.)
+        let Some(oa) = unit.brief().code.zend.get() else {
+            // SAFETY: the caller's, handed on.
+            return unsafe { self.include_in_function_full(kind, Opening::Unit(unit), ex) };
+        };
+        // SAFETY: the caller's; the table lives as long as its function's
+        // frame, suspended in this op (attached again if need be:
+        // `Vm::include_in_function_full`).
+        unsafe {
+            let t = crate::zend_execute::function_symbol_table(ex);
+            let takeovers = crate::zend_execute::symtab_takeovers();
+            let was = std::mem::replace(&mut self.zend_including, true);
+            let declared = self.declare_hoisted(&unit);
+            self.zend_including = was;
+            let r = match declared {
+                Ok(()) => {
+                    // (What an include that failed may have left.)
+                    if self.zend_include_src.is_some() || self.zend_include_parse.is_some() {
+                        self.zend_include_src = None;
+                        self.zend_include_parse = None;
+                    }
+                    crate::zend_execute::run_code_in_table(self, oa, t)
+                }
+                Err(e) => Err(e),
+            };
+            if crate::zend_execute::symtab_takeovers() != takeovers {
+                crate::zend_execute::attach_symbol_table(&mut *t, ex);
+            }
+            r
+        }
+    }
+
+    /// [`Vm::zend_include_in_function`] with every case.
+    ///
+    /// # Safety
+    /// `ex` is the live frame on C's ops running the include.
+    #[inline(never)]
+    unsafe fn include_in_function_full(
+        &mut self,
+        kind: IncludeKind,
+        opening: Opening,
+        ex: *mut crate::vm_stack::ExecuteData,
+    ) -> VmResult<Value> {
         // SAFETY: the caller's; the table lives as long as its function's
         // frame, suspended in this op.
         unsafe {
@@ -3911,7 +4032,14 @@ impl Vm {
             self.zend_include_ctx = Some(ex);
             let r = (|| {
                 let was = std::mem::replace(&mut self.zend_including, true);
-                let opened = self.op_include(kind, v, 0);
+                let opened = match opening {
+                    Opening::File(v) => self.op_include_full(kind, &v, 0),
+                    Opening::Unit(unit) => self.declare_hoisted(&unit).map(|()| {
+                        let name = Some(include_name(kind));
+                        self.push_include_frame(&unit, FrameKind::Include, 0, name);
+                        true
+                    }),
+                };
                 self.zend_including = was;
                 self.zend_include_ctx = None;
                 // (Not run: an `_once` already included, a failure: its
@@ -4411,6 +4539,14 @@ impl DeclSet {
     }
 }
 
+/// What [`Vm::include_in_function_full`] is to run.
+enum Opening {
+    /// The file of this name (or, for `eval()`, this code).
+    File(Value),
+    /// A unit the script cache answered with, installed.
+    Unit(Rc<CompiledUnit>),
+}
+
 /// What an include of a unit that has run before asks of it, in one place:
 /// taken from the unit, its functions and its declaration table, each a few
 /// cache lines away, once the unit is whole ([`CompiledUnit::brief`]).
@@ -4425,6 +4561,15 @@ pub(crate) struct UnitBrief {
     hoisted: bool,
     /// Whether the unit declares anything ([`declares_anything`]).
     declares: bool,
+    /// Whether installing the unit has nothing to repeat of its compiling
+    /// ([`crate::compiler::UnitMeta`]).
+    bare: bool,
+    /// Whether the file's own code has static variables.
+    statics: bool,
+    /// Whether all the file's code does is to declare `class`, which is
+    /// bound before it runs, and to return 1; not known until the unit
+    /// with its code on C's ops is asked ([`CompiledUnit::is_alone`]).
+    alone: std::cell::Cell<Option<bool>>,
 }
 
 impl CompiledUnit {
@@ -4447,8 +4592,27 @@ impl CompiledUnit {
                 class,
                 hoisted: !self.hoisted_classes.is_empty(),
                 declares: declares_anything(self),
+                bare: self.anon_end == self.meta.anon_base
+                    && self.meta.auto_globals.is_empty()
+                    && self.meta.halt_offset.is_none(),
+                statics: self.main.has_statics(),
+                alone: std::cell::Cell::new(None),
             }
         })
+    }
+
+    /// Finds out [`UnitBrief::alone`].
+    #[cold]
+    #[inline(never)]
+    fn is_alone(&self) -> bool {
+        let brief = self.brief();
+        // (Asked again while it has no code on C's ops.)
+        let (Some(d), Some(oa)) = (&brief.class, brief.code.zend.get()) else {
+            return false;
+        };
+        let alone = brief.hoisted && brief.bare && !brief.statics && oa.only_declares(d);
+        brief.alone.set(Some(alone));
+        alone
     }
 
     /// The main code, for a frame about to run it.
@@ -4465,7 +4629,11 @@ impl CompiledUnit {
     /// themselves.
     pub fn clear_runtime_caches(&self) {
         // (By the unit's first lines when it has run before.)
-        let code = self.brief.get().map_or(&self.main.code, |b| &b.code);
+        let code = match self.brief.get() {
+            Some(b) if !b.statics => return,
+            Some(b) => &b.code,
+            None => &self.main.code,
+        };
         if code.was_used() {
             code.clear_mark();
             // Dropped with nothing borrowed: a value's destructor may run
