@@ -333,6 +333,9 @@ pub(crate) fn adopt_worker_vm(kept: KeptVm) {
 pub(crate) fn keep_worker_vm(ini: IniList, mut prepared: PreparedVm) {
     prepared.vm.log_hook = None;
     prepared.vm.request_reset();
+    // What a large request took goes back, as `zend_mm_shutdown()` gives it
+    // back; the blocks an ordinary one freed stay for the next.
+    php_memlimit::collect_at_request_end();
     // The reset discards every user declaration, the preloaded ones too.
     php_cli_server::sapi::install_preload(&mut prepared.vm);
     WORKER_VM.with(|w| *w.borrow_mut() = Some((ini, prepared)));
@@ -682,7 +685,11 @@ pub(crate) fn new_prepared_vm(cfg: &Config, ini: Vec<(String, String)>) -> Prepa
     exts.push(Box::new(sapi_module()));
     let refs: Vec<&dyn Extension> = exts.iter().map(AsRef::as_ref).collect();
     let slot = Rc::new(RefCell::new(None));
-    let mut vm = Vm::with_extensions(&opts, Box::new(ServerOutput(slot.clone())), &refs);
+    let mut vm = Box::new(Vm::with_extensions(
+        &opts,
+        Box::new(ServerOutput(slot.clone())),
+        &refs,
+    ));
     configure(&mut vm, cfg);
     php_ext_streams::bridge::sync_settings(&vm);
     // What `opcache.preload` declared at startup is every request's.
@@ -703,7 +710,7 @@ fn run_watched(
     ctx: &Rc<RequestCtx>,
     server_cfg: &php_cli_server::sapi::ServerConfig,
     conn: &Rc<fastcgi::Connection>,
-) -> Vm {
+) -> Box<Vm> {
     peer_watch::arm_for_request(conn);
     let (outcome, vm) = php_cli_server::sapi::run_request(prepared, ctx, server_cfg, false);
     peer_watch::end_request();
