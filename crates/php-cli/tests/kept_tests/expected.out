@@ -1,0 +1,250 @@
+== request 1: v=1
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+K: [true,false,"yes",false,false,true,false] K [false,false][false,false] K K [finally]K  either K
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 2: v=1
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+K: [true,false,"yes",false,false,true,false] K [false,false][false,false] K K [finally]K  either K
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 3: v=2
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K MyError [finally]K m either MyError
+SubError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K SubError [finally]K s either SubError
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+MyError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K MyError [finally]K  either MyError
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 4: v=2
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K MyError [finally]K m either MyError
+SubError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K SubError [finally]K s either SubError
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+MyError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K MyError [finally]K  either MyError
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 5: v=3
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+Both: [true,false,"yes",false,false,true,false] K [false,false][false,false] K Both [finally]K b either Both
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 6: v=3
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+Both: [true,false,"yes",false,false,true,false] K [false,false][false,false] K Both [finally]K b either Both
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 7: v=4
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+then
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K SubError [finally]K s either SubError
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+SubError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K SubError [finally]K  either SubError
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 8: v=4
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+then
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K SubError [finally]K s either SubError
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+SubError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K SubError [finally]K  either SubError
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 9: v=5
+Plain: [true,false,"yes",true,false,false,false] K [true,true][true,false]
+SubPlain: [true,false,"yes",true,false,false,false] K [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+Plain: [true,false,"yes",true,false,false,false] K [true,true][true,false]
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 10: v=5
+Plain: [true,false,"yes",true,false,false,false] K [true,true][true,false]
+SubPlain: [true,false,"yes",true,false,false,false] K [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+Plain: [true,false,"yes",true,false,false,false] K [true,true][true,false]
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 11: v=6
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [true,false,"yes",false,false,true,false] K [false,false][false,false] K UnexpectedValueException [finally]K u either UnexpectedValueException
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+RuntimeException: [true,false,"yes",false,false,true,false] K [false,false][false,false] K RuntimeException [finally]K  either RuntimeException
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 12: v=6
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [true,false,"yes",false,false,true,false] K [false,false][false,false] K UnexpectedValueException [finally]K u either UnexpectedValueException
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+RuntimeException: [true,false,"yes",false,false,true,false] K [false,false][false,false] K RuntimeException [finally]K  either RuntimeException
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 13: v=7
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [true,false,"yes",false,true,false,false] K [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+ArrayObject: [true,false,"yes",false,true,false,false] K [false,false][false,false]
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 14: v=7
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [true,false,"yes",false,true,false,false] K [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+ArrayObject: [true,false,"yes",false,true,false,false] K [false,false][false,false]
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 15: v=1
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+K: [true,false,"yes",false,false,true,false] K [false,false][false,false] K K [finally]K  either K
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 16: v=2
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K MyError [finally]K m either MyError
+SubError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K SubError [finally]K s either SubError
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+MyError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K MyError [finally]K  either MyError
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 17: v=4
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+then
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K SubError [finally]K s either SubError
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+SubError: [true,false,"yes",false,false,true,false] K [false,false][false,false] K SubError [finally]K  either SubError
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 18: v=3
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+Both: [true,false,"yes",false,false,true,false] K [false,false][false,false] K Both [finally]K b either Both
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 19: v=1
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+K: [true,false,"yes",false,false,true,false] K [false,false][false,false] K K [finally]K  either K
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none
+== request 20: v=1
+Plain: [false,true,"no",true,false,false,false] Plain [true,true][true,false]
+SubPlain: [false,true,"no",true,false,false,false] Plain [true,true][true,true]
+ArrayObject: [false,true,"no",false,true,false,false] neither [false,false][false,false]
+MyError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError MyError [finally]out MyError  passed
+SubError: [false,true,"no",false,false,true,false] neither [false,false][false,false] MyError SubError [finally]out SubError  passed
+UnexpectedValueException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out UnexpectedValueException  passed
+LogicException: [false,true,"no",false,false,true,false] neither [false,false][false,false] Exception [finally]out LogicException either LogicException
+Error: [false,true,"no",false,false,true,false] neither [false,false][false,false]  passed [finally]out Error  passed
+K: [true,false,"yes",false,false,true,false] K [false,false][false,false] K K [finally]K  either K
+[[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false],[false,true,"no",false,false,false,false]]neithernone[finally]none

@@ -1,0 +1,1300 @@
+== request 1: v=1
+K: 'k1'
+K: 'k1'
+K twice: array (  0 => 'k1',  1 => 'k1',  2 =>   array (    0 => 1,  ),)
+K twice: array (  0 => 'k1',  1 => 'k1',  2 =>   array (    0 => 1,  ),)
+K missing: Error: Undefined constant K::Z :29
+K missing: Error: Undefined constant K::Z :29
+K var: 'k1'
+K var: 'k1'
+K name: array (  0 => 'K',  1 => true,  2 => 'k1',)
+K name: array (  0 => 'K',  1 => true,  2 => 'k1',)
+K static: 'k1'
+K static: 'k1'
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '10x',  1 => 10,  2 => 10,  3 => 'D10',  4 => '10x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '10x',  1 => 10,  2 => 10,  3 => 'D10',  4 => '10x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: 'privD litk1'
+C chain: 'privD litk1'
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => 'D10',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => 'D10',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '10x',  3 => 'p10',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '10x',  3 => 'p10',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 10,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 10,    2 => 2,  ),  2 => 'tc',  3 => 10,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 10,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 10,    2 => 2,  ),  2 => 'tc',  3 => 10,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 10
+Suit max: 10
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: array (  0 => '10x',  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset: array (  0 => '10x',  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'k1',  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 2: v=1
+K: 'k1'
+K: 'k1'
+K twice: array (  0 => 'k1',  1 => 'k1',  2 =>   array (    0 => 1,  ),)
+K twice: array (  0 => 'k1',  1 => 'k1',  2 =>   array (    0 => 1,  ),)
+K missing: Error: Undefined constant K::Z :29
+K missing: Error: Undefined constant K::Z :29
+K var: 'k1'
+K var: 'k1'
+K name: array (  0 => 'K',  1 => true,  2 => 'k1',)
+K name: array (  0 => 'K',  1 => true,  2 => 'k1',)
+K static: 'k1'
+K static: 'k1'
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '10x',  1 => 10,  2 => 10,  3 => 'D10',  4 => '10x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '10x',  1 => 10,  2 => 10,  3 => 'D10',  4 => '10x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: 'privD litk1'
+C chain: 'privD litk1'
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => 'D10',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => 'D10',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '10x',  3 => 'p10',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '10x',  3 => 'p10',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 10,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 10,    2 => 2,  ),  2 => 'tc',  3 => 10,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 10,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 10,    2 => 2,  ),  2 => 'tc',  3 => 10,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 10
+Suit max: 10
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: array (  0 => '10x',  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset: array (  0 => '10x',  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'k1',  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 3: v=2
+K: Error: Cannot access private constant K::X :27
+K: Error: Cannot access private constant K::X :27
+K twice: Error: Cannot access private constant K::X :28
+K twice: Error: Cannot access private constant K::X :28
+K missing: Error: Undefined constant K::Z :29
+K missing: Error: Undefined constant K::Z :29
+K var: Error: Cannot access private constant K::X :30
+K var: Error: Cannot access private constant K::X :30
+K name: Error: Cannot access private constant K::X :31
+K name: Error: Cannot access private constant K::X :31
+K static: Error: Cannot access private constant K::X :32
+K static: Error: Cannot access private constant K::X :32
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '20x',  1 => 20,  2 => 20,  3 => 'D20',  4 => '20x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '20x',  1 => 20,  2 => 20,  3 => 'D20',  4 => '20x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: Error: Cannot access private constant K::X :10
+C chain: Error: Cannot access private constant K::X :10
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => 'D20',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => 'D20',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '20x',  3 => 'p20',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '20x',  3 => 'p20',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 20,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 20,    2 => 2,  ),  2 => 'tc',  3 => 20,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 20,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 20,    2 => 2,  ),  2 => 'tc',  3 => 20,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 20
+Suit max: 20
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: Error: Cannot access private constant K::X :25
+preset: Error: Cannot access private constant K::X :25
+preset K: Error: Cannot access private constant K::X :25
+preset K: Error: Cannot access private constant K::X :25
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 4: v=2
+K: Error: Cannot access private constant K::X :27
+K: Error: Cannot access private constant K::X :27
+K twice: Error: Cannot access private constant K::X :28
+K twice: Error: Cannot access private constant K::X :28
+K missing: Error: Undefined constant K::Z :29
+K missing: Error: Undefined constant K::Z :29
+K var: Error: Cannot access private constant K::X :30
+K var: Error: Cannot access private constant K::X :30
+K name: Error: Cannot access private constant K::X :31
+K name: Error: Cannot access private constant K::X :31
+K static: Error: Cannot access private constant K::X :32
+K static: Error: Cannot access private constant K::X :32
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '20x',  1 => 20,  2 => 20,  3 => 'D20',  4 => '20x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '20x',  1 => 20,  2 => 20,  3 => 'D20',  4 => '20x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: Error: Cannot access private constant K::X :10
+C chain: Error: Cannot access private constant K::X :10
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => 'D20',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => 'D20',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '20x',  3 => 'p20',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '20x',  3 => 'p20',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 20,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 20,    2 => 2,  ),  2 => 'tc',  3 => 20,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 20,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 20,    2 => 2,  ),  2 => 'tc',  3 => 20,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 20
+Suit max: 20
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: Error: Cannot access private constant K::X :25
+preset: Error: Cannot access private constant K::X :25
+preset K: Error: Cannot access private constant K::X :25
+preset K: Error: Cannot access private constant K::X :25
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 5: v=3
+K: 'otherlate'
+K: 'otherlate'
+K twice: array (  0 => 'otherlate',  1 => 'otherlate',  2 => 3,)
+K twice: array (  0 => 'otherlate',  1 => 'otherlate',  2 => 3,)
+K missing: 'z'
+K missing: 'z'
+K var: 'otherlate'
+K var: 'otherlate'
+K name: array (  0 => 'K',  1 => true,  2 => 'otherlate',)
+K name: array (  0 => 'K',  1 => true,  2 => 'otherlate',)
+K static: 'otherlate'
+K static: 'otherlate'
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: Error: Undefined constant "LIMIT" :7
+C expr: Error: Undefined constant "LIMIT" :7
+C chain: 'privD litotherlate'
+C chain: 'privD litotherlate'
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: Error: Undefined constant "LIMIT" :7
+mine: Error: Undefined constant "LIMIT" :7
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: Error: Undefined constant "LIMIT" :7
+up: Error: Undefined constant "LIMIT" :7
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: Error: Undefined constant "LIMIT" :23
+T: Error: Undefined constant "LIMIT" :23
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: Error: Undefined constant "LIMIT" :50
+Suit max: Error: Undefined constant "LIMIT" :50
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: Error: Undefined constant "LIMIT" :7
+preset: Error: Undefined constant "LIMIT" :7
+preset K: array (  0 => 1,  1 => 'otherlate',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'otherlate',  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 6: v=3
+K: 'otherlate'
+K: 'otherlate'
+K twice: array (  0 => 'otherlate',  1 => 'otherlate',  2 => 3,)
+K twice: array (  0 => 'otherlate',  1 => 'otherlate',  2 => 3,)
+K missing: 'z'
+K missing: 'z'
+K var: 'otherlate'
+K var: 'otherlate'
+K name: array (  0 => 'K',  1 => true,  2 => 'otherlate',)
+K name: array (  0 => 'K',  1 => true,  2 => 'otherlate',)
+K static: 'otherlate'
+K static: 'otherlate'
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: Error: Undefined constant "LIMIT" :7
+C expr: Error: Undefined constant "LIMIT" :7
+C chain: 'privD litotherlate'
+C chain: 'privD litotherlate'
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: Error: Undefined constant "LIMIT" :7
+mine: Error: Undefined constant "LIMIT" :7
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: Error: Undefined constant "LIMIT" :7
+up: Error: Undefined constant "LIMIT" :7
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: Error: Undefined constant "LIMIT" :23
+T: Error: Undefined constant "LIMIT" :23
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: Error: Undefined constant "LIMIT" :50
+Suit max: Error: Undefined constant "LIMIT" :50
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: Error: Undefined constant "LIMIT" :7
+preset: Error: Undefined constant "LIMIT" :7
+preset K: array (  0 => 1,  1 => 'otherlate',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'otherlate',  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 7: v=4
+K: <load K>Error: Class "K" not found :27
+K: <load K>Error: Class "K" not found :27
+K twice: <load K>Error: Class "K" not found :28
+K twice: <load K>Error: Class "K" not found :28
+K missing: <load K>Error: Class "K" not found :29
+K missing: <load K>Error: Class "K" not found :29
+K var: <load K>Error: Class "K" not found :30
+K var: <load K>Error: Class "K" not found :30
+K name: <load K><load K>Error: Class "K" not found :31
+K name: <load K><load K>Error: Class "K" not found :31
+K static: <load K>Error: Class "K" not found :32
+K static: <load K>Error: Class "K" not found :32
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '40x',  1 => 40,  2 => 40,  3 => 'D40',  4 => '40x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '40x',  1 => 40,  2 => 40,  3 => 'D40',  4 => '40x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: <load K>Error: Class "K" not found :10
+C chain: <load K>Error: Class "K" not found :10
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => 'D40',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => 'D40',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '40x',  3 => 'p40',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '40x',  3 => 'p40',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 40,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 40,    2 => 2,  ),  2 => 'tc',  3 => 40,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 40,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 40,    2 => 2,  ),  2 => 'tc',  3 => 40,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 40
+Suit max: 40
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: <load K>Error: Class "K" not found :25
+preset: <load K>Error: Class "K" not found :25
+preset K: <load K>Error: Class "K" not found :25
+preset K: <load K>Error: Class "K" not found :25
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 8: v=4
+K: <load K>Error: Class "K" not found :27
+K: <load K>Error: Class "K" not found :27
+K twice: <load K>Error: Class "K" not found :28
+K twice: <load K>Error: Class "K" not found :28
+K missing: <load K>Error: Class "K" not found :29
+K missing: <load K>Error: Class "K" not found :29
+K var: <load K>Error: Class "K" not found :30
+K var: <load K>Error: Class "K" not found :30
+K name: <load K><load K>Error: Class "K" not found :31
+K name: <load K><load K>Error: Class "K" not found :31
+K static: <load K>Error: Class "K" not found :32
+K static: <load K>Error: Class "K" not found :32
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '40x',  1 => 40,  2 => 40,  3 => 'D40',  4 => '40x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '40x',  1 => 40,  2 => 40,  3 => 'D40',  4 => '40x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: <load K>Error: Class "K" not found :10
+C chain: <load K>Error: Class "K" not found :10
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => 'D40',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => 'D40',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '40x',  3 => 'p40',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '40x',  3 => 'p40',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 40,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 40,    2 => 2,  ),  2 => 'tc',  3 => 40,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 40,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 40,    2 => 2,  ),  2 => 'tc',  3 => 40,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 40
+Suit max: 40
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: <load K>Error: Class "K" not found :25
+preset: <load K>Error: Class "K" not found :25
+preset K: <load K>Error: Class "K" not found :25
+preset K: <load K>Error: Class "K" not found :25
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 9: v=5
+K: \K::X
+K: \K::X
+K twice: array (  0 =>   \K::X,  1 =>   \K::X,  2 =>   \K::X,)
+K twice: array (  0 =>   \K::X,  1 =>   \K::X,  2 =>   \K::X,)
+K missing: Error: Undefined constant K::Z :29
+K missing: Error: Undefined constant K::Z :29
+K var: \K::X
+K var: \K::X
+K name: array (  0 => 'K',  1 => true,  2 =>   \K::X,)
+K name: array (  0 => 'K',  1 => true,  2 =>   \K::X,)
+K static: \K::X
+K static: \K::X
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '50x',  1 => 50,  2 => 50,  3 => 'D50',  4 => '50x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '50x',  1 => 50,  2 => 50,  3 => 'D50',  4 => '50x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: Error: Object of class K could not be converted to string :10
+C chain: Error: Object of class K could not be converted to string :10
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => 'D50',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => 'D50',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '50x',  3 => 'p50',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '50x',  3 => 'p50',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 50,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 50,    2 => 2,  ),  2 => 'tc',  3 => 50,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 50,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 50,    2 => 2,  ),  2 => 'tc',  3 => 50,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 50
+Suit max: 50
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: array (  0 => '50x',  1 =>   \K::X,  2 =>   \Suit::Hearts,)
+preset: array (  0 => '50x',  1 =>   \K::X,  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 =>   \K::X,  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 =>   \K::X,  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 10: v=5
+K: \K::X
+K: \K::X
+K twice: array (  0 =>   \K::X,  1 =>   \K::X,  2 =>   \K::X,)
+K twice: array (  0 =>   \K::X,  1 =>   \K::X,  2 =>   \K::X,)
+K missing: Error: Undefined constant K::Z :29
+K missing: Error: Undefined constant K::Z :29
+K var: \K::X
+K var: \K::X
+K name: array (  0 => 'K',  1 => true,  2 =>   \K::X,)
+K name: array (  0 => 'K',  1 => true,  2 =>   \K::X,)
+K static: \K::X
+K static: \K::X
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '50x',  1 => 50,  2 => 50,  3 => 'D50',  4 => '50x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '50x',  1 => 50,  2 => 50,  3 => 'D50',  4 => '50x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: Error: Object of class K could not be converted to string :10
+C chain: Error: Object of class K could not be converted to string :10
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => 'D50',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => 'D50',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '50x',  3 => 'p50',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '50x',  3 => 'p50',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 50,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 50,    2 => 2,  ),  2 => 'tc',  3 => 50,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 50,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 50,    2 => 2,  ),  2 => 'tc',  3 => 50,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 50
+Suit max: 50
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: array (  0 => '50x',  1 =>   \K::X,  2 =>   \Suit::Hearts,)
+preset: array (  0 => '50x',  1 =>   \K::X,  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 =>   \K::X,  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 =>   \K::X,  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 11: v=6
+K: 'base60'
+K: 'base60'
+K twice: Error: Cannot access protected constant K::Y :28
+K twice: Error: Cannot access protected constant K::Y :28
+K missing: 60
+K missing: 60
+K var: 'base60'
+K var: 'base60'
+K name: array (  0 => 'K',  1 => true,  2 => 'base60',)
+K name: array (  0 => 'K',  1 => true,  2 => 'base60',)
+K static: 'base60'
+K static: 'base60'
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '60x',  1 => 60,  2 => 60,  3 => 'D60',  4 => '60x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '60x',  1 => 60,  2 => 60,  3 => 'D60',  4 => '60x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: 'privD litbase60'
+C chain: 'privD litbase60'
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => 'D60',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => 'D60',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '60x',  3 => 'p60',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '60x',  3 => 'p60',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 60,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 60,    2 => 2,  ),  2 => 'tc',  3 => 60,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 60,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 60,    2 => 2,  ),  2 => 'tc',  3 => 60,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 60
+Suit max: 60
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: array (  0 => '60x',  1 => 'base60',  2 =>   \Suit::Hearts,)
+preset: array (  0 => '60x',  1 => 'base60',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'base60',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'base60',  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 12: v=6
+K: 'base60'
+K: 'base60'
+K twice: Error: Cannot access protected constant K::Y :28
+K twice: Error: Cannot access protected constant K::Y :28
+K missing: 60
+K missing: 60
+K var: 'base60'
+K var: 'base60'
+K name: array (  0 => 'K',  1 => true,  2 => 'base60',)
+K name: array (  0 => 'K',  1 => true,  2 => 'base60',)
+K static: 'base60'
+K static: 'base60'
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '60x',  1 => 60,  2 => 60,  3 => 'D60',  4 => '60x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '60x',  1 => 60,  2 => 60,  3 => 'D60',  4 => '60x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: 'privD litbase60'
+C chain: 'privD litbase60'
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => 'D60',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => 'D60',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '60x',  3 => 'p60',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '60x',  3 => 'p60',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 60,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 60,    2 => 2,  ),  2 => 'tc',  3 => 60,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 60,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 60,    2 => 2,  ),  2 => 'tc',  3 => 60,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 60
+Suit max: 60
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: array (  0 => '60x',  1 => 'base60',  2 =>   \Suit::Hearts,)
+preset: array (  0 => '60x',  1 => 'base60',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'base60',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'base60',  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 13: v=1
+K: 'k1'
+K: 'k1'
+K twice: array (  0 => 'k1',  1 => 'k1',  2 =>   array (    0 => 1,  ),)
+K twice: array (  0 => 'k1',  1 => 'k1',  2 =>   array (    0 => 1,  ),)
+K missing: Error: Undefined constant K::Z :29
+K missing: Error: Undefined constant K::Z :29
+K var: 'k1'
+K var: 'k1'
+K name: array (  0 => 'K',  1 => true,  2 => 'k1',)
+K name: array (  0 => 'K',  1 => true,  2 => 'k1',)
+K static: 'k1'
+K static: 'k1'
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '10x',  1 => 10,  2 => 10,  3 => 'D10',  4 => '10x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '10x',  1 => 10,  2 => 10,  3 => 'D10',  4 => '10x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: 'privD litk1'
+C chain: 'privD litk1'
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => 'D10',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => 'D10',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '10x',  3 => 'p10',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '10x',  3 => 'p10',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 10,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 10,    2 => 2,  ),  2 => 'tc',  3 => 10,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 10,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 10,    2 => 2,  ),  2 => 'tc',  3 => 10,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 10
+Suit max: 10
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: array (  0 => '10x',  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset: array (  0 => '10x',  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'k1',  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 14: v=3
+K: 'otherlate'
+K: 'otherlate'
+K twice: array (  0 => 'otherlate',  1 => 'otherlate',  2 => 3,)
+K twice: array (  0 => 'otherlate',  1 => 'otherlate',  2 => 3,)
+K missing: 'z'
+K missing: 'z'
+K var: 'otherlate'
+K var: 'otherlate'
+K name: array (  0 => 'K',  1 => true,  2 => 'otherlate',)
+K name: array (  0 => 'K',  1 => true,  2 => 'otherlate',)
+K static: 'otherlate'
+K static: 'otherlate'
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: Error: Undefined constant "LIMIT" :7
+C expr: Error: Undefined constant "LIMIT" :7
+C chain: 'privD litotherlate'
+C chain: 'privD litotherlate'
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: Error: Undefined constant "LIMIT" :7
+mine: Error: Undefined constant "LIMIT" :7
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: Error: Undefined constant "LIMIT" :7
+up: Error: Undefined constant "LIMIT" :7
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: Error: Undefined constant "LIMIT" :23
+T: Error: Undefined constant "LIMIT" :23
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: Error: Undefined constant "LIMIT" :50
+Suit max: Error: Undefined constant "LIMIT" :50
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: Error: Undefined constant "LIMIT" :7
+preset: Error: Undefined constant "LIMIT" :7
+preset K: array (  0 => 1,  1 => 'otherlate',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'otherlate',  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 15: v=2
+K: Error: Cannot access private constant K::X :27
+K: Error: Cannot access private constant K::X :27
+K twice: Error: Cannot access private constant K::X :28
+K twice: Error: Cannot access private constant K::X :28
+K missing: Error: Undefined constant K::Z :29
+K missing: Error: Undefined constant K::Z :29
+K var: Error: Cannot access private constant K::X :30
+K var: Error: Cannot access private constant K::X :30
+K name: Error: Cannot access private constant K::X :31
+K name: Error: Cannot access private constant K::X :31
+K static: Error: Cannot access private constant K::X :32
+K static: Error: Cannot access private constant K::X :32
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '20x',  1 => 20,  2 => 20,  3 => 'D20',  4 => '20x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '20x',  1 => 20,  2 => 20,  3 => 'D20',  4 => '20x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: Error: Cannot access private constant K::X :10
+C chain: Error: Cannot access private constant K::X :10
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => 'D20',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => 'D20',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '20x',    5 => '20x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 20,    10 => 'p20',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '20x',  3 => 'p20',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '20x',  3 => 'p20',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 20,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 20,    2 => 2,  ),  2 => 'tc',  3 => 20,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 20,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 20,    2 => 2,  ),  2 => 'tc',  3 => 20,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 20
+Suit max: 20
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: Error: Cannot access private constant K::X :25
+preset: Error: Cannot access private constant K::X :25
+preset K: Error: Cannot access private constant K::X :25
+preset K: Error: Cannot access private constant K::X :25
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 16: v=5
+K: \K::X
+K: \K::X
+K twice: array (  0 =>   \K::X,  1 =>   \K::X,  2 =>   \K::X,)
+K twice: array (  0 =>   \K::X,  1 =>   \K::X,  2 =>   \K::X,)
+K missing: Error: Undefined constant K::Z :29
+K missing: Error: Undefined constant K::Z :29
+K var: \K::X
+K var: \K::X
+K name: array (  0 => 'K',  1 => true,  2 =>   \K::X,)
+K name: array (  0 => 'K',  1 => true,  2 =>   \K::X,)
+K static: \K::X
+K static: \K::X
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '50x',  1 => 50,  2 => 50,  3 => 'D50',  4 => '50x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '50x',  1 => 50,  2 => 50,  3 => 'D50',  4 => '50x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: Error: Object of class K could not be converted to string :10
+C chain: Error: Object of class K could not be converted to string :10
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => 'D50',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => 'D50',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '50x',    5 => '50x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 50,    10 => 'p50',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '50x',  3 => 'p50',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '50x',  3 => 'p50',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 50,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 50,    2 => 2,  ),  2 => 'tc',  3 => 50,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 50,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 50,    2 => 2,  ),  2 => 'tc',  3 => 50,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 50
+Suit max: 50
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: array (  0 => '50x',  1 =>   \K::X,  2 =>   \Suit::Hearts,)
+preset: array (  0 => '50x',  1 =>   \K::X,  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 =>   \K::X,  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 =>   \K::X,  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 17: v=4
+K: <load K>Error: Class "K" not found :27
+K: <load K>Error: Class "K" not found :27
+K twice: <load K>Error: Class "K" not found :28
+K twice: <load K>Error: Class "K" not found :28
+K missing: <load K>Error: Class "K" not found :29
+K missing: <load K>Error: Class "K" not found :29
+K var: <load K>Error: Class "K" not found :30
+K var: <load K>Error: Class "K" not found :30
+K name: <load K><load K>Error: Class "K" not found :31
+K name: <load K><load K>Error: Class "K" not found :31
+K static: <load K>Error: Class "K" not found :32
+K static: <load K>Error: Class "K" not found :32
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '40x',  1 => 40,  2 => 40,  3 => 'D40',  4 => '40x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '40x',  1 => 40,  2 => 40,  3 => 'D40',  4 => '40x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: <load K>Error: Class "K" not found :10
+C chain: <load K>Error: Class "K" not found :10
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => 'D40',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => 'D40',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '40x',    5 => '40x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 40,    10 => 'p40',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '40x',  3 => 'p40',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '40x',  3 => 'p40',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 40,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 40,    2 => 2,  ),  2 => 'tc',  3 => 40,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 40,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 40,    2 => 2,  ),  2 => 'tc',  3 => 40,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 40
+Suit max: 40
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: <load K>Error: Class "K" not found :25
+preset: <load K>Error: Class "K" not found :25
+preset K: <load K>Error: Class "K" not found :25
+preset K: <load K>Error: Class "K" not found :25
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 18: v=6
+K: 'base60'
+K: 'base60'
+K twice: Error: Cannot access protected constant K::Y :28
+K twice: Error: Cannot access protected constant K::Y :28
+K missing: 60
+K missing: 60
+K var: 'base60'
+K var: 'base60'
+K name: array (  0 => 'K',  1 => true,  2 => 'base60',)
+K name: array (  0 => 'K',  1 => true,  2 => 'base60',)
+K static: 'base60'
+K static: 'base60'
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '60x',  1 => 60,  2 => 60,  3 => 'D60',  4 => '60x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '60x',  1 => 60,  2 => 60,  3 => 'D60',  4 => '60x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: 'privD litbase60'
+C chain: 'privD litbase60'
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => 'D60',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => 'D60',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '60x',    5 => '60x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 60,    10 => 'p60',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '60x',  3 => 'p60',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '60x',  3 => 'p60',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 60,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 60,    2 => 2,  ),  2 => 'tc',  3 => 60,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 60,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 60,    2 => 2,  ),  2 => 'tc',  3 => 60,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 60
+Suit max: 60
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: array (  0 => '60x',  1 => 'base60',  2 =>   \Suit::Hearts,)
+preset: array (  0 => '60x',  1 => 'base60',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'base60',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'base60',  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 19: v=1
+K: 'k1'
+K: 'k1'
+K twice: array (  0 => 'k1',  1 => 'k1',  2 =>   array (    0 => 1,  ),)
+K twice: array (  0 => 'k1',  1 => 'k1',  2 =>   array (    0 => 1,  ),)
+K missing: Error: Undefined constant K::Z :29
+K missing: Error: Undefined constant K::Z :29
+K var: 'k1'
+K var: 'k1'
+K name: array (  0 => 'K',  1 => true,  2 => 'k1',)
+K name: array (  0 => 'K',  1 => true,  2 => 'k1',)
+K static: 'k1'
+K static: 'k1'
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '10x',  1 => 10,  2 => 10,  3 => 'D10',  4 => '10x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '10x',  1 => 10,  2 => 10,  3 => 'D10',  4 => '10x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: 'privD litk1'
+C chain: 'privD litk1'
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => 'D10',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => 'D10',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '10x',  3 => 'p10',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '10x',  3 => 'p10',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 10,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 10,    2 => 2,  ),  2 => 'tc',  3 => 10,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 10,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 10,    2 => 2,  ),  2 => 'tc',  3 => 10,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 10
+Suit max: 10
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: array (  0 => '10x',  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset: array (  0 => '10x',  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'k1',  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+== request 20: v=1
+K: 'k1'
+K: 'k1'
+K twice: array (  0 => 'k1',  1 => 'k1',  2 =>   array (    0 => 1,  ),)
+K twice: array (  0 => 'k1',  1 => 'k1',  2 =>   array (    0 => 1,  ),)
+K missing: Error: Undefined constant K::Z :29
+K missing: Error: Undefined constant K::Z :29
+K var: 'k1'
+K var: 'k1'
+K name: array (  0 => 'K',  1 => true,  2 => 'k1',)
+K name: array (  0 => 'K',  1 => true,  2 => 'k1',)
+K static: 'k1'
+K static: 'k1'
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C: array (  0 => 'lit',  1 => 7,  2 => 3.0,  3 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),  4 => 'of I',  5 => 'lit',  6 => 'D lit',)
+C expr: array (  0 => '10x',  1 => 10,  2 => 10,  3 => 'D10',  4 => '10x',  5 =>   \Suit::Hearts,  6 => true,)
+C expr: array (  0 => '10x',  1 => 10,  2 => 10,  3 => 'D10',  4 => '10x',  5 =>   \Suit::Hearts,  6 => true,)
+C chain: 'privD litk1'
+C chain: 'privD litk1'
+C priv: Error: Cannot access private constant C::PRIV :36
+C priv: Error: Cannot access private constant C::PRIV :36
+C prot: Error: Cannot access protected constant C::PROT :37
+C prot: Error: Cannot access protected constant C::PROT :37
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C old: <Constant C::OLD is deprecated :38><Constant C::OLD is deprecated :38>'oldold'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+C oldx: <Constant C::OLDX is deprecated, use NEW :39>'old8'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+old: <Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13><Constant C::OLD is deprecated :13><Constant C::OLDX is deprecated, use NEW :13><Constant C::OLD is deprecated :13>'oldold8oldoldold8old'
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => 'D10',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),)
+mine: array (  0 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  1 =>   array (    0 => 'lit',    1 => 'D lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => 'D10',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  2 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),  3 =>   array (    0 => 'lit',    1 => 'lit',    2 => 'priv',    3 => 'prot',    4 => '10x',    5 => '10x',    6 =>     array (      0 => 2,    ),    7 =>     \Suit::Hearts,    8 => 'of I',    9 => 10,    10 => 'p10',  ),)
+late: Error: Undefined constant E2::PRIV :12
+late: Error: Undefined constant E2::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+late D: Error: Cannot access private constant D::PRIV :12
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+of: array (  0 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),  1 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  2 =>   array (    0 => 'v2',    1 => '8v',    2 => 'v2 prot',  ),  3 =>   array (    0 => 'v',    1 => '8v',    2 => 'v prot',  ),)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '10x',  3 => 'p10',  4 => 'D lit',  5 => 'D priv',)
+up: array (  0 => 'lit',  1 => 'prot',  2 => '10x',  3 => 'p10',  4 => 'D lit',  5 => 'D priv',)
+hers: Error: Cannot access private constant C::PRIV :18
+hers: Error: Cannot access private constant C::PRIV :18
+T: array (  0 =>   array (    0 => 'tc',    1 => 10,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 10,    2 => 2,  ),  2 => 'tc',  3 => 10,)
+T: array (  0 =>   array (    0 => 'tc',    1 => 10,    2 => 1,  ),  1 =>   array (    0 => 'tc',    1 => 10,    2 => 2,  ),  2 => 'tc',  3 => 10,)
+T of trait: Error: Cannot access trait constant T::TC directly :48
+T of trait: Error: Cannot access trait constant T::TC directly :48
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit: array (  0 =>   \Suit::Hearts,  1 =>   \Suit::Spades,  2 =>   \Suit::Spades,  3 =>   \Suit::Spades,  4 =>   \Suit::Spades,  5 => 'h',  6 => true,  7 => true,)
+Suit max: 10
+Suit max: 10
+Suit missing: Error: Undefined constant Suit::Clubs :51
+Suit missing: Error: Undefined constant Suit::Clubs :51
+preset: array (  0 => '10x',  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset: array (  0 => '10x',  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'k1',  2 =>   \Suit::Hearts,)
+preset K: array (  0 => 1,  1 => 'k1',  2 =>   \Suit::Hearts,)
+match: array (  0 => 'H',  1 => 'S',)
+match: array (  0 => 'H',  1 => 'S',)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+array: array (  0 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,      1 => 3,    ),  ),  1 =>   array (    0 => 2,    1 => 4,  ),  2 =>   array (    'a' => 1,    'b' =>     array (      0 => 2,    ),  ),)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+closure: array (  0 => 'priv',  1 => 'D priv',  2 => 'prot',)
+nowhere: Error: Cannot access "self" when no class scope is active :57
+nowhere: Error: Cannot access "self" when no class scope is active :57
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)
+inside: array (  0 => 2,  1 => 'Y-m-d\\TH:i:sP',  2 => 32,)

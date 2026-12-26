@@ -203,6 +203,15 @@ impl Vm {
         Some(c.clone())
     }
 
+    /// [`Vm::class_by_key`], a class that is not there recorded too while the
+    /// lookups of a link are.
+    #[inline]
+    pub(crate) fn find_class_by_key(&self, lc: &ZStr) -> Option<&Rc<Class>> {
+        let c = self.classes.get(lc);
+        note_lookup(lc.as_bytes(), c);
+        c
+    }
+
     /// The class the table remembers for `name` ([`ClassTable::known`]).
     /// While the lookups of a link are recorded it is recorded as the
     /// lookup by its lower-case name is: that name found this class.
@@ -3889,7 +3898,7 @@ fn build_class(
                 flags: pd.flags,
                 ty: pd.ty.clone(),
                 class: owner.clone(),
-                cell: Rc::new(RefCell::new(Value::Null)),
+                cell: Rc::new(RefCell::new(Value::UNDEF)),
                 default: pd.default.clone(),
                 initialized: Rc::new(crate::class::StaticState::new(false)),
                 doc_comment: pd.doc_comment.clone(),
@@ -4941,7 +4950,7 @@ impl FreshState {
     fn is_plain(&self) -> bool {
         self.statics
             .iter()
-            .all(|s| !s.was_initialized && s.value.is_null())
+            .all(|s| !s.was_initialized && s.value.is_undef())
             && self.consts.is_empty()
             && self.defaults.is_none()
             && !self.is_enum

@@ -2183,8 +2183,7 @@ impl ZendCompile {
                     self.line = cn.span.line;
                     let at = self.get_next_op(op::FETCH_CLASS_CONSTANT);
                     let clit = self.add_literal(Value::Str(ZStr::from(&cn.name[..])));
-                    let slot = self.alloc_cache_slot();
-                    self.alloc_cache_slot();
+                    let slot = self.alloc_kept_slots(4);
                     let result = self.get_temporary_variable();
                     let o = &mut self.ops[at];
                     (o.op1_type, o.op1) = (crate::zend_op::IS_VAR, class_var);
@@ -2218,8 +2217,7 @@ impl ZendCompile {
                         self.line = cn.span.line;
                         let at = self.get_next_op(op::FETCH_CLASS_CONSTANT);
                         let clit = self.add_literal(Value::Str(ZStr::from(&cn.name[..])));
-                        let slot = self.alloc_cache_slot();
-                        self.alloc_cache_slot();
+                        let slot = self.alloc_kept_slots(4);
                         let r = self.get_temporary_variable();
                         let o = &mut self.ops[at];
                         (o.op1_type, o.op1) = (IS_UNUSED, ft | ZEND_FETCH_CLASS_EXCEPTION);
@@ -2245,8 +2243,7 @@ impl ZendCompile {
                 let lit = self.add_literal(Value::Str(ZStr::from(&name[..])));
                 self.add_literal(Value::Str(ZStr::from(lc)));
                 let clit = self.add_literal(Value::Str(ZStr::from(&cn.name[..])));
-                let slot = self.alloc_cache_slot();
-                self.alloc_cache_slot();
+                let slot = self.alloc_kept_slots(4);
                 let r = self.get_temporary_variable();
                 let o = &mut self.ops[at];
                 (o.op1_type, o.op1) = (IS_CONST, lit);
@@ -5491,7 +5488,7 @@ impl ZendCompile {
     fn set_instanceof_name(&mut self, at: usize, name: &[u8]) {
         let lit = self.add_literal(Value::Str(ZStr::from(name)));
         self.add_literal(Value::Str(ZStr::from(name.to_ascii_lowercase())));
-        let slot = self.alloc_cache_slot();
+        let slot = self.alloc_kept_slots(1);
         let o = &mut self.ops[at];
         (o.op2_type, o.op2) = (IS_CONST, lit);
         o.extended_value = slot;
@@ -5668,10 +5665,7 @@ impl ZendCompile {
             false,
         );
         self.line = line;
-        let slot = self.alloc_cache_slot();
-        self.alloc_cache_slot();
-        self.alloc_cache_slot();
-        self.ops[at].extended_value = slot;
+        self.ops[at].extended_value = self.alloc_kept_slots(3);
         match d.class {
             ClassNode::Name(n) => {
                 let lit = self.add_literal(Value::Str(ZStr::from(&n[..])));
@@ -11342,7 +11336,7 @@ impl ZendCompile {
                 // `zend_add_class_name_literal`.
                 let lit = self.add_literal(Value::Str(ZStr::from(name)));
                 self.add_literal(Value::Str(ZStr::from(name.to_ascii_lowercase())));
-                let slot = self.alloc_cache_slot();
+                let slot = self.alloc_kept_slots(1);
                 let result = match &c.var {
                     Some(v) if &*v.name == b"this" => return Err(unsup()),
                     Some(v) => Some(self.lookup_cv_w(&v.name)),
@@ -14577,7 +14571,24 @@ fn kept_slot_of(o: &mut ZendOp) -> Option<&mut u32> {
         | op::POST_DEC_OBJ
         | op::OP_DATA
         | op::RECV
-        | op::RECV_VARIADIC => Some(&mut o.extended_value),
+        | op::RECV_VARIADIC
+        | op::INSTANCEOF
+        | op::CATCH
+        | op::FETCH_CLASS_CONSTANT
+        | op::FETCH_STATIC_PROP_R
+        | op::FETCH_STATIC_PROP_W
+        | op::FETCH_STATIC_PROP_RW
+        | op::FETCH_STATIC_PROP_IS
+        | op::FETCH_STATIC_PROP_FUNC_ARG
+        | op::FETCH_STATIC_PROP_UNSET
+        | op::ASSIGN_STATIC_PROP
+        | op::ASSIGN_STATIC_PROP_REF
+        | op::UNSET_STATIC_PROP
+        | op::ISSET_ISEMPTY_STATIC_PROP
+        | op::PRE_INC_STATIC_PROP
+        | op::PRE_DEC_STATIC_PROP
+        | op::POST_INC_STATIC_PROP
+        | op::POST_DEC_STATIC_PROP => Some(&mut o.extended_value),
         _ => None,
     }
 }
@@ -15495,6 +15506,8 @@ mod tests {
             $a->m($a->p, A::$s); $a->p = N; $a->p .= 'x'; $a->p++; --$a->q; A::$s += 1;
             $a->r = &$n; $b = &$a->t; unset($a->p); global $g; $a->p[1] = isset($a->q->r);
             $a->{$n} = $a->$n(); foreach ($a->list as $a->v) { g($a->p, ...$n); }
+            try { $b = $a instanceof A ? A::C : $a::C; } catch (A | B $e) { ++A::$s; }
+            A::$s = [isset(A::$s), empty(A::$t), g(A::$s)]; $b = &A::$s; $a::$s ??= A::$s;
             return static fn() => $a?->p ?? empty($a->q);
         }";
         let mut c = compile(src).expect("compiles");
@@ -15519,7 +15532,8 @@ mod tests {
         for o in &mut f.ops {
             let n = match o.opcode {
                 op::INIT_METHOD_CALL => 2,
-                op::RECV | op::RECV_VARIADIC => 1,
+                op::RECV | op::RECV_VARIADIC | op::INSTANCEOF | op::CATCH => 1,
+                op::FETCH_CLASS_CONSTANT => 4,
                 _ => 3,
             };
             let slot = kept_slot_of(o).map_or(0, |s| *s & !7);

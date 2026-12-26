@@ -3978,16 +3978,14 @@ unsafe fn zend_incdec_static_prop_handler(
         // `zend_fetch_static_property_address`'s `CACHED_PTR`: the cell found
         // before, untyped (`cache_slot + 2`): a long stepped in place
         // (`fast_long_increment_function`); anything else the general path.
-        let tag = static_prop_tag(ex, opline);
-        let cacheable = tag != 0;
         let cache = (*ex)
             .run_time_cache
             .cast::<u8>()
             .add((*opline).extended_value as usize)
             .cast::<usize>();
-        if cacheable && *cache == tag && *cache.add(2) == 1 {
-            let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
-            if let Ok(mut b) = cell.try_borrow_mut() {
+        let cell = static_prop_found(vm, ex, opline, cache);
+        if !cell.is_null() && *cache.add(2) & SP_KIND == SP_PLAIN {
+            if let Ok(mut b) = (*cell).try_borrow_mut() {
                 if let Some(old) = b.as_int().filter(|_| b.ty() == ty::LONG) {
                     if let Some(n) = if inc {
                         old.checked_add(1)
@@ -4015,14 +4013,9 @@ unsafe fn zend_incdec_static_prop_handler(
             }
             return next(opline);
         };
-        if cacheable && !cls.is_trait() {
-            let (cell, fl) = vm.static_prop_cell_flags(&cls, &name)?;
-            *cache = tag;
-            *cache.add(1) = std::rc::Rc::as_ptr(&cell) as usize;
-            *cache.add(2) = usize::from(
-                fl & crate::func::flags::SET_MASK == 0
-                    && !crate::typed_refs::static_prop_is_typed(&cell),
-            );
+        if cell.is_null() && (*opline).op1_type == IS_CONST && !cls.is_trait() {
+            let (cell, _) = vm.static_prop_cell_flags(&cls, &name)?;
+            static_prop_keep(vm, ex, opline, cache, &cls, &cell);
         }
         let (old, new) = vm.zend_static_prop_incdec(&cls, &name, inc)?;
         if (*opline).result_type != IS_UNUSED {
@@ -6994,11 +6987,9 @@ unsafe fn zend_catch_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Z
         let Some(Throw::Exception(o)) = &vm.eg_exception else {
             return Ok(Flow::Jump(op_jmp_addr(opline, (*opline).op2)));
         };
-        let lc = rt_constant(opline, (*opline).op1).add(1);
-        let matches = (*lc)
-            .as_str()
-            .is_some_and(|n| vm.instance_of(o, n.as_bytes()));
-        if !matches {
+        // (The slot's low bit is `ZEND_LAST_CATCH`.)
+        let (at, slot) = ((*opline).op1, (*opline).extended_value & !1);
+        if !is_a_named(vm, ex, opline, at, slot, crate::object::class_of(o)) {
             if (*opline).extended_value & 1 != 0 {
                 // Rethrown (`zend_rethrow_exception`).
                 let Some(t) = vm.eg_exception.take() else {
@@ -7453,20 +7444,17 @@ unsafe fn zend_fetch_static_prop_handler<const IS: bool>(
     unsafe {
         // `SAVE_OPLINE()`.
         (*ex).opline = opline.cast();
-        let tag = static_prop_tag(ex, opline);
-        if tag != 0 {
-            let cache = (*ex)
-                .run_time_cache
-                .cast::<u8>()
-                .add((*opline).extended_value as usize)
-                .cast::<usize>();
-            if *cache == tag {
-                let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
-                if let Ok(b) = cell.try_borrow() {
-                    if !b.is_undef() && !b.is_reference() {
-                        zval_copy(ex_var(ex, (*opline).result), &raw const *b);
-                        return next(opline);
-                    }
+        let cache = (*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add((*opline).extended_value as usize)
+            .cast::<usize>();
+        let cell = static_prop_kept(vm, ex, opline, cache);
+        if !cell.is_null() {
+            if let Ok(b) = (*cell).try_borrow() {
+                if !b.is_reference() {
+                    zval_copy(ex_var(ex, (*opline).result), &raw const *b);
+                    return next(opline);
                 }
             }
         }
@@ -7483,27 +7471,19 @@ unsafe fn zend_fetch_static_prop_slow<const IS: bool>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
-        // `CACHED_PTR(cache_slot + 1)`: the property's cell, cached for a
-        // class named by a literal, `self` or `parent` (the same one for the
-        // whole request), tagged with the request it was found in.
-        let tag = static_prop_tag(ex, opline);
-        let cacheable = tag != 0;
+        (*ex).opline = opline.cast();
         let cache = (*ex)
             .run_time_cache
             .cast::<u8>()
             .add((*opline).extended_value as usize)
             .cast::<usize>();
-        if cacheable && *cache == tag {
-            let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
-            if let Ok(b) = cell.try_borrow() {
-                // `ZVAL_COPY_DEREF`: the value's words, its count bumped.
-                if !b.is_undef() && !b.is_reference() {
-                    zval_copy(ex_var(ex, (*opline).result), &raw const *b);
-                    return next(opline);
-                }
-            }
+        let cell = static_prop_found(vm, ex, opline, cache);
+        if !cell.is_null() {
+            // `ZVAL_COPY_DEREF`.
+            let v = (*cell).borrow().deref();
+            ptr::write(ex_var(ex, (*opline).result), v);
+            return next(opline);
         }
-        (*ex).opline = opline.cast();
         // The name: a literal, or the operand's string (`A::$$name`).
         let name = if (*opline).op1_type == IS_CONST {
             (*rt_constant(opline, (*opline).op1))
@@ -7537,12 +7517,7 @@ unsafe fn zend_fetch_static_prop_slow<const IS: bool>(
                 vm.static_prop_cell(&cls, &name)?
             };
             vm.typed_static_read_check(&cell, mode)?;
-            // (A trait's is not cached: each access is deprecated.)
-            if cacheable && !cls.is_trait() {
-                // (The class keeps the cell for the request.)
-                *cache = tag;
-                *cache.add(1) = std::rc::Rc::as_ptr(&cell) as usize;
-            }
+            static_prop_keep(vm, ex, opline, cache, &cls, &cell);
             let v = cell.borrow().deref();
             Ok(v)
         })();
@@ -7577,27 +7552,19 @@ unsafe fn zend_fetch_static_prop_w_handler<const FUNC_ARG: bool>(
     unsafe {
         (*ex).opline = opline.cast();
         let by_ref = !FUNC_ARG || func_arg_by_ref(ex);
-        // An argument the callee takes by value (`BP_VAR_R`): the cell
-        // cached as `ZEND_FETCH_STATIC_PROP_R` caches it
-        // (`CACHED_PTR(cache_slot + 1)`, [`zend_fetch_static_prop_slow`]),
-        // in the slots only this form of the op uses.
-        let tag = if by_ref {
-            0
-        } else {
-            static_prop_tag(ex, opline)
-        };
+        // An argument the callee takes by value (`BP_VAR_R`): as
+        // `ZEND_FETCH_STATIC_PROP_R`.
         let cache = (*ex)
             .run_time_cache
             .cast::<u8>()
             .add(((*opline).extended_value & !7) as usize)
             .cast::<usize>();
-        if tag != 0 && *cache == tag {
-            let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
-            if let Ok(b) = cell.try_borrow() {
-                if !b.is_undef() && !b.is_reference() {
-                    zval_copy(ex_var(ex, (*opline).result), &raw const *b);
-                    return next(opline);
-                }
+        if !by_ref {
+            let cell = static_prop_found(vm, ex, opline, cache);
+            if !cell.is_null() {
+                let v = (*cell).borrow().deref();
+                ptr::write(ex_var(ex, (*opline).result), v);
+                return next(opline);
             }
         }
         let name = static_prop_name(vm, ex, opline)?;
@@ -7616,12 +7583,7 @@ unsafe fn zend_fetch_static_prop_w_handler<const FUNC_ARG: bool>(
             }
             let cell = vm.static_prop_cell(&cls, &name)?;
             vm.typed_static_read_check(&cell, crate::opcode::FetchMode::Read)?;
-            // (A trait's is not cached: each access is deprecated. The
-            // class keeps the cell for the request.)
-            if tag != 0 && !cls.is_trait() {
-                *cache = tag;
-                *cache.add(1) = std::rc::Rc::as_ptr(&cell) as usize;
-            }
+            static_prop_keep(vm, ex, opline, cache, &cls, &cell);
             let v = cell.borrow().deref();
             Ok(v)
         })();
@@ -7666,30 +7628,27 @@ unsafe fn zend_fetch_static_prop_addr_handler<const TYPE: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot; the frame's pending call.
     unsafe {
-        // `CACHED_PTR(cache_slot + 1)` of a `_W` fetch: the slot of an
-        // untyped property without set-visibility, which needs no check
-        // (its class named by a literal, `self` or `parent`; the cache is
-        // the request's, the class keeps the cell for the request).
-        let tag = if TYPE == SP_W {
-            static_prop_tag(ex, opline)
-        } else {
-            0
-        };
-        let cacheable = tag != 0;
+        (*ex).opline = opline.cast();
+        let by_ref = TYPE != SP_FUNC_ARG || func_arg_by_ref(ex);
         let cache = (*ex)
             .run_time_cache
             .cast::<u8>()
             .add(((*opline).extended_value & !7) as usize)
             .cast::<usize>();
-        if cacheable && *cache == tag {
-            ptr::write(
-                ex_var(ex, (*opline).result),
-                Value::indirect(*cache.add(1) as *mut Value),
-            );
-            return next(opline);
+        // `CACHED_PTR(cache_slot + 1)` of a `_W` fetch: the slot of an
+        // untyped property without set-visibility, which needs no check.
+        if TYPE == SP_W || !by_ref {
+            let cell = static_prop_found(vm, ex, opline, cache);
+            if !cell.is_null() && (!by_ref || *cache.add(2) & SP_KIND == SP_PLAIN) {
+                let v = if by_ref {
+                    Value::indirect((*cell).as_ptr())
+                } else {
+                    (*cell).borrow().deref()
+                };
+                ptr::write(ex_var(ex, (*opline).result), v);
+                return next(opline);
+            }
         }
-        (*ex).opline = opline.cast();
-        let by_ref = TYPE != SP_FUNC_ARG || func_arg_by_ref(ex);
         let name = static_prop_name(vm, ex, opline)?;
         let result = ex_var(ex, (*opline).result);
         let r = (|| {
@@ -7700,6 +7659,7 @@ unsafe fn zend_fetch_static_prop_addr_handler<const TYPE: u8>(
             if !by_ref || TYPE == SP_RW {
                 vm.typed_static_read_check(&cell, crate::opcode::FetchMode::Read)?;
                 if !by_ref {
+                    static_prop_keep(vm, ex, opline, cache, &cls, &cell);
                     return Ok(cell.borrow().deref());
                 }
             }
@@ -7719,13 +7679,8 @@ unsafe fn zend_fetch_static_prop_addr_handler<const TYPE: u8>(
             if TYPE == SP_W && (*opline).extended_value & 2 != 0 {
                 vm.static_dim_write_check(&cell)?;
             }
-            if cacheable
-                && fl & crate::func::flags::SET_MASK == 0
-                && !cls.is_trait()
-                && !crate::typed_refs::is_typed_static(&cell)
-            {
-                *cache = tag;
-                *cache.add(1) = cell.as_ptr() as usize;
+            if TYPE == SP_W {
+                static_prop_keep(vm, ex, opline, cache, &cls, &cell);
             }
             Ok(Value::indirect(cell.as_ptr()))
         })();
@@ -7754,32 +7709,25 @@ unsafe fn zend_isset_isempty_static_prop_handler<const SB: u8>(
     unsafe {
         // `SAVE_OPLINE()`.
         (*ex).opline = opline.cast();
-        let tag = static_prop_tag(ex, opline);
-        if tag != 0 {
-            let cache = (*ex)
-                .run_time_cache
-                .cast::<u8>()
-                .add(((*opline).extended_value & !1) as usize)
-                .cast::<usize>();
-            if *cache == tag {
-                let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
-                if let Ok(b) = cell.try_borrow() {
-                    let empty = (*opline).extended_value & 1 != 0;
-                    let r = match b.kind() {
-                        php_runtime::Kind::Undef | php_runtime::Kind::Null => Some(empty),
-                        php_runtime::Kind::Bool(v) => Some(if empty { !*v } else { true }),
-                        php_runtime::Kind::Int(i) => Some(if empty { *i == 0 } else { true }),
-                        php_runtime::Kind::Str(st) => Some(if empty {
-                            st.is_empty() || st.as_bytes() == b"0"
-                        } else {
-                            true
-                        }),
-                        _ => None,
-                    };
-                    if let Some(r) = r {
-                        drop(b);
-                        return smart_branch::<SB>(ex, opline, r);
-                    }
+        let cache = (*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add(((*opline).extended_value & !1) as usize)
+            .cast::<usize>();
+        let cell = static_prop_kept(vm, ex, opline, cache);
+        if !cell.is_null() {
+            if let Ok(b) = (*cell).try_borrow() {
+                let empty = (*opline).extended_value & 1 != 0;
+                let r = match b.kind() {
+                    php_runtime::Kind::Null => Some(empty),
+                    php_runtime::Kind::Bool(v) => Some(if empty { !*v } else { true }),
+                    php_runtime::Kind::Int(i) => Some(if empty { *i == 0 } else { true }),
+                    php_runtime::Kind::Str(st) => Some(if empty { !st.truth() } else { true }),
+                    _ => None,
+                };
+                if let Some(r) = r {
+                    drop(b);
+                    return smart_branch::<SB>(ex, opline, r);
                 }
             }
         }
@@ -7796,28 +7744,23 @@ unsafe fn zend_isset_isempty_static_prop_slow<const SB: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
-        // The cell cached for the request (`zend_fetch_static_property_address`'s
+        // The kept cell (`zend_fetch_static_property_address`'s
         // `CACHED_PTR`; the slot's low bit is `ZEND_ISEMPTY`).
-        let tag = static_prop_tag(ex, opline);
-        let cacheable = tag != 0;
         let cache = (*ex)
             .run_time_cache
             .cast::<u8>()
             .add(((*opline).extended_value & !1) as usize)
             .cast::<usize>();
-        let v = if cacheable && *cache == tag {
-            let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
-            Some(cell.borrow().deref())
+        let cell = static_prop_found(vm, ex, opline, cache);
+        let v = if !cell.is_null() {
+            Some((*cell).borrow().deref())
         } else {
             (*ex).opline = opline.cast();
             let name = static_prop_name(vm, ex, opline)?;
             match static_prop_class(vm, ex, opline, true)? {
                 Some(cls) => match vm.static_prop_cell_is(&cls, &name)? {
                     Some(c) => {
-                        if cacheable && !cls.is_trait() {
-                            *cache = tag;
-                            *cache.add(1) = std::rc::Rc::as_ptr(&c) as usize;
-                        }
+                        static_prop_keep(vm, ex, opline, cache, &cls, &c);
                         Some(c.borrow().deref())
                     }
                     None => None,
@@ -7852,12 +7795,7 @@ unsafe fn zend_assign_static_prop_handler<const T3: u8, const OP: bool>(
         (*ex).opline = opline.cast();
         // The cached cell's common case: an uncounted value replaced by a
         // defined one that is not a reference, the result unused.
-        let tag = if !OP && T3 != IS_VAR && (*opline).result_type == IS_UNUSED {
-            static_prop_tag(ex, opline)
-        } else {
-            0
-        };
-        if tag != 0 {
+        if !OP && T3 != IS_VAR && (*opline).result_type == IS_UNUSED {
             let cache = (*ex)
                 .run_time_cache
                 .cast::<u8>()
@@ -7865,13 +7803,13 @@ unsafe fn zend_assign_static_prop_handler<const T3: u8, const OP: bool>(
                 .cast::<usize>();
             let data = opline.add(1);
             let vp = operand::<T3>(ex, data, (*data).op1);
-            if *cache == tag
-                && *cache.add(2) == 1
+            let cell = static_prop_kept(vm, ex, opline, cache);
+            if !cell.is_null()
+                && *cache.add(2) & SP_KIND == SP_PLAIN
                 && (*vp).ty() > ty::UNDEF
                 && (*vp).ty() != ty::REFERENCE
             {
-                let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
-                if let Ok(mut b) = cell.try_borrow_mut() {
+                if let Ok(mut b) = (*cell).try_borrow_mut() {
                     if !b.is_refcounted() {
                         let p: *mut Value = &raw mut *b;
                         if T3 == IS_TMP_VAR {
@@ -7890,7 +7828,6 @@ unsafe fn zend_assign_static_prop_handler<const T3: u8, const OP: bool>(
         // as `zend_binary_op` gets to at once); anything else the general
         // path.
         if OP && (*opline).op1_type == IS_CONST {
-            let tag = static_prop_tag(ex, opline);
             let data = opline.add(1);
             let cache = (*ex)
                 .run_time_cache
@@ -7898,9 +7835,9 @@ unsafe fn zend_assign_static_prop_handler<const T3: u8, const OP: bool>(
                 .add((*data).extended_value as usize)
                 .cast::<usize>();
             let vp = operand::<T3>(ex, data, (*data).op1);
-            if tag != 0 && *cache == tag && *cache.add(2) == 1 && (*vp).ty() == ty::LONG {
-                let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
-                if let Ok(mut b) = cell.try_borrow_mut() {
+            let cell = static_prop_kept(vm, ex, opline, cache);
+            if !cell.is_null() && *cache.add(2) & SP_KIND == SP_PLAIN && (*vp).ty() == ty::LONG {
+                if let Ok(mut b) = (*cell).try_borrow_mut() {
                     if b.ty() == ty::LONG {
                         let (x, y) = (b.as_int().unwrap_or(0), (*vp).as_int().unwrap_or(0));
                         #[allow(clippy::cast_possible_truncation)] // an opcode
@@ -7937,15 +7874,9 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
     unsafe {
         let data = opline.add(1);
         let vp = operand::<T3>(ex, data, (*data).op1);
-        // `ZEND_ASSIGN_STATIC_PROP` of the cell cached for the request, untyped
-        // and with no set visibility (`cache_slot + 2`): the value stored
-        // (`zend_assign_to_variable`) unless it holds a reference.
+        (*ex).opline = opline.cast();
         // (`ZEND_ASSIGN_STATIC_PROP_OP` has the operation in its
-        // `extended_value` and the cache slot in the `OP_DATA`'s; its cell
-        // is cached here for the handler's fast path, the write itself
-        // made in full.)
-        let tag = static_prop_tag(ex, opline);
-        let cacheable = tag != 0;
+        // `extended_value` and the cache slot in the `OP_DATA`'s.)
         let cache = (*ex)
             .run_time_cache
             .cast::<u8>()
@@ -7955,14 +7886,38 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
                 (*opline).extended_value
             } as usize)
             .cast::<usize>();
-        if !OP
-            && cacheable
-            && *cache == tag
-            && *cache.add(2) == 1
-            && !(T3 == IS_CV && (*vp).is_undef())
-        {
-            let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
-            if let Ok(mut b) = cell.try_borrow_mut() {
+        let mut cell = static_prop_found(vm, ex, opline, cache);
+        if cell.is_null() && (*opline).op1_type == IS_CONST {
+            // The property looked up (its class loaded, its visibility
+            // checked) before the value is read.
+            let found = (|| {
+                let name = static_prop_name(vm, ex, opline)?;
+                if let Some(cls) = static_prop_class(vm, ex, opline, false)? {
+                    if !cls.is_trait() {
+                        let (cell, _) = vm.static_prop_cell_flags(&cls, &name)?;
+                        static_prop_keep(vm, ex, opline, cache, &cls, &cell);
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(t) = found {
+                if T3 == IS_TMP_VAR {
+                    zval_ptr_dtor_nogc(ptr::replace(vp, Value::UNDEF));
+                }
+                return Err(t);
+            }
+            cell = static_prop_kept(vm, ex, opline, cache);
+        }
+        let kind = if cell.is_null() {
+            0
+        } else {
+            *cache.add(2) & SP_KIND
+        };
+        // `ZEND_ASSIGN_STATIC_PROP` of an untyped one with no set
+        // visibility: the value stored (`zend_assign_to_variable`) unless
+        // it holds a reference.
+        if !OP && kind == SP_PLAIN && !(T3 == IS_CV && (*vp).is_undef()) {
+            if let Ok(mut b) = (*cell).try_borrow_mut() {
                 if !b.is_reference() {
                     let v = if T3 == IS_TMP_VAR {
                         take_tmp(vp)
@@ -7988,24 +7943,17 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
                 }
             }
         }
-        (*ex).opline = opline.cast();
-        // The cached cell of a typed property with no set visibility
-        // (`cache_slot + 2` is 2): the value verified against the type
-        // and stored (`zend_assign_to_typed_prop`), the property not
-        // looked up again.
-        if !OP
-            && cacheable
-            && *cache == tag
-            && *cache.add(2) == 2
-            && !(T3 == IS_CV && (*vp).is_undef())
-        {
-            let cell = *cache.add(1) as *const std::cell::RefCell<Value>;
-            // SAFETY: the slot holds `Rc::as_ptr` of the property's cell,
-            // stored below under this request's tag; the class keeps the
-            // cell for the request, so it is live, and the write gets a
-            // holder of its own.
+        // A holder of the slot, which a write that runs code needs.
+        // SAFETY: the site keeps `Rc::as_ptr` of the property's cell, which
+        // the class, in use now, holds.
+        let held = |cell: *const std::cell::RefCell<Value>| {
             std::rc::Rc::increment_strong_count(cell);
-            let cell = std::rc::Rc::from_raw(cell);
+            std::rc::Rc::from_raw(cell)
+        };
+        // A typed one with no set visibility: the value verified against
+        // the type and stored (`zend_assign_to_typed_prop`).
+        if !OP && kind == SP_TYPED && !(T3 == IS_CV && (*vp).is_undef()) {
+            let cell = held(cell);
             let v = if T3 == IS_TMP_VAR {
                 take_tmp(vp)
             } else {
@@ -8029,30 +7977,20 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
         };
         let pending = std::cell::Cell::new(None);
         let r = (|| {
-            let Some(cls) = static_prop_class(vm, ex, opline, false)? else {
-                return Ok(Value::Null);
-            };
-            if cacheable && !cls.is_trait() {
-                // The cell, found and checked once (visibility), cached:
-                // 1 for the fast path when nothing more is checked on a
-                // write, 2 when its type is (and nothing else).
-                let (cell, fl) = vm.static_prop_cell_flags(&cls, &name)?;
-                *cache = tag;
-                *cache.add(1) = std::rc::Rc::as_ptr(&cell) as usize;
-                *cache.add(2) = if fl & crate::func::flags::SET_MASK != 0 {
-                    0
-                } else if crate::typed_refs::static_prop_is_typed(&cell) {
-                    2
-                } else {
-                    1
+            let cell = if kind == 0 {
+                let Some(cls) = static_prop_class(vm, ex, opline, false)? else {
+                    return Ok(Value::Null);
                 };
-            }
-            let sw = if OP {
-                crate::place::StaticWrite::Indirect
+                let sw = if OP {
+                    crate::place::StaticWrite::Indirect
+                } else {
+                    crate::place::StaticWrite::Assign
+                };
+                vm.zend_static_prop_place(&cls, &name, sw)?
             } else {
-                crate::place::StaticWrite::Assign
+                Some(held(cell))
             };
-            vm.zend_static_prop_write(&cls, &name, sw, |vm| {
+            vm.zend_static_write_at(cell, |vm| {
                 let v = if T3 == IS_TMP_VAR {
                     take_tmp(vp)
                 } else if T3 == IS_CV && (*vp).is_undef() {
@@ -13502,6 +13440,78 @@ unsafe fn cache_constant_value(cache: *mut usize, v: &Value) {
     }
 }
 
+/// Whether `class` is, extends or implements the class that the literal `at`
+/// of op `opline` names in this request (`instanceof_function`): the class is
+/// not loaded, and one that is not there is nobody's. The class is kept in
+/// the op's kept slot at offset `slot`.
+///
+/// # Safety
+/// `ex` is the running frame, `opline` an op of it with a class name literal
+/// and such a slot.
+#[inline(always)]
+unsafe fn is_a_named(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    at: u32,
+    slot: u32,
+    class: &crate::class::Class,
+) -> bool {
+    // SAFETY: the caller's.
+    unsafe {
+        let cache = (*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add(slot as usize)
+            .cast::<usize>();
+        if declared_now(vm, *cache) || named_class_there(vm, ex, opline, at, cache) {
+            return class.is_subclass_of(&*(*cache as *const crate::class::Class));
+        }
+        false
+    }
+}
+
+/// Looks up the class for [`is_a_named`] (`zend_lookup_class_ex` with
+/// `ZEND_FETCH_CLASS_NO_AUTOLOAD`) and puts it at `cache`; whether there is
+/// one.
+///
+/// # Safety
+/// As [`is_a_named`].
+#[inline(never)]
+unsafe fn named_class_there(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    at: u32,
+    cache: *mut usize,
+) -> bool {
+    // SAFETY: the caller's; a class name literal has its key after it.
+    unsafe {
+        let Some(lc) = (*rt_constant(opline, at).add(1)).as_str() else {
+            return false;
+        };
+        let Some(c) = vm.find_class_by_key(lc) else {
+            return false;
+        };
+        note_declared(vm, lc, c);
+        *cache = std::rc::Rc::as_ptr(c) as usize;
+        settle_class_name(ex, opline, at, c);
+        true
+    }
+}
+
+/// Notes in `c`, which the class table has under `lc`, that it has it in
+/// this request, when that is the class's own name. (One an earlier request
+/// or the VM's start declared; an internal one is always there.)
+#[inline(always)]
+fn note_declared(vm: &Vm, lc: &ZStr, c: &crate::class::Class) {
+    if c.declared_in.get() != vm.cache_epoch
+        && (c.flags & crate::class::cflags::INTERNAL != 0 || *lc == c.lc_name)
+    {
+        c.declared_in.set(vm.cache_epoch);
+    }
+}
+
 /// `ZEND_INSTANCEOF` of a named class: an object (through a reference) of
 /// the class or a subclass or implementer (the class not autoloaded: an
 /// unknown one matches nothing); anything else false, an undefined variable
@@ -13525,20 +13535,15 @@ unsafe fn zend_instanceof_handler<const T1: u8, const SB: u8>(
                 // `zend_lookup_class_ex(name, lc, ZEND_FETCH_CLASS_NO_AUTOLOAD)`
                 // (an alias is its class), cached once found; a missing
                 // class is no object's.
-                let cache = (*ex)
-                    .run_time_cache
-                    .cast::<u8>()
-                    .add((*opline).extended_value as usize)
-                    .cast::<usize>();
-                let mut ce = *cache as *const crate::class::Class;
-                if ce.is_null() {
-                    let lc = rt_constant(opline, (*opline).op2).add(1);
-                    if let Some(c) = (*lc).as_str().and_then(|n| vm.find_class_named(n)) {
-                        ce = std::rc::Rc::as_ptr(&c);
-                        *cache = ce as usize;
-                    }
-                }
-                !ce.is_null() && crate::object::data_unchecked(o).class.is_subclass_of(&*ce)
+                let class = &crate::object::data_unchecked(o).class;
+                is_a_named(
+                    vm,
+                    ex,
+                    opline,
+                    (*opline).op2,
+                    (*opline).extended_value,
+                    class,
+                )
             }
             None => {
                 if T1 == IS_CV && (*p).is_undef() {
@@ -14625,58 +14630,174 @@ unsafe fn zend_get_type_handler<const T1: u8>(
     }
 }
 
-/// `ZEND_FETCH_CLASS_CONSTANT` of a named class: the class looked up
-/// (autoloaded), its constant's value (visibility, evaluation, the
-/// deprecation and the errors as the old class constants raise them).
+/// In the last kept slot of a class constant's site, beside the address of
+/// its `ClassConst`: it is an enum case.
+const CONST_IS_CASE: usize = 1;
+const _: () = assert!(std::mem::align_of::<crate::class::ClassConst>() >= 8);
+
+/// The value a class constant's site has at `cache`, copied to the op's
+/// result. Its kept slots: the class; two words; and 0 for a literal, the
+/// constant's value in every request, whose type word and value the two are,
+/// or else the constant itself, which has the value once it is evaluated in
+/// the request. (An enum case has none, its class keeps the objects: the two
+/// are the request it was found in and the object.)
+/// `false` when the constant is to be looked up.
+///
+/// # Safety
+/// `ex` is the running frame, `opline` a `ZEND_FETCH_CLASS_CONSTANT` with a
+/// literal name and its cache slots at `cache`.
 #[inline(always)]
-unsafe fn zend_fetch_class_constant_handler(
+unsafe fn class_constant_kept<const T1: u8>(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    cache: *const usize,
+) -> bool {
+    // SAFETY: the caller's; the class, in use now, holds its constants with
+    // their literals, and its cases for the request.
+    unsafe {
+        if !names_class_now(vm, ex, T1, (*opline).op1, *cache) {
+            return false;
+        }
+        let of = *cache.add(3);
+        let r = ex_var(ex, (*opline).result);
+        let (mut ti, word) = (*cache.add(1), *cache.add(2));
+        if of & CONST_IS_CASE != 0 {
+            if ti != vm.cache_epoch {
+                return false;
+            }
+            ti = php_runtime::value::IS_OBJECT_EX as usize;
+        } else if of != 0 {
+            let c = &*(of as *const crate::class::ClassConst);
+            let v = c.value.borrow();
+            if let Some(v) = v.as_ref() {
+                zval_copy(r, v);
+            }
+            return v.is_some();
+        }
+        // `ZVAL_COPY_OR_DUP`.
+        ptr::write(r.cast::<u64>(), word as u64);
+        ptr::write(r.cast::<u8>().add(8).cast::<u32>(), ti as u32);
+        if ti & 0x100 != 0 {
+            *(word as *mut u32) += 1;
+        }
+        true
+    }
+}
+
+/// `ZEND_FETCH_CLASS_CONSTANT` of a literal name past the site's slots, of a
+/// named class (looked up, autoloaded), of `self::`, `parent::` or
+/// `static::` (the fetch type in `op1`), or of a fetched class
+/// (`$obj::NAME`, a `VAR`): the constant's value (visibility, evaluation, the
+/// deprecation and the errors as the old class constants raise them), kept
+/// for the site but for a deprecated constant, which each fetch reports.
+#[inline(never)]
+unsafe fn zend_fetch_class_constant_handler<const T1: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> Body {
     // SAFETY: the op's literals, result slot and cache slots.
     unsafe {
-        // `SAVE_OPLINE()`.
         (*ex).opline = opline.cast();
-        // `CACHED_PTR(opline->extended_value + sizeof(void*))`: the
-        // constant's value found once a request (its words: an evaluated
-        // constant does not change), copied (`ZVAL_COPY_OR_DUP`).
         let cache = (*ex)
             .run_time_cache
             .cast::<u8>()
             .add((*opline).extended_value as usize)
             .cast::<usize>();
-        if *cache != 0 {
-            let r = ex_var(ex, (*opline).result);
-            ptr::write(r.cast::<u64>(), *cache.add(1) as u64);
-            ptr::write(r.cast::<u8>().add(8).cast::<u32>(), *cache as u32);
-            if *cache & 0x100 != 0 {
-                *(*cache.add(1) as *mut u32) += 1;
-            }
-            return next(opline);
-        }
-        (*ex).opline = opline.cast();
         let name = (*rt_constant(opline, (*opline).op2))
             .as_str()
             .cloned()
             .unwrap_or_else(ZStr::empty);
-        let cls = lookup_class_literal(vm, opline, (*opline).op1)?;
-        let (v, plain) = match plain_class_constant(vm, ex, &cls, &name) {
-            Some((_, v)) => (v, true),
-            None => (class_constant_of(vm, ex, &cls, &name)?, false),
-        };
-        // (A deprecated one is not cached: each fetch reports it.)
-        if !cls.is_trait()
-            && !v.is_reference()
-            && !v.is_undef()
-            && (cfg!(target_pointer_width = "64") || !matches!(v.ty(), ty::LONG | ty::DOUBLE))
-            && (plain || cls.find_const(&name).is_some_and(|c| !c.is_deprecated()))
+        if *cache.add(3) & CONST_IS_CASE != 0 && names_class_now(vm, ex, T1, (*opline).op1, *cache)
         {
-            *cache = ptr::read(std::ptr::from_ref(&v).cast::<u8>().add(8).cast::<u32>()) as usize;
-            *cache.add(1) = ptr::read(std::ptr::from_ref(&v).cast::<u64>()) as usize;
+            // The case, if this request has its object.
+            let cls = &*(*cache as *const crate::class::Class);
+            if let Some(v) = cls.enum_cases.borrow().get(&name) {
+                *cache.add(1) = vm.cache_epoch;
+                *cache.add(2) = ptr::read(ptr::from_ref(v).cast::<usize>());
+                ptr::write(ex_var(ex, (*opline).result), v.clone());
+                return next(opline);
+            }
         }
+        let cls = match T1 {
+            IS_CONST if declared_now(vm, *cache) => class_of_var(cache.cast::<Value>()),
+            IS_CONST => lookup_class_literal(vm, opline, (*opline).op1)?,
+            // `Z_CE_P(EX_VAR(opline->op1.var))`, a `ZEND_FETCH_CLASS` result.
+            IS_VAR => class_of_var(ex_var(ex, (*opline).op1)),
+            _ => vm.resolve_class_spec(&fetch_type_spec((*opline).op1))?,
+        };
+        let v = match plain_class_constant(vm, ex, &cls, &name) {
+            Some((c, v)) => {
+                class_constant_keep::<T1>(vm, ex, opline, cache, &cls, &*c, &v);
+                v
+            }
+            None => {
+                let v = class_constant_of(vm, ex, &cls, &name)?;
+                if let Some(c) = cls.find_const(&name).filter(|c| !c.is_deprecated()) {
+                    class_constant_keep::<T1>(vm, ex, opline, cache, &cls, c, &v);
+                }
+                v
+            }
+        };
         ptr::write(ex_var(ex, (*opline).result), v);
         next(opline)
+    }
+}
+
+/// Keeps for [`class_constant_kept`] that the constant `c` of class `cls`,
+/// not a deprecated one, is `v` in this request. (Not a trait's: reading
+/// it is an error.)
+///
+/// # Safety
+/// As [`class_constant_kept`].
+unsafe fn class_constant_keep<const T1: u8>(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    cache: *mut usize,
+    cls: &std::rc::Rc<crate::class::Class>,
+    c: &crate::class::ClassConst,
+    v: &Value,
+) {
+    if cls.is_trait()
+        || v.is_reference()
+        || v.is_undef()
+        || (cfg!(not(target_pointer_width = "64")) && matches!(v.ty(), ty::LONG | ty::DOUBLE))
+    {
+        return;
+    }
+    // SAFETY: a value is its word and its type word; the rest is the
+    // caller's.
+    unsafe {
+        let words = |v: &Value| {
+            let p = std::ptr::from_ref(v);
+            (
+                ptr::read(p.cast::<u8>().add(8).cast::<u32>()) as usize,
+                ptr::read(p.cast::<u64>()),
+            )
+        };
+        let (ti, word) = words(v);
+        // (The literal itself, which a type may have converted.)
+        let literal =
+            matches!(&c.expr, crate::class::ConstExpr::Value(l) if words(l) == (ti, word));
+        let of = if literal {
+            0
+        } else {
+            std::ptr::from_ref(c) as usize | if c.is_case { CONST_IS_CASE } else { 0 }
+        };
+        let class = std::rc::Rc::as_ptr(cls) as usize;
+        let known = (*cache, *cache.add(3)) == (class, of);
+        *cache.add(1) = if c.is_case { vm.cache_epoch } else { ti };
+        *cache.add(2) = word as usize;
+        if known {
+            return;
+        }
+        (*cache, *cache.add(3)) = (class, of);
+        if T1 == IS_CONST {
+            settle_class_name(ex, opline, (*opline).op1, cls);
+        }
+        settle_visibility(vm, ex, T1, (*opline).op1, cls, c.flags);
     }
 }
 
@@ -14790,13 +14911,7 @@ unsafe fn lookup_class_literal(
         let lit = rt_constant(opline, at);
         if let Some(lc) = (*lit.add(1)).as_str() {
             if let Some(c) = vm.class_by_key(lc) {
-                // (One an earlier request or the VM's start declared; an
-                // internal one is always there.)
-                if c.declared_in.get() != vm.cache_epoch
-                    && (c.flags & crate::class::cflags::INTERNAL != 0 || *lc == c.lc_name)
-                {
-                    c.declared_in.set(vm.cache_epoch);
-                }
+                note_declared(vm, lc, &c);
                 return Ok(c);
             }
         }
@@ -14829,9 +14944,6 @@ unsafe fn plain_class_constant(
     }
     // SAFETY: the caller's.
     unsafe {
-        if is_const_expr_frame(ex) {
-            return None;
-        }
         if c.flags & flags::VISIBILITY != flags::PUBLIC
             && (vm.fake_scope.is_some()
                 || frame_scope_ptr(vm, ex)
@@ -14914,68 +15026,6 @@ unsafe fn class_constant_of(
             vm.update_class_constant(cls, name)?;
         }
         vm.fetch_class_constant(cls, name)
-    }
-}
-
-/// `ZEND_FETCH_CLASS_CONSTANT` of `self::`, `parent::` or `static::` (the
-/// fetch type in `op1`), or of a fetched class (`$obj::NAME`, a `VAR`): the
-/// class resolved (`zend_fetch_class`), the
-/// constant found as for a named class; the class and the constant kept
-/// in the cache slots (`CACHE_POLYMORPHIC_PTR`, not for a deprecated
-/// constant), the constant's value copied while the class is the cached
-/// one.
-#[inline(never)]
-unsafe fn zend_fetch_class_constant_scope_handler<const T1: u8>(
-    vm: &mut Vm,
-    ex: *mut ExecuteData,
-    opline: *const ZendOp,
-) -> Body {
-    // SAFETY: the op's literal, result slot and cache slots; a cached
-    // constant belongs to the cached class, alive for the request.
-    unsafe {
-        (*ex).opline = opline.cast();
-        let cache = (*ex)
-            .run_time_cache
-            .cast::<u8>()
-            .add((*opline).extended_value as usize)
-            .cast::<usize>();
-        // (`$obj::NAME`: `Z_CE_P(EX_VAR(opline->op1.var))`, a
-        // `ZEND_FETCH_CLASS` result.)
-        let cls = if T1 == IS_VAR {
-            class_of_var(ex_var(ex, (*opline).op1))
-        } else {
-            vm.resolve_class_spec(&fetch_type_spec((*opline).op1))?
-        };
-        if *cache == std::rc::Rc::as_ptr(&cls) as usize {
-            let cc = &*(*cache.add(1) as *const crate::class::ClassConst);
-            if let Ok(b) = cc.value.try_borrow() {
-                if let Some(v) = b.as_ref() {
-                    ptr::write(ex_var(ex, (*opline).result), v.clone());
-                    return next(opline);
-                }
-            }
-        }
-        let name = (*rt_constant(opline, (*opline).op2))
-            .as_str()
-            .cloned()
-            .unwrap_or_else(ZStr::empty);
-        if let Some((c, v)) = plain_class_constant(vm, ex, &cls, &name) {
-            *cache = std::rc::Rc::as_ptr(&cls) as usize;
-            *cache.add(1) = c as usize;
-            ptr::write(ex_var(ex, (*opline).result), v);
-            return next(opline);
-        }
-        let v = class_constant_of(vm, ex, &cls, &name)?;
-        if !cls.is_trait() && !v.is_reference() && !v.is_undef() {
-            if let Some(c) = cls.find_const(&name).filter(|c| !c.is_deprecated()) {
-                if c.value.try_borrow().is_ok_and(|b| b.is_some()) {
-                    *cache = std::rc::Rc::as_ptr(&cls) as usize;
-                    *cache.add(1) = std::rc::Rc::as_ptr(c) as usize;
-                }
-            }
-        }
-        ptr::write(ex_var(ex, (*opline).result), v);
-        next(opline)
     }
 }
 
@@ -28914,77 +28964,6 @@ impl<const T1: u8> OpBody for FetchClassConstantDyn<T1> {
         unsafe { zend_fetch_class_constant_dyn_handler::<T1>(vm, ex, opline) }
     }
 }
-struct FetchClassConstantScope<const T1: u8>;
-impl<const T1: u8> OpBody for FetchClassConstantScope<T1> {
-    #[inline(always)]
-    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // SAFETY: `ex` is a live `ZEND_USER_FUNCTION` frame; cache slots and
-        // operands are valid for this op; a cached constant belongs to the
-        // cached class, alive for the request.
-        unsafe {
-            // `SAVE_OPLINE()`.
-            (*ex).opline = opline.cast();
-            let ce_ptr: usize = if T1 == IS_VAR {
-                ptr::read(ex_var(ex, (*opline).op1).cast::<usize>())
-            } else if vm.fake_scope.is_none() {
-                match (*opline).op1 & 0x0f {
-                    1 => (*(*ex).func.cast::<OpArray>()).scope_ptr.get(),
-                    2 => {
-                        let sp = (*(*ex).func.cast::<OpArray>()).scope_ptr.get();
-                        if sp != 0 {
-                            (*(sp as *const crate::class::Class))
-                                .parent
-                                .as_ref()
-                                .map_or(0, |p| std::rc::Rc::as_ptr(p) as usize)
-                        } else {
-                            0
-                        }
-                    }
-                    _ => {
-                        if let Some(o) = frame_this(ex) {
-                            std::rc::Rc::as_ptr(crate::object::class_of(o)) as usize
-                        } else if (*ex).this.type_info & 0xff != u32::from(ty::OBJECT)
-                            && (*ex).this.word != 0
-                        {
-                            (*ex).this.word as usize
-                        } else {
-                            (*(*ex).func.cast::<OpArray>()).scope_ptr.get()
-                        }
-                    }
-                }
-            } else {
-                0
-            };
-            if ce_ptr != 0 {
-                let cache = (*ex)
-                    .run_time_cache
-                    .cast::<u8>()
-                    .add((*opline).extended_value as usize)
-                    .cast::<usize>();
-                if *cache == ce_ptr {
-                    let cc = &*(*cache.add(1) as *const crate::class::ClassConst);
-                    // (Unguarded: the copy below is the borrow's only use,
-                    // and it runs no code that could write the constant.)
-                    if let Ok(Some(v)) = cc.value.try_borrow_unguarded() {
-                        zval_copy(ex_var(ex, (*opline).result), v);
-                        return next(opline);
-                    }
-                }
-            }
-            Ok(Flow::Tail(
-                tc_cold::<FetchClassConstantScopeFull<T1>> as Handler,
-            ))
-        }
-    }
-}
-struct FetchClassConstantScopeFull<const T1: u8>;
-impl<const T1: u8> OpBody for FetchClassConstantScopeFull<T1> {
-    #[inline(always)]
-    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // SAFETY: the trait's contract.
-        unsafe { zend_fetch_class_constant_scope_handler::<T1>(vm, ex, opline) }
-    }
-}
 struct DeclareFunction;
 impl OpBody for DeclareFunction {
     #[inline(always)]
@@ -29041,12 +29020,11 @@ impl<const T1: u8> OpBody for GetType<T1> {
         unsafe { zend_get_type_handler::<T1>(vm, ex, opline) }
     }
 }
-struct FetchClassConstant;
-impl OpBody for FetchClassConstant {
+struct FetchClassConstant<const T1: u8>;
+impl<const T1: u8> OpBody for FetchClassConstant<T1> {
     #[inline(always)]
-    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // SAFETY: the op's result slot and run-time cache slots; an evaluated
-        // non-deprecated class constant does not change during the request.
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the op's run-time cache slots.
         unsafe {
             // `SAVE_OPLINE()`.
             (*ex).opline = opline.cast();
@@ -29055,27 +29033,19 @@ impl OpBody for FetchClassConstant {
                 .cast::<u8>()
                 .add((*opline).extended_value as usize)
                 .cast::<usize>();
-            let ti = *cache;
-            if ti != 0 {
-                let word = *cache.add(1);
-                let r = ex_var(ex, (*opline).result);
-                ptr::write(r.cast::<u64>(), word as u64);
-                ptr::write(r.cast::<u8>().add(8).cast::<u32>(), ti as u32);
-                if ti & 0x100 != 0 {
-                    *(word as *mut u32) += 1;
-                }
+            if class_constant_kept::<T1>(vm, ex, opline, cache) {
                 return next(opline);
             }
-            Ok(Flow::Tail(tc_cold::<FetchClassConstantFull> as Handler))
+            Ok(Flow::Tail(tc_cold::<FetchClassConstantFull<T1>> as Handler))
         }
     }
 }
-struct FetchClassConstantFull;
-impl OpBody for FetchClassConstantFull {
+struct FetchClassConstantFull<const T1: u8>;
+impl<const T1: u8> OpBody for FetchClassConstantFull<T1> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_fetch_class_constant_handler(vm, ex, opline) }
+        unsafe { zend_fetch_class_constant_handler::<T1>(vm, ex, opline) }
     }
 }
 struct InitStaticMethodCallConstExpr;
@@ -30186,13 +30156,13 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             _ => None,
         },
         op::FETCH_CLASS_CONSTANT if opline.op1_type == IS_CONST && opline.op2_type == IS_CONST => {
-            Some(h!(FetchClassConstant))
+            Some(h!(FetchClassConstant<IS_CONST>))
         }
         op::FETCH_CLASS_CONSTANT if opline.op1_type == IS_UNUSED && opline.op2_type == IS_CONST => {
-            Some(h!(FetchClassConstantScope<IS_UNUSED>))
+            Some(h!(FetchClassConstant<IS_UNUSED>))
         }
         op::FETCH_CLASS_CONSTANT if opline.op1_type == IS_VAR && opline.op2_type == IS_CONST => {
-            Some(h!(FetchClassConstantScope<IS_VAR>))
+            Some(h!(FetchClassConstant<IS_VAR>))
         }
         op::DECLARE_CLASS => Some(hc!(DeclareClass)),
         op::DECLARE_ANON_CLASS => Some(hc!(DeclareAnonClass)),
@@ -37235,36 +37205,220 @@ pub(crate) fn next_request_epoch() {
     REQUEST_EPOCH.with(|c| c.set(c.get().wrapping_add(1).max(1)));
 }
 
-/// What a static property op's cached cell is kept for in this frame
-/// (`zend_fetch_static_property_address`: `op1` a literal name): 1 for a
-/// class named by a literal, `self` or `parent`, the same one for the whole
-/// request; the class for `static` and a fetched one
-/// (`CACHED_POLYMORPHIC_PTR`); 0 when the cell is not cached.
+/// Whether the class a site kept, `word`, is the one its class operand (type
+/// `t`, `op`) stands for in this frame: a literal's name names it in this
+/// request ([`declared_now`]), `self`, `parent` or `static` is it, or a
+/// fetched class. 0, an empty slot, is no class.
+///
+/// # Safety
+/// `ex` is the running frame of a user function, `word` of a run-time cache
+/// slot of the request's generation.
 #[inline(always)]
-unsafe fn static_prop_tag(ex: *mut ExecuteData, opline: *const ZendOp) -> usize {
-    // SAFETY: the caller's; a frame's `This` holds an object or its called
-    // class, a fetched class's slot its address.
+unsafe fn names_class_now(vm: &Vm, ex: *mut ExecuteData, t: u8, op: u32, word: usize) -> bool {
+    // SAFETY: the caller's; a fetched class's slot has its address.
     unsafe {
-        if (*opline).op1_type != IS_CONST {
-            return 0;
-        }
-        match (*opline).op2_type {
-            IS_CONST => 1,
-            IS_UNUSED => match (*opline).op2 & 0xf {
-                ZEND_FETCH_CLASS_SELF_RT | ZEND_FETCH_CLASS_PARENT_RT => 1,
-                ZEND_FETCH_CLASS_STATIC_RT => {
-                    if (*ex).this.type_info & 0xff == u32::from(ty::OBJECT) {
-                        let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
-                        std::rc::Rc::as_ptr(crate::object::class_of(o)) as usize
-                    } else {
-                        // (0, not cached, when only the scope tells.)
-                        (*ex).this.word as usize
+        match t {
+            IS_CONST => declared_now(vm, word),
+            IS_UNUSED => {
+                word != 0
+                    && vm.fake_scope.is_none()
+                    && match fetched_class_ptr(ex, op & 0x0f) {
+                        // (The scope is found once a request.)
+                        0 => {
+                            frame_scope_ptr(vm, ex).is_some()
+                                && fetched_class_ptr(ex, op & 0x0f) == word
+                        }
+                        class => class == word,
                     }
-                }
-                _ => 0,
-            },
-            _ => ptr::read(ex_var(ex, (*opline).op2).cast::<usize>()),
+            }
+            _ => word != 0 && ptr::read(ex_var(ex, op).cast::<usize>()) == word,
         }
+    }
+}
+
+/// What a static property site keeps beside the class and the storage slot:
+/// the address of the class's `StaticProp`, and in the bits below it that a
+/// write stores the value as it is ([`SP_PLAIN`]) or checks its type and
+/// nothing else ([`SP_TYPED`]; neither with a set visibility), and that more
+/// is to be asked of the class or the value first ([`SP_ASK`]).
+const SP_KIND: usize = 3;
+/// See [`SP_KIND`].
+const SP_PLAIN: usize = 1;
+/// See [`SP_KIND`].
+const SP_TYPED: usize = 2;
+/// See [`SP_KIND`].
+const SP_ASK: usize = 4;
+const _: () = assert!(std::mem::align_of::<crate::class::StaticProp>() >= 8);
+
+/// The storage slot of the static property that op `opline` names, when its
+/// site has it (kept slots at `cache`: the class, the slot, [`SP_KIND`]) and
+/// it has a value in this request: found once, whatever request it was in
+/// (`CACHED_POLYMORPHIC_PTR`, of the class `self` and the like stand for).
+/// Null otherwise.
+///
+/// # Safety
+/// `ex` is the running frame, `opline` a static property op of it with its
+/// cache slots at `cache`.
+#[inline(always)]
+unsafe fn static_prop_kept(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    cache: *const usize,
+) -> *const std::cell::RefCell<Value> {
+    // SAFETY: the caller's; a class that is in use has its properties.
+    unsafe {
+        let class = *cache;
+        if (*opline).op1_type != IS_CONST
+            || !names_class_now(vm, ex, (*opline).op2_type, (*opline).op2, class)
+        {
+            return ptr::null();
+        }
+        let cell = *cache.add(1) as *const std::cell::RefCell<Value>;
+        if (*(*cell).as_ptr()).is_undef()
+            || (*cache.add(2) & SP_ASK != 0 && !static_prop_ready(class, *cache.add(2)))
+        {
+            return ptr::null();
+        }
+        cell
+    }
+}
+
+/// Whether nothing is left to do or to report before the static property of
+/// `word` ([`SP_ASK`]) is accessed through class `class`: the class's
+/// constants are evaluated, and the property is initialized.
+///
+/// # Safety
+/// The class is in use in this request.
+#[inline(never)]
+unsafe fn static_prop_ready(class: usize, word: usize) -> bool {
+    // SAFETY: the caller's; the class has the property.
+    unsafe {
+        let sp = &*((word & !7) as *const crate::class::StaticProp);
+        !(*(class as *const crate::class::Class)).awaits_update()
+            && (sp.default.is_some() || sp.ty.is_none() || !(*sp.cell.as_ptr()).is_null())
+    }
+}
+
+/// [`static_prop_kept`], the property given its default first when this is
+/// its first access in the request.
+///
+/// # Safety
+/// As [`static_prop_kept`].
+unsafe fn static_prop_found(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    cache: *const usize,
+) -> *const std::cell::RefCell<Value> {
+    // SAFETY: the caller's; as in `static_prop_kept`.
+    unsafe {
+        let cell = static_prop_kept(vm, ex, opline, cache);
+        let class = *cache;
+        if !cell.is_null()
+            || (*opline).op1_type != IS_CONST
+            || !names_class_now(vm, ex, (*opline).op2_type, (*opline).op2, class)
+            || (*(class as *const crate::class::Class)).awaits_update()
+        {
+            return cell;
+        }
+        let sp = (*cache.add(2) & !7) as *const crate::class::StaticProp;
+        if !(*(*sp).cell.as_ptr()).is_undef() || !vm.init_literal_static(&*sp) {
+            return cell;
+        }
+        static_prop_kept(vm, ex, opline, cache)
+    }
+}
+
+/// Keeps at `cache` what op `opline` found: the static property with the
+/// storage slot `cell`, asked of class `cls`. Not of a trait, whose every
+/// access is deprecated.
+///
+/// # Safety
+/// As [`static_prop_kept`].
+#[inline(never)]
+unsafe fn static_prop_keep(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    cache: *mut usize,
+    cls: &std::rc::Rc<crate::class::Class>,
+    cell: &std::rc::Rc<std::cell::RefCell<Value>>,
+) {
+    use crate::class::cflags;
+    use crate::func::flags;
+    // SAFETY: the caller's.
+    unsafe {
+        if (*opline).op1_type != IS_CONST || cls.is_trait() {
+            return;
+        }
+        let Some(name) = (*rt_constant(opline, (*opline).op1)).as_str() else {
+            return;
+        };
+        let line = || std::iter::successors(Some(&**cls), |c| c.parent.as_deref());
+        // (An inherited private one is its own class's alone.)
+        let Some(sp) = line().find_map(|c| {
+            c.find_static(&name)
+                .filter(|sp| std::rc::Rc::ptr_eq(&sp.cell, cell))
+        }) else {
+            return;
+        };
+        let mut word = ptr::from_ref(sp) as usize;
+        if sp.flags & flags::SET_MASK == 0 {
+            word |= if crate::typed_refs::static_prop_is_typed(cell) {
+                SP_TYPED
+            } else {
+                SP_PLAIN
+            };
+        }
+        if cls.flags & cflags::HAS_CODE_DEFAULTS != 0 || (sp.ty.is_some() && sp.default.is_none()) {
+            word |= SP_ASK;
+        }
+        *cache.add(1) = std::rc::Rc::as_ptr(cell) as usize;
+        *cache.add(2) = word;
+        *cache = std::rc::Rc::as_ptr(cls) as usize;
+        if (*opline).op2_type == IS_CONST {
+            settle_class_name(ex, opline, (*opline).op2, cls);
+        }
+        // (An internal class's have their values at the start of a request:
+        // the slot does not say whether this one noted their types.)
+        if line().any(|c| c.flags & cflags::INTERNAL != 0 && !c.static_props.is_empty()) {
+            void_kept(running_op_array(ex));
+        }
+        settle_visibility(vm, ex, (*opline).op2_type, (*opline).op2, cls, sp.flags);
+    }
+}
+
+/// [`settle_kept`] of a static property or a constant of class `cls` with the
+/// flags `fl`, found through the class operand `op` of type `t`: every scope
+/// gets a public one, and a protected one found by `parent::` every scope
+/// with that parent.
+///
+/// # Safety
+/// As [`settle_kept`].
+unsafe fn settle_visibility(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    t: u8,
+    op: u32,
+    cls: &std::rc::Rc<crate::class::Class>,
+    fl: u32,
+) {
+    use crate::func::flags;
+    // SAFETY: the caller's.
+    unsafe {
+        let scope = if vm.fake_scope.is_none() {
+            frame_scope_ptr(vm, ex)
+        } else {
+            None
+        };
+        settle_kept(ex, cls, scope, || match fl & flags::VISIBILITY {
+            flags::PUBLIC => true,
+            flags::PROTECTED => {
+                scope.is_some() && t == IS_UNUSED && op & 0x0f == ZEND_FETCH_CLASS_PARENT_RT
+            }
+            _ => false,
+        });
     }
 }
 
