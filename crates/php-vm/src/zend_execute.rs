@@ -22232,7 +22232,7 @@ unsafe fn icall_weak_strings(vm: &mut Vm, ex: *mut ExecuteData, call: *mut Execu
     unsafe {
         let b = &(*(*call).func.cast::<InternalFunction>()).builtin;
         let n = (*call).num_args() as usize;
-        let meta = *b.direct_meta();
+        let meta = b.direct_meta_ref();
         if (*call).call_info() & (call_info::MAY_HAVE_UNDEF | call_info::HAS_EXTRA_NAMED_PARAMS)
             != 0
             || vm.observer.enabled
