@@ -22260,7 +22260,7 @@ unsafe fn zend_do_icall_general(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
     // SAFETY: the caller's.
     unsafe {
         let call = (*ex).call;
-        if icall_weak_strings(vm, ex, call) {
+        if icall_frame_weak_strings(vm, ex, call) {
             return Ok(Flow::Tail(tc::<DoIcall> as Handler));
         }
         (*ex).opline = opline.cast();
@@ -22271,38 +22271,60 @@ unsafe fn zend_do_icall_general(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
     }
 }
 
-/// `zend_parse_arg_str_weak` ahead of the handler, for a caller without
-/// `strict_types`: when all that keeps pending builtin call `call` from the
-/// usual path is integers and booleans at `string` parameters
-/// (`htmlspecialchars($id)`), they become strings in the frame, where C
-/// converts them too, and the call can be made again. `false`, with nothing
-/// changed, for any other call: a `null` is deprecated, a float has its
-/// precision and other types their errors, in the order of the parameters.
+/// [`icall_weak_strings`] of pending builtin call `call`: whether the call
+/// can be made again on its converted arguments.
 ///
 /// # Safety
 /// `call` is the pending call of frame `ex`, an internal function's.
-unsafe fn icall_weak_strings(vm: &mut Vm, ex: *mut ExecuteData, call: *mut ExecuteData) -> bool {
+unsafe fn icall_frame_weak_strings(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    call: *mut ExecuteData,
+) -> bool {
     use crate::func::flags;
-    use crate::types::mask;
     use crate::vm_stack::call_info;
-    // SAFETY: the caller's; the frame's first `n` slots are its arguments.
+    // SAFETY: the caller's; the frame's first slots are its arguments.
     unsafe {
         let b = &(*(*call).func.cast::<InternalFunction>()).builtin;
-        let n = (*call).num_args() as usize;
+        (*call).call_info() & (call_info::MAY_HAVE_UNDEF | call_info::HAS_EXTRA_NAMED_PARAMS) == 0
+            && !vm.observer.enabled
+            && b.flags & (flags::DEPRECATED | flags::NODISCARD) == 0
+            && !frame_strict(ex)
+            && icall_weak_strings(
+                vm,
+                b,
+                ExecuteData::var_num(call, 0),
+                (*call).num_args() as usize,
+            )
+    }
+}
+
+/// `zend_parse_arg_str_weak` ahead of the handler, for a caller without
+/// `strict_types`: when all that keeps a call of `b` from the usual path is
+/// integers and booleans at `string` parameters (`htmlspecialchars($id)`),
+/// they become strings in the call's slots, where C converts them too.
+/// `false`, with nothing changed, for any other call: a `null` is
+/// deprecated, a float has its precision and other types their errors, in
+/// the order of the parameters.
+///
+/// # Safety
+/// `slots` are the `n` arguments of the call, owned by it.
+unsafe fn icall_weak_strings(
+    vm: &mut Vm,
+    b: &crate::func::Builtin,
+    slots: *mut Value,
+    n: usize,
+) -> bool {
+    use crate::types::mask;
+    // SAFETY: the caller's.
+    unsafe {
         let meta = b.direct_meta_ref();
-        if (*call).call_info() & (call_info::MAY_HAVE_UNDEF | call_info::HAS_EXTRA_NAMED_PARAMS)
-            != 0
-            || vm.observer.enabled
-            || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
-            || n < meta.quick_min as usize
-            || n > meta.quick_max as usize
-            || frame_strict(ex)
-        {
+        if n < meta.quick_min as usize || n > meta.quick_max as usize {
             return false;
         }
         let mut weak = 0u32;
         for i in 0..n {
-            let v = &*ExecuteData::var_num(call, i);
+            let v = &*slots.add(i);
             let takes = if i < 4 {
                 meta.accepts_inline[i]
             } else {
@@ -22329,7 +22351,7 @@ unsafe fn icall_weak_strings(vm: &mut Vm, ex: *mut ExecuteData, call: *mut Execu
             return false;
         }
         for i in (0..n).filter(|i| weak & (1 << i) != 0) {
-            let p = ExecuteData::var_num(call, i);
+            let p = slots.add(i);
             let Ok(s) = (*p).to_zstr(vm) else {
                 return false;
             };
@@ -32303,12 +32325,15 @@ unsafe fn flf_copy_path<const N: u8>(
                 } else {
                     let b = flf_func(vm, (*opline).extended_value);
                     let mut out = std::mem::MaybeUninit::<Value>::uninit();
-                    match vm.zend_icall_direct_ex::<true>(
-                        &*b,
-                        args.as_mut_ptr(),
-                        n,
-                        out.as_mut_ptr(),
-                    ) {
+                    let slots = args.as_mut_ptr().cast::<Value>();
+                    let mut done = vm.zend_icall_direct_ex::<true>(&*b, slots, n, out.as_mut_ptr());
+                    if matches!(done, IcallRet::Declined)
+                        && !frame_strict(ex)
+                        && icall_weak_strings(vm, &*b, slots, n)
+                    {
+                        done = vm.zend_icall_direct_ex::<true>(&*b, slots, n, out.as_mut_ptr());
+                    }
+                    match done {
                         // The arguments released by the call.
                         IcallRet::Done => r = Ok(out.assume_init()),
                         IcallRet::Threw => r = Err(icall_take_throw(vm)),
