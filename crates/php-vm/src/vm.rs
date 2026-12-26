@@ -4534,6 +4534,34 @@ impl<T> std::ops::DerefMut for Versioned<T> {
 /// ops it runs above.
 pub(crate) type AttributeSite = (usize, ZStr, u32, *mut crate::vm_stack::ExecuteData);
 
+/// [`Vm::zend_bare_icall`]: a frameless call's fallback to its handler,
+/// running without a frame of its own.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BareIcall {
+    /// The function (null: none).
+    pub func: *const crate::func::Builtin,
+    /// The old frames' depth when it began.
+    pub depth: usize,
+    /// The frame on C's ops that made the call (`EG(current_execute_data)`,
+    /// whose op is the frameless call).
+    pub caller: *mut crate::vm_stack::ExecuteData,
+    /// Its arguments.
+    pub args: *const Value,
+    /// Their count.
+    pub n: usize,
+}
+
+impl BareIcall {
+    /// No frameless call running.
+    pub(crate) const NONE: Self = Self {
+        func: std::ptr::null(),
+        depth: 0,
+        caller: std::ptr::null_mut(),
+        args: std::ptr::null(),
+        n: 0,
+    };
+}
+
 /// The PHP virtual machine (one request).
 pub struct Vm {
     /// Call frames.
@@ -4610,11 +4638,9 @@ pub struct Vm {
     /// what the handler reads ([`Vm::mirror_icall_args`]).
     pub(crate) icall_mirror: (*mut Value, usize, *const crate::func::Builtin),
     /// A frameless call running bare (`ZEND_FRAMELESS_ICALL_*`: no frame of
-    /// its own, as C runs it): the function, the old frames' depth when it
-    /// began (it is the innermost while the depth is unchanged), and its
-    /// arguments, for `get_active_function_name()` and its arguments in an
-    /// error's origin.
-    pub(crate) zend_bare_icall: (*const crate::func::Builtin, usize, *const Value, usize),
+    /// its own, as C runs it), for `get_active_function_name()` and its
+    /// arguments in an error's origin ([`Vm::running_bare_icall`]).
+    pub(crate) zend_bare_icall: BareIcall,
     /// Current request epoch for `OpArray::cache_epoch` checks (mirrors
     /// `REQUEST_EPOCH` without a TLS read on every `ZEND_DO_UCALL`).
     pub(crate) cache_epoch: usize,

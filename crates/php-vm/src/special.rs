@@ -1518,12 +1518,13 @@ mod tests {
             // arguments differ from a framed call on ties and NaN.
             let saved = std::mem::replace(
                 &mut vm.zend_bare_icall,
-                (
-                    std::rc::Rc::as_ptr(&b),
-                    vm.frames.len(),
-                    a.values.as_ptr(),
-                    a.values.len(),
-                ),
+                crate::vm::BareIcall {
+                    func: std::rc::Rc::as_ptr(&b),
+                    depth: vm.frames.len(),
+                    caller: vm.current_execute_data,
+                    args: a.values.as_ptr(),
+                    n: a.values.len(),
+                },
             );
             let theirs = (b.handler)(&mut vm, &mut a);
             vm.zend_bare_icall = saved;

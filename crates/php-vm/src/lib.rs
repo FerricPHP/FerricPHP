@@ -298,7 +298,7 @@ impl Vm {
             zend_include_src: None,
             zend_entry_strict: false,
             icall_mirror: (std::ptr::null_mut(), 0, std::ptr::null()),
-            zend_bare_icall: (std::ptr::null(), 0, std::ptr::null(), 0),
+            zend_bare_icall: vm::BareIcall::NONE,
             cache_epoch: crate::zend_execute::request_epoch(),
             class_exists_memo: crate::zend_execute::ClassExistsMemo::default(),
             functions: class::NameMap::default(),

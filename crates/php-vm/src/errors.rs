@@ -259,8 +259,7 @@ impl Vm {
     /// Calls from internal code are never strict.
     #[must_use]
     pub fn zend_arg_uses_strict_types(&self) -> bool {
-        let (b, depth, _, _) = self.zend_bare_icall;
-        if !b.is_null() && depth == self.frames.len() && !self.current_execute_data.is_null() {
+        if self.running_bare_icall().is_some() && !self.current_execute_data.is_null() {
             // SAFETY: `current_execute_data` is the calling user frame.
             return unsafe { crate::zend_execute::frame_strict_pub(self.current_execute_data) };
         }
@@ -305,8 +304,7 @@ impl Vm {
     /// (not through `call_user_func()` or another internal function).
     #[must_use]
     pub fn called_directly_from_user_code(&self) -> bool {
-        let (b, depth, _, _) = self.zend_bare_icall;
-        if !b.is_null() && depth == self.frames.len() {
+        if self.running_bare_icall().is_some() {
             return true;
         }
         if let Some(ex) = self.zend_internal_on_top() {
@@ -323,8 +321,7 @@ impl Vm {
     /// the top frame is not one.
     #[must_use]
     pub fn top_zend_builtin_name(&self) -> Option<ZStr> {
-        let (b, depth, _, _) = self.zend_bare_icall;
-        if !b.is_null() && depth == self.frames.len() {
+        if let Some(crate::vm::BareIcall { func: b, .. }) = self.running_bare_icall() {
             // SAFETY: the function outlives its call.
             return Some(unsafe { (*b).name.clone() });
         }
@@ -361,9 +358,8 @@ impl Vm {
     /// the innermost builtin frame, as `Class::method` for methods.
     pub(crate) fn docref_function_name(&self) -> Option<String> {
         // A frameless call running bare is the active function while no
-        // frame was pushed since it began.
-        let (b, depth, _, _) = self.zend_bare_icall;
-        if !b.is_null() && depth == self.frames.len() {
+        // frame was pushed since it began, its caller's frame current.
+        if let Some(crate::vm::BareIcall { func: b, .. }) = self.running_bare_icall() {
             // SAFETY: the function outlives its call.
             return Some(unsafe { (*b).name.to_string_lossy() });
         }
@@ -433,8 +429,7 @@ impl Vm {
         if !self.ini.get_bool("error_include_args") {
             return String::new();
         }
-        let (b, depth, args, n) = self.zend_bare_icall;
-        if !b.is_null() && depth == self.frames.len() {
+        if let Some(crate::vm::BareIcall { args, n, .. }) = self.running_bare_icall() {
             // SAFETY: the call's arguments, alive while it runs.
             let args = php_runtime::ZArray::from_values(
                 unsafe { std::slice::from_raw_parts(args, n) }

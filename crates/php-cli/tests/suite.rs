@@ -75,6 +75,7 @@ mod php_cli_tests {
     mod foreach_in_a_generator_body;
     mod fork_threads;
     mod fpm_e2e;
+    mod frameless_call_context;
     mod frameless_calls;
     mod frameless_strtr;
     mod gc_array_owners;
