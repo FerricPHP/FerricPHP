@@ -1575,6 +1575,52 @@ impl Vm {
         Ok(ret)
     }
 
+    /// `zend_std_write_property` of an object whose class declares no
+    /// property at all, has no `__set` and lets properties be created (a
+    /// `stdClass`): `v` stored in the property table, whatever the scope.
+    /// The value is given back for any other object and for a property
+    /// that holds a reference ([`Vm::write_property_ex`]'s).
+    pub fn write_undeclared_property(o: &Obj, name: &ZStr, v: Value) -> Result<(), Value> {
+        const KINDS: u32 = cflags::ALLOW_DYNAMIC
+            | cflags::HAS_ANCESTOR_PRIVATE
+            | cflags::READONLY
+            | cflags::NO_DYNAMIC_PROPERTIES
+            | cflags::ENUM;
+        let data = object::data(o);
+        let cls = &data.class;
+        if cls.flags & KINDS != cflags::ALLOW_DYNAMIC
+            || !cls.prop_map.is_empty()
+            || !cls.static_map.is_empty()
+            || cls.hooks.is_some()
+            || cls.magic.set.is_some()
+            || !data.not_lazy()
+            || name.as_bytes().first() == Some(&0)
+        {
+            return Err(v);
+        }
+        let old = {
+            let mut dynp = data.dynamic.borrow_mut();
+            let t = dynp
+                .get_or_insert_with(php_runtime::ZArray::init)
+                .make_mut();
+            match t.get_str_mut(name) {
+                Some(slot) => {
+                    if matches!(
+                        slot.ty(),
+                        php_runtime::ty::UNDEF | php_runtime::ty::REFERENCE
+                    ) {
+                        return Err(v);
+                    }
+                    Some(slot.replace(v))
+                }
+                None => t.insert(ArrayKey::Str(name.clone()), v),
+            }
+        };
+        // (Its destructor may run: the table is no longer borrowed.)
+        drop(old);
+        Ok(())
+    }
+
     /// [`Vm::write_property`]; `caller_temps` counts the handles to `o`
     /// the caller holds only as temporaries; when `!need_result` the assigned
     /// value is moved directly into storage with no extra clone/drop.

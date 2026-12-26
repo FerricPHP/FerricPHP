@@ -211,14 +211,8 @@ pub fn write_property_scoped(
     name: &ZStr,
     value: Value,
 ) -> VmResult<()> {
-    // (A string of its own: a property created here keeps it as its key.)
-    let bytes = name.as_bytes();
-    let name = if bytes.is_ascii() {
-        ZStr::from(bytes)
-    } else {
-        ZStr::from(name.to_string_lossy())
-    };
-    vm.update_property(obj, &name, value, scope)
+    // (The column's own string, any bytes: a property created here shares it.)
+    vm.update_property(obj, name, value, scope)
 }
 
 fn class_info_of(cls: &Rc<Class>) -> ClassInfo {
@@ -537,6 +531,11 @@ impl PdoHost for VmHost<'_> {
     ) -> RtResult<()> {
         let Kind::Object(o) = obj.kind() else {
             return Ok(());
+        };
+        // A `stdClass` row: no scope and no name to look up.
+        let value = match Vm::write_undeclared_property(o, name, value) {
+            Ok(()) => return Ok(()),
+            Err(value) => value,
         };
         let scope = scope.and_then(|s| self.vm.find_class_named(s));
         let r = write_property_scoped(self.vm, o, scope.as_ref(), name, value);

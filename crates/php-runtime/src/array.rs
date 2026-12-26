@@ -690,6 +690,35 @@ pub struct HashTable {
 
 const _: () = assert!(size_of::<HashTable>() == 40);
 
+/// Whether two string blocks of the same length, 32 bytes or more
+/// ([`string::eq_quick`]'s `None`), hold the same bytes: compared in place,
+/// sixteen bytes at a time, so that a hash probe with a long key (a class
+/// name built anew) needs no call.
+#[inline(always)]
+fn eq_long_in_place(a: &ZStr, b: &ZStr) -> bool {
+    std::hint::cold_path();
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if !string::INLINE_SHORT {
+        // (There `eq_quick` settles no block, whatever its length.)
+        return a == b;
+    }
+    let n = a.len();
+    debug_assert!(n == b.len() && n >= 16);
+    // SAFETY: both hold `n` bytes, at least 16; `i + 16 < n` in the loop.
+    unsafe {
+        let word = |s: &[u8], at: usize| s.as_ptr().add(at).cast::<u128>().read_unaligned();
+        let mut i = 0;
+        while i + 16 < n {
+            if word(a, i) != word(b, i) {
+                return false;
+            }
+            i += 16;
+        }
+        // The last sixteen, some of them over again.
+        word(a, n - 16) == word(b, n - 16)
+    }
+}
+
 /// The layout a JIT reads a table at (from the table's address).
 impl HashTable {
     /// `arData`: the address of the first element (16 bytes each in a
@@ -1397,13 +1426,7 @@ impl HashTable {
     /// Zero-call inline variant of [`find_str`](Self::find_str) taking pre-split
     /// `(h, bits, same)` from [`ZStr::str_key_fast`] / [`ZStr::sym_key_fast`].
     #[inline(always)]
-    fn find_str_fast_with(
-        &self,
-        s: &ZStr,
-        h: u64,
-        bits: usize,
-        same: usize,
-    ) -> Result<*mut Bucket, ()> {
+    fn find_str_fast_with(&self, s: &ZStr, h: u64, bits: usize, same: usize) -> *mut Bucket {
         // SAFETY: as in `find_int`.
         unsafe {
             let mut i = *self.head(h as u32);
@@ -1411,30 +1434,35 @@ impl HashTable {
                 let b = self.bucket(i);
                 if *b_h(b) == h && *b_key(b) != 0 {
                     if (*b_key(b) ^ bits) & same == 0 {
-                        return Ok(b);
+                        return b;
                     }
                     if same == usize::MAX {
-                        match string::eq_quick(&*b_key(b).cast::<ZStr>(), s) {
-                            Some(true) => return Ok(b),
+                        let key = &*b_key(b).cast::<ZStr>();
+                        match string::eq_quick(key, s) {
+                            Some(true) => return b,
                             Some(false) => {}
-                            None => return Err(()),
+                            None => {
+                                if eq_long_in_place(key, s) {
+                                    return b;
+                                }
+                            }
                         }
                     }
                 }
                 i = *b_next(b);
             }
         }
-        Ok(ptr::null_mut())
+        ptr::null_mut()
     }
 
     /// Zero-call inline variant of [`get_str`](Self::get_str) for a [`ZStr`]
     /// key: returns `Some(found)` when resolved completely inline, or `None`
-    /// if the key needs out-of-line hashing or `>= 32`-byte content compare.
+    /// if the key needs out-of-line hashing.
     #[inline(always)]
     #[must_use]
     pub fn get_str_fast(&self, s: &ZStr) -> Option<Option<&Value>> {
         let (h, bits, same) = s.str_key_fast()?;
-        let b = self.find_str_fast_with(s, h, bits, same).ok()?;
+        let b = self.find_str_fast_with(s, h, bits, same);
         if b.is_null() {
             Some(None)
         } else {
@@ -1445,12 +1473,12 @@ impl HashTable {
 
     /// Zero-call inline variant of [`get_sym`](Self::get_sym) for a [`ZStr`]
     /// key: bails (`None`) if the key might be numeric (starts with `0`..=`9`
-    /// or `-`) or if hashing / `>= 32`-byte content compare cannot stay inline.
+    /// or `-`) or if hashing cannot stay inline.
     #[inline(always)]
     #[must_use]
     pub fn get_sym_fast(&self, s: &ZStr) -> Option<Option<&Value>> {
         let (h, bits, same) = s.sym_key_fast()?;
-        let b = self.find_str_fast_with(s, h, bits, same).ok()?;
+        let b = self.find_str_fast_with(s, h, bits, same);
         if b.is_null() {
             Some(None)
         } else {
@@ -5285,6 +5313,80 @@ impl HashTable {
             }
         }
         Some(None)
+    }
+
+    /// `in_array($needle, $this)` (`==`) for a needle that is not empty and
+    /// starts above `'9'`, so is no number: a string equals it byte for
+    /// byte, `true` always (`zend_compare`: the needle's truth value), an
+    /// int, `null`, `false` and an array never. `None` at an element of
+    /// another type (a float, an object, a resource, a reference) before
+    /// any match: the caller's general comparison is for those.
+    #[inline]
+    #[must_use]
+    pub fn contains_text_loose(&self, needle: &ZStr) -> Option<bool> {
+        debug_assert!(needle.as_bytes().first().is_some_and(|&c| c > b'9'));
+        let used = self.used as usize;
+        if self.flags & PACKED != 0 {
+            self.contains_text_loose_stride::<16>(needle, used)
+        } else {
+            self.contains_text_loose_stride::<32>(needle, used)
+        }
+    }
+
+    #[inline(always)]
+    fn contains_text_loose_stride<const STRIDE: usize>(
+        &self,
+        needle: &ZStr,
+        used: usize,
+    ) -> Option<bool> {
+        // What an element that is no string answers: `None` to go on.
+        #[inline(always)]
+        fn other(t: u8) -> Option<Option<bool>> {
+            if t == ty::TRUE {
+                return Some(Some(true));
+            }
+            if t <= ty::LONG || t == ty::ARRAY {
+                return None;
+            }
+            Some(None)
+        }
+        let mut p = self.data.as_ptr();
+        // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`,
+        // a string's word its handle.
+        unsafe {
+            let end = p.add(used * STRIDE);
+            if needle.is_inline() {
+                let (bits, same) = needle.identity();
+                while p != end {
+                    let t = *p.add(crate::value::TYPE_OFFSET);
+                    if t == ty::STRING {
+                        if (p.cast::<usize>().read() ^ bits) & same == 0 {
+                            return Some(true);
+                        }
+                    } else if let Some(answer) = other(t) {
+                        return answer;
+                    }
+                    p = p.add(STRIDE);
+                }
+            } else {
+                let bits = needle.bits();
+                let n = needle.as_bytes();
+                let (w0, w1) = needle.heap_head_words();
+                while p != end {
+                    let t = *p.add(crate::value::TYPE_OFFSET);
+                    if t == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if ZStr::eq_heap_word_fast(word, bits, n.as_ptr(), n.len(), w0, w1) {
+                            return Some(true);
+                        }
+                    } else if let Some(answer) = other(t) {
+                        return answer;
+                    }
+                    p = p.add(STRIDE);
+                }
+            }
+        }
+        Some(false)
     }
 
     /// Marks a newly-built table whose elements and keys are all non-refcounted

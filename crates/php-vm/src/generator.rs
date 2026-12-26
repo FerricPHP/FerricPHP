@@ -319,33 +319,37 @@ pub(crate) fn zend_yielded(
     key: Option<Value>,
     send_target: Option<u32>,
 ) -> bool {
-    let old = with(g, |d| {
+    let (mut value, mut key) = (Some(value), key);
+    let stored = with(g, |d| {
         if d.forced_close {
-            return (Some(value), key, false);
+            return false;
         }
-        let ok = match key {
-            Some(k) => {
-                if let Some(i) = k.as_int() {
-                    if i > d.largest_key {
-                        d.largest_key = i;
-                    }
-                }
-                d.key.replace(k)
-            }
+        match key.as_ref().map(Value::as_int) {
+            Some(Some(i)) => d.largest_key = d.largest_key.max(i),
+            Some(None) => {}
             None => {
                 d.largest_key += 1;
-                d.key.replace(Value::Int(d.largest_key))
+                key = Some(Value::Int(d.largest_key));
             }
-        };
-        let ov = d.value.replace(value);
+        }
+        std::mem::swap(&mut d.key, &mut key);
+        std::mem::swap(&mut d.value, &mut value);
         d.send_target = send_target;
         d.yield_from = None;
         d.state = GenState::Suspended;
-        (ok, ov, true)
-    });
-    // (What the yield replaced, or its operands when it throws, released
-    // outside the state access.)
-    old.is_none_or(|(_, _, stored)| stored)
+        true
+    })
+    .unwrap_or(true);
+    // What the yield replaced (the key first), or its operands when it
+    // throws (the value first), released outside the state access.
+    if stored {
+        drop(key);
+        drop(value);
+    } else {
+        drop(value);
+        drop(key);
+    }
+    stored
 }
 
 /// Marks a generator as finished (its frame was unwound by an exception).
@@ -927,93 +931,31 @@ impl Vm {
     /// `zend_generator_resume`'s loop: the generator `orig` exposes found
     /// and run, again while a `yield from` begins or ends.
     fn gen_resume_chain(&mut self, orig: &Obj) -> VmResult<()> {
-        let mut gen = self.gen_get_current(orig)?;
+        let gen = self.gen_get_current(orig)?;
         if finished(&gen) {
             return Ok(());
         }
+        self.gen_resume_loop(orig, gen, None)
+    }
+
+    /// [`Vm::gen_resume_chain`] from the generator `gen` on, which `orig`
+    /// exposes: `ran` is how its run ended when the caller ran it already
+    /// ([`Vm::gen_step_delegated`]), and the loop goes on after that run.
+    #[inline(never)]
+    fn gen_resume_loop(
+        &mut self,
+        orig: &Obj,
+        mut gen: Obj,
+        mut ran: Option<VmResult<()>>,
+    ) -> VmResult<()> {
         let mut delegator = orig.clone();
         loop {
-            // What the generator to run holds, in one state access.
-            let (running, primed, has_values) = with(&gen, |d| {
-                let quiet = d.pending_exc.is_none();
-                (
-                    d.state == GenState::Running,
-                    d.value.is_some() && quiet,
-                    d.values.is_some() && quiet,
-                )
-            })
-            .unwrap_or_default();
-            if running {
-                return Err(self.make_throw("Error", "Cannot resume an already running generator"));
-            }
-            // `ZEND_GENERATOR_DO_INIT` of the delegating generator taken
-            // (a primed generator is not run for it), and `orig` no longer
-            // at its first `yield`.
-            let do_init = if Obj::ptr_eq(&delegator, orig) {
-                with(orig, |d| {
-                    let init = std::mem::take(&mut d.do_init);
-                    if !(init && primed) {
-                        d.at_first_yield = false;
-                    }
-                    init
-                })
-                .unwrap_or(false)
-            } else {
-                let init = with(&delegator, |d| std::mem::take(&mut d.do_init)).unwrap_or(false);
-                if !(init && primed) {
-                    with(orig, |d| d.at_first_yield = false);
-                }
-                init
-            };
-            if do_init && primed {
-                return Ok(());
-            }
-            if has_values {
-                // The delegated iterator runs "inside" the generator: its
-                // frame (and the `yield from` chain) is current.
-                let mut chain = self.gen_lend_chain(orig, &gen);
-                let own = with(&gen, |d| {
-                    let f = d.frame.take();
-                    d.lent = f.is_some();
-                    d.state = GenState::Running;
-                    f
-                })
-                .flatten();
-                if let Some(f) = own {
-                    self.frames.push_box(f);
-                    self.observer_begin_top();
-                    chain.push(gen.clone());
-                }
-                let r = self.holding(&[&gen, &delegator], |vm| {
-                    vm.with_zend_gen_current(&gen, |vm| vm.gen_next_delegated(&gen))
-                });
-                self.gen_return_chain(chain, r.as_ref().err());
-                with(&gen, |d| {
-                    if d.state == GenState::Running {
-                        d.state = GenState::Suspended;
-                    }
-                });
-                match r {
-                    Ok(true) => return Ok(()),
-                    Ok(false) => {}
-                    Err(Throw::Exception(e)) => {
-                        with(&gen, |d| {
-                            d.values = None;
-                            d.pending_exc = Some(e);
-                        });
-                    }
-                    Err(t) => return Err(t),
-                }
-            }
-            let r = if self.gen_lend_direct(orig, &gen) {
-                let r = self.holding(&[&gen, &delegator], |vm| vm.gen_run(&gen));
-                self.gen_return_direct(orig);
-                r
-            } else {
-                let chain = self.gen_lend_chain(orig, &gen);
-                let r = self.holding(&[&gen, &delegator], |vm| vm.gen_run(&gen));
-                self.gen_return_chain(chain, r.as_ref().err());
-                r
+            let r = match ran.take() {
+                Some(r) => r,
+                None => match self.gen_resume_one(orig, &gen, &delegator)? {
+                    Some(r) => r,
+                    None => return Ok(()),
+                },
             };
             match r {
                 Ok(()) => {}
@@ -1072,6 +1014,99 @@ impl Vm {
         }
     }
 
+    /// One round of [`Vm::gen_resume_loop`]: `gen`, which `orig` exposes,
+    /// run (its delegated iterator stepped first), and how the run ended;
+    /// `None` when nothing is left to do (a primed generator is not run
+    /// for `ZEND_GENERATOR_DO_INIT`, or the iterator had another element).
+    fn gen_resume_one(
+        &mut self,
+        orig: &Obj,
+        gen: &Obj,
+        delegator: &Obj,
+    ) -> VmResult<Option<VmResult<()>>> {
+        // What the generator to run holds, in one state access.
+        let (running, primed, has_values) = with(gen, |d| {
+            let quiet = d.pending_exc.is_none();
+            (
+                d.state == GenState::Running,
+                d.value.is_some() && quiet,
+                d.values.is_some() && quiet,
+            )
+        })
+        .unwrap_or_default();
+        if running {
+            return Err(self.make_throw("Error", "Cannot resume an already running generator"));
+        }
+        // `ZEND_GENERATOR_DO_INIT` of the delegating generator taken
+        // (a primed generator is not run for it), and `orig` no longer
+        // at its first `yield`.
+        let do_init = if Obj::ptr_eq(delegator, orig) {
+            with(orig, |d| {
+                let init = std::mem::take(&mut d.do_init);
+                if !(init && primed) {
+                    d.at_first_yield = false;
+                }
+                init
+            })
+            .unwrap_or(false)
+        } else {
+            let init = with(delegator, |d| std::mem::take(&mut d.do_init)).unwrap_or(false);
+            if !(init && primed) {
+                with(orig, |d| d.at_first_yield = false);
+            }
+            init
+        };
+        if do_init && primed {
+            return Ok(None);
+        }
+        if has_values {
+            // The delegated iterator runs "inside" the generator: its
+            // frame (and the `yield from` chain) is current.
+            let mut chain = self.gen_lend_chain(orig, gen);
+            let own = with(gen, |d| {
+                let f = d.frame.take();
+                d.lent = f.is_some();
+                d.state = GenState::Running;
+                f
+            })
+            .flatten();
+            if let Some(f) = own {
+                self.frames.push_box(f);
+                self.observer_begin_top();
+                chain.push(gen.clone());
+            }
+            let r = self.holding(&[gen, delegator], |vm| {
+                vm.with_zend_gen_current(gen, |vm| vm.gen_next_delegated(gen))
+            });
+            self.gen_return_chain(chain, r.as_ref().err());
+            with(gen, |d| {
+                if d.state == GenState::Running {
+                    d.state = GenState::Suspended;
+                }
+            });
+            match r {
+                Ok(true) => return Ok(None),
+                Ok(false) => {}
+                Err(Throw::Exception(e)) => {
+                    with(gen, |d| {
+                        d.values = None;
+                        d.pending_exc = Some(e);
+                    });
+                }
+                Err(t) => return Err(t),
+            }
+        }
+        if self.gen_lend_direct(orig, gen) {
+            let r = self.holding(&[gen, delegator], |vm| vm.gen_run(gen));
+            self.gen_return_direct(orig);
+            return Ok(Some(r));
+        }
+        let chain = self.gen_lend_chain(orig, gen);
+        let r = self.holding(&[gen, delegator], |vm| vm.gen_run(gen));
+        self.gen_return_chain(chain, r.as_ref().err());
+        Ok(Some(r))
+    }
+
     /// [`Vm::gen_lend_chain`] for the usual `yield from`: `leaf`, on C's
     /// ops, delegates to `root` itself. Its frame is linked behind the
     /// resumer's for the run (nothing is listed in [`Vm::zend_lent`]);
@@ -1087,6 +1122,8 @@ impl Vm {
             // SAFETY: the delegating generator's suspended frame.
             unsafe { (*zf.ex).prev_execute_data = link };
             d.lent = true;
+            // (`zend_generator_resume` cleared it before the run.)
+            d.at_first_yield = false;
             Some(zf.ex)
         })
         .flatten();
@@ -1100,8 +1137,8 @@ impl Vm {
     }
 
     /// Takes back what [`Vm::gen_lend_direct`] linked: `leaf`'s frame, if
-    /// the generator still has it.
-    fn gen_return_direct(&mut self, leaf: &Obj) {
+    /// the generator still has it. Whether `leaf` still delegates.
+    fn gen_return_direct(&mut self, leaf: &Obj) -> bool {
         self.zend_gen_link = std::ptr::null_mut();
         with(leaf, |d| {
             d.lent = false;
@@ -1109,7 +1146,9 @@ impl Vm {
                 // SAFETY: the generator's frame, live while it has one.
                 unsafe { (*zf.ex).prev_execute_data = std::ptr::null_mut() };
             }
-        });
+            d.parent.is_some()
+        })
+        .unwrap_or(false)
     }
 
     /// Pushes the suspended frames of the generators delegating from
@@ -1302,10 +1341,15 @@ impl Vm {
             return Ok(Stepped::No);
         }
         let stack = self.vm_stack;
+        let mut delegates = false;
         let Some(gex) = with(g, |d| {
+            if d.parent.is_some() {
+                delegates = true;
+                return None;
+            }
             // (A generator not started yet is initialised first:
             // `gen_ensure_initialized`.)
-            let started = d.value.is_some() || d.state == GenState::Finished || d.parent.is_some();
+            let started = d.value.is_some() || d.state == GenState::Finished;
             if !started || d.zf.is_none() || !resumes_plainly(d) {
                 return None;
             }
@@ -1320,6 +1364,9 @@ impl Vm {
             Some(zf.ex)
         })
         .flatten() else {
+            if delegates {
+                return self.gen_step_delegated(g);
+            }
             return Ok(Stepped::No);
         };
         // SAFETY: the suspended frame the generator owns; it stays while
@@ -1368,6 +1415,90 @@ impl Vm {
             }
             Some(left) => Ok(left),
             None => Ok(Stepped::Other),
+        }
+    }
+
+    /// [`Vm::gen_step_plain`] of a generator `g` that delegates (`yield
+    /// from`) to a generator on C's ops which is suspended at a plain
+    /// `yield` and delegates to nothing itself: that one is what `g`
+    /// exposes ([`Vm::gen_get_current`]), and [`Vm::gen_resume_chain`]
+    /// comes down to one run of its frame linked behind `g`'s. Its new key
+    /// and value are read in the state access that follows the run; when
+    /// it did anything but yield, the general loop goes on from there.
+    #[inline(never)]
+    fn gen_step_delegated(&mut self, g: &Obj) -> VmResult<Stepped> {
+        let Some(root) = with(g, |d| {
+            if d.do_init || d.frame.is_some() || d.zf.is_none() {
+                return None;
+            }
+            d.parent.clone()
+        })
+        .flatten() else {
+            return Ok(Stepped::No);
+        };
+        let stack = self.vm_stack;
+        let Some(gex) = with(&root, |d| {
+            let plain = d.state == GenState::Suspended
+                && d.parent.is_none()
+                && d.value.is_some()
+                && d.yield_from.is_none()
+                && d.values.is_none()
+                && d.pending_exc.is_none();
+            if !plain {
+                return None;
+            }
+            let zf = d.zf.as_mut()?;
+            if zf.has_frozen_calls() {
+                // `zend_generator_restore_call_stack`.
+                // SAFETY: the suspended frame; the current VM stack.
+                unsafe { zf.restore_calls(stack) };
+            }
+            d.state = GenState::Running;
+            Some(zf.ex)
+        })
+        .flatten() else {
+            return Ok(Stepped::No);
+        };
+        // (It can link `g`'s frame: what it asks of `g` was seen above.)
+        let linked = self.gen_lend_direct(g, &root);
+        debug_assert!(linked);
+        let (r, own) = self.holding(&[&root, g], |vm| {
+            // SAFETY: the suspended frame its generator owns; it stays
+            // while it runs (only its return or unwinding frees it).
+            let r = unsafe { crate::zend_execute::zend_generator_execute(vm, gex, None, None) };
+            let stack = vm.vm_stack;
+            let own = with(&root, |d| {
+                if let Some(zf) = d.zf.as_mut() {
+                    // `zend_generator_freeze_call_stack` of a frame that
+                    // suspended with calls in preparation.
+                    // SAFETY: the generator's frame, suspended again.
+                    unsafe {
+                        if zf.has_calls() {
+                            zf.freeze_calls(stack);
+                        }
+                    }
+                }
+                if d.state != GenState::Suspended || d.yield_from.is_some() || d.parent.is_some() {
+                    return None;
+                }
+                let value = d.value.clone()?;
+                Some((d.key.clone().unwrap_or_default().deref(), value))
+            })
+            .flatten();
+            if r.is_err() && state(&root) != GenState::Finished {
+                // (Exit or a fatal error: the frame unwound.)
+                close(&root);
+                vm.free_closed_gen_frames();
+            }
+            (r, own)
+        });
+        let delegates = self.gen_return_direct(g);
+        match (r, own) {
+            (Ok(()), Some(own)) if delegates => Ok(Stepped::Own(Some(own))),
+            (r, _) => {
+                self.gen_resume_loop(g, root, Some(r))?;
+                Ok(Stepped::Other)
+            }
         }
     }
 
