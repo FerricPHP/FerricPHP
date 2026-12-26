@@ -171,6 +171,7 @@ impl OpArray {
                     .is_some_and(|c| std::rc::Rc::ptr_eq(c, d))
             });
         declares
+            && self.last_var == 0
             && second.opcode == crate::zend_op::op::RETURN
             && second.op1_type == IS_CONST
             // SAFETY: a constant operand of one of the code's own ops.
@@ -13627,13 +13628,6 @@ unsafe fn zend_declare_class_handler(
     unsafe {
         (*ex).opline = opline.cast();
         let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
-        // A file that only declares the class: known when it was included.
-        // (Its unit, which holds the declaration, stays in `Vm::units`.)
-        let (code, d) = vm.quick_decl;
-        if ptr::eq(code, oa) {
-            vm.declare_class_stmt(&*d)?;
-            return next(opline);
-        }
         let Some(d) = oa.decls.as_ref().and_then(|t| {
             t.classes
                 .borrow()
@@ -23247,7 +23241,7 @@ pub(crate) unsafe fn function_symbol_table(ex: *mut ExecuteData) -> *mut php_run
         // The table the last frame that had one left, when it was a frame
         // of this function (or of one with the same variables): its
         // entries only have to point at this frame's slots.
-        let p = match SPARE_SYMBOL_TABLE.with(std::cell::Cell::take) {
+        let p = match SPARE_SYMBOL_TABLES.with(SpareTables::pop) {
             Some(mut ht) if ht.symtab_holds_only(&oa.vars) => {
                 ht.symtab_point_at(ExecuteData::var_num(ex, 0), oa.vars.len());
                 Box::into_raw(ht)
@@ -23297,22 +23291,65 @@ pub(crate) unsafe fn symbol_table_at_hand(ex: *mut ExecuteData) -> bool {
             return true;
         }
         let vars = (*(*ex).func.cast::<OpArray>()).last_var as usize;
-        SPARE_SYMBOL_TABLE.with(|s| (*s.as_ptr()).as_ref().is_some_and(|ht| ht.len() == vars))
+        SPARE_SYMBOL_TABLES.with(|s| s.last_len() == Some(vars))
     }
 }
 
 thread_local! {
-    /// `EG(symtable_cache)`, one deep: the symbol table of the last
-    /// function frame that was left with one holding nothing but the
-    /// entries of its compiled variables. An include from a function makes
-    /// its frame a table (`zend_rebuild_symbol_table`), and a class loader
-    /// includes every file from the same small function; the next frame
-    /// of it takes the table as it is ([`function_symbol_table`]). The
-    /// entries point at slots of a frame that is gone and are never read
-    /// before they are pointed elsewhere. Dropped with the request
-    /// ([`drop_spare_symbol_table`]).
-    static SPARE_SYMBOL_TABLE: std::cell::Cell<Option<Box<php_runtime::HashTable>>> =
-        const { std::cell::Cell::new(None) };
+    /// `EG(symtable_cache)`: the symbol tables of the last function frames
+    /// that were left with one holding nothing but the entries of its
+    /// compiled variables. An include from a function makes its frame a
+    /// table (`zend_rebuild_symbol_table`), and a class loader includes
+    /// every file from the same small function, several at a time when a
+    /// class needs another; the next frame of it takes the table as it is
+    /// ([`function_symbol_table`]). The entries point at slots of a frame
+    /// that is gone and are never read before they are pointed elsewhere.
+    /// Dropped with the request ([`drop_spare_symbol_table`]).
+    static SPARE_SYMBOL_TABLES: SpareTables = const {
+        SpareTables {
+            tables: [const { std::cell::Cell::new(None) }; SYMTABLE_CACHE_SIZE],
+            len: std::cell::Cell::new(0),
+        }
+    };
+}
+
+/// `SYMTABLE_CACHE_SIZE`.
+const SYMTABLE_CACHE_SIZE: usize = 32;
+
+/// The tables of [`SPARE_SYMBOL_TABLES`], the last one left first out.
+struct SpareTables {
+    /// The first `len` are there.
+    tables: [std::cell::Cell<Option<Box<php_runtime::HashTable>>>; SYMTABLE_CACHE_SIZE],
+    len: std::cell::Cell<usize>,
+}
+
+impl SpareTables {
+    #[inline]
+    fn pop(&self) -> Option<Box<php_runtime::HashTable>> {
+        let last = self.len.get().checked_sub(1)?;
+        self.len.set(last);
+        self.tables.get(last)?.take()
+    }
+
+    /// Adds `ht`; given back when there is no room.
+    #[inline]
+    fn push(&self, ht: Box<php_runtime::HashTable>) -> Option<Box<php_runtime::HashTable>> {
+        let len = self.len.get();
+        let Some(place) = self.tables.get(len) else {
+            return Some(ht);
+        };
+        self.len.set(len + 1);
+        place.replace(Some(ht))
+    }
+
+    /// The number of entries of the table [`SpareTables::pop`] would give.
+    #[inline]
+    fn last_len(&self) -> Option<usize> {
+        let last = self.tables.get(self.len.get().checked_sub(1)?)?;
+        // SAFETY: the table is only looked at, by the thread it is of, and
+        // nothing else runs meanwhile.
+        unsafe { (*last.as_ptr()).as_ref().map(|ht| ht.len()) }
+    }
 }
 
 thread_local! {
@@ -23332,7 +23369,9 @@ pub(crate) fn symtab_takeovers() -> u64 {
 /// The end of a request: the kept symbol table goes
 /// (`zend_shutdown_executor` empties `EG(symtable_cache)`).
 pub(crate) fn drop_spare_symbol_table() {
-    drop(SPARE_SYMBOL_TABLE.with(std::cell::Cell::take));
+    while let Some(ht) = SPARE_SYMBOL_TABLES.with(SpareTables::pop) {
+        drop(ht);
+    }
 }
 
 /// `zend_clean_and_cache_symbol_table` of a function frame `ex` that has
@@ -23352,11 +23391,10 @@ pub(crate) unsafe fn release_symbol_table(ex: *mut ExecuteData) {
             (*ex).del_call_flag(call_info::HAS_SYMBOL_TABLE);
             let ht = Box::from_raw((*ex).symbol_table.cast::<php_runtime::HashTable>());
             // With no variable but the compiled ones it serves the next
-            // frame of the function (`zend_clean_and_cache_symbol_table`);
-            // the one kept before, if any, is dropped in its place.
+            // frame of the function (`zend_clean_and_cache_symbol_table`).
             let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
             let old = if ht.symtab_holds_only(&oa.vars) {
-                SPARE_SYMBOL_TABLE.with(|s| s.replace(Some(ht)))
+                SPARE_SYMBOL_TABLES.with(|s| s.push(ht))
             } else {
                 Some(ht)
             };
@@ -33962,6 +34000,62 @@ pub(crate) fn run_code_nested(vm: &mut Vm, oa: &OpArray) -> VmResult<Value> {
         // `ZEND_CALL_NEEDS_REATTACH` of `zend_leave_helper` does.)
         let r = run_code_in_table_of(vm, oa, t, user);
         attach_symbol_table(&mut *t, user);
+        r
+    }
+}
+
+/// Runs `body` in a frame of the file's code `oa`, stopped at its first op,
+/// as [`run_code_in_table`] would run that op: for an op whose work the
+/// caller has at hand, in code with no compiled variables, on whose frame
+/// no op runs (it gets no run-time cache of its own).
+///
+/// # Safety
+/// `t` is the live table of a function frame suspended in the include, the
+/// current one.
+pub(crate) unsafe fn in_code_frame(
+    vm: &mut Vm,
+    oa: &OpArray,
+    t: *mut php_runtime::HashTable,
+    body: impl FnOnce(&mut Vm) -> VmResult<()>,
+) -> VmResult<()> {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    debug_assert!(oa.last_var == 0 && !vm.observer.enabled);
+    let n = oa.t as usize;
+    let stack = crate::vm_stack::current();
+    // SAFETY: the caller's; the frame's slots are initialised before
+    // anything looks at them, and it is freed after the last frame made
+    // on top of it.
+    unsafe {
+        let ex = (*stack).push_call_frame(
+            CALL_FRAME_SLOT + n,
+            call_info::TOP | call_info::CODE | call_info::HAS_SYMBOL_TABLE,
+            std::ptr::from_ref::<OpArray>(oa).cast(),
+            0,
+            0,
+        );
+        let includer = vm.current_execute_data;
+        (*ex).prev_execute_data = includer;
+        (*ex).call = ptr::null_mut();
+        (*ex).symbol_table = t.cast();
+        if !includer.is_null() {
+            (*ex).this.word = (*includer).this.word;
+            (*ex).this.type_info =
+                ((*ex).this.type_info & !0xffff) | ((*includer).this.type_info & 0xffff);
+        }
+        for i in 0..n {
+            ptr::write(ExecuteData::var_num(ex, i), Value::UNDEF);
+        }
+        (*ex).opline = oa.block.ops().as_ptr().cast();
+        (*ex).return_value = ptr::null_mut();
+        (*ex).run_time_cache = oa.cache.as_ptr().cast_mut().cast();
+        let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
+        vm.current_execute_data = ex;
+        let outer = crate::exec::enter_executor(std::ptr::from_mut(vm));
+        let r = body(vm);
+        crate::exec::leave_executor(outer);
+        vm.current_execute_data = includer;
+        vm.zend_old_base = saved_base;
+        (*stack).free_call_frame(ex);
         r
     }
 }

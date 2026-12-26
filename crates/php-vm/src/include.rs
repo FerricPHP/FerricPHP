@@ -13,6 +13,7 @@
 //! Compiling and running files: the main script, `include`/`require`
 //! and `eval`.
 
+use crate::classlink::HandOut;
 use crate::compiler::{self, CompileOptions, CompiledUnit, CtConstants};
 use crate::opcode::IncludeKind;
 use crate::vm::{Frame, FrameKind, RetTarget, Throw, Vm, VmResult};
@@ -3981,46 +3982,89 @@ impl Vm {
                 QuickInclude::Included => Ok(Value::Bool(true)),
                 QuickInclude::Unit(unit) => {
                     drop(v);
-                    if self.declares_alone(&unit, ex) {
-                        // (As `Vm::install_cached_unit` keeps it.)
-                        self.units.push(unit);
-                        return Ok(Value::Int(1));
+                    match self.declare_alone(&unit, ex) {
+                        HandOut::Done => {
+                            // (As `Vm::install_cached_unit` keeps it.)
+                            self.units.push(unit);
+                            Ok(Value::Int(1))
+                        }
+                        HandOut::Missing => self.load_alone(kind, unit, ex),
+                        HandOut::No => self.run_quick_unit(kind, unit, ex),
                     }
-                    self.run_quick_unit(kind, unit, ex)
                 }
             }
         }
     }
 
-    /// Whether the include of `unit` from frame `ex` is done by declaring
-    /// its class: that is all its code does ([`UnitBrief::alone`]), and the
-    /// class is one an earlier request linked, handed out here. Its code
-    /// then does not run: it would find the class declared, and return 1.
-    /// Nothing is changed when it is not.
-    ///
-    /// (Left to the usual way while the function has no symbol table and
-    /// none is kept for it either: making one is memory a program can see
-    /// taken, and it is kept for the next include.)
+    /// The include of `unit` from frame `ex` done by declaring its class,
+    /// when that is all its code does ([`UnitBrief::alone`]) and the class
+    /// is one an earlier request linked, handed out here. Its code then
+    /// does not run: it would find the class declared, or declare it, and
+    /// return 1.
     ///
     /// # Safety
     /// `ex` is the live frame on C's ops running the include.
     #[inline]
-    unsafe fn declares_alone(
+    unsafe fn declare_alone(
         &mut self,
         unit: &CompiledUnit,
         ex: *mut crate::vm_stack::ExecuteData,
-    ) -> bool {
+    ) -> HandOut {
         let brief = unit.brief();
         let Some(d) = &brief.class else {
-            return false;
+            return HandOut::No;
         };
-        // SAFETY: the caller's.
-        brief.alone.get().unwrap_or_else(|| unit.is_alone())
-            && !crate::auto_globals::any_compiled()
+        if !brief.alone.get().unwrap_or_else(|| unit.is_alone())
+            || crate::auto_globals::any_compiled()
             // (`zend_set_user_opcode_handler`: one may watch these ops.)
-            && self.user_opcode_handlers.is_empty()
-            && unsafe { crate::zend_execute::symbol_table_at_hand(ex) }
-            && self.hand_out_kept(d, true)
+            || !self.user_opcode_handlers.is_empty()
+        {
+            return HandOut::No;
+        }
+        // SAFETY: the caller's.
+        unsafe {
+            // (The include makes the function a symbol table, kept for the
+            // next one: memory a program can see taken.)
+            if !crate::zend_execute::symbol_table_at_hand(ex) {
+                crate::zend_execute::function_symbol_table(ex);
+            }
+        }
+        self.hand_out(d, false)
+    }
+
+    /// The include of `unit`, whose code only declares its class
+    /// ([`Vm::declare_alone`]), when classes that one was linked with are
+    /// missing: the file's frame, which the class loaders see, and the
+    /// declaration made in it, without running its two ops.
+    ///
+    /// # Safety
+    /// `ex` is the live frame on C's ops running the include.
+    #[inline(never)]
+    unsafe fn load_alone(
+        &mut self,
+        kind: IncludeKind,
+        unit: Rc<CompiledUnit>,
+        ex: *mut crate::vm_stack::ExecuteData,
+    ) -> VmResult<Value> {
+        let (oa, d) = match (unit.op_array(), &unit.brief().class) {
+            (Some(oa), Some(d)) if !self.classes.contains_key(&d.lc_name) => (oa, d),
+            // SAFETY: the caller's, handed on.
+            _ => return unsafe { self.run_quick_unit(kind, unit.clone(), ex) },
+        };
+        self.units.push(unit.clone());
+        // SAFETY: the caller's; the table lives as long as its function's
+        // frame, suspended in this op (attached again if need be:
+        // `Vm::include_in_function_full`).
+        unsafe {
+            let t = crate::zend_execute::function_symbol_table(ex);
+            let takeovers = crate::zend_execute::symtab_takeovers();
+            let r =
+                crate::zend_execute::in_code_frame(self, oa, t, |vm| vm.declare_alone_loading(d));
+            if crate::zend_execute::symtab_takeovers() != takeovers {
+                crate::zend_execute::attach_symbol_table(&mut *t, ex);
+            }
+            r.map(|()| Value::Int(1))
+        }
     }
 
     /// [`Vm::zend_include_in_function`] of a unit the script cache answered
@@ -4041,12 +4085,6 @@ impl Vm {
             // SAFETY: the caller's, handed on.
             return unsafe { self.include_in_function_full(kind, Opening::Unit(unit), ex) };
         };
-        // (`ZEND_DECLARE_CLASS`, the file's first op, finds its declaration
-        // here, not through the code's table of them.)
-        let brief = unit.brief();
-        if let (Some(d), Some(true)) = (&brief.class, brief.alone.get()) {
-            self.quick_decl = (oa, d);
-        }
         // SAFETY: the caller's; the table lives as long as its function's
         // frame, suspended in this op (attached again if need be:
         // `Vm::include_in_function_full`).
@@ -4645,9 +4683,9 @@ pub(crate) struct UnitBrief {
     bare: bool,
     /// Whether the file's own code has static variables.
     statics: bool,
-    /// Whether all the file's code does is to declare `class`, which is
-    /// bound before it runs, and to return 1; not known until the unit
-    /// with its code on C's ops is asked ([`CompiledUnit::is_alone`]).
+    /// Whether all the file's code does is to declare `class` and to
+    /// return 1; not known until the unit with its code on C's ops is
+    /// asked ([`CompiledUnit::is_alone`]).
     alone: std::cell::Cell<Option<bool>>,
     /// The op array `code` holds, once asked for
     /// ([`CompiledUnit::op_array`]).
@@ -4698,6 +4736,18 @@ impl CompiledUnit {
         Some(unsafe { &*brief.zend.get() })
     }
 
+    /// What including the unit again reads after it, for a script cache to
+    /// ask for ahead ([`php_runtime::hint::prefetch`]; the addresses may be
+    /// stale by then): the kept link of its one class and the class. `None`
+    /// while there may be a link later.
+    #[must_use]
+    pub fn read_next(&self) -> Option<[*const u8; 3]> {
+        match &self.brief().class {
+            Some(d) => d.kept.addresses(),
+            None => Some([std::ptr::from_ref(self).cast(); 3]),
+        }
+    }
+
     /// Finds out [`UnitBrief::alone`].
     #[cold]
     #[inline(never)]
@@ -4707,7 +4757,7 @@ impl CompiledUnit {
         let (Some(d), Some(oa)) = (&brief.class, brief.code.zend.get()) else {
             return false;
         };
-        let alone = brief.hoisted && brief.bare && !brief.statics && oa.only_declares(d);
+        let alone = brief.bare && !brief.statics && oa.only_declares(d);
         brief.alone.set(Some(alone));
         alone
     }

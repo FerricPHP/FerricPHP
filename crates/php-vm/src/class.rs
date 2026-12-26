@@ -365,6 +365,15 @@ impl ClassDecl {
         }
     }
 
+    /// The names of the classes that must be there to link this one, in the
+    /// order they are fetched: the parent, the traits, the interfaces.
+    pub(crate) fn dependencies(&self) -> impl Iterator<Item = &ZStr> {
+        self.parent
+            .iter()
+            .chain(&self.traits)
+            .chain(&self.interfaces)
+    }
+
     /// The class's own constants and enum cases in declaration order: the
     /// order `zend_compile_class_decl` adds them to `constants_table`
     /// (`zend_compile_class_const_decl`, `zend_compile_enum_case`), which
