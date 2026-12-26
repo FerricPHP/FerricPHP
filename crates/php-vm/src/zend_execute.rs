@@ -21132,9 +21132,51 @@ unsafe fn zend_icall_array_map(
                     return Some(res.and_then(|v| icall_finish(vm, v)));
                 }
             }
+        } else if n == 3 {
+            if let (php_runtime::Kind::Array(a), php_runtime::Kind::Array(b)) =
+                ((*slots.add(1)).kind(), (*slots.add(2)).kind())
+            {
+                if let Some(callee) = resolve_fast_callable(vm, &*slots) {
+                    let res = icall_array_map2(vm, callee, a, b);
+                    Vm::free_icall_slots(slots, 3);
+                    return Some(res.and_then(|v| icall_finish(vm, v)));
+                }
+            }
         }
         None
     }
+}
+
+/// [`zend_icall_array_map`] of two arrays (`array_map($f, $values, $keys)`):
+/// a list as long as the longer of them, the shorter one read as `null`
+/// past its end.
+///
+/// # Safety
+/// `callee` is [`resolve_fast_callable`]'s answer for a callable the call
+/// keeps, as it keeps `a` and `b` (they are arguments in its frame).
+#[inline(never)]
+unsafe fn icall_array_map2(
+    vm: &mut Vm,
+    (oa, this_word, has_this): (*const OpArray, u64, bool),
+    a: &php_runtime::ZArray,
+    b: &php_runtime::ZArray,
+) -> VmResult<Value> {
+    let n = a.len().max(b.len());
+    if n == 0 {
+        return Ok(Value::Array(php_runtime::ZArray::new()));
+    }
+    let mut out = php_runtime::HashTable::with_capacity(n);
+    let (mut a, mut b) = (a.values(), b.values());
+    for _ in 0..n {
+        let mut args = [
+            a.next().map_or(Value::Null, icall_clone_val),
+            b.next().map_or(Value::Null, icall_clone_val),
+        ];
+        // SAFETY: the caller's; no parameter of `oa` is by reference.
+        let r = unsafe { call_plain_fast(vm, &*oa, this_word, has_this, &mut args)? };
+        let _ = out.push(r);
+    }
+    Ok(Value::Array(php_runtime::ZArray::from_table(out)))
 }
 
 /// Direct `ZEND_DO_ICALL` handler for 2-arg `array_filter($arr, $cb)` on plain
