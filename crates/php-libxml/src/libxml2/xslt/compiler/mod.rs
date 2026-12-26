@@ -214,30 +214,51 @@ pub unsafe fn compile(style: *mut _xsltStylesheet, doc: *mut _xmlDoc) -> c_int {
 ///
 /// - `style` and `node` must be valid pointers.
 unsafe fn validate_content_selects(style: *mut _xsltStylesheet, node: *mut _xmlNode) {
-    precompute_walk(style, node, true);
+    precompute_walk(style, node, true, true);
 }
 
 /// [`validate_content_selects`], flagging extension elements while
 /// `mark_ext` holds: not inside a top-level element of another namespace,
 /// whose content libxslt compiles only for the modules that take it
-/// (func:function, run by the functions module here).
+/// (func:function, run by the functions module here). While `content`
+/// holds, the walk is in content xsltParseTemplateContent parses: outside
+/// top-level elements of another namespace but for func:function, which
+/// functions.c exsltFuncFunctionComp parses so; the rest is left alone.
+/// Each `xsl:text` gives way to its children.
 ///
 /// # SAFETY
 ///
 /// - `style` and `node` must be valid pointers.
-unsafe fn precompute_walk(style: *mut _xsltStylesheet, node: *mut _xmlNode, mark_ext: bool) {
+unsafe fn precompute_walk(
+    style: *mut _xsltStylesheet,
+    node: *mut _xmlNode,
+    mark_ext: bool,
+    content: bool,
+) {
     let mut cur = node;
     while !cur.is_null() {
         unsafe {
             let top_level = is_xslt_element((*cur).parent, "stylesheet")
                 || is_xslt_element((*cur).parent, "transform");
-            // A template's content is precomputed when it is compiled.
-            if top_level && is_xslt_element(cur, "template") {
+            // A template's content is precomputed when it is compiled, a
+            // global variable's or parameter's when it is registered.
+            if top_level
+                && (is_xslt_element(cur, "template")
+                    || is_xslt_element(cur, "variable")
+                    || is_xslt_element(cur, "param"))
+            {
                 cur = (*cur).next;
                 continue;
             }
             let foreign = (*cur).type_ == XML_ELEMENT_NODE as c_int && !is_xslt_namespace(cur);
             let mark_ext = mark_ext && !(top_level && foreign);
+            let content = content && !(top_level && foreign && !is_exslt_function(cur));
+            // xsltParseStylesheetTop leaves the content of other
+            // namespaces' top-level elements alone.
+            if !content {
+                cur = (*cur).next;
+                continue;
+            }
             // xslt.c xsltParseTemplateContent: an element whose prefix is
             // an extension prefix of the stylesheet is an extension
             // element, precomputed by xsltStylePreCompute.
@@ -273,16 +294,249 @@ unsafe fn precompute_walk(style: *mut _xsltStylesheet, node: *mut _xmlNode, mark
                 crate::libxml2::xslt::numbering::comp::xslt_number_comp(style, cur);
             } else if is_xslt_element(cur, "document") {
                 crate::libxml2::abi::exports_xslt_compile::xsltStylePreCompute(style, cur);
+            } else if is_xslt_element(cur, "text") {
+                text_comp(style, cur);
+                let next = (*cur).next;
+                parse_template_text(style, cur);
+                free_subtree(cur);
+                cur = next;
+                continue;
             }
             let top_level_set = is_xslt_element(cur, "attribute-set")
                 && (is_xslt_element((*cur).parent, "stylesheet")
                     || is_xslt_element((*cur).parent, "transform"));
             if !top_level_set {
-                precompute_walk(style, (*cur).children, mark_ext);
+                precompute_walk(style, (*cur).children, mark_ext, content);
             }
         }
         cur = unsafe { (*cur).next };
     }
+}
+
+/// Whether `node` is a child of the `xsl:stylesheet` or `xsl:transform`
+/// element.
+///
+/// # SAFETY
+///
+/// - `node` must be a valid node.
+pub(crate) unsafe fn is_top_level_instruction(node: *mut _xmlNode) -> bool {
+    is_xslt_element((*node).parent, "stylesheet") || is_xslt_element((*node).parent, "transform")
+}
+
+/// Whether `node` is an EXSLT `func:function` element.
+///
+/// # SAFETY
+///
+/// - `node` must be a valid node.
+unsafe fn is_exslt_function(node: *mut _xmlNode) -> bool {
+    !(*node).ns.is_null()
+        && crate::libxml2::abi::versioning::c_str_to_bytes((*(*node).ns).href as *const c_char)
+            == Some(crate::libxml2::exslt::functions::FUNC_NS.as_bytes())
+        && crate::libxml2::abi::versioning::c_str_to_bytes((*node).name as *const c_char)
+            == Some(b"function".as_slice())
+}
+
+/// The value of attribute `name` of an XSLT instruction as xsltutils.c
+/// xsltGetCNsProp reads it with the XSLT namespace: unprefixed, or in the
+/// XSLT namespace, else a default an `xsl:`-prefixed declaration in the
+/// DTD gives it.
+///
+/// # SAFETY
+///
+/// - `node` must be a valid element node.
+pub(crate) unsafe fn xslt_cns_prop(node: *mut _xmlNode, name: &std::ffi::CStr) -> Option<Vec<u8>> {
+    use crate::libxml2::abi::exports_xml2::xmlStrEqual;
+    let ns_href = XSLT_NAMESPACE_C.as_ptr().cast::<xmlChar>();
+    let mut prop = (*node).properties;
+    while !prop.is_null() {
+        let pns = (*prop).ns;
+        let in_ns = (pns.is_null()
+            && !(*node).ns.is_null()
+            && xmlStrEqual((*(*node).ns).href, ns_href) != 0)
+            || (!pns.is_null() && xmlStrEqual((*pns).href, ns_href) != 0);
+        if in_ns && xmlStrEqual((*prop).name, name.as_ptr().cast()) != 0 {
+            let v = crate::libxml2::abi::exports_treedump::xmlNodeListGetString(
+                (*node).doc,
+                (*prop).children,
+                1,
+            );
+            if v.is_null() {
+                return Some(Vec::new());
+            }
+            let out = std::ffi::CStr::from_ptr(v.cast()).to_bytes().to_vec();
+            crate::libxml2::abi::allocator::xmlFreeImpl(v.cast());
+            return Some(out);
+        }
+        prop = (*prop).next;
+    }
+    let doc = (*node).doc;
+    if doc.is_null() || (*doc).intSubset.is_null() {
+        return None;
+    }
+    let mut decl = crate::libxml2::abi::exports_xml2::xmlGetDtdAttrDesc(
+        (*doc).intSubset,
+        (*node).name,
+        name.as_ptr().cast(),
+    );
+    if decl.is_null() && !(*doc).extSubset.is_null() {
+        decl = crate::libxml2::abi::exports_xml2::xmlGetDtdAttrDesc(
+            (*doc).extSubset,
+            (*node).name,
+            name.as_ptr().cast(),
+        );
+    }
+    if decl.is_null() || (*decl).prefix.is_null() {
+        return None;
+    }
+    let ns = crate::libxml2::abi::exports_xml2::xmlSearchNs(doc, node, (*decl).prefix);
+    if ns.is_null() || xmlStrEqual((*ns).href, ns_href) == 0 || (*decl).defaultValue.is_null() {
+        return None;
+    }
+    Some(
+        std::ffi::CStr::from_ptr((*decl).defaultValue.cast())
+            .to_bytes()
+            .to_vec(),
+    )
+}
+
+/// The XSLT namespace URI, NUL-terminated.
+const XSLT_NAMESPACE_C: &std::ffi::CStr = c"http://www.w3.org/1999/XSL/Transform";
+
+/// preproc.c xsltTextComp (libxslt 1.1.39): a `disable-output-escaping`
+/// other than yes or no is a warning.
+///
+/// # SAFETY
+///
+/// - `style` and `inst` must be valid.
+pub(crate) unsafe fn text_comp(style: *mut _xsltStylesheet, inst: *mut _xmlNode) {
+    if let Some(v) = xslt_cns_prop(inst, c"disable-output-escaping") {
+        if v != b"yes" && v != b"no" {
+            crate::libxml2::xslt::errors::transform_error_msg(
+                ptr::null_mut(),
+                style,
+                inst,
+                b"xsl:text: disable-output-escaping allows only yes or no\n",
+            );
+            (*style).warnings += 1;
+        }
+    }
+}
+
+/// The `xsl:text` part of xslt.c xsltParseTemplateContent (libxslt
+/// 1.1.39): with `disable-output-escaping="yes"` its text children (not
+/// its CDATA sections) take the xmlStringTextNoenc name, then they take
+/// the element's place, comments included; the caller then deletes the
+/// element. Another value is a warning; a child other than text, a CDATA
+/// section or a comment is an error, and the children stay in the
+/// element.
+///
+/// # SAFETY
+///
+/// - `style` and `cur` must be valid; `cur` is an `xsl:text` element.
+pub(crate) unsafe fn parse_template_text(style: *mut _xsltStylesheet, cur: *mut _xmlNode) {
+    use crate::libxml2::xml::tree::unlink_node;
+    if !(*cur).children.is_null() {
+        let mut noesc = false;
+        let prop = get_ns_prop(cur, c"disable-output-escaping".as_ptr().cast(), ptr::null());
+        if !prop.is_null() {
+            let v = std::ffi::CStr::from_ptr(prop.cast()).to_bytes();
+            if v == b"yes" {
+                noesc = true;
+            } else if v != b"no" {
+                crate::libxml2::xslt::errors::transform_error_msg(
+                    ptr::null_mut(),
+                    style,
+                    cur,
+                    b"xsl:text: disable-output-escaping allows only yes or no\n",
+                );
+                (*style).warnings += 1;
+            }
+            libc::free(prop.cast());
+        }
+        let mut text = (*cur).children;
+        while !text.is_null() {
+            let t = (*text).type_;
+            if t == XML_COMMENT_NODE as c_int {
+                text = (*text).next;
+                continue;
+            }
+            if t != XML_TEXT_NODE as c_int && t != XML_CDATA_SECTION_NODE as c_int {
+                crate::libxml2::xslt::errors::transform_error_msg(
+                    ptr::null_mut(),
+                    style,
+                    cur,
+                    b"xsltParseTemplateContent: xslt:text content problem\n",
+                );
+                (*style).errors += 1;
+                break;
+            }
+            if noesc && t != XML_CDATA_SECTION_NODE as c_int {
+                set_text_noenc(text);
+            }
+            text = (*text).next;
+        }
+        if text.is_null() {
+            // Replace xsl:text by the list of its children. xmlAddPrevSibling
+            // merges no text here: the element's name is never a text
+            // node's.
+            let mut text = (*cur).children;
+            while !text.is_null() {
+                let next = (*text).next;
+                unlink_node(text);
+                (*text).parent = (*cur).parent;
+                (*text).prev = (*cur).prev;
+                (*text).next = cur;
+                if (*cur).prev.is_null() {
+                    if !(*cur).parent.is_null() {
+                        (*(*cur).parent).children = text;
+                    }
+                } else {
+                    (*(*cur).prev).next = text;
+                }
+                (*cur).prev = text;
+                text = next;
+            }
+        }
+    }
+}
+
+/// Unlink `node` and free it with its descendants, as tree.c xmlFreeNode
+/// does.
+///
+/// # SAFETY
+///
+/// - `node` must be a valid node no one else refers to.
+pub(crate) unsafe fn free_subtree(node: *mut _xmlNode) {
+    crate::libxml2::xml::tree::unlink_node(node);
+    let children = (*node).children;
+    if !children.is_null() {
+        (*node).children = ptr::null_mut();
+        (*node).last = ptr::null_mut();
+        crate::libxml2::xml::tree::free_node_list(children);
+    }
+    crate::libxml2::xml::tree::free_node(node);
+}
+
+/// Give a text node the xmlStringTextNoenc name, freeing a name of its
+/// own.
+///
+/// # SAFETY
+///
+/// - `text` must be a valid text node.
+unsafe fn set_text_noenc(text: *mut _xmlNode) {
+    let name = (*text).name;
+    let dict = if (*text).doc.is_null() {
+        ptr::null_mut()
+    } else {
+        (*(*text).doc).dict
+    };
+    if !name.is_null()
+        && !crate::libxml2::xml::tree::is_static_node_name(name)
+        && !crate::libxml2::abi::exports_hash::dict_owns_str(dict, name)
+    {
+        crate::libxml2::abi::allocator::xmlFreeImpl(name.cast_mut().cast());
+    }
+    (*text).name = crate::libxml2::abi::data_globals::xmlStringTextNoenc.as_ptr();
 }
 
 /// A QName attribute of an instruction as preproc.c xsltGetQNameProperty
@@ -434,6 +688,20 @@ unsafe fn validate_one_select(style: *mut _xsltStylesheet, inst: *mut _xmlNode) 
         // SAFETY: style and inst are valid, inst in the stylesheet tree.
         unsafe { crate::libxml2::xslt::sorting::xslt_sort_comp(style, inst) };
     }
+    // preproc.c xsltValueOfComp: disable-output-escaping comes first.
+    if is_value_of {
+        if let Some(v) = unsafe { xslt_cns_prop(inst, c"disable-output-escaping") } {
+            if v != b"yes" && v != b"no" {
+                crate::libxml2::xslt::errors::transform_error_msg(
+                    ptr::null_mut(),
+                    style,
+                    inst,
+                    b"xsl:value-of : disable-output-escaping allows only yes or no\n",
+                );
+                unsafe { (*style).warnings += 1 };
+            }
+        }
+    }
     let attr = if is_if || is_when {
         c"test".as_ptr() as *const xmlChar
     } else {
@@ -441,6 +709,23 @@ unsafe fn validate_one_select(style: *mut _xsltStylesheet, inst: *mut _xmlNode) 
     };
     let prop = get_prop(inst, attr);
     if prop.is_null() {
+        // The instructions whose expression is mandatory (xsltCopyOfComp,
+        // xsltValueOfComp, xsltIfComp, xsltWhenComp, xsltForEachComp).
+        let missing: &[u8] = if is_value_of {
+            b"xsl:value-of : select is missing\n"
+        } else if is_copy_of {
+            b"xsl:copy-of : select is missing\n"
+        } else if is_for_each {
+            b"xsl:for-each : select is missing\n"
+        } else if is_if {
+            b"xsl:if : test is not defined\n"
+        } else if is_when {
+            b"xsl:when : test is not defined\n"
+        } else {
+            return;
+        };
+        crate::libxml2::xslt::errors::transform_error_msg(ptr::null_mut(), style, inst, missing);
+        unsafe { (*style).errors += 1 };
         return;
     }
     let s = String::from_utf8_lossy(unsafe {
@@ -1428,7 +1713,10 @@ unsafe fn preprocess_stylesheet_tree(root: *mut _xmlNode, is_stylesheet: bool) {
                             crate::libxml2::xml::tree::free_node(p);
                         }
                     }
-                    if !unsafe { (*cur).children }.is_null() {
+                    // libxslt 1.1.39 xsltPreprocessStylesheet skips the
+                    // content of xsl:text, which xsltParseTemplateContent
+                    // then takes as it is.
+                    if !unsafe { (*cur).children }.is_null() && !is_xslt_element(cur, "text") {
                         walk(unsafe { (*cur).children }, &nst, false, false);
                     }
                 }
@@ -1598,6 +1886,13 @@ pub(crate) unsafe fn compile_variable(
     depth: c_int,
     is_param: c_int,
 ) {
+    // variables.c xsltParseGlobalVariable and xsltParseGlobalParam: the
+    // instruction is precomputed, then its content parsed, before the
+    // content is registered (xsl:text gives way to its children).
+    if crate::libxml2::xslt::compiler::is_top_level_instruction(inst) {
+        validate_one_select(style, inst);
+        validate_content_selects(style, (*inst).children);
+    }
     let var = libc::calloc(1, core::mem::size_of::<_xsltStackElem>()) as *mut _xsltStackElem;
     if var.is_null() {
         return;

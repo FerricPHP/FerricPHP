@@ -1047,13 +1047,10 @@ pub unsafe extern "C" fn xsltElement(
 /// Execute an `xsl:text` instruction.
 ///
 /// Wired to the engine's `process_text`, which copies the text children of
-/// the instruction into the result tree.  NOTE: upstream 1.1.45 reads the
-/// compiled `disable-output-escaping` flag from `inst->psvi` (set at
-/// compile time) and marks non-CDATA text with `xmlStringTextNoenc`; the
-/// engine instead reads the `disable-output-escaping` attribute directly
-/// from the instruction node and appends ordinary text nodes, so the
-/// serialization layer decides the escaping — documented simplification
-/// (the engine is the oracle-tested behaviour).
+/// an `xsl:text` the compile left in place into the result tree, as
+/// upstream does: text children unescaped (`xmlStringTextNoenc`), CDATA
+/// sections escaped. The compile replaces every other `xsl:text` by its
+/// children (xslt.c xsltParseTemplateContent).
 ///
 /// # UPSTREAM-PARITY
 ///

@@ -1531,11 +1531,8 @@ pub unsafe extern "C" fn xsltParseGlobalVariable(style: *mut _xsltStylesheet, cu
     }
     xmlFreeImpl(name as *mut c_void);
 
-    // Parse the content (a sequence constructor).
-    if !(*cur).children.is_null() {
-        xsltParseTemplateContent(style, cur);
-    }
-
+    // compile_variable precomputes the instruction and parses its
+    // content (xsltParseTemplateContent) before registering it.
     crate::libxml2::xslt::compiler::compile_variable(style, cur, 0, 0);
 }
 
@@ -1571,11 +1568,8 @@ pub unsafe extern "C" fn xsltParseGlobalParam(style: *mut _xsltStylesheet, cur: 
     }
     xmlFreeImpl(name as *mut c_void);
 
-    // Parse the content (a sequence constructor).
-    if !(*cur).children.is_null() {
-        xsltParseTemplateContent(style, cur);
-    }
-
+    // compile_variable precomputes the instruction and parses its
+    // content (xsltParseTemplateContent) before registering it.
     crate::libxml2::xslt::compiler::compile_variable(style, cur, 0, 1);
 }
 
@@ -1598,13 +1592,8 @@ pub unsafe extern "C" fn xsltParseGlobalParam(style: *mut _xsltStylesheet, cur: 
 /// on literal-result-element attributes, and remove misplaced `xsl:param`
 /// elements (with a warning).
 ///
-/// # ENGINE-WIRING
-///
-/// Upstream *replaces* `xsl:text` with its children during this pass and
-/// deletes the instruction node. The candidate engine evaluates `xsl:text`
-/// directly at runtime (`xsltProcessInstruction` → `process_text`), so the
-/// unwrap/delete is intentionally skipped — the tree stays intact
-/// (documented divergence; observable output is identical).
+/// `xsl:text` gives way to its children, and the instruction is deleted,
+/// as upstream does.
 ///
 /// # SAFETY
 ///
@@ -1621,15 +1610,22 @@ pub unsafe extern "C" fn xsltParseTemplateContent(
     }
 
     let mut cur = (*templ).children;
+    let mut delete: *mut _xmlNode = ptr::null_mut();
     while !cur.is_null() {
+        if !delete.is_null() {
+            crate::libxml2::xslt::compiler::free_subtree(delete);
+            delete = ptr::null_mut();
+        }
         if !(*style).principal.is_null() {
             (*(*style).principal).opCount += 1;
         }
 
         if is_xslt_elem(cur) {
             xsltStylePreCompute(style, cur);
-            // xsl:text is evaluated at runtime by the engine; upstream's
-            // unwrap + node deletion is not performed (see module docs).
+            if is_xslt_name(cur, b"text") {
+                crate::libxml2::xslt::compiler::parse_template_text(style, cur);
+                delete = cur;
+            }
         } else if !(*cur).ns.is_null() && !ext_ns_registered((*(*cur).ns).href) {
             // Not an XSLT element and not a registered extension element:
             // falls through to the literal-result-element branch below.
@@ -1653,10 +1649,14 @@ pub unsafe extern "C" fn xsltParseTemplateContent(
 
         // Descend into children, else next sibling, else pop up to
         // `templ`.
-        if !(*cur).children.is_null() && (*(*cur).children).type_ != XML_ENTITY_DECL as c_int {
+        if delete != cur
+            && !(*cur).children.is_null()
+            && (*(*cur).children).type_ != XML_ENTITY_DECL as c_int
+        {
             cur = (*cur).children;
             continue;
         }
+        // skip_children:
         if !(*cur).next.is_null() {
             cur = (*cur).next;
             continue;
@@ -1675,6 +1675,9 @@ pub unsafe extern "C" fn xsltParseTemplateContent(
                 break;
             }
         }
+    }
+    if !delete.is_null() {
+        crate::libxml2::xslt::compiler::free_subtree(delete);
     }
 
     // Skip the first params.

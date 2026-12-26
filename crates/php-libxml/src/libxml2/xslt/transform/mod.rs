@@ -1,4 +1,4 @@
-// Derived from libxslt 1.1.45 transform.c, through libxml-rs 0.1.0-alpha.60 src/xslt/transform/mod.rs. Similarity metric to original: 28%
+// Derived from libxslt 1.1.45 transform.c, through libxml-rs 0.1.0-alpha.60 src/xslt/transform/mod.rs. Similarity metric to original: 29%
 //   libxslt: Copyright (C) 2001-2002 Daniel Veillard.  All Rights Reserved. Author: daniel@veillard.com
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -768,14 +768,24 @@ unsafe fn default_process_one_node_with(
     params: &[*mut _xsltStackElem],
 ) {
     let typ = (*node).type_;
-    if typ == XML_TEXT_NODE as c_int
-        || typ == XML_CDATA_SECTION_NODE as c_int
-        || typ == XML_ATTRIBUTE_NODE as c_int
-    {
-        let content = node_get_content(node);
-        if !content.is_null() {
-            append_text_node(ctxt, content);
-            libc::free(content as *mut libc::c_void);
+    if typ == XML_TEXT_NODE as c_int || typ == XML_CDATA_SECTION_NODE as c_int {
+        copy_text(ctxt, node);
+    } else if typ == XML_ATTRIBUTE_NODE as c_int {
+        // xsltDefaultProcessOneNode copies the first text child of the
+        // attribute.
+        let mut cur = (*node).children;
+        while !cur.is_null() && (*cur).type_ != XML_TEXT_NODE as c_int {
+            cur = (*cur).next;
+        }
+        if cur.is_null() {
+            crate::libxml2::xslt::errors::xsltTransformError(
+                ctxt,
+                ptr::null_mut(),
+                node,
+                c"xsltDefaultProcessOneNode: no text for attribute\n".as_ptr(),
+            );
+        } else {
+            copy_text(ctxt, cur);
         }
     } else if typ == XML_ELEMENT_NODE as c_int
         || typ == XML_DOCUMENT_NODE as c_int
@@ -1093,30 +1103,11 @@ pub unsafe fn xsltProcessInstruction(
     match typ {
         t if t == XML_TEXT_NODE as c_int || t == XML_CDATA_SECTION_NODE as c_int => {
             // Literal text: copy to the result.
-            if !(*inst).content.is_null() {
-                append_text_node(ctxt, (*inst).content);
-            }
+            copy_text(ctxt, inst);
             0
         }
-        t if t == XML_COMMENT_NODE as c_int => {
-            // Literal comment: copy to the result.
-            if !(*inst).content.is_null() {
-                append_comment_node(ctxt, (*inst).content);
-            }
-            0
-        }
-        t if t == XML_PI_NODE as c_int => {
-            // Literal PI: copy to the result.
-            if !(*inst).name.is_null() {
-                let content = if (*inst).content.is_null() {
-                    ptr::null()
-                } else {
-                    (*inst).content
-                };
-                append_pi_node(ctxt, (*inst).name, content);
-            }
-            0
-        }
+        // xsltApplySequenceConstructor skips comments and processing
+        // instructions: those of an xsl:text stay in the template.
         t if t == XML_ELEMENT_NODE as c_int => {
             if is_xslt_namespace(inst) {
                 process_xslt_instruction(ctxt, inst);
@@ -1147,6 +1138,10 @@ pub unsafe fn xsltProcessInstruction(
 ///   `xsltExtMarker`.
 unsafe fn process_extension_element(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
     let psvi = (*inst).psvi;
+    // xsltApplySequenceConstructor: an extension may add text through
+    // xmlAddChild, which frees the buffer `lasttext` points to (libxslt bug
+    // #777432).
+    (*ctxt).lasttext = ptr::null();
     let func = if crate::libxml2::abi::exports_xslt_compile::is_ext_marker(psvi) {
         crate::libxml2::abi::exports_xslt_ext::xsltExtElementLookup(
             ctxt,
@@ -2390,7 +2385,11 @@ pub(crate) unsafe fn process_value_of(ctxt: *mut _xsltTransformContext, inst: *m
         // text node, otherwise an otherwise-empty element would serialize
         // as `<out></out>` instead of the oracle's `<out/>`.
         if *strv != 0 {
-            append_text_node(ctxt, strv);
+            // preproc.c xsltValueOfComp: disable-output-escaping, read as
+            // xsltGetCNsProp reads it.
+            let noescape = super::compiler::xslt_cns_prop(inst, c"disable-output-escaping")
+                .is_some_and(|v| v == b"yes");
+            copy_text_string(ctxt, strv, noescape);
         }
         libc::free(strv as *mut libc::c_void);
     }
@@ -2461,10 +2460,12 @@ pub(crate) unsafe fn copy_node_deep(ctxt: *mut _xsltTransformContext, node: *mut
         return;
     }
     let typ = (*node).type_;
-    if typ == XML_TEXT_NODE as c_int || typ == XML_CDATA_SECTION_NODE as c_int {
-        if !(*node).content.is_null() {
-            append_text_node(ctxt, (*node).content);
-        }
+    if typ == XML_TEXT_NODE as c_int {
+        // xsltCopyTreeInternal keeps a text node's disable-output-escaping
+        // mark.
+        copy_text_string(ctxt, (*node).content, is_noenc_text(node));
+    } else if typ == XML_CDATA_SECTION_NODE as c_int {
+        copy_text_string(ctxt, (*node).content, false);
     } else if typ == XML_COMMENT_NODE as c_int {
         if !(*node).content.is_null() {
             append_comment_node(ctxt, (*node).content);
@@ -2936,36 +2937,156 @@ unsafe fn is_cdata_target(ctxt: *mut _xsltTransformContext, target: *mut _xmlNod
     !xmlHashLookup2((*(*ctxt).style).cdataSection, (*target).name, href).is_null()
 }
 
-/// Append a text node to the result tree.
+/// Append a text node to the result tree, as transform.c
+/// xsltCopyTextString(ctxt, ctxt->insert, content, 0) does.
 ///
 /// # SAFETY
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn append_text_node(ctxt: *mut _xsltTransformContext, content: *const xmlChar) {
+    copy_text_string(ctxt, content, false);
+}
+
+/// transform.c xsltCopyTextString (libxslt 1.1.39) at the insertion
+/// point: the string joins the text node the insertion point ends with
+/// when that node escapes as `noescape` says (the CDATA section, for a
+/// cdata-section-elements element), or makes a new one.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+pub(crate) unsafe fn copy_text_string(
+    ctxt: *mut _xsltTransformContext,
+    content: *const xmlChar,
+    noescape: bool,
+) {
     let insert = (*ctxt).insert;
     if insert.is_null() || content.is_null() {
         return;
     }
-    if is_cdata_target(ctxt, insert) {
-        // "cdata-section-elements": the text continues the CDATA section
-        // the element ends with, or starts one.
-        let len = xmlStrlen(content);
-        let last = (*insert).last;
+    let copy = crate::libxml2::abi::exports_xslt_avt::xsltCopyTextString(
+        ctxt,
+        insert,
+        content,
+        c_int::from(noescape),
+    );
+    if !copy.is_null() && (*copy).doc.is_null() {
+        (*copy).doc = result_doc(insert);
+    }
+}
+
+/// The document a result node belongs to.
+///
+/// # SAFETY
+///
+/// - `node` must be valid.
+unsafe fn result_doc(node: *mut _xmlNode) -> *mut _xmlDoc {
+    if (*node).type_ == XML_DOCUMENT_NODE as c_int
+        || (*node).type_ == XML_HTML_DOCUMENT_NODE as c_int
+    {
+        node.cast()
+    } else {
+        (*node).doc
+    }
+}
+
+/// Whether two text nodes carry the same name: libxml2 compares the
+/// xmlStringText and xmlStringTextNoenc markers by address, this tree
+/// by their bytes.
+///
+/// # SAFETY
+///
+/// - Both pointers must be valid nodes.
+unsafe fn same_text_name(a: *mut _xmlNode, b: *mut _xmlNode) -> bool {
+    let (x, y) = ((*a).name, (*b).name);
+    !x.is_null() && !y.is_null() && xmlStrEqual(x, y) != 0
+}
+
+/// transform.c xsltCopyText (libxslt 1.1.39): copy the text or CDATA
+/// node `cur` at the insertion point. It joins the CDATA section a
+/// cdata-section-elements element ends with, or the text node the
+/// insertion point ends with when both escape alike (an unescaped one
+/// also joins a CDATA section); else a new node keeps `cur`'s
+/// disable-output-escaping mark, and xmlAddChild merges it with a text
+/// node of the same name before it (the copy of a CDATA section).
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+pub(crate) unsafe fn copy_text(ctxt: *mut _xsltTransformContext, cur: *mut _xmlNode) {
+    use crate::libxml2::abi::exports_xslt_avt::xslt_add_text_string;
+    let typ = (*cur).type_;
+    if (typ != XML_TEXT_NODE as c_int && typ != XML_CDATA_SECTION_NODE as c_int)
+        || (*cur).content.is_null()
+    {
+        return;
+    }
+    let target = (*ctxt).insert;
+    // Play safe and reset the merging mechanism for every new target node.
+    if target.is_null() || (*target).children.is_null() {
+        (*ctxt).lasttext = ptr::null();
+    }
+    if target.is_null() {
+        return;
+    }
+    let content = (*cur).content;
+    let len = xmlStrlen(content);
+    let cur_noenc = typ == XML_TEXT_NODE as c_int && is_noenc_text(cur);
+    let last = (*target).last;
+    let copy = if is_cdata_target(ctxt, target) {
+        // Process "cdata-section-elements".
         if !last.is_null() && (*last).type_ == XML_CDATA_SECTION_NODE as c_int {
-            crate::libxml2::abi::exports_tree::xmlNodeAddContentLen(last, content, len);
-        } else {
-            let cdata = new_cdata_block((*ctxt).output, content, len);
-            if !cdata.is_null() {
-                append_to_result(ctxt, cdata);
-            }
+            xslt_add_text_string(ctxt, last, content, len);
+            return;
         }
+        new_cdata_block((*ctxt).output, content, len)
+    } else if !last.is_null()
+        && (((*last).type_ == XML_TEXT_NODE as c_int
+            && typ == XML_TEXT_NODE as c_int
+            && same_text_name(last, cur))
+            || ((*last).type_ == XML_CDATA_SECTION_NODE as c_int && cur_noenc))
+    {
+        // Both escaped or both non-escaped text nodes, or non-escaped text
+        // after a CDATA section.
+        xslt_add_text_string(ctxt, last, content, len);
+        return;
+    } else {
+        let copy = new_text(content);
+        if !copy.is_null() && cur_noenc {
+            let name = (*copy).name;
+            if !name.is_null() && !is_static_node_name(name) {
+                xmlFreeImpl(name.cast_mut().cast());
+            }
+            (*copy).name = crate::libxml2::abi::data_globals::xmlStringTextNoenc.as_ptr();
+        }
+        copy
+    };
+    if copy.is_null() {
+        crate::libxml2::xslt::errors::xsltTransformError(
+            ctxt,
+            ptr::null_mut(),
+            target,
+            c"xsltCopyText: text copy failed\n".as_ptr(),
+        );
         return;
     }
-    let text = new_text(content);
-    if text.is_null() {
+    (*ctxt).lasttext = (*copy).content;
+    (*ctxt).lasttsize = len;
+    (*ctxt).lasttuse = len;
+    // xsltAddChild: xmlAddChild merges a text node into a last text node of
+    // the same name.
+    if (*copy).type_ == XML_TEXT_NODE as c_int
+        && !last.is_null()
+        && (*last).type_ == XML_TEXT_NODE as c_int
+        && same_text_name(last, copy)
+    {
+        text_concat(last, (*copy).content, len);
+        free_node(copy);
+        (*ctxt).lasttext = ptr::null();
         return;
     }
-    append_to_result(ctxt, text);
+    (*copy).doc = result_doc(target);
+    add_child(target, copy);
 }
 
 /// Append a comment node to the result tree.
@@ -3092,9 +3213,7 @@ pub(crate) unsafe fn process_copy(ctxt: *mut _xsltTransformContext, inst: *mut _
             xmlFreeImpl(use_sets as *mut c_void);
         }
     } else if typ == XML_TEXT_NODE as c_int || typ == XML_CDATA_SECTION_NODE as c_int {
-        if !(*node).content.is_null() {
-            append_text_node(ctxt, (*node).content);
-        }
+        copy_text(ctxt, node);
     } else if typ == XML_COMMENT_NODE as c_int {
         if !(*node).content.is_null() {
             append_comment_node(ctxt, (*node).content);
@@ -3376,18 +3495,49 @@ pub(crate) unsafe fn process_attribute(ctxt: *mut _xsltTransformContext, inst: *
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_text(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    // disable-output-escaping attribute.
-    let doe = get_prop(inst, c"disable-output-escaping".as_ptr() as *const xmlChar);
-    if !doe.is_null() {
-        libc::free(doe as *mut libc::c_void);
-    }
-    // Copy the text children verbatim.
-    let mut child = (*inst).children;
-    while !child.is_null() {
-        if (*child).type_ == XML_TEXT_NODE as c_int && !(*child).content.is_null() {
-            append_text_node(ctxt, (*child).content);
+    // transform.c xsltText (libxslt 1.1.39), for an xsl:text the compile
+    // left in place: each text child is copied unescaped, whatever its
+    // disable-output-escaping, and each CDATA section escaped.
+    let insert = (*ctxt).insert;
+    let mut text = (*inst).children;
+    while !text.is_null() {
+        let typ = (*text).type_;
+        if typ != XML_TEXT_NODE as c_int && typ != XML_CDATA_SECTION_NODE as c_int {
+            crate::libxml2::xslt::errors::xsltTransformError(
+                ctxt,
+                ptr::null_mut(),
+                inst,
+                c"xsl:text content problem\n".as_ptr(),
+            );
+            break;
         }
-        child = (*child).next;
+        let copy = new_text((*text).content);
+        if !copy.is_null() && !insert.is_null() {
+            if typ != XML_CDATA_SECTION_NODE as c_int {
+                let name = (*copy).name;
+                if !name.is_null() && !is_static_node_name(name) {
+                    xmlFreeImpl(name.cast_mut().cast());
+                }
+                (*copy).name = crate::libxml2::abi::data_globals::xmlStringTextNoenc.as_ptr();
+            }
+            // xsltAddChild: xmlAddChild merges with a last text node of the
+            // same name.
+            let last = (*insert).last;
+            if !last.is_null()
+                && (*last).type_ == XML_TEXT_NODE as c_int
+                && same_text_name(last, copy)
+            {
+                text_concat(last, (*copy).content, xmlStrlen((*copy).content));
+                free_node(copy);
+                (*ctxt).lasttext = ptr::null();
+            } else {
+                (*copy).doc = result_doc(insert);
+                add_child(insert, copy);
+            }
+        } else if !copy.is_null() {
+            free_node(copy);
+        }
+        text = (*text).next;
     }
 }
 
@@ -3428,9 +3578,14 @@ pub(crate) unsafe fn eval_template_string(
     }
     (*fake).doc = (*ctxt).output;
     let saved_insert = (*ctxt).insert;
+    // xsltEvalTemplateString keeps the text-merging state of the caller.
+    let (lasttext, lasttsize, lasttuse) = ((*ctxt).lasttext, (*ctxt).lasttsize, (*ctxt).lasttuse);
     (*ctxt).insert = fake;
     execute_content(ctxt, (*inst).children);
     (*ctxt).insert = saved_insert;
+    (*ctxt).lasttext = lasttext;
+    (*ctxt).lasttsize = lasttsize;
+    (*ctxt).lasttuse = lasttuse;
     let ret = node_get_content(fake);
     free_node(fake);
     ret
@@ -4611,6 +4766,8 @@ unsafe fn docbook_vendor(tctxt: *mut _xsltTransformContext) -> &'static str {
 mod availability_tests;
 #[cfg(test)]
 mod cdata_tests;
+#[cfg(test)]
+mod doe_tests;
 
 #[cfg(test)]
 mod extension_tests;

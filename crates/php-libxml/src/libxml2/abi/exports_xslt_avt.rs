@@ -1864,7 +1864,7 @@ unsafe fn node_name_eq(s: *const xmlChar, b: &[u8]) -> bool {
 /// # SAFETY
 ///
 /// - All pointers must be valid or NULL where permitted.
-unsafe fn xslt_add_text_string(
+pub(crate) unsafe fn xslt_add_text_string(
     ctxt: *mut _xsltTransformContext,
     target: *mut _xmlNode,
     string: *const xmlChar,
