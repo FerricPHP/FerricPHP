@@ -1,5 +1,11 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/openssl/xp_ssl.c. Similarity metric to original: 8%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Wez Furlong <wez@thebrainroom.com>
+//            Daniel Lowrey <rdlowrey@php.net>
+//            Chris Wright <daverandom@php.net>
+//            Jakub Zelenka <bukka@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The `ssl` context options as `php_openssl_create_server_ctx` and
 //! friends read them, for a context on rustls (libssl's `SSL_CTX` is built
 //! in [`libssl`]), the peer verification policy and peer certificate
@@ -640,7 +646,7 @@ fn rtls_local_cert(vm: &mut Vm, opts: &SslOpts) -> VmResult<Result<Option<LocalC
     // SSL_CTX_use_certificate_chain_file: the leaf, then its chain, each
     // judged by the context's security level.
     let level = security_level(vm, opts)?;
-    let chain = php_openssl::ffi::use_certificate_chain_file(resolved.as_bytes(), |der, leaf| {
+    let chain = names::use_certificate_chain_file(resolved.as_bytes(), |der, leaf| {
         if leaf {
             names::use_certificate(der, level)
         } else {

@@ -1,6 +1,7 @@
 // Derived from OpenSSL 3.0.13 ssl/ssl_cert.c, ssl/statem/statem_lib.c,
 // ssl/statem/statem_clnt.c and ssl/t1_lib.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
+//   Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
 //! The rustls client's checks of the server: `ssl_verify_cert_chain`

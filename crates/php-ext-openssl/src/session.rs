@@ -1,5 +1,14 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/openssl/openssl.c. Similarity metric to original: 0%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Stig Venaas <venaas@php.net>
+//            Wez Furlong <wez@thebrainroom.com>
+//            Sascha Kettler <kettler@gmx.net>
+//            Pierre-Alain Joye <pierre@php.net>
+//            Marc Delling <delling@silpion.de> (PKCS12 functions)
+//            Jakub Zelenka <bukka@php.net>
+//            Eliot Lear <lear@ofcourseimright.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The `Openssl` namespace classes of php-src master: `OpensslException`,
 //! `Psk` (a validated pre-shared key value object) and `Session` (an
 //! exported/imported TLS session, `SSL_SESSION`).

@@ -1,5 +1,11 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/openssl/xp_ssl.c. Similarity metric to original: 9%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Wez Furlong <wez@thebrainroom.com>
+//            Daniel Lowrey <rdlowrey@php.net>
+//            Chris Wright <daverandom@php.net>
+//            Jakub Zelenka <bukka@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The `ssl://` / `tls://` / `tlsv1.x://` socket transports and the
 //! crypto hooks behind `stream_socket_enable_crypto()`,
 //! `stream_socket_get_crypto_status()` and `stream_get_meta_data()["crypto"]`

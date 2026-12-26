@@ -1,5 +1,20 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/openssl/xp_ssl.c. Similarity metric to original: 7%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Wez Furlong <wez@thebrainroom.com>
+//            Daniel Lowrey <rdlowrey@php.net>
+//            Chris Wright <daverandom@php.net>
+//            Jakub Zelenka <bukka@php.net>
+// Derived in part from OpenSSL 3.0.13 ssl/ssl_rsa.c and ssl/ssl_cert.c: the
+// reading of a certificate chain and a private key file
+// (`use_certificate_chain_file`, `SSL_CTX_use_PrivateKey_file`,
+// `ssl_set_pkey`), the security level's judgement of certificates and DH
+// parameters (`ssl_security_cert`, `ssl_security_default_callback`,
+// `ssl_get_security_level_bits`) and the certificate slots
+// (`ssl_cert_lookup_by_pkey`).
+//   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
+//   Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved
+// Rust port and the rest: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 //! Helpers of the `ssl://` / `tls://` stream transport (`xp_ssl.c`) that
 //! its callers share: PHP's wildcard name match, its check of a peer's
 //! names, and how `php_openssl_load_stream_cafile` cuts a cafile read
@@ -232,6 +247,59 @@ pub fn cert_security(der: &[u8], is_leaf: bool, level: i64) -> Result<(), u32> {
         return Err(reason::CA_MD_TOO_WEAK);
     }
     Ok(())
+}
+
+/// `use_certificate_chain_file` of libssl (`ssl/ssl_rsa.c`), which
+/// `SSL_CTX_use_certificate_chain_file(ctx, path)` runs, with the checks
+/// of `SSL_CTX_use_certificate` and `SSL_CTX_add0_chain_cert` left to
+/// `judge(der, is_leaf)`, whose refusal is raised in `ERR_LIB_SSL`:
+/// `ERR_clear_error()`, the file through `BIO_read_filename`, the leaf
+/// through `PEM_read_bio_X509_AUX`, then each further certificate through
+/// `PEM_read_bio_X509` until the data ends, whose `no start line` error
+/// is cleared. The chain (DER, the leaf first), or `None` with the
+/// errors on the queue.
+pub fn use_certificate_chain_file(
+    path: &[u8],
+    mut judge: impl FnMut(&[u8], bool) -> Result<(), u32>,
+) -> Option<Vec<Vec<u8>>> {
+    use crate::pk::err;
+    /// `ERR_LIB_SSL`.
+    const LIB_SSL: u32 = 20;
+    // ERR_LIB_PEM, PEM_R_NO_START_LINE.
+    const NO_START_LINE: (u64, u32) = (9, 108);
+    err::clear();
+    let Some(bio) = crate::ffi::Bio::read_filename(path) else {
+        err::raise(LIB_SSL, err::R_SYS_LIB);
+        return None;
+    };
+    let Some(leaf) = crate::ffi::X509Cert::read_pem_aux(&bio) else {
+        err::raise(LIB_SSL, err::R_PEM_LIB);
+        return None;
+    };
+    let der = leaf.to_der()?;
+    if let Err(reason) = judge(&der, true) {
+        err::raise(LIB_SSL, reason);
+        return None;
+    }
+    // "Key/certificate mismatch doesn't imply ret==0".
+    if err::first_since(0).is_some() {
+        return None;
+    }
+    let mut chain = vec![der];
+    while let Some(ca) = crate::ffi::X509Cert::read_pem(&bio) {
+        let der = ca.to_der()?;
+        if let Err(reason) = judge(&der, false) {
+            err::raise(LIB_SSL, reason);
+            return None;
+        }
+        chain.push(der);
+    }
+    let last = err::peek_last();
+    if ((last >> 23) & 0xFF, err::reason_of(last)) != NO_START_LINE {
+        return None;
+    }
+    err::clear();
+    Some(chain)
 }
 
 /// `ssl_cert_lookup_by_pkey`: the certificate slot (`SSL_PKEY_*`) libssl
@@ -522,24 +590,18 @@ mod tests {
         // Earlier errors are cleared first.
         err::raise(6, 108);
         let missing = path("missing.pem");
-        assert_eq!(
-            crate::ffi::use_certificate_chain_file(missing.as_bytes(), ok),
-            None
-        );
+        assert_eq!(use_certificate_chain_file(missing.as_bytes(), ok), None);
         assert_eq!(queue(), [0x8000_0002, 0x1008_0002, 0x0A08_0002]);
 
         let text = path("text.pem");
         std::fs::write(&text, b"<?php echo 1;\n").expect("write");
-        assert_eq!(
-            crate::ffi::use_certificate_chain_file(text.as_bytes(), ok),
-            None
-        );
+        assert_eq!(use_certificate_chain_file(text.as_bytes(), ok), None);
         assert_eq!(queue(), [0x0480_006C, 0x0A08_0009]);
 
         let chain = path("chain.pem");
         std::fs::write(&chain, [pem(&leaf), pem(&ca)].concat()).expect("write");
         let mut seen = Vec::new();
-        let got = crate::ffi::use_certificate_chain_file(chain.as_bytes(), |der, is_leaf| {
+        let got = use_certificate_chain_file(chain.as_bytes(), |der, is_leaf| {
             seen.push((der.to_vec(), is_leaf));
             Ok(())
         });
@@ -548,7 +610,7 @@ mod tests {
         assert_eq!(queue(), []);
 
         // A refusal is raised in ERR_LIB_SSL, and stops the reading.
-        let got = crate::ffi::use_certificate_chain_file(chain.as_bytes(), |_, is_leaf| {
+        let got = use_certificate_chain_file(chain.as_bytes(), |_, is_leaf| {
             if is_leaf {
                 Ok(())
             } else {

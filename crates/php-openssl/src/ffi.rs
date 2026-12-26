@@ -2684,59 +2684,6 @@ impl NameRef<'_> {
     }
 }
 
-/// `use_certificate_chain_file` of libssl (`ssl/ssl_rsa.c`), which
-/// `SSL_CTX_use_certificate_chain_file(ctx, path)` runs, with the checks
-/// of `SSL_CTX_use_certificate` and `SSL_CTX_add0_chain_cert` left to
-/// `judge(der, is_leaf)`, whose refusal is raised in `ERR_LIB_SSL`:
-/// `ERR_clear_error()`, the file through `BIO_read_filename`, the leaf
-/// through `PEM_read_bio_X509_AUX`, then each further certificate through
-/// `PEM_read_bio_X509` until the data ends, whose `no start line` error
-/// is cleared. The chain (DER, the leaf first), or `None` with the
-/// errors on the queue.
-pub fn use_certificate_chain_file(
-    path: &[u8],
-    mut judge: impl FnMut(&[u8], bool) -> Result<(), u32>,
-) -> Option<Vec<Vec<u8>>> {
-    use crate::pk::err;
-    /// `ERR_LIB_SSL`.
-    const LIB_SSL: u32 = 20;
-    // ERR_LIB_PEM, PEM_R_NO_START_LINE.
-    const NO_START_LINE: (u64, u32) = (9, 108);
-    err::clear();
-    let Some(bio) = Bio::read_filename(path) else {
-        err::raise(LIB_SSL, err::R_SYS_LIB);
-        return None;
-    };
-    let Some(leaf) = X509Cert::read_pem_aux(&bio) else {
-        err::raise(LIB_SSL, err::R_PEM_LIB);
-        return None;
-    };
-    let der = leaf.to_der()?;
-    if let Err(reason) = judge(&der, true) {
-        err::raise(LIB_SSL, reason);
-        return None;
-    }
-    // "Key/certificate mismatch doesn't imply ret==0".
-    if err::first_since(0).is_some() {
-        return None;
-    }
-    let mut chain = vec![der];
-    while let Some(ca) = X509Cert::read_pem(&bio) {
-        let der = ca.to_der()?;
-        if let Err(reason) = judge(&der, false) {
-            err::raise(LIB_SSL, reason);
-            return None;
-        }
-        chain.push(der);
-    }
-    let last = err::peek_last();
-    if ((last >> 23) & 0xFF, err::reason_of(last)) != NO_START_LINE {
-        return None;
-    }
-    err::clear();
-    Some(chain)
-}
-
 /// What a `dh_param` file gave, read as `php_openssl_set_server_dh_param`
 /// reads it; libcrypto's errors are on the queue when it gave nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
