@@ -337,18 +337,27 @@ fn no_address_space_growth() {
     for _ in 0..1000 {
         round();
     }
-    let before = vm_size_kb();
-    for _ in 0..20_000 {
-        round();
-    }
-    // Fresh threads each get (and on exit free) their own JIT stack.
-    for _ in 0..200 {
+    let in_a_thread = || {
         let (re, s) = (re.clone(), s.clone());
         std::thread::spawn(move || {
             let _ = match_one(&re, &MatchConfig::default(), &s, true, 0, 0);
         })
         .join()
         .unwrap();
+    };
+    // The first thread that allocates while no malloc arena is free makes
+    // glibc reserve one (64 MiB), which the threads after it take over,
+    // and its stack stays in glibc's cache. Whether one is free depends on
+    // the test threads that ran before this one (there is none to spare
+    // under RUST_TEST_THREADS=1), so that thread runs before the count.
+    in_a_thread();
+    let before = vm_size_kb();
+    for _ in 0..20_000 {
+        round();
+    }
+    // Fresh threads each get (and on exit free) their own JIT stack.
+    for _ in 0..200 {
+        in_a_thread();
     }
     let after = vm_size_kb();
     // A per-match or per-thread JIT stack leak would add many megabytes;
