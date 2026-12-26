@@ -909,7 +909,7 @@ impl XmlTokenizer {
     /// using the same line-break semantics as `InputBuffer::advance_past_char`
     /// (`\r\n` = one break, `\r` = one break, `\n` = one break). The column
     /// counts characters (upstream `input->col` semantics).
-    fn line_col_at(&self, byte_pos: usize) -> (c_int, c_int) {
+    pub(crate) fn line_col_at(&self, byte_pos: usize) -> (c_int, c_int) {
         let input = self.input.current_ref();
         let consumed = input.consumed();
         let end = byte_pos.min(consumed.len());

@@ -3816,6 +3816,30 @@ unsafe extern "C" fn default_external_entity_loader(
 /// a failed load (XML_FROM_IO, XML_IO_LOAD_ERROR) through the parser's
 /// channel, at warning level ("I/O warning : <message>"), or at error level
 /// when the context validates.
+/// The file, line and column __xmlRaiseError takes from a parser context.
+///
+/// # Safety
+///
+/// `ctxt` is NULL or a live parser context whose input stack is valid.
+unsafe fn input_position(ctxt: *mut _xmlParserCtxt) -> (*const c_char, c_int, c_int) {
+    if ctxt.is_null() {
+        return (ptr::null(), 0, 0);
+    }
+    // SAFETY: the caller guarantees a live context and input stack.
+    unsafe {
+        let c = &*ctxt;
+        let mut input = c.input;
+        if !input.is_null() && (*input).filename.is_null() && c.inputNr > 1 && !c.inputTab.is_null()
+        {
+            input = *c.inputTab.add((c.inputNr - 2) as usize);
+        }
+        if input.is_null() {
+            return (ptr::null(), 0, 0);
+        }
+        ((*input).filename, (*input).line, (*input).col)
+    }
+}
+
 pub(crate) unsafe fn emit_io_warning(ctxt: *mut _xmlParserCtxt, message: String) {
     const XML_IO_LOAD_ERROR: c_int = 1549;
     let msg_c = std::ffi::CString::new(message).unwrap_or_default();
@@ -3829,15 +3853,19 @@ pub(crate) unsafe fn emit_io_warning(ctxt: *mut _xmlParserCtxt, message: String)
     } else {
         unsafe { crate::libxml2::xml::errors::parser_delivery(ctxt) }
     };
+    // UPSTREAM-PARITY (error.c __xmlRaiseError, 2.9.14): the error takes the
+    // file, line and column of the parser's input, or of the one below an
+    // unnamed entity input.
+    let (file, line, col) = unsafe { input_position(ctxt) };
     unsafe {
         crate::libxml2::xml::errors::raise_error_streamed(
             ctxt as *mut c_void,
             crate::libxml2::abi::types::XML_FROM_IO,
             XML_IO_LOAD_ERROR,
             level,
-            ptr::null(),
-            0,
-            0,
+            file,
+            line,
+            col,
             ptr::null(),
             ptr::null(),
             ptr::null(),

@@ -683,16 +683,17 @@ fn test_pi_vs_xml_decl_routing_error_codes() {
 #[test]
 fn test_undeclared_entity_nonfatal_with_extsubset_or_perefs() {
     unsafe {
-        // External subset declared (SYSTEM), not loaded: warning level, parse
-        // succeeds and keeps the rest of the content (oracle: wellFormed=1,
-        // errNo stays 0, doc=yes).
+        // External subset declared (SYSTEM), not loaded: an error (libxml2
+        // 2.9.14 xmlErrMsgStr, XML_WAR_UNDECLARED_ENTITY), the parse succeeds
+        // and keeps the rest of the content (php8.5: wellFormed=1, errNo 27,
+        // doc=yes).
         let (doc, wf, err) = read_memory_ctx(
             b"<!DOCTYPE root SYSTEM \"nope.dtd\"><root>a&nope;b</root>",
             0,
         );
         assert!(!doc.is_null(), "ext-subset doc must parse");
         assert_eq!(wf, 1);
-        assert_eq!(err, 0);
+        assert_eq!(err, 27);
         tree::free_doc(doc);
 
         // Internal subset containing a parameter-entity reference: same.
@@ -702,7 +703,7 @@ fn test_undeclared_entity_nonfatal_with_extsubset_or_perefs() {
         );
         assert!(!doc2.is_null(), "PE-ref doc must parse");
         assert_eq!(wf2, 1);
-        assert_eq!(err2, 0);
+        assert_eq!(err2, 27);
         tree::free_doc(doc2);
 
         // A reference to an EXTERNAL parameter entity that the parse does not
@@ -741,13 +742,24 @@ fn test_undeclared_entity_noent_nonfatal_error_27() {
         tree::free_doc(doc);
 
         let (doc2, wf2, err2) = read_memory_ctx(
-            b"<!DOCTYPE root [ <!ENTITY % p SYSTEM \"x\"> %p; ]><root>a&nope;b</root>",
+            b"<!DOCTYPE root [ <!ENTITY % p \"<!ENTITY q 'x'>\"> %p; ]><root>a&nope;b</root>",
             crate::libxml2::abi::types::XML_PARSE_NOENT,
         );
         assert!(!doc2.is_null(), "NOENT PE-ref doc must parse");
         assert_eq!(wf2, 1);
         assert_eq!(err2, 27);
         tree::free_doc(doc2);
+
+        // An external parameter entity that fails to load is no reference
+        // (2.9.14 xmlParsePEReference returns when xmlPushInput gets no
+        // input, before it sets hasPErefs): the undeclared entity is fatal.
+        let (doc3, wf3, err3) = read_memory_ctx(
+            b"<!DOCTYPE root [ <!ENTITY % p SYSTEM \"x-not-there\"> %p; ]><root>a&nope;b</root>",
+            crate::libxml2::abi::types::XML_PARSE_NOENT,
+        );
+        assert!(doc3.is_null(), "failed PE load: doc must not parse");
+        assert_eq!(wf3, 0);
+        assert_eq!(err3, 26);
     }
 }
 

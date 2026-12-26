@@ -317,3 +317,172 @@ bool(true)
 "##
     );
 }
+
+/// An undeclared general entity in a document with a DTD is an error
+/// (code 27), keeps an entity-reference node in content (substituting or
+/// not) and adds nothing to an attribute value; without a DTD it is fatal
+/// and, when recovering, leaves no reference behind. An external parameter
+/// entity that fails to load is no PE reference. A failed external subset or
+/// PE load reports the parser's position, and a validating parse whose
+/// subset did not load finds "no DTD". As libxml2 2.9.14's
+/// xmlParseEntityRef, xmlParsePEReference and xmlSAX2ExternalSubset.
+#[test]
+fn undeclared_entities_and_failed_dtd_loads_are_reported_as_c_does() {
+    let dir = std::env::temp_dir().join(format!("php-ext-dom-undecl-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = php(
+        r##"chdir(getenv('XXE_DIR'));
+$errors = function () {
+    foreach (libxml_get_errors() as $e) echo $e->level, ' ', $e->code, ' ', $e->line, ' ', $e->column, ' [', $e->file, '] ', $e->message;
+    libxml_clear_errors();
+};
+libxml_use_internal_errors(true);
+$docs = [
+    '<!DOCTYPE root SYSTEM "nope.dtd"><root a="x&nope;y">a&nope;b</root>',
+    '<!DOCTYPE root [<!ENTITY % p "<!ENTITY q \'1\'>"> %p;]><root a="x&nope;y">a&nope;b</root>',
+    '<root a="x&nope;y">a&nope;b</root>',
+    '<!DOCTYPE root [<!ENTITY % p SYSTEM "x-not-there"> %p;]><root>a&nope;b</root>',
+];
+foreach ($docs as $x) {
+    foreach ([0, LIBXML_NOENT, LIBXML_DTDLOAD] as $o) {
+        foreach ([false, true] as $recover) {
+            $d = new DOMDocument; $d->recover = $recover;
+            echo var_export($d->loadXML($x, $o), true), ' ', $d->documentElement ? $d->saveXML($d->documentElement) : '', "\n";
+            $errors();
+        }
+    }
+}
+$d = new DOMDocument; $d->loadXML($docs[0], LIBXML_DTDVALID); $errors();
+libxml_use_internal_errors(false);
+$x = "<?xml version='1.0'?>\n<!DOCTYPE root SYSTEM \"nope.dtd\">\n<root>a</root>";
+$y = "<?xml version='1.0'?>\n<!DOCTYPE root [<!ENTITY % p SYSTEM \"nope.ent\"> %p;]>\n<root>a</root>";
+foreach ([$x, $y] as $xml) {
+    $d = new DOMDocument; $d->loadXML($xml, LIBXML_DTDLOAD);
+    $d = new DOMDocument; $d->loadXML($xml, LIBXML_DTDVALID);
+    simplexml_load_string($xml, null, LIBXML_DTDLOAD);
+    $r = XMLReader::XML($xml, null, LIBXML_DTDLOAD); while ($r->read());
+    libxml_use_internal_errors(true);
+    $d = new DOMDocument; $d->loadXML($xml, LIBXML_DTDLOAD);
+    $r = XMLReader::XML($xml, null, LIBXML_DTDLOAD); while ($r->read());
+    $errors();
+    libxml_use_internal_errors(false);
+}"##,
+        &dir,
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        out,
+        r##"true <root a="xy">a&nope;b</root>
+2 27 1 50 [] Entity 'nope' not defined
+2 27 1 60 [] Entity 'nope' not defined
+true <root a="xy">a&nope;b</root>
+2 27 1 50 [] Entity 'nope' not defined
+2 27 1 60 [] Entity 'nope' not defined
+true <root a="xy">a&nope;b</root>
+2 27 1 50 [] Entity 'nope' not defined
+2 27 1 60 [] Entity 'nope' not defined
+true <root a="xy">a&nope;b</root>
+2 27 1 50 [] Entity 'nope' not defined
+2 27 1 60 [] Entity 'nope' not defined
+true <root a="xy">a&nope;b</root>
+1 1549 1 34 [] failed to load external entity "DIR/nope.dtd"
+2 27 1 50 [] Entity 'nope' not defined
+2 27 1 60 [] Entity 'nope' not defined
+true <root a="xy">a&nope;b</root>
+1 1549 1 34 [] failed to load external entity "DIR/nope.dtd"
+2 27 1 50 [] Entity 'nope' not defined
+2 27 1 60 [] Entity 'nope' not defined
+true <root a="xy">a&nope;b</root>
+2 27 1 70 [] Entity 'nope' not defined
+2 27 1 80 [] Entity 'nope' not defined
+true <root a="xy">a&nope;b</root>
+2 27 1 70 [] Entity 'nope' not defined
+2 27 1 80 [] Entity 'nope' not defined
+true <root a="xy">a&nope;b</root>
+2 27 1 70 [] Entity 'nope' not defined
+2 27 1 80 [] Entity 'nope' not defined
+true <root a="xy">a&nope;b</root>
+2 27 1 70 [] Entity 'nope' not defined
+2 27 1 80 [] Entity 'nope' not defined
+true <root a="xy">a&nope;b</root>
+2 27 1 70 [] Entity 'nope' not defined
+2 27 1 80 [] Entity 'nope' not defined
+true <root a="xy">a&nope;b</root>
+2 27 1 70 [] Entity 'nope' not defined
+2 27 1 80 [] Entity 'nope' not defined
+false 
+3 26 1 17 [] Entity 'nope' not defined
+3 26 1 27 [] Entity 'nope' not defined
+true <root a="xy">ab</root>
+3 26 1 17 [] Entity 'nope' not defined
+3 26 1 27 [] Entity 'nope' not defined
+false 
+3 26 1 17 [] Entity 'nope' not defined
+3 26 1 27 [] Entity 'nope' not defined
+true <root a="xy">ab</root>
+3 26 1 17 [] Entity 'nope' not defined
+3 26 1 27 [] Entity 'nope' not defined
+false 
+3 26 1 17 [] Entity 'nope' not defined
+3 26 1 27 [] Entity 'nope' not defined
+true <root a="xy">ab</root>
+3 26 1 17 [] Entity 'nope' not defined
+3 26 1 27 [] Entity 'nope' not defined
+false 
+3 26 1 70 [] Entity 'nope' not defined
+true <root>ab</root>
+3 26 1 70 [] Entity 'nope' not defined
+false 
+1 1549 1 55 [] failed to load external entity "DIR/x-not-there"
+3 26 1 70 [] Entity 'nope' not defined
+true <root>ab</root>
+1 1549 1 55 [] failed to load external entity "DIR/x-not-there"
+3 26 1 70 [] Entity 'nope' not defined
+false 
+1 1549 1 55 [] failed to load external entity "DIR/x-not-there"
+3 26 1 70 [] Entity 'nope' not defined
+true <root>ab</root>
+1 1549 1 55 [] failed to load external entity "DIR/x-not-there"
+3 26 1 70 [] Entity 'nope' not defined
+2 1549 1 34 [] failed to load external entity "DIR/nope.dtd"
+2 27 1 50 [] Entity 'nope' not defined
+2 522 1 52 [] Validation failed: no DTD found !2 27 1 60 [] Entity 'nope' not defined
+
+Notice: DOMDocument::loadXML(): failed to load external entity "DIR/nope.dtd" in Entity, line: 2 in Command line code on line 27
+
+Warning: DOMDocument::loadXML(): failed to load external entity "DIR/nope.dtd" in Entity, line: 2 in Command line code on line 28
+
+Warning: simplexml_load_string(): Validation failed: no DTD found !I/O warning : failed to load external entity "nope.dtd" in Command line code on line 29
+
+Warning: simplexml_load_string(): <!DOCTYPE root SYSTEM "nope.dtd"> in Command line code on line 29
+
+Warning: simplexml_load_string():                                  ^ in Command line code on line 29
+
+Warning: XMLReader::read(): DIR/:2: I/O warning : failed to load external entity "DIR/nope.dtd" in Command line code on line 30
+
+Warning: XMLReader::read(): <!DOCTYPE root SYSTEM "nope.dtd"> in Command line code on line 30
+
+Warning: XMLReader::read():                                  ^ in Command line code on line 30
+1 1549 2 34 [] failed to load external entity "DIR/nope.dtd"
+1 1549 2 34 [DIR/] failed to load external entity "DIR/nope.dtd"
+
+Notice: DOMDocument::loadXML(): failed to load external entity "DIR/nope.ent" in Entity, line: 2 in Command line code on line 27
+
+Warning: DOMDocument::loadXML(): failed to load external entity "DIR/nope.ent" in Entity, line: 2 in Command line code on line 28
+
+Warning: simplexml_load_string(): Validation failed: no DTD found !I/O warning : failed to load external entity "nope.ent" in Command line code on line 29
+
+Warning: simplexml_load_string(): <!DOCTYPE root [<!ENTITY % p SYSTEM "nope.ent"> %p;]> in Command line code on line 29
+
+Warning: simplexml_load_string():                                                    ^ in Command line code on line 29
+
+Warning: XMLReader::read(): DIR/:2: I/O warning : failed to load external entity "DIR/nope.ent" in Command line code on line 30
+
+Warning: XMLReader::read(): <!DOCTYPE root [<!ENTITY % p SYSTEM "nope.ent"> %p;]> in Command line code on line 30
+
+Warning: XMLReader::read():                                                    ^ in Command line code on line 30
+1 1549 2 52 [] failed to load external entity "DIR/nope.ent"
+1 1549 2 52 [DIR/] failed to load external entity "DIR/nope.ent"
+"##
+    );
+}
