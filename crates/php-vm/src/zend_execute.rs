@@ -36269,6 +36269,8 @@ unsafe fn zend_handle_undef_args_internal(vm: &mut Vm, call: *mut ExecuteData) -
             }
         };
         let params = &b.signature().params;
+        // Whether an argument stays undefined.
+        let mut gaps = false;
         for i in 0..(*call).num_args() as usize {
             let arg = ExecuteData::var_num(call, i);
             if !(*arg).is_undef() {
@@ -36293,6 +36295,8 @@ unsafe fn zend_handle_undef_args_internal(vm: &mut Vm, call: *mut ExecuteData) -
                             d
                         },
                     );
+                } else {
+                    gaps = true;
                 }
                 None
             };
@@ -36310,6 +36314,11 @@ unsafe fn zend_handle_undef_args_internal(vm: &mut Vm, call: *mut ExecuteData) -
                 (*call).prev_execute_data = old_prev;
                 return Err(t);
             }
+        }
+        // Every skipped parameter has its default, as if it had been
+        // passed: a call like any other from here on.
+        if !gaps && *(*call).func == ZEND_INTERNAL_FUNCTION {
+            (*call).del_call_flag(crate::vm_stack::call_info::MAY_HAVE_UNDEF);
         }
         Ok(())
     }
