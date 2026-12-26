@@ -535,6 +535,11 @@ impl PdoHost for VmHost<'_> {
         let Kind::Object(o) = obj.kind() else {
             return Ok(());
         };
+        // A `stdClass` row: no scope and no name to look up.
+        let value = match php_vm::Vm::write_undeclared_property(o, name, value) {
+            Ok(()) => return Ok(()),
+            Err(value) => value,
+        };
         let scope = scope.and_then(|s| self.vm.find_class(s.as_bytes()));
         let r = write_property_scoped(self.vm, o, scope.as_ref(), name, value);
         self.rt(r)
