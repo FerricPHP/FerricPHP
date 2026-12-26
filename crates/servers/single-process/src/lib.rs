@@ -26,7 +26,7 @@
 //! and TLS with rustls behind the `tls` feature ([`tls`]).
 //!
 //! What this first cut has and has not, against the plan's steps:
-//! - Step 2 (skeleton): listeners, routing with a front controller,
+//! - Step 2 (skeleton): listeners, routing with an index page,
 //!   `PATH_INFO`, request bodies, streamed responses, keep-alive (hyper),
 //!   503 with `Retry-After`, a request-body idle timeout (`--body-timeout`,
 //!   408), hop-by-hop headers dropped from responses. Not yet: unix

@@ -396,7 +396,7 @@ mod tests {
             target("/blog/assets/app.css"),
             Target::Static(root.join("blog/assets/app.css"))
         );
-        // No front controller: the walk ends at the root's index.php with
+        // No index page: the walk ends at the root's index.php with
         // the missing path as PATH_INFO.
         assert_eq!(
             target("/2024/hello-world"),

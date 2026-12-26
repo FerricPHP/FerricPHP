@@ -77,7 +77,7 @@ Today the VM is single-threaded per process. mod_php under a threaded MPM alread
 ### 2. The server skeleton: per-request PHP behind hyper
 
 - Listeners: TCP or a unix socket; TLS through rustls with ALPN (h2 and http/1.1); h2c (plain HTTP/2).
-- Routing: a docroot; a static file if one exists; otherwise a front controller (`index.php`) or the requested `.php` file; `PATH_INFO` split as nginx's `fastcgi_split_path_info` does.
+- Routing: a docroot; a static file if one exists; otherwise the index page (`index.php`) or the requested `.php` file; `PATH_INFO` split as nginx's `fastcgi_split_path_info` does.
 - `$_SERVER` and the other request globals: the same set and values that our php-fpm gets behind nginx with the stock `fastcgi_params`.
 - Body limits (`post_max_size`), uploads, streamed responses, keep-alive, graceful shutdown, and config reload on SIGHUP.
 

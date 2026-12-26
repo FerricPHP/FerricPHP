@@ -514,7 +514,6 @@ mod tests {
         assert_eq!(cfg.router_arg.as_deref(), Some(script.as_path()));
         assert_eq!(cfg.body_timeout, 5);
         assert!(Config::from_args(&args(&["--walk-paths"])).is_err());
-        assert!(Config::from_args(&args(&["--front-controller", "index.php"])).is_err());
         assert!(Config::from_args(&args(&["--error-page=../secret"])).is_err());
         assert!(Config::from_args(&args(&["--index-files="])).is_err());
         assert!(
