@@ -90,8 +90,8 @@ pub(crate) fn startup(cfg: &Config) -> Result<(), i32> {
     startup_config
         .entries
         .push(("open_basedir".to_string(), String::new()));
-    // The declarations, and whether they were stored in the shared segment.
-    let preload = || -> Result<(PersistentDeclarations, bool), i32> {
+    // The declarations, and what tells whether they fit a VM.
+    let preload = || -> Result<(PersistentDeclarations, Option<u64>), i32> {
         let source = read_source(path, cfg, &reporter)?;
         let mut vm = crate::new_vm(&startup_config);
         // Taken in the state a VM of this process starts in, which is also
@@ -104,8 +104,7 @@ pub(crate) fn startup(cfg: &Config) -> Result<(), i32> {
         // A preload script that fails, or exits, fails the module startup,
         // whatever its own status (`exit_status = 1`, sapi/cli/php_cli.c).
         let persistent = vm.finish_preload(result).map_err(|_| 1)?;
-        let stored = php_vm::publish_shared_preload(fingerprint, &persistent);
-        Ok((persistent, stored))
+        Ok((persistent, fingerprint))
     };
     let persistent = if let Some(user) = run_as {
         // `accel_finish_startup_preload_subprocess()`: the preload runs in a
@@ -115,6 +114,9 @@ pub(crate) fn startup(cfg: &Config) -> Result<(), i32> {
         // it a second time.
         let _ = std::io::Write::flush(&mut std::io::stdout());
         let _ = std::io::Write::flush(&mut std::io::stderr());
+        // Maps the shared segment (`accel_post_startup()`), which the child
+        // then has in common with this process.
+        let mut vm = crate::new_vm(&startup_config);
         // SAFETY: the CLI is single-threaded at module startup, so the child
         // may keep running Rust code after the fork.
         let pid = unsafe { libc::fork() };
@@ -122,6 +124,7 @@ pub(crate) fn startup(cfg: &Config) -> Result<(), i32> {
             return accel_fatal("Preloading failed to fork()");
         }
         if pid == 0 {
+            drop(vm);
             let status = preload_in_child(&user, &accel_log, &preload);
             // `exit(ret == SUCCESS ? 0 : 1)` of the child's copy of the process.
             std::process::exit(status);
@@ -134,14 +137,11 @@ pub(crate) fn startup(cfg: &Config) -> Result<(), i32> {
         if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
             return Err(1);
         }
-        let mut vm = crate::new_vm(&startup_config);
         let Some(loaded) = vm.load_shared_preload() else {
             return accel_fatal("Preloading failed to load the preloaded code from shared memory");
         };
         loaded
     } else {
-        // Also stored for the processes forked later that look in the
-        // segment (best effort: this process has the declarations either way).
         preload()?.0
     };
     DECLARATIONS.with(|d| *d.borrow_mut() = Some(Rc::new(persistent)));
@@ -160,7 +160,7 @@ struct User {
 fn preload_in_child(
     user: &User,
     accel_log: &dyn Fn(AccelLog, &str),
-    preload: &dyn Fn() -> Result<(PersistentDeclarations, bool), i32>,
+    preload: &dyn Fn() -> Result<(PersistentDeclarations, Option<u64>), i32>,
 ) -> i32 {
     // SAFETY: plain libc credential calls; the name is NUL-terminated.
     unsafe {
@@ -191,7 +191,7 @@ fn preload_in_child(
         }
     }
     let stored = match preload() {
-        Ok((_, stored)) => stored,
+        Ok((persistent, fingerprint)) => php_vm::publish_shared_preload(fingerprint, &persistent),
         Err(status) => return status,
     };
     if !stored {
