@@ -979,7 +979,7 @@ pub(crate) fn register(vm: &mut Vm) {
     ClassBuilder::new("ReflectionProperty")
         .implements(vm, &["Reflector"])
         .hooks(super::constant::hooks())
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .prop("name", RO, Some("string"), None)
         .prop("class", RO, Some("string"), None)
         .constant("IS_STATIC", Value::Int(16))

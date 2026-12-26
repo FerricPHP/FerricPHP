@@ -41,6 +41,11 @@ impl Env {
         Env::new(std::env::vars_os().map(|(k, v)| (k.into_vec(), v.into_vec())))
     }
 
+    /// The variables themselves, in the order the names were first set.
+    pub fn into_vars(self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.vars
+    }
+
     /// Every variable, in the order the names were first set.
     pub fn vars(&self) -> &[(Vec<u8>, Vec<u8>)] {
         &self.vars
@@ -123,8 +128,8 @@ pub struct RealFs;
 
 impl Fs for RealFs {
     fn exists(&self, path: &[u8]) -> bool {
-        use std::os::unix::ffi::OsStrExt;
-        std::fs::canonicalize(std::ffi::OsStr::from_bytes(path)).is_ok()
+        // Through the realpath cache, as in php-src.
+        php_streams::vcwd::tsrm_realpath(path).is_some()
     }
 
     fn is_regular_file(&self, path: &[u8]) -> bool {
@@ -442,36 +447,7 @@ pub fn skip_getopt(query_string: Option<&[u8]>) -> bool {
         .is_some_and(|&c| c == b'-')
 }
 
-/// `apache_request_headers()` of the CGI SAPI: `HTTP_FOO_BAR` becomes
-/// `Foo-Bar`, plus `Content-Type` and `Content-Length`.
-pub fn request_header_name(var: &[u8]) -> Option<Vec<u8>> {
-    if var.len() > 5 && var.starts_with(b"HTTP_") {
-        let p = &var[5..];
-        let mut out = Vec::with_capacity(p.len());
-        out.push(p[0]);
-        let mut i = 1;
-        while i < p.len() {
-            let c = p[i];
-            if c == b'_' {
-                out.push(b'-');
-                i += 1;
-                if let Some(&n) = p.get(i) {
-                    out.push(n);
-                    i += 1;
-                }
-                continue;
-            }
-            out.push(c.to_ascii_lowercase());
-            i += 1;
-        }
-        return Some(out);
-    }
-    match var {
-        b"CONTENT_TYPE" => Some(b"Content-Type".to_vec()),
-        b"CONTENT_LENGTH" => Some(b"Content-Length".to_vec()),
-        _ => None,
-    }
-}
+pub use php_cli_server::request::request_header_name;
 
 #[cfg(test)]
 mod tests {

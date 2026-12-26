@@ -1,0 +1,3 @@
+TypeError: Cannot assign string to property A::$i of type int
+float(7)
+TypeError: Cannot assign int to property C::$s of type string

@@ -246,6 +246,9 @@ fn weak_addr(w: &php_runtime::ObjWeak) -> usize {
 }
 
 impl RootBuffer {
+    /// The shortest index [`RootBuffer::grow_index`] makes.
+    const INDEX_MIN: usize = 1024;
+
     /// An empty buffer that is [`GcState::roots`].
     fn new_current() -> Self {
         let mut b = RootBuffer::default();
@@ -319,13 +322,17 @@ impl RootBuffer {
         }
     }
 
-    /// Makes room in the index for `handle` `h` (outside the counted heap;
-    /// `resize` grows the capacity geometrically).
+    /// Makes room in the index for `handle` `h` (outside the counted heap).
+    /// Its length at least doubles, from 1,024 entries: a request's objects
+    /// get rising handles, and an index that ends at the highest handle
+    /// buffered so far sends every root with a higher one the slow way
+    /// (737 of the 3,638 roots of one Laravel page did).
     #[cold]
     #[inline(never)]
     fn grow_index(&mut self, h: usize) {
         let by_handle = &mut self.by_handle;
-        php_memlimit::persistent(|| by_handle.resize(h + 1, 0));
+        let len = (h + 1).max(by_handle.len() * 2).max(Self::INDEX_MIN);
+        php_memlimit::persistent(|| by_handle.resize(len, 0));
     }
 
     /// Forgets that `handle` is at slot `i` (if that is what is recorded).
@@ -907,7 +914,7 @@ pub(crate) fn return_needs_root(v: &Value) -> bool {
 pub(crate) fn returned_cv_root(v: &Value) {
     match v.kind() {
         Kind::Array(a) if a.gc_root_mark() == 0 => php_runtime::ref_roots::array_released(a),
-        Kind::Object(o) if !is_rooted(o) => root_shared_obj(o),
+        Kind::Object(o) => root_unless_rooted(o),
         _ => {}
     }
 }
@@ -925,9 +932,19 @@ pub(crate) fn possible_root_obj(o: &Obj) {
 #[allow(clippy::inline_always)] // a flag test in a `foreach` step
 pub(crate) fn possible_root_held_obj(o: &Obj) {
     debug_assert!(o.refcount() >= 2);
+    root_unless_rooted(o);
+}
+
+/// Buffers `o`, which stays referenced, unless its mark says that it is in
+/// the buffer already (or it is no object of the VM's: never a root). Its
+/// type is tested once, here.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a type test and a flag test
+fn root_unless_rooted(o: &Obj) {
     if let Some(d) = o.downcast_ref::<ObjectData>() {
-        if d.flags.get() & oflags::GC_ROOTED == 0 {
-            root_shared_obj(o);
+        if php_runtime::hint::unexpected(d.flags.get() & oflags::GC_ROOTED == 0) {
+            // SAFETY: an `ObjectData`, as just found.
+            unsafe { root_shared_obj(o) }
         }
     }
 }
@@ -949,9 +966,7 @@ impl php_runtime::array::ElementRelease for EngineRelease {
 
     #[inline(always)]
     fn release_shared_object(o: &Obj) {
-        if php_runtime::hint::unexpected(!is_rooted(o)) {
-            root_shared_obj(o);
-        }
+        root_unless_rooted(o);
     }
 
     #[inline(always)]
@@ -1014,7 +1029,10 @@ pub(crate) fn possible_root_ref(r: &php_runtime::PhpRef) {
     }
 }
 
-pub(crate) use traverse::{is_traversed, root_frame, root_native_state};
+pub(crate) use traverse::{
+    free_block_state, is_traversed, root_block_state, root_closure_state, root_frame,
+    root_native_state, root_statics,
+};
 
 /// [`possible_root`] of the last handle of a reference: its value.
 #[inline(never)]
@@ -1134,8 +1152,8 @@ fn root_obj(o: &Obj) {
     // of calls returning in a loop, the elements of released arrays)
     // changes nothing: its mark tells, without borrowing the state
     // (php-src's `gc_check_possible_root` tests `GC_INFO` on the object).
-    if o.refcount() >= 2 && !is_rooted(o) {
-        root_shared_obj(o);
+    if o.refcount() >= 2 {
+        root_unless_rooted(o);
     }
 }
 
@@ -1144,9 +1162,7 @@ fn root_obj(o: &Obj) {
 /// around its comparison): the object stays referenced, so it becomes a
 /// possible root unless it is buffered already.
 pub(crate) fn released_held_obj(o: &Obj) {
-    if !is_rooted(o) {
-        root_shared_obj(o);
-    }
+    root_unless_rooted(o);
 }
 
 /// [`root_obj`] for an object that stays referenced and is not in the
@@ -1154,13 +1170,17 @@ pub(crate) fn released_held_obj(o: &Obj) {
 /// the buffering. No call on the common paths, which are split so that
 /// neither saves registers for the other: a freed slot reused here, a new
 /// one taken in [`root_shared_obj_new`].
+///
+/// # Safety
+/// `o` is an object of the VM's ([`crate::object::data_unchecked`]), as
+/// whoever read its mark knows.
 #[inline(never)]
-pub(crate) fn root_shared_obj(o: &Obj) {
-    if let Some(d) = o.downcast_ref::<ObjectData>() {
-        // SAFETY: it only moves counts, slot numbers and marks.
-        if unsafe { with_state_quick(|s| root_reusing(s, o, d)) } != Some(true) {
-            root_shared_obj_new(o, d);
-        }
+pub(crate) unsafe fn root_shared_obj(o: &Obj) {
+    // SAFETY: the caller's.
+    let d = unsafe { crate::object::data_unchecked(o) };
+    // SAFETY: it only moves counts, slot numbers and marks.
+    if unsafe { with_state_quick(|s| root_reusing(s, o, d)) } != Some(true) {
+        root_shared_obj_new(o, d);
     }
 }
 

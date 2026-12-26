@@ -175,6 +175,19 @@ thread_local! {
     /// `variables_order` as the request started with it, for an armed
     /// `$_REQUEST` (`PG(variables_order)`, the fallback of `request_order`).
     static REQUEST_ORDER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What a CGI request's armed `$_SERVER` and `$_ENV` are built from when
+    /// a script names them; `None` when request startup built them.
+    static CGI_LAZY: std::cell::RefCell<Option<CgiLazy>> = const { std::cell::RefCell::new(None) };
+}
+
+/// See [`CGI_LAZY`].
+struct CgiLazy {
+    auth: AuthData,
+    /// `sapi_get_request_time()`.
+    now: f64,
+    /// Whether `variables_order` has them.
+    server: bool,
+    env: bool,
 }
 
 /// Request shutdown: the arrays of JIT auto-globals no script named are
@@ -182,6 +195,111 @@ thread_local! {
 pub(crate) fn drop_armed() {
     ARMED.with(|a| *a.borrow_mut() = [None, None, None]);
     REQUEST_ORDER.with(|o| o.borrow_mut().clear());
+    CGI_LAZY.with(|l| *l.borrow_mut() = None);
+}
+
+/// The armed `$_SERVER` or `$_ENV` (`name`) of a CGI request, built now
+/// (`php_auto_globals_create_server()`, `php_auto_globals_create_env()`);
+/// `None` when request startup built it.
+fn create_lazy(vm: &mut Vm, name: &[u8]) -> Option<ZArray> {
+    let (auth, now, wanted) = CGI_LAZY.with(|l| {
+        let l = l.borrow();
+        let l = l.as_ref()?;
+        Some(if name == b"_SERVER" {
+            (l.auth.clone(), l.now, l.server)
+        } else {
+            (AuthData::default(), l.now, l.env)
+        })
+    })?;
+    if !wanted {
+        return Some(ZArray::new());
+    }
+    let ctx = crate::sapi::current()?;
+    let cgi = ctx.cgi.as_ref()?;
+    let settings = input_settings(vm);
+    Some(if name == b"_SERVER" {
+        let mut server = cgi_server(vm, cgi, &settings);
+        end_of_server(&mut server, &auth, now);
+        check_http_proxy(&mut server);
+        server
+    } else {
+        cgi_env(vm, Some(cgi), &settings)
+    })
+}
+
+/// `sapi_cgi_register_variables()`: the process environment, built once and
+/// shared copy-on-write until it changes, then the `FastCGI` request's,
+/// newest name first (`fcgi_loadenv()`), and `PHP_SELF`.
+fn cgi_server(vm: &mut Vm, cgi: &crate::sapi::CgiInfo, settings: &InputSettings) -> ZArray {
+    let mut server = cached_env(vm, &SERVER_ENV, settings, |vm| {
+        let mut a = ZArray::with_capacity(SERVER_CAPACITY);
+        let mut cacheable = true;
+        for (k, v) in php_stdmisc::system::environment() {
+            cacheable &= !k.contains(&b'[');
+            let v = Value::Str(ZStr::from(v.as_slice()));
+            register_with(vm, settings, &k, v, &mut a, false);
+        }
+        (a, cacheable)
+    });
+    register_fcgi_env(vm, cgi, settings, &mut server);
+    let self_ = Value::Str(ZStr::from(cgi.php_self.as_slice()));
+    register_with(vm, settings, b"PHP_SELF", self_, &mut server, false);
+    server
+}
+
+/// `cgi_php_import_environment_variables()`: the variables of a `FastCGI`
+/// request, newest name first.
+fn register_fcgi_env(
+    vm: &mut Vm,
+    cgi: &crate::sapi::CgiInfo,
+    settings: &InputSettings,
+    into: &mut ZArray,
+) {
+    for (k, v) in cgi.fcgi_env.iter().flat_map(|e| e.iter().rev()) {
+        let v = Value::Str(ZStr::from(v.as_slice()));
+        register_with(vm, settings, k, v, into, false);
+    }
+}
+
+/// `$_ENV`: the process environment. Under `FastCGI` it is built by the same
+/// import as `$_SERVER`: the request's environment follows.
+fn cgi_env(vm: &mut Vm, cgi: Option<&crate::sapi::CgiInfo>, settings: &InputSettings) -> ZArray {
+    let mut env = cached_env(vm, &PLAIN_ENV, settings, |_| {
+        // Sized for the environment, not grown entry by entry.
+        let vars = php_stdmisc::system::environment();
+        let mut a = ZArray::with_capacity(vars.len());
+        let t = a.make_mut();
+        for (k, v) in vars {
+            t.insert(
+                ArrayKey::from_bytes(&k),
+                Value::Str(ZStr::from(v.as_slice())),
+            );
+        }
+        (a, true)
+    });
+    if let Some(cgi) = cgi {
+        register_fcgi_env(vm, cgi, settings, &mut env);
+    }
+    env
+}
+
+/// The end of `php_register_server_variables()`: the client's credentials
+/// and the time of the request.
+fn end_of_server(server: &mut ZArray, auth: &AuthData, now: f64) {
+    let t = server.make_mut();
+    let s = |v: &[u8]| Value::Str(ZStr::from(v));
+    if let Some(u) = &auth.0 {
+        t.insert("PHP_AUTH_USER", s(u));
+    }
+    if let Some(p) = &auth.1 {
+        t.insert("PHP_AUTH_PW", s(p));
+    }
+    if let Some(d) = &auth.2 {
+        t.insert("PHP_AUTH_DIGEST", s(d));
+    }
+    t.insert("REQUEST_TIME_FLOAT", Value::Float(now));
+    #[allow(clippy::cast_possible_truncation)]
+    t.insert("REQUEST_TIME", Value::Int(now as i64));
 }
 
 /// The armed auto-global's creation callback (`php_auto_globals_create_*`):
@@ -198,7 +316,10 @@ fn create_armed(vm: &mut Vm, name: &[u8]) {
     let Some(i) = JIT_NAMES.iter().position(|n| n.as_bytes() == name) else {
         return;
     };
-    let arr = ARMED.with(|a| a.borrow_mut()[i].take()).unwrap_or_default();
+    let arr = match create_lazy(vm, name) {
+        Some(arr) => arr,
+        None => ARMED.with(|a| a.borrow_mut()[i].take()).unwrap_or_default(),
+    };
     set_global_bytes(vm, name, arr);
 }
 
@@ -890,43 +1011,35 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
         }
     };
 
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64();
+    // Under `auto_globals_jit` a CGI request's `$_SERVER` and `$_ENV` are
+    // built when a script names them, as in php-src (`$_SERVER` not with
+    // `register_argc_argv`, see `activate_auto_globals()`).
+    if ctx.cgi.is_some() && vm.ini_bool("auto_globals_jit") && !vm.ini_bool("register_argc_argv") {
+        let lazy = CgiLazy {
+            auth: auth.clone(),
+            now,
+            server: has(b'S'),
+            env: has(b'E'),
+        };
+        CGI_LAZY.with(|l| *l.borrow_mut() = Some(lazy));
+        vm.server_input_filter_keys = None;
+        let unused = [ZArray::new(), ZArray::new()];
+        activate_auto_globals(vm, [get, post, cookie, files], unused, &order);
+        return;
+    }
+    CGI_LAZY.with(|l| *l.borrow_mut() = None);
+
     // $_SERVER, sized for what the server and its request set (some 40
     // entries), so that it is not grown five times on the way.
-    let mut server = if has(b'S') && ctx.cgi.is_some() {
-        // sapi_cgi_register_variables(): the environment, built once and
-        // shared copy-on-write until it changes.
-        cached_env(vm, &SERVER_ENV, &settings, |vm| {
-            let mut a = ZArray::with_capacity(SERVER_CAPACITY);
-            let mut cacheable = true;
-            for (k, v) in php_stdmisc::system::environment() {
-                cacheable &= !k.contains(&b'[');
-                let v = Value::Str(ZStr::from(v.as_slice()));
-                register_with(vm, &settings, &k, v, &mut a, false);
-            }
-            (a, cacheable)
-        })
-    } else if has(b'S') {
-        ZArray::with_capacity(SERVER_CAPACITY)
-    } else {
-        ZArray::new()
+    let mut server = match &ctx.cgi {
+        Some(cgi) if has(b'S') => cgi_server(vm, cgi, &settings),
+        None if has(b'S') => ZArray::with_capacity(SERVER_CAPACITY),
+        _ => ZArray::new(),
     };
-    if let (true, Some(cgi)) = (has(b'S'), &ctx.cgi) {
-        // then the FastCGI request's environment and PHP_SELF.
-        // cgi_php_import_environment_variables(): then a FastCGI
-        // request's environment, newest name first (`fcgi_loadenv()`).
-        for (k, v) in cgi.fcgi_env.iter().flatten().rev() {
-            register_with(
-                vm,
-                &settings,
-                k,
-                Value::Str(ZStr::from(v.as_slice())),
-                &mut server,
-                false,
-            );
-        }
-        let self_ = Value::Str(ZStr::from(cgi.php_self.as_slice()));
-        register_with(vm, &settings, b"PHP_SELF", self_, &mut server, false);
-    }
     // `sapi_cli_server_register_variable()`: the request's variables go
     // through the input filter, the server's known ones do not; php-cgi
     // filters everything it registers.
@@ -949,24 +1062,7 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
                 }
             }
         }
-        let t = server.make_mut();
-        let s = |v: &[u8]| Value::Str(ZStr::from(v));
-        if let Some(u) = &auth.0 {
-            t.insert("PHP_AUTH_USER", s(u));
-        }
-        if let Some(p) = &auth.1 {
-            t.insert("PHP_AUTH_PW", s(p));
-        }
-        if let Some(d) = &auth.2 {
-            t.insert("PHP_AUTH_DIGEST", s(d));
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs_f64();
-        t.insert("REQUEST_TIME_FLOAT", Value::Float(now));
-        #[allow(clippy::cast_possible_truncation)]
-        t.insert("REQUEST_TIME", Value::Int(now as i64));
+        end_of_server(&mut server, auth, now);
         if vm.ini_bool("register_argc_argv") {
             let _ = vm.php_deprecated(
                 "Deriving $_SERVER['argv'] from the query string is deprecated. Configure register_argc_argv=0 to turn this message off",
@@ -988,35 +1084,11 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
     vm.server_input_filter_keys = ctx.cgi.is_none().then_some(filtered_keys);
 
     // $_ENV
-    let mut env = ZArray::new();
-    if has(b'E') {
-        env = cached_env(vm, &PLAIN_ENV, &settings, |_| {
-            // Sized for the environment, not grown entry by entry.
-            let vars = php_stdmisc::system::environment();
-            let mut a = ZArray::with_capacity(vars.len());
-            let t = a.make_mut();
-            for (k, v) in vars {
-                t.insert(
-                    ArrayKey::from_bytes(&k),
-                    Value::Str(ZStr::from(v.as_slice())),
-                );
-            }
-            (a, true)
-        });
-        // Under FastCGI `$_ENV` is built by the same import as
-        // `$_SERVER`: the request's environment follows.
-        let fcgi_env = ctx.cgi.as_ref().and_then(|c| c.fcgi_env.as_ref());
-        for (k, v) in fcgi_env.into_iter().flatten().rev() {
-            register_with(
-                vm,
-                &settings,
-                k,
-                Value::Str(ZStr::from(v.as_slice())),
-                &mut env,
-                false,
-            );
-        }
-    }
+    let env = if has(b'E') {
+        cgi_env(vm, ctx.cgi.as_ref(), &settings)
+    } else {
+        ZArray::new()
+    };
 
     activate_auto_globals(vm, [get, post, cookie, files], [server, env], &order);
 }

@@ -138,6 +138,8 @@ impl std::fmt::Debug for PersistentDeclarations {
 struct ImageBuilder {
     functions: HashMap<usize, Rc<UserFunction>>,
     code: HashMap<usize, Rc<Code>>,
+    /// A function's parameters, which its op array's `arg_info` shares.
+    params: HashMap<usize, Rc<[ParamInfo]>>,
     classes: HashMap<usize, Rc<ClassDecl>>,
     tables: HashMap<usize, Rc<DeclTable>>,
     pending: Vec<(Rc<DeclTable>, Rc<DeclTable>)>,
@@ -191,8 +193,12 @@ impl ImageBuilder {
             .collect()
     }
 
-    fn params(&mut self, params: &[ParamInfo]) -> Vec<ParamInfo> {
-        params
+    fn params(&mut self, original: &Rc<[ParamInfo]>) -> Rc<[ParamInfo]> {
+        let key = Rc::as_ptr(original).cast::<()>() as usize;
+        if let Some(params) = self.params.get(&key) {
+            return params.clone();
+        }
+        let params: Rc<[ParamInfo]> = original
             .iter()
             .map(|p| {
                 let mut p = p.clone();
@@ -200,7 +206,9 @@ impl ImageBuilder {
                 p.attributes = self.attributes(&p.attributes);
                 p
             })
-            .collect()
+            .collect();
+        self.params.insert(key, params.clone());
+        params
     }
 
     fn code(&mut self, original: &Rc<Code>) -> Rc<Code> {
@@ -282,12 +290,17 @@ impl ImageBuilder {
             required_num_args: oa.required_num_args,
             cache: (0..oa.cache.len()).map(|_| Cell::new(0)).collect(),
             cache_epoch: Cell::new(0),
+            kept_from: oa.kept_from,
+            kept_gen: Cell::new(0),
             try_catch: oa.try_catch.clone(),
             live_range: oa.live_range.clone(),
             decls: oa.decls.as_ref().map(|t| self.table(t)),
             scope_lc: oa.scope_lc.clone(),
             arg_info: self.params(&oa.arg_info),
             has_type_hints: oa.has_type_hints,
+            // (The ops are copied with their handlers.)
+            templated: oa.templated.clone(),
+            strikes: Cell::new(0),
             return_type: oa.return_type.clone(),
             scope_ptr: Cell::new(0),
             closure_data: std::ptr::null(),
@@ -299,6 +312,7 @@ impl ImageBuilder {
             fn_flags: oa.fn_flags,
             strict_types: oa.strict_types,
             returns_ref: oa.returns_ref,
+            code_scope: Cell::new(crate::zend_execute::CODE_SCOPE_OPEN),
         })
     }
 
@@ -350,7 +364,7 @@ impl ImageBuilder {
             anon_end: original.anon_end,
             meta: original.meta.clone(),
             in_script_cache: Cell::new(original.in_script_cache.get()),
-            clear_list: std::cell::RefCell::default(),
+            brief: std::cell::OnceCell::new(),
         })
     }
 

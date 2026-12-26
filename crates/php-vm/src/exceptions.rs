@@ -66,6 +66,29 @@ pub(crate) fn chain_previous(exc: &Obj, prev: &Obj) {
 
 fn base_slot(o: &Obj, name: &str) -> Option<usize> {
     let cls = object::class_of(o);
+    // The base class's properties come first, in their declared order
+    // (`zend_ce_exception`'s and `zend_ce_error`'s): the usual answer is
+    // one comparison away, without the search.
+    let at = match name {
+        "message" => 0,
+        "string" => 1,
+        "code" => 2,
+        "file" => 3,
+        "line" => 4,
+        "trace" => 5,
+        "previous" => 6,
+        _ => usize::MAX,
+    };
+    if let Some(p) = cls.props.get(at) {
+        if p.name.as_bytes() == name.as_bytes()
+            && matches!(
+                p.class.as_bytes(),
+                b"Exception" | b"Error" | b"ErrorException"
+            )
+        {
+            return Some(p.slot as usize);
+        }
+    }
     cls.props
         .iter()
         .find(|p| {
@@ -152,7 +175,7 @@ impl Vm {
             return Some(o);
         }
         // The innermost autoload under way began above this many frames.
-        let autoload_at = self.autoload_depths.last().copied();
+        let autoload_at = self.autoloading.last().map(|a| a.depth);
         for (i, f) in self.frames.iter().enumerate().rev() {
             // `zend_lookup_class` clears the override while autoloading:
             // one set before the autoload began is not in effect.
@@ -517,7 +540,7 @@ impl Vm {
                 );
             } else if bridge.is_some() {
                 // Called by an internal function: `[internal function]`.
-            } else if let Some((_, file, line)) = attr_site {
+            } else if let Some((_, file, line, _)) = attr_site {
                 entry.insert(ArrayKey::Str(ZStr::from("file")), Value::Str(file.clone()));
                 entry.insert(
                     ArrayKey::Str(ZStr::from("line")),
@@ -867,15 +890,24 @@ impl Vm {
         let mut s = Vec::with_capacity(160 * (trace.len() + 1));
         let mut num = 0;
         for (k, frame) in trace {
-            let Owned::Array(fr) = frame.deref().into_owned() else {
+            // (No `ZVAL_DEREF`, here or of a frame's elements: a reference
+            // is not an array, nor a string.)
+            let Kind::Array(fr) = frame.kind() else {
+                // `ZEND_HASH_FOREACH_NUM_KEY_VAL`'s `index`, printed
+                // unsigned: of a string key, its hash (`zend_string_hash_val`,
+                // DJB times 33 with the top bit set).
                 let idx = match k.kind() {
-                    KeyRef::Int(i) => i.to_string(),
-                    KeyRef::Str(_) => "0".to_string(),
+                    KeyRef::Int(i) => i.cast_unsigned(),
+                    KeyRef::Str(name) => {
+                        name.as_bytes().iter().fold(5381u64, |h, &c| {
+                            h.wrapping_mul(33).wrapping_add(u64::from(c))
+                        }) | 1 << 63
+                    }
                 };
                 let _ = self.warning(&format!("Expected array for frame {idx}"));
                 continue;
             };
-            self.build_trace_string(&mut s, &fr, num, maxlen);
+            self.build_trace_string(&mut s, fr, num, maxlen);
             num += 1;
         }
         if include_main {
@@ -891,16 +923,32 @@ impl Vm {
         usize::try_from(self.ini.get_long("zend.exception_string_param_max_len")).unwrap_or(15)
     }
 
-    /// `build_trace_string`.
+    /// `build_trace_string`. The frame's elements are picked out in one
+    /// walk over it (php-src finds each by its interned key and known
+    /// hash; a frame has seven at most), and read where they are.
     fn build_trace_string(&mut self, s: &mut Vec<u8>, fr: &ZArray, num: i64, maxlen: usize) {
-        let get = |k: &str| fr.get_str(k).map(Value::deref);
+        let [mut file, mut line, mut class, mut ty, mut function, mut args] = [const { None }; 6];
+        for (k, v) in fr {
+            if let KeyRef::Str(name) = k.kind() {
+                let slot = match name.as_bytes() {
+                    b"file" => &mut file,
+                    b"line" => &mut line,
+                    b"class" => &mut class,
+                    b"type" => &mut ty,
+                    b"function" => &mut function,
+                    b"args" => &mut args,
+                    _ => continue,
+                };
+                *slot = Some(v);
+            }
+        }
         s.push(b'#');
         push_long(s, num);
         s.push(b' ');
-        match get("file").map(Value::into_owned) {
-            Some(Owned::Str(file)) => {
-                let line = match get("line").map(Value::into_owned) {
-                    Some(Owned::Int(l)) => l,
+        match file.map(Value::kind) {
+            Some(Kind::Str(file)) => {
+                let line = match line.map(Value::kind) {
+                    Some(Kind::Int(l)) => *l,
                     Some(_) => {
                         let _ = self.warning("Line is not an int");
                         0
@@ -918,17 +966,17 @@ impl Vm {
             }
             None => s.extend_from_slice(b"[internal function]: "),
         }
-        match get("class").map(Value::into_owned) {
-            Some(Owned::Str(c)) => s.extend_from_slice(object::display_name(&c).as_bytes()),
+        match class.map(Value::kind) {
+            Some(Kind::Str(c)) => s.extend_from_slice(display_bytes(c)),
             Some(_) => {
                 let _ = self.warning("Value for class is not a string");
                 s.extend_from_slice(b"[unknown]");
             }
             None => {}
         }
-        for key in ["type", "function"] {
-            match get(key).map(Value::into_owned) {
-                Some(Owned::Str(t)) => s.extend_from_slice(t.as_bytes()),
+        for (key, v) in [("type", ty), ("function", function)] {
+            match v.map(Value::kind) {
+                Some(Kind::Str(t)) => s.extend_from_slice(t.as_bytes()),
                 Some(_) => {
                     let _ = self.warning(&format!("Value for {key} is not a string"));
                     s.extend_from_slice(b"[unknown]");
@@ -937,8 +985,8 @@ impl Vm {
             }
         }
         s.push(b'(');
-        match get("args").map(Value::into_owned) {
-            Some(Owned::Array(args)) => self.trace_args_into(s, &args, maxlen),
+        match args.map(Value::kind) {
+            Some(Kind::Array(args)) => self.trace_args_into(s, args, maxlen),
             Some(_) => {
                 let _ = self.warning("args element is not an array");
             }
@@ -967,7 +1015,7 @@ impl Vm {
                 s.extend_from_slice(name.as_bytes());
                 s.extend_from_slice(b": ");
             }
-            self.trace_arg_into(s, &a.deref(), maxlen);
+            self.trace_arg_into(s, peel(a).get(), maxlen);
         }
     }
 
@@ -1019,7 +1067,7 @@ impl Vm {
                     return;
                 }
                 s.extend_from_slice(b"Object(");
-                s.extend_from_slice(object::display_name(&cls.name).as_bytes());
+                s.extend_from_slice(display_bytes(&cls.name));
                 s.push(b')');
             }
             Kind::Resource(r) => {
@@ -1064,6 +1112,36 @@ impl Vm {
             &format!("Unhandled match case {desc}"),
         )
     }
+}
+
+/// A value read through a reference (`ZVAL_DEREF`): the value where it
+/// is, or a copy of what the reference holds.
+struct Peeled<'a>(Result<&'a Value, Value>);
+
+impl Peeled<'_> {
+    #[inline]
+    fn get(&self) -> &Value {
+        match &self.0 {
+            Ok(v) => v,
+            Err(v) => v,
+        }
+    }
+}
+
+#[inline]
+fn peel(v: &Value) -> Peeled<'_> {
+    match v.kind() {
+        Kind::Reference(r) => Peeled(Err(r.get())),
+        _ => Peeled(Ok(v)),
+    }
+}
+
+/// [`object::display_name`]'s bytes, without a handle taken: a class name
+/// up to its first NUL (an anonymous class's).
+#[inline]
+fn display_bytes(name: &ZStr) -> &[u8] {
+    let b = name.as_bytes();
+    b.iter().position(|&c| c == 0).map_or(b, |p| &b[..p])
 }
 
 /// `smart_str_append_long`.

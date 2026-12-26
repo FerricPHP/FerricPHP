@@ -1888,8 +1888,8 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     /// [`bind_to_current_thread`](Self::bind_to_current_thread) keeps it, so
     /// its teardown frees stay on the owner path).
     ///
-    /// A thread that `request_start` bound (`php -S` request threads,
-    /// `mod_php`) first [collects](Self::collect_heap) the heap: `zend_mm`
+    /// A thread that `request_start` bound (a SAPI whose requests move
+    /// between threads) first [collects](Self::collect_heap) the heap: `zend_mm`
     /// resets its whole heap at the end of every request
     /// (`zend_mm_shutdown`), which Rust's object lifetimes do not allow,
     /// so a long-running SAPI gives back at least the runs and chunks its
@@ -2114,7 +2114,9 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         // calling thread: tested above, or guaranteed by `alloc_owned`'s
         // caller) touches: a free block holding the next link
         // (`zend_mm_get_next_free_slot`).
-        head.store(unsafe { heap::read_next(p) }, Relaxed);
+        let next = unsafe { heap::read_next(p) };
+        head.store(next, Relaxed);
+        heap::prefetch(next);
         self.owned.store(owned, Relaxed);
         if new > self.peak.load(Relaxed) {
             self.peak.store(new, Relaxed);

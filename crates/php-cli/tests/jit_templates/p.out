@@ -1,0 +1,480 @@
+object(stdClass)#1 (4) refcount(2){
+  ["list"]=>
+  reference refcount(1) {
+    array(5) packed refcount(1){
+      [0]=>
+      int(3)
+      [1]=>
+      int(11)
+      [2]=>
+      string(1) "r" interned
+      [3]=>
+      int(7)
+      [4]=>
+      int(8)
+    }
+  }
+  ["n"]=>
+  int(7)
+  ["s"]=>
+  string(4) "Xbcd" refcount(1)
+  ["nested"]=>
+  array(2) refcount(1){
+    ["a"]=>
+    array(2) refcount(1){
+      ["b"]=>
+      int(1)
+      ["c"]=>
+      int(2)
+    }
+    ["z"]=>
+    array(1) packed refcount(1){
+      [0]=>
+      int(1)
+    }
+  }
+}
+int(5)
+int(5)
+int(1)
+string(7) "changed"
+string(7) "via ref"
+array(6) {
+  [0]=>
+  int(6)
+  [1]=>
+  int(22)
+  [2]=>
+  string(1) "r"
+  [3]=>
+  int(14)
+  [4]=>
+  int(16)
+  [5]=>
+  string(7) "via ref"
+}
+string(12) "after growth"
+int(44)
+array(1) {
+  [0]=>
+  int(1)
+}
+array(1) {
+  ["k"]=>
+  array(1) {
+    ["j"]=>
+    int(2)
+  }
+}
+array(1) {
+  [0]=>
+  string(9) "recreated"
+}
+{"items":[1,2],"meta":{"tags":["a","b"]}}
+__get(a)
+
+Notice: Indirect modification of overloaded property G::$a has no effect in Standard input code on line 27
+bool(false)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+__set(arr)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+object(Q)#7 (4) {
+  ["decl"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+  ["priv":"P":private]=>
+  array(3) {
+    [0]=>
+    int(2)
+    [1]=>
+    string(1) "x"
+    [2]=>
+    string(1) "y"
+  }
+  ["dyn"]=>
+  array(2) {
+    [0]=>
+    string(1) "x"
+    [1]=>
+    string(1) "y"
+  }
+  ["priv"]=>
+  array(1) {
+    [0]=>
+    string(5) "child"
+  }
+}
+object(Q)#7 (4) refcount(2){
+  ["decl"]=>
+  array(1) packed refcount(3){
+    [0]=>
+    int(1)
+  }
+  ["priv":"P":private]=>
+  array(3) packed refcount(1){
+    [0]=>
+    int(2)
+    [1]=>
+    string(1) "x" interned
+    [2]=>
+    string(1) "y" interned
+  }
+  ["dyn"]=>
+  array(2) packed refcount(1){
+    [0]=>
+    string(1) "x" interned
+    [1]=>
+    string(1) "y" interned
+  }
+  ["priv"]=>
+  array(1) packed refcount(1){
+    [0]=>
+    string(5) "child" interned
+  }
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+Error: Attempt to modify property "x" on null
+Error: Attempt to modify property "x" on int
+object(stdClass)#9 (4) refcount(2){
+  ["list"]=>
+  reference refcount(1) {
+    array(5) packed refcount(1){
+      [0]=>
+      int(3)
+      [1]=>
+      int(11)
+      [2]=>
+      string(1) "r" interned
+      [3]=>
+      int(7)
+      [4]=>
+      int(8)
+    }
+  }
+  ["n"]=>
+  int(7)
+  ["s"]=>
+  string(4) "Xbcd" refcount(1)
+  ["nested"]=>
+  array(2) refcount(1){
+    ["a"]=>
+    array(2) refcount(1){
+      ["b"]=>
+      int(1)
+      ["c"]=>
+      int(2)
+    }
+    ["z"]=>
+    array(1) packed refcount(1){
+      [0]=>
+      int(1)
+    }
+  }
+}
+int(5)
+int(5)
+int(1)
+string(7) "changed"
+string(7) "via ref"
+array(6) {
+  [0]=>
+  int(6)
+  [1]=>
+  int(22)
+  [2]=>
+  string(1) "r"
+  [3]=>
+  int(14)
+  [4]=>
+  int(16)
+  [5]=>
+  string(7) "via ref"
+}
+string(12) "after growth"
+int(44)
+array(1) {
+  [0]=>
+  int(1)
+}
+array(1) {
+  ["k"]=>
+  array(1) {
+    ["j"]=>
+    int(2)
+  }
+}
+array(1) {
+  [0]=>
+  string(9) "recreated"
+}
+{"items":[1,2],"meta":{"tags":["a","b"]}}
+__get(a)
+
+Notice: Indirect modification of overloaded property G::$a has no effect in Standard input code on line 27
+bool(false)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+__set(arr)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+object(Q)#6 (4) {
+  ["decl"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+  ["priv":"P":private]=>
+  array(3) {
+    [0]=>
+    int(2)
+    [1]=>
+    string(1) "x"
+    [2]=>
+    string(1) "y"
+  }
+  ["dyn"]=>
+  array(2) {
+    [0]=>
+    string(1) "x"
+    [1]=>
+    string(1) "y"
+  }
+  ["priv"]=>
+  array(1) {
+    [0]=>
+    string(5) "child"
+  }
+}
+object(Q)#6 (4) refcount(2){
+  ["decl"]=>
+  array(1) packed refcount(3){
+    [0]=>
+    int(1)
+  }
+  ["priv":"P":private]=>
+  array(3) packed refcount(1){
+    [0]=>
+    int(2)
+    [1]=>
+    string(1) "x" interned
+    [2]=>
+    string(1) "y" interned
+  }
+  ["dyn"]=>
+  array(2) packed refcount(1){
+    [0]=>
+    string(1) "x" interned
+    [1]=>
+    string(1) "y" interned
+  }
+  ["priv"]=>
+  array(1) packed refcount(1){
+    [0]=>
+    string(5) "child" interned
+  }
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+Error: Attempt to modify property "x" on null
+Error: Attempt to modify property "x" on int
+object(stdClass)#8 (4) refcount(2){
+  ["list"]=>
+  reference refcount(1) {
+    array(5) packed refcount(1){
+      [0]=>
+      int(3)
+      [1]=>
+      int(11)
+      [2]=>
+      string(1) "r" interned
+      [3]=>
+      int(7)
+      [4]=>
+      int(8)
+    }
+  }
+  ["n"]=>
+  int(7)
+  ["s"]=>
+  string(4) "Xbcd" refcount(1)
+  ["nested"]=>
+  array(2) refcount(1){
+    ["a"]=>
+    array(2) refcount(1){
+      ["b"]=>
+      int(1)
+      ["c"]=>
+      int(2)
+    }
+    ["z"]=>
+    array(1) packed refcount(1){
+      [0]=>
+      int(1)
+    }
+  }
+}
+int(5)
+int(5)
+int(1)
+string(7) "changed"
+string(7) "via ref"
+array(6) {
+  [0]=>
+  int(6)
+  [1]=>
+  int(22)
+  [2]=>
+  string(1) "r"
+  [3]=>
+  int(14)
+  [4]=>
+  int(16)
+  [5]=>
+  string(7) "via ref"
+}
+string(12) "after growth"
+int(44)
+array(1) {
+  [0]=>
+  int(1)
+}
+array(1) {
+  ["k"]=>
+  array(1) {
+    ["j"]=>
+    int(2)
+  }
+}
+array(1) {
+  [0]=>
+  string(9) "recreated"
+}
+{"items":[1,2],"meta":{"tags":["a","b"]}}
+__get(a)
+
+Notice: Indirect modification of overloaded property G::$a has no effect in Standard input code on line 27
+bool(false)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+__set(arr)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+object(Q)#5 (4) {
+  ["decl"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+  ["priv":"P":private]=>
+  array(3) {
+    [0]=>
+    int(2)
+    [1]=>
+    string(1) "x"
+    [2]=>
+    string(1) "y"
+  }
+  ["dyn"]=>
+  array(2) {
+    [0]=>
+    string(1) "x"
+    [1]=>
+    string(1) "y"
+  }
+  ["priv"]=>
+  array(1) {
+    [0]=>
+    string(5) "child"
+  }
+}
+object(Q)#5 (4) refcount(2){
+  ["decl"]=>
+  array(1) packed refcount(3){
+    [0]=>
+    int(1)
+  }
+  ["priv":"P":private]=>
+  array(3) packed refcount(1){
+    [0]=>
+    int(2)
+    [1]=>
+    string(1) "x" interned
+    [2]=>
+    string(1) "y" interned
+  }
+  ["dyn"]=>
+  array(2) packed refcount(1){
+    [0]=>
+    string(1) "x" interned
+    [1]=>
+    string(1) "y" interned
+  }
+  ["priv"]=>
+  array(1) packed refcount(1){
+    [0]=>
+    string(5) "child" interned
+  }
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+Error: Attempt to modify property "x" on null
+Error: Attempt to modify property "x" on int

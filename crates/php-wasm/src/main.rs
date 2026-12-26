@@ -400,7 +400,7 @@ fn run_http_request(req_json: &[u8], body: &[u8]) -> *mut u8 {
     let streams = Rc::new(WasmStreams::default());
     let cgi_info = CgiInfo {
         php_self: script_name.as_bytes().to_vec(),
-        fcgi_env: Some(env_vars),
+        fcgi_env: Some(Rc::new(env_vars)),
         ..CgiInfo::default()
     };
     let ctx = Rc::new(RequestCtx::new_cgi(req, cgi_info).with_fastcgi(streams.clone()));

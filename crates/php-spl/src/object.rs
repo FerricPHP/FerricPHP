@@ -99,6 +99,109 @@ macro_rules! accessor {
     };
 }
 
+impl SplObject {
+    /// A plain read of `$obj[$offset]` (`BP_VAR_R`) answered from the
+    /// state alone: an element that is there, of an `ArrayObject` or
+    /// `ArrayIterator` holding its own array or of an `SplFixedArray`.
+    /// `None` for all else (other classes, other storage, a key that
+    /// needs converting, no such element): the `read_dimension` handler
+    /// answers those, with their notices and errors. The caller has seen
+    /// to it that no `offsetGet()` of a subclass stands in the way.
+    #[must_use]
+    pub fn quick_dimension_read(&self, offset: &php_runtime::Value) -> Option<php_runtime::Value> {
+        let state = self.state.try_borrow().ok()?;
+        match &*state {
+            SplState::Array(a) => crate::array::quick_element(a, offset),
+            SplState::FixedArray(f) => crate::fixedarray::quick_element(f, offset),
+            _ => None,
+        }
+    }
+
+    /// `$obj[$offset] = $value` (`$obj[] = $value` without an offset)
+    /// done on the state alone: an integer or string key of an
+    /// `ArrayObject`'s or `ArrayIterator`'s own array, an index in range
+    /// of an `SplFixedArray`, a value that is no reference. `false`:
+    /// nothing was done, the `write_dimension` handler has to (with its
+    /// conversions, notices and errors). The caller has seen to it that
+    /// no `offsetSet()` of a subclass stands in the way.
+    #[must_use]
+    pub fn quick_dimension_write(
+        &self,
+        offset: Option<&php_runtime::Value>,
+        value: &php_runtime::Value,
+    ) -> bool {
+        // What the element held goes once the state is released.
+        let mut old = None;
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return false;
+        };
+        let done = match (&mut *state, offset) {
+            (SplState::Array(a), Some(k)) => crate::array::quick_store(a, k, value, &mut old),
+            (SplState::Array(a), None) => crate::array::quick_append(a, value).is_some(),
+            (SplState::FixedArray(f), Some(k)) => {
+                old = crate::fixedarray::quick_store(f, k, value);
+                old.is_some()
+            }
+            _ => false,
+        };
+        drop(state);
+        drop(old);
+        done
+    }
+
+    /// `isset($obj[$offset])`, `!empty($obj[$offset])` or
+    /// `offsetExists($offset)` of an `ArrayObject`, `ArrayIterator` or
+    /// `SplFixedArray` answered from the state alone; `None` where the
+    /// `has_dimension` handler has to answer. The caller has seen to it
+    /// that no `offsetExists()` (for `empty`, no `offsetGet()` either) of
+    /// a subclass stands in the way.
+    #[must_use]
+    pub fn quick_has(&self, offset: &php_runtime::Value, what: crate::QuickHas) -> Option<bool> {
+        let state = self.state.try_borrow().ok()?;
+        match &*state {
+            SplState::Array(a) => crate::array::quick_has(a, offset, what),
+            SplState::FixedArray(f) => crate::fixedarray::quick_has(f, offset, what),
+            _ => None,
+        }
+    }
+
+    /// `$storage[$obj]` of an `SplObjectStorage` holding `$obj`, from the
+    /// state alone; `None` for all else. The caller has seen to it that
+    /// no `getHash()`, `offsetGet()` or `offsetExists()` of a subclass
+    /// stands in the way.
+    #[must_use]
+    pub fn quick_storage_read(&self, offset: &php_runtime::Value) -> Option<php_runtime::Value> {
+        if !self.is_object_storage() {
+            return None;
+        }
+        crate::observer::quick_get(self, offset)
+    }
+
+    /// `isset($storage[$obj])` / `!empty($storage[$obj])` of an
+    /// `SplObjectStorage`, under [`Self::quick_storage_read`]'s
+    /// conditions.
+    #[must_use]
+    pub fn quick_storage_has(
+        &self,
+        offset: &php_runtime::Value,
+        what: crate::QuickHas,
+    ) -> Option<bool> {
+        if !self.is_object_storage() {
+            return None;
+        }
+        crate::observer::quick_has(self, offset, what)
+    }
+
+    /// Whether this is the state of an `SplObjectStorage` (the other
+    /// class of that state, `MultipleIterator`, has no array access).
+    fn is_object_storage(&self) -> bool {
+        self.state
+            .try_borrow()
+            .is_ok_and(|s| matches!(&*s, SplState::Storage(_)))
+            && self.base == "SplObjectStorage"
+    }
+}
+
 accessor!(fixed, FixedArray, crate::fixedarray::FixedArray);
 accessor!(heap, Heap, crate::heap::Heap);
 accessor!(dllist, DlList, crate::dllist::DlList);
@@ -215,7 +318,12 @@ pub fn canonical_class(name: &str) -> Option<&'static str> {
 /// exceptions, `EmptyIterator`).
 #[must_use]
 pub fn create_state(base: &str) -> Option<Rc<SplObject>> {
-    let base = canonical_class(base)?;
+    canonical_class(base).map(create_canonical_state)
+}
+
+/// [`create_state`] of a class name [`canonical_class`] gave.
+#[must_use]
+pub fn create_canonical_state(base: &'static str) -> Rc<SplObject> {
     let state = match base {
         "SplFixedArray" => SplState::FixedArray(crate::fixedarray::FixedArray::default()),
         "SplHeap" | "SplMinHeap" | "SplMaxHeap" | "SplPriorityQueue" => {
@@ -242,7 +350,7 @@ pub fn create_state(base: &str) -> Option<Rc<SplObject>> {
         | "SplTempFileObject" => SplState::File(Box::new(crate::directory::FileState::new(base))),
         _ => SplState::DualIt(crate::iterators::DualIt::new(base)),
     };
-    Some(SplObject::new(base, state))
+    SplObject::new(base, state)
 }
 
 #[cfg(test)]

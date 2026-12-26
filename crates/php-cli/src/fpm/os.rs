@@ -268,19 +268,21 @@ pub fn read(fd: RawFd, buf: &mut [u8]) -> Option<usize> {
 /// `times()` of `fpm_request_end()`: the CPU time this process and its
 /// waited-for children used, in microseconds.
 pub fn cpu_us() -> u64 {
-    let mut total = 0u64;
-    for who in [libc::RUSAGE_SELF, libc::RUSAGE_CHILDREN] {
-        // SAFETY: an all-zero `rusage` is valid; `getrusage` fills it.
-        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-        // SAFETY: `ru` is valid for writes.
-        if unsafe { libc::getrusage(who, &raw mut ru) } == 0 {
-            for tv in [ru.ru_utime, ru.ru_stime] {
-                total += u64::try_from(tv.tv_sec).unwrap_or(0) * 1_000_000
-                    + u64::try_from(tv.tv_usec).unwrap_or(0);
-            }
-        }
-    }
-    total
+    static TICKS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let per_second = *TICKS.get_or_init(|| {
+        // SAFETY: takes a plain integer.
+        let n = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        u64::try_from(n).ok().filter(|&n| n > 0).unwrap_or(100)
+    });
+    // SAFETY: an all-zero `tms` is valid; `times` fills it.
+    let mut t: libc::tms = unsafe { std::mem::zeroed() };
+    // SAFETY: `t` is valid for writes.
+    unsafe { libc::times(&raw mut t) };
+    let ticks: u64 = [t.tms_utime, t.tms_stime, t.tms_cutime, t.tms_cstime]
+        .into_iter()
+        .map(|n| u64::try_from(n).unwrap_or(0))
+        .sum();
+    ticks * 1_000_000 / per_second
 }
 
 /// `read(fd, buf)`: the byte count (0 at the end), or the `errno`

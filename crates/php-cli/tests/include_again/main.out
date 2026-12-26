@@ -1,0 +1,8 @@
+first: 101 1 2 1 11 1 1 1 1 1 2
+second: 102 3 4 2 12 2 2 2 2 3 1
+third: 103 5 3 13 3 3 3 3 4 2 1
+during: [1,6] [2,7]
+generators: 4 3
+once: true true 8
+nested: "outer 1\/1, inner 1\/1"
+loop: 124200 309 4

@@ -479,7 +479,7 @@ pub(crate) fn register_class_constant(vm: &mut Vm) {
     ClassBuilder::new("ReflectionClassConstant")
         .implements(vm, &["Reflector"])
         .hooks(super::constant::hooks())
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .prop("name", RO, Some("string"), None)
         .prop("class", RO, Some("string"), None)
         .constant("IS_PUBLIC", Value::Int(1))
@@ -522,7 +522,7 @@ pub(crate) fn register_class_constant(vm: &mut Vm) {
 pub(crate) fn register_cases(vm: &mut Vm) {
     ClassBuilder::new("ReflectionEnumUnitCase")
         .extends(vm, "ReflectionClassConstant")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method(
             "__construct(object|string $class, string $constant)",
             PUB,
@@ -533,7 +533,7 @@ pub(crate) fn register_cases(vm: &mut Vm) {
         .register(vm);
     ClassBuilder::new("ReflectionEnumBackedCase")
         .extends(vm, "ReflectionEnumUnitCase")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method(
             "__construct(object|string $class, string $constant)",
             PUB,
@@ -552,7 +552,7 @@ pub(crate) fn register_constant(vm: &mut Vm) {
     ClassBuilder::new("ReflectionConstant")
         .implements(vm, &["Reflector"])
         .hooks(super::constant::hooks())
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .prop("name", RO, Some("string"), None)
         .method("__construct(string $name)", PUB, rk_construct)
         .method("getName(): string", PUB, rk_get_name)

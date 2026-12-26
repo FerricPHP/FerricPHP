@@ -65,6 +65,7 @@ pub(crate) fn magic_of(methods: &NameMap<Rc<Method>>) -> Magic {
         wakeup: g("__wakeup"),
         array_access: php_vm::class::ArrayAccessCache::default(),
         named: php_vm::class::NamedMethodCache::default(),
+        traversal: php_vm::class::TraversalCache::default(),
     }
 }
 
@@ -142,6 +143,7 @@ pub(crate) fn rebuild_class(
         c.magic = magic_of(&c.methods);
         c
     });
+    vm.class_made(&new);
     vm.classes.insert(new.lc_name.clone(), new.clone());
     new
 }

@@ -1,0 +1,244 @@
+array(2) {
+  [0]=>
+  object(ReflectionMethod)#2 (2) {
+    ["name"]=>
+    string(1) "a"
+    ["class"]=>
+    string(1) "X"
+  }
+  [1]=>
+  object(ReflectionMethod)#3 (2) {
+    ["name"]=>
+    string(1) "b"
+    ["class"]=>
+    string(1) "X"
+  }
+}
+array(2) {
+  ["T1"]=>
+  object(ReflectionClass)#4 (1) {
+    ["name"]=>
+    string(2) "T1"
+  }
+  ["T2"]=>
+  object(ReflectionClass)#5 (1) {
+    ["name"]=>
+    string(2) "T2"
+  }
+}
+array(1) {
+  [0]=>
+  object(ReflectionProperty)#6 (2) {
+    ["name"]=>
+    string(1) "p"
+    ["class"]=>
+    string(1) "X"
+  }
+}
+array(1) {
+  [0]=>
+  object(ReflectionClassConstant)#7 (2) {
+    ["name"]=>
+    string(1) "C"
+    ["class"]=>
+    string(1) "X"
+  }
+}
+NULL
+object(ReflectionMethod)#7 (2) {
+  ["name"]=>
+  string(1) "a"
+  ["class"]=>
+  string(1) "X"
+}
+string(1) "a"
+string(1) "X"
+array(2) {
+  [0]=>
+  object(ReflectionParameter)#6 (1) {
+    ["name"]=>
+    string(1) "q"
+  }
+  [1]=>
+  object(ReflectionParameter)#5 (1) {
+    ["name"]=>
+    string(1) "r"
+  }
+}
+object(ReflectionNamedType)#4 (0) {
+}
+string(4) "?int"
+array(1) {
+  [0]=>
+  object(ReflectionAttribute)#3 (1) {
+    ["name"]=>
+    string(2) "At"
+  }
+}
+object(At)#8 (1) {
+  ["x"]=>
+  int(2)
+}
+object(ReflectionClass)#2 (1) {
+  ["name"]=>
+  string(1) "X"
+}
+object(ReflectionNamedType)#9 (0) {
+}
+object(MyRM)#9 (4) {
+  ["name"]=>
+  string(1) "b"
+  ["class"]=>
+  string(1) "X"
+  ["extra"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  ["z"]=>
+  NULL
+}
+object(Big)#2 (17) {
+  ["name"]=>
+  string(1) "X"
+  ["a1"]=>
+  NULL
+  ["a2"]=>
+  NULL
+  ["a3"]=>
+  NULL
+  ["a4"]=>
+  NULL
+  ["a5"]=>
+  NULL
+  ["a6"]=>
+  NULL
+  ["a7"]=>
+  NULL
+  ["a8"]=>
+  NULL
+  ["a9"]=>
+  NULL
+  ["a10"]=>
+  NULL
+  ["a11"]=>
+  NULL
+  ["a12"]=>
+  NULL
+  ["a13"]=>
+  NULL
+  ["a14"]=>
+  NULL
+  ["a15"]=>
+  NULL
+  ["a16"]=>
+  NULL
+}
+bool(false)
+object(ReflectionClass)#5 (1) {
+  ["name"]=>
+  string(1) "X"
+}
+object(ReflectionEnum)#5 (1) {
+  ["name"]=>
+  string(1) "E"
+}
+array(1) {
+  [0]=>
+  object(ReflectionEnumBackedCase)#9 (2) {
+    ["name"]=>
+    string(1) "A"
+    ["class"]=>
+    string(1) "E"
+  }
+}
+object(ReflectionNamedType)#4 (0) {
+}
+array(1) {
+  [0]=>
+  object(ReflectionParameter)#8 (1) {
+    ["name"]=>
+    string(6) "string"
+  }
+}
+int(2)
+bool(true)
+bool(true)
+bool(false)
+string(1) "a"
+string(1) "X"
+
+Deprecated: Creation of dynamic property ReflectionMethod::$dyn is deprecated in main.php on line 19
+object(ReflectionMethod)#8 (3) {
+  ["name"]=>
+  string(1) "a"
+  ["class"]=>
+  string(1) "X"
+  ["dyn"]=>
+  int(5)
+}
+bool(true)
+array(2) {
+  ["name"]=>
+  string(1) "b"
+  ["class"]=>
+  string(1) "X"
+}
+bool(true)
+string(2) "T1"
+NULL
+object(Lazy)#5 (1) {
+  ["name"]=>
+  uninitialized(string)
+  ["own"]=>
+  string(4) "mine"
+}
+Error: Internal error: Failed to retrieve the reflection object
+object(MyRM)#10 (2) {
+  ["name"]=>
+  uninitialized(string)
+  ["class"]=>
+  uninitialized(string)
+  ["extra"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  ["z"]=>
+  NULL
+}
+Error: Internal error: Failed to retrieve the reflection object
+ReflectionException: Cannot set read-only property ReflectionMethod::$name
+Exception: Serialization of 'ReflectionMethod' is not allowed
+Error: Trying to clone an uncloneable object of class ReflectionMethod
+ReflectionException: Cannot set read-only property ReflectionClass::$name
+Exception: Serialization of 'ReflectionClass' is not allowed
+Error: Trying to clone an uncloneable object of class ReflectionClass
+ReflectionException: Cannot set read-only property ReflectionParameter::$name
+Exception: Serialization of 'ReflectionParameter' is not allowed
+Error: Trying to clone an uncloneable object of class ReflectionParameter
+object(ReflectionProperty)#6 (2) {
+  ["name"]=>
+  string(1) "p"
+  ["class"]=>
+  string(1) "X"
+}
+object(ReflectionClassConstant)#12 (2) {
+  ["name"]=>
+  string(1) "C"
+  ["class"]=>
+  string(1) "X"
+}
+object(ReflectionEnumBackedCase)#14 (2) {
+  ["name"]=>
+  string(1) "A"
+  ["class"]=>
+  string(1) "E"
+}
+object(ReflectionNamedType)#15 (0) {
+}
+int(18)

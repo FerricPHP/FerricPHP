@@ -1,0 +1,49 @@
+stdClass
+string 61 = '1'
+string 62 = 'x'
+string 63 = '3'
+integer 35 = '4'
+string 78ff = '6'
+--
+Priv
+ctor a=1
+string 00507269760061 = '1'
+string 002a0062 = 'x'
+string 63 = 3
+string 7a = 0
+integer 35 = '4'
+string 78ff = '6'
+--
+Sub
+ctor a=pa
+string 00507269760061 = 'pa'
+string 002a0062 = 'x'
+string 63 = 3
+string 7a = 0
+string 61 = '1'
+integer 35 = '4'
+string 78ff = '6'
+--
+Sett
+__set 62
+__set 63
+__set 35
+__set 78ff
+string 00536574740061 = '1'
+--
+Stat
+string 61 = '1'
+string 62 = 'x'
+string 63 = '3'
+integer 35 = '4'
+string 78ff = '6'
+--
+Ro
+string 61 = 1
+string 62 = 'x'
+string 63 = '3'
+integer 35 = '4'
+string 78ff = '6'
+--
+Typed
+TypeError: Cannot assign string to property Typed::$b of type int
