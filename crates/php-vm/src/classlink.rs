@@ -998,7 +998,7 @@ impl Vm {
             )?;
         }
         // (From here on a caller may write to the slot.)
-        self.written.note_static(sp, self.request_id);
+        self.written.note_static(cls, sp, self.request_id);
         if !sp.initialized.get() {
             sp.initialized.set(true);
             if let Some(d) = &sp.default {
@@ -1054,28 +1054,31 @@ impl Vm {
     // ------------------------------------------------------------------
 
     /// Declares (links) a class from its compiled declaration.
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn declare_class(
         &mut self,
         decl: &Rc<ClassDecl>,
         is_anon: bool,
     ) -> VmResult<Rc<Class>> {
-        let key = Rc::as_ptr(decl) as usize;
-        if let Some(c) = self.bound_decls.get(&key) {
+        if let Some(c) = self.bound_decls.get(&(Rc::as_ptr(decl) as usize)) {
             return Ok(c.clone());
         }
         if let Some(c) = self.declare_kept(decl, false) {
             return Ok(c);
         }
-        let lc = &decl.lc_name;
-        if let Some(old) = self.classes.get(lc) {
-            // `zend_class_redeclaration_error(E_COMPILE_ERROR, ...)`: names
-            // the class already declared under that name (its kind and
-            // spelling).
-            let msg = class_redeclaration_message(&old.name, old);
-            let (file, _) = self.current_location();
-            self.report_compile_error(&msg, &file, decl.line_start, false);
-            return Err(Throw::Fatal);
+        self.declare_class_loading(decl, is_anon)
+    }
+
+    /// [`Vm::declare_class`] of a declaration that is not bound and whose
+    /// class could not be handed out at once: loads what it extends and
+    /// uses, after which most can be.
+    #[inline(never)]
+    fn declare_class_loading(
+        &mut self,
+        decl: &Rc<ClassDecl>,
+        is_anon: bool,
+    ) -> VmResult<Rc<Class>> {
+        if self.classes.contains_key(&decl.lc_name) {
+            return Err(self.class_redeclared(decl));
         }
         // `zend_do_link_class`: the dependencies are fetched (and
         // autoloaded) first, the class linking meanwhile (C has it in the
@@ -1083,8 +1086,44 @@ impl Vm {
         // the class is linked. A declaration whose dependencies are all
         // loaded needs no guard (its clone of the declaration would write
         // the declaration's count, a page a php-fpm worker shares).
-        let mut guard = (!self.link_dependencies_loaded(decl)).then(|| LinkingGuard::enter(decl));
+        let guard = (!self.link_dependencies_loaded(decl)).then(|| LinkingGuard::enter(decl));
         self.fetch_link_dependencies(decl)?;
+        // (A usual link has nothing more to do than to be handed out, as
+        // [`Vm::reuse_linked_class`] and what follows it below do.)
+        if guard.is_some() {
+            if let Some(c) = self.declare_kept(decl, false) {
+                return Ok(c);
+            }
+        }
+        self.declare_class_linking(decl, is_anon, guard)
+    }
+
+    /// `zend_class_redeclaration_error(E_COMPILE_ERROR, ...)`: names the
+    /// class already declared under the name of `decl` (its kind and
+    /// spelling).
+    #[cold]
+    #[inline(never)]
+    fn class_redeclared(&mut self, decl: &ClassDecl) -> Throw {
+        if let Some(old) = self.classes.get(&decl.lc_name) {
+            let msg = class_redeclaration_message(&old.name, old);
+            let (file, _) = self.current_location();
+            self.report_compile_error(&msg, &file, decl.line_start, false);
+        }
+        Throw::Fatal
+    }
+
+    /// The rest of [`Vm::declare_class`], once the dependencies are there:
+    /// the class of a kept link with something to run or to look up, else
+    /// linked.
+    #[inline(never)]
+    fn declare_class_linking(
+        &mut self,
+        decl: &Rc<ClassDecl>,
+        is_anon: bool,
+        mut guard: Option<LinkingGuard>,
+    ) -> VmResult<Rc<Class>> {
+        let key = Rc::as_ptr(decl) as usize;
+        let lc = &decl.lc_name;
         let (cls, recorded, declared) = match self.reuse_linked_class(decl, &mut guard)? {
             Some((cls, recorded)) => {
                 drop(guard);
@@ -1119,19 +1158,33 @@ impl Vm {
     /// execution; executing the statement again (a declaration inside a
     /// function called twice, or in a loop) redeclares the class, as the
     /// runtime-definition key is gone (`do_bind_class`, `Zend/zend_compile.c`).
+    #[inline]
     pub(crate) fn declare_class_stmt(&mut self, decl: &Rc<ClassDecl>) -> VmResult<()> {
+        if self
+            .bound_decls
+            .remove(&(Rc::as_ptr(decl) as usize))
+            .is_some()
+        {
+            return Ok(());
+        }
+        self.declare_class_late(decl)
+    }
+
+    /// [`Vm::declare_class_stmt`] of a class not bound before its file ran.
+    #[inline(never)]
+    fn declare_class_late(&mut self, decl: &Rc<ClassDecl>) -> VmResult<()> {
+        // `preload_remove_declares`: a preloaded declaration is gone.
+        if self.is_preloaded_class(decl) {
+            return Ok(());
+        }
         let key = Rc::as_ptr(decl) as usize;
-        if self.bound_decls.remove(&key).is_none() {
-            // `preload_remove_declares`: a preloaded declaration is gone.
-            if self.is_preloaded_class(decl) {
-                return Ok(());
-            }
-            let placed = take_order_placeholder(key);
-            self.declare_class(decl, false)?;
+        let placed = take_order_placeholder(key);
+        if !self.hand_out_kept(decl, false) {
+            self.declare_class_loading(decl, false)?;
             self.bound_decls.remove(&key);
-            if placed {
-                self.drop_placeholder_duplicate(&decl.name);
-            }
+        }
+        if let Some(at) = placed {
+            self.drop_placeholder_duplicate(decl, at);
         }
         Ok(())
     }
@@ -1149,8 +1202,8 @@ impl Vm {
         }
         let placed = take_order_placeholder(key);
         let cls = self.declare_class(decl, true)?;
-        if placed {
-            self.drop_placeholder_duplicate(&decl.name);
+        if let Some(at) = placed {
+            self.drop_placeholder_duplicate(decl, at);
         }
         Ok(cls)
     }
@@ -1158,8 +1211,25 @@ impl Vm {
     /// A hoisted class bound by its statement keeps the place in the
     /// declaration order its file gave it ([`Vm::order_hoisted_classes`]):
     /// the name [`Vm::register_class`] just appended goes again when the
-    /// placeholder is still there before it.
-    fn drop_placeholder_duplicate(&mut self, name: &ZStr) {
+    /// placeholder is still there before it, which was put at `at`.
+    fn drop_placeholder_duplicate(&mut self, decl: &ClassDecl, at: usize) {
+        // (Both are the declaration's own string: seen without reading it,
+        // or the names between them.)
+        let own = |n: Option<&ZStr>| n.is_some_and(|n| ZStr::ptr_eq(n, &decl.lc_name));
+        if at + 1 < self.class_order.len()
+            && own(self.class_order.last())
+            && own(self.class_order.get(at))
+        {
+            self.class_order.pop();
+        } else {
+            self.drop_duplicate_by_name(&decl.name);
+        }
+    }
+
+    /// [`Vm::drop_placeholder_duplicate`] when the placeholder has moved.
+    #[cold]
+    #[inline(never)]
+    fn drop_duplicate_by_name(&mut self, name: &ZStr) {
         let n = self.class_order.len();
         if n < 2
             || !self.class_order[n - 1]
@@ -1680,61 +1750,73 @@ impl Vm {
                 } else {
                     "Class"
                 };
-                return Err(self.make_throw(
-                    "Error",
-                    &format!("{kind} \"{}\" not found", p.to_string_lossy()),
-                ));
+                return Err(self.missing_dependency(kind, p));
             }
         }
         for tn in &decl.traits {
             let Some(tc) = self.lookup_class(tn)? else {
-                return Err(self.make_throw(
-                    "Error",
-                    &format!("Trait \"{}\" not found", tn.to_string_lossy()),
-                ));
+                return Err(self.missing_dependency("Trait", tn));
             };
             if !tc.is_trait() {
-                return Err(self.make_throw(
-                    "Error",
-                    &format!(
-                        "{} cannot use {} - it is not a trait",
-                        object::display_name(&decl.name),
-                        tc.name
-                    ),
-                ));
+                return Err(self.not_a_trait(decl, &tc));
             }
             if tc
                 .attributes
                 .iter()
                 .any(|a| a.name.eq_ignore_ascii_case(b"Deprecated"))
             {
-                // `zend_use_of_deprecated_trait`, on every link: the
-                // inheritance cache is asked after it.
-                let suffix = self.deprecation_suffix(&tc.attributes, Some(&tc))?;
-                let code = if tc.flags & cflags::INTERNAL != 0 {
-                    crate::errors::level::DEPRECATED
-                } else {
-                    crate::errors::level::USER_DEPRECATED
-                };
-                let mut msg = php_runtime::message::bytes(&format!(
-                    "Trait {} used by {} is deprecated",
-                    tc.name,
-                    object::display_name(&decl.name)
-                ))
-                .into_owned();
-                msg.extend_from_slice(&suffix);
-                self.error_bytes(code, &msg)?;
+                self.report_deprecated_trait(decl, &tc)?;
             }
         }
         for iname in &decl.interfaces {
             if self.lookup_class_for_inheritance(iname, decl)?.is_none() {
-                return Err(self.make_throw(
-                    "Error",
-                    &format!("Interface \"{}\" not found", iname.to_string_lossy()),
-                ));
+                return Err(self.missing_dependency("Interface", iname));
             }
         }
         Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn missing_dependency(&mut self, kind: &str, name: &ZStr) -> Throw {
+        self.make_throw(
+            "Error",
+            &format!("{kind} \"{}\" not found", name.to_string_lossy()),
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn not_a_trait(&mut self, decl: &ClassDecl, used: &Class) -> Throw {
+        self.make_throw(
+            "Error",
+            &format!(
+                "{} cannot use {} - it is not a trait",
+                object::display_name(&decl.name),
+                used.name
+            ),
+        )
+    }
+
+    /// `zend_use_of_deprecated_trait`, on every link: the inheritance cache
+    /// is asked after it.
+    #[cold]
+    #[inline(never)]
+    fn report_deprecated_trait(&mut self, decl: &ClassDecl, tc: &Rc<Class>) -> VmResult<()> {
+        let suffix = self.deprecation_suffix(&tc.attributes, Some(tc))?;
+        let code = if tc.flags & cflags::INTERNAL != 0 {
+            crate::errors::level::DEPRECATED
+        } else {
+            crate::errors::level::USER_DEPRECATED
+        };
+        let mut msg = php_runtime::message::bytes(&format!(
+            "Trait {} used by {} is deprecated",
+            tc.name,
+            object::display_name(&decl.name)
+        ))
+        .into_owned();
+        msg.extend_from_slice(&suffix);
+        self.error_bytes(code, &msg)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -4275,6 +4357,11 @@ struct LinkedEntry {
     /// Whether the class can be bound early whenever they are.
     early: Cell<Early>,
     dep_count: Cell<u8>,
+    /// Whether the class may differ from `fresh` by more than evaluated
+    /// defaults: always for one with other things to put back than its
+    /// static properties ([`FreshState::is_plain`]), else once a request
+    /// may have written these ([`note_statics_written`]).
+    stale: Cell<bool>,
     /// The numbers of the kept classes the link was made with, and early
     /// binding asked for.
     deps: [Cell<u32>; USUAL_DEPS],
@@ -4323,6 +4410,8 @@ impl LinkedEntry {
             usual: Cell::new(false),
             early: Cell::new(Early::Unknown),
             dep_count: Cell::new(0),
+            // (This request may write its static properties, or has.)
+            stale: Cell::new(!fresh.statics.is_empty() || !fresh.is_plain()),
             deps: std::array::from_fn(|_| Cell::new(0)),
             decl: decl.clone(),
             log,
@@ -4336,6 +4425,21 @@ impl LinkedEntry {
         // (Released once the table is no longer borrowed.)
         let old = LINKED.with(|l| l.borrow_mut().insert(Rc::as_ptr(decl) as usize, entry));
         drop(old);
+    }
+
+    /// Puts back what an earlier request changed of the class: nothing for
+    /// most, which the class's own first cache line tells.
+    #[inline]
+    fn refresh(&self) {
+        let cls = &*self.cls;
+        // (Defaults that do not last go at the end of their request; a VM
+        // dropped without that end leaves them. `defaults_raw` is null
+        // exactly when there are none.)
+        let evaluated = !cls.defaults_raw.get().0.is_null() && !cls.defaults_last.get();
+        if evaluated || self.stale.get() {
+            self.fresh.restore(cls);
+            self.stale.set(!self.fresh.is_plain());
+        }
     }
 
     /// The numbers of the classes the link depends on.
@@ -4407,6 +4511,21 @@ impl Clone for KeptSlot {
 impl std::fmt::Debug for KeptSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "KeptSlot({})", self.0.get().is_some())
+    }
+}
+
+/// A static property found through `cls` may be written from now on: the
+/// kept links of the classes it may belong to, `cls` and its parents, put
+/// theirs back when they are next handed out ([`LinkedEntry::refresh`]).
+pub(crate) fn note_statics_written(cls: &Class) {
+    let mut class = Some(cls);
+    while let Some(c) = class {
+        if let Some(e) = c.decl.as_ref().and_then(|d| d.kept.entry()) {
+            if !e.stale.get() {
+                e.stale.set(true);
+            }
+        }
+        class = c.parent.as_deref();
     }
 }
 
@@ -4694,6 +4813,16 @@ impl FreshState {
         })
     }
 
+    /// Whether [`FreshState::restore`] has nothing to look at but static
+    /// properties and evaluated defaults.
+    fn is_plain(&self) -> bool {
+        self.consts.is_empty()
+            && self.defaults.is_none()
+            && !self.is_enum
+            && self.trait_methods.is_empty()
+    }
+
+    #[inline(never)]
     fn restore(&self, cls: &Class) {
         for st in &self.statics {
             *st.cell.borrow_mut() = st.value.clone();
@@ -4832,27 +4961,25 @@ fn track_class_dependency_slow(linking: &Rc<Class>, found: Option<&Rc<Class>>, n
 thread_local! {
     /// Hoisted class declarations (by `Rc` pointer) that did not bind when
     /// their file was included and hold their place in
-    /// [`Vm::class_order`] until their statement declares them.
-    static ORDER_PLACEHOLDERS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// [`Vm::class_order`] until their statement declares them; with that
+    /// place, which may have moved since.
+    static ORDER_PLACEHOLDERS: RefCell<Vec<(usize, usize)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 /// Notes that the hoisted declaration `key` has a placeholder in the
-/// declaration order.
-pub(crate) fn note_order_placeholder(key: usize) {
-    ORDER_PLACEHOLDERS.with(|p| p.borrow_mut().push(key));
+/// declaration order, at `at`.
+pub(crate) fn note_order_placeholder(key: usize, at: usize) {
+    ORDER_PLACEHOLDERS.with(|p| p.borrow_mut().push((key, at)));
 }
 
-/// Whether the declaration `key` had a placeholder (which is forgotten).
-fn take_order_placeholder(key: usize) -> bool {
+/// Where the placeholder of the declaration `key` was put, if it had one
+/// (which is forgotten).
+fn take_order_placeholder(key: usize) -> Option<usize> {
     ORDER_PLACEHOLDERS.with(|p| {
         let mut p = p.borrow_mut();
-        match p.iter().position(|&k| k == key) {
-            Some(i) => {
-                p.swap_remove(i);
-                true
-            }
-            None => false,
-        }
+        let i = p.iter().position(|&(k, _)| k == key)?;
+        Some(p.swap_remove(i).1)
     })
 }
 
@@ -4995,7 +5122,7 @@ impl Vm {
             }
         }
         e.epoch.set(epoch);
-        e.fresh.restore(&e.cls);
+        e.refresh();
         KeptLink::Hit(e.cls.clone())
     }
 
@@ -5026,15 +5153,31 @@ impl Vm {
         (!needs.is_empty()).then_some(KeptLink::Needs(needs))
     }
 
+    /// [`Vm::hand_out_kept`], the class bound to its declaration
+    /// ([`Vm::bound_decls`]). The caller knows that `decl` is not bound yet.
+    pub(crate) fn declare_kept(&mut self, decl: &Rc<ClassDecl>, early: bool) -> Option<Rc<Class>> {
+        if !self.hand_out_kept(decl, early) {
+            return None;
+        }
+        let cls = decl.kept.entry()?.cls.clone();
+        self.bound_decls
+            .insert(Rc::as_ptr(decl) as usize, cls.clone());
+        Some(cls)
+    }
+
     /// Declares the class of `decl` from its kept link in one step, when
     /// that is all there is to do: the classes the link depends on are
     /// known to be declared ([`LinkedEntry::usual`]), the class was not
-    /// handed out in this request yet and its name is free. `None`, with
+    /// handed out in this request yet and its name is free. `false`, with
     /// nothing changed, leaves it to [`Vm::declare_class`]'s every case.
     /// For a binding before the file runs (`early`), only a class known to
-    /// allow it. The caller knows that `decl` is not bound yet.
-    pub(crate) fn declare_kept(&mut self, decl: &Rc<ClassDecl>, early: bool) -> Option<Rc<Class>> {
-        let e = decl.kept.entry()?;
+    /// allow it. The class is not bound to its declaration: for a caller
+    /// that runs its statement now, or has nothing else to run.
+    #[inline(never)]
+    pub(crate) fn hand_out_kept(&mut self, decl: &ClassDecl, early: bool) -> bool {
+        let Some(e) = decl.kept.entry() else {
+            return false;
+        };
         let epoch = EPOCH.with(Cell::get);
         if !e.usual.get()
             || (early && e.early.get() != Early::Yes)
@@ -5048,17 +5191,14 @@ impl Vm {
                 .classes
                 .insert_kept(&e.lc, e.lc_hash, e.name_hash, &e.cls, e.number)
         {
-            return None;
+            return false;
         }
         // As [`Vm::kept_link`] and [`Vm::register_class`].
         e.epoch.set(epoch);
-        e.fresh.restore(&e.cls);
+        e.refresh();
         self.class_order.push(e.lc.clone());
         crate::builtins::info::note_new_class(&e.lc);
-        let cls = e.cls.clone();
-        self.bound_decls
-            .insert(Rc::as_ptr(decl) as usize, cls.clone());
-        Some(cls)
+        true
     }
 
     /// Leave to bind `decl` early ([`Vm::can_early_bind`]). The first time

@@ -1242,7 +1242,7 @@ impl Vm {
             Some([n]) if *n == d.lc_name => {}
             Some([]) => {
                 self.class_order.push(d.lc_name.clone());
-                crate::classlink::note_order_placeholder(Rc::as_ptr(d) as usize);
+                crate::classlink::note_order_placeholder(Rc::as_ptr(d) as usize, start);
             }
             // (The binding declared more.)
             _ => self.order_unit_classes(unit, start, &DeclSet::new(1, |_| true)),
@@ -1396,8 +1396,9 @@ impl Vm {
                 used[j] = true;
                 self.class_order.push(bound[j].clone());
             } else {
+                let place = self.class_order.len();
                 self.class_order.push(d.lc_name.clone());
-                crate::classlink::note_order_placeholder(Rc::as_ptr(d) as usize);
+                crate::classlink::note_order_placeholder(Rc::as_ptr(d) as usize, place);
             }
         }
         for (j, n) in bound.into_iter().enumerate() {
