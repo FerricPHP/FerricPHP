@@ -287,6 +287,14 @@ impl TypeDecl {
         self.mask & bit != 0
     }
 
+    /// Whether a property of this type holds the literal initializer as it
+    /// is: [`Self::accepts_default`] without the one conversion it allows for
+    /// (an integer for a `float`).
+    pub(crate) fn keeps_default(&self, value: &php_runtime::Value) -> bool {
+        self.accepts_default(value)
+            && (self.mask & mask::LONG != 0 || !matches!(value.kind(), Kind::Int(_)))
+    }
+
     /// Renders the type like `zend_type_to_string_resolved`; `self_name` and
     /// `parent_name` resolve `self`/`parent`, `static_name` resolves
     /// `static`.

@@ -230,6 +230,40 @@ pub(crate) fn root_block_state(state: &dyn Any) {
     root_native_state(state);
 }
 
+/// [`root_block_state`] of `state`, then its drop (`free_obj` of an object
+/// with state in its own block). A reflection object's that holds no object
+/// has nothing to offer, and its type and size are known where it goes.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one user, `object::release_tailed`
+pub(crate) fn free_block_state(state: Box<dyn Any>) {
+    match state.downcast::<Refl>() {
+        Ok(r) => {
+            if r.holds_object() {
+                r.gc_traverse(&mut GcVisitor {
+                    graph: None,
+                    from: super::graph::NONE,
+                });
+            }
+            drop(r);
+        }
+        Err(state) => {
+            root_native_state(&*state);
+            drop(state);
+        }
+    }
+}
+
+/// The static variables' part of [`root_closure_state`].
+#[cold]
+#[inline(never)]
+pub(crate) fn root_statics(s: &Rc<RefCell<Vec<Option<PhpRef>>>>) {
+    let mut v = GcVisitor {
+        graph: None,
+        from: super::graph::NONE,
+    };
+    statics(&mut v, s);
+}
+
 /// Native object state whose references the collector can enumerate (the
 /// `get_gc` object handler). See the module documentation for the
 /// contract.
@@ -419,7 +453,9 @@ impl GcTraverse for ClosureData {
             v.obj(o);
         }
         v.values(self.vars.iter().map(|(_, x)| x));
-        statics(v, &self.statics);
+        if let Some(s) = &self.statics {
+            statics(v, s);
+        }
     }
 }
 

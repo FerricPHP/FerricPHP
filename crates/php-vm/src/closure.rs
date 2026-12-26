@@ -95,8 +95,9 @@ pub(crate) fn drop_cached_closures() {
 pub struct ClosureData {
     /// Captured `use` variables: (CV index, value; references for by-ref).
     pub vars: Vec<(u32, Value)>,
-    /// Static variables of this closure object.
-    pub statics: Rc<RefCell<Vec<Option<PhpRef>>>>,
+    /// Static variables of this closure object; `None` for one that never
+    /// writes any ([`closure_statics`]).
+    pub statics: Option<StaticsStore>,
     /// Bound `$this`.
     pub this: Option<Obj>,
     /// Class scope.
@@ -126,8 +127,8 @@ impl ClosureData {
             && self.vars.is_empty()
             && self
                 .statics
-                .try_borrow()
-                .is_ok_and(|s| s.iter().all(Option::is_none))
+                .as_ref()
+                .is_none_or(|s| s.try_borrow().is_ok_and(|s| s.iter().all(Option::is_none)))
     }
 }
 
@@ -339,55 +340,56 @@ pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
 #[cold]
 #[inline(never)]
 fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
-    object::internal_ref::<ClosureData, _>(o, |d| {
-        if d.fake || d.magic_name.is_some() {
-            return None;
+    // SAFETY: the state is only read here, and its record's cell set; no
+    // PHP code runs and nothing borrows it mutably meanwhile.
+    let d = unsafe { object::internal_peek::<ClosureData>(o) }?;
+    if d.fake || d.magic_name.is_some() {
+        return None;
+    }
+    let Func::User(u) = &d.func else { return None };
+    // (A generator's closure too: its generator holds the closure,
+    // `ZEND_GENERATOR_CREATE`.)
+    let base = u.code.zend.get()?;
+    // (The copy shares the declaration's run-time cache: this request's
+    // before it is copied, or each closure's first call would clear it.)
+    crate::zend_execute::fresh_run_time_cache(base);
+    let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes());
+    let same_scope = scope_lc == base.scope_lc.as_deref();
+    // `closure->func.common.scope = scope`: the class itself, which the
+    // closure holds, so no call looks it up by its name.
+    let scope_ptr = d.scope.as_ref().map_or(0, |c| Rc::as_ptr(c) as usize);
+    let this = d.this.as_ref().map(crate::zend_execute::obj_word);
+    let called = d
+        .called
+        .as_ref()
+        .map_or(0, crate::zend_execute::called_scope_word);
+    let mut made = Box::<ClosureOpArray>::new_uninit();
+    // SAFETY: every field of the block is written before it is taken as
+    // made. The op array is a bitwise copy (`memcpy`) whose borrowed
+    // fields are never released (`ManuallyDrop`); the declaration's
+    // lives as long as the closure's function, which the closure holds.
+    // The fields the copy does not share are replaced without releasing
+    // the declaration's (`ptr::write`).
+    let made = unsafe {
+        let p = made.as_mut_ptr();
+        let oa = (&raw mut (*p).oa).cast::<crate::zend_execute::OpArray>();
+        std::ptr::copy_nonoverlapping(&raw const **base, oa, 1);
+        if !same_scope {
+            give_own_scope(oa, scope_lc, base.cache.len());
         }
-        let Func::User(u) = &d.func else { return None };
-        // (A generator's closure too: its generator holds the closure,
-        // `ZEND_GENERATOR_CREATE`.)
-        let base = u.code.zend.get()?;
-        // (The copy shares the declaration's run-time cache: this request's
-        // before it is copied, or each closure's first call would clear it.)
-        crate::zend_execute::fresh_run_time_cache(base);
-        let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes());
-        let same_scope = scope_lc == base.scope_lc.as_deref();
-        let this = d.this.as_ref().map(crate::zend_execute::obj_word);
-        let called = d
-            .called
-            .as_ref()
-            .map_or(0, crate::zend_execute::called_scope_word);
-        let mut made = Box::<ClosureOpArray>::new_uninit();
-        // SAFETY: every field of the block is written before it is taken as
-        // made. The op array is a bitwise copy (`memcpy`) whose borrowed
-        // fields are never released (`ManuallyDrop`); the declaration's
-        // lives as long as the closure's function, which the closure holds.
-        // The fields the copy does not share are replaced without releasing
-        // the declaration's (`ptr::write`).
-        let made = unsafe {
-            let p = made.as_mut_ptr();
-            let oa = (&raw mut (*p).oa).cast::<crate::zend_execute::OpArray>();
-            std::ptr::copy_nonoverlapping(&raw const **base, oa, 1);
-            if !same_scope {
-                give_own_scope(oa, scope_lc, base.cache.len());
-            }
-            (&raw mut (*oa).statics_of).write(std::ptr::null());
-            // (Its scope found again: it may not be the declaration's.)
-            (&raw mut (*oa).scope_ptr).write(std::cell::Cell::new(0));
-            (&raw mut (*oa).closure_data).write(std::ptr::from_ref(d));
-            (&raw mut (*oa).closure_obj).write(crate::zend_execute::obj_word(o));
-            (&raw mut (*p).own_scope).write(!same_scope);
-            (&raw mut (*p).own_cache).write(!same_scope);
-            (&raw mut (*p).this_word).write(this.unwrap_or(0));
-            (&raw mut (*p).called_word).write(called);
-            made.assume_init()
-        };
-        let _ = d.zend.0.set(made);
-        let copy = d.zend.0.get()?;
-        let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
-        Some(ZendClosureCall { oa, this, called })
-    })
-    .flatten()
+        (&raw mut (*oa).statics_of).write(std::ptr::null());
+        (&raw mut (*oa).scope_ptr).write(std::cell::Cell::new(scope_ptr));
+        (&raw mut (*oa).closure_data).write(std::ptr::from_ref(d));
+        (&raw mut (*oa).closure_obj).write(crate::zend_execute::obj_word(o));
+        (&raw mut (*p).own_scope).write(!same_scope);
+        (&raw mut (*p).own_cache).write(!same_scope);
+        (&raw mut (*p).this_word).write(this.unwrap_or(0));
+        (&raw mut (*p).called_word).write(called);
+        made.assume_init()
+    };
+    let copy = d.zend.0.get_or_init(|| made);
+    let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
+    Some(ZendClosureCall { oa, this, called })
 }
 
 /// The scope of a closure bound to another class than its declaration's,
@@ -415,20 +417,66 @@ unsafe fn give_own_scope(
     }
 }
 
+/// `zend_closure_free_storage`: the data `d` of a closure whose last handle
+/// is gone. What it holds and others do as well becomes a possible root
+/// ([`crate::gc::root_native_state`]: `$this`, the bound variables, the
+/// static ones), then its fields are released in the order they are
+/// declared in, as `d`'s own drop does. In place and in one body: moved out
+/// of the block, traversed and dropped it took five functions.
+///
+/// # Safety
+/// Nothing reads `d` meanwhile, and nothing reads or drops it after.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the body of a closure's `PhpObject::release`
+pub(crate) unsafe fn free_closure_data(d: &mut ClosureData) {
+    use php_runtime::tymask;
+    // (Every field by its name: a new one has to be released here too.)
+    let ClosureData {
+        vars,
+        statics,
+        this,
+        scope,
+        called,
+        func,
+        fake: _,
+        magic_name,
+        partial_inner: _,
+        zend,
+    } = d;
+    if let Some(o) = this {
+        crate::gc::possible_root_obj(o);
+    }
+    for (_, v) in vars.iter() {
+        if v.ty_in(tymask::OBJECT | tymask::ARRAY | tymask::REFERENCE) {
+            crate::gc::possible_root(v);
+        }
+    }
+    if let Some(s) = statics {
+        crate::gc::root_statics(s);
+    }
+    // SAFETY: each field is dropped once, here (the caller's promise); the
+    // vector is emptied before its values are released, so what is left of
+    // it is its buffer.
+    unsafe {
+        let n = vars.len();
+        let first = vars.as_mut_ptr();
+        vars.set_len(0);
+        for i in 0..n {
+            std::ptr::drop_in_place(&raw mut (*first.add(i)).1);
+        }
+        std::ptr::drop_in_place(vars);
+        std::ptr::drop_in_place(statics);
+        std::ptr::drop_in_place(this);
+        std::ptr::drop_in_place(scope);
+        std::ptr::drop_in_place(called);
+        std::ptr::drop_in_place(func);
+        std::ptr::drop_in_place(magic_name);
+        std::ptr::drop_in_place(zend);
+    }
+}
+
 /// A closure's static-variable store.
 type StaticsStore = Rc<RefCell<Vec<Option<PhpRef>>>>;
-
-thread_local! {
-    /// The static-variable store of every closure that never writes one: a
-    /// real closure whose function declares no static variables, and any
-    /// fake closure (`Closure::fromCallable`, `f(...)`), which keeps using
-    /// its function's. Only `ZEND_BIND_STATIC` writes a closure's store,
-    /// through the frame ([`Vm::bind_closure_vars`] attaches it only when
-    /// the function has static variables), so this one stays empty, and
-    /// creating such a closure allocates no store of its own (php-src's
-    /// `zend_create_closure` has none without `static_variables`).
-    static NO_STATICS: StaticsStore = Rc::new(RefCell::new(Vec::new()));
-}
 
 /// Whether `func` is user code declaring static variables (`static $x`).
 #[inline]
@@ -438,13 +486,21 @@ fn has_statics(func: &Func) -> bool {
 
 /// The static-variable store of a new closure of `func`: `slots` in a
 /// store of its own when it is a real closure of a function with static
-/// variables, else the shared empty one ([`NO_STATICS`]).
-fn closure_statics(func: &Func, fake: bool, slots: Vec<Option<PhpRef>>) -> StaticsStore {
-    if !fake && has_statics(func) {
-        Rc::new(RefCell::new(slots))
-    } else {
-        NO_STATICS.with(Rc::clone)
-    }
+/// variables. `None` for one that never writes a store, as php-src's
+/// `zend_create_closure` has none without `static_variables`: a real
+/// closure whose function declares no static variables, and any fake
+/// closure (`Closure::fromCallable`, `f(...)`), which keeps using its
+/// function's. (Only `ZEND_BIND_STATIC` writes a closure's store.)
+fn closure_statics(func: &Func, fake: bool, slots: Vec<Option<PhpRef>>) -> Option<StaticsStore> {
+    (!fake && has_statics(func)).then(|| Rc::new(RefCell::new(slots)))
+}
+
+/// The empty store of a new closure with static variables: out of line, for
+/// the many closures without.
+#[cold]
+#[inline(never)]
+fn new_statics() -> StaticsStore {
+    Rc::new(RefCell::new(Vec::new()))
 }
 
 /// A real closure's static variables as a new closure of it starts with
@@ -455,8 +511,11 @@ fn closure_statics(func: &Func, fake: bool, slots: Vec<Option<PhpRef>>) -> Stati
 /// shared with another copy already) stays shared. Empty for a fake
 /// closure or a function without static variables.
 fn statics_snapshot(d: &ClosureData) -> Vec<Option<PhpRef>> {
+    let Some(statics) = d.statics.as_ref() else {
+        return Vec::new();
+    };
     if !d.fake && has_statics(&d.func) {
-        d.statics
+        statics
             .borrow()
             .iter()
             .map(|s| {
@@ -483,13 +542,6 @@ pub(crate) fn cloned_closure_data(d: &ClosureData) -> ClosureData {
         c.statics = closure_statics(&d.func, false, statics_snapshot(d));
     }
     c
-}
-
-/// Allocates the shared empty static-variable store at startup (the
-/// `Closure` class registration), so that it is not counted against the
-/// first request's memory usage when its first closure is created.
-fn init_no_statics() {
-    NO_STATICS.with(|_| ());
 }
 
 impl Vm {
@@ -541,20 +593,19 @@ impl Vm {
         } else {
             Vec::with_capacity(f.uses.len())
         };
-        let func = Func::User(f);
-        let data = ClosureData {
-            statics: closure_statics(&func, false, Vec::new()),
-            func,
+        let statics = f.has_statics().then(new_statics);
+        object::new_native_object_from(cls, true, || ClosureData {
+            vars,
+            statics,
             this,
             scope,
             called,
-            vars,
+            func: Func::User(f),
             fake: false,
             magic_name: None,
             partial_inner: None,
             zend: ZendClosureFunc::default(),
-        };
-        object::new_native_object(cls, data, true)
+        })
     }
 
     /// The class every closure object is made of, looked up once.
@@ -591,14 +642,13 @@ impl Vm {
         if f.has_statics() {
             return self.zend_new_closure(f, this, scope, called);
         }
-        let cached = f.statics.borrow().first().cloned().flatten();
-        if let Some(r) = cached {
-            if let Owned::Object(o) = r.get().into_owned() {
-                let same = object::internal::<ClosureData, _>(&o, |d| {
-                    same_class(d.called.as_ref(), called.as_ref())
-                });
-                if same == Some(true) {
-                    return o;
+        // (Read in place: a handle is taken of the closure handed out only.)
+        if let Some(Some(r)) = f.statics.borrow().first() {
+            if let Some(Kind::Object(o)) = r.try_borrow().as_deref().map(Value::kind) {
+                // SAFETY: a class is read of the state, nothing runs.
+                let d = unsafe { object::internal_peek::<ClosureData>(o) };
+                if d.is_some_and(|d| same_class(d.called.as_ref(), called.as_ref())) {
+                    return o.clone();
                 }
             }
         }
@@ -663,13 +713,16 @@ impl Vm {
     /// `zend_closure_bind_var_ex`: bound variable `idx` (its position among
     /// the declaration's) of closure `o` set to `v`.
     pub(crate) fn zend_closure_bind_var(o: &Obj, idx: usize, v: Value) {
-        let _ = object::internal::<ClosureData, _>(o, |d| {
-            if let Func::User(uf) = &d.func {
-                if let Some(u) = uf.uses.get(idx) {
-                    d.vars.push((u.cv, v));
-                }
+        // SAFETY: the state is reached here alone, and only for a push that
+        // runs and releases nothing (`v` goes in or, last, is dropped).
+        let Some(d) = (unsafe { object::internal_mut_unguarded::<ClosureData>(o) }) else {
+            return;
+        };
+        if let Func::User(uf) = &d.func {
+            if let Some(u) = uf.uses.get(idx) {
+                d.vars.push((u.cv, v));
             }
-        });
+        }
     }
 
     /// `zend_closure_from_frame`: the closure of a pending call. A
@@ -741,7 +794,8 @@ impl Vm {
     /// `zend_create_fake_closure` from a resolved call.
     pub(crate) fn fake_closure(&mut self, call: PendingCall) -> Value {
         let data = ClosureData {
-            statics: closure_statics(&call.func, true, Vec::new()),
+            // (A fake closure uses its function's.)
+            statics: None,
             func: call.func,
             this: call.this,
             scope: call.scope,
@@ -1603,13 +1657,13 @@ fn closure_debug_table(d: &ClosureData) -> HashTable {
         }
         let names = static_var_names(u);
         if !names.is_empty() {
-            let store = if d.fake {
-                None
-            } else {
-                Some(d.statics.borrow())
-            };
+            let store = d.statics.as_ref().map(|s| s.borrow());
             let fstore = u.statics.borrow();
-            let slots: &Vec<Option<PhpRef>> = store.as_deref().unwrap_or(&fstore);
+            let slots: &[Option<PhpRef>] = if d.fake {
+                &fstore
+            } else {
+                store.as_deref().map_or(&[][..], Vec::as_slice)
+            };
             for (idx, name, init) in names {
                 let v = match slots.get(idx as usize).and_then(Option::as_ref) {
                     Some(r) if r.refcount() == 1 => r.get(),
@@ -1676,7 +1730,6 @@ fn closure_construct(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 /// Registers the `Closure` class.
 pub(crate) fn register(vm: &mut Vm) {
-    init_no_statics();
     ClassBuilder::new("Closure")
         .flags(cflags::FINAL | cflags::NO_NEW | cflags::NOT_SERIALIZABLE | cflags::NO_DYNAMIC_PROPERTIES)
         .internal(InternalKind::Closure)

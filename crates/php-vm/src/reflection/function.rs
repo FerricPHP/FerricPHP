@@ -286,7 +286,9 @@ pub(crate) fn static_vars(vm: &Vm, f: &FnRef) -> Vec<(ZStr, Value)> {
                 .collect()
         };
         match &closure_statics {
-            Some(store) => read(&store.borrow()),
+            Some(Some(store)) => read(&store.borrow()),
+            // A closure that writes none: every variable as declared.
+            Some(None) => Vec::new(),
             None => read(&u.statics.borrow()),
         }
     };

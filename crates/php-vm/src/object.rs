@@ -1040,6 +1040,10 @@ impl<T: 'static> PhpObject for NativeBlock<T> {
         // SAFETY: the caller's: the last handle of an object whose payload
         // is a `Self`; one with a destructor to run goes the long way.
         unsafe {
+            // (A type test per `T`, folded away.)
+            if TypeId::of::<T>() == TypeId::of::<crate::closure::ClosureData>() {
+                return release_closure(o);
+            }
             let d = data_unchecked(o);
             if d.flags.get() & oflags::DESTRUCTED == 0 && d.class.has_destructor() {
                 Obj::release_by_steps(o);
@@ -1560,15 +1564,22 @@ fn free_handle(handle: u32) {
 
 /// Whether the release of the last handle of `d` (its `flags` read before)
 /// has nothing to do beyond what [`release_plain`] and [`release_tailed`]
-/// do: no destructor to run, nothing kept for the object outside its block,
-/// no dynamic properties, a handle in the store.
+/// do: no destructor to run and nothing beside the block
+/// ([`is_all_in_block`]).
 #[inline(always)]
 #[allow(clippy::inline_always)] // a few tests in front of the two
 fn is_simple_release(d: &ObjectData, flags: u32) -> bool {
+    is_all_in_block(d, flags) && (flags & oflags::DESTRUCTED != 0 || !d.class.has_destructor())
+}
+
+/// Whether nothing is kept for `d` (its `flags` read before) outside its
+/// block, and it has no dynamic properties and a handle in the store.
+#[inline(always)]
+#[allow(clippy::inline_always)] // two tests
+fn is_all_in_block(d: &ObjectData, flags: u32) -> bool {
     const SIDE: u32 =
         oflags::STALE_PROPS | oflags::EXTRA | oflags::WEAKLY_REF | oflags::UNREGISTERED;
     flags & SIDE == 0
-        && (flags & oflags::DESTRUCTED != 0 || !d.class.has_destructor())
         // SAFETY: the reference is only tested, nothing runs meanwhile.
         && unsafe { d.dynamic.try_borrow_unguarded() }.is_ok_and(Option::is_none)
 }
@@ -1658,13 +1669,51 @@ unsafe fn release_tailed(o: &Obj) {
         if flags & oflags::TAIL_STATE != 0 {
             d.flags.set(flags & !oflags::TAIL_STATE);
             if let Some(state) = d.tail_cell().read().into_inner() {
-                crate::gc::root_block_state(&*state);
-                drop(state);
+                crate::gc::free_block_state(state);
             }
         }
         release_store_slot(handle, anchor_since(seq));
         drop(ptr::read(&raw const d.class));
         o.free_block();
+    }
+}
+
+/// [`release_plain`] for a closure (`zend_objects_store_del` and
+/// `zend_closure_free_storage`): its data is released in place where the
+/// drop of a [`NativeBlock`] moves it out first. The same things in the
+/// same order: the count at zero, the root buffer entry, what the closure
+/// holds ([`crate::closure::free_closure_data`]), the handle, the class,
+/// the block. (`Closure` is final and has no destructor.)
+///
+/// # Safety
+/// As [`PhpObject::release`]; the payload is a `NativeBlock<ClosureData>`.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the body of that type's `release`
+unsafe fn release_closure(o: &Obj) {
+    type Block = NativeBlock<crate::closure::ClosureData>;
+    // SAFETY: as in `release_plain`. The state is reached through its cell's
+    // pointer: nobody is left to borrow it (a weak handle finds the count
+    // 0), and it is not read again once released.
+    unsafe {
+        let o = std::mem::ManuallyDrop::new(ptr::read(o));
+        let d = data_unchecked(&o);
+        debug_assert!(!d.class.has_destructor());
+        let flags = d.flags.get();
+        if !is_all_in_block(d, flags) {
+            return Obj::release_by_steps(&o);
+        }
+        let handle = d.handle.get();
+        o.count_down_last();
+        if flags & oflags::GC_BUFFERED != 0 {
+            crate::gc::forget_root(o.addr(), handle);
+        }
+        let state = Block::from_data(d).state.as_ptr();
+        if let Some(c) = &mut *state {
+            crate::closure::free_closure_data(c);
+        }
+        free_handle(handle);
+        drop(ptr::read(&raw const d.class));
+        o.free_block_of::<Block>();
     }
 }
 
@@ -2794,6 +2843,44 @@ pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -
     o
 }
 
+/// [`new_native_object`] of a state that `state` puts together of values
+/// at hand, right in its place in the block: it is copied from nowhere, and
+/// the store is borrowed once. (`state` runs with the store borrowed: it
+/// makes and releases no object.)
+#[inline(always)]
+#[allow(clippy::inline_always)] // one user, `Vm::zend_new_closure`: a call would pass the state through memory
+pub(crate) fn new_native_object_from<T: 'static>(
+    class: Rc<Class>,
+    has_gc: bool,
+    state: impl FnOnce() -> T,
+) -> Obj {
+    debug_assert!(class.props.is_empty());
+    let flags = oflags::INLINE_NATIVE | if has_gc { 0 } else { oflags::NATIVE_NO_GC };
+    STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        let handle = s.take_handle();
+        let ops_ptr = ptr::from_ref(&NativeBlock::<T>::OPS)
+            .cast::<Value>()
+            .cast_mut();
+        // SAFETY: as in `new_native_object`.
+        let o = unsafe {
+            Obj::new_in_family_with::<NativeBlock<T>, ObjectData>(|p| {
+                let block = p.as_ptr();
+                ptr::addr_of_mut!((*block).state).write(RefCell::new(Some(state())));
+                ptr::addr_of_mut!((*block).data).write(ObjectData {
+                    handle: Cell::new(handle),
+                    flags: Cell::new(flags),
+                    class,
+                    slots: Slots::new(NonNull::new_unchecked(ops_ptr), 0),
+                    dynamic: RefCell::new(None),
+                });
+            })
+        };
+        s.put(handle, &o);
+        o
+    })
+}
+
 /// Like [`new_native_object`], for an unregistered object (handle 0,
 /// [`oflags::UNREGISTERED`]): C PHP's `Closure::call` temporary closure.
 #[must_use]
@@ -2908,6 +2995,32 @@ pub(crate) unsafe fn internal_peek<T: 'static>(o: &Obj) -> Option<&T> {
         }
         let block = &*ptr::from_ref(d).cast::<NativeBlock<T>>();
         block.state.try_borrow_unguarded().ok()?.as_ref()
+    }
+}
+
+/// [`internal_peek`] to change the state: no borrow is counted.
+///
+/// # Safety
+/// Nothing else holds a reference to the state while the one returned is in
+/// use: nothing that could borrow it, or drop the object, runs meanwhile.
+#[inline]
+#[allow(clippy::mut_from_ref)] // a cell's contents, as `RefCell::borrow_mut`
+pub(crate) unsafe fn internal_mut_unguarded<T: 'static>(o: &Obj) -> Option<&mut T> {
+    let d = data(o);
+    if d.flags.get() & oflags::INLINE_NATIVE == 0 {
+        return None;
+    }
+    // SAFETY: as `internal_ref`; that no other borrow is live is the
+    // caller's promise.
+    unsafe {
+        let ops = &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>();
+        if ops.type_id != TypeId::of::<T>() {
+            return None;
+        }
+        let block = &*ptr::from_ref(d).cast::<NativeBlock<T>>();
+        debug_assert!(block.state.try_borrow_mut().is_ok());
+        let state: &mut Option<T> = &mut *block.state.as_ptr();
+        state.as_mut()
     }
 }
 

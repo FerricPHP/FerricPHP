@@ -13808,7 +13808,8 @@ unsafe fn static_store<'o>(
                 crate::func::Func::User(u) => u.uses.len(),
                 crate::func::Func::Builtin(_) => 0,
             };
-            return Some((&*d.statics, uses));
+            // (A closure whose function binds a static variable has a store.)
+            return Some((d.statics.as_deref()?, uses));
         }
         if oa.statics_of.is_null() {
             return None;
@@ -14233,7 +14234,10 @@ unsafe fn zend_declare_lambda_function_handler(
         let Some(f) = oa
             .decls
             .as_ref()
-            .and_then(|t| t.functions.borrow().get((*opline).op2 as usize).cloned())
+            // (Read without counting a borrow: the table is written while
+            // its file is compiled only.)
+            .and_then(|t| t.functions.try_borrow_unguarded().ok())
+            .and_then(|t| t.get((*opline).op2 as usize).cloned())
         else {
             std::hint::cold_path();
             return Err(vm.throw_error("Error", "closure declaration not found"));
