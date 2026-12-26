@@ -229,3 +229,42 @@ echo json_encode([class_exists('C', false), class_exists('B', false)]), "\n";
         "with opcache"
     );
 }
+
+/// A class whose `set` hook's variance waits on classes declared after it
+/// is declared when its statement runs, so a constant of it is not
+/// substituted in the declarations compiled after it: before the
+/// statement runs, `K::D` and `g()` fail on the class, as in C.
+#[test]
+fn a_hooks_waiting_variance_keeps_the_class_constants_unsubstituted() {
+    both(
+        "hv",
+        r#"<?php
+// HV's set hook takes Later where the property is Other: neither class is
+// declared yet when HV compiles, so C cannot check the variance then and
+// declares HV only when its statement runs.
+function show(string $what, callable $f) {
+    try { echo $what, ': ', $f(), "\n"; } catch (Error $e) { echo $what, ': ', get_class($e), ': ', $e->getMessage(), "\n"; }
+}
+show('g() first', fn() => g());
+show('K::D first', fn() => K::D);
+show('defined', fn() => var_export(class_exists('HV', false), true));
+class HV {
+    const C = 42;
+    public Other $x { set(Later $v) { $this->x = $v; } }
+}
+class Later {}
+class Other extends Later {}
+class K { const D = HV::C + 1; }
+function g() { return HV::C; }
+show('g() after', fn() => g());
+show('K::D after', fn() => K::D);
+show('defined', fn() => var_export(class_exists('HV', false), true));
+"#,
+        "g() first: g() first: Error: Class \"HV\" not found\n\
+         K::D first: K::D first: Error: Class \"HV\" not found\n\
+         defined: false\n\
+         g() after: 42\n\
+         K::D after: 43\n\
+         defined: true\n",
+    );
+}

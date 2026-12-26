@@ -293,6 +293,31 @@ impl DeclMeta {
                 return;
             }
         }
+        // `num_hooked_prop_variance_checks`: a `set` hook whose variance
+        // waits on a class not declared yet keeps the class unbound.
+        let declared = |n: &ZStr| {
+            let n = n.as_bytes().to_ascii_lowercase();
+            self.bound_classes.contains_key(&n) || (table.has_class)(&n)
+        };
+        let waits = decl.props.iter().any(|prop| {
+            let value = prop
+                .hooks
+                .as_ref()
+                .and_then(|hooks| hooks.set.as_ref())
+                .and_then(|setter| setter.params.first())
+                .and_then(|p| p.ty.as_ref());
+            value.zip(prop.ty.as_ref()).is_some_and(|(value, ty)| {
+                crate::classlink::hook_variance_unresolved(
+                    ty,
+                    value,
+                    decl.name.as_bytes(),
+                    declared,
+                )
+            })
+        });
+        if waits {
+            return;
+        }
         let consts = decl
             .consts
             .iter()

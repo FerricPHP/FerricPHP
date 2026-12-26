@@ -983,37 +983,14 @@ impl Vm {
             && !self.has_unresolved_variance(decl)
     }
 
-    /// `zend_verify_property_hook_variance()` as the class compiles:
-    /// whether checking the property's type `ty` against its `set` hook's
-    /// parameter type `value` (`zend_perform_covariant_type_check`) is
-    /// `INHERITANCE_UNRESOLVED`, which keeps the class from being bound
-    /// early (`num_hooked_prop_variance_checks`). A class the property's
-    /// type names that the parameter's type names too needs nothing loaded;
-    /// any other must be declared, even when the parameter takes `object`
-    /// (`zend_is_class_subtype_of_type` looks it up), and so must the
-    /// parameter's classes it is compared with. The class itself, `self`,
-    /// `parent` and `static` count as declared.
+    /// [`hook_variance_unresolved`], with the classes declared now.
     fn hook_variance_unresolved(
         &self,
         ty: &crate::types::TypeDecl,
         value: &crate::types::TypeDecl,
         own: &[u8],
     ) -> bool {
-        fn names(t: &crate::types::TypeDecl) -> impl Iterator<Item = &ZStr> + Clone {
-            t.classes.iter().chain(t.intersections.iter().flatten())
-        }
-        let declared = |n: &ZStr| {
-            matches!(n.as_bytes(), b"self" | b"parent" | b"static")
-                || n.as_bytes().eq_ignore_ascii_case(own)
-                || self.find_class_named(n).is_some()
-        };
-        let mut others = names(ty)
-            .filter(|n| !names(value).any(|a| a.as_bytes().eq_ignore_ascii_case(n.as_bytes())))
-            .peekable();
-        if others.peek().is_none() {
-            return false;
-        }
-        !others.all(declared) || !names(value).all(declared)
+        hook_variance_unresolved(ty, value, own, |n| self.find_class_named(n).is_some())
     }
 
     fn has_unresolved_constant_variance(&self, decl: &ClassDecl, own: &[u8]) -> bool {
@@ -2143,6 +2120,39 @@ type Recorded = Vec<(i64, String, u32)>;
 /// discards them (`zend_free_recorded_errors`).
 pub(crate) struct RecordedErrors {
     depth: usize,
+}
+
+/// `zend_verify_property_hook_variance()` as a class compiles: whether
+/// checking the property's type `ty` against its `set` hook's parameter
+/// type `value` (`zend_perform_covariant_type_check`) is
+/// `INHERITANCE_UNRESOLVED`, which keeps the class from being bound early
+/// (`num_hooked_prop_variance_checks`). A class the property's type names
+/// that the parameter's type names too needs nothing loaded; any other must
+/// be `declared`, even when the parameter takes `object`
+/// (`zend_is_class_subtype_of_type` looks it up), and so must the
+/// parameter's classes it is compared with. The class itself, `self`,
+/// `parent` and `static` count as declared.
+pub(crate) fn hook_variance_unresolved(
+    ty: &crate::types::TypeDecl,
+    value: &crate::types::TypeDecl,
+    own: &[u8],
+    declared: impl Fn(&ZStr) -> bool,
+) -> bool {
+    fn names(t: &crate::types::TypeDecl) -> impl Iterator<Item = &ZStr> + Clone {
+        t.classes.iter().chain(t.intersections.iter().flatten())
+    }
+    let declared = |n: &ZStr| {
+        matches!(n.as_bytes(), b"self" | b"parent" | b"static")
+            || n.as_bytes().eq_ignore_ascii_case(own)
+            || declared(n)
+    };
+    let mut others = names(ty)
+        .filter(|n| !names(value).any(|a| a.as_bytes().eq_ignore_ascii_case(n.as_bytes())))
+        .peekable();
+    if others.peek().is_none() {
+        return false;
+    }
+    !others.all(declared) || !names(value).all(declared)
 }
 
 impl RecordedErrors {
