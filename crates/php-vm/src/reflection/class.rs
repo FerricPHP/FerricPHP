@@ -5,7 +5,7 @@
 use super::order::{self, PropMeta};
 use super::{
     class_value, method_value, new_refl, rexc, set_name_props, str_arg, this, this_refl,
-    with_scope, zs, FnRef, PropRef, Refl, PRIV, PUB, RO,
+    with_scope, zs, FnRef, PropRef, Refl, Reflected, PRIV, PUB, RO,
 };
 use crate::builtins::classbuilder::ClassBuilder;
 use crate::class::{cflags, Class, ClassConst, TraitRule};
@@ -426,14 +426,13 @@ fn closure_invoke(vm: &Vm, c: &Rc<Class>, o: &Obj) -> Option<FnRef> {
     let d = vm.closure_data(o)?;
     let m = Rc::new(Method {
         name: ZStr::from("__invoke"),
-        func: d.func.clone(),
+        func: d.func,
         flags: flags::PUBLIC,
         scope: Rc::downgrade(c),
         proto_scope: Rc::downgrade(c),
     });
     Some(FnRef {
-        func: d.func,
-        method: Some(m),
+        what: Reflected::Method(m),
         class: Some(c.clone()),
         closure: None,
     })

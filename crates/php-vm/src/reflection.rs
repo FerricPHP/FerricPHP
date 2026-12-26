@@ -98,14 +98,24 @@ pub(crate) mod acc {
     pub const READONLY_CLASS: i64 = 65536;
 }
 
+/// What a [`FnRef`] reflects. A method is held by its entry alone, which
+/// holds the function: a handle on the function as well was one more count
+/// to write, up and down, in a function that is mostly never called
+/// (`getMethods()` reflects each method of a class).
+#[derive(Clone)]
+pub(crate) enum Reflected {
+    /// A function or closure.
+    Function(Func),
+    /// A method entry (its name may be a trait alias).
+    Method(Rc<Method>),
+}
+
 /// A reflected function or method (`zend_function` + `intern->ce` +
 /// `intern->obj`).
 #[derive(Clone)]
 pub(crate) struct FnRef {
-    /// The function body.
-    pub func: Func,
-    /// The method entry, for methods (its name may be a trait alias).
-    pub method: Option<Rc<Method>>,
+    /// The function or method ([`FnRef::func`], [`FnRef::entry`]).
+    pub what: Reflected,
     /// The reflected class (`intern->ce`) for methods.
     pub class: Option<Rc<Class>>,
     /// The closure object (`intern->obj`).
@@ -113,11 +123,28 @@ pub(crate) struct FnRef {
 }
 
 impl FnRef {
+    /// The function body.
+    #[inline]
+    pub fn func(&self) -> &Func {
+        match &self.what {
+            Reflected::Function(f) => f,
+            Reflected::Method(m) => &m.func,
+        }
+    }
+
+    /// The method entry, for methods.
+    #[inline]
+    pub fn entry(&self) -> Option<&Rc<Method>> {
+        match &self.what {
+            Reflected::Function(_) => None,
+            Reflected::Method(m) => Some(m),
+        }
+    }
+
     /// A plain function.
     pub fn function(func: Func) -> Self {
         FnRef {
-            func,
-            method: None,
+            what: Reflected::Function(func),
             class: None,
             closure: None,
         }
@@ -126,8 +153,7 @@ impl FnRef {
     /// A method of `class`.
     pub fn method(m: &Rc<Method>, class: &Rc<Class>) -> Self {
         FnRef {
-            func: m.func.clone(),
-            method: Some(m.clone()),
+            what: Reflected::Method(m.clone()),
             class: Some(class.clone()),
             closure: None,
         }
@@ -167,8 +193,7 @@ impl FnRef {
             None => d.func.clone(),
         };
         FnRef {
-            func,
-            method: None,
+            what: Reflected::Function(func),
             class: None,
             closure: Some(c.clone()),
         }
@@ -177,8 +202,8 @@ impl FnRef {
     /// `Closure::__invoke` of a closure object: an internal trampoline
     /// with the closure's (userland) arginfo (`ZEND_ACC_USER_ARG_INFO`).
     pub fn is_trampoline(&self) -> bool {
-        self.func.is_user()
-            && self.method.as_ref().is_some_and(|m| {
+        self.func().is_user()
+            && self.entry().is_some_and(|m| {
                 m.name.as_bytes() == b"__invoke"
                     && m.scope
                         .upgrade()
@@ -188,32 +213,32 @@ impl FnRef {
 
     /// Whether this is user code (`ZEND_USER_FUNCTION`).
     pub fn is_user(&self) -> bool {
-        self.func.is_user() && !self.is_trampoline()
+        self.func().is_user() && !self.is_trampoline()
     }
 
     /// The function name (`common.function_name`).
     pub fn name(&self) -> ZStr {
-        match &self.method {
+        match self.entry() {
             Some(m) => m.name.clone(),
-            None => self.func.name().clone(),
+            None => self.func().name().clone(),
         }
     }
 
     /// The function flags, with method modifiers.
     pub fn flags(&self) -> u32 {
-        match &self.method {
+        match self.entry() {
             Some(m) => {
                 m.flags
-                    | (self.func.flags()
+                    | (self.func().flags()
                         & !(flags::VISIBILITY | flags::STATIC | flags::FINAL | flags::ABSTRACT))
             }
-            None => self.func.flags(),
+            None => self.func().flags(),
         }
     }
 
     /// The declaring class (`common.scope`).
     pub fn scope(&self, vm: &Vm) -> Option<Rc<Class>> {
-        if let Some(m) = &self.method {
+        if let Some(m) = self.entry() {
             return Some(m.scope());
         }
         if let Some(c) = &self.closure {
@@ -222,7 +247,7 @@ impl FnRef {
                 return scope;
             }
         }
-        if let Func::User(u) = &self.func {
+        if let Func::User(u) = self.func() {
             if let Some(cn) = &u.class_name {
                 return vm.find_class(cn.as_bytes());
             }

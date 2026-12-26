@@ -5,8 +5,8 @@
 
 use super::class::{bind_args, class_arg, method_php_flags, split_args};
 use super::{
-    class_value, method_value, rexc, set_name_props, this, this_refl, zs, FnRef, Refl, PRIV, PUB,
-    RO, STAT,
+    class_value, method_value, rexc, set_name_props, this, this_refl, zs, FnRef, Refl, Reflected,
+    PRIV, PUB, RO, STAT,
 };
 use crate::builtins::classbuilder::ClassBuilder;
 use crate::class::{cflags, Class};
@@ -166,7 +166,7 @@ pub(crate) fn builtin_return_is_tentative(scope_lc: &[u8], name: &[u8]) -> bool 
 }
 
 fn is_tentative(f: &FnRef) -> bool {
-    let (Func::Builtin(_), Some(m)) = (&f.func, &f.method) else {
+    let (Func::Builtin(_), Some(m)) = (f.func(), f.entry()) else {
         return false;
     };
     builtin_return_is_tentative(m.scope().lc_name.as_bytes(), m.name.as_bytes())
@@ -174,13 +174,13 @@ fn is_tentative(f: &FnRef) -> bool {
 
 /// The return type and whether it is tentative.
 pub(crate) fn return_type(_vm: &Vm, f: &FnRef) -> Option<(TypeDecl, bool)> {
-    let t = f.func.return_type()?.clone();
+    let t = f.func().return_type()?.clone();
     Some((t, is_tentative(f)))
 }
 
 /// The doc comment of parameter `idx` (`param->arg_info->doc_comment`).
 pub(crate) fn param_doc_comment(_vm: &Vm, f: &FnRef, idx: usize) -> Option<ZStr> {
-    let Func::User(u) = &f.func else { return None };
+    let Func::User(u) = f.func() else { return None };
     if u.hook_prop.is_some() && u.params.len() <= idx {
         return None;
     }
@@ -189,7 +189,7 @@ pub(crate) fn param_doc_comment(_vm: &Vm, f: &FnRef, idx: usize) -> Option<ZStr>
 
 /// The file declaring a user function.
 pub(crate) fn fn_file(f: &FnRef) -> Option<ZStr> {
-    match &f.func {
+    match f.func() {
         Func::User(u) => Some(u.code.filename.clone()),
         Func::Builtin(_) => None,
     }
@@ -198,11 +198,11 @@ pub(crate) fn fn_file(f: &FnRef) -> Option<ZStr> {
 /// The key of a native function or method in [`Vm::builtin_attributes`] /
 /// [`Vm::builtin_doc_comments`]: lowercase `name` or `class::method`.
 pub(crate) fn builtin_key(f: &FnRef) -> Option<ZStr> {
-    let Func::Builtin(b) = &f.func else {
+    let Func::Builtin(b) = f.func() else {
         return None;
     };
     let name = b.name.as_bytes().to_ascii_lowercase();
-    Some(match &f.method {
+    Some(match f.entry() {
         Some(m) => {
             let mut k = m.scope().lc_name.as_bytes().to_vec();
             k.extend_from_slice(b"::");
@@ -245,7 +245,7 @@ fn table_slot(r: &PhpRef) -> Value {
 /// Static variables (closure `use` variables first) with their current
 /// values (`op_array.static_variables`).
 pub(crate) fn static_vars(vm: &Vm, f: &FnRef) -> Vec<(ZStr, Value)> {
-    let Func::User(u) = &f.func else {
+    let Func::User(u) = f.func() else {
         return Vec::new();
     };
     let mut out: Vec<(ZStr, Value)> = Vec::new();
@@ -441,7 +441,8 @@ fn rf_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// A real (non-fake) closure: `(fn_flags & (CLOSURE|FAKE_CLOSURE)) == CLOSURE`.
 fn is_real_closure(f: &FnRef) -> bool {
-    f.method.is_none() && f.func.flags() & (flags::CLOSURE | flags::FAKE_CLOSURE) == flags::CLOSURE
+    f.entry().is_none()
+        && f.func().flags() & (flags::CLOSURE | flags::FAKE_CLOSURE) == flags::CLOSURE
 }
 
 fn rf_get_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -472,11 +473,11 @@ fn rf_in_ns(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn rf_get_parameters(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
     // No parameters: the shared empty array (`RETURN_EMPTY_ARRAY`).
-    if f.func.params().is_empty() {
+    if f.func().params().is_empty() {
         return Ok(Value::Array(ZArray::new()));
     }
-    let mut out = Vec::with_capacity(f.func.params().len());
-    for i in 0..f.func.params().len() {
+    let mut out = Vec::with_capacity(f.func().params().len());
+    for i in 0..f.func().params().len() {
         out.push(super::param::param_value(vm, &f, i)?);
     }
     Ok(Value::Array(ZArray::from_values(out)))
@@ -485,13 +486,13 @@ fn rf_get_parameters(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn rf_num_params(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
     Ok(Value::Int(
-        i64::try_from(f.func.params().len()).unwrap_or(0),
+        i64::try_from(f.func().params().len()).unwrap_or(0),
     ))
 }
 
 fn rf_num_required(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
-    Ok(Value::Int(i64::from(f.func.reflected_required())))
+    Ok(Value::Int(i64::from(f.func().reflected_required())))
 }
 
 fn rf_get_return_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -531,14 +532,17 @@ macro_rules! rf_bool {
     };
 }
 
-rf_bool!(rf_is_variadic, |f| f.func.is_variadic());
-rf_bool!(rf_returns_ref, |f| f.func.flags() & flags::RETURN_REF != 0);
-rf_bool!(rf_is_generator, |f| f.func.flags() & flags::GENERATOR != 0);
-rf_bool!(rf_is_closure, |f| f.method.is_none()
-    && (f.func.flags() & flags::CLOSURE != 0 || f.closure.is_some()));
+rf_bool!(rf_is_variadic, |f| f.func().is_variadic());
+rf_bool!(rf_returns_ref, |f| f.func().flags() & flags::RETURN_REF
+    != 0);
+rf_bool!(rf_is_generator, |f| f.func().flags() & flags::GENERATOR
+    != 0);
+rf_bool!(rf_is_closure, |f| f.entry().is_none()
+    && (f.func().flags() & flags::CLOSURE != 0
+        || f.closure.is_some()));
 rf_bool!(rf_is_internal, |f| !f.is_user());
 rf_bool!(rf_is_user, |f| f.is_user());
-rf_bool!(rf_is_deprecated, |f| f.func.flags() & flags::DEPRECATED
+rf_bool!(rf_is_deprecated, |f| f.func().flags() & flags::DEPRECATED
     != 0);
 rf_bool!(rf_is_static, |f| f.flags() & flags::STATIC != 0);
 rf_bool!(rf_is_anonymous, |f| is_real_closure(f));
@@ -548,7 +552,7 @@ fn rf_get_doc_comment(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if f.is_trampoline() {
         return Ok(Value::Bool(false));
     }
-    Ok(match &f.func {
+    Ok(match f.func() {
         Func::User(u) => match &u.doc_comment {
             Some(d) => Value::Str(d.clone()),
             None if u.hook_prop.is_some() => super::source::hook_doc_comment(
@@ -569,7 +573,7 @@ fn rf_get_start_line(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if f.is_trampoline() {
         return Ok(Value::Bool(false));
     }
-    Ok(match &f.func {
+    Ok(match f.func() {
         Func::User(u) => Value::Int(i64::from(u.line_start)),
         Func::Builtin(_) => Value::Bool(false),
     })
@@ -580,7 +584,7 @@ fn rf_get_end_line(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if f.is_trampoline() {
         return Ok(Value::Bool(false));
     }
-    Ok(match &f.func {
+    Ok(match f.func() {
         Func::User(u) => Value::Int(i64::from(u.line_end)),
         Func::Builtin(_) => Value::Bool(false),
     })
@@ -591,7 +595,7 @@ fn rf_get_file_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if f.is_trampoline() {
         return Ok(Value::Bool(false));
     }
-    Ok(match &f.func {
+    Ok(match f.func() {
         Func::User(u) => Value::Str(u.code.filename.clone()),
         Func::Builtin(_) => Value::Bool(false),
     })
@@ -602,7 +606,7 @@ fn rf_get_attributes(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // `__call` trampoline's): its arguments checked as for any, read in
     // place.
     let none = super::with_this_fn(vm, a, |f| {
-        f.closure.is_none() && matches!(&f.func, Func::User(u) if u.attributes.is_empty())
+        f.closure.is_none() && matches!(f.func(), Func::User(u) if u.attributes.is_empty())
     })?;
     if none {
         return super::attribute::attributes_array_decl(
@@ -632,7 +636,7 @@ fn rf_get_attributes(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // function are this call's own handles); a builtin's shared list by
     // its handle. Copying the list deep was most of a `getAttributes()`.
     let builtin;
-    let attrs: &[crate::class::AttributeInfo] = match trampoline_target.as_ref().unwrap_or(&f.func)
+    let attrs: &[crate::class::AttributeInfo] = match trampoline_target.as_ref().unwrap_or(f.func())
     {
         Func::User(u) => &u.attributes,
         Func::Builtin(_) => {
@@ -640,7 +644,7 @@ fn rf_get_attributes(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             builtin.as_deref().map_or(&[], |v| v.as_slice())
         }
     };
-    let hook = matches!(&f.func, Func::User(u) if u.name.as_bytes().starts_with(b"$"));
+    let hook = matches!(f.func(), Func::User(u) if u.name.as_bytes().starts_with(b"$"));
     super::attribute::attributes_array_decl(vm, attrs, t, scope.as_ref(), fn_file(&f), hook, a)
 }
 
@@ -656,7 +660,7 @@ fn rf_get_static_variables(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn rf_get_closure_used_variables(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
     let mut t = HashTable::new();
-    let (Some(c), Func::User(u)) = (&f.closure, &f.func) else {
+    let (Some(c), Func::User(u)) = (&f.closure, f.func()) else {
         return Ok(Value::Array(ZArray::new()));
     };
     // A closure without static variables (none bound, none declared):
@@ -720,8 +724,8 @@ fn call_function(
     let mut call = match &f.closure {
         Some(c) => vm
             .closure_call(c)
-            .unwrap_or_else(|| PendingCall::new(f.func.clone())),
-        None => PendingCall::new(f.func.clone()),
+            .unwrap_or_else(|| PendingCall::new(f.func().clone())),
+        None => PendingCall::new(f.func().clone()),
     };
     bind_args(vm, &mut call, args, named)?;
     Ok(vm.call_pending(call)?.deref())
@@ -747,15 +751,15 @@ fn rf_get_closure(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
     match &f.closure {
         Some(c) => Ok(Value::Object(c.clone())),
-        None => vm.make_closure_from_call(PendingCall::new(f.func.clone())),
+        None => vm.make_closure_from_call(PendingCall::new(f.func().clone())),
     }
 }
 
 fn rf_get_extension(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
     let scope = f.scope(vm);
-    match super::misc::function_module(vm, &f.func, scope.as_ref(), &f.name()) {
-        Some(m) if !f.func.is_user() => super::misc::extension_value(vm, &m),
+    match super::misc::function_module(vm, f.func(), scope.as_ref(), &f.name()) {
+        Some(m) if !f.func().is_user() => super::misc::extension_value(vm, &m),
         _ => Ok(Value::Null),
     }
 }
@@ -763,8 +767,8 @@ fn rf_get_extension(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn rf_get_extension_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
     let scope = f.scope(vm);
-    match super::misc::function_module(vm, &f.func, scope.as_ref(), &f.name()) {
-        Some(m) if !f.func.is_user() => Ok(zs(&m)),
+    match super::misc::function_module(vm, f.func(), scope.as_ref(), &f.name()) {
+        Some(m) if !f.func().is_user() => Ok(zs(&m)),
         _ => Ok(Value::Bool(false)),
     }
 }
@@ -819,7 +823,7 @@ fn instantiate_method(vm: &mut Vm, a: &Args, is_ctor: bool) -> VmResult<(Rc<Clas
             if let Some(d) = vm.closure_data(o) {
                 let m = Rc::new(Method {
                     name: ZStr::from("__invoke"),
-                    func: d.func.clone(),
+                    func: d.func,
                     flags: flags::PUBLIC,
                     scope: Rc::downgrade(&cls),
                     proto_scope: Rc::downgrade(&cls),
@@ -827,8 +831,7 @@ fn instantiate_method(vm: &mut Vm, a: &Args, is_ctor: bool) -> VmResult<(Rc<Clas
                 return Ok((
                     cls.clone(),
                     FnRef {
-                        func: d.func,
-                        method: Some(m),
+                        what: Reflected::Method(m),
                         class: Some(cls.clone()),
                         closure: Some(o.clone()),
                     },
@@ -899,7 +902,7 @@ rm_bool!(rm_is_final, |f| f & flags::FINAL != 0);
 
 fn rm_is_ctor(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
-    let (Some(m), Some(c)) = (&f.method, &f.class) else {
+    let (Some(m), Some(c)) = (f.entry(), &f.class) else {
         return Ok(Value::Bool(false));
     };
     Ok(Value::Bool(
@@ -927,7 +930,7 @@ fn rm_get_declaring_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rm_get_modifiers(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
-    Ok(Value::Int(match &f.method {
+    Ok(Value::Int(match f.entry() {
         Some(m) => method_php_flags(m) & 0x77,
         None => i64::from(f.flags() & 0x77),
     }))
@@ -943,7 +946,7 @@ fn rm_has_prototype(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// child implements is copied into the child with that interface method as
 /// its prototype (`do_inheritance_check_on_method`).
 fn method_prototype(f: &FnRef) -> Option<Rc<Method>> {
-    let m = f.method.as_ref()?;
+    let m = f.entry()?;
     match &f.class {
         Some(c) => super::order::prototype_in(m, c),
         None => super::order::prototype(m),
@@ -1030,7 +1033,7 @@ fn invoke_method(
                     }
                     let mut call = vm
                         .closure_call(&o)
-                        .unwrap_or_else(|| PendingCall::new(f.func.clone()));
+                        .unwrap_or_else(|| PendingCall::new(f.func().clone()));
                     // The method reflected is `Closure::__invoke`, which
                     // calls the closure.
                     call.set_invoked(&o);
@@ -1059,7 +1062,7 @@ fn invoke_method(
         this,
         scope: Some(scope),
         called: Some(called),
-        ..PendingCall::new(f.func.clone())
+        ..PendingCall::new(f.func().clone())
     };
     bind_args(vm, &mut call, args, named)?;
     Ok(vm.call_pending(call)?.deref())
@@ -1147,7 +1150,7 @@ fn rm_get_closure(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let call = PendingCall {
             scope: scope.clone(),
             called: scope,
-            ..PendingCall::new(f.func.clone())
+            ..PendingCall::new(f.func().clone())
         };
         return vm.make_closure_from_call(call);
     }
@@ -1173,7 +1176,7 @@ fn rm_get_closure(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         this: Some(o),
         scope,
         called: Some(called),
-        ..PendingCall::new(f.func.clone())
+        ..PendingCall::new(f.func().clone())
     };
     vm.make_closure_from_call(call)
 }
@@ -1347,7 +1350,7 @@ fn with_fn_of<R>(o: &Obj, f: impl FnOnce(&FnRef) -> R) -> Option<R> {
 /// [`rf_get_attributes`] as a [`GetterFn`], of a user function without any.
 fn rf_no_attributes_of(o: &Obj) -> Option<Value> {
     with_fn_of(o, |f| {
-        f.closure.is_none() && matches!(&f.func, Func::User(u) if u.attributes.is_empty())
+        f.closure.is_none() && matches!(f.func(), Func::User(u) if u.attributes.is_empty())
     })?
     .then(Value::empty_array)
 }

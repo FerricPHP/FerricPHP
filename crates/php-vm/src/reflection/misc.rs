@@ -5,7 +5,9 @@
 //! `ReflectionZendExtension`, the `PropertyHookType` enum, and the
 //! attribution of internal functions/classes/constants to extensions.
 
-use super::{rexc, set_name_props, str_arg, this, this_refl, zs, FnRef, Refl, PRIV, PUB, RO, STAT};
+use super::{
+    rexc, set_name_props, str_arg, this, this_refl, zs, FnRef, Refl, Reflected, PRIV, PUB, RO, STAT,
+};
 use crate::builtins::classbuilder::ClassBuilder;
 use crate::class::{cflags, Class, ClassConst, ConstExpr, InternalKind, Magic, NameMap, PropInfo};
 use crate::func::{flags, Args, Builtin, Func, Method};
@@ -487,8 +489,7 @@ fn gen_fnref(f: &GenFrame) -> Option<FnRef> {
     let func = f.func.clone()?;
     if let Some(c) = &f.closure {
         return Some(FnRef {
-            func,
-            method: None,
+            what: Reflected::Function(func),
             class: None,
             closure: Some(c.clone()),
         });
@@ -545,7 +546,7 @@ fn rg_get_function(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(f) = f else {
         return Err(gen_closed(vm));
     };
-    match (&f.method, &f.class) {
+    match (f.entry(), &f.class) {
         (Some(m), Some(c)) => super::method_value(vm, &m.clone(), &c.clone()),
         _ => super::function_value(vm, f),
     }
