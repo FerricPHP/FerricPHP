@@ -4451,10 +4451,123 @@ impl Cms {
     }
 }
 
+/// The verify callback of [`ssl_server_verify`]: `xp_ssl.c`'s
+/// `verify_callback` with the options it reads.
+#[derive(Debug, Clone, Copy)]
+pub struct PhpVerifyCb {
+    /// `allow_self_signed`.
+    pub allow_self_signed: bool,
+    /// `verify_depth`.
+    pub depth: i64,
+}
+
+thread_local! {
+    static PHP_VERIFY_CB: std::cell::Cell<Option<PhpVerifyCb>> = const { std::cell::Cell::new(None) };
+}
+
+#[allow(clippy::upper_case_acronyms)]
+extern "C" {
+    fn X509_STORE_CTX_set_default(c: *mut X509_STORE_CTX, name: *const c_char) -> c_int;
+    fn X509_STORE_CTX_get0_param(c: *mut X509_STORE_CTX) -> *mut c_void;
+    fn X509_VERIFY_PARAM_set_auth_level(p: *mut c_void, level: c_int);
+    fn X509_STORE_CTX_set_verify_cb(
+        c: *mut X509_STORE_CTX,
+        cb: Option<unsafe extern "C" fn(c_int, *mut X509_STORE_CTX) -> c_int>,
+    );
+    fn X509_STORE_CTX_get_error_depth(c: *const X509_STORE_CTX) -> c_int;
+    fn X509_STORE_CTX_set_error(c: *mut X509_STORE_CTX, e: c_int);
+}
+
+/// `verify_callback` of `xp_ssl.c`.
+unsafe extern "C" fn php_verify_cb(preverify_ok: c_int, ctx: *mut X509_STORE_CTX) -> c_int {
+    let Some(cb) = PHP_VERIFY_CB.with(std::cell::Cell::get) else {
+        return preverify_ok;
+    };
+    let mut ret = preverify_ok;
+    // SAFETY: libcrypto passes the context it is verifying with.
+    let (err, depth) = unsafe {
+        (
+            X509_STORE_CTX_get_error(ctx),
+            X509_STORE_CTX_get_error_depth(ctx),
+        )
+    };
+    if err == 18 && cb.allow_self_signed {
+        ret = 1;
+    }
+    // (zend_ulong)depth > allowed_depth.
+    if cb.depth >= 0 && i64::from(depth) > cb.depth {
+        ret = 0;
+        // SAFETY: as above.
+        unsafe { X509_STORE_CTX_set_error(ctx, 22) };
+    }
+    ret
+}
+
+/// `ssl_verify_cert_chain` of a client on libcrypto: `chain` (the peer's
+/// certificates, the leaf first) against a store of `files` and `dirs`
+/// (`None`: the default ones), with the `ssl_server` parameters,
+/// `auth_level` and PHP's verify callback (none with `cb` `None`): the
+/// result of `X509_verify_cert` and the context's error. The errors it
+/// raises are left in the queue.
+pub fn ssl_server_verify(
+    files: &[Option<Vec<u8>>],
+    dirs: &[Option<Vec<u8>>],
+    chain: &[&[u8]],
+    auth_level: i32,
+    cb: Option<PhpVerifyCb>,
+) -> Option<(i32, i32)> {
+    let store = X509Store::new()?;
+    for f in files {
+        store.load_file(f.as_deref());
+    }
+    for d in dirs {
+        store.add_dir(d.as_deref());
+    }
+    let certs = X509Stack::new()?;
+    for der in chain {
+        if !certs.push(X509Cert::from_der(der)?) {
+            return None;
+        }
+    }
+    let leaf = X509Cert::from_der(chain.first()?)?;
+    PHP_VERIFY_CB.with(|c| c.set(cb));
+    // SAFETY: valid objects; the context is freed before return, the
+    // store, leaf and stack outlive it.
+    let r = unsafe {
+        let csc = X509_STORE_CTX_new();
+        if csc.is_null() {
+            None
+        } else if X509_STORE_CTX_init(csc, store.as_ptr(), leaf.as_ptr(), certs.as_ptr()) == 0 {
+            X509_STORE_CTX_free(csc);
+            None
+        } else {
+            X509_VERIFY_PARAM_set_auth_level(X509_STORE_CTX_get0_param(csc), auth_level);
+            X509_STORE_CTX_set_default(csc, c"ssl_server".as_ptr());
+            if cb.is_some() {
+                X509_STORE_CTX_set_verify_cb(csc, Some(php_verify_cb));
+            }
+            let result = X509_verify_cert(csc).max(0);
+            let error = X509_STORE_CTX_get_error(csc);
+            X509_STORE_CTX_free(csc);
+            Some((result, error))
+        }
+    };
+    PHP_VERIFY_CB.with(|c| c.set(None));
+    r
+}
+
 /// `X509_V_ERR_CERT_CHAIN_TOO_LONG` as the `openssl` crate's verify result.
 pub fn verify_result_chain_too_long() -> openssl::x509::X509VerifyResult {
     // SAFETY: 22 is the documented X509_V_ERR_CERT_CHAIN_TOO_LONG code.
     unsafe { openssl::x509::X509VerifyResult::from_raw(22) }
+}
+
+/// A verification result (`SSL_get_verify_result`) as the `openssl`
+/// crate's type, for its `X509_verify_cert_error_string`.
+pub fn verify_result(code: i32) -> openssl::x509::X509VerifyResult {
+    // SAFETY: the value is only stored and handed to
+    // X509_verify_cert_error_string, which takes any int.
+    unsafe { openssl::x509::X509VerifyResult::from_raw(code) }
 }
 
 #[cfg(test)]

@@ -75,6 +75,7 @@ pub mod pk;
 pub mod pkcs12;
 pub mod pkcs7;
 pub mod pkey;
+pub mod rtls;
 pub mod spki;
 pub mod symmetric;
 pub mod tls;

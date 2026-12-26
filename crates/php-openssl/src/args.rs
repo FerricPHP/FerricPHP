@@ -737,7 +737,7 @@ pub(crate) enum Location {
 
 impl vfy::Store {
     /// The location loaded as `X509_LOOKUP_ctrl` loads it, here.
-    fn add(&mut self, loc: &Location) -> Result<(), vfy::Unsupported> {
+    pub(crate) fn add(&mut self, loc: &Location) -> Result<(), vfy::Unsupported> {
         // X509_get_default_cert_file / _dir, unless the environment says
         // otherwise (by_file_ctrl_ex, dir_ctrl).
         let default = |env: &str, key: &str| {

@@ -892,7 +892,7 @@ impl OcbCtx {
                 return false;
             }
             match ocb.tag(self.taglen) {
-                Some(t) if t[..self.taglen] == self.tag[..self.taglen] => {}
+                Some(t) if memeq(&t[..self.taglen], &self.tag[..self.taglen]) => {}
                 _ => return false,
             }
         }
@@ -1447,7 +1447,7 @@ impl GcmCtx {
             true
         } else {
             // CRYPTO_gcm128_finish: CRYPTO_memcmp of the tag length.
-            tag[..taglen] == self.tag[..taglen]
+            memeq(&tag[..taglen], &self.tag[..taglen])
         }
     }
 }
@@ -1527,7 +1527,7 @@ impl CcmCtx {
                     self.tag_set = true;
                 } else {
                     // ossl_ccm_generic_auth_decrypt
-                    if ccm.tag(m).is_none_or(|t| t[..] != tag[..m]) {
+                    if ccm.tag(m).is_none_or(|t| !memeq(&t[..], &tag[..m])) {
                         return false;
                     }
                     self.iv_set = false;
@@ -1620,7 +1620,7 @@ impl ChaChaPolyCtx {
                     self.tag = tag;
                     true
                 } else {
-                    tag[..self.tag_len] == self.tag[..self.tag_len]
+                    memeq(&tag[..self.tag_len], &self.tag[..self.tag_len])
                 }
             }
         }
@@ -1630,6 +1630,12 @@ impl ChaChaPolyCtx {
 // ---------------------------------------------------------------------------
 // EVP_CIPHER_CTX
 // ---------------------------------------------------------------------------
+
+/// `CRYPTO_memcmp(a, b, len) == 0`: equal slices, in time that depends on
+/// the length only (tag checks).
+fn memeq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
 
 /// `EVP_CTRL_AEAD_SET_IVLEN`.
 pub const EVP_CTRL_AEAD_SET_IVLEN: i32 = 0x9;

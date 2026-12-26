@@ -1,16 +1,19 @@
 // Derived from OpenSSL 3.0.13 crypto/x509/x509_vfy.c, crypto/x509/x509_lu.c,
 // crypto/x509/by_file.c, crypto/x509/by_dir.c, crypto/x509/x509_trust.c,
 // crypto/x509/v3_purp.c, crypto/x509/x509_cmp.c, crypto/x509/x509_d2.c,
-// crypto/pem/pem_info.c and crypto/asn1/a_time.c.
+// crypto/pem/pem_info.c, crypto/asn1/a_time.c, crypto/x509/x509_set.c,
+// crypto/rsa/rsa_lib.c, crypto/rsa/rsa_ameth.c, crypto/bn/bn_lib.c,
+// crypto/dsa/dsa_lib.c and crypto/ec/ec_ameth.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
 //! `X509_verify_cert` as `php_openssl_check_cert` runs it: an `X509_STORE`
 //! of CA files (`X509_LOOKUP_file`) and hashed directories
 //! (`X509_LOOKUP_hash_dir`), the default verify parameters
-//! (`X509_V_FLAG_TRUSTED_FIRST`, depth 100, security level -1, no CRLs,
-//! policies, host checks or DANE) and no verify callback, so the first
-//! failure ends verification.
+//! (`X509_V_FLAG_TRUSTED_FIRST`, depth 100, no CRLs, policies, host checks
+//! or DANE). [`verify_cert`] has security level -1 and no verify callback,
+//! so the first failure ends verification; [`verify_cert_with`] takes the
+//! level and callback `ssl_verify_cert_chain` sets.
 //!
 //! What is not ported here makes [`Unsupported`]: trust settings
 //! (`TRUSTED CERTIFICATE`), CRLs and keys in CA files, files libcrypto
@@ -40,6 +43,7 @@ pub mod code {
     pub const UNABLE_TO_GET_ISSUER_CERT_LOCALLY: i32 = 20;
     pub const UNABLE_TO_VERIFY_LEAF_SIGNATURE: i32 = 21;
     pub const CERT_CHAIN_TOO_LONG: i32 = 22;
+    pub const CERT_REJECTED: i32 = 28;
     pub const PATH_LENGTH_EXCEEDED: i32 = 25;
     pub const INVALID_PURPOSE: i32 = 26;
     pub const KEYUSAGE_NO_CERTSIGN: i32 = 32;
@@ -48,6 +52,9 @@ pub mod code {
     pub const PROXY_PATH_LENGTH_EXCEEDED: i32 = 38;
     pub const KEYUSAGE_NO_DIGITAL_SIGNATURE: i32 = 39;
     pub const PROXY_CERTIFICATES_NOT_ALLOWED: i32 = 40;
+    pub const EE_KEY_TOO_SMALL: i32 = 66;
+    pub const CA_KEY_TOO_SMALL: i32 = 67;
+    pub const CA_MD_TOO_WEAK: i32 = 68;
     pub const INVALID_CA: i32 = 79;
     pub const EC_KEY_EXPLICIT_PARAMS: i32 = 94;
 }
@@ -318,6 +325,158 @@ fn later(a: &Time, b: &Time) -> bool {
     matches!((text::time_to_epoch(a), text::time_to_epoch(b)), (Some(x), Some(y)) if x > y)
 }
 
+/// `minbits_table`: the security bits of each level.
+const MINBITS: [i32; 5] = [80, 112, 128, 192, 256];
+
+/// The level's row of [`MINBITS`] (`level` > 0; levels past 5 are 5).
+fn level_index(level: i32) -> usize {
+    usize::try_from(level.clamp(1, 5) - 1).unwrap_or(0)
+}
+
+/// `BN_security_bits(L, N)`.
+fn bn_security_bits(l: u32, n: Option<u32>) -> i32 {
+    let secbits = match l {
+        15360.. => 256,
+        7680.. => 192,
+        3072.. => 128,
+        2048.. => 112,
+        1024.. => 80,
+        _ => return 0,
+    };
+    let Some(n) = n else {
+        return secbits;
+    };
+    let bits = i32::try_from(n / 2).unwrap_or(i32::MAX);
+    if bits < 80 {
+        return 0;
+    }
+    bits.min(secbits)
+}
+
+/// `ossl_ifc_ffc_compute_security_bits`: the strength of an `n`-bit RSA
+/// modulus (NIST SP 800-56B rev 2 Appendix D), in fixed point.
+fn ifc_security_bits(n: u32) -> i32 {
+    const SCALE: u64 = 1 << 18;
+    const CBRT_SCALE: u64 = 1 << (2 * 18 / 3);
+    const LOG_2: u64 = 0x0002_c5c8;
+    const LOG_E: u64 = 0x0005_c551;
+    const C1_923: u64 = 0x0007_b126;
+    const C4_690: u64 = 0x0012_c28f;
+    let mul2 = |a: u64, b: u64| a.wrapping_mul(b) / SCALE;
+    let icbrt64 = |mut x: u64| {
+        let mut r: u64 = 0;
+        let mut s: i32 = 63;
+        while s >= 0 {
+            r <<= 1;
+            let b = 3 * r * (r + 1) + 1;
+            if (x >> s) >= b {
+                x -= b << s;
+                r += 1;
+            }
+            s -= 3;
+        }
+        r * CBRT_SCALE
+    };
+    let ilog_e = |mut v: u64| {
+        let mut r: u64 = 0;
+        while v >= 2 * SCALE {
+            v >>= 1;
+            r += SCALE;
+        }
+        let mut i = SCALE / 2;
+        while i != 0 {
+            v = mul2(v, v);
+            if v >= 2 * SCALE {
+                v >>= 1;
+                r += i;
+            }
+            i /= 2;
+        }
+        (r * SCALE) / LOG_E
+    };
+    match n {
+        2048 => return 112,
+        3072 => return 128,
+        4096 => return 152,
+        6144 => return 176,
+        7680 => return 192,
+        8192 => return 200,
+        15360 => return 256,
+        687_737.. => return 1200,
+        0..=7 => return 0,
+        _ => {}
+    }
+    let cap: u64 = match n {
+        0..=7680 => 192,
+        7681..=15360 => 256,
+        _ => 1200,
+    };
+    let x = u64::from(n) * LOG_2;
+    let lx = ilog_e(x);
+    // The (uint16_t) cast of C.
+    let y = ((mul2(C1_923, icbrt64(mul2(mul2(x, lx), lx))).wrapping_sub(C4_690)) / LOG_2) & 0xffff;
+    let y = (y + 4) & !7;
+    i32::try_from(y.min(cap)).unwrap_or(0)
+}
+
+/// `EVP_PKEY_get_security_bits`.
+fn security_bits(k: &crate::pk::Pkey) -> Res<i32> {
+    Ok(match k.key() {
+        Key::Rsa(_) => ifc_security_bits(k.bits()),
+        Key::Dsa(f) => {
+            let Some(q) = f.params.q.as_ref() else {
+                return Ok(-1);
+            };
+            bn_security_bits(
+                crate::pk::bn::bits(&f.params.p),
+                Some(crate::pk::bn::bits(q)),
+            )
+        }
+        Key::Ec { key, .. } => match key.group.order_bits() {
+            512.. => 256,
+            384.. => 192,
+            256.. => 128,
+            224.. => 112,
+            160.. => 80,
+            b => i32::try_from(b / 2).unwrap_or(0),
+        },
+        Key::Ecx(x) => match x.kind {
+            crate::pk::ecx::EcxKind::X25519 | crate::pk::ecx::EcxKind::Ed25519 => 128,
+            crate::pk::ecx::EcxKind::X448 | crate::pk::ecx::EcxKind::Ed448 => 224,
+        },
+        Key::Dh { .. } => return Err(Unsupported),
+    })
+}
+
+/// `X509_get_signature_info(cert, …, &secbits, …)` (`x509_sig_info_init`).
+fn sig_security_bits(c: &Cert) -> Res<i32> {
+    const NID_MD5: i32 = 4;
+    const NID_SHA1: i32 = 64;
+    const NID_ED25519: i32 = 1087;
+    const NID_ED448: i32 = 1088;
+    let sig = super::obj2nid(&c.sig_alg.0);
+    let Some((md, pk)) = verify::find_sigid_algs(sig) else {
+        return Err(Unsupported);
+    };
+    if pk == 0 {
+        return Err(Unsupported);
+    }
+    Ok(match md {
+        0 => match pk {
+            NID_ED25519 => 128,
+            NID_ED448 => 224,
+            // RSASSA-PSS reads its parameters: not ported.
+            _ => return Err(Unsupported),
+        },
+        NID_SHA1 => 63,
+        NID_MD5 => 39,
+        _ => {
+            let alg = super::p7verify::md_of_nid(md).ok_or(Unsupported)?;
+            i32::try_from(alg.size() * 4).unwrap_or(0)
+        }
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Node {
     Leaf,
@@ -325,7 +484,7 @@ enum Node {
     Store(usize),
 }
 
-struct Ctx<'a> {
+struct Ctx<'a, 'c> {
     store: &'a mut Store,
     leaf: &'a Cert,
     leaf_cache: &'a Cache,
@@ -338,7 +497,16 @@ struct Ctx<'a> {
     num_untrusted: usize,
     error: i32,
     error_depth: usize,
+    /// `ctx->param->auth_level`.
+    auth_level: i32,
+    /// `ctx->verify_cb`; `None` is `null_callback`.
+    cb: Option<VerifyCb<'c>>,
 }
+
+/// A verify callback (`X509_STORE_CTX_set_verify_cb`): called with the
+/// `ok` of the check, the context's error (which it may change) and the
+/// error depth; whether verification goes on.
+pub type VerifyCb<'a> = &'a mut dyn FnMut(bool, &mut i32, usize) -> bool;
 
 /// The result of [`verify_cert`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,6 +533,26 @@ pub fn verify_cert(
     purpose: (i32, i32),
     now: i64,
 ) -> Res<Verified> {
+    verify_cert_with(store, leaf, leaf_cache, untrusted, purpose, now, -1, None)
+}
+
+/// [`verify_cert`] with `auth_level` the security level
+/// (`X509_VERIFY_PARAM_set_auth_level`) and `cb` the verify callback.
+///
+/// # Errors
+///
+/// As [`verify_cert`].
+#[allow(clippy::too_many_arguments)]
+pub fn verify_cert_with(
+    store: &mut Store,
+    leaf: &Cert,
+    leaf_cache: &Cache,
+    untrusted: Option<&[Entry]>,
+    purpose: (i32, i32),
+    now: i64,
+    auth_level: i32,
+    cb: Option<VerifyCb<'_>>,
+) -> Res<Verified> {
     let mut ctx = Ctx {
         store,
         leaf,
@@ -378,9 +566,15 @@ pub fn verify_cert(
         num_untrusted: 1,
         error: code::OK,
         error_depth: 0,
+        auth_level,
+        cb,
     };
-    // check_key_level: nothing below security level 1.
-    let result = ctx.verify_chain()?;
+    // "If the peer's public key is too weak, we can stop early."
+    let result = if !ctx.check_key_level(Node::Leaf)? && ctx.fail(0, code::EE_KEY_TOO_SMALL) == 0 {
+        0
+    } else {
+        ctx.verify_chain()?
+    };
     if result <= 0 && ctx.error == code::OK {
         ctx.error = code::UNSPECIFIED;
     }
@@ -390,7 +584,7 @@ pub fn verify_cert(
     })
 }
 
-impl Ctx<'_> {
+impl Ctx<'_, '_> {
     fn cert(&self, n: Node) -> &Cert {
         match n {
             Node::Leaf => self.leaf,
@@ -432,13 +626,62 @@ impl Ctx<'_> {
         k.ok_or(Unsupported)
     }
 
-    /// The failure of the null verify callback: verification ends.
+    /// `ctx->verify_cb(ok, ctx)`: 0 ends verification.
+    fn call_cb(&mut self, ok: bool) -> i32 {
+        match self.cb.as_mut() {
+            None => i32::from(ok),
+            Some(cb) => {
+                let mut e = self.error;
+                let go_on = cb(ok, &mut e, self.error_depth);
+                self.error = e;
+                i32::from(go_on)
+            }
+        }
+    }
+
+    /// `verify_cb_cert(ctx, x, depth, e)`: the callback told of a failure;
+    /// 0 ends verification.
     fn fail(&mut self, depth: usize, e: i32) -> i32 {
         self.error_depth = depth;
         if e != code::OK {
             self.error = e;
         }
-        0
+        self.call_cb(false)
+    }
+
+    /// `check_key_level`: the key's security bits reach the level's floor.
+    fn check_key_level(&self, n: Node) -> Res<bool> {
+        if self.auth_level <= 0 {
+            return Ok(true);
+        }
+        let k = self.pubkey(n)?;
+        Ok(security_bits(&k)? >= MINBITS[level_index(self.auth_level)])
+    }
+
+    /// `check_sig_level`: the signature's security bits reach the floor.
+    fn check_sig_level(&self, n: Node) -> Res<bool> {
+        if self.auth_level <= 0 {
+            return Ok(true);
+        }
+        Ok(sig_security_bits(self.cert(n))? >= MINBITS[level_index(self.auth_level)])
+    }
+
+    /// `check_auth_level`.
+    fn check_auth_level(&mut self) -> Res<i32> {
+        if self.auth_level <= 0 {
+            return Ok(1);
+        }
+        let num = self.chain.len();
+        for i in 0..num {
+            let n = self.chain[i];
+            if i > 0 && !self.check_key_level(n)? && self.fail(i, code::CA_KEY_TOO_SMALL) == 0 {
+                return Ok(0);
+            }
+            if i + 1 < num && !self.check_sig_level(n)? && self.fail(i, code::CA_MD_TOO_WEAK) == 0 {
+                return Ok(0);
+            }
+        }
+        Ok(1)
     }
 
     /// `X509_self_signed(cert, 0)`.
@@ -491,19 +734,16 @@ impl Ctx<'_> {
         let Some(d) = depth else {
             return j > 0;
         };
-        if i == 0 {
-            return self.fail(d, code::ERROR_IN_CERT_NOT_BEFORE_FIELD) != 0;
+        if i == 0 && self.fail(d, code::ERROR_IN_CERT_NOT_BEFORE_FIELD) == 0 {
+            return false;
         }
-        if i > 0 {
-            return self.fail(d, code::CERT_NOT_YET_VALID) != 0;
+        if i > 0 && self.fail(d, code::CERT_NOT_YET_VALID) == 0 {
+            return false;
         }
-        if j == 0 {
-            return self.fail(d, code::ERROR_IN_CERT_NOT_AFTER_FIELD) != 0;
+        if j == 0 && self.fail(d, code::ERROR_IN_CERT_NOT_AFTER_FIELD) == 0 {
+            return false;
         }
-        if j < 0 {
-            return self.fail(d, code::CERT_HAS_EXPIRED) != 0;
-        }
-        true
+        !(j < 0 && self.fail(d, code::CERT_HAS_EXPIRED) == 0)
     }
 
     /// `X509_STORE_CTX_get1_issuer`: a currently valid issuer if there is
@@ -688,8 +928,8 @@ impl Ctx<'_> {
             code::OK => {}
             e => return Ok(self.fail(num - 1, e)),
         }
-        if num > max_depth {
-            return Ok(self.fail(num - 1, code::CERT_CHAIN_TOO_LONG));
+        if num > max_depth && self.fail(num - 1, code::CERT_CHAIN_TOO_LONG) == 0 {
+            return Ok(0);
         }
         if self.self_signed(self.chain[num - 1])? > 0 {
             let e = if num == 1 {
@@ -731,41 +971,42 @@ impl Ctx<'_> {
         for i in 0..num {
             let n = self.chain[i];
             let f = self.flags(n);
-            if f.critical() {
-                return Ok(self.fail(i, code::UNHANDLED_CRITICAL_EXTENSION));
+            if f.critical() && self.fail(i, code::UNHANDLED_CRITICAL_EXTENSION) == 0 {
+                return Ok(0);
             }
-            if f.proxy() {
-                return Ok(self.fail(i, code::PROXY_CERTIFICATES_NOT_ALLOWED));
+            if f.proxy() && self.fail(i, code::PROXY_CERTIFICATES_NOT_ALLOWED) == 0 {
+                return Ok(0);
             }
             let ret = f.x509_check_ca();
-            match must_be_ca {
-                -1 => {}
-                0 => {
-                    if ret != 0 {
-                        return Ok(self.fail(i, code::INVALID_NON_CA));
-                    }
-                }
-                _ => {
-                    if ret == 0 || (i + 1 < num && ret != 1) {
-                        return Ok(self.fail(i, code::INVALID_CA));
-                    }
+            let bad = match must_be_ca {
+                -1 => None,
+                0 => (ret != 0).then_some(code::INVALID_NON_CA),
+                _ => (ret == 0 || (i + 1 < num && ret != 1)).then_some(code::INVALID_CA),
+            };
+            if let Some(e) = bad {
+                if self.fail(i, e) == 0 {
+                    return Ok(0);
                 }
             }
             if num > 1 {
                 let r = self.check_curve(n)?;
-                if r < 0 {
-                    return Ok(self.fail(i, code::UNSPECIFIED));
+                if r < 0 && self.fail(i, code::UNSPECIFIED) == 0 {
+                    return Ok(0);
                 }
-                if r == 0 {
-                    return Ok(self.fail(i, code::EC_KEY_EXPLICIT_PARAMS));
+                if r == 0 && self.fail(i, code::EC_KEY_EXPLICIT_PARAMS) == 0 {
+                    return Ok(0);
                 }
             }
             if purpose > 0 && !self.check_purpose(n, purpose, i, must_be_ca) {
                 return Ok(0);
             }
             let pathlen = f.pathlen();
-            if i > 1 && pathlen != -1 && plen > pathlen + proxy_path_length {
-                return Ok(self.fail(i, code::PATH_LENGTH_EXCEEDED));
+            if i > 1
+                && pathlen != -1
+                && plen > pathlen + proxy_path_length
+                && self.fail(i, code::PATH_LENGTH_EXCEEDED) == 0
+            {
+                return Ok(0);
             }
             if i > 0 && !f.self_issued() {
                 plen += 1;
@@ -773,8 +1014,9 @@ impl Ctx<'_> {
             if f.proxy() {
                 let pc = f.proxy_pathlen();
                 if pc != -1 {
-                    if proxy_path_length > pc {
-                        return Ok(self.fail(i, code::PROXY_PATH_LENGTH_EXCEEDED));
+                    if proxy_path_length > pc && self.fail(i, code::PROXY_PATH_LENGTH_EXCEEDED) == 0
+                    {
+                        return Ok(0);
                     }
                     proxy_path_length = pc;
                 }
@@ -815,8 +1057,8 @@ impl Ctx<'_> {
                 n -= 1;
                 self.error_depth = n;
                 xs = self.chain[n];
-            } else {
-                return Ok(self.fail(0, code::UNABLE_TO_VERIFY_LEAF_SIGNATURE));
+            } else if self.fail(0, code::UNABLE_TO_VERIFY_LEAF_SIGNATURE) == 0 {
+                return Ok(0);
             }
         }
         loop {
@@ -834,19 +1076,23 @@ impl Ctx<'_> {
                 } else {
                     code::KEYUSAGE_NO_CERTSIGN
                 };
-                if allowed != code::OK {
-                    return Ok(self.fail(issuer_depth, allowed));
+                if allowed != code::OK && self.fail(issuer_depth, allowed) == 0 {
+                    return Ok(0);
                 }
                 let pkey = self.pubkey(xi)?;
                 let ok = verify::x509_verify(self.cert(xs), &pkey).ok_or(Unsupported)?;
-                if ok <= 0 {
-                    return Ok(self.fail(n, code::CERT_SIGNATURE_FAILURE));
+                if ok <= 0 && self.fail(n, code::CERT_SIGNATURE_FAILURE) == 0 {
+                    return Ok(0);
                 }
             }
             if !self.check_cert_time(xs, Some(n)) {
                 return Ok(0);
             }
+            // "Signal success at this depth."
             self.error_depth = n;
+            if self.call_cb(true) == 0 {
+                return Ok(0);
+            }
             if n == 0 {
                 break;
             }
@@ -867,8 +1113,11 @@ impl Ctx<'_> {
         if ok <= 0 {
             return Ok(ok);
         }
-        // check_auth_level and check_id pass: no security level, hosts,
-        // e-mail or IP address are set.
+        let ok = self.check_auth_level()?;
+        if ok <= 0 {
+            return Ok(ok);
+        }
+        // check_id passes: no hosts, e-mail or IP address are set.
         self.pubkey_parameters()?;
         // check_revocation passes without X509_V_FLAG_CRL_CHECK, and
         // X509_chain_check_suiteb without the Suite B flags.

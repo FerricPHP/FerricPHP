@@ -39,6 +39,18 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 crypto-bigint = { version = "0.7", features = ["alloc"] }
 crypto-primes = "0.7"
 rand_core = "0.10"
+# TLS (`src/rtls/`): rustls, with a crypto provider of this crate's own.
+rustls = { version = "0.23.47", default-features = false, features = ["std", "tls12"] }
+
+[dev-dependencies]
+# Small socket buffers for the TLS tests (`setsockopt`).
+libc = "0.2"
+
+[features]
+# TLS clients on rustls where it does what libssl does (`rtls::ENABLED`);
+# off: every connection on libssl. Off by default until the owner decides
+# on the divergences of the rustls path (TODO.md row 15).
+rustls-tls = []
 
 [lints]
 workspace = true

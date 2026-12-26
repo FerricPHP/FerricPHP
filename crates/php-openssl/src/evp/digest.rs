@@ -553,6 +553,77 @@ impl Hmac {
     }
 }
 
+/// A running digest (`EVP_DigestInit_ex` … `EVP_DigestFinal_ex`), which
+/// can be copied midway (`EVP_MD_CTX_copy_ex`): TLS transcript hashes.
+#[derive(Clone)]
+pub struct Running {
+    alg: MdAlg,
+    state: State,
+}
+
+impl std::fmt::Debug for Running {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Running")
+            .field("alg", &self.alg)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Running {
+    /// A fresh context of `alg`; `None` for an XOF.
+    #[must_use]
+    pub fn new(alg: MdAlg) -> Option<Running> {
+        (!alg.xof()).then(|| Running {
+            alg,
+            state: alg.state(),
+        })
+    }
+
+    /// `EVP_DigestUpdate`.
+    pub fn update(&mut self, data: &[u8]) {
+        self.state.update(data);
+    }
+
+    /// `EVP_DigestFinal_ex`.
+    #[must_use]
+    pub fn finish(self) -> Vec<u8> {
+        let mut out = [0u8; MAX_MD_SIZE];
+        let n = self.state.finish(&mut out);
+        out[..n].to_vec()
+    }
+
+    /// The digest.
+    #[must_use]
+    pub fn alg(&self) -> MdAlg {
+        self.alg
+    }
+}
+
+/// An HMAC key (`HMAC_Init_ex` once, then a copy per message).
+pub struct HmacKey(Hmac);
+
+impl std::fmt::Debug for HmacKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("HmacKey").field(&self.0.alg).finish()
+    }
+}
+
+impl HmacKey {
+    /// `HMAC_Init_ex(ctx, key, len, md, NULL)`; `None` for an XOF.
+    #[must_use]
+    pub fn new(alg: MdAlg, key: &[u8]) -> Option<HmacKey> {
+        Hmac::new(alg, key).map(HmacKey)
+    }
+
+    /// The MAC of the concatenated `parts`.
+    #[must_use]
+    pub fn sign(&self, parts: &[&[u8]]) -> Vec<u8> {
+        let mut out = [0u8; MAX_MD_SIZE];
+        self.0.mac(parts, &mut out);
+        out[..self.0.alg.size()].to_vec()
+    }
+}
+
 /// `OBJ_NAME_do_all_sorted(OBJ_NAME_TYPE_MD_METH, …)` for
 /// `openssl_get_md_methods`: every entry, or only the non-aliases.
 #[must_use]

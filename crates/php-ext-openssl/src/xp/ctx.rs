@@ -10,7 +10,8 @@ use openssl::ssl::{
     AlpnError, NameType, SniError, SslContext, SslContextBuilder, SslFiletype, SslMethod,
     SslOptions, SslRef, SslVerifyMode, SslVersion,
 };
-use openssl::x509::{X509Name, X509Ref, X509VerifyResult};
+use openssl::x509::{X509Name, X509Ref, X509VerifyResult, X509};
+use php_openssl::rtls;
 use php_openssl::tls::matches_wildcard_name;
 use php_openssl::x509::FingerprintError;
 use php_runtime::{KeyRef, Kind, Owned};
@@ -18,12 +19,14 @@ use php_runtime::{Value, ZArray};
 use php_streams::diag::StreamErrorCode as Code;
 use php_vm::ext::VmResult;
 use php_vm::Vm;
+use std::sync::Arc;
 
 use super::opts::SslOpts;
 use super::sock::warn;
 
 /// `STREAM_CRYPTO_METHOD_TLSv1_0` … `TLSv1_3` bits.
 const TLS1_0: i64 = 1 << 3;
+const TLS1_2: i64 = 1 << 5;
 const TLS1_3: i64 = 1 << 6;
 /// `PHP_OPENSSL_MIN_PROTO_VERSION` (no `SSLv3` in the linked library).
 const MIN_PROTO: i64 = TLS1_0;
@@ -673,6 +676,170 @@ pub(crate) fn create_ctx(
     Ok(Some(b.build()))
 }
 
+/// Where a client connection runs ([`rtls_client`]).
+pub(crate) enum ClientTls {
+    /// On rustls, with this context.
+    Rustls(Arc<rtls::ClientCtx>),
+    /// On libssl: [`create_ctx`] reads the options again, which
+    /// [`rtls_client`] has read only where reading them is not observable.
+    Libssl,
+    /// Failed as [`create_ctx`] fails, with its warnings.
+    Failed,
+}
+
+/// Options only libssl implements: a client context with any of them
+/// stays on libssl.
+const LIBSSL_ONLY: [&str; 9] = [
+    "ciphers",
+    "security_level",
+    "local_cert",
+    "local_pk",
+    "no_ticket",
+    "session_data",
+    "session_new_cb",
+    "psk_client_cb",
+    "early_data",
+];
+
+/// The other options a client context and its `SSL` handle read.
+const CLIENT_READS: [&str; 12] = [
+    "min_proto_version",
+    "max_proto_version",
+    "num_tickets",
+    "disable_compression",
+    "verify_peer",
+    "cafile",
+    "capath",
+    "allow_self_signed",
+    "verify_depth",
+    "alpn_protocols",
+    "SNI_enabled",
+    "peer_name",
+];
+
+/// Whether reading `v` as `zend_is_true`, `zval_get_long` or
+/// `zval_get_string` read it runs no PHP code and raises nothing.
+fn quiet(v: Option<&Value>) -> bool {
+    v.is_none_or(|v| {
+        matches!(
+            v.kind(),
+            Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_)
+        )
+    })
+}
+
+/// The name `php_openssl_enable_client_sni` gives
+/// `SSL_set_tlsext_host_name`: `None` for none.
+pub(crate) fn client_sni(
+    vm: &mut Vm,
+    opts: &SslOpts,
+    url_name: Option<&str>,
+) -> VmResult<Option<String>> {
+    if opts.bool(vm, "SNI_enabled")? == Some(false) {
+        return Ok(None);
+    }
+    Ok(opts
+        .string(vm, "peer_name")?
+        .or_else(|| url_name.map(str::to_string)))
+}
+
+/// An INI path setting, unset when empty.
+fn ini_path(vm: &Vm, name: &str) -> Option<String> {
+    vm.ini_string(name)
+        .filter(|v| !v.is_empty())
+        .map(|v| php_runtime::message::text(&v).into_owned())
+}
+
+/// `php_openssl_create_server_ctx` of a client on rustls, reading the
+/// options in its order ([`create_ctx`]); [`ClientTls::Libssl`], before
+/// anything observable, where rustls would not do what libssl does.
+pub(crate) fn rtls_client(
+    vm: &mut Vm,
+    opts: &SslOpts,
+    method_flags: i64,
+    url_name: Option<&str>,
+) -> VmResult<ClientTls> {
+    if !rtls::ENABLED
+        || LIBSSL_ONLY.iter().any(|n| opts.get(n).is_some())
+        || !CLIENT_READS.iter().all(|n| quiet(opts.get(n).as_ref()))
+    {
+        return Ok(ClientTls::Libssl);
+    }
+    // rustls must send the SNI name libssl sends (libssl refuses an empty
+    // name or one over 255 bytes, queueing an error).
+    if let Some(name) = client_sni(vm, opts, url_name)? {
+        if name.is_empty() || name.len() > 255 || !rtls::sends_sni(&name) {
+            return Ok(ClientTls::Libssl);
+        }
+    }
+    let min = opts.long(vm, "min_proto_version")?.unwrap_or(0);
+    let max = opts.long(vm, "max_proto_version")?.unwrap_or(0);
+    let flags = proto_version_flags(method_flags, min, max);
+    // SSL_CTX_set_min/max_proto_version: the range between the two; below
+    // TLS 1.2, security level 2 takes TLS 1.0 and 1.1 out of it.
+    let (lo, hi) = (min_proto_flag(flags), max_proto_flag(flags));
+    let tls12 = lo <= TLS1_2 && TLS1_2 <= hi;
+    let tls13 = hi >= TLS1_3;
+    if !tls12 && !tls13 {
+        return Ok(ClientTls::Libssl);
+    }
+    // num_tickets and disable_compression change nothing for a client
+    // (no compression is built in).
+    let verify = if opts.bool(vm, "verify_peer")? == Some(false) {
+        None
+    } else {
+        let cafile = match opts.string(vm, "cafile")? {
+            Some(f) => Some(f),
+            None => ini_path(vm, "openssl.cafile"),
+        };
+        let capath = match opts.string(vm, "capath")? {
+            Some(p) => Some(p),
+            None => ini_path(vm, "openssl.capath"),
+        };
+        let trust = rtls::Trust {
+            cafile: cafile.map(String::into_bytes),
+            capath: capath.map(String::into_bytes),
+        };
+        let Some(store) = rtls::TrustStore::load(trust) else {
+            return Ok(ClientTls::Libssl);
+        };
+        let settings = rtls::VerifySettings {
+            allow_self_signed: opts.bool(vm, "allow_self_signed")?.unwrap_or(false),
+            depth: opts
+                .long(vm, "verify_depth")?
+                .unwrap_or(DEFAULT_VERIFY_DEPTH),
+        };
+        Some((settings, store))
+    };
+    let mut alpn = Vec::new();
+    if let Some(protos) = opts.string(vm, "alpn_protocols")? {
+        let Some(wire) = alpn_parse(&protos) else {
+            warn(
+                Code::DecodingFailed,
+                "Failed parsing comma-separated TLS ALPN protocol string",
+            );
+            return Ok(ClientTls::Failed);
+        };
+        // SSL_CTX_set_alpn_protos (alpn_value_ok) refuses an empty name.
+        let names = alpn_entries(&wire);
+        if wire.len() < 2 || names.iter().any(|n| n.is_empty()) {
+            warn(
+                Code::DecodingFailed,
+                "Failed setting TLS ALPN protocols, protocol names must not be empty",
+            );
+            return Ok(ClientTls::Failed);
+        }
+        alpn = names.into_iter().map(<[u8]>::to_vec).collect();
+    }
+    let ctx = rtls::ClientCtx::new(rtls::ClientOptions {
+        alpn,
+        verify,
+        tls12,
+        tls13,
+    });
+    Ok(ctx.map_or(ClientTls::Libssl, |c| ClientTls::Rustls(Arc::new(c))))
+}
+
 /// Policy options read before verifying the peer.
 #[derive(Debug, Clone)]
 pub(crate) struct Policy {
@@ -883,8 +1050,9 @@ fn matches_common_name(peer: &X509Ref, name: &str) -> bool {
     }
 }
 
-/// `php_openssl_apply_peer_verification_policy`.
-pub(crate) fn apply_policy(ssl: &SslRef, peer: Option<&X509Ref>, p: &Policy) -> bool {
+/// `php_openssl_apply_peer_verification_policy`, with the connection's
+/// `SSL_get_verify_result`.
+pub(crate) fn apply_policy(verify_result: i32, peer: Option<&X509Ref>, p: &Policy) -> bool {
     let must_fp = p.fingerprint.is_some();
     if (p.verify_peer || p.verify_peer_name || must_fp) && peer.is_none() {
         warn(Code::NetworkRecvFailed, "Could not get peer certificate");
@@ -894,7 +1062,7 @@ pub(crate) fn apply_policy(ssl: &SslRef, peer: Option<&X509Ref>, p: &Policy) -> 
         return true;
     };
     if p.verify_peer {
-        let r = ssl.verify_result();
+        let r = php_openssl::ffi::verify_result(verify_result);
         let ok = r == X509VerifyResult::OK
             || (r.as_raw() == DEPTH_ZERO_SELF_SIGNED && p.allow_self_signed);
         if !ok {
@@ -955,10 +1123,17 @@ fn cert_value(vm: &mut Vm, x: &X509Ref) -> VmResult<Value> {
     }
 }
 
-/// `php_openssl_capture_peer_certs`.
+/// The peer's chain (`SSL_get_peer_cert_chain`) of a libssl connection.
+pub(crate) fn peer_chain(ssl: &SslRef) -> Vec<X509> {
+    ssl.peer_cert_chain()
+        .map(|c| c.iter().map(ToOwned::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// `php_openssl_capture_peer_certs`, with the connection's peer chain.
 pub(crate) fn capture_peer_certs(
     vm: &mut Vm,
-    ssl: &SslRef,
+    chain: &[X509],
     peer: &X509Ref,
     opts: &SslOpts,
 ) -> VmResult<()> {
@@ -967,16 +1142,15 @@ pub(crate) fn capture_peer_certs(
         opts.set("peer_certificate", v);
     }
     if opts.bool(vm, "capture_peer_cert_chain")? == Some(true) {
-        let arr = match ssl.peer_cert_chain() {
-            Some(chain) if !chain.is_empty() => {
-                let mut a = ZArray::new();
-                for c in chain {
-                    let v = cert_value(vm, c)?;
-                    let _ = a.make_mut().push(v);
-                }
-                Value::Array(a)
+        let arr = if chain.is_empty() {
+            Value::Null
+        } else {
+            let mut a = ZArray::new();
+            for c in chain {
+                let v = cert_value(vm, c)?;
+                let _ = a.make_mut().push(v);
             }
-            _ => Value::Null,
+            Value::Array(a)
         };
         opts.set("peer_certificate_chain", arr);
     }
