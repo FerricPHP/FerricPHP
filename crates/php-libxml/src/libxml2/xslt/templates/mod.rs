@@ -38,6 +38,16 @@ pub unsafe extern "C" fn xsltFreeTemplate(templ: *mut _xsltTemplate) {
         return;
     }
 
+    // The profiler's call graph (xslt.c xsltFreeTemplate).
+    if !(*templ).templCalledTab.is_null() {
+        libc::free((*templ).templCalledTab.cast::<libc::c_void>());
+        (*templ).templCalledTab = ptr::null_mut();
+    }
+    if !(*templ).templCountTab.is_null() {
+        libc::free((*templ).templCountTab.cast::<libc::c_void>());
+        (*templ).templCountTab = ptr::null_mut();
+    }
+
     // Free inherited namespace declarations.
     // The inheritedNs array contains `inheritedNsNr` pointers to xmlNs
     // structs. We free the array itself but not the individual namespace

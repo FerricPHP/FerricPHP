@@ -519,8 +519,49 @@ pub unsafe extern "C" fn xsltPrintErrorContext(
 // Timing (xsltutils.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// `xsltTimestamp` (xsltutils.c): a high-resolution timestamp in
-/// nanoseconds (upstream uses clock_gettime(CLOCK_MONOTONIC)).
+/// `XSLT_TIMESTAMP_TICS_PER_SEC` (xsltutils.h): an `xsltTimestamp` tic is
+/// a hundred-thousandth of a second.
+pub(crate) const XSLT_TIMESTAMP_TICS_PER_SEC: c_long = 100_000;
+
+/// xsltutils.c `calibration`: what an `xsltTimestamp` call costs, in tics;
+/// -1 until the first call starts the clock.
+static CALIBRATION: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(-1);
+/// xsltutils.c `startup` (seconds, nanoseconds): when the clock started.
+static STARTUP_SEC: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
+static STARTUP_NSEC: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
+
+/// `clock_gettime(CLOCK_MONOTONIC)` as (seconds, nanoseconds).
+fn monotonic_now() -> (i64, i64) {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid timespec to write.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    (i64::from(ts.tv_sec), i64::from(ts.tv_nsec))
+}
+
+fn set_startup() {
+    use core::sync::atomic::Ordering::Relaxed;
+    let (s, ns) = monotonic_now();
+    STARTUP_SEC.store(s, Relaxed);
+    STARTUP_NSEC.store(ns, Relaxed);
+}
+
+/// `xsltCalibrateTimestamps` (xsltutils.c): the cost of a timestamp, from
+/// a thousand of them.
+fn calibrate_timestamps() -> i64 {
+    for _ in 0..999 {
+        // SAFETY: xsltTimestamp only reads the clock.
+        unsafe { xsltTimestamp() };
+    }
+    // SAFETY: as above.
+    i64::from(unsafe { xsltTimestamp() }) / 1000
+}
+
+/// `xsltTimestamp` (xsltutils.c): the tics (`XSLT_TIMESTAMP_TICS_PER_SEC`)
+/// since the first call, less the calibration; the first call calibrates,
+/// starts the clock and returns 0.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -529,16 +570,24 @@ pub unsafe extern "C" fn xsltPrintErrorContext(
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn xsltTimestamp() -> c_long {
-    let mut ts: libc::timespec = core::mem::zeroed();
-    let rc = libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
-    if rc != 0 {
+    use core::sync::atomic::Ordering::Relaxed;
+    if CALIBRATION.load(Relaxed) < 0 {
+        set_startup();
+        CALIBRATION.store(0, Relaxed);
+        CALIBRATION.store(calibrate_timestamps(), Relaxed);
+        set_startup();
         return 0;
     }
-    (ts.tv_sec as c_long) * 1000000000 + ts.tv_nsec as c_long
+    let (s, ns) = monotonic_now();
+    let tics_per_sec = i64::from(XSLT_TIMESTAMP_TICS_PER_SEC);
+    let mut tics = (s - STARTUP_SEC.load(Relaxed)) * tics_per_sec;
+    tics += (ns - STARTUP_NSEC.load(Relaxed)) / (1_000_000_000 / tics_per_sec);
+    tics -= CALIBRATION.load(Relaxed);
+    tics as c_long
 }
 
-/// `xsltCalibrateAdjust` (xsltutils.c): adjust the profiling time
-/// calibration by `delta` nanoseconds.
+/// `xsltCalibrateAdjust` (xsltutils.c): corrects the calibration by
+/// `delta`, a negative time a template was found to take.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -547,13 +596,8 @@ pub unsafe extern "C" fn xsltTimestamp() -> c_long {
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn xsltCalibrateAdjust(delta: c_long) {
-    // Upstream stores a process-lifetime calibration offset; the candidate
-    // applies it to the monotonic clock read. `c_long` is 32-bit on 32-bit
-    // ABIs — widen to the i64 accumulator (R-000168 calibration arithmetic).
-    CALIBRATION_OFFSET.fetch_add(delta as i64, core::sync::atomic::Ordering::Relaxed);
+    CALIBRATION.fetch_add(i64::from(delta), core::sync::atomic::Ordering::Relaxed);
 }
-
-static CALIBRATION_OFFSET: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Collation locales (xsltlocale.c)
@@ -850,32 +894,33 @@ static DEBUG_TRACE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU3
 // Profiling (profiler.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// `xsltSaveProfiling` (profiler.c): write the profiling report of a
-/// transformation to `output`.
+/// `xsltSaveProfiling` (xsltutils.c): writes the profile of a transformation
+/// run with profiling on to `output`: the templates called, by time spent,
+/// then their call graph and an index.
 ///
 /// # UPSTREAM-PARITY
 ///
 /// ```c
 /// void xsltSaveProfiling(xsltTransformContextPtr ctxt, FILE *output);
 /// ```
+///
+/// # Safety
+///
+/// `ctxt` must be NULL or a live transform context; `output` NULL or an
+/// open `FILE`.
 #[no_mangle]
 pub unsafe extern "C" fn xsltSaveProfiling(
     ctxt: *mut _xsltTransformContext,
     output: *mut libc::FILE,
 ) {
-    let out = if output.is_null() {
-        libc::fdopen(1, c"w".as_ptr() as *const c_char)
-    } else {
-        output
-    };
-    if out.is_null() || ctxt.is_null() {
+    if output.is_null() || ctxt.is_null() || (*ctxt).profile == 0 {
         return;
     }
-    write_profiling_report(ctxt, out);
+    save_profiling(ctxt, output);
 }
 
-/// `xsltProfileStylesheet` (profiler.c): apply a stylesheet with profiling
-/// enabled and write the report to `output`.
+/// `xsltProfileStylesheet` (transform.c): applies `style` to `doc` with
+/// profiling on, the profile written to `output`.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -883,6 +928,10 @@ pub unsafe extern "C" fn xsltSaveProfiling(
 /// xmlDocPtr xsltProfileStylesheet(xsltStylesheetPtr style, xmlDocPtr doc,
 ///                                 const char **params, FILE *output);
 /// ```
+///
+/// # Safety
+///
+/// As `xsltApplyStylesheetUser`; `output` NULL or an open `FILE`.
 #[no_mangle]
 pub unsafe extern "C" fn xsltProfileStylesheet(
     style: *mut _xsltStylesheet,
@@ -890,52 +939,307 @@ pub unsafe extern "C" fn xsltProfileStylesheet(
     params: *mut *const c_char,
     output: *mut libc::FILE,
 ) -> *mut _xmlDoc {
-    if style.is_null() || doc.is_null() {
-        return ptr::null_mut();
-    }
-    let out = if output.is_null() {
-        libc::fdopen(1, c"w".as_ptr() as *const c_char)
-    } else {
-        output
-    };
-    // Enable profiling on a fresh context.
-    let ctxt = crate::libxml2::xslt::transform::xsltNewTransformContext(style, doc);
-    if ctxt.is_null() {
-        return ptr::null_mut();
-    }
-    (*ctxt).profile = 1;
-    let result = crate::libxml2::xslt::transform::xsltApplyStylesheetUser(
+    crate::libxml2::xslt::transform::xsltApplyStylesheetUser(
         style,
         doc,
         params,
         ptr::null(),
+        output.cast(),
         ptr::null_mut(),
-        ctxt,
-    );
-    if !out.is_null() {
-        write_profiling_report(ctxt, out);
-    }
-    crate::libxml2::xslt::transform::xsltFreeTransformContext(ctxt);
-    result
+    )
 }
 
-/// Write the profiling report (upstream profiler.c `xsltSaveProfiling`).
-unsafe fn write_profiling_report(ctxt: *mut _xsltTransformContext, out: *mut libc::FILE) {
-    let _ = ctxt;
+/// xsltutils.c `MAX_TEMPLATES`: the most templates a profile lists.
+const MAX_TEMPLATES: usize = 10000;
+
+/// The bytes of the C string `s` (empty for NULL).
+///
+/// # Safety
+///
+/// `s` must be NULL or a valid NUL-terminated string.
+unsafe fn c_bytes<'a>(s: *const xmlChar) -> &'a [u8] {
+    if s.is_null() {
+        b""
+    } else {
+        std::ffi::CStr::from_ptr(s.cast()).to_bytes()
+    }
+}
+
+/// xsltutils.c `pretty_templ_match`: the template's match pattern without
+/// its spaces, then `[mode]`, at most 1000 bytes in all.
+///
+/// # Safety
+///
+/// `templ` must be a live template.
+unsafe fn pretty_templ_match(templ: *mut _xsltTemplate) -> std::ffi::CString {
+    let src = c_bytes((*templ).r#match);
+    let mut dst: Vec<u8> = Vec::new();
+    let mut j = 0;
+    while dst.len() < 1000 && j < src.len() {
+        while j < src.len() && src[j] == b' ' {
+            j += 1;
+        }
+        if j == src.len() {
+            // C copies the terminating NUL here, which ends the string
+            // whatever it appends after it.
+            return std::ffi::CString::new(dst).unwrap_or_default();
+        }
+        dst.push(src[j]);
+        j += 1;
+    }
+    if dst.len() < 998 && !(*templ).mode.is_null() {
+        dst.push(b'[');
+        for &b in c_bytes((*templ).mode) {
+            if dst.len() >= 999 {
+                break;
+            }
+            dst.push(b);
+        }
+        dst.push(b']');
+    }
+    std::ffi::CString::new(dst).unwrap_or_default()
+}
+
+/// A template's name, else its pretty match (`templ->name ? name :
+/// pretty_templ_match(templ)`).
+///
+/// # Safety
+///
+/// `templ` must be a live template.
+unsafe fn templ_label(templ: *mut _xsltTemplate) -> std::ffi::CString {
+    if (*templ).name.is_null() {
+        pretty_templ_match(templ)
+    } else {
+        std::ffi::CString::new(c_bytes((*templ).name)).unwrap_or_default()
+    }
+}
+
+/// `snprintf(buf, 20, fmt, ...)` for one double, as xsltSaveProfiling
+/// formats its columns.
+fn fmt_f64(fmt: &std::ffi::CStr, v: f64) -> [c_char; 20] {
+    let mut buf: [c_char; 20] = [0; 20];
+    // SAFETY: buf holds 20 bytes; fmt takes one double.
+    unsafe { libc::snprintf(buf.as_mut_ptr(), buf.len(), fmt.as_ptr(), v) };
+    buf
+}
+
+/// `snprintf(buf, 20, "%6d/%d", a, b)`.
+fn fmt_called(a: c_int, b: c_int) -> [c_char; 20] {
+    let mut buf: [c_char; 20] = [0; 20];
+    // SAFETY: buf holds 20 bytes; the format takes two ints.
+    unsafe { libc::snprintf(buf.as_mut_ptr(), buf.len(), c"%6d/%d".as_ptr(), a, b) };
+    buf
+}
+
+/// `(float)t / XSLT_TIMESTAMP_TICS_PER_SEC`, a float promoted to double.
+#[allow(clippy::cast_precision_loss)]
+fn tics_seconds(t: c_long) -> f64 {
+    f64::from(t as f32 / XSLT_TIMESTAMP_TICS_PER_SEC as f32)
+}
+
+/// The body of `xsltSaveProfiling` (xsltutils.c), written with the C
+/// library's `fprintf` and `snprintf` so the columns come out as C's.
+///
+/// # Safety
+///
+/// `ctxt` must be a live transform context, `output` an open `FILE`.
+#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
+unsafe fn save_profiling(ctxt: *mut _xsltTransformContext, output: *mut libc::FILE) {
+    let mut templates: Vec<*mut _xsltTemplate> = Vec::new();
+    let mut style = (*ctxt).style;
+    while !style.is_null() {
+        let mut templ1 = (*style).templates;
+        while !templ1.is_null() {
+            if templates.len() >= MAX_TEMPLATES {
+                break;
+            }
+            if (*templ1).nbCalls > 0 {
+                templates.push(templ1);
+            }
+            templ1 = (*templ1).next;
+        }
+        style = crate::libxml2::abi::exports_xslt_apply::xsltNextImport(style);
+    }
+    let nb = templates.len();
+    // C's exchange sort, ties included, so equal times keep its order.
+    for i in 0..nb.saturating_sub(1) {
+        for j in i + 1..nb {
+            let (a, b) = (templates[i], templates[j]);
+            if (*a).time <= (*b).time || ((*a).time == (*b).time && (*a).nbCalls <= (*b).nbCalls) {
+                templates.swap(i, j);
+            }
+        }
+    }
+
+    // The flat profile.
     libc::fprintf(
-        out,
-        c"libxslt profiling results\n========================\n".as_ptr() as *const c_char,
+        output,
+        c"%6s%20s%20s%10s  Calls Tot 100us Avg\n\n".as_ptr(),
+        c"number".as_ptr(),
+        c"match".as_ptr(),
+        c"name".as_ptr(),
+        c"mode".as_ptr(),
     );
-    // The candidate engine does not track per-template timings; report a
-    // single total line using the transform state (documented divergence:
-    // per-template call counts are not collected).
-    let calls: c_int = if (*ctxt).state == 0 { 1 } else { 0 };
+    let mut total: c_int = 0;
+    let mut totalt: std::os::raw::c_ulong = 0;
+    for (i, &templ1) in templates.iter().enumerate() {
+        libc::fprintf(output, c"%5d ".as_ptr(), i as c_int);
+        let columns = [
+            ((*templ1).r#match.cast_const(), 20, c"%s\n%26s", c"%20s"),
+            ((*templ1).name, 20, c"%s\n%46s", c"%20s"),
+            ((*templ1).mode, 10, c"%s\n%56s", c"%10s"),
+        ];
+        for (text, width, long, short) in columns {
+            if text.is_null() {
+                libc::fprintf(output, short.as_ptr(), c"".as_ptr());
+            } else if c_bytes(text).len() > width {
+                libc::fprintf(output, long.as_ptr(), text.cast::<c_char>(), c"".as_ptr());
+            } else {
+                libc::fprintf(output, short.as_ptr(), text.cast::<c_char>());
+            }
+        }
+        libc::fprintf(output, c" %6d".as_ptr(), (*templ1).nbCalls);
+        libc::fprintf(
+            output,
+            c" %6ld %6ld\n".as_ptr(),
+            (*templ1).time,
+            (*templ1).time / ((*templ1).nbCalls as std::os::raw::c_ulong),
+        );
+        total = total.wrapping_add((*templ1).nbCalls);
+        totalt = totalt.wrapping_add((*templ1).time);
+    }
     libc::fprintf(
-        out,
-        c"  %8d  %8.4fs  template\n".as_ptr() as *const c_char,
-        calls,
-        0.0f64,
+        output,
+        c"\n%30s%26s %6d %6ld\n".as_ptr(),
+        c"Total".as_ptr(),
+        c"".as_ptr(),
+        total,
+        totalt,
     );
+
+    // The call graph: each template's time in the templates it calls,
+    // with one more slot for the transformation itself (a NULL caller).
+    let called = |t: *mut _xsltTemplate| -> &[*mut _xsltTemplate] {
+        let n = usize::try_from((*t).templNr).unwrap_or(0);
+        if n == 0 || (*t).templCalledTab.is_null() {
+            &[]
+        } else {
+            core::slice::from_raw_parts((*t).templCalledTab, n)
+        }
+    };
+    let count = |t: *mut _xsltTemplate, l: usize| -> c_int { *(*t).templCountTab.add(l) };
+    let mut childt: Vec<c_int> = vec![0; nb + 1];
+    for (i, &templ1) in templates.iter().enumerate() {
+        for &templ2 in &templates {
+            for &c in called(templ2) {
+                if c == templ1 {
+                    childt[i] =
+                        (childt[i] as std::os::raw::c_ulong).wrapping_add((*templ2).time) as c_int;
+                }
+            }
+        }
+    }
+    libc::fprintf(
+        output,
+        c"\nindex %% time    self  children    called     name\n".as_ptr(),
+    );
+    for (i, &templ1) in templates.iter().enumerate() {
+        // The callers.
+        for (j, &templ2) in called(templ1).iter().enumerate() {
+            let k = templates.iter().position(|&t| t == templ2).unwrap_or(nb);
+            let t = if templ2.is_null() {
+                totalt
+            } else {
+                (*templ2).time
+            };
+            let times = fmt_f64(c"%8.3f", tics_seconds(t as c_long));
+            let timec = fmt_f64(c"%8.3f", tics_seconds(c_long::from(childt[k])));
+            let calls = fmt_called(count(templ1, j), (*templ1).nbCalls);
+            let label = if templ2.is_null() {
+                std::ffi::CString::from(c"-")
+            } else {
+                templ_label(templ2)
+            };
+            libc::fprintf(
+                output,
+                c"             %-8s %-8s %-12s     %s [%d]\n".as_ptr(),
+                times.as_ptr(),
+                timec.as_ptr(),
+                calls.as_ptr(),
+                label.as_ptr(),
+                k as c_int,
+            );
+        }
+        // The template itself.
+        let mut ix: [c_char; 20] = [0; 20];
+        libc::snprintf(ix.as_mut_ptr(), ix.len(), c"[%d]".as_ptr(), i as c_int);
+        let timep = fmt_f64(
+            c"%6.2f",
+            f64::from((*templ1).time as f32) * 100.0 / totalt as f64,
+        );
+        let times = fmt_f64(c"%8.3f", tics_seconds((*templ1).time as c_long));
+        let timec = fmt_f64(c"%8.3f", tics_seconds(c_long::from(childt[i])));
+        let label = templ_label(templ1);
+        libc::fprintf(
+            output,
+            c"%-5s %-6s %-8s %-8s %6d     %s [%d]\n".as_ptr(),
+            ix.as_ptr(),
+            timep.as_ptr(),
+            times.as_ptr(),
+            timec.as_ptr(),
+            (*templ1).nbCalls,
+            label.as_ptr(),
+            i as c_int,
+        );
+        // The callees: the templates whose callers include this one.
+        let mut calls_out: c_int = 0;
+        for &templ2 in &templates {
+            for (l, &c) in called(templ2).iter().enumerate() {
+                if c == templ1 {
+                    calls_out = calls_out.wrapping_add(count(templ2, l));
+                }
+            }
+        }
+        for (k, &templ2) in templates.iter().enumerate() {
+            for (l, &c) in called(templ2).iter().enumerate() {
+                if c == templ1 {
+                    let times = fmt_f64(c"%8.3f", tics_seconds((*templ2).time as c_long));
+                    let timec = fmt_f64(c"%8.3f", tics_seconds(c_long::from(childt[k])));
+                    let calls = fmt_called(count(templ2, l), calls_out);
+                    let label = templ_label(templ2);
+                    libc::fprintf(
+                        output,
+                        c"             %-8s %-8s %-12s     %s [%d]\n".as_ptr(),
+                        times.as_ptr(),
+                        timec.as_ptr(),
+                        calls.as_ptr(),
+                        label.as_ptr(),
+                        k as c_int,
+                    );
+                }
+            }
+        }
+        libc::fprintf(
+            output,
+            c"-----------------------------------------------\n".as_ptr(),
+        );
+    }
+
+    libc::fprintf(output, c"\x0c\nIndex by function name\n".as_ptr());
+    for (i, &templ1) in templates.iter().enumerate() {
+        let label = templ_label(templ1);
+        let url = (*(*(*templ1).style).doc).URL;
+        libc::fprintf(
+            output,
+            c"[%d] %s (%s:%d)\n".as_ptr(),
+            i as c_int,
+            label.as_ptr(),
+            url.cast::<c_char>(),
+            c_int::from((*(*templ1).elem).line),
+        );
+    }
+    libc::fprintf(output, c"\x0c\n".as_ptr());
 }
 
 /// `xsltGetProfileInformation` (profiler.c): the profiling information

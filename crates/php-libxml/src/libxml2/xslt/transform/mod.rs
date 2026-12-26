@@ -112,7 +112,7 @@ use crate::libxml2::abi::types::xmlXPathObjectType;
 use crate::libxml2::abi::types::*;
 use crate::libxml2::xml::tree::*;
 use std::ffi::c_void;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::{c_char, c_int, c_long};
 use std::ptr;
 
 use super::compiler::{get_element_name, get_element_ns, is_xslt_element, is_xslt_namespace};
@@ -329,6 +329,9 @@ pub unsafe extern "C" fn xsltFreeTransformContext(ctxt: *mut _xsltTransformConte
         if !(*ctxt).templTab.is_null() {
             libc::free((*ctxt).templTab as *mut libc::c_void);
         }
+        if !(*ctxt).profTab.is_null() {
+            libc::free((*ctxt).profTab.cast::<libc::c_void>());
+        }
         libc::free(ctxt as *mut libc::c_void);
     })
 }
@@ -371,7 +374,7 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
     doc: *mut _xmlDoc,
     params: *mut *const c_char,
     _output: *const c_char,
-    _profile: *mut c_void,
+    profile: *mut c_void,
     userCtxt: *mut _xsltTransformContext,
 ) -> *mut _xmlDoc {
     crate::libxml2::c_heap(|| {
@@ -447,6 +450,11 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
         // context here (transform.c 1.1.42); global variable evaluation uses it.
         (*ctxt).initialContextDoc = doc;
         (*ctxt).initialContextNode = doc as *mut _xmlNode;
+        // transform.c xsltApplyStylesheetInternal: a profile FILE turns
+        // profiling on.
+        if !profile.is_null() {
+            (*ctxt).profile = 1;
+        }
         (*ctxt).node = doc as *mut _xmlNode;
         (*ctxt).output = result;
         (*ctxt).type_ = output_type;
@@ -501,6 +509,12 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
             doctype_system,
             version,
         );
+
+        // transform.c xsltApplyStylesheetInternal: the profile is written
+        // before the state is checked, so a stopped transformation has one.
+        if !profile.is_null() {
+            crate::libxml2::abi::exports_xslt_util::xsltSaveProfiling(ctxt, profile.cast());
+        }
 
         // UPSTREAM-PARITY: a transformation whose context is no longer in the
         // OK state produces no result (xsltApplyStylesheetInternal frees the
@@ -859,6 +873,15 @@ unsafe fn apply_xslt_template(
         report_template_recursion(ctxt, list, false);
         return;
     }
+    // transform.c xsltApplyXSLTTemplate (WITH_PROFILER): the call is
+    // counted, timed and recorded against its caller, `ctxt->templ`.
+    let mut prof_start: c_long = 0;
+    if (*ctxt).profile != 0 {
+        (*templ).nbCalls += 1;
+        prof_start = crate::libxml2::abi::exports_xslt_util::xsltTimestamp();
+        prof_push(ctxt, 0);
+        prof_callgraph_add(templ, (*ctxt).templ);
+    }
     template_stack_push(ctxt, templ);
     let saved_templ = (*ctxt).templ;
     (*ctxt).templ = templ;
@@ -878,6 +901,121 @@ unsafe fn apply_xslt_template(
     (*ctxt).varsBase = old_vars_base;
     template_stack_pop(ctxt);
     (*ctxt).templ = saved_templ;
+    if (*ctxt).profile != 0 {
+        // The time spent in the template less its callees', which their
+        // own calls added to its slot of the profiling stack.
+        let end = crate::libxml2::abi::exports_xslt_util::xsltTimestamp();
+        let child = prof_pop(ctxt);
+        let total = end - prof_start;
+        let mut spent = total - child;
+        if spent <= 0 {
+            // Not possible unless the calibration failed: corrected on the
+            // fly, as C does.
+            crate::libxml2::abi::exports_xslt_util::xsltCalibrateAdjust(spent);
+            spent = 0;
+        }
+        (*templ).time = (*templ).time.wrapping_add(spent.unsigned_abs());
+        if (*ctxt).profNr > 0 {
+            let top = (*ctxt).profTab.add(((*ctxt).profNr - 1) as usize);
+            *top += total;
+        }
+    }
+}
+
+/// `profPush` (transform.c): pushes `value` on the profiling stack.
+///
+/// # SAFETY
+///
+/// - `ctxt` must be a valid pointer.
+unsafe fn prof_push(ctxt: *mut _xsltTransformContext, value: c_long) {
+    let max = if (*ctxt).profMax == 0 {
+        4
+    } else if (*ctxt).profNr >= (*ctxt).profMax {
+        (*ctxt).profMax * 2
+    } else {
+        (*ctxt).profMax
+    };
+    if max != (*ctxt).profMax || (*ctxt).profTab.is_null() {
+        let tab = libc::realloc(
+            (*ctxt).profTab.cast::<libc::c_void>(),
+            max as usize * core::mem::size_of::<c_long>(),
+        )
+        .cast::<c_long>();
+        if tab.is_null() {
+            return;
+        }
+        (*ctxt).profTab = tab;
+        (*ctxt).profMax = max;
+    }
+    *(*ctxt).profTab.add((*ctxt).profNr as usize) = value;
+    (*ctxt).prof = value;
+    (*ctxt).profNr += 1;
+}
+
+/// `profPop` (transform.c): pops the profiling stack's top value.
+///
+/// # SAFETY
+///
+/// - `ctxt` must be a valid pointer.
+unsafe fn prof_pop(ctxt: *mut _xsltTransformContext) -> c_long {
+    if (*ctxt).profNr <= 0 {
+        return 0;
+    }
+    (*ctxt).profNr -= 1;
+    (*ctxt).prof = if (*ctxt).profNr > 0 {
+        *(*ctxt).profTab.add(((*ctxt).profNr - 1) as usize)
+    } else {
+        0
+    };
+    let slot = (*ctxt).profTab.add((*ctxt).profNr as usize);
+    let ret = *slot;
+    *slot = 0;
+    ret
+}
+
+/// `profCallgraphAdd` (transform.c): counts a call of `templ` from
+/// `parent` (NULL for the transformation itself).
+///
+/// # SAFETY
+///
+/// - `templ` must be a valid template, `parent` one or NULL.
+unsafe fn prof_callgraph_add(templ: *mut _xsltTemplate, parent: *mut _xsltTemplate) {
+    let nr = (*templ).templNr;
+    if (*templ).templMax == 0 || nr >= (*templ).templMax {
+        let max = if (*templ).templMax == 0 {
+            4
+        } else {
+            (*templ).templMax * 2
+        };
+        let called = libc::realloc(
+            (*templ).templCalledTab.cast::<libc::c_void>(),
+            max as usize * core::mem::size_of::<*mut _xsltTemplate>(),
+        )
+        .cast::<*mut _xsltTemplate>();
+        if called.is_null() {
+            return;
+        }
+        (*templ).templCalledTab = called;
+        let counts = libc::realloc(
+            (*templ).templCountTab.cast::<libc::c_void>(),
+            max as usize * core::mem::size_of::<c_int>(),
+        )
+        .cast::<c_int>();
+        if counts.is_null() {
+            return;
+        }
+        (*templ).templCountTab = counts;
+        (*templ).templMax = max;
+    }
+    for i in 0..nr as usize {
+        if *(*templ).templCalledTab.add(i) == parent {
+            *(*templ).templCountTab.add(i) += 1;
+            return;
+        }
+    }
+    *(*templ).templCalledTab.add(nr as usize) = parent;
+    *(*templ).templCountTab.add(nr as usize) = 1;
+    (*templ).templNr = nr + 1;
 }
 
 /// The leading `xsl:param` elements of a template (transform.c
