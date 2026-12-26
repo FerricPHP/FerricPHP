@@ -152,9 +152,9 @@ struct ThreadGlobals {
 #[derive(Default)]
 struct QuickSlots {
     slots: Vec<QuickSlot>,
-    /// Open addressing by the low bits of a name's hash, at most half full,
-    /// a power of two long: a slot's number plus one, below the hash's top
-    /// 16 bits; 0 is free.
+    /// Open addressing by the low bits of a name's key ([`QuickSlots::key`]),
+    /// at most half full, a power of two long: a slot's number plus one,
+    /// below the key's top 16 bits; 0 is free.
     index: Vec<u32>,
 }
 
@@ -190,25 +190,49 @@ impl QuickSlots {
         self.index.clear();
     }
 
-    /// The part of a name's hash that is kept in the index.
-    fn tag(hash: u64) -> u32 {
-        (hash >> 32) as u32 & 0xffff_0000
+    /// What a slot's name is found by. A string there for good, a literal of
+    /// an autoloader's class map say, goes by its address, which is no
+    /// other's: the string itself, which nothing else may have read for long,
+    /// is left alone. A counted one goes by its hash.
+    #[inline]
+    fn key(name: &ZStr) -> u64 {
+        if name.is_counted() {
+            name.hash_value()
+        } else {
+            (name.identity().0 as u64)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .rotate_left(32)
+        }
+    }
+
+    /// The part of a name's key that is kept in the index.
+    fn tag(key: u64) -> u32 {
+        (key >> 32) as u32 & 0xffff_0000
     }
 
     /// The number of the slot for `name`.
     #[inline]
-    #[allow(clippy::cast_possible_truncation)] // the low bits are meant
     fn find(&self, name: &ZStr) -> Option<usize> {
+        self.find_by(Self::key(name), name).or_else(|| {
+            // (A string interned for the request, which a slot has as one of
+            // its own.)
+            (!name.is_counted()).then(|| self.find_by(name.hash_value(), name))?
+        })
+    }
+
+    /// The number of the slot for `name` among those of this key.
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)] // the low bits are meant
+    fn find_by(&self, key: u64, name: &ZStr) -> Option<usize> {
         let mask = self.index.len().checked_sub(1)?;
-        let hash = name.hash_value();
-        let mut at = hash as usize & mask;
+        let mut at = key as usize & mask;
         loop {
             // (Always there; an entry is free, so this ends.)
             let e = *self.index.get(at)?;
             if e == 0 {
                 return None;
             }
-            if e & 0xffff_0000 == Self::tag(hash) {
+            if e & 0xffff_0000 == Self::tag(key) {
                 let i = (e & 0xffff) as usize - 1;
                 let s = self.slots.get(i)?;
                 if ZStr::ptr_eq(&s.name, name) || s.name == *name {
@@ -244,13 +268,13 @@ impl QuickSlots {
     /// Lists the slot `i` in the index, which has room.
     #[allow(clippy::cast_possible_truncation)] // as in `find`; `QUICK_SLOTS`
     fn list(&mut self, i: usize) {
-        let hash = self.slots[i].name.hash_value();
+        let key = Self::key(&self.slots[i].name);
         let mask = self.index.len() - 1;
-        let mut at = hash as usize & mask;
+        let mut at = key as usize & mask;
         while self.index[at] != 0 {
             at = (at + 1) & mask;
         }
-        self.index[at] = Self::tag(hash) | (i as u32 + 1);
+        self.index[at] = Self::tag(key) | (i as u32 + 1);
     }
 
     /// Asks for what including the file of the slot after `i` reads, and
@@ -1805,8 +1829,6 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
     let dirs = QUICK_DIRECTIVES.with(Cell::get);
     if !dirs.quick
         || dirs.generation != vm.ini.generation()
-        // (Another name is a wrapper's, or looked for in the include path.)
-        || filename.as_bytes().first() != Some(&b'/')
         // (`file` may have another wrapper, which then opens the file.)
         || FILE_CACHE_ONLY.load(Ordering::Acquire)
         || php_streams::wrapper::has_volatile()
@@ -1849,6 +1871,8 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
     });
     match kept {
         Some(answer) => answer,
+        // (Another name is a wrapper's, or looked for in the include path.)
+        None if filename.as_bytes().first() != Some(&b'/') => QuickInclude::No,
         None => quick_include_first(vm, shm, filename, once, dirs, changes),
     }
 }

@@ -597,6 +597,23 @@ fn ret_type_of(t: &php_parser::ast::Type) -> Option<RetType> {
     Some(r)
 }
 
+/// Whether a parameter's type names a class: `self` and `parent` depend on
+/// the function's scope and are left out.
+fn names_a_class(t: &php_parser::ast::Type) -> bool {
+    use php_parser::ast::{NameKind, TypeKind};
+    match &t.kind {
+        TypeKind::Array | TypeKind::Callable | TypeKind::Static => false,
+        TypeKind::Nullable(inner) => names_a_class(inner),
+        TypeKind::Union(ts) | TypeKind::Intersection(ts) => ts.iter().any(names_a_class),
+        TypeKind::Named(n) => {
+            let lc = n.name.to_ascii_lowercase();
+            n.kind != NameKind::Unqualified
+                || !(crate::compiler::decl::is_builtin_type(&lc)
+                    || matches!(lc.as_slice(), b"self" | b"parent"))
+        }
+    }
+}
+
 /// `ZEND_GOTO`: `goto`'s compile-time jump, resolved to `ZEND_JMP` by
 /// `pass_two` (`zend_resolve_goto_label`).
 const ZEND_GOTO: u8 = 253;
@@ -8244,10 +8261,15 @@ impl ZendCompile {
             }
             self.line = p.name.span.line;
             let cv = self.lookup_cv_w(&p.name.name);
+            // (`recv_took_class`; the low bit tells the slot from none.)
+            let takes_a_class = p.ty.as_ref().is_some_and(names_a_class);
             if p.variadic {
                 // `ZEND_RECV_VARIADIC` (the last parameter; not counted in
                 // `num_args`, `ZEND_ACC_VARIADIC`).
                 let at = self.get_next_op(op::RECV_VARIADIC);
+                if takes_a_class {
+                    self.ops[at].extended_value = self.alloc_kept_slots(1) | 1;
+                }
                 let o = &mut self.ops[at];
                 o.op1 = i as u32 + 1;
                 (o.result_type, o.result) = (IS_CV, cv);
@@ -8257,6 +8279,9 @@ impl ZendCompile {
             match &p.default {
                 None => {
                     let at = self.get_next_op(op::RECV);
+                    if takes_a_class {
+                        self.ops[at].extended_value = self.alloc_kept_slots(1) | 1;
+                    }
                     let o = &mut self.ops[at];
                     o.op1 = i as u32 + 1;
                     // `MAY_BE_ANY` (`ZEND_RECV_NOTYPE`) until the type's mask
@@ -14550,7 +14575,9 @@ fn kept_slot_of(o: &mut ZendOp) -> Option<&mut u32> {
         | op::PRE_DEC_OBJ
         | op::POST_INC_OBJ
         | op::POST_DEC_OBJ
-        | op::OP_DATA => Some(&mut o.extended_value),
+        | op::OP_DATA
+        | op::RECV
+        | op::RECV_VARIADIC => Some(&mut o.extended_value),
         _ => None,
     }
 }
@@ -15464,7 +15491,7 @@ mod tests {
     /// after all others, each its own, and no op keeps the mark.
     #[test]
     fn kept_slots_are_placed_after_the_others() {
-        let src = "<?php function f($a, $n) {
+        let src = "<?php function f(?A $a, int|string $n, A&B ...$v) {
             $a->m($a->p, A::$s); $a->p = N; $a->p .= 'x'; $a->p++; --$a->q; A::$s += 1;
             $a->r = &$n; $b = &$a->t; unset($a->p); global $g; $a->p[1] = isset($a->q->r);
             $a->{$n} = $a->$n(); foreach ($a->list as $a->v) { g($a->p, ...$n); }
@@ -15490,10 +15517,10 @@ mod tests {
         let mut words = 0;
         let mut seen = std::collections::HashSet::new();
         for o in &mut f.ops {
-            let n = if o.opcode == op::INIT_METHOD_CALL {
-                2
-            } else {
-                3
+            let n = match o.opcode {
+                op::INIT_METHOD_CALL => 2,
+                op::RECV | op::RECV_VARIADIC => 1,
+                _ => 3,
             };
             let slot = kept_slot_of(o).map_or(0, |s| *s & !7);
             if slot >= others {

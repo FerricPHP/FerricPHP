@@ -69,7 +69,10 @@ fn answers(php: &str) -> String {
         "", "", "", "parent", "alias", "", "throw", "throw", "missing", "missing", "steps", "",
         "twice", "hits", "alias", "parent", "",
     ] {
-        out.push_str(&format!("== {q}\n{}", get(port, &format!("/index.php?do={q}"))));
+        out.push_str(&format!(
+            "== {q}\n{}",
+            get(port, &format!("/index.php?do={q}"))
+        ));
     }
     out.replace(&format!("{}/", dir.display()), "")
 }

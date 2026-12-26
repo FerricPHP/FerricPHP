@@ -2216,7 +2216,7 @@ pub(crate) fn is_superglobal_or_globals(n: &[u8]) -> bool {
     super::is_superglobal(n) || n == b"GLOBALS"
 }
 
-fn is_builtin_type(lc: &[u8]) -> bool {
+pub(crate) fn is_builtin_type(lc: &[u8]) -> bool {
     matches!(
         lc,
         b"int"

@@ -1,0 +1,902 @@
+== request 1: v=1
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+Got: 'child ' array (
+  0 => true,
+  1 => false,
+  2 => 'child ',
+  3 => true,
+  4 => 2,
+) 18000
+ set: [set any -]'x' 'child x' [set any x]'child xy' 'child child xy'
+ plain: 'hooked '
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Got::$prot 
+Warning: Undefined property: Got::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Got::$list is not allowed Error: Indirect modification of Got::$list is not allowed Error: Cannot unset hooked property Got::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any child xy]'v' 'child v' 'got 1' 2 'got 2'
+[set any v] clone: 'child v' 'child other'
+Again: 'again' array (
+  0 => true,
+  1 => false,
+  2 => 'again',
+  3 => true,
+  4 => 2,
+) 15000
+ set: 'x' 'again x' 'again xy' 'again again xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Again::$prot 
+Warning: Undefined property: Again::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Again::$list is not allowed Error: Indirect modification of Again::$list is not allowed Error: Cannot unset hooked property Again::$list array (
+  0 => 5,
+) '05'
+ virtual: 'v' 'again v' 'got 1' 2 'got 2'
+ clone: 'again v' 'again other'
+ lazy: [init]'again' 'again' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'again' 'again' 'of the proxy' 'again of the proxy'
+Magic: '__get any' array (
+  0 => true,
+  1 => false,
+  2 => '__get any',
+  3 => true,
+  4 => '_',
+) 27000
+ mine
+Late: 'late' array (
+  0 => true,
+  1 => false,
+  2 => 'late',
+  3 => false,
+  4 => 'none',
+) 12000
+ set: 'x' 'x' 'xy' 'xy'
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+== request 2: v=1
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+Got: 'child ' array (
+  0 => true,
+  1 => false,
+  2 => 'child ',
+  3 => true,
+  4 => 2,
+) 18000
+ set: [set any -]'x' 'child x' [set any x]'child xy' 'child child xy'
+ plain: 'hooked '
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Got::$prot 
+Warning: Undefined property: Got::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Got::$list is not allowed Error: Indirect modification of Got::$list is not allowed Error: Cannot unset hooked property Got::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any child xy]'v' 'child v' 'got 1' 2 'got 2'
+[set any v] clone: 'child v' 'child other'
+Again: 'again' array (
+  0 => true,
+  1 => false,
+  2 => 'again',
+  3 => true,
+  4 => 2,
+) 15000
+ set: 'x' 'again x' 'again xy' 'again again xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Again::$prot 
+Warning: Undefined property: Again::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Again::$list is not allowed Error: Indirect modification of Again::$list is not allowed Error: Cannot unset hooked property Again::$list array (
+  0 => 5,
+) '05'
+ virtual: 'v' 'again v' 'got 1' 2 'got 2'
+ clone: 'again v' 'again other'
+ lazy: [init]'again' 'again' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'again' 'again' 'of the proxy' 'again of the proxy'
+Magic: '__get any' array (
+  0 => true,
+  1 => false,
+  2 => '__get any',
+  3 => true,
+  4 => '_',
+) 27000
+ mine
+Late: 'late' array (
+  0 => true,
+  1 => false,
+  2 => 'late',
+  3 => false,
+  4 => 'none',
+) 12000
+ set: 'x' 'x' 'xy' 'xy'
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+== request 3: v=2
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+Got: 'child ' array (
+  0 => true,
+  1 => false,
+  2 => 'child ',
+  3 => true,
+  4 => 2,
+) 18000
+ set: [set any -]'x' 'child x' [set any x]'child xy' 'child child xy'
+ plain: 'hooked '
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Got::$prot 
+Warning: Undefined property: Got::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Got::$list is not allowed Error: Indirect modification of Got::$list is not allowed Error: Cannot unset hooked property Got::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any child xy]'v' 'child v' 'got 1' 2 'got 2'
+[set any v] clone: 'child v' 'child other'
+Again: 'again' array (
+  0 => true,
+  1 => false,
+  2 => 'again',
+  3 => true,
+  4 => 2,
+) 15000
+ set: 'x' 'again x' 'again xy' 'again again xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Again::$prot 
+Warning: Undefined property: Again::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Again::$list is not allowed Error: Indirect modification of Again::$list is not allowed Error: Cannot unset hooked property Again::$list array (
+  0 => 5,
+) '05'
+ virtual: 'v' 'again v' 'got 1' 2 'got 2'
+ clone: 'again v' 'again other'
+ lazy: [init]'again' 'again' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'again' 'again' 'of the proxy' 'again of the proxy'
+Magic: '__get any' array (
+  0 => true,
+  1 => false,
+  2 => '__get any',
+  3 => true,
+  4 => '_',
+) 27000
+ mine
+Late: 'computed' array (
+  0 => true,
+  1 => false,
+  2 => 'computed',
+  3 => false,
+  4 => 'none',
+) 24000
+ set: 'x' 'computed' 'computedy' 'computed'
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+== request 4: v=2
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+Got: 'child ' array (
+  0 => true,
+  1 => false,
+  2 => 'child ',
+  3 => true,
+  4 => 2,
+) 18000
+ set: [set any -]'x' 'child x' [set any x]'child xy' 'child child xy'
+ plain: 'hooked '
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Got::$prot 
+Warning: Undefined property: Got::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Got::$list is not allowed Error: Indirect modification of Got::$list is not allowed Error: Cannot unset hooked property Got::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any child xy]'v' 'child v' 'got 1' 2 'got 2'
+[set any v] clone: 'child v' 'child other'
+Again: 'again' array (
+  0 => true,
+  1 => false,
+  2 => 'again',
+  3 => true,
+  4 => 2,
+) 15000
+ set: 'x' 'again x' 'again xy' 'again again xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Again::$prot 
+Warning: Undefined property: Again::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Again::$list is not allowed Error: Indirect modification of Again::$list is not allowed Error: Cannot unset hooked property Again::$list array (
+  0 => 5,
+) '05'
+ virtual: 'v' 'again v' 'got 1' 2 'got 2'
+ clone: 'again v' 'again other'
+ lazy: [init]'again' 'again' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'again' 'again' 'of the proxy' 'again of the proxy'
+Magic: '__get any' array (
+  0 => true,
+  1 => false,
+  2 => '__get any',
+  3 => true,
+  4 => '_',
+) 27000
+ mine
+Late: 'computed' array (
+  0 => true,
+  1 => false,
+  2 => 'computed',
+  3 => false,
+  4 => 'none',
+) 24000
+ set: 'x' 'computed' 'computedy' 'computed'
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+== request 5: v=1
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+Got: 'child ' array (
+  0 => true,
+  1 => false,
+  2 => 'child ',
+  3 => true,
+  4 => 2,
+) 18000
+ set: [set any -]'x' 'child x' [set any x]'child xy' 'child child xy'
+ plain: 'hooked '
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Got::$prot 
+Warning: Undefined property: Got::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Got::$list is not allowed Error: Indirect modification of Got::$list is not allowed Error: Cannot unset hooked property Got::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any child xy]'v' 'child v' 'got 1' 2 'got 2'
+[set any v] clone: 'child v' 'child other'
+Again: 'again' array (
+  0 => true,
+  1 => false,
+  2 => 'again',
+  3 => true,
+  4 => 2,
+) 15000
+ set: 'x' 'again x' 'again xy' 'again again xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Again::$prot 
+Warning: Undefined property: Again::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Again::$list is not allowed Error: Indirect modification of Again::$list is not allowed Error: Cannot unset hooked property Again::$list array (
+  0 => 5,
+) '05'
+ virtual: 'v' 'again v' 'got 1' 2 'got 2'
+ clone: 'again v' 'again other'
+ lazy: [init]'again' 'again' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'again' 'again' 'of the proxy' 'again of the proxy'
+Magic: '__get any' array (
+  0 => true,
+  1 => false,
+  2 => '__get any',
+  3 => true,
+  4 => '_',
+) 27000
+ mine
+Late: 'late' array (
+  0 => true,
+  1 => false,
+  2 => 'late',
+  3 => false,
+  4 => 'none',
+) 12000
+ set: 'x' 'x' 'xy' 'xy'
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+== request 6: v=3
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+Got: 'child ' array (
+  0 => true,
+  1 => false,
+  2 => 'child ',
+  3 => true,
+  4 => 2,
+) 18000
+ set: [set any -]'x' 'child x' [set any x]'child xy' 'child child xy'
+ plain: 'hooked '
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Got::$prot 
+Warning: Undefined property: Got::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Got::$list is not allowed Error: Indirect modification of Got::$list is not allowed Error: Cannot unset hooked property Got::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any child xy]'v' 'child v' 'got 1' 2 'got 2'
+[set any v] clone: 'child v' 'child other'
+Again: 'again' array (
+  0 => true,
+  1 => false,
+  2 => 'again',
+  3 => true,
+  4 => 2,
+) 15000
+ set: 'x' 'again x' 'again xy' 'again again xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Again::$prot 
+Warning: Undefined property: Again::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Again::$list is not allowed Error: Indirect modification of Again::$list is not allowed Error: Cannot unset hooked property Again::$list array (
+  0 => 5,
+) '05'
+ virtual: 'v' 'again v' 'got 1' 2 'got 2'
+ clone: 'again v' 'again other'
+ lazy: [init]'again' 'again' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'again' 'again' 'of the proxy' 'again of the proxy'
+Magic: '__get any' array (
+  0 => true,
+  1 => false,
+  2 => '__get any',
+  3 => true,
+  4 => '_',
+) 27000
+ mine
+Late: 'no hooks' array (
+  0 => true,
+  1 => false,
+  2 => 'no hooks',
+  3 => false,
+  4 => 'none',
+) 24000
+ set: 'x' 'x' 'xy' 'xy'
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+== request 7: v=4
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+Got: 'child ' array (
+  0 => true,
+  1 => false,
+  2 => 'child ',
+  3 => true,
+  4 => 2,
+) 18000
+ set: [set any -]'x' 'child x' [set any x]'child xy' 'child child xy'
+ plain: 'hooked '
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Got::$prot 
+Warning: Undefined property: Got::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Got::$list is not allowed Error: Indirect modification of Got::$list is not allowed Error: Cannot unset hooked property Got::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any child xy]'v' 'child v' 'got 1' 2 'got 2'
+[set any v] clone: 'child v' 'child other'
+Again: 'again' array (
+  0 => true,
+  1 => false,
+  2 => 'again',
+  3 => true,
+  4 => 2,
+) 15000
+ set: 'x' 'again x' 'again xy' 'again again xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Again::$prot 
+Warning: Undefined property: Again::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Again::$list is not allowed Error: Indirect modification of Again::$list is not allowed Error: Cannot unset hooked property Again::$list array (
+  0 => 5,
+) '05'
+ virtual: 'v' 'again v' 'got 1' 2 'got 2'
+ clone: 'again v' 'again other'
+ lazy: [init]'again' 'again' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'again' 'again' 'of the proxy' 'again of the proxy'
+Magic: '__get any' array (
+  0 => true,
+  1 => false,
+  2 => '__get any',
+  3 => true,
+  4 => '_',
+) 27000
+ mine
+Late: 'late any' array (
+  0 => false,
+  1 => true,
+  2 => 'late any',
+  3 => true,
+  4 => 'a',
+) 24000
+ set: 
+Deprecated: Creation of dynamic property Late::$any is deprecated in %DIR%/main.php on line 38
+'x' 'x' 'xy' 'xy'
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+== request 8: v=3
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+Got: 'child ' array (
+  0 => true,
+  1 => false,
+  2 => 'child ',
+  3 => true,
+  4 => 2,
+) 18000
+ set: [set any -]'x' 'child x' [set any x]'child xy' 'child child xy'
+ plain: 'hooked '
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Got::$prot 
+Warning: Undefined property: Got::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Got::$list is not allowed Error: Indirect modification of Got::$list is not allowed Error: Cannot unset hooked property Got::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any child xy]'v' 'child v' 'got 1' 2 'got 2'
+[set any v] clone: 'child v' 'child other'
+Again: 'again' array (
+  0 => true,
+  1 => false,
+  2 => 'again',
+  3 => true,
+  4 => 2,
+) 15000
+ set: 'x' 'again x' 'again xy' 'again again xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Again::$prot 
+Warning: Undefined property: Again::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Again::$list is not allowed Error: Indirect modification of Again::$list is not allowed Error: Cannot unset hooked property Again::$list array (
+  0 => 5,
+) '05'
+ virtual: 'v' 'again v' 'got 1' 2 'got 2'
+ clone: 'again v' 'again other'
+ lazy: [init]'again' 'again' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'again' 'again' 'of the proxy' 'again of the proxy'
+Magic: '__get any' array (
+  0 => true,
+  1 => false,
+  2 => '__get any',
+  3 => true,
+  4 => '_',
+) 27000
+ mine
+Late: 'no hooks' array (
+  0 => true,
+  1 => false,
+  2 => 'no hooks',
+  3 => false,
+  4 => 'none',
+) 24000
+ set: 'x' 'x' 'xy' 'xy'
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+== request 9: v=1
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
+Got: 'child ' array (
+  0 => true,
+  1 => false,
+  2 => 'child ',
+  3 => true,
+  4 => 2,
+) 18000
+ set: [set any -]'x' 'child x' [set any x]'child xy' 'child child xy'
+ plain: 'hooked '
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Got::$prot 
+Warning: Undefined property: Got::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Got::$list is not allowed Error: Indirect modification of Got::$list is not allowed Error: Cannot unset hooked property Got::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any child xy]'v' 'child v' 'got 1' 2 'got 2'
+[set any v] clone: 'child v' 'child other'
+Again: 'again' array (
+  0 => true,
+  1 => false,
+  2 => 'again',
+  3 => true,
+  4 => 2,
+) 15000
+ set: 'x' 'again x' 'again xy' 'again again xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Again::$prot 
+Warning: Undefined property: Again::$priv in %DIR%/main.php on line 44
+NULL Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Again::$list is not allowed Error: Indirect modification of Again::$list is not allowed Error: Cannot unset hooked property Again::$list array (
+  0 => 5,
+) '05'
+ virtual: 'v' 'again v' 'got 1' 2 'got 2'
+ clone: 'again v' 'again other'
+ lazy: [init]'again' 'again' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'again' 'again' 'of the proxy' 'again of the proxy'
+Magic: '__get any' array (
+  0 => true,
+  1 => false,
+  2 => '__get any',
+  3 => true,
+  4 => '_',
+) 27000
+ mine
+Late: 'late' array (
+  0 => true,
+  1 => false,
+  2 => 'late',
+  3 => false,
+  4 => 'none',
+) 12000
+ set: 'x' 'x' 'xy' 'xy'
+Box: 'first' array (
+  0 => true,
+  1 => false,
+  2 => 'first',
+  3 => true,
+  4 => 2,
+) 15000
+ set: [set any first]'x' 'x' [set any x]'xy' 'xy'
+ plain: 'plain'
+ own: pqs pZqZsZ sZ Error: Cannot access protected property Box::$prot Error: Cannot access private property Box::$priv Error: Cannot modify private(set) property Box::$seen from global scope
+ num: Error: Typed property Box::$num must not be accessed before initialization 'unset' false '12' 12 12 13 'x1' 0 TypeError: Box::$num::set(): Argument #1 ($n) must be of type string|int, array given, called in %DIR%/main.php on line 45
+ list: Error: Indirect modification of Box::$list is not allowed Error: Indirect modification of Box::$list is not allowed Error: Cannot unset hooked property Box::$list array (
+  0 => 5,
+) '05'
+ virtual: [set any xy]'v' 'v' 'got 1' 2 'got 2'
+[set any v] clone: 'v' 'other'
+ lazy: [init]'first' 'first' array (
+  0 => 1,
+  1 => 2,
+)
+ proxy: [proxy]'first' 'first' [set any first]'of the proxy' 'of the proxy'
