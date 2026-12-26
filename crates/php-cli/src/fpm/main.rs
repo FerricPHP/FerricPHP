@@ -1345,6 +1345,10 @@ fn worker(cfg: &Config, m: &master::Master, pi: usize, slot: usize, id: &Ident) 
     } else {
         20
     };
+    // This thread is the worker's only one that runs PHP.
+    php_support::vcwd::use_process_cwd();
+    let mut settings = request::request_settings(&ini.cfg);
+    let mut entries = Rc::new(request::sapi_ini(&ini.cfg));
     let mut requests = 0u64;
     let mut conn: Option<Rc<fastcgi::Connection>> = None;
     loop {
@@ -1359,14 +1363,17 @@ fn worker(cfg: &Config, m: &master::Master, pi: usize, slot: usize, id: &Ident) 
         // A request from the previous request's trace is stale.
         sb.take_trace(slot);
         let cpu_start = os::cpu_us();
-        // `init_request_info()` sees the values before this request's
-        // `PHP_VALUE` and `PHP_ADMIN_VALUE`, which then stay for the
-        // worker's later requests too (they alter the master values).
-        let settings = request::request_settings(&ini.cfg);
         if logging {
             REQUEST.with(|r| *r.borrow_mut() = Some((c.clone(), false)));
         }
-        ini.request_defines(&params);
+        // `init_request_info()` sees the values before this request's
+        // `PHP_VALUE` and `PHP_ADMIN_VALUE` (`settings`), which then stay
+        // for the worker's later requests too (they alter the master
+        // values).
+        let altered = ini.request_defines(&params);
+        if altered {
+            entries = Rc::new(request::sapi_ini(&ini.cfg));
+        }
         let reply =
             |info: &env::RequestInfo, _env: &env::Env| -> Option<php_cli_server::sapi::CgiReply> {
                 sb.info(
@@ -1450,17 +1457,20 @@ fn worker(cfg: &Config, m: &master::Master, pi: usize, slot: usize, id: &Ident) 
             }
         };
         let hooks = request::RequestHooks {
-            extra_ini: Vec::new(),
             reply: Some(&reply),
             executing: Some(&executing),
             done: Some(&done_hook),
             request_info: Some(request_info::init_request_info),
             vm_setup: Some(worker_vm_setup),
             open_failure_log: Some(|msg| log::error("fpm_main", 0, msg)),
-            locked: ini.locked.clone(),
+            locked: &ini.locked,
             log: Some(log_message),
         };
-        let done = request::fastcgi_request(&ini.cfg, &settings, logging, params, &c, &hooks);
+        let done =
+            request::fastcgi_request(&ini.cfg, &entries, &settings, logging, params, &c, &hooks);
+        if altered {
+            settings = request::request_settings(&ini.cfg);
+        }
         REQUEST.with(|r| *r.borrow_mut() = None);
         SLOW.with(|s| *s.borrow_mut() = None);
         // `fpm_stdio_flush_child()`: the master ends the line it relays.
@@ -1590,7 +1600,7 @@ fn prepare_pools(cfg: &Config, m: &master::Master) {
         }
         let mut ini = WorkerIni::new(cfg);
         let rejected = ini.apply_pool_quietly(&p.conf);
-        let vm = request::prepare_worker_vm(&ini.cfg, &[], Some(worker_vm_setup));
+        let vm = request::prepare_worker_vm(&ini.cfg, Some(worker_vm_setup));
         start_of.push(starts.len());
         seen.push(values);
         starts.push(Some(PoolStart { ini, rejected, vm }));
@@ -1731,7 +1741,9 @@ impl WorkerIni {
 
     /// `PHP_VALUE` (user mode) and `PHP_ADMIN_VALUE` (system mode) of a
     /// request, parsed as INI (`fastcgi_ini_parser()`).
-    fn request_defines(&mut self, params: &fastcgi::Env) {
+    /// Whether there was any.
+    fn request_defines(&mut self, params: &fastcgi::Env) -> bool {
+        let mut any = false;
         for (key, admin) in [
             (b"PHP_VALUE".as_slice(), false),
             (b"PHP_ADMIN_VALUE".as_slice(), true),
@@ -1739,6 +1751,7 @@ impl WorkerIni {
             let Some((_, v)) = params.iter().find(|(k, _)| k == key) else {
                 continue;
             };
+            any = true;
             let mut text = v.clone();
             text.push(b'\n');
             let mut entries = FcgiIni(Vec::new());
@@ -1766,6 +1779,7 @@ impl WorkerIni {
                 }
             }
         }
+        any
     }
 }
 
