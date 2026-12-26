@@ -269,6 +269,29 @@ impl Vm {
             return !prev.is_null() && unsafe { crate::zend_execute::frame_strict_pub(prev) };
         }
         let n = self.frames.len();
+        if n == self.zend_old_base + 1
+            && !self.current_execute_data.is_null()
+            && self
+                .frames
+                .last()
+                .is_some_and(|f| f.kind() == FrameKind::Builtin)
+        {
+            // A builtin the frames on C's ops called through the old
+            // frames' protocol (an enum's `from()`): its caller is the
+            // frame on C's ops that made the call, not the old frame below
+            // them. While a prepared call runs, `EG(current_execute_data)`
+            // is the call's own frame, whose `prev_execute_data` is that
+            // caller (`ZEND_DO_FCALL`).
+            // SAFETY: `current_execute_data` is a live `ExecuteData` frame,
+            // a prepared call's linked to its caller.
+            return unsafe {
+                let mut ex = self.current_execute_data;
+                if *(*ex).func == crate::zend_execute::PREPARED_CALL {
+                    ex = (*ex).prev_execute_data;
+                }
+                crate::zend_execute::frame_strict_pub(ex)
+            };
+        }
         n >= 2
             && self
                 .frames

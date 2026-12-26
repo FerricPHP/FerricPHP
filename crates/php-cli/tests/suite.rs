@@ -64,6 +64,7 @@ mod php_cli_tests {
     mod dom_read_only_nodes;
     mod dom_register_node_class;
     mod empty_array_results;
+    mod enum_from_strictness;
     mod exception_file_string;
     mod exception_leftovers;
     mod extra_args;
