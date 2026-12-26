@@ -20803,9 +20803,10 @@ unsafe fn zend_icall_function_exists(
                 let raw = s.as_bytes();
                 let bytes = raw.strip_prefix(b"\\").unwrap_or(raw);
                 let found = if !s.is_counted() && bytes.len() == raw.len() {
-                    // A name of the script's: its lower case is remembered
-                    // (most are, and are marked so), with its hash.
-                    vm.functions.contains_key(&s.to_ascii_lowercase())
+                    // A name of the script's: most are asked for before the
+                    // function is declared, which the remembered tag tells.
+                    !vm.functions.lacks(crate::lookup_memo::lower_tag(s))
+                        && vm.functions.contains_key(&s.to_ascii_lowercase())
                 } else if !s.is_known_ascii_lowercase() {
                     crate::classlink::with_lc(bytes, |lc| vm.functions.contains_key(lc))
                 } else if bytes.len() == raw.len() {

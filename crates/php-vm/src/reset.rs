@@ -700,6 +700,25 @@ echo g(), "\n";
         assert_eq!(out, "1,1,1,1,7,null,8,8,9,10\n".repeat(2));
     }
 
+    /// `function_exists()` of a script's name in mixed case, before and
+    /// after the request declares the function, in two requests. Output from
+    /// PHP 8.5.
+    #[test]
+    fn a_function_exists_once_its_request_declares_it() {
+        let src = br"<?php
+echo (int) function_exists('App\Made_In_This_Request');
+eval('namespace App; function made_in_this_request() {}');
+echo (int) function_exists('App\Made_In_This_Request');
+echo (int) function_exists('\App\MADE_in_this_request');";
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        vm.run_script(src, "req1.php");
+        vm.request_reset();
+        vm.run_script(src, "req2.php");
+        drop(vm);
+        assert_eq!(sink.0.borrow().as_slice(), b"011011");
+    }
+
     /// An alias of an internal class is the request's: kept, the next
     /// request's `class foo {}` failed with "Cannot redeclare class
     /// stdClass" (a long-running php -S, after
