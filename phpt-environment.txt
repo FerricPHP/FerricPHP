@@ -27,3 +27,11 @@ ext/pdo_mysql/tests/pdo_mysql___construct.phpt
 ext/pdo_mysql/tests/pdo_mysql_prepare_native_clear_error.phpt
 # - the 33-character MariaDB version string overflows the test's VARCHAR(25)
 ext/pdo_mysql/tests/pdo_mysql_stmt_nextrowset.phpt
+
+# The filesystem is mounted relatime. touch($path, 0, 0) leaves an atime of 0, below ctime, so a
+# read of the file by any other process before the test's next stat() sets atime to now, which is
+# the second its first stat() saw: "FAILED: ... - access time not changed". A second process
+# reading the file in a loop makes /usr/bin/php8.5 8.5.13 fail the test's sequence 111 times in
+# 900, with the same output (checked 26 Dec 2026). Without such a reader it passed 12,000 of
+# 12,000, under C and ours; full runs failed it 1 time in 14.
+ext/standard/tests/file/touch_variation5.phpt
