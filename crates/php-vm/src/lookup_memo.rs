@@ -312,7 +312,8 @@ thread_local! {
 }
 
 /// The tag a table of lower-case names (`name_map::NameMap`) has for
-/// `name`: a permanent string is lower-cased and hashed for it once.
+/// `name`, without the backslash it may start with: a permanent string is
+/// read, lower-cased and hashed for it once.
 #[allow(clippy::cast_possible_truncation)] // `LOWER_TAGS_LOG2` bits are left
 pub(crate) fn lower_tag(name: &ZStr) -> u32 {
     let word = name.identity().0;
@@ -324,7 +325,11 @@ pub(crate) fn lower_tag(name: &ZStr) -> u32 {
                 return tag.get();
             }
         }
-        let tag = crate::name_map::tag_of(name.to_ascii_lowercase().hash_value());
+        let bytes = name.as_bytes();
+        let bytes = bytes.strip_prefix(b"\\").unwrap_or(bytes);
+        let tag = crate::classlink::with_lc(bytes, |lc| {
+            crate::name_map::tag_of(php_runtime::string::hash_of(lc))
+        });
         if name.is_permanent() {
             // SAFETY: zeros are empty entries, cells of integers.
             let (known, kept) = &table.get_or_init(|| unsafe { zeroed_table() })[at];
@@ -346,7 +351,8 @@ mod tests {
         let tag = crate::name_map::tag_of(lower.hash_value());
         let name = ZStr::intern_permanent(b"App\\A_Function_Of_Some_Length".as_slice());
         let counted = ZStr::new(b"App\\A_Function_Of_Some_Length".as_slice());
-        for n in [&name, &counted, &name, &lower, &name] {
+        let global = ZStr::intern_permanent(b"\\App\\A_Function_Of_Some_Length".as_slice());
+        for n in [&name, &counted, &name, &lower, &name, &global, &global] {
             assert_eq!(lower_tag(n), tag);
         }
     }

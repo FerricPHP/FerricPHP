@@ -21006,14 +21006,15 @@ unsafe fn zend_icall_function_exists(
     unsafe {
         if n == 1 {
             if let Some(s) = (*slots).as_str() {
+                // A name of the script's: most are asked for before the
+                // function is declared, which the remembered tag tells
+                // without the name being read.
+                if !s.is_counted() && vm.functions.lacks(crate::lookup_memo::lower_tag(s)) {
+                    return icall_done_free1(vm, Value::Bool(false), ret, slots);
+                }
                 let raw = s.as_bytes();
                 let bytes = raw.strip_prefix(b"\\").unwrap_or(raw);
-                let found = if !s.is_counted() && bytes.len() == raw.len() {
-                    // A name of the script's: most are asked for before the
-                    // function is declared, which the remembered tag tells.
-                    !vm.functions.lacks(crate::lookup_memo::lower_tag(s))
-                        && vm.functions.contains_key(&s.to_ascii_lowercase())
-                } else if !s.is_known_ascii_lowercase() {
+                let found = if !s.is_known_ascii_lowercase() {
                     crate::classlink::with_lc(bytes, |lc| vm.functions.contains_key(lc))
                 } else if bytes.len() == raw.len() {
                     vm.functions.contains_key(s)
