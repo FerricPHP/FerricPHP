@@ -4,6 +4,7 @@
 
 pub(crate) mod attrs;
 mod constexpr;
+pub(crate) mod ct_eval;
 pub(crate) mod decl;
 #[cfg(test)]
 mod decl_tree_tests;
@@ -14,10 +15,10 @@ pub(crate) mod stack;
 
 pub use stack::CompileStackLimit;
 
-use crate::ast::{self, BinaryOp as AB, Expr, ExprKind};
+use crate::ast::{self, Expr, ExprKind};
 use crate::func::UserFunction;
 use crate::opcode::DeclTable;
-use php_runtime::{BinaryOp, KeyRef, Kind, KindMut, Value, ZStr};
+use php_runtime::{KeyRef, Kind, KindMut, Value, ZStr};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -39,27 +40,6 @@ pub type FxMap<K, V> = HashMap<K, V, rustc_hash::FxBuildHasher>;
 /// once the compilation finishes (see `crate::auto_globals`).
 pub(crate) fn is_superglobal(name: &[u8]) -> bool {
     name.first() == Some(&b'_') && crate::auto_globals::note_compiled(name)
-}
-
-/// Maps a parser binary operator to the runtime [`BinaryOp`] for compile-time
-/// constant folding.
-pub(crate) fn map_binop(op: AB) -> Option<BinaryOp> {
-    Some(match op {
-        AB::Add => BinaryOp::Add,
-        AB::Sub => BinaryOp::Sub,
-        AB::Mul => BinaryOp::Mul,
-        AB::Div => BinaryOp::Div,
-        AB::Mod => BinaryOp::Mod,
-        AB::Pow => BinaryOp::Pow,
-        AB::Concat => BinaryOp::Concat,
-        AB::ShiftLeft => BinaryOp::ShiftLeft,
-        AB::ShiftRight => BinaryOp::ShiftRight,
-        AB::BitOr => BinaryOp::BitOr,
-        AB::BitAnd => BinaryOp::BitAnd,
-        AB::BitXor => BinaryOp::BitXor,
-        AB::BoolXor => BinaryOp::BoolXor,
-        _ => return None,
-    })
 }
 
 /// `zend_ast_is_short_circuited` (`Zend/zend_compile.c`): whether `e` ends a
@@ -177,6 +157,9 @@ pub struct CompiledUnit {
     /// The codes [`CompiledUnit::clear_runtime_caches`] visits, collected on
     /// its first call (see [`crate::include::ClearList`]).
     pub(crate) clear_list: std::cell::RefCell<crate::include::ClearList>,
+    /// What its declarations' constant expressions found in the class table
+    /// ([`ct_eval::CtAsked`]), for a cache serving it again to check.
+    pub(crate) ct_asked: Vec<ct_eval::CtAsked>,
 }
 
 /// The side effects of compiling a file that a cache hit has to repeat.
@@ -395,8 +378,10 @@ pub(crate) struct ClassCtx {
     #[allow(dead_code)]
     pub is_interface: bool,
     pub is_anon: bool,
-    /// The class's constants declared so far whose value is a scalar or a
-    /// string and that are not deprecated.
+    /// The class's constants declared so far that a fetch of them is
+    /// substituted by (`zend_try_ct_eval_class_const` of the active
+    /// class): not deprecated, the expression folded to a scalar or a
+    /// constant array ([`ct_eval::substitutable`]).
     pub ct_consts: Vec<(ZStr, Value)>,
 }
 
@@ -642,6 +627,7 @@ pub fn compile_with_functions(
         Some(lookup),
         None,
         ct_constants,
+        None,
         None,
         None,
         None,

@@ -1140,6 +1140,9 @@ impl<'r, 'a> Decoder<'r, 'a> {
             // Read back from the script cache.
             in_script_cache: Cell::new(true),
             clear_list: std::cell::RefCell::default(),
+            // (Compiled for the script cache: nothing substituted from the
+            // class table.)
+            ct_asked: Vec::new(),
         };
         self.tables()?;
         self.zend_all_attached()?;

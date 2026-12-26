@@ -12874,7 +12874,12 @@ fn ct_eval_binary_op(
 /// [`ct_eval_binary_op`] for `zend_eval_const_expr`'s look ahead: folded
 /// only when the operation raises nothing (where it does, the expression
 /// is compiled, and its diagnostics raised, once).
-fn ct_eval_quiet(opcode: u8, a: &Value, b: &Value, precision: Option<i64>) -> Option<Value> {
+pub(crate) fn ct_eval_quiet(
+    opcode: u8,
+    a: &Value,
+    b: &Value,
+    precision: Option<i64>,
+) -> Option<Value> {
     ct_eval_binary_op(opcode, a, b, precision)
         .filter(|(_, d)| d.is_empty())
         .map(|(v, _)| v)
@@ -12883,7 +12888,7 @@ fn ct_eval_quiet(opcode: u8, a: &Value, b: &Value, precision: Option<i64>) -> Op
 /// `zend_try_ct_eval_unary_op` of `~`: `bitwise_not_function` of a
 /// constant unless `zend_unary_op_produces_error` (null and bools throw, a
 /// float that is not an integer warns; a string's bytes are inverted).
-fn ct_eval_bw_not(v: &Value) -> Option<Value> {
+pub(crate) fn ct_eval_bw_not(v: &Value) -> Option<Value> {
     if v.ty() != php_runtime::ty::STRING
         && (v.ty() <= php_runtime::ty::TRUE || !is_op_long_compatible(v))
     {
@@ -12914,7 +12919,7 @@ const ZEND_ARRAY_NOT_PACKED: u32 = 1 << 1;
 const ZEND_ARRAY_SIZE_SHIFT: u32 = 2;
 
 /// The op of a binary operator (`>`/`>=` swapped onto `<`/`<=`).
-fn binary_opcode(bop: BinaryOp) -> Option<(u8, bool)> {
+pub(crate) fn binary_opcode(bop: BinaryOp) -> Option<(u8, bool)> {
     Some(match bop {
         BinaryOp::Add => (op::ADD, false),
         BinaryOp::Sub => (op::SUB, false),

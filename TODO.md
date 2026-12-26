@@ -103,14 +103,27 @@ liblzma has no row: only libxml2 and libxslt load it.
     BMP and GD fixtures were the system libgd 2.3.3's and now come from the bundled C
     sources (`crates/php-gd/tests/fixtures/bundled-oracle.sh`); the parts that need
     turso_core itself to change are split out and ignored (§F row 5).
-- [ ] **Class constants are not substituted in a declaration's constant expressions** (found
-  26 Dec while fixing JsonStreamer): C's `zend_try_ct_eval_class_const` folds `self::C` of
-  the class being compiled (declared above) and `E::C` of a class already in the class
-  table (an internal one, or a user class bound earlier while compiling) into a property's
-  default, so `class D { const C = "5"; public int $x = self::C; }` is the compile error
-  "Cannot use string as default value for property D::$x of type int". Ours keeps the fetch
-  (`compiler/meta.rs` `try_fold` has no class constants; `zend_compile.rs` folds the active
-  class's in bodies only), and `new D` then throws the run-time `TypeError` instead. About 2 h.
+- [ ] **User constants are not substituted in a declaration's constant expressions** (found
+  26 Dec while porting the class-constant folding): C's `can_ct_eval_const` also takes a
+  constant `define()`d or declared by `const` before the file is compiled when its value is
+  a scalar and opcache does not compile the file, so after `define('FOO', "5")` an included
+  `class B { public int $x = FOO; }` is the compile error "Cannot use string as default
+  value for property B::$x of type int", and a `static $e = FOO;` shows its value in
+  `getStaticVariables()` before the function runs. Ours substitutes the internal constants
+  only (`Vm::ct_constants`), so `new B` throws the run-time `TypeError`. Needs a user-constant
+  lookup for `DeclMeta` (`compiler/ct_eval.rs`'s `CtClassTable`) recorded for the include
+  reuse cache and the eval cache as the class constants are. About 1 h.
+- [ ] **A class constant's array has fewer holders than in C** (found 26 Dec, porting the
+  declarations' class-constant folding): C's `zend_try_ct_eval_class_const` also folds a
+  class constant in function and method bodies (the class's own, declared above; another
+  class's in `CG(class_table)`), arrays included (`array_is_const`), and each literal is
+  another holder of the constant's array. So `class D { const A = [1, 2]; }
+  debug_zval_dump(D::A);` shows refcount(3) in C and 2 in ours, and a method returning
+  `self::A` adds one more in C. Ours folds in bodies only the scalars of the class being
+  compiled and of internal classes (`zend_compile.rs` `active_class_const`,
+  `class_const`). For the literal to be the constant's own array, the body compile, which
+  runs before `decl_builder` builds the constants' values, would have to share its folded
+  values with the declarations (now each evaluates the expression itself). About 3-4 h.
 - [ ] **Found 26 Dec 00:33 by the stream-allocation agent, outside its crates:**
   - `php://stdin` when fd 0 is a socket: C's `php_stream_url_wrap_php` opens it with
     `php_stream_sock_open_from_socket` (a 32-byte netstream data, another stream type); ours

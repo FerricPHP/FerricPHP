@@ -1,0 +1,1514 @@
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! A declaration's constant expressions fold as C's `zend_eval_const_expr`
+//! does: a class constant (`zend_try_ct_eval_class_const`: the class's own,
+//! declared above and where its scope is known, or a public one of a class
+//! in `CG(class_table)`, one bound early earlier in the file included, but
+//! none of them while opcache compiles), comparisons, `&&`/`||`, `??`, `?:`,
+//! offsets and casts. A property default that folds to a value its type
+//! refuses is then a compile error, and a `static` initializer that does
+//! not fold is null until the function runs. Expected output from
+//! `php8.5 -n` (`%DIR%` the scripts' directory).
+
+use std::process::Command;
+
+struct Case {
+    name: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    opts: &'static [&'static str],
+    expected: &'static str,
+}
+
+const CASES: &[Case] = &[
+    Case {
+        name: r#"c01"#,
+        files: &[(
+            r#"c01.php"#,
+            r#"<?php
+class D { const C = "5"; public int $x = self::C; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/c01.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c02"#,
+        files: &[(
+            r#"c02.php"#,
+            r#"<?php
+class A { const X = "5"; }
+class B { public int $x = A::X; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type int in %DIR%/c02.php on line 3
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c03"#,
+        files: &[(
+            r#"c03.php"#,
+            r#"<?php
+class P { const X = "5"; }
+class A extends P { const Y = "6"; }
+class B { public int $x = A::Y; public int $z = 1; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type int in %DIR%/c03.php on line 4
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c04"#,
+        files: &[(
+            r#"c04.php"#,
+            r#"<?php
+class P { const X = "5"; }
+class A extends P { }
+class B { public int $x = A::X; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type int in %DIR%/c04.php on line 4
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c05"#,
+        files: &[(
+            r#"c05.php"#,
+            r#"<?php
+class B { public string $x = ReflectionMethod::IS_PUBLIC; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use int as default value for property B::$x of type string in %DIR%/c05.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c06"#,
+        files: &[(
+            r#"c06.php"#,
+            r#"<?php
+class X { const A = 1; const string B = self::A; }
+echo "compiled\n"; try { echo X::B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use int as value for class constant X::B of type string in %DIR%/c06.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c07"#,
+        files: &[(
+            r#"c07.php"#,
+            r#"<?php
+enum E: string { const V = 1; case A = self::V; }
+echo "compiled\n"; try { var_dump(E::A); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+TypeError: Enum case type int does not match enum backing type string
+"#,
+    },
+    Case {
+        name: r#"c08"#,
+        files: &[(
+            r#"c08.php"#,
+            r#"<?php
+class D { #[\Deprecated] const C = "5"; public int $x = self::C; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+
+Deprecated: Constant D::C is deprecated in %DIR%/c08.php on line 2
+Cannot assign string to property D::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c09"#,
+        files: &[(
+            r#"c09.php"#,
+            r#"<?php
+trait T { const C = "x"; public int $p = self::C; }
+class U { use T; }
+echo "compiled\n"; try { new U; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign string to property U::$p of type int
+"#,
+    },
+    Case {
+        name: r#"c10"#,
+        files: &[(
+            r#"c10.php"#,
+            r#"<?php
+$f = function () { class D { const C = "5"; public int $x = self::C; } };
+$f();
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign string to property D::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c11"#,
+        files: &[(
+            r#"c11.php"#,
+            r#"<?php
+class D { const C = "5"; public static int $s = self::C; }
+echo "compiled\n"; try { echo D::$s; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$s of type int in %DIR%/c11.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c12"#,
+        files: &[(
+            r#"c12.php"#,
+            r#"<?php
+class D { const A = [1, [2]]; public int $x = self::A; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign array to property D::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c13"#,
+        files: &[(
+            r#"c13.php"#,
+            r#"<?php
+class D { public int $x = self::C; const C = "5"; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign string to property D::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c14"#,
+        files: &[(
+            r#"c14.php"#,
+            r#"<?php
+class D { const C = "5"; public int $x = D::C; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/c14.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c15"#,
+        files: &[(
+            r#"c15.php"#,
+            r#"<?php
+class D { const C = "5"; const E = self::C . "1"; public int $x = self::E; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/c15.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c16"#,
+        files: &[(
+            r#"c16.php"#,
+            r#"<?php
+class D { private const C = "5"; protected const P = "6"; public int $x = self::C; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/c16.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c17"#,
+        files: &[(
+            r#"c17.php"#,
+            r#"<?php
+interface I { const C = "5"; }
+class D implements I { public int $x = self::C; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign string to property D::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c18"#,
+        files: &[(
+            r#"c18.php"#,
+            r#"<?php
+class A { const X = "5"; }
+function f() { class B { public int $x = A::X; } }
+f();
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type int in %DIR%/c18.php on line 3
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c19"#,
+        files: &[(
+            r#"c19.php"#,
+            r#"<?php
+class A implements Countable { const X = "5"; function count(): int { return 0; } }
+class B { public int $x = A::X; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c20"#,
+        files: &[(
+            r#"c20.php"#,
+            r#"<?php
+class A { const X = 5; const Y = self::X * 2; }
+class B { public string $x = A::Y; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use int as default value for property B::$x of type string in %DIR%/c20.php on line 3
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c21"#,
+        files: &[(
+            r#"c21.php"#,
+            r#"<?php
+class D { const C = "5"; public function f(int $a = self::C) { return $a; } }
+echo "compiled\n"; try { echo (new D)->f(), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$p = (new ReflectionMethod('D', 'f'))->getParameters()[0]; var_dump($p->isDefaultValueConstant());
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+5
+bool(true)
+"#,
+    },
+    Case {
+        name: r#"c22"#,
+        files: &[(
+            r#"c22.php"#,
+            r#"<?php
+class A { const X = "5"; }
+const G = A::X;
+class B { public int $x = G; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c23"#,
+        files: &[(
+            r#"c23.php"#,
+            r#"<?php
+#[Attribute] class At { function __construct(public int $v) {} }
+class D { const C = "5"; #[At(self::C)] public $x; }
+echo "compiled\n"; try { var_dump((new ReflectionProperty('D', 'x'))->getAttributes()[0]->newInstance()); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+object(At)#1 (1) {
+  ["v"]=>
+  int(5)
+}
+"#,
+    },
+    Case {
+        name: r#"c24"#,
+        files: &[(
+            r#"c24.php"#,
+            r#"<?php
+class D { const A = [1, "x" => 2.5]; public int $x = self::A; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use array as default value for property D::$x of type int in %DIR%/c24.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c25a"#,
+        files: &[
+            (
+                r#"c25a.php"#,
+                r#"<?php
+class A implements Countable { const X = "5"; const Y = [1, 2]; function count(): int { return 0; } }
+include __DIR__ . '/c25b.inc';
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"c25b.inc"#,
+                r#"<?php
+class B { public int $x = A::X; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type int in %DIR%/c25b.inc on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c26"#,
+        files: &[(
+            r#"c26.php"#,
+            r#"<?php
+if (true) { class A { const X = "5"; } }
+class B { public int $x = A::X; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c27"#,
+        files: &[(
+            r#"c27.php"#,
+            r#"<?php
+$o = new class { const C = "5"; public int $x = self::C; };
+echo "compiled\n";
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property class@anonymous::$x of type int in %DIR%/c27.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c28"#,
+        files: &[(
+            r#"c28.php"#,
+            r#"<?php
+class A { const X = "5"; }
+class B { public int $x = B::Y; const Y = A::X; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c29"#,
+        files: &[(
+            r#"c29.php"#,
+            r#"<?php
+class P { const X = "5"; }
+class A extends P { public int $x = parent::X; }
+echo "compiled\n"; try { new A; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign string to property A::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c30"#,
+        files: &[(
+            r#"c30.php"#,
+            r#"<?php
+namespace N;
+class A { const X = "5"; }
+class B { public int $x = A::X; public int $y = \N\A::X; }
+echo "compiled\n"; try { new B; } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property N\B::$x of type int in %DIR%/c30.php on line 4
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c31"#,
+        files: &[(
+            r#"c31.php"#,
+            r#"<?php
+class A { const X = "5"; }
+class B { public ?int $x = A::X ?? 1; public int $y = A::X + 1; public int|string $z = A::X; }
+echo "compiled\n"; $b = new B; var_dump($b);
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type ?int in %DIR%/c31.php on line 3
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c32"#,
+        files: &[(
+            r#"c32.php"#,
+            r#"<?php
+class A { protected const X = "5"; }
+class B extends A { public int $x = A::X; }
+echo "compiled\n"; try { new B; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c33"#,
+        files: &[(
+            r#"c33.php"#,
+            r#"<?php
+class A { private const X = "5"; }
+class B { public int $x = A::X; }
+echo "compiled\n"; try { new B; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot access private constant A::X
+"#,
+    },
+    Case {
+        name: r#"c34"#,
+        files: &[(
+            r#"c34.php"#,
+            r#"<?php
+class D { const C = 1.5; public int $x = self::C; }
+echo "compiled\n";
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use float as default value for property D::$x of type int in %DIR%/c34.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d01"#,
+        files: &[(
+            r#"d01.php"#,
+            r#"<?php
+class D { public int $x = 1 < 2; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use true as default value for property D::$x of type int in %DIR%/d01.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d02"#,
+        files: &[(
+            r#"d02.php"#,
+            r#"<?php
+class D { public int $x = "5" ?? 1; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/d02.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d03"#,
+        files: &[(
+            r#"d03.php"#,
+            r#"<?php
+class D { public int $x = true ? "5" : 1; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/d03.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d04"#,
+        files: &[(
+            r#"d04.php"#,
+            r#"<?php
+class D { public int $x = 1 && 0; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use false as default value for property D::$x of type int in %DIR%/d04.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d05"#,
+        files: &[(
+            r#"d05.php"#,
+            r#"<?php
+class D { public int $x = [1, "a"][1]; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/d05.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d06"#,
+        files: &[(
+            r#"d06.php"#,
+            r#"<?php
+class D { public int $x = "abc"[1]; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/d06.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d07"#,
+        files: &[(
+            r#"d07.php"#,
+            r#"<?php
+class D { public int $x = 1 <=> 2; public string $y = 1 === 1; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use true as default value for property D::$y of type string in %DIR%/d07.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d08"#,
+        files: &[(
+            r#"d08.php"#,
+            r#"<?php
+class D { public int $x = null ?? "s"; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/d08.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d09"#,
+        files: &[(
+            r#"d09.php"#,
+            r#"<?php
+class D { public int $x = 0 ?: "s"; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/d09.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d10"#,
+        files: &[(
+            r#"d10.php"#,
+            r#"<?php
+class D { public int $x = 1 > 2; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use false as default value for property D::$x of type int in %DIR%/d10.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d11"#,
+        files: &[(
+            r#"d11.php"#,
+            r#"<?php
+class D { const A = ["k" => "v"]; public int $x = self::A["k"]; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/d11.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d12"#,
+        files: &[(
+            r#"d12.php"#,
+            r#"<?php
+class D { public int $x = false || "a"; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use true as default value for property D::$x of type int in %DIR%/d12.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d13"#,
+        files: &[(
+            r#"d13.php"#,
+            r#"<?php
+class D { public int $x = 1.5 . ""; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/d13.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"d14"#,
+        files: &[(
+            r#"d14.php"#,
+            r#"<?php
+class D { public int $x = !1; public int $y = ~"a"; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use false as default value for property D::$x of type int in %DIR%/d14.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"e01"#,
+        files: &[(
+            r#"e01.php"#,
+            r#"<?php
+class A { const float F = 1; }
+class B { public $x = A::F; }
+var_dump((new B)->x);
+"#,
+        )],
+        opts: &[],
+        expected: r#"float(1)
+"#,
+    },
+    Case {
+        name: r#"e02"#,
+        files: &[(
+            r#"e02.php"#,
+            r#"<?php
+class D { const float F = 1; public $x = self::F; }
+var_dump((new D)->x);
+"#,
+        )],
+        opts: &[],
+        expected: r#"float(1)
+"#,
+    },
+    Case {
+        name: r#"e03"#,
+        files: &[(
+            r#"e03.php"#,
+            r#"<?php
+interface I { const X = "5"; }
+class B { public int $x = I::X; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type int in %DIR%/e03.php on line 3
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"e04"#,
+        files: &[(
+            r#"e04.php"#,
+            r#"<?php
+class A { const X = "5"; }
+class B { public int $x = A::{'X'}; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type int in %DIR%/e04.php on line 3
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"e05"#,
+        files: &[(
+            r#"e05.php"#,
+            r#"<?php
+class D { public int $x = [1] + [2]; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use array as default value for property D::$x of type int in %DIR%/e05.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"e06"#,
+        files: &[(
+            r#"e06.php"#,
+            r#"<?php
+class D { public int $x = (string) 5; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/e06.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"e06b"#,
+        files: &[(
+            r#"e06b.php"#,
+            r#"<?php
+class D { public string $x = (int) "5"; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use int as default value for property D::$x of type string in %DIR%/e06b.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"e06c"#,
+        files: &[(
+            r#"e06c.php"#,
+            r#"<?php
+class D { public $a = (bool) "0"; public $b = (array) 5; public $c = (float) "1.5"; public $d = (array) null; public $e = (int) 1.9; public $f = (string) 1.5; }
+var_dump(new D);
+"#,
+        )],
+        opts: &[],
+        expected: r#"object(D)#1 (6) {
+  ["a"]=>
+  bool(false)
+  ["b"]=>
+  array(1) {
+    [0]=>
+    int(5)
+  }
+  ["c"]=>
+  float(1.5)
+  ["d"]=>
+  array(0) {
+  }
+  ["e"]=>
+  int(1)
+  ["f"]=>
+  string(3) "1.5"
+}
+"#,
+    },
+    Case {
+        name: r#"e07"#,
+        files: &[
+            (
+                r#"e07.php"#,
+                r#"<?php
+class P { const X = "5"; }
+include __DIR__ . '/e07b.inc';
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"e07b.inc"#,
+                r#"<?php
+class A extends P { }
+class B { public int $x = A::X; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type int in %DIR%/e07b.inc on line 3
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"e08"#,
+        files: &[(
+            r#"e08.php"#,
+            r#"<?php
+class A { const X = "a"; }
+class B { public int $x = A::X . "b"; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type int in %DIR%/e08.php on line 3
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"e09"#,
+        files: &[(
+            r#"e09.php"#,
+            r#"<?php
+class D { const C = 5; function f() { return function () { static $x = self::C, $y = D::C; }; } }
+var_dump((new ReflectionFunction((new D)->f()))->getStaticVariables());
+"#,
+        )],
+        opts: &[],
+        expected: r#"array(2) {
+  ["x"]=>
+  NULL
+  ["y"]=>
+  int(5)
+}
+"#,
+    },
+    Case {
+        name: r#"e10"#,
+        files: &[(
+            r#"e10.php"#,
+            r#"<?php
+class A { const X = 7; }
+function f() { static $a = A::X, $b = 1 + 2, $c = PHP_INT_SIZE, $d = __FUNCTION__, $e = FOO, $g = A::X > 5 ? "big" : "small"; }
+define('FOO', 1);
+var_dump((new ReflectionFunction('f'))->getStaticVariables());
+f();
+var_dump((new ReflectionFunction('f'))->getStaticVariables());
+"#,
+        )],
+        opts: &[],
+        expected: r#"array(6) {
+  ["a"]=>
+  int(7)
+  ["b"]=>
+  int(3)
+  ["c"]=>
+  int(8)
+  ["d"]=>
+  string(1) "f"
+  ["e"]=>
+  NULL
+  ["g"]=>
+  string(3) "big"
+}
+array(6) {
+  ["a"]=>
+  int(7)
+  ["b"]=>
+  int(3)
+  ["c"]=>
+  int(8)
+  ["d"]=>
+  string(1) "f"
+  ["e"]=>
+  int(1)
+  ["g"]=>
+  string(3) "big"
+}
+"#,
+    },
+    Case {
+        name: r#"e13"#,
+        files: &[(
+            r#"e13.php"#,
+            r#"<?php
+class D { const A = [1, 2]; public int $x = self::A[1] ?? 0; public string $y = self::A[5] ?? 3; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign int to property D::$y of type string
+"#,
+    },
+    Case {
+        name: r#"e14"#,
+        files: &[(
+            r#"e14.php"#,
+            r#"<?php
+class D { public int $x = "abc"["1"]; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/e14.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"e15"#,
+        files: &[(
+            r#"e15.php"#,
+            r#"<?php
+class P { const X = "5"; private const Y = "6"; protected const Z = "7"; }
+class A extends P { }
+class B { public $x = A::X; public $y = A::Y; }
+echo "compiled\n"; try { var_dump(new B); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Undefined constant A::Y
+"#,
+    },
+    Case {
+        name: r#"e16"#,
+        files: &[(
+            r#"e16.php"#,
+            r#"<?php
+class D {
+    const A = 1, B = self::A + 1;
+    public $x = self::B * 10, $y = self::A <=> self::B, $z = self::A && 0, $w = self::A ?: "no", $v = ~self::A, $u = -self::B, $t = !self::A;
+    #[Deprecated] const DEP = 3;
+}
+var_dump(new D);
+"#,
+        )],
+        opts: &[],
+        expected: r#"object(D)#1 (7) {
+  ["x"]=>
+  int(20)
+  ["y"]=>
+  int(-1)
+  ["z"]=>
+  bool(false)
+  ["w"]=>
+  int(1)
+  ["v"]=>
+  int(-2)
+  ["u"]=>
+  int(-2)
+  ["t"]=>
+  bool(false)
+}
+"#,
+    },
+    Case {
+        name: r#"s01"#,
+        files: &[(
+            r#"s01.php"#,
+            r#"<?php
+class A { const X = 7; }
+class D { const C = 5; function f() { static $x = self::C, $y = A::X, $z = self::L; } const L = 9; }
+var_dump((new ReflectionMethod('D', 'f'))->getStaticVariables());
+"#,
+        )],
+        opts: &[],
+        expected: r#"array(3) {
+  ["x"]=>
+  int(5)
+  ["y"]=>
+  int(7)
+  ["z"]=>
+  NULL
+}
+"#,
+    },
+    Case {
+        name: r#"c01_opcache"#,
+        files: &[(
+            r#"c01.php"#,
+            r#"<?php
+class D { const C = "5"; public int $x = self::C; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/c01.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c02_opcache"#,
+        files: &[(
+            r#"c02.php"#,
+            r#"<?php
+class A { const X = "5"; }
+class B { public int $x = A::X; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c05_opcache"#,
+        files: &[(
+            r#"c05.php"#,
+            r#"<?php
+class B { public string $x = ReflectionMethod::IS_PUBLIC; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"compiled
+Cannot assign int to property B::$x of type string
+"#,
+    },
+    Case {
+        name: r#"c06_opcache"#,
+        files: &[(
+            r#"c06.php"#,
+            r#"<?php
+class X { const A = 1; const string B = self::A; }
+echo "compiled\n"; try { echo X::B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"
+Fatal error: Cannot use int as value for class constant X::B of type string in %DIR%/c06.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c11_opcache"#,
+        files: &[(
+            r#"c11.php"#,
+            r#"<?php
+class D { const C = "5"; public static int $s = self::C; }
+echo "compiled\n"; try { echo D::$s; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$s of type int in %DIR%/c11.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c14_opcache"#,
+        files: &[(
+            r#"c14.php"#,
+            r#"<?php
+class D { const C = "5"; public int $x = D::C; }
+echo "compiled\n"; try { new D; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"
+Fatal error: Cannot use string as default value for property D::$x of type int in %DIR%/c14.php on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"c18_opcache"#,
+        files: &[(
+            r#"c18.php"#,
+            r#"<?php
+class A { const X = "5"; }
+function f() { class B { public int $x = A::X; } }
+f();
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"c20_opcache"#,
+        files: &[(
+            r#"c20.php"#,
+            r#"<?php
+class A { const X = 5; const Y = self::X * 2; }
+class B { public string $x = A::Y; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"compiled
+Cannot assign int to property B::$x of type string
+"#,
+    },
+    Case {
+        name: r#"c25a_opcache"#,
+        files: &[
+            (
+                r#"c25a.php"#,
+                r#"<?php
+class A implements Countable { const X = "5"; const Y = [1, 2]; function count(): int { return 0; } }
+include __DIR__ . '/c25b.inc';
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"c25b.inc"#,
+                r#"<?php
+class B { public int $x = A::X; }
+"#,
+            ),
+        ],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"e03_opcache"#,
+        files: &[(
+            r#"e03.php"#,
+            r#"<?php
+interface I { const X = "5"; }
+class B { public int $x = I::X; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"e07_opcache"#,
+        files: &[
+            (
+                r#"e07.php"#,
+                r#"<?php
+class P { const X = "5"; }
+include __DIR__ . '/e07b.inc';
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"e07b.inc"#,
+                r#"<?php
+class A extends P { }
+class B { public int $x = A::X; }
+"#,
+            ),
+        ],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"e10_opcache"#,
+        files: &[(
+            r#"e10.php"#,
+            r#"<?php
+class A { const X = 7; }
+function f() { static $a = A::X, $b = 1 + 2, $c = PHP_INT_SIZE, $d = __FUNCTION__, $e = FOO, $g = A::X > 5 ? "big" : "small"; }
+define('FOO', 1);
+var_dump((new ReflectionFunction('f'))->getStaticVariables());
+f();
+var_dump((new ReflectionFunction('f'))->getStaticVariables());
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"array(6) {
+  ["a"]=>
+  NULL
+  ["b"]=>
+  int(3)
+  ["c"]=>
+  int(8)
+  ["d"]=>
+  string(1) "f"
+  ["e"]=>
+  NULL
+  ["g"]=>
+  NULL
+}
+array(6) {
+  ["a"]=>
+  int(7)
+  ["b"]=>
+  int(3)
+  ["c"]=>
+  int(8)
+  ["d"]=>
+  string(1) "f"
+  ["e"]=>
+  int(1)
+  ["g"]=>
+  string(3) "big"
+}
+"#,
+    },
+    Case {
+        name: r#"s01_opcache"#,
+        files: &[(
+            r#"s01.php"#,
+            r#"<?php
+class A { const X = 7; }
+class D { const C = 5; function f() { static $x = self::C, $y = A::X, $z = self::L; } const L = 9; }
+var_dump((new ReflectionMethod('D', 'f'))->getStaticVariables());
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"array(3) {
+  ["x"]=>
+  int(5)
+  ["y"]=>
+  NULL
+  ["z"]=>
+  NULL
+}
+"#,
+    },
+];
+
+#[test]
+fn constant_expressions_fold_as_c() {
+    let mut failures = Vec::new();
+    for case in CASES {
+        let dir =
+            std::env::temp_dir().join(format!("ct-fold-{}-{}", std::process::id(), case.name));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        for (name, src) in case.files {
+            std::fs::write(dir.join(name), src).expect("write");
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_php"))
+            .arg("-n")
+            .args(case.opts)
+            .arg(dir.join(case.files[0].0))
+            .current_dir(&dir)
+            .output()
+            .expect("php runs");
+        let mut got = String::from_utf8_lossy(&out.stdout).into_owned();
+        got.push_str(&String::from_utf8_lossy(&out.stderr));
+        let got = got.replace(&dir.display().to_string(), "%DIR%");
+        let _ = std::fs::remove_dir_all(&dir);
+        if got != case.expected {
+            failures.push(format!(
+                "{}:\n--- expected\n{}--- got\n{}",
+                case.name, case.expected, got
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

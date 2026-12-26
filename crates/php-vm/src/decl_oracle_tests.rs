@@ -690,8 +690,9 @@ fn assert_builder_oracle(src: &str, check_table_order_against_old: bool) {
         filename: "t.php".into(),
         ..CompileOptions::default()
     };
-    let built = crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec)
-        .expect("decl_builder::build_decls succeeds");
+    let built =
+        crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec, None)
+            .expect("decl_builder::build_decls succeeds");
     let main = crate::decl_builder::build_main_host(
         built.table.clone(),
         ZStr::from("t.php"),
@@ -1324,9 +1325,10 @@ fn builder_rejects_attributes_on_multiple_constants() {
         filename: "t.php".into(),
         ..CompileOptions::default()
     };
-    let err = crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec)
-        .err()
-        .expect("multi-const attribute must fail");
+    let err =
+        crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec, None)
+            .err()
+            .expect("multi-const attribute must fail");
     assert!(
         err.message
             .contains("Cannot apply attributes to multiple constants at once"),
@@ -1528,8 +1530,9 @@ fn assert_standalone_c_ops_oracle(src: &str) {
     let anon_end = c.anon_next;
 
     // Build CompiledUnit purely from C-ops record + AST!
-    let built = crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec)
-        .expect("decl_builder::build_decls succeeds");
+    let built =
+        crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec, None)
+            .expect("decl_builder::build_decls succeeds");
     let main = crate::decl_builder::build_main_host(
         built.table.clone(),
         ZStr::from("t.php"),

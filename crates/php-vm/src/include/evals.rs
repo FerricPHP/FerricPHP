@@ -52,6 +52,9 @@ enum Question {
     Class(Box<[u8]>),
     /// A constant of a class (lower-case) to substitute.
     Constant(Box<[u8]>, Box<[u8]>),
+    /// A constant of a class (lower-case) a declaration's constant
+    /// expression substitutes ([`super::ct_class_constant`]).
+    DeclConstant(Box<[u8]>, Box<[u8]>),
     /// A method of a class to bind a call to, both lower-case.
     Method(Box<[u8]>, Box<[u8]>),
 }
@@ -157,6 +160,15 @@ impl Fact {
         )
     }
 
+    pub(super) fn decl_constant(lc: &[u8], name: &[u8], v: Option<&Value>) -> Self {
+        let len = lc.len() + name.len();
+        Self::new(
+            || Question::DeclConstant(lc.into(), name.into()),
+            len,
+            constant_answer(v),
+        )
+    }
+
     pub(super) fn method(lc: &[u8], m: &[u8], found: Option<&KnownMethod>) -> Self {
         let len = lc.len() + m.len();
         Self::new(
@@ -177,6 +189,11 @@ impl Fact {
             Question::Constant(lc, name) => constant_answer(
                 class(lc)
                     .and_then(|c| super::known_constant(c, name))
+                    .as_ref(),
+            ),
+            Question::DeclConstant(lc, name) => constant_answer(
+                class(lc)
+                    .and_then(|c| super::ct_class_constant(c, name))
                     .as_ref(),
             ),
             Question::Method(lc, m) => {
