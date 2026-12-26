@@ -76,8 +76,8 @@ impl<const N: usize> NameQuery for [u8; N] {
 }
 
 /// A `Bucket`: the name, its value and the next slot of its chain.
-#[derive(Clone)]
-struct Slot<V> {
+#[derive(Clone, Debug)]
+pub(crate) struct Slot<V> {
     key: ZStr,
     value: V,
     next: u32,
@@ -301,6 +301,40 @@ impl<V> NameMap<V> {
             self.push(hash, name.clone(), value);
         }
         vacant
+    }
+    /// Takes the last entry out whole, for [`NameMap::put_back`].
+    #[inline]
+    pub(crate) fn pop(&mut self) -> Option<Slot<V>> {
+        let at = self.slots.len().checked_sub(1)?;
+        self.relink(at, self.slots[at].next);
+        self.slots.pop()
+    }
+    /// Adds an entry [`NameMap::pop`] took out, without a look at its name
+    /// or its value, unless there is one of its name (then it is handed
+    /// back).
+    #[inline]
+    pub(crate) fn put_back(&mut self, mut slot: Slot<V>) -> Result<(), Slot<V>> {
+        if self.slots.len() == self.capacity() {
+            self.grow(self.slots.len() + 1);
+        }
+        let place = self.place(slot.tag);
+        let first = self.index[place];
+        let mut at = first;
+        while let Some(other) = self.slots.get(at as usize) {
+            if other.tag == slot.tag && other.key == slot.key {
+                return Err(slot);
+            }
+            at = other.next;
+        }
+        slot.next = first;
+        self.index[place] = slot_number(self.slots.len());
+        self.slots.push(slot);
+        Ok(())
+    }
+    /// The value added last.
+    #[inline]
+    pub(crate) fn last(&self) -> Option<&V> {
+        self.slots.last().map(|s| &s.value)
     }
     /// Takes `name` out.
     pub fn remove<Q: NameQuery + ?Sized>(&mut self, name: &Q) -> Option<V> {
@@ -563,6 +597,31 @@ impl NameSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Entries taken out from the end and put back in the other order make
+    /// the table they were, chains included; one whose name came back
+    /// another way is not added.
+    #[test]
+    fn popped_entries_are_put_back() {
+        let name = |i: usize| ZStr::from(format!("function_number_{i}").as_str());
+        let mut m: NameMap<usize> = (0..200).map(|i| (name(i), i)).collect();
+        let mut out = Vec::new();
+        while m.len() > 50 {
+            assert_eq!(m.last(), Some(&(m.len() - 1)));
+            out.extend(m.pop());
+        }
+        assert!((0..200).all(|i| m.get(&name(i)).copied() == (i < 50).then_some(i)));
+        while let Some(slot) = out.pop() {
+            assert!(m.put_back(slot).is_ok());
+        }
+        assert!((0..200).all(|i| m.get(&name(i)) == Some(&i)));
+        assert!(m.iter().map(|(_, &i)| i).eq(0..200));
+        let slot = m.pop().expect("an entry");
+        m.insert(name(199), 7);
+        assert!(m.put_back(slot).is_err());
+        assert_eq!((m.len(), m.get(&name(199))), (200, Some(&7)));
+        assert!(NameMap::<usize>::default().pop().is_none());
+    }
 
     /// A string and its bytes find the same entry, whatever the length and
     /// however the string was made.

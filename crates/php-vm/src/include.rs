@@ -22,7 +22,9 @@ use php_runtime::{Value, ZStr};
 use std::rc::Rc;
 
 mod evals;
+mod hoisted;
 mod reuse;
+pub(crate) use hoisted::{Declared, HoistedFunctions};
 
 pub(crate) use evals::{Asked, EvalCache};
 
@@ -1277,8 +1279,10 @@ impl Vm {
     /// [`Vm::declare_hoisted`] (which moves the table's version once
     /// after them, also when one is a redeclaration).
     fn declare_hoisted_functions(&mut self, unit: &CompiledUnit) -> VmResult<()> {
+        let start = self.functions.len();
+        let done = self.declare_functions_again(unit);
         let functions = unit.decls.functions.borrow();
-        for &i in &unit.hoisted_functions {
+        for &i in &unit.hoisted_functions[done..] {
             let f = functions[i as usize].clone();
             let lc = f.name.to_ascii_lowercase();
             // One probe of the table (`zend_hash_add_ptr`) for a function
@@ -1286,7 +1290,6 @@ impl Vm {
             // before the function is in the table, as below.
             if !self.observer.enabled {
                 if let crate::name_map::Entry::Vacant(v) = self.functions.entry(lc.clone()) {
-                    crate::builtins::info::note_user_function(v.key());
                     v.insert(crate::func::Func::User(f));
                     continue;
                 }
@@ -1310,9 +1313,9 @@ impl Vm {
                 return Err(Throw::Fatal);
             }
             self.observer_declared(&lc, false);
-            crate::builtins::info::note_user_function(&lc);
             self.functions.insert(lc, crate::func::Func::User(f));
         }
+        self.note_declared(unit, start);
         Ok(())
     }
 
@@ -4686,6 +4689,8 @@ pub(crate) struct UnitBrief {
     /// The unit's class, when it has a single one, not anonymous, and no
     /// functions to hoist.
     class: Option<Rc<crate::class::ClassDecl>>,
+    /// The function table's entries of the functions to hoist, if any.
+    functions: Option<Rc<HoistedFunctions>>,
     /// Whether a class is to be declared before the file runs.
     hoisted: bool,
     /// Whether the unit declares anything ([`declares_anything`]).
@@ -4722,6 +4727,7 @@ impl CompiledUnit {
             UnitBrief {
                 code: self.main.code.clone(),
                 class,
+                functions: (!self.hoisted_functions.is_empty()).then(Rc::default),
                 hoisted: !self.hoisted_classes.is_empty(),
                 declares: declares_anything(self),
                 bare: self.anon_end == self.meta.anon_base

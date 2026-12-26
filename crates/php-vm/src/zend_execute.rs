@@ -18806,7 +18806,9 @@ fn site_callee_lookup(vm: &mut Vm, lc: &ZStr) -> Callee {
     let b = match vm.functions.get(lc) {
         None => return Callee::Missing,
         Some(crate::func::Func::User(u)) => {
-            return match u.code.zend.get() {
+            // (From the function's own first cache line: its code, which has
+            // the op array too, is another one.)
+            return match u.zend_op_array() {
                 Some(oa) => Callee::Ops(std::ptr::from_ref::<OpArray>(oa)),
                 None => Callee::Plain(crate::func::Func::User(u.clone())),
             };

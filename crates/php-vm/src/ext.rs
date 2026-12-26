@@ -1488,6 +1488,8 @@ impl Vm {
         {
             let lc = name.to_ascii_lowercase();
             if self.functions.remove(lc.as_slice()).is_some() {
+                // (The last entry has taken its place.)
+                self.declared.clear();
                 removed.push(lc);
                 crate::func::bump_func_table_version();
                 self.internal_fn_gen += 1;

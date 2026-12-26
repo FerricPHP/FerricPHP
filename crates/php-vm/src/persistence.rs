@@ -565,7 +565,6 @@ impl Vm {
                 };
                 let lc = f.name.to_ascii_lowercase();
                 if !self.functions.contains_key(&lc) {
-                    crate::builtins::info::note_user_function(&lc);
                     self.functions.insert(lc, Func::User(f));
                     crate::func::bump_func_table_version();
                 }
@@ -853,7 +852,6 @@ impl Vm {
         // those; the preload request itself could not have redeclared them.
         for (name, function) in functions {
             if let crate::name_map::Entry::Vacant(e) = self.functions.entry(name) {
-                crate::builtins::info::note_user_function(e.key());
                 e.insert(Func::User(function));
                 crate::func::bump_func_table_version();
             }
