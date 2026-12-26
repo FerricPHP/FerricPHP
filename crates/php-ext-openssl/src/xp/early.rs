@@ -115,6 +115,40 @@ pub(crate) fn setup_server(
     Ok(true)
 }
 
+/// The checks of `php_openssl_setup_server_early_data` for a server on
+/// rustls, which takes no early data (TODO.md row 15): C's exceptions and
+/// warning for values it refuses; `false` after one.
+pub(crate) fn check_server(vm: &mut Vm, opts: &SslOpts, persistent: bool) -> VmResult<bool> {
+    if let Some(m) = opts.long(vm, "max_early_data")? {
+        if !(0..=i64::from(u32::MAX)).contains(&m) {
+            super::sess::set_pending(vm.throw(
+                "ValueError",
+                &format!("max_early_data must be between 0 and {}", u32::MAX),
+            ));
+            return Ok(false);
+        }
+    }
+    if let Some(cb) = opts.get("early_data_cb") {
+        if persistent {
+            warn(
+                Code::PersistentNotSupported,
+                "early_data_cb is not supported for persistent streams",
+            );
+            return Ok(false);
+        }
+        if !vm.is_callable(&cb) {
+            let t = vm.throw(
+                "TypeError",
+                "early_data_cb must be a valid callback, no array or string given",
+            );
+            super::sess::set_pending(t);
+            return Ok(false);
+        }
+        super::sess::note_callbacks();
+    }
+    Ok(true)
+}
+
 /// Whether the server context enables early data.
 pub(crate) fn server_enabled(vm: &mut Vm, opts: &SslOpts) -> VmResult<bool> {
     if opts.get("early_data_cb").is_some() {

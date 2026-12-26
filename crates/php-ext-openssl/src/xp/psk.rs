@@ -298,6 +298,21 @@ fn set_registry(b: &SslContextBuilder, f: impl FnOnce(&mut Callbacks)) {
     REGISTRY.with(|r| f(r.borrow_mut().entry(key).or_default()));
 }
 
+/// The checks of `php_openssl_setup_client_psk` or
+/// `php_openssl_setup_server_psk` (`name` is `psk_client_cb` or
+/// `psk_server_cb`) for a context on rustls, which takes no PSK (TODO.md
+/// row 15): C's exception for a callback it refuses; `false` after one.
+pub(crate) fn check(vm: &mut Vm, opts: &SslOpts, name: &str, persistent: bool) -> bool {
+    let Some(v) = opts.get(name) else {
+        return true;
+    };
+    if validate(vm, name, &v, persistent).is_none() {
+        return false;
+    }
+    super::sess::note_callbacks();
+    true
+}
+
 /// `php_openssl_setup_client_psk`; `false` on failure.
 pub(crate) fn setup_client(
     vm: &mut Vm,

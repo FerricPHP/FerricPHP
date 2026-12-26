@@ -7,8 +7,8 @@
 //! [`Stream::shutdown`], each failing with the `SSL_get_error` code and
 //! the OpenSSL error codes libssl would have queued.
 //!
-//! [`ENABLED`] is the one switch: the `rustls-tls` feature (TODO.md row
-//! 15). The module is built and tested either way. A [`Stream`] is a
+//! [`ENABLED`] is the one switch: on unless the `libssl-tls` feature is
+//! (TODO.md row 15). The module is built and tested either way. A [`Stream`] is a
 //! client ([`ClientCtx`]) or a server ([`ServerCtx`], with one
 //! certificate, requesting none of the client); [`Blocking`] is the client
 //! over a blocking transport, for ext/ftp and mysqlnd.
@@ -39,8 +39,9 @@ use rustls::{
 
 pub use verify::{Trust, TrustStore, VerifySettings};
 
-/// Whether TLS clients run on rustls (the `rustls-tls` feature).
-pub const ENABLED: bool = cfg!(feature = "rustls-tls");
+/// Whether TLS clients and servers run on rustls: unless the `libssl-tls`
+/// feature is on.
+pub const ENABLED: bool = cfg!(not(feature = "libssl-tls"));
 
 /// `SSL_ERROR_*`, as `SSL_get_error` reports a failed call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

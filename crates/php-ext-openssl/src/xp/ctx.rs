@@ -692,7 +692,7 @@ pub(crate) fn create_ctx(
 pub(crate) enum ClientTls {
     /// On rustls, with this context.
     Rustls(Arc<rtls::ClientCtx>),
-    /// On libssl: the `rustls-tls` feature is off.
+    /// On libssl: the `libssl-tls` feature is on.
     Libssl,
     /// Failed as [`create_ctx`] fails, with its warnings.
     Failed,
@@ -727,7 +727,12 @@ fn ini_path(vm: &Vm, name: &str) -> Option<String> {
 /// suites and sends no client certificate. The other options rustls has
 /// no use for are not read (TODO.md row 15): `no_ticket`, `num_tickets`,
 /// `session_data`, `session_new_cb`, `psk_client_cb` and `early_data`.
-pub(crate) fn rtls_client(vm: &mut Vm, opts: &SslOpts, method_flags: i64) -> VmResult<ClientTls> {
+pub(crate) fn rtls_client(
+    vm: &mut Vm,
+    opts: &SslOpts,
+    method_flags: i64,
+    persistent: bool,
+) -> VmResult<ClientTls> {
     if !rtls::ENABLED {
         return Ok(ClientTls::Libssl);
     }
@@ -785,6 +790,14 @@ pub(crate) fn rtls_client(vm: &mut Vm, opts: &SslOpts, method_flags: i64) -> VmR
     // A client sends no certificate; a server that demands one fails the
     // handshake.
     if rtls_local_cert(vm, opts)?.is_err() {
+        return Ok(ClientTls::Failed);
+    }
+    // Sessions, PSK and early data: C's checks of their options, which
+    // rustls then goes without.
+    if !super::sess::check_client(vm, opts, persistent)?
+        || !super::psk::check(vm, opts, "psk_client_cb", persistent)
+        || super::early::client_payload(vm, opts).is_err()
+    {
         return Ok(ClientTls::Failed);
     }
     let ctx = rtls::ClientCtx::new(rtls::ClientOptions {
@@ -1143,7 +1156,7 @@ fn rtls_cipher_opts(vm: &mut Vm, opts: &SslOpts) -> VmResult<bool> {
 pub(crate) enum ServerTls {
     /// On rustls, with this context.
     Rustls(Arc<rtls::ServerCtx>),
-    /// On libssl: the `rustls-tls` feature is off.
+    /// On libssl: the `libssl-tls` feature is on.
     Libssl,
     /// Failed as [`create_ctx`] fails, with its warnings.
     Failed,
@@ -1230,7 +1243,12 @@ fn rtls_local_cert(vm: &mut Vm, opts: &SslOpts) -> VmResult<Result<Option<LocalC
 /// the CA options, `single_dh_use`, the session, ticket, PSK and
 /// early-data options, `reneg_limit`, `reneg_window` and
 /// `SNI_server_certs`.
-pub(crate) fn rtls_server(vm: &mut Vm, opts: &SslOpts, method_flags: i64) -> VmResult<ServerTls> {
+pub(crate) fn rtls_server(
+    vm: &mut Vm,
+    opts: &SslOpts,
+    method_flags: i64,
+    persistent: bool,
+) -> VmResult<ServerTls> {
     if !rtls::ENABLED {
         return Ok(ServerTls::Libssl);
     }
@@ -1240,6 +1258,9 @@ pub(crate) fn rtls_server(vm: &mut Vm, opts: &SslOpts, method_flags: i64) -> VmR
     let (lo, hi) = (min_proto_flag(flags), max_proto_flag(flags));
     let tls12 = lo <= TLS1_2 && TLS1_2 <= hi;
     let tls13 = hi >= TLS1_3;
+    // A server's verify_peer only decides C's session checks below: a
+    // server requests no client certificate (TODO.md row 15).
+    let verify_peer = opts.bool(vm, "verify_peer")? != Some(false);
     if !rtls_cipher_opts(vm, opts)? {
         return Ok(ServerTls::Failed);
     }
@@ -1252,6 +1273,14 @@ pub(crate) fn rtls_server(vm: &mut Vm, opts: &SslOpts, method_flags: i64) -> VmR
     // php_openssl_set_server_specific_opts, with a context only.
     let mut server_order = false;
     if opts.has_context() {
+        // Sessions, PSK and early data: C's checks of their options, which
+        // rustls then goes without.
+        if !super::sess::check_server(vm, opts, persistent, verify_peer)?
+            || !super::psk::check(vm, opts, "psk_server_cb", persistent)
+            || !super::early::check_server(vm, opts, persistent)?
+        {
+            return Ok(ServerTls::Failed);
+        }
         if opts.get("rsa_key_size").is_some() {
             warn(
                 Code::Generic,

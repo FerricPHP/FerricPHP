@@ -47,10 +47,13 @@ rustls = { version = "0.23.47", default-features = false, features = ["std", "tl
 libc = "0.2"
 
 [features]
-# TLS clients on rustls where it does what libssl does (`rtls::ENABLED`);
-# off: every connection on libssl. Off by default until the owner decides
-# on the divergences of the rustls path (TODO.md row 15).
-rustls-tls = []
+# Every TLS client and server on libssl, as before TODO.md row 15's switch
+# (`rtls::ENABLED` false). Off by default: every connection on rustls, with
+# the known limitations row 15 lists (the owner's MVP, 26 Dec 2026). On
+# with `cargo build -p php-cli -p php-openssl --features
+# php-openssl/libssl-tls` (without `-p php-openssl` this cargo leaves it
+# off).
+libssl-tls = []
 
 [lints]
 workspace = true

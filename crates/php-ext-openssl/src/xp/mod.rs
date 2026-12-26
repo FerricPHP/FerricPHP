@@ -482,7 +482,7 @@ fn setup(
     }
     sess::callbacks_set();
     if ops.is_client {
-        match ctx::rtls_client(vm, opts, method_flags)? {
+        match ctx::rtls_client(vm, opts, method_flags, ops.persistent)? {
             ctx::ClientTls::Rustls(rctx) => {
                 // rustls takes no session callbacks and no early data.
                 ops.callbacks = sess::callbacks_set();
@@ -493,8 +493,11 @@ fn setup(
             ctx::ClientTls::Libssl => {}
         }
     } else {
-        match ctx::rtls_server(vm, opts, method_flags)? {
-            ctx::ServerTls::Rustls(sctx) => return Ok(attach_rtls_server(ops, &sctx)),
+        match ctx::rtls_server(vm, opts, method_flags, ops.persistent)? {
+            ctx::ServerTls::Rustls(sctx) => {
+                ops.callbacks = sess::callbacks_set();
+                return Ok(attach_rtls_server(ops, &sctx));
+            }
             ctx::ServerTls::Failed => return Ok(false),
             ctx::ServerTls::Libssl => {}
         }

@@ -209,6 +209,107 @@ pub(crate) fn setup_client(
     Ok(true)
 }
 
+/// The checks of `php_openssl_setup_client_session` for a client on
+/// rustls, which takes no session options (TODO.md row 15): C's
+/// exceptions for values it refuses; `false` after one.
+pub(crate) fn check_client(vm: &mut Vm, opts: &SslOpts, persistent: bool) -> VmResult<bool> {
+    if let Some(v) = opts.get("session_data") {
+        if crate::session::session_of(&v).is_none() && !v.is_null() {
+            set_pending(vm.throw(
+                "TypeError",
+                "session_data must be an Openssl\\Session instance",
+            ));
+            return Ok(false);
+        }
+    }
+    if let Some(v) = opts.get("session_new_cb") {
+        if validate(vm, "session_new_cb", &v, persistent).is_none() {
+            return Ok(false);
+        }
+        note_callbacks();
+    }
+    Ok(true)
+}
+
+/// The checks of `php_openssl_setup_server_session` for a server on
+/// rustls, which takes no session options (TODO.md row 15): C's
+/// exceptions for values it refuses; `false` where C fails.
+pub(crate) fn check_server(
+    vm: &mut Vm,
+    opts: &SslOpts,
+    persistent: bool,
+    verify_peer: bool,
+) -> VmResult<bool> {
+    let mut has_get = false;
+    if let Some(v) = opts.get("session_get_cb") {
+        if validate(vm, "session_get_cb", &v, persistent).is_none() {
+            return Ok(false);
+        }
+        has_get = true;
+    }
+    let mut has_sid_ctx = false;
+    if let Some(v) = opts.get("session_id_context") {
+        if !matches!(v.kind(), Kind::Str(s) if !s.is_empty()) {
+            set_pending(vm.throw("TypeError", "session_id_context must be a non empty string"));
+            return Ok(false);
+        }
+        has_sid_ctx = true;
+    }
+    let mut has_new = false;
+    if let Some(v) = opts.get("session_new_cb") {
+        if validate(vm, "session_new_cb", &v, persistent).is_none() {
+            return Ok(false);
+        }
+        has_new = true;
+        if !has_sid_ctx && verify_peer {
+            set_pending(vm.throw(
+                "ValueError",
+                "session_id_context must be set if session_new_cb is set",
+            ));
+            return Ok(false);
+        }
+    }
+    if has_get && !has_new {
+        set_pending(vm.throw(
+            "ValueError",
+            "session_new_cb is required when session_get_cb is provided",
+        ));
+        return Ok(false);
+    }
+    let mut has_remove = false;
+    if let Some(v) = opts.get("session_remove_cb") {
+        if validate(vm, "session_remove_cb", &v, persistent).is_none() {
+            return Ok(false);
+        }
+        has_remove = true;
+    }
+    if has_get || has_new || has_remove {
+        note_callbacks();
+    }
+    if has_get {
+        if opts.bool(vm, "no_ticket")? == Some(false) {
+            set_pending(vm.throw(
+                "ValueError",
+                "Session tickets cannot be enabled when session_get_cb is set",
+            ));
+        }
+    } else if cache_enabled(vm, opts, true)? {
+        if !has_sid_ctx && verify_peer {
+            set_pending(vm.throw(
+                "ValueError",
+                "session_id_context must be set for internal session cache",
+            ));
+        }
+        if opts.long(vm, "session_cache_size")?.is_some_and(|n| n <= 0) {
+            set_pending(vm.throw("ValueError", "session_cache_size must be positive"));
+        }
+        if opts.long(vm, "session_timeout")?.is_some_and(|t| t <= 0) {
+            set_pending(vm.throw("ValueError", "session_timeout must be positive"));
+        }
+    }
+    Ok(true)
+}
+
 /// `php_openssl_is_session_cache_enabled`.
 pub(crate) fn cache_enabled(vm: &mut Vm, opts: &SslOpts, internal_only: bool) -> VmResult<bool> {
     if let Some(v) = opts.bool(vm, "session_cache")? {
