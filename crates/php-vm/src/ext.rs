@@ -1447,12 +1447,17 @@ impl Vm {
         Ok(accepted)
     }
 
-    /// Reads the active SAPI's sent state, including non-CLI overrides.
-    /// This is the engine reading `SG(headers_sent)`, not a userland call,
-    /// so observers never see it.
+    /// Reads the active SAPI's sent state (`SG(headers_sent)`), as C's
+    /// extensions read it: the field, or the SAPI's own
+    /// ([`Vm::headers_sent_hook`]). No `headers_sent()` call, so no
+    /// observer sees one and no call frame is made: zlib's RINIT made one
+    /// before `zend_test`'s observed heap was installed, and the main
+    /// script's frame, reusing it, freed it once tracing was on.
     pub fn response_headers_sent(&mut self) -> VmResult<bool> {
-        let sent = self.call_function("headers_sent", Vec::new())?;
-        Ok(matches!(sent.kind(), Kind::Bool(true)))
+        Ok(match self.headers_sent_hook {
+            Some(hook) => hook(self),
+            None => self.headers_sent,
+        })
     }
 
     /// Synchronizes the SAPI's MIME state, including default-header emission.
