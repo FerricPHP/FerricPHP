@@ -320,7 +320,7 @@ mod tests {
         assert_eq!(&buf[..n], b"hello");
         assert!(ch.send(b"abc", Duration::from_secs(5), &mut warns));
         assert_eq!(&t.join().unwrap(), b"abc");
-        assert!(warns.is_empty());
+        assert_eq!(warns, Vec::<Vec<u8>>::new());
     }
 
     #[test]

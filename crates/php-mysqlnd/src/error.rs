@@ -211,7 +211,7 @@ mod tests {
         assert_eq!(e.list.len(), 2);
         e.set(0, "", b"");
         assert_eq!(e.errno, 0);
-        assert!(e.list.is_empty());
+        assert_eq!(e.list, Vec::new());
         let long = vec![b'a'; 1000];
         e.set(1, "HY000", &long);
         assert_eq!(e.error.len(), 511);
@@ -234,6 +234,6 @@ mod tests {
         assert_eq!(e.errno, 2000);
         let e = ServerError::parse(b"\x01\x00#12");
         assert_eq!(e.errno, 1);
-        assert!(e.message.is_empty());
+        assert_eq!(e.message, b"");
     }
 }

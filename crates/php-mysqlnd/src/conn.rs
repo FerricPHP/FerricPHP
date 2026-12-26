@@ -2676,8 +2676,8 @@ fn open_stream_failure(e: &std::io::Error) -> String {
 mod tests {
     use super::*;
 
-    /// ext/mysqli/tests/mysqli_pam_sha256_public_key_option_invalid.phpt:
-    /// "mysqli::real_connect(): Failed to open stream: No such file or
+    /// `ext/mysqli/tests/mysqli_pam_sha256_public_key_option_invalid.phpt`:
+    /// "`mysqli::real_connect()`: Failed to open stream: No such file or
     /// directory".
     #[test]
     fn missing_public_key_file_warning() {
@@ -2767,7 +2767,7 @@ mod tests {
         c.connect_attr_add("a", "2");
         assert_eq!(c.connect_attrs(), vec![("a".to_string(), "2".to_string())]);
         assert!(c.set_option(MYSQL_OPT_CONNECT_ATTR_DELETE, OptionValue::Str(b"a")));
-        assert!(c.connect_attrs().is_empty());
+        assert_eq!(c.connect_attrs(), Vec::new());
     }
 
     #[test]
