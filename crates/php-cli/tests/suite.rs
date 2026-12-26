@@ -126,6 +126,7 @@ mod php_cli_tests {
     mod op_pairs;
     mod opcache_echo_merge;
     mod opcache_multiprocess;
+    mod opcache_right_script;
     mod own_callables_and_traces;
     mod pack_conversions;
     mod partial_application;
