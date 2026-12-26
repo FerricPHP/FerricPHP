@@ -69,11 +69,12 @@ impl Extension for Pdo {
             "sqlite3",
         ));
         #[cfg(feature = "mysql")]
+        // `OnUpdateStringUnempty`: an empty value keeps the default.
         m.ini(IniDirective::new(
             "pdo_mysql.default_socket",
             Some(php_pdo::mysql::DEFAULT_SOCKET),
             Access::SYSTEM,
-            ModifyHandler::String,
+            ModifyHandler::StringUnempty,
             "pdo_mysql",
         ));
         let vm = m.vm();

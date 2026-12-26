@@ -182,11 +182,6 @@ liblzma has no row: only libxml2 and libxslt load it.
     108,948,144 bytes for the same scripts, never fills, and serves the stale copy. Matching C
     means charging what `zend_accel_script_persist_calc()` (`zend_persist_calc.c`) and the
     interned strings take: 6-10 h.
-  - `mysqli.default_socket` has no default here, where `/usr/bin/php8.5` (Debian's build)
-    has `/var/run/mysqld/mysqld.sock`, the default our `pdo_mysql.default_socket` already
-    has. `mysqli_connect('localhost', ...)` therefore fails here ("No such file or
-    directory") on a host where it connects under C. The job sets both sockets, as
-    upstream's install action does.
   - Not ours, opcache (C fails the same tests under the job's ini and passes them all with
     `-d opcache.enable_cli=0`): Laravel's `RouteCachingTest` (2), `ConfigCacheCommandTest`
     (3) and `ProviderMakeCommandTest` (0 or 1, by timing); Symfony Routing's
