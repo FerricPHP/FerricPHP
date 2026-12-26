@@ -7752,9 +7752,7 @@ unsafe fn zend_isset_isempty_static_prop_slow<const SB: u8>(
             .add(((*opline).extended_value & !1) as usize)
             .cast::<usize>();
         let cell = static_prop_found(vm, ex, opline, cache);
-        let v = if !cell.is_null() {
-            Some((*cell).borrow().deref())
-        } else {
+        let v = if cell.is_null() {
             (*ex).opline = opline.cast();
             let name = static_prop_name(vm, ex, opline)?;
             match static_prop_class(vm, ex, opline, true)? {
@@ -7767,6 +7765,8 @@ unsafe fn zend_isset_isempty_static_prop_slow<const SB: u8>(
                 },
                 None => None,
             }
+        } else {
+            Some((*cell).borrow().deref())
         };
         let r = if (*opline).extended_value & 1 != 0 {
             match v {
@@ -14678,9 +14678,11 @@ unsafe fn class_constant_kept<const T1: u8>(
             }
             return v.is_some();
         }
-        // `ZVAL_COPY_OR_DUP`.
-        ptr::write(r.cast::<u64>(), word as u64);
-        ptr::write(r.cast::<u8>().add(8).cast::<u32>(), ti as u32);
+        // `ZVAL_COPY_OR_DUP`. (A type word was put there.)
+        #[allow(clippy::cast_possible_truncation)]
+        let type_word = ti as u32;
+        ptr::write(r.cast::<usize>(), word);
+        ptr::write(r.cast::<u8>().add(8).cast::<u32>(), type_word);
         if ti & 0x100 != 0 {
             *(word as *mut u32) += 1;
         }
@@ -14730,18 +14732,15 @@ unsafe fn zend_fetch_class_constant_handler<const T1: u8>(
             IS_VAR => class_of_var(ex_var(ex, (*opline).op1)),
             _ => vm.resolve_class_spec(&fetch_type_spec((*opline).op1))?,
         };
-        let v = match plain_class_constant(vm, ex, &cls, &name) {
-            Some((c, v)) => {
-                class_constant_keep::<T1>(vm, ex, opline, cache, &cls, &*c, &v);
-                v
+        let v = if let Some((c, v)) = plain_class_constant(vm, ex, &cls, &name) {
+            class_constant_keep::<T1>(vm, ex, opline, cache, &cls, &*c, &v);
+            v
+        } else {
+            let v = class_constant_of(vm, ex, &cls, &name)?;
+            if let Some(c) = cls.find_const(&name).filter(|c| !c.is_deprecated()) {
+                class_constant_keep::<T1>(vm, ex, opline, cache, &cls, c, &v);
             }
-            None => {
-                let v = class_constant_of(vm, ex, &cls, &name)?;
-                if let Some(c) = cls.find_const(&name).filter(|c| !c.is_deprecated()) {
-                    class_constant_keep::<T1>(vm, ex, opline, cache, &cls, c, &v);
-                }
-                v
-            }
+            v
         };
         ptr::write(ex_var(ex, (*opline).result), v);
         next(opline)
@@ -14777,7 +14776,7 @@ unsafe fn class_constant_keep<const T1: u8>(
             let p = std::ptr::from_ref(v);
             (
                 ptr::read(p.cast::<u8>().add(8).cast::<u32>()) as usize,
-                ptr::read(p.cast::<u64>()),
+                ptr::read(p.cast::<usize>()),
             )
         };
         let (ti, word) = words(v);
@@ -14792,7 +14791,7 @@ unsafe fn class_constant_keep<const T1: u8>(
         let class = std::rc::Rc::as_ptr(cls) as usize;
         let known = (*cache, *cache.add(3)) == (class, of);
         *cache.add(1) = if c.is_case { vm.cache_epoch } else { ti };
-        *cache.add(2) = word as usize;
+        *cache.add(2) = word;
         if known {
             return;
         }
