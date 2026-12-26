@@ -74,7 +74,65 @@ liblzma has no row: only libxml2 and libxslt load it.
 ### Secondary Track 1 outliers:
 
 - [ ] **Real-world builtin outliers** (non-benchmark slowdowns):
-  - `unserialize()` about **5.3× C** (25 Nov): two-pass node tree — rethink representation before micro-fixing.
+  - `unserialize()` about **5.3× C** (25 Nov; ours not re-measured since). Looked at 26 Dec
+    17:10, not started (wind-up). The "node tree" is gone: payloads of at most 1 MiB made
+    only of `N`/`b`/`i`/`d`/`s`/`a` go through `PlainParser` (`php-vm` `builtins/serial.rs`;
+    one pass, no `var_hash`). Everything else (objects, `R:`/`r:`, larger payloads, options,
+    nested contexts) goes through `Unserializer`, which is two passes. Each value goes into a `PhpRef`
+    cell (an allocation), which is inserted into `cells` (a hash set) and into `slots`. Then
+    `Unwrapper` builds `slot_counts` (a map insert per slot) and walks the whole result again,
+    unwrapping the cells no `R:` shares. C does one `var_push` (a store into a 1018-pointer
+    block) and builds each zval in its final bucket. C's figures, `instructions:u` per call
+    (`php8.5 -n`, perf stat, 10 calls less a read-only run), on rows of `['id' => $i, 'name',
+    'email', 'age', 'tags' => [3 strings], 'score', 'active']`:
+    - 400 rows (80 KB, the plain path here): 2.46 M
+    - 4,000 rows (824 KB, the plain path): 24.7 M
+    - 12,000 rows (2.5 MB, `Unserializer`): 74.3 M
+    - 4,000 objects of a class with 5 properties (public, protected, private, one an array;
+      586 KB): 22.7 M
+    - 4,000 arrays holding 8,000 `R:` and 3,999 `r:` (472 KB): 18.1 M
+
+    Ours is to be measured on the same inputs with a release build.
+    The plan, C's shape (`var_unserializer.re`):
+    - `var_hash` as blocks of `*mut Value` into the values' final places: tables made at
+      their exact size and never rehashed (`with_capacity_mixed(n)`), object slots, dynamic
+      properties extended first as `zend_hash_extend`, `__unserialize()` arrays, and
+      nested calls' results in a `var_tmp_var` arena;
+    - `R:` turns its target into a reference in place (`ZVAL_NEW_REF`), with the type
+      sources from a `ref_props` map; `r:` copies the object;
+    - `Unwrapper` goes;
+    - the API stays (`unserialize_nested`, `with_unserialize_context`,
+      `begin`/`end_unserialize_context`), and the session decoders'
+      `unserialize_nested_cell`/`unwrap_unserialized_cells` (php-ext-session, php-session)
+      move to `var_tmp_var` slots as C's do;
+    - the raw pointers are `unsafe`, each justified by the exact-size table it points into.
+
+    About 10-14 h at 1 CPU with ext/standard/tests/serialize, ext/session, ext/spl, the
+    Zend/tests `unserialize`/`oom_unserialize` tests and the php-cli suite. A cheaper first
+    step, to measure before choosing (2-3 h): keep the cells, but drop the `cells` set (mark
+    the cell instead), count handles only for cells an `R:` targeted, and skip unwrapping a
+    subtree with no shared cell.
+  - **Opcache's pass 1 does not fold `X::C`** (row 15 found it, 26 Dec; queued, not started at
+    the wind-up). While opcache compiles (`ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`), the
+    compiler leaves another class's constant as `FETCH_CLASS_CONSTANT`, and C's
+    `zend_optimizer_pass1` folds it through `zend_fetch_class_const_info()`
+    (`Zend/Optimizer/pass1.c`, `zend_optimizer.c`):
+    - the class is one of the script's, an internal one, a user one of the same file
+      (`zend_optimizer_ignore_class`) or the scope (`self`, `parent` once linked, `static`
+      only for a final class or constant), and never a trait;
+    - the constant is not deprecated, and public or of the scope itself;
+    - a `CONSTANT_AST` value folds only when it is a plain persistent constant;
+    - the op becomes a literal through `replace_by_const_or_qm_assign`.
+
+    Ours (`zend_opt.rs` `pass1`) has no `FETCH_CLASS_CONSTANT` case: at
+    `opcache.opt_debug_level=0x20000`, `echo ReflectionMethod::IS_PUBLIC` stays a fetch, where
+    C folds it into the `ECHO`. This is speed and the dumps. The optimizer runs from
+    `build_op_array_with_decls` (`zend_execute.rs`), which has no VM. So the lookup comes in
+    through a thread-local guard set beside `ZendOptLevel` in `include.rs`
+    (`compile_standalone_core`): internal classes from the VM's table, the file's own from its
+    declarations. The scope comes from `ZendCompile` (`class_lc`, `class_consts`,
+    `in_trait`). 1-2 h (row 15's estimate), with a suite test comparing an
+    `opt_debug_level` dump against `php8.5 -n -d opcache.enable_cli=1`.
   - `get_browser()` about **30× C** (`1.1 s` vs `0.03 s` release on test `browscap.ini`, `php-stdmisc` browscap matching; causes `gh12621.phpt` timeout in debug runs).
   - Measured 26 Dec 01:50 (plain release, `instructions:u` against php8.5):
     - generator `->send()` in a loop: **4.9× C** (`ext/zlib/tests/inflate_add_basic.phpt`, 18.5 G against 3.76 G). The time is in the VM's internal method-call path: `call_builtin_impl` 9%, `ObjectData::extra_entry` 5.6%, the cold `InitMethodCallFull` 4.7%, a `ParamInfo` clone and drop per call 3%, and an INI quantity `parse_internal` per call 1.2%. zlib itself is 5.7%.
