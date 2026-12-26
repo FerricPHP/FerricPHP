@@ -5488,7 +5488,7 @@ impl ZendCompile {
     fn set_instanceof_name(&mut self, at: usize, name: &[u8]) {
         let lit = self.add_literal(Value::Str(ZStr::from(name)));
         self.add_literal(Value::Str(ZStr::from(name.to_ascii_lowercase())));
-        let slot = self.alloc_cache_slot();
+        let slot = self.alloc_kept_slots(1);
         let o = &mut self.ops[at];
         (o.op2_type, o.op2) = (IS_CONST, lit);
         o.extended_value = slot;
@@ -11336,7 +11336,7 @@ impl ZendCompile {
                 // `zend_add_class_name_literal`.
                 let lit = self.add_literal(Value::Str(ZStr::from(name)));
                 self.add_literal(Value::Str(ZStr::from(name.to_ascii_lowercase())));
-                let slot = self.alloc_cache_slot();
+                let slot = self.alloc_kept_slots(1);
                 let result = match &c.var {
                     Some(v) if &*v.name == b"this" => return Err(unsup()),
                     Some(v) => Some(self.lookup_cv_w(&v.name)),
@@ -14572,6 +14572,8 @@ fn kept_slot_of(o: &mut ZendOp) -> Option<&mut u32> {
         | op::OP_DATA
         | op::RECV
         | op::RECV_VARIADIC
+        | op::INSTANCEOF
+        | op::CATCH
         | op::FETCH_CLASS_CONSTANT
         | op::FETCH_STATIC_PROP_R
         | op::FETCH_STATIC_PROP_W
@@ -15504,6 +15506,8 @@ mod tests {
             $a->m($a->p, A::$s); $a->p = N; $a->p .= 'x'; $a->p++; --$a->q; A::$s += 1;
             $a->r = &$n; $b = &$a->t; unset($a->p); global $g; $a->p[1] = isset($a->q->r);
             $a->{$n} = $a->$n(); foreach ($a->list as $a->v) { g($a->p, ...$n); }
+            try { $b = $a instanceof A ? A::C : $a::C; } catch (A | B $e) { ++A::$s; }
+            A::$s = [isset(A::$s), empty(A::$t), g(A::$s)]; $b = &A::$s; $a::$s ??= A::$s;
             return static fn() => $a?->p ?? empty($a->q);
         }";
         let mut c = compile(src).expect("compiles");
@@ -15528,7 +15532,7 @@ mod tests {
         for o in &mut f.ops {
             let n = match o.opcode {
                 op::INIT_METHOD_CALL => 2,
-                op::RECV | op::RECV_VARIADIC => 1,
+                op::RECV | op::RECV_VARIADIC | op::INSTANCEOF | op::CATCH => 1,
                 op::FETCH_CLASS_CONSTANT => 4,
                 _ => 3,
             };

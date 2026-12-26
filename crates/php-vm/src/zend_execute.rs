@@ -6987,11 +6987,9 @@ unsafe fn zend_catch_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Z
         let Some(Throw::Exception(o)) = &vm.eg_exception else {
             return Ok(Flow::Jump(op_jmp_addr(opline, (*opline).op2)));
         };
-        let lc = rt_constant(opline, (*opline).op1).add(1);
-        let matches = (*lc)
-            .as_str()
-            .is_some_and(|n| vm.instance_of(o, n.as_bytes()));
-        if !matches {
+        // (The slot's low bit is `ZEND_LAST_CATCH`.)
+        let (at, slot) = ((*opline).op1, (*opline).extended_value & !1);
+        if !is_a_named(vm, ex, opline, at, slot, crate::object::class_of(o)) {
             if (*opline).extended_value & 1 != 0 {
                 // Rethrown (`zend_rethrow_exception`).
                 let Some(t) = vm.eg_exception.take() else {
@@ -13442,6 +13440,78 @@ unsafe fn cache_constant_value(cache: *mut usize, v: &Value) {
     }
 }
 
+/// Whether `class` is, extends or implements the class that the literal `at`
+/// of op `opline` names in this request (`instanceof_function`): the class is
+/// not loaded, and one that is not there is nobody's. The class is kept in
+/// the op's kept slot at offset `slot`.
+///
+/// # Safety
+/// `ex` is the running frame, `opline` an op of it with a class name literal
+/// and such a slot.
+#[inline(always)]
+unsafe fn is_a_named(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    at: u32,
+    slot: u32,
+    class: &crate::class::Class,
+) -> bool {
+    // SAFETY: the caller's.
+    unsafe {
+        let cache = (*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add(slot as usize)
+            .cast::<usize>();
+        if declared_now(vm, *cache) || named_class_there(vm, ex, opline, at, cache) {
+            return class.is_subclass_of(&*(*cache as *const crate::class::Class));
+        }
+        false
+    }
+}
+
+/// Looks up the class for [`is_a_named`] (`zend_lookup_class_ex` with
+/// `ZEND_FETCH_CLASS_NO_AUTOLOAD`) and puts it at `cache`; whether there is
+/// one.
+///
+/// # Safety
+/// As [`is_a_named`].
+#[inline(never)]
+unsafe fn named_class_there(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    at: u32,
+    cache: *mut usize,
+) -> bool {
+    // SAFETY: the caller's; a class name literal has its key after it.
+    unsafe {
+        let Some(lc) = (*rt_constant(opline, at).add(1)).as_str() else {
+            return false;
+        };
+        let Some(c) = vm.find_class_by_key(lc) else {
+            return false;
+        };
+        note_declared(vm, lc, c);
+        *cache = std::rc::Rc::as_ptr(c) as usize;
+        settle_class_name(ex, opline, at, c);
+        true
+    }
+}
+
+/// Notes in `c`, which the class table has under `lc`, that it has it in
+/// this request, when that is the class's own name. (One an earlier request
+/// or the VM's start declared; an internal one is always there.)
+#[inline(always)]
+fn note_declared(vm: &Vm, lc: &ZStr, c: &crate::class::Class) {
+    if c.declared_in.get() != vm.cache_epoch
+        && (c.flags & crate::class::cflags::INTERNAL != 0 || *lc == c.lc_name)
+    {
+        c.declared_in.set(vm.cache_epoch);
+    }
+}
+
 /// `ZEND_INSTANCEOF` of a named class: an object (through a reference) of
 /// the class or a subclass or implementer (the class not autoloaded: an
 /// unknown one matches nothing); anything else false, an undefined variable
@@ -13465,20 +13535,15 @@ unsafe fn zend_instanceof_handler<const T1: u8, const SB: u8>(
                 // `zend_lookup_class_ex(name, lc, ZEND_FETCH_CLASS_NO_AUTOLOAD)`
                 // (an alias is its class), cached once found; a missing
                 // class is no object's.
-                let cache = (*ex)
-                    .run_time_cache
-                    .cast::<u8>()
-                    .add((*opline).extended_value as usize)
-                    .cast::<usize>();
-                let mut ce = *cache as *const crate::class::Class;
-                if ce.is_null() {
-                    let lc = rt_constant(opline, (*opline).op2).add(1);
-                    if let Some(c) = (*lc).as_str().and_then(|n| vm.find_class_named(n)) {
-                        ce = std::rc::Rc::as_ptr(&c);
-                        *cache = ce as usize;
-                    }
-                }
-                !ce.is_null() && crate::object::data_unchecked(o).class.is_subclass_of(&*ce)
+                let class = &crate::object::data_unchecked(o).class;
+                is_a_named(
+                    vm,
+                    ex,
+                    opline,
+                    (*opline).op2,
+                    (*opline).extended_value,
+                    class,
+                )
             }
             None => {
                 if T1 == IS_CV && (*p).is_undef() {
@@ -14846,13 +14911,7 @@ unsafe fn lookup_class_literal(
         let lit = rt_constant(opline, at);
         if let Some(lc) = (*lit.add(1)).as_str() {
             if let Some(c) = vm.class_by_key(lc) {
-                // (One an earlier request or the VM's start declared; an
-                // internal one is always there.)
-                if c.declared_in.get() != vm.cache_epoch
-                    && (c.flags & crate::class::cflags::INTERNAL != 0 || *lc == c.lc_name)
-                {
-                    c.declared_in.set(vm.cache_epoch);
-                }
+                note_declared(vm, lc, &c);
                 return Ok(c);
             }
         }
