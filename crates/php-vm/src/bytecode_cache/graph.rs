@@ -141,6 +141,12 @@ impl<'w> Encoder<'w> {
                 self.w.u8(0);
                 v.encode(self.w)
             }
+            // Only an internal class has one, and its value is the same
+            // in every process.
+            ConstExpr::Native(f) => {
+                self.w.u8(0);
+                f().encode(self.w)
+            }
             ConstExpr::Code(code) => {
                 self.w.u8(1);
                 self.code(code)

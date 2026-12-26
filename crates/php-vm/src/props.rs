@@ -98,7 +98,7 @@ fn defaults_last(cls: &Class, defaults: &[Value]) -> bool {
                 // (A refcounted value is the literal itself, held by the
                 // declaration, not a copy made in this request.)
                 Some(ConstExpr::Value(lit)) => !v.is_refcounted() || same(v, lit),
-                Some(ConstExpr::Code(_)) => false,
+                Some(ConstExpr::Code(_) | ConstExpr::Native(_)) => false,
             })
 }
 

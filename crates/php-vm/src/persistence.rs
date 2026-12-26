@@ -158,6 +158,7 @@ impl ImageBuilder {
     fn expr(&mut self, expr: &ConstExpr) -> ConstExpr {
         match expr {
             ConstExpr::Value(v) => ConstExpr::Value(v.clone()),
+            ConstExpr::Native(f) => ConstExpr::Native(*f),
             ConstExpr::Code(code) => {
                 let copy = self.code(code);
                 // Its op array on C's ops (`Vm::eval_const_expr` runs it),

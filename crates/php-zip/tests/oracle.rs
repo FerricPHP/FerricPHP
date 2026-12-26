@@ -180,6 +180,9 @@ fn recorded_libzip() -> bool {
         .find(|c| c.name == "LIBZIP_VERSION")
         .and_then(|c| match c.value {
             php_zip::consts::ConstValue::Str(s) => Some(s.to_string()),
+            php_zip::consts::ConstValue::LibzipVersion => {
+                Some(php_zip::consts::libzip_version().to_string())
+            }
             php_zip::consts::ConstValue::Int(_) => None,
         });
     if recorded == ours {

@@ -684,6 +684,14 @@ const STATIC_METHODS: &[(&str, Handler)] = &[
     ),
 ];
 
+/// `ZipArchive::LIBZIP_VERSION`'s value, which loads libzip: computed
+/// when the constant is first read. Interned and permanent, as
+/// `zend_declare_typed_class_constant` makes an internal class's string
+/// constant (`debug_zval_dump()` shows it `interned`).
+fn libzip_version() -> Value {
+    Value::Str(ZStr::intern_permanent(consts::libzip_version()))
+}
+
 /// Registers `ZipArchive`.
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     let vm = m.vm();
@@ -696,6 +704,10 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         let v = match c.value {
             ConstValue::Int(i) => Value::Int(i),
             ConstValue::Str(s) => bytes(s),
+            ConstValue::LibzipVersion => {
+                cb = cb.lazy_constant(c.name, libzip_version);
+                continue;
+            }
         };
         cb = match c.deprecated_since {
             Some(since) => cb.deprecated_constant(c.name, v, since, ""),

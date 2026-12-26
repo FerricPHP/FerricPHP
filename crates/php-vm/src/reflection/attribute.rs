@@ -300,6 +300,7 @@ fn ra_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
             let repr = match e {
                 ConstExpr::Value(v) => super::export::format_default_value(vm, v),
+                ConstExpr::Native(f) => super::export::format_default_value(vm, &f()),
                 ConstExpr::Code(_) => match source_arg(vm, &r, i) {
                     Some(x) => x,
                     None => {

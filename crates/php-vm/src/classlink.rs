@@ -315,6 +315,8 @@ impl Vm {
     ) -> VmResult<Value> {
         match e {
             ConstExpr::Value(v) => Ok(v.clone()),
+            // Made outside the request's heap, as C's `MINIT` makes it.
+            ConstExpr::Native(f) => Ok(php_memlimit::persistent(f)),
             ConstExpr::Code(code) => {
                 // On C's ops: a call of the expression's op array in the
                 // class's scope (`zend_ast_evaluate`'s `scope`).

@@ -154,6 +154,7 @@ mod php_cli_tests {
     mod uninit_props;
     mod user_stream_stat_warning;
     mod zend_mm_custom_handlers_startup;
+    mod zip_lazy_load;
     mod zts_threads;
 }
 

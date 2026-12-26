@@ -144,6 +144,14 @@ pub enum ConstExpr {
     Value(Value),
     /// Code computing the value (ends with `Return`).
     Code(Rc<Code>),
+    /// An internal class constant's value, computed when the constant is
+    /// first read, as a `CONSTANT_AST` value is by
+    /// `zend_update_class_constant`: a value only a library can give (say
+    /// `ZipArchive::LIBZIP_VERSION`) loads that library then, not at
+    /// startup. The function gives the same value at every call, and a
+    /// value that lasts as C's does (a permanent interned string): it is
+    /// computed outside the request's heap (`php_memlimit::persistent`).
+    Native(fn() -> Value),
 }
 
 impl fmt::Debug for ConstExpr {
@@ -151,6 +159,7 @@ impl fmt::Debug for ConstExpr {
         match self {
             ConstExpr::Value(v) => write!(f, "Value({v:?})"),
             ConstExpr::Code(_) => f.write_str("Code"),
+            ConstExpr::Native(_) => f.write_str("Native"),
         }
     }
 }

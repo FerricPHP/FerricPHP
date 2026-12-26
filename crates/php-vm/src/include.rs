@@ -379,6 +379,10 @@ pub(super) fn ct_class_constant(c: &crate::class::Class, name: &[u8]) -> Option<
         Some(v) => v,
         None => match &cc.expr {
             crate::class::ConstExpr::Value(v) => v.clone(),
+            // `zend_try_ct_eval_class_const` substitutes the value C's
+            // constant holds from startup: computed now (outside the
+            // request's heap, as C's `MINIT` makes it).
+            crate::class::ConstExpr::Native(f) => php_memlimit::persistent(f),
             crate::class::ConstExpr::Code(_) => return None,
         },
     };

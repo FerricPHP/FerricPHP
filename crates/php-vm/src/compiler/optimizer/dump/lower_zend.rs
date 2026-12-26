@@ -246,6 +246,7 @@ impl Resolver<'_> {
         Some(ClassConst {
             value: match &c.value {
                 crate::class::ConstExpr::Value(v) => Some(v.clone()),
+                crate::class::ConstExpr::Native(f) => Some(f()),
                 crate::class::ConstExpr::Code(_) => None,
             },
             ty: c.ty.as_ref().map(|t| super::passes::decl_type(Some(t))),

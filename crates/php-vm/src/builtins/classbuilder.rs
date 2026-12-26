@@ -22,7 +22,7 @@ pub struct ClassBuilder {
     parent: Option<Rc<Class>>,
     interfaces: Vec<Rc<Class>>,
     flags: u32,
-    consts: Vec<(ZStr, Value, u32, Vec<AttributeInfo>)>,
+    consts: Vec<(ZStr, ConstExpr, u32, Vec<AttributeInfo>)>,
     props: Vec<(ZStr, u32, Option<&'static str>, Option<Value>)>,
     statics: Vec<(ZStr, u32, Value)>,
     methods: Vec<(&'static str, u32, BuiltinFn)>,
@@ -196,8 +196,27 @@ impl ClassBuilder {
         if self.consts.capacity() == 0 {
             self.consts.reserve_exact(8);
         }
-        self.consts
-            .push((ZStr::from(name), v, flags::PUBLIC, Vec::new()));
+        self.consts.push((
+            ZStr::from(name),
+            ConstExpr::Value(v),
+            flags::PUBLIC,
+            Vec::new(),
+        ));
+        self
+    }
+
+    /// Adds a constant whose value `value` computes when the constant is
+    /// first read in a request (see [`ConstExpr::Native`]); every reader
+    /// (a fetch, `constant()`, reflection, the compile's substitution)
+    /// sees the value as if it were [`Self::constant`]'s.
+    #[must_use]
+    pub fn lazy_constant(mut self, name: &str, value: fn() -> Value) -> Self {
+        self.consts.push((
+            ZStr::from(name),
+            ConstExpr::Native(value),
+            flags::PUBLIC,
+            Vec::new(),
+        ));
         self
     }
 
@@ -227,8 +246,12 @@ impl ClassBuilder {
             source: None,
             class_cache: crate::class::AttrClassCache::default(),
         };
-        self.consts
-            .push((ZStr::from(name), v, flags::PUBLIC, vec![attr]));
+        self.consts.push((
+            ZStr::from(name),
+            ConstExpr::Value(v),
+            flags::PUBLIC,
+            vec![attr],
+        ));
         self
     }
 
@@ -418,12 +441,16 @@ impl ClassBuilder {
                     }
                 }
             }
-            for (n, v, f, attrs) in &self.consts {
+            for (n, e, f, attrs) in &self.consts {
+                let value = match e {
+                    ConstExpr::Value(v) => Some(v.clone()),
+                    ConstExpr::Code(_) | ConstExpr::Native(_) => None,
+                };
                 push_const(
                     Rc::new(ClassConst {
                         name: n.clone(),
-                        value: crate::class::ResetCell::new(Some(v.clone())),
-                        expr: ConstExpr::Value(v.clone()),
+                        value: crate::class::ResetCell::new(value),
+                        expr: e.clone(),
                         flags: *f,
                         class: name.clone(),
                         ty: None,
@@ -760,6 +787,37 @@ mod tests {
             &child.methods[b"second".as_slice()],
             &base.methods[b"second".as_slice()]
         ));
+    }
+
+    #[test]
+    fn lazy_constant_is_computed_when_first_read() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn version() -> Value {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            Value::Str(ZStr::from("1.2.3"))
+        }
+        let mut vm = vm();
+        let cls = ClassBuilder::new("LazyT")
+            .constant("EAGER", Value::Int(1))
+            .lazy_constant("V", version)
+            .register(&mut vm);
+        // Declaring the class does not compute it.
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+        let k = cls.find_const(b"V".as_slice()).expect("V").clone();
+        assert!(k.value.borrow().is_none());
+        assert_eq!(k.flags, flags::PUBLIC);
+        let name = ZStr::from("V");
+        for _ in 0..2 {
+            let v = vm.class_constant(&cls, &name).expect("read V");
+            assert_eq!(v.as_str().map(ZStr::as_bytes), Some(b"1.2.3".as_slice()));
+        }
+        // The first read stores the value, as `zend_update_class_constant`.
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+        assert!(k.value.borrow().is_some());
+        // Its place among the constants is its declaration's.
+        let names: Vec<&[u8]> = cls.consts.iter().map(|c| c.name.as_bytes()).collect();
+        assert_eq!(names, [b"EAGER".as_slice(), b"V".as_slice()]);
     }
 
     #[test]
