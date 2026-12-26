@@ -199,9 +199,11 @@ pub type UEnumCharNamesFn = Option<
     ) -> UBool,
 >;
 
-// libicui18n is bound lazily (see `build.rs`): the generated stubs define
-// its functions declared below and load it on the first call; libicuuc's
-// are linked normally.
+// libicuuc and libicui18n are bound lazily (see `build.rs`): the generated
+// stubs define their functions declared below, and the C++ symbols of
+// `csrc/icu_cpp.cpp`, and load the library on the first call.
+include!(concat!(env!("OUT_DIR"), "/lazy_icuuc.rs"));
+include!(concat!(env!("OUT_DIR"), "/lazy_icuuc_cpp.rs"));
 include!(concat!(env!("OUT_DIR"), "/lazy_icui18n.rs"));
 include!(concat!(env!("OUT_DIR"), "/lazy_icui18n_cpp.rs"));
 

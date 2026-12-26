@@ -3,12 +3,14 @@
 //! Locates the system ICU through pkg-config and tells the crate which
 //! versioned symbol suffix (`_74` for ICU 74.x) the C API is exported under.
 //!
-//! libicuuc is linked normally (libxml2 needs it anyway). libicui18n is
-//! bound lazily: `build/lazy_dl.rs` (shared from php-libxml) generates stubs
-//! for its functions the crate declares, which `dlopen` it on first use, so
-//! its ~700 relocations cost nothing at start-up. It falls back to an
-//! ordinary link where the stubs are unsupported or `PHPRUST_EAGER_LINK` is
-//! set.
+//! libicuuc and libicui18n are both bound lazily: `build/lazy_dl.rs`
+//! (shared from php-libxml) generates stubs for their functions the crate
+//! declares, and for the C++ symbols `csrc/icu_cpp.cpp` takes from them,
+//! which `dlopen` the library on first use. A script that does not use intl
+//! loads no ICU at all, and with it neither libicudata (30 MB) nor
+//! libstdc++, which only ICU needs: about 2 M instructions and 3 MB less
+//! per start-up. Each falls back to an ordinary link where the stubs are
+//! unsupported or `PHPRUST_EAGER_LINK` is set.
 
 #[path = "../php-libxml/build/lazy_dl.rs"]
 mod lazy_dl;
@@ -68,13 +70,14 @@ fn compile_cpp_helper(found: &[pkg_config::Library], out_dir: &Path) -> PathBuf 
     obj
 }
 
-fn find_icui18n_so(found: &[pkg_config::Library]) -> Option<PathBuf> {
+/// `lib<name>.so` of the ICU package `pkg` (`icu-i18n`, `icu-uc`).
+fn find_icu_so(found: &[pkg_config::Library], pkg: &str, name: &str) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = found
         .iter()
         .flat_map(|l| l.link_paths.iter().cloned())
         .collect();
     if let Ok(out) = Command::new("pkg-config")
-        .args(["--variable=libdir", "icu-i18n"])
+        .args(["--variable=libdir", pkg])
         .output()
     {
         if out.status.success() {
@@ -95,64 +98,26 @@ fn find_icui18n_so(found: &[pkg_config::Library]) -> Option<PathBuf> {
         .map(PathBuf::from),
     );
     dirs.into_iter()
-        .map(|d| d.join("libicui18n.so"))
+        .map(|d| d.join(format!("lib{name}.so")))
         .find(|p| p.is_file())
 }
 
-fn generate_cpp_lazy_stubs(obj: &Path, found: &[pkg_config::Library], out_dir: &Path, lazy: bool) {
-    let out_file = out_dir.join("lazy_icui18n_cpp.rs");
-    if !lazy {
-        fs::write(&out_file, "// eager: libicui18n is linked directly\n")
-            .expect("cannot write lazy_icui18n_cpp.rs");
-        return;
-    }
-    let nm = std::env::var("NM").unwrap_or_else(|_| "nm".to_owned());
-    let undef_out = Command::new(&nm)
-        .args(["-u", "-P"])
-        .arg(obj)
-        .output()
-        .expect("failed to run nm on icu_cpp.o");
-    assert!(undef_out.status.success(), "nm -u failed on icu_cpp.o");
-    let undef: BTreeSet<String> = String::from_utf8_lossy(&undef_out.stdout)
-        .lines()
-        .filter_map(|l| l.split_whitespace().next())
-        .filter(|s| s.starts_with("_Z"))
-        .map(str::to_owned)
-        .collect();
-
-    let so = find_icui18n_so(found).expect("cannot locate libicui18n.so for C++ lazy stubs");
-    let def_out = Command::new(&nm)
-        .args(["-D", "--defined-only", "-P"])
-        .arg(&so)
-        .output()
-        .expect("failed to run nm -D on libicui18n.so");
-    assert!(def_out.status.success(), "nm -D failed on libicui18n.so");
-    let i18n_defs: HashSet<String> = String::from_utf8_lossy(&def_out.stdout)
-        .lines()
-        .filter_map(|l| l.split_whitespace().next())
-        .map(str::to_owned)
-        .collect();
-
-    let names: Vec<String> = undef
-        .into_iter()
-        .filter(|s| i18n_defs.contains(s))
-        .collect();
-    if names.is_empty() {
-        fs::write(&out_file, "// no libicui18n C++ symbols needed\n")
-            .expect("cannot write lazy_icui18n_cpp.rs");
-        return;
-    }
-
+/// The x86-64 stubs and trampoline of `lazy_<tag>_cpp.rs`, one stub per
+/// name, as `build/lazy_dl.rs` writes them for C functions.
+fn cpp_stub_asm(tag: &str, names: &[String]) -> String {
     let mut asm = String::new();
-    let slots = ".Lphprs_lazy_icui18n_cpp_slots";
-    let tramp = ".Lphprs_lazy_icui18n_cpp_tramp";
-    asm.push_str(".pushsection .text.phprs_lazy_icui18n_cpp,\"ax\",@progbits\n");
+    let slots = format!(".Lphprs_lazy_{tag}_cpp_slots");
+    let tramp = format!(".Lphprs_lazy_{tag}_cpp_tramp");
+    let _ = writeln!(
+        asm,
+        ".pushsection .text.phprs_lazy_{tag}_cpp,\"ax\",@progbits"
+    );
     for (i, name) in names.iter().enumerate() {
         let _ = write!(
             asm,
             ".p2align 4\n.globl {name}\n.hidden {name}\n.type {name},@function\n{name}:\n\
-             \tmovq {slots}+{off}(%rip), %r11\n\ttestq %r11, %r11\n\tjz .Lphprs_lazy_icui18n_cpp_s{i}\n\
-             \tjmpq *%r11\n.Lphprs_lazy_icui18n_cpp_s{i}:\n\tmovl ${i}, %r11d\n\tjmp {tramp}\n\
+             \tmovq {slots}+{off}(%rip), %r11\n\ttestq %r11, %r11\n\tjz .Lphprs_lazy_{tag}_cpp_s{i}\n\
+             \tjmpq *%r11\n.Lphprs_lazy_{tag}_cpp_s{i}:\n\tmovl ${i}, %r11d\n\tjmp {tramp}\n\
              .size {name}, .-{name}\n",
             off = i * 8
         );
@@ -171,37 +136,97 @@ fn generate_cpp_lazy_stubs(obj: &Path, found: &[pkg_config::Library], out_dir: &
          \tmovdqu 64(%rsp), %xmm0\n\tmovdqu 80(%rsp), %xmm1\n\tmovdqu 96(%rsp), %xmm2\n\tmovdqu 112(%rsp), %xmm3\n\
          \tmovdqu 128(%rsp), %xmm4\n\tmovdqu 144(%rsp), %xmm5\n\tmovdqu 160(%rsp), %xmm6\n\tmovdqu 176(%rsp), %xmm7\n\
          \taddq $200, %rsp\n\tjmpq *%r11\n.popsection\n\
-         .pushsection .bss.phprs_lazy_icui18n_cpp,\"aw\",@nobits\n.p2align 3\n{slots}:\n\t.zero {size}\n.popsection\n",
+         .pushsection .bss.phprs_lazy_{tag}_cpp,\"aw\",@nobits\n.p2align 3\n{slots}:\n\t.zero {size}\n.popsection\n",
         size = names.len() * 8
     );
+    asm
+}
+
+/// Writes `$OUT_DIR/lazy_<tag>_cpp.rs`: stubs for the C++ symbols
+/// `icu_cpp.o` takes from `lib<name>.so` (of the ICU package `pkg`), bound
+/// through the `lazy_<tag>_sym` of the library's C stubs.
+fn generate_cpp_lazy_stubs(
+    obj: &Path,
+    found: &[pkg_config::Library],
+    out_dir: &Path,
+    (tag, pkg, name): (&str, &str, &str),
+    lazy: bool,
+) {
+    let out_file = out_dir.join(format!("lazy_{tag}_cpp.rs"));
+    if !lazy {
+        fs::write(
+            &out_file,
+            format!("// eager: lib{name} is linked directly\n"),
+        )
+        .unwrap_or_else(|e| panic!("cannot write {}: {e}", out_file.display()));
+        return;
+    }
+    let nm = std::env::var("NM").unwrap_or_else(|_| "nm".to_owned());
+    let undef_out = Command::new(&nm)
+        .args(["-u", "-P"])
+        .arg(obj)
+        .output()
+        .expect("failed to run nm on icu_cpp.o");
+    assert!(undef_out.status.success(), "nm -u failed on icu_cpp.o");
+    let undef: BTreeSet<String> = String::from_utf8_lossy(&undef_out.stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|s| s.starts_with("_Z"))
+        .map(str::to_owned)
+        .collect();
+
+    let so = find_icu_so(found, pkg, name)
+        .unwrap_or_else(|| panic!("cannot locate lib{name}.so for C++ lazy stubs"));
+    let def_out = Command::new(&nm)
+        .args(["-D", "--defined-only", "-P"])
+        .arg(&so)
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run nm -D on {}: {e}", so.display()));
+    assert!(def_out.status.success(), "nm -D failed on {}", so.display());
+    let lib_defs: HashSet<String> = String::from_utf8_lossy(&def_out.stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .map(str::to_owned)
+        .collect();
+
+    let names: Vec<String> = undef.into_iter().filter(|s| lib_defs.contains(s)).collect();
+    if names.is_empty() {
+        fs::write(&out_file, format!("// no lib{name} C++ symbols needed\n"))
+            .unwrap_or_else(|e| panic!("cannot write {}: {e}", out_file.display()));
+        return;
+    }
+
+    let asm = cpp_stub_asm(tag, &names);
 
     let mut list = String::new();
     for name in &names {
         let _ = writeln!(list, "    c\"{name}\",");
     }
+    let upper = tag.to_ascii_uppercase();
     let code = format!(
-        r######"// lazy C++ stubs for icu_cpp.cpp symbols in libicui18n
-static LAZY_ICUI18N_CPP_NAMES: [&::core::ffi::CStr; {n}] = [
+        r######"// lazy C++ stubs for icu_cpp.cpp symbols in lib{name}
+static LAZY_{upper}_CPP_NAMES: [&::core::ffi::CStr; {n}] = [
 {list}];
 
-extern "C" fn lazy_icui18n_cpp_resolve(idx: u32) -> usize {{
-    let name = LAZY_ICUI18N_CPP_NAMES[idx as usize];
-    let p = lazy_icui18n_sym(name);
+extern "C" fn lazy_{tag}_cpp_resolve(idx: u32) -> usize {{
+    let name = LAZY_{upper}_CPP_NAMES[idx as usize];
+    let p = lazy_{tag}_sym(name);
     if p.is_null() {{
-        lazy_icui18n_fatal("undefined C++ symbol in libicui18n:", name);
+        lazy_{tag}_fatal("undefined C++ symbol in lib{name}:", name);
     }}
     p as usize
 }}
 
 ::core::arch::global_asm!(
     r#####"{asm}"#####,
-    resolve = sym lazy_icui18n_cpp_resolve,
+    resolve = sym lazy_{tag}_cpp_resolve,
     options(att_syntax)
 );
 "######,
         n = names.len()
     );
-    fs::write(&out_file, code).expect("cannot write lazy_icui18n_cpp.rs");
+    fs::write(&out_file, code)
+        .unwrap_or_else(|e| panic!("cannot write {}: {e}", out_file.display()));
 }
 
 fn main() {
@@ -239,14 +264,41 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default());
     let obj = compile_cpp_helper(&found, &out_dir);
 
-    let lazy = lazy_dl::generate(&lazy_dl::LazyLib {
+    let lazy_uc = lazy_dl::generate(&lazy_dl::LazyLib {
+        tag: "icuuc",
+        name: "icuuc",
+        pkg: Some("icu-uc"),
+        suffix: Some(&suffix),
+    });
+    generate_cpp_lazy_stubs(
+        &obj,
+        &found,
+        &out_dir,
+        ("icuuc", "icu-uc", "icuuc"),
+        lazy_uc,
+    );
+    let lazy_i18n = lazy_dl::generate(&lazy_dl::LazyLib {
         tag: "icui18n",
         name: "icui18n",
         pkg: Some("icu-i18n"),
         suffix: Some(&suffix),
     });
-    generate_cpp_lazy_stubs(&obj, &found, &out_dir, lazy);
+    generate_cpp_lazy_stubs(
+        &obj,
+        &found,
+        &out_dir,
+        ("icui18n", "icu-i18n", "icui18n"),
+        lazy_i18n,
+    );
 
+    // A library bound lazily is not linked; nor, with libicuuc lazy, are
+    // the libraries that would load it again as their dependency
+    // (libicudata is its data, libicuio is built on it).
+    let skip = |name: &str| match name {
+        "icui18n" => lazy_i18n,
+        "icuuc" | "icudata" | "icuio" => lazy_uc,
+        _ => false,
+    };
     let mut dirs = HashSet::new();
     let mut seen = HashSet::new();
     for lib in &found {
@@ -256,7 +308,7 @@ fn main() {
             }
         }
         for name in &lib.libs {
-            if !(lazy && name == "icui18n") && seen.insert(name) {
+            if !skip(name) && seen.insert(name) {
                 println!("cargo:rustc-link-lib={name}");
             }
         }

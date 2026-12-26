@@ -37,9 +37,9 @@ sudo apt install build-essential pkg-config \
 
 | Package | Used by |
 |---|---|
-| `build-essential` | the C and C++ compiler: php-intl's C++ part, and php-cli links libstdc++ |
+| `build-essential` | the C and C++ compiler: php-intl's C++ part |
 | `pkg-config` | the build scripts, to find the libraries below |
-| `libicu-dev` | php-intl |
+| `libicu-dev` | php-intl: ICU (and libstdc++, which ICU needs) loads on the first intl call that needs it |
 | `libpng-dev`, `libjpeg-dev`, `libwebp-dev`, `libxpm-dev`, `libfreetype-dev` | php-gd: the image formats and the FreeType text that its Rust libgd hands to these libraries, which load on the first gd call that needs them |
 | `libzip-dev` | php-zip |
 | `libcurl4-openssl-dev` | php-curl |
