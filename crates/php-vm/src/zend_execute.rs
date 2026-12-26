@@ -430,7 +430,186 @@ pub fn attach_arg_info(
             o.op2 = may_be_mask(t);
         }
     }
+    if is_trivial_read(oa) {
+        oa.fn_flags |= crate::func::flags::TRIVIAL_READ;
+    }
 }
+
+/// Whether `oa` is the body of a method without parameters that is nothing
+/// but `return $this->p;` or the return of a literal that is not counted
+/// ([`crate::func::flags::TRIVIAL_READ`]): not static, not a closure's nor
+/// a generator's, without a notice due at its call.
+fn is_trivial_read(oa: &OpArray) -> bool {
+    use crate::func::flags;
+    if !oa.arg_info.is_empty()
+        || oa.returns_ref
+        || oa.fn_flags
+            & (flags::STATIC
+                | flags::CLOSURE
+                | flags::GENERATOR
+                | flags::RETURN_REF
+                | flags::DEPRECATED
+                | flags::NODISCARD)
+            != 0
+    {
+        return false;
+    }
+    match oa.block.ops() {
+        [ret, ..] if ret.opcode == op::RETURN && ret.op1_type == IS_CONST => {
+            // SAFETY: a constant operand of one of the code's own ops.
+            unsafe { !(*rt_constant(ret, ret.op1)).is_refcounted() }
+        }
+        [read, rest @ ..]
+            if read.opcode == op::FETCH_OBJ_R
+                && read.op1_type == IS_UNUSED
+                && read.op2_type == IS_CONST =>
+        {
+            let ret = match rest {
+                [check, ret, ..] if check.opcode == op::VERIFY_RETURN_TYPE => {
+                    if check.op1_type != read.result_type || check.op1 != read.result {
+                        return false;
+                    }
+                    ret
+                }
+                [ret, ..] => ret,
+                [] => return false,
+            };
+            ret.opcode == op::RETURN
+                && ret.op1_type & (IS_TMP_VAR | IS_VAR) != 0
+                && ret.op1 == read.result
+        }
+        _ => false,
+    }
+}
+
+/// The word a method call's site keeps for the plain method `oa` of `cls`:
+/// its address, or, when the call is one that a [`TRIVIAL_SITE`] can do
+/// without a frame, that address tagged, with the slot of the property it
+/// returns in the upper 16 bits ([`TRIVIAL_LITERAL`] for a literal).
+///
+/// # Safety
+/// `opline` is an `INIT_METHOD_CALL` of a literal name, `oa` the live op
+/// array of a method of `cls`, made ready ([`ready_method`]).
+///
+/// [`TRIVIAL_LITERAL`]: TRIVIAL_LITERAL
+#[inline]
+unsafe fn method_site_word(
+    vm: &Vm,
+    opline: *const ZendOp,
+    cls: &std::rc::Rc<crate::class::Class>,
+    oa: *const OpArray,
+) -> usize {
+    // SAFETY: the caller's.
+    unsafe {
+        if (*oa).fn_flags & crate::func::flags::TRIVIAL_READ != 0 && (*opline).extended_value == 0 {
+            return trivial_site_word(vm, opline, cls, &*oa);
+        }
+    }
+    oa as usize
+}
+
+/// The tag of a call site's word whose method does nothing but return a
+/// property or a literal ([`method_site_word`]).
+const TRIVIAL_SITE: usize = 3;
+/// With [`TRIVIAL_SITE`]: the value returned has to be tested against the
+/// declared return type.
+const TRIVIAL_CHECKED: usize = 4;
+/// In place of the slot in a [`TRIVIAL_SITE`]'s word: the method returns a
+/// literal, its first op's.
+const TRIVIAL_LITERAL: usize = 0xffff;
+
+/// The op array of a [`TRIVIAL_SITE`]'s word.
+#[inline(always)]
+#[allow(clippy::inline_always)] // two shifts
+fn trivial_site_method(word: usize) -> *const OpArray {
+    (word & (usize::MAX >> 16) & !7) as *const OpArray
+}
+
+/// [`method_site_word`] of a method marked
+/// [`TRIVIAL_READ`](crate::func::flags::TRIVIAL_READ), called without
+/// arguments.
+///
+/// # Safety
+/// As [`method_site_word`].
+#[inline(never)]
+#[allow(clippy::cast_ptr_alignment)] // the scope is a class's address
+unsafe fn trivial_site_word(
+    vm: &Vm,
+    opline: *const ZendOp,
+    cls: &std::rc::Rc<crate::class::Class>,
+    oa: &OpArray,
+) -> usize {
+    let plain = std::ptr::from_ref(oa) as usize;
+    // SAFETY: the caller's; the op after an `INIT_METHOD_CALL` is in the
+    // same array.
+    unsafe {
+        // (`f(...$args)`, `f(...)`: no call without arguments. An observer
+        // or a user opcode handler wants to see the method's ops. An
+        // address that leaves no room for the slot: none on x86-64 and
+        // AArch64 Linux.)
+        if (*opline.add(1)).opcode != op::DO_FCALL
+            || vm.observer.enabled
+            || usize::BITS < 64
+            || plain & !(usize::MAX >> 16) != 0
+            || plain & 7 != 0
+            || oa
+                .block
+                .ops()
+                .iter()
+                .take(3)
+                .any(|o| crate::observer::has_user_opcode_handler(o.opcode))
+            || crate::observer::has_user_opcode_handler(op::DO_FCALL)
+        {
+            return plain;
+        }
+        let tagged = |slot: usize| plain | TRIVIAL_SITE | slot.wrapping_shl(48);
+        let read = &oa.block.ops()[0];
+        if read.opcode == op::RETURN {
+            return tagged(TRIVIAL_LITERAL);
+        }
+        let Some(name) = (*rt_constant(read, read.op2)).as_str() else {
+            return plain;
+        };
+        let scope = oa.scope_ptr.get() as *const crate::class::Class;
+        if scope.is_null() || native_prop_handler(cls, false) {
+            return plain;
+        }
+        // (A readonly property is read as any other.)
+        let crate::props::PropLookupRef::Found(info) = vm.lookup_prop_ref(cls, name, Some(&*scope))
+        else {
+            return plain;
+        };
+        let slot = info.slot as usize;
+        if info.hooks.is_some() || info.is_virtual() || slot >= TRIVIAL_LITERAL {
+            return plain;
+        }
+        if oa.block.ops()[1].opcode == op::VERIFY_RETURN_TYPE
+            && !returned_as_declared(info.ty.as_ref(), oa)
+        {
+            return tagged(slot) | TRIVIAL_CHECKED;
+        }
+        tagged(slot)
+    }
+}
+
+/// Whether every value a property of type `prop` can hold is one `oa` may
+/// return as it is: a type made of builtin types only whose bits the return
+/// type has all.
+fn returned_as_declared(prop: Option<&crate::types::TypeDecl>, oa: &OpArray) -> bool {
+    prop.is_some_and(|t| {
+        t.classes.is_empty() && t.intersections.is_empty() && {
+            let bits = may_be_mask(t);
+            // (`callable`, `static` and the like have no bit there.)
+            bits != 0 && bits & !oa.return_mask == 0 && t.mask & !PLAIN_TYPE_BITS == 0
+        }
+    })
+}
+
+/// The type bits whose values [`may_be_mask`] names exactly.
+const PLAIN_TYPE_BITS: u32 = {
+    use crate::types::mask as m;
+    m::NULL | m::BOOL | m::LONG | m::DOUBLE | m::STRING | m::ARRAY
+};
 
 /// `zend_get_called_scope` from `ex`: the innermost user frame's object's
 /// class, else its method's class.
@@ -8347,7 +8526,10 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
         );
         if literal && *cache == ce {
             let w1 = *cache.add(1);
-            if w1 & 2 != 0 {
+            if w1 & 3 == TRIVIAL_SITE {
+                let oa = trivial_site_method(w1);
+                return method_frame_of::<T1>(vm, ex, opline, o, oa, argc);
+            } else if w1 & 2 != 0 {
                 // A public builtin method resolved at this site last time:
                 // the word is its call record (tagged with bit 1; a record
                 // is 8-aligned), pushed with the object as C's
@@ -8414,7 +8596,9 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
                     *cache = ce;
                     *cache.add(1) = oa as usize;
                     if literal {
-                        settle_method(vm, ex, opline, crate::object::class_of(&o));
+                        let cls = crate::object::class_of(&o);
+                        *cache.add(1) = method_site_word(vm, opline, cls, oa);
+                        settle_method(vm, ex, opline, cls);
                     }
                     return method_frame_of::<T1>(vm, ex, opline, o, oa, argc);
                 }
@@ -8475,7 +8659,9 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
                     *cache.add(1) = oa as usize;
                     drop(pending);
                     if literal {
-                        settle_method(vm, ex, opline, crate::object::class_of(&o));
+                        let cls = crate::object::class_of(&o);
+                        *cache.add(1) = method_site_word(vm, opline, cls, oa);
+                        settle_method(vm, ex, opline, cls);
                     }
                     return method_frame_of::<T1>(vm, ex, opline, o, oa, argc);
                 }
@@ -8545,7 +8731,7 @@ unsafe fn own_method_to_site(
         let cls = crate::object::class_of(o);
         if let Some(oa) = own_plain_method(vm, cls, lc) {
             *cache = ce;
-            *cache.add(1) = oa as usize;
+            *cache.add(1) = method_site_word(vm, opline, cls, oa);
             settle_method(vm, ex, opline, cls);
             return true;
         }
@@ -8575,11 +8761,16 @@ unsafe fn site_method_frame<const T1: u8>(
 ) -> Body {
     // SAFETY: the caller's.
     unsafe {
-        if word & 2 != 0 {
+        if word & 3 == 2 {
             push_method_rec_frame(vm, ex, o, (word & !3) as *const InternalFunction, argc);
             return next(opline);
         }
-        method_frame_of::<T1>(vm, ex, opline, o, word as *const OpArray, argc)
+        let oa = if word & 3 == TRIVIAL_SITE {
+            trivial_site_method(word)
+        } else {
+            word as *const OpArray
+        };
+        method_frame_of::<T1>(vm, ex, opline, o, oa, argc)
     }
 }
 
@@ -26743,7 +26934,9 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                         // An untagged word: a plain method, its op array the
                         // call's block pushed with the object held. A tagged
                         // one (bit 0 — a `__call` trampoline; bit 1 — a
-                        // builtin method): the full handler pushes it.
+                        // builtin method): the full handler pushes it. Both
+                        // bits: a method that only returns a property or a
+                        // literal ([`InitMethodTrivial`]).
                         if w1 & 3 == 2 {
                             // A read the method's module answers from the
                             // object (`count()`, `top()`, `getMessage()`),
@@ -26811,6 +27004,9 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                                 (*opline).extended_value,
                             );
                         }
+                        if w1 & 3 == TRIVIAL_SITE {
+                            return Ok(Flow::Tail(tc::<InitMethodTrivial<T1>> as Handler));
+                        }
                     }
                     // The site's first call, or one on an object of another
                     // class than the last one's (perhaps an earlier
@@ -26865,7 +27061,7 @@ impl<const T1: u8> OpBody for InitMethodCallFirst<T1> {
                 return Ok(Flow::Tail(tc_cold::<InitMethodCallFull<T1>> as Handler));
             };
             *cache = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(cls);
-            *cache.add(1) = oa as usize;
+            *cache.add(1) = method_site_word(vm, opline, cls, oa);
             settle_method(vm, ex, opline, cls);
             let argc = (*opline).extended_value;
             if T1 == IS_UNUSED {
@@ -26920,6 +27116,123 @@ impl<const T1: u8> OpBody for InitMethodQuick<T1> {
             push_method_rec_frame(vm, ex, o.clone(), rec, (*opline).extended_value);
             next(opline)
         }
+    }
+}
+/// `INIT_METHOD_CALL` without arguments at a site whose method does nothing
+/// but return a declared property of the object or a literal
+/// ([`method_site_word`]; [`InitMethodCall`] checked the object's class):
+/// the call's `DO_FCALL`, the next op, gets the value, and no frame is
+/// pushed. Only where nobody can tell: a property that is set and no
+/// reference, of a type the method may return as it is, no interrupt due
+/// (a signal's handler would see the method's frame), and an object whose
+/// release at the return does nothing but count: one still referenced that
+/// is a possible root already. Else the method's frame as always; nothing
+/// has been done before that is known.
+struct InitMethodTrivial<const T1: u8>;
+impl<const T1: u8> OpBody for InitMethodTrivial<T1> {
+    #[inline(always)]
+    #[allow(clippy::cast_ptr_alignment)] // run-time cache slots are 8-byte words; a slot's type word
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract; `InitMethodCall` saw an object in
+        // op1, its class and the tagged word in the site's cache.
+        unsafe {
+            let c: *mut Value = if T1 == IS_UNUSED {
+                ptr::addr_of_mut!((*ex).this).cast()
+            } else {
+                ex_var(ex, (*opline).op1)
+            };
+            let w1 = *(*ex)
+                .run_time_cache
+                .cast::<u8>()
+                .add((*opline).result as usize)
+                .cast::<usize>()
+                .add(1);
+            let count = *c.cast::<*mut u32>();
+            let data = crate::object::data_unchecked(&*c.cast::<php_runtime::Obj>());
+            // (`$this->m()` borrows the object, and releases nothing.)
+            let quiet = T1 == IS_UNUSED
+                || (data.flags.get() & crate::object::oflags::GC_ROOTED != 0
+                    && (T1 == IS_CV || *count > 1));
+            if quiet && !crate::interrupt::safe_point_due() {
+                if let Some(p) = trivial_value(data, w1) {
+                    let ti = *p
+                        .cast::<u8>()
+                        .add(php_runtime::value::TYPE_OFFSET)
+                        .cast::<u32>();
+                    let word = ptr::read(p.cast::<u64>());
+                    let call_op = opline.add(1);
+                    if T1 == IS_TMP_VAR || T1 == IS_VAR {
+                        // (Before the result is written: it may be the same
+                        // slot.)
+                        *count -= 1;
+                        ptr::write(c.cast::<u8>().add(8).cast::<u32>(), u32::from(ty::UNDEF));
+                    }
+                    if (*call_op).result_type != IS_UNUSED {
+                        let dst = ex_var(ex, (*call_op).result);
+                        ptr::write(dst.cast::<u64>(), word);
+                        ptr::write(
+                            dst.cast::<u8>()
+                                .add(php_runtime::value::TYPE_OFFSET)
+                                .cast::<u32>(),
+                            ti,
+                        );
+                        if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                            let rc = word as usize as *mut u32;
+                            *rc = (*rc).wrapping_add(1);
+                        }
+                    }
+                    return Ok(Flow::Next(call_op.add(1)));
+                }
+            }
+            let oa = trivial_site_method(w1);
+            let obj = ptr::read(c.cast::<php_runtime::Obj>());
+            if T1 == IS_UNUSED {
+                return init_method_frame::<true>(vm, ex, opline, obj, oa, 0);
+            }
+            if T1 == IS_CV {
+                *count += 1;
+            } else {
+                ptr::write(c.cast::<u8>().add(8).cast::<u32>(), u32::from(ty::UNDEF));
+            }
+            init_method_frame::<false>(vm, ex, opline, obj, oa, 0)
+        }
+    }
+}
+/// The value a [`TRIVIAL_SITE`]'s method returns for the object `data`,
+/// where it is, if the method can return it as it is.
+///
+/// # Safety
+/// `word` is the tagged word of a site whose class is the object's.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one caller
+unsafe fn trivial_value(data: &crate::object::ObjectData, word: usize) -> Option<*const Value> {
+    // SAFETY: the caller's; the value is read at once.
+    unsafe {
+        let slot = word.wrapping_shr(48);
+        let Some(p) = data.slots.slot_for_read(slot) else {
+            std::hint::cold_path();
+            if slot != TRIVIAL_LITERAL {
+                return None;
+            }
+            let ret = &(*trivial_site_method(word)).block.ops()[0];
+            return Some(rt_constant(ret, ret.op1));
+        };
+        let t = (*p).ty();
+        if t == ty::UNDEF || t == ty::REFERENCE {
+            return None;
+        }
+        if word & TRIVIAL_CHECKED != 0 {
+            let oa = &*trivial_site_method(word);
+            if oa.return_mask >> t & 1 == 0
+                && !oa
+                    .return_type
+                    .as_ref()
+                    .is_some_and(|ty| ty.took_object(&*p))
+            {
+                return None;
+            }
+        }
+        Some(p)
     }
 }
 struct InitMethodCallFull<const T1: u8>;

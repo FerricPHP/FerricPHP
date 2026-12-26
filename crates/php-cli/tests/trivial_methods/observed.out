@@ -1,0 +1,97 @@
+<!-- init 'observed.php' -->
+<file 'observed.php'>
+  <!-- init O::p() -->
+  <O::p>
+  </O::p>
+p  <!-- init O::lit() -->
+  <O::lit>
+  </O::lit>
+1
+  <!-- init O::more() -->
+  <O::more>
+    <O::p>
+    </O::p>
+    <O::lit>
+    </O::lit>
+  </O::more>
+p1
+  <O::p>
+  </O::p>
+p  <O::lit>
+  </O::lit>
+1
+  <O::more>
+    <O::p>
+    </O::p>
+    <O::lit>
+    </O::lit>
+  </O::more>
+p1
+</file 'observed.php'>
+<!-- init 'observed.php' -->
+<!-- init O::p() -->
+<!-- opcode: 'ZEND_FETCH_OBJ_R' in user handler -->
+p<!-- init O::lit() -->
+1
+<!-- init O::more() -->
+<!-- opcode: 'ZEND_FETCH_OBJ_R' in user handler -->
+p1
+<!-- opcode: 'ZEND_FETCH_OBJ_R' in user handler -->
+p1
+<!-- opcode: 'ZEND_FETCH_OBJ_R' in user handler -->
+p1
+<!-- init 'observed.php' -->
+<!-- opcode: 'ZEND_INIT_METHOD_CALL' in user handler -->
+<!-- init O::p() -->
+p<!-- opcode: 'ZEND_INIT_METHOD_CALL' in user handler -->
+<!-- init O::lit() -->
+1
+<!-- opcode: 'ZEND_INIT_METHOD_CALL' in user handler -->
+<!-- init O::more() -->
+<!-- opcode: 'ZEND_INIT_METHOD_CALL' in user handler -->
+<!-- opcode: 'ZEND_INIT_METHOD_CALL' in user handler -->
+p1
+<!-- opcode: 'ZEND_INIT_METHOD_CALL' in user handler -->
+p<!-- opcode: 'ZEND_INIT_METHOD_CALL' in user handler -->
+1
+<!-- opcode: 'ZEND_INIT_METHOD_CALL' in user handler -->
+<!-- opcode: 'ZEND_INIT_METHOD_CALL' in user handler -->
+<!-- opcode: 'ZEND_INIT_METHOD_CALL' in user handler -->
+p1
+<!-- init 'observed.php' -->
+<!-- opcode: 'ZEND_DO_FCALL' in user handler -->
+<!-- init O::p() -->
+p<!-- opcode: 'ZEND_DO_FCALL' in user handler -->
+<!-- init O::lit() -->
+1
+<!-- opcode: 'ZEND_DO_FCALL' in user handler -->
+<!-- init O::more() -->
+<!-- opcode: 'ZEND_DO_FCALL' in user handler -->
+<!-- opcode: 'ZEND_DO_FCALL' in user handler -->
+p1
+<!-- opcode: 'ZEND_DO_FCALL' in user handler -->
+p<!-- opcode: 'ZEND_DO_FCALL' in user handler -->
+1
+<!-- opcode: 'ZEND_DO_FCALL' in user handler -->
+<!-- opcode: 'ZEND_DO_FCALL' in user handler -->
+<!-- opcode: 'ZEND_DO_FCALL' in user handler -->
+p1
+<!-- init 'observed.php' -->
+<!-- init O::p() -->
+<!-- opcode: 'ZEND_RETURN' in user handler -->
+p<!-- init O::lit() -->
+<!-- opcode: 'ZEND_RETURN' in user handler -->
+1
+<!-- init O::more() -->
+<!-- opcode: 'ZEND_RETURN' in user handler -->
+<!-- opcode: 'ZEND_RETURN' in user handler -->
+<!-- opcode: 'ZEND_RETURN' in user handler -->
+p1
+<!-- opcode: 'ZEND_RETURN' in user handler -->
+p<!-- opcode: 'ZEND_RETURN' in user handler -->
+1
+<!-- opcode: 'ZEND_RETURN' in user handler -->
+<!-- opcode: 'ZEND_RETURN' in user handler -->
+<!-- opcode: 'ZEND_RETURN' in user handler -->
+p1
+<!-- opcode: 'ZEND_RETURN' in user handler -->
