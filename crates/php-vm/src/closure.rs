@@ -341,8 +341,9 @@ pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
 #[inline(never)]
 fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
     // SAFETY: the state is only read here, and its record's cell set; no
-    // PHP code runs and nothing borrows it mutably meanwhile.
-    let d = unsafe { object::internal_peek::<ClosureData>(o) }?;
+    // PHP code runs and nothing borrows it mutably meanwhile. (A clone's
+    // state is not in its block.)
+    let d = unsafe { object::internal_ref_unguarded::<ClosureData>(object::data(o)) }?;
     if d.fake || d.magic_name.is_some() {
         return None;
     }
@@ -1193,8 +1194,8 @@ impl Vm {
     /// `object::internal`'s second lookup and mutable borrow: this runs on
     /// every call of a closure.
     ///
-    /// The static-variable store is attached only when the function
-    /// declares static variables: without them no op reads it
+    /// The static-variable store is attached only when the closure has one
+    /// ([`closure_statics`]): without static variables no op reads it
     /// ([`Vm::static_slot`], [`Vm::static_init`]), and a frame left without
     /// one returns without `Frame::clear_rare_handles` (an out-of-line call
     /// and a reference-count round trip per call). Inlined into the call
@@ -1222,8 +1223,8 @@ impl Vm {
                     slot.set(Some(v.clone()));
                 }
             }
-            if has_statics(&d.func) {
-                *f.statics_mut() = Some(d.statics.clone());
+            if d.statics.is_some() {
+                f.statics_mut().clone_from(&d.statics);
             }
         });
     }
