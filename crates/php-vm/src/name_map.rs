@@ -256,6 +256,12 @@ impl<V> NameMap<V> {
     pub fn get<Q: NameQuery + ?Sized>(&self, name: &Q) -> Option<&V> {
         self.slot(name).map(|s| &s.value)
     }
+    /// [`NameMap::get`] of a name whose hash the caller has.
+    #[inline]
+    pub(crate) fn get_hashed<Q: NameQuery + ?Sized>(&self, name: &Q, hash: u64) -> Option<&V> {
+        debug_assert_eq!(name.name_hash(), hash);
+        self.find(name, hash).map(|i| &self.slots[i].value)
+    }
     /// The key equal to `name`, as it was declared, and its value.
     pub fn get_key_value<Q: NameQuery + ?Sized>(&self, name: &Q) -> Option<(&ZStr, &V)> {
         self.slot(name).map(|s| (&s.key, &s.value))

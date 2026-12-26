@@ -1171,7 +1171,10 @@ fn spl_autoload_register(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         let prepend = b(a, 2);
         let fcc = vm.zend_is_callable(&cb, true)?.ok();
-        let loader = crate::vm::ClassLoader { callable: cb, fcc };
+        let loader = crate::vm::ClassLoader {
+            fcc,
+            ..crate::vm::ClassLoader::unresolved(cb)
+        };
         if !vm.autoloaders.iter().any(|x| x.is_same(&loader)) {
             if prepend {
                 vm.autoloaders.insert(0, loader);

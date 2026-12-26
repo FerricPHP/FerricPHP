@@ -531,7 +531,6 @@ impl Vm {
         // 5. Autoloaders.
         self.autoloaders.clear();
         self.autoloading.clear();
-        self.autoload_depths.clear();
 
         // 6. Error & exception handlers.
         self.error_handlers.clear();

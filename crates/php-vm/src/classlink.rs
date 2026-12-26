@@ -89,32 +89,71 @@ fn same_handle(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// Whether `a` and `b` name the same class.
+#[inline]
+fn same_name(a: &ZStr, b: &ZStr) -> bool {
+    a.len() == b.len() && same_letters(a, b)
+}
+
+#[inline(never)]
+fn same_letters(a: &ZStr, b: &ZStr) -> bool {
+    a.as_bytes().eq_ignore_ascii_case(b.as_bytes())
+}
+
+/// Whether a class named `name` is being linked ([`unlinked_decl`]).
+#[inline]
+fn is_being_linked(name: &ZStr) -> bool {
+    LINK_STATE.with(|st| st.borrow().linking.iter().any(|d| same_name(&d.name, name)))
+}
+
 impl Vm {
     /// Looks up a class, autoloading it if needed.
     pub fn lookup_class(&mut self, name: &ZStr) -> VmResult<Option<Rc<Class>>> {
         if let Some(c) = self.known_class(name) {
             return Ok(Some(c));
         }
+        // The usual miss: a name asked for before when no class had it, and
+        // none has now. (With a loader registered no startup declaration
+        // waits to be installed: they are before any code runs.)
+        if !self.autoloaders.is_empty() && self.is_known_missing(name) {
+            return self.autoload(name);
+        }
+        self.lookup_class_by_key(name)
+    }
+
+    /// Whether no class is known to have the valid name `name`, seen without
+    /// lower-casing it ([`ClassTable::lacks_asked`]). `false` says nothing,
+    /// as it always does while the lookups of a link are recorded.
+    ///
+    /// [`ClassTable::lacks_asked`]: crate::class_table::ClassTable::lacks_asked
+    #[inline]
+    fn is_known_missing(&self, name: &ZStr) -> bool {
+        self.classes.lacks_asked(name) && !LOGGING.with(Cell::get)
+    }
+
+    /// [`Vm::lookup_class`] of a class not remembered for `name`, with every
+    /// case.
+    #[inline(never)]
+    fn lookup_class_by_key(&mut self, name: &ZStr) -> VmResult<Option<Rc<Class>>> {
+        if let Some(c) = self.class_by_spelling(name) {
+            return Ok(Some(c));
+        }
         let bytes = name
             .as_bytes()
             .strip_prefix(b"\\")
             .unwrap_or(name.as_bytes());
-        if let Some(c) = with_lc(bytes, |lc| {
-            let c = self.classes.get(lc).cloned();
-            note_lookup(lc, c.as_ref());
-            c
-        }) {
-            self.classes.remember(name, &c);
-            return Ok(Some(c));
-        }
         // `zend_lookup_class_ex`: a class being linked sits unlinked in the
         // class table: it is not found, and not autoloaded either.
         if unlinked_decl(bytes).is_some() {
             return Ok(None);
         }
-        // No loader and nothing to install: the miss stands.
-        if self.autoloaders.is_empty() && Self::installing_is_empty() {
-            with_lc(bytes, |lc| note_lookup(lc, None));
+        if !Self::installing_is_empty()
+            && self.declare_installing(&ZStr::from(bytes).to_ascii_lowercase())?
+        {
+            return Ok(self.find_class(bytes));
+        }
+        // No loader: the miss stands.
+        if self.autoloaders.is_empty() || !is_valid_class_name(bytes) {
             return Ok(None);
         }
         // (The name as it is, unless it starts with a backslash.)
@@ -123,16 +162,37 @@ impl Vm {
         } else {
             ZStr::from(bytes)
         };
-        let lc = bare.to_ascii_lowercase();
-        let mut c = None;
-        if Self::installing_is_empty() || !self.declare_installing(&lc)? {
-            c = self.autoload(&bare, &lc)?;
+        let suspended = SuspendedLink::begin();
+        let r = self.autoload(&bare);
+        suspended.end();
+        let c = r?;
+        if c.is_some() {
+            with_lc(bytes, |lc| note_lookup(lc, c.as_ref()));
         }
-        if c.is_none() {
-            c = self.classes.get(&lc).cloned();
-        }
-        note_lookup(&lc, c.as_ref());
         Ok(c)
+    }
+
+    /// The declared class `name` spells, in whatever case. One found by the
+    /// name it was declared with is remembered for it, and so is a name no
+    /// class has.
+    #[inline(never)]
+    fn class_by_spelling(&self, name: &ZStr) -> Option<Rc<Class>> {
+        let bytes = name
+            .as_bytes()
+            .strip_prefix(b"\\")
+            .unwrap_or(name.as_bytes());
+        let (found, lc_hash) = with_lc(bytes, |lc| {
+            let hash = php_runtime::string::hash_of(lc);
+            let c = self.classes.get_hashed(lc, hash);
+            note_lookup(lc, c);
+            (c.cloned(), hash)
+        });
+        if let Some(c) = &found {
+            self.classes.remember(name, c);
+        } else if name.is_permanent() && bytes.len() == name.len() && is_valid_class_name(bytes) {
+            self.classes.note_asked(name, lc_hash);
+        }
+        found
     }
 
     /// The declared class of key `lc`, its name in lower case.
@@ -161,9 +221,10 @@ impl Vm {
         if let Some(c) = self.known_class(name) {
             return Some(c);
         }
-        let c = self.find_class(name.as_bytes())?;
-        self.classes.remember(name, &c);
-        Some(c)
+        if self.is_known_missing(name) {
+            return None;
+        }
+        self.class_by_spelling(name)
     }
 
     /// Looks up a class without autoloading.
@@ -176,62 +237,67 @@ impl Vm {
         })
     }
 
-    /// Runs the class loaders for `name`: the class one of them declared.
-    fn autoload(&mut self, name: &ZStr, lc: &ZStr) -> VmResult<Option<Rc<Class>>> {
-        if self.autoloaders.is_empty() || self.autoloading.contains(lc) {
-            // (`EG(in_autoload)`: a class is not autoloaded again while
-            // its own autoload runs.)
+    /// Runs the class loaders for `name`, a valid class name that no class
+    /// has: the class one of them declared.
+    #[inline(never)]
+    fn autoload(&mut self, name: &ZStr) -> VmResult<Option<Rc<Class>>> {
+        // `zend_lookup_class_ex`: a class being linked sits unlinked in the
+        // class table: it is not found, and not autoloaded either. Nor is a
+        // class whose own autoload runs (`EG(in_autoload)`).
+        if is_being_linked(name) || self.autoloading.iter().any(|a| same_name(&a.name, name)) {
             return Ok(None);
         }
-        if !is_valid_class_name(name.as_bytes()) {
-            return Ok(None);
-        }
-        self.autoloading.push(lc.clone());
-        self.autoload_depths.push(self.frames.len());
-        // `zend_lookup_class_ex`: no override while the loaders run.
+        self.autoloading.push(crate::vm::Autoload {
+            name: name.clone(),
+            depth: self.frames.len(),
+        });
+        // No override while the loaders run.
         let previous = self.zend_filename_override.take();
-        let suspended = SuspendedLink::begin();
-        let r = self.run_class_loaders(name, lc);
-        suspended.end();
+        let r = self.run_class_loaders(name);
         self.zend_filename_override = previous;
-        self.autoload_depths.pop();
-        // Nested autoloads end innermost first: it is the last one.
-        if self.autoloading.last() == Some(lc) {
+        // Nested autoloads end innermost first: it is the last one, unless a
+        // fiber was left in the middle of one.
+        if self
+            .autoloading
+            .last()
+            .is_some_and(|a| ZStr::ptr_eq(&a.name, name))
+        {
             self.autoloading.pop();
-        } else if let Some(i) = self.autoloading.iter().rposition(|n| n == lc) {
-            self.autoloading.remove(i);
+        } else {
+            self.end_outer_autoload(name);
         }
         r
+    }
+
+    /// Takes `name` off [`Vm::autoloading`] where it is not the last.
+    #[cold]
+    #[inline(never)]
+    fn end_outer_autoload(&mut self, name: &ZStr) {
+        if let Some(i) = self
+            .autoloading
+            .iter()
+            .rposition(|a| same_name(&a.name, name))
+        {
+            self.autoloading.remove(i);
+        }
     }
 
     /// `zend_perform_class_autoload`: calls the registered loaders until
     /// the class exists. The live table is walked, as loaders may be
     /// registered or unregistered by a running loader: one added at the
     /// end is still called for this class, a removed one is skipped.
-    fn run_class_loaders(&mut self, name: &ZStr, lc: &ZStr) -> VmResult<Option<Rc<Class>>> {
+    fn run_class_loaders(&mut self, name: &ZStr) -> VmResult<Option<Rc<Class>>> {
         let mut pos = 0;
         while let Some(loader) = self.autoloaders.get(pos) {
-            // The callable kept to find the loader again (`is_same`), the
-            // resolved call taken by the call: one copy of each.
+            // The callable kept to find the loader again (`is_same`), and
+            // for what it holds while it runs.
             let callable = loader.callable.clone();
             let arg = Value::Str(name.clone());
+            let version = self.classes.version();
             // A plain closure, function or public method on C's ops is
             // called on C's frame at once (`zend_call_known_fcc`), without
             // a copy of its resolved call.
-            let fast = match &loader.fcc {
-                Some(call) if !self.current_execute_data.is_null() => {
-                    crate::zend_execute::registered_fast_call(self, &callable, call)
-                        // (Only a closure is asked for here: a name could
-                        // mean another method in this scope than in the
-                        // registering one, a protected one for `__call`.)
-                        .or_else(|| {
-                            callable.as_object()?;
-                            crate::zend_execute::resolve_fast_callable(self, &callable)
-                        })
-                }
-                _ => None,
-            };
-            if let Some((oa, this_word, has_this)) = fast {
+            if let Some((oa, this_word, has_this)) = self.loader_call(pos, &callable) {
                 // SAFETY: `callable` holds the closure or object while it
                 // runs (a function or class stays declared to the end of the
                 // request), and the op array takes nothing by reference.
@@ -244,51 +310,143 @@ impl Vm {
                         &mut [arg],
                     )?;
                 }
-            } else if let Some(mut call) = self.autoloaders.get(pos).and_then(|l| l.fcc.clone()) {
-                call.args = std::iter::once(arg).collect();
-                self.call_pending(call)?;
             } else {
-                self.call_value(&callable, vec![arg])?;
+                self.call_loader(pos, &callable, arg)?;
             }
-            if let Some(c) = self.classes.get(lc) {
-                return Ok(Some(c.clone()));
+            // (An unchanged class table still has no such class.)
+            if self.classes.version() != version {
+                if let Some(c) = self.loaded_class(name) {
+                    return Ok(Some(c));
+                }
             }
-            // `zend_hash_move_forward_ex` from the slot called: past the
-            // successor of a loader that unregistered itself (its slot is
-            // empty, the move starts at the next live one), and to the same
-            // loader again when one was prepended. Only loaders removed
-            // before it leave its slot where it was.
-            // (No two are the same: one still in its place is not looked for.)
             // (The loader in its place holds the very array, object or
             // string `callable` is a copy of: seen without comparing them.)
-            let is_it = |l: &crate::vm::ClassLoader| {
-                same_handle(&l.callable, &callable)
-                    || php_runtime::ops::is_identical(&l.callable, &callable).unwrap_or(false)
+            let in_place = self
+                .autoloaders
+                .get(pos)
+                .is_some_and(|l| same_handle(&l.callable, &callable));
+            pos = if in_place {
+                pos + 1
+            } else {
+                self.next_loader(pos, &callable)
             };
-            if !self.autoloaders.get(pos).is_some_and(is_it) {
-                pos = self
-                    .autoloaders
-                    .iter()
-                    .position(is_it)
-                    .map_or(pos, |i| i.min(pos));
-            }
-            pos += 1;
         }
         Ok(None)
+    }
+
+    /// The call of the loader at `pos`, whose callable is `callable`, when
+    /// it needs no more than a frame.
+    #[inline]
+    fn loader_call(
+        &self,
+        pos: usize,
+        callable: &Value,
+    ) -> Option<(*const crate::zend_execute::OpArray, u64, bool)> {
+        if self.current_execute_data.is_null() || self.fake_scope.is_some() {
+            return None;
+        }
+        let loader = self.autoloaders.get(pos)?;
+        // SAFETY: made from the loader's own `fcc`, which it still holds.
+        if let Some(call) = loader.direct.get().and_then(|d| unsafe { d.call() }) {
+            return Some(call);
+        }
+        self.resolve_loader(loader, callable)
+    }
+
+    /// [`Vm::loader_call`] worked out: kept with the loader when it was
+    /// resolved as it was registered.
+    #[inline(never)]
+    fn resolve_loader(
+        &self,
+        loader: &crate::vm::ClassLoader,
+        callable: &Value,
+    ) -> Option<(*const crate::zend_execute::OpArray, u64, bool)> {
+        let call = loader.fcc.as_ref()?;
+        if let Some(fast) = crate::zend_execute::registered_fast_call(self, callable, call) {
+            loader.direct.set(Some(crate::vm::DirectLoader::new(
+                fast,
+                call.scope.as_ref(),
+            )));
+            return Some(fast);
+        }
+        // (Only a closure is asked for here: a name could mean another
+        // method in this scope than in the registering one, a protected one
+        // for `__call`.)
+        callable.as_object()?;
+        crate::zend_execute::resolve_fast_callable(self, callable)
+    }
+
+    /// Calls the loader at `pos` when a frame is not all it needs.
+    #[cold]
+    #[inline(never)]
+    fn call_loader(&mut self, pos: usize, callable: &Value, arg: Value) -> VmResult<()> {
+        if let Some(mut call) = self.autoloaders.get(pos).and_then(|l| l.fcc.clone()) {
+            call.args = std::iter::once(arg).collect();
+            self.call_pending(call)?;
+        } else {
+            self.call_value(callable, vec![arg])?;
+        }
+        Ok(())
+    }
+
+    /// The class `name` a loader has just declared, if it did: most are
+    /// declared under the name asked for.
+    #[inline]
+    fn loaded_class(&self, name: &ZStr) -> Option<Rc<Class>> {
+        match self.classes.known(name) {
+            Some(c) => Some(c.clone()),
+            None => self.loaded_by_spelling(name),
+        }
+    }
+
+    /// [`Vm::loaded_class`] by the lower-case name: an alias, a name written
+    /// otherwise.
+    #[inline(never)]
+    fn loaded_by_spelling(&self, name: &ZStr) -> Option<Rc<Class>> {
+        with_lc(name.as_bytes(), |lc| self.classes.get(lc).cloned())
+    }
+
+    /// `zend_hash_move_forward_ex` from the slot called: past the
+    /// successor of a loader that unregistered itself (its slot is
+    /// empty, the move starts at the next live one), and to the same
+    /// loader again when one was prepended. Only loaders removed
+    /// before it leave its slot where it was.
+    /// (No two are the same: one still in its place is not looked for.)
+    #[cold]
+    #[inline(never)]
+    fn next_loader(&self, pos: usize, callable: &Value) -> usize {
+        let is_it = |l: &crate::vm::ClassLoader| {
+            same_handle(&l.callable, callable)
+                || php_runtime::ops::is_identical(&l.callable, callable).unwrap_or(false)
+        };
+        if self.autoloaders.get(pos).is_some_and(is_it) {
+            return pos + 1;
+        }
+        self.autoloaders
+            .iter()
+            .position(is_it)
+            .map_or(pos, |i| i.min(pos))
+            + 1
     }
 
     /// Looks up a class or throws `Class "X" not found`.
     pub(crate) fn lookup_class_or_error(&mut self, name: &ZStr) -> VmResult<Rc<Class>> {
         match self.lookup_class(name)? {
             Some(c) => Ok(c),
-            None => Err(self.make_throw(
-                "Error",
-                &format!(
-                    "Class \"{}\" not found",
-                    crate::errors::diag(name.as_bytes())
-                ),
-            )),
+            None => Err(self.class_not_found(name)),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn class_not_found(&mut self, name: &ZStr) -> Throw {
+        self.make_throw(
+            "Error",
+            &format!(
+                "Class \"{}\" not found",
+                crate::errors::diag(name.as_bytes())
+            ),
+        )
     }
 
     /// Resolves a [`ClassSpec`] at runtime.
@@ -2159,7 +2317,6 @@ impl Vm {
 /// (`CG(delayed_variance_obligations)`). (Thread-local rather than a `Vm`
 /// field so that it stays inside this file; it is empty between
 /// top-level declarations.)
-#[derive(Default)]
 struct LinkState {
     /// Number of `link_class` calls in progress.
     depth: usize,
@@ -2181,7 +2338,15 @@ struct PendingClass {
 }
 
 thread_local! {
-    static LINK_STATE: RefCell<LinkState> = RefCell::new(LinkState::default());
+    static LINK_STATE: RefCell<LinkState> = const {
+        RefCell::new(LinkState {
+            depth: 0,
+            linking: Vec::new(),
+            unlinked_uses: Vec::new(),
+            delayed: Vec::new(),
+            pending: Vec::new(),
+        })
+    };
     /// `EG(errors)` while `EG(record_errors)`: the warnings recorded by the
     /// classes being linked (outermost first), with their file.
     static RECORDED: RefCell<Vec<(ZStr, Recorded)>> = const { RefCell::new(Vec::new()) };
@@ -3992,8 +4157,9 @@ pub(crate) fn with_lc<R>(name: &[u8], f: impl FnOnce(&[u8]) -> R) -> R {
     }
 }
 
-/// `name` lower-cased (ASCII) into `out`, eight bytes at a time.
-#[inline]
+/// `name` lower-cased (ASCII) into `out`, eight bytes at a time. (One copy
+/// of it for every caller of [`with_lc`], in the CPU's code cache too.)
+#[inline(never)]
 fn lower_into<'b>(name: &[u8], out: &'b mut [std::mem::MaybeUninit<u8>]) -> &'b [u8] {
     /// The letters `A` to `Z` of a word's bytes with bit 5 set.
     #[inline(always)]
