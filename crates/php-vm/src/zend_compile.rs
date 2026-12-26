@@ -2183,8 +2183,7 @@ impl ZendCompile {
                     self.line = cn.span.line;
                     let at = self.get_next_op(op::FETCH_CLASS_CONSTANT);
                     let clit = self.add_literal(Value::Str(ZStr::from(&cn.name[..])));
-                    let slot = self.alloc_cache_slot();
-                    self.alloc_cache_slot();
+                    let slot = self.alloc_kept_slots(4);
                     let result = self.get_temporary_variable();
                     let o = &mut self.ops[at];
                     (o.op1_type, o.op1) = (crate::zend_op::IS_VAR, class_var);
@@ -2218,8 +2217,7 @@ impl ZendCompile {
                         self.line = cn.span.line;
                         let at = self.get_next_op(op::FETCH_CLASS_CONSTANT);
                         let clit = self.add_literal(Value::Str(ZStr::from(&cn.name[..])));
-                        let slot = self.alloc_cache_slot();
-                        self.alloc_cache_slot();
+                        let slot = self.alloc_kept_slots(4);
                         let r = self.get_temporary_variable();
                         let o = &mut self.ops[at];
                         (o.op1_type, o.op1) = (IS_UNUSED, ft | ZEND_FETCH_CLASS_EXCEPTION);
@@ -2245,8 +2243,7 @@ impl ZendCompile {
                 let lit = self.add_literal(Value::Str(ZStr::from(&name[..])));
                 self.add_literal(Value::Str(ZStr::from(lc)));
                 let clit = self.add_literal(Value::Str(ZStr::from(&cn.name[..])));
-                let slot = self.alloc_cache_slot();
-                self.alloc_cache_slot();
+                let slot = self.alloc_kept_slots(4);
                 let r = self.get_temporary_variable();
                 let o = &mut self.ops[at];
                 (o.op1_type, o.op1) = (IS_CONST, lit);
@@ -14575,6 +14572,7 @@ fn kept_slot_of(o: &mut ZendOp) -> Option<&mut u32> {
         | op::OP_DATA
         | op::RECV
         | op::RECV_VARIADIC
+        | op::FETCH_CLASS_CONSTANT
         | op::FETCH_STATIC_PROP_R
         | op::FETCH_STATIC_PROP_W
         | op::FETCH_STATIC_PROP_RW
@@ -15531,6 +15529,7 @@ mod tests {
             let n = match o.opcode {
                 op::INIT_METHOD_CALL => 2,
                 op::RECV | op::RECV_VARIADIC => 1,
+                op::FETCH_CLASS_CONSTANT => 4,
                 _ => 3,
             };
             let slot = kept_slot_of(o).map_or(0, |s| *s & !7);

@@ -14565,58 +14565,174 @@ unsafe fn zend_get_type_handler<const T1: u8>(
     }
 }
 
-/// `ZEND_FETCH_CLASS_CONSTANT` of a named class: the class looked up
-/// (autoloaded), its constant's value (visibility, evaluation, the
-/// deprecation and the errors as the old class constants raise them).
+/// In the last kept slot of a class constant's site, beside the address of
+/// its `ClassConst`: it is an enum case.
+const CONST_IS_CASE: usize = 1;
+const _: () = assert!(std::mem::align_of::<crate::class::ClassConst>() >= 8);
+
+/// The value a class constant's site has at `cache`, copied to the op's
+/// result. Its kept slots: the class; two words; and 0 for a literal, the
+/// constant's value in every request, whose type word and value the two are,
+/// or else the constant itself, which has the value once it is evaluated in
+/// the request. (An enum case has none, its class keeps the objects: the two
+/// are the request it was found in and the object.)
+/// `false` when the constant is to be looked up.
+///
+/// # Safety
+/// `ex` is the running frame, `opline` a `ZEND_FETCH_CLASS_CONSTANT` with a
+/// literal name and its cache slots at `cache`.
 #[inline(always)]
-unsafe fn zend_fetch_class_constant_handler(
+unsafe fn class_constant_kept<const T1: u8>(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    cache: *const usize,
+) -> bool {
+    // SAFETY: the caller's; the class, in use now, holds its constants with
+    // their literals, and its cases for the request.
+    unsafe {
+        if !names_class_now(vm, ex, T1, (*opline).op1, *cache) {
+            return false;
+        }
+        let of = *cache.add(3);
+        let r = ex_var(ex, (*opline).result);
+        let (mut ti, word) = (*cache.add(1), *cache.add(2));
+        if of & CONST_IS_CASE != 0 {
+            if ti != vm.cache_epoch {
+                return false;
+            }
+            ti = php_runtime::value::IS_OBJECT_EX as usize;
+        } else if of != 0 {
+            let c = &*(of as *const crate::class::ClassConst);
+            let v = c.value.borrow();
+            if let Some(v) = v.as_ref() {
+                zval_copy(r, v);
+            }
+            return v.is_some();
+        }
+        // `ZVAL_COPY_OR_DUP`.
+        ptr::write(r.cast::<u64>(), word as u64);
+        ptr::write(r.cast::<u8>().add(8).cast::<u32>(), ti as u32);
+        if ti & 0x100 != 0 {
+            *(word as *mut u32) += 1;
+        }
+        true
+    }
+}
+
+/// `ZEND_FETCH_CLASS_CONSTANT` of a literal name past the site's slots, of a
+/// named class (looked up, autoloaded), of `self::`, `parent::` or
+/// `static::` (the fetch type in `op1`), or of a fetched class
+/// (`$obj::NAME`, a `VAR`): the constant's value (visibility, evaluation, the
+/// deprecation and the errors as the old class constants raise them), kept
+/// for the site but for a deprecated constant, which each fetch reports.
+#[inline(never)]
+unsafe fn zend_fetch_class_constant_handler<const T1: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> Body {
     // SAFETY: the op's literals, result slot and cache slots.
     unsafe {
-        // `SAVE_OPLINE()`.
         (*ex).opline = opline.cast();
-        // `CACHED_PTR(opline->extended_value + sizeof(void*))`: the
-        // constant's value found once a request (its words: an evaluated
-        // constant does not change), copied (`ZVAL_COPY_OR_DUP`).
         let cache = (*ex)
             .run_time_cache
             .cast::<u8>()
             .add((*opline).extended_value as usize)
             .cast::<usize>();
-        if *cache != 0 {
-            let r = ex_var(ex, (*opline).result);
-            ptr::write(r.cast::<u64>(), *cache.add(1) as u64);
-            ptr::write(r.cast::<u8>().add(8).cast::<u32>(), *cache as u32);
-            if *cache & 0x100 != 0 {
-                *(*cache.add(1) as *mut u32) += 1;
-            }
-            return next(opline);
-        }
-        (*ex).opline = opline.cast();
         let name = (*rt_constant(opline, (*opline).op2))
             .as_str()
             .cloned()
             .unwrap_or_else(ZStr::empty);
-        let cls = lookup_class_literal(vm, opline, (*opline).op1)?;
-        let (v, plain) = match plain_class_constant(vm, ex, &cls, &name) {
-            Some((_, v)) => (v, true),
-            None => (class_constant_of(vm, ex, &cls, &name)?, false),
-        };
-        // (A deprecated one is not cached: each fetch reports it.)
-        if !cls.is_trait()
-            && !v.is_reference()
-            && !v.is_undef()
-            && (cfg!(target_pointer_width = "64") || !matches!(v.ty(), ty::LONG | ty::DOUBLE))
-            && (plain || cls.find_const(&name).is_some_and(|c| !c.is_deprecated()))
+        if *cache.add(3) & CONST_IS_CASE != 0 && names_class_now(vm, ex, T1, (*opline).op1, *cache)
         {
-            *cache = ptr::read(std::ptr::from_ref(&v).cast::<u8>().add(8).cast::<u32>()) as usize;
-            *cache.add(1) = ptr::read(std::ptr::from_ref(&v).cast::<u64>()) as usize;
+            // The case, if this request has its object.
+            let cls = &*(*cache as *const crate::class::Class);
+            if let Some(v) = cls.enum_cases.borrow().get(&name) {
+                *cache.add(1) = vm.cache_epoch;
+                *cache.add(2) = ptr::read(ptr::from_ref(v).cast::<usize>());
+                ptr::write(ex_var(ex, (*opline).result), v.clone());
+                return next(opline);
+            }
         }
+        let cls = match T1 {
+            IS_CONST if declared_now(vm, *cache) => class_of_var(cache.cast::<Value>()),
+            IS_CONST => lookup_class_literal(vm, opline, (*opline).op1)?,
+            // `Z_CE_P(EX_VAR(opline->op1.var))`, a `ZEND_FETCH_CLASS` result.
+            IS_VAR => class_of_var(ex_var(ex, (*opline).op1)),
+            _ => vm.resolve_class_spec(&fetch_type_spec((*opline).op1))?,
+        };
+        let v = match plain_class_constant(vm, ex, &cls, &name) {
+            Some((c, v)) => {
+                class_constant_keep::<T1>(vm, ex, opline, cache, &cls, &*c, &v);
+                v
+            }
+            None => {
+                let v = class_constant_of(vm, ex, &cls, &name)?;
+                if let Some(c) = cls.find_const(&name).filter(|c| !c.is_deprecated()) {
+                    class_constant_keep::<T1>(vm, ex, opline, cache, &cls, c, &v);
+                }
+                v
+            }
+        };
         ptr::write(ex_var(ex, (*opline).result), v);
         next(opline)
+    }
+}
+
+/// Keeps for [`class_constant_kept`] that the constant `c` of class `cls`,
+/// not a deprecated one, is `v` in this request. (Not a trait's: reading
+/// it is an error.)
+///
+/// # Safety
+/// As [`class_constant_kept`].
+unsafe fn class_constant_keep<const T1: u8>(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    cache: *mut usize,
+    cls: &std::rc::Rc<crate::class::Class>,
+    c: &crate::class::ClassConst,
+    v: &Value,
+) {
+    if cls.is_trait()
+        || v.is_reference()
+        || v.is_undef()
+        || (cfg!(not(target_pointer_width = "64")) && matches!(v.ty(), ty::LONG | ty::DOUBLE))
+    {
+        return;
+    }
+    // SAFETY: a value is its word and its type word; the rest is the
+    // caller's.
+    unsafe {
+        let words = |v: &Value| {
+            let p = std::ptr::from_ref(v);
+            (
+                ptr::read(p.cast::<u8>().add(8).cast::<u32>()) as usize,
+                ptr::read(p.cast::<u64>()),
+            )
+        };
+        let (ti, word) = words(v);
+        // (The literal itself, which a type may have converted.)
+        let literal =
+            matches!(&c.expr, crate::class::ConstExpr::Value(l) if words(l) == (ti, word));
+        let of = if literal {
+            0
+        } else {
+            std::ptr::from_ref(c) as usize | if c.is_case { CONST_IS_CASE } else { 0 }
+        };
+        let class = std::rc::Rc::as_ptr(cls) as usize;
+        let known = (*cache, *cache.add(3)) == (class, of);
+        *cache.add(1) = if c.is_case { vm.cache_epoch } else { ti };
+        *cache.add(2) = word as usize;
+        if known {
+            return;
+        }
+        (*cache, *cache.add(3)) = (class, of);
+        if T1 == IS_CONST {
+            settle_class_name(ex, opline, (*opline).op1, cls);
+        }
+        settle_visibility(vm, ex, T1, (*opline).op1, cls, c.flags);
     }
 }
 
@@ -14769,9 +14885,6 @@ unsafe fn plain_class_constant(
     }
     // SAFETY: the caller's.
     unsafe {
-        if is_const_expr_frame(ex) {
-            return None;
-        }
         if c.flags & flags::VISIBILITY != flags::PUBLIC
             && (vm.fake_scope.is_some()
                 || frame_scope_ptr(vm, ex)
@@ -14854,68 +14967,6 @@ unsafe fn class_constant_of(
             vm.update_class_constant(cls, name)?;
         }
         vm.fetch_class_constant(cls, name)
-    }
-}
-
-/// `ZEND_FETCH_CLASS_CONSTANT` of `self::`, `parent::` or `static::` (the
-/// fetch type in `op1`), or of a fetched class (`$obj::NAME`, a `VAR`): the
-/// class resolved (`zend_fetch_class`), the
-/// constant found as for a named class; the class and the constant kept
-/// in the cache slots (`CACHE_POLYMORPHIC_PTR`, not for a deprecated
-/// constant), the constant's value copied while the class is the cached
-/// one.
-#[inline(never)]
-unsafe fn zend_fetch_class_constant_scope_handler<const T1: u8>(
-    vm: &mut Vm,
-    ex: *mut ExecuteData,
-    opline: *const ZendOp,
-) -> Body {
-    // SAFETY: the op's literal, result slot and cache slots; a cached
-    // constant belongs to the cached class, alive for the request.
-    unsafe {
-        (*ex).opline = opline.cast();
-        let cache = (*ex)
-            .run_time_cache
-            .cast::<u8>()
-            .add((*opline).extended_value as usize)
-            .cast::<usize>();
-        // (`$obj::NAME`: `Z_CE_P(EX_VAR(opline->op1.var))`, a
-        // `ZEND_FETCH_CLASS` result.)
-        let cls = if T1 == IS_VAR {
-            class_of_var(ex_var(ex, (*opline).op1))
-        } else {
-            vm.resolve_class_spec(&fetch_type_spec((*opline).op1))?
-        };
-        if *cache == std::rc::Rc::as_ptr(&cls) as usize {
-            let cc = &*(*cache.add(1) as *const crate::class::ClassConst);
-            if let Ok(b) = cc.value.try_borrow() {
-                if let Some(v) = b.as_ref() {
-                    ptr::write(ex_var(ex, (*opline).result), v.clone());
-                    return next(opline);
-                }
-            }
-        }
-        let name = (*rt_constant(opline, (*opline).op2))
-            .as_str()
-            .cloned()
-            .unwrap_or_else(ZStr::empty);
-        if let Some((c, v)) = plain_class_constant(vm, ex, &cls, &name) {
-            *cache = std::rc::Rc::as_ptr(&cls) as usize;
-            *cache.add(1) = c as usize;
-            ptr::write(ex_var(ex, (*opline).result), v);
-            return next(opline);
-        }
-        let v = class_constant_of(vm, ex, &cls, &name)?;
-        if !cls.is_trait() && !v.is_reference() && !v.is_undef() {
-            if let Some(c) = cls.find_const(&name).filter(|c| !c.is_deprecated()) {
-                if c.value.try_borrow().is_ok_and(|b| b.is_some()) {
-                    *cache = std::rc::Rc::as_ptr(&cls) as usize;
-                    *cache.add(1) = std::rc::Rc::as_ptr(c) as usize;
-                }
-            }
-        }
-        ptr::write(ex_var(ex, (*opline).result), v);
-        next(opline)
     }
 }
 
@@ -28854,77 +28905,6 @@ impl<const T1: u8> OpBody for FetchClassConstantDyn<T1> {
         unsafe { zend_fetch_class_constant_dyn_handler::<T1>(vm, ex, opline) }
     }
 }
-struct FetchClassConstantScope<const T1: u8>;
-impl<const T1: u8> OpBody for FetchClassConstantScope<T1> {
-    #[inline(always)]
-    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // SAFETY: `ex` is a live `ZEND_USER_FUNCTION` frame; cache slots and
-        // operands are valid for this op; a cached constant belongs to the
-        // cached class, alive for the request.
-        unsafe {
-            // `SAVE_OPLINE()`.
-            (*ex).opline = opline.cast();
-            let ce_ptr: usize = if T1 == IS_VAR {
-                ptr::read(ex_var(ex, (*opline).op1).cast::<usize>())
-            } else if vm.fake_scope.is_none() {
-                match (*opline).op1 & 0x0f {
-                    1 => (*(*ex).func.cast::<OpArray>()).scope_ptr.get(),
-                    2 => {
-                        let sp = (*(*ex).func.cast::<OpArray>()).scope_ptr.get();
-                        if sp != 0 {
-                            (*(sp as *const crate::class::Class))
-                                .parent
-                                .as_ref()
-                                .map_or(0, |p| std::rc::Rc::as_ptr(p) as usize)
-                        } else {
-                            0
-                        }
-                    }
-                    _ => {
-                        if let Some(o) = frame_this(ex) {
-                            std::rc::Rc::as_ptr(crate::object::class_of(o)) as usize
-                        } else if (*ex).this.type_info & 0xff != u32::from(ty::OBJECT)
-                            && (*ex).this.word != 0
-                        {
-                            (*ex).this.word as usize
-                        } else {
-                            (*(*ex).func.cast::<OpArray>()).scope_ptr.get()
-                        }
-                    }
-                }
-            } else {
-                0
-            };
-            if ce_ptr != 0 {
-                let cache = (*ex)
-                    .run_time_cache
-                    .cast::<u8>()
-                    .add((*opline).extended_value as usize)
-                    .cast::<usize>();
-                if *cache == ce_ptr {
-                    let cc = &*(*cache.add(1) as *const crate::class::ClassConst);
-                    // (Unguarded: the copy below is the borrow's only use,
-                    // and it runs no code that could write the constant.)
-                    if let Ok(Some(v)) = cc.value.try_borrow_unguarded() {
-                        zval_copy(ex_var(ex, (*opline).result), v);
-                        return next(opline);
-                    }
-                }
-            }
-            Ok(Flow::Tail(
-                tc_cold::<FetchClassConstantScopeFull<T1>> as Handler,
-            ))
-        }
-    }
-}
-struct FetchClassConstantScopeFull<const T1: u8>;
-impl<const T1: u8> OpBody for FetchClassConstantScopeFull<T1> {
-    #[inline(always)]
-    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // SAFETY: the trait's contract.
-        unsafe { zend_fetch_class_constant_scope_handler::<T1>(vm, ex, opline) }
-    }
-}
 struct DeclareFunction;
 impl OpBody for DeclareFunction {
     #[inline(always)]
@@ -28981,12 +28961,11 @@ impl<const T1: u8> OpBody for GetType<T1> {
         unsafe { zend_get_type_handler::<T1>(vm, ex, opline) }
     }
 }
-struct FetchClassConstant;
-impl OpBody for FetchClassConstant {
+struct FetchClassConstant<const T1: u8>;
+impl<const T1: u8> OpBody for FetchClassConstant<T1> {
     #[inline(always)]
-    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // SAFETY: the op's result slot and run-time cache slots; an evaluated
-        // non-deprecated class constant does not change during the request.
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the op's run-time cache slots.
         unsafe {
             // `SAVE_OPLINE()`.
             (*ex).opline = opline.cast();
@@ -28995,27 +28974,19 @@ impl OpBody for FetchClassConstant {
                 .cast::<u8>()
                 .add((*opline).extended_value as usize)
                 .cast::<usize>();
-            let ti = *cache;
-            if ti != 0 {
-                let word = *cache.add(1);
-                let r = ex_var(ex, (*opline).result);
-                ptr::write(r.cast::<u64>(), word as u64);
-                ptr::write(r.cast::<u8>().add(8).cast::<u32>(), ti as u32);
-                if ti & 0x100 != 0 {
-                    *(word as *mut u32) += 1;
-                }
+            if class_constant_kept::<T1>(vm, ex, opline, cache) {
                 return next(opline);
             }
-            Ok(Flow::Tail(tc_cold::<FetchClassConstantFull> as Handler))
+            Ok(Flow::Tail(tc_cold::<FetchClassConstantFull<T1>> as Handler))
         }
     }
 }
-struct FetchClassConstantFull;
-impl OpBody for FetchClassConstantFull {
+struct FetchClassConstantFull<const T1: u8>;
+impl<const T1: u8> OpBody for FetchClassConstantFull<T1> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_fetch_class_constant_handler(vm, ex, opline) }
+        unsafe { zend_fetch_class_constant_handler::<T1>(vm, ex, opline) }
     }
 }
 struct InitStaticMethodCallConstExpr;
@@ -30126,13 +30097,13 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             _ => None,
         },
         op::FETCH_CLASS_CONSTANT if opline.op1_type == IS_CONST && opline.op2_type == IS_CONST => {
-            Some(h!(FetchClassConstant))
+            Some(h!(FetchClassConstant<IS_CONST>))
         }
         op::FETCH_CLASS_CONSTANT if opline.op1_type == IS_UNUSED && opline.op2_type == IS_CONST => {
-            Some(h!(FetchClassConstantScope<IS_UNUSED>))
+            Some(h!(FetchClassConstant<IS_UNUSED>))
         }
         op::FETCH_CLASS_CONSTANT if opline.op1_type == IS_VAR && opline.op2_type == IS_CONST => {
-            Some(h!(FetchClassConstantScope<IS_VAR>))
+            Some(h!(FetchClassConstant<IS_VAR>))
         }
         op::DECLARE_CLASS => Some(hc!(DeclareClass)),
         op::DECLARE_ANON_CLASS => Some(hc!(DeclareAnonClass)),
