@@ -2962,11 +2962,10 @@ impl Vm {
                     }
                 }
             };
-            self.written.note_static(cls, sp, self.request_id);
+            self.written.note_static(sp, self.request_id);
             *sp.cell.borrow_mut() = v;
         }
-        // (One without a default is not listed: said here.)
-        crate::classlink::note_statics_written(cls);
+        // (One without a default is not listed: there is nothing to undo.)
         sp.initialized.set(true);
         Ok(())
     }

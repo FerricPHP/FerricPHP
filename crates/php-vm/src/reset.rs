@@ -3,7 +3,7 @@
 //! Request reset restoring clean VM state across request boundaries
 //! without rebuilding the VM (for persistent worker SAPIs such as `mod_php`).
 
-use crate::class::{cflags, Class, ClassConst, ConstExpr, StaticProp};
+use crate::class::{cflags, Class, ClassConst, ConstExpr, StaticProp, StaticState};
 use crate::func::{Func, UserFunction};
 use crate::vm::{Throw, Vm};
 use php_runtime::array::DeepRelease;
@@ -37,6 +37,9 @@ pub fn release_dropped_vm_objects() {
     crate::object::reset_store();
 }
 
+/// A static property's storage slot and what is known of it.
+type StaticSlot = (Rc<RefCell<Value>>, Rc<StaticState>);
+
 /// What the request under way wrote into its functions and classes and its
 /// end drops: the static variables of the functions that bound one, the
 /// static properties that were fetched, the constants that were evaluated
@@ -54,7 +57,7 @@ pub fn release_dropped_vm_objects() {
 #[derive(Debug, Default)]
 pub(crate) struct Written {
     functions: RefCell<Vec<Rc<UserFunction>>>,
-    statics: RefCell<Vec<Rc<RefCell<Value>>>>,
+    statics: RefCell<Vec<StaticSlot>>,
     consts: RefCell<Vec<Rc<ClassConst>>>,
     classes: RefCell<Vec<Rc<Class>>>,
     /// The internal classes with static properties (few have any), and the
@@ -92,13 +95,12 @@ impl Written {
         Self::add(&self.functions, f);
     }
 
-    /// The storage slot of `sp`, found through `cls`, is handed out in
-    /// request `request`, to be written perhaps.
+    /// The storage slot of `sp` is handed out in request `request`, to be
+    /// written perhaps.
     #[inline]
-    pub(crate) fn note_static(&self, cls: &Class, sp: &StaticProp, request: u64) {
+    pub(crate) fn note_static(&self, sp: &StaticProp, request: u64) {
         if sp.initialized.list(request) {
-            crate::classlink::note_statics_written(cls);
-            Self::add(&self.statics, sp.cell.clone());
+            Self::add(&self.statics, (sp.cell.clone(), sp.initialized.clone()));
         }
     }
 
@@ -134,7 +136,12 @@ impl Written {
     /// request may have the same name.
     fn clear_classes(&self) {
         let mut old = DeepRelease::new();
-        Self::take_each(&self.statics, |cell| old.push(cell.replace(Value::Null)));
+        // (As linking leaves them: a class kept for the next request needs
+        // nothing put back for them, `LinkedEntry::refresh`.)
+        Self::take_each(&self.statics, |(cell, state)| {
+            old.push(cell.replace(Value::Null));
+            state.set(false);
+        });
         old.finish();
         // (A constant or default evaluated while its class was linked is
         // the class's fresh state since: it is kept, see `ResetCell`.)

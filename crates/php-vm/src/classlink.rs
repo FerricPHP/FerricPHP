@@ -1009,7 +1009,7 @@ impl Vm {
             )?;
         }
         // (From here on a caller may write to the slot.)
-        self.written.note_static(cls, sp, self.request_id);
+        self.written.note_static(sp, self.request_id);
         crate::typed_refs::note_static_prop(sp);
         Ok(sp.cell.clone())
     }
@@ -4377,8 +4377,9 @@ struct LinkedEntry {
     dep_count: Cell<u8>,
     /// Whether the class may differ from `fresh` by more than evaluated
     /// defaults: always for one with other things to put back than its
-    /// static properties ([`FreshState::is_plain`]), else once a request
-    /// may have written these ([`note_statics_written`]).
+    /// static properties ([`FreshState::is_plain`]), else once a VM was
+    /// dropped, perhaps without the end of its request, which puts these
+    /// back ([`crate::reset::Written`]).
     stale: Cell<bool>,
     /// The numbers of the kept classes the link was made with, and early
     /// binding asked for.
@@ -4431,8 +4432,7 @@ impl LinkedEntry {
             usual: Cell::new(false),
             early: Cell::new(Early::Unknown),
             dep_count: Cell::new(0),
-            // (This request may write its static properties, or has.)
-            stale: Cell::new(!fresh.statics.is_empty() || !fresh.is_plain()),
+            stale: Cell::new(!fresh.is_plain()),
             deps: std::array::from_fn(|_| Cell::new(0)),
             held_by: Cell::new(0),
             decl: decl.clone(),
@@ -4533,22 +4533,6 @@ impl Clone for KeptSlot {
 impl std::fmt::Debug for KeptSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "KeptSlot({})", self.0.get().is_some())
-    }
-}
-
-/// A static property found through `cls` may be written from now on: the
-/// kept links of the classes it may belong to, `cls`, its parents and the
-/// traits they use, put theirs back when they are next handed out
-/// ([`LinkedEntry::refresh`]).
-pub(crate) fn note_statics_written(cls: &Class) {
-    let mut class = Some(cls);
-    while let Some(c) = class {
-        for c in std::iter::once(c).chain(c.traits.iter().map(|t| &**t)) {
-            if let Some(e) = c.decl.as_ref().and_then(|d| d.kept.entry()) {
-                e.stale.set(true);
-            }
-        }
-        class = c.parent.as_deref();
     }
 }
 
@@ -5057,7 +5041,11 @@ impl Drop for LinkedGuard {
         // thread exit.
         let _ = LINKED.try_with(|l| {
             if let Ok(mut l) = l.try_borrow_mut() {
-                l.retain(|_, e| e.is_of_a_script());
+                l.retain(|_, e| {
+                    // (What the VM's last request wrote may still be there.)
+                    e.stale.set(true);
+                    e.is_of_a_script()
+                });
             }
         });
     }
