@@ -17,20 +17,24 @@ use pcre2_oxide::raw::internal::{Inst, Item, RepMode, FCC_OFFSET, UNLIMITED};
 use super::{Emitter, Resume};
 
 /// The positions after a failed test in the least count of a repeat that
-/// the original has passed when it fails, `RRETURN`.
-fn advance_min(item: Item) -> i64 {
-    i64::from(matches!(
-        item,
-        Item::Char(_) | Item::Not(_) | Item::Class(_)
-    ))
+/// the original has passed when it fails, `RRETURN`. php-pcre: UTF mode
+/// reads the character of a caseless negation whole before it compares,
+/// `GETCHARINC`, where the code unit stays without UTF.
+fn advance_min(item: Item, utf: bool) -> i64 {
+    i64::from(match item {
+        Item::Char(_) | Item::Not(_) | Item::Class(_) => true,
+        Item::NotI(_) => utf,
+        _ => false,
+    })
 }
 
 /// The same after a failed test in a step of a lazy repeat.
-fn advance_step(item: Item) -> i64 {
-    i64::from(matches!(
-        item,
-        Item::Char(_) | Item::Not(_) | Item::Ctype(..) | Item::Class(_)
-    ))
+fn advance_step(item: Item, utf: bool) -> i64 {
+    i64::from(match item {
+        Item::Char(_) | Item::Not(_) | Item::Ctype(..) | Item::Class(_) => true,
+        Item::NotI(_) => utf,
+        _ => false,
+    })
 }
 
 impl Emitter<'_, '_> {
@@ -174,7 +178,10 @@ impl Emitter<'_, '_> {
         self.fail_if(at_end, p);
         let unit = self.unit(p);
         let ok = self.test_rep(item, unit, p)?;
-        let fold = self.b.ins().iadd_imm_s(p, advance_min(item));
+        let fold = self
+            .b
+            .ins()
+            .iadd_imm_s(p, advance_min(item, self.prog.utf()));
         self.b
             .ins()
             .brif(ok, body, &[], self.fail, &[BlockArg::Value(fold)]);
@@ -220,7 +227,7 @@ impl Emitter<'_, '_> {
             .icmp(IntCC::UnsignedGreaterThanOrEqual, p, self.e.len);
         self.fail_if(at_end, p);
         let (ok, after) = self.test_char(item, p, true)?;
-        let fold = match advance_min(item) {
+        let fold = match advance_min(item, self.prog.utf()) {
             0 => p,
             _ => after,
         };
@@ -439,7 +446,7 @@ impl Emitter<'_, '_> {
                     .icmp(IntCC::UnsignedGreaterThanOrEqual, e, self.e.len);
                 self.branch_if(at_end, back, &[]);
                 let (ok, eptr) = self.test_char(item, e, true)?;
-                let fold = match advance_step(item) {
+                let fold = match advance_step(item, self.prog.utf()) {
                     0 => e,
                     _ => eptr,
                 };

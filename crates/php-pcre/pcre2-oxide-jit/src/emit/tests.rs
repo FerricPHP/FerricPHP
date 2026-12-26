@@ -1383,14 +1383,83 @@ fn utf_patterns_match_as_in_the_interpreter() {
             }
         }
     }
-    // The caseless characters above 127 stay on the interpreter.
     assert!(jitted > 170, "only {jitted} patterns have native code");
+}
+
+/// php-pcre: a caseless or negated character from 128 on is a class, and a
+/// repeat of one from 128 on compares the code units of the character and
+/// of its other case, which may have another number of them.
+#[test]
+fn caseless_and_repeated_characters_above_127_match_as_in_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_UCP, PCRE2_UTF};
+    const PATTERNS: &[&str] = &[
+        "é+",
+        "(?i)é",
+        "(?i)éa",
+        "(?i)é+",
+        "(?i)é*?x",
+        "[^é]+",
+        "(?i)[^é]",
+        "(?i)[^é]+x",
+        "[^日]*?x",
+        "日{2}",
+        "😀{1,3}?$",
+        "(?i)ÿ+",
+        "(?i)ⱥ+",
+        "(?i)Ⱥ",
+        "(?i)[^ⱥ]+",
+        "(?i)ß+x",
+        "é++é",
+        "(?:x|é+)é",
+        "(?i)é{2,}+",
+        "(?i)(?<=Ⱥ)x",
+        "(?i)[^ⱥ]{2,}?$",
+    ];
+    const SUBJECTS: &[&str] = &[
+        "",
+        "x",
+        "é",
+        "éÉéx",
+        "ÉÉ",
+        "aéb",
+        "ÿŸÿ",
+        "ⱥȺⱥx",
+        "ȺȺ",
+        "Ⱥx",
+        "日日日x",
+        "😀😀😀😀",
+        "ßẞßx",
+        "éé日",
+        "a😀",
+    ];
+    let mc = MatchContext::new();
+    for options in [
+        PCRE2_UTF | PCRE2_UCP,
+        PCRE2_UTF,
+        PCRE2_UTF | PCRE2_UCP | PCRE2_NO_START_OPTIMIZE,
+        PCRE2_UTF | PCRE2_NO_AUTO_POSSESS,
+    ] {
+        for &pattern in PATTERNS {
+            let code = code(pattern.as_bytes(), options, 2);
+            let what = format!("{pattern} opt {options:#x}");
+            ran(&what, || {
+                for subject in SUBJECTS {
+                    let offsets = subject.char_indices().map(|(at, _)| at);
+                    for offset in offsets.chain([subject.len()]) {
+                        for moptions in [0, PCRE2_NOTEMPTY, PCRE2_ANCHORED] {
+                            same(&code, subject.as_bytes(), offset, moptions, &mc, &what);
+                        }
+                    }
+                }
+            });
+        }
+    }
 }
 
 #[test]
 fn the_limits_stop_utf_repeats_where_they_stop_the_interpreter() {
     use pcre2_oxide::raw::{PCRE2_UCP, PCRE2_UTF};
-    for subject in ["ééééééa", "a日b日c日d", "😀😀😀😀x"] {
+    for subject in ["ééééééa", "a日b日c日d", "😀😀😀😀x", "ÉéÉéÉéa"] {
         for pattern in [
             "[^x]*y",
             r"\p{L}*?y",
@@ -1399,6 +1468,10 @@ fn the_limits_stop_utf_repeats_where_they_stop_the_interpreter() {
             r"[\x{100}-\x{1ffff}a-d]+y",
             r"\w+(?<=d)",
             r"\P{Lu}{2,}?y",
+            "(?i)é+y",
+            "(?i)é*?y",
+            "(?i)[^y]+?y",
+            "(?:日|😀)+y",
         ] {
             let options = PCRE2_UTF | PCRE2_UCP | PCRE2_NO_START_OPTIMIZE | PCRE2_NO_AUTO_POSSESS;
             let code = code(pattern.as_bytes(), options, 2);
@@ -1430,6 +1503,10 @@ fn utf_mode_reads_text_that_is_not_utf_inside_the_subject() {
         r"\b\w",
         r"(?<=..)x",
         r"[\x{100}-\x{2000}]",
+        "é+",
+        "(?i)é*?b",
+        "(?i)[^é]+",
+        "(?i)Ⱥ",
     ] {
         let code = code(pattern.as_bytes(), PCRE2_UTF | PCRE2_UCP, 2);
         for subject in [

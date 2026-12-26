@@ -63,6 +63,14 @@ pub(super) fn advance_one(item: Item) -> i64 {
     ))
 }
 
+/// php-pcre: the code units of a character of UTF-8 and their number,
+/// `PRIV(ord2utf)`.
+fn utf8(c: u32) -> Option<([u8; 4], usize)> {
+    let mut units = [0; 4];
+    let length = char::from_u32(c)?.encode_utf8(&mut units).len();
+    Some((units, length))
+}
+
 impl Emitter<'_, '_> {
     /// The code unit at a position that is inside the subject.
     pub(super) fn unit(&mut self, at: Value) -> Value {
@@ -137,6 +145,9 @@ impl Emitter<'_, '_> {
     /// inside the subject, and the position after the character. `rep`
     /// takes the test of a repeat.
     pub(super) fn test_char(&mut self, item: Item, p: Value, rep: bool) -> Option<(Value, Value)> {
+        if let Item::Chars(n) = item {
+            return self.test_chars(n, p);
+        }
         if !self.prog.utf() || item.is_unit() {
             let unit = self.unit(p);
             let ok = match rep {
@@ -223,6 +234,56 @@ impl Emitter<'_, '_> {
         Some((params[0], params[1]))
     }
 
+    /// php-pcre: the test of `Item::Chars` at `p`, which is inside the
+    /// subject: the code units of its character where the subject has room
+    /// for them, or else those of its other case, as a repeat compares them
+    /// in UTF mode, `memcmp()`. A failed test gives `p` as the position
+    /// after it.
+    fn test_chars(&mut self, n: u16, p: Value) -> Option<(Value, Value)> {
+        let [c, other] = self.prog.chars(n)?;
+        let mut strings = vec![utf8(c)?];
+        if other != c {
+            strings.push(utf8(other)?);
+        }
+        let join = self.b.create_block();
+        self.b.append_block_param(join, I8);
+        self.b.append_block_param(join, I64);
+        for (bytes, length) in strings {
+            let miss = self.b.create_block();
+            let end = self.b.ins().iadd_imm_s(p, length as i64);
+            let short = self
+                .b
+                .ins()
+                .icmp(IntCC::UnsignedGreaterThan, end, self.e.len);
+            self.branch_if(short, miss, &[]);
+            for (k, &byte) in bytes[..length].iter().enumerate() {
+                let at = self.b.ins().iadd_imm_s(p, k as i64);
+                let unit = self.unit(at);
+                let same = self.b.ins().icmp_imm_u(IntCC::Equal, unit, i64::from(byte));
+                self.branch_if_not(same, miss);
+            }
+            let yes = self.b.ins().iconst(I8, 1);
+            self.b
+                .ins()
+                .jump(join, &[BlockArg::Value(yes), BlockArg::Value(end)]);
+            self.b.switch_to_block(miss);
+        }
+        let no = self.b.ins().iconst(I8, 0);
+        self.b
+            .ins()
+            .jump(join, &[BlockArg::Value(no), BlockArg::Value(p)]);
+        self.b.switch_to_block(join);
+        let params = self.b.block_params(join);
+        Some((params[0], params[1]))
+    }
+
+    /// Goes on in a new block when `cond` is true, and to `to` otherwise.
+    fn branch_if_not(&mut self, cond: Value, to: Block) {
+        let cont = self.b.create_block();
+        self.b.ins().brif(cond, cont, &[], to, &[]);
+        self.b.switch_to_block(cont);
+    }
+
     /// php-pcre: the test of an item on a character above 255 at `p`.
     fn wide_test(&mut self, item: Item, p: Value) -> Option<Value> {
         let pass = match item {
@@ -243,7 +304,7 @@ impl Emitter<'_, '_> {
                     return Some(self.b.ins().icmp_imm_u(IntCC::NotEqual, rc, 0));
                 }
             },
-            Item::Char(_) | Item::CharI(_) => return None,
+            Item::Char(_) | Item::CharI(_) | Item::Chars(_) => return None,
         };
         Some(self.b.ins().iconst(I8, i64::from(pass)))
     }
@@ -386,6 +447,8 @@ impl Emitter<'_, '_> {
                 }
                 self.in_map(usize::from(n), unit)
             }
+            // php-pcre: only `test_chars()` tests it.
+            Item::Chars(_) => return None,
         })
     }
 

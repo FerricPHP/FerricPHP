@@ -383,13 +383,14 @@ mod tests {
     #[test]
     fn hot_patterns_get_native_code_with_the_interpreters_results() {
         let subject = b"<p class=x>some <b>bold</b> aaaaac TEXT words</p>\n".repeat(2048);
-        let patterns: [(&[u8], u32); 6] = [
+        let patterns: [(&[u8], u32); 7] = [
             (b"<[^>]+>", 0),
             (b"(a+)+b", 0),
             (b"(?:\\w+\\s)+", PCRE2_CASELESS),
             (b"(?<tag></?\\w+)|(\\w)(\\w*)\\b", 0),
             (b"<[^>]+>", PCRE2_UTF),
             (b"\\b\\p{L}+\\b", PCRE2_UTF | PCRE2_UCP),
+            ("[^ó]+ó?".as_bytes(), PCRE2_UTF | PCRE2_CASELESS),
         ];
         let default = MatchContext::new(1_000_000, 100_000);
         for (pattern, options) in patterns {

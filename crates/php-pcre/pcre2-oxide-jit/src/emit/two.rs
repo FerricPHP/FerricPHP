@@ -1031,6 +1031,8 @@ impl<'p> Two<'p, '_> {
                 Item::AllAny => true,
                 Item::Ctype(bit, want) => (t[CTYPES_OFFSET + c] & bit != 0) == want,
                 Item::Class(n) => classes.get(usize::from(n))?[c / 8] >> (c % 8) & 1 != 0,
+                // php-pcre: only UTF mode has it, which this scheme leaves.
+                Item::Chars(_) => return None,
             };
         }
         Some(set)

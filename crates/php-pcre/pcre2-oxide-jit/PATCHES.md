@@ -101,7 +101,14 @@ Changes:
   `src/emit/group.rs`), and `boundary()` in `src/emit/char.rs` makes the
   code of the word boundaries. A character of several code units is a
   test of each, after a check that the subject has room for all of them
-  (`short()`), as in the original, which reads none of them otherwise. A pattern of UTF mode with the newline
+  (`short()`), as in the original, which reads none of them otherwise.
+  A repeat of `Item::Chars` compares the code units of its character, or
+  else those of its other case, each where the subject has room for them
+  (`test_chars()` in `src/emit/char.rs`), and a failed test passes
+  nothing, as `memcmp()` in the original. In UTF mode a failed test of a
+  caseless negation in a repeat notes the character after it as used,
+  since the original reads it whole there (`advance_min()` and
+  `advance_step()` in `src/emit/rep.rs`). A pattern of UTF mode with the newline
   convention ANY stays on the interpreter (`function()` in
   `src/emit/mod.rs`), and the second scheme leaves UTF patterns and
   boundaries to the first. Native code looks back to the start of the
@@ -113,9 +120,12 @@ Changes:
   under five sets of options, three newline conventions and four options
   of a match, at each offset that starts a character),
   `the_limits_stop_utf_repeats_where_they_stop_the_interpreter`,
+  `caseless_and_repeated_characters_above_127_match_as_in_the_interpreter`
+  (21 patterns on 15 subjects, cases of two and three code units among
+  them, under four sets of options),
   `utf_mode_reads_text_that_is_not_utf_inside_the_subject` (pages that
   fault on both sides of the subject, `PCRE2_NO_UTF_CHECK`), and
-  `a_pattern_without_a_program_stays_on_the_interpreter` takes `(?i)é` of
+  `a_pattern_without_a_program_stays_on_the_interpreter` takes `a\C` of
   UTF mode.
 - `examples/jit_race.rs` is left out.
 - The tests of hotness in `src/lib.rs` count each search for 64 code units

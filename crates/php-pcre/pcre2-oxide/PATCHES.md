@@ -200,9 +200,16 @@ same results, in less code:
   asks through a call (`WideTest::matches_at()`, which reads the character
   with the interpreter's `get_char_inc()`). A character of several bytes
   becomes one `Item::Char` for each byte, and the word boundaries of UTF
-  mode and of UCP become `Inst::Boundary`. A repeat of a character of
-  several bytes, a caseless character or one of `OP_NOT` at or above 128
-  in UTF or UCP mode, and `\C` in UTF mode still leave no program. `Fit`
+  mode and of UCP become `Inst::Boundary`. A caseless character and one
+  of `OP_NOT` or `OP_NOTI` from 128 on in UTF mode, and the repeats of the
+  last two, become an `Item::Class` of the character and its other case
+  or of every other character (`char_class()`, with `WideTest::Chars`
+  where a case is above 255), as the original reads such a character
+  whole. A repeat of a character from 128 on, caseless or not, becomes an
+  `Item::Chars` (`repeated_char()`, `Program::chars()`), whose test in
+  native code compares the code units of the character and then those of
+  its other case, as the original does. A caseless character from 128 on
+  in UCP mode without UTF, and `\C` in UTF mode, still leave no program. `Fit`
   compares the options `PCRE2_UTF`, `PCRE2_UCP` and
   `PCRE2_MATCH_INVALID_UTF`, so a pattern with the last keeps no program.
   `native_runs()` (`src/match/leads.rs`) reads the leads with the UTF
@@ -211,7 +218,8 @@ same results, in less code:
   is `pub(super)`, for the program. In
   `other_opcodes_and_options_leave_no_program`, `a` keeps a program in
   UTF and UCP mode and the refused items keep none, and
-  `utf_mode_decodes_characters_classes_and_properties` is new.
+  `utf_mode_decodes_characters_classes_and_properties` and
+  `utf_mode_decodes_cases_negations_and_repeats_above_127` are new.
 - The direct way of a match with native code (`src/match/direct.rs`)
   refused patterns of UTF mode; it takes them now. Their starts move on
   by characters (`Starts::next()`), their start units and the search for

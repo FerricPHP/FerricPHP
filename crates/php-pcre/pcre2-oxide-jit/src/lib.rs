@@ -304,13 +304,13 @@ mod tests {
         // php-pcre: an assertion has native code unless a capture is inside
         // it; the original had `(?=a)b` here.
         // php-pcre: properties and UTF mode have native code; the original
-        // had `\p{L}` here, and UTF mode alone.
+        // had `\p{L}` here, and UTF mode alone. `\C` of UTF mode has none.
         for pattern in [r"(a)\1", r"(?=(a))b", r"\X", r"a(*THEN)b"] {
             let re = Regex::new(pattern).unwrap();
             assert_eq!(re.jit(), Err(JitError::Unsupported), "{pattern}");
             assert!(!re.is_jit());
         }
-        let utf = RegexBuilder::new().utf(true).build("(?i)é").unwrap();
+        let utf = RegexBuilder::new().utf(true).build(r"a\C").unwrap();
         assert_eq!(utf.jit(), Err(JitError::Unsupported));
     }
 
