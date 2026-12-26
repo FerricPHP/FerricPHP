@@ -5414,7 +5414,7 @@ mod tests {
     fn user_function(code: Rc<Code>) -> Rc<crate::func::UserFunction> {
         Rc::new(crate::func::UserFunction {
             name: ZStr::from("f"),
-            params: Vec::new(),
+            params: Rc::default(),
             required: 0,
             return_type: None,
             flags: 0,

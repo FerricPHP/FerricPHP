@@ -4657,7 +4657,7 @@ pub(crate) fn clear_function(f: &crate::func::UserFunction, keep: bool) {
         f.statics.borrow_mut().clear();
     }
     f.code.clear_caches(keep);
-    for p in &f.params {
+    for p in f.params.iter() {
         if let Some(e) = &p.default_expr {
             clear_expr(e, keep);
         }

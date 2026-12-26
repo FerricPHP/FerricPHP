@@ -1104,6 +1104,9 @@ fn reexec() -> i32 {
 fn worker(cfg: &Config, m: &master::Master, pi: usize, slot: usize, id: &Ident) -> i32 {
     let pool = &m.pools[pi].conf;
     let sb = m.pools[pi].scoreboard;
+    // `zend_mm_use_huge_pages`, for the chunks this worker takes: those of
+    // the master stay on small pages, which the workers share.
+    php_memlimit::set_huge_chunks(crate::huge_chunks(false));
     // `fpm_stdio_init_child()`: the error log is the master's business.
     let efd = ERROR_LOG_FD.load(std::sync::atomic::Ordering::Relaxed);
     if efd > 2 {

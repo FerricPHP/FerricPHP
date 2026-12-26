@@ -138,6 +138,8 @@ impl std::fmt::Debug for PersistentDeclarations {
 struct ImageBuilder {
     functions: HashMap<usize, Rc<UserFunction>>,
     code: HashMap<usize, Rc<Code>>,
+    /// A function's parameters, which its op array's `arg_info` shares.
+    params: HashMap<usize, Rc<[ParamInfo]>>,
     classes: HashMap<usize, Rc<ClassDecl>>,
     tables: HashMap<usize, Rc<DeclTable>>,
     pending: Vec<(Rc<DeclTable>, Rc<DeclTable>)>,
@@ -191,8 +193,12 @@ impl ImageBuilder {
             .collect()
     }
 
-    fn params(&mut self, params: &[ParamInfo]) -> Vec<ParamInfo> {
-        params
+    fn params(&mut self, original: &Rc<[ParamInfo]>) -> Rc<[ParamInfo]> {
+        let key = Rc::as_ptr(original).cast::<()>() as usize;
+        if let Some(params) = self.params.get(&key) {
+            return params.clone();
+        }
+        let params: Rc<[ParamInfo]> = original
             .iter()
             .map(|p| {
                 let mut p = p.clone();
@@ -200,7 +206,9 @@ impl ImageBuilder {
                 p.attributes = self.attributes(&p.attributes);
                 p
             })
-            .collect()
+            .collect();
+        self.params.insert(key, params.clone());
+        params
     }
 
     fn code(&mut self, original: &Rc<Code>) -> Rc<Code> {
