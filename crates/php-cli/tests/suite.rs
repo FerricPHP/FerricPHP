@@ -133,6 +133,7 @@ mod php_cli_tests {
     mod partial_application;
     mod pfa_const_args_opt;
     mod preg_in_place;
+    mod preload_as_another_user;
     mod preload_declared_classes;
     mod prop_redeclare_order;
     mod prop_refs;
