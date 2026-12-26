@@ -316,6 +316,7 @@ impl Vm {
             class_exists_memo: crate::zend_execute::ClassExistsMemo::default(),
             written: reset::Written::default(),
             functions: class::NameMap::default(),
+            declared: Vec::new(),
             classes: vm::Versioned::default(),
             class_order: vm::Versioned::default(),
             declared_lists: [None, None, None],

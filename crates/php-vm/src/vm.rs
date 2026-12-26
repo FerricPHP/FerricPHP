@@ -4870,6 +4870,9 @@ pub struct Vm {
     /// `zend_inline_hash_func`; nothing depends on its iteration order
     /// (declaration order is kept where it is observable).
     pub functions: NameMap<Func>,
+    /// The files whose functions are in the table, for the request's end
+    /// ([`Vm::forget_functions`]).
+    pub(crate) declared: Vec<crate::include::Declared>,
     /// Classes by lower-case name (`EG(class_table)`, a [`NameMap`]).
     /// Every change to it is counted ([`Versioned`]).
     pub classes: Versioned<crate::class_table::ClassTable>,

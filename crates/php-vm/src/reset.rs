@@ -421,13 +421,11 @@ impl Vm {
             .all(|f| matches!(f, Func::Builtin(_))));
         self.written.clear_functions();
         if clean != self.functions.len() {
-            self.functions
-                .retain_from(clean, |_, f| matches!(f, Func::Builtin(_)));
+            self.forget_functions(clean);
             crate::func::bump_func_table_version();
             let stamp = (Rc::downgrade(&self.empty_code), self.functions.len());
             CLEAN_FUNCTIONS.with(|c| *c.borrow_mut() = Some(stamp));
         }
-        crate::builtins::info::forget_user_functions();
 
         // 2. Classes: the static properties, constants, defaults and enum
         // cases the request set are cleared and user classes leave the
@@ -1206,6 +1204,67 @@ echo (int) function_exists('\App\MADE_in_this_request');";
         assert!(!last(&vm, "propexpr"));
         // (`/usr/bin/php8.5` prints this for the script.)
         assert_eq!(String::from_utf8_lossy(&sink.0.borrow()), "13342");
+    }
+
+    /// The functions of files are in the table again in each request, those
+    /// of the files it includes, in the order it includes them, with fresh
+    /// static variables, whatever the requests before declared: before and
+    /// after them functions declared on the way, a name another file has
+    /// taken, a file that declares nothing more after its first function.
+    /// (`/usr/bin/php8.5` prints these lines, request by request.)
+    #[test]
+    fn functions_of_files_come_back_as_the_request_includes_them() {
+        let dir = std::env::temp_dir().join(format!("phprust-hoist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, code: &str| std::fs::write(dir.join(name), code).unwrap();
+        file(
+            "a.php",
+            "<?php function A1() { static $n = 0; return 'a' . ++$n; } function a2() { return A1(); }
+            if (!function_exists('late')) { function late() { return 'late-a'; } }",
+        );
+        file(
+            "b.php",
+            "<?php function b1() { static $n = 5; return 'b' . ++$n; } function b2() { return late() . b1(); }",
+        );
+        file(
+            "c.php",
+            "<?php function c1() { return 'c'; } function b1() { return 'cb'; }",
+        );
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        let run = |vm: &mut Vm, includes: &str, calls: &str| {
+            sink.0.borrow_mut().clear();
+            let script = format!(
+                "<?php chdir('{}');
+                echo count(get_defined_functions()['user']), ' ';
+                foreach (explode(' ', '{includes}') as $f) {{ require \"./$f.php\"; }}
+                echo {calls}, ' ', implode(',', get_defined_functions()['user']);",
+                dir.display()
+            );
+            vm.run_script(script.as_bytes(), "main.php");
+            vm.request_reset();
+            String::from_utf8_lossy(&sink.0.borrow()).replace(&*dir.to_string_lossy(), "")
+        };
+        let ab = "0 a1a2late-ab6 a1,a2,late,b1,b2";
+        for _ in 0..3 {
+            assert_eq!(run(&mut vm, "a b", "a2(), A2(), b2()"), ab);
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                run(&mut vm, "b a", "b2(), a2()"),
+                "0 late-ab6a1 b1,b2,a1,a2,late"
+            );
+            assert_eq!(run(&mut vm, "a", "late(), a2()"), "0 late-aa1 a1,a2,late");
+            assert_eq!(run(&mut vm, "c", "c1(), b1()"), "0 ccb c1,b1");
+            assert_eq!(run(&mut vm, "a b", "a2(), A2(), b2()"), ab);
+            let taken = run(&mut vm, "c b", "1");
+            assert!(
+                taken.contains("Cannot redeclare function b1() (previously declared in /c.php:1) in /b.php on line 1"),
+                "{taken}"
+            );
+        }
+        assert_eq!(run(&mut vm, "a b", "a2(), A2(), b2()"), ab);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A reset after a request that declared no function skips its pass
