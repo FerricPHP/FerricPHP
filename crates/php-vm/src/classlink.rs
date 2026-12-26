@@ -4822,9 +4822,13 @@ impl FreshState {
     }
 
     /// Whether [`FreshState::restore`] has nothing to look at but static
-    /// properties and evaluated defaults.
+    /// properties, left as every request's end leaves them
+    /// ([`crate::reset::Written`]), and evaluated defaults.
     fn is_plain(&self) -> bool {
-        self.consts.is_empty()
+        self.statics
+            .iter()
+            .all(|s| !s.was_initialized && s.value.is_null())
+            && self.consts.is_empty()
             && self.defaults.is_none()
             && !self.is_enum
             && self.trait_methods.is_empty()
