@@ -844,6 +844,40 @@ however much faster its paths have become.
 | `zend_closure` (336 bytes in the 384 bin: `std` 0, `func` 56, `this_ptr` 312, `called_scope` 320, `orig_internal_handler` 328), made with the closure | `NativeBlock<ClosureData>` (the 64-byte object header and `ClosureData`, 192 bin) made with the closure, and `ClosureOpArray` (384 bin) made at its first call | no | two blocks where C has one, the second at the first call; waits on `zend_op_array` ("More like C", item 1; step 5, "Closures") |
 | `zend_class_entry` | `Class`, held by `Rc`, with `RefCell`/`ResetCell` state | no | counted handles instead of pointers (step 5) |
 | `zend_reference` | `RefBox`: count, GC info, value, typed sources, a borrow-state word | no | the borrow-state word (step 6) |
+| `zend_resource` (32 bytes: `gc` 0, `handle` 8, `type` 16, `ptr` 24) | `ResBox`, 32 bytes: the count 0, a word 4 holding the type's index, the closed bit, the payload's tag and its borrow state, `handle` 8, the payload 16 (a `Box`, `Rc` or `Weak` of `dyn Any`) | no | C's size, not C's fields: the type shares a word with state C does not have (the borrow state, the tag), and the payload is a fat pointer where C has `void *ptr` |
+| `php_stream_context` (32 bytes: `notifier` 0, `options` 8, a zval, `res` 24), with its `zend_resource` and its options `zend_array`; `php_stream_notifier` (48 bytes) | `php_streams::context::StreamContext`, the context resource's `Rc` payload, one block: `notifier` (`Option<Box<Notifier>>`), `options` (the one `ZArray`, no second copy), `res` (the resource's number); 24 bytes and the `Rc`'s two counts, so 40. `Notifier` is C's 48 bytes (`func`, `dtor`, `ptr`, `mask`, `progress`, `progress_max`) | no | the block is 40 to C's 32: the `Rc`'s counts (+16, where C's context has no count, its resource freeing it) against `options` as an 8-byte array handle where C has a 16-byte zval (-8); `res` is a number, not a pointer. The `zend_array` row's 48 against 56 offsets the 8, so a context costs C's 120 (below). The notifier's `ptr` is the callback as a boxed value (16), where C allocates a `zend_fcall_info_cache` (40), so `stream_context_get_params()` returns the callable as given, not `zend_get_callable_zval_from_fcc()`'s canonical form |
+
+`stream_context_create()`, 20 contexts in a row (`memory_get_usage()`
+deltas, php8.5 `-n`; resource numbers 4 to 23; the steps at 8 and 16 are
+`EG(regular_list)` growing, and the first context's 32 is a measuring
+artefact both show). "Before" is the context as two blocks of ours beside
+C's (a `CtxCell` with a second, VM-side copy of the options, a
+`RefCell<StreamContext>` behind an `Rc`, and a table from one to the
+other); "after" is the one block above.
+
+| resource | 4 | 5-7 | 8 | 9-15 | 16 | 17-23 |
+|---|---|---|---|---|---|---|
+| C | 152 | 120 | 280 | 120 | 440 | 120 |
+| ours, before | 320 | 288 | 448 | 288 | 608 | 288 |
+| ours, after | 152 | 120 | 280 | 120 | 440 | 120 |
+
+| one operation | C | ours, before | ours, after |
+|---|---|---|---|
+| `stream_context_create([], ['notification' => 'cb'])` | 208 | 288 | 184 |
+| `stream_context_set_params($c, ['notification' => 'cb'])` | 88 | 0 | 64 |
+| `stream_context_create(['http' => ['method' => 'POST']])` | 1040 | 1696 | 968 |
+| `stream_context_set_option()` on options shared with a copy | 816 | 1296 | 736 |
+| `fopen('php://memory', 'r', false, $ctx)`, the request's first | 296 | 392 | 392 |
+| `fopen('php://memory', 'r')` | 296 | 328 | 328 |
+
+Ours is below C where C allocates a string for every option name it
+stores (`zend_hash_str_update()`) and ours keeps names of up to 7 bytes in
+the key itself. A plain `fopen()`'s 32 above C is the stream's own (C's
+`php_stream` takes the 224 bin; ours, two blocks, 256). The first
+explicit-context `fopen()` of a request adds 64 more: the stack of
+operation contexts (`php-ext-streams` `bridge.rs`) is a `Vec` its first
+push allocates, where C keeps its operations in a pool of 8 inside the
+stream error state (`operation_pool`).
 | the run-time cache (one `void*` array per op array, slot offsets in the ops) | one array of words per `OpArray`, cleared once a request (`Code`'s legacy per-kind vectors and `rtcache.rs` deleted in `9b9bd7442`) | no | entries of our own shape (values, markers) where C caches pointers (step 7) |
 
 ## Active vs Parked Open Items (Steering: Track 1, 18 Dec 2026)

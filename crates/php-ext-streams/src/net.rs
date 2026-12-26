@@ -231,12 +231,8 @@ fn ssl_options(ctx: Option<&ContextRef>) -> Value {
     let Some(c) = ctx else {
         return Value::Array(ZArray::new());
     };
-    if let Some(cell) = res::ctx_cell_of_lib(c) {
-        if let Some(v) = cell.options.borrow().get_str(b"ssl") {
-            return v.clone();
-        }
-    }
-    Value::Array(ZArray::new())
+    c.with_options(|o| o.get_str(b"ssl").cloned())
+        .unwrap_or_else(|| Value::Array(ZArray::new()))
 }
 
 /// `php_stream_xport_create()`: a client or server stream for `address`,

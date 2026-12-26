@@ -225,9 +225,8 @@ fn open_mode_checks() {
     );
     let err = open_url(b"ftp://127.0.0.1:1/x", "x", 0, None).unwrap_err();
     assert_eq!(err.messages, [b"Unknown file open mode".to_vec()]);
-    let ctx = Rc::new(RefCell::new(crate::context::StreamContext::default()));
-    ctx.borrow_mut()
-        .set("ftp", "proxy", Value::str("tcp://127.0.0.1:1"));
+    let ctx = crate::context::StreamContext::new().shared();
+    ctx.set("ftp", "proxy", &Value::str("tcp://127.0.0.1:1"));
     let err = open_url(b"ftp://127.0.0.1:1/x", "w", 0, Some(&ctx)).unwrap_err();
     assert_eq!(
         err.messages,

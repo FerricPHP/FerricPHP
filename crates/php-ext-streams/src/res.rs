@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell, RefMut};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use php_runtime::{Resource, Value, ZArray};
+use php_runtime::{Resource, Value};
 use php_streams::context::{ContextRef, StreamContext};
 use php_streams::stream::Stream;
 use php_vm::ext::{Args, VmResult};
@@ -43,7 +43,7 @@ pub struct StreamCell {
     pub persistent: bool,
     /// The context resource state attached to the stream (kept alive like
     /// PHP's `stream->ctx` reference).
-    ctx_keep: Cell<Option<Rc<CtxCell>>>,
+    ctx_keep: Cell<Option<ContextRef>>,
     /// `fclose()` was called while the stream was in use: close it when
     /// the running operation ends.
     close_requested: Cell<bool>,
@@ -192,40 +192,6 @@ fn stream_resource(handle: i64, ty: &'static str, cell: &Rc<StreamCell>) -> Reso
     Resource::with_handle_rc(handle, ty, Rc::clone(cell) as Rc<dyn std::any::Any>)
 }
 
-/// The shared state behind a stream-context resource.
-#[derive(Debug)]
-pub struct CtxCell {
-    /// The library context.
-    pub ctx: ContextRef,
-    /// `params["notification"]`.
-    pub notifier: RefCell<Option<Value>>,
-    /// The options as PHP values (what `stream_context_get_options()`
-    /// returns).
-    pub options: RefCell<ZArray>,
-    handle: i64,
-}
-
-impl Drop for CtxCell {
-    fn drop(&mut self) {
-        // Forget the registry entry of a released context: its `Weak`
-        // would keep the cell's allocation alive (`zend_list_free` frees
-        // the context with its resource, so `memory_get_usage()` does not
-        // grow with every context created; bug #75306).
-        let key = Rc::as_ptr(&self.ctx) as usize;
-        let _ = CONTEXTS.try_with(|m| {
-            if let Ok(mut m) = m.try_borrow_mut() {
-                if m.get(&key).is_some_and(|w| w.strong_count() == 0) {
-                    m.remove(&key);
-                }
-            }
-        });
-    }
-}
-
-/// The resource payload of a stream context.
-#[derive(Debug)]
-pub struct CtxRes(pub Rc<CtxCell>);
-
 /// The live streams by library id, which php-src has no table of: it
 /// finds a stream from its resource, which `EG(regular_list)` holds
 /// (php-runtime's [`Resource::find`]). So the table's own blocks are not
@@ -334,8 +300,6 @@ impl Registry {
 // multiply), not SipHash: every stream open and close touches them.
 thread_local! {
     static STREAMS: RefCell<Registry> = const { RefCell::new(Registry::new()) };
-    static CONTEXTS: RefCell<FxHashMap<usize, Weak<CtxCell>>> =
-        const { RefCell::new(FxHashMap::with_hasher(rustc_hash::FxBuildHasher)) };
     static DEFERRED: RefCell<Vec<Stream>> = const { RefCell::new(Vec::new()) };
     /// Streams a fatal error left open (see [`park_bailed`]).
     static BAILED: RefCell<Vec<Stream>> = const { RefCell::new(Vec::new()) };
@@ -443,7 +407,7 @@ pub fn new_stream_ex(mut stream: Stream, wrapper_data: Option<Value>, persistent
     let number = stream.resource_number();
     let encloses = has_enclosed_stream(&stream);
     let cell = Rc::new(StreamCell {
-        ctx_keep: Cell::new(stream.context.as_ref().and_then(ctx_cell_of_lib)),
+        ctx_keep: Cell::new(stream.context.as_ref().filter(|c| c.res() != 0).cloned()),
         stream: RefCell::new(Some(stream)),
         id: Cell::new(id),
         handle: Cell::new(0),
@@ -671,16 +635,6 @@ pub fn shutdown(vm: &mut Vm) {
     // `stream_context_set_default()` stays with its own request.
     php_streams::context::set_default_context(None);
     DEFAULT_CONTEXT.with(|d| *d.borrow_mut() = None);
-    // The contexts' table goes with its request once no context is left.
-    let _ = CONTEXTS.try_with(|m| {
-        if let Ok(mut m) = m.try_borrow_mut() {
-            m.retain(|_, w| w.strong_count() > 0);
-            if m.is_empty() {
-                let old = std::mem::take(&mut *m);
-                php_streams::sys::persistent_if(true, || drop(old));
-            }
-        }
-    });
 }
 
 /// Runs `f` (closing the stream of `cell`) as `fclose()` does: user
@@ -726,27 +680,12 @@ pub fn new_context(ctx: StreamContext) -> Value {
     new_context_shared(&ctx.shared())
 }
 
-/// Creates the context resource of library context `lib`.
+/// Creates the resource of context `lib` (`php_stream_context_alloc()`'s
+/// `zend_register_resource()`): the context is the resource's payload, and
+/// knows its number (`context->res`).
 fn new_context_shared(lib: &ContextRef) -> Value {
-    let r = Resource::new(CONTEXT, None);
-    let cell = Rc::new(CtxCell {
-        ctx: Rc::clone(lib),
-        notifier: RefCell::new(None),
-        // `array_init(&context->options)`.
-        options: RefCell::new(ZArray::init()),
-        handle: r.handle(),
-    });
-    *r.data_mut() = Some(Box::new(CtxRes(Rc::clone(&cell))));
-    CONTEXTS.with(|m| {
-        let mut m = m.borrow_mut();
-        if m.len() == m.capacity() {
-            // C finds a context's resource from the context
-            // (`context->res`) and has no such table: it grows outside the
-            // request's memory, as the streams' table does ([`Registry`]).
-            php_streams::sys::persistent_if(true, || m.reserve(1));
-        }
-        m.insert(Rc::as_ptr(lib) as usize, Rc::downgrade(&cell));
-    });
+    let r = Resource::new_rc(CONTEXT, Rc::clone(lib) as Rc<dyn std::any::Any>);
+    lib.set_res(r.handle());
     Value::Resource(r)
 }
 
@@ -775,30 +714,20 @@ pub fn context_refs_held(r: &Resource) -> usize {
     cells.iter().filter(|c| holds(c)).count()
 }
 
-/// The cell of a context resource.
-pub fn ctx_cell_of(r: &Resource) -> Option<Rc<CtxCell>> {
+/// The context of a context resource.
+pub fn ctx_cell_of(r: &Resource) -> Option<ContextRef> {
     if r.is_closed() {
         return None;
     }
-    r.data()
-        .as_ref()
-        .and_then(|d| d.downcast_ref::<CtxRes>())
-        .map(|s| Rc::clone(&s.0))
+    r.rc::<StreamContext>()
 }
 
 /// The resource of a library context (user wrappers' `$context`): the
 /// context's own, one more reference to it (`GC_ADDREF(context->res)` in
 /// `user_stream_create_object()`).
 pub fn context_value(ctx: &ContextRef) -> Value {
-    let cell = CONTEXTS.with(|m| {
-        m.borrow()
-            .get(&(Rc::as_ptr(ctx) as usize))
-            .and_then(Weak::upgrade)
-    });
-    cell.and_then(|c| {
-        own_resource(c.handle, |r| {
-            ctx_cell_of(r).is_some_and(|o| Rc::ptr_eq(&o, &c))
-        })
+    own_resource(ctx.res(), |r| {
+        ctx_cell_of(r).is_some_and(|o| Rc::ptr_eq(&o, ctx))
     })
     .map_or(Value::Null, Value::Resource)
 }
@@ -821,15 +750,6 @@ fn resource_of_cell(cell: &Rc<StreamCell>) -> Resource {
         r.rc::<StreamCell>().is_some_and(|c| Rc::ptr_eq(&c, cell))
     })
     .unwrap_or_else(|| stream_resource(cell.handle(), ty, cell))
-}
-
-/// The context cell of a library context.
-pub fn ctx_cell_of_lib(ctx: &ContextRef) -> Option<Rc<CtxCell>> {
-    CONTEXTS.with(|m| {
-        m.borrow()
-            .get(&(Rc::as_ptr(ctx) as usize))
-            .and_then(Weak::upgrade)
-    })
 }
 
 /// `FG(default_context)` if it has been created.
@@ -987,8 +907,8 @@ pub fn context_arg(
         }
         Owned::Resource(r) => match ctx_cell_of(&r) {
             Some(c) => {
-                crate::errors::set_operation_context(Some(Rc::clone(&c.ctx)));
-                Ok(Some(Rc::clone(&c.ctx)))
+                crate::errors::set_operation_context(Some(Rc::clone(&c)));
+                Ok(Some(c))
             }
             None => Err(vm.throw(
                 "TypeError",
@@ -1168,23 +1088,23 @@ mod tests {
         assert!(cell.take().is_none());
     }
 
+    /// A context is its resource's payload and knows the resource's
+    /// number (`context->res`); it goes with its last holder.
     #[test]
-    fn released_contexts_leave_the_registry() {
-        let before = CONTEXTS.with(|m| m.borrow().len());
+    fn a_context_is_its_resources_payload() {
         let v = new_context(StreamContext::new());
-        let Some(cell) = (match &v.kind() {
-            Kind::Resource(r) => ctx_cell_of(r),
-            _ => None,
-        }) else {
+        let Kind::Resource(r) = &v.kind() else {
             panic!("context resource expected")
         };
-        let lib = Rc::clone(&cell.ctx);
-        assert!(ctx_cell_of_lib(&lib).is_some());
-        assert_eq!(CONTEXTS.with(|m| m.borrow().len()), before + 1);
-        drop(cell);
+        let ctx = ctx_cell_of(r).expect("ctx");
+        assert_eq!(ctx.res(), r.handle());
+        assert!(
+            matches!(context_value(&ctx).kind(), Kind::Resource(a) if a.handle() == r.handle())
+        );
+        let weak = Rc::downgrade(&ctx);
+        drop(ctx);
         drop(v);
-        assert!(ctx_cell_of_lib(&lib).is_none());
-        assert_eq!(CONTEXTS.with(|m| m.borrow().len()), before);
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]
@@ -1229,7 +1149,7 @@ mod tests {
         let ctx = ctx_cell_of(cr).expect("ctx");
         assert_eq!(context_refs_held(cr), 0);
         let mut s = php_streams::memory::memory_create(php_streams::mode::TempMode::Default);
-        s.context = Some(Rc::clone(&ctx.ctx));
+        s.context = Some(Rc::clone(&ctx));
         let sv = new_stream(s, None);
         let Kind::Resource(sr) = &sv.kind() else {
             panic!()
@@ -1247,7 +1167,7 @@ mod tests {
             panic!()
         };
         let cell = ctx_cell_of(r).expect("ctx");
-        let alias = context_value(&cell.ctx);
+        let alias = context_value(&cell);
         let Kind::Resource(ar) = &alias.kind() else {
             panic!()
         };

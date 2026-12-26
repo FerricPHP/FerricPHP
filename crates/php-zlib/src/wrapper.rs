@@ -265,7 +265,7 @@ pub fn gzopen(
             return Err(err);
         }
     };
-    let level = context.and_then(|c| c.borrow().get("zlib", "level").cloned());
+    let level = context.and_then(|c| c.get("zlib", "level"));
     if let Some(zlevel) = level {
         match try_get_long(&zlevel) {
             None => log_warn(

@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
-use php_streams::context::{self, ContextRef, Notification};
+use php_streams::context::ContextRef;
 use php_streams::http::{self, HttpEnv};
 use php_streams::stream::Stream;
 use php_streams::value::Value as SValue;
@@ -86,7 +86,7 @@ impl HttpEnv for VmEnv {
 
     fn enable_crypto(&self, stream: Stream, peer_name: Option<&[u8]>) -> Option<Stream> {
         let hook = crate::xport::crypto_hooks().enable?;
-        let cell = stream.context.as_ref().and_then(res::ctx_cell_of_lib);
+        let cell = stream.context.clone();
         if let (Some(c), Some(p)) = (&cell, peer_name) {
             crate::streams::set_option(c, b"ssl", b"peer_name", bytes(p));
         }
@@ -142,38 +142,9 @@ impl HttpEnv for VmEnv {
     }
 }
 
-/// Runs the context's `notification` callback.
-fn notify(ctx: &ContextRef, n: &Notification) {
-    let Some(cell) = res::ctx_cell_of_lib(ctx) else {
-        return;
-    };
-    let Some(callback) = cell.notifier.borrow().clone() else {
-        return;
-    };
-    if bridge::has_pending() {
-        return;
-    }
-    let to_long = |v: u64| i64::from_ne_bytes(v.to_ne_bytes());
-    let args = vec![
-        Value::Int(n.code),
-        Value::Int(n.severity),
-        n.message.as_ref().map_or(Value::Null, bytes),
-        Value::Int(n.message_code),
-        Value::Int(to_long(n.bytes_sofar)),
-        Value::Int(to_long(n.bytes_max)),
-    ];
-    bridge::with_vm(|vm| {
-        bridge::flush_diags(vm);
-        if let Err(t) = vm.call_value(&callback, args) {
-            bridge::set_pending(t);
-        }
-    });
-}
-
-/// Installs the wrapper services and the notifier hook.
+/// Installs the wrapper services.
 pub fn install() {
     http::set_env(Rc::new(VmEnv));
-    context::set_notify_hook(Some(Rc::new(notify)));
 }
 
 /// `get_headers(string $url, bool $associative = false, $context = null)`.

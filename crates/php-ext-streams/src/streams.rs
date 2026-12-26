@@ -3,11 +3,11 @@
 //! `ext/standard/streamsfuncs.c`: stream meta functions, contexts and
 //! `stream_select()`.
 
-use php_runtime::{KeyRef, Kind, KindMut, Owned};
+use php_runtime::{KeyRef, Kind, Owned};
 use std::rc::Rc;
 
 use php_runtime::{ArrayKey, Resource, Value, ZArray, ZStr};
-use php_streams::context::{ContextRef, StreamContext};
+use php_streams::context::{ContextRef, Notification, Notifier, StreamContext};
 use php_streams::file as lib;
 use php_streams::stream::CastAs;
 use php_streams::{paths, state, transports, wrapper};
@@ -16,7 +16,7 @@ use php_vm::Vm;
 
 use crate::bridge::{self, bytes};
 use crate::files::arg_error;
-use crate::res::{self, path_arg, str_arg, stream_arg, with_stream, CtxCell};
+use crate::res::{self, path_arg, str_arg, stream_arg, with_stream};
 
 fn opt_int(a: &Args, n: usize) -> Option<i64> {
     a.opt(n).map(|_| a.int(n))
@@ -408,14 +408,14 @@ fn stream_select(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 // ---------------------------------------------------------------------------
 
 /// `parse_context_options`.
-fn parse_options(vm: &mut Vm, cell: &CtxCell, options: &ZArray) -> VmResult<bool> {
+fn parse_options(vm: &mut Vm, ctx: &StreamContext, options: &ZArray) -> VmResult<bool> {
     for (wk, wv) in options {
         let wv = wv.deref();
         match (wk.kind(), &wv.kind()) {
             (KeyRef::Str(w), Kind::Array(opts)) => {
                 for (ok, ov) in *opts {
                     if let KeyRef::Str(o) = ok.kind() {
-                        set_option(cell, w.as_bytes(), o.as_bytes(), ov.deref());
+                        set_option(ctx, w.as_bytes(), o.as_bytes(), ov.deref());
                     }
                 }
             }
@@ -430,40 +430,55 @@ fn parse_options(vm: &mut Vm, cell: &CtxCell, options: &ZArray) -> VmResult<bool
     Ok(true)
 }
 
-/// `php_stream_context_set_option`, keeping the VM-side mirror.
-pub(crate) fn set_option(cell: &CtxCell, w: &[u8], o: &[u8], v: Value) {
-    let ws = php_runtime::message::text(w).into_owned();
-    let os = php_runtime::message::text(o).into_owned();
-    cell.ctx.borrow_mut().set(&ws, &os, bridge::to_lib(&v));
-    let mut mirror = cell.options.borrow_mut();
-    let wkey = ArrayKey::Str(ZStr::from(w));
-    let slot = mirror.make_mut().lookup(wkey);
-    if !matches!(slot.kind(), Kind::Array(_)) {
-        slot.set(Value::Array(ZArray::new()));
-    }
-    if let KindMut::Array(mut inner) = slot.kind_mut() {
-        inner.make_mut().insert(ArrayKey::Str(ZStr::from(o)), v);
-    };
+/// `php_stream_context_set_option`.
+pub(crate) fn set_option(ctx: &StreamContext, w: &[u8], o: &[u8], v: Value) {
+    ctx.set_value(w, o, v);
 }
 
-/// `php_stream_context_unset_option`, keeping the VM-side mirror.
-pub(crate) fn unset_option(cell: &CtxCell, w: &[u8], o: &[u8]) {
+/// `php_stream_context_unset_option`.
+pub(crate) fn unset_option(ctx: &StreamContext, w: &[u8], o: &[u8]) {
     let ws = php_runtime::message::text(w).into_owned();
     let os = php_runtime::message::text(o).into_owned();
-    cell.ctx.borrow_mut().unset(&ws, &os);
-    let mut mirror = cell.options.borrow_mut();
-    if let Some(KindMut::Array(mut inner)) = mirror
-        .make_mut()
-        .get_mut(&ArrayKey::Str(ZStr::from(w)))
-        .map(|v| v.kind_mut())
-    {
-        inner.make_mut().remove(&ArrayKey::Str(ZStr::from(o)));
+    ctx.unset(&ws, &os);
+}
+
+/// `user_space_stream_notifier()`: calls the context's `notification`
+/// callback with the notification's six values.
+fn user_space_stream_notifier(ctx: &ContextRef, n: &Notification) {
+    let Some(Some(callback)) = ctx.with_notifier(|nf| nf.ptr.as_deref().cloned()) else {
+        return;
     };
+    if bridge::has_pending() {
+        return;
+    }
+    let to_long = |v: u64| i64::from_ne_bytes(v.to_ne_bytes());
+    let args = vec![
+        Value::Int(n.code),
+        Value::Int(n.severity),
+        n.message.as_ref().map_or(Value::Null, bytes),
+        Value::Int(n.message_code),
+        Value::Int(to_long(n.bytes_sofar)),
+        Value::Int(to_long(n.bytes_max)),
+    ];
+    bridge::with_vm(|vm| {
+        bridge::flush_diags(vm);
+        if let Err(t) = vm.call_value(&callback, args) {
+            bridge::set_pending(t);
+        }
+    });
+}
+
+/// `user_space_stream_notifier_dtor()`: releases the callback.
+fn user_space_stream_notifier_dtor(nf: &mut Notifier) {
+    nf.ptr = None;
 }
 
 /// `parse_context_params`.
-fn parse_params(vm: &mut Vm, a: &Args, cell: &CtxCell, params: &ZArray) -> VmResult<()> {
+fn parse_params(vm: &mut Vm, a: &Args, ctx: &StreamContext, params: &ZArray) -> VmResult<()> {
     if let Some(n) = params.get_str(b"notification") {
+        // The old notifier goes first, whether or not the new one is
+        // callable.
+        ctx.set_notifier(None);
         let n = n.deref();
         if !vm.is_callable(&n) {
             let why = callable_error(vm, &n);
@@ -473,14 +488,16 @@ fn parse_params(vm: &mut Vm, a: &Args, cell: &CtxCell, params: &ZArray) -> VmRes
                 &format!("must be an array with valid callbacks as values, {why}"),
             ));
         }
-        *cell.notifier.borrow_mut() = Some(n);
-        // A fresh notifier: progress bookkeeping starts over.
-        cell.ctx.borrow_mut().notifier = Some(php_streams::context::Notifier::default());
+        let mut nf = Notifier::new();
+        nf.func = Some(user_space_stream_notifier);
+        nf.ptr = Some(Box::new(n));
+        nf.dtor = Some(user_space_stream_notifier_dtor);
+        ctx.set_notifier(Some(nf));
     }
     if let Some(o) = params.get_str(b"options") {
         match o.deref().into_owned() {
             Owned::Array(opts) => {
-                parse_options(vm, cell, &opts)?;
+                parse_options(vm, ctx, &opts)?;
             }
             _ => return Err(vm.throw("TypeError", "Invalid stream/context parameter")),
         }
@@ -537,7 +554,7 @@ fn callable_error(vm: &mut Vm, v: &Value) -> String {
 
 /// `decode_context_param`: a context, or the context of a stream
 /// (created when the stream has none).
-fn decode_context(vm: &mut Vm, a: &Args) -> VmResult<Rc<CtxCell>> {
+fn decode_context(vm: &mut Vm, a: &Args) -> VmResult<ContextRef> {
     let r = res::resource_arg(vm, a, 0)?;
     if let Some(c) = res::ctx_cell_of(&r) {
         return Ok(c);
@@ -545,15 +562,13 @@ fn decode_context(vm: &mut Vm, a: &Args) -> VmResult<Rc<CtxCell>> {
     if let Some(cell) = res::cell_of(&r).filter(|c| !r.is_closed() && !c.is_closed()) {
         let existing = cell.get().and_then(|s| s.context.clone());
         if let Some(ctx) = existing {
-            if let Some(c) = res::ctx_cell_of_lib(&ctx) {
-                return Ok(c);
-            }
+            return Ok(ctx);
         }
         let v = res::new_context(StreamContext::new());
         if let Kind::Resource(cr) = &v.kind() {
             if let Some(c) = res::ctx_cell_of(cr) {
                 if let Some(mut s) = cell.get() {
-                    s.context = Some(Rc::clone(&c.ctx));
+                    s.context = Some(Rc::clone(&c));
                 }
                 cell.keep_context(v.clone());
                 return Ok(c);
@@ -563,7 +578,7 @@ fn decode_context(vm: &mut Vm, a: &Args) -> VmResult<Rc<CtxCell>> {
     Err(a.type_error(vm, 1, "must be a valid stream/context"))
 }
 
-fn ctx_from_value(v: &Value) -> Option<Rc<CtxCell>> {
+fn ctx_from_value(v: &Value) -> Option<ContextRef> {
     match v.kind() {
         Kind::Resource(r) => res::ctx_cell_of(r),
         _ => None,
@@ -586,8 +601,7 @@ fn stream_context_create(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn stream_context_get_options(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = decode_context(vm, a)?;
-    let o = c.options.borrow().clone();
-    Ok(Value::Array(o))
+    Ok(Value::Array(c.options()))
 }
 
 fn stream_context_set_option(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -655,16 +669,28 @@ fn stream_context_set_params(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn stream_context_get_params(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = decode_context(vm, a)?;
-    let mut arr = ZArray::new();
-    if let Some(n) = c.notifier.borrow().clone() {
+    let mut arr = ZArray::init();
+    let user = c
+        .with_notifier(|nf| {
+            nf.func
+                .is_some_and(|f| {
+                    std::ptr::fn_addr_eq(
+                        f,
+                        user_space_stream_notifier as fn(&ContextRef, &Notification),
+                    )
+                })
+                .then(|| nf.ptr.as_deref().cloned())
+                .flatten()
+        })
+        .flatten();
+    if let Some(n) = user {
         arr.make_mut().insert("notification", n);
     }
-    arr.make_mut()
-        .insert("options", Value::Array(c.options.borrow().clone()));
+    arr.make_mut().insert("options", Value::Array(c.options()));
     Ok(Value::Array(arr))
 }
 
-fn default_cell() -> (Resource, Option<Rc<CtxCell>>) {
+fn default_cell() -> (Resource, Option<ContextRef>) {
     let r = res::default_context();
     let c = res::ctx_cell_of(&r);
     (r, c)
@@ -703,7 +729,7 @@ fn stream_context_set_default(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// The library context of a context resource value (for wrappers).
 pub fn lib_context(v: &Value) -> Option<ContextRef> {
-    ctx_from_value(v).map(|c| Rc::clone(&c.ctx))
+    ctx_from_value(v)
 }
 
 /// `get_resources()` (ref: `Zend/zend_builtin_functions.c`): every entry of

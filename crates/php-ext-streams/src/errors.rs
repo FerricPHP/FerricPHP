@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src main/streams/stream_errors.c. Similarity metric to original: 7%
+//   Copyright (c) The PHP Group. Authors: Jakub Zelenka <bukka@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! master's structured stream errors (`main/streams/stream_errors.c`):
 //! the `StreamErrorCode`/`StreamErrorMode`/`StreamErrorStore` enums,
 //! `StreamError`, `StreamException`, `stream_last_errors()` /
@@ -106,10 +108,7 @@ fn severity_level(s: Severity) -> i64 {
 
 /// The `stream` option `name` of a context as a PHP value.
 fn option(ctx: Option<&ContextRef>, name: &[u8]) -> Option<Value> {
-    let cell = res::ctx_cell_of_lib(ctx?)?;
-    let opts = cell.options.borrow();
-    let stream = opts.get_str(b"stream")?.deref();
-    stream.as_array()?.get_str(name).map(Value::deref)
+    ctx?.get_value(b"stream", name).map(|v| v.deref())
 }
 
 /// The case name of an enum option of class `class`, or `Err` when the

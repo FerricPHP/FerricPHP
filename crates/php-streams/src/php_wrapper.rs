@@ -13,7 +13,6 @@ use crate::memory::{memory_create, memory_open, temp_create, MAX_MEM};
 use crate::mode::TempMode;
 use crate::stream::{OpFailed, Stream, StreamOps, StreamState, WrapperInfo, SEEK_SET};
 use crate::util::starts_with_ci;
-use crate::value::Value;
 use crate::wrapper::{wrapper_warn, OpenError, Wrapper, STREAM_OPEN_FOR_INCLUDE};
 use crate::{state, sys};
 use php_support::strtol;
@@ -118,11 +117,7 @@ fn apply_filter_list(
     context: Option<&ContextRef>,
 ) -> bool {
     let max = context
-        .and_then(|c| {
-            c.borrow()
-                .get("filter", "max_filter_count")
-                .map(Value::to_long)
-        })
+        .and_then(|c| c.get("filter", "max_filter_count").map(|v| v.to_long()))
         .unwrap_or(MAX_FILTER_COUNT_DEFAULT);
     for name in list.split(|&c| c == b'|').filter(|p| !p.is_empty()) {
         let rc = if read { stream.read_filters.len() } else { 0 };
@@ -383,6 +378,7 @@ mod tests {
     use super::*;
     use crate::diag;
     use crate::open;
+    use crate::value::Value;
     use crate::wrapper::REPORT_ERRORS;
 
     fn msgs() -> Vec<String> {
@@ -487,8 +483,7 @@ mod tests {
         assert_eq!(take_exception(), Some(PhpUrlException::NoResource));
         assert_eq!(msgs(), Vec::<String>::new());
         let ctx = crate::context::StreamContext::new().shared();
-        ctx.borrow_mut()
-            .set("filter", "max_filter_count", Value::Int(1));
+        ctx.set("filter", "max_filter_count", &Value::Int(1));
         assert!(open::fopen(
             b"php://filter/string.rot13|string.rot13/resource=data:,abc",
             "r",

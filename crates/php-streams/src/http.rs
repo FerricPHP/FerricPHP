@@ -196,7 +196,6 @@ impl UriParser {
         let Some(c) = ctx else {
             return Some(UriParser::ParseUrl);
         };
-        let c = c.borrow();
         match c.get(wrapper, "uri_parser_class") {
             None | Some(Value::Null) => Some(UriParser::ParseUrl),
             Some(Value::Str(s)) => match s.as_slice() {
@@ -455,14 +454,12 @@ struct Request<'a> {
 impl Request<'_> {
     /// `php_stream_context_get_option(context, "http", name)`.
     fn opt(&self, name: &str) -> Option<Value> {
-        self.context
-            .and_then(|c| c.borrow().get("http", name).cloned())
+        self.context.and_then(|c| c.get("http", name))
     }
 
     /// `php_stream_context_get_option(context, wrapper->wops->label, name)`.
     fn wrapper_opt(&self, name: &str) -> Option<Value> {
-        self.context
-            .and_then(|c| c.borrow().get(self.label, name).cloned())
+        self.context.and_then(|c| c.get(self.label, name))
     }
 
     /// `php_stream_wrapper_log_warn()`.
@@ -678,7 +675,7 @@ fn proxy_tunnel(req: &mut Request<'_>, mut stream: Stream, resource: &Uri) -> Op
     }
     let has_peer_name = req
         .context
-        .is_some_and(|c| c.borrow().get("ssl", "peer_name").is_some());
+        .is_some_and(|c| c.get_value(b"ssl", b"peer_name").is_some());
     let peer = (!has_peer_name).then_some(host.as_slice());
     let s = env().enable_crypto(stream, peer);
     if s.is_none() {

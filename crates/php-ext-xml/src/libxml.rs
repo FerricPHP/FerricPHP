@@ -195,7 +195,7 @@ pub fn streams_context() -> Option<ContextRef> {
     {
         return Some(ctx);
     }
-    res::ctx_cell_of(&res::default_context()).map(|c| Rc::clone(&c.ctx))
+    res::ctx_cell_of(&res::default_context())
 }
 
 /// Calls `f` with [`streams_context`].

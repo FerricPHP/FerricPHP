@@ -45,3 +45,28 @@ for ($i = 0; $i < 20; $i++) {
     let expected: Vec<(i64, i64)> = (4..24).map(|id| (id, c(id))).collect();
     assert_eq!(steps, expected, "{out}");
 }
+
+/// The cost of one context against php8.5 -n's: C's 120 (the context 32,
+/// its resource 32, its options array 56; ours 40, 32 and 48), and a
+/// notification callback no more than C's 88 on top (its notifier and the
+/// callback's `zend_fcall_info_cache`).
+#[test]
+fn a_context_costs_what_cs_does() {
+    let out = php(r#"function cb() {}
+$x = strlen("warm");
+$h = array_fill(0, 8, null);
+$h[0] = stream_context_create();
+$a = memory_get_usage(); $h[1] = stream_context_create(); echo memory_get_usage() - $a, ' ';
+$a = memory_get_usage(); $h[2] = stream_context_create([], ['notification' => 'cb']); echo memory_get_usage() - $a, ' ';
+$a = memory_get_usage(); unset($h[1]); echo memory_get_usage() - $a, ' ';
+$a = memory_get_usage(); stream_context_set_params($h[0], ['notification' => 'cb']); echo memory_get_usage() - $a, ' ';
+$a = memory_get_usage(); stream_context_set_params($h[0], ['notification' => 'cb']); echo memory_get_usage() - $a;"#);
+    let v: Vec<i64> = out
+        .split_whitespace()
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    // php8.5: 120 208 -120 88 0.
+    assert_eq!(v.len(), 5, "{out}");
+    assert_eq!((v[0], v[2], v[4]), (120, -120, 0), "{out}");
+    assert!(v[1] <= 208 && v[3] <= 88, "{out}");
+}

@@ -320,11 +320,9 @@ fn file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `finfo_file()` or `finfo::file()`.
 fn context_arg(vm: &mut Vm, a: &Args, n: usize, style: CallStyle) -> VmResult<Option<ContextRef>> {
     match a.at(n).into_owned() {
-        Owned::Undef | Owned::Null => {
-            Ok(res::ctx_cell_of(&res::default_context()).map(|c| c.ctx.clone()))
-        }
+        Owned::Undef | Owned::Null => Ok(res::ctx_cell_of(&res::default_context())),
         Owned::Resource(r) => match res::ctx_cell_of(&r) {
-            Some(c) => Ok(Some(c.ctx.clone())),
+            Some(c) => Ok(Some(c)),
             None => Err(vm.throw(
                 "TypeError",
                 &format!(
@@ -427,7 +425,7 @@ fn mime_content_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 return Ok(Value::Bool(false));
             };
             let mut finfo = Some(finfo);
-            let ctx = res::ctx_cell_of(&res::default_context()).map(|c| c.ctx.clone());
+            let ctx = res::ctx_cell_of(&res::default_context());
             from_path(vm, a, path, ctx.as_ref(), &mut |vm, run| {
                 let f = finfo.as_mut().ok_or(Throw::Fatal)?;
                 bridge::run(vm, || collect(host, |w| run(f, 0, w)))

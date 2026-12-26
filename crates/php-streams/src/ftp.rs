@@ -139,8 +139,7 @@ impl<'a> Session<'a> {
 
     /// `php_stream_context_get_option(context, "ftp", name)`.
     fn opt(&self, name: &str) -> Option<Value> {
-        self.context
-            .and_then(|c| c.borrow().get(LABEL, name).cloned())
+        self.context.and_then(|c| c.get(LABEL, name))
     }
 
     fn into_error(self) -> OpenError {

@@ -30,7 +30,7 @@ pub(crate) fn check_path(vm: &mut Vm, a: &Args, n: usize, path: &[u8]) -> VmResu
 
 /// `FG(default_context)`.
 pub(crate) fn default_context() -> Option<ContextRef> {
-    res::ctx_cell_of(&res::default_context()).map(|c| c.ctx.clone())
+    res::ctx_cell_of(&res::default_context())
 }
 
 /// The `$stream_context` argument `n` (`r!`): `None` for `null`.

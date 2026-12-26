@@ -32,9 +32,9 @@ fn server(responses: Vec<&'static [u8]>) -> (String, mpsc::Receiver<Vec<u8>>) {
 }
 
 fn ctx(opts: &[(&str, Value)]) -> ContextRef {
-    let mut c = StreamContext::new();
+    let c = StreamContext::new();
     for (k, v) in opts {
-        c.set("http", k, v.clone());
+        c.set("http", k, v);
     }
     c.shared()
 }
