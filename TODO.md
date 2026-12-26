@@ -77,8 +77,13 @@ liblzma has no row: only libxml2 and libxslt load it.
 ### Secondary Track 1 outliers:
 
 - [ ] **Real-world builtin outliers** (non-benchmark slowdowns):
-  - `unserialize()` about **5.3× C** (25 Nov; ours not re-measured since). Looked at 26 Dec
-    17:10, not started (wind-up). The "node tree" is gone: payloads of at most 1 MiB made
+  - `unserialize()`: not slow. Measured 26 Dec on a release build of 6dc5c71a8: **0.66× C**
+    instructions on a 500-row options payload (613.9 M against 931.3 M for 200 calls); the
+    "5.3× C" of 25 Nov is stale. It is wasteful of memory: 100,000 values peak at 14.07 MB
+    against C's 6.06 MB (`memory_get_usage()` against php8.5 `-n`), from a reference cell per
+    value and the address sets that track the cells. So the plan below mostly saves memory, and
+    under the owner's 16:37 rule it waits; measure ours on C's inputs below before taking it
+    up. Looked at 26 Dec 17:10, not started (wind-up). The "node tree" is gone: payloads of at most 1 MiB made
     only of `N`/`b`/`i`/`d`/`s`/`a` go through `PlainParser` (`php-vm` `builtins/serial.rs`;
     one pass, no `var_hash`). Everything else (objects, `R:`/`r:`, larger payloads, options,
     nested contexts) goes through `Unserializer`, which is two passes. Each value goes into a `PhpRef`
@@ -133,8 +138,10 @@ liblzma has no row: only libxml2 and libxslt load it.
     declarations. The scope comes from `ZendCompile` (`class_lc`, `class_consts`,
     `in_trait`). 1-2 h (row 15's estimate), with a suite test comparing an
     `opt_debug_level` dump against `php8.5 -n -d opcache.enable_cli=1`.
+    C folds `ZipArchive::LIBZIP_VERSION` too (set at MINIT); ours computes it when first read
+    (`ConstExpr::Native`, `f9885f9a9`), so folding it would load libzip at compile time: the
+    one case to weigh.
   - `get_browser()` (`php-stdmisc` `browscap.rs`, the INI scanner and parser in `php-support`): measured 26 Dec 17:00 on a debug build against php8.5, `instructions:u`, with `ext/standard/tests/misc/browscap.ini` (300 KB, 3,198 sections, about 10K entries). Loading the file: **546M** ours (at the first call) against C's **30.7M** (at MINIT: `-d browscap=` set and no call, 52.1M, minus a bare run, 21.3M). One lookup: **224K** against **90K** (a Konqueror user agent), **1.8M** against **0.45M** (a Chrome one). A debug profile put the load in the INI scanner (a list of candidate rules and a list of lengths per token), the parser (`split_off` and clones of each token's bytes) and the memmove and free of both. `35248b5f8` takes those out: the scanner keeps only the best rule and a bitmask of lengths, the parser moves the bytes, and the matcher reads the lower-cased pattern and agent without copying them. Not yet measured on a release build (the old "30×, 1.1 s against 0.03 s" is from before and unverified): load = (ini set, no call) minus (bare), one lookup = (101 calls minus 1 call) / 100, on both binaries; then decide whether to load at MINIT as C does (FPM and `php -S` would then load once per process, not per request). The goal is ≤ 1.10× C; causes `gh12621.phpt` timeout in debug runs.
-  - `unserialize()`: faster than C (**0.66× C** instructions on a 500-row options payload, 613.9 M against 931.3 M for 200 calls, 26 Dec), but wasteful of memory: 100,000 values peak at 14.07 MB against C's 6.06 MB (`memory_get_usage()` against php8.5 `-n`), from a reference cell per value and the address sets that track the cells (php-vm `builtins/serial.rs`).
   - Measured 26 Dec 01:50 (plain release, `instructions:u` against php8.5):
     - generator `->send()` in a loop: **4.9× C** (`ext/zlib/tests/inflate_add_basic.phpt`, 18.5 G against 3.76 G). The time is in the VM's internal method-call path: `call_builtin_impl` 9%, `ObjectData::extra_entry` 5.6%, the cold `InitMethodCallFull` 4.7%, a `ParamInfo` clone and drop per call 3%, and an INI quantity `parse_internal` per call 1.2%. zlib itself is 5.7%.
     - the `zlib.*` stream filters on 16 MiB, the filter's cost alone: deflate **1.18× C** (69% in php-zlib's `longest_match` and `deflate_slow`, the Rust zlib port's match finder) and inflate **1.29× C** (`ZStream::run` and a memmove on the filter read path).
@@ -176,18 +183,6 @@ liblzma has no row: only libxml2 and libxslt load it.
   If it fails, the item's estimate stands (3-5 h); the places to look are the constants whose
   stub type is not their value's (`mixed`, `int|array`, `int|string`, set by `set_const_type`)
   and the error text of `variance.rs`'s `ConstantObligation`.
-- [ ] **The optimizer does not fold an internal class's constant** (found 26 Dec, given to the
-  Laravel agent; about 1-2 h): C's opcache pass 1 (`Zend/Optimizer/pass1.c`) replaces a
-  `FETCH_CLASS_CONSTANT` with the constant's value (`replace_by_const_or_qm_assign`) when
-  `zend_fetch_class_const_info` finds it: a class of the script or of `CG(class_table)`
-  (internal classes included), or `self`/`parent`; not deprecated; public or of the scope; not
-  `static::` of a non-final constant; a `CONSTANT_AST` value only when it is a bare persistent
-  constant. Ours keeps the fetch for an internal class's constant: at
-  `opcache.opt_debug_level=0x20000`, `ReflectionMethod::IS_PUBLIC`, `DateTimeInterface::ATOM`
-  and `ZipArchive::CREATE` stay `FETCH_CLASS_CONSTANT`. Visible in those dumps and in the
-  instructions run. C folds `ZipArchive::LIBZIP_VERSION` too (its value is set at MINIT);
-  ours computes it when first read (`ConstExpr::Native`, `f9885f9a9`), so folding it would load
-  libzip at compile time: the one case to weigh.
 - [ ] **Found 26 Dec 00:33 by the stream-allocation agent, outside its crates:**
   - `php://stdin` when fd 0 is a socket: C's `php_stream_url_wrap_php` opens it with
     `php_stream_sock_open_from_socket` (a 32-byte netstream data, another stream type); ours
