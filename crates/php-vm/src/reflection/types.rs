@@ -226,10 +226,58 @@ impl ZType {
     }
 }
 
+/// The declaration a reflection type object holds. Nearly every one is
+/// builtin types alone or one class: a [`TypeDecl`] for them was three
+/// lists, two of them allocated, and made the state of every reflection
+/// object as large as a declaration.
+#[derive(Clone)]
+pub(crate) enum TypeState {
+    /// Builtin types alone (the mask).
+    Mask(u32),
+    /// One class name, with the mask's types.
+    Class(u32, ZStr),
+    /// Any other.
+    Decl(Box<TypeDecl>),
+}
+
+impl TypeState {
+    /// The state of declaration `t`.
+    fn of(t: TypeDecl) -> Self {
+        match plain(&t) {
+            Some(Plain::Mask) => TypeState::Mask(t.mask),
+            Some(Plain::Class(c)) => TypeState::Class(t.mask, c.clone()),
+            None => TypeState::Decl(Box::new(t)),
+        }
+    }
+
+    /// Its builtin types.
+    fn mask(&self) -> u32 {
+        match self {
+            TypeState::Mask(m) | TypeState::Class(m, _) => *m,
+            TypeState::Decl(t) => t.mask,
+        }
+    }
+
+    /// It in php-src form.
+    fn to_ztype(&self) -> ZType {
+        let names = match self {
+            TypeState::Mask(_) => Vec::new(),
+            TypeState::Class(_, c) => vec![TypeElem::Class(c.clone())],
+            TypeState::Decl(t) => return ZType::from_decl(t),
+        };
+        ZType {
+            mask: self.mask(),
+            names,
+            intersection: false,
+            iterable: false,
+        }
+    }
+}
+
 /// The current `ZType` of a reflection type object.
 fn this_type(vm: &mut Vm, a: &Args) -> VmResult<(ZType, bool)> {
     match this_refl(vm, a)? {
-        Refl::Type { ty, legacy, .. } => Ok((ZType::from_decl(&ty), legacy)),
+        Refl::Type { ty, legacy, .. } => Ok((ty.to_ztype(), legacy)),
         _ => Err(vm.make_throw(
             "Error",
             "Internal error: Failed to retrieve the reflection object",
@@ -241,7 +289,7 @@ fn this_type(vm: &mut Vm, a: &Args) -> VmResult<(ZType, bool)> {
 /// and its legacy mark borrowed, where `this_type` copies the declaration
 /// and converts the copy (some 600 instructions for each getter's call).
 /// `f` must not reach the VM.
-fn with_this_type<R>(vm: &mut Vm, a: &Args, f: impl FnOnce(&TypeDecl, bool) -> R) -> VmResult<R> {
+fn with_this_type<R>(vm: &mut Vm, a: &Args, f: impl FnOnce(&TypeState, bool) -> R) -> VmResult<R> {
     super::with_this_refl(vm, a, |r| match r {
         Refl::Type { ty, legacy, .. } => Some(f(ty, *legacy)),
         _ => None,
@@ -297,18 +345,18 @@ fn mask_name(m: u32) -> Option<&'static str> {
 
 /// `zend_named_reflection_type_to_string` of declaration `t`, without its
 /// `null` when `strip_null` (the name of a legacy `?T`).
-fn type_name(t: &TypeDecl, strip_null: bool) -> ZStr {
+fn type_name(t: &TypeState, strip_null: bool) -> ZStr {
     let kept = if strip_null { !mask::NULL } else { !0 };
-    match plain(t) {
-        Some(Plain::Mask) => {
-            if let Some(name) = mask_name(t.mask & kept) {
+    match t {
+        TypeState::Mask(m) => {
+            if let Some(name) = mask_name(m & kept) {
                 return ZStr::from(name);
             }
         }
-        Some(Plain::Class(c)) if t.mask & kept == 0 => return c.clone(),
+        TypeState::Class(m, c) if m & kept == 0 => return c.clone(),
         _ => {}
     }
-    let mut z = ZType::from_decl(t);
+    let mut z = t.to_ztype();
     z.mask &= kept;
     ZStr::from_message(&z.to_named_string())
 }
@@ -318,7 +366,7 @@ fn type_name(t: &TypeDecl, strip_null: bool) -> ZStr {
 /// holds, and whether it is a legacy `?T` (`legacy`: the caller's types
 /// may be). A [`Plain`] declaration is taken as it is; any other goes
 /// through [`ZType`], as the types nested in one do.
-pub(crate) fn type_state(t: &TypeDecl, legacy: bool) -> (&'static str, TypeDecl, bool) {
+pub(crate) fn type_state(t: &TypeDecl, legacy: bool) -> (&'static str, TypeState, bool) {
     const NAMED: &str = "ReflectionNamedType";
     const UNION: &str = "ReflectionUnionType";
     match plain(t) {
@@ -326,21 +374,13 @@ pub(crate) fn type_state(t: &TypeDecl, legacy: bool) -> (&'static str, TypeDecl,
             let base = t.mask & !mask::NULL;
             let mixed = t.mask & mask::ANY == mask::ANY;
             let one = base == mask::BOOL || mixed || base & base.wrapping_sub(1) == 0;
-            let ty = TypeDecl {
-                mask: t.mask,
-                ..TypeDecl::default()
-            };
+            let ty = TypeState::Mask(t.mask);
             let legacy = legacy && one && !mixed && t.mask != mask::NULL;
             (if one { NAMED } else { UNION }, ty, legacy)
         }
         Some(Plain::Class(c)) => {
             let one = t.mask & !mask::NULL == 0;
-            let ty = TypeDecl {
-                mask: t.mask,
-                classes: vec![c.clone()],
-                members: vec![TypeMember::Class(0)],
-                ..TypeDecl::default()
-            };
+            let ty = TypeState::Class(t.mask, c.clone());
             (if one { NAMED } else { UNION }, ty, legacy && one)
         }
         None => zt_state(&ZType::from_decl(t), legacy),
@@ -348,7 +388,7 @@ pub(crate) fn type_state(t: &TypeDecl, legacy: bool) -> (&'static str, TypeDecl,
 }
 
 /// [`type_state`] of a type in php-src form.
-fn zt_state(z: &ZType, legacy: bool) -> (&'static str, TypeDecl, bool) {
+fn zt_state(z: &ZType, legacy: bool) -> (&'static str, TypeState, bool) {
     let kind = z.kind();
     let cls = match kind {
         2 => "ReflectionIntersectionType",
@@ -357,7 +397,7 @@ fn zt_state(z: &ZType, legacy: bool) -> (&'static str, TypeDecl, bool) {
     };
     let is_only_null = z.mask == mask::NULL && z.names.is_empty();
     let legacy = legacy && kind == 0 && !z.is_mixed() && !is_only_null;
-    (cls, to_decl(z), legacy)
+    (cls, TypeState::of(to_decl(z)), legacy)
 }
 
 /// Converts a `ZType` back to the VM representation (for nested types).
@@ -420,7 +460,7 @@ fn zt_value(vm: &mut Vm, z: &ZType, scope: Option<&Rc<Class>>, legacy: bool) -> 
 fn rt_allows_null(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // (`ZType::from_decl` leaves the mask's `null` as it is.)
     Ok(Value::Bool(with_this_type(vm, a, |t, _| {
-        t.mask & mask::NULL != 0
+        t.mask() & mask::NULL != 0
     })?))
 }
 
@@ -435,10 +475,10 @@ fn rt_get_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn rt_is_builtin(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Bool(with_this_type(vm, a, |t, _| match plain(t) {
-        Some(Plain::Mask) => t.mask & mask::STATIC == 0,
-        Some(Plain::Class(_)) => false,
-        None => {
+    Ok(Value::Bool(with_this_type(vm, a, |t, _| match t {
+        TypeState::Mask(m) => m & mask::STATIC == 0,
+        TypeState::Class(..) => false,
+        TypeState::Decl(t) => {
             let z = ZType::from_decl(t);
             z.iterable || (z.names.is_empty() && z.mask & mask::STATIC == 0)
         }

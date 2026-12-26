@@ -319,7 +319,7 @@ pub(crate) enum Refl {
     Const { class: Rc<Class>, c: Rc<ClassConst> },
     /// `ReflectionType` subclasses.
     Type {
-        ty: TypeDecl,
+        ty: types::TypeState,
         scope: Option<Rc<Class>>,
         legacy: bool,
     },
