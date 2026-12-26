@@ -16,7 +16,7 @@
 //! `zend_file_cache_serialize_interned`, `zend_file_cache_serialize_hash`)
 
 use crate::few::Few;
-use php_runtime::string::UNCOUNTED_BLOCK_TEXT;
+use php_runtime::string::{append_uncounted_block, uncounted_block_size, UNCOUNTED_BLOCK_TEXT};
 use php_runtime::{ArrayKey, BinaryOp, HashTable, Value, ZArray, ZStr};
 use php_runtime::{KeyOwned, KeyRef, Kind};
 use rustc_hash::FxHashMap;
@@ -72,10 +72,23 @@ pub struct Writer {
     /// `(string, flags)` of every distinct string, in first-use order.
     strings: Vec<(ZStr, u8)>,
     /// By string, its id with each value of the flags ([`NO_ID`]: none).
-    string_ids: FxHashMap<ZStr, [u32; 4]>,
+    string_ids: FxHashMap<ByHash, [u32; 4]>,
     /// Addresses, and the strings met that lie there ([`Writer::watch`]).
     #[cfg(debug_assertions)]
     watched: (std::ops::Range<usize>, Vec<String>),
+}
+
+/// A string found by the hash it carries (`zend_string_hash_val`): a script
+/// names each of its strings a few times, and hashing their bytes anew each
+/// time, and once more for each new one, was most of what the table cost.
+#[derive(Debug, PartialEq, Eq)]
+struct ByHash(ZStr);
+
+impl std::hash::Hash for ByHash {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.0.hash_value());
+    }
 }
 
 impl Writer {
@@ -85,6 +98,8 @@ impl Writer {
         Writer {
             // (A script's image is often this long.)
             buf: Vec::with_capacity(1 << 14),
+            // (Few have more, and growing it moves every string.)
+            string_ids: FxHashMap::with_capacity_and_hasher(200, rustc_hash::FxBuildHasher),
             ..Self::default()
         }
     }
@@ -99,30 +114,34 @@ impl Writer {
     /// table, the body.
     #[must_use]
     pub fn finish(self, prefix: &[u8]) -> Vec<u8> {
-        let mut records = Writer::default();
-        let mut offsets = Vec::with_capacity(self.strings.len());
+        let (mut image, body) = self.finish_in_two(prefix);
+        image.extend_from_slice(&body);
+        image
+    }
+
+    /// [`finish`](Self::finish)'s image as what comes before the body and the
+    /// body, to be put together where the image goes: most of it is the body.
+    #[must_use]
+    pub fn finish_in_two(self, prefix: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let is_block = |s: &ZStr, flags: u8| flags & STR_INTERNED == 0 && s.len() > BLOCK_FROM;
+        let mut offsets = Vec::with_capacity(self.strings.len() + 1);
+        let mut records_len = 0;
         for (s, flags) in &self.strings {
-            offsets.push(table_u32(records.buf.len()));
-            let block = flags & STR_INTERNED == 0 && s.len() > BLOCK_FROM;
-            records.u8(flags | if block { STR_BLOCK } else { 0 });
-            records.u32(table_u32(s.len()));
-            if block {
-                let at = records.buf.len().next_multiple_of(8);
-                records.buf.resize(at, 0);
-                let utf8 = flags & STR_VALID_UTF8 != 0;
-                let block = php_runtime::string::uncounted_block_image(s.as_bytes(), utf8);
-                records.buf.extend_from_slice(&block);
+            offsets.push(table_u32(records_len));
+            records_len += 5;
+            records_len = if is_block(s, *flags) {
+                records_len.next_multiple_of(8) + uncounted_block_size(s.len())
             } else {
-                records.buf.extend_from_slice(s.as_bytes());
-            }
+                records_len + s.len()
+            };
         }
         // (An even number, so that the records are aligned as the image is.)
         if offsets.len() % 2 != 0 {
             offsets.push(0);
         }
-        let table_len = 8 + 4 * offsets.len() + records.buf.len();
+        let table_len = 8 + 4 * offsets.len() + records_len;
         let mut out = Writer {
-            buf: Vec::with_capacity(prefix.len() + 8 + table_len + self.buf.len()),
+            buf: Vec::with_capacity(prefix.len() + 8 + table_len),
             ..Writer::default()
         };
         out.buf.extend_from_slice(prefix);
@@ -133,10 +152,22 @@ impl Writer {
         for at in offsets {
             out.u32(at);
         }
-        out.buf.extend_from_slice(&records.buf);
+        let records = out.buf.len();
+        for (s, flags) in &self.strings {
+            let block = is_block(s, *flags);
+            out.u8(flags | if block { STR_BLOCK } else { 0 });
+            out.u32(table_u32(s.len()));
+            if block {
+                let at = (out.buf.len() - records).next_multiple_of(8);
+                out.buf.resize(records + at, 0);
+                let utf8 = flags & STR_VALID_UTF8 != 0;
+                append_uncounted_block(&mut out.buf, s.as_bytes(), utf8);
+            } else {
+                out.buf.extend_from_slice(s.as_bytes());
+            }
+        }
         debug_assert_eq!(out.buf.len(), prefix.len() + 8 + table_len);
-        out.buf.extend_from_slice(&self.buf);
-        out.buf
+        (out.buf, self.buf)
     }
 
     /// One byte.
@@ -181,15 +212,24 @@ impl Writer {
         self.buf.extend_from_slice(b);
     }
 
+    /// `f` of each of `items`, one after the other.
+    pub(crate) fn records<T, const N: usize>(&mut self, items: &[T], f: impl Fn(&T) -> [u8; N]) {
+        self.buf.reserve(items.len() * N);
+        self.buf.extend(items.iter().flat_map(f));
+    }
+
     /// What `f` writes, after its length, so that a reader can leave it for
-    /// later ([`Reader::sized`]).
-    pub(crate) fn sized(&mut self, f: impl FnOnce(&mut Self) -> EResult) -> EResult {
+    /// later ([`Reader::sized`]); where that is in the body.
+    pub(crate) fn sized(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> EResult,
+    ) -> EResult<std::ops::Range<usize>> {
         let at = self.buf.len();
         self.u32(0);
         f(self)?;
         let len = table_u32(self.buf.len() - at - 4);
         self.buf[at..at + 4].copy_from_slice(&len.to_le_bytes());
-        Ok(())
+        Ok(at + 4..self.buf.len())
     }
 
     /// A Rust string (warnings, default texts).
@@ -222,15 +262,13 @@ impl Writer {
         if s.is_valid_utf8() {
             flags |= STR_VALID_UTF8;
         }
-        let known = self.string_ids.get(s).copied().unwrap_or([NO_ID; 4]);
-        let mut id = known[usize::from(flags)];
-        if id == NO_ID {
-            id = u32::try_from(self.strings.len()).unwrap_or(NO_ID);
+        let ids = self.string_ids.entry(ByHash(s.clone()));
+        let id = &mut ids.or_insert([NO_ID; 4])[usize::from(flags)];
+        if *id == NO_ID {
+            *id = u32::try_from(self.strings.len()).unwrap_or(NO_ID);
             self.strings.push((s.clone(), flags));
-            let mut ids = known;
-            ids[usize::from(flags)] = id;
-            self.string_ids.insert(s.clone(), ids);
         }
+        let id = *id;
         self.u32(id);
     }
 }

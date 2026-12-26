@@ -13,6 +13,11 @@
 //! Nothing can see a function without its ops by mistake: [`OpArraySlot`]
 //! is the only way to the op array, and its `get` reads it first.
 //!
+//! The process that compiled a script has the op arrays already. It runs those
+//! for the rest of the request (reading them back at once made a request that
+//! compiles an application a tenth slower), and leaves the ones nothing asked
+//! for to the segment when the request ends ([`Bodies::leave_unasked`]).
+//!
 //! **Why the bytes are good whenever they are read.** The segment hands out
 //! each place once and writes it before the script is published; discarding
 //! a script (`opcache_invalidate()`, a changed file) leaves its bytes alone.
@@ -41,9 +46,10 @@
 use super::codec::{CountedStrings, DResult, DecodeError, Reader, StringTable};
 use super::graph;
 use crate::func::UserFunction;
-use crate::opcode::{DeclTable, ParamInfo};
+use crate::opcode::{Code, DeclTable, ParamInfo};
 use crate::zend_execute::OpArray;
 use std::cell::{Cell, OnceCell, RefCell};
+use std::num::NonZeroUsize;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
@@ -243,10 +249,62 @@ impl Body {
     pub(super) fn into_slot(self) -> OpArraySlot {
         let slot = OpArraySlot::default();
         match self {
-            Body::Made(oa) => drop(slot.made.set(oa)),
-            Body::Stored(s) => slot.stored.set(Some(Box::new(s))),
+            Body::Made(oa) => slot.unasked.put(Unasked::Made(oa)),
+            Body::Stored(s) => slot.unasked.put(Unasked::Stored(Box::new(s))),
         }
         slot
+    }
+}
+
+/// An op array nothing has asked for: nothing has its address.
+enum Unasked {
+    /// Compiled in this process, or read with its unit.
+    Made(Box<OpArray>),
+    /// Still in the script cache's segment.
+    Stored(Box<Stored>),
+}
+
+/// [`Unasked`] or nothing, in one word: the address of either, which is even,
+/// and in its lowest bit which one it is ([`UnaskedCell::MADE`]). (A process
+/// has one for every function it knows, tens of thousands.)
+#[derive(Default)]
+struct UnaskedCell(Cell<Option<NonNull<u8>>>);
+
+impl UnaskedCell {
+    const MADE: usize = 1;
+
+    fn is_some(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    fn put(&self, unasked: Unasked) {
+        const { assert!(align_of::<OpArray>() > 1 && align_of::<Stored>() > 1) };
+        drop(self.take());
+        self.0.set(Some(match unasked {
+            Unasked::Made(oa) => NonNull::from(Box::leak(oa))
+                .cast::<u8>()
+                .map_addr(|a| a | Self::MADE),
+            Unasked::Stored(s) => NonNull::from(Box::leak(s)).cast(),
+        }));
+    }
+
+    fn take(&self) -> Option<Unasked> {
+        let p = self.0.take()?;
+        Some(match NonZeroUsize::new(p.addr().get() & !Self::MADE) {
+            // SAFETY: with the bit, the box `put` was given of an `OpArray`,
+            // whose address is `at`; the word owned it and is empty now.
+            Some(at) if at != p.addr() => {
+                Unasked::Made(unsafe { Box::from_raw(p.with_addr(at).cast().as_ptr()) })
+            }
+            // SAFETY: as above, without the bit: that of a `Stored`.
+            _ => Unasked::Stored(unsafe { Box::from_raw(p.cast().as_ptr()) }),
+        })
+    }
+}
+
+impl Drop for UnaskedCell {
+    fn drop(&mut self) {
+        drop(self.take());
     }
 }
 
@@ -255,15 +313,18 @@ impl Body {
 /// script cache's segment and read when it is asked for.
 #[derive(Default)]
 pub struct OpArraySlot {
+    /// The op array once it was asked for: it stays where it is as long as
+    /// the slot, for those who have its address.
     made: OnceCell<Box<OpArray>>,
-    stored: Cell<Option<Box<Stored>>>,
+    /// Until then.
+    unasked: UnaskedCell,
 }
 
 impl std::fmt::Debug for OpArraySlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.made.get() {
             Some(oa) => oa.fmt(f),
-            None if self.is_set() => f.write_str("(in the script cache)"),
+            None if self.is_set() => f.write_str("(not asked for)"),
             None => f.write_str("(none)"),
         }
     }
@@ -273,7 +334,9 @@ impl OpArraySlot {
     /// Makes an empty slot what `other` is.
     pub(super) fn fill(&self, other: OpArraySlot) {
         debug_assert!(!self.is_set(), "a function has one op array");
-        self.stored.set(other.stored.into_inner());
+        if let Some(unasked) = other.unasked.take() {
+            self.unasked.put(unasked);
+        }
         if let Some(oa) = other.made.into_inner() {
             let _ = self.made.set(oa);
         }
@@ -284,30 +347,74 @@ impl OpArraySlot {
     pub(crate) fn get(&self) -> Option<&OpArray> {
         match self.made.get() {
             Some(oa) => Some(oa),
-            None => self.read(),
+            None => self.first(),
         }
     }
 
+    /// [`OpArraySlot::get`] the first time.
     #[cold]
     #[inline(never)]
-    fn read(&self) -> Option<&OpArray> {
-        // (Not the request's memory: it stays with the kept unit.)
-        php_memlimit::persistent(|| {
-            let stored = self.stored.take()?;
-            let oa = stored.read().unwrap_or_else(|e| lost(&e));
-            Some(&**self.made.get_or_init(|| oa))
-        })
+    fn first(&self) -> Option<&OpArray> {
+        let oa = match self.unasked.take()? {
+            Unasked::Made(oa) => oa,
+            // (Not the request's memory: it stays with the kept unit.)
+            Unasked::Stored(stored) => {
+                php_memlimit::persistent(|| stored.read().unwrap_or_else(|e| lost(&e)))
+            }
+        };
+        Some(&**self.made.get_or_init(|| oa))
+    }
+
+    /// `f` of the op array, if the function has one. It counts as not asked
+    /// for afterwards, if it did before: `f` keeps no address of it.
+    pub(super) fn look<R>(&self, f: impl FnOnce(&OpArray) -> R) -> Option<R> {
+        if self.made.get().is_none() {
+            match self.unasked.take()? {
+                Unasked::Made(oa) => {
+                    let r = f(&oa);
+                    self.unasked.put(Unasked::Made(oa));
+                    return Some(r);
+                }
+                stored @ Unasked::Stored(_) => self.unasked.put(stored),
+            }
+        }
+        self.get().map(f)
     }
 
     /// Whether the function has an op array, without reading it.
     pub(crate) fn is_set(&self) -> bool {
-        if self.made.get().is_some() {
-            return true;
+        self.made.get().is_some() || self.unasked.is_some()
+    }
+
+    /// Whether the op array is in an image, to be read when it is asked for.
+    #[cfg(test)]
+    pub(super) fn is_left(&self) -> bool {
+        let unasked = self.unasked.take();
+        let is = matches!(unasked, Some(Unasked::Stored(_)));
+        if let Some(u) = unasked {
+            self.unasked.put(u);
         }
-        let stored = self.stored.take();
-        let is = stored.is_some();
-        self.stored.set(stored);
         is
+    }
+
+    /// Drops the op array if it is here and nothing asked for it, to be read
+    /// from the `len` bytes at `at` of the body of `image`.
+    fn leave_unasked(&self, image: &Rc<SharedImage>, at: u32, len: u32) {
+        let left = match self.unasked.take() {
+            Some(Unasked::Made(oa)) => Unasked::Stored(Box::new(Stored {
+                image: image.clone(),
+                at,
+                len,
+                shared: Shared {
+                    decls: oa.decls.clone(),
+                    arg_info: oa.arg_info.clone(),
+                },
+                statics_of: oa.statics_of,
+            })),
+            Some(stored) => stored,
+            None => return,
+        };
+        self.unasked.put(left);
     }
 
     /// Gives the function its op array; `oa` back when it has one.
@@ -315,7 +422,39 @@ impl OpArraySlot {
         if self.is_set() {
             return Err(oa);
         }
-        self.made.set(oa)
+        self.unasked.put(Unasked::Made(oa));
+        Ok(())
+    }
+}
+
+/// Where the op arrays of a unit are in the image it was encoded to.
+#[derive(Debug, Default)]
+pub struct Bodies(Vec<(Rc<Code>, u32, u32)>);
+
+impl Bodies {
+    /// Notes that the op array of `code` is the `len` bytes at `at` of the
+    /// image's body. (Past what `u32` holds it is not noted: it stays.)
+    pub(super) fn note(&mut self, code: &Rc<Code>, at: usize, len: usize) {
+        if let (Ok(at), Ok(len)) = (u32::try_from(at), u32::try_from(len)) {
+            self.0.push((code.clone(), at, len));
+        }
+    }
+
+    /// Leaves the op arrays nothing asked for since the unit was compiled to
+    /// the image, `place`: a process needs a third of an application's.
+    ///
+    /// # Safety
+    /// As [`super::decode_in_place`], and `place.image` is the image these
+    /// are the places of ([`super::encode_in_two`]).
+    pub unsafe fn leave_unasked(self, place: Place) {
+        // (They are the script cache's, not the request's.)
+        php_memlimit::persistent(|| {
+            // SAFETY: the caller's.
+            let image = unsafe { SharedImage::new(place) };
+            for (code, at, len) in self.0 {
+                code.zend.leave_unasked(&image, at, len);
+            }
+        });
     }
 }
 

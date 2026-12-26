@@ -64,17 +64,35 @@ pub fn encode(unit: &CompiledUnit) -> EResult<Vec<u8>> {
 /// # Errors
 /// As [`encode`].
 pub fn encode_after(prefix: &[u8], unit: &CompiledUnit) -> EResult<Vec<u8>> {
+    encode_in_two(prefix, unit).map(|e| e.image.concat())
+}
+
+/// A unit encoded by [`encode_in_two`].
+#[derive(Debug)]
+pub struct Encoded {
+    /// [`encode_after`]'s bytes, in two parts.
+    pub image: [Vec<u8>; 2],
+    /// Where each op array is in the image.
+    pub bodies: body::Bodies,
+}
+
+/// [`encode_after`], the image in two parts, one to follow the other.
+///
+/// # Errors
+/// As [`encode`].
+pub fn encode_in_two(prefix: &[u8], unit: &CompiledUnit) -> EResult<Encoded> {
     let mut w = Writer::new();
-    graph::encode_unit(unit, &mut w)?;
-    let image = w.finish(prefix);
+    let bodies = graph::encode_unit(unit, &mut w)?;
+    let (head, body) = w.finish_in_two(prefix);
+    let image = [head, body];
     // The functions are read from it one by one, when it is too late for an
     // error ([`body`]).
     #[cfg(debug_assertions)]
     php_memlimit::persistent(|| {
-        let back = decode(&image[prefix.len()..]);
+        let back = decode(&image.concat()[prefix.len()..]);
         assert!(back.is_ok(), "{}: {back:?}", unit.main.code.filename);
     });
-    Ok(image)
+    Ok(Encoded { image, bodies })
 }
 
 /// Reads a unit written by [`encode`]. The result shares nothing with
@@ -362,6 +380,38 @@ mod tests {
                 assert!(Rc::ptr_eq(&oa.arg_info, &f.params), "one parameter list");
                 assert!(oa.statics_of.is_null() || oa.statics_of == Rc::as_ptr(f));
             }
+        }
+    }
+
+    /// A compiled unit leaves the op arrays nothing asked for to its image;
+    /// the others stay where those who asked found them.
+    #[test]
+    fn a_compiled_unit_leaves_what_nothing_asked_for() {
+        for level in [0, DEFAULT_OPTIMIZATION_LEVEL] {
+            let unit = compile_src(PROGRAM, level);
+            let Encoded { image, bodies } = encode_in_two(&[0; 4], &unit).expect("encode");
+            let image = image.concat();
+            let functions = unit.decls.functions.borrow();
+            let left = || functions.iter().filter(|f| f.code.zend.is_left()).count();
+            assert_eq!(left(), 0);
+            let asked = std::ptr::from_ref(functions[0].zend_op_array().expect("on C's ops"));
+            let mut place = placed(image.clone(), |g| g == 7);
+            // (Where no string can stay, as above.)
+            // SAFETY: within the leaked bytes.
+            place.image = std::ptr::NonNull::from(unsafe { &place.image.as_ref()[4..] });
+            // SAFETY: the unit's image, which was leaked and nothing writes.
+            unsafe { bodies.leave_unasked(place) };
+            assert_eq!(left(), functions.len() - 1);
+            assert!(!functions[0].code.zend.is_left());
+            assert_eq!(encode(&unit).expect("again"), image[4..], "level {level}");
+            assert_eq!(left(), 0, "read by the encoder");
+            for f in functions.iter() {
+                let oa = f.zend_op_array().expect("on C's ops");
+                assert!(Rc::ptr_eq(&oa.arg_info, &f.params), "one parameter list");
+                assert!(oa.statics_of.is_null() || oa.statics_of == Rc::as_ptr(f));
+            }
+            let still = functions[0].zend_op_array().expect("on C's ops");
+            assert!(std::ptr::eq(asked, still));
         }
     }
 

@@ -1620,6 +1620,12 @@ impl Shm {
     /// the script was discarded), which leaves the script cached as it was.
     /// The bytes are not charged to the accounted memory.
     pub fn set_payload(&self, script: &SharedScript, bytes: &[u8]) -> bool {
+        self.set_payload_parts(script, &[bytes])
+    }
+
+    /// [`Shm::set_payload`] of `parts`, one after the other.
+    pub fn set_payload_parts(&self, script: &SharedScript, parts: &[&[u8]]) -> bool {
+        let len = parts.iter().map(|p| p.len()).sum::<usize>();
         let _lock = self.lock();
         if script.payload.load(Ordering::Acquire) != 0 {
             return true;
@@ -1629,7 +1635,7 @@ impl Shm {
         }
         let g = self.g();
         let top = g.payload_top.load(Ordering::Relaxed) as usize;
-        let Some(end) = top.checked_add(aligned(bytes.len().max(1))) else {
+        let Some(end) = top.checked_add(aligned(len.max(1))) else {
             return false;
         };
         if end > g.payload_end as usize {
@@ -1638,10 +1644,14 @@ impl Shm {
         // SAFETY: `top..end` is inside the payload region of the mapping,
         // handed out once under the lock.
         let dst = unsafe { self.base.add(top) };
-        // SAFETY: `dst` has room for `bytes.len()` bytes (see above).
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+        let mut at = 0;
+        for p in parts {
+            // SAFETY: `dst` has room for `len` bytes, all parts' (see above).
+            unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), dst.add(at), p.len()) };
+            at += p.len();
+        }
         g.payload_top.store(end as u64, Ordering::Relaxed);
-        script.payload_len.store(bytes.len(), Ordering::Relaxed);
+        script.payload_len.store(len, Ordering::Relaxed);
         script.payload.store(dst as usize, Ordering::Release);
         true
     }
@@ -2560,7 +2570,7 @@ mod tests {
         };
         let used = shm.used_memory();
         assert!(s.payload().is_none());
-        assert!(shm.set_payload(s, b"compiled bytes"));
+        assert!(shm.set_payload_parts(s, &[b"compiled", b"", b" bytes"]));
         assert_eq!(s.payload(), Some(&b"compiled bytes"[..]));
         assert_eq!(shm.used_memory(), used);
         assert_eq!(shm.payload_used(), 16);

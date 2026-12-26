@@ -819,6 +819,40 @@ fn functions_first_needed_late() {
     assert_eq!(got, want);
 }
 
+/// The same from the worker that compiled the script: it runs the op arrays
+/// it compiled in that request, and reads the ones it did not use then from
+/// the segment later.
+#[test]
+fn the_worker_that_compiled_a_script_needs_functions_late() {
+    let queries = [
+        "none",
+        "none",
+        "reflect",
+        "reflect,one",
+        "one,reflect",
+        "two",
+        "gen",
+        "outer",
+        "child",
+        "base",
+    ];
+    // (What the first worker that found the script answers there.)
+    let want: Vec<&str> = include_str!("fpm_late_functions.out")
+        .split_inclusive(".\n")
+        .take(queries.len())
+        .collect();
+    // Every request once the one that compiles.
+    for first in 0..queries.len() {
+        let fpm = Fpm::start("latecompiler", &LATE_INI);
+        fpm.write("lib.php", LATE_LIB);
+        let main = fpm.write("main.php", LATE_MAIN);
+        for i in [first].into_iter().chain(0..queries.len()) {
+            let got = fpm.get(&main, &[("QUERY_STRING", queries[i])]);
+            assert_eq!(format!("{}: {got}\n", queries[i]), want[i], "after {first}");
+        }
+    }
+}
+
 /// A child of `pcntl_fork()` that outlives its parent's request, and the
 /// restart of the cache after it, calls functions nothing had called before.
 /// (Not against the oracle: Ubuntu's php-fpm has no pcntl.)
