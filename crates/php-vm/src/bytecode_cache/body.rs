@@ -281,7 +281,7 @@ impl OpArraySlot {
 
     /// The op array, if the function has one.
     #[inline]
-    pub(crate) fn get(&self) -> Option<&Box<OpArray>> {
+    pub(crate) fn get(&self) -> Option<&OpArray> {
         match self.made.get() {
             Some(oa) => Some(oa),
             None => self.read(),
@@ -290,12 +290,12 @@ impl OpArraySlot {
 
     #[cold]
     #[inline(never)]
-    fn read(&self) -> Option<&Box<OpArray>> {
+    fn read(&self) -> Option<&OpArray> {
         // (Not the request's memory: it stays with the kept unit.)
         php_memlimit::persistent(|| {
             let stored = self.stored.take()?;
             let oa = stored.read().unwrap_or_else(|e| lost(&e));
-            Some(self.made.get_or_init(|| oa))
+            Some(&**self.made.get_or_init(|| oa))
         })
     }
 

@@ -502,7 +502,7 @@ impl Vm {
                 // On C's ops: a call of the expression's op array in the
                 // class's scope (`zend_ast_evaluate`'s `scope`).
                 if let Some(oa) = code.zend.get() {
-                    let oa: *const crate::zend_execute::OpArray = &raw const **oa;
+                    let oa: *const crate::zend_execute::OpArray = &raw const *oa;
                     // SAFETY: `code` (the caller's expression) holds the op
                     // array while it runs; the scope set for the call is
                     // put back after it.

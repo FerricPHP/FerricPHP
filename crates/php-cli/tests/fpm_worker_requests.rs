@@ -917,45 +917,88 @@ fn constant_arrays_read_by_another_worker() {
     assert_eq!(first, second);
 }
 
-/// A preloaded script, whose functions and classes every worker has from its
-/// master, beside a script from the segment: called first by the next worker,
-/// and again after a restart of the cache. The expected text is C's answer.
+/// A preloaded script of everything a script can declare, all of it first used
+/// after the restart of the cache, when other strings are where the segment
+/// had those of the scripts before; by the worker that restarted it and by the
+/// next. The expected text is C's answer.
 #[test]
-fn preloaded_functions_first_needed_late() {
-    let pre = std::env::temp_dir().join(format!("fpmw-pre-{}.php", std::process::id()));
-    std::fs::write(
-        &pre,
-        r#"<?php
-        function pre_a(int $x = 2) { static $n = 0; return $x + ++$n; }
-        function pre_b($v) { return match ($v) { 1 => "one", 2 => "two", 3 => "three", default => [1 => 5][1] }; }
-        trait PreT { function t() { return static::class . "/" . self::class . "/" . __FUNCTION__; } }
-        abstract class PreBase { use PreT; abstract function f(); static function make() { return new static; } }
-        class Pre extends PreBase { function f() { return array_map(fn($x) => $x * 2, [1, 2, 3]); } }"#,
-    )
-    .unwrap();
-    let preload = format!("opcache.preload={}", pre.display());
-    let fpm = Fpm::start("latepre", &[&LATE_INI[..], &[&preload]].concat());
-    fpm.write(
-        "lib.php",
-        r#"<?php class Late extends Pre { function f() { return [...parent::f(), 7]; } } function late() { return "late"; }"#,
-    );
-    let main = fpm.write(
-        "main.php",
-        r#"<?php require __DIR__ . "/lib.php"; $q = $_SERVER["QUERY_STRING"];
-        if ($q === "none") { echo "none"; return; }
-        if ($q === "reset") { echo json_encode(opcache_reset()); return; }
-        echo pre_a(), pre_a(5), pre_b(2), pre_b(9), " ", json_encode([Pre::make()->f(), Late::make()->f(), late()]), " ", Pre::make()->t(), " ", Late::make()->t(),
-            " ", (new ReflectionFunction("pre_a"))->getParameters()[0]->getDefaultValue();"#,
-    );
-    let ask = |q: &str| fpm.get(&main, &[("QUERY_STRING", q)]);
-    let all = "37two5 [[2,4,6],[2,4,6,7],\"late\"] Pre/PreBase/t Late/PreBase/t 2";
-    assert_eq!(ask("none"), "none");
-    assert_eq!(ask("all"), all);
-    fpm.next_worker();
-    assert_eq!(ask("none"), "none");
-    assert_eq!(ask("all"), all);
-    assert_eq!(ask("reset"), "true");
-    assert_eq!(ask("none"), "none");
-    assert_eq!(ask("all"), all);
-    let _ = std::fs::remove_file(pre);
+fn preloaded_code_first_used_after_a_restart() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preload_restart");
+    let preload = format!("opcache.preload={}", src.join("preload.php").display());
+    let ini = ["html_errors=0", "display_errors=1", "error_reporting=-1"];
+    let fpm = Fpm::start("latepre", &[&LATE_INI[..], &ini, &[&preload]].concat());
+    let copy = |name: &str| fpm.write(name, &std::fs::read_to_string(src.join(name)).unwrap());
+    copy("lib.php");
+    let main = copy("main.php");
+    let ask = |q: &str| {
+        let answer = fpm.get(&main, &[("QUERY_STRING", q)]);
+        answer.replace(&*src.to_string_lossy(), "")
+    };
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        assert_eq!(
+            [ask("none"), ask("reset"), ask("none")],
+            ["none", "true", "none"]
+        );
+        answers.extend([ask("all"), ask("all"), ask("reset"), ask("all")]);
+        fpm.next_worker();
+        answers.push(ask("all"));
+    }
+    let out = src.join("expected.out");
+    if std::env::var_os("PHP_FPM_WRITE").is_some() {
+        std::fs::write(&out, &answers[0]).unwrap();
+    }
+    let want = std::fs::read_to_string(out).unwrap();
+    for (i, got) in answers.iter().enumerate() {
+        assert_eq!(
+            got,
+            if [2, 7].contains(&i) { "true" } else { &want },
+            "answer {i}"
+        );
+    }
+}
+
+/// After a restart of the cache the strings of a script lie where another
+/// script's were: names of the same lengths, in the same order. What a worker
+/// knew of a name by its address is not said of the other one, nor in a
+/// request that runs without the cache.
+#[test]
+fn names_at_the_address_of_another_after_a_restart() {
+    let fpm = Fpm::start("names", &LATE_INI);
+    let script = |function: &str, method: &str, class: &str| {
+        format!(
+            r#"<?php $list = [3, 1, 2]; $e = new ErrorException("message", 1, 2, "file of it", 77, new Error("previous"));
+            class Known{class} {{ public $some{class} = "{class}"; function call{class}() {{ return "{method}"; }} }}
+            $o = new Known{class}; $o->some{class} .= "!";
+            echo json_encode([{function}($list), $e->{method}(), class_exists("Unknown{class}"), $o->some{class}, $o->call{class}()]);"#
+        )
+    };
+    let scripts = [
+        (
+            script("array_reverse", "getMessage", "Alpha"),
+            r#"[[2,1,3],"message",false,"Alpha!","getMessage"]"#,
+        ),
+        (
+            script("array_product", "getPrevious", "Gamma"),
+            r#"[6,{},false,"Gamma!","getPrevious"]"#,
+        ),
+        (
+            script("array_unshift", "getSeverity", "Delta"),
+            r#"[3,2,false,"Delta!","getSeverity"]"#,
+        ),
+    ];
+    let reset = fpm.write("reset.php", "<?php echo json_encode(opcache_reset());");
+    for (i, (text, want)) in scripts.iter().cycle().take(6).enumerate() {
+        let main = fpm.write("main.php", text);
+        for _ in 0..3 {
+            assert_eq!(fpm.get(&main, &[]), *want, "script {i}");
+        }
+        assert_eq!(fpm.get(&reset, &[]), "true");
+    }
+    // (A worker given this value keeps it.)
+    let off = [("PHP_VALUE", "opcache.enable=0")];
+    for (i, (text, want)) in scripts.iter().enumerate() {
+        let main = fpm.write("main.php", text);
+        assert_eq!(fpm.get(&main, &off), *want, "script {i} without the cache");
+    }
 }

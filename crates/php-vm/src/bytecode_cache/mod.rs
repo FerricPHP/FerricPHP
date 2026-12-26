@@ -127,6 +127,19 @@ pub fn encode_declarations(declarations: &PersistentDeclarations) -> EResult<Vec
     Ok(w.finish(&[]))
 }
 
+/// The strings `declarations` hold at an address in `range`, by what
+/// [`encode_declarations`] comes across until it is done or refuses one.
+#[cfg(debug_assertions)]
+pub(crate) fn strings_within(
+    declarations: &PersistentDeclarations,
+    range: std::ops::Range<usize>,
+) -> Vec<String> {
+    let mut w = Writer::new();
+    w.watch(range);
+    let _ = graph::encode_declarations(declarations, &mut w);
+    w.watched()
+}
+
 /// Reads a preload image written by [`encode_declarations`]. The result
 /// shares nothing with the process that wrote it.
 ///
@@ -385,9 +398,10 @@ mod tests {
     /// A run-time cache longer than what is left of the function's bytes.
     #[test]
     fn a_function_with_many_calls_is_read_in_place() {
+        use std::fmt::Write as _;
         let mut src = String::from("<?php function f($o) {");
         for i in 0..500 {
-            src += &format!("$o->m{i}(C{i}::X, g{i}());");
+            let _ = write!(src, "$o->m{i}(C{i}::X, g{i}());");
         }
         let unit = compile_src(&(src + "}"), DEFAULT_OPTIMIZATION_LEVEL);
         let image = encode(&unit).expect("encode");

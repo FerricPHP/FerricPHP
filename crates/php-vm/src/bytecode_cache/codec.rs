@@ -72,6 +72,9 @@ pub struct Writer {
     strings: Vec<(ZStr, u8)>,
     /// By string, its id with each value of the flags ([`NO_ID`]: none).
     string_ids: FxHashMap<ZStr, [u32; 4]>,
+    /// Addresses, and the strings met that lie there ([`Writer::watch`]).
+    #[cfg(debug_assertions)]
+    watched: (std::ops::Range<usize>, Vec<String>),
 }
 
 impl Writer {
@@ -193,8 +196,24 @@ impl Writer {
         self.bytes(s.as_bytes());
     }
 
+    /// Notes the strings written from now on that lie in `range`.
+    #[cfg(debug_assertions)]
+    pub(crate) fn watch(&mut self, range: std::ops::Range<usize>) {
+        self.watched.0 = range;
+    }
+
+    /// What [`Writer::watch`] noted.
+    #[cfg(debug_assertions)]
+    pub(crate) fn watched(self) -> Vec<String> {
+        self.watched.1
+    }
+
     /// A [`ZStr`] as an index into the string table.
     pub fn zstr(&mut self, s: &ZStr) {
+        #[cfg(debug_assertions)]
+        if self.watched.0.contains(&s.as_bytes().as_ptr().addr()) {
+            self.watched.1.push(format!("{s:?}"));
+        }
         let mut flags = 0;
         if s.is_interned() {
             flags |= STR_INTERNED;
@@ -241,10 +260,10 @@ pub(crate) struct StringTable<'a> {
 
 impl<'a> StringTable<'a> {
     pub(crate) fn new(table: &'a [u8]) -> DResult<Self> {
+        const LONG: DecodeError = DecodeError("length exceeds input");
         let (n, rest) = table
             .split_first_chunk::<8>()
             .ok_or(DecodeError("truncated"))?;
-        const LONG: DecodeError = DecodeError("length exceeds input");
         let len = usize::try_from(u64::from_le_bytes(*n)).map_err(|_| LONG)?;
         let (offsets, records) = len
             .checked_next_multiple_of(2)
@@ -548,15 +567,14 @@ impl<'a> Reader<'a> {
                     return Ok(s.clone());
                 }
                 let known = counted.borrow().get(&id).cloned();
-                let s = match known {
-                    Some(s) => s,
-                    None => {
-                        let s = table.make(at)?;
-                        if !s.is_interned() {
-                            counted.borrow_mut().insert(id, s.clone());
-                        }
-                        s
+                let s = if let Some(s) = known {
+                    s
+                } else {
+                    let s = table.make(at)?;
+                    if !s.is_interned() {
+                        counted.borrow_mut().insert(id, s.clone());
                     }
+                    s
                 };
                 if let Some(slot) = seen.get_mut(at) {
                     *slot = Some(s.clone());
@@ -922,7 +940,7 @@ fn encode_array(a: &ZArray, w: &mut Writer) -> EResult {
     w.count(a.len());
     if a.is_packed() {
         // The slots up to the last element, whose keys ascend.
-        let slots = match a.iter().last().map(|(k, _)| k.clone().into_owned()) {
+        let slots = match a.iter().next_back().map(|(k, _)| k.clone().into_owned()) {
             None => 0,
             Some(KeyOwned::Int(i)) => usize::try_from(i).map_or(usize::MAX, |i| i + 1),
             Some(KeyOwned::Str(_)) => return Err(EncodeError("string key in a list")),

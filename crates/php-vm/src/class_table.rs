@@ -116,6 +116,13 @@ impl ClassTable {
         word == name.identity().0 && self.classes.lacks(tag_of(lc_hash))
     }
 
+    /// Forgets the names of [`ClassTable::note_asked`].
+    pub(crate) fn forget_asked(&self) {
+        for place in &self.asked {
+            place.set((0, 0));
+        }
+    }
+
     /// Remembers `name`, a permanent string, a valid class name without a
     /// leading backslash, with the hash of its lower case.
     pub(crate) fn note_asked(&self, name: &ZStr, lc_hash: u64) {

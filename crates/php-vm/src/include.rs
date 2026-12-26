@@ -1652,7 +1652,7 @@ impl Vm {
         };
         self.declare_hoisted(&unit)?;
         // `zend_execute` of the file's op array, in the global symbol table.
-        let cached_oa = unit.main.code.zend.get().map(|oa| &raw const **oa);
+        let cached_oa = unit.main.code.zend.get().map(|oa| &raw const *oa);
         let fresh_oa = if cached_oa.is_none() {
             self.zend_compile_file(&src, path, &unit, false, None, false)
                 .and_then(|c| crate::zend_execute::build_unit_op_array(self, c, path, Some(&unit)))
@@ -1707,7 +1707,7 @@ impl Vm {
     ) -> VmResult<Value> {
         use crate::vm_stack::call_info;
         self.declare_hoisted(unit)?;
-        let cached_oa = unit.main.code.zend.get().map(|oa| &raw const **oa);
+        let cached_oa = unit.main.code.zend.get().map(|oa| &raw const *oa);
         let fresh_oa = if cached_oa.is_none() {
             self.zend_compile_file(src, path, unit, false, Some(parsed), false)
                 .and_then(|c| crate::zend_execute::build_unit_op_array(self, c, path, Some(unit)))
@@ -1782,7 +1782,7 @@ impl Vm {
         // The op array the script cache keeps with the unit (compiled when
         // the script was cached), as opcache serves its persistent script.
         if let Some(oa) = unit.main.code.zend.get() {
-            let oa: *const crate::zend_execute::OpArray = &raw const **oa;
+            let oa: *const crate::zend_execute::OpArray = &raw const *oa;
             // SAFETY: the unit (the caller's) holds the op array while it runs.
             return Some(crate::zend_execute::run_code(self, unsafe { &*oa }, false));
         }
@@ -3889,7 +3889,7 @@ impl Vm {
         // file, or when the script cache cached it (a unit the cache holds
         // without them is not compiled again: `zend_compile_file`).
         if let Some(oa) = code.zend.get() {
-            return Some(&raw const **oa);
+            return Some(&raw const *oa);
         }
         let (unit, src, path) = stash?;
         if !Rc::ptr_eq(&unit.main.code, &code) {
@@ -3901,7 +3901,7 @@ impl Vm {
         let c = self.zend_compile_file(&src, &path, &unit, false, parsed, eval)?;
         let oa = crate::zend_execute::build_unit_op_array(self, c, &path, Some(&unit))?;
         let _ = code.zend.set(oa);
-        code.zend.get().map(|oa| &raw const **oa)
+        code.zend.get().map(|oa| &raw const *oa)
     }
 
     /// `zend_include_or_eval` from the main script on C's ops: the include
@@ -4239,7 +4239,7 @@ impl Vm {
         unit: &CompiledUnit,
     ) -> Option<VmResult<Value>> {
         if let Some(oa) = unit.main.code.zend.get() {
-            let oa: *const crate::zend_execute::OpArray = &raw const **oa;
+            let oa: *const crate::zend_execute::OpArray = &raw const *oa;
             // SAFETY: the unit (the caller's) holds the op array while it runs.
             return Some(crate::zend_execute::run_code_nested(self, unsafe { &*oa }));
         }

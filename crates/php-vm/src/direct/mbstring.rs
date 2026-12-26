@@ -756,7 +756,8 @@ pub(crate) fn mb_encoding_aliases_cached(name: &ZStr) -> Option<ZArray> {
     ALIASES_CACHE.with(|c| {
         let mut v = c.borrow_mut();
         if v.len() < 64 {
-            let key = php_memlimit::persistent(|| ZStr::intern(bytes));
+            // (Not interned: it outlives a restart of opcache's segment.)
+            let key = php_memlimit::persistent(|| ZStr::new(bytes));
             v.push((key, arr.clone()));
         }
     });

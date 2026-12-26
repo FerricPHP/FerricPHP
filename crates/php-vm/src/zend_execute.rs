@@ -24789,7 +24789,7 @@ unsafe fn hot_sample(vm: &mut Vm, ex: *mut ExecuteData) {
         // A closure object's copy shares its declaration's ops, and may
         // live for one call only: the declaration counts.
         let decl = match oa.closure_data.as_ref().map(|d| &d.func) {
-            Some(crate::func::Func::User(u)) => u.code.zend.get().map_or(oa, |b| &**b),
+            Some(crate::func::Func::User(u)) => u.code.zend.get().unwrap_or(oa),
             _ => oa,
         };
         if !decl.templated.get() {

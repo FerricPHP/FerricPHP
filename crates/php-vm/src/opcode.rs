@@ -312,7 +312,7 @@ impl Code {
         let base = root.zend.get()?;
         let copy = crate::zend_execute::trait_method_op_array(base, scope_lc, owner);
         let _ = self.zend.set(copy);
-        self.zend.get().map(|b| &**b)
+        self.zend.get()
     }
 
     /// Marks the code's function as holding something between calls since
@@ -348,7 +348,7 @@ impl Code {
     /// Returns the attached op array on C's ops, if present.
     #[must_use]
     pub fn zend_op_array(&self) -> Option<&crate::zend_execute::OpArray> {
-        self.zend.get().map(std::ops::Deref::deref)
+        self.zend.get()
     }
 
     /// Clears the run-time caches so the code carries no request state.

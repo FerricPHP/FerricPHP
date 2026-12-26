@@ -90,6 +90,8 @@ pub mod zend_opt;
 pub use auto_globals::{AutoGlobalCallback, AUTO_GLOBAL_NAMES};
 pub use errors::{ErrorCb, ErrorCbCall};
 pub use exec::{hard_memory_limit_exit, oom_pending, set_thread_stack_hint, try_reserve_memory};
+#[cfg(debug_assertions)]
+pub use persistence::installed_strings_within;
 pub use persistence::{
     publish_shared_preload, set_shared_preload, PersistentDeclarations, PreloadInfo, SharedPreload,
 };

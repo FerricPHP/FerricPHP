@@ -969,6 +969,26 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
+/// The strings of this thread's [`InstalledImage`] that lie in `range`.
+#[cfg(debug_assertions)]
+#[must_use]
+pub fn installed_strings_within(range: std::ops::Range<usize>) -> Vec<String> {
+    let Some((info, image)) = INSTALLED_IMAGE.with(|i| i.borrow().clone()) else {
+        return Vec::new();
+    };
+    let all = PersistentDeclarations {
+        functions: image.functions.clone(),
+        classes: image.classes.clone(),
+        install_order: Vec::new(),
+        aliases: Vec::new(),
+        units: image.units.clone(),
+        halt_offsets: HashMap::new(),
+        parsed_sources: HashMap::new(),
+        info,
+    };
+    php_memlimit::persistent(|| crate::bytecode_cache::strings_within(&all, range))
+}
+
 fn installed_image(persistent: &PersistentDeclarations) -> Rc<InstalledImage> {
     let cached = INSTALLED_IMAGE.with(|i| {
         i.borrow()

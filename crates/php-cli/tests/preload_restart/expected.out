@@ -1,0 +1,73 @@
+thing class: ["Preloaded\\Things\\ConcreteThing","Preloaded\\Things\\AbstractThing",["Countable","JsonSerializable","Preloaded\\Things\\HasConstants"],{"Preloaded\\Things\\CountsCalls":"Preloaded\\Things\\CountsCalls"}]
+thing properties: {"protectedDefault":{"interface constant value":{"nested key":"second colour"}},"readonlyProperty":"constructor default"}
+thing count: 24
+thing describe: "Preloaded\\Things\\ConcreteThing with ---1, --22, -333"
+thing trait: [["default call",{"the trait's entry":10,"default call":1},"a static variable","Preloaded\\Things\\CountsCalls","Preloaded\\Things\\ConcreteThing","Preloaded\\Things\\CountsCalls::countCall","countCall","trait property value"],["another call",{"the trait's entry":10,"default call":1,"another call":1},"a static variable","Preloaded\\Things\\CountsCalls","Preloaded\\Things\\ConcreteThing","Preloaded\\Things\\CountsCalls::countCall","countCall","trait property value"],["by its alias",{"the trait's entry":10,"default call":1,"another call":1,"by its alias":1},"a static variable","Preloaded\\Things\\CountsCalls","Preloaded\\Things\\ConcreteThing","Preloaded\\Things\\CountsCalls::countCall","countCall","trait property value"]]
+thing magic: ["magic undefinedProperty of Preloaded\\Things\\ConcreteThing",["undefinedMethod","an argument"],"static undefinedStatic"]
+thing closure: ["captured value","second argument","closure argument"]
+thing generator: {"key 0":"first yielded","key 1":"second yielded"}
+thing exception: ["the exception's message","previous message","InvalidArgumentException",54]
+thing constants: {"INTERFACE_CONSTANT":"interface constant value","FROM_ANOTHER":"Preloaded\\Things\\ConcreteThing::interface constant value"}
+child class: ["NotPreloadedChild","Preloaded\\Things\\ConcreteThing",["Preloaded\\Things\\HasConstants","JsonSerializable","Countable"],[]]
+child properties: {"protectedDefault":{"interface constant value":{"nested key":"second colour"}},"readonlyProperty":"a named argument","childProperty":"child property value"}
+child count: 24
+child describe: "child of NotPreloadedChild with ---1, --22, -333"
+child trait: [["default call",{"the trait's entry":10,"default call":2,"another call":1,"by its alias":1},"a static variable","Preloaded\\Things\\CountsCalls","Preloaded\\Things\\ConcreteThing","Preloaded\\Things\\CountsCalls::countCall","countCall","trait property value"],["another call",{"the trait's entry":10,"default call":2,"another call":2,"by its alias":1},"a static variable","Preloaded\\Things\\CountsCalls","Preloaded\\Things\\ConcreteThing","Preloaded\\Things\\CountsCalls::countCall","countCall","trait property value"],["by its alias",{"the trait's entry":10,"default call":2,"another call":2,"by its alias":2},"a static variable","Preloaded\\Things\\CountsCalls","Preloaded\\Things\\ConcreteThing","Preloaded\\Things\\CountsCalls::countCall","countCall","trait property value"]]
+child magic: ["magic undefinedProperty of NotPreloadedChild",["undefinedMethod","an argument"],"static undefinedStatic"]
+child closure: ["captured value","second argument","closure argument"]
+child generator: {"key 0":"first yielded","key 1":"second yielded"}
+child exception: ["the exception's message","previous message","InvalidArgumentException",54]
+child constants: {"CHILD_CONSTANT":"Preloaded\\Things\\ConcreteThing::interface constant value and more","INTERFACE_CONSTANT":"interface constant value","FROM_ANOTHER":"Preloaded\\Things\\ConcreteThing::interface constant value"}
+alias class: ["Preloaded\\Things\\ConcreteThing","Preloaded\\Things\\AbstractThing",["Countable","JsonSerializable","Preloaded\\Things\\HasConstants"],{"Preloaded\\Things\\CountsCalls":"Preloaded\\Things\\CountsCalls"}]
+alias properties: {"protectedDefault":{"interface constant value":{"nested key":"second colour"}},"readonlyProperty":"by alias"}
+alias count: 24
+alias describe: "Preloaded\\Things\\ConcreteThing with ---1, --22, -333"
+alias trait: [["default call",{"the trait's entry":10,"default call":3,"another call":2,"by its alias":2},"a static variable","Preloaded\\Things\\CountsCalls","Preloaded\\Things\\ConcreteThing","Preloaded\\Things\\CountsCalls::countCall","countCall","trait property value"],["another call",{"the trait's entry":10,"default call":3,"another call":3,"by its alias":2},"a static variable","Preloaded\\Things\\CountsCalls","Preloaded\\Things\\ConcreteThing","Preloaded\\Things\\CountsCalls::countCall","countCall","trait property value"],["by its alias",{"the trait's entry":10,"default call":3,"another call":3,"by its alias":3},"a static variable","Preloaded\\Things\\CountsCalls","Preloaded\\Things\\ConcreteThing","Preloaded\\Things\\CountsCalls::countCall","countCall","trait property value"]]
+alias magic: ["magic undefinedProperty of Preloaded\\Things\\ConcreteThing",["undefinedMethod","an argument"],"static undefinedStatic"]
+alias closure: ["captured value","second argument","closure argument"]
+alias generator: {"key 0":"first yielded","key 1":"second yielded"}
+alias exception: ["the exception's message","previous message","InvalidArgumentException",54]
+alias constants: {"INTERFACE_CONSTANT":"interface constant value","FROM_ANOTHER":"Preloaded\\Things\\ConcreteThing::interface constant value"}
+child method: {"0":"kept value","2":"another kept value"}
+enum: [["first colour","second colour"],"First Colour","SecondColour",null]
+switch: ["the first case","the third case","matched the first","matched nothing"]
+defaults: [{"default key":"interface constant value","7":8},{"description":"made in an initializer","options":{"an option":"its value"}}]
+late: "matched the second by Preloaded\\Things\\declared_late"
+not preloaded: "from the segment default"
+attributes: {"description":"a described class","options":{"another option":2}}
+/** Counts a call. */
+Method [ <user> public method countCall ] {
+  @@ /preload.php 23 - 27
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> string $whichCall = 'default call' ]
+  }
+  - Return [ array ]
+}
+Method [ <user> public method describeItself ] {
+  @@ /preload.php 44 - 46
+
+  - Parameters [0] {
+  }
+  - Return [ string ]
+}
+Method [ <user, ctor> public method __construct ] {
+  @@ /preload.php 40 - 40
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> string $namedArgument = 'constructor default' ]
+  }
+}
+Method [ <user, inherits Preloaded\Things\AbstractThing> static public method createInstance ] {
+  @@ /preload.php 32 - 32
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> mixed ...$variadicArguments ]
+  }
+  - Return [ static ]
+}
+doc comment: "\/** Counts a call. *\/"
+functions: ["preloaded\\things\\declared_late","preloaded\\things\\default_arguments","preloaded\\things\\string_switch"]
+classes: ["Preloaded\\Things\\Colours","Preloaded\\Things\\Described","Preloaded\\Things\\AbstractThing","Preloaded\\Things\\ConcreteThing"]
+error: ["Cannot modify readonly property Preloaded\\Things\\ConcreteThing::$readonlyProperty",30]
+type error: "Preloaded\\Things\\default_arguments(): Argument #1 ($arrayOption) must be of type array, string given, called in \/main.php on line 31"
