@@ -6978,7 +6978,7 @@ unsafe fn zend_catch_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Z
 /// `ZEND_DO_FCALL` skipped.
 #[inline(always)]
 unsafe fn zend_new_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    use crate::vm_stack::call_info;
     // SAFETY: the op's operands, result slot and cache slot.
     unsafe {
         (*ex).opline = opline.cast();
@@ -7045,7 +7045,30 @@ unsafe fn zend_new_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Zen
                 }
             }
         }
-        let call = match vm.constructor_call(&cls, &o)? {
+        zend_new_general(vm, ex, opline, &cls, o)
+    }
+}
+
+/// [`zend_new_handler`] of a class without a public constructor of its own:
+/// none (the arguments are evaluated and freed), one the caller may or may
+/// not call, one that needs a [`PreparedCall`].
+///
+/// # Safety
+/// As [`zend_new_handler`]'s; `o` is the new object of class `cls`, in the
+/// op's result too.
+#[inline(never)]
+unsafe fn zend_new_general(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    cls: &std::rc::Rc<crate::class::Class>,
+    o: php_runtime::Obj,
+) -> Body {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // SAFETY: the caller's.
+    unsafe {
+        let argc = (*opline).extended_value;
+        let call = match vm.constructor_call(cls, &o)? {
             None => {
                 if argc == 0 && (*opline.add(1)).opcode == op::DO_FCALL {
                     return Ok(Flow::Next(opline.add(2)));
@@ -14730,18 +14753,7 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
             .cast::<usize>();
         if T1 == IS_CONST && by_name && *cache != 0 && *cache.add(1) & SITE_TAGS == 0 {
             let oa = &*(*cache.add(1) as *const OpArray);
-            let used =
-                CALL_FRAME_SLOT + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize;
-            let frame = (*vm.vm_stack).push_call_frame(
-                used,
-                call_info::NESTED,
-                std::ptr::from_ref::<OpArray>(oa).cast(),
-                argc,
-                *cache as u64,
-            );
-            (*frame).prev_execute_data = (*ex).call;
-            (*ex).call = frame;
-            return next(opline);
+            return push_static_call_frame(vm, ex, opline, oa, *cache as u64, false);
         }
         (*ex).opline = opline.cast();
         // The method name an operand's value (`Cls::$name()`): read once
@@ -14757,18 +14769,7 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
             let cls = class_of_var(ex_var(ex, (*opline).op1));
             if by_name && *cache == std::rc::Rc::as_ptr(&cls) as usize {
                 let oa = &*(*cache.add(1) as *const OpArray);
-                let used =
-                    CALL_FRAME_SLOT + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize;
-                let frame = (*vm.vm_stack).push_call_frame(
-                    used,
-                    call_info::NESTED,
-                    std::ptr::from_ref::<OpArray>(oa).cast(),
-                    argc,
-                    called_scope_word(&cls),
-                );
-                (*frame).prev_execute_data = (*ex).call;
-                (*ex).call = frame;
-                return next(opline);
+                return push_static_call_frame(vm, ex, opline, oa, called_scope_word(&cls), false);
             }
             cls
         } else {
@@ -14794,18 +14795,7 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
                 } else {
                     called_scope_word(&cls)
                 };
-                let used =
-                    CALL_FRAME_SLOT + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize;
-                let frame = (*vm.vm_stack).push_call_frame(
-                    used,
-                    call_info::NESTED,
-                    std::ptr::from_ref::<OpArray>(oa).cast(),
-                    argc,
-                    called,
-                );
-                (*frame).prev_execute_data = (*ex).call;
-                (*ex).call = frame;
-                return next(opline);
+                return push_static_call_frame(vm, ex, opline, oa, called, false);
             }
             cls
         };
@@ -14850,22 +14840,7 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
                 };
                 *cache.add(1) = oa as usize | usize::from(this.1);
                 let oa = &*oa;
-                let used =
-                    CALL_FRAME_SLOT + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize;
-                let frame = (*vm.vm_stack).push_call_frame(
-                    used,
-                    call_info::NESTED,
-                    std::ptr::from_ref::<OpArray>(oa).cast(),
-                    argc,
-                    this.0,
-                );
-                if this.1 {
-                    (*frame).this.type_info =
-                        ((*frame).this.type_info & 0xffff_0000) | u32::from(ty::OBJECT);
-                }
-                (*frame).prev_execute_data = (*ex).call;
-                (*ex).call = frame;
-                return next(opline);
+                return push_static_call_frame(vm, ex, opline, oa, this.0, this.1);
             }
         }
         // `Cls::__construct()` (`parent::__construct()`: no method operand,
@@ -14873,7 +14848,7 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
         if !by_name && !dynamic {
             // `ce->constructor == NULL`: "Cannot call constructor".
             let Some(m) = cls.magic.construct.as_ref() else {
-                return Err(vm.throw_error("Error", "Cannot call constructor"));
+                return Err(static_constructor_error(vm, &cls, None, false));
             };
             // A private constructor on an object of another class than its
             // own, whatever the calling scope: "Cannot call private".
@@ -14886,13 +14861,7 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
                     )
                 })
             {
-                return Err(vm.throw_error(
-                    "Error",
-                    &format!(
-                        "Cannot call private {}::__construct()",
-                        crate::object::display_name(&cls.name)
-                    ),
-                ));
+                return Err(static_constructor_error(vm, &cls, Some(m), true));
             }
             // `zend_non_static_method_call` unless the caller's `$this` is
             // an instance of the class (no other check: not who may call
@@ -14900,14 +14869,7 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
             if !m.is_static()
                 && !this.is_some_and(|t| crate::object::class_of(t).is_subclass_of(&cls))
             {
-                return Err(vm.throw_error(
-                    "Error",
-                    &format!(
-                        "Non-static method {}::{}() cannot be called statically",
-                        crate::object::display_name(&m.scope().name),
-                        m.name
-                    ),
-                ));
+                return Err(static_constructor_error(vm, &cls, Some(m), false));
             }
             // `fbc = ce->constructor`, begun on that object. (What is left
             // goes the long way: a builtin constructor without a record
@@ -14916,22 +14878,7 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
                 if let Some((oa, this)) = plain_static_method_of(vm, ex, opline, &cls, m, T1, true)
                 {
                     let oa = &*oa;
-                    let used = CALL_FRAME_SLOT
-                        + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize;
-                    let frame = (*vm.vm_stack).push_call_frame(
-                        used,
-                        call_info::NESTED,
-                        std::ptr::from_ref::<OpArray>(oa).cast(),
-                        argc,
-                        this.0,
-                    );
-                    if this.1 {
-                        (*frame).this.type_info =
-                            ((*frame).this.type_info & 0xffff_0000) | u32::from(ty::OBJECT);
-                    }
-                    (*frame).prev_execute_data = (*ex).call;
-                    (*ex).call = frame;
-                    return next(opline);
+                    return push_static_call_frame(vm, ex, opline, oa, this.0, this.1);
                 }
                 if let Some((rec, o)) = plain_builtin_constructor(ex, &cls, m) {
                     push_method_rec_frame(vm, ex, o, rec, argc);
@@ -14939,6 +14886,37 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
                 }
             }
         }
+        zend_init_static_method_call_general(vm, ex, opline, &cls, T1)
+    }
+}
+
+/// [`zend_init_static_method_call_handler`] of what is not a plain method or
+/// constructor: a name computed, a builtin method, `__callStatic`, a method
+/// the caller may not call (the errors), one that needs a [`PreparedCall`].
+/// One copy for every kind of class operand `t1`.
+///
+/// # Safety
+/// `opline` is the running op of the live frame `ex`, saved there; `cls` the
+/// class its first operand names.
+#[inline(never)]
+unsafe fn zend_init_static_method_call_general(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    cls: &std::rc::Rc<crate::class::Class>,
+    t1: u8,
+) -> Body {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // SAFETY: the caller's; the op's operands and cache slots.
+    unsafe {
+        let argc = (*opline).extended_value;
+        let by_name = (*opline).op2_type == IS_CONST;
+        let dynamic = matches!((*opline).op2_type, IS_CV | IS_TMP_VAR | IS_VAR);
+        let cache = (*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add((*opline).result as usize)
+            .cast::<usize>();
         let mname = if dynamic {
             // `GET_OP2_ZVAL_PTR_UNDEF(BP_VAR_R)`: a string (a reference's),
             // else "Method name must be a string" (an undefined variable
@@ -14971,17 +14949,17 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
         // ("previous opcode is ZEND_FETCH_CLASS": `OP1_TYPE == IS_UNUSED`
         // with `ZEND_FETCH_CLASS_SELF`/`_PARENT`); a class that is named,
         // or computed, is the called scope itself.
-        let forward = T1 == IS_UNUSED
+        let forward = t1 == IS_UNUSED
             && matches!(
                 (*opline).op1 & 0x0f,
                 ZEND_FETCH_CLASS_SELF_RT | ZEND_FETCH_CLASS_PARENT_RT
             );
-        let mut pending = vm.static_method_call(&cls, &mname, forward)?;
-        vm.static_trait_method_deprecation(&cls, &mname, &pending)?;
+        let mut pending = vm.static_method_call(cls, &mname, forward)?;
+        vm.static_trait_method_deprecation(cls, &mname, &pending)?;
         // `Cls::undefined()` that `__callStatic` answers: the trampoline's
         // frame on C's ops, as `__call`'s (`ZEND_CALL_TRAMPOLINE` at the
         // call's `ZEND_DO_FCALL`).
-        if push_static_magic_call_frame(vm, ex, &pending, &cls, argc) {
+        if push_static_magic_call_frame(vm, ex, &pending, cls, argc) {
             return next(opline);
         }
         if let crate::func::Func::User(u) = &pending.func {
@@ -14994,72 +14972,54 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
                     // of a method that is not static): the next call checks
                     // the caller's `$this` against the class.
                     if by_name
-                        && (T1 == IS_CONST || T1 == IS_UNUSED)
+                        && (t1 == IS_CONST || t1 == IS_UNUSED)
                         && !cls.is_trait()
                         && pending.magic_name().is_none()
                         && pending.closure.is_none()
                         && u.flags & crate::func::flags::STATIC == 0
                         && frame_this(ex).is_some_and(|t| php_runtime::Obj::ptr_eq(t, this))
                     {
-                        *cache = std::rc::Rc::as_ptr(&cls) as usize;
+                        *cache = std::rc::Rc::as_ptr(cls) as usize;
                         *cache.add(1) = std::ptr::from_ref::<OpArray>(oa) as usize | 1;
                     }
-                    let used = CALL_FRAME_SLOT
-                        + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize;
-                    let frame = (*vm.vm_stack).push_call_frame(
-                        used,
-                        call_info::NESTED,
-                        std::ptr::from_ref::<OpArray>(oa).cast(),
-                        argc,
-                        obj_word(this),
-                    );
-                    (*frame).this.type_info =
-                        ((*frame).this.type_info & 0xffff_0000) | u32::from(ty::OBJECT);
-                    (*frame).prev_execute_data = (*ex).call;
-                    (*ex).call = frame;
-                    return next(opline);
+                    return push_static_call_frame(vm, ex, opline, oa, obj_word(this), true);
                 }
                 if pending.this.is_none() && pending.extra.is_none() {
-                    // `zend_vm_calc_used_stack`.
-                    let used = CALL_FRAME_SLOT
-                        + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize;
                     // `EX(This)`: the called scope (`Z_CE`).
-                    let called = pending.called.as_ref().unwrap_or(&cls);
-                    if T1 == IS_CONST && by_name && !cls.is_trait() {
+                    let called = pending.called.as_ref().unwrap_or(cls);
+                    if t1 == IS_CONST && by_name && !cls.is_trait() {
                         *cache = called_scope_word(called) as usize;
                         *cache.add(1) = std::ptr::from_ref::<OpArray>(oa) as usize;
                     } else if by_name
-                        && (T1 == IS_UNUSED || (T1 == IS_VAR && std::rc::Rc::ptr_eq(called, &cls)))
+                        && (t1 == IS_UNUSED || (t1 == IS_VAR && std::rc::Rc::ptr_eq(called, cls)))
                         && !cls.is_trait()
                     {
-                        *cache = std::rc::Rc::as_ptr(&cls) as usize;
+                        *cache = std::rc::Rc::as_ptr(cls) as usize;
                         *cache.add(1) = std::ptr::from_ref::<OpArray>(oa) as usize;
                     }
-                    let frame = (*vm.vm_stack).push_call_frame(
-                        used,
-                        call_info::NESTED,
-                        std::ptr::from_ref::<OpArray>(oa).cast(),
-                        argc,
+                    return push_static_call_frame(
+                        vm,
+                        ex,
+                        opline,
+                        oa,
                         called_scope_word(called),
+                        false,
                     );
-                    (*frame).prev_execute_data = (*ex).call;
-                    (*ex).call = frame;
-                    return next(opline);
                 }
             }
         }
         // A magic method's call is a trampoline: the called name, the
         // arguments as sent, and room for `__call`'s two.
         let trampoline = pending.magic_name().is_some();
-        if let Some(rec) = static_builtin_rec(&cls, &pending) {
+        if let Some(rec) = static_builtin_rec(cls, &pending) {
             // Remembered for the site (a class named by a literal, `self`,
             // `parent` or `static`; a trait's call is deprecated each
             // time), when the next call's `$this` or called scope is found
             // the way this one's was.
-            let keep = by_name && T1 != IS_VAR && !cls.is_trait() && rec as usize & SITE_TAGS == 0;
+            let keep = by_name && t1 != IS_VAR && !cls.is_trait() && rec as usize & SITE_TAGS == 0;
             if let Some(o) = pending.this.take() {
                 if keep && frame_this(ex).is_some_and(|t| php_runtime::Obj::ptr_eq(t, &o)) {
-                    *cache = std::rc::Rc::as_ptr(&cls) as usize;
+                    *cache = std::rc::Rc::as_ptr(cls) as usize;
                     *cache.add(1) = rec as usize | 3;
                 }
                 push_method_rec_frame(vm, ex, o, rec, argc);
@@ -15067,14 +15027,14 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
             }
             if keep
                 && pending.called.as_ref().is_some_and(|c| {
-                    std::rc::Rc::ptr_eq(c, &static_call_called(vm, ex, opline, &cls, T1))
+                    std::rc::Rc::ptr_eq(c, &static_call_called(vm, ex, opline, cls, t1))
                 })
             {
-                *cache = std::rc::Rc::as_ptr(&cls) as usize;
+                *cache = std::rc::Rc::as_ptr(cls) as usize;
                 *cache.add(1) = rec as usize | 2;
             }
             // `EX(This)`: the called scope (`Z_CE`).
-            let called = called_scope_word(pending.called.as_ref().unwrap_or(&cls));
+            let called = called_scope_word(pending.called.as_ref().unwrap_or(cls));
             let frame = (*vm.vm_stack).push_call_frame(
                 CALL_FRAME_SLOT + argc as usize,
                 call_info::FUNCTION,
@@ -15119,6 +15079,71 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
         (*ex).call = frame;
         next(opline)
     }
+}
+
+/// The block of a static call of `oa` pushed, with `word` as its `This`: the
+/// called scope, or (`is_obj`) the object the calling frame holds.
+///
+/// # Safety
+/// `opline` is the running op of the live frame `ex`; `oa` lives with its
+/// class, `word` is what `is_obj` says.
+#[inline(never)]
+unsafe fn push_static_call_frame(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    oa: *const OpArray,
+    word: u64,
+    is_obj: bool,
+) -> Body {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // SAFETY: the caller's.
+    unsafe {
+        let oa = &*oa;
+        let argc = (*opline).extended_value;
+        // `zend_vm_calc_used_stack`.
+        let used = CALL_FRAME_SLOT + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize;
+        let frame = (*vm.vm_stack).push_call_frame(
+            used,
+            call_info::NESTED,
+            std::ptr::from_ref::<OpArray>(oa).cast(),
+            argc,
+            word,
+        );
+        if is_obj {
+            (*frame).this.type_info =
+                ((*frame).this.type_info & 0xffff_0000) | u32::from(ty::OBJECT);
+        }
+        (*frame).prev_execute_data = (*ex).call;
+        (*ex).call = frame;
+        next(opline)
+    }
+}
+
+/// The error of `Cls::__construct()` that cannot be called: no constructor
+/// `m`, a `private` one of another class, one without an object to call it
+/// on.
+#[cold]
+#[inline(never)]
+fn static_constructor_error(
+    vm: &mut Vm,
+    cls: &std::rc::Rc<crate::class::Class>,
+    m: Option<&std::rc::Rc<crate::func::Method>>,
+    private: bool,
+) -> Throw {
+    let msg = match m {
+        None => "Cannot call constructor".to_owned(),
+        Some(_) if private => format!(
+            "Cannot call private {}::__construct()",
+            crate::object::display_name(&cls.name)
+        ),
+        Some(m) => format!(
+            "Non-static method {}::{}() cannot be called statically",
+            crate::object::display_name(&m.scope().name),
+            m.name
+        ),
+    };
+    vm.throw_error("Error", &msg)
 }
 
 /// `zval_ptr_dtor` of a variable's old value: an array, object or
