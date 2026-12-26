@@ -4772,6 +4772,11 @@ pub struct Vm {
     pub(crate) output_handler_threw: bool,
     /// The main script path.
     pub script_path: ZStr,
+    /// The script name the SAPI gave before the request
+    /// ([`Vm::set_cli_args`]), kept once [`Vm::script_path`] names the
+    /// script as it runs: C's `SG(request_info).path_translated` is freed
+    /// with the request (`sapi_deactivate()`), not when the script starts.
+    pub(crate) sapi_script_path: ZStr,
     /// The name the SAPI opened the main script by
     /// (`primary_file->filename`: the CLI's script argument as typed), when
     /// it is not [`Self::script_path`] itself; opcache keys the script by
@@ -4855,6 +4860,10 @@ pub struct Vm {
     /// `header_register_callback()` callable and sends its header list.
     /// Returning `false` disables output (a HEAD request).
     pub send_headers_hook: Option<crate::ext::SendHeadersFn>,
+    /// Active non-CLI SAPI's `SG(headers_sent)`, when the SAPI keeps it
+    /// itself (the request context of `mod_php` or `php -S`): read by
+    /// [`Vm::response_headers_sent`]. `None`: [`Vm::headers_sent`].
+    pub headers_sent_hook: Option<fn(&mut Vm) -> bool>,
     /// Active non-CLI SAPI's `sapi_flush()`, run by the output layer after
     /// every write under `implicit_flush` / `ob_implicit_flush()`; the CLI
     /// flushes its stdout instead.
