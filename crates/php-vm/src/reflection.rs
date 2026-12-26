@@ -51,6 +51,7 @@ mod source;
 mod types;
 
 use crate::class::{AttributeInfo, Class, ClassConst};
+use crate::closure::ClosureData;
 use crate::func::{flags, Args, Builtin, Func, Method};
 use crate::object;
 use crate::opcode::ParamInfo;
@@ -136,7 +137,7 @@ impl FnRef {
     /// of a `__call`/`__callStatic` trampoline reflects as the internal
     /// function of `zend_closure_from_frame`: named after the called
     /// method, with `zend_call_trampoline_arginfo` (`mixed ...$arguments`).
-    pub fn of_closure(c: &Obj, d: &crate::closure::ClosureData) -> Self {
+    pub fn of_closure(c: &Obj, d: &ClosureData) -> Self {
         let func = match &d.magic_name {
             Some(name) => Func::Builtin(Rc::new(Builtin::new(
                 name.clone(),
@@ -216,8 +217,9 @@ impl FnRef {
             return Some(m.scope());
         }
         if let Some(c) = &self.closure {
-            if let Some(d) = vm.closure_data(c) {
-                return d.scope;
+            // (Read in place, as every one-field read of a closure here.)
+            if let Some(scope) = object::internal::<ClosureData, _>(c, |d| d.scope.clone()) {
+                return scope;
             }
         }
         if let Func::User(u) = &self.func {
@@ -515,7 +517,7 @@ pub(crate) fn rexc(vm: &mut Vm, msg: &str) -> Throw {
 /// Creates a reflection object of class `class` with state `r`.
 pub(crate) fn new_refl(
     vm: &mut Vm,
-    class: &str,
+    class: &'static str,
     r: Refl,
     name: Option<&ZStr>,
     cname: Option<&ZStr>,
@@ -538,19 +540,26 @@ pub(crate) fn set_getters(cls: &Rc<Class>, list: &[(&str, crate::func::GetterFn)
 }
 
 /// The reflection class named `class`, for [`new_refl_of`].
-pub(crate) fn refl_class(vm: &mut Vm, class: &str) -> VmResult<Rc<Class>> {
+pub(crate) fn refl_class(vm: &mut Vm, class: &'static str) -> VmResult<Rc<Class>> {
     // The internal reflection classes, looked up once per VM
     // (`Vm::refl_classes`: every reflection object a loop made looked its
     // class up by name, ~750,000 lookups in a framework application's unit
     // tests). A user class (a subclass of one) is looked up every time.
-    if let Some((_, c)) = vm.refl_classes.iter().find(|(n, _)| &**n == class) {
+    // Each caller's literal is found by its address, read from the list
+    // alone; one not seen before is looked up by name, then listed.
+    let at = class.as_ptr();
+    if let Some((_, c)) = vm
+        .refl_classes
+        .iter()
+        .find(|(n, _)| n.as_ptr() == at && n.len() == class.len())
+    {
         return Ok(Rc::clone(c));
     }
     let c = vm
         .find_class(class.as_bytes())
         .ok_or_else(|| vm.make_throw("Error", &format!("Class \"{class}\" not found")))?;
-    if c.decl.is_none() && vm.refl_classes.len() < 16 {
-        vm.refl_classes.push((Box::from(class), Rc::clone(&c)));
+    if c.decl.is_none() && vm.refl_classes.len() < 32 {
+        vm.refl_classes.push((class, Rc::clone(&c)));
     }
     Ok(c)
 }

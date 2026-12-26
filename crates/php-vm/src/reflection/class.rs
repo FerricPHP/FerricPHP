@@ -58,7 +58,10 @@ fn trait_names(c: &Class) -> Vec<ZStr> {
         Some(d) => d
             .traits
             .iter()
-            .map(|n| ZStr::from(n.as_bytes().strip_prefix(b"\\").unwrap_or(n.as_bytes())))
+            .map(|n| match n.as_bytes().strip_prefix(b"\\") {
+                Some(rest) => ZStr::from(rest),
+                None => n.clone(),
+            })
             .collect(),
         None => c.traits.iter().map(|t| t.name.clone()).collect(),
     }
@@ -312,8 +315,8 @@ fn rc_get_trait_names(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn rc_get_traits(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = this_class(vm, a)?;
     let mut t = HashTable::new();
-    for (n, tc) in trait_names(&c).into_iter().zip(c.traits.clone()) {
-        let v = class_value(vm, &tc)?;
+    for (n, tc) in trait_names(&c).into_iter().zip(&c.traits) {
+        let v = class_value(vm, tc)?;
         t.insert(ArrayKey::Str(n), v);
     }
     Ok(Value::Array(super::listed(t)))
@@ -517,8 +520,8 @@ fn rc_has_method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rc_get_constructor(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = this_class(vm, a)?;
-    match c.magic.construct.clone() {
-        Some(m) => method_value(vm, &m, &c),
+    match &c.magic.construct {
+        Some(m) => method_value(vm, m, &c),
         None => Ok(Value::Null),
     }
 }

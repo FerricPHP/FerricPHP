@@ -5,11 +5,12 @@
 
 use super::class::{bind_args, class_arg, method_php_flags, split_args};
 use super::{
-    class_value, method_value, new_refl, rexc, set_name_props, this, this_refl, zs, FnRef, Refl,
-    PRIV, PUB, RO, STAT,
+    class_value, method_value, rexc, set_name_props, this, this_refl, zs, FnRef, Refl, PRIV, PUB,
+    RO, STAT,
 };
 use crate::builtins::classbuilder::ClassBuilder;
 use crate::class::{cflags, Class};
+use crate::closure::ClosureData;
 use crate::func::{flags, Args, Func, Method};
 use crate::object;
 use crate::types::TypeDecl;
@@ -400,8 +401,8 @@ fn const_eval(vm: &Vm, e: &php_parser::ast::Expr, scope: Option<&Rc<Class>>) -> 
 fn rf_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = this(a);
     let f = match a.at(0).into_owned() {
-        Owned::Object(c) => match vm.closure_data(&c) {
-            Some(d) => FnRef::of_closure(&c, &d),
+        Owned::Object(c) => match object::internal::<ClosureData, _>(&c, |d| FnRef::of_closure(&c, d)) {
+            Some(f) => f,
             None => {
                 return Err(vm.make_throw(
                     "TypeError",
@@ -474,7 +475,7 @@ fn rf_get_parameters(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if f.func.params().is_empty() {
         return Ok(Value::Array(ZArray::new()));
     }
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(f.func.params().len());
     for i in 0..f.func.params().len() {
         out.push(super::param::param_value(vm, &f, i)?);
     }
@@ -623,12 +624,10 @@ fn rf_get_attributes(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     };
     // `zend_get_call_trampoline_func` copies the attributes of the
     // `__call`/`__callStatic` method the trampoline stands for.
-    let trampoline_target = f
-        .closure
-        .as_ref()
-        .and_then(|c| vm.closure_data(c))
-        .filter(|d| d.magic_name.is_some())
-        .map(|d| d.func);
+    let trampoline_target = f.closure.as_ref().and_then(|c| {
+        object::internal::<ClosureData, _>(c, |d| d.magic_name.as_ref().map(|_| d.func.clone()))
+            .flatten()
+    });
     // A user function's list read in place (`f` and the trampoline's
     // function are this call's own handles); a builtin's shared list by
     // its handle. Copying the list deep was most of a `getAttributes()`.
@@ -675,42 +674,41 @@ fn rf_get_closure_used_variables(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Array(ZArray::from_table(t)))
 }
 
+/// What `read` finds in the closure a function's reflection holds, if it
+/// holds one: read in place, where `Vm::closure_data` copies the closure's
+/// whole state for one of its fields.
+fn with_this_closure<R>(
+    vm: &mut Vm,
+    a: &Args,
+    read: impl FnOnce(&ClosureData) -> Option<R>,
+) -> VmResult<Option<R>> {
+    super::with_this_fn(vm, a, |f| {
+        let c = f.closure.as_ref()?;
+        object::internal::<ClosureData, _>(c, |d| read(d)).flatten()
+    })
+}
+
 fn rf_get_closure_this(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let f = this_fn(vm, a)?;
-    if let Some(c) = &f.closure {
-        if let Some(d) = vm.closure_data(c) {
-            return Ok(d.this.map_or(Value::Null, Value::Object));
-        }
-    }
-    Ok(Value::Null)
+    let this = with_this_closure(vm, a, |d| d.this.clone())?;
+    Ok(this.map_or(Value::Null, Value::Object))
 }
 
 fn rf_get_closure_scope_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let f = this_fn(vm, a)?;
-    if let Some(c) = &f.closure {
-        if let Some(s) = vm.closure_data(c).and_then(|d| d.scope) {
-            return class_value(vm, &s);
-        }
+    match with_this_closure(vm, a, |d| d.scope.clone())? {
+        Some(s) => class_value(vm, &s),
+        None => Ok(Value::Null),
     }
-    Ok(Value::Null)
 }
 
 fn rf_get_closure_called_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let f = this_fn(vm, a)?;
-    if let Some(c) = &f.closure {
-        if let Some(d) = vm.closure_data(c) {
-            let cls = d
-                .this
-                .as_ref()
-                .map(|t| object::class_of(t).clone())
-                .or(d.called)
-                .or(d.scope);
-            if let Some(s) = cls {
-                return class_value(vm, &s);
-            }
-        }
+    let called = with_this_closure(vm, a, |d| {
+        let class = d.this.as_ref().map(object::class_of);
+        class.or(d.called.as_ref()).or(d.scope.as_ref()).cloned()
+    })?;
+    match called {
+        Some(c) => class_value(vm, &c),
+        None => Ok(Value::Null),
     }
-    Ok(Value::Null)
 }
 
 fn call_function(
@@ -875,13 +873,13 @@ fn rm_create_from_method_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             ));
         }
     }
-    let called = a.called.clone().map_or_else(
-        || "ReflectionMethod".to_string(),
-        |c| c.name.to_string_lossy(),
-    );
+    let called = match &a.called {
+        Some(c) => Rc::clone(c),
+        None => super::refl_class(vm, "ReflectionMethod")?,
+    };
     let scope_name = f.scope(vm).map(|c| c.name.clone()).unwrap_or_default();
     let n = f.name();
-    new_refl(vm, &called, Refl::Function(f), Some(&n), Some(&scope_name))
+    super::new_refl_of(vm, &called, Refl::Function(f), Some(&n), Some(&scope_name))
 }
 
 macro_rules! rm_bool {

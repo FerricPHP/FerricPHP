@@ -10,6 +10,7 @@ use super::{
 };
 use crate::builtins::classbuilder::ClassBuilder;
 use crate::class::{cflags, ConstExpr};
+use crate::closure::ClosureData;
 use crate::func::{Args, Func};
 use crate::object;
 use crate::opcode::ParamInfo;
@@ -180,8 +181,9 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         Kind::Object(ob) => {
             let c = object::class_of(ob).clone();
-            if let Some(d) = vm.closure_data(ob) {
-                FnRef::of_closure(ob, &d)
+            let reflected = object::internal::<ClosureData, _>(ob, |d| FnRef::of_closure(ob, d));
+            if let Some(f) = reflected {
+                f
             } else {
                 match c.find_method(b"__invoke").cloned() {
                     Some(m) => FnRef::method(&m, &c),
