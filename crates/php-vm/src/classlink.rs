@@ -983,6 +983,39 @@ impl Vm {
             && !self.has_unresolved_variance(decl)
     }
 
+    /// `zend_verify_property_hook_variance()` as the class compiles:
+    /// whether checking the property's type `ty` against its `set` hook's
+    /// parameter type `value` (`zend_perform_covariant_type_check`) is
+    /// `INHERITANCE_UNRESOLVED`, which keeps the class from being bound
+    /// early (`num_hooked_prop_variance_checks`). A class the property's
+    /// type names that the parameter's type names too needs nothing loaded;
+    /// any other must be declared, even when the parameter takes `object`
+    /// (`zend_is_class_subtype_of_type` looks it up), and so must the
+    /// parameter's classes it is compared with. The class itself, `self`,
+    /// `parent` and `static` count as declared.
+    fn hook_variance_unresolved(
+        &self,
+        ty: &crate::types::TypeDecl,
+        value: &crate::types::TypeDecl,
+        own: &[u8],
+    ) -> bool {
+        fn names(t: &crate::types::TypeDecl) -> impl Iterator<Item = &ZStr> + Clone {
+            t.classes.iter().chain(t.intersections.iter().flatten())
+        }
+        let declared = |n: &ZStr| {
+            matches!(n.as_bytes(), b"self" | b"parent" | b"static")
+                || n.as_bytes().eq_ignore_ascii_case(own)
+                || self.find_class_named(n).is_some()
+        };
+        let mut others = names(ty)
+            .filter(|n| !names(value).any(|a| a.as_bytes().eq_ignore_ascii_case(n.as_bytes())))
+            .peekable();
+        if others.peek().is_none() {
+            return false;
+        }
+        !others.all(declared) || !names(value).all(declared)
+    }
+
     fn has_unresolved_constant_variance(&self, decl: &ClassDecl, own: &[u8]) -> bool {
         for constant in &decl.consts {
             let overridden = decl
@@ -1022,21 +1055,6 @@ impl Vm {
     /// that is not declared yet. The class is then declared when its
     /// statement runs, where the check can report the error.
     fn has_unresolved_variance(&self, decl: &ClassDecl) -> bool {
-        fn names(f: &UserFunction, out: &mut Vec<Vec<u8>>) {
-            sig_names(&f.params, f.return_type.as_ref(), out);
-        }
-        fn sig_names(
-            params: &[crate::opcode::ParamInfo],
-            ret: Option<&crate::types::TypeDecl>,
-            out: &mut Vec<Vec<u8>>,
-        ) {
-            let types = params.iter().filter_map(|p| p.ty.as_ref()).chain(ret);
-            for t in types {
-                for n in t.classes.iter().chain(t.intersections.iter().flatten()) {
-                    out.push(n.as_bytes().to_ascii_lowercase());
-                }
-            }
-        }
         // (The signatures compared in place: no name is copied.)
         fn sig_iter<'a>(
             params: &'a [crate::opcode::ParamInfo],
@@ -1063,22 +1081,14 @@ impl Vm {
             return true;
         }
         for prop in &decl.props {
-            if let Some(setter) = prop.hooks.as_ref().and_then(|hooks| hooks.set.as_ref()) {
-                let mut required = Vec::new();
-                names(setter, &mut required);
-                if let Some(ty) = &prop.ty {
-                    required.extend(
-                        ty.classes
-                            .iter()
-                            .chain(ty.intersections.iter().flatten())
-                            .map(|name| name.as_bytes().to_ascii_lowercase()),
-                    );
-                }
-                if required.iter().any(|name| {
-                    !matches!(name.as_slice(), b"self" | b"parent" | b"static")
-                        && name.as_slice() != own
-                        && self.find_class(name).is_none()
-                }) {
+            let value = prop
+                .hooks
+                .as_ref()
+                .and_then(|hooks| hooks.set.as_ref())
+                .and_then(|setter| setter.params.first())
+                .and_then(|p| p.ty.as_ref());
+            if let (Some(value), Some(ty)) = (value, prop.ty.as_ref()) {
+                if self.hook_variance_unresolved(ty, value, own) {
                     return true;
                 }
             }

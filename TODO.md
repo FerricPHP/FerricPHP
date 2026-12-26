@@ -145,14 +145,20 @@ liblzma has no row: only libxml2 and libxslt load it.
 - [ ] **Preloading, found with a Symfony application's preload file** (1,750 classes; it
   preloads and runs since `f81aea0d`, and `997fbbadb` caches the installed preload image per
   thread: ~2.2 ms -> ~0.36 ms per request for 1,000 classes). Open:
-  - The numbers after `$` in anonymous classes' names (`CG(rtd_key_counter)`): C counts
-    every class it declares at run time, named ones that are not early-bound too, and
-    numbers an anonymous class before the ones in its constructor's arguments; ours counts
-    anonymous classes alone, after their arguments. `if (1) { class X {} } class Y
-    implements Countable { ... } new class {};` names the class `...$2` in C, `...$0` in
-    ours; `opcache_compile_file()`'s start at `$1`/`$2` in C. About 2-3 h (php-vm: the
-    pre-minting in include.rs and `anon_next` in zend_compile.rs, in C's compile order in
-    every mode).
+  - The numbers after `$` in anonymous classes' names (`CG(rtd_key_counter)`) follow C's
+    compile order, its one early-binding pass and opcache's delayed one, and run on across
+    requests (`crates/php-cli/tests/rtd_key_order.rs`). They are worked out before the
+    compile, from the AST and the class table, so where C's compile decides otherwise they
+    still differ: a class whose method or property variance check against its parent waits
+    on an undeclared class (`zend_try_early_bind()` gives up and C takes a key); the right
+    side of `&&` or `||` after a left side that compiles to a constant
+    (`zend_compile_short_circuiting()`), and `assert()` under
+    `zend.assertions=-1`, which C does not compile, so their anonymous classes take no number
+    there; `ZEND_COMPILE_WITHOUT_EXECUTION` (`opcache_compile_file()` binds nothing early);
+    under opcache, a class without a parent whose name another file declared (C's
+    `zend_hash_add_ptr()` fails and it takes a key); and a php-server thread that compiles a
+    script another thread put in the shared cache, where C loads it without a number.
+    About 2-3 h (php-vm: `binds_early` and the scan in `zend_compile.rs`).
   - Not ours to fix: php-src master warns that a class implementing
     `SessionHandlerInterface` lacks `create_sid()` (8.5 does not), and a Symfony 8.1
     application in debug mode turns that warning into an exception.

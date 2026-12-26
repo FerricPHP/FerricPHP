@@ -4849,7 +4849,9 @@ pub struct Vm {
     pub(crate) oom_returned: bool,
     /// Builtin-specific state.
     pub ext: crate::builtins::ExtState,
-    /// Anonymous class counter.
+    /// `CG(rtd_key_counter)`: the number the next anonymous class name or
+    /// runtime definition key takes. Set once, when the VM starts
+    /// (`zend_set_default_compile_time_values`), never per request.
     pub anon_counter: u32,
     /// Depth of nested `execute` calls (stack protection).
     pub depth: u32,

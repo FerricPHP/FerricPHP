@@ -13235,6 +13235,28 @@ pub(crate) struct FileDecls<'a> {
     pub inner_classes: Vec<(&'a php_parser::ast::ClassDecl, NsCtx, u32)>,
     /// `(decl, ns)` for anonymous classes in document order.
     pub anon_classes: Vec<(&'a php_parser::ast::ClassDecl, NsCtx)>,
+    /// The declarations that take a number of `CG(rtd_key_counter)`, in
+    /// the order `zend_compile` takes them.
+    pub rtd_keys: Vec<RtdKey<'a>>,
+}
+
+/// A class declaration that takes a number of `CG(rtd_key_counter)` as
+/// `zend_compile_class_decl()` compiles it.
+pub(crate) enum RtdKey<'a> {
+    /// An anonymous class: its name, as its declaration starts, before its
+    /// body and, for `new class(...)`, before the arguments
+    /// (`zend_generate_anon_class_name`).
+    Anon(&'a php_parser::ast::ClassDecl, NsCtx),
+    /// A named class: a runtime definition key as its declaration ends,
+    /// after its body, unless it is bound early
+    /// (`zend_build_runtime_definition_key`).
+    Named {
+        decl: &'a php_parser::ast::ClassDecl,
+        ns: NsCtx,
+        /// Declared by a statement of the file's top level
+        /// (`ZEND_ACC_TOP_LEVEL`): only such a class is bound early.
+        top_level: bool,
+    },
 }
 
 /// Scans `stmts` once, borrowing `&'a ClassDecl` references instead of cloning
@@ -13274,6 +13296,11 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                             true,
                         ));
                         self.scan_class_inner(d);
+                        self.out.rtd_keys.push(RtdKey::Named {
+                            decl: d,
+                            ns: self.ns.clone(),
+                            top_level: true,
+                        });
                     }
                     // (A block at the top level: its declarations are the
                     // top level's, `zend_compile_top_stmt`.)
@@ -13335,6 +13362,11 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                         ));
                     }
                     self.scan_class_inner(d);
+                    self.out.rtd_keys.push(RtdKey::Named {
+                        decl: d,
+                        ns: self.ns.clone(),
+                        top_level: false,
+                    });
                 }
                 StmtKind::Function(d) => {
                     self.scan_attrs(&d.attributes);
@@ -13362,8 +13394,12 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                     }
                 }
                 StmtKind::While { cond, body } | StmtKind::DoWhile { body, cond } => {
+                    // (`zend_compile_while`: the body, then the condition.)
+                    let mark = self.out.rtd_keys.len();
                     self.scan_expr(cond);
+                    let cond_keys = self.out.rtd_keys.split_off(mark);
                     self.walk_stmt(body, in_inner);
+                    self.out.rtd_keys.extend(cond_keys);
                 }
                 StmtKind::For {
                     init,
@@ -13371,16 +13407,23 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                     step,
                     body,
                 } => {
+                    // (`zend_compile_for`: the initialisers, the body, the
+                    // steps, then the conditions.)
                     for e in init {
                         self.scan_expr(e);
                     }
+                    let mark = self.out.rtd_keys.len();
                     for e in cond {
                         self.scan_expr(e);
                     }
+                    let cond_keys = self.out.rtd_keys.split_off(mark);
                     for e in step {
                         self.scan_expr(e);
                     }
+                    let step_keys = self.out.rtd_keys.split_off(mark);
                     self.walk_stmt(body, in_inner);
+                    self.out.rtd_keys.extend(step_keys);
+                    self.out.rtd_keys.extend(cond_keys);
                 }
                 StmtKind::Foreach {
                     subject,
@@ -13397,13 +13440,19 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                     self.walk_stmt(body, in_inner);
                 }
                 StmtKind::Switch { subject, cases } => {
+                    // (`zend_compile_switch`: every case's value, then the
+                    // cases' statements.)
                     self.scan_expr(subject);
+                    let mut body_keys = Vec::new();
                     for c in cases {
                         if let Some(v) = &c.cond {
                             self.scan_expr(v);
                         }
+                        let at = self.out.rtd_keys.len();
                         self.walk_nested(&c.body, in_inner);
+                        body_keys.extend(self.out.rtd_keys.drain(at..));
                     }
+                    self.out.rtd_keys.extend(body_keys);
                 }
                 StmtKind::Try {
                     body,
@@ -13548,15 +13597,20 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                 | ExprKind::Const(_)
                 | ExprKind::MagicConst(_) => {}
                 ExprKind::New { class, args } => {
+                    // (`zend_compile_new`: the class, then the arguments.)
+                    let mark = self.out.rtd_keys.len();
                     self.scan_args(args);
+                    let arg_keys = self.out.rtd_keys.split_off(mark);
                     match class.as_ref() {
                         NewClass::Name(_) => {}
                         NewClass::Expr(x) => self.scan_expr(x),
                         NewClass::Anonymous(c) => {
                             self.out.anon_classes.push((c, self.ns.clone()));
+                            self.out.rtd_keys.push(RtdKey::Anon(c, self.ns.clone()));
                             self.scan_class_inner(c);
                         }
                     }
+                    self.out.rtd_keys.extend(arg_keys);
                 }
                 ExprKind::Closure(c) => {
                     self.scan_attrs(&c.attributes);
@@ -13658,8 +13712,19 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                 ExprKind::Assign { target, value }
                 | ExprKind::AssignOp { target, value, .. }
                 | ExprKind::AssignRef { target, value } => {
+                    let mark = self.out.rtd_keys.len();
                     self.scan_expr(target);
-                    self.scan_expr(value);
+                    if matches!(e.kind, ExprKind::Assign { .. })
+                        && matches!(target.kind, ExprKind::Array { .. })
+                    {
+                        // (`zend_compile_assign` of a list: the value, then
+                        // the list.)
+                        let list_keys = self.out.rtd_keys.split_off(mark);
+                        self.scan_expr(value);
+                        self.out.rtd_keys.extend(list_keys);
+                    } else {
+                        self.scan_expr(value);
+                    }
                 }
                 ExprKind::Binary { left, right, .. } | ExprKind::Pipe { left, right } => {
                     self.scan_expr(left);
@@ -13704,15 +13769,21 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                     }
                 }
                 ExprKind::Match { subject, arms } => {
+                    // (`zend_compile_match`: every arm's conditions, then
+                    // the arms' bodies.)
                     self.scan_expr(subject);
+                    let mut body_keys = Vec::new();
                     for a in arms {
                         if let Some(c) = &a.conds {
                             for x in c {
                                 self.scan_expr(x);
                             }
                         }
+                        let at = self.out.rtd_keys.len();
                         self.scan_expr(&a.body);
+                        body_keys.extend(self.out.rtd_keys.drain(at..));
                     }
+                    self.out.rtd_keys.extend(body_keys);
                 }
             }
         }
@@ -13725,6 +13796,7 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
             file_classes: Vec::new(),
             inner_classes: Vec::new(),
             anon_classes: Vec::new(),
+            rtd_keys: Vec::new(),
         },
     };
     scanner.walk_top(stmts);

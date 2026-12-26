@@ -569,21 +569,39 @@ impl Vm {
         }
     }
 
-    /// Makes a unit from the script cache current, repeating what
-    /// compiling it did ([`compiler::UnitMeta`]): the anonymous class
-    /// counter, `__COMPILER_HALT_OFFSET__`, the auto-globals it names and
-    /// the registration of its declarations. Returns `false` (the caller
-    /// then compiles the file) when the unit declares anonymous classes
-    /// named for a different counter than the current one.
+    /// Makes a unit the VM compiled before current, as compiling the file
+    /// again would ([`compiler::UnitMeta`]): `CG(rtd_key_counter)` moves on
+    /// by the numbers the unit took, and `__COMPILER_HALT_OFFSET__`, the
+    /// auto-globals it names and the registration of its declarations are
+    /// repeated. Returns `false` (the caller then compiles the file) when
+    /// the unit declares anonymous classes named for another counter than
+    /// the current one: compiling now names them differently.
     pub fn install_cached_unit(&mut self, unit: &Rc<CompiledUnit>, filename: &ZStr) -> bool {
         let meta = &unit.meta;
-        let declares_anon = unit.anon_end != meta.anon_base;
+        let declares_anon = !unit.decls.anon_class_starts.borrow().is_empty();
         if declares_anon && meta.anon_base != self.anon_counter {
             return false;
         }
-        if declares_anon {
-            self.anon_counter = unit.anon_end;
-        }
+        self.anon_counter = self
+            .anon_counter
+            .wrapping_add(unit.anon_end.wrapping_sub(meta.anon_base));
+        self.repeat_unit_meta(unit, filename);
+        true
+    }
+
+    /// Makes a unit opcache keeps current (a persistent script loaded,
+    /// `zend_accel_load_script`): its classes keep the names compiling
+    /// gave them and `CG(rtd_key_counter)` stays as it is, as nothing is
+    /// compiled; `__COMPILER_HALT_OFFSET__`, the auto-globals it names and
+    /// the registration of its declarations are repeated.
+    pub fn install_persistent_unit(&mut self, unit: &Rc<CompiledUnit>, filename: &ZStr) {
+        self.repeat_unit_meta(unit, filename);
+    }
+
+    /// What [`Vm::install_cached_unit`] and [`Vm::install_persistent_unit`]
+    /// repeat of compiling `unit`, but for the counter.
+    fn repeat_unit_meta(&mut self, unit: &Rc<CompiledUnit>, filename: &ZStr) {
+        let meta = &unit.meta;
         for &i in &meta.auto_globals {
             crate::auto_globals::note_compiled_index(i);
         }
@@ -594,7 +612,6 @@ impl Vm {
         if declares_anything(unit) {
             self.units.push(unit.clone());
         }
-        true
     }
 
     /// The constants the compiler may substitute (`zend_try_ct_eval_const`,
@@ -902,6 +919,7 @@ impl Vm {
                     anon_base,
                     halt_offset: halt_compiler_offset.map(|off| i64::try_from(off).unwrap_or(0)),
                     auto_globals,
+                    delayed_binding: for_cache,
                 };
                 u
             }
@@ -1179,9 +1197,17 @@ impl Vm {
                     .is_some_and(|d| !self.classes.contains_key(&d.lc_name))
             })
         };
-        let mut progress = !unit.hoisted_classes.is_empty();
-        while progress {
-            progress = false;
+        // `zend_compile_class_decl()` binds each class as it compiles it,
+        // in the file's order, if what it needs is declared by then: one
+        // pass. A file opcache compiled (`ZEND_COMPILE_DELAYED_BINDING`)
+        // leaves out of it the classes whose parent another file declared
+        // (`zend_compile_ignore_class`), and binds, before it runs, the
+        // classes with a parent left unbound whose parent is declared by
+        // then (`zend_accel_do_delayed_early_binding`): a second pass, in
+        // the file's order. A class neither binds is declared when its
+        // statement runs.
+        let delayed = unit.meta.delayed_binding;
+        for pass in 0..=u8::from(delayed) {
             for &i in &unit.hoisted_classes {
                 // Borrowed, not cloned: a clone writes the declaration's
                 // count, which copies its page into a php-fpm worker that
@@ -1192,19 +1218,38 @@ impl Vm {
                 if self.classes.contains_key(&d.lc_name) {
                     continue;
                 }
-                if self.can_early_bind(d) {
-                    // Early binding; errors surface when the declaration runs.
-                    // (A binding may let another class of the file bind;
-                    // an only one is done.)
-                    if self.bind_early(d)? {
-                        progress = unit.hoisted_classes.len() > 1;
-                    }
+                let elsewhere = delayed && self.parent_ignored_by_compile(d);
+                let now = if pass == 0 {
+                    !elsewhere
+                } else {
+                    d.parent.is_some()
+                };
+                // Early binding; errors surface when the declaration runs.
+                if now && self.can_early_bind(d) {
+                    self.bind_early(d)?;
                 }
             }
         }
         self.link_unbound_anon_classes(unit)?;
         self.order_unit_classes(unit, start, &fresh);
         Ok(())
+    }
+
+    /// `zend_compile_ignore_class()` of `d`'s parent while opcache compiles
+    /// `d`'s file (`ZEND_COMPILE_IGNORE_OTHER_FILES`): a user class of
+    /// another file, or an internal class when a file cache may keep the
+    /// script (`ZEND_COMPILE_IGNORE_INTERNAL_CLASSES`).
+    fn parent_ignored_by_compile(&self, d: &crate::class::ClassDecl) -> bool {
+        let Some(parent) = d.parent.as_ref().and_then(|p| self.find_class_named(p)) else {
+            return false;
+        };
+        match &parent.decl {
+            Some(pd) => pd.filename != d.filename,
+            None => self
+                .ini
+                .get("opcache.file_cache")
+                .is_some_and(|v| !v.is_empty()),
+        }
     }
 
     /// Binds `d` before its file runs; whether it did (what it throws is
@@ -2213,6 +2258,144 @@ impl Vm {
     }
 }
 
+/// Whether `zend_compile_class_decl()` binds the named class `decl` as it
+/// compiles it, so that it takes no runtime definition key: a top-level
+/// class without interfaces (an enum's, `Stringable` for a `__toString()`
+/// outside a trait), traits or a property hook whose variance waits on an
+/// undeclared class, whose parent is in `CG(class_table)` (`classes`, or
+/// bound earlier in the file: `bound_here`), or which has none and whose
+/// name is free there. A class bound joins `bound_here`.
+///
+/// `zend_try_early_bind()` also gives up when a method's or property's
+/// variance check against the parent waits on an undeclared class; that
+/// check needs the built declarations, which come after the names, and
+/// is left out here (`Vm::declare_hoisted` makes it).
+fn binds_early(
+    decl: &php_parser::ast::ClassDecl,
+    ns: &crate::zend_compile::NsCtx,
+    top_level: bool,
+    classes: Option<&crate::zend_compile::ClassLookup>,
+    bound_here: &mut Vec<Vec<u8>>,
+) -> bool {
+    use php_parser::ast::{ClassKind, ClassMemberKind};
+    if !top_level || decl.kind == ClassKind::Enum || !decl.implements.is_empty() {
+        return false;
+    }
+    let Some(name) = decl.name.as_ref() else {
+        return false;
+    };
+    // (Lower-cased in place: a name may be long, and `bug43128.phpt`'s
+    // 10 MB one is counted in copies.)
+    let lc = lower(ns.prefix_with_ns(&name.name));
+    let known = |n: &[u8], bound_here: &[Vec<u8>]| {
+        bound_here.iter().any(|b| b.as_slice() == n)
+            || classes.is_some_and(|c| (c.0)(n) != crate::zend_compile::CLASS_NONE)
+    };
+    for m in &decl.members {
+        match &m.kind {
+            ClassMemberKind::TraitUse(_) => return false,
+            ClassMemberKind::Method(md)
+                if decl.kind != ClassKind::Trait
+                    && md.name.name.eq_ignore_ascii_case(b"__tostring") =>
+            {
+                return false;
+            }
+            ClassMemberKind::Property(g) => {
+                // `num_hooked_prop_variance_checks`: a `set` hook whose
+                // check of the property's type against its parameter's
+                // waits on a class not declared yet
+                // (`zend_verify_property_hook_variance`, as
+                // `Vm::hook_variance_unresolved`): a class of the
+                // property's type the parameter's names too needs none;
+                // another must be declared, and so must the parameter's
+                // classes. An untyped parameter has the property's type.
+                let resolved = |t: Option<&php_parser::ast::Type>| {
+                    let mut names = Vec::new();
+                    if let Some(t) = t {
+                        type_class_names(t, &mut names);
+                    }
+                    names
+                        .into_iter()
+                        .map(|n| lower(ns.resolve_class_name(n)))
+                        .collect::<Vec<_>>()
+                };
+                let prop = resolved(g.ty.as_ref());
+                for h in g.props.iter().flat_map(|p| p.hooks.iter().flatten()) {
+                    if !h.name.name.eq_ignore_ascii_case(b"set") {
+                        continue;
+                    }
+                    let Some(ty) = h.params.iter().flatten().next().and_then(|p| p.ty.as_ref())
+                    else {
+                        continue;
+                    };
+                    let param = resolved(Some(ty));
+                    let declared = |n: &Vec<u8>| *n == lc || known(n, bound_here);
+                    let mut others = prop.iter().filter(|n| !param.contains(n)).peekable();
+                    if others.peek().is_some()
+                        && (!others.all(declared) || !param.iter().all(declared))
+                    {
+                        return false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let bound = match &decl.extends {
+        Some(p) => known(&lower(ns.resolve_class_name(p)), bound_here),
+        None => !known(&lc, bound_here),
+    };
+    if bound {
+        bound_here.push(lc);
+    }
+    bound
+}
+
+/// `name` in lower case, in place.
+fn lower(mut name: Vec<u8>) -> Vec<u8> {
+    name.make_ascii_lowercase();
+    name
+}
+
+/// The class names the declared type `t` names, as written: what its
+/// variance checks may have to load (`self`, `parent` and the builtin
+/// types left out).
+fn type_class_names<'a>(t: &'a php_parser::ast::Type, out: &mut Vec<&'a php_parser::ast::Name>) {
+    use php_parser::ast::TypeKind;
+    match &t.kind {
+        TypeKind::Named(n) => {
+            let lc = n.name.to_ascii_lowercase();
+            let builtin = matches!(
+                lc.as_slice(),
+                b"int"
+                    | b"float"
+                    | b"string"
+                    | b"bool"
+                    | b"false"
+                    | b"true"
+                    | b"null"
+                    | b"void"
+                    | b"never"
+                    | b"mixed"
+                    | b"object"
+                    | b"iterable"
+                    | b"self"
+                    | b"parent"
+            );
+            if !builtin {
+                out.push(n);
+            }
+        }
+        TypeKind::Nullable(inner) => type_class_names(inner, out),
+        TypeKind::Union(ts) | TypeKind::Intersection(ts) => {
+            for t in ts {
+                type_class_names(t, out);
+            }
+        }
+        TypeKind::Array | TypeKind::Callable | TypeKind::Static => {}
+    }
+}
+
 /// Core standalone single-compile C-ops + `decl_builder` pipeline, shared by
 /// `Vm::compile_source_standalone` and `compiler::compile_with_functions`.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -2273,28 +2456,49 @@ pub(crate) fn compile_standalone_core(
     // classes, inner classes, and anonymous classes with zero AST clones.
     let scanned = crate::zend_compile::scan_file_decls(&program.statements);
 
-    // Pre-mint anonymous class names in document order so both the method
+    // `CG(rtd_key_counter)`, numbered before the passes so that the method
     // pass (`menv.class_name`, `__CLASS__`, `__METHOD__`, closure names)
-    // and the main/body passes (`DECLARE_ANON_CLASS`) share identical names.
+    // and the main/body passes (`DECLARE_ANON_CLASS`) share the names: an
+    // anonymous class takes the next number for its name as its
+    // declaration starts, a named class that is not bound early takes one
+    // for its runtime definition key as its declaration ends, in the order
+    // `zend_compile` meets them.
     let mut anon_counter = anon_base;
     let mut anon_table: Vec<(u32, Vec<u8>, Option<Vec<u8>>)> =
         Vec::with_capacity(scanned.anon_classes.len());
-    for (cd, ns) in &scanned.anon_classes {
-        let (name, parent) = match crate::zend_compile::mint_anon_class_name(
-            cd,
-            ns,
-            path.as_bytes(),
-            anon_counter,
-        ) {
-            Ok(v) => v,
-            Err(crate::zend_compile::CompileFail::Error(e)) => {
-                return Some(Err(attach_parse_warnings(e)))
+    // The file's classes bound early so far, in `CG(class_table)` for the
+    // classes after them (dropped with the loop: their names may be long).
+    let mut bound_here: Vec<Vec<u8>> = Vec::new();
+    for key in &scanned.rtd_keys {
+        match key {
+            crate::zend_compile::RtdKey::Anon(cd, ns) => {
+                let (name, parent) = match crate::zend_compile::mint_anon_class_name(
+                    cd,
+                    ns,
+                    path.as_bytes(),
+                    anon_counter,
+                ) {
+                    Ok(v) => v,
+                    Err(crate::zend_compile::CompileFail::Error(e)) => {
+                        return Some(Err(attach_parse_warnings(e)))
+                    }
+                    Err(crate::zend_compile::CompileFail::Unsupported) => return None,
+                };
+                anon_counter = anon_counter.wrapping_add(1);
+                anon_table.push((cd.span.start, name, parent));
             }
-            Err(crate::zend_compile::CompileFail::Unsupported) => return None,
-        };
-        anon_counter = anon_counter.wrapping_add(1);
-        anon_table.push((cd.span.start, name, parent));
+            crate::zend_compile::RtdKey::Named {
+                decl,
+                ns,
+                top_level,
+            } => {
+                if !binds_early(decl, ns, *top_level, classes.as_ref(), &mut bound_here) {
+                    anon_counter = anon_counter.wrapping_add(1);
+                }
+            }
+        }
     }
+    drop(bound_here);
     let anon_lookup = if anon_table.is_empty() {
         None
     } else {

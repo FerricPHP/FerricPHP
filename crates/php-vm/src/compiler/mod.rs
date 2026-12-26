@@ -165,8 +165,9 @@ pub struct CompiledUnit {
 /// The side effects of compiling a file that a cache hit has to repeat.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnitMeta {
-    /// The anonymous class counter the unit was compiled from
-    /// ([`CompileOptions::anon_base`]); anonymous class names embed it.
+    /// `CG(rtd_key_counter)` the unit was compiled from
+    /// ([`CompileOptions::anon_base`]): anonymous class names embed it.
+    /// The unit took the numbers up to [`CompiledUnit::anon_end`].
     pub anon_base: u32,
     /// `__COMPILER_HALT_OFFSET__` of the file, if it calls
     /// `__halt_compiler()`.
@@ -174,6 +175,11 @@ pub struct UnitMeta {
     /// The auto-globals (`$_SERVER`, `$_ENV`, ... by registration index)
     /// the code names, whose just-in-time callbacks compiling armed.
     pub auto_globals: Vec<u8>,
+    /// Compiled by opcache (`ZEND_COMPILE_DELAYED_BINDING`): the classes
+    /// with a parent it did not bind as it compiled them are bound before
+    /// the file runs where their parent is declared by then
+    /// (`zend_accel_do_delayed_early_binding`).
+    pub delayed_binding: bool,
 }
 
 /// The global constants `zend_try_ct_eval_const` (`Zend/zend_compile.c`)
