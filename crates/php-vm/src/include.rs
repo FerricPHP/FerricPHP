@@ -2466,7 +2466,11 @@ pub(crate) fn compile_standalone_core(
     } else {
         0
     });
-    let _persist = crate::zend_opcode::PersistImmutableLiterals::new(for_cache);
+    // (A guard the caller holds keeps it on: a cache test compiles as the
+    // script cache does, through `compiler::compile`, which is not one.)
+    let _persist = crate::zend_opcode::PersistImmutableLiterals::new(
+        for_cache || crate::zend_opcode::persist_immutable_literals_active(),
+    );
 
     // Single borrowing AST pre-scan: collects top-level functions, named
     // classes, inner classes, and anonymous classes with zero AST clones.
