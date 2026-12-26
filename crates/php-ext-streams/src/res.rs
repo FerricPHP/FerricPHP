@@ -671,6 +671,16 @@ pub fn shutdown(vm: &mut Vm) {
     // `stream_context_set_default()` stays with its own request.
     php_streams::context::set_default_context(None);
     DEFAULT_CONTEXT.with(|d| *d.borrow_mut() = None);
+    // The contexts' table goes with its request once no context is left.
+    let _ = CONTEXTS.try_with(|m| {
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.retain(|_, w| w.strong_count() > 0);
+            if m.is_empty() {
+                let old = std::mem::take(&mut *m);
+                php_streams::sys::persistent_if(true, || drop(old));
+            }
+        }
+    });
 }
 
 /// Runs `f` (closing the stream of `cell`) as `fclose()` does: user
@@ -728,8 +738,14 @@ fn new_context_shared(lib: &ContextRef) -> Value {
     });
     *r.data_mut() = Some(Box::new(CtxRes(Rc::clone(&cell))));
     CONTEXTS.with(|m| {
-        m.borrow_mut()
-            .insert(Rc::as_ptr(lib) as usize, Rc::downgrade(&cell));
+        let mut m = m.borrow_mut();
+        if m.len() == m.capacity() {
+            // C finds a context's resource from the context
+            // (`context->res`) and has no such table: it grows outside the
+            // request's memory, as the streams' table does ([`Registry`]).
+            php_streams::sys::persistent_if(true, || m.reserve(1));
+        }
+        m.insert(Rc::as_ptr(lib) as usize, Rc::downgrade(&cell));
     });
     Value::Resource(r)
 }

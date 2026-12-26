@@ -331,6 +331,7 @@ mod php_ext_stdstr_tests {
 #[path = "../../php-ext-streams/tests"]
 mod php_ext_streams_tests {
     mod async_connect;
+    mod context_memory;
     mod crypto_hook_warnings;
     mod default_context_sharing;
     mod enclosed_stream;
