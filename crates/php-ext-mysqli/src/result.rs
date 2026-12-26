@@ -247,12 +247,16 @@ pub fn fetch_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         vm.set_property_table(&obj, &row);
         drop(row);
     } else {
+        // `zend_merge_properties`: written as the class itself would, its
+        // private, protected and readonly properties too.
         for (k, v) in &row {
-            let name = match k.kind() {
-                KeyRef::Int(i) => i.to_string(),
-                KeyRef::Str(s) => s.to_string_lossy(),
-            };
-            vm.set_property(&obj, &name, v.clone())?;
+            match k.kind() {
+                KeyRef::Int(i) => {
+                    let name = ZStr::from(i.to_string());
+                    vm.update_property(&obj, &name, v.clone(), Some(&class))?;
+                }
+                KeyRef::Str(name) => vm.update_property(&obj, name, v.clone(), Some(&class))?,
+            }
         }
     }
     if class.magic.construct.is_some() {
