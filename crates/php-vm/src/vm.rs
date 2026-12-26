@@ -4888,6 +4888,13 @@ pub struct Vm {
     /// entries for the attached global frame's compiled variables are
     /// `IS_INDIRECT` zvals pointing at the frame's CV slots.
     pub globals: HashTable,
+    /// The code of the last included file that does nothing but to declare
+    /// a class, and that declaration: both are of a unit `units` holds
+    /// (null at a request's start, when it holds none).
+    pub(crate) quick_decl: (
+        *const crate::zend_execute::OpArray,
+        *const Rc<crate::class::ClassDecl>,
+    ),
     /// Monotonic identifier for this VM / request (for per-request caches).
     pub(crate) request_id: u64,
     /// INI settings.

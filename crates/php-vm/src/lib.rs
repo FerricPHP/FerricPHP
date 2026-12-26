@@ -72,6 +72,7 @@ mod props;
 mod reflection;
 pub mod reset;
 pub mod resetcell;
+pub mod run_time_cache;
 mod special;
 mod typecheck;
 mod typed_refs;
@@ -321,6 +322,7 @@ impl Vm {
             constants: class::NameMap::default(),
             user_constants: Vec::new(),
             globals: php_runtime::HashTable::with_capacity_mixed(64),
+            quick_decl: (std::ptr::null(), std::ptr::null()),
             request_id: vm::next_request_id(),
             ini,
             configuration: None,

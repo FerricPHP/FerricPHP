@@ -269,7 +269,6 @@ impl<'w> Encoder<'w> {
             cache,
             cache_epoch: _,
             kept_from,
-            kept_gen: _,
             try_catch,
             live_range,
             decls,
@@ -323,7 +322,8 @@ impl<'w> Encoder<'w> {
         self.w.u32(*num_args);
         self.w.u32(*required_num_args);
         self.w.count(cache.len());
-        self.w.u32(u32::from(*kept_from));
+        self.w
+            .u32(u32::from(crate::zend_execute::first_kept(kept_from)));
         self.w.count(try_catch.len());
         for tc in try_catch {
             self.w.u32(tc.try_op);
@@ -910,10 +910,9 @@ impl<'r, 'a> Decoder<'r, 'a> {
             function_name,
             num_args,
             required_num_args,
-            cache: (0..cache_len).map(|_| Cell::new(0)).collect(),
+            cache: crate::run_time_cache::RunTimeCache::new(cache_len),
             cache_epoch: Cell::new(0),
-            kept_from,
-            kept_gen: Cell::new(0),
+            kept_from: Cell::new(kept_from),
             try_catch,
             live_range,
             decls,

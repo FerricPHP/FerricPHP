@@ -454,14 +454,13 @@ unsafe fn give_own_scope(
     scope_lc: Option<&[u8]>,
     cache_len: usize,
 ) {
-    let cache: Box<[std::cell::Cell<u64>]> =
-        (0..cache_len).map(|_| std::cell::Cell::new(0)).collect();
+    let cache = crate::run_time_cache::RunTimeCache::new(cache_len);
     // SAFETY: the caller's.
     unsafe {
         (&raw mut (*oa).scope_lc).write(scope_lc.map(<[u8]>::to_vec));
         (&raw mut (*oa).cache).write(cache);
         // (Its own cache goes with it: nothing of it is kept.)
-        (&raw mut (*oa).kept_gen).write(std::cell::Cell::new(0));
+        (&raw mut (*oa).kept_from).write(std::cell::Cell::new(crate::zend_execute::NO_KEPT));
     }
 }
 

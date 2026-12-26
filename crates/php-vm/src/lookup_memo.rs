@@ -296,9 +296,60 @@ impl FunctionMemo {
     }
 }
 
+/// The number of names [`lower_tag`] remembers, a power of two.
+const LOWER_TAGS: usize = 1 << LOWER_TAGS_LOG2;
+const LOWER_TAGS_LOG2: u32 = 10;
+
+/// A permanent name's word ([`ZStr::identity`]; 0, no string's, while the
+/// entry is empty) and the tag of its lower case (`name_map::tag_of`).
+type LowerTag = (Cell<usize>, Cell<u32>);
+
+thread_local! {
+    /// The names [`lower_tag`] was asked for. Neither the word nor the
+    /// letters of a permanent string ever change: an entry is good for the
+    /// thread's life.
+    static LOWER: OnceCell<Box<[LowerTag; LOWER_TAGS]>> = const { OnceCell::new() };
+}
+
+/// The tag a table of lower-case names (`name_map::NameMap`) has for
+/// `name`: a permanent string is lower-cased and hashed for it once.
+#[allow(clippy::cast_possible_truncation)] // `LOWER_TAGS_LOG2` bits are left
+pub(crate) fn lower_tag(name: &ZStr) -> u32 {
+    let word = name.identity().0;
+    let mixed = (word as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let at = (mixed >> (u64::BITS - LOWER_TAGS_LOG2)) as usize;
+    LOWER.with(|table| {
+        if let Some((known, tag)) = table.get().map(|t| &t[at]) {
+            if known.get() == word {
+                return tag.get();
+            }
+        }
+        let tag = crate::name_map::tag_of(name.to_ascii_lowercase().hash_value());
+        if name.is_permanent() {
+            // SAFETY: zeros are empty entries, cells of integers.
+            let (known, kept) = &table.get_or_init(|| unsafe { zeroed_table() })[at];
+            known.set(word);
+            kept.set(tag);
+        }
+        tag
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name's lower-case tag, worked out and remembered.
+    #[test]
+    fn a_name_has_the_tag_of_its_lower_case() {
+        let lower = ZStr::from("app\\a_function_of_some_length");
+        let tag = crate::name_map::tag_of(lower.hash_value());
+        let name = ZStr::intern_permanent(b"App\\A_Function_Of_Some_Length".as_slice());
+        let counted = ZStr::new(b"App\\A_Function_Of_Some_Length".as_slice());
+        for n in [&name, &counted, &name, &lower, &name] {
+            assert_eq!(lower_tag(n), tag);
+        }
+    }
 
     #[test]
     fn an_entry_is_half_a_line() {

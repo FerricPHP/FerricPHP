@@ -3,7 +3,7 @@
 //! Request reset restoring clean VM state across request boundaries
 //! without rebuilding the VM (for persistent worker SAPIs such as `mod_php`).
 
-use crate::class::{cflags, Class, ClassConst, ConstExpr, StaticProp};
+use crate::class::{cflags, Class, ClassConst, ClassUpdate, ConstExpr, StaticProp, StaticState};
 use crate::func::{Func, UserFunction};
 use crate::vm::{Throw, Vm};
 use php_runtime::array::DeepRelease;
@@ -37,6 +37,9 @@ pub fn release_dropped_vm_objects() {
     crate::object::reset_store();
 }
 
+/// A static property's storage slot and what is known of it.
+type StaticSlot = (Rc<RefCell<Value>>, Rc<StaticState>);
+
 /// What the request under way wrote into its functions and classes and its
 /// end drops: the static variables of the functions that bound one, the
 /// static properties that were fetched, the constants that were evaluated
@@ -54,7 +57,7 @@ pub fn release_dropped_vm_objects() {
 #[derive(Debug, Default)]
 pub(crate) struct Written {
     functions: RefCell<Vec<Rc<UserFunction>>>,
-    statics: RefCell<Vec<Rc<RefCell<Value>>>>,
+    statics: RefCell<Vec<StaticSlot>>,
     consts: RefCell<Vec<Rc<ClassConst>>>,
     classes: RefCell<Vec<Rc<Class>>>,
     /// The internal classes with static properties (few have any), and the
@@ -92,13 +95,12 @@ impl Written {
         Self::add(&self.functions, f);
     }
 
-    /// The storage slot of `sp`, found through `cls`, is handed out in
-    /// request `request`, to be written perhaps.
+    /// The storage slot of `sp` is handed out in request `request`, to be
+    /// written perhaps.
     #[inline]
-    pub(crate) fn note_static(&self, cls: &Class, sp: &StaticProp, request: u64) {
+    pub(crate) fn note_static(&self, sp: &StaticProp, request: u64) {
         if sp.initialized.list(request) {
-            crate::classlink::note_statics_written(cls);
-            Self::add(&self.statics, sp.cell.clone());
+            Self::add(&self.statics, (sp.cell.clone(), sp.initialized.clone()));
         }
     }
 
@@ -134,13 +136,21 @@ impl Written {
     /// request may have the same name.
     fn clear_classes(&self) {
         let mut old = DeepRelease::new();
-        Self::take_each(&self.statics, |cell| old.push(cell.replace(Value::Null)));
+        // (As linking leaves them: a class kept for the next request needs
+        // nothing put back for them, `LinkedEntry::refresh`.)
+        Self::take_each(&self.statics, |(cell, state)| {
+            old.push(cell.replace(Value::Null));
+            state.set(false);
+        });
         old.finish();
         // (A constant or default evaluated while its class was linked is
         // the class's fresh state since: it is kept, see `ResetCell`.)
         Self::take_each(&self.consts, |k| k.value.clear_with(|| None));
         Self::take_each(&self.classes, |c| {
             if !c.defaults_last.get() {
+                if c.defaults.borrow().is_some() {
+                    ClassUpdate::keep(c);
+                }
                 c.defaults.clear_with(|| None);
                 c.clear_defaults_raw();
             }
@@ -510,6 +520,7 @@ impl Vm {
 
         // Clear bound class declarations, units, parsed sources, anonymous counter.
         self.bound_decls.clear();
+        self.quick_decl = (std::ptr::null(), std::ptr::null());
         self.units.clear();
         crate::include::clear_reused_units();
         // `EG(partial_function_application_cache)`.
@@ -697,6 +708,25 @@ echo g(), "\n";
         drop(vm);
         let out = String::from_utf8(sink.0.borrow().clone()).expect("UTF-8 output");
         assert_eq!(out, "1,1,1,1,7,null,8,8,9,10\n".repeat(2));
+    }
+
+    /// `function_exists()` of a script's name in mixed case, before and
+    /// after the request declares the function, in two requests. Output from
+    /// PHP 8.5.
+    #[test]
+    fn a_function_exists_once_its_request_declares_it() {
+        let src = br"<?php
+echo (int) function_exists('App\Made_In_This_Request');
+eval('namespace App; function made_in_this_request() {}');
+echo (int) function_exists('App\Made_In_This_Request');
+echo (int) function_exists('\App\MADE_in_this_request');";
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        vm.run_script(src, "req1.php");
+        vm.request_reset();
+        vm.run_script(src, "req2.php");
+        drop(vm);
+        assert_eq!(sink.0.borrow().as_slice(), b"011011");
     }
 
     /// An alias of an internal class is the request's: kept, the next

@@ -1009,7 +1009,7 @@ impl Vm {
             )?;
         }
         // (From here on a caller may write to the slot.)
-        self.written.note_static(cls, sp, self.request_id);
+        self.written.note_static(sp, self.request_id);
         crate::typed_refs::note_static_prop(sp);
         Ok(sp.cell.clone())
     }
@@ -4231,6 +4231,7 @@ fn build_class(
         defaults_at: Cell::default(),
         new_with: Cell::new(0),
         defaults_last: Cell::new(false),
+        update: std::cell::OnceCell::new(),
         backing: decl.backing,
         enum_cases: crate::class::ResetCell::new(NameMap::default()),
         decl: Some(decl.clone()),
@@ -4354,8 +4355,9 @@ const USUAL_DEPS: usize = 16;
 /// A warm page declares hundreds of classes from links like this one, and
 /// each was checked name by name: a string, a place of the class table and
 /// a class to read for every class it was linked with, none of them in the
-/// CPU's cache. What the usual link needs comes first here, in two cache
-/// lines ([`Vm::declare_kept`]); the rest is for the others.
+/// CPU's cache. What the usual link needs comes first here, in one cache
+/// line, two with more than three classes to look for
+/// ([`Vm::hand_out_kept`]); the rest is for the others.
 #[repr(C, align(64))]
 struct LinkedEntry {
     cls: Rc<Class>,
@@ -4378,15 +4380,16 @@ struct LinkedEntry {
     dep_count: Cell<u8>,
     /// Whether the class may differ from `fresh` by more than evaluated
     /// defaults: always for one with other things to put back than its
-    /// static properties ([`FreshState::is_plain`]), else once a request
-    /// may have written these ([`note_statics_written`]).
+    /// static properties ([`FreshState::is_plain`]), else once a VM was
+    /// dropped, perhaps without the end of its request, which puts these
+    /// back ([`crate::reset::Written`]).
     stale: Cell<bool>,
-    /// The numbers of the kept classes the link was made with, and early
-    /// binding asked for.
-    deps: [Cell<u32>; USUAL_DEPS],
     /// The VM whose run-time caches hold the class's address
     /// ([`crate::kept_cache::KeptCaches::class_handed_out`]).
     held_by: Cell<u32>,
+    /// The numbers of the kept classes the link was made with, and early
+    /// binding asked for.
+    deps: [Cell<u32>; USUAL_DEPS],
     /// The declaration (held: it points here, see [`KeptSlot`]).
     decl: Rc<ClassDecl>,
     log: LinkLog,
@@ -4432,8 +4435,7 @@ impl LinkedEntry {
             usual: Cell::new(false),
             early: Cell::new(Early::Unknown),
             dep_count: Cell::new(0),
-            // (This request may write its static properties, or has.)
-            stale: Cell::new(!fresh.statics.is_empty() || !fresh.is_plain()),
+            stale: Cell::new(!fresh.is_plain()),
             deps: std::array::from_fn(|_| Cell::new(0)),
             held_by: Cell::new(0),
             decl: decl.clone(),
@@ -4511,6 +4513,11 @@ impl Drop for LinkedEntry {
 pub(crate) struct KeptSlot(Cell<Option<NonNull<LinkedEntry>>>);
 
 impl KeptSlot {
+    /// Whether the declaration has a kept link.
+    pub(crate) fn is_some(&self) -> bool {
+        self.0.get().is_some()
+    }
+
     /// The kept link, unless its class was emptied ([`forget_links`]).
     #[inline]
     fn entry(&self) -> Option<&LinkedEntry> {
@@ -4534,22 +4541,6 @@ impl Clone for KeptSlot {
 impl std::fmt::Debug for KeptSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "KeptSlot({})", self.0.get().is_some())
-    }
-}
-
-/// A static property found through `cls` may be written from now on: the
-/// kept links of the classes it may belong to, `cls`, its parents and the
-/// traits they use, put theirs back when they are next handed out
-/// ([`LinkedEntry::refresh`]).
-pub(crate) fn note_statics_written(cls: &Class) {
-    let mut class = Some(cls);
-    while let Some(c) = class {
-        for c in std::iter::once(c).chain(c.traits.iter().map(|t| &**t)) {
-            if let Some(e) = c.decl.as_ref().and_then(|d| d.kept.entry()) {
-                e.stale.set(true);
-            }
-        }
-        class = c.parent.as_deref();
     }
 }
 
@@ -4838,9 +4829,13 @@ impl FreshState {
     }
 
     /// Whether [`FreshState::restore`] has nothing to look at but static
-    /// properties and evaluated defaults.
+    /// properties, left as every request's end leaves them
+    /// ([`crate::reset::Written`]), and evaluated defaults.
     fn is_plain(&self) -> bool {
-        self.consts.is_empty()
+        self.statics
+            .iter()
+            .all(|s| !s.was_initialized && s.value.is_null())
+            && self.consts.is_empty()
             && self.defaults.is_none()
             && !self.is_enum
             && self.trait_methods.is_empty()
@@ -5058,7 +5053,11 @@ impl Drop for LinkedGuard {
         // thread exit.
         let _ = LINKED.try_with(|l| {
             if let Ok(mut l) = l.try_borrow_mut() {
-                l.retain(|_, e| e.is_of_a_script());
+                l.retain(|_, e| {
+                    // (What the VM's last request wrote may still be there.)
+                    e.stale.set(true);
+                    e.is_of_a_script()
+                });
             }
         });
     }

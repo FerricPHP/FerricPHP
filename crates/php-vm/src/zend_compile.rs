@@ -3144,7 +3144,11 @@ impl ZendCompile {
         }
         self.cache_size += kept;
         // (Behind more slots than the number holds, none is kept.)
-        u16::try_from(first / 8).unwrap_or(crate::zend_execute::NO_KEPT)
+        let most = crate::zend_execute::KEPT_VOID - 1;
+        u16::try_from(first / 8)
+            .ok()
+            .filter(|&n| n < most)
+            .unwrap_or(crate::zend_execute::NO_KEPT)
     }
 
     /// `zend_compile_call` of a function declared earlier in the file, by
@@ -7708,6 +7712,8 @@ impl ZendCompile {
         self.add_literal(Value::Str(lc));
         if let Some(short) = ns_short {
             self.add_literal(Value::Str(ZStr::from(short)));
+            // (The global function found last, for the next request.)
+            self.ops[init].op1 = self.alloc_kept_slots(2);
         }
         let slot = self.alloc_cache_slot();
         {
@@ -14521,6 +14527,7 @@ const KEPT_SLOT: u32 = 1 << 31;
 fn kept_slot_of(o: &mut ZendOp) -> Option<&mut u32> {
     match o.opcode {
         op::INIT_METHOD_CALL | op::INIT_FCALL => Some(&mut o.result),
+        op::INIT_NS_FCALL_BY_NAME => Some(&mut o.op1),
         op::FETCH_OBJ_R
         | op::FETCH_OBJ_W
         | op::FETCH_OBJ_RW
@@ -15209,8 +15216,7 @@ mod tests {
         let oa = OpArray {
             ty: crate::zend_execute::ZEND_USER_FUNCTION,
             cache_epoch: std::cell::Cell::new(0),
-            kept_from: crate::zend_execute::NO_KEPT,
-            kept_gen: std::cell::Cell::new(0),
+            kept_from: std::cell::Cell::new(crate::zend_execute::NO_KEPT),
             try_catch: Vec::new(),
             live_range: Vec::new(),
             decls: None,
@@ -15240,7 +15246,7 @@ mod tests {
             function_name: ZStr::empty(),
             num_args: 0,
             required_num_args: 0,
-            cache: Box::new([]),
+            cache: crate::run_time_cache::RunTimeCache::default(),
         };
         let mut vm = crate::Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
         let mut stack = VmStack::new();

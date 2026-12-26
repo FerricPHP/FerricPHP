@@ -686,6 +686,75 @@ pub enum InternalKind {
     Generator,
 }
 
+/// What is left to do of `zend_update_class_constants()` for a class the
+/// script cache keeps: most of its constants and defaults are literals, but
+/// one look at each is a cache line, in every request.
+#[derive(Debug)]
+pub struct ClassUpdate {
+    /// The places of the constants that may have to be evaluated.
+    pub(crate) consts: Box<[u32]>,
+    /// The properties' defaults, `Undef` for one that is none or is
+    /// evaluated.
+    pub(crate) values: Box<[Value]>,
+    /// The places of the properties whose default is evaluated.
+    pub(crate) props: Box<[u32]>,
+    /// The places of the static properties whose default is evaluated. (One
+    /// with a literal gets it at its first use, as in a class whose
+    /// defaults last.)
+    pub(crate) statics: Box<[u32]>,
+}
+
+impl ClassUpdate {
+    /// Works out [`Class::update`] of `cls`, unless its link is not kept: at
+    /// the end of a request that evaluated its defaults.
+    pub(crate) fn keep(cls: &Class) {
+        let kept = |d: &Rc<ClassDecl>| d.kept.is_some();
+        if cls.update.get().is_none() && cls.decl.as_ref().is_some_and(kept) {
+            let made = php_memlimit::persistent(|| Self::of(cls).map(Box::new));
+            let _ = cls.update.set(made);
+        }
+    }
+
+    fn of(cls: &Class) -> Option<Self> {
+        fn places<T>(of: &[T], is: impl Fn(&T) -> bool) -> Box<[u32]> {
+            (0u32..)
+                .zip(of)
+                .filter(|(_, x)| is(x))
+                .map(|(i, _)| i)
+                .collect()
+        }
+        let literal = |pi: &Rc<PropInfo>| match &pi.default {
+            Some(ConstExpr::Value(v)) if pi.ty.as_ref().is_none_or(|t| t.keeps_default(v)) => {
+                Some(v.clone())
+            }
+            _ => None,
+        };
+        let values: Box<[Value]> = cls
+            .props
+            .iter()
+            .map(|pi| Value::from_opt(literal(pi)))
+            .collect();
+        // (A counted literal would show its new holder.)
+        if values.iter().any(Value::is_refcounted) {
+            return None;
+        }
+        Some(Self {
+            // (A literal without a type is the constant's value since the
+            // class was linked.)
+            consts: places(&cls.consts, |k| {
+                !k.is_case && (k.ty.is_some() || matches!(k.expr, ConstExpr::Code(_)))
+            }),
+            props: places(&cls.props, |pi| {
+                pi.default.is_some() && literal(pi).is_none()
+            }),
+            statics: places(&cls.static_props, |sp| {
+                matches!(sp.default, Some(ConstExpr::Code(_)))
+            }),
+            values,
+        })
+    }
+}
+
 /// A linked class.
 #[repr(C)]
 pub struct Class {
@@ -764,6 +833,9 @@ pub struct Class {
     pub backing: Option<u32>,
     /// Enum case objects by name.
     pub enum_cases: ResetCell<NameMap<Value>>,
+    /// What each request has to evaluate of a class whose defaults do not
+    /// last, worked out once ([`ClassUpdate::keep`]).
+    pub update: std::cell::OnceCell<Option<Box<ClassUpdate>>>,
     /// Attributes.
     pub attributes: Vec<AttributeInfo>,
     /// File (user classes).

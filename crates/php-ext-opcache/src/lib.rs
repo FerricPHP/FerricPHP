@@ -2397,6 +2397,9 @@ fn opcache_compile_hook(
     // `opcache_precompiled_hook`; a hydrate hit above comes from that
     // hook, which made the system id first).
     ensure_system_id(vm);
+    // The path of a script to be kept is uncounted: every request lists it
+    // among its included files, twice, and drops it again.
+    let filename = &php_vm::include::beyond_request(|| ZStr::intern_permanent(filename.as_bytes()));
 
     let (accel_enabled, request_time, root_hash) = ZCG.with(|g| {
         let g = g.borrow();
