@@ -125,7 +125,7 @@ pub fn match_direct_in<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results
     }
     // With native code the pattern is not warming, so `match_with()` has
     // nothing to count after it.
-    let scan = &GlobalSearch::default();
+    let scan = &mut GlobalSearch::default();
     direct::run(
         code,
         native,

@@ -488,20 +488,32 @@ mod tests {
     fn the_direct_way_alone_answers_as_the_whole_match() {
         use pcre2_oxide::raw::{
             self, MatchData, MatchSettings, PCRE2_ANCHORED, PCRE2_NOTBOL, PCRE2_NOTEMPTY_ATSTART,
-            PCRE2_PARTIAL_SOFT,
+            PCRE2_PARTIAL_SOFT, PCRE2_UCP, PCRE2_UTF,
         };
         let settings = MatchSettings::default();
-        let cases: [(&str, &[u8]); 6] = [
-            (r"\G\w", b"ab c"),
-            (r"(?<=.)/+", b"a//b///c"),
-            (r"(a)|(b)", b"xxbxa"),
-            (r"\d+$", b"12 345"),
-            (r"^x|y", b"yx\nx"),
-            (r"(\w+)\s*=\s*(\w*)", b"a = b; cc=; =d"),
+        // php-pcre: patterns of UTF mode take the direct way too, at the
+        // start of a character of a valid subject.
+        let (utf, ucp) = (PCRE2_UTF, PCRE2_UTF | PCRE2_UCP);
+        let cases: [(&str, u32, &[u8]); 14] = [
+            (r"\G\w", 0, b"ab c"),
+            (r"(?<=.)/+", 0, b"a//b///c"),
+            (r"(a)|(b)", 0, b"xxbxa"),
+            (r"\d+$", 0, b"12 345"),
+            (r"^x|y", 0, b"yx\nx"),
+            (r"(\w+)\s*=\s*(\w*)", 0, b"a = b; cc=; =d"),
+            (r"\p{L}+", utf, "héllo wörld".as_bytes()),
+            (r"(?m)^\w+", ucp, "ab\ncé\n日本".as_bytes()),
+            (r"[^a]é", utf, "aéxé日é".as_bytes()),
+            (r"(?<=é)x", utf, "éxax😀x".as_bytes()),
+            (r"\bé\w*", ucp, "a éb éé".as_bytes()),
+            (r"\w", utf, b"a\xffb"),
+            // A search skips the run of a property after a failed try.
+            (r"\p{Ll}+\d", 0, b"abc1 de f2 ghij"),
+            (r"\p{L}+\d", utf, "aéiou bçdéfghijklmnop9 x".as_bytes()),
         ];
-        for (pattern, subject) in cases {
-            let native = raw::compile(pattern.as_bytes(), 0, None).unwrap();
-            let plain = raw::compile(pattern.as_bytes(), 0, None).unwrap();
+        for (pattern, compile_options, subject) in cases {
+            let native = raw::compile(pattern.as_bytes(), compile_options, None).unwrap();
+            let plain = raw::compile(pattern.as_bytes(), compile_options, None).unwrap();
             native.jit().unwrap();
             assert_eq!(native.has_native(), NATIVE, "{pattern}");
             let (mut data, mut whole) = (MatchData::new(32), MatchData::new(32));
@@ -524,9 +536,20 @@ mod tests {
                 }
             }
             // Once the first match gave the block its buffer, the direct
-            // way takes every match.
-            let all = 4 * (subject.len() + 1);
+            // way takes every match, but one at an offset inside a
+            // character or before text that is not valid UTF, which the
+            // check from the offset finds (the lookbehinds here are in valid
+            // subjects).
+            let starts = (0..=subject.len())
+                .filter(|&at| {
+                    compile_options & PCRE2_UTF == 0
+                        || subject.get(at).is_none_or(|&cu| cu & 0xc0 != 0x80)
+                            && std::str::from_utf8(&subject[at..]).is_ok()
+                })
+                .count();
+            let all = 4 * starts;
             assert!(!NATIVE || direct + 1 >= all, "{pattern}: {direct} of {all}");
+            assert!(direct <= all, "{pattern}: {direct} of {all}");
             // A pattern without native code, or a match that the direct
             // way does not take, is left to the whole match.
             assert_eq!(

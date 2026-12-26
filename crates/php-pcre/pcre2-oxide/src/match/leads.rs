@@ -91,11 +91,50 @@ impl Advance {
         if self.leads.is_none() && skips {
             self.leads = Leads::of(*re, matcher.utf);
         }
-        let Some(leads) = self.leads.as_ref().filter(|_| skips) else {
+        if !skips {
+            self.tries = usize::MAX;
+            return start + 1;
+        }
+        self.skip(matcher.usable(), start, matcher.utf)
+    }
+
+    /// php-pcre: the step of the direct way of a match with native code,
+    /// which has no matcher, for a pattern whose leads it worked out
+    /// before. `subject` ends where the match ends.
+    pub(super) fn direct(leads: Leads, code_len: usize) -> Advance {
+        Advance {
+            tries: TRIES + code_len / UNITS_PER_TRY,
+            leads: Some(leads),
+            misses: 0,
+            backoff: TRIES,
+        }
+    }
+
+    /// `next_start()` of the direct way.
+    #[inline(always)]
+    pub(super) fn next_start_in<U: CodeUnit>(
+        &mut self,
+        subject: &[U],
+        start: usize,
+        utf: bool,
+    ) -> usize {
+        if self.tries == 0 {
+            return self.skip(subject, start, utf);
+        }
+        self.tries -= 1;
+        start + 1
+    }
+
+    /// The start after the run of one of the leads at `start`, which comes
+    /// by turns with tries at each place while the looks skip nothing.
+    #[cold]
+    #[inline(never)]
+    fn skip<U: CodeUnit>(&mut self, subject: &[U], start: usize, utf: bool) -> usize {
+        let Some(leads) = self.leads.as_ref() else {
             self.tries = usize::MAX;
             return start + 1;
         };
-        let next = leads.next_start(matcher.usable(), start, matcher.utf);
+        let next = leads.next_start(subject, start, utf);
         if next > start + 1 {
             self.misses = 0;
             self.backoff = TRIES;
@@ -122,7 +161,7 @@ type Map = [u8; 32];
 /// Whether a search that is not partial may skip runs at the start of the
 /// pattern. The ones in the first line are each a start, and a pattern with
 /// a first code unit has no repeat at its start.
-fn may_skip<U: CodeUnit>(re: &RealCode<'_, U>) -> bool {
+pub(super) fn may_skip<U: CodeUnit>(re: &RealCode<'_, U>) -> bool {
     re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0
         && re.flags & PCRE2_FIRSTSET == 0
         && re.overall_options & PCRE2_FIRSTLINE == 0
@@ -145,7 +184,8 @@ pub(super) fn native_runs<U: CodeUnit>(re: &RealCode<'_, U>) -> Result<(Vec<Map>
 }
 
 /// The items that repeat at the start of the branches of a pattern.
-struct Leads {
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Leads {
     /// The items, none of which has a code unit in common with the start
     /// of another branch.
     maps: [Map; 2],
@@ -164,7 +204,7 @@ struct Leads {
 impl Leads {
     /// Looks for the branches that start with a repeat. Gives nothing when
     /// there are none or when the rest of the pattern does not allow a skip.
-    fn of<U: CodeUnit>(re: RealCode<'_, U>, utf: bool) -> Option<Leads> {
+    pub(super) fn of<U: CodeUnit>(re: RealCode<'_, U>, utf: bool) -> Option<Leads> {
         let code = re.code;
         if !depends_on_place(code, utf) {
             return None;
@@ -269,7 +309,7 @@ pub(super) fn depends_on_place<U: CodeUnit>(code: &[U], utf: bool) -> bool {
 }
 
 /// A Unicode property of `OP_PROP` or `OP_NOTPROP`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Prop {
     ptype: u8,
     value: u8,

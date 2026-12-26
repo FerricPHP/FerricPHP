@@ -10,9 +10,10 @@
 
 use super::engine::{Frames, Results, MATCH_MATCH, MATCH_NOMATCH, READY_STEP, START_FRAMES_SIZE};
 use super::frame::{unset_captures, HEADER_WORDS};
+use super::leads::{may_skip, Advance, Leads};
 use super::native::{Attempt, Call, FrameStack, NativeCode, StackNeeds};
 use super::{GlobalSearch, StartSubject, StartUnits, REQ_CU_MAX};
-use crate::code_unit::CodeUnit;
+use crate::code_unit::{back_char, skip_continuation, CodeUnit};
 use crate::compile::{Compiled, Header, RealCode};
 use crate::consts::*;
 use crate::context::MatchSettings;
@@ -47,6 +48,13 @@ pub(crate) struct Direct {
     required: Option<(u32, u32)>,
     startline: bool,
     newline: Newline,
+    /// php-pcre: the pattern is in UTF mode, and its starts are those of
+    /// characters.
+    utf: bool,
+    /// php-pcre: the run of a property that the search skips after a failed
+    /// try at its start, as `run_match()` does, with the length of the code
+    /// of the pattern. The native code then tries one start at a time.
+    leads: Option<(Leads, usize)>,
     /// The characters that a pattern of one branch starts with, each with
     /// its other case when it has one.
     prefix: Box<[[u8; 2]]>,
@@ -72,9 +80,9 @@ pub(crate) struct Direct {
 
 impl Direct {
     /// The plan of a pattern whose matches can take the direct way. A
-    /// pattern with a start in the first line, one whose start may move
-    /// past the LF of a CRLF, and one whose search skips runs that the
-    /// native code does not, has none.
+    /// pattern with a start in the first line and one whose start may move
+    /// past the LF of a CRLF has none. php-pcre: one whose search skips
+    /// runs that the native code does not skips them here too.
     pub(crate) fn of<U: CodeUnit>(
         re: RealCode<'_, U>,
         skips_runs: bool,
@@ -82,15 +90,20 @@ impl Direct {
         stack: Option<StackNeeds>,
     ) -> Option<Direct> {
         let newline = Newline::from_convention(u32::from(re.newline_convention))?;
+        // php-pcre: a pattern of UTF mode takes this way too.
+        let utf = re.overall_options & PCRE2_UTF != 0;
         if U::WIDTH != 8
-            || skips_runs
-            || re.overall_options & (PCRE2_UTF | PCRE2_FIRSTLINE) != 0
+            || re.overall_options & PCRE2_FIRSTLINE != 0
             || re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE == 0
             || re.flags & PCRE2_HASCRORLF == 0 && newline.may_be_crlf()
         {
             return None;
         }
-        let units = StartUnits::of(re, false, re.overall_options & PCRE2_UCP != 0);
+        let leads = match skips_runs {
+            true => Some((Leads::of(re, utf).filter(|_| may_skip(&re))?, re.code.len())),
+            false => None,
+        };
+        let units = StartUnits::of(re, utf, re.overall_options & PCRE2_UCP != 0);
         let ovec_len = 2 * usize::from(re.top_bracket);
         let frame_words = HEADER_WORDS + ovec_len;
         let size = (frame_words * WORD_BYTES * 10).max(START_FRAMES_SIZE);
@@ -103,17 +116,21 @@ impl Direct {
         Some(Direct {
             set_options,
             least: usize::from(re.minlength),
-            at_once: !units.startline && re.overall_options & PCRE2_ANCHORED == 0,
+            at_once: !units.startline
+                && re.overall_options & PCRE2_ANCHORED == 0
+                && leads.is_none(),
             stackless: stackless.is_some_and(|most| most < grow_depth)
                 && ovec_len <= lean::CAPTURES,
             stack,
             first_most: stack.and_then(|needs| lean::most_words(needs, ovec_len, grow_depth)),
-            prefix: prefix(re),
+            prefix: prefix(re, utf),
             first: units.first,
             mapped: units.start_bits.is_some(),
             required: units.required,
             startline: units.startline,
             newline,
+            utf,
+            leads,
             ovec_len,
             frame_words,
             // As in `run_match()`, before a heap limit cuts it.
@@ -152,7 +169,9 @@ impl Direct {
 }
 
 /// The characters at the start of a pattern of one branch, up to `MAX_PREFIX`.
-fn prefix<U: CodeUnit>(re: RealCode<'_, U>) -> Box<[[u8; 2]]> {
+/// php-pcre: in UTF mode those below 128, as a character above has more
+/// code units in the code.
+fn prefix<U: CodeUnit>(re: RealCode<'_, U>, utf: bool) -> Box<[[u8; 2]]> {
     const MAX_PREFIX: usize = 8;
     let code = re.code;
     let mut chars = Vec::new();
@@ -167,6 +186,9 @@ fn prefix<U: CodeUnit>(re: RealCode<'_, U>) -> Box<[[u8; 2]]> {
         let Ok(c) = u8::try_from(code[at + 1].to_u32()) else {
             break;
         };
+        if utf && c >= 0x80 {
+            break;
+        }
         match reader::op(code, at) {
             OP_CHAR => chars.push([c, c]),
             OP_CHARI => chars.push([
@@ -272,6 +294,14 @@ pub(super) fn run<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         return None;
     }
     let bytes = U::as_bytes(subject)?;
+    // php-pcre: a subject of UTF mode is checked as at the start of
+    // `run_match()`.
+    if plan.utf
+        && options & PCRE2_NO_UTF_CHECK == 0
+        && !utf_ready(subject, start_offset, re.max_lookbehind)
+    {
+        return None;
+    }
     if data.size() < plan.size && !data.renew(plan.size) {
         return None;
     }
@@ -353,6 +383,32 @@ pub(super) fn run<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     Some(outcome.rc)
 }
 
+/// php-pcre: whether a match of a pattern of UTF mode that checks its
+/// subject may take the direct way: its offset is at the start of a
+/// character and the subject is valid UTF from the longest lookbehind
+/// before it on, as `run_match()` checks it. Any other match takes the
+/// full way, which gives its error. PHP checks only the first match of a
+/// call, so the check keeps no answer for the next match, as the original
+/// keeps none.
+#[cold]
+#[inline(never)]
+fn utf_ready<U: CodeUnit>(subject: &[U], start_offset: usize, max_lookbehind: u16) -> bool {
+    if subject
+        .get(start_offset)
+        .is_some_and(|&cu| U::not_first_cu(cu))
+    {
+        return false;
+    }
+    let mut from = start_offset;
+    for _ in 0..max_lookbehind {
+        if from == 0 {
+            break;
+        }
+        from = back_char(subject, from - 1);
+    }
+    U::valid_utf(&subject[from..]).is_ok()
+}
+
 /// The depth of frames at which the interpreter makes a buffer of `size`
 /// bytes larger.
 fn grow_depth(size: usize, frame_words: usize) -> usize {
@@ -425,7 +481,7 @@ impl<'s, U: CodeUnit> Search<'s, '_, U> {
                 re: re.header,
                 subject: self.subject,
                 end_subject: self.bytes.len(),
-                utf: false,
+                utf: plan.utf,
                 partial: 0,
                 newline: plan.newline,
             },
@@ -509,10 +565,41 @@ impl<U: CodeUnit> Starts<'_, U> {
     /// `tries` gives its result and the last start that it is done with.
     /// Gives the result and the start of the last try.
     #[inline(always)]
-    fn run(
+    fn run(&self, from: usize, tries: impl FnMut(usize, usize) -> (i32, usize)) -> (i32, usize) {
+        // php-pcre: a pattern of UTF mode, or one that skips runs, moves
+        // on in a loop of its own, so that the others pay nothing for it.
+        if !self.plan.utf && self.plan.leads.is_none() {
+            return self.run_by(from, tries, Units);
+        }
+        self.run_other(from, tries)
+    }
+
+    /// `run()` for a pattern of UTF mode or one that skips runs.
+    #[inline(never)]
+    fn run_other(
+        &self,
+        from: usize,
+        tries: impl FnMut(usize, usize) -> (i32, usize),
+    ) -> (i32, usize) {
+        match self.plan.leads {
+            Some((leads, len)) => {
+                let step = Runs {
+                    advance: Advance::direct(leads, len),
+                    utf: self.plan.utf,
+                };
+                self.run_by(from, tries, step)
+            }
+            None => self.run_by(from, tries, Chars),
+        }
+    }
+
+    /// The loop of `run()`, which moves on from a start by `step`.
+    #[inline(always)]
+    fn run_by(
         &self,
         from: usize,
         mut tries: impl FnMut(usize, usize) -> (i32, usize),
+        mut step: impl Step,
     ) -> (i32, usize) {
         let (units, at) = (&self.units, &self.at);
         let (start_offset, anchored) = (self.start_offset, self.anchored);
@@ -531,7 +618,7 @@ impl<U: CodeUnit> Starts<'_, U> {
             // code unit that a match must have was found.
             let fits = !self.look || self.plan.starts_at(self.bytes, start);
             if !fits && !anchored && (units.required.is_none() || req_cu_ptr.is_some()) {
-                start += 1;
+                start = step.next(self.bytes, start);
                 if start > end {
                     break MATCH_NOMATCH;
                 }
@@ -540,8 +627,9 @@ impl<U: CodeUnit> Starts<'_, U> {
             if !units.may_match(at, start, anchored, &mut req_cu_ptr) {
                 break MATCH_NOMATCH;
             }
-            let single =
-                anchored || self.options & PCRE2_NOTEMPTY_ATSTART != 0 && start == start_offset;
+            let single = anchored
+                || step.single()
+                || self.options & PCRE2_NOTEMPTY_ATSTART != 0 && start == start_offset;
             let last = if single {
                 start
             } else {
@@ -559,11 +647,82 @@ impl<U: CodeUnit> Starts<'_, U> {
                     break rc;
                 }
             }
-            start += 1;
+            start = step.after_try(self.bytes, start);
             if anchored || start > end {
                 break MATCH_NOMATCH;
             }
         };
         (rc, start)
+    }
+}
+
+/// php-pcre: how the loop of the starts moves on.
+trait Step {
+    /// Each start is a try of its own, which the native code does not
+    /// take further.
+    #[inline(always)]
+    fn single(&self) -> bool {
+        false
+    }
+
+    /// The start after `start` in `subject`.
+    fn next(&self, subject: &[u8], start: usize) -> usize;
+
+    /// The start after a failed try at `start`.
+    #[inline(always)]
+    fn after_try(&mut self, subject: &[u8], start: usize) -> usize {
+        self.next(subject, start)
+    }
+}
+
+/// The starts of a pattern that is not in UTF mode: each code unit.
+struct Units;
+
+impl Step for Units {
+    #[inline(always)]
+    fn next(&self, _subject: &[u8], start: usize) -> usize {
+        start + 1
+    }
+}
+
+/// The starts of a pattern of UTF mode: each character, as `run_match()`
+/// goes on.
+struct Chars;
+
+impl Step for Chars {
+    #[inline(always)]
+    fn next(&self, subject: &[u8], start: usize) -> usize {
+        skip_continuation(subject, start + 1, subject.len())
+    }
+}
+
+/// The starts of a pattern whose search skips the run of a property at
+/// its start after a failed try, as `run_match()` does, one try at each.
+struct Runs {
+    advance: Advance,
+    utf: bool,
+}
+
+impl Step for Runs {
+    #[inline(always)]
+    fn single(&self) -> bool {
+        true
+    }
+
+    #[inline(always)]
+    fn next(&self, subject: &[u8], start: usize) -> usize {
+        match self.utf {
+            true => Chars.next(subject, start),
+            false => start + 1,
+        }
+    }
+
+    #[inline(always)]
+    fn after_try(&mut self, subject: &[u8], start: usize) -> usize {
+        let next = self.advance.next_start_in(subject, start, self.utf);
+        match self.utf {
+            true => skip_continuation(subject, next, subject.len()),
+            false => next,
+        }
     }
 }

@@ -212,6 +212,22 @@ same results, in less code:
   `other_opcodes_and_options_leave_no_program`, `a` keeps a program in
   UTF and UCP mode and the refused items keep none, and
   `utf_mode_decodes_characters_classes_and_properties` is new.
+- The direct way of a match with native code (`src/match/direct.rs`)
+  refused patterns of UTF mode; it takes them now. Their starts move on
+  by characters (`Starts::next()`), their start units and the search for
+  the start of a line read UTF, and their prefix holds only characters
+  below 128. A match that checks its subject checks it from the longest
+  lookbehind before the offset, as `run_match()` does (`utf_ready()`,
+  which keeps no answer, as PHP checks only the first match of a call),
+  and leaves an offset inside a character and a subject that is not valid
+  UTF to the full way, which gives their errors. The loop of the starts
+  moves on by a `Step` (`Units`, `Chars`, `Runs`), so that the loop of a
+  pattern that is neither in UTF mode nor skips runs is as it was. A pattern whose search skips the run of a property
+  after a failed try (`skips_runs`) was refused too; the direct way tries
+  its starts one at a time and skips such runs as `run_match()` does
+  (`Advance::direct()`, `next_start_in()` in `src/match/leads.rs`).
+  `the_direct_way_alone_answers_as_the_whole_match` in pcre2-oxide-jit has
+  seven patterns of UTF mode and one that skips runs.
 
 ## Tests
 
