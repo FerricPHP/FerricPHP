@@ -123,7 +123,7 @@ use crate::libxml2::abi::types::xmlElementType::*;
 use crate::libxml2::abi::types::*;
 
 /// The XSLT namespace URI (upstream `XSLT_NAMESPACE`, xslt.h).
-const XSLT_NAMESPACE: &[u8] = b"http://www.w3.org/1999/XSL/Transform";
+const XSLT_NAMESPACE: &[u8] = b"http://www.w3.org/1999/XSL/Transform\0";
 
 /// `XSLT_PARSE_OPTIONS` (xslt.h): NOENT | DTDLOAD | DTDATTR | NOCDATA.
 const XSLT_PARSE_OPTIONS: c_int = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4);
@@ -1153,19 +1153,14 @@ pub(crate) unsafe fn xslt_parse_content_error(style: *mut _xsltStylesheet, node:
     if style.is_null() || node.is_null() {
         return;
     }
-    if is_xslt_elem(node) {
-        report_error(
-            style,
-            node,
-            b"The XSLT-element is not allowed at this position.\n",
-        );
+    let mut msg = if is_xslt_elem(node) {
+        b"The XSLT-element '".to_vec()
     } else {
-        report_error(
-            style,
-            node,
-            b"The element is not allowed at this position.\n",
-        );
-    }
+        b"The element '".to_vec()
+    };
+    msg.extend_from_slice(cbytes((*node).name));
+    msg.extend_from_slice(b"' is not allowed at this position.\n");
+    report_error(style, node, &msg);
     (*style).errors += 1;
 }
 
@@ -1259,6 +1254,20 @@ pub(crate) unsafe fn xslt_parse_cdata_section_elements(
     true
 }
 
+/// xslt.c xsltParseStylesheetOutput's "invalid value for %s: %s\n".
+///
+/// # SAFETY
+///
+/// - `prop` must be a NUL-terminated string.
+unsafe fn invalid_value(name: &[u8], prop: *const xmlChar) -> Vec<u8> {
+    let mut msg = b"invalid value for ".to_vec();
+    msg.extend_from_slice(name);
+    msg.extend_from_slice(b": ");
+    msg.extend_from_slice(cbytes(prop as *const u8));
+    msg.push(b'\n');
+    msg
+}
+
 /// Parse an XSLT stylesheet output element and record the output settings.
 ///
 /// # UPSTREAM-PARITY
@@ -1333,9 +1342,10 @@ pub unsafe extern "C" fn xsltParseStylesheetOutput(
             {
                 (*style).method = method;
             } else {
-                report_error(style, cur, b"invalid value for method: ");
-                report_error(style, cur, cbytes(method as *const u8));
-                report_error(style, cur, b"\n");
+                let mut msg = b"invalid value for method: ".to_vec();
+                msg.extend_from_slice(cbytes(method as *const u8));
+                msg.push(b'\n');
+                report_error(style, cur, &msg);
                 if !style.is_null() {
                     (*style).warnings += 1;
                 }
@@ -1384,7 +1394,7 @@ pub unsafe extern "C" fn xsltParseStylesheetOutput(
         } else if xmlStrEqual(prop, c"no".as_ptr() as *const xmlChar) != 0 {
             (*style).standalone = 0;
         } else {
-            report_error(style, cur, b"invalid value for standalone\n");
+            report_error(style, cur, &invalid_value(b"standalone", prop));
             (*style).errors += 1;
         }
         xmlFreeImpl(prop as *mut c_void);
@@ -1398,7 +1408,7 @@ pub unsafe extern "C" fn xsltParseStylesheetOutput(
         } else if xmlStrEqual(prop, c"no".as_ptr() as *const xmlChar) != 0 {
             (*style).indent = 0;
         } else {
-            report_error(style, cur, b"invalid value for indent\n");
+            report_error(style, cur, &invalid_value(b"indent", prop));
             (*style).errors += 1;
         }
         xmlFreeImpl(prop as *mut c_void);
@@ -1416,7 +1426,7 @@ pub unsafe extern "C" fn xsltParseStylesheetOutput(
         } else if xmlStrEqual(prop, c"no".as_ptr() as *const xmlChar) != 0 {
             (*style).omitXmlDeclaration = 0;
         } else {
-            report_error(style, cur, b"invalid value for omit-xml-declaration\n");
+            report_error(style, cur, &invalid_value(b"omit-xml-declaration", prop));
             (*style).errors += 1;
         }
         xmlFreeImpl(prop as *mut c_void);

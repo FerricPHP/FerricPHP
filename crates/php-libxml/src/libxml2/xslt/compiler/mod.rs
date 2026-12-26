@@ -1,4 +1,4 @@
-// Derived from libxslt 1.1.45 xslt.c, preproc.c and imports.c, through libxml-rs 0.1.0-alpha.60 src/xslt/compiler/mod.rs. Similarity metric to original: 21%
+// Derived from libxslt 1.1.45 xslt.c, preproc.c and imports.c, through libxml-rs 0.1.0-alpha.60 src/xslt/compiler/mod.rs. Similarity metric to original: 20%
 //   libxslt: Copyright (C) 2001-2002 Daniel Veillard.  All Rights Reserved. Author: daniel@veillard.com
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -2019,71 +2019,12 @@ unsafe fn compile_space_rules(
 ///
 /// - All pointers must be valid.
 unsafe fn compile_output(style: *mut _xsltStylesheet, inst: *mut _xmlNode) {
-    let method = get_prop(inst, c"method".as_ptr() as *const xmlChar);
-    if !method.is_null() {
-        (*style).method = method;
-    }
-    let version = get_prop(inst, c"version".as_ptr() as *const xmlChar);
-    if !version.is_null() {
-        (*style).version = version;
-    }
-    let encoding = get_prop(inst, c"encoding".as_ptr() as *const xmlChar);
-    if !encoding.is_null() {
-        (*style).encoding = encoding;
-    }
-    let omit = get_prop(inst, c"omit-xml-declaration".as_ptr() as *const xmlChar);
-    if !omit.is_null() {
-        (*style).omitXmlDeclaration = if cstr_eq(omit, b"yes") { 1 } else { 0 };
-        libc::free(omit as *mut libc::c_void);
-    }
-    let standalone = get_prop(inst, c"standalone".as_ptr() as *const xmlChar);
-    if !standalone.is_null() {
-        (*style).standalone = if cstr_eq(standalone, b"yes") {
-            1
-        } else if cstr_eq(standalone, b"no") {
-            0
-        } else {
-            -1
-        };
-        libc::free(standalone as *mut libc::c_void);
-    }
-    let indent = get_prop(inst, c"indent".as_ptr() as *const xmlChar);
-    if !indent.is_null() {
-        (*style).indent = if cstr_eq(indent, b"yes") { 1 } else { 0 };
-        libc::free(indent as *mut libc::c_void);
-    }
-    let doctype_public = get_prop(inst, c"doctype-public".as_ptr() as *const xmlChar);
-    if !doctype_public.is_null() {
-        (*style).doctypePublic = doctype_public;
-    }
-    let doctype_system = get_prop(inst, c"doctype-system".as_ptr() as *const xmlChar);
-    if !doctype_system.is_null() {
-        (*style).doctypeSystem = doctype_system;
-    }
-    let media_type = get_prop(inst, c"media-type".as_ptr() as *const xmlChar);
-    if !media_type.is_null() {
-        (*style).mediaType = media_type;
-    }
-    // libxslt 1.1.39 xsltParseStylesheetOutput: style->cdataSection. The
-    // stylesheet an xsl:include is first parsed into has no C counterpart:
-    // the including stylesheet, which C parses the include into, keeps
-    // the names.
+    // libxslt 1.1.39 xsltParseStylesheetOutput. The stylesheet an
+    // xsl:include is first parsed into has no C counterpart: the including
+    // stylesheet, which C parses the include into, keeps the settings.
     if !crate::libxml2::xslt::stylesheet::draws_nothing(style as *const c_void) {
-        crate::libxml2::abi::exports_xslt_compile::xslt_parse_cdata_section_elements(style, inst);
+        crate::libxml2::abi::exports_xslt_compile::xsltParseStylesheetOutput(style, inst);
     }
-}
-
-/// Compare a C string with a byte literal.
-unsafe fn cstr_eq(s: *const xmlChar, expected: &[u8]) -> bool {
-    if s.is_null() {
-        return false;
-    }
-    let len = libc::strlen(s as *const libc::c_char) as usize;
-    if len != expected.len() {
-        return false;
-    }
-    let bytes = core::slice::from_raw_parts(s, len);
-    bytes == expected
 }
 
 /// Move the precomputed instructions (`style->preComps`) of an included

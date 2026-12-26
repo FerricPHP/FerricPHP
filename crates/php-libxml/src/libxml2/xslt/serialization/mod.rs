@@ -1,4 +1,4 @@
-// Derived from libxslt 1.1.45 xsltutils.c, through libxml-rs 0.1.0-alpha.60 src/xslt/serialization/mod.rs.
+// Derived from libxslt 1.1.45 xsltutils.c, through libxml-rs 0.1.0-alpha.60 src/xslt/serialization/mod.rs. Similarity metric to original: 14%
 //   libxslt: Copyright (C) 2001-2002 Daniel Veillard.  All Rights Reserved. Author: daniel@veillard.com
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -131,17 +131,10 @@ unsafe fn result_is_empty(result: *mut _xmlDoc) -> bool {
     false
 }
 
-/// Walk the import chain like upstream `xsltNextImport`: the current
-/// stylesheet, then the last of its imports, and so on.
+/// The next stylesheet in import order (xsltNextImport): its imports
+/// first, then the stylesheets imported after it, then its parent's.
 unsafe fn next_import(style: *mut _xsltStylesheet) -> *mut _xsltStylesheet {
-    if style.is_null() || (*style).imports.is_null() {
-        return ptr::null_mut();
-    }
-    let mut imp = (*style).imports;
-    while !(*imp).next.is_null() {
-        imp = (*imp).next;
-    }
-    imp
+    crate::libxml2::abi::exports_xslt_apply::xsltNextImport(style)
 }
 
 /// `XSLT_GET_IMPORT_PTR`: the first non-NULL value in the import chain.
@@ -240,11 +233,16 @@ pub(crate) unsafe fn save_result_to_vec(
         return Ok(Vec::new());
     }
 
-    // Unknown output method guard (upstream checks the *direct* fields).
+    // xsltutils.c xsltSaveResultTo: a method with a namespace, other than
+    // xhtml, is unknown (the stylesheet's own fields, not its imports').
     if !(*style).methodURI.is_null()
-        && ((*style).method.is_null() || !cstr_eq_ignore_case((*style).method, b"xhtml"))
+        && ((*style).method.is_null()
+            || crate::libxml2::abi::versioning::c_str_to_bytes((*style).method as *const c_char)
+                != Some(b"xhtml".as_slice()))
     {
-        eprintln!("xsltSaveResultTo : unknown output method");
+        crate::libxml2::xslt::errors::generic_error_msg(
+            b"xsltSaveResultTo : unknown output method\n",
+        );
         return Err(-1);
     }
 

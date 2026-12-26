@@ -1,4 +1,4 @@
-// Derived from libxslt 1.1.45 transform.c, through libxml-rs 0.1.0-alpha.60 src/xslt/transform/mod.rs. Similarity metric to original: 27%
+// Derived from libxslt 1.1.45 transform.c, through libxml-rs 0.1.0-alpha.60 src/xslt/transform/mod.rs. Similarity metric to original: 28%
 //   libxslt: Copyright (C) 2001-2002 Daniel Veillard.  All Rights Reserved. Author: daniel@veillard.com
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -389,44 +389,58 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
             }
             own_ctxt = true;
         }
-        // Build the result document. UPSTREAM-PARITY (transform.c
-        // xsltApplyStylesheetInternal -> xmlNewDoc): the result document is a
-        // fresh xmlNewDoc, whose defaults are standalone=-1 (undeclared),
-        // compression=-1, charset=UTF-8 and properties=XML_DOC_USERBUILT. The
-        // pre-fix calloc only zeroed the struct, so the serializer emitted an
-        // unwanted `standalone="no"` in the XML declaration (xslt006 +
-        // xsltprocessor_transformToXML diff) and the wrong charset defaults.
-        let result = libc::calloc(1, core::mem::size_of::<_xmlDoc>()) as *mut _xmlDoc;
+        // libxslt 1.1.39 xsltApplyStylesheetInternal: the output settings
+        // of the first stylesheet in import order that has each.
+        let method = import_ptr(style, |st| st.method);
+        let doctype_public = import_ptr(style, |st| st.doctypePublic);
+        let doctype_system = import_ptr(style, |st| st.doctypeSystem);
+        let version = import_ptr(style, |st| st.version);
+        let encoding = import_ptr(style, |st| st.encoding);
+        let output_type = match cbytes_of(method) {
+            None | Some(b"xml") => XSLT_OUTPUT_XML,
+            Some(b"html") => XSLT_OUTPUT_HTML,
+            Some(b"xhtml") => {
+                crate::libxml2::xslt::errors::transform_error_msg(
+                    ctxt,
+                    ptr::null_mut(),
+                    doc as *mut _xmlNode,
+                    b"xsltApplyStylesheetInternal: unsupported method xhtml, using html\n",
+                );
+                XSLT_OUTPUT_HTML
+            }
+            Some(b"text") => XSLT_OUTPUT_TEXT,
+            Some(other) => {
+                let mut msg = b"xsltApplyStylesheetInternal: unsupported method (".to_vec();
+                msg.extend_from_slice(other);
+                msg.extend_from_slice(b")\n");
+                crate::libxml2::xslt::errors::transform_error_msg(
+                    ctxt,
+                    ptr::null_mut(),
+                    doc as *mut _xmlNode,
+                    &msg,
+                );
+                if own_ctxt {
+                    xsltFreeTransformContext(ctxt);
+                }
+                return ptr::null_mut();
+            }
+        };
+        let result = new_result_doc(
+            style,
+            output_type,
+            method,
+            doctype_public,
+            doctype_system,
+            version,
+        );
         if result.is_null() {
             if own_ctxt {
                 xsltFreeTransformContext(ctxt);
             }
             return ptr::null_mut();
         }
-        (*result).type_ = XML_DOCUMENT_NODE as c_int;
-        (*result).standalone = -1;
-        (*result).compression = -1;
-        (*result).charset =
-            crate::libxml2::abi::types::xmlCharEncoding::XML_CHAR_ENCODING_UTF8 as c_int;
-        (*result).properties =
-            crate::libxml2::abi::types::xmlDocProperties::XML_DOC_USERBUILT as c_int;
-        (*result).version =
-            crate::libxml2::xml::string::xml_strdup(c"1.0".as_ptr() as *const xmlChar);
-        (*result).doc = result;
-        // Copy output settings from the stylesheet. These are heap-copied so
-        // that free_doc (which frees version/encoding with xmlFree) is safe
-        // and the stylesheet keeps its own copies.
-        if !(*style).encoding.is_null() {
-            (*result).encoding = crate::libxml2::xml::string::xml_strdup((*style).encoding);
-        }
-        if !(*style).version.is_null() {
-            let v = crate::libxml2::xml::string::xml_strdup((*style).version);
-            if !v.is_null() {
-                if !(*result).version.is_null() {
-                    libc::free((*result).version as *mut libc::c_void);
-                }
-                (*result).version = v;
-            }
+        if !encoding.is_null() {
+            (*result).encoding = crate::libxml2::xml::string::xml_strdup(encoding);
         }
 
         // UPSTREAM-PARITY: xsltApplyStylesheetInternal records the initial
@@ -435,7 +449,7 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
         (*ctxt).initialContextNode = doc as *mut _xmlNode;
         (*ctxt).node = doc as *mut _xmlNode;
         (*ctxt).output = result;
-        (*ctxt).type_ = output_type(style);
+        (*ctxt).type_ = output_type;
 
         // UPSTREAM-PARITY (transform.c xsltApplyStylesheetInternal): the
         // context list is the root node alone before the parameters and
@@ -476,6 +490,17 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
         let _ = result_code;
         // Remove all remaining variables from the stack.
         crate::libxml2::xslt::variables::runtime::local_variable_pop(ctxt, 0, -2);
+
+        // transform.c xsltApplyStylesheetInternal: the DOCTYPE, and an html
+        // root making the result HTML when no method is set.
+        finish_result_doc(
+            ctxt,
+            result,
+            method,
+            doctype_public,
+            doctype_system,
+            version,
+        );
 
         // UPSTREAM-PARITY: a transformation whose context is no longer in the
         // OK state produces no result (xsltApplyStylesheetInternal frees the
@@ -2613,27 +2638,278 @@ pub(crate) const XSLT_OUTPUT_XML: c_int = 0;
 pub(crate) const XSLT_OUTPUT_HTML: c_int = 1;
 pub(crate) const XSLT_OUTPUT_TEXT: c_int = 2;
 
-/// The output type transform.c xsltApplyStylesheetInternal gives the
-/// context: from the method of the first stylesheet, in import order
-/// (XSLT_GET_IMPORT_PTR), that has one, and XML without one.
+/// `XSLT_GET_IMPORT_PTR` (xsltInternals.h): the field of the first
+/// stylesheet, in import order (xsltNextImport), that has it.
 ///
 /// # SAFETY
 ///
 /// - `style` must be a valid stylesheet whose import lists are valid.
-unsafe fn output_type(style: *mut _xsltStylesheet) -> c_int {
+pub(crate) unsafe fn import_ptr(
+    style: *mut _xsltStylesheet,
+    get: fn(&_xsltStylesheet) -> *mut xmlChar,
+) -> *const xmlChar {
     let mut st = style;
     while !st.is_null() {
-        let method = (*st).method;
-        if !method.is_null() {
-            return match std::ffi::CStr::from_ptr(method.cast()).to_bytes() {
-                b"html" | b"xhtml" => XSLT_OUTPUT_HTML,
-                b"text" => XSLT_OUTPUT_TEXT,
-                _ => XSLT_OUTPUT_XML,
-            };
+        let v = get(&*st);
+        if !v.is_null() {
+            return v;
         }
         st = crate::libxml2::abi::exports_xslt_apply::xsltNextImport(st);
     }
-    XSLT_OUTPUT_XML
+    ptr::null()
+}
+
+/// The bytes of a NUL-terminated string, or None for NULL.
+///
+/// # SAFETY
+///
+/// - `s` must be NULL or a NUL-terminated string that outlives the use.
+unsafe fn cbytes_of<'a>(s: *const xmlChar) -> Option<&'a [u8]> {
+    if s.is_null() {
+        None
+    } else {
+        Some(std::ffi::CStr::from_ptr(s.cast()).to_bytes())
+    }
+}
+
+/// An HTML version's name, public identifier and system identifier.
+type HtmlVersion = (
+    &'static [u8],
+    Option<&'static std::ffi::CStr>,
+    Option<&'static std::ffi::CStr>,
+);
+
+/// transform.c xsltHTMLVersions: the HTML versions an xsl:output version
+/// can name.
+const HTML_VERSIONS: &[HtmlVersion] = &[
+    (b"5", None, Some(c"about:legacy-compat")),
+    (
+        b"4.01frame",
+        Some(c"-//W3C//DTD HTML 4.01 Frameset//EN"),
+        Some(c"http://www.w3.org/TR/1999/REC-html401-19991224/frameset.dtd"),
+    ),
+    (
+        b"4.01strict",
+        Some(c"-//W3C//DTD HTML 4.01//EN"),
+        Some(c"http://www.w3.org/TR/1999/REC-html401-19991224/strict.dtd"),
+    ),
+    (
+        b"4.01trans",
+        Some(c"-//W3C//DTD HTML 4.01 Transitional//EN"),
+        Some(c"http://www.w3.org/TR/1999/REC-html401-19991224/loose.dtd"),
+    ),
+    (
+        b"4.01",
+        Some(c"-//W3C//DTD HTML 4.01 Transitional//EN"),
+        Some(c"http://www.w3.org/TR/1999/REC-html401-19991224/loose.dtd"),
+    ),
+    (
+        b"4.0strict",
+        Some(c"-//W3C//DTD HTML 4.01//EN"),
+        Some(c"http://www.w3.org/TR/html4/strict.dtd"),
+    ),
+    (
+        b"4.0trans",
+        Some(c"-//W3C//DTD HTML 4.01 Transitional//EN"),
+        Some(c"http://www.w3.org/TR/html4/loose.dtd"),
+    ),
+    (
+        b"4.0frame",
+        Some(c"-//W3C//DTD HTML 4.01 Frameset//EN"),
+        Some(c"http://www.w3.org/TR/html4/frameset.dtd"),
+    ),
+    (
+        b"4.0",
+        Some(c"-//W3C//DTD HTML 4.01 Transitional//EN"),
+        Some(c"http://www.w3.org/TR/html4/loose.dtd"),
+    ),
+    (b"3.2", Some(c"-//W3C//DTD HTML 3.2//EN"), None),
+];
+
+/// transform.c xsltGetHTMLIDs: the public and system identifiers of the
+/// HTML version `version` names, compared without case; None when it names
+/// none.
+///
+/// # SAFETY
+///
+/// - `version` must be NULL or a NUL-terminated string.
+unsafe fn html_ids(version: *const xmlChar) -> Option<(*const xmlChar, *const xmlChar)> {
+    let v = cbytes_of(version)?;
+    let id = |s: Option<&std::ffi::CStr>| s.map_or(ptr::null(), |c| c.as_ptr().cast::<xmlChar>());
+    HTML_VERSIONS
+        .iter()
+        .find(|(name, _, _)| v.eq_ignore_ascii_case(name))
+        .map(|&(_, public, system)| (id(public), id(system)))
+}
+
+/// The result document of transform.c xsltApplyStylesheetInternal: for
+/// HTML output htmlNewDoc's, with the DOCTYPE the doctype attributes give,
+/// or else the version's (HTML 4.0 Transitional's for a version not in
+/// xsltHTMLVersions, none without a version); for XML and text output
+/// xmlNewDoc's, of the stylesheet's own version. NULL when out of memory.
+///
+/// # SAFETY
+///
+/// - `style` must be a valid stylesheet; the strings NULL or
+///   NUL-terminated.
+unsafe fn new_result_doc(
+    style: *mut _xsltStylesheet,
+    output_type: c_int,
+    method: *const xmlChar,
+    doctype_public: *const xmlChar,
+    doctype_system: *const xmlChar,
+    version: *const xmlChar,
+) -> *mut _xmlDoc {
+    use crate::libxml2::abi::types::xmlDocProperties::{XML_DOC_HTML, XML_DOC_USERBUILT};
+    let result = libc::calloc(1, core::mem::size_of::<_xmlDoc>()) as *mut _xmlDoc;
+    if result.is_null() {
+        return result;
+    }
+    (*result).doc = result;
+    (*result).charset =
+        crate::libxml2::abi::types::xmlCharEncoding::XML_CHAR_ENCODING_UTF8 as c_int;
+    if output_type != XSLT_OUTPUT_HTML {
+        // tree.c xmlNewDoc: standalone and compression undeclared.
+        (*result).type_ = XML_DOCUMENT_NODE as c_int;
+        (*result).standalone = -1;
+        (*result).compression = -1;
+        (*result).properties = XML_DOC_USERBUILT as c_int;
+        let own = (*style).version;
+        (*result).version = crate::libxml2::xml::string::xml_strdup(if own.is_null() {
+            c"1.0".as_ptr().cast::<xmlChar>()
+        } else {
+            own
+        });
+        return result;
+    }
+    // HTMLparser.c htmlNewDocNoDtD: standalone, no version.
+    (*result).type_ = XML_HTML_DOCUMENT_NODE as c_int;
+    (*result).standalone = 1;
+    (*result).properties = XML_DOC_HTML as c_int | XML_DOC_USERBUILT as c_int;
+    let ids = if !doctype_public.is_null() || !doctype_system.is_null() {
+        Some((doctype_public, doctype_system))
+    } else if cbytes_of(method) == Some(b"xhtml") || !version.is_null() {
+        // htmlNewDoc(NULL, NULL) gives HTML 4.0 Transitional's DOCTYPE.
+        let (public, system) = if version.is_null() {
+            (ptr::null(), ptr::null())
+        } else {
+            html_ids(version).unwrap_or((ptr::null(), ptr::null()))
+        };
+        if public.is_null() && system.is_null() {
+            Some((
+                c"-//W3C//DTD HTML 4.0 Transitional//EN"
+                    .as_ptr()
+                    .cast::<xmlChar>(),
+                c"http://www.w3.org/TR/REC-html40/loose.dtd"
+                    .as_ptr()
+                    .cast::<xmlChar>(),
+            ))
+        } else {
+            Some((public, system))
+        }
+    } else {
+        None
+    };
+    if let Some((public, system)) = ids {
+        let dtd = crate::libxml2::xml::dtd::create_int_subset(
+            result,
+            c"html".as_ptr().cast::<xmlChar>(),
+            public,
+            system,
+        );
+        if dtd.is_null() {
+            free_doc(result);
+            return ptr::null_mut();
+        }
+    }
+    result
+}
+
+/// transform.c xsltApplyStylesheetInternal after the transformation: with
+/// no method, a result whose root is an html element in no namespace, after
+/// nothing but blank text and comments, is HTML, with the DOCTYPE the
+/// doctype attributes or the version give; an XML result gets the DOCTYPE
+/// the doctype attributes give, first, named after the root.
+///
+/// # SAFETY
+///
+/// - `ctxt` must be a valid context; `result` NULL or a valid document;
+///   the strings NULL or NUL-terminated.
+unsafe fn finish_result_doc(
+    ctxt: *mut _xsltTransformContext,
+    result: *mut _xmlDoc,
+    method: *const xmlChar,
+    doctype_public: *const xmlChar,
+    doctype_system: *const xmlChar,
+    version: *const xmlChar,
+) {
+    if result.is_null() {
+        return;
+    }
+    let root = doc_get_root_element(result);
+    if root.is_null() {
+        return;
+    }
+    let mut doctype = Vec::new();
+    if !(*root).ns.is_null() {
+        if let Some(prefix) = cbytes_of((*(*root).ns).prefix) {
+            doctype.extend_from_slice(prefix);
+            doctype.push(b':');
+        }
+    }
+    doctype.extend_from_slice(cbytes_of((*root).name).unwrap_or_default());
+    doctype.push(0);
+    let doctype = doctype.as_ptr();
+    let declared = !doctype_public.is_null() || !doctype_system.is_null();
+
+    if method.is_null()
+        && (*root).ns.is_null()
+        && xmlStrcasecmp((*root).name, c"html".as_ptr().cast::<xmlChar>()) == 0
+    {
+        let mut tmp = (*result).children;
+        while !tmp.is_null() && tmp != root {
+            if (*tmp).type_ == XML_ELEMENT_NODE as c_int
+                || ((*tmp).type_ == XML_TEXT_NODE as c_int
+                    && crate::libxml2::xml::chvalid::xmlIsBlankNode(tmp) == 0)
+            {
+                break;
+            }
+            tmp = (*tmp).next;
+        }
+        if tmp == root {
+            (*ctxt).type_ = XSLT_OUTPUT_HTML;
+            (*result).type_ = XML_HTML_DOCUMENT_NODE as c_int;
+            let ids = if declared {
+                Some((doctype_public, doctype_system))
+            } else {
+                html_ids(version).filter(|(public, system)| !public.is_null() || !system.is_null())
+            };
+            if let Some((public, system)) = ids {
+                crate::libxml2::xml::dtd::create_int_subset(result, doctype, public, system);
+            }
+        }
+    }
+    if (*ctxt).type_ == XSLT_OUTPUT_XML && declared {
+        // The DOCTYPE goes first, before any comment.
+        let first = (*result).children;
+        let last = (*result).last;
+        (*result).children = ptr::null_mut();
+        (*result).last = ptr::null_mut();
+        crate::libxml2::xml::dtd::create_int_subset(
+            result,
+            doctype,
+            doctype_public,
+            doctype_system,
+        );
+        let dtd = (*result).children;
+        if dtd.is_null() {
+            (*result).children = first;
+        } else {
+            (*dtd).next = first;
+            (*first).prev = dtd;
+        }
+        (*result).last = last;
+    }
 }
 
 /// Whether text written into `target` becomes a CDATA section
@@ -4338,6 +4614,8 @@ mod cdata_tests;
 
 #[cfg(test)]
 mod extension_tests;
+#[cfg(test)]
+mod output_tests;
 
 #[cfg(test)]
 mod sort_tests;
