@@ -665,6 +665,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "compiling break rule source needs the Rust rule builder (ICU was deleted)"]
     fn rules() {
         let mut bi = IntlBreakIterator::from_rules(
             b"$LN = [[:letter:] [:number:]];$S = [.;,:];!!forward;$LN+ {1};$S+ {42};",

@@ -29,31 +29,31 @@ pub struct Utf8Text {
 
 /// The code point at `i` of `b` and its length (`U8_NEXT_OR_FFFD`).
 fn decode_next(b: &[u8], i: usize) -> (u32, usize) {
-    let c = b[i];
-    if c < 0x80 {
-        return (u32::from(c), 1);
+    let lead = b[i];
+    if lead < 0x80 {
+        return (u32::from(lead), 1);
     }
-    let (len, mut cp, lo, hi) = match c {
-        0xC2..=0xDF => (2, u32::from(c & 0x1F), 0x80, 0xBF),
-        0xE0 => (3, u32::from(c & 0x0F), 0xA0, 0xBF),
-        0xE1..=0xEC | 0xEE..=0xEF => (3, u32::from(c & 0x0F), 0x80, 0xBF),
-        0xED => (3, u32::from(c & 0x0F), 0x80, 0x9F),
-        0xF0 => (4, u32::from(c & 0x07), 0x90, 0xBF),
-        0xF1..=0xF3 => (4, u32::from(c & 0x07), 0x80, 0xBF),
-        0xF4 => (4, u32::from(c & 0x07), 0x80, 0x8F),
+    let (len, mut cp, lo, hi) = match lead {
+        0xC2..=0xDF => (2, u32::from(lead & 0x1F), 0x80, 0xBF),
+        0xE0 => (3, u32::from(lead & 0x0F), 0xA0, 0xBF),
+        0xE1..=0xEC | 0xEE..=0xEF => (3, u32::from(lead & 0x0F), 0x80, 0xBF),
+        0xED => (3, u32::from(lead & 0x0F), 0x80, 0x9F),
+        0xF0 => (4, u32::from(lead & 0x07), 0x90, 0xBF),
+        0xF1..=0xF3 => (4, u32::from(lead & 0x07), 0x80, 0xBF),
+        0xF4 => (4, u32::from(lead & 0x07), 0x80, 0x8F),
         _ => return (0xFFFD, 1),
     };
-    let mut n = 1;
-    while n < len {
-        let Some(&t) = b.get(i + n) else {
-            return (0xFFFD, n);
+    let mut got = 1;
+    while got < len {
+        let Some(&trail) = b.get(i + got) else {
+            return (0xFFFD, got);
         };
-        let (l, h) = if n == 1 { (lo, hi) } else { (0x80, 0xBF) };
-        if !(l..=h).contains(&t) {
-            return (0xFFFD, n);
+        let (min, max) = if got == 1 { (lo, hi) } else { (0x80, 0xBF) };
+        if !(min..=max).contains(&trail) {
+            return (0xFFFD, got);
         }
-        cp = (cp << 6) | u32::from(t & 0x3F);
-        n += 1;
+        cp = (cp << 6) | u32::from(trail & 0x3F);
+        got += 1;
     }
     (cp, len)
 }

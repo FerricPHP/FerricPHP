@@ -159,7 +159,7 @@ fn shortest_subtag_length(id: &[u8]) -> usize {
 }
 
 /// `_hasBCP47Extension`.
-fn has_bcp47_extension(id: &[u8]) -> bool {
+pub(crate) fn has_bcp47_extension(id: &[u8]) -> bool {
     !id.contains(&b'@') && shortest_subtag_length(id) == 1
 }
 

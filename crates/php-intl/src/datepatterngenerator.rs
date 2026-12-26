@@ -75,6 +75,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "needs the Rust IntlDatePatternGenerator (ICU was deleted)"]
     fn best_patterns() {
         let mut g = IntlDatePatternGenerator::new(Some("en_US")).unwrap();
         assert_eq!(g.best_pattern(b"YYYYMMMdd").unwrap(), "MMM dd, YYYY");

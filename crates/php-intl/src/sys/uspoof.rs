@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! The set `Spoofchecker::setAllowedChars()` parses its pattern into, on
-//! `icu_properties`' UnicodeSet parser; the checker itself is
+//! `icu_properties`' `UnicodeSet` parser; the checker itself is
 //! [`crate::spoof`].
 
 use icu_properties::unicodeset_parse::{self, ParseErrorKind};

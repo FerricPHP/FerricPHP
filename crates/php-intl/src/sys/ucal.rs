@@ -57,7 +57,7 @@ impl Calendar {
 
     /// `ucal_set()`.
     pub fn set(&mut self, _field: i32, _value: i32) {
-        self.0.any()
+        match self.0 {}
     }
 
     /// `ucal_isSet()`.
@@ -67,12 +67,12 @@ impl Calendar {
 
     /// `ucal_clear()`.
     pub fn clear(&mut self) {
-        self.0.any()
+        match self.0 {}
     }
 
     /// `ucal_clearField()`.
     pub fn clear_field(&mut self, _field: i32) {
-        self.0.any()
+        match self.0 {}
     }
 
     /// `ucal_add()`.
@@ -97,7 +97,7 @@ impl Calendar {
 
     /// `ucal_setAttribute()`.
     pub fn set_attribute(&mut self, _attr: i32, _v: i32) {
-        self.0.any()
+        match self.0 {}
     }
 
     /// `ucal_getTimeZoneID()`.

@@ -64,7 +64,7 @@ impl DateFormat {
 
     /// `udat_applyPattern()`.
     pub fn apply_pattern(&mut self, _localized: bool, _pattern: &[u16]) {
-        self.0.any()
+        match self.0 {}
     }
 
     /// A copy of the formatter's calendar (`udat_getCalendar()` + clone).
@@ -74,7 +74,7 @@ impl DateFormat {
 
     /// `udat_setCalendar()`.
     pub fn set_calendar(&mut self, _cal: &Calendar) {
-        self.0.any()
+        match self.0 {}
     }
 
     /// `udat_isLenient()`.
@@ -84,7 +84,7 @@ impl DateFormat {
 
     /// `udat_setLenient()`.
     pub fn set_lenient(&mut self, _v: bool) {
-        self.0.any()
+        match self.0 {}
     }
 
     /// `udat_getLocaleByType()`.

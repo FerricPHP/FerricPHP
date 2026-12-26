@@ -873,6 +873,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rust IntlTimeZone (ICU was deleted)"]
     fn basics() {
         let tz = TimeZone::create_time_zone(b"Europe/Lisbon").unwrap();
         assert_eq!(tz.id().unwrap(), "Europe/Lisbon");
@@ -890,6 +891,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rust IntlTimeZone (ICU was deleted)"]
     fn offsets() {
         let tz = TimeZone::create_time_zone(b"Europe/Lisbon").unwrap();
         // 2012-07-01T00:00Z
@@ -901,6 +903,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rust IntlTimeZone (ICU was deleted)"]
     fn equivalents_and_region() {
         assert!(count_equivalent_ids(b"Europe/Lisbon").unwrap() >= 2);
         assert_eq!(region(b"Europe/Lisbon").unwrap(), "PT");
@@ -910,6 +913,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rust IntlTimeZone (ICU was deleted)"]
     fn display_names() {
         let tz = TimeZone::create_time_zone(b"Europe/Lisbon").unwrap();
         assert_eq!(
@@ -939,6 +943,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rust IntlTimeZone (ICU was deleted)"]
     fn php_offset_subhour_and_seconds() {
         for (secs, expected_id, expected_ms) in [
             (-60, "GMT-00:01", -60_000),

@@ -846,6 +846,23 @@ fn on_off(b: bool) -> i32 {
 impl Collator {
     /// `ucol_open(locale)` → the collator and the (warning) status.
     pub fn open(locale: &str) -> Result<(Self, UErrorCode), UErrorCode> {
+        // `Collator::createInstance()` refuses a bogus `Locale(loc)` (a
+        // language of 12 characters or more, or a name `uloc_getName()`
+        // rejects).
+        if crate::uloc::locale_init(locale.as_bytes()).is_none() {
+            return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+        }
+        // `Locale(loc)` reads a BCP 47 tag with an extension as
+        // `uloc_forLanguageTag()` does (`ulocimp_getName`), so
+        // `en-u-ks-level1` is `en@colstrength=primary`.
+        let tag;
+        let locale = if crate::uloc::has_bcp47_extension(locale.as_bytes()) {
+            tag = crate::uloc::name(locale.as_bytes())
+                .map(|v| String::from_utf8_lossy(&v).into_owned())?;
+            tag.as_str()
+        } else {
+            locale
+        };
         let id = parse_id(locale)?;
         let ty = id
             .keywords
@@ -1557,5 +1574,34 @@ mod tests {
             c.locale_by_type(ACTUAL_LOCALE).unwrap(),
             "de@collation=phonebook"
         );
+    }
+
+    /// A BCP 47 tag with an extension is read as `uloc_forLanguageTag()`
+    /// reads it, as C PHP 8.5 shows: `new Collator("en-u-ks-level1")`
+    /// has strength 0 and compares `ABC` equal to `abc`.
+    #[test]
+    fn bcp47_extension_keywords() {
+        let u = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let (c, _) = Collator::open("en-u-ks-level1").unwrap();
+        assert_eq!(c.attribute(5).unwrap(), PRIMARY);
+        assert_eq!(c.strcoll(&u("ABC"), &u("abc")), 0);
+        let (c, _) = Collator::open("en-u-kn-true").unwrap();
+        assert_eq!(c.strcoll(&u("a10"), &u("a9")), 1);
+    }
+
+    /// A bogus locale fails as `Collator::createInstance()` fails it, as
+    /// C PHP 8.5 shows: an 11-letter language opens, a 12-letter one does
+    /// not.
+    #[test]
+    fn bogus_locales() {
+        assert!(Collator::open("defaaaaaaaa").is_ok());
+        assert!(Collator::open("en_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx").is_ok());
+        for l in ["defaaaaaaaaa", "defaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
+            assert_eq!(
+                Collator::open(l).err(),
+                Some(UErrorCode::ILLEGAL_ARGUMENT_ERROR),
+                "{l}"
+            );
+        }
     }
 }

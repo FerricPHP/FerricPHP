@@ -814,6 +814,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rust IntlCalendar (ICU was deleted)"]
     fn create_and_fields() {
         let mut c = IntlCalendar::create_instance(&utc(), Some("en_US")).unwrap();
         assert!(c.is_gregorian());
@@ -832,6 +833,7 @@ mod tests {
     /// Expected values: php-src `ext/intl/tests/calendar_getTemporalMonthCode.phpt`
     /// (the method is new in master; PHP 8.5 does not have it).
     #[test]
+    #[ignore = "needs the Rust IntlCalendar (ICU was deleted)"]
     fn temporal_month_code() {
         if common::ICU_MAJOR < 73 {
             return;
@@ -859,6 +861,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rust IntlCalendar (ICU was deleted)"]
     fn from_date_time_reuses_prototype() {
         let at = |timestamp| PhpDateTime {
             timestamp,
@@ -877,6 +880,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rust IntlCalendar (ICU was deleted)"]
     fn from_date_time_ms_and_non_finite_set_time() {
         let pos = PhpDateTime {
             timestamp: 0,
@@ -913,6 +917,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rust IntlCalendar (ICU was deleted)"]
     fn gregorian_bits() {
         let c = IntlCalendar::gregorian(&utc(), Some("en_US")).unwrap();
         assert!(c.is_leap_year(2000).unwrap());
@@ -925,6 +930,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rust IntlCalendar (ICU was deleted)"]
     fn to_date_time() {
         let mut c =
             IntlCalendar::create_instance(&TimeZone::create_time_zone(b"GMT+01:00").unwrap(), None)

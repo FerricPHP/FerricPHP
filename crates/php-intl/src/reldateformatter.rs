@@ -285,7 +285,7 @@ impl IntlRelativeDateTimeFormatter {
         Ok(())
     }
 
-    /// `out` with the bound NumberFormatter's text for |`offset`| in place
+    /// `out` with the bound `NumberFormatter`'s text for |`offset`| in place
     /// of the number ICU wrote with the locale's decimal format, which
     /// `QuantityFormatter::formatAndSelect()` formats with the bound one.
     /// The plural form stays the one ICU chose for its own text.

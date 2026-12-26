@@ -106,16 +106,43 @@ fn boundaries(u: &[u16]) -> Vec<usize> {
 
 /// Whether a match of `needle` under `coll` starts at boundary `bounds[i]`
 /// of `u` and ends on a later boundary, as ICU's string search with a
-/// character break iterator requires of a match.
+/// character break iterator requires of a match, and both ends fall on
+/// collation element boundaries of `u` (no contraction spans them, so
+/// Danish `a` is not found in `haaret`).
 fn matches_at(coll: &Collator, u: &[u16], bounds: &[usize], i: usize, needle: &[u16]) -> bool {
     let p = bounds[i];
     // A match spans at most a few times the needle's length (ignorable
     // and decomposed text), which bounds the candidates tried.
     let limit = p + needle.len() * 4 + 8;
+    let mut start_ok = None;
     bounds[i + 1..]
         .iter()
         .take_while(|&&q| q <= limit)
-        .any(|&q| coll.strcoll(&u[p..q], needle) == 0)
+        .any(|&q| {
+            coll.strcoll(&u[p..q], needle) == 0
+                && *start_ok.get_or_insert_with(|| ce_boundary(coll, u, p))
+                && ce_boundary(coll, u, q)
+        })
+}
+
+/// Whether no contraction of `coll` spans `u[p]`: U+034F COMBINING
+/// GRAPHEME JOINER is completely ignorable below the identical level and
+/// blocks a contraction across it, so text that collates the same with
+/// one inserted at `p` has a collation element boundary there (at the
+/// identical level, where it is not ignorable, no check). Contractions
+/// are short, so a window around `p` decides it.
+fn ce_boundary(coll: &Collator, u: &[u16], p: usize) -> bool {
+    const CGJ: u16 = 0x034F;
+    const WINDOW: usize = 32;
+    if p == 0 || p >= u.len() || coll.strength() == 15 {
+        return true;
+    }
+    let (a, b) = (p.saturating_sub(WINDOW), (p + WINDOW).min(u.len()));
+    let mut split = Vec::with_capacity(b - a + 1);
+    split.extend_from_slice(&u[a..p]);
+    split.push(CGJ);
+    split.extend_from_slice(&u[p..b]);
+    coll.strcoll(&u[a..b], &split) == 0
 }
 
 /// `grapheme_strpos_utf16()` → `(grapheme position, code point position)`,

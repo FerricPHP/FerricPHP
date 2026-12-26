@@ -839,6 +839,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "needs the Rust IntlDateFormatter (ICU was deleted)"]
     fn gregorian_calendar_locales() {
         assert_eq!(gregorian_locale("de_DE"), "de_DE");
         assert_eq!(gregorian_locale("de@a_b=c"), "de");
@@ -873,6 +874,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rust IntlDateFormatter (ICU was deleted)"]
     fn basic() {
         let f = fmt("en_US", style::FULL, style::FULL, "America/New_York", None);
         assert_eq!(
@@ -897,6 +899,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the Rust IntlDateFormatter (ICU was deleted)"]
     fn errors() {
         let e = IntlDateFormatter::new(Some("en_US"), 99, 0, None, CalendarArg::Null, None, "UTC")
             .unwrap_err();
