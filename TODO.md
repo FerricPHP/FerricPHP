@@ -214,9 +214,10 @@ liblzma has no row: only libxml2 and libxslt load it.
     `ImportMapConfigReaderTest` (4), FrameworkBundle's `SodiumVaultTest` and
     `Secrets*CommandTest`s (19), Dotenv's `DotenvDumpCommandTest` (2), JsonStreamer's
     `JsonStreamWriterTest` (1) and `JsonStreamReaderTest::testCreateStreamReaderFileOnlyIfNotExists`
-    (1, when it runs after another test has read a `bool`), and DependencyInjection's `AbstractKernelTest` (ours fails
-    7 to 10 and passes all with opcache off; C fails 2 or 5, by timing, and then segfaults
-    in that component's run).
+    (1, when it runs after another test has read a `bool`), and DependencyInjection's `AbstractKernelTest` (7, the
+    tests that rewrite `config/bundles.php` or the bundle cache and boot again: C with
+    `-d opcache.jit=disable` fails the same 7 with the same output, run after run; with the
+    tracing JIT C segfaults after 36 to 38 of the 60 tests, so it shows 2 to 5 of them).
   - Not ours: Console's `SymfonyStyleTest::testChoiceReturnsTheDefault` (2 multiselect data
     sets, `Value "a" is invalid` and `[1]` for `[2]`) fails under C only with its tracing JIT,
     which the job asks for with hot thresholds of 1, and only in the whole file's run; with
