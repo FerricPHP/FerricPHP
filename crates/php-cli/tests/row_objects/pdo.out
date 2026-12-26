@@ -1,0 +1,73 @@
+string 61ff = 1
+string c3a9 = 2
+string 62 = 6
+integer 35 = 4
+string 70 = 7
+string  = 8
+--
+stdClass
+string 61ff = 1
+string c3a9 = 2
+string 62 = 6
+integer 35 = 4
+string 70 = 7
+string  = 8
+--
+R
+string 61ff = 1
+string c3a9 = 2
+string 62 = 6
+integer 35 = 4
+string 70 = 7
+string  = 8
+--
+D
+string 62 = 6
+string 00440070 = 7
+string 61ff = 1
+string c3a9 = 2
+integer 35 = 4
+string  = 8
+--
+S
+__set 61ff
+__set c3a9
+__set 62
+__set 35
+__set 70
+__set 
+string 61ff = 1
+string c3a9 = 2
+string 62 = 6
+integer 35 = 4
+string 70 = 7
+string  = 8
+--
+string 62 = 6
+string 61ff = 1
+string c3a9 = 2
+integer 35 = 4
+string 70 = 7
+string  = 8
+--
+int(6)
+string 62 = 6
+string 61ff = 1
+string c3a9 = 2
+integer 35 = 4
+string 70 = 7
+string  = 8
+--
+int(6)
+array(2) {
+  [0]=>
+  object(stdClass)#4 (0) {
+  }
+  [1]=>
+  object(stdClass)#6 (2) {
+    ["n"]=>
+    int(2)
+    ["m"]=>
+    int(1)
+  }
+}

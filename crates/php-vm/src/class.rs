@@ -996,6 +996,7 @@ impl Class {
     /// Finds a constant.
     /// Whether objects of the class run a destructor (`__destruct` or a
     /// native destruct hook).
+    #[inline]
     pub fn has_destructor(&self) -> bool {
         self.magic.destruct.is_some() || self.hooks.as_ref().is_some_and(|h| h.destruct.is_some())
     }

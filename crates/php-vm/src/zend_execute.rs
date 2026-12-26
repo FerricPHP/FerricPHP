@@ -1126,8 +1126,8 @@ unsafe fn zend_jmpz_handler<const T1: u8, const Z: bool>(
     }
 }
 
-/// Cold path of [`zend_jmpz_handler`]: undefined CV warning or `to_bool` on
-/// non-bool/null/int values (plus `FREE_OP1` for temporaries).
+/// Cold path of [`zend_jmpz_handler`] past [`JmpzSlow`]: undefined CV
+/// warning or `to_bool` on other values (plus `FREE_OP1` for temporaries).
 #[inline(always)]
 unsafe fn zend_jmpz_slow_handler<const T1: u8, const Z: bool>(
     vm: &mut Vm,
@@ -2324,7 +2324,7 @@ unsafe fn zend_fetch_dim_handler<const T1: u8, const T2: u8, const M: u8>(
         // and null/scalar `DIM_IS` chains (`isset($a['x']['y'])`).
         let c_deref = zval_deref(container);
         let c_ty = (*c_deref).ty();
-        if M != DIM_LIST && can_free_op_leaf::<T1>(container) && can_free_op_leaf::<T2>(dim) {
+        if (M == DIM_LIST || can_free_op_leaf::<T1>(container)) && can_free_op_leaf::<T2>(dim) {
             if M == DIM_IS && c_ty <= ty::DOUBLE && !(T2 == IS_CV && (*dim).is_undef()) {
                 ptr::write(ex_var(ex, (*opline).result), Value::Null);
                 free_op_leaf::<T2>(dim);
@@ -2353,7 +2353,9 @@ unsafe fn zend_fetch_dim_handler<const T1: u8, const T2: u8, const M: u8>(
                             let vp = zval_deref(ptr::from_ref(v).cast_mut());
                             zval_copy(ex_var(ex, (*opline).result), vp);
                             free_op_leaf::<T2>(dim);
-                            free_op_leaf::<T1>(container);
+                            if M != DIM_LIST {
+                                free_op_leaf::<T1>(container);
+                            }
                             return next(opline);
                         }
                         if M == DIM_IS {
@@ -2371,7 +2373,7 @@ unsafe fn zend_fetch_dim_handler<const T1: u8, const T2: u8, const M: u8>(
 }
 
 /// Cold path of [`zend_fetch_dim_handler`]: string offsets, unshared temp
-/// arrays, `DIM_LIST`, missing-key warnings, and object `ArrayAccess`.
+/// arrays, missing-key warnings, and object `ArrayAccess`.
 #[inline(always)]
 unsafe fn zend_fetch_dim_full_handler<const M: u8>(
     vm: &mut Vm,
@@ -2401,7 +2403,7 @@ unsafe fn zend_fetch_dim_full_handler<const M: u8>(
                 }
             }
         }
-        // Unshared temporary array, numeric-string key, unhashed string, or `DIM_LIST`.
+        // Unshared temporary array, numeric-string key, unhashed string.
         let d_deref = zval_deref(dim);
         let found = {
             let arr = match (*zval_deref(container)).kind() {
@@ -13392,8 +13394,9 @@ unsafe fn zend_instanceof_handler<const T1: u8, const SB: u8>(
         // `SAVE_OPLINE()`.
         (*ex).opline = opline.cast();
         let p = operand::<T1>(ex, opline, (*opline).op1);
-        let v = (*p).deref();
-        let result = match v.as_object() {
+        // `ZVAL_DEREF`: read in place, the operand (released below) its
+        // holder; nothing here runs PHP code while the object is read.
+        let result = match (*zval_deref(p)).as_object() {
             Some(o) => {
                 // `CACHED_PTR(opline->extended_value)`, else
                 // `zend_lookup_class_ex(name, lc, ZEND_FETCH_CLASS_NO_AUTOLOAD)`
@@ -13412,7 +13415,7 @@ unsafe fn zend_instanceof_handler<const T1: u8, const SB: u8>(
                         *cache = ce as usize;
                     }
                 }
-                !ce.is_null() && crate::object::class_of(o).is_subclass_of(&*ce)
+                !ce.is_null() && crate::object::data_unchecked(o).class.is_subclass_of(&*ce)
             }
             None => {
                 if T1 == IS_CV && (*p).is_undef() {
@@ -13422,7 +13425,6 @@ unsafe fn zend_instanceof_handler<const T1: u8, const SB: u8>(
                 false
             }
         };
-        drop(v);
         free_op::<T1>(p);
         if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
             // `FREE_OP1()`: a released object's destructor runs here.
@@ -13454,28 +13456,26 @@ unsafe fn zend_instanceof_dyn_handler<const T1: u8, const SB: u8>(
     unsafe {
         (*ex).opline = opline.cast();
         let p = operand::<T1>(ex, opline, (*opline).op1);
-        let v = (*p).deref();
-        let result = match v.as_object() {
+        // (Read in place, as in `zend_instanceof_handler`.)
+        let result = match (*zval_deref(p)).as_object() {
             Some(o) => {
-                let ce = if (*opline).op2_type == IS_UNUSED {
+                let class = &crate::object::data_unchecked(o).class;
+                if (*opline).op2_type == IS_UNUSED {
                     match vm.resolve_class_spec(&fetch_type_spec((*opline).op2)) {
-                        Ok(c) => Some(c),
+                        Ok(c) => class.is_subclass_of(&c),
                         Err(t) => {
-                            drop(v);
                             free_op::<T1>(p);
                             ptr::write(ex_var(ex, (*opline).result), Value::UNDEF);
                             return Err(t);
                         }
                     }
                 } else {
-                    let slot = ex_var(ex, (*opline).op2);
-                    if ptr::read(slot.cast::<*const crate::class::Class>()).is_null() {
-                        None
-                    } else {
-                        Some(class_of_var(slot))
-                    }
-                };
-                ce.is_some_and(|c| crate::object::class_of(o).is_subclass_of(&c))
+                    // (A class lives in the class table while code runs, as
+                    // `class_of_var` says: no count is taken.)
+                    let ce =
+                        ptr::read(ex_var(ex, (*opline).op2).cast::<*const crate::class::Class>());
+                    !ce.is_null() && class.is_subclass_of(&*ce)
+                }
             }
             None => {
                 if T1 == IS_CV && (*p).is_undef() {
@@ -13484,7 +13484,6 @@ unsafe fn zend_instanceof_dyn_handler<const T1: u8, const SB: u8>(
                 false
             }
         };
-        drop(v);
         free_op::<T1>(p);
         if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
             // `FREE_OP1()`: a released object's destructor runs here.
@@ -18962,6 +18961,13 @@ unsafe fn zend_icall_zero_arg(
     }
 }
 
+/// `zend_symtable_exists` of a key that may name an integer or whose hash
+/// is not known yet: out of [`zend_icall_key_exists`]'s way.
+#[inline(never)]
+fn symtable_exists(ht: &php_runtime::HashTable, s: &ZStr) -> bool {
+    ht.get_sym(s).is_some()
+}
+
 /// Direct `ZEND_DO_ICALL` handler for `key_exists($key, $array)` and dynamic
 /// `array_key_exists($key, $array)` directly on `ExecuteData` slots.
 unsafe fn zend_icall_key_exists(
@@ -18983,7 +18989,7 @@ unsafe fn zend_icall_key_exists(
                         let s = &*k.cast::<ZStr>();
                         let hit = match ht.get_sym_fast(s) {
                             Some(v) => v.is_some(),
-                            None => ht.get_sym(s).is_some(),
+                            None => symtable_exists(ht, s),
                         };
                         Some(hit)
                     }
@@ -24373,8 +24379,39 @@ impl<const T1: u8, const Z: bool> OpBody for Jmpz<T1, Z> {
         unsafe { zend_jmpz_handler::<T1, Z>(vm, ex, opline) }
     }
 }
+/// `ZEND_JMPZ`/`ZEND_JMPNZ` of a string or an array (`if ($list)`,
+/// `if ($name = f())`), whose release, if it is a temporary, frees nothing
+/// (`zend_is_true`'s own cases): no call, so nothing is spilled. Anything
+/// else [`JmpzRest`].
 struct JmpzSlow<const T1: u8, const Z: bool>;
 impl<const T1: u8, const Z: bool> OpBody for JmpzSlow<T1, Z> {
+    #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the op's operand and jump target, as `pass_two` made
+        // them; the operand is read as the type its type byte names.
+        unsafe {
+            let val = operand::<T1>(ex, opline, (*opline).op1);
+            let t = (*val).ty();
+            if (t == ty::STRING || t == ty::ARRAY) && can_free_op_leaf::<T1>(val) {
+                let truth = if t == ty::STRING {
+                    let s = (*val.cast::<ZStr>()).as_bytes();
+                    s.len() > 1 || s.first().is_some_and(|&c| c != b'0')
+                } else {
+                    !(*val.cast::<php_runtime::ZArray>()).is_empty()
+                };
+                free_op_leaf::<T1>(val);
+                return if truth == Z {
+                    next(opline)
+                } else {
+                    Ok(Flow::Jump(op_jmp_addr(opline, (*opline).op2)))
+                };
+            }
+            Ok(Flow::Tail(tc_cold::<JmpzRest<T1, Z>> as Handler))
+        }
+    }
+}
+struct JmpzRest<const T1: u8, const Z: bool>;
+impl<const T1: u8, const Z: bool> OpBody for JmpzRest<T1, Z> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
@@ -24611,6 +24648,39 @@ impl<const T1: u8, const T2: u8> OpBody for Assign<T1, T2> {
                 }
             }
             Ok(Flow::Tail(tc_cold::<AssignFull<T1, T2>> as Handler))
+        }
+    }
+}
+/// `ZEND_ASSIGN` of a temporary to a compiled variable whose result is
+/// used (`if ($x = f())`, `g($x = f())`; C's `CV_TMP_RETVAL_USED` handler):
+/// the variable overwritten as [`Assign`] does, the result a copy of it;
+/// an old value that is a reference or needs a release is
+/// [`AssignFull`]'s.
+struct AssignTmpUsed;
+impl OpBody for AssignTmpUsed {
+    #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the op's operands and result slot, as in [`Assign`].
+        unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
+            let variable_ptr = ex_var(ex, (*opline).op1);
+            let ti = *variable_ptr
+                .cast::<u8>()
+                .add(php_runtime::value::TYPE_OFFSET)
+                .cast::<u32>();
+            if can_overwrite_cv_leaf(variable_ptr, ti) {
+                if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                    let rc = *variable_ptr.cast::<*mut u32>();
+                    *rc -= 1;
+                }
+                ptr::copy_nonoverlapping(ex_var(ex, (*opline).op2), variable_ptr, 1);
+                zval_copy(ex_var(ex, (*opline).result), variable_ptr);
+                return next(opline);
+            }
+            Ok(Flow::Tail(
+                tc_cold::<AssignFull<IS_CV, IS_TMP_VAR>> as Handler,
+            ))
         }
     }
 }
@@ -25574,8 +25644,65 @@ impl<const T1: u8, const T2: u8, const RW: bool> OpBody for FetchDimW<T1, T2, RW
         unsafe { zend_fetch_dim_w_handler::<T1, T2, RW>(vm, ex, opline) }
     }
 }
+/// `ZEND_FETCH_OBJ_W`/`_RW`'s usual case, `zend_fetch_property_address`'s
+/// hit of the cached class: a literal name on an object in a variable (or
+/// `$this`, or behind an `IS_INDIRECT`), its declared slot set: the slot's
+/// address is the result. No count is taken of the object or the name.
+/// Anything else is [`FetchObjWFull`]'s.
 struct FetchObjW<const T1: u8, const T2: u8, const RW: bool>;
 impl<const T1: u8, const T2: u8, const RW: bool> OpBody for FetchObjW<T1, T2, RW> {
+    #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the op's operand, result slot and cache pair; the slot is
+        // in the object the operand holds, as in `prop_fetch_w_hit`.
+        unsafe {
+            let fetch = (*opline).extended_value;
+            // (`ZEND_FETCH_REF` makes a reference of the slot: not here.)
+            if T2 == IS_CONST && fetch & 1 == 0 {
+                let c: *const Value = if T1 == IS_UNUSED {
+                    ptr::addr_of!((*ex).this).cast()
+                } else if T1 == IS_VAR {
+                    // (A temporary's own object is released after the
+                    // fetch; an `IS_INDIRECT` operand is not.)
+                    let op1 = ex_var(ex, (*opline).op1);
+                    (*op1).as_indirect().unwrap_or(ptr::null_mut())
+                } else {
+                    ex_var(ex, (*opline).op1)
+                };
+                if (T1 != IS_VAR || !c.is_null()) && (*c).ty() == ty::OBJECT {
+                    let data = crate::object::data_unchecked(&*c.cast::<php_runtime::Obj>());
+                    let pair = prop_cache_pair(ex, opline);
+                    if *pair
+                        == std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(
+                            &data.class,
+                        )
+                        && data.not_lazy()
+                    {
+                        // (A dynamic property's word is past every slot.)
+                        if let Some(slot) = data.slots.slot_for_write(*pair.add(1)) {
+                            let t = (*slot).ty();
+                            // `ZEND_FETCH_DIM_WRITE` checks the type of a
+                            // property that would be made an array: a typed
+                            // one (its accept word is not `u32::MAX`) that
+                            // is null or false, itself or by reference.
+                            let as_is = t > ty::FALSE && t != ty::REFERENCE;
+                            if as_is
+                                || (t != ty::UNDEF
+                                    && (fetch & 2 == 0 || *pair.add(2) as u32 == u32::MAX))
+                            {
+                                ptr::write(ex_var(ex, (*opline).result), Value::indirect(slot));
+                                return next(opline);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<FetchObjWFull<T1, T2, RW>> as Handler))
+        }
+    }
+}
+struct FetchObjWFull<const T1: u8, const T2: u8, const RW: bool>;
+impl<const T1: u8, const T2: u8, const RW: bool> OpBody for FetchObjWFull<T1, T2, RW> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
@@ -27531,7 +27658,7 @@ impl<const T1: u8, const T2: u8> OpBody for FetchObjFuncArg<T1, T2> {
         unsafe {
             // `ZEND_FETCH_OBJ_FUNC_ARG`: `ZEND_FETCH_OBJ_W` or `_R`.
             if func_arg_by_ref(ex) {
-                Ok(Flow::Tail(tc_cold::<FetchObjW<T1, T2, false>> as Handler))
+                Ok(Flow::Tail(tc::<FetchObjW<T1, T2, false>> as Handler))
             } else if T1 == IS_CV {
                 Ok(Flow::Tail(tc::<FetchObj<IS_CV, T2, false>> as Handler))
             } else if T1 == IS_UNUSED {
@@ -29637,12 +29764,12 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             macro_rules! fow {
                 ($t2:tt) => {
                     match (opline.op1_type, opline.opcode == op::FETCH_OBJ_RW) {
-                        (IS_CV, false) => Some(hc!(FetchObjW<IS_CV, $t2, false>)),
-                        (IS_VAR, false) => Some(hc!(FetchObjW<IS_VAR, $t2, false>)),
-                        (IS_UNUSED, false) => Some(hc!(FetchObjW<IS_UNUSED, $t2, false>)),
-                        (IS_CV, true) => Some(hc!(FetchObjW<IS_CV, $t2, true>)),
-                        (IS_VAR, true) => Some(hc!(FetchObjW<IS_VAR, $t2, true>)),
-                        (IS_UNUSED, true) => Some(hc!(FetchObjW<IS_UNUSED, $t2, true>)),
+                        (IS_CV, false) => Some(h!(FetchObjW<IS_CV, $t2, false>)),
+                        (IS_VAR, false) => Some(h!(FetchObjW<IS_VAR, $t2, false>)),
+                        (IS_UNUSED, false) => Some(h!(FetchObjW<IS_UNUSED, $t2, false>)),
+                        (IS_CV, true) => Some(h!(FetchObjW<IS_CV, $t2, true>)),
+                        (IS_VAR, true) => Some(h!(FetchObjW<IS_VAR, $t2, true>)),
+                        (IS_UNUSED, true) => Some(h!(FetchObjW<IS_UNUSED, $t2, true>)),
                         _ => None,
                     }
                 };
@@ -30304,6 +30431,7 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         }),
         op::ASSIGN if opline.op1_type == IS_CV => match opline.op2_type {
             IS_CONST => Some(h!(Assign<IS_CV, IS_CONST>)),
+            IS_TMP_VAR if opline.result_type != IS_UNUSED => Some(h!(AssignTmpUsed)),
             IS_TMP_VAR => Some(h!(Assign<IS_CV, IS_TMP_VAR>)),
             IS_VAR => Some(h!(Assign<IS_CV, IS_VAR>)),
             IS_CV => Some(h!(Assign<IS_CV, IS_CV>)),
