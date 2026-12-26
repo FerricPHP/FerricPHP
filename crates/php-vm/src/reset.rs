@@ -389,6 +389,9 @@ impl Vm {
         *self.callable_cache =
             std::array::from_fn(|_| crate::zend_execute::CallableByName::default());
 
+        // What the objects hold, before the tables that hold the objects.
+        crate::object::empty_objects();
+
         // 1. User functions: the static variables that were bound (methods'
         // too) are cleared and the functions leave the table, internal
         // functions stay. Nothing a drop runs here can reach the table:

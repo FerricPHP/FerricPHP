@@ -8744,7 +8744,7 @@ impl DeepRelease {
                         crate::string::free_block(block.cast());
                     } else {
                         let b = block.cast::<ArrBox>();
-                        crate::hint::prefetch((*b).table.data.as_ptr());
+                        (*b).table.ask_for_elements();
                         self.arrays.push(b);
                     }
                     return;
@@ -8806,6 +8806,25 @@ impl DeepRelease {
                 }
             }
             alloc::dealloc(block, layout);
+        }
+    }
+}
+
+impl HashTable {
+    /// Asks for the lines the release of the table's data is about to touch:
+    /// where its block starts (the freed block's link goes there) and the
+    /// elements, of which the processor finds the later ones itself.
+    #[inline]
+    fn ask_for_elements(&self) {
+        let data = self.data.as_ptr();
+        let (start, step) = if self.flags & PACKED != 0 {
+            (8, 16)
+        } else {
+            (self.cap as usize * 4, 32)
+        };
+        crate::hint::prefetch(data.wrapping_sub(start));
+        for line in (0..(self.used as usize * step).min(256)).step_by(64) {
+            crate::hint::prefetch(data.wrapping_add(line));
         }
     }
 }
