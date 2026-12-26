@@ -2324,16 +2324,6 @@ impl Args {
     }
 }
 
-/// Callback reporting how many references an extension's internal
-/// structures hold to a resource (`GC_ADDREF` on the `zend_resource`).
-pub type ResourceRefsFn = fn(&php_runtime::Resource) -> usize;
-
-/// Installs the [`ResourceRefsFn`] `debug_zval_dump()` adds to a
-/// resource's refcount (e.g. the streams keeping a context alive).
-pub fn set_resource_refs_hook(f: ResourceRefsFn) {
-    crate::builtins::dump::set_resource_refs_hook(f);
-}
-
 /// Reports an exception from a `properties_for` hook that still returns
 /// its table, like a php-src `get_debug_info` handler leaving the
 /// exception in `EG(exception)` (`dom_get_debug_info` on an unconstructed

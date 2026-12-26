@@ -294,21 +294,6 @@ const DEFAULT_STACK: i64 = 8 << 20;
 
 thread_local! {
     static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// See [`set_resource_refs_hook`].
-    static RESOURCE_REFS: std::cell::Cell<Option<crate::ext::ResourceRefsFn>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// Installs the callback reporting the references an extension's internal
-/// structures hold to a resource.
-pub(crate) fn set_resource_refs_hook(f: crate::ext::ResourceRefsFn) {
-    RESOURCE_REFS.with(|h| h.set(Some(f)));
-}
-
-/// References to `r` held outside PHP values (`GC_ADDREF` on the
-/// `zend_resource` by its extension, e.g. `stream->ctx`).
-fn resource_internal_refs(r: &php_runtime::Resource) -> usize {
-    RESOURCE_REFS.with(std::cell::Cell::get).map_or(0, |f| f(r))
 }
 
 thread_local! {
@@ -910,12 +895,11 @@ pub(crate) fn var_dump(
             out.put(format!("resource({}) of type (", r.handle()).as_bytes());
             out.put(&t);
             match zv {
-                // `GC_REFCOUNT()` of the `zend_resource`: its own count,
-                // plus the references its extension holds outside PHP
-                // values (GH-10885: a stream keeps its context, here as
-                // the context's cell rather than its resource).
+                // `GC_REFCOUNT()` of the `zend_resource`, which counts the
+                // references extensions hold too (GH-10885: a stream keeps
+                // its context's resource).
                 Some(z) => {
-                    let n = rc_of(r.refcount() as usize, z, r.addr()) + resource_internal_refs(r);
+                    let n = rc_of(r.refcount() as usize, z, r.addr());
                     out.put(format!(") refcount({n})\n").as_bytes());
                 }
                 None => out.put(b")\n"),
