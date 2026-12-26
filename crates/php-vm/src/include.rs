@@ -4037,10 +4037,16 @@ impl Vm {
     ) -> VmResult<Value> {
         self.install_quick_unit(&unit);
         // (The unit, which holds the op array, is kept while it runs.)
-        let Some(oa) = unit.brief().code.zend.get() else {
+        let Some(oa) = unit.op_array() else {
             // SAFETY: the caller's, handed on.
             return unsafe { self.include_in_function_full(kind, Opening::Unit(unit), ex) };
         };
+        // (`ZEND_DECLARE_CLASS`, the file's first op, finds its declaration
+        // here, not through the code's table of them.)
+        let brief = unit.brief();
+        if let (Some(d), Some(true)) = (&brief.class, brief.alone.get()) {
+            self.quick_decl = (oa, d);
+        }
         // SAFETY: the caller's; the table lives as long as its function's
         // frame, suspended in this op (attached again if need be:
         // `Vm::include_in_function_full`).
@@ -4643,6 +4649,9 @@ pub(crate) struct UnitBrief {
     /// bound before it runs, and to return 1; not known until the unit
     /// with its code on C's ops is asked ([`CompiledUnit::is_alone`]).
     alone: std::cell::Cell<Option<bool>>,
+    /// The op array `code` holds, once asked for
+    /// ([`CompiledUnit::op_array`]).
+    zend: std::cell::Cell<*const crate::zend_execute::OpArray>,
 }
 
 impl CompiledUnit {
@@ -4670,8 +4679,23 @@ impl CompiledUnit {
                     && self.meta.halt_offset.is_none(),
                 statics: self.main.has_statics(),
                 alone: std::cell::Cell::new(None),
+                zend: std::cell::Cell::new(std::ptr::null()),
             }
         })
+    }
+
+    /// The file's code on C's ops, when it is: without a look at the code
+    /// itself, a cache line of its own, but for the first time.
+    #[inline]
+    fn op_array(&self) -> Option<&crate::zend_execute::OpArray> {
+        let brief = self.brief();
+        if brief.zend.get().is_null() {
+            let oa: &crate::zend_execute::OpArray = brief.code.zend.get()?;
+            brief.zend.set(oa);
+        }
+        // SAFETY: the op array of `brief.code`, which is set once and stays
+        // as long as the code, and that as long as the unit.
+        Some(unsafe { &*brief.zend.get() })
     }
 
     /// Finds out [`UnitBrief::alone`].

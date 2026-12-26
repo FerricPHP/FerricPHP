@@ -13600,6 +13600,13 @@ unsafe fn zend_declare_class_handler(
     unsafe {
         (*ex).opline = opline.cast();
         let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+        // A file that only declares the class: known when it was included.
+        // (Its unit, which holds the declaration, stays in `Vm::units`.)
+        let (code, d) = vm.quick_decl;
+        if ptr::eq(code, oa) {
+            vm.declare_class_stmt(&*d)?;
+            return next(opline);
+        }
         let Some(d) = oa.decls.as_ref().and_then(|t| {
             t.classes
                 .borrow()
