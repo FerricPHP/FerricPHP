@@ -3711,8 +3711,20 @@ unsafe extern "C" fn default_external_entity_loader(
     public_id: *const c_char,
     ctxt: *mut _xmlParserCtxt,
 ) -> *mut _xmlParserInput {
-    let _ = public_id;
     if url.is_null() {
+        // UPSTREAM-PARITY (xmlIO.c xmlDefaultExternalEntityLoader, 2.9.14):
+        // with no URL (and no catalog) the load fails, named by the public
+        // ID.
+        let id = if public_id.is_null() {
+            "NULL".to_string()
+        } else {
+            // SAFETY: public_id is a valid NUL-terminated C string.
+            unsafe { std::ffi::CStr::from_ptr(public_id) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        // SAFETY: ctxt is NULL or a live parser context.
+        unsafe { emit_io_warning(ctxt, format!("failed to load external entity \"{id}\"\n")) };
         return ptr::null_mut();
     }
     unsafe {

@@ -697,13 +697,24 @@ fn test_undeclared_entity_nonfatal_with_extsubset_or_perefs() {
 
         // Internal subset containing a parameter-entity reference: same.
         let (doc2, wf2, err2) = read_memory_ctx(
-            b"<!DOCTYPE root [ <!ENTITY % p SYSTEM \"x\"> %p; ]><root>a&nope;b</root>",
+            b"<!DOCTYPE root [ <!ENTITY % p \"<!ENTITY q 'x'>\"> %p; ]><root>a&nope;b</root>",
             0,
         );
         assert!(!doc2.is_null(), "PE-ref doc must parse");
         assert_eq!(wf2, 1);
         assert_eq!(err2, 0);
         tree::free_doc(doc2);
+
+        // A reference to an EXTERNAL parameter entity that the parse does not
+        // load is no parameter-entity reference (libxml2 2.9.14
+        // xmlParsePEReference returns before it sets hasPErefs): fatal.
+        let (doc3, wf3, err3) = read_memory_ctx(
+            b"<!DOCTYPE root [ <!ENTITY % p SYSTEM \"x\"> %p; ]><root>a&nope;b</root>",
+            0,
+        );
+        assert!(doc3.is_null(), "unloaded PE-ref doc must not parse");
+        assert_eq!(wf3, 0);
+        assert_eq!(err3, 26);
     }
 }
 

@@ -1027,6 +1027,9 @@ impl XmlParser {
                     unsafe {
                         (*self.ctxt).instate = XML_PARSER_PROLOG;
                     }
+                    if self.push_loop_stops() {
+                        return Err(());
+                    }
                 }
                 // The two-phase DOCTYPE tokens exist only for the push driver
                 // (`scan_doctype_decl` / `scan_doctype_subset`); the recursive
@@ -1777,9 +1780,6 @@ impl XmlParser {
                     let name_len = rest.iter().take_while(|&&b| dtd_name_char(b)).count();
                     if name_len > 0 && rest.get(name_len) == Some(&b';') {
                         let pe_name = &rest[..name_len];
-                        unsafe {
-                            (*self.ctxt).hasPErefs = 1;
-                        }
                         // UPSTREAM-PARITY (parser.c xmlParsePERefInternal):
                         // the reference is expanded in place when the parameter
                         // entity resolves (an external PE's file is fetched; an
@@ -1793,13 +1793,27 @@ impl XmlParser {
                         // column. `hasPErefs` was set first, so the
                         // severity is the warning/error branch unless the
                         // document is standalone.
-                        let resolved = self.pe_reference_resolves(pe_name);
-                        if !resolved {
+                        //
+                        // UPSTREAM-PARITY (parser.c xmlParsePEReference,
+                        // 2.9.14): `hasPErefs` is set once the reference is
+                        // dealt with, so an undeclared one sees the value
+                        // before it, and an external entity that is not
+                        // loaded leaves it unset. A loaded entity's content
+                        // is parsed after the reference returns, with the
+                        // flag set.
+                        let ent = self.pe_reference_entity(pe_name);
+                        if ent.is_null() {
                             let rel = i + 1 + name_len + 1;
                             let at = abs_base.map(|b| b + rel);
-                            self.raise_undeclared_entity_at(pe_name, at);
-                        } else if depth < 10 && !dtd.is_none() {
-                            self.expand_pe_reference(dtd, pe_name, depth);
+                            self.raise_undeclared_pe_at(pe_name, at);
+                            unsafe { (*self.ctxt).hasPErefs = 1 };
+                        } else {
+                            if !self.pe_reference_not_loaded(ent) {
+                                unsafe { (*self.ctxt).hasPErefs = 1 };
+                            }
+                            if depth < 10 && !dtd.is_none() {
+                                self.expand_pe_reference(dtd, pe_name, depth);
+                            }
                         }
                         i += 1 + name_len + 1;
                         continue;
@@ -2221,10 +2235,10 @@ impl XmlParser {
     /// expanded. `getParameterEntity` looks ONLY at `intSubset->pentities` (and
     /// the external subset), so a general entity of the same name does not
     /// resolve here.
-    fn pe_reference_resolves(&self, name: &[u8]) -> bool {
+    fn pe_reference_entity(&self, name: &[u8]) -> *mut _xmlEntity {
         let doc = unsafe { (*self.ctxt).myDoc };
         if doc.is_null() {
-            return false;
+            return ptr::null_mut();
         }
         let name_cstr = Self::vec_to_cstr_null(name);
         let ent = unsafe { crate::libxml2::xml::entities::get_parameter_entity(doc, name_cstr) };
@@ -2233,7 +2247,7 @@ impl XmlParser {
                 crate::libxml2::abi::allocator::xmlFreeImpl(name_cstr as *mut c_void);
             }
         }
-        !ent.is_null()
+        ent
     }
 
     fn expand_pe_reference(&mut self, dtd: &mut Option<*mut _xmlDtd>, name: &[u8], depth: usize) {
@@ -2936,6 +2950,270 @@ impl XmlParser {
         true
     }
 
+    /// UPSTREAM-PARITY (parser.c xmlParseTryOrFinish, libxml2 2.9.14): a
+    /// reader parses through the push parser, whose loop returns at its next
+    /// turn once a fatal error has disabled SAX (`errNo != XML_ERR_OK &&
+    /// disableSAX == 1`), so a fatal error in the internal subset ends the
+    /// parse after the DOCTYPE; the pull parser carries on into the content.
+    fn push_loop_stops(&self) -> bool {
+        let c = unsafe { &*self.ctxt };
+        c.parseMode == crate::libxml2::abi::types::xmlParserMode::XML_PARSE_READER as c_int
+            && c.errNo != 0
+            && c.disableSAX == 1
+    }
+
+    /// Whether entity declarations reach the DTD through the SAX
+    /// `entityDecl` (a document being built), not the SAX-compat registry
+    /// (no document, or the `XML_DOC_INTERNAL` one xmlParseEntityDecl makes).
+    fn registers_through_sax(&self) -> bool {
+        let doc = unsafe { (*self.ctxt).myDoc };
+        !doc.is_null()
+            && unsafe { (*doc).properties }
+                & (crate::libxml2::abi::types::xmlDocProperties::XML_DOC_INTERNAL as c_int)
+                == 0
+    }
+
+    /// UPSTREAM-PARITY (parser.c xmlParsePEReference, libxml2 2.9.14): an
+    /// undeclared parameter entity, "PEReference: %name; not found". It is
+    /// fatal in a standalone document or one with no external subset and no
+    /// parameter-entity reference before this one; else a validity error
+    /// when validating, a warning otherwise, and the document is not valid.
+    fn raise_undeclared_pe_at(&mut self, name: &[u8], at: Option<usize>) {
+        let (code, level, domain, invalid) = unsafe {
+            let c = &*self.ctxt;
+            if c.standalone == 1 || (c.hasExternalSubset == 0 && c.hasPErefs == 0) {
+                (
+                    XML_ERR_UNDECLARED_ENTITY,
+                    xmlErrorLevel::XML_ERR_FATAL,
+                    XML_FROM_PARSER,
+                    false,
+                )
+            } else if c.validate != 0 && c.vctxt.error.is_some() {
+                (
+                    XML_WAR_UNDECLARED_ENTITY,
+                    xmlErrorLevel::XML_ERR_ERROR,
+                    crate::libxml2::abi::types::XML_FROM_DTD,
+                    true,
+                )
+            } else {
+                (
+                    XML_WAR_UNDECLARED_ENTITY,
+                    xmlErrorLevel::XML_ERR_WARNING,
+                    XML_FROM_PARSER,
+                    true,
+                )
+            }
+        };
+        let msg = format!(
+            "PEReference: %{}; not found\n",
+            String::from_utf8_lossy(name)
+        );
+        let str1 = Some(name.to_vec());
+        let level = level as c_int;
+        match at {
+            Some(pos) => self.raise_error_at(domain, code, level, msg, str1, None, None, 0, pos),
+            None => self.raise_error_now(domain, code, level, msg, str1, None, None, 0),
+        }
+        if invalid {
+            unsafe { (*self.ctxt).valid = 0 };
+        }
+    }
+
+    /// Whether xmlParsePEReference (2.9.14) returns before it sets
+    /// `hasPErefs` for the declared parameter entity `ent`: an external one
+    /// when the parse asks for no loading.
+    fn pe_reference_not_loaded(&self, ent: *mut _xmlEntity) -> bool {
+        let c = unsafe { &*self.ctxt };
+        (unsafe { (*ent).etype }) == XML_EXTERNAL_PARAMETER_ENTITY as c_int
+            && c.options
+                & (XML_PARSE_NOENT
+                    | crate::libxml2::abi::types::XML_PARSE_DTDVALID
+                    | crate::libxml2::abi::types::XML_PARSE_DTDLOAD
+                    | crate::libxml2::abi::types::XML_PARSE_DTDATTR)
+                == 0
+            && c.replaceEntities == 0
+            && c.validate == 0
+    }
+
+    /// UPSTREAM-PARITY (parser.c xmlParseReference, libxml2 2.9.14): an
+    /// external entity that xmlParseExternalEntityPrivate cannot even start
+    /// on (no URI, no public ID) is a fatal "Entity '...' failed to parse",
+    /// raised after the reference.
+    fn raise_entity_failed_to_parse(&mut self, ent: *mut _xmlEntity) {
+        let name = unsafe { std::ffi::CStr::from_ptr((*ent).name as *const c_char) }
+            .to_bytes()
+            .to_vec();
+        let (_, _, dpos) = self.tokenizer.current_pos();
+        self.raise_error_at(
+            XML_FROM_PARSER,
+            XML_ERR_UNDECLARED_ENTITY,
+            xmlErrorLevel::XML_ERR_FATAL as c_int,
+            format!(
+                "Entity '{}' failed to parse\n",
+                String::from_utf8_lossy(&name)
+            ),
+            Some(name),
+            None,
+            None,
+            0,
+            dpos,
+        );
+    }
+
+    /// UPSTREAM-PARITY (parser.c xmlParseEntityDecl, libxml2 2.9.14): an
+    /// external entity's system ID must parse as a URI reference
+    /// (xmlParseURI). One that does not is an error, "Invalid URI: <id>",
+    /// though not a fatal one (XML erratum E26); one with a fragment is
+    /// fatal (XML_ERR_URI_FRAGMENT). Both are raised where
+    /// xmlParseExternalID leaves the cursor, after the literal. Returns
+    /// whether the system ID is a URI without a fragment: a parameter entity
+    /// whose system ID is not one is not declared.
+    fn check_entity_system_id(
+        &mut self,
+        decl_args: &[u8],
+        sys: &[u8],
+        decl_end_abs: Option<usize>,
+    ) -> bool {
+        let uri = crate::port::uri::parse_uri(sys);
+        if uri.as_ref().is_some_and(|u| u.fragment.is_none()) {
+            return true;
+        }
+        let at = literal_end(decl_args, sys, decl_end_abs);
+        let (code, level, msg, str1) = match uri {
+            None => (
+                XML_ERR_INVALID_URI,
+                xmlErrorLevel::XML_ERR_ERROR,
+                format!("Invalid URI: {}\n", String::from_utf8_lossy(sys)),
+                Some(sys.to_vec()),
+            ),
+            Some(_) => (
+                XML_ERR_URI_FRAGMENT,
+                xmlErrorLevel::XML_ERR_FATAL,
+                "Fragment not allowed\n".to_string(),
+                None,
+            ),
+        };
+        match at {
+            Some(pos) => self.raise_error_at(
+                XML_FROM_PARSER,
+                code,
+                level as c_int,
+                msg,
+                str1,
+                None,
+                None,
+                0,
+                pos,
+            ),
+            None => self.raise_error_now(
+                XML_FROM_PARSER,
+                code,
+                level as c_int,
+                msg,
+                str1,
+                None,
+                None,
+                0,
+            ),
+        }
+        false
+    }
+
+    /// UPSTREAM-PARITY (parser.c xmlParseEntityValue ->
+    /// xmlStringDecodeEntities, libxml2 2.9.14): an entity value's character
+    /// references are decoded with xmlParseStringCharRef's checks, raised at
+    /// `at` (the input stands after the closing quote). The first bad one
+    /// ends the decode: `None`, the entity has no value.
+    fn decode_entity_value_charrefs(&mut self, v: &[u8], at: Option<usize>) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(v.len());
+        let mut i = 0;
+        while i < v.len() {
+            if v[i] != b'&' || v.get(i + 1) != Some(&b'#') {
+                out.push(v[i]);
+                i += 1;
+                continue;
+            }
+            let hex = v.get(i + 2) == Some(&b'x');
+            let (radix, code, what) = if hex {
+                (16, XML_ERR_INVALID_HEX_CHARREF, "hexadecimal")
+            } else {
+                (10, XML_ERR_INVALID_DEC_CHARREF, "decimal")
+            };
+            let mut j = i + if hex { 3 } else { 2 };
+            let mut val: u32 = 0;
+            // `while (cur != ';')`: the end of the value is a NUL, no digit.
+            while v.get(j) != Some(&b';') {
+                match v.get(j).and_then(|&b| char::from(b).to_digit(radix)) {
+                    Some(d) => val = (val * radix + d).min(0x11_0000),
+                    None => {
+                        self.raise_entity_value_error(
+                            code,
+                            format!("CharRef: invalid {what} value\n"),
+                            0,
+                            at,
+                        );
+                        val = 0;
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            if v.get(j) == Some(&b';') {
+                j += 1;
+            }
+            i = j;
+            if val >= 0x11_0000 {
+                self.raise_entity_value_error(
+                    XML_ERR_INVALID_CHAR,
+                    "xmlParseStringCharRef: character reference out of bounds\n".to_string(),
+                    0x11_0000,
+                    at,
+                );
+                return None;
+            }
+            match char::from_u32(val).filter(|_| is_valid_xml_char(val)) {
+                Some(ch) => out.extend_from_slice(ch.encode_utf8(&mut [0u8; 4]).as_bytes()),
+                None => {
+                    self.raise_entity_value_error(
+                        XML_ERR_INVALID_CHAR,
+                        format!("xmlParseStringCharRef: invalid xmlChar value {val}\n"),
+                        c_int::try_from(val).unwrap_or(c_int::MAX),
+                        at,
+                    );
+                    return None;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// A fatal error in an entity value, at `at` (else the current position).
+    fn raise_entity_value_error(
+        &mut self,
+        code: c_int,
+        msg: String,
+        int1: c_int,
+        at: Option<usize>,
+    ) {
+        let level = xmlErrorLevel::XML_ERR_FATAL as c_int;
+        match at {
+            Some(pos) => {
+                self.raise_error_at(
+                    XML_FROM_PARSER,
+                    code,
+                    level,
+                    msg,
+                    None,
+                    None,
+                    None,
+                    int1,
+                    pos,
+                );
+            }
+            None => self.raise_error_now(XML_FROM_PARSER, code, level, msg, None, None, None, int1),
+        }
+    }
+
     /// Parse a `<!ENTITY ...>` declaration (general or parameter).
     ///
     /// # Safety
@@ -2944,7 +3222,17 @@ impl XmlParser {
     ///   `entities::add_entity`); `args` is a caller-owned byte slice, live
     ///   for the call; temporary C strings are freed before returning.
     fn parse_entity_decl(&mut self, dtd: *mut _xmlDtd, args: &[u8], decl_end_abs: Option<usize>) {
+        let decl_args = args;
         let args = trim_ascii(args);
+        // UPSTREAM-PARITY (parser.c xmlParseEntityDecl, 2.9.14): a document's
+        // entities are registered by the SAX entityDecl (xmlSAX2EntityDecl),
+        // which is not called once a fatal error has disabled SAX; the
+        // SAX-compat registry (no document) is filled directly.
+        let dtd = if self.is_sax_disabled() && self.registers_through_sax() {
+            ptr::null_mut()
+        } else {
+            dtd
+        };
         if args.is_empty() {
             return;
         }
@@ -2981,6 +3269,18 @@ impl XmlParser {
                     split_two_quoted(after_kw)
                 } else {
                     (None, read_quoted(after_kw))
+                };
+                if let Some(sys) = sys_id {
+                    if !self.check_entity_system_id(decl_args, sys, decl_end_abs) && is_param {
+                        crate::libxml2::abi::allocator::xmlFreeImpl(name_cstr as *mut c_void);
+                        return;
+                    }
+                }
+                // A fatal "Fragment not allowed" just disabled SAX.
+                let dtd = if self.is_sax_disabled() && self.registers_through_sax() {
+                    ptr::null_mut()
+                } else {
+                    dtd
                 };
                 // ndata (only meaningful for general, non-parameter entities):
                 // an unparsed entity typed by a notation declaration. The
@@ -3071,19 +3371,10 @@ impl XmlParser {
                     if base.is_null() {
                         base = c.directory;
                     }
-                    if !base.is_null() {
-                        let mut uri: *mut xmlChar = ptr::null_mut();
-                        let res = crate::libxml2::abi::exports_uri::xmlBuildURISafe(
-                            sys_c as *const c_char,
-                            base,
-                            &mut uri,
-                        );
-                        if res == 0 && !uri.is_null() {
-                            (*ent).URI = uri;
-                        } else if !uri.is_null() {
-                            crate::libxml2::abi::allocator::xmlFreeImpl(uri as *mut c_void);
-                        }
-                    }
+                    // libxml2 2.9.14's xmlBuildURI, with or without a base:
+                    // NULL for a system ID that is no URI reference.
+                    (*ent).URI =
+                        crate::libxml2::abi::port_bridge::build_uri(sys_c, base.cast::<xmlChar>());
                 }
                 // UPSTREAM-PARITY (parser.c xmlParseEntityDecl): an NDATA
                 // (unparsed) entity fires ONLY `unparsedEntityDecl` — there is
@@ -3118,8 +3409,24 @@ impl XmlParser {
                 // references are deliberately NOT expanded here. lxml's
                 // `entity.content` reads the decoded value and `entity.orig`
                 // the raw one.
+                let decoded: Option<Vec<u8>> = match value {
+                    Some(v) => {
+                        let at = literal_end(decl_args, v, decl_end_abs);
+                        self.decode_entity_value_charrefs(v, at)
+                    }
+                    None => None,
+                };
+                // A bad character reference was fatal: SAX is disabled
+                // (unless recovering) and the document declares nothing.
+                if value.is_some()
+                    && decoded.is_none()
+                    && self.is_sax_disabled()
+                    && self.registers_through_sax()
+                {
+                    crate::libxml2::abi::allocator::xmlFreeImpl(name_cstr as *mut c_void);
+                    return;
+                }
                 let raw = value.map(Self::vec_to_cstr_null).unwrap_or(ptr::null());
-                let decoded: Option<Vec<u8>> = value.as_ref().map(|b| decode_entity_charrefs(b));
                 let v = raw;
                 let content = decoded
                     .as_ref()
@@ -6030,6 +6337,13 @@ impl XmlParser {
                 // parsing continues — PHP's expat-compat parser observes the
                 // document's remaining content after an undeclared reference
                 // (xml004/xml_closures_001).
+                //
+                // The C input is live at the raise (php_libxml_ctx_error
+                // prints `input->line`); with SAX disabled no event has
+                // synced it since the last construct.
+                if !self.probe {
+                    self.sync_input_position();
+                }
                 let fatal = unsafe {
                     let c = &*self.ctxt;
                     c.standalone == 1 || (c.hasExternalSubset == 0 && c.hasPErefs == 0)
@@ -6207,8 +6521,12 @@ impl XmlParser {
                     } else {
                         // External entity with no in-memory content: load it
                         // through the registered loader and re-parse.
-                        let Some(bytes) = (unsafe { load_general_entity(entity, self.ctxt) })
-                        else {
+                        let loaded = unsafe { load_general_entity(entity, self.ctxt) };
+                        let Ok(loaded) = loaded else {
+                            self.raise_entity_failed_to_parse(entity);
+                            return Ok(());
+                        };
+                        let Some(bytes) = loaded else {
                             // UPSTREAM-PARITY (xmlCtxtParseEntity): an external
                             // entity that cannot be loaded (e.g. XML_PARSE_NONET
                             // refusing an http URL) fails silently — the reference
@@ -6362,7 +6680,14 @@ impl XmlParser {
                         c.replaceEntities != 0 || c.validate != 0
                     };
                 if want_load {
-                    owned_ext = load_general_entity(ent, self.ctxt).filter(|b| !b.is_empty());
+                    match load_general_entity(ent, self.ctxt) {
+                        Ok(b) => owned_ext = b.filter(|b| !b.is_empty()),
+                        Err(()) => {
+                            (*ent).flags |= XML_ENT_PARSED;
+                            self.raise_entity_failed_to_parse(ent);
+                            return Ok(());
+                        }
+                    }
                 }
                 if owned_ext.is_none() {
                     // Unloaded external entity (plain parse, NO_XXE, or a
@@ -6792,7 +7117,14 @@ impl XmlParser {
                     (*ent).flags |= XML_ENT_PARSED;
                     return Ok(());
                 }
-                owned = load_general_entity(ent, self.ctxt).filter(|b| !b.is_empty());
+                match load_general_entity(ent, self.ctxt) {
+                    Ok(b) => owned = b.filter(|b| !b.is_empty()),
+                    Err(()) => {
+                        (*ent).flags |= XML_ENT_PARSED;
+                        self.raise_entity_failed_to_parse(ent);
+                        return Ok(());
+                    }
+                }
                 if owned.is_none() {
                     // Unloadable external entity: nothing to parse, exactly as
                     // in the tree path.
@@ -9547,24 +9879,37 @@ impl TrimAscii for [u8] {
 /// Trim leading and trailing ASCII whitespace.
 /// The bytes of external general entity `ent`, loaded in a context of its
 /// own (`load_external_general_entity`) from `ent->URI`, the system ID
-/// resolved against the base at declaration, which is what
-/// xmlParseReference hands xmlParseExternalEntityPrivate (libxml2 2.9.14),
-/// or, without one, the system ID.
+/// resolved at declaration, which is what xmlParseReference hands
+/// xmlParseExternalEntityPrivate (libxml2 2.9.14). An entity declared
+/// without one (not through xmlSAX2EntityDecl) loads its system ID when that
+/// is a URI reference. `Ok(None)` when it cannot be loaded; `Err(())` when
+/// there is neither a URI nor a public ID, xmlParseExternalEntityPrivate's
+/// XML_ERR_INTERNAL_ERROR ("Entity '...' failed to parse").
 ///
 /// # Safety
 ///
 /// `ent` must be a live `_xmlEntity`; `ctxt` NULL or a live parser context.
-unsafe fn load_general_entity(ent: *mut _xmlEntity, ctxt: *mut _xmlParserCtxt) -> Option<Vec<u8>> {
+unsafe fn load_general_entity(
+    ent: *mut _xmlEntity,
+    ctxt: *mut _xmlParserCtxt,
+) -> Result<Option<Vec<u8>>, ()> {
     unsafe {
-        let url = if (*ent).URI.is_null() {
-            (*ent).SystemID
-        } else {
-            (*ent).URI
-        };
-        crate::libxml2::abi::exports_parser::load_external_general_entity(
-            url as *const c_char,
-            (*ent).ExternalID as *const c_char,
-            ctxt,
+        let mut url = (*ent).URI;
+        if url.is_null() && !(*ent).SystemID.is_null() {
+            let sys = std::ffi::CStr::from_ptr((*ent).SystemID.cast()).to_bytes();
+            if crate::port::uri::parse_uri(sys).is_some() {
+                url = (*ent).SystemID.cast_mut();
+            }
+        }
+        if url.is_null() && (*ent).ExternalID.is_null() {
+            return Err(());
+        }
+        Ok(
+            crate::libxml2::abi::exports_parser::load_external_general_entity(
+                url as *const c_char,
+                (*ent).ExternalID as *const c_char,
+                ctxt,
+            ),
         )
     }
 }
@@ -9743,6 +10088,19 @@ fn apply_occurrence(
 }
 
 /// Read a quoted string (double or single). Returns the unquoted content or None.
+/// The absolute byte after the closing quote of `lit`, a literal inside the
+/// declaration body `decl_args`, which ends at the declaration's `>`
+/// (`decl_end_abs`). `None` when `lit` is not inside it (a parameter-entity
+/// reference was expanded into the declaration).
+fn literal_end(decl_args: &[u8], lit: &[u8], decl_end_abs: Option<usize>) -> Option<usize> {
+    let end = decl_end_abs?;
+    let start = decl_args.as_ptr() as usize;
+    let args_end = start + decl_args.len();
+    let lit_start = lit.as_ptr() as usize;
+    let after = lit_start + lit.len() + 1;
+    (lit_start >= start && after <= args_end).then(|| end - (args_end - after))
+}
+
 fn read_quoted(s: &[u8]) -> Option<&[u8]> {
     let s = trim_ascii(s);
     if s.len() < 2 {
@@ -10304,56 +10662,6 @@ unsafe fn snprintf_children_list(first: *mut crate::libxml2::abi::structs::_xmlN
         cur = c.next;
     }
     out.push(')');
-    out
-}
-
-/// Decode `&#NNN;` / `&#xHH;` character references inside an entity declaration
-/// value.
-///
-/// UPSTREAM-PARITY (parser.c `xmlParseEntityValue` -> `xmlStringLenDecodeEntities`
-/// with `XML_SUBSTITUTE_REF`): only character references are decoded; general
-/// entity references (`&name;`) are deliberately left verbatim ("an entity of
-/// the form `&foo;%bar;` is handled as a string, not a mix of entity refs").
-/// The decoded text becomes `xmlEntity->content`, while the raw literal is kept
-/// as `xmlEntity->orig`.
-fn decode_entity_charrefs(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(input.len());
-    let mut i = 0;
-    while i < input.len() {
-        if input[i] == b'&' && i + 1 < input.len() && input[i + 1] == b'#' {
-            let mut j = i + 2;
-            let hex = j < input.len() && (input[j] == b'x' || input[j] == b'X');
-            if hex {
-                j += 1;
-            }
-            let digits_start = j;
-            while j < input.len()
-                && if hex {
-                    input[j].is_ascii_hexdigit()
-                } else {
-                    input[j].is_ascii_digit()
-                }
-            {
-                j += 1;
-            }
-            if j > digits_start && j < input.len() && input[j] == b';' {
-                let s = core::str::from_utf8(&input[digits_start..j]).unwrap_or("");
-                let cp = if hex {
-                    u32::from_str_radix(s, 16).ok()
-                } else {
-                    s.parse::<u32>().ok()
-                };
-                if let Some(ch) = cp.filter(|c| *c != 0).and_then(char::from_u32) {
-                    let mut buf = [0u8; 4];
-                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                    i = j + 1;
-                    continue;
-                }
-            }
-        }
-        out.push(input[i]);
-        i += 1;
-    }
     out
 }
 
