@@ -5,8 +5,8 @@
 
 use super::class::{bind_args, class_arg, method_php_flags, split_args};
 use super::{
-    class_value, method_value, rexc, set_name_props, this, this_refl, zs, FnRef, Refl, Reflected,
-    PRIV, PUB, RO, STAT,
+    class_value, method_value, rexc, set_name_props, this, this_refl, zs, FnRef, Refl, PRIV, PUB,
+    RO, STAT,
 };
 use crate::builtins::classbuilder::ClassBuilder;
 use crate::class::{cflags, Class};

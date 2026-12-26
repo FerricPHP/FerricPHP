@@ -6,7 +6,7 @@ use super::class::class_arg;
 use super::export::{self, parse_const_expr};
 use super::{
     class_value, function_value, method_value, rexc, set_name_props, this, this_refl, FnRef, Refl,
-    Reflected, PRIV, PUB, RO,
+    PRIV, PUB, RO,
 };
 use crate::builtins::classbuilder::ClassBuilder;
 use crate::class::{cflags, ConstExpr};
