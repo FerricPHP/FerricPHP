@@ -116,10 +116,14 @@ pub struct OpArray {
     /// (Shared, not inline: a closure's op array is a bitwise copy of its
     /// declaration's, and the checks remember classes in the declaration.)
     pub return_type: Option<std::rc::Rc<crate::types::TypeDecl>>,
+    /// `dynamic_func_defs`: the first of `decls`' functions, once the code
+    /// made a closure of one (null before): the table is complete before
+    /// any code of its file runs, and lives as long as this holds it.
+    pub lambdas: std::cell::Cell<*const std::rc::Rc<crate::func::UserFunction>>,
+    // What compiling, errors, reflection and rarer ops read.
     /// `static_variables_ptr`: the function whose static variables these
     /// are (the store the old ops share), null before it is attached.
     pub statics_of: *const crate::func::UserFunction,
-    // What compiling, errors, reflection and rarer ops read.
     /// `vars`.
     pub vars: Vec<ZStr>,
     /// `filename`.
@@ -211,6 +215,7 @@ pub(crate) fn trait_method_op_array(
         scope_ptr: std::cell::Cell::new(0),
         closure_data: ptr::null(),
         closure_obj: 0,
+        lambdas: std::cell::Cell::new(ptr::null()),
         return_mask: base.return_mask,
         static_variables: base.static_variables.clone(),
         ref_args: base.ref_args,
@@ -14266,16 +14271,13 @@ unsafe fn zend_declare_lambda_function_handler(
     unsafe {
         (*ex).opline = opline.cast();
         let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
-        let Some(f) = oa
-            .decls
-            .as_ref()
-            // (Read without counting a borrow: the table is written while
-            // its file is compiled only.)
-            .and_then(|t| t.functions.try_borrow_unguarded().ok())
-            .and_then(|t| t.get((*opline).op2 as usize).cloned())
-        else {
-            std::hint::cold_path();
-            return Err(vm.throw_error("Error", "closure declaration not found"));
+        let lambdas = oa.lambdas.get();
+        let f = if php_runtime::hint::expected(!lambdas.is_null()) {
+            // (In the table: checked when the op array was given the table's
+            // address, `first_lambda`.)
+            &*lambdas.add((*opline).op2 as usize)
+        } else {
+            first_lambda(vm, oa, (*opline).op2 as usize)?
         };
         // (A static closure takes no `$this`, only its class.)
         let (this, called) = match frame_this(ex) {
@@ -14291,13 +14293,53 @@ unsafe fn zend_declare_lambda_function_handler(
         };
         let scope = frame_scope(vm, ex);
         let o = if (*opline).extended_value == u32::MAX {
-            vm.zend_new_closure(f, this, scope, called)
+            vm.zend_new_closure(std::rc::Rc::clone(f), this, scope, called)
         } else {
-            vm.zend_make_cached_closure(f, this, scope, called)
+            vm.zend_make_cached_closure(std::rc::Rc::clone(f), this, scope, called)
         };
         ptr::write(ex_var(ex, (*opline).result), Value::Object(o));
         next(opline)
     }
+}
+
+/// Function `idx` of the table `oa`'s closures are declared by
+/// (`ZEND_DECLARE_LAMBDA_FUNCTION`'s `op2`), the table's address kept in
+/// `oa` ([`OpArray::lambdas`]), and in the declaration's op array when `oa`
+/// is a closure's copy of it.
+#[cold]
+#[inline(never)]
+fn first_lambda<'a>(
+    vm: &mut Vm,
+    oa: &'a OpArray,
+    idx: usize,
+) -> VmResult<&'a std::rc::Rc<crate::func::UserFunction>> {
+    // SAFETY: the table is written while its file is compiled only, and
+    // lives as long as the op array, which holds it.
+    let found = oa
+        .decls
+        .as_ref()
+        .and_then(|t| unsafe { t.functions.try_borrow_unguarded() }.ok());
+    let Some((functions, f)) = found.and_then(|t| Some((t, t.get(idx)?))) else {
+        return Err(vm.throw_error("Error", "closure declaration not found"));
+    };
+    // (Every index the ops have is looked at once.)
+    let in_table = oa
+        .block
+        .ops()
+        .iter()
+        .all(|o| o.opcode != op::DECLARE_LAMBDA_FUNCTION || (o.op2 as usize) < functions.len());
+    if in_table {
+        oa.lambdas.set(functions.as_ptr());
+        // SAFETY: a closure's data lives as long as its op array.
+        if let Some(crate::func::Func::User(u)) =
+            unsafe { oa.closure_data.as_ref() }.map(|d| &d.func)
+        {
+            if let Some(base) = u.zend_op_array() {
+                base.lambdas.set(functions.as_ptr());
+            }
+        }
+    }
+    Ok(f)
 }
 
 /// `ZEND_BIND_LEXICAL`: the closure's bound variable (`extended_value`'s
@@ -14318,6 +14360,14 @@ unsafe fn zend_bind_lexical_handler(
         let mode = (*opline).extended_value;
         let idx = (mode >> 3) as usize;
         let var = ex_var(ex, (*opline).op2);
+        // By value, of a variable that is set and no reference: its two
+        // words, straight into the closure.
+        if mode & 1 == 0 && !(*var).is_undef() && !(*var).is_reference() {
+            if let Some(closure) = (*ex_var(ex, (*opline).op1)).as_object() {
+                crate::closure::bind_plain_var(closure, idx, var);
+            }
+            return next(opline);
+        }
         let v = if mode & 1 != 0 {
             // `ZVAL_MAKE_REF_EX`.
             if !(*var).is_reference() {
@@ -26581,55 +26631,39 @@ impl OpBody for New {
                 if php_runtime::hint::expected(raw != 0) {
                     let cls_ptr = raw as *const crate::class::Class;
                     let cls = &*cls_ptr;
-                    let (dptr, dlen, all_plain) = cls.defaults_raw.get();
+                    let (dptr, dlen, all_plain) = cls.defaults_raw();
+                    let with = cls.new_ctor();
                     if php_runtime::hint::expected(
                         !dptr.is_null()
-                            && cls.flags & crate::props::NOT_INSTANTIABLE == 0
-                            && cls.internal == crate::class::InternalKind::None
-                            && cls.hooks.is_none(),
+                            && (with > crate::class::NEW_BARE
+                                || with == crate::class::NEW_BARE
+                                    && (*opline).extended_value == 0
+                                    && (*opline.add(1)).opcode == op::DO_FCALL),
                     ) {
                         let defaults = std::slice::from_raw_parts(dptr, dlen);
-                        match &cls.magic.construct {
-                            None => {
-                                let argc = (*opline).extended_value;
-                                if argc == 0 && (*opline.add(1)).opcode == op::DO_FCALL {
-                                    std::rc::Rc::increment_strong_count(cls_ptr);
-                                    let cls_rc = std::rc::Rc::from_raw(cls_ptr);
-                                    let o = crate::object::new_object_from_defaults_fast(
-                                        cls_rc, defaults, all_plain,
-                                    );
-                                    ptr::write(ex_var(ex, (*opline).result), Value::Object(o));
-                                    return Ok(Flow::Next(opline.add(2)));
-                                }
-                            }
-                            Some(ctor) => {
-                                if ctor.visibility() == crate::func::flags::PUBLIC
-                                    && !ctor.is_static()
-                                {
-                                    if let crate::func::Func::User(u) = &ctor.func {
-                                        if let Some(oa) = u.zend_op_array() {
-                                            std::rc::Rc::increment_strong_count(cls_ptr);
-                                            let cls_rc = std::rc::Rc::from_raw(cls_ptr);
-                                            let o = crate::object::new_object_from_defaults_fast(
-                                                cls_rc, defaults, all_plain,
-                                            );
-                                            ptr::write(
-                                                ex_var(ex, (*opline).result),
-                                                Value::Object(o.clone()),
-                                            );
-                                            return init_method_frame::<false>(
-                                                vm,
-                                                ex,
-                                                opline,
-                                                o,
-                                                ptr::from_ref(oa),
-                                                (*opline).extended_value,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
+                        std::rc::Rc::increment_strong_count(cls_ptr);
+                        let cls_rc = std::rc::Rc::from_raw(cls_ptr);
+                        // (Its lines come while the object is made.)
+                        if with > crate::class::NEW_BARE {
+                            php_runtime::hint::prefetch(with as *const OpArray);
                         }
+                        let o = crate::object::new_object_from_defaults_fast(
+                            cls_rc, defaults, all_plain,
+                        );
+                        let result = ex_var(ex, (*opline).result);
+                        if with == crate::class::NEW_BARE {
+                            ptr::write(result, Value::Object(o));
+                            return Ok(Flow::Next(opline.add(2)));
+                        }
+                        ptr::write(result, Value::Object(o.clone()));
+                        return init_method_frame::<false>(
+                            vm,
+                            ex,
+                            opline,
+                            o,
+                            with as *const OpArray,
+                            (*opline).extended_value,
+                        );
                     }
                 }
             }
@@ -27703,11 +27737,11 @@ impl OpBody for BindStaticBound {
                 let d = &*oa.closure_data;
                 if let crate::func::Func::User(u) = &d.func {
                     let idx = static_var_index(mode);
-                    if let (Some(use_), Some((cv, v))) = (u.uses.get(idx), d.vars.get(idx)) {
+                    if let (Some(use_cv), Some((cv, v))) = (u.use_cv(idx), d.vars.get(idx)) {
                         let var = ex_var(ex, (*opline).op1);
                         // (A value to release first is the general
                         // handler's: its destructor may run.)
-                        if *cv == use_.cv && !(*var).is_refcounted() {
+                        if *cv == use_cv && !(*var).is_refcounted() {
                             ptr::write(var, v.clone());
                             return next(opline);
                         }
@@ -32773,6 +32807,7 @@ fn build_op_array_with_decls(
         closure_data: ptr::null(),
         scope_ptr: std::cell::Cell::new(0),
         closure_obj: 0,
+        lambdas: std::cell::Cell::new(ptr::null()),
         block,
         vars,
         last_var,
@@ -32855,6 +32890,7 @@ pub unsafe fn call_plain_fast(
     unsafe {
         let stack = crate::vm_stack::current();
         let n = args.len();
+        prefetch_callee(oa, n as u32);
         let extra = n.saturating_sub(oa.num_args as usize);
         let slots = (oa.last_var + oa.t) as usize + extra;
         let ex = (*stack).push_call_frame(
@@ -33875,6 +33911,7 @@ mod tests {
             return_mask: 0,
             closure_data: std::ptr::null(),
             closure_obj: 0,
+            lambdas: std::cell::Cell::new(ptr::null()),
             scope_ptr: std::cell::Cell::new(0),
             block: pass_two(Vec::new(), Vec::new(), PassTwo::default()),
             vars: Vec::new(),
@@ -34036,6 +34073,7 @@ mod tests {
             closure_data: ptr::null(),
             scope_ptr: std::cell::Cell::new(0),
             closure_obj: 0,
+            lambdas: std::cell::Cell::new(ptr::null()),
             block: std::mem::replace(
                 &mut block,
                 pass_two(Vec::new(), Vec::new(), PassTwo::default()),

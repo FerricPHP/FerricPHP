@@ -110,6 +110,7 @@ mod php_cli_tests {
     mod kept_links;
     mod leaf_builtins;
     mod long_class_name_memory;
+    mod made_objects;
     mod memory_size_classes;
     mod multibyte;
     mod native_method_calls;

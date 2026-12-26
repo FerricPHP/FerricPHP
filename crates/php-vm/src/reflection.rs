@@ -566,7 +566,7 @@ pub(crate) fn new_refl_of(
     // The object, its state and its name properties in one go, when the
     // class's defaults are evaluated and nothing else happens at its
     // creation (every builtin reflection class after its first instance).
-    let (dptr, dlen, _) = cls.defaults_raw.get();
+    let (dptr, dlen, _) = cls.defaults_raw();
     if !dptr.is_null()
         && cls.flags & crate::class::cflags::NATIVE_STATE != 0
         && cls.internal != crate::class::InternalKind::Throwable
