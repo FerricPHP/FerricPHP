@@ -19874,7 +19874,7 @@ unsafe fn zend_do_magic_call_handler<const OBS: bool>(
 /// old builtin frame live): the attribute's file and line, which
 /// `zend_get_attribute_object`'s dummy frame gives the constructor it
 /// calls.
-fn attribute_site(vm: &Vm) -> Option<&(usize, ZStr, u32)> {
+fn attribute_site(vm: &Vm) -> Option<&crate::vm::AttributeSite> {
     vm.attribute_call_sites
         .last()
         .filter(|a| a.0 < vm.frames.len())
@@ -27384,6 +27384,38 @@ pub(crate) fn is_bare_constant_op_array(oa: &OpArray) -> bool {
         && ops[1].opcode == op::RETURN
         && ops[1].op1_type == IS_TMP_VAR
         && ops[1].op1 == ops[0].result
+}
+
+/// `zval_update_constant_ex` of the bare constant `oa` is
+/// ([`is_bare_constant_op_array`]): `zend_get_constant_ex` called from
+/// where the expression is needed, so that an error or a deprecation is at
+/// the executed line there, with no frame of the expression's own.
+pub(crate) fn fetch_bare_constant(vm: &mut Vm, oa: &OpArray) -> VmResult<Value> {
+    let opline: *const ZendOp = &raw const oa.block.ops()[0];
+    // SAFETY: the op is a `ZEND_FETCH_CONSTANT` of `oa`, whose literals are
+    // the name as written, the name to look up and, for an unqualified one
+    // in a namespace, the global name (`zend_fetch_constant_handler`).
+    let (shown, mut name, global) = unsafe {
+        let lit = rt_constant(opline, (*opline).op2);
+        let text = |i: usize| (*lit.add(i)).as_str().cloned().unwrap_or_else(ZStr::empty);
+        let unqualified =
+            (*opline).op1 & crate::zend_compile::IS_CONSTANT_UNQUALIFIED_IN_NAMESPACE != 0;
+        (text(0), text(1), unqualified.then(|| text(2)))
+    };
+    if let Some(global) = global {
+        if vm.find_global_constant(name.as_bytes()).is_none() {
+            name = global;
+        }
+    }
+    let Some((k, v)) = vm.find_global_constant(name.as_bytes()) else {
+        let shown = crate::errors::diag(shown.as_bytes());
+        return Err(vm.throw_error("Error", &format!("Undefined constant \"{shown}\"")));
+    };
+    if !vm.const_filter_hit(k) {
+        return Ok(v.clone());
+    }
+    let k = k.clone();
+    vm.fetch_constant_named(&k)
 }
 
 /// The line `EG(lineno_override)` takes for the constant expression `oa`

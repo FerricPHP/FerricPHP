@@ -1,0 +1,109 @@
+literal: array(6) {
+  [0]=>
+  float(7)
+  [1]=>
+  float(1)
+  [2]=>
+  int(7)
+  [3]=>
+  float(3)
+  [4]=>
+  float(7)
+  [5]=>
+  float(7)
+}
+string constant for int: TypeError: Cannot assign string to property Con::$i of type int @10
+again: TypeError: Cannot assign string to property Con::$i of type int @11
+converted: array(4) {
+  [0]=>
+  float(7)
+  [1]=>
+  NULL
+  [2]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+  [3]=>
+  string(4) "str!"
+}
+neighbour: TypeError: Cannot assign string to property Bad::$x of type int @15
+itself: TypeError: Cannot assign string to property Bad::$x of type int @16
+write: TypeError: Cannot assign string to property Bad::$x of type int @17
+isset: TypeError: Cannot assign string to property Bad::$x of type int @18
+new: TypeError: Cannot assign string to property Bad::$x of type int @19
+undefined constant in an instance default: Error: Undefined constant "UNDEF_CONST" @21
+its constant: int(2)
+undefined constant in a constant: Error: Undefined constant "NOPE" @24
+instance default of a wrong type: TypeError: Cannot assign string to property InstBad::$p of type int @26
+loads: load HasD
+load HasC
+load HasA
+int(2)
+parent: TypeError: Cannot assign string to property ParentBad::$x of type int @31
+child: array(3) {
+  [0]=>
+  float(8)
+  [1]=>
+  float(7)
+  [2]=>
+  int(8)
+}
+trait: array(2) {
+  [0]=>
+  float(7)
+  [1]=>
+  int(1)
+}
+by reference: array(2) {
+  [0]=>
+  float(7)
+  [1]=>
+  float(3)
+}
+missing yet: Error: Undefined constant "LATER" @41
+there now: array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(9)
+}
+reflection value: TypeError: Cannot assign string to property Rfl::$bad of type int @44
+reflection props: TypeError: Cannot assign string to property Rfl::$bad of type int @45
+reflection default: array(5) {
+  ["x"]=>
+  float(7)
+  ["y"]=>
+  float(1)
+  ["z"]=>
+  int(7)
+  ["w"]=>
+  float(3)
+  ["p"]=>
+  float(7)
+}
+class vars: array(4) {
+  ["x"]=>
+  int(7)
+  ["n"]=>
+  NULL
+  ["a"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+  ["s"]=>
+  string(4) "str!"
+}
+class vars bad: TypeError: Cannot assign string to property Bad::$x of type int @48
+enum: array(3) {
+  [0]=>
+  enum(E::A)
+  [1]=>
+  NULL
+  [2]=>
+  int(7)
+}
+uninitialized: Error: Typed static property NoInit::$n must not be accessed before initialization @53
+beside it: int(1)
+scalars: TypeError: Cannot assign int to property St::$b of type bool @56
