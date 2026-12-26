@@ -7389,16 +7389,7 @@ impl ZArray {
                         t.insert_int(*i, pv);
                     }
                     KeyRef::Str(s) => {
-                        let pk = if s.is_counted() {
-                            let interned = ZStr::intern_permanent(s.as_bytes());
-                            if s.is_valid_utf8() {
-                                interned.mark_valid_utf8();
-                            }
-                            interned
-                        } else {
-                            s.clone()
-                        };
-                        t.insert_str_raw(pk, pv);
+                        t.insert_str_raw(Self::persist_str(s), pv);
                     }
                 }
             }
@@ -7425,20 +7416,23 @@ impl ZArray {
             Kind::Bool(b) => Some(Value::Bool(*b)),
             Kind::Int(i) => Some(Value::Int(*i)),
             Kind::Float(f) => Some(Value::Float(*f)),
-            Kind::Str(s) => {
-                if s.is_counted() {
-                    let interned = ZStr::intern_permanent(s.as_bytes());
-                    if s.is_valid_utf8() {
-                        interned.mark_valid_utf8();
-                    }
-                    Some(Value::Str(interned))
-                } else {
-                    Some(Value::Str(s.clone()))
-                }
-            }
+            Kind::Str(s) => Some(Value::Str(Self::persist_str(s))),
             Kind::Array(a) => a.to_immutable_persistent_depth(depth).map(Value::Array),
             Kind::Object(_) | Kind::Resource(_) | Kind::Reference(_) => None,
         }
+    }
+
+    /// `zend_accel_store_interned_string`: every string of a persisted
+    /// array is interned, a short one kept in the handle too.
+    fn persist_str(s: &ZStr) -> ZStr {
+        if s.is_interned() {
+            return s.clone();
+        }
+        let interned = ZStr::intern_permanent(s.as_bytes());
+        if s.is_valid_utf8() {
+            interned.mark_valid_utf8();
+        }
+        interned
     }
 
     /// `zend_hash_iterator_del(id)` of an iterator registered with this
@@ -9750,5 +9744,29 @@ mod tests {
             .make_mut()
             .push(Value::Reference(crate::PhpRef::new(Value::Int(1))));
         assert!(with_ref.to_immutable_persistent().is_none());
+    }
+
+    /// `zend_accel_store_interned_string`: opcache interns every string of a
+    /// persisted array, short ones too (`debug_zval_dump` says "interned"
+    /// for `['abc', 'k' => 'def']` under opcache).
+    #[test]
+    fn immutable_persistent_interns_every_string() {
+        let mut a = ZArray::new();
+        let _ = a.make_mut().push(Value::Str(ZStr::from("abc")));
+        a.make_mut()
+            .insert(ZStr::from("key"), Value::Str(ZStr::from("def")));
+        a.make_mut().insert(
+            ZStr::from("a key longer than any kept in the handle"),
+            Value::Str(ZStr::from("a value longer than any kept in the handle")),
+        );
+        assert!(!a.get_int(0).and_then(Value::as_str).unwrap().is_interned());
+        let imm = a.to_immutable_persistent().expect("should persist");
+        for (k, v) in imm.table() {
+            if let KeyRef::Str(k) = k.kind() {
+                assert!(k.is_interned(), "key {:?}", k.as_bytes());
+            }
+            let s = v.as_str().expect("a string");
+            assert!(s.is_interned(), "value {:?}", s.as_bytes());
+        }
     }
 }

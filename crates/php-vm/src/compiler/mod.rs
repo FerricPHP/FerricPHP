@@ -382,6 +382,12 @@ pub struct CompileOptions {
     pub anon_base: u32,
     /// Internal constants substituted at compile time.
     pub ct_constants: Option<CtConstants>,
+    /// The values the bodies substituted for fetches of a class's own
+    /// constants, by the class declaration's first source byte and the
+    /// constant's name: the declaration's constant takes the body's value
+    /// where they are the same, so that each literal holds the constant's
+    /// own array, as C's `zend_try_ct_eval_class_const` shares it.
+    pub body_class_consts: Vec<(u32, Vec<u8>, Value)>,
     /// The C stack model of compile-time `zend_check_stack_limit()`.
     pub stack_limit: Option<CompileStackLimit>,
     /// Zend opcodes with a `zend_set_user_opcode_handler()` hook.

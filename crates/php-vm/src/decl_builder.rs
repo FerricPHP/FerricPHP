@@ -1375,12 +1375,17 @@ impl Visitor for DeclWalker<'_, '_> {
 pub(crate) fn build_decls(
     program: &ast::Program,
     source: Rc<[u8]>,
-    opts: CompileOptions,
+    mut opts: CompileOptions,
     recorder: &DeclRecorder,
     class_table: Option<crate::compiler::ct_eval::CtClassTable>,
 ) -> CResult<BuiltDecls> {
     let mut compiler = DeclMeta::new(program, source, &opts);
     compiler.class_table = class_table;
+    // (Taken: no holder of the values is left once the file is compiled.)
+    compiler.body_class_consts = std::mem::take(&mut opts.body_class_consts)
+        .into_iter()
+        .map(|(class, name, v)| ((class, name), v))
+        .collect();
     for w in &program.warnings {
         let level = match w.level {
             ast::DiagnosticLevel::CompileWarning => 128,

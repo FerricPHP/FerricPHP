@@ -87,6 +87,8 @@ pub(crate) struct DeclMeta {
     pub(crate) class_table: Option<super::ct_eval::CtClassTable>,
     /// The classes this file's compile has bound early so far.
     pub(crate) bound_classes: super::ct_eval::BoundClasses,
+    /// [`CompileOptions::body_class_consts`], by class and constant.
+    pub(crate) body_class_consts: FxMap<(u32, Vec<u8>), Value>,
     /// `EG(precision)` while compiling (`None` when not known): a float's
     /// text, which folding `.` of a float needs.
     pub(crate) precision: Option<i64>,
@@ -133,6 +135,7 @@ impl DeclMeta {
             stack: stack::StackModel::new(opts.stack_limit),
             class_table: None,
             bound_classes: super::ct_eval::BoundClasses::default(),
+            body_class_consts: FxMap::default(),
             precision: opts.precision,
             in_closure_op_array: false,
             static_magic: None,

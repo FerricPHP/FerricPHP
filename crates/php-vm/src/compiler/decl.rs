@@ -1206,6 +1206,23 @@ impl DeclMeta {
                                 }
                             }
                         }
+                        // The array the bodies substituted for fetches of it
+                        // is the constant's own: each literal another holder
+                        // (`ZVAL_COPY_OR_DUP` in `zend_try_ct_eval_class_const`).
+                        // (Not one opcache made immutable, which has no
+                        // holders to count.)
+                        if let ConstExpr::Value(v) = &mut value {
+                            if let Some(b) = self
+                                .body_class_consts
+                                .remove(&(cd.span.start, c.name.name.to_vec()))
+                            {
+                                if v.as_array().is_some_and(|a| !a.is_uncounted())
+                                    && php_runtime::ops::is_identical(&b, v).unwrap_or(false)
+                                {
+                                    *v = b;
+                                }
+                            }
+                        }
                         let decl = ConstDecl {
                             name: declared_name(c.name.name.as_ref()),
                             value,

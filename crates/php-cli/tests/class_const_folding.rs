@@ -11,6 +11,12 @@
 //! the file is compiled folds too, in declarations and bodies
 //! (`zend_try_ct_eval_const`, `can_ct_eval_const`), unless it is deprecated
 //! or opcache compiles the file (`ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`).
+//! A fetch in a function or method body folds the same way, arrays
+//! included (another class's once its declaration has compiled or from a
+//! file run before): each literal is one more holder of the constant's
+//! array, which `debug_zval_dump` shows, and an integer constant whose type
+//! takes only floats is a float there too. Opcache interns every string
+//! of an array it keeps, short ones too.
 //! An error raised while a bare constant is resolved (`ZEND_AST_CONSTANT`,
 //! which sets no `EG(filename_override)`) is reported at the executing op,
 //! not at the declaration.
@@ -1716,6 +1722,594 @@ Cannot assign string to property B::$x of type int
 "#,
     },
     Case {
+        name: r#"h00"#,
+        files: &[(
+            r#"h00.php"#,
+            r#"<?php
+class D { const A = [1, 2]; const B = self::A; const S = "x" . "y"; }
+debug_zval_dump(D::A);
+debug_zval_dump(D::B);
+function f() { return D::A; }
+debug_zval_dump(f());
+class E {
+    const A = [3, 4];
+    function m() { return self::A; }
+    function n() { return static::A; }
+    function o() { return E::A; }
+    static function p() { debug_zval_dump(self::A); }
+}
+$e = new E;
+debug_zval_dump($e->m());
+debug_zval_dump($e->n());
+debug_zval_dump($e->o());
+E::p();
+$x = D::A;
+debug_zval_dump($x);
+debug_zval_dump(PHP_VERSION_ID > 0 ? D::A : []);
+"#,
+        )],
+        opts: &[],
+        expected: r#"array(2) packed refcount(8){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed refcount(8){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed refcount(8){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed refcount(5){
+  [0]=>
+  int(3)
+  [1]=>
+  int(4)
+}
+array(2) packed refcount(5){
+  [0]=>
+  int(3)
+  [1]=>
+  int(4)
+}
+array(2) packed refcount(5){
+  [0]=>
+  int(3)
+  [1]=>
+  int(4)
+}
+array(2) packed refcount(5){
+  [0]=>
+  int(3)
+  [1]=>
+  int(4)
+}
+array(2) packed refcount(9){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed refcount(9){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+"#,
+    },
+    Case {
+        name: r#"h01"#,
+        files: &[(
+            r#"h01.php"#,
+            r#"<?php
+// own class: self::, by name, declared above / below, typed float, private
+class T {
+    const float F = 1;
+    const A = [1, 2];
+    private const P = [5];
+    function f() { return self::F; }
+    function a() { return self::A; }
+    function b() { return T::A; }
+    function p() { return self::P; }
+    function late() { return self::L; }
+    function st() { return static::A; }
+    const L = [7, 8];
+}
+$t = new T;
+var_dump($t->f());
+debug_zval_dump($t->a());
+debug_zval_dump($t->p());
+debug_zval_dump($t->late());
+debug_zval_dump($t->st());
+"#,
+        )],
+        opts: &[],
+        expected: r#"float(1)
+array(2) packed refcount(4){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(1) packed refcount(3){
+  [0]=>
+  int(5)
+}
+array(2) packed refcount(2){
+  [0]=>
+  int(7)
+  [1]=>
+  int(8)
+}
+array(2) packed refcount(4){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+"#,
+    },
+    Case {
+        name: r#"h02"#,
+        files: &[(
+            r#"h02.php"#,
+            r#"<?php
+// another class of the file: bound before, after, extends, not bound (interface)
+class A { const X = ['a' => 1]; protected const PR = [2]; }
+function f() { return A::X; }
+debug_zval_dump(f());
+function g() { return B::Y; }
+class B extends A { const Y = [3]; }
+debug_zval_dump(g());
+function h() { return B::Y; }
+debug_zval_dump(h());
+function i() { return B::X; }
+debug_zval_dump(i());
+interface I { const Z = [4]; }
+function j() { return I::Z; }
+debug_zval_dump(j());
+class C implements I {}
+function k() { return C::Z; }
+debug_zval_dump(k());
+"#,
+        )],
+        opts: &[],
+        expected: r#"array(1) refcount(4){
+  ["a"]=>
+  int(1)
+}
+array(1) packed refcount(3){
+  [0]=>
+  int(3)
+}
+array(1) packed refcount(3){
+  [0]=>
+  int(3)
+}
+array(1) refcount(4){
+  ["a"]=>
+  int(1)
+}
+array(1) packed refcount(3){
+  [0]=>
+  int(4)
+}
+array(1) packed refcount(3){
+  [0]=>
+  int(4)
+}
+"#,
+    },
+    Case {
+        name: r#"h03"#,
+        files: &[
+            (
+                r#"h03.php"#,
+                r#"<?php
+// a class from an earlier file, before and after its constant is read
+include __DIR__ . '/h03b.inc';
+eval('function e1() { return Q::V; }');
+debug_zval_dump(e1());
+debug_zval_dump(Q::V);
+eval('function e2() { return Q::V; }');
+debug_zval_dump(e2());
+file_put_contents(__DIR__ . '/h03c.inc', '<?php function e3() { return Q::V; }');
+include __DIR__ . '/h03c.inc';
+debug_zval_dump(e3());
+"#,
+            ),
+            (
+                r#"h03b.inc"#,
+                r#"<?php
+class Q { const V = [9, 9]; const S = "str"; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"array(2) packed refcount(3){
+  [0]=>
+  int(9)
+  [1]=>
+  int(9)
+}
+array(2) packed refcount(3){
+  [0]=>
+  int(9)
+  [1]=>
+  int(9)
+}
+array(2) packed refcount(4){
+  [0]=>
+  int(9)
+  [1]=>
+  int(9)
+}
+array(2) packed refcount(5){
+  [0]=>
+  int(9)
+  [1]=>
+  int(9)
+}
+"#,
+    },
+    Case {
+        name: r#"h04"#,
+        files: &[(
+            r#"h04.php"#,
+            r#"<?php
+// bigger than 50, nested, deprecated, static var, closures
+class D {
+    const BIG = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51];
+    const NEST = [[1]];
+    #[\Deprecated] const DEP = [1];
+    const OK = [1, 2];
+    function big() { return self::BIG; }
+    function nest() { return self::NEST; }
+    function dep() { return @self::DEP; }
+    function sv() { static $s = self::OK; return $s; }
+    function cl() { return (function () { return self::OK; })(); }
+    function cl2() { return (fn () => D::OK)(); }
+}
+$d = new D;
+debug_zval_dump($d->big()[0]);
+debug_zval_dump(count($d->big()));
+$x = $d->big(); debug_zval_dump($x);
+debug_zval_dump($d->nest());
+debug_zval_dump($d->dep());
+debug_zval_dump($d->sv());
+debug_zval_dump($d->cl());
+debug_zval_dump($d->cl2());
+"#,
+        )],
+        opts: &[],
+        expected: r#"int(1)
+int(51)
+array(51) packed refcount(3){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(4)
+  [4]=>
+  int(5)
+  [5]=>
+  int(6)
+  [6]=>
+  int(7)
+  [7]=>
+  int(8)
+  [8]=>
+  int(9)
+  [9]=>
+  int(10)
+  [10]=>
+  int(11)
+  [11]=>
+  int(12)
+  [12]=>
+  int(13)
+  [13]=>
+  int(14)
+  [14]=>
+  int(15)
+  [15]=>
+  int(16)
+  [16]=>
+  int(17)
+  [17]=>
+  int(18)
+  [18]=>
+  int(19)
+  [19]=>
+  int(20)
+  [20]=>
+  int(21)
+  [21]=>
+  int(22)
+  [22]=>
+  int(23)
+  [23]=>
+  int(24)
+  [24]=>
+  int(25)
+  [25]=>
+  int(26)
+  [26]=>
+  int(27)
+  [27]=>
+  int(28)
+  [28]=>
+  int(29)
+  [29]=>
+  int(30)
+  [30]=>
+  int(31)
+  [31]=>
+  int(32)
+  [32]=>
+  int(33)
+  [33]=>
+  int(34)
+  [34]=>
+  int(35)
+  [35]=>
+  int(36)
+  [36]=>
+  int(37)
+  [37]=>
+  int(38)
+  [38]=>
+  int(39)
+  [39]=>
+  int(40)
+  [40]=>
+  int(41)
+  [41]=>
+  int(42)
+  [42]=>
+  int(43)
+  [43]=>
+  int(44)
+  [44]=>
+  int(45)
+  [45]=>
+  int(46)
+  [46]=>
+  int(47)
+  [47]=>
+  int(48)
+  [48]=>
+  int(49)
+  [49]=>
+  int(50)
+  [50]=>
+  int(51)
+}
+array(1) packed refcount(2){
+  [0]=>
+  array(1) packed refcount(1){
+    [0]=>
+    int(1)
+  }
+}
+array(1) packed refcount(2){
+  [0]=>
+  int(1)
+}
+array(2) packed refcount(5){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed refcount(5){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed refcount(5){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+"#,
+    },
+    Case {
+        name: r#"h05"#,
+        files: &[(
+            r#"h05.php"#,
+            r#"<?php
+class D {
+    const A = ['abc', 'key' => 'def', 'x' => 'g', 5 => 1.5];
+    function a() { return self::A; }
+    const B = self::A;
+}
+function f() { return D::A; }
+debug_zval_dump(D::A);
+debug_zval_dump((new D)->a());
+debug_zval_dump(D::B);
+"#,
+        )],
+        opts: &[],
+        expected: r#"array(4) refcount(7){
+  [0]=>
+  string(3) "abc" refcount(1)
+  ["key"]=>
+  string(3) "def" refcount(1)
+  ["x"]=>
+  string(1) "g" interned
+  [5]=>
+  float(1.5)
+}
+array(4) refcount(7){
+  [0]=>
+  string(3) "abc" refcount(1)
+  ["key"]=>
+  string(3) "def" refcount(1)
+  ["x"]=>
+  string(1) "g" interned
+  [5]=>
+  float(1.5)
+}
+array(4) refcount(7){
+  [0]=>
+  string(3) "abc" refcount(1)
+  ["key"]=>
+  string(3) "def" refcount(1)
+  ["x"]=>
+  string(1) "g" interned
+  [5]=>
+  float(1.5)
+}
+"#,
+    },
+    Case {
+        name: r#"h06"#,
+        files: &[(
+            r#"h06.php"#,
+            r#"<?php
+// static, enum, interface constant inherited, trait, a class declared in a branch
+interface I { const L = [1, 2]; }
+enum E: int { const C = [3]; case A = 1; function c() { return self::C; } }
+trait T { const TC = [4]; function tc() { return self::TC; } }
+class U { use T; }
+if (true) { class W { const V = [5]; function v() { return self::V; } } }
+function w() { return W::V; }
+debug_zval_dump(E::A->c());
+debug_zval_dump((new U)->tc());
+debug_zval_dump((new W)->v());
+debug_zval_dump(w());
+debug_zval_dump(I::L);
+"#,
+        )],
+        opts: &[],
+        expected: r#"array(1) packed refcount(3){
+  [0]=>
+  int(3)
+}
+array(1) packed refcount(3){
+  [0]=>
+  int(4)
+}
+array(1) packed refcount(3){
+  [0]=>
+  int(5)
+}
+array(1) packed refcount(3){
+  [0]=>
+  int(5)
+}
+array(2) packed refcount(3){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+"#,
+    },
+    Case {
+        name: r#"h07"#,
+        files: &[(
+            r#"h07.php"#,
+            r#"<?php
+// a constant built from other constants, folded in a body
+class A { const X = [1, 2]; const S = 'abc'; }
+class B extends A {
+    const Y = A::X;
+    const Z = self::S . 'def';
+    const P = parent::X;
+    function y() { return self::Y; }
+    function z() { return self::Z; }
+    function p() { return B::P; }
+}
+debug_zval_dump(A::X);
+debug_zval_dump((new B)->y());
+var_dump((new B)->z());
+debug_zval_dump((new B)->p());
+"#,
+        )],
+        opts: &[],
+        expected: r#"array(2) packed refcount(5){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed refcount(6){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+string(6) "abcdef"
+array(2) packed refcount(6){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+"#,
+    },
+    Case {
+        name: r#"h08"#,
+        files: &[(
+            r#"h08.php"#,
+            r#"<?php
+$a = ['abc', 'k' => 'def'];
+debug_zval_dump($a);
+class D { const A = ['abc', 'k' => 'def']; const B = 'xyz'; static $s = ['abc']; public $p = ['abc']; }
+debug_zval_dump(D::A);
+debug_zval_dump(D::B);
+debug_zval_dump(D::$s);
+debug_zval_dump((new D)->p);
+function f() { return D::A; }
+debug_zval_dump(f());
+"#,
+        )],
+        opts: &[],
+        expected: r#"array(2) refcount(3){
+  [0]=>
+  string(3) "abc" refcount(1)
+  ["k"]=>
+  string(3) "def" refcount(1)
+}
+array(2) refcount(4){
+  [0]=>
+  string(3) "abc" refcount(1)
+  ["k"]=>
+  string(3) "def" refcount(1)
+}
+string(3) "xyz" interned
+array(1) packed refcount(3){
+  [0]=>
+  string(3) "abc" refcount(1)
+}
+array(1) packed refcount(2){
+  [0]=>
+  string(3) "abc" refcount(1)
+}
+array(2) refcount(4){
+  [0]=>
+  string(3) "abc" refcount(1)
+  ["k"]=>
+  string(3) "def" refcount(1)
+}
+"#,
+    },
+    Case {
         name: r#"c01_opcache"#,
         files: &[(
             r#"c01.php"#,
@@ -2274,6 +2868,657 @@ define('LATER', 1);
 Undefined constant "LATER"
 Unsupported operand types: int * array
 Unsupported operand types: int * array
+"#,
+    },
+    Case {
+        name: r#"h00_opcache"#,
+        files: &[(
+            r#"h00.php"#,
+            r#"<?php
+class D { const A = [1, 2]; const B = self::A; const S = "x" . "y"; }
+debug_zval_dump(D::A);
+debug_zval_dump(D::B);
+function f() { return D::A; }
+debug_zval_dump(f());
+class E {
+    const A = [3, 4];
+    function m() { return self::A; }
+    function n() { return static::A; }
+    function o() { return E::A; }
+    static function p() { debug_zval_dump(self::A); }
+}
+$e = new E;
+debug_zval_dump($e->m());
+debug_zval_dump($e->n());
+debug_zval_dump($e->o());
+E::p();
+$x = D::A;
+debug_zval_dump($x);
+debug_zval_dump(PHP_VERSION_ID > 0 ? D::A : []);
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed interned {
+  [0]=>
+  int(3)
+  [1]=>
+  int(4)
+}
+array(2) packed interned {
+  [0]=>
+  int(3)
+  [1]=>
+  int(4)
+}
+array(2) packed interned {
+  [0]=>
+  int(3)
+  [1]=>
+  int(4)
+}
+array(2) packed interned {
+  [0]=>
+  int(3)
+  [1]=>
+  int(4)
+}
+array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+"#,
+    },
+    Case {
+        name: r#"h01_opcache"#,
+        files: &[(
+            r#"h01.php"#,
+            r#"<?php
+// own class: self::, by name, declared above / below, typed float, private
+class T {
+    const float F = 1;
+    const A = [1, 2];
+    private const P = [5];
+    function f() { return self::F; }
+    function a() { return self::A; }
+    function b() { return T::A; }
+    function p() { return self::P; }
+    function late() { return self::L; }
+    function st() { return static::A; }
+    const L = [7, 8];
+}
+$t = new T;
+var_dump($t->f());
+debug_zval_dump($t->a());
+debug_zval_dump($t->p());
+debug_zval_dump($t->late());
+debug_zval_dump($t->st());
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"float(1)
+array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(1) packed interned {
+  [0]=>
+  int(5)
+}
+array(2) packed interned {
+  [0]=>
+  int(7)
+  [1]=>
+  int(8)
+}
+array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+"#,
+    },
+    Case {
+        name: r#"h02_opcache"#,
+        files: &[(
+            r#"h02.php"#,
+            r#"<?php
+// another class of the file: bound before, after, extends, not bound (interface)
+class A { const X = ['a' => 1]; protected const PR = [2]; }
+function f() { return A::X; }
+debug_zval_dump(f());
+function g() { return B::Y; }
+class B extends A { const Y = [3]; }
+debug_zval_dump(g());
+function h() { return B::Y; }
+debug_zval_dump(h());
+function i() { return B::X; }
+debug_zval_dump(i());
+interface I { const Z = [4]; }
+function j() { return I::Z; }
+debug_zval_dump(j());
+class C implements I {}
+function k() { return C::Z; }
+debug_zval_dump(k());
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"array(1) interned {
+  ["a"]=>
+  int(1)
+}
+array(1) packed interned {
+  [0]=>
+  int(3)
+}
+array(1) packed interned {
+  [0]=>
+  int(3)
+}
+array(1) interned {
+  ["a"]=>
+  int(1)
+}
+array(1) packed interned {
+  [0]=>
+  int(4)
+}
+array(1) packed interned {
+  [0]=>
+  int(4)
+}
+"#,
+    },
+    Case {
+        name: r#"h03_opcache"#,
+        files: &[
+            (
+                r#"h03.php"#,
+                r#"<?php
+// a class from an earlier file, before and after its constant is read
+include __DIR__ . '/h03b.inc';
+eval('function e1() { return Q::V; }');
+debug_zval_dump(e1());
+debug_zval_dump(Q::V);
+eval('function e2() { return Q::V; }');
+debug_zval_dump(e2());
+file_put_contents(__DIR__ . '/h03c.inc', '<?php function e3() { return Q::V; }');
+include __DIR__ . '/h03c.inc';
+debug_zval_dump(e3());
+"#,
+            ),
+            (
+                r#"h03b.inc"#,
+                r#"<?php
+class Q { const V = [9, 9]; const S = "str"; }
+"#,
+            ),
+        ],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"array(2) packed interned {
+  [0]=>
+  int(9)
+  [1]=>
+  int(9)
+}
+array(2) packed interned {
+  [0]=>
+  int(9)
+  [1]=>
+  int(9)
+}
+array(2) packed interned {
+  [0]=>
+  int(9)
+  [1]=>
+  int(9)
+}
+array(2) packed interned {
+  [0]=>
+  int(9)
+  [1]=>
+  int(9)
+}
+"#,
+    },
+    Case {
+        name: r#"h04_opcache"#,
+        files: &[(
+            r#"h04.php"#,
+            r#"<?php
+// bigger than 50, nested, deprecated, static var, closures
+class D {
+    const BIG = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51];
+    const NEST = [[1]];
+    #[\Deprecated] const DEP = [1];
+    const OK = [1, 2];
+    function big() { return self::BIG; }
+    function nest() { return self::NEST; }
+    function dep() { return @self::DEP; }
+    function sv() { static $s = self::OK; return $s; }
+    function cl() { return (function () { return self::OK; })(); }
+    function cl2() { return (fn () => D::OK)(); }
+}
+$d = new D;
+debug_zval_dump($d->big()[0]);
+debug_zval_dump(count($d->big()));
+$x = $d->big(); debug_zval_dump($x);
+debug_zval_dump($d->nest());
+debug_zval_dump($d->dep());
+debug_zval_dump($d->sv());
+debug_zval_dump($d->cl());
+debug_zval_dump($d->cl2());
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"int(1)
+int(51)
+array(51) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(4)
+  [4]=>
+  int(5)
+  [5]=>
+  int(6)
+  [6]=>
+  int(7)
+  [7]=>
+  int(8)
+  [8]=>
+  int(9)
+  [9]=>
+  int(10)
+  [10]=>
+  int(11)
+  [11]=>
+  int(12)
+  [12]=>
+  int(13)
+  [13]=>
+  int(14)
+  [14]=>
+  int(15)
+  [15]=>
+  int(16)
+  [16]=>
+  int(17)
+  [17]=>
+  int(18)
+  [18]=>
+  int(19)
+  [19]=>
+  int(20)
+  [20]=>
+  int(21)
+  [21]=>
+  int(22)
+  [22]=>
+  int(23)
+  [23]=>
+  int(24)
+  [24]=>
+  int(25)
+  [25]=>
+  int(26)
+  [26]=>
+  int(27)
+  [27]=>
+  int(28)
+  [28]=>
+  int(29)
+  [29]=>
+  int(30)
+  [30]=>
+  int(31)
+  [31]=>
+  int(32)
+  [32]=>
+  int(33)
+  [33]=>
+  int(34)
+  [34]=>
+  int(35)
+  [35]=>
+  int(36)
+  [36]=>
+  int(37)
+  [37]=>
+  int(38)
+  [38]=>
+  int(39)
+  [39]=>
+  int(40)
+  [40]=>
+  int(41)
+  [41]=>
+  int(42)
+  [42]=>
+  int(43)
+  [43]=>
+  int(44)
+  [44]=>
+  int(45)
+  [45]=>
+  int(46)
+  [46]=>
+  int(47)
+  [47]=>
+  int(48)
+  [48]=>
+  int(49)
+  [49]=>
+  int(50)
+  [50]=>
+  int(51)
+}
+array(1) packed interned {
+  [0]=>
+  array(1) packed interned {
+    [0]=>
+    int(1)
+  }
+}
+array(1) packed interned {
+  [0]=>
+  int(1)
+}
+array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+"#,
+    },
+    Case {
+        name: r#"h05_opcache"#,
+        files: &[(
+            r#"h05.php"#,
+            r#"<?php
+class D {
+    const A = ['abc', 'key' => 'def', 'x' => 'g', 5 => 1.5];
+    function a() { return self::A; }
+    const B = self::A;
+}
+function f() { return D::A; }
+debug_zval_dump(D::A);
+debug_zval_dump((new D)->a());
+debug_zval_dump(D::B);
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"array(4) interned {
+  [0]=>
+  string(3) "abc" interned
+  ["key"]=>
+  string(3) "def" interned
+  ["x"]=>
+  string(1) "g" interned
+  [5]=>
+  float(1.5)
+}
+array(4) interned {
+  [0]=>
+  string(3) "abc" interned
+  ["key"]=>
+  string(3) "def" interned
+  ["x"]=>
+  string(1) "g" interned
+  [5]=>
+  float(1.5)
+}
+array(4) interned {
+  [0]=>
+  string(3) "abc" interned
+  ["key"]=>
+  string(3) "def" interned
+  ["x"]=>
+  string(1) "g" interned
+  [5]=>
+  float(1.5)
+}
+"#,
+    },
+    Case {
+        name: r#"h06_opcache"#,
+        files: &[(
+            r#"h06.php"#,
+            r#"<?php
+// static, enum, interface constant inherited, trait, a class declared in a branch
+interface I { const L = [1, 2]; }
+enum E: int { const C = [3]; case A = 1; function c() { return self::C; } }
+trait T { const TC = [4]; function tc() { return self::TC; } }
+class U { use T; }
+if (true) { class W { const V = [5]; function v() { return self::V; } } }
+function w() { return W::V; }
+debug_zval_dump(E::A->c());
+debug_zval_dump((new U)->tc());
+debug_zval_dump((new W)->v());
+debug_zval_dump(w());
+debug_zval_dump(I::L);
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"array(1) packed interned {
+  [0]=>
+  int(3)
+}
+array(1) packed interned {
+  [0]=>
+  int(4)
+}
+array(1) packed interned {
+  [0]=>
+  int(5)
+}
+array(1) packed interned {
+  [0]=>
+  int(5)
+}
+array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+"#,
+    },
+    Case {
+        name: r#"h07_opcache"#,
+        files: &[(
+            r#"h07.php"#,
+            r#"<?php
+// a constant built from other constants, folded in a body
+class A { const X = [1, 2]; const S = 'abc'; }
+class B extends A {
+    const Y = A::X;
+    const Z = self::S . 'def';
+    const P = parent::X;
+    function y() { return self::Y; }
+    function z() { return self::Z; }
+    function p() { return B::P; }
+}
+debug_zval_dump(A::X);
+debug_zval_dump((new B)->y());
+var_dump((new B)->z());
+debug_zval_dump((new B)->p());
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+string(6) "abcdef"
+array(2) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+"#,
+    },
+    Case {
+        name: r#"h08_opcache"#,
+        files: &[(
+            r#"h08.php"#,
+            r#"<?php
+$a = ['abc', 'k' => 'def'];
+debug_zval_dump($a);
+class D { const A = ['abc', 'k' => 'def']; const B = 'xyz'; static $s = ['abc']; public $p = ['abc']; }
+debug_zval_dump(D::A);
+debug_zval_dump(D::B);
+debug_zval_dump(D::$s);
+debug_zval_dump((new D)->p);
+function f() { return D::A; }
+debug_zval_dump(f());
+"#,
+        )],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"array(2) interned {
+  [0]=>
+  string(3) "abc" interned
+  ["k"]=>
+  string(3) "def" interned
+}
+array(2) interned {
+  [0]=>
+  string(3) "abc" interned
+  ["k"]=>
+  string(3) "def" interned
+}
+string(3) "xyz" interned
+array(1) packed interned {
+  [0]=>
+  string(3) "abc" interned
+}
+array(1) packed interned {
+  [0]=>
+  string(3) "abc" interned
+}
+array(2) interned {
+  [0]=>
+  string(3) "abc" interned
+  ["k"]=>
+  string(3) "def" interned
+}
 "#,
     },
 ];
