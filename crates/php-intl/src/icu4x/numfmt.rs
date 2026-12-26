@@ -132,6 +132,11 @@ const HALF_EVEN: i32 = 4;
 const UNNECESSARY: i32 = 7;
 const NBSP: char = '\u{a0}';
 
+/// `[:Bidi_Control:]`, the parser's strict ignorables.
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// The fields `NumberFormat` itself keeps (`fMaxIntegerDigits`, ...).
 #[derive(Debug, Clone, Copy)]
 struct Base {
@@ -1898,11 +1903,13 @@ impl Df {
     }
 
     fn matches_at(chars: &[(char, usize)], at: usize, s: &str, fold: bool) -> Option<usize> {
-        if s.is_empty() {
+        // Ignorables in an affix or symbol are optional (they are left out
+        // of the text too).
+        if s.chars().all(is_bidi_control) {
             return None;
         }
         let mut i = at;
-        for c in s.chars() {
+        for c in s.chars().filter(|&c| !is_bidi_control(c)) {
             let &(t, _) = chars.get(i)?;
             let eq = if fold {
                 t.to_lowercase().eq(c.to_lowercase())
@@ -1957,6 +1964,22 @@ impl Df {
                 .any(|t| matches!(t, Token::Currency(_)))
                 .then(|| self.m.currency.clone())
         };
+        // STRICT_IGNORABLES: bidi controls are skipped wherever they
+        // are; the text is matched without them, its entries keeping their
+        // index in `all`.
+        let all = chars;
+        let kept: Vec<(char, usize)> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, &(c, _))| !is_bidi_control(c))
+            .map(|(k, &(c, _))| (c, k))
+            .collect();
+        let chars = kept.as_slice();
+        let start = kept
+            .iter()
+            .position(|&(_, k)| k >= start)
+            .unwrap_or(kept.len());
+        let orig = |end: usize| if end == 0 { 0 } else { kept[end - 1].1 + 1 };
         let mut i = start;
         let mut negative = false;
         let mut currency: Option<String> = None;
@@ -1999,9 +2022,11 @@ impl Df {
                 currency = Some(iso);
                 i = e;
             }
-            while chars.get(i).is_some_and(|&(c, _)| c == NBSP || c == ' ') {
-                i += 1;
-            }
+        }
+        // CombinedCurrencyMatcher: the currency spacing a prefix currency
+        // inserts (`afterPrefixInsert`).
+        if currency.is_some() && chars.get(i).is_some_and(|&(c, _)| c == NBSP) {
+            i += 1;
         }
         // Infinity, NaN.
         if let Some(e) = Self::matches_at(chars, i, &self.symbols[sym::INFINITY], fold) {
@@ -2010,10 +2035,10 @@ impl Df {
             } else {
                 f64::INFINITY
             };
-            return Ok((ParsedValue::Double(v), e, currency));
+            return Ok((ParsedValue::Double(v), orig(e), currency));
         }
         if let Some(e) = Self::matches_at(chars, i, &self.symbols[sym::NAN], fold) {
-            return Ok((ParsedValue::Double(f64::NAN), e, currency));
+            return Ok((ParsedValue::Double(f64::NAN), orig(e), currency));
         }
         let money = self.m.use_currency;
         let group = if money {
@@ -2127,10 +2152,12 @@ impl Df {
             currency = currency.or_else(|| own(suffix_pat));
         }
         if !suffix_matched && (with_currency || self.m.use_currency) && currency.is_none() {
-            let mut j = i;
-            while chars.get(j).is_some_and(|&(c, _)| c == NBSP || c == ' ') {
-                j += 1;
-            }
+            // `beforeSuffixInsert`
+            let j = if chars.get(i).is_some_and(|&(c, _)| c == NBSP) {
+                i + 1
+            } else {
+                i
+            };
             if let Some((e, iso)) = self.match_currency(data, chars, j, fold) {
                 currency = Some(iso);
                 i = e;
@@ -2169,7 +2196,7 @@ impl Df {
                 ParsedValue::Double(v) => ParsedValue::Double(-v),
             };
         }
-        Ok((value, i, currency))
+        Ok((value, orig(i), currency))
     }
 
     /// The currency symbol or ISO code at `at`, with its code.
@@ -2372,6 +2399,32 @@ mod tests {
         assert_eq!(
             (v, String::from_utf16_lossy(&c), p),
             (12.5, "USD".to_owned(), 6)
+        );
+        // Bidi controls are ignorable; the spacing a prefix currency
+        // inserts is matched (expected: /usr/bin/php8.5, positions here
+        // in UTF-16).
+        let f = fmt(style::DECIMAL, "en_US");
+        let mut p = 0;
+        assert_eq!(f.parse_f64(&u("\u{200e}-5"), &mut p), Ok(-5.0));
+        assert_eq!(p, 3);
+        let currency = |l: &str, t: &str| {
+            let mut p = 0;
+            fmt(style::CURRENCY, l)
+                .parse_currency(&u(t), &mut p)
+                .map(|(v, c)| (v, String::from_utf16_lossy(&c), p))
+        };
+        assert_eq!(
+            currency("af_ZA", "R\u{a0}1\u{a0}234,50"),
+            Ok((1234.5, "ZAR".to_owned(), 10))
+        );
+        assert_eq!(
+            currency("en_US", "$\u{a0}12"),
+            Ok((12.0, "USD".to_owned(), 4))
+        );
+        assert_eq!(currency("en_US", "$ 12"), Err(UErrorCode::PARSE_ERROR));
+        assert_eq!(
+            currency("bm_ML", "F\u{202f}CFA\u{a0}1,234"),
+            Ok((1234.0, "XOF".to_owned(), 11))
         );
     }
 }
