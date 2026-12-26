@@ -143,6 +143,7 @@ pub(crate) fn rebuild_class(
         c.magic = magic_of(&c.methods);
         c
     });
+    vm.class_made(&new);
     vm.classes.insert(new.lc_name.clone(), new.clone());
     new
 }

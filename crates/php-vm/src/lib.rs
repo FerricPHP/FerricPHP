@@ -57,6 +57,7 @@ pub mod include;
 pub mod interrupt;
 mod iter;
 mod jit_templates;
+mod kept_cache;
 mod lazy;
 mod lookup_memo;
 pub mod name_map;
@@ -282,6 +283,8 @@ impl Vm {
             method_memo: lookup_memo::LookupMemo::default(),
             prop_memo: lookup_memo::LookupMemo::default(),
             function_memo: lookup_memo::FunctionMemo::default(),
+            kept_caches: kept_cache::KeptCaches::default(),
+            zend_method_recs: std::cell::RefCell::default(),
             callable_cache: Box::new(std::array::from_fn(|_| {
                 zend_execute::CallableByName::default()
             })),
@@ -539,6 +542,8 @@ impl Vm {
         // goes through `request_startup` (php-server's warm VM does not).
         crate::zend_execute::next_request_epoch();
         self.cache_epoch = crate::zend_execute::request_epoch();
+        // (What the run-time caches keep of earlier requests.)
+        self.kept_caches.activate(self.internal_fn_gen);
         self.hot_left = jit_templates::countdown();
         self.hot_samples = 0;
         self.request_time = current_epoch_secs();
@@ -546,6 +551,13 @@ impl Vm {
         php_sapi::connection::request_startup();
         gc::mark_activated();
         self.request_timer();
+    }
+
+    /// Notes that class `cls` was made: whatever makes one says so before
+    /// an object of it is, for the run-time caches kept over requests
+    /// know classes by their addresses.
+    pub fn class_made(&self, cls: &std::rc::Rc<crate::class::Class>) {
+        self.kept_caches.class_made(cls);
     }
 
     /// Unix timestamp in seconds when the current request started

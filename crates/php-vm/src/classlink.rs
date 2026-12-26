@@ -1912,6 +1912,7 @@ impl Vm {
                 &mut link_out,
             )
         });
+        self.class_made(&cls);
         if let Some(e) = err {
             return Err(self.fatal_at(&e, line));
         }
@@ -4112,6 +4113,9 @@ struct LinkedEntry {
     /// The numbers of the kept classes the link was made with, and early
     /// binding asked for.
     deps: [Cell<u32>; USUAL_DEPS],
+    /// The VM whose run-time caches hold the class's address
+    /// ([`crate::kept_cache::KeptCaches::class_handed_out`]).
+    held_by: Cell<u32>,
     /// The declaration (held: it points here, see [`KeptSlot`]).
     decl: Rc<ClassDecl>,
     log: LinkLog,
@@ -4158,6 +4162,7 @@ impl LinkedEntry {
             early: Cell::new(Early::Unknown),
             dep_count: Cell::new(0),
             deps: std::array::from_fn(|_| Cell::new(0)),
+            held_by: Cell::new(0),
             decl: decl.clone(),
             log,
             fresh,
@@ -4830,6 +4835,7 @@ impl Vm {
         }
         e.epoch.set(epoch);
         e.fresh.restore(&e.cls);
+        self.kept_caches.class_handed_out(&e.cls, &e.held_by);
         KeptLink::Hit(e.cls.clone())
     }
 
@@ -4887,6 +4893,7 @@ impl Vm {
         // As [`Vm::kept_link`] and [`Vm::register_class`].
         e.epoch.set(epoch);
         e.fresh.restore(&e.cls);
+        self.kept_caches.class_handed_out(&e.cls, &e.held_by);
         self.class_order.push(e.lc.clone());
         crate::builtins::info::note_new_class(&e.lc);
         let cls = e.cls.clone();

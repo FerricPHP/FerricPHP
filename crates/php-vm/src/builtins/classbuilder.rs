@@ -598,6 +598,7 @@ impl ClassBuilder {
                     .or_else(|| parent.as_ref().and_then(|p| p.hooks.clone())),
             }
         });
+        vm.class_made(&cls);
         vm.register_class(cls.clone());
         cls
     }

@@ -4728,6 +4728,13 @@ pub struct Vm {
     pub(crate) prop_memo: crate::lookup_memo::LookupMemo,
     /// The internal functions the call sites' names were found to be.
     pub(crate) function_memo: crate::lookup_memo::FunctionMemo,
+    /// What the run-time caches kept over requests rely on.
+    pub(crate) kept_caches: crate::kept_cache::KeptCaches,
+    /// The call records of the internal classes' methods, by the method's
+    /// address (each holds its method): as the internal functions' above,
+    /// they live as long as the VM, and call sites keep them over requests.
+    pub(crate) zend_method_recs:
+        std::cell::RefCell<rustc_hash::FxHashMap<usize, crate::zend_execute::MethodRec>>,
     /// The callees of string callables (`call_user_func('name', ...)`),
     /// by name: see
     /// [`crate::zend_execute::CallableByName`].
