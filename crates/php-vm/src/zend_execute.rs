@@ -8863,9 +8863,9 @@ unsafe fn zend_do_mcall_lean(
         let o = &*ptr::addr_of!((*call).this.word).cast::<php_runtime::Obj>();
         // (Written over `None`s, which hold nothing to drop; the frame's
         // `This` is an object of this VM.)
-        ptr::write(&raw mut args.this, Some(ptr::read(o)));
+        ptr::write(&mut args.this, Some(ptr::read(o)));
         let class = std::rc::Rc::clone(&crate::object::data_unchecked(o).class);
-        ptr::write(&raw mut args.called, Some(class));
+        ptr::write(&mut args.called, Some(class));
         let saved = std::mem::replace(&mut vm.zend_direct_icall_ex, call);
         let mut r = (b.handler)(vm, &mut args);
         vm.zend_direct_icall_ex = saved;
@@ -13834,21 +13834,27 @@ unsafe fn zend_declare_lambda_function_handler(
             .as_ref()
             .and_then(|t| t.functions.borrow().get((*opline).op2 as usize).cloned())
         else {
+            std::hint::cold_path();
             return Err(vm.throw_error("Error", "closure declaration not found"));
         };
-        let this = frame_this(ex).cloned();
-        let called = match &this {
-            Some(o) => Some(crate::object::class_of(o).clone()),
-            None => frame_called(vm, ex),
+        // (A static closure takes no `$this`, only its class.)
+        let (this, called) = match frame_this(ex) {
+            Some(o) => (
+                if f.flags & crate::func::flags::STATIC == 0 {
+                    Some(o.clone())
+                } else {
+                    None
+                },
+                Some(std::rc::Rc::clone(&crate::object::data_unchecked(o).class)),
+            ),
+            None => (None, frame_called(vm, ex)),
         };
         let scope = frame_scope(vm, ex);
-        let o = vm.zend_make_closure(
-            &f,
-            this,
-            scope,
-            called,
-            (*opline).extended_value != u32::MAX,
-        );
+        let o = if (*opline).extended_value == u32::MAX {
+            vm.zend_new_closure(f, this, scope, called)
+        } else {
+            vm.zend_make_cached_closure(f, this, scope, called)
+        };
         ptr::write(ex_var(ex, (*opline).result), Value::Object(o));
         next(opline)
     }
