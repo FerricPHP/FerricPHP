@@ -11,7 +11,9 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "libssl-tls")]
 use openssl::error::ErrorStack;
+#[cfg(feature = "libssl-tls")]
 use openssl::ssl::{ErrorCode, SslContext, SslStream};
 use php_streams::diag::{Severity, StreamErrorCode};
 use php_streams::stream::{CastAs, OpFailed, StreamOps, StreamOption, StreamState};
@@ -56,6 +58,7 @@ pub(crate) enum Conn {
     /// A listening socket.
     Listener(TcpListener),
     /// A socket with an `SSL` handle attached (`ssl_handle != NULL`).
+    #[cfg(feature = "libssl-tls")]
     Tls(SslStream<TcpStream>),
     /// A socket with a rustls connection attached.
     Rtls(Box<php_openssl::rtls::Stream>),
@@ -67,6 +70,7 @@ pub(crate) struct TlsOps {
     /// The socket.
     pub(crate) conn: Conn,
     /// The `SSL_CTX` (kept for session streams and accepted connections).
+    #[cfg(feature = "libssl-tls")]
     pub(crate) ctx: Option<SslContext>,
     /// The rustls context of a [`Conn::Rtls`] connection (kept for
     /// session streams).
@@ -97,10 +101,13 @@ pub(crate) struct TlsOps {
     /// or `early_data_callbacks` set).
     pub(crate) callbacks: bool,
     /// `early_data_state`.
+    #[cfg(feature = "libssl-tls")]
     pub(crate) early_state: super::early::State,
     /// `early_data_send`.
+    #[cfg(feature = "libssl-tls")]
     pub(crate) early_send: Option<Vec<u8>>,
     /// `early_data_offset`.
+    #[cfg(feature = "libssl-tls")]
     pub(crate) early_offset: usize,
     /// The handshake of a connection with crypto enabled on connect, left
     /// for when its stream is a resource ([`super::handshake`]).
@@ -129,6 +136,7 @@ pub(crate) struct SslErrorOutcome {
 }
 
 /// `ERR_error_string_n` lines of an error stack.
+#[cfg(feature = "libssl-tls")]
 fn error_lines(stack: &ErrorStack) -> Vec<String> {
     stack
         .errors()
@@ -156,6 +164,7 @@ const SSL_ERROR_SYSCALL: i32 = 5;
 const SSL_ERROR_ZERO_RETURN: i32 = 6;
 
 /// `php_openssl_handle_ssl_error()`.
+#[cfg(feature = "libssl-tls")]
 pub(crate) fn handle_ssl_error(
     e: &openssl::ssl::Error,
     is_init: bool,
@@ -260,6 +269,7 @@ impl TlsOps {
     pub(crate) fn new(conn: Conn, timeout: Option<Duration>) -> Self {
         TlsOps {
             conn,
+            #[cfg(feature = "libssl-tls")]
             ctx: None,
             rctx: None,
             enable_on_connect: false,
@@ -274,8 +284,11 @@ impl TlsOps {
             timed_out: false,
             persistent: false,
             callbacks: false,
+            #[cfg(feature = "libssl-tls")]
             early_state: super::early::State::None,
+            #[cfg(feature = "libssl-tls")]
             early_send: None,
+            #[cfg(feature = "libssl-tls")]
             early_offset: 0,
             handshake: None,
         }
@@ -287,6 +300,7 @@ impl TlsOps {
             Conn::None => None,
             Conn::Plain(s) => Some(s.as_raw_fd()),
             Conn::Listener(l) => Some(l.as_raw_fd()),
+            #[cfg(feature = "libssl-tls")]
             Conn::Tls(s) => Some(s.get_ref().as_raw_fd()),
             Conn::Rtls(s) => Some(s.get_ref().as_raw_fd()),
         }
@@ -294,10 +308,16 @@ impl TlsOps {
 
     /// Whether a TLS session is attached (`ssl_handle != NULL`).
     pub(crate) fn has_handle(&self) -> bool {
-        matches!(self.conn, Conn::Tls(_) | Conn::Rtls(_))
+        match self.conn {
+            #[cfg(feature = "libssl-tls")]
+            Conn::Tls(_) => true,
+            Conn::Rtls(_) => true,
+            _ => false,
+        }
     }
 
     /// The SSL stream, when set up.
+    #[cfg(feature = "libssl-tls")]
     pub(crate) fn tls(&self) -> Option<&SslStream<TcpStream>> {
         match &self.conn {
             Conn::Tls(s) => Some(s),
@@ -316,6 +336,7 @@ impl TlsOps {
         let timeout = self.timeout;
         let sock: &mut TcpStream = match &mut self.conn {
             Conn::Plain(s) => s,
+            #[cfg(feature = "libssl-tls")]
             Conn::Tls(s) => s.get_mut(),
             Conn::Rtls(s) => s.get_mut(),
             Conn::None | Conn::Listener(_) => return Err(OpFailed),
@@ -418,6 +439,7 @@ impl TlsOps {
             // The descriptor is non-blocking for the operation, so
             // `is_blocked` is false inside `handle_ssl_error`.
             let r = match &mut self.conn {
+                #[cfg(feature = "libssl-tls")]
                 Conn::Tls(ssl) => {
                     let r = match rbuf.as_deref_mut() {
                         Some(buf) => {
@@ -498,6 +520,7 @@ impl TlsOps {
         match &mut self.conn {
             Conn::None => false,
             Conn::Listener(_) => true,
+            #[cfg(feature = "libssl-tls")]
             Conn::Tls(ssl) if self.ssl_active => {
                 let mut b = [0u8; 1];
                 match ssl.ssl_peek(&mut b) {
@@ -515,6 +538,7 @@ impl TlsOps {
             conn => {
                 let s = match conn {
                     Conn::Plain(s) => s,
+                    #[cfg(feature = "libssl-tls")]
                     Conn::Tls(t) => t.get_mut(),
                     Conn::Rtls(t) => t.get_mut(),
                     Conn::None | Conn::Listener(_) => return false,
@@ -558,21 +582,19 @@ impl StreamOps for TlsOps {
     }
 
     fn close(&mut self, _st: &mut StreamState, _preserve: bool) -> i32 {
+        #[cfg(feature = "libssl-tls")]
         if let Conn::Tls(s) = &self.conn {
             super::reneg::forget(s.ssl());
         }
         if self.ssl_active {
-            match &mut self.conn {
-                Conn::Tls(s) => {
-                    let _ = s.shutdown();
-                }
-                Conn::Rtls(s) => s.shutdown(),
-                _ => {}
-            }
+            super::shutdown(&mut self.conn);
             self.ssl_active = false;
         }
         self.conn = Conn::None;
-        self.ctx = None;
+        #[cfg(feature = "libssl-tls")]
+        {
+            self.ctx = None;
+        }
         self.rctx = None;
         0
     }

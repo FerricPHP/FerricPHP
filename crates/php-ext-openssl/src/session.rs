@@ -4,14 +4,15 @@
 //! `Psk` (a validated pre-shared key value object) and `Session` (an
 //! exported/imported TLS session, `SSL_SESSION`).
 //!
-//! Sessions are normally produced by TLS stream callbacks, which need the
-//! (not yet available) `ssl://` transport; `Session::import()` and
-//! unserialization work standalone.
+//! Sessions are produced by the TLS stream callbacks of libssl (the
+//! `libssl-tls` feature); on rustls, which keeps no PHP-visible sessions
+//! (TODO.md row 15), only `Session::import()` and unserialization make
+//! them. Either way the `SSL_SESSION` is libssl's
+//! ([`php_openssl::ffi::ssl::Session`], which loads libssl on first use
+//! without `libssl-tls`), so every method behaves as C's.
 
-use foreign_types::ForeignTypeRef;
-use openssl::ssl::{SslSession, SslSessionRef, SslVersion};
 use php_openssl::constants::{OPENSSL_ENCODING_DER, OPENSSL_ENCODING_PEM};
-use php_openssl::util::{base64_decode, base64_encode};
+use php_openssl::ffi::ssl::Session as SslSession;
 use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZArray, ZStr};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
@@ -30,89 +31,21 @@ const MAX_IDENTITY_LEN: usize = 128;
 /// `ZEND_ACC_NO_DYNAMIC_PROPERTIES` (see `objects.rs`).
 const NO_DYNAMIC_PROPERTIES: u32 = 1 << 14;
 
-const PEM_BEGIN: &[u8] = b"-----BEGIN SSL SESSION PARAMETERS-----";
-const PEM_END: &[u8] = b"-----END SSL SESSION PARAMETERS-----";
-
-mod ffi {
-    use std::os::raw::{c_char, c_int, c_ulong};
-
-    /// `SSL_CIPHER` (opaque).
-    #[repr(C)]
-    pub struct SslCipher {
-        _private: [u8; 0],
-    }
-
-    extern "C" {
-        pub fn SSL_SESSION_is_resumable(s: *const openssl_sys::SSL_SESSION) -> c_int;
-        pub fn SSL_SESSION_has_ticket(s: *const openssl_sys::SSL_SESSION) -> c_int;
-        pub fn SSL_SESSION_get_ticket_lifetime_hint(s: *const openssl_sys::SSL_SESSION) -> c_ulong;
-        pub fn SSL_SESSION_get0_cipher(s: *const openssl_sys::SSL_SESSION) -> *const SslCipher;
-        pub fn SSL_CIPHER_get_name(c: *const SslCipher) -> *const c_char;
-    }
+/// The session of a libssl callback as the class holds it.
+#[cfg(feature = "libssl-tls")]
+pub(crate) fn from_libssl(s: &openssl::ssl::SslSessionRef) -> Option<SslSession> {
+    use foreign_types::ForeignTypeRef;
+    // SAFETY: a live session of the libssl both crates bind.
+    unsafe { SslSession::from_ptr_ref(s.as_ptr().cast()) }
 }
 
-/// `SSL_SESSION_is_resumable`.
-fn is_resumable(s: &SslSessionRef) -> bool {
-    // SAFETY: `s` is a live `SSL_SESSION`; the getter only reads it.
-    unsafe { ffi::SSL_SESSION_is_resumable(s.as_ptr()) != 0 }
-}
-
-/// `SSL_SESSION_has_ticket`.
-fn has_ticket(s: &SslSessionRef) -> bool {
-    // SAFETY: as above.
-    unsafe { ffi::SSL_SESSION_has_ticket(s.as_ptr()) != 0 }
-}
-
-/// `SSL_SESSION_get_ticket_lifetime_hint`.
-// `c_ulong` is `u32` on some targets.
-#[allow(clippy::useless_conversion)]
-fn ticket_lifetime_hint(s: &SslSessionRef) -> u64 {
-    // SAFETY: as above.
-    u64::from(unsafe { ffi::SSL_SESSION_get_ticket_lifetime_hint(s.as_ptr()) })
-}
-
-/// `SSL_CIPHER_get_name(SSL_SESSION_get0_cipher(s))`.
-fn cipher_name(s: &SslSessionRef) -> Option<Vec<u8>> {
-    // SAFETY: the cipher pointer is owned by the library's static cipher
-    // table (or NULL); the name is a NUL-terminated static string.
-    unsafe {
-        let c = ffi::SSL_SESSION_get0_cipher(s.as_ptr());
-        if c.is_null() {
-            return None;
-        }
-        let name = ffi::SSL_CIPHER_get_name(c);
-        if name.is_null() {
-            return None;
-        }
-        Some(std::ffi::CStr::from_ptr(name).to_bytes().to_vec())
-    }
-}
-
-/// `PEM_write_bio_SSL_SESSION`.
-fn to_pem(s: &SslSessionRef) -> Option<Vec<u8>> {
-    let der = s.to_der().ok()?;
-    let mut out = PEM_BEGIN.to_vec();
-    out.push(b'\n');
-    for line in base64_encode(&der).chunks(64) {
-        out.extend_from_slice(line);
-        out.push(b'\n');
-    }
-    out.extend_from_slice(PEM_END);
-    out.push(b'\n');
-    Some(out)
-}
-
-/// `PEM_read_bio_SSL_SESSION`: the first session block in `data`.
-fn from_pem(data: &[u8]) -> Option<SslSession> {
-    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
-    let start = find(data, PEM_BEGIN)? + PEM_BEGIN.len();
-    let end = start + find(&data[start..], PEM_END)?;
-    let body: Vec<u8> = data[start..end]
-        .iter()
-        .copied()
-        .filter(|c| !c.is_ascii_whitespace())
-        .collect();
-    SslSession::from_der(&base64_decode(&body)).ok()
+/// The class's session as libssl's TLS path takes it.
+#[cfg(feature = "libssl-tls")]
+pub(crate) fn to_libssl(s: &SslSession) -> Option<openssl::ssl::SslSession> {
+    use foreign_types::ForeignType;
+    let p = s.clone().into_ptr();
+    // SAFETY: `p` is a live session whose reference `into_ptr` handed over.
+    (!p.is_null()).then(|| unsafe { openssl::ssl::SslSession::from_ptr(p.cast()) })
 }
 
 /// Native state of an `Openssl\Session` (`None` until initialised).
@@ -137,9 +70,9 @@ fn exception(vm: &mut Vm, msg: &str) -> php_vm::ext::Throw {
 }
 
 /// `PHP_OPENSSL_SESSION_CHECK`: runs `f` on the session of `$this`.
-fn with_session<R>(vm: &mut Vm, a: &Args, f: impl FnOnce(&SslSessionRef) -> R) -> VmResult<R> {
+fn with_session<R>(vm: &mut Vm, a: &Args, f: impl FnOnce(&SslSession) -> R) -> VmResult<R> {
     let o = a.this_obj();
-    object::internal::<SessionObj, _>(&o, |s| s.0.as_deref().map(f))
+    object::internal::<SessionObj, _>(&o, |s| s.0.as_ref().map(f))
         .flatten()
         .ok_or_else(|| exception(vm, "Session is not valid"))
 }
@@ -204,8 +137,8 @@ fn format_arg(a: &Args, n: usize) -> i64 {
 fn export(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let format = format_arg(a, 0);
     let r = with_session(vm, a, |s| match format {
-        OPENSSL_ENCODING_DER => Some(s.to_der().ok()),
-        OPENSSL_ENCODING_PEM => Some(to_pem(s)),
+        OPENSSL_ENCODING_DER => Some(s.to_der()),
+        OPENSSL_ENCODING_PEM => Some(s.to_pem()),
         _ => None,
     })?;
     match r {
@@ -227,8 +160,8 @@ fn export(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn import(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let data = a.str(0);
     let session = match format_arg(a, 1) {
-        OPENSSL_ENCODING_DER => SslSession::from_der(data.as_bytes()).ok(),
-        OPENSSL_ENCODING_PEM => from_pem(data.as_bytes()),
+        OPENSSL_ENCODING_DER => SslSession::from_der(data.as_bytes()),
+        OPENSSL_ENCODING_PEM => SslSession::from_pem(data.as_bytes()),
         _ => {
             return Err(method_value_error(
                 vm,
@@ -242,58 +175,49 @@ fn import(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(session) = session else {
         return Err(exception(vm, "Failed to import session data"));
     };
-    let Some(cls) = vm.find_class(SESSION.as_bytes()) else {
-        return Err(vm.throw("Error", "Class \"Openssl\\Session\" not found"));
-    };
-    let o = vm.new_object(&cls)?;
-    init(vm, &o, session);
-    Ok(Value::Object(o))
+    session_value(vm, session)
 }
 
 fn is_resumable_m(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Bool(with_session(vm, a, is_resumable)?))
+    Ok(Value::Bool(with_session(vm, a, SslSession::is_resumable)?))
 }
 
 fn get_timeout(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Int(with_session(vm, a, SslSessionRef::timeout)?))
+    Ok(Value::Int(with_session(vm, a, SslSession::timeout)?))
 }
 
-// `SSL_SESSION_get_time` returns `long` or `time_t` depending on the
-// library version.
-#[allow(clippy::useless_conversion)]
 fn get_created_at(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let t = with_session(vm, a, |s| i64::try_from(s.time()).unwrap_or(i64::MAX))?;
-    Ok(Value::Int(t))
+    Ok(Value::Int(with_session(vm, a, SslSession::time)?))
 }
 
 fn get_protocol(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let v = with_session(vm, a, SslSessionRef::protocol_version)?;
+    let v = with_session(vm, a, SslSession::protocol_version)?;
     Ok(match v {
-        SslVersion::TLS1_3 => Value::string("TLSv1.3"),
-        SslVersion::TLS1_2 => Value::string("TLSv1.2"),
-        SslVersion::TLS1_1 => Value::string("TLSv1.1"),
-        SslVersion::TLS1 => Value::string("TLSv1.0"),
+        0x0304 => Value::string("TLSv1.3"),
+        0x0303 => Value::string("TLSv1.2"),
+        0x0302 => Value::string("TLSv1.1"),
+        0x0301 => Value::string("TLSv1.0"),
         _ => Value::Null,
     })
 }
 
 fn get_cipher(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(with_session(vm, a, cipher_name)?.map_or(Value::Null, bytes))
+    Ok(with_session(vm, a, SslSession::cipher_name)?.map_or(Value::Null, bytes))
 }
 
 fn has_ticket_m(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Bool(with_session(vm, a, has_ticket)?))
+    Ok(Value::Bool(with_session(vm, a, SslSession::has_ticket)?))
 }
 
 fn get_ticket_lifetime_hint(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let r = with_session(vm, a, |s| has_ticket(s).then(|| ticket_lifetime_hint(s)))?;
+    let r = with_session(vm, a, |s| s.has_ticket().then(|| s.ticket_lifetime_hint()))?;
     Ok(r.map_or(Value::Null, |h| {
         Value::Int(i64::try_from(h).unwrap_or(i64::MAX))
     }))
 }
 
 fn serialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Some(pem) = with_session(vm, a, to_pem)? else {
+    let Some(pem) = with_session(vm, a, SslSession::to_pem)? else {
         return Err(exception(vm, "Failed to serialize session"));
     };
     let mut out = ZArray::new();
@@ -318,7 +242,7 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     else {
         return Err(exception(vm, "Invalid serialization data"));
     };
-    let Some(session) = from_pem(pem.as_bytes()) else {
+    let Some(session) = SslSession::from_pem(pem.as_bytes()) else {
         return Err(exception(vm, "Failed to unserialize session"));
     };
     init(vm, &o, session);
@@ -414,8 +338,10 @@ mod tests {
 
     #[test]
     fn pem_garbage_is_rejected() {
-        assert!(from_pem(b"invalid").is_none());
-        let fake = [PEM_BEGIN, b"\nAAAA\n", PEM_END, b"\n"].concat();
-        assert!(from_pem(&fake).is_none());
+        assert!(SslSession::from_pem(b"invalid").is_none());
+        let fake =
+            b"-----BEGIN SSL SESSION PARAMETERS-----\nAAAA\n-----END SSL SESSION PARAMETERS-----\n";
+        assert!(SslSession::from_pem(fake).is_none());
+        php_openssl::ffi::err_clear();
     }
 }

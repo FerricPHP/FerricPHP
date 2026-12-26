@@ -388,9 +388,8 @@ fn peer_key(cert: &[u8]) -> Option<Pkey> {
     let k = crate::cert::decode_canonical(cert)
         .and_then(|c| crate::cert::verify::get0_pubkey(&c))
         .or_else(|| {
-            let x = openssl::x509::X509::from_der(cert).ok()?;
-            let spki = x.public_key().ok()?.public_key_to_der().ok()?;
-            Pkey::from_spki(&spki)
+            let x = crate::ffi::X509Cert::from_der(cert)?;
+            Pkey::from_spki(&x.public_key()?.public_der()?)
         });
     err::pop_to_mark(mark);
     k

@@ -12,8 +12,9 @@
 //! OpenSSL's thread-local error queue so callers can drain them exactly
 //! where PHP calls `php_openssl_store_errors()`.
 //!
-//! All opaque C types are declared locally; `openssl-sys` is depended on
-//! for linking against the system libcrypto/libssl (via pkg-config).
+//! All opaque C types are declared locally; `build.rs` links the system
+//! libcrypto. What little of libssl the crate needs without TLS on libssl
+//! (the `libssl-tls` feature off) is in [`ssl`], loaded on first use.
 
 // C interop: integer widths follow the C prototypes, mirroring PHP's own
 // casts (`(int) len`, …); lengths handled here are bounded by PHP strings.
@@ -30,8 +31,6 @@ use std::ffi::{c_char, c_int, c_long, c_uchar, c_uint, c_ulong, c_void, CStr, CS
 use std::marker::PhantomData;
 use std::ptr::{self, NonNull};
 
-use openssl_sys as _; // links libcrypto/libssl
-
 // ---------------------------------------------------------------------------
 // Opaque C types
 // ---------------------------------------------------------------------------
@@ -47,6 +46,8 @@ macro_rules! opaque {
         )*
     };
 }
+
+pub mod ssl;
 
 #[cfg(test)]
 opaque!(EVP_CIPHER_CTX);
@@ -173,7 +174,7 @@ type FreeFn = unsafe extern "C" fn(*mut c_void);
 #[allow(clippy::upper_case_acronyms, clashing_extern_declarations)]
 extern "C" {
     // init / errors / memory
-    fn OPENSSL_init_ssl(opts: u64, settings: *const c_void) -> c_int;
+    fn OPENSSL_init_crypto(opts: u64, settings: *const c_void) -> c_int;
     fn ERR_get_error() -> c_ulong;
     fn ERR_error_string_n(e: c_ulong, buf: *mut c_char, len: usize);
     fn ERR_set_mark() -> c_int;
@@ -185,6 +186,7 @@ extern "C" {
     // BIO
     fn BIO_new(m: *const BIO_METHOD) -> *mut BIO;
     fn BIO_s_mem() -> *const BIO_METHOD;
+    fn BIO_s_file() -> *const BIO_METHOD;
     fn BIO_new_mem_buf(buf: *const c_void, len: c_int) -> *mut BIO;
     fn BIO_new_file(name: *const c_char, mode: *const c_char) -> *mut BIO;
     fn BIO_free(b: *mut BIO) -> c_int;
@@ -363,6 +365,10 @@ extern "C" {
 }
 
 const OPENSSL_INIT_LOAD_CONFIG: u64 = 0x0000_0040;
+/// `OPENSSL_INIT_ADD_ALL_CIPHERS`.
+const OPENSSL_INIT_ADD_ALL_CIPHERS: u64 = 0x0000_0004;
+/// `OPENSSL_INIT_ADD_ALL_DIGESTS`.
+const OPENSSL_INIT_ADD_ALL_DIGESTS: u64 = 0x0000_0008;
 const OBJ_NAME_TYPE_MD_METH: c_int = 1;
 const OBJ_NAME_TYPE_CIPHER_METH: c_int = 2;
 const BIO_CTRL_RESET: c_int = 1;
@@ -480,14 +486,21 @@ macro_rules! handle {
 // Library init, errors, version
 // ---------------------------------------------------------------------------
 
-/// `OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, NULL)` as done at PHP's
-/// MINIT. Idempotent.
+/// The libcrypto half of `OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG,
+/// NULL)`, PHP's MINIT call: `OPENSSL_init_crypto` with the options
+/// `OPENSSL_init_ssl` adds (libssl loads its own part when it is first
+/// used). Idempotent.
 pub fn init() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // SAFETY: plain library initialisation call.
         unsafe {
-            OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, ptr::null());
+            OPENSSL_init_crypto(
+                OPENSSL_INIT_LOAD_CONFIG
+                    | OPENSSL_INIT_ADD_ALL_CIPHERS
+                    | OPENSSL_INIT_ADD_ALL_DIGESTS,
+                ptr::null(),
+            );
         }
         // The configuration may add objects (its oid_section module).
         sync_added_objects();
@@ -571,6 +584,31 @@ impl Bio<'static> {
         let m = to_cstring(mode.as_bytes());
         // SAFETY: both strings are valid NUL-terminated C strings.
         Self::wrap(unsafe { BIO_new_file(p.as_ptr(), m.as_ptr()) })
+    }
+
+    /// `BIO_new(BIO_s_file())`, then `BIO_read_filename(bio, path)`, as
+    /// libssl opens a certificate chain file: `None` when either fails,
+    /// with `BIO_read_filename`'s errors (`calling fopen`, then
+    /// `ERR_R_SYS_LIB`) on the queue.
+    pub fn read_filename(path: &[u8]) -> Option<Self> {
+        /// `BIO_C_SET_FILENAME`.
+        const SET_FILENAME: c_int = 108;
+        /// `BIO_CLOSE | BIO_FP_READ`.
+        const CLOSE_READ: c_long = 0x01 | 0x02;
+        // SAFETY: plain constructor.
+        let b = Self::wrap(unsafe { BIO_new(BIO_s_file()) })?;
+        let p = to_cstring(path);
+        // SAFETY: valid BIO and NUL-terminated name, which `file_ctrl`
+        // only passes to `fopen`.
+        let r = unsafe {
+            BIO_ctrl(
+                b.as_ptr(),
+                SET_FILENAME,
+                CLOSE_READ,
+                p.as_ptr().cast_mut().cast(),
+            )
+        };
+        (r > 0).then_some(b)
     }
 
     /// A writable memory BIO pre-filled with `data` (`BIO_new` + `BIO_write`).
@@ -1365,6 +1403,8 @@ extern "C" {
     fn EVP_PKEY_free(k: *mut EVP_PKEY);
     fn EVP_PKEY_up_ref(k: *mut EVP_PKEY) -> c_int;
     fn EVP_PKEY_get_bits(k: *const EVP_PKEY) -> c_int;
+    fn EVP_PKEY_get_security_bits(k: *const EVP_PKEY) -> c_int;
+    fn PEM_read_bio_Parameters(b: *mut BIO, x: *mut *mut EVP_PKEY) -> *mut EVP_PKEY;
     fn EVP_PKEY_get_size(k: *const EVP_PKEY) -> c_int;
     fn EVP_PKEY_get_id(k: *const EVP_PKEY) -> c_int;
     fn EVP_PKEY_get_base_id(k: *const EVP_PKEY) -> c_int;
@@ -2369,6 +2409,12 @@ extern "C" {
         cb: Option<PemPasswordCb>,
         u: *mut c_void,
     ) -> *mut X509;
+    fn PEM_read_bio_X509_AUX(
+        b: *mut BIO,
+        x: *mut *mut X509,
+        cb: Option<PemPasswordCb>,
+        u: *mut c_void,
+    ) -> *mut X509;
     fn PEM_write_bio_X509(b: *mut BIO, x: *const X509) -> c_int;
     fn X509_print(b: *mut BIO, x: *const X509) -> c_int;
     fn X509_get_subject_name(x: *const X509) -> *mut X509_NAME;
@@ -2446,6 +2492,14 @@ extern "C" {
     fn X509_check_private_key(x: *const X509, k: *const EVP_PKEY) -> c_int;
     fn X509_verify(x: *mut X509, k: *mut EVP_PKEY) -> c_int;
     fn X509_get_pubkey(x: *mut X509) -> *mut EVP_PKEY;
+    fn X509_get_extension_flags(x: *mut X509) -> u32;
+    fn X509_get_signature_info(
+        x: *mut X509,
+        mdnid: *mut c_int,
+        pknid: *mut c_int,
+        secbits: *mut c_int,
+        flags: *mut u32,
+    ) -> c_int;
     fn X509_set_version(x: *mut X509, v: c_long) -> c_int;
     fn X509_set_subject_name(x: *mut X509, n: *const X509_NAME) -> c_int;
     fn X509_set_issuer_name(x: *mut X509, n: *const X509_NAME) -> c_int;
@@ -2630,6 +2684,132 @@ impl NameRef<'_> {
     }
 }
 
+/// `use_certificate_chain_file` of libssl (`ssl/ssl_rsa.c`), which
+/// `SSL_CTX_use_certificate_chain_file(ctx, path)` runs, with the checks
+/// of `SSL_CTX_use_certificate` and `SSL_CTX_add0_chain_cert` left to
+/// `judge(der, is_leaf)`, whose refusal is raised in `ERR_LIB_SSL`:
+/// `ERR_clear_error()`, the file through `BIO_read_filename`, the leaf
+/// through `PEM_read_bio_X509_AUX`, then each further certificate through
+/// `PEM_read_bio_X509` until the data ends, whose `no start line` error
+/// is cleared. The chain (DER, the leaf first), or `None` with the
+/// errors on the queue.
+pub fn use_certificate_chain_file(
+    path: &[u8],
+    mut judge: impl FnMut(&[u8], bool) -> Result<(), u32>,
+) -> Option<Vec<Vec<u8>>> {
+    use crate::pk::err;
+    /// `ERR_LIB_SSL`.
+    const LIB_SSL: u32 = 20;
+    // ERR_LIB_PEM, PEM_R_NO_START_LINE.
+    const NO_START_LINE: (u64, u32) = (9, 108);
+    err::clear();
+    let Some(bio) = Bio::read_filename(path) else {
+        err::raise(LIB_SSL, err::R_SYS_LIB);
+        return None;
+    };
+    let Some(leaf) = X509Cert::read_pem_aux(&bio) else {
+        err::raise(LIB_SSL, err::R_PEM_LIB);
+        return None;
+    };
+    let der = leaf.to_der()?;
+    if let Err(reason) = judge(&der, true) {
+        err::raise(LIB_SSL, reason);
+        return None;
+    }
+    // "Key/certificate mismatch doesn't imply ret==0".
+    if err::first_since(0).is_some() {
+        return None;
+    }
+    let mut chain = vec![der];
+    while let Some(ca) = X509Cert::read_pem(&bio) {
+        let der = ca.to_der()?;
+        if let Err(reason) = judge(&der, false) {
+            err::raise(LIB_SSL, reason);
+            return None;
+        }
+        chain.push(der);
+    }
+    let last = err::peek_last();
+    if ((last >> 23) & 0xFF, err::reason_of(last)) != NO_START_LINE {
+        return None;
+    }
+    err::clear();
+    Some(chain)
+}
+
+/// What a `dh_param` file gave, read as `php_openssl_set_server_dh_param`
+/// reads it; libcrypto's errors are on the queue when it gave nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DhParams {
+    /// `BIO_new_file(path, "rb")` failed.
+    Unopenable,
+    /// `PEM_read_bio_Parameters` found no parameters.
+    Unreadable,
+    /// The parameters' `EVP_PKEY_get_security_bits`, which
+    /// `SSL_CTX_set0_tmp_dh_pkey` judges.
+    Bits(i32),
+}
+
+/// `BIO_new_file(path, "rb")`, `PEM_read_bio_Parameters` over it, then
+/// `EVP_PKEY_get_security_bits` of what it read.
+#[must_use]
+pub fn read_dh_params_file(path: &[u8]) -> DhParams {
+    let Some(bio) = Bio::file(path, "rb") else {
+        return DhParams::Unopenable;
+    };
+    // SAFETY: valid BIO; the key returned is owned by the `Pkey`.
+    let key = Pkey::from_raw(unsafe { PEM_read_bio_Parameters(bio.as_ptr(), ptr::null_mut()) });
+    // SAFETY: valid key.
+    key.map_or(DhParams::Unreadable, |k| {
+        DhParams::Bits(unsafe { EVP_PKEY_get_security_bits(k.as_ptr()) })
+    })
+}
+
+/// `EVP_PKEY_get_id(X509_get0_pubkey(x))` of the certificate `der`:
+/// `None` without a key libcrypto can read, or when it cannot read the
+/// certificate.
+#[must_use]
+pub fn cert_key_id(der: &[u8]) -> Option<i32> {
+    X509Cert::from_der(der)?.public_key().map(|k| k.id())
+}
+
+/// What `ssl_security_cert` judges of the certificate `der`: the security
+/// bits of its key (`EVP_PKEY_get_security_bits`, -1 without one) and of
+/// its signature (`X509_get_signature_info`, -1 when unknown), the latter
+/// `None` for a self-signed certificate (`EXFLAG_SS`), whose signature is
+/// not judged. `None` when libcrypto cannot read it.
+#[must_use]
+pub fn cert_security_bits(der: &[u8]) -> Option<(i32, Option<i32>)> {
+    /// `EXFLAG_SS`.
+    const SELF_SIGNED: u32 = 0x2000;
+    let x = X509Cert::from_der(der)?;
+    // SAFETY: valid key.
+    let key = x
+        .public_key()
+        .map_or(-1, |k| unsafe { EVP_PKEY_get_security_bits(k.as_ptr()) });
+    // SAFETY: valid certificate; the flags call caches its extensions.
+    let self_signed = unsafe { X509_get_extension_flags(x.as_ptr()) } & SELF_SIGNED != 0;
+    let sig = (!self_signed).then(|| {
+        let mut bits: c_int = -1;
+        // SAFETY: valid certificate; the outputs not wanted are NULL.
+        let ok = unsafe {
+            X509_get_signature_info(
+                x.as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &raw mut bits,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            -1
+        } else {
+            bits
+        }
+    });
+    Some((key, sig))
+}
+
 impl X509Cert {
     /// `PEM_read_bio_X509(bio, NULL, NULL, NULL)`.
     pub fn read_pem(bio: &Bio<'_>) -> Option<Self> {
@@ -2637,6 +2817,21 @@ impl X509Cert {
         // SAFETY: valid BIO.
         Self::from_raw(unsafe {
             PEM_read_bio_X509(
+                bio.as_ptr(),
+                ptr::null_mut(),
+                Some(pem_password_cb),
+                ptr::addr_of_mut!(ctx).cast(),
+            )
+        })
+    }
+
+    /// `PEM_read_bio_X509_AUX(bio, NULL, NULL, NULL)`: a `CERTIFICATE`
+    /// or a `TRUSTED CERTIFICATE`.
+    pub fn read_pem_aux(bio: &Bio<'_>) -> Option<Self> {
+        let mut ctx = PassCtx { pass: None };
+        // SAFETY: valid BIO.
+        Self::from_raw(unsafe {
+            PEM_read_bio_X509_AUX(
                 bio.as_ptr(),
                 ptr::null_mut(),
                 Some(pem_password_cb),
@@ -4557,17 +4752,24 @@ pub fn ssl_server_verify(
 }
 
 /// `X509_V_ERR_CERT_CHAIN_TOO_LONG` as the `openssl` crate's verify result.
+#[cfg(feature = "libssl-tls")]
 pub fn verify_result_chain_too_long() -> openssl::x509::X509VerifyResult {
     // SAFETY: 22 is the documented X509_V_ERR_CERT_CHAIN_TOO_LONG code.
     unsafe { openssl::x509::X509VerifyResult::from_raw(22) }
 }
 
-/// A verification result (`SSL_get_verify_result`) as the `openssl`
-/// crate's type, for its `X509_verify_cert_error_string`.
-pub fn verify_result(code: i32) -> openssl::x509::X509VerifyResult {
-    // SAFETY: the value is only stored and handed to
-    // X509_verify_cert_error_string, which takes any int.
-    unsafe { openssl::x509::X509VerifyResult::from_raw(code) }
+#[cfg(test)]
+extern "C" {
+    fn X509_verify_cert_error_string(n: c_long) -> *const c_char;
+}
+
+/// libcrypto's `X509_verify_cert_error_string` (tests).
+#[cfg(test)]
+pub fn x509_verify_cert_error_string(n: i64) -> String {
+    // SAFETY: takes any value; returns a static NUL-terminated string.
+    unsafe { CStr::from_ptr(X509_verify_cert_error_string(n as c_long)) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]

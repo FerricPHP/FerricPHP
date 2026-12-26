@@ -98,6 +98,6 @@ fn tls_client_policies() {
 
     // Name verification against the CN, as PHP applies it after the
     // handshake (`verify_peer_name`, `peer_name`).
-    assert!(!peer_name_matches(&leaf, "localhost"));
-    assert!(peer_name_matches(&leaf, "Henrique do N. Angelo"));
+    assert!(!peer_name_matches(&chain[0], "localhost"));
+    assert!(peer_name_matches(&chain[0], "Henrique do N. Angelo"));
 }

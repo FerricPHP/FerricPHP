@@ -3,8 +3,10 @@
 //! The `ssl://` / `tls://` / `tlsv1.x://` socket transports and the
 //! crypto hooks behind `stream_socket_enable_crypto()`,
 //! `stream_socket_get_crypto_status()` and `stream_get_meta_data()["crypto"]`
-//! — a port of `ext/openssl/xp_ssl.c` (client and server side) on the
-//! `openssl` crate, plugged into `php_ext_streams::xport`.
+//! — a port of `ext/openssl/xp_ssl.c` (client and server side) on rustls
+//! (`php_openssl::rtls`), or on libssl through the `openssl` crate with
+//! the `libssl-tls` feature (`libssl`), plugged into
+//! `php_ext_streams::xport`.
 //!
 //! Session resumption lives in `sess`, PSK in `psk`, 0-RTT in `early`
 //! and renegotiation limiting in `reneg`; `tcp` is registered too, as
@@ -15,8 +17,11 @@
 
 mod ctx;
 mod early;
+#[cfg(feature = "libssl-tls")]
+mod libssl;
 mod opts;
 mod psk;
+#[cfg(feature = "libssl-tls")]
 mod reneg;
 mod sess;
 mod sock;
@@ -40,7 +45,8 @@ use std::os::fd::{BorrowedFd, FromRawFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use openssl::ssl::{ErrorCode, Ssl, SslStream};
+#[cfg(feature = "libssl-tls")]
+use openssl::ssl::ErrorCode;
 use php_ext_streams::xport::{
     self, ConnectError, CryptoHooks, Transport, XportError, XportRequest,
 };
@@ -53,7 +59,9 @@ use php_vm::Vm;
 
 use opts::SslOpts;
 use php_openssl::rtls;
-use sock::{handle_rtls_error, handle_ssl_error, poll_fd, warn, Conn, TlsOps};
+#[cfg(feature = "libssl-tls")]
+use sock::handle_ssl_error;
+use sock::{handle_rtls_error, poll_fd, warn, Conn, TlsOps};
 
 /// `STREAM_CLIENT_CONNECT`.
 const STREAM_CLIENT_CONNECT: i64 = 4;
@@ -230,6 +238,7 @@ fn create(vm: &mut Vm, req: &XportRequest) -> VmResult<Result<Stream, XportError
         // Share one SSL_CTX between accepted connections when a session
         // cache is configured (`STREAM_XPORT_OP_LISTEN`); rustls servers
         // keep no sessions (TODO.md row 15).
+        #[cfg(feature = "libssl-tls")]
         if !plain_tcp
             && !rtls::ENABLED
             && (sess::cache_enabled(vm, &opts, false)? || early::server_enabled(vm, &opts)?)
@@ -311,9 +320,13 @@ fn session_stream(opts: &SslOpts) -> Option<SessionParent> {
 /// What setup needs from a `$session_stream`.
 pub(crate) struct SessionParent {
     is_tls: bool,
+    /// The `SSL_CTX` of a parent on libssl.
+    #[cfg(feature = "libssl-tls")]
     ctx: Option<openssl::ssl::SslContext>,
     /// The context of a parent on rustls, in place of `ctx`.
     rctx: Option<Arc<rtls::ClientCtx>>,
+    /// The session of a parent on libssl.
+    #[cfg(feature = "libssl-tls")]
     session: Option<openssl::ssl::SslSession>,
     has_handle: bool,
     callbacks: bool,
@@ -324,8 +337,10 @@ impl SessionParent {
         match s.ops_as::<TlsOps>() {
             Some(o) => SessionParent {
                 is_tls: true,
+                #[cfg(feature = "libssl-tls")]
                 ctx: o.ctx.clone(),
                 rctx: o.rctx.clone(),
+                #[cfg(feature = "libssl-tls")]
                 session: o
                     .tls()
                     .and_then(|t| t.ssl().session().map(ToOwned::to_owned)),
@@ -334,33 +349,28 @@ impl SessionParent {
             },
             None => SessionParent {
                 is_tls: false,
+                #[cfg(feature = "libssl-tls")]
                 ctx: None,
                 rctx: None,
+                #[cfg(feature = "libssl-tls")]
                 session: None,
                 has_handle: false,
                 callbacks: false,
             },
         }
     }
-}
 
-/// Attaches a new `SSL` handle to the socket.
-fn attach(ops: &mut TlsOps, ssl: Ssl) -> bool {
-    let Conn::Plain(tcp) = std::mem::replace(&mut ops.conn, Conn::None) else {
-        warn(Code::CreateFailed, "SSL handle creation failure");
-        return false;
-    };
-    if let Ok(s) = SslStream::new(ssl, tcp) {
-        ops.early_state = early::initial_state(&s, ops.is_client, ops.early_send.is_some());
-        ops.conn = Conn::Tls(s);
-        true
-    } else {
-        warn(Code::CreateFailed, "SSL handle creation failure");
-        false
+    /// Whether the parent has a context (`sslsock->ctx`).
+    fn is_set_up(&self) -> bool {
+        #[cfg(feature = "libssl-tls")]
+        if self.ctx.is_some() {
+            return true;
+        }
+        self.rctx.is_some()
     }
 }
 
-/// Attaches a rustls connection to the socket ([`attach`] of a client on
+/// Attaches a rustls connection to the socket (`attach` of a client on
 /// rustls), sending `sni`.
 fn attach_rtls(ops: &mut TlsOps, rctx: Arc<rtls::ClientCtx>, sni: Option<&str>) -> bool {
     let Conn::Plain(tcp) = std::mem::replace(&mut ops.conn, Conn::None) else {
@@ -368,7 +378,6 @@ fn attach_rtls(ops: &mut TlsOps, rctx: Arc<rtls::ClientCtx>, sni: Option<&str>) 
         return false;
     };
     if let Ok(s) = rtls::Stream::client(&rctx, sni, tcp) {
-        ops.early_state = early::State::None;
         ops.conn = Conn::Rtls(Box::new(s));
         ops.rctx = Some(rctx);
         true
@@ -378,38 +387,19 @@ fn attach_rtls(ops: &mut TlsOps, rctx: Arc<rtls::ClientCtx>, sni: Option<&str>) 
     }
 }
 
-/// [`attach`] of a server on rustls.
+/// `attach` of a server on rustls.
 fn attach_rtls_server(ops: &mut TlsOps, sctx: &rtls::ServerCtx) -> bool {
     let Conn::Plain(tcp) = std::mem::replace(&mut ops.conn, Conn::None) else {
         warn(Code::CreateFailed, "SSL handle creation failure");
         return false;
     };
     if let Ok(s) = rtls::Stream::server(sctx, tcp) {
-        ops.early_state = early::State::None;
         ops.conn = Conn::Rtls(Box::new(s));
         true
     } else {
         warn(Code::CreateFailed, "SSL handle creation failure");
         false
     }
-}
-
-/// Prepares a fresh `SSL` handle: client SNI and connect/accept state
-/// (`state_set` in `php_openssl_enable_crypto`).
-fn prepare_ssl(vm: &mut Vm, ops: &TlsOps, opts: &SslOpts, ssl: &mut Ssl) -> VmResult<bool> {
-    if ops.is_client {
-        if !sess::apply_client_data(vm, ssl, opts)? {
-            return Ok(false);
-        }
-        if let Some(n) = ctx::client_sni(vm, opts, ops.url_name.as_deref())? {
-            let _ = ssl.set_hostname(&n);
-        }
-        ssl.set_connect_state();
-    } else {
-        reneg::init(vm, ssl, opts)?;
-        ssl.set_accept_state();
-    }
-    Ok(true)
 }
 
 /// `php_openssl_setup_crypto`.
@@ -427,6 +417,8 @@ fn setup(
         }
         return Ok(true);
     }
+    // ERR_clear_error().
+    php_openssl::pk::err::clear();
     ops.is_client = method & IS_CLIENT != 0;
     let method_flags = method & !IS_CLIENT;
     if let Some(parent) = session {
@@ -435,7 +427,7 @@ fn setup(
                 Code::SslNotSupported,
                 "Supplied session stream must be an SSL enabled stream",
             );
-        } else if parent.ctx.is_none() && parent.rctx.is_none() {
+        } else if !parent.is_set_up() {
             warn(
                 Code::SslNotSupported,
                 "Supplied SSL session stream is not set up",
@@ -452,32 +444,17 @@ fn setup(
                 Code::PersistentNotSupported,
                 "Supplied SSL session stream with callbacks is not supported for persistent streams",
             );
-        } else if let Some(ctx) = &parent.ctx {
-            let Ok(mut ssl) = Ssl::new(ctx) else {
-                warn(Code::CreateFailed, "SSL handle creation failure");
-                return Ok(false);
-            };
-            if ops.is_client {
-                match &parent.session {
-                    // SAFETY: the session comes from a connection made with
-                    // the same SSL_CTX as `ssl`.
-                    Some(sess) if unsafe { ssl.set_session(sess) }.is_ok() => {}
-                    _ => warn(
-                        Code::CreateFailed,
-                        "SSL session copying failed creation failure",
-                    ),
-                }
+        } else {
+            #[cfg(feature = "libssl-tls")]
+            if let Some(ctx) = &parent.ctx {
+                return libssl::setup_from_parent(vm, ops, opts, parent, ctx);
             }
-            if !prepare_ssl(vm, ops, opts, &mut ssl)? {
-                return Ok(false);
+            if let (Some(rctx), true) = (&parent.rctx, ops.is_client) {
+                // A parent on rustls lends its context, whose resumption
+                // cache holds the parent's session.
+                let sni = ctx::client_sni(vm, opts, ops.url_name.as_deref())?;
+                return Ok(attach_rtls(ops, rctx.clone(), sni.as_deref()));
             }
-            ops.ctx = Some(ctx.clone());
-            return Ok(attach(ops, ssl));
-        } else if let (Some(rctx), true) = (&parent.rctx, ops.is_client) {
-            // A parent on rustls lends its context, whose resumption
-            // cache holds the parent's session.
-            let sni = ctx::client_sni(vm, opts, ops.url_name.as_deref())?;
-            return Ok(attach_rtls(ops, rctx.clone(), sni.as_deref()));
         }
     }
     sess::callbacks_set();
@@ -487,40 +464,23 @@ fn setup(
                 // rustls takes no session callbacks and no early data.
                 ops.callbacks = sess::callbacks_set();
                 let sni = ctx::client_sni(vm, opts, ops.url_name.as_deref())?;
-                return Ok(attach_rtls(ops, rctx, sni.as_deref()));
+                Ok(attach_rtls(ops, rctx, sni.as_deref()))
             }
-            ctx::ClientTls::Failed => return Ok(false),
-            ctx::ClientTls::Libssl => {}
+            ctx::ClientTls::Failed => Ok(false),
+            #[cfg(feature = "libssl-tls")]
+            ctx::ClientTls::Libssl => libssl::setup_new(vm, ops, opts, method_flags),
         }
     } else {
         match ctx::rtls_server(vm, opts, method_flags, ops.persistent)? {
             ctx::ServerTls::Rustls(sctx) => {
                 ops.callbacks = sess::callbacks_set();
-                return Ok(attach_rtls_server(ops, &sctx));
+                Ok(attach_rtls_server(ops, &sctx))
             }
-            ctx::ServerTls::Failed => return Ok(false),
-            ctx::ServerTls::Libssl => {}
+            ctx::ServerTls::Failed => Ok(false),
+            #[cfg(feature = "libssl-tls")]
+            ctx::ServerTls::Libssl => libssl::setup_new(vm, ops, opts, method_flags),
         }
     }
-    let Some(ctx) = ctx::create_ctx(vm, opts, ops.is_client, method_flags, ops.persistent)? else {
-        return Ok(false);
-    };
-    ops.callbacks = sess::callbacks_set();
-    if ops.is_client {
-        match early::client_payload(vm, opts) {
-            Ok(p) => ops.early_send = p,
-            Err(()) => return Ok(false),
-        }
-    }
-    let Ok(mut ssl) = Ssl::new(&ctx) else {
-        warn(Code::CreateFailed, "SSL handle creation failure");
-        return Ok(false);
-    };
-    if !prepare_ssl(vm, ops, opts, &mut ssl)? {
-        return Ok(false);
-    }
-    ops.ctx = Some(ctx);
-    Ok(attach(ops, ssl))
 }
 
 /// `php_openssl_enable_crypto`: 1 on success, 0 when a non-blocking
@@ -546,9 +506,12 @@ fn enable(vm: &mut Vm, ops: &mut TlsOps, opts: &SslOpts, activate: bool) -> VmRe
             // call's: libssl clears errno before each read and write
             // (`clear_sys_error`), so a close after a would-block fails.
             eagain = false;
-            let is_client = ops.is_client;
+            // ERR_clear_error() before each php_openssl_do_handshake().
+            php_openssl::pk::err::clear();
             let r = match &mut ops.conn {
+                #[cfg(feature = "libssl-tls")]
                 Conn::Tls(ssl) => {
+                    let is_client = ops.is_client;
                     let payload = ops.early_send.as_deref().unwrap_or_default();
                     let (state, offset) = (&mut ops.early_state, &mut ops.early_offset);
                     php_ext_streams::bridge::enter(vm, || {
@@ -572,6 +535,7 @@ fn enable(vm: &mut Vm, ops: &mut TlsOps, opts: &SslOpts, activate: bool) -> VmRe
                 Err(e) => {
                     n = -1;
                     let (out, want_read) = match &e {
+                        #[cfg(feature = "libssl-tls")]
                         HandshakeError::Ssl(e) => (
                             handle_ssl_error(e, blocked, false, &mut ops.last_status),
                             e.code() == ErrorCode::WANT_READ,
@@ -627,16 +591,17 @@ fn enable(vm: &mut Vm, ops: &mut TlsOps, opts: &SslOpts, activate: bool) -> VmRe
 
 /// A failed handshake step of either library.
 enum HandshakeError {
+    #[cfg(feature = "libssl-tls")]
     Ssl(openssl::ssl::Error),
     Rtls(rtls::Error),
 }
 
 /// What the verification policy and capture read of a connection.
 struct Peer {
-    /// `SSL_get1_peer_certificate`.
-    leaf: Option<openssl::x509::X509>,
-    /// `SSL_get_peer_cert_chain`.
-    chain: Vec<openssl::x509::X509>,
+    /// `SSL_get1_peer_certificate` (DER).
+    leaf: Option<Vec<u8>>,
+    /// `SSL_get_peer_cert_chain` (DER).
+    chain: Vec<Vec<u8>>,
     /// `SSL_get_verify_result`.
     verify_result: i32,
 }
@@ -644,18 +609,10 @@ struct Peer {
 /// The peer of a connection with a TLS handle; `None` without one.
 fn peer_of(conn: &Conn) -> Option<Peer> {
     match conn {
-        Conn::Tls(s) => Some(Peer {
-            leaf: s.ssl().peer_certificate(),
-            chain: ctx::peer_chain(s.ssl()),
-            verify_result: s.ssl().verify_result().as_raw(),
-        }),
+        #[cfg(feature = "libssl-tls")]
+        Conn::Tls(s) => Some(libssl::peer(s)),
         Conn::Rtls(s) => {
-            // libcrypto parses them, for the policy's checks.
-            let chain: Vec<openssl::x509::X509> = s
-                .peer_chain()
-                .iter()
-                .filter_map(|d| openssl::x509::X509::from_der(d).ok())
-                .collect();
+            let chain = s.peer_chain().clone();
             Some(Peer {
                 leaf: chain.first().cloned(),
                 chain,
@@ -669,6 +626,7 @@ fn peer_of(conn: &Conn) -> Option<Peer> {
 /// `SSL_shutdown`, its result ignored.
 fn shutdown(conn: &mut Conn) {
     match conn {
+        #[cfg(feature = "libssl-tls")]
         Conn::Tls(s) => {
             let _ = s.shutdown();
         }
@@ -688,15 +646,11 @@ fn accept(
         return Ok(Ok(conn));
     };
     let (enable_on_connect, method, timeout) = (lops.enable_on_connect, lops.method, lops.timeout);
-    let callbacks = lops.callbacks;
-    let parent = lops.ctx.clone().map(|ctx| SessionParent {
-        is_tls: true,
-        ctx: Some(ctx),
-        rctx: None,
-        session: None,
-        has_handle: true,
-        callbacks,
-    });
+    // A libssl server's shared SSL_CTX; rustls servers share none.
+    #[cfg(feature = "libssl-tls")]
+    let parent = libssl::listener_parent(lops);
+    #[cfg(not(feature = "libssl-tls"))]
+    let parent = None;
     let mut conn = conn;
     let number = conn.resource_number();
     let Some(tcp) = dup_socket(&mut conn) else {
@@ -885,38 +839,12 @@ fn meta(s: &Stream) -> Option<Value> {
     if !ops.ssl_active {
         return None;
     }
-    if let Conn::Rtls(s) = &ops.conn {
-        return Some(rtls_meta(s));
+    match &ops.conn {
+        Conn::Rtls(s) => Some(rtls_meta(s)),
+        #[cfg(feature = "libssl-tls")]
+        Conn::Tls(_) => libssl::meta(ops),
+        _ => None,
     }
-    let ssl = ops.tls()?.ssl();
-    let mut arr = ZArray::new();
-    let t = arr.make_mut();
-    let proto = match ssl.version_str() {
-        v @ ("TLSv1.3" | "TLSv1.2" | "TLSv1.1" | "TLSv1" | "SSLv3") => v,
-        _ => "UNKNOWN",
-    };
-    t.insert(ZStr::from("protocol"), Value::string(proto));
-    if let Some(c) = ssl.current_cipher() {
-        t.insert(ZStr::from("cipher_name"), Value::string(c.name()));
-        t.insert(
-            ZStr::from("cipher_bits"),
-            Value::Int(i64::from(c.bits().secret)),
-        );
-        t.insert(ZStr::from("cipher_version"), Value::string(c.version()));
-    }
-    t.insert(
-        ZStr::from("session_reused"),
-        Value::Bool(ssl.session_reused()),
-    );
-    if ops.early_state == early::State::Done {
-        if let Some(tls) = ops.tls() {
-            t.insert(ZStr::from("early_data"), Value::string(early::status(tls)));
-        }
-    }
-    if let Some(p) = ssl.selected_alpn_protocol() {
-        t.insert(ZStr::from("alpn_protocol"), Value::Str(ZStr::from(p)));
-    }
-    Some(Value::Array(arr))
 }
 
 /// [`meta`] of a connection on rustls.

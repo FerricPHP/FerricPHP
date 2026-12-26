@@ -8,14 +8,18 @@ rust-version.workspace = true
 
 [dependencies]
 php-support = { path = "../php-support", default-features = false }
-# FTPS (`ftp_ssl_connect`) needs control over the SSL_CTX that
-# php-openssl's `tls::connect` does not expose: no peer verification
-# (ext/ftp never verifies), and TLS session reuse from the control
-# connection on every data connection (`SSL_CTX_sess_set_new_cb` +
-# `SSL_set_session`), which ext/ftp requires.
-openssl = "0.10"
-# FTPS on rustls (`php_openssl::rtls`), with the same session reuse.
+# FTPS on rustls (`php_openssl::rtls`): no peer verification (ext/ftp
+# never verifies), and the control connection's session resumed on every
+# data connection, which ext/ftp requires.
 php-openssl = { path = "../php-openssl" }
+# FTPS on libssl instead (the `libssl-tls` feature): an SSL_CTX of its own
+# (`SSL_CTX_sess_set_new_cb` + `SSL_set_session`).
+openssl = { version = "0.10", optional = true }
+
+[features]
+# FTPS on libssl (php-openssl's feature of the same name, which php-cli's
+# forwards here).
+libssl-tls = ["php-openssl/libssl-tls", "dep:openssl"]
 
 [lints]
 workspace = true

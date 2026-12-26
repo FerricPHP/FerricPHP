@@ -43,6 +43,11 @@ zts = [
 # state on (`zts`) for its several PHP threads. A separate feature keeps static
 # builds (`scripts/build-static.sh`) free of tokio/hyper/rustls.
 fast = ["zts", "dep:php-server"]
+# TLS on libssl instead of rustls (TODO.md row 15), in every crate that
+# makes TLS connections: `cargo build -p php-cli --features libssl-tls`.
+# The default build does not link libssl: TLS runs on rustls, and libssl
+# loads only for the fallbacks that need it.
+libssl-tls = ["php-ext-openssl/libssl-tls", "php-ftp/libssl-tls", "php-mysqlnd/libssl-tls"]
 
 
 [[test]]
@@ -59,6 +64,10 @@ path = "tests/alloc_count_suite.rs"
 
 [dependencies]
 php-server = { path = "../servers/single-process", optional = true }
+# Only for the `libssl-tls` feature to reach them (ext/ftp and ext/mysqli
+# use them through their ext crates).
+php-ftp = { path = "../php-ftp", optional = true }
+php-mysqlnd = { path = "../php-mysqlnd", optional = true }
 php-vm = { path = "../php-vm", default-features = false }
 php-parser = { path = "../php-parser" }
 php-memlimit = { path = "../php-memlimit", default-features = false }

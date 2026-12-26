@@ -10,8 +10,9 @@ rust-version.workspace = true
 [dependencies]
 php-runtime = { path = "../php-runtime" }
 php-support = { path = "../php-support", default-features = false }
-openssl = "0.10"
-openssl-sys = "0.9"
+# The libssl TLS path (the `libssl-tls` feature).
+openssl = { version = "0.10", optional = true }
+openssl-sys = { version = "0.9", optional = true }
 # The symmetric ciphers of `src/evp/` (the block ciphers; the modes are ours).
 aes = "0.8"
 aria = "0.1"
@@ -45,15 +46,18 @@ rustls = { version = "0.23.47", default-features = false, features = ["std", "tl
 [dev-dependencies]
 # Small socket buffers for the TLS tests (`setsockopt`).
 libc = "0.2"
+# libssl peers and libcrypto oracles for the tests.
+openssl = "0.10"
 
 [features]
 # Every TLS client and server on libssl, as before TODO.md row 15's switch
-# (`rtls::ENABLED` false). Off by default: every connection on rustls, with
-# the known limitations row 15 lists (the owner's MVP, 26 Dec 2026). On
-# with `cargo build -p php-cli -p php-openssl --features
-# php-openssl/libssl-tls` (without `-p php-openssl` this cargo leaves it
-# off).
-libssl-tls = []
+# (`rtls::ENABLED` false), with libssl and libcrypto linked through
+# openssl-sys. Off by default: every connection on rustls, with the known
+# limitations row 15 lists (the owner's MVP, 26 Dec 2026), and libssl
+# loaded only for the fallbacks of `src/ffi/ssl.rs`. On with `cargo build
+# -p php-cli --features libssl-tls`, which php-cli forwards to every crate
+# with a libssl path.
+libssl-tls = ["dep:openssl", "dep:openssl-sys"]
 
 [lints]
 workspace = true

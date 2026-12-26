@@ -14,6 +14,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+#[cfg(feature = "libssl-tls")]
 use openssl::ssl::{SslConnector, SslFiletype, SslMethod, SslStream, SslVerifyMode};
 use php_openssl::rtls;
 
@@ -111,6 +112,8 @@ impl Write for Plain {
 #[derive(Debug)]
 enum Stream {
     Plain(Plain),
+    /// TLS on libssl (the `libssl-tls` feature).
+    #[cfg(feature = "libssl-tls")]
     Tls(Box<SslStream<Plain>>),
     /// TLS on rustls (`php_openssl::rtls::ENABLED`).
     Rtls(Box<rtls::Blocking<Plain>>),
@@ -124,6 +127,7 @@ impl Stream {
         match self {
             Stream::Plain(Plain::Tcp(s)) => Read::take(s, n).read_to_end(out),
             Stream::Plain(Plain::Unix(s)) => Read::take(s, n).read_to_end(out),
+            #[cfg(feature = "libssl-tls")]
             Stream::Tls(t) => Read::take(t, n).read_to_end(out),
             Stream::Rtls(t) => Read::take(t, n).read_to_end(out),
         }
@@ -134,6 +138,7 @@ impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Stream::Plain(p) => p.read(buf),
+            #[cfg(feature = "libssl-tls")]
             Stream::Tls(t) => t.read(buf),
             Stream::Rtls(t) => t.read(buf),
         }
@@ -144,6 +149,7 @@ impl Write for Stream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Stream::Plain(p) => p.write(buf),
+            #[cfg(feature = "libssl-tls")]
             Stream::Tls(t) => t.write(buf),
             Stream::Rtls(t) => t.write(buf),
         }
@@ -151,6 +157,7 @@ impl Write for Stream {
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Stream::Plain(p) => p.flush(),
+            #[cfg(feature = "libssl-tls")]
             Stream::Tls(t) => t.flush(),
             Stream::Rtls(t) => t.flush(),
         }
@@ -233,6 +240,7 @@ impl Net {
     /// `mysqlnd_vio::close_stream`
     pub fn close(&mut self) {
         match self.stream.take() {
+            #[cfg(feature = "libssl-tls")]
             Some(Stream::Tls(mut t)) => {
                 let _ = t.shutdown();
             }
@@ -338,11 +346,14 @@ impl Net {
         let Some(Stream::Plain(plain)) = self.stream.take() else {
             return false;
         };
+        #[cfg(feature = "libssl-tls")]
         let stream = if rtls::ENABLED {
             self.build_rtls(plain).map(|t| Stream::Rtls(Box::new(t)))
         } else {
             self.build_tls(plain).map(|t| Stream::Tls(Box::new(t)))
         };
+        #[cfg(not(feature = "libssl-tls"))]
+        let stream = self.build_rtls(plain).map(|t| Stream::Rtls(Box::new(t)));
         match stream {
             Some(s) => {
                 self.stream = Some(s);
@@ -425,14 +436,14 @@ impl Net {
             } else {
                 self.peer_name.as_str()
             };
-            let leaf = openssl::x509::X509::from_der(&t.peer_leaf()?).ok()?;
-            if !php_openssl::tls::peer_name_matches(&leaf, name) {
+            if !php_openssl::tls::peer_name_matches(&t.peer_leaf()?, name) {
                 return None;
             }
         }
         Some(t)
     }
 
+    #[cfg(feature = "libssl-tls")]
     fn build_tls(&mut self, plain: Plain) -> Option<SslStream<Plain>> {
         let verify = self.resolve_verify();
         let o = &mut self.opts;
@@ -498,6 +509,7 @@ impl Net {
             return true;
         }
         let pending = match self.stream.as_mut() {
+            #[cfg(feature = "libssl-tls")]
             Some(Stream::Tls(t)) => t.ssl().pending(),
             Some(Stream::Rtls(t)) => t.pending(),
             _ => 0,
@@ -505,6 +517,7 @@ impl Net {
         let plain = match self.stream.as_ref() {
             None => return false,
             Some(Stream::Plain(p)) => p,
+            #[cfg(feature = "libssl-tls")]
             Some(Stream::Tls(t)) => t.get_ref(),
             Some(Stream::Rtls(t)) => t.get_ref(),
         };
@@ -874,6 +887,7 @@ impl Net {
 /// (ext/mysqli/tests/gh8978.phpt); one without a usable certificate
 /// "no valid certs found cafile stream: '%s'". Returns whether any
 /// certificate was added.
+#[cfg(feature = "libssl-tls")]
 fn load_stream_cafile(b: &mut openssl::ssl::SslConnectorBuilder, cafile: &str) -> bool {
     let Ok(pem) = std::fs::read(cafile) else {
         diag::warn_plain(cafile_open_failure(cafile));
@@ -906,6 +920,16 @@ mod tests {
     /// ext/mysqli/tests/gh8978.phpt: `mysqli_ssl_set(..., 'x509.ca', ...)`
     /// with no such file warns ``"failed loading cafile stream: `x509.ca'"``
     /// without a function prefix, then the connection fails.
+    #[test]
+    fn missing_cafile_warning_text() {
+        assert_eq!(
+            cafile_open_failure("x509.ca"),
+            "failed loading cafile stream: `x509.ca'"
+        );
+    }
+
+    /// [`missing_cafile_warning_text`] through libssl's loader.
+    #[cfg(feature = "libssl-tls")]
     #[test]
     fn missing_cafile_warns_plainly() {
         let _ = diag::take();

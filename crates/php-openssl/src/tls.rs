@@ -34,48 +34,294 @@ pub fn matches_wildcard_name(subject: &str, cert: &str) -> bool {
     false
 }
 
-/// `php_openssl_matches_san_list`, then `php_openssl_matches_common_name`
-/// as `php_openssl_apply_peer_verification_policy` runs them: whether
-/// `peer` is `name`'s.
+/// `EXPAND_IPV6_ADDRESS`: eight upper-case hex groups.
 #[must_use]
-pub fn peer_name_matches(peer: &openssl::x509::X509Ref, name: &str) -> bool {
+pub fn expand_ipv6(b: &[u8; 16]) -> String {
+    let w: Vec<String> = b
+        .chunks(2)
+        .map(|c| format!("{:X}", u16::from(c[0]) << 8 | u16::from(c[1])))
+        .collect();
+    w.join(":")
+}
+
+/// A peer certificate as `php_openssl_apply_peer_verification_policy`
+/// reads its names: the subjectAltName list (`X509_get_ext_d2i`, empty
+/// when the extension is missing, repeated or unreadable) and the data of
+/// its subject's first CN.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeerNames {
+    pub sans: Vec<crate::cert::ext::GenName>,
+    pub cn: Option<Vec<u8>>,
+}
+
+/// The names of the certificate `der` (a peer's, as received). The Rust
+/// decoder reads it when it is canonical; otherwise libcrypto reads it
+/// first, as `d2i_X509` does for C. `None` when libcrypto refuses it.
+#[must_use]
+pub fn peer_names(der: &[u8]) -> Option<PeerNames> {
+    use crate::cert::{decode_canonical, ext, Cert};
+    let cert = decode_canonical(der).or_else(|| {
+        let mark = crate::pk::err::set_mark();
+        let read = crate::ffi::X509Cert::from_der(der).and_then(|x| x.to_der());
+        crate::pk::err::pop_to_mark(mark);
+        Cert::decode(&read?)
+    })?;
+    let sans = match cert.ext_by_nid(ext::NID_SUBJECT_ALT_NAME) {
+        Ok(Some(e)) => ext::general_names(&e.value).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    // NID_commonName: 2.5.4.3.
+    let cn = cert
+        .subject
+        .entries
+        .iter()
+        .find(|e| e.oid == [0x55, 0x04, 0x03])
+        .map(|e| e.value.clone());
+    Some(PeerNames { sans, cn })
+}
+
+/// `php_openssl_matches_san_list`: `(matched, has_service_id)`.
+#[must_use]
+pub fn matches_san_list(peer: &PeerNames, name: &str) -> (bool, bool) {
+    use crate::cert::ext::GenName;
+    // The SRV-ID otherName type, 1.3.6.1.5.5.7.8.7.
+    const SRV_NAME: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x08, 0x07];
+    let name_v6 = name
+        .parse::<std::net::Ipv6Addr>()
+        .ok()
+        .map(|a| expand_ipv6(&a.octets()));
     let mut has_service_id = false;
-    if let Some(sans) = peer.subject_alt_names() {
-        for san in &sans {
-            if let Some(dns) = san.dnsname() {
+    for san in &peer.sans {
+        match san {
+            GenName::Dns(d) => {
                 has_service_id = true;
-                let dns = dns.strip_suffix('.').unwrap_or(dns);
-                if matches_wildcard_name(name, dns) {
-                    return true;
+                // ASN1_STRING_to_UTF8 of the IA5String, refused unless it
+                // is as long as its data: no NUL, nothing past ASCII.
+                if d.iter().any(|&c| c == 0 || c >= 0x80) {
+                    continue;
                 }
-            } else if let Some(ip) = san.ipaddress() {
-                if ip.len() == 4 && name == format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]) {
-                    return true;
+                let d = d.strip_suffix(b".").unwrap_or(d);
+                if matches_wildcard_name(name, &String::from_utf8_lossy(d)) {
+                    return (true, true);
                 }
-                if let (Ok(want), Ok(got)) =
-                    (name.parse::<std::net::Ipv6Addr>(), <[u8; 16]>::try_from(ip))
-                {
-                    if want.octets() == got {
-                        return true;
+            }
+            GenName::Ip(ip) => {
+                if let [a, b, c, d] = ip[..] {
+                    if name.eq_ignore_ascii_case(&format!("{a}.{b}.{c}.{d}")) {
+                        return (true, has_service_id);
+                    }
+                } else if let (Some(want), Ok(got)) = (&name_v6, <[u8; 16]>::try_from(&ip[..])) {
+                    if want.eq_ignore_ascii_case(&expand_ipv6(&got)) {
+                        return (true, has_service_id);
                     }
                 }
-            } else if san.uri().is_some() {
-                has_service_id = true;
             }
+            GenName::Uri(_) => has_service_id = true,
+            GenName::Other(oid, _) if oid == SRV_NAME => has_service_id = true,
+            _ => {}
         }
     }
-    if has_service_id {
-        return false;
+    (false, has_service_id)
+}
+
+/// `php_openssl_matches_common_name` without its warnings: `Ok(())` for a
+/// match, else why not ([`CnMismatch`]; the text it carries is what C's
+/// `%.*s` prints: the data up to its first NUL).
+pub fn matches_common_name(peer: &PeerNames, name: &str) -> Result<(), CnMismatch> {
+    let Some(raw) = &peer.cn else {
+        return Err(CnMismatch::Missing);
+    };
+    let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+    let shown = php_runtime::message::text(&raw[..end]).into_owned();
+    if end != raw.len() {
+        Err(CnMismatch::Malformed(shown))
+    } else if matches_wildcard_name(name, &shown) {
+        Ok(())
+    } else {
+        Err(CnMismatch::Different(shown))
     }
-    let Some(cn) = peer
-        .subject_name()
-        .entries_by_nid(openssl::nid::Nid::COMMONNAME)
-        .next()
-    else {
+}
+
+/// Why [`matches_common_name`] failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CnMismatch {
+    /// No CN: C's "Unable to locate peer certificate CN".
+    Missing,
+    /// A NUL in the CN: C's "is malformed" warning.
+    Malformed(String),
+    /// Another name: C's "did not match expected CN" warning.
+    Different(String),
+}
+
+/// `php_openssl_matches_san_list`, then `php_openssl_matches_common_name`
+/// as `php_openssl_apply_peer_verification_policy` runs them: whether the
+/// certificate `der` is `name`'s.
+#[must_use]
+pub fn peer_name_matches(der: &[u8], name: &str) -> bool {
+    let Some(peer) = peer_names(der) else {
         return false;
     };
-    let raw = cn.data().as_slice();
-    !raw.contains(&0) && matches_wildcard_name(name, &php_runtime::message::text(raw))
+    match matches_san_list(&peer, name) {
+        (true, _) => true,
+        (false, true) => false,
+        (false, false) => matches_common_name(&peer, name).is_ok(),
+    }
+}
+
+/// `SSL_R_*` reasons of the security level's judgements.
+pub mod reason {
+    /// `SSL_R_NO_CERTIFICATE_ASSIGNED`.
+    pub const NO_CERTIFICATE_ASSIGNED: u32 = 177;
+    /// `SSL_R_UNKNOWN_CERTIFICATE_TYPE`.
+    pub const UNKNOWN_CERTIFICATE_TYPE: u32 = 247;
+    /// `SSL_R_X509_LIB`.
+    pub const X509_LIB: u32 = 268;
+    /// `SSL_R_DH_KEY_TOO_SMALL`.
+    pub const DH_KEY_TOO_SMALL: u32 = 394;
+    /// `SSL_R_CA_KEY_TOO_SMALL`.
+    pub const CA_KEY_TOO_SMALL: u32 = 397;
+    /// `SSL_R_CA_MD_TOO_WEAK`.
+    pub const CA_MD_TOO_WEAK: u32 = 398;
+    /// `SSL_R_EE_KEY_TOO_SMALL`.
+    pub const EE_KEY_TOO_SMALL: u32 = 399;
+}
+
+/// `ssl_get_security_level_bits`: the security level `level` as
+/// `SSL_CTX_set_security_level` takes it (an `int`, then held to 0 to 5),
+/// and the bits its `minbits_table` requires.
+fn level_minbits(level: i64) -> (usize, i32) {
+    const MINBITS: [i32; 6] = [0, 80, 112, 128, 192, 256];
+    #[allow(clippy::cast_possible_truncation)]
+    let level = usize::try_from((level as i32).clamp(0, 5)).unwrap_or(0);
+    (level, MINBITS[level])
+}
+
+/// `ssl_security_default_callback` for `SSL_SECOP_TMP_DH`: whether DH
+/// parameters of `bits` security bits pass security level `level` (level
+/// 0 still refuses fewer than 80 bits).
+#[must_use]
+pub fn tmp_dh_allowed(level: i64, bits: i32) -> bool {
+    bits >= level_minbits(level).1.max(80)
+}
+
+/// `ssl_security_cert` of a local certificate (DER) at security level
+/// `level`, as `SSL_CTX_use_certificate` runs it for the leaf and
+/// `SSL_CTX_add0_chain_cert` for the rest of a chain: the key's security
+/// bits, then the signature's unless the certificate is self-signed,
+/// against the level's minimum; level 0 takes anything.
+///
+/// # Errors
+///
+/// The `SSL_R_*` reason of a refusal.
+pub fn cert_security(der: &[u8], is_leaf: bool, level: i64) -> Result<(), u32> {
+    let (level, min) = level_minbits(level);
+    if level == 0 {
+        return Ok(());
+    }
+    let Some((key, sig)) = crate::ffi::cert_security_bits(der) else {
+        return Ok(());
+    };
+    if key < min {
+        return Err(if is_leaf {
+            reason::EE_KEY_TOO_SMALL
+        } else {
+            reason::CA_KEY_TOO_SMALL
+        });
+    }
+    if sig.is_some_and(|s| s < min) {
+        return Err(reason::CA_MD_TOO_WEAK);
+    }
+    Ok(())
+}
+
+/// `ssl_cert_lookup_by_pkey`: the certificate slot (`SSL_PKEY_*`) libssl
+/// keeps a key of type `id` (`EVP_PKEY_get_id`) in, `None` for a type it
+/// has no certificates of (DH, X25519, X448).
+#[must_use]
+pub fn cert_slot(id: i32) -> Option<usize> {
+    use crate::pk::id;
+    match id {
+        id::RSA => Some(0),
+        id::RSA_PSS => Some(1),
+        id::DSA => Some(2),
+        id::EC => Some(3),
+        id::ED25519 => Some(7),
+        id::ED448 => Some(8),
+        _ => None,
+    }
+}
+
+/// `SSL_CTX_use_certificate` of a local leaf certificate (DER) at
+/// security level `level`: [`cert_security`], then `ssl_set_cert`'s
+/// checks of its key.
+///
+/// # Errors
+///
+/// The `SSL_R_*` reason of a refusal.
+pub fn use_certificate(der: &[u8], level: i64) -> Result<(), u32> {
+    cert_security(der, true, level)?;
+    match crate::ffi::cert_key_id(der) {
+        None => Err(reason::X509_LIB),
+        Some(id) if cert_slot(id).is_none() => Err(reason::UNKNOWN_CERTIFICATE_TYPE),
+        Some(_) => Ok(()),
+    }
+}
+
+/// What `SSL_CTX_use_PrivateKey_file(ctx, path, SSL_FILETYPE_PEM)`, then
+/// `SSL_CTX_check_private_key(ctx)`, make of a key file once
+/// `SSL_CTX_use_certificate_chain_file` has set a leaf.
+#[derive(Debug, Clone)]
+pub enum PrivateKeyUse {
+    /// `SSL_CTX_use_PrivateKey_file` failed, with its errors queued.
+    Refused,
+    /// The key was set, in another slot than the leaf's, so
+    /// `SSL_CTX_check_private_key` failed (`SSL_R_NO_CERTIFICATE_ASSIGNED`
+    /// queued).
+    Unmatched(crate::pk::Pkey),
+    /// The key was set, and is the leaf's.
+    Matched(crate::pk::Pkey),
+}
+
+/// [`PrivateKeyUse`] of the PEM key file `path`, read with `pass`, for the
+/// leaf certificate `leaf` (DER): the file read through
+/// `BIO_read_filename` and `PEM_read_bio_PrivateKey`, then `ssl_set_pkey`
+/// puts the key in the slot of its type, where a certificate already
+/// there must hold its public half (`X509_check_private_key`).
+#[must_use]
+pub fn use_private_key_file(path: &[u8], pass: Option<&[u8]>, leaf: &[u8]) -> PrivateKeyUse {
+    use crate::pk::{err, Pkey};
+    /// `X509_R_KEY_VALUES_MISMATCH`.
+    const KEY_VALUES_MISMATCH: u32 = 116;
+    let Some(pem) = err::read_filename(path) else {
+        err::raise(err::lib::SSL, err::R_SYS_LIB);
+        return PrivateKeyUse::Refused;
+    };
+    let Some(key) = Pkey::read_private(&pem, pass) else {
+        err::raise(err::lib::SSL, err::R_PEM_LIB);
+        return PrivateKeyUse::Refused;
+    };
+    let Some(slot) = cert_slot(key.id()) else {
+        err::raise(err::lib::SSL, reason::UNKNOWN_CERTIFICATE_TYPE);
+        return PrivateKeyUse::Refused;
+    };
+    if crate::ffi::cert_key_id(leaf).and_then(cert_slot) != Some(slot) {
+        err::raise(err::lib::SSL, reason::NO_CERTIFICATE_ASSIGNED);
+        return PrivateKeyUse::Unmatched(key);
+    }
+    let leaf_spki = crate::ffi::X509Cert::from_der(leaf)
+        .and_then(|x| x.public_key())
+        .and_then(|k| k.public_der());
+    if leaf_spki.is_none() || leaf_spki != key.spki_der() {
+        err::raise(err::lib::X509, KEY_VALUES_MISMATCH);
+        return PrivateKeyUse::Refused;
+    }
+    PrivateKeyUse::Matched(key)
+}
+
+/// `X509_verify_cert_error_string(n)`.
+#[must_use]
+pub fn verify_error_string(n: i64) -> &'static str {
+    crate::errstr::verify_cert_error_string(n)
 }
 
 /// The certificate blocks `php_openssl_load_stream_cafile()` hands to
@@ -118,6 +364,7 @@ pub fn cafile_pem_blocks(data: &[u8]) -> Vec<&[u8]> {
 /// every certificate block of `pem` (see [`cafile_pem_blocks`]) that
 /// parses to `store`. Returns how many were added; `0` is the caller's cue
 /// for the "no valid certs found cafile stream" warning.
+#[cfg(feature = "libssl-tls")]
 pub fn add_cafile_certs(
     store: &mut openssl::x509::store::X509StoreBuilderRef,
     pem: &[u8],
@@ -136,6 +383,215 @@ pub fn add_cafile_certs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tmp_dh_levels() {
+        // 1024-bit DH has 80 security bits, 2048-bit 112, 3072-bit 128.
+        assert!(tmp_dh_allowed(0, 80));
+        assert!(!tmp_dh_allowed(0, 56));
+        assert!(!tmp_dh_allowed(-3, 79));
+        assert!(tmp_dh_allowed(1, 80));
+        assert!(!tmp_dh_allowed(2, 80));
+        assert!(tmp_dh_allowed(2, 112));
+        assert!(!tmp_dh_allowed(3, 112));
+        assert!(tmp_dh_allowed(3, 128));
+        assert!(!tmp_dh_allowed(5, 192));
+        assert!(!tmp_dh_allowed(9, 192));
+        assert!(tmp_dh_allowed(9, 256));
+        // The level is an int: 2^32 + 1 is level 1.
+        assert!(tmp_dh_allowed((1 << 32) + 1, 80));
+    }
+
+    /// A certificate for `key`, signed with `md` by `issuer` (self-signed
+    /// without one).
+    fn rsa_cert(
+        cn: &str,
+        key: &openssl::pkey::PKey<openssl::pkey::Private>,
+        md: openssl::hash::MessageDigest,
+        issuer: Option<(
+            &openssl::x509::X509,
+            &openssl::pkey::PKey<openssl::pkey::Private>,
+        )>,
+    ) -> Vec<u8> {
+        use openssl::x509::{X509Builder, X509NameBuilder};
+        let mut name = X509NameBuilder::new().expect("name");
+        name.append_entry_by_text("CN", cn).expect("cn");
+        let name = name.build();
+        let mut b = X509Builder::new().expect("builder");
+        b.set_version(2).expect("version");
+        b.set_subject_name(&name).expect("subject");
+        let (iname, ikey) = match issuer {
+            Some((c, k)) => (c.subject_name().to_owned().expect("issuer name"), k),
+            None => (
+                openssl::x509::X509NameRef::to_owned(&name).expect("name"),
+                key,
+            ),
+        };
+        b.set_issuer_name(&iname).expect("issuer");
+        b.set_pubkey(key).expect("pubkey");
+        b.set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).expect("time"))
+            .expect("nb");
+        b.set_not_after(&openssl::asn1::Asn1Time::days_from_now(1).expect("time"))
+            .expect("na");
+        b.sign(ikey, md).expect("sign");
+        b.build().to_der().expect("der")
+    }
+
+    /// The refusals ext/openssl's `local_cert` meets in C (checked against
+    /// `/usr/bin/php8.5` with these kinds of certificates).
+    #[test]
+    fn local_certificates_are_judged_as_libssl_judges_them() {
+        use openssl::hash::MessageDigest;
+        let rsa = |bits| {
+            openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(bits).expect("rsa"))
+                .expect("pkey")
+        };
+        let (k1024, k2048) = (rsa(1024), rsa(2048));
+        // A self-signed RSA-1024 leaf: 80 bits, enough for level 1 only;
+        // its SHA-1 signature is not judged (self-signed).
+        let small = rsa_cert("localhost", &k1024, MessageDigest::sha1(), None);
+        assert_eq!(cert_security(&small, true, 0), Ok(()));
+        assert_eq!(cert_security(&small, true, 1), Ok(()));
+        assert_eq!(
+            cert_security(&small, true, 2),
+            Err(reason::EE_KEY_TOO_SMALL)
+        );
+        assert_eq!(
+            cert_security(&small, true, -7 + (1 << 32) + 9),
+            Err(reason::EE_KEY_TOO_SMALL)
+        );
+        // RSA-2048 (112 bits) leaf signed with SHA-1 (63 bits) by a CA.
+        let ca_der = rsa_cert("CA", &k2048, MessageDigest::sha256(), None);
+        let ca = openssl::x509::X509::from_der(&ca_der).expect("ca");
+        let weak = rsa_cert(
+            "localhost",
+            &k2048,
+            MessageDigest::sha1(),
+            Some((&ca, &k2048)),
+        );
+        assert_eq!(cert_security(&weak, true, 0), Ok(()));
+        assert_eq!(cert_security(&weak, true, 1), Err(reason::CA_MD_TOO_WEAK));
+        // The key is judged before the signature.
+        assert_eq!(cert_security(&weak, true, 3), Err(reason::EE_KEY_TOO_SMALL));
+        // A SHA-256 leaf passes level 2; a chain certificate's own key is
+        // a CA key.
+        let good = rsa_cert(
+            "localhost",
+            &k2048,
+            MessageDigest::sha256(),
+            Some((&ca, &k2048)),
+        );
+        assert_eq!(cert_security(&good, true, 2), Ok(()));
+        let small_ca = rsa_cert("CA", &k1024, MessageDigest::sha256(), None);
+        assert_eq!(
+            cert_security(&small_ca, false, 2),
+            Err(reason::CA_KEY_TOO_SMALL)
+        );
+        assert_eq!(cert_security(&ca_der, false, 2), Ok(()));
+    }
+
+    /// `SSL_CTX_use_certificate_chain_file`'s queue, as ext/openssl shows
+    /// it after `local_cert` fails (`/usr/bin/php8.5`).
+    #[test]
+    fn chain_files_are_read_as_libssl_reads_them() {
+        use crate::pk::err;
+        use openssl::hash::MessageDigest;
+        fn queue() -> Vec<u64> {
+            std::iter::from_fn(|| Some(err::get_error()).filter(|&c| c != 0)).collect()
+        }
+        let key = openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).expect("rsa"))
+            .expect("pkey");
+        let ca = rsa_cert("CA", &key, MessageDigest::sha256(), None);
+        let leaf = rsa_cert(
+            "localhost",
+            &key,
+            MessageDigest::sha256(),
+            Some((&openssl::x509::X509::from_der(&ca).expect("ca"), &key)),
+        );
+        let pem = |der: &[u8]| {
+            openssl::x509::X509::from_der(der)
+                .expect("x509")
+                .to_pem()
+                .expect("pem")
+        };
+        let dir = std::env::temp_dir().join(format!("php-openssl-chain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let ok = |_: &[u8], _: bool| Ok(());
+
+        // Earlier errors are cleared first.
+        err::raise(6, 108);
+        let missing = path("missing.pem");
+        assert_eq!(
+            crate::ffi::use_certificate_chain_file(missing.as_bytes(), ok),
+            None
+        );
+        assert_eq!(queue(), [0x8000_0002, 0x1008_0002, 0x0A08_0002]);
+
+        let text = path("text.pem");
+        std::fs::write(&text, b"<?php echo 1;\n").expect("write");
+        assert_eq!(
+            crate::ffi::use_certificate_chain_file(text.as_bytes(), ok),
+            None
+        );
+        assert_eq!(queue(), [0x0480_006C, 0x0A08_0009]);
+
+        let chain = path("chain.pem");
+        std::fs::write(&chain, [pem(&leaf), pem(&ca)].concat()).expect("write");
+        let mut seen = Vec::new();
+        let got = crate::ffi::use_certificate_chain_file(chain.as_bytes(), |der, is_leaf| {
+            seen.push((der.to_vec(), is_leaf));
+            Ok(())
+        });
+        assert_eq!(got, Some(vec![leaf.clone(), ca.clone()]));
+        assert_eq!(seen, [(leaf.clone(), true), (ca.clone(), false)]);
+        assert_eq!(queue(), []);
+
+        // A refusal is raised in ERR_LIB_SSL, and stops the reading.
+        let got = crate::ffi::use_certificate_chain_file(chain.as_bytes(), |_, is_leaf| {
+            if is_leaf {
+                Ok(())
+            } else {
+                Err(reason::CA_KEY_TOO_SMALL)
+            }
+        });
+        assert_eq!(got, None);
+        assert_eq!(queue(), [0x0A00_018D]);
+
+        // local_pk: SSL_CTX_use_PrivateKey_file, then
+        // SSL_CTX_check_private_key, for the RSA leaf.
+        let key_file = |name: &str, pem: Vec<u8>| {
+            let p = path(name);
+            std::fs::write(&p, pem).expect("write");
+            p
+        };
+        let own = key_file("own.key", key.private_key_to_pem_pkcs8().expect("pem"));
+        let other = openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).expect("rsa"))
+            .expect("pkey");
+        let other = key_file("other.key", other.private_key_to_pem_pkcs8().expect("pem"));
+        let ec = openssl::ec::EcKey::generate(
+            &openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1)
+                .expect("group"),
+        )
+        .expect("ec");
+        let ec = key_file("ec.key", ec.private_key_to_pem().expect("pem"));
+        let used = |p: &str| use_private_key_file(p.as_bytes(), None, &leaf);
+        assert!(matches!(used(&own), PrivateKeyUse::Matched(_)));
+        assert_eq!(queue(), []);
+        // "Unable to set private key file": the leaf's slot holds another
+        // key's certificate.
+        assert!(matches!(used(&other), PrivateKeyUse::Refused));
+        assert_eq!(queue(), [0x0580_0074]);
+        // "Private key does not match certificate!": the key is set in
+        // the EC slot, which has no certificate.
+        assert!(matches!(used(&ec), PrivateKeyUse::Unmatched(_)));
+        assert_eq!(queue(), [0x0A00_00B1]);
+        assert!(matches!(used(&missing), PrivateKeyUse::Refused));
+        assert_eq!(queue(), [0x8000_0002, 0x1008_0002, 0x0A08_0002]);
+        assert!(matches!(used(&text), PrivateKeyUse::Refused));
+        assert_eq!(queue(), [0x1E08_010C, 0x0A08_0009]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn wildcards() {
@@ -193,6 +649,10 @@ mod tests {
         b.set_subject_name(&name).expect("subject");
         b.set_issuer_name(&name).expect("issuer");
         b.set_pubkey(&key).expect("pubkey");
+        b.set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).expect("time"))
+            .expect("nb");
+        b.set_not_after(&openssl::asn1::Asn1Time::days_from_now(1).expect("time"))
+            .expect("na");
         let mut san = SubjectAlternativeName::new();
         for s in sans {
             if s.parse::<std::net::IpAddr>().is_ok() {
@@ -208,25 +668,124 @@ mod tests {
         b.build()
     }
 
+    fn matches(c: &openssl::x509::X509, name: &str) -> bool {
+        peer_name_matches(&c.to_der().expect("der"), name)
+    }
+
     #[test]
     fn peer_names_as_php_matches_them() {
         // The CN, wildcards in its first label only.
-        assert!(peer_name_matches(&named("db.example", &[]), "db.example"));
-        assert!(peer_name_matches(&named("*.example", &[]), "db.example"));
-        assert!(!peer_name_matches(&named("*.example", &[]), "a.db.example"));
-        assert!(!peer_name_matches(
-            &named("db.example", &[]),
-            "other.example"
-        ));
+        assert!(matches(&named("db.example", &[]), "db.example"));
+        assert!(matches(&named("*.example", &[]), "db.example"));
+        assert!(!matches(&named("*.example", &[]), "a.db.example"));
+        assert!(!matches(&named("db.example", &[]), "other.example"));
         // A DNS subjectAltName rules the CN out.
         let c = named("cn.example", &["san.example", "127.0.0.1"]);
-        assert!(peer_name_matches(&c, "san.example"));
-        assert!(peer_name_matches(&c, "127.0.0.1"));
-        assert!(!peer_name_matches(&c, "cn.example"));
+        assert!(matches(&c, "san.example"));
+        assert!(matches(&c, "127.0.0.1"));
+        assert!(!matches(&c, "cn.example"));
         // Only addresses: the CN still counts.
         let c = named("cn.example", &["::1"]);
-        assert!(peer_name_matches(&c, "::1"));
-        assert!(peer_name_matches(&c, "cn.example"));
+        assert!(matches(&c, "::1"));
+        assert!(matches(&c, "cn.example"));
+        // Either spelling of the address.
+        assert!(matches(&c, "0:0:0:0:0:0:0:1"));
+        assert!(!peer_name_matches(b"not a certificate", "cn.example"));
+    }
+
+    #[test]
+    fn ipv6_expands_as_c_prints_it() {
+        let mut b = [0u8; 16];
+        b[0] = 0xfe;
+        b[1] = 0x80;
+        b[15] = 0x0a;
+        assert_eq!(expand_ipv6(&b), "FE80:0:0:0:0:0:0:A");
+    }
+
+    /// The rules of `xp_ssl.c`'s loop over the subjectAltName list.
+    #[test]
+    fn san_lists_are_checked_as_c_does() {
+        use crate::cert::ext::GenName;
+        let p = |san: GenName| PeerNames {
+            sans: vec![san],
+            cn: None,
+        };
+        let dns = |d: &[u8]| p(GenName::Dns(d.to_vec()));
+        // A DNS name with a NUL or a byte past ASCII is passed over, but
+        // still counts as a service id; a trailing dot is dropped.
+        assert_eq!(
+            matches_san_list(&dns(b"a.example\0"), "a.example"),
+            (false, true)
+        );
+        assert_eq!(
+            matches_san_list(&dns(b"\xe4.example"), "\u{e4}.example"),
+            (false, true)
+        );
+        assert_eq!(
+            matches_san_list(&dns(b"a.example."), "a.example"),
+            (true, true)
+        );
+        assert_eq!(
+            matches_san_list(&dns(b"*.example"), "B.EXAMPLE"),
+            (true, true)
+        );
+        // URIs and SRV-IDs only count; other names do not.
+        assert_eq!(
+            matches_san_list(&p(GenName::Uri(b"x".to_vec())), "x"),
+            (false, true)
+        );
+        let srv = vec![0x2b, 6, 1, 5, 5, 7, 8, 7];
+        assert_eq!(
+            matches_san_list(&p(GenName::Other(srv, None)), "x"),
+            (false, true)
+        );
+        assert_eq!(
+            matches_san_list(&p(GenName::Email(b"x".to_vec())), "x"),
+            (false, false)
+        );
+        // Addresses: dotted IPv4, and IPv6 in either spelling.
+        assert_eq!(
+            matches_san_list(&p(GenName::Ip(vec![10, 0, 0, 1])), "10.0.0.1"),
+            (true, false)
+        );
+        assert_eq!(
+            matches_san_list(&p(GenName::Ip(vec![10, 0, 0, 1])), "10.0.0.2"),
+            (false, false)
+        );
+        let mut v6 = vec![0u8; 16];
+        v6[15] = 1;
+        assert_eq!(
+            matches_san_list(&p(GenName::Ip(v6.clone())), "::1"),
+            (true, false)
+        );
+        assert_eq!(
+            matches_san_list(&p(GenName::Ip(v6)), "127.0.0.1"),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn common_names_are_checked_as_c_does() {
+        let peer = |cn: &[u8]| PeerNames {
+            sans: Vec::new(),
+            cn: Some(cn.to_vec()),
+        };
+        assert_eq!(
+            matches_common_name(&peer(b"a.example"), "a.example"),
+            Ok(())
+        );
+        assert_eq!(
+            matches_common_name(&peer(b"a.example\0x"), "a.example"),
+            Err(CnMismatch::Malformed("a.example".into()))
+        );
+        assert_eq!(
+            matches_common_name(&peer(b"b.example"), "a.example"),
+            Err(CnMismatch::Different("b.example".into()))
+        );
+        assert_eq!(
+            matches_common_name(&PeerNames::default(), "a.example"),
+            Err(CnMismatch::Missing)
+        );
     }
 
     #[test]
@@ -253,6 +812,7 @@ mod tests {
         assert_eq!(cafile_pem_blocks(b"plain text\n"), Vec::<&[u8]>::new());
     }
 
+    #[cfg(feature = "libssl-tls")]
     #[test]
     fn cafile_certs_are_added_to_the_store() {
         let mut data = ca_pem("one");

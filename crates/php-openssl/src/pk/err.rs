@@ -15,6 +15,7 @@ pub mod lib {
     pub const PEM: u32 = 9;
     pub const DSA: u32 = 10;
     pub const X509: u32 = 11;
+    pub const SSL: u32 = 20;
     pub const ASN1: u32 = 13;
     pub const CRYPTO: u32 = 15;
     pub const EC: u32 = 16;
@@ -41,6 +42,10 @@ pub const R_ASN1_LIB: u32 = 0xD | COMMON;
 pub const R_EC_LIB: u32 = 0x10 | COMMON;
 /// `ERR_R_DSA_LIB`.
 pub const R_DSA_LIB: u32 = 0xA | COMMON;
+/// `ERR_R_SYS_LIB`.
+pub const R_SYS_LIB: u32 = 0x2 | COMMON;
+/// `ERR_R_PEM_LIB`.
+pub const R_PEM_LIB: u32 = 0x9 | COMMON;
 /// `ERR_R_PASSED_NULL_PARAMETER`.
 pub const R_PASSED_NULL_PARAMETER: u32 = 0x102 | FATAL;
 /// `ERR_R_INTERNAL_ERROR`.
@@ -140,6 +145,23 @@ pub fn read_file(path: &[u8]) -> Option<Vec<u8>> {
         Ok(d) => Some(d),
         Err(e) => {
             raise_fopen(&e);
+            None
+        }
+    }
+}
+
+/// Reads a file as a file BIO opened by `BIO_read_filename` reads it:
+/// when `fopen` fails, the system error, then `ERR_R_SYS_LIB` in
+/// `ERR_LIB_BIO` (`BIO_R_NO_SUCH_FILE` is `BIO_new_file`'s alone). A file
+/// that opens but cannot be read (a directory) reads as empty, as its
+/// `FILE *` gives nothing.
+pub fn read_filename(path: &[u8]) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    match std::fs::File::open(std::ffi::OsStr::from_bytes(path)) {
+        Ok(mut f) => Some(read_all(&mut f).unwrap_or_default()),
+        Err(e) => {
+            raise_sys(e.raw_os_error().unwrap_or(0));
+            raise(lib::BIO, R_SYS_LIB);
             None
         }
     }

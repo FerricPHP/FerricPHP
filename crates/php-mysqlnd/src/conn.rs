@@ -933,7 +933,7 @@ impl ConnData {
     /// The server's RSA public key for `sha256_password` /
     /// `caching_sha2_password` (`mysqlnd_sha256_get_rsa_key` /
     /// `mysqlnd_caching_sha2_get_key`).
-    fn get_rsa_key(&mut self, caching: bool) -> Option<openssl::pkey::PKey<openssl::pkey::Public>> {
+    fn get_rsa_key(&mut self, caching: bool) -> Option<php_openssl::pk::Pkey> {
         let fname = self
             .net
             .server_public_key
@@ -1034,12 +1034,7 @@ impl ConnData {
         }
     }
 
-    fn rsa_encrypt(
-        &mut self,
-        key: &openssl::pkey::PKey<openssl::pkey::Public>,
-        passwd: &[u8],
-        data: &[u8],
-    ) -> Vec<u8> {
+    fn rsa_encrypt(&mut self, key: &php_openssl::pk::Pkey, passwd: &[u8], data: &[u8]) -> Vec<u8> {
         match auth::rsa_encrypt_password(key, passwd, data) {
             Ok(v) => v,
             Err(RsaError::PasswordTooLong) => {

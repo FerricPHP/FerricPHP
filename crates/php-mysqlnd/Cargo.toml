@@ -12,9 +12,20 @@ php-runtime = { path = "../php-runtime" }
 php-hash = { path = "../php-hash" }
 php-memlimit = { path = "../php-memlimit", default-features = false }
 php-support = { path = "../php-support", default-features = false }
-openssl = "0.10"
-# TLS on rustls (`php_openssl::rtls`), as ext/mysqlnd gets it from xp_ssl.c.
+# TLS on rustls (`php_openssl::rtls`), as ext/mysqlnd gets it from
+# xp_ssl.c, and the RSA of the sha256 / caching_sha2 password exchange.
 php-openssl = { path = "../php-openssl" }
+# TLS on libssl instead (the `libssl-tls` feature).
+openssl = { version = "0.10", optional = true }
+
+[dev-dependencies]
+# Keys and decryption to check the RSA password exchange against.
+openssl = "0.10"
+
+[features]
+# TLS on libssl (php-openssl's feature of the same name, which php-cli's
+# forwards here).
+libssl-tls = ["php-openssl/libssl-tls", "dep:openssl"]
 
 [lints]
 workspace = true

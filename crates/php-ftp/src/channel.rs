@@ -9,6 +9,7 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "libssl-tls")]
 use openssl::ssl::{ShutdownResult, SslStream};
 use php_openssl::rtls;
 
@@ -20,7 +21,8 @@ pub(crate) const ETIMEDOUT: i32 = 110;
 pub(crate) enum Channel {
     /// Plain TCP.
     Plain(TcpStream),
-    /// TLS over TCP.
+    /// TLS over TCP on libssl (the `libssl-tls` feature).
+    #[cfg(feature = "libssl-tls")]
     Tls(Box<SslStream<TcpStream>>),
     /// TLS over TCP on rustls (`php_openssl::rtls::ENABLED`).
     Rtls(Box<rtls::Blocking<TcpStream>>),
@@ -31,6 +33,7 @@ impl Channel {
     pub(crate) fn tcp(&self) -> &TcpStream {
         match self {
             Channel::Plain(s) => s,
+            #[cfg(feature = "libssl-tls")]
             Channel::Tls(s) => s.get_ref(),
             Channel::Rtls(s) => s.get_ref(),
         }
@@ -38,12 +41,13 @@ impl Channel {
 
     /// Whether TLS is active on this channel.
     pub(crate) fn is_tls(&self) -> bool {
-        matches!(self, Channel::Tls(_) | Channel::Rtls(_))
+        !matches!(self, Channel::Plain(_))
     }
 
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Channel::Plain(s) => s.read(buf),
+            #[cfg(feature = "libssl-tls")]
             Channel::Tls(s) => s.read(buf),
             Channel::Rtls(s) => s.read(buf),
         }
@@ -52,6 +56,7 @@ impl Channel {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Channel::Plain(s) => s.write(buf),
+            #[cfg(feature = "libssl-tls")]
             Channel::Tls(s) => s.write(buf),
             Channel::Rtls(s) => s.write(buf),
         }
@@ -117,6 +122,7 @@ impl Channel {
         warns: &mut Vec<Vec<u8>>,
     ) -> bool {
         let pending = match self {
+            #[cfg(feature = "libssl-tls")]
             Channel::Tls(s) => s.ssl().pending(),
             Channel::Rtls(s) => s.pending(),
             Channel::Plain(_) => 0,
@@ -147,6 +153,8 @@ impl Channel {
 
     /// Closes the channel; a TLS channel performs PHP's bidirectional
     /// shutdown (`ftp_ssl_shutdown`), draining session tickets.
+    // Only libssl's shutdown warns.
+    #[cfg_attr(not(feature = "libssl-tls"), allow(unused_variables, clippy::ptr_arg))]
     pub(crate) fn close(self, warns: &mut Vec<Vec<u8>>) {
         if let Channel::Rtls(mut s) = self {
             // close_notify, then read until the peer's, EOF or an error.
@@ -159,8 +167,10 @@ impl Channel {
                     }
                 }
             }
+            #[cfg(feature = "libssl-tls")]
             return;
         }
+        #[cfg(feature = "libssl-tls")]
         if let Channel::Tls(mut s) = self {
             let done = match s.shutdown() {
                 Ok(ShutdownResult::Received) => true,

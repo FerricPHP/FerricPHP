@@ -10,9 +10,12 @@
 
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+#[cfg(feature = "libssl-tls")]
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+#[cfg(feature = "libssl-tls")]
 use openssl::ssl::{Ssl, SslContext, SslMethod, SslOptions, SslSession, SslSessionCacheMode};
 
 use crate::channel::{self, io_strerror, secs, Channel};
@@ -145,6 +148,8 @@ struct DataConn {
 
 /// FTPS state shared by the control and data connections.
 enum TlsState {
+    /// On libssl (the `libssl-tls` feature).
+    #[cfg(feature = "libssl-tls")]
     Libssl {
         /// The control connection's `SSL_CTX` (reused for data
         /// connections).
@@ -512,9 +517,16 @@ impl Ftp {
             self.old_ssl = true;
             self.use_ssl_for_data = true;
         }
-        if rtls::ENABLED {
-            return self.start_rtls();
+        #[cfg(feature = "libssl-tls")]
+        if !rtls::ENABLED {
+            return self.start_libssl();
         }
+        self.start_rtls()
+    }
+
+    /// The handshake of [`Self::start_tls`] on libssl.
+    #[cfg(feature = "libssl-tls")]
+    fn start_libssl(&mut self) -> bool {
         let session: Arc<Mutex<Option<SslSession>>> = Arc::new(Mutex::new(None));
         let ctx = {
             let Ok(mut b) = SslContext::builder(SslMethod::tls_client()) else {
@@ -562,10 +574,10 @@ impl Ftp {
             self.warn("Failed to create the SSL context");
             return false;
         };
-        let Some(sock) = self.ctrl.as_ref().and_then(|c| match c {
-            Channel::Plain(s) => s.try_clone().ok(),
-            _ => None,
-        }) else {
+        let Some(Channel::Plain(sock)) = self.ctrl.as_ref() else {
+            return false;
+        };
+        let Ok(sock) = sock.try_clone() else {
             return false;
         };
         let _ = sock.set_read_timeout(Some(self.timeout()));
@@ -900,17 +912,26 @@ impl Ftp {
     /// TLS on the data connection, resuming the control connection's
     /// session (required: PHP refuses servers without resumption).
     fn data_start_tls(&mut self) -> bool {
-        let (ctx, session) = match self.tls.as_ref() {
-            Some(TlsState::Libssl { ctx, session }) => (ctx, session),
+        match self.tls.as_ref() {
+            #[cfg(feature = "libssl-tls")]
+            Some(TlsState::Libssl { ctx, session }) => {
+                let (ctx, session) = (ctx.clone(), Arc::clone(session));
+                self.data_start_libssl(&ctx, &session)
+            }
             Some(TlsState::Rustls(ctx)) => {
                 let ctx = Arc::clone(ctx);
-                return self.data_start_rtls(&ctx);
+                self.data_start_rtls(&ctx)
             }
             None => {
                 self.warn("data_accept: failed to retrieve the existing SSL context");
-                return false;
+                false
             }
-        };
+        }
+    }
+
+    /// [`Self::data_start_tls`] on libssl.
+    #[cfg(feature = "libssl-tls")]
+    fn data_start_libssl(&mut self, ctx: &SslContext, session: &Mutex<Option<SslSession>>) -> bool {
         let Ok(mut ssl) = Ssl::new(ctx) else {
             self.warn("data_accept: failed to create the SSL handle");
             return false;
