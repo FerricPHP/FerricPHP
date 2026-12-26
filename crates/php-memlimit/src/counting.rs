@@ -2114,7 +2114,9 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         // calling thread: tested above, or guaranteed by `alloc_owned`'s
         // caller) touches: a free block holding the next link
         // (`zend_mm_get_next_free_slot`).
-        head.store(unsafe { heap::read_next(p) }, Relaxed);
+        let next = unsafe { heap::read_next(p) };
+        head.store(next, Relaxed);
+        heap::prefetch(next);
         self.owned.store(owned, Relaxed);
         if new > self.peak.load(Relaxed) {
             self.peak.store(new, Relaxed);
