@@ -596,6 +596,11 @@ pub(crate) unsafe fn create_parser_ctxt_without_dict() -> *mut _xmlParserCtxt {
         // endDocument mirrors these into the document properties.
         c.valid = 1;
         c.nsWellFormed = 1;
+        // UPSTREAM-PARITY (parserInternals.c xmlInitParserCtxt): the
+        // embedded validation context reports through this parser context,
+        // so validity errors carry the parser's current position.
+        c.vctxt.userData = ctxt as *mut c_void;
+        c.vctxt.valid = 1;
         // UPSTREAM-PARITY: the standalone flag is tri-state: -1 unknown/unset,
         // 0 "no", 1 "yes" (xmlNewParserCtxt initialises it to -1).
         c.standalone = -1;

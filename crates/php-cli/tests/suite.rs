@@ -213,6 +213,7 @@ mod php_ext_date_tests {
 
 #[path = "../../php-ext-dom/tests"]
 mod php_ext_dom_tests {
+    mod dtd_validity;
     mod external_entity;
     mod script;
 }

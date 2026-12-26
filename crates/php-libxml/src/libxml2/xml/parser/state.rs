@@ -865,15 +865,6 @@ impl XmlParser {
                 (*self.ctxt).instate = XML_PARSER_EOF;
             }
 
-            // UPSTREAM-PARITY: the parsed document inherits the standalone flag
-            // from the XML declaration (tri-state: -1 unset, 0 "no", 1 "yes").
-            unsafe {
-                let doc = (*self.ctxt).myDoc;
-                if !doc.is_null() {
-                    (*doc).standalone = (*self.ctxt).standalone;
-                }
-            }
-
             self.sax_end_document();
 
             // UPSTREAM-PARITY (xmlParseDocument): a not-well-formed document is
@@ -1213,6 +1204,16 @@ impl XmlParser {
                 unsafe { (*self.ctxt).standalone = 0 };
             } else {
                 self.set_warning("Invalid standalone value in XML declaration");
+            }
+        }
+        // UPSTREAM-PARITY (SAX2.c xmlSAX2StartDocument): the document takes
+        // the flag once, from the declaration; validation may lower it later
+        // (valid.c xmlValidateAttributeValue2). Here the document can exist
+        // before the declaration is read.
+        unsafe {
+            let doc = (*self.ctxt).myDoc;
+            if !doc.is_null() {
+                (*doc).standalone = (*self.ctxt).standalone;
             }
         }
 
@@ -8103,229 +8104,30 @@ impl XmlParser {
         }
     }
 
-    /// UPSTREAM-PARITY (SAX2.c xmlSAX2EndElementNs): per-element DTD
-    /// validation of the just-closed element, run before the node is popped
-    /// (children are complete). Mirrors the tree path of upstream
-    /// `xmlValidateOneElement` (valid.c): declaration lookup across the
-    /// INTERNAL and EXTERNAL subsets (xmlValidGetElemDecl), then the
-    /// etype-specific content checks (UNDEFINED / EMPTY / ANY / MIXED /
-    /// ELEMENT) with the upstream diagnostics. Errors are attributed to the
-    /// end-tag position (input already past the closing '>'), so libxml
-    /// consumers (php) report the end-tag line, exactly like upstream's
-    /// parser-located validity errors. Attribute declarations are NOT
-    /// rechecked here (upstream validates attributes at start tags).
+    /// UPSTREAM-PARITY (SAX2.c xmlSAX2EndElementNs, libxml2 2.9.14): a
+    /// validating parse checks the just-closed element (children complete)
+    /// with xmlValidateOneElement before the node is popped: its declaration,
+    /// its content and its required attributes. The errors take the
+    /// position of the C input, past the end tag's `>`.
     fn validate_end_element(&mut self) {
         unsafe {
             let ctxt = self.ctxt;
-            if (*ctxt).validate == 0 || (*ctxt).wellFormed == 0 || (*ctxt).node.is_null() {
-                return;
-            }
-            let my_doc = (*ctxt).myDoc;
-            if my_doc.is_null() {
-                return;
-            }
-            let int_dtd = (*my_doc).intSubset;
-            let ext_dtd = (*my_doc).extSubset;
-            if int_dtd.is_null() && ext_dtd.is_null() {
-                return;
-            }
-            let node = (*ctxt).node;
-            if (*node).type_
-                != crate::libxml2::abi::types::xmlElementType::XML_ELEMENT_NODE as c_int
-                || (*node).name.is_null()
+            if (*ctxt).validate == 0
+                || (*ctxt).wellFormed == 0
+                || (*ctxt).node.is_null()
+                || (*ctxt).myDoc.is_null()
+                || (*(*ctxt).myDoc).intSubset.is_null()
             {
                 return;
             }
-            let node_name = (*node).name;
-            let prefix = if !(*node).ns.is_null() {
-                (*(*node).ns).prefix
-            } else {
-                ptr::null()
-            };
-
-            // Declaration lookup (xmlValidGetElemDecl): prefixed lookup on
-            // both subsets first, then the plain-name fallback, internal
-            // subset winning over the external subset.
-            let mut decl =
-                crate::libxml2::xml::validation::get_dtd_qelement_desc(int_dtd, node_name, prefix);
-            if decl.is_null() && !ext_dtd.is_null() {
-                decl = crate::libxml2::xml::validation::get_dtd_qelement_desc(
-                    ext_dtd, node_name, prefix,
-                );
-            }
-            if decl.is_null() {
-                decl = crate::libxml2::xml::validation::get_dtd_qelement_desc(
-                    int_dtd,
-                    node_name,
-                    ptr::null(),
-                );
-            }
-            if decl.is_null() && !ext_dtd.is_null() {
-                decl = crate::libxml2::xml::validation::get_dtd_qelement_desc(
-                    ext_dtd,
-                    node_name,
-                    ptr::null(),
-                );
-            }
-            if decl.is_null() {
-                (*ctxt).valid = 0;
-                self.raise_end_element_valid_error(
-                    crate::libxml2::abi::types::XML_DTD_UNKNOWN_ELEM,
-                    format!(
-                        "No declaration for element {}\n",
-                        crate::libxml2::xml::string::xmlstr_to_string(node_name)
-                    ),
-                );
-                return;
-            }
-
-            use crate::libxml2::abi::types::xmlElementContentType::*;
-            use crate::libxml2::abi::types::xmlElementTypeVal::*;
-            let mut ret = 1;
-            match (*decl).etype {
-                t if t == XML_ELEMENT_TYPE_UNDEFINED as c_int => {
-                    (*ctxt).valid = 0;
-                    self.raise_end_element_valid_error(
-                        crate::libxml2::abi::types::XML_DTD_UNKNOWN_ELEM,
-                        format!(
-                            "No declaration for element {}\n",
-                            crate::libxml2::xml::string::xmlstr_to_string(node_name)
-                        ),
-                    );
-                    return;
-                }
-                t if t == XML_ELEMENT_TYPE_EMPTY as c_int => {
-                    if !(*node).children.is_null() {
-                        ret = 0;
-                        self.raise_end_element_valid_error(
-                            528, // XML_DTD_NOT_EMPTY
-                            format!(
-                                "Element {} was declared EMPTY this one has content\n",
-                                crate::libxml2::xml::string::xmlstr_to_string(node_name)
-                            ),
-                        );
-                    }
-                }
-                t if t == XML_ELEMENT_TYPE_ANY as c_int => {}
-                t if t == XML_ELEMENT_TYPE_MIXED as c_int => {
-                    let content = (*decl).content;
-                    if !content.is_null() && (*content).type_ == XML_ELEMENT_CONTENT_PCDATA as c_int
-                    {
-                        // Declared #PCDATA: any element child is an error.
-                        let mut child = (*node).children;
-                        while !child.is_null() {
-                            if (*child).type_
-                                == crate::libxml2::abi::types::xmlElementType::XML_ELEMENT_NODE
-                                    as c_int
-                            {
-                                ret = 0;
-                                self.raise_end_element_valid_error(
-                                    529, // XML_DTD_NOT_PCDATA
-                                    format!(
-                                        "Element {} was declared #PCDATA but contains non text nodes\n",
-                                        crate::libxml2::xml::string::xmlstr_to_string(node_name)
-                                    ),
-                                );
-                                break;
-                            }
-                            child = (*child).next;
-                        }
-                    } else {
-                        // Mixed list: every element child must be listed.
-                        let mut child = (*node).children;
-                        while !child.is_null() {
-                            if (*child).type_
-                                == crate::libxml2::abi::types::xmlElementType::XML_ELEMENT_NODE
-                                    as c_int
-                            {
-                                let mut fullname = (*child).name;
-                                let mut owned: *mut xmlChar = ptr::null_mut();
-                                if !(*child).ns.is_null() && !(*(*child).ns).prefix.is_null() {
-                                    fullname = crate::libxml2::xml::string::build_qname(
-                                        (*child).name,
-                                        (*(*child).ns).prefix,
-                                        ptr::null_mut(),
-                                        0,
-                                    );
-                                    owned = fullname as *mut xmlChar;
-                                }
-                                let ok = crate::libxml2::xml::validation::validate_check_mixed(
-                                    ptr::null_mut(),
-                                    content,
-                                    fullname,
-                                );
-                                if ok != 1 {
-                                    ret = 0;
-                                    self.raise_end_element_valid_error(
-                                        515, // XML_DTD_INVALID_CHILD
-                                        format!(
-                                            "Element {} is not declared in {} list of possible children\n",
-                                            crate::libxml2::xml::string::xmlstr_to_string(fullname),
-                                            crate::libxml2::xml::string::xmlstr_to_string(node_name)
-                                        ),
-                                    );
-                                }
-                                if !owned.is_null() {
-                                    crate::libxml2::abi::allocator::xmlFreeImpl(
-                                        owned as *mut c_void,
-                                    );
-                                }
-                            }
-                            child = (*child).next;
-                        }
-                    }
-                }
-                t if t == XML_ELEMENT_TYPE_ELEMENT as c_int => {
-                    // Element-only content: collect child element qnames and
-                    // check against the content model.
-                    let mut names: Vec<*const xmlChar> = Vec::new();
-                    let mut owned: Vec<*mut xmlChar> = Vec::new();
-                    let mut child = (*node).children;
-                    while !child.is_null() {
-                        if (*child).type_
-                            == crate::libxml2::abi::types::xmlElementType::XML_ELEMENT_NODE as c_int
-                        {
-                            let mut fullname = (*child).name;
-                            if !(*child).ns.is_null() && !(*(*child).ns).prefix.is_null() {
-                                let fnp = crate::libxml2::xml::string::build_qname(
-                                    (*child).name,
-                                    (*(*child).ns).prefix,
-                                    ptr::null_mut(),
-                                    0,
-                                );
-                                if !fnp.is_null() {
-                                    fullname = fnp;
-                                    owned.push(fnp);
-                                }
-                            }
-                            names.push(fullname);
-                        }
-                        child = (*child).next;
-                    }
-                    let result =
-                        crate::libxml2::xml::dtd::valid_content_model((*decl).content, &names);
-                    for n in owned {
-                        crate::libxml2::abi::allocator::xmlFreeImpl(n as *mut c_void);
-                    }
-                    if result != crate::libxml2::xml::dtd::ContentModelResult::Valid {
-                        ret = 0;
-                        // expecting/got formatting (valid.c
-                        // xmlValidateElementContent warn branch).
-                        let elem_str = crate::libxml2::xml::string::xmlstr_to_string(node_name);
-                        let expr = snprintf_element_content((*decl).content, true);
-                        let got = snprintf_children_list((*node).children);
-                        self.raise_end_element_valid_error(
-                            504, // XML_DTD_CONTENT_MODEL
-                            format!(
-                                "Element {} content does not follow the DTD, expecting {}, got {}\n",
-                                elem_str, expr, got
-                            ),
-                        );
-                    }
-                }
-                _ => {}
-            }
-            (*ctxt).valid &= ret;
+            self.sync_input_position();
+            let vctxt = ptr::addr_of_mut!((*ctxt).vctxt);
+            let ok = crate::libxml2::xml::validation::validate_one_element(
+                vctxt,
+                (*ctxt).myDoc,
+                (*ctxt).node,
+            );
+            (*ctxt).valid &= ok;
         }
     }
 
@@ -8344,26 +8146,6 @@ impl XmlParser {
             Some(pos) => self.raise_error_at(domain, code, level, msg, None, None, None, 0, pos),
             None => self.raise_error_now(domain, code, level, msg, None, None, None, 0),
         }
-    }
-
-    /// Raise one parse-time DTD validity error at the end-tag position.
-    fn raise_end_element_valid_error(&mut self, code: c_int, msg: String) {
-        unsafe {
-            (*self.ctxt).valid = 0;
-        }
-        self.sync_input_position();
-        let byte_pos = self.tokenizer.current_pos().2;
-        self.raise_error_at(
-            crate::libxml2::abi::types::XML_FROM_VALID,
-            code,
-            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
-            msg,
-            None,
-            None,
-            None,
-            0,
-            byte_pos,
-        );
     }
 
     /// Resolve an [`XmlText`] to its bytes (§16.5.3): an owned payload

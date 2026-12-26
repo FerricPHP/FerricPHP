@@ -98,6 +98,99 @@ pub(crate) mod default_sax_handler {
         ctx as *mut _xmlParserCtxt
     }
 
+    /// UPSTREAM-PARITY (SAX2.c, libxml2 2.9.14): the handler validates as
+    /// it builds when the parse validates, the document is well-formed so
+    /// far and it has an internal subset.
+    ///
+    /// # Safety
+    ///
+    /// `c.myDoc` is NULL or a live document.
+    unsafe fn validating(c: &_xmlParserCtxt) -> bool {
+        c.html == 0
+            && c.validate != 0
+            && c.wellFormed != 0
+            && !c.myDoc.is_null()
+            && unsafe { !(*c.myDoc).intSubset.is_null() }
+    }
+
+    /// `vctxt.flags` bit set once the DTD has been finished and the root
+    /// checked (libxml2 2.9.14 `finishDtd == XML_CTXT_FINISH_DTD_1`).
+    const VCTXT_DTD_VALIDATED: c_uint = 1;
+
+    /// UPSTREAM-PARITY (SAX2.c xmlSAX2AttributeNs, libxml2 2.9.14): a
+    /// validating parse checks each attribute against its declaration (which
+    /// registers IDs and IDREFs), with its value's entities substituted when
+    /// the parse keeps references.
+    ///
+    /// # Safety
+    ///
+    /// `ctxt` is a live parser context; `node` and `attr` live nodes of its
+    /// document; `value` points at `len` bytes.
+    unsafe fn validate_attribute(
+        ctxt: *mut _xmlParserCtxt,
+        node: *mut _xmlNode,
+        attr: *mut _xmlAttr,
+        value: *const xmlChar,
+        len: isize,
+    ) {
+        unsafe {
+            let c = &mut *ctxt;
+            let raw = core::slice::from_raw_parts(value, len.max(0) as usize);
+            let mut dup: *mut xmlChar = ptr::null_mut();
+            if c.replaceEntities == 0 && raw.contains(&b'&') {
+                c.depth += 1;
+                dup = crate::libxml2::abi::exports_string::xmlStringLenDecodeEntities(
+                    ctxt,
+                    value,
+                    len as c_int,
+                    1, // XML_SUBSTITUTE_REF
+                    0,
+                    0,
+                    0,
+                );
+                c.depth -= 1;
+            }
+            if dup.is_null() {
+                dup = crate::libxml2::abi::exports_xml2::xmlStrndup(value, len as c_int);
+            }
+            let vctxt = ptr::addr_of_mut!((*ctxt).vctxt);
+            let ok = crate::libxml2::xml::validation::validate_one_attribute(
+                vctxt, c.myDoc, node, attr, dup,
+            );
+            (*ctxt).valid &= ok;
+            if !dup.is_null() {
+                allocator::xmlFreeImpl(dup.cast());
+            }
+        }
+    }
+
+    /// UPSTREAM-PARITY (SAX2.c xmlSAX2StartElementNs, libxml2 2.9.14): at
+    /// the first element a validating parse finishes the DTD
+    /// (xmlValidateDtdFinal) and checks the root element's name.
+    ///
+    /// # Safety
+    ///
+    /// `ctxt` is a live parser context.
+    unsafe fn validate_root_once(ctxt: *mut _xmlParserCtxt) {
+        unsafe {
+            let c = &mut *ctxt;
+            if c.validate == 0 || c.vctxt.flags & VCTXT_DTD_VALIDATED != 0 {
+                return;
+            }
+            let vctxt = ptr::addr_of_mut!((*ctxt).vctxt);
+            let chk = crate::libxml2::xml::validation::validate_dtd_final(vctxt, (*ctxt).myDoc);
+            if chk <= 0 {
+                (*ctxt).valid = 0;
+            }
+            if chk < 0 {
+                (*ctxt).wellFormed = 0;
+            }
+            let ok = crate::libxml2::xml::validation::validate_root(vctxt, (*ctxt).myDoc);
+            (*ctxt).valid &= ok;
+            (*ctxt).vctxt.flags |= VCTXT_DTD_VALIDATED;
+        }
+    }
+
     /// Current source line from the parser input (0 when unavailable).
     /// Current source line from the parser input, clamped to `USHRT_MAX`
     /// (0 when unavailable).
@@ -1059,6 +1152,14 @@ pub(crate) mod default_sax_handler {
 
         // SAFETY: The context is guaranteed valid by the caller.
         unsafe {
+            // UPSTREAM-PARITY (SAX2.c xmlSAX2EndDocument, libxml2 2.9.14): a
+            // validating parse ends with the document-wide checks (IDREFs).
+            if validating(&*ctxt) {
+                let vctxt = ptr::addr_of_mut!((*ctxt).vctxt);
+                let ok =
+                    crate::libxml2::xml::validation::validate_document_final(vctxt, (*ctxt).myDoc);
+                (*ctxt).valid &= ok;
+            }
             let c = &*ctxt;
             if !c.myDoc.is_null() {
                 // Propagate version from context to document.
@@ -1240,6 +1341,15 @@ pub(crate) mod default_sax_handler {
                     let ns_prefix = *namespaces.add((i * 2) as usize);
                     let ns_uri = *namespaces.add((i * 2 + 1) as usize);
                     let new_ns = tree::new_ns(node, ns_uri, ns_prefix);
+                    // UPSTREAM-PARITY (SAX2.c xmlSAX2StartElementNs): a
+                    // validating parse checks each declaration.
+                    if !new_ns.is_null() && validating(c) {
+                        let vctxt = ptr::addr_of_mut!((*ctxt).vctxt);
+                        let ok = crate::libxml2::xml::validation::validate_one_namespace(
+                            vctxt, c.myDoc, node, prefix, new_ns, ns_uri,
+                        );
+                        c.valid &= ok;
+                    }
                     if own_ns.is_null() && !URI.is_null() && !new_ns.is_null() {
                         let same = if ns_prefix.is_null() {
                             prefix.is_null()
@@ -1379,8 +1489,13 @@ pub(crate) mod default_sax_handler {
                         );
                         // UPSTREAM-PARITY (SAX2.c xmlSAX2AttributeNs tail):
                         // ID/IDREF attributes are registered against the
-                        // DTD attribute declarations.
-                        if !attr.is_null() {
+                        // DTD attribute declarations, by the validation when
+                        // the parse validates.
+                        let validate_attr = !attr.is_null() && validating(c);
+                        if validate_attr {
+                            validate_attribute(ctxt, node, attr, attr_value_start, value_len);
+                        }
+                        if !attr.is_null() && !validate_attr {
                             let av = (*attr).children;
                             let v = if av.is_null() || (*av).content.is_null() {
                                 ptr::null()
@@ -1473,6 +1588,7 @@ pub(crate) mod default_sax_handler {
                 *c.nodeTab.add(c.nodeNr as usize) = node;
                 c.nodeNr += 1;
             }
+            validate_root_once(ctxt);
         }
     }
 
