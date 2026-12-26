@@ -3144,7 +3144,11 @@ impl ZendCompile {
         }
         self.cache_size += kept;
         // (Behind more slots than the number holds, none is kept.)
-        u16::try_from(first / 8).unwrap_or(crate::zend_execute::NO_KEPT)
+        let most = crate::zend_execute::KEPT_VOID - 1;
+        u16::try_from(first / 8)
+            .ok()
+            .filter(|&n| n < most)
+            .unwrap_or(crate::zend_execute::NO_KEPT)
     }
 
     /// `zend_compile_call` of a function declared earlier in the file, by
@@ -15212,8 +15216,7 @@ mod tests {
         let oa = OpArray {
             ty: crate::zend_execute::ZEND_USER_FUNCTION,
             cache_epoch: std::cell::Cell::new(0),
-            kept_from: crate::zend_execute::NO_KEPT,
-            kept_gen: std::cell::Cell::new(0),
+            kept_from: std::cell::Cell::new(crate::zend_execute::NO_KEPT),
             try_catch: Vec::new(),
             live_range: Vec::new(),
             decls: None,
@@ -15242,7 +15245,7 @@ mod tests {
             function_name: ZStr::empty(),
             num_args: 0,
             required_num_args: 0,
-            cache: Box::new([]),
+            cache: crate::run_time_cache::RunTimeCache::default(),
         };
         let mut vm = crate::Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
         let mut stack = VmStack::new();

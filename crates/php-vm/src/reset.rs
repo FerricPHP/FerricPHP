@@ -3,9 +3,7 @@
 //! Request reset restoring clean VM state across request boundaries
 //! without rebuilding the VM (for persistent worker SAPIs such as `mod_php`).
 
-use crate::class::{
-    cflags, Class, ClassConst, ClassUpdate, ConstExpr, StaticProp, StaticState,
-};
+use crate::class::{cflags, Class, ClassConst, ClassUpdate, ConstExpr, StaticProp, StaticState};
 use crate::func::{Func, UserFunction};
 use crate::vm::{Throw, Vm};
 use php_runtime::array::DeepRelease;
