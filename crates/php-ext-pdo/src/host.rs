@@ -225,11 +225,8 @@ pub fn write_property_scoped(
     name: &ZStr,
     value: Value,
 ) -> VmResult<()> {
-    let name = name.to_string_lossy();
-    match scope {
-        Some(s) => vm.set_property_scoped(obj, &name, value, s),
-        None => vm.set_property(obj, &name, value),
-    }
+    // (The column's own string, any bytes: a property created here shares it.)
+    vm.update_property(obj, name, value, scope)
 }
 
 fn class_info_of(cls: &Rc<Class>) -> ClassInfo {
