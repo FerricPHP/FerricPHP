@@ -78,9 +78,9 @@ fn preg_match_all(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     do_match(vm, a, true)
 }
 
-/// The common `preg_match()` (no flags, no offset, no named groups when
-/// capturing): its one match is read straight from the PCRE2 ovector, with
-/// no recorded copy of it. `None` when the match takes the general path.
+/// The common `preg_match()` (no flags, no named groups when capturing):
+/// its one match is read straight from the PCRE2 ovector, with no recorded
+/// copy of it. `None` when the match takes the general path.
 fn match_first_fast(
     vm: &mut Vm,
     a: &Args,
@@ -88,11 +88,12 @@ fn match_first_fast(
     cfg: &MatchConfig,
     subject: &ZStr,
     capture: bool,
+    offset: i64,
 ) -> VmResult<Option<Value>> {
     let num_subpats = re.capture_count() + 1;
     let utf = re.is_utf();
     let mut thrown = None;
-    let found = php_pcre::match_first(re, cfg, subject.as_bytes(), capture, |m| {
+    let found = php_pcre::match_first_at(re, cfg, subject.as_bytes(), capture, offset, |m| {
         let fits = m.mark().is_none()
             && php_memlimit::would_fit(
                 (m.count() + re.name_count() + 2) * (subject.len() + 64) + 512,
@@ -158,8 +159,8 @@ fn do_match(vm: &mut Vm, a: &Args, global: bool) -> VmResult<Value> {
     if global && capture {
         memory::precheck_match_all(vm, &re, &cfg, subject.as_bytes())?;
     }
-    if !global && flags == 0 && offset == 0 && (!capture || re.name_count() == 0) {
-        if let Some(result) = match_first_fast(vm, a, &re, &cfg, &subject, capture)? {
+    if !global && flags == 0 && (!capture || re.name_count() == 0) {
+        if let Some(result) = match_first_fast(vm, a, &re, &cfg, &subject, capture, offset)? {
             return Ok(result);
         }
     }
@@ -284,10 +285,8 @@ pub(crate) fn match_in_place(
                 return None;
             }
             in_place_all(re, &cfg, subject)
-        } else if flags == 0 && offset == 0 {
-            in_place_first(re, &cfg, subject)
         } else {
-            in_place_first_with(re, &cfg, subject, flags, offset)
+            in_place_first(re, &cfg, subject, flags, offset)
         }
     })??;
     if built.valid_utf8 {
@@ -349,19 +348,34 @@ fn value_drops_quietly(v: &Value, depth: u8) -> bool {
     }
 }
 
-/// The single match of [`do_match`]'s common `preg_match()`, read from the
-/// PCRE2 ovector into the table of `$matches`.
-fn in_place_first(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPlace> {
+/// The single match of `preg_match()` (`$flags` of `PREG_OFFSET_CAPTURE`
+/// and `PREG_UNMATCHED_AS_NULL`, any `$offset`), read from the PCRE2
+/// ovector into the table of `$matches`, without `Args` framing. `None`
+/// leaves the call to [`do_match`]: flags with an order, an offset of
+/// `i64::MIN` or past the end, a result that may not fit.
+fn in_place_first(
+    re: &Regex,
+    cfg: &MatchConfig,
+    subject: &ZStr,
+    flags: i64,
+    offset: i64,
+) -> Option<InPlace> {
+    const ALLOWED: i64 = php_pcre::PREG_OFFSET_CAPTURE | php_pcre::PREG_UNMATCHED_AS_NULL;
+    if flags & !ALLOWED != 0 {
+        return None;
+    }
     let num_subpats = re.capture_count() + 1;
     let utf = re.is_utf();
-    let names = (re.name_count() != 0).then(|| re.group_names());
     let mut over = false;
-    let fits = memory::match_fits_cheaply(re, subject.len());
-    let found = php_pcre::match_first(re, cfg, subject.as_bytes(), true, |m| {
-        if fits || memory::try_check(memory::match_size(&m, re, 0)) {
-            Some(match names {
-                Some(names) => named_subpats_table(m, names, utf),
-                None => unnamed_subpats_table(m, num_subpats, 0, utf),
+    let fits = memory::match_fits_cheaply(re, subject.len(), flags);
+    let found = php_pcre::match_first_at(re, cfg, subject.as_bytes(), true, offset, |m| {
+        if fits || memory::try_check(memory::match_size(&m, re, flags)) {
+            Some(if re.name_count() == 0 {
+                unnamed_subpats_table(m, num_subpats, flags, utf)
+            } else if flags == 0 {
+                named_subpats_table(m, re.group_names(), utf)
+            } else {
+                named_subpats_table_with(m, re.group_names(), num_subpats, flags, utf)
             })
         } else {
             over = true;
@@ -384,48 +398,6 @@ fn in_place_first(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPla
         },
         last_error: Some(found.last_error),
         valid_utf8: found.subject_valid_utf8,
-    })
-}
-
-/// Single `preg_match()` with non-zero `$flags` (`PREG_OFFSET_CAPTURE` /
-/// `PREG_UNMATCHED_AS_NULL`) or non-zero `$offset`, without `Args` framing.
-fn in_place_first_with(
-    re: &Regex,
-    cfg: &MatchConfig,
-    subject: &ZStr,
-    flags: i64,
-    offset: i64,
-) -> Option<InPlace> {
-    const ALLOWED: i64 = php_pcre::PREG_OFFSET_CAPTURE | php_pcre::PREG_UNMATCHED_AS_NULL;
-    if flags & !ALLOWED != 0 || offset == i64::MIN {
-        return None;
-    }
-    let spans = php_pcre::match_one_spans(re, cfg, subject.as_bytes(), true, flags, offset);
-    if spans.warning().is_some() {
-        return None;
-    }
-    let res = match spans.result() {
-        Ok(n) => Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
-        Err(MatchFailure::Failed) => Value::Bool(false),
-        Err(MatchFailure::InvalidFlags | MatchFailure::InvalidOffset) => return None,
-    };
-    if !memory::try_check(memory::spans_size(&spans, re, false, flags)) {
-        return None;
-    }
-    let utf = re.is_utf();
-    let num_subpats = re.capture_count() + 1;
-    let matches = spans.matches().next().map_or_else(HashTable::new, |m| {
-        if re.name_count() == 0 {
-            unnamed_subpats_table(m, num_subpats, flags, utf)
-        } else {
-            named_subpats_table_with(m, re.group_names(), num_subpats, flags, utf)
-        }
-    });
-    Some(InPlace {
-        matches,
-        result: res,
-        last_error: spans.last_error(),
-        valid_utf8: spans.subject_valid_utf8(),
     })
 }
 

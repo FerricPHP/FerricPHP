@@ -306,19 +306,30 @@ fn span_value_size(span: Option<(usize, usize)>, flags: i64) -> u64 {
     }
 }
 
-/// Whether the one match array of a `preg_match()` on a subject of
-/// `subject_len` bytes certainly fits: an upper bound on [`match_size`]
-/// (every group a string as long as the subject, every name and a mark
-/// keyed, a mark of PCRE2's longest name) well inside the limit, so the
-/// exact size need not be worked out. Never records a violation.
-pub(crate) fn match_fits_cheaply(re: &Regex, subject_len: usize) -> bool {
+/// Whether the one match array of a `preg_match()` with `flags` on a
+/// subject of `subject_len` bytes certainly fits: an upper bound on
+/// [`match_size`] (every group a string as long as the subject, in a pair
+/// array under `PREG_OFFSET_CAPTURE`, every name and a mark keyed, a mark
+/// of PCRE2's longest name) well inside the limit, so the exact size need
+/// not be worked out. Never records a violation.
+pub(crate) fn match_fits_cheaply(re: &Regex, subject_len: usize, flags: i64) -> bool {
+    let upper = match_upper_bound(re, subject_len, flags);
+    upper <= 1 << 20 && fits(upper)
+}
+
+/// The upper bound of [`match_fits_cheaply`].
+fn match_upper_bound(re: &Regex, subject_len: usize, flags: i64) -> u64 {
     let groups = re.capture_count() as u64 + 1;
     let keys = groups + re.name_count() as u64 + 1;
-    let upper = ARRAY_HEADER
+    let pair = if flags & PREG_OFFSET_CAPTURE != 0 {
+        ARRAY_HEADER + table_size(2, false)
+    } else {
+        0
+    };
+    ARRAY_HEADER
         + table_size(keys, true)
-        + groups.saturating_mul(string_size(subject_len))
-        + string_size(MAX_MARK_LEN);
-    upper <= 1 << 20 && fits(upper)
+        + groups.saturating_mul(string_size(subject_len) + pair)
+        + string_size(MAX_MARK_LEN)
 }
 
 /// Longest `(*MARK)` name PCRE2's 8-bit library accepts (`MAX_MARK`).
@@ -403,6 +414,38 @@ mod tests {
         let per = 16 + string_size(subject.len()) + 16;
         let upper = (n + 2) * groups * per + (groups + 2) * ARRAY_HEADER;
         assert!(spans_size(&spans, &re, true, 0) <= upper);
+    }
+
+    /// The bound of one match array is above its exact size, under
+    /// every combination of the flags `preg_match()` takes.
+    #[test]
+    fn one_match_bound_is_never_below_the_exact_size() {
+        let cfg = MatchConfig::default();
+        let cases: [(&[u8], &[u8]); 4] = [
+            (b"/(a+)(b)?(c)?/", b"xaab"),
+            (b"/(?<n>a)(?<m>x)?/", b"za"),
+            (b"/(*MARK:abc)(a)|b/", b"ab"),
+            (b"/\\G\\w/u", b"abc"),
+        ];
+        for (pattern, subject) in cases {
+            let re = Regex::compile(pattern).unwrap();
+            for flags in [
+                0,
+                PREG_OFFSET_CAPTURE,
+                PREG_UNMATCHED_AS_NULL,
+                PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL,
+            ] {
+                let spans = php_pcre::match_one_spans(&re, &cfg, subject, true, flags, 0);
+                let m = spans.matches().next().unwrap();
+                assert!(
+                    match_size(&m, &re, flags) <= match_upper_bound(&re, subject.len(), flags),
+                    "{} {flags}",
+                    String::from_utf8_lossy(pattern)
+                );
+                let built = spans.into_outcome().matches.unwrap();
+                assert!(array_size(&built) <= match_upper_bound(&re, subject.len(), flags));
+            }
+        }
     }
 
     #[test]

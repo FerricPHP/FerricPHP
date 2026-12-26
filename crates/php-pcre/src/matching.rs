@@ -384,8 +384,31 @@ pub fn match_first<R>(
     capture: bool,
     visit: impl FnOnce(MatchRef<'_>) -> R,
 ) -> Option<FirstMatch<R>> {
+    match_first_at(re, cfg, subject, capture, 0, visit)
+}
+
+/// [`match_first`] from `$offset`, which counts back from the end of the
+/// subject when it is negative (`php_pcre_match_impl`). `$flags` other
+/// than an order are the visitor's to apply; with an order the call is
+/// [`match_one_spans`]'s. The result is that of [`match_one_spans`] for
+/// `(capture, 0, offset)`.
+///
+/// `None` also for an offset of `i64::MIN` or past the end of the subject,
+/// which [`match_one_spans`] reports.
+pub fn match_first_at<R>(
+    re: &Regex,
+    cfg: &MatchConfig,
+    subject: &[u8],
+    capture: bool,
+    offset: i64,
+    visit: impl FnOnce(MatchRef<'_>) -> R,
+) -> Option<FirstMatch<R>> {
+    if offset == i64::MIN {
+        return None;
+    }
+    let start = start_of(offset, subject.len())?;
     let mut ex = Exec::new(re, cfg, subject)?;
-    let count = ex.run(0, ex.first_options(0));
+    let count = ex.run(start, ex.first_options(start));
     let mut matched = 0usize;
     let mut error = PregError::NoError;
     let mut visited = None;
@@ -419,9 +442,21 @@ pub fn match_first<R>(
             Err(MatchFailure::Failed)
         },
         last_error: error,
-        subject_valid_utf8: ok && re.is_utf(),
+        subject_valid_utf8: ok && re.is_utf() && start == 0,
         visited,
     })
+}
+
+/// Where a search from PHP's `$offset` starts in a subject of `len`
+/// bytes: a negative offset counts back from the end, to the start at
+/// most. `None` past the end (`PCRE2_ERROR_BADOFFSET`).
+fn start_of(offset: i64, len: usize) -> Option<usize> {
+    let start = if offset < 0 {
+        usize::try_from(offset.unsigned_abs()).map_or(0, |back| len.saturating_sub(back))
+    } else {
+        usize::try_from(offset).unwrap_or(usize::MAX)
+    };
+    (start <= len).then_some(start)
 }
 
 /// The matching phase of [`match_one`]: offsets only.
@@ -496,21 +531,11 @@ fn match_impl<'s>(
     }
 
     let len = subject.len();
-    let start = if start_offset < 0 {
-        let back = start_offset.unsigned_abs();
-        if back <= len as u64 {
-            len - usize::try_from(back).unwrap_or(len)
-        } else {
-            0
-        }
-    } else {
-        usize::try_from(start_offset).unwrap_or(usize::MAX)
-    };
-    if start > len {
+    let Some(start) = start_of(start_offset, len) else {
         spans.early = Early::Empty;
         spans.last_error = Some(PregError::Internal);
         return spans;
-    }
+    };
 
     let num_subpats = re.capture_count() + 1;
     let mut matched = 0usize;
@@ -608,7 +633,9 @@ fn match_impl<'s>(
     spans.last_error = Some(error);
     if error == PregError::NoError {
         spans.result = Ok(matched);
-        spans.subject_valid_utf8 = re.is_utf() && start_offset == 0;
+        // `orig_start_offset == 0`: the offset as the search used it, so
+        // a negative one that reaches back past the start counts too.
+        spans.subject_valid_utf8 = re.is_utf() && start == 0;
     }
     spans
 }
@@ -704,5 +731,71 @@ mod tests {
         assert!(!o.subject_valid_utf8);
         let o = match_one(&Regex::compile(b"/./").unwrap(), &base, b"a", false, 0, 0);
         assert!(!o.subject_valid_utf8);
+    }
+
+    /// The groups of a match as `(start, end)` spans.
+    fn spans_of(m: &MatchRef<'_>) -> Vec<Option<(usize, usize)>> {
+        (0..m.count()).map(|i| m.span(i)).collect()
+    }
+
+    /// [`match_first_at`] gives what [`match_one_spans`] gives, from every
+    /// kind of offset, and leaves to it the offsets it does not take.
+    #[test]
+    fn first_match_from_an_offset_is_the_general_one() {
+        let cfg = MatchConfig::default();
+        let cases: [(&[u8], &[u8]); 6] = [
+            (b"/\\G\\w/u", b"ab c"),
+            (b"/(a)(x)?(b)?/", b"za ab"),
+            (b"/x*/", b"axx"),
+            (b"/./u", "\u{e9}a".as_bytes()),
+            (b"/(?<=a)b/", b"ab"),
+            (b"/(*MARK:m)c/", b"abc"),
+        ];
+        for (pattern, subject) in cases {
+            let re = Regex::compile(pattern).unwrap();
+            let len = i64::try_from(subject.len()).unwrap();
+            for offset in [0, 1, 2, -1, -2, -len, -len - 5, len, len + 1, i64::MIN] {
+                for capture in [false, true] {
+                    let what = format!("{} at {offset}", String::from_utf8_lossy(pattern));
+                    let spans = match_one_spans(&re, &cfg, subject, capture, 0, offset);
+                    let first = match_first_at(&re, &cfg, subject, capture, offset, |m| {
+                        (spans_of(&m), m.mark().map(<[u8]>::to_vec))
+                    });
+                    let Some(first) = first else {
+                        assert!(offset == i64::MIN || offset > len, "{what}");
+                        continue;
+                    };
+                    assert_eq!(first.result, spans.result(), "{what}");
+                    assert_eq!(Some(first.last_error), spans.last_error(), "{what}");
+                    assert_eq!(
+                        first.subject_valid_utf8,
+                        spans.subject_valid_utf8(),
+                        "{what}"
+                    );
+                    let recorded = spans
+                        .matches()
+                        .next()
+                        .map(|m| (spans_of(&m), m.mark().map(<[u8]>::to_vec)));
+                    assert_eq!(first.visited, recorded, "{what}");
+                }
+            }
+        }
+    }
+
+    /// A negative offset that reaches back past the start searches the
+    /// whole subject, which php-src then flags valid UTF-8: its
+    /// `orig_start_offset` is the offset the search used.
+    #[test]
+    fn a_negative_offset_to_the_start_checks_the_whole_subject() {
+        let re = Regex::compile(b"/a/u").unwrap();
+        let cfg = MatchConfig::default();
+        for offset in [0, -3, -100] {
+            assert!(match_one(&re, &cfg, b"abc", true, 0, offset).subject_valid_utf8);
+            let first = match_first_at(&re, &cfg, b"abc", true, offset, |_| ()).unwrap();
+            assert!(first.subject_valid_utf8);
+        }
+        assert!(!match_one(&re, &cfg, b"abc", true, 0, -2).subject_valid_utf8);
+        let first = match_first_at(&re, &cfg, b"abc", true, -2, |_| ()).unwrap();
+        assert!(!first.subject_valid_utf8);
     }
 }
