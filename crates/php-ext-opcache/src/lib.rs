@@ -369,7 +369,7 @@ impl Extension for Opcache {
         // Register INI directives and lifecycle hooks
         register_ini(module);
         module.on_request_startup(opcache_request_startup);
-        module.on_request_shutdown(opcache_request_shutdown);
+        module.on_post_deactivate(opcache_post_deactivate);
 
         // Includes of deleted files served from the cache (`validate_timestamps=0`).
         Vm::set_cached_include_hook(opcache_cached_include);
@@ -851,8 +851,10 @@ fn opcache_request_startup(vm: &mut Vm) {
 
 /// `accel_post_deactivate` (`ZendAccelerator.c:3206`): releases the
 /// per-request SHM byte-1 read lock and turns `ZCG(accelerator_enabled)`
-/// off until the next RINIT.
-fn opcache_request_shutdown(_vm: &mut Vm) {
+/// off until the next RINIT. After the other modules' shutdown: a session's
+/// save handler is code of the request, whose functions may still have to
+/// be read from the segment.
+fn opcache_post_deactivate(_vm: &mut Vm) {
     let was_counted = ZCG.with(|g| {
         let mut g = g.borrow_mut();
         g.pending_key = None;
@@ -2580,6 +2582,7 @@ fn persistent_compile(
 
     // (Its parse kept for the compile to C's ops below.)
     vm.keep_next_parse_for_cache();
+    let mut in_segment = None;
     let res = vm.with_ignore_other_files(|vm| {
         vm.compile_source_default(src.clone(), filename, false, skip_shebang)
     })?;
@@ -2608,8 +2611,17 @@ fn persistent_compile(
                     s.touch(request_time);
                     if stored {
                         store_shm_payload(vm, shm, s, unit);
+                        // From now on the script in the segment, as in every
+                        // other process (`cache_script_in_shared_memory` moves
+                        // it there and frees the compiler's copy): only the
+                        // functions this one needs are read back.
+                        // (Preloading keeps every function anyway.)
+                        if !Vm::is_preloading() {
+                            in_segment = unit_from_shm_payload(vm, s);
+                        }
                     }
                     ZCG.with(|g| {
+                        let unit = in_segment.as_ref().unwrap_or(unit);
                         g.borrow_mut().keep_unit(s.id, unit);
                     });
                 }
@@ -2623,7 +2635,7 @@ fn persistent_compile(
             }
         }
     }
-    Ok(res)
+    Ok(in_segment.map_or(res, CompileOutcome::Ok))
 }
 
 /// Compiles `src` and stores only in the file cache (when SHM is bypassed or
@@ -2752,7 +2764,14 @@ fn shared_preload_publish(
     fingerprint: Option<u64>,
     declarations: &php_vm::PersistentDeclarations,
 ) -> bool {
-    let (Some(shm), Some(fingerprint)) = (SHM.get(), fingerprint) else {
+    let Some(shm) = SHM.get() else {
+        return false;
+    };
+    // The names of what was preloaded outlive a restart, as it does.
+    if shm.interned_buffer_size() > 0 {
+        shm.save_interned_strings_state();
+    }
+    let Some(fingerprint) = fingerprint else {
         return false;
     };
     let Ok(image) = php_vm::bytecode_cache::encode_declarations(declarations) else {
@@ -2791,6 +2810,11 @@ fn unit_from_shm_payload(vm: &mut Vm, script: &SharedScript) -> Option<Rc<Compil
     if u64::from_le_bytes(*stored) != fingerprint {
         return None;
     }
+    // What preloading declares outlives a restart, after which the segment's
+    // place of these scripts may be another one's.
+    if Vm::is_preloading() {
+        return php_vm::bytecode_cache::decode(image).ok().map(Rc::new);
+    }
     let place = php_vm::bytecode_cache::body::Place {
         image: std::ptr::NonNull::from(image),
         generation: SHM.get()?.last_restart_time(),
@@ -2810,6 +2834,7 @@ fn unit_from_shm_payload(vm: &mut Vm, script: &SharedScript) -> Option<Rc<Compil
 /// Whether the segment was not restarted since `last_restart_time` was
 /// `generation`.
 fn segment_is_of(generation: i64) -> bool {
+    debug_assert!(counted(), "the segment is read without the reader lock");
     SHM.get()
         .is_some_and(|shm| !shm.restart_in_progress() && shm.last_restart_time() == generation)
 }

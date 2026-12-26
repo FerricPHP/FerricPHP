@@ -66,7 +66,15 @@ pub fn encode(unit: &CompiledUnit) -> EResult<Vec<u8>> {
 pub fn encode_after(prefix: &[u8], unit: &CompiledUnit) -> EResult<Vec<u8>> {
     let mut w = Writer::new();
     graph::encode_unit(unit, &mut w)?;
-    Ok(w.finish(prefix))
+    let image = w.finish(prefix);
+    // The functions are read from it one by one, when it is too late for an
+    // error ([`body`]).
+    #[cfg(debug_assertions)]
+    php_memlimit::persistent(|| {
+        let back = decode(&image[prefix.len()..]);
+        assert!(back.is_ok(), "{}: {back:?}", unit.main.code.filename);
+    });
+    Ok(image)
 }
 
 /// Reads a unit written by [`encode`]. The result shares nothing with
@@ -320,9 +328,13 @@ mod tests {
         for level in [0, DEFAULT_OPTIMIZATION_LEVEL] {
             let unit = compile_src(PROGRAM, level);
             let image = encode(&unit).expect("encode");
+            // (Where no string can stay: a string that does is an interned
+            // one when it is encoded again.)
+            let mut place = placed([&[0; 4], &image[..]].concat(), |g| g == 7);
+            // SAFETY: within the leaked bytes.
+            place.image = std::ptr::NonNull::from(unsafe { &place.image.as_ref()[4..] });
             // SAFETY: the image was leaked, and nothing writes it.
-            let back = unsafe { decode_in_place(placed(image.clone(), |g| g == 7)) };
-            let back = back.expect("decode");
+            let back = unsafe { decode_in_place(place) }.expect("decode");
             for f in back.decls.functions.borrow().iter() {
                 assert!(
                     format!("{:?}", f.code.zend).starts_with('('),
@@ -336,6 +348,37 @@ mod tests {
                 assert!(Rc::ptr_eq(&oa.arg_info, &f.params), "one parameter list");
                 assert!(oa.statics_of.is_null() || oa.statics_of == Rc::as_ptr(f));
             }
+        }
+    }
+
+    /// Doc comments are not copied out of an image that stays, and are what
+    /// they were in one that is copied.
+    #[test]
+    fn long_strings_stay_in_the_image() {
+        let src = "<?php /** a comment longer than a word \u{e4} */ function f() {}\n\
+                   class C { /** another one, of the method */ function M() {} }";
+        let unit = compile_src(src, 0);
+        let image = encode(&unit).expect("encode");
+        let docs = |u: &CompiledUnit| {
+            let f = u.decls.functions.borrow()[0].doc_comment.clone();
+            let m = u.decls.classes.borrow()[0].methods[0]
+                .func
+                .doc_comment
+                .clone();
+            [f.expect("comment"), m.expect("comment")]
+        };
+        let copied = docs(&decode(&image).expect("decode"));
+        let place = placed(image, |_| true);
+        // SAFETY: the image was leaked, and nothing writes it.
+        let kept = docs(&unsafe { decode_in_place(place) }.expect("decode"));
+        for ((a, b), was) in copied.iter().zip(&kept).zip(&docs(&unit)) {
+            assert_eq!(
+                (a.as_bytes(), b.as_bytes()),
+                (was.as_bytes(), was.as_bytes())
+            );
+            assert_eq!(b.hash_value(), a.hash_value());
+            assert_eq!(b.is_valid_utf8(), was.is_valid_utf8());
+            assert!(a.is_counted() && !b.is_counted() && !b.is_permanent());
         }
     }
 

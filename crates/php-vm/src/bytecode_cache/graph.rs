@@ -42,10 +42,13 @@ use crate::zend_compile::TryCatch;
 use crate::zend_execute::OpArray as ZendOpArray;
 use crate::zend_op::ZendOp;
 use crate::zend_opcode::{LiveRange, OpBlock};
-use php_runtime::{Owned, Value};
+use php_runtime::{Owned, Value, ZStr};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+
+/// The id of a table without declarations.
+const NO_DECLARATIONS: u32 = u32::MAX;
 
 /// The longest run-time cache of an op array that is cached: past what any
 /// script has, and small enough to allocate for a damaged image.
@@ -136,6 +139,14 @@ impl<'w> Encoder<'w> {
     }
 
     fn table(&mut self, table: &Rc<DeclTable>) {
+        // Most functions declare nothing (`num_dynamic_func_defs`).
+        if table.functions.borrow().is_empty()
+            && table.classes.borrow().is_empty()
+            && table.const_attributes.borrow().is_empty()
+        {
+            self.w.u32(NO_DECLARATIONS);
+            return;
+        }
         let (id, new) = self.tables.get(Rc::as_ptr(table));
         self.w.u32(id);
         if new {
@@ -298,6 +309,22 @@ impl<'w> Encoder<'w> {
         } = oa;
         if !closure_data.is_null() || *closure_obj != 0 {
             return Err(EncodeError("a closure's op array in compiled data"));
+        }
+        // What the reader would refuse is refused here: the process that has
+        // the image reads an op array long after it took the script, when it
+        // can no longer compile it instead.
+        if *ty != crate::zend_execute::ZEND_USER_FUNCTION
+            || vars.len() != *last_var as usize
+            || !zend_ops_in_range(
+                block.ops(),
+                block.literals(),
+                *last_var,
+                *t,
+                try_catch,
+                live_range,
+            )
+        {
+            return Err(EncodeError("a C op out of its op array"));
         }
         match decls {
             None => self.w.u8(0),
@@ -594,6 +621,8 @@ struct Decoder<'r, 'a> {
     /// Tables are created empty at first reference and filled later.
     tables: Vec<Rc<DeclTable>>,
     filled: Vec<bool>,
+    /// The table of every code that declares nothing.
+    nothing: Rc<DeclTable>,
     /// C's op arrays whose static variables are their function's, by the
     /// address of the code that holds them: each attached when the
     /// function whose code it is has been read (`static_variables_ptr`).
@@ -614,6 +643,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             param_lists: Slots::default(),
             tables: Vec::new(),
             filled: Vec::new(),
+            nothing: Rc::new(DeclTable::default()),
             zend_pending: rustc_hash::FxHashMap::default(),
             image,
         }
@@ -677,7 +707,11 @@ impl<'r, 'a> Decoder<'r, 'a> {
     }
 
     fn table(&mut self) -> DResult<Rc<DeclTable>> {
-        let idx = self.r.u32()? as usize;
+        let id = self.r.u32()?;
+        if id == NO_DECLARATIONS {
+            return Ok(self.nothing.clone());
+        }
+        let idx = id as usize;
         match idx.cmp(&self.tables.len()) {
             std::cmp::Ordering::Less => Ok(self.tables[idx].clone()),
             std::cmp::Ordering::Equal => {
@@ -938,7 +972,8 @@ impl<'r, 'a> Decoder<'r, 'a> {
         for _ in 0..n {
             let name = self.r.zstr()?;
             methods.push(MethodDecl {
-                lc_name: name.to_ascii_lowercase(),
+                // (Interned as `zend_begin_method_decl()` has it.)
+                lc_name: ZStr::intern_permanent(name.to_ascii_lowercase()),
                 name,
                 func: self.function()?,
                 flags: self.r.u32()?,

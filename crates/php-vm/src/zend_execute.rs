@@ -18783,7 +18783,7 @@ fn internal_function(vm: &mut Vm, lc: &ZStr) -> *const InternalFunction {
         return std::ptr::from_ref::<InternalFunction>(f);
     }
     let Some(crate::func::Func::Builtin(b)) = vm.functions.get(lc).cloned() else {
-        unreachable!("the compiler checked the internal function exists");
+        unreachable!("no function {lc:?}: the compiler had found it");
     };
     // C's function table is persistent memory: not the request's
     // (`memory_get_usage()`, `memory_limit`).

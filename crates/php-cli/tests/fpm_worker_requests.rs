@@ -840,3 +840,122 @@ fn a_forked_child_needs_functions_after_a_restart() {
     assert_eq!(ask("none"), "lib|.");
     assert_eq!(ask("forked"), "lib|one:4:0:7over Child/Child/T:c:1:1.");
 }
+
+/// A session's save handler, run by the module's request shutdown, is code of
+/// the request like any other: the cache is still on, and a function of it
+/// that nothing had called is there.
+#[test]
+fn a_save_handler_runs_before_the_cache_is_left() {
+    let fpm = Fpm::start("latesave", &LATE_INI);
+    fpm.write(
+        "handler.php",
+        r#"<?php class H implements SessionHandlerInterface, SessionIdInterface, SessionUpdateTimestampHandlerInterface {
+        function open($p, $n): bool { return true; } function close(): bool { return note("close"); }
+        function read($id): string { return ""; } function gc($t): int { return 0; }
+        function write($id, $d): bool { return note("write:$d:" . json_encode(opcache_get_status(false)["opcache_enabled"] ?? null)); }
+        function destroy($id): bool { return true; } function create_sid(): string { return "abc"; }
+        function validateId($id): bool { return true; } function updateTimestamp($id, $d): bool { return true; } }
+        function note($s) { return (bool)file_put_contents(__DIR__ . "/notes", "$s;", FILE_APPEND); }"#,
+    );
+    let main = fpm.write(
+        "main.php",
+        r#"<?php if ($_SERVER["QUERY_STRING"] === "notes") { echo file_get_contents(__DIR__ . "/notes"); return; }
+        require __DIR__ . "/handler.php"; ini_set("session.use_cookies", 0); session_id("abc");
+        session_set_save_handler(new H, false); session_start(); $_SESSION["a"] = 1; echo "ok";"#,
+    );
+    let ask = |q: &str| fpm.get(&main, &[("QUERY_STRING", q)]);
+    assert_eq!(ask("save"), "ok");
+    fpm.next_worker();
+    assert_eq!(ask("save"), "ok");
+    let once = "write:a|i:1;:true;close;";
+    assert_eq!(ask("notes"), format!("{once}{once}"));
+}
+
+/// The answers of `scripts` (folder, file and query) from the worker that
+/// compiled them and from one that found them in the segment.
+fn from_two_workers(tag: &str, fixture: &str, queries: &[&str]) -> [Vec<String>; 2] {
+    let ini = ["html_errors=0", "display_errors=1", "error_reporting=-1"];
+    let fpm = Fpm::start(tag, &[&LATE_INI[..], &ini].concat());
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(fixture);
+    for entry in std::fs::read_dir(&src).unwrap().flatten() {
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        fpm.write(entry.file_name().to_str().unwrap(), &text);
+    }
+    let main = fpm.dir.join("main.php");
+    [(); 2].map(|()| {
+        let ask = |q: &&str| fpm.get(&main, &[("QUERY_STRING", q)]);
+        let answers = queries.iter().map(ask).collect();
+        fpm.next_worker();
+        answers
+    })
+}
+
+/// A file with a jump table in its main code (`match`), whose array's layout
+/// is not what its keys would make: read from the segment by the worker that
+/// stored it and by the next.
+#[test]
+fn a_jump_table_read_by_another_worker() {
+    let [first, second] = from_two_workers("sites", "kept_sites", &["v=1&n=1", "v=2&n=2"]);
+    assert!(first.iter().all(|a| a.contains("\nmany: ")), "{first:?}");
+    assert_eq!(first, second);
+}
+
+/// Constant arrays of all layouts and jump tables, in functions first called
+/// by another worker than the one that compiled them.
+#[test]
+fn constant_arrays_read_by_another_worker() {
+    let [first, second] = from_two_workers("arrays", "late_arrays", &["none", "all"]);
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/late_arrays/expected.out");
+    if std::env::var_os("PHP_FPM_WRITE").is_some() {
+        std::fs::write(out, &first[1]).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(out).unwrap();
+    assert_eq!((first[0].as_str(), first[1].as_str()), ("none", &*want));
+    assert_eq!(first, second);
+}
+
+/// A preloaded script, whose functions and classes every worker has from its
+/// master, beside a script from the segment: called first by the next worker,
+/// and again after a restart of the cache. The expected text is C's answer.
+#[test]
+fn preloaded_functions_first_needed_late() {
+    let pre = std::env::temp_dir().join(format!("fpmw-pre-{}.php", std::process::id()));
+    std::fs::write(
+        &pre,
+        r#"<?php
+        function pre_a(int $x = 2) { static $n = 0; return $x + ++$n; }
+        function pre_b($v) { return match ($v) { 1 => "one", 2 => "two", 3 => "three", default => [1 => 5][1] }; }
+        trait PreT { function t() { return static::class . "/" . self::class . "/" . __FUNCTION__; } }
+        abstract class PreBase { use PreT; abstract function f(); static function make() { return new static; } }
+        class Pre extends PreBase { function f() { return array_map(fn($x) => $x * 2, [1, 2, 3]); } }"#,
+    )
+    .unwrap();
+    let preload = format!("opcache.preload={}", pre.display());
+    let fpm = Fpm::start("latepre", &[&LATE_INI[..], &[&preload]].concat());
+    fpm.write(
+        "lib.php",
+        r#"<?php class Late extends Pre { function f() { return [...parent::f(), 7]; } } function late() { return "late"; }"#,
+    );
+    let main = fpm.write(
+        "main.php",
+        r#"<?php require __DIR__ . "/lib.php"; $q = $_SERVER["QUERY_STRING"];
+        if ($q === "none") { echo "none"; return; }
+        if ($q === "reset") { echo json_encode(opcache_reset()); return; }
+        echo pre_a(), pre_a(5), pre_b(2), pre_b(9), " ", json_encode([Pre::make()->f(), Late::make()->f(), late()]), " ", Pre::make()->t(), " ", Late::make()->t(),
+            " ", (new ReflectionFunction("pre_a"))->getParameters()[0]->getDefaultValue();"#,
+    );
+    let ask = |q: &str| fpm.get(&main, &[("QUERY_STRING", q)]);
+    let all = "37two5 [[2,4,6],[2,4,6,7],\"late\"] Pre/PreBase/t Late/PreBase/t 2";
+    assert_eq!(ask("none"), "none");
+    assert_eq!(ask("all"), all);
+    fpm.next_worker();
+    assert_eq!(ask("none"), "none");
+    assert_eq!(ask("all"), all);
+    assert_eq!(ask("reset"), "true");
+    assert_eq!(ask("none"), "none");
+    assert_eq!(ask("all"), all);
+    let _ = std::fs::remove_file(pre);
+}

@@ -3664,6 +3664,28 @@ pub unsafe fn write_uncounted_block(slot: *mut u8, bytes: &[u8], hash: u64) -> *
     }
 }
 
+/// Where the bytes of a string begin in its [`uncounted_block_image`].
+pub const UNCOUNTED_BLOCK_TEXT: usize = 1 + HDR;
+
+/// The block [`write_uncounted_block`] writes, as bytes to be copied to an
+/// 8-aligned place, for a string that lives there until the place is given
+/// up: unlike a permanent one's, its address must not be kept to stand for
+/// it ([`ZStr::is_permanent`] is false).
+#[must_use]
+pub fn uncounted_block_image(bytes: &[u8], valid_utf8: bool) -> Vec<u8> {
+    let mut words = vec![0u64; uncounted_block_size(bytes.len()).div_ceil(8)];
+    let mut flags = F_INTERNED | F_STATIC;
+    if valid_utf8 {
+        flags |= F_VALID_UTF8;
+    }
+    // SAFETY: an aligned place of the block's size, read back as bytes.
+    unsafe {
+        let p = write_uncounted_block(words.as_mut_ptr().cast(), bytes, hash_slice(bytes));
+        wr32(p.add(OFF_FLAGS), flags);
+    }
+    words.iter().flat_map(|w| w.to_ne_bytes()).collect()
+}
+
 /// Reads the byte slice of a live uncounted block previously written by
 /// [`write_uncounted_block`].
 ///

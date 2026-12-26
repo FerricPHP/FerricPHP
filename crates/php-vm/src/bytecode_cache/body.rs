@@ -26,11 +26,17 @@
 //! the segment is compared before the bytes are read and again afterwards,
 //! as in a sequence lock, and nothing read under another generation is used.
 //!
-//! **Why reading them later cannot fail.** The segment's images come from
-//! this build's encoder in a process of the same server, or from a file
-//! cache entry that was read completely and checked before it was copied
-//! there. An image that no longer reads back means the shared memory was
-//! overwritten; php-src would run the garbage, this ends the process.
+//! **What a late read can find wrong.** When a script is taken from the
+//! segment, its declarations are read and checked, the op arrays are not: a
+//! defect in one shows when it is first needed, too late to compile the
+//! script instead. So the encoder makes the checks on an op array that the
+//! reader makes, and stores no image of a script that fails them; the rest of
+//! the format says all the reader needs (an array's layout, say, which it
+//! once guessed from the keys, wrongly for some jump tables). A build with
+//! debug assertions reads every image back whole when it is made. What is
+//! left is an encoder and a reader that disagree after all, or a segment
+//! something wrote over: php-src would run what is there, this ends the
+//! process ([`lost`]).
 
 use super::codec::{CountedStrings, DResult, DecodeError, Reader, StringTable};
 use super::graph;
@@ -132,7 +138,19 @@ impl SharedImage {
     ) -> DResult<R> {
         self.bytes(|image| {
             let (table, body) = super::unframe(image)?;
-            f(StringTable::new(table)?, body, &self.counted)
+            let mut table = StringTable::new(table)?;
+            if self.own.get().is_none() {
+                // SAFETY: the segment's bytes, as `new`'s contract has it:
+                // they are written again only after a restart, and no string
+                // of a request, or of a unit kept from one, is looked at
+                // after that (the units are dropped first, and dropping an
+                // uncounted string does not touch it). It is not a permanent
+                // string, so no cache keeps its address. (A child of
+                // `pcntl_fork()` that lives on past a restart has the same
+                // strings changed under it with php-src.)
+                table = unsafe { table.in_place() };
+            }
+            f(table, body, &self.counted)
         })?
     }
 
@@ -301,7 +319,9 @@ impl OpArraySlot {
     }
 }
 
-/// The segment's memory is not what was written there.
+/// An op array that cannot be read when it is needed: see the module's text.
+/// (`php -S` collects what a request writes to this descriptor, so the message
+/// shows in the other SAPIs only.)
 #[cold]
 fn lost(e: &DecodeError) -> ! {
     use std::io::Write;
