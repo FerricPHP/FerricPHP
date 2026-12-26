@@ -8626,7 +8626,11 @@ pub struct DeepRelease {
     /// word of the value that held it.
     ring: [(*mut u32, u32); AHEAD],
     at: usize,
-    /// Arrays whose last handle went, their elements still to release.
+    /// The last arrays whose last handle went (null: none), their elements
+    /// just asked for.
+    asked: [*mut ArrBox; ARRAYS_AHEAD],
+    asked_at: usize,
+    /// The arrays found before them, whose elements are to be released now.
     arrays: Vec<*mut ArrBox>,
 }
 
@@ -8642,6 +8646,8 @@ impl DeepRelease {
         DeepRelease {
             ring: [(ptr::null_mut(), 0); AHEAD],
             at: 0,
+            asked: [ptr::null_mut(); ARRAYS_AHEAD],
+            asked_at: 0,
             arrays: Vec::new(),
         }
     }
@@ -8683,37 +8689,41 @@ impl DeepRelease {
     pub fn finish(&mut self) {
         loop {
             self.free_arrays();
-            // The handle taken over first; what it held comes after it.
-            let mut left = AHEAD;
-            while left != 0 {
-                left -= 1;
-                let (block, info) = self.next_in_ring((ptr::null_mut(), 0));
-                if !block.is_null() {
-                    // SAFETY: a handle taken over, released once.
-                    unsafe { self.release(block, info) };
-                    break;
-                }
-                if left == 0 {
-                    // No handle in the ring: one of the last arrays.
-                    if self.arrays.is_empty() {
-                        return;
-                    }
-                    let b = self.arrays.remove(0);
-                    // SAFETY: as in `free_arrays`.
-                    unsafe { self.free_array(b) };
-                }
+            // The handle taken over first, else the array found first; what
+            // they held comes after them.
+            if let Some((block, info)) = (0..AHEAD)
+                .map(|_| self.next_in_ring((ptr::null_mut(), 0)))
+                .find(|(block, _)| !block.is_null())
+            {
+                // SAFETY: a handle taken over, released once.
+                unsafe { self.release(block, info) };
+            } else if !(0..ARRAYS_AHEAD).any(|_| self.found(ptr::null_mut())) {
+                return;
             }
         }
     }
 
-    /// Releases the elements of the arrays found, but for the last few:
-    /// their data was only just asked for.
+    /// Releases the elements of the arrays found, but for the last few.
+    #[inline]
     fn free_arrays(&mut self) {
-        while let Some(at) = self.arrays.len().checked_sub(ARRAYS_AHEAD + 1) {
-            let b = self.arrays.remove(at);
-            // SAFETY: the array's last handle went; it was pushed once.
+        while let Some(b) = self.arrays.pop() {
+            // SAFETY: the array's last handle went; it was found once.
             unsafe { self.free_array(b) };
         }
+    }
+
+    /// Puts the array `b` (null: none) among the last found, in place of the
+    /// one found [`ARRAYS_AHEAD`] ago; whether there was one, which is next
+    /// then.
+    #[inline]
+    fn found(&mut self, b: *mut ArrBox) -> bool {
+        let old = std::mem::replace(&mut self.asked[self.asked_at % ARRAYS_AHEAD], b);
+        self.asked_at = self.asked_at.wrapping_add(1);
+        if old.is_null() {
+            return false;
+        }
+        self.arrays.push(old);
+        true
     }
 
     /// [`free_array_with`], the elements taken over.
@@ -8788,7 +8798,7 @@ impl DeepRelease {
                     } else {
                         let b = block.cast::<ArrBox>();
                         (*b).table.ask_for_elements();
-                        self.arrays.push(b);
+                        self.found(b);
                     }
                     return;
                 }
