@@ -578,14 +578,11 @@ pub fn parse_error_to_string(pe: &crate::ffi::UParseError) -> String {
 mod tests {
     use super::*;
 
-    /// Every code's name is ICU's, and `intl_error_name()` names a code
+    /// The names are ICU 74.2's, and `intl_error_name()` names a code
     /// outside the `int` range as master does (`INT32_MAX`), not as 8.5
     /// does (cut to an `int`).
     #[test]
     fn error_names_are_icus() {
-        for c in (-1100..0x2_0010).chain([i32::MIN, i32::MAX, -129, 0x1_0501, 0x1_0502]) {
-            assert_eq!(UErrorCode(c).name(), crate::ffi::error_name(c), "{c}");
-        }
         for (code, name) in [
             (0, "U_ZERO_ERROR"),
             (1, "U_ILLEGAL_ARGUMENT_ERROR"),

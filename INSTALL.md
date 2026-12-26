@@ -24,24 +24,22 @@ fails after installing, this is the most likely reason.
 
 ## 2. System packages: mandatory
 
-The extension crates link system C libraries, and php-intl compiles a part written in C++, so
-building `php` needs a C and C++ compiler, clang and mold to link with, pkg-config, and these
-libraries with their development packages:
+The extension crates link system C libraries, so building `php` needs a C compiler, clang and
+mold to link with, pkg-config, and these libraries with their development packages:
 
 ```sh
 sudo apt install build-essential clang mold pkg-config \
-    libicu-dev libzip-dev \
+    libzip-dev \
     libpng-dev libjpeg-dev libwebp-dev libxpm-dev libfreetype-dev \
     libcurl4-openssl-dev libssl-dev
 ```
 
 | Package | Used by |
 |---|---|
-| `build-essential` | the C and C++ compiler: php-intl's C++ part |
+| `build-essential` | the C compiler and C library headers: the build scripts of php-dom, php-xsl and php-sapi-apache2 compile small C parts |
 | `clang` | the linker driver: `.cargo/config.toml` links every program through clang (`linker = "clang"`) |
 | `mold` | the linker clang runs (`-fuse-ld=mold` in `.cargo/config.toml`), which links faster than GNU ld and LLD |
 | `pkg-config` | the build scripts, to find the libraries below |
-| `libicu-dev` | php-intl: ICU (and libstdc++, which ICU needs) loads on the first intl call that needs it |
 | `libpng-dev`, `libjpeg-dev`, `libwebp-dev`, `libxpm-dev`, `libfreetype-dev` | php-gd: the image formats and the FreeType text that its Rust libgd hands to these libraries, which load on the first gd call that needs them |
 | `libzip-dev` | php-zip |
 | `libcurl4-openssl-dev` | php-curl |

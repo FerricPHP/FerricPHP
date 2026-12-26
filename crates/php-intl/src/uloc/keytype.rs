@@ -159,58 +159,6 @@ mod tests {
     fn ty(k: &str, v: &str) -> Option<String> {
         to_legacy_type(k.as_bytes(), v.as_bytes()).map(|v| String::from_utf8(v).unwrap())
     }
-
-    #[test]
-    fn matches_icu4c() {
-        use crate::sys::loc::{icu4c_to_legacy_key, icu4c_to_legacy_type};
-        let mut keys: Vec<String> = KEYS.iter().map(|(k, _)| (*k).to_owned()).collect();
-        keys.extend(KEYS.iter().map(|(k, _)| k.to_ascii_uppercase()));
-        keys.extend(["zz", "", "a-b", "x", "ca_", "Calendar", "TIMEZONE"].map(str::to_owned));
-        let mut differences = Vec::new();
-        for k in &keys {
-            if key(k) != icu4c_to_legacy_key(k) {
-                differences.push(format!("key {k:?}"));
-            }
-            let Some(d) = key_data(k.as_bytes()) else {
-                continue;
-            };
-            let mut types: Vec<String> = d.types.iter().map(|(t, _)| (*t).to_owned()).collect();
-            types.extend(d.types.iter().map(|(t, _)| t.to_ascii_uppercase()));
-            types.extend(
-                [
-                    "",
-                    "abc",
-                    "0041",
-                    "0041-00ff",
-                    "004",
-                    "latn-digit",
-                    "la",
-                    "gbzzzz",
-                    "GBZZZZ",
-                    "gbzzz",
-                    "usca",
-                    "a_b",
-                    "a/b-c",
-                    "a//b",
-                    "a+b",
-                    "Etc/GMT+1",
-                    "x",
-                ]
-                .map(str::to_owned),
-            );
-            for t in &types {
-                if ty(k, t) != icu4c_to_legacy_type(k, t) {
-                    differences.push(format!(
-                        "type {k:?} {t:?}: {:?} vs {:?}",
-                        ty(k, t),
-                        icu4c_to_legacy_type(k, t)
-                    ));
-                }
-            }
-        }
-        assert!(differences.is_empty(), "{}", differences.join("\n"));
-    }
-
     #[test]
     fn keys_and_types() {
         assert_eq!(key("ca").as_deref(), Some("calendar"));

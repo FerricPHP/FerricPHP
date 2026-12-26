@@ -6,13 +6,9 @@
 //! counted in grapheme clusters except where php-src's ASCII fast paths
 //! return byte offsets (identical for ASCII text).
 
-use std::sync::Arc;
-
 use crate::brk::{self, Graphemes};
 use crate::error::{Error, Result, UErrorCode};
-use crate::sys::ubrk::{self, BreakIterator};
-use crate::sys::ucol::Collator;
-use crate::sys::usearch::{self, StringSearch};
+use crate::icu4x::collator::Collator;
 use crate::ustr;
 
 /// `GRAPHEME_EXTR_*`.
@@ -38,10 +34,6 @@ fn ascii_check(s: &[u8]) -> Option<usize> {
         }
     }
     Some(s.len())
-}
-
-fn char_iter() -> std::result::Result<BreakIterator, UErrorCode> {
-    BreakIterator::open_default(0)
 }
 
 /// `grapheme_count_graphemes()` over a prefix of `u`.
@@ -95,29 +87,41 @@ fn contained_error() -> Error {
     Error::arg_value(3, "must be contained in argument #1 ($haystack)")
 }
 
-/// Find the next match that starts at or after `from`. When `from` falls inside
-/// a contraction (e.g. a Thai prevowel + consonant or Danish "aa"), ICU returns
-/// the match starting at the contraction before `from`; advance across following
-/// grapheme boundaries so overlapping matches are not missed.
-fn usearch_next_from(
-    src: &mut StringSearch<'_>,
-    from: i32,
-) -> std::result::Result<i32, UErrorCode> {
-    let mut pos = src.next_match()?;
-    let mut boundary = from;
-    while pos != usearch::DONE && pos < from {
-        boundary = src.following(boundary);
-        if boundary == ubrk::DONE {
-            return Ok(usearch::DONE);
+/// The grapheme boundaries of `u`, 0 and its length included.
+fn boundaries(u: &[u16]) -> Vec<usize> {
+    let mut g = Graphemes::new_utf16(u);
+    let mut v = vec![0usize];
+    loop {
+        let p = g.next_boundary();
+        if p == brk::DONE {
+            break;
         }
-        src.set_offset(boundary)?;
-        pos = src.next_match()?;
+        let p = usize::try_from(p).unwrap_or(0);
+        if p > *v.last().unwrap_or(&0) {
+            v.push(p);
+        }
     }
-    Ok(pos)
+    v
+}
+
+/// Whether a match of `needle` under `coll` starts at boundary `bounds[i]`
+/// of `u` and ends on a later boundary, as ICU's string search with a
+/// character break iterator requires of a match.
+fn matches_at(coll: &Collator, u: &[u16], bounds: &[usize], i: usize, needle: &[u16]) -> bool {
+    let p = bounds[i];
+    // A match spans at most a few times the needle's length (ignorable
+    // and decomposed text), which bounds the candidates tried.
+    let limit = p + needle.len() * 4 + 8;
+    bounds[i + 1..]
+        .iter()
+        .take_while(|&&q| q <= limit)
+        .any(|&q| coll.strcoll(&u[p..q], needle) == 0)
 }
 
 /// `grapheme_strpos_utf16()` → `(grapheme position, code point position)`,
-/// `None` when not found.
+/// `None` when not found: the first (or last) grapheme boundary where text
+/// that collates equal to the needle (secondary strength when ignoring
+/// case, numeric collation off) starts and ends on boundaries.
 fn strpos_utf16(
     haystack: &[u8],
     needle: &[u8],
@@ -129,15 +133,10 @@ fn strpos_utf16(
     if haystack.is_empty() && !needle.is_empty() {
         return Ok(None);
     }
-    let uh: Arc<[u16]> = Arc::from(
-        ustr::to_u16(haystack).map_err(|c| global(c, "Error converting input string to UTF-16"))?,
-    );
-    let un: Arc<[u16]> = Arc::from(
-        ustr::to_u16(needle).map_err(|c| global(c, "Error converting needle string to UTF-16"))?,
-    );
-    let mut bi = char_iter().map_err(|c| global(c, "Failed to get iterator"))?;
-    bi.set_text_u16(uh.clone())
-        .map_err(|c| global(c, "Failed to set up iterator"))?;
+    let uh =
+        ustr::to_u16(haystack).map_err(|c| global(c, "Error converting input string to UTF-16"))?;
+    let un =
+        ustr::to_u16(needle).map_err(|c| global(c, "Error converting needle string to UTF-16"))?;
     if un.is_empty() {
         let offset_pos = haystack_offset(&uh, offset);
         if offset_pos == -1 {
@@ -159,59 +158,30 @@ fn strpos_utf16(
         coll.set_attribute(5, 1) // UCOL_STRENGTH = UCOL_SECONDARY
             .map_err(|c| global(c, "Error setting collation strength"))?;
     }
-    let mut offset_pos = 0;
+    let mut offset_pos = 0usize;
     if offset != 0 {
-        offset_pos = haystack_offset(&uh, offset);
-        if offset_pos == -1 {
+        let o = haystack_offset(&uh, offset);
+        if o == -1 {
             return Err(contained_error());
         }
+        offset_pos = usize::try_from(o).unwrap_or(0);
     }
-    let char_pos = {
-        let mut src = StringSearch::open_from_collator(un, uh.clone(), &coll, &mut bi)
-            .map_err(|c| global(c, "Error creating search object"))?;
-        if offset != 0 {
-            src.set_offset(if last { 0 } else { offset_pos })
-                .map_err(|c| global(c, "Invalid search offset"))?;
-        }
-        let lookup = |c| global(c, "Error looking up string");
-        let mut char_pos;
-        if last {
-            if offset >= 0 {
-                char_pos = src.last_match().map_err(lookup)?;
-                if char_pos < offset_pos {
-                    char_pos = usearch::DONE;
-                }
-            } else {
-                let mut prev = usearch::DONE;
-                let mut next_pos = 0;
-                loop {
-                    char_pos = usearch_next_from(&mut src, next_pos).map_err(lookup)?;
-                    if char_pos == usearch::DONE || char_pos > offset_pos {
-                        char_pos = prev;
-                        break;
-                    }
-                    prev = char_pos;
-                    next_pos = src.following(char_pos);
-                    if next_pos == ubrk::DONE {
-                        break;
-                    }
-                    src.set_offset(next_pos)
-                        .map_err(|c| global(c, "Invalid search offset"))?;
-                }
-            }
+    let bounds = boundaries(&uh);
+    let starts = 0..bounds.len().saturating_sub(1);
+    let hit = |&i: &usize| matches_at(&coll, &uh, &bounds, i, &un);
+    let found = if last {
+        if offset >= 0 {
+            starts.rev().find(hit).filter(|&i| bounds[i] >= offset_pos)
         } else {
-            char_pos = usearch_next_from(&mut src, offset_pos).map_err(lookup)?;
+            starts.rev().filter(|&i| bounds[i] <= offset_pos).find(hit)
         }
-        if char_pos != usearch::DONE && src.is_boundary(char_pos) {
-            Some(char_pos)
-        } else {
-            None
-        }
+    } else {
+        starts.filter(|&i| bounds[i] >= offset_pos).find(hit)
     };
-    let Some(char_pos) = char_pos else {
+    let Some(i) = found else {
         return Ok(None);
     };
-    let cp = usize::try_from(char_pos).unwrap_or(0);
+    let cp = bounds[i];
     let ret = count_graphemes(&uh[..cp]);
     let uchar_pos = i32::try_from(String::from_utf16_lossy(&uh[..cp]).chars().count()).unwrap_or(0);
     Ok(Some((ret, uchar_pos)))

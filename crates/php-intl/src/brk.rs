@@ -340,6 +340,3 @@ impl Graphemes {
         self.bounds[self.at]
     }
 }
-
-#[cfg(test)]
-mod tests;

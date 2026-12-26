@@ -6,23 +6,13 @@
 
 use std::cell::RefCell;
 
-/// `INTL_ICU_VERSION`.
-pub const ICU_VERSION: &str = env!("PHP_INTL_ICU_VERSION");
-/// `INTL_ICU_DATA_VERSION` (the bundled data matches the library).
-pub const ICU_DATA_VERSION: &str = env!("PHP_INTL_ICU_VERSION");
-/// The major version of the ICU built against.
-pub const ICU_MAJOR: u32 = parse_major(env!("PHP_INTL_ICU_MAJOR"));
-
-const fn parse_major(s: &str) -> u32 {
-    let b = s.as_bytes();
-    let mut i = 0;
-    let mut n = 0;
-    while i < b.len() {
-        n = n * 10 + (b[i] - b'0') as u32;
-        i += 1;
-    }
-    n
-}
+/// `INTL_ICU_VERSION`: the ICU release whose data and behaviour the Rust
+/// implementation follows (ICU itself is not linked).
+pub const ICU_VERSION: &str = "74.2";
+/// `INTL_ICU_DATA_VERSION`.
+pub const ICU_DATA_VERSION: &str = "74.2";
+/// The major version of [`ICU_VERSION`].
+pub const ICU_MAJOR: u32 = 74;
 
 /// ICU's `UIDNA_DEFAULT`, the value of `IDNA_DEFAULT` and of the omitted
 /// `$flags` of `idn_to_ascii()`/`idn_to_utf8()`: `UIDNA_NONTRANSITIONAL_TO_ASCII

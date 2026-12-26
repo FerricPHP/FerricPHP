@@ -2,11 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `uloc_*` — locale identifiers.
 
-#[cfg(test)]
-use std::ffi::c_char;
-
 use crate::error::UErrorCode;
-use crate::ffi::{self, cstring};
 use crate::locdisp;
 use crate::uloc;
 
@@ -23,15 +19,6 @@ pub fn lc_messages() -> Option<Vec<u8>> {
         let p = libc::setlocale(libc::LC_MESSAGES, std::ptr::null());
         (!p.is_null()).then(|| std::ffi::CStr::from_ptr(p).to_bytes().to_vec())
     }
-}
-
-/// `uloc_setDefault()`.
-pub fn set_default(locale: Option<&str>) -> Result<(), UErrorCode> {
-    let c = locale.map(cstring);
-    let mut st = UErrorCode::ZERO;
-    // SAFETY: a null pointer resets to the host default; otherwise c is NUL-terminated.
-    unsafe { ffi::uloc_setDefault(c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()), &mut st) };
-    st.check()
 }
 
 /// `uloc_addLikelySubtags()`.
@@ -165,23 +152,6 @@ pub fn to_legacy_type(legacy_key: &str, value: &str) -> Option<String> {
     uloc::to_legacy_type(legacy_key.as_bytes(), value.as_bytes()).map(|v| lossy(&v))
 }
 
-/// ICU4C's `uloc_toLegacyKey()`, the oracle of the port's tests.
-#[cfg(test)]
-pub fn icu4c_to_legacy_key(keyword: &str) -> Option<String> {
-    let k = cstring(keyword);
-    // SAFETY: k is NUL-terminated; ICU returns a static C string or NULL.
-    unsafe { ffi::cstr_to_string(ffi::uloc_toLegacyKey(k.as_ptr())) }
-}
-
-/// ICU4C's `uloc_toLegacyType()`, the oracle of the port's tests.
-#[cfg(test)]
-pub fn icu4c_to_legacy_type(legacy_key: &str, value: &str) -> Option<String> {
-    let k = cstring(legacy_key);
-    let v = cstring(value);
-    // SAFETY: k and v are NUL-terminated; ICU returns a static C string or NULL.
-    unsafe { ffi::cstr_to_string(ffi::uloc_toLegacyType(k.as_ptr(), v.as_ptr())) }
-}
-
 /// Applies `uloc_setKeywordValue()` for each `(key, value)` pair onto `base`.
 pub fn set_keywords(base: &str, keywords: &[(&str, &str)]) -> Result<String, UErrorCode> {
     let mut cap = base
@@ -293,42 +263,6 @@ pub fn display_keyword_value(
     })
 }
 
-/// ICU4C's `uloc_toLanguageTag(locale, strict)`, unused by ext/intl.
-#[cfg(test)]
-pub fn to_language_tag(locale: &str, strict: bool) -> Result<String, UErrorCode> {
-    let l = cstring(locale);
-    let v = ffi::fill_c(|b, cap, st| {
-        // SAFETY: b has `cap` bytes; l is NUL-terminated.
-        unsafe { ffi::uloc_toLanguageTag(l.as_ptr(), b, cap, i8::from(strict), st) }
-    })?;
-    Ok(String::from_utf8_lossy(&v).into_owned())
-}
-
-/// ICU4C's `uloc_forLanguageTag(tag)` → `(locale id, parsed length)`,
-/// the oracle of the port's tests.
-#[cfg(test)]
-pub fn for_language_tag(tag: &str) -> Result<(String, i32), UErrorCode> {
-    let t = cstring(tag);
-    let mut parsed = 0i32;
-    let v = ffi::fill_c(|b, cap, st| {
-        // SAFETY: b has `cap` bytes; t is NUL-terminated.
-        unsafe { ffi::uloc_forLanguageTag(t.as_ptr(), b, cap, &mut parsed, st) }
-    })?;
-    Ok((String::from_utf8_lossy(&v).into_owned(), parsed))
-}
-
-/// ICU4C's `uloc_countAvailable()` / `uloc_getAvailable()`, the oracle of
-/// `uloc::installed_locales`.
-#[cfg(test)]
-pub fn available() -> Vec<String> {
-    // SAFETY: no preconditions.
-    let n = unsafe { ffi::uloc_countAvailable() };
-    (0..n)
-        // SAFETY: i is within [0, count).
-        .filter_map(|i| unsafe { ffi::cstr_to_string(ffi::uloc_getAvailable(i)) })
-        .collect()
-}
-
 /// `uloc_isRightToLeft()`.
 pub fn is_right_to_left(locale: &str) -> bool {
     uloc::is_right_to_left(locale.as_bytes())
@@ -345,59 +279,4 @@ pub fn accept_language_from_http(
     let list: Option<Vec<&[u8]>> = available.map(|a| a.iter().map(|s| s.as_bytes()).collect());
     let (r, accept, st) = uloc::accept_language_from_http(header.as_bytes(), list.as_deref(), cap);
     (lossy(&r), accept, st)
-}
-
-/// ICU4C's `uloc_acceptLanguageFromHTTP()`, the oracle of the port's
-/// tests; a failure to open the list is reported with `UAcceptResult ==
-/// -1`.
-#[cfg(test)]
-pub fn icu4c_accept_language_from_http(
-    header: &str,
-    available: Option<&[&str]>,
-    cap: usize,
-) -> (String, i32, UErrorCode) {
-    let h = cstring(header);
-    let mut st = UErrorCode::ZERO;
-    let owned: Vec<std::ffi::CString> = available
-        .unwrap_or(&[])
-        .iter()
-        .map(|s| cstring(s))
-        .collect();
-    let ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
-    let raw = match available {
-        // SAFETY: ptrs points to NUL-terminated strings that outlive the
-        // enumeration (it copies nothing but is closed before they drop).
-        Some(_) => unsafe {
-            ffi::uenum_openCharStringsEnumeration(ptrs.as_ptr(), ffi::len32(&ptrs), &mut st)
-        },
-        // SAFETY: no preconditions.
-        None => unsafe { ffi::ures_openAvailableLocales(std::ptr::null(), &mut st) },
-    };
-    // SAFETY: raw is a freshly opened enumeration owned from here on.
-    let avail = match unsafe { ffi::Enumeration::from_raw(raw, st) } {
-        Ok(e) => e,
-        Err(e) => return (String::new(), -1, e),
-    };
-    let mut buf = vec![0u8; cap + 1];
-    let mut outres = 0i32;
-    let mut st = UErrorCode::ZERO;
-    // SAFETY: buf has more than `cap` bytes, h is NUL-terminated, avail is live.
-    let n = unsafe {
-        ffi::uloc_acceptLanguageFromHTTP(
-            buf.as_mut_ptr().cast(),
-            i32::try_from(cap).unwrap_or(i32::MAX),
-            &mut outres,
-            h.as_ptr(),
-            avail.as_ptr(),
-            &mut st,
-        )
-    };
-    drop(avail);
-    drop(owned);
-    let m = usize::try_from(n).unwrap_or(0).min(cap);
-    (
-        String::from_utf8_lossy(&buf[..m]).into_owned(),
-        if n < 0 { -2 } else { outres },
-        st,
-    )
 }

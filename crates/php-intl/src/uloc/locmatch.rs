@@ -640,13 +640,6 @@ pub fn accept_language_from_http(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn accept(header: &str, available: Option<&[&str]>) -> (String, i32, i32) {
-        let bytes: Option<Vec<&[u8]>> = available.map(|a| a.iter().map(|s| s.as_bytes()).collect());
-        let (r, a, st) = accept_language_from_http(header.as_bytes(), bytes.as_deref(), 156);
-        (String::from_utf8_lossy(&r).into_owned(), a, st.0)
-    }
-
     #[test]
     fn data_loads() {
         let d = Distance::get();
@@ -655,15 +648,6 @@ mod tests {
         assert_eq!(INSTALLED_LOCALES.len(), 851);
         assert_eq!(REGION_TO_PARTITIONS.len(), REGION_INDEX_LIMIT);
     }
-
-    #[test]
-    fn installed_locales_match_icu4c() {
-        let ours: Vec<String> = INSTALLED_LOCALES.iter().map(|&l| l.to_owned()).collect();
-        assert_eq!(ours, crate::sys::loc::available());
-        assert_eq!(ours, crate::sys::ucal::available_locales());
-        assert_eq!(Ok(ours), crate::sys::ures::available_locales(None));
-    }
-
     #[test]
     fn priority_lists() {
         let names = |s: &str| -> Result<Vec<String>, UErrorCode> {
@@ -685,49 +669,5 @@ mod tests {
         assert!(names("en;Q=0.5").is_err());
         assert!(names(";en").is_err());
         assert!(names("en x").is_err());
-    }
-
-    #[test]
-    fn matches_icu4c() {
-        let headers = [
-            "en-US,en;q=0.5",
-            "de-CH",
-            "zh-TW, zh;q=0.8",
-            "sr-Latn",
-            "pt",
-            "nb",
-            "no",
-            "iw",
-            "en-GB;q=0.9, fr-CA;q=0.95",
-            "xx",
-            "",
-            "ja-JP-u-ca-japanese",
-            "es-419",
-            "en-XA",
-            "ar-XB, en",
-            "tlh",
-            "und",
-            "x-klingon",
-            "fil",
-            "zh-Hant-HK",
-            "zh-Hans-SG",
-        ];
-        let lists: [Option<&[&str]>; 4] = [
-            None,
-            Some(&["en_US", "de", "fr_CA", "zh_Hant"]),
-            Some(&["de-DE", "en", "pt_BR", "sr_Cyrl"]),
-            Some(&["es", "es_MX", "en_GB", "nn", "he"]),
-        ];
-        for h in headers {
-            for l in lists {
-                let ours = accept(h, l);
-                let theirs = crate::sys::loc::icu4c_accept_language_from_http(h, l, 156);
-                assert_eq!(
-                    (ours.0.as_str(), ours.1, ours.2),
-                    (theirs.0.as_str(), theirs.1, theirs.2 .0),
-                    "{h:?} {l:?}"
-                );
-            }
-        }
     }
 }

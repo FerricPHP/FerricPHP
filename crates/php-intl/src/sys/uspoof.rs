@@ -1,94 +1,83 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! The `uset_*` calls `Spoofchecker::setAllowedChars()` parses its
-//! pattern with; the checker itself is [`crate::spoof`].
+//! The set `Spoofchecker::setAllowedChars()` parses its pattern into, on
+//! `icu_properties`' UnicodeSet parser; the checker itself is
+//! [`crate::spoof`].
+
+use icu_properties::unicodeset_parse::{self, ParseErrorKind};
 
 use crate::error::UErrorCode;
-use crate::ffi::{self, USet};
 
-/// An owned `USet*`.
-#[derive(Debug)]
-pub struct UnicodeSet(*mut USet);
+/// `USET_IGNORE_SPACE`.
+const IGNORE_SPACE: u32 = 1;
 
-impl Drop for UnicodeSet {
-    fn drop(&mut self) {
-        // SAFETY: owned pointer.
-        unsafe { ffi::uset_close(self.0) }
-    }
+/// `U_MALFORMED_SET`.
+const MALFORMED_SET: UErrorCode = UErrorCode(0x1_0002);
+
+/// A parsed set: its code point ranges and its strings.
+#[derive(Debug, Default)]
+pub struct UnicodeSet {
+    ranges: Vec<(u32, u32)>,
+    strings: Vec<Vec<u16>>,
 }
 
 impl UnicodeSet {
     /// `uset_openEmpty()`.
+    ///
+    /// # Errors
+    /// None; the `Result` keeps the shape of the ICU call.
     pub fn empty() -> Result<Self, UErrorCode> {
-        // SAFETY: no arguments.
-        let p = unsafe { ffi::uset_openEmpty() };
-        if p.is_null() {
-            Err(UErrorCode::MEMORY_ALLOCATION_ERROR)
-        } else {
-            Ok(Self(p))
-        }
+        Ok(Self::default())
     }
 
-    /// `uset_applyPattern()`.
+    /// `uset_applyPattern()`: the whole pattern must be one set, as
+    /// `UnicodeSet::applyPattern()` requires (trailing white space is
+    /// skipped under `USET_IGNORE_SPACE`).
     pub fn apply_pattern(&mut self, pattern: &[u16], options: u32, st: &mut UErrorCode) {
-        // SAFETY: pattern is a live slice.
-        unsafe {
-            ffi::uset_applyPattern(self.0, pattern.as_ptr(), ffi::len32(pattern), options, st);
+        if st.is_failure() {
+            return;
         }
-    }
-
-    /// `uset_compact()`.
-    pub fn compact(&mut self) {
-        // SAFETY: owned live set.
-        unsafe { ffi::uset_compact(self.0) }
-    }
-
-    /// The set's ranges and strings (`uset_getItem`), as the Rust spoof
-    /// checker holds them.
-    pub fn items(&self) -> crate::spoof::CharSet {
-        let mut ranges = Vec::new();
-        let mut strings = Vec::new();
-        // SAFETY: owned live set.
-        let n = unsafe { ffi::uset_getItemCount(self.0) };
-        for i in 0..n {
-            // A range sets start and end; a string (the empty one too)
-            // returns its length and leaves them.
-            let (mut start, mut end) = (-1, -1);
-            let mut st = UErrorCode::ZERO;
-            // SAFETY: a null string buffer with capacity 0 preflights.
-            let len = unsafe {
-                ffi::uset_getItem(
-                    self.0,
-                    i,
-                    &mut start,
-                    &mut end,
-                    std::ptr::null_mut(),
-                    0,
-                    &mut st,
-                )
-            };
-            if start >= 0 {
-                if let (Ok(s), Ok(e)) = (u32::try_from(start), u32::try_from(end)) {
-                    ranges.push((s, e));
+        let Ok(source) = String::from_utf16(pattern) else {
+            *st = UErrorCode::ILLEGAL_ARGUMENT_ERROR;
+            return;
+        };
+        match unicodeset_parse::parse(&source) {
+            Ok((set, consumed)) => {
+                let rest = source.get(consumed..).unwrap_or_default();
+                let rest = if options & IGNORE_SPACE != 0 {
+                    rest.trim_start()
+                } else {
+                    rest
+                };
+                if !rest.is_empty() {
+                    *st = UErrorCode::ILLEGAL_ARGUMENT_ERROR;
+                    return;
                 }
-                continue;
+                self.ranges = set
+                    .code_points()
+                    .iter_ranges()
+                    .map(|r| (*r.start(), *r.end()))
+                    .collect();
+                self.strings = set
+                    .strings()
+                    .iter()
+                    .map(|s| s.encode_utf16().collect())
+                    .collect();
             }
-            let mut buf = vec![0u16; usize::try_from(len).unwrap_or(0)];
-            let mut st = UErrorCode::ZERO;
-            // SAFETY: buf has `len` units.
-            unsafe {
-                ffi::uset_getItem(
-                    self.0,
-                    i,
-                    &mut start,
-                    &mut end,
-                    buf.as_mut_ptr(),
-                    len,
-                    &mut st,
-                );
+            Err(e) => {
+                *st = match e.kind() {
+                    ParseErrorKind::UnknownProperty => UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+                    _ => MALFORMED_SET,
+                };
             }
-            strings.push(buf);
         }
-        crate::spoof::CharSet::from_items(ranges, strings)
+    }
+
+    /// `uset_compact()`: nothing to do.
+    pub fn compact(&mut self) {}
+
+    /// The set's ranges and strings, as the Rust spoof checker holds them.
+    pub fn items(&self) -> crate::spoof::CharSet {
+        crate::spoof::CharSet::from_items(self.ranges.clone(), self.strings.clone())
     }
 }

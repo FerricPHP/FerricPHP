@@ -51,8 +51,8 @@ fn main() {
     // dependencies' on the link line and DT_NEEDED follows the link line, so
     // this line puts libc first. libm and libgcc_s stay where they are: moved
     // up they cost every other lookup a probe. References into libc are
-    // versioned, so no symbol binds differently. libstdc++ is not linked:
-    // only ICU needs it, and php-intl loads ICU on first use.
+    // versioned, so no symbol binds differently. Nothing links libstdc++:
+    // php-intl is Rust, without ICU.
     // A statically linked build (`-C target-feature=+crt-static`,
     // scripts/build-static.sh) has no dynamic linker to order: nothing here.
     if std::env::var("CARGO_CFG_TARGET_FEATURE")

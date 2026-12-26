@@ -265,51 +265,6 @@ mod tests {
         assert_eq!(decode(&u("e28h")).unwrap(), u("\u{1F600}"));
     }
 
-    use crate::sys::unorm::{from_punycode as icu_decode, to_punycode as icu_encode};
-
-    /// Generated strings, valid and not, both ways (and each encoding
-    /// decoded back): the results and the error codes are ICU's.
-    #[test]
-    fn generated_strings_match_icu() {
-        const ENC: &[u16] = &[
-            0x61, 0x2D, 0x30, 0x7A, 0x41, 0xE9, 0xFC, 0x3B1, 0x5D0, 0x627, 0x4E2D, 0x30AB, 0xFFFD,
-            0xD83D, 0xDE00, 0xDBFF, 0xDFFF, 0xD800, 0x80, 0x7F, 0x10FF, 0xFFFF,
-        ];
-        const DEC: &[u8] = b"abcxyz0189-AZ_.:@[`{zzzz9999999-";
-        let mut seed: u64 = 5;
-        let mut next = |n: usize| {
-            seed = seed
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            usize::try_from((seed >> 33) % n as u64).unwrap_or(0)
-        };
-        let (mut ok, mut failed) = (0, 0);
-        for round in 0..30_000 {
-            let len = next(if round % 100 == 0 { 1100 } else { 20 });
-            let s: Vec<u16> = (0..len).map(|_| ENC[next(ENC.len())]).collect();
-            let got = encode(&s);
-            assert_eq!(got, icu_encode(&s), "encode {s:X?}");
-            if let Ok(p) = got {
-                assert_eq!(decode(&p), icu_decode(&p), "decode {p:X?}");
-            }
-            let len = next(if round % 100 == 0 { 2100 } else { 16 });
-            let d: Vec<u16> = (0..len).map(|_| u16::from(DEC[next(DEC.len())])).collect();
-            let got = decode(&d);
-            assert_eq!(
-                got,
-                icu_decode(&d),
-                "decode {:?}",
-                String::from_utf16_lossy(&d)
-            );
-            if got.is_ok() {
-                ok += 1;
-            } else {
-                failed += 1;
-            }
-        }
-        assert!(ok > 1000 && failed > 1000, "{ok} decoded, {failed} failed");
-    }
-
     #[test]
     fn errors_are_icus() {
         assert_eq!(decode(&u("-abc")), Err(UErrorCode::INVALID_CHAR_FOUND));

@@ -1,12 +1,11 @@
 [package]
 name = "php-intl"
 autotests = false
-description = "PHP's ext/intl: NumberFormatter, IntlDateFormatter, MessageFormatter, Locale, Collator, IntlCalendar, IntlTimeZone, break iterators, grapheme_*, IDN, Normalizer, Transliterator, IntlChar, UConverter (on encoding_rs), ResourceBundle, Spoofchecker and friends, partly bound to the system ICU C API"
+description = "PHP's ext/intl: NumberFormatter, IntlDateFormatter, MessageFormatter, Locale, Collator, IntlCalendar, IntlTimeZone, break iterators, grapheme_*, IDN, Normalizer, Transliterator, IntlChar, UConverter (on encoding_rs), ResourceBundle, Spoofchecker and friends, in Rust (no ICU)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-build = "build.rs"
 
 [dependencies]
 php-runtime = { path = "../php-runtime" }
@@ -33,9 +32,11 @@ writeable = "0.6"
 encoding_rs = "0.8"
 # setlocale(LC_MESSAGES, NULL) for ICU's default locale (uloc/default.rs).
 libc = "0.2"
-
-[build-dependencies]
-pkg-config = "0.3"
+# The bidi algorithm behind the relative date formatter's and others'
+# reordering (src/sys/ubidi.rs).
+unicode-bidi = "0.3.18"
+# UnicodeSet patterns of Spoofchecker::setAllowedChars (src/sys/uspoof.rs).
+icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data", "unstable", "alloc"] }
 
 [lints]
 workspace = true
