@@ -1431,6 +1431,8 @@ fn caseless_and_repeated_characters_above_127_match_as_in_the_interpreter() {
         "ßẞßx",
         "éé日",
         "a😀",
+        "Éa",
+        "xéA",
     ];
     let mc = MatchContext::new();
     for options in [
