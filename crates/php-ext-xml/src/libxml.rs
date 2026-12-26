@@ -63,6 +63,28 @@ thread_local! {
     /// The native functions inside [`run`] (innermost last) with the class
     /// each was called on, for messages built outside `php_error_docref`.
     static ACTIVE: RefCell<Vec<ActiveCall>> = const { RefCell::new(Vec::new()) };
+    /// What emits the diagnostics queued so far before a PHP callback runs
+    /// (see [`flush_before_callback`]); `None` is [`flush_diagnostics`].
+    static CALLBACK_FLUSH: std::cell::Cell<Option<Flush>> = const { std::cell::Cell::new(None) };
+}
+
+/// A function emitting queued diagnostics through the VM.
+pub type Flush = fn(&mut Vm) -> VmResult<()>;
+
+/// Sets what [`flush_before_callback`] runs: an extension that queues
+/// libxml2's diagnostics behind its own (ext/dom) emits both queues.
+pub fn set_callback_flush(f: Option<Flush>) {
+    CALLBACK_FLUSH.with(|c| c.set(f));
+}
+
+/// Emits the diagnostics raised so far, before a PHP callback runs. C
+/// raises each one as it comes (`php_error_docref`), so they come before
+/// whatever the callback prints.
+pub fn flush_before_callback(vm: &mut Vm) -> VmResult<()> {
+    match CALLBACK_FLUSH.with(std::cell::Cell::get) {
+        Some(f) => f(vm),
+        None => flush_diagnostics(vm),
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -420,6 +442,10 @@ fn call_loader(vm: &mut Vm, callable: &Value, req: &EntityRequest) -> EntityLoad
     let failed = || EntityLoaderResult::Failed {
         function_name: callable_function_name(callable),
     };
+    if let Err(t) = flush_before_callback(vm) {
+        bridge::set_pending(t);
+        return failed();
+    }
     let ret = match vm.call_value(callable, args) {
         Ok(v) => v.deref(),
         Err(t) => {

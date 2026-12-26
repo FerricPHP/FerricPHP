@@ -63,6 +63,7 @@ pub(crate) fn ensure_installed() {
     }
     INSTALLED.with(|i| i.set(true));
     php_ext_xml::libxml::ensure_hooks();
+    php_ext_xml::libxml::set_callback_flush(Some(flush));
     php_dom::error::set_diagnostic_handler(Some(Box::new(|d| {
         drain_libxml();
         let k = match d.level {
