@@ -95,6 +95,13 @@ pub const BINS: usize = 30;
 /// is itself a multiple of 16.
 pub const MAX_SMALL_ALIGN: usize = 16;
 
+/// `ZEND_MM_MIN_USEABLE_BIN_SIZE` with `ZEND_MM_HEAP_PROTECTION`, which
+/// is on by default (`Zend/zend_alloc.c` lines 150-168): two pointers.
+/// A smaller request is served and charged at this size
+/// (`zend_mm_alloc_heap` and `zend_mm_realloc_heap` raise it, and
+/// `_emalloc_8` forwards to `_emalloc_16`), so bin 0 holds no blocks.
+pub const MIN_USEABLE_BIN_SIZE: usize = 16;
+
 /// `bin_data_size[]`: the element size of each bin.
 pub const BIN_SIZE: [u16; BINS] = [
     8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640,
@@ -147,7 +154,8 @@ pub const fn small_size_to_bin(size: usize) -> usize {
 /// bin's element size (`bin_data_size[]`, `Zend/zend_alloc.c` lines
 /// 380-383) above them, so that one load gives a request both the bin
 /// that serves it and the bytes php-src charges for it. All bin sizes are
-/// multiples of 8, so a size and its next multiple of 8 share a bin.
+/// multiples of 8, so a size and its next multiple of 8 share a bin. A
+/// size under [`MIN_USEABLE_BIN_SIZE`] takes that size's bin.
 // Bins are below 30 and bin sizes below 2^16: the narrowing cannot
 // truncate (and `u32::from` is not usable in a constant).
 #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
@@ -155,7 +163,12 @@ const SIZE_INFO: [u32; MAX_SMALL_SIZE / 8 + 1] = {
     let mut t = [0u32; MAX_SMALL_SIZE / 8 + 1];
     let mut i = 0;
     while i < t.len() {
-        let bin = small_size_to_bin(i * 8);
+        let size = if i * 8 < MIN_USEABLE_BIN_SIZE {
+            MIN_USEABLE_BIN_SIZE
+        } else {
+            i * 8
+        };
+        let bin = small_size_to_bin(size);
         t[i] = bin as u32 | (BIN_SIZE[bin] as u32) << INFO_SIZE_SHIFT;
         i += 1;
     }
@@ -228,7 +241,7 @@ pub fn small_bin(layout: Layout) -> Option<usize> {
 /// * up to `ZEND_MM_MAX_SMALL_SIZE` (3072), the element size of the
 ///   request's bin (`zend_mm_alloc_small`: `heap->size +=
 ///   bin_data_size[bin_num]`, the bin from `zend_mm_small_size_to_bin`,
-///   lines 1451-1480);
+///   lines 1451-1480), at least [`MIN_USEABLE_BIN_SIZE`];
 /// * up to `ZEND_MM_MAX_LARGE_SIZE`, whole 4 KiB pages
 ///   (`zend_mm_alloc_large_ex`: `pages_count * ZEND_MM_PAGE_SIZE`);
 /// * above, the request rounded up to `REAL_PAGE_SIZE`, also 4 KiB here
@@ -1386,7 +1399,10 @@ mod tests {
             let b = small_size_to_bin(size);
             assert!(usize::from(BIN_SIZE[b]) >= size, "{size}");
             assert!(b == 0 || usize::from(BIN_SIZE[b - 1]) < size, "{size}");
-            assert_eq!(small_bin(layout(size, 1)), Some(b), "{size}");
+            // `ZEND_MM_HEAP_PROTECTION` serves a smaller request from the
+            // bin of `ZEND_MM_MIN_USEABLE_BIN_SIZE`.
+            let served = small_size_to_bin(size.max(MIN_USEABLE_BIN_SIZE));
+            assert_eq!(small_bin(layout(size, 1)), Some(served), "{size}");
         }
         assert_eq!(small_bin(layout(MAX_SMALL_SIZE + 1, 1)), None);
         assert_eq!(small_bin(layout(1 << 20, 8)), None);

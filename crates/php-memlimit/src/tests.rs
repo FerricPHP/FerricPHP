@@ -963,7 +963,7 @@ fn observing_keeps_the_limit_semantics() {
 
 // ---- the request thread's heap ------------------------------------------
 
-use crate::heap::{is_heap_block, small_size_to_bin, BIN_ELEMENTS, BIN_SIZE};
+use crate::heap::{is_heap_block, small_size_to_bin, BIN_ELEMENTS, BIN_SIZE, MIN_USEABLE_BIN_SIZE};
 
 #[test]
 fn owner_small_blocks_come_from_the_heap() {
@@ -1464,16 +1464,19 @@ fn fast_path_defers_to_the_limit_check() {
     let exact = Some(alloc(&a, room));
     assert_eq!(a.usage(), 4 * M);
     assert_eq!(a.check(), None, "exactly at the limit is fine");
-    let over = alloc(&a, 8);
+    // A bin's own size: C's tracked allocator checks the request as made
+    // (`tracked_malloc` is called before `zend_mm_alloc_heap` raises a
+    // request under 16 bytes), and the heap charges a bin size as made.
+    let over = alloc(&a, 24);
     assert!(!over.p.is_null() && is_heap_block(over.p), "granted");
     assert_eq!(
         a.check(),
         Some(OverLimit {
             limit: 4 * M,
-            tried: 8
+            tried: 24
         })
     );
-    assert_eq!(a.peak(), 4 * M + 8);
+    assert_eq!(a.peak(), 4 * M + 24);
     a.clear();
     drop(over);
     drop(exact);
@@ -1885,26 +1888,32 @@ const C_BINS: [usize; 30] = [
 fn zend_size_matches_the_c_size_classes() {
     use crate::limit::MAX_LARGE_SIZE;
     // Small: the first bin that holds the request (`zend_mm_small_size_to_bin`
-    // picks the smallest), for every size.
+    // picks the smallest), for every size, a request under
+    // `ZEND_MM_MIN_USEABLE_BIN_SIZE` raised to it first
+    // (`ZEND_MM_HEAP_PROTECTION`).
     for size in 1..=MAX_SMALL_SIZE {
         let want = C_BINS
             .iter()
             .copied()
-            .find(|&b| b >= size)
+            .find(|&b| b >= size.max(16))
             .expect("a bin holds every small size");
         assert_eq!(zend_size(size), want, "{size}");
         assert_eq!(
-            usize::from(BIN_SIZE[small_size_to_bin(size)]),
+            usize::from(BIN_SIZE[small_size_to_bin(size.max(MIN_USEABLE_BIN_SIZE))]),
             want,
             "{size}"
         );
     }
     // Every boundary: a bin's size stays in it, one byte more is the next.
-    for w in C_BINS.windows(2) {
+    for w in C_BINS.windows(2).skip(1) {
         assert_eq!(zend_size(w[0]), w[0]);
         assert_eq!(zend_size(w[0] + 1), w[1]);
     }
-    assert_eq!(zend_size(0), 8, "size 0 takes the first bin");
+    // php8.5 and master: 1 to 16 bytes cost 16, and 0 too.
+    for size in [0, 1, 7, 8, 9, 15, 16] {
+        assert_eq!(zend_size(size), 16, "{size}");
+    }
+    assert_eq!(zend_size(17), 24);
     // Large: whole pages (`ZEND_MM_SIZE_TO_NUM(size, ZEND_MM_PAGE_SIZE)`);
     // huge: `ZEND_MM_ALIGNED_SIZE_EX(size, REAL_PAGE_SIZE)`.
     for (size, want) in [

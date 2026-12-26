@@ -32,13 +32,16 @@ echo memory_get_usage() - $m0, " ", strlen($s), "\n";"#,
     );
     assert_eq!((status, out.as_str()), (Some(0), "24576 24000\n"));
     // A huge string: a copy per append would have peaked at twice its size.
+    // php-src master's figures: php8.5 gives 3002392 3002496, 8 bytes
+    // less each, as its `zend_mm_huge_list` node has no `prev` (24 bytes,
+    // master's 32).
     let (status, out) = run(
         "128M",
         r#"$t = ""; $q = &$t; $m0 = memory_get_usage();
 for ($i = 0; $i < 300000; $i++) $q .= "abcdefghij";
 echo memory_get_usage() - $m0, " ", memory_get_peak_usage() - $m0, "\n";"#,
     );
-    assert_eq!((status, out.as_str()), (Some(0), "3002400 3002496\n"));
+    assert_eq!((status, out.as_str()), (Some(0), "3002400 3002504\n"));
 }
 
 #[test]
