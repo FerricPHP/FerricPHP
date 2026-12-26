@@ -228,8 +228,10 @@ fn create(vm: &mut Vm, req: &XportRequest) -> VmResult<Result<Stream, XportError
         ops.url_name = url_name;
         ops.persistent = req.persistent_id.is_some();
         // Share one SSL_CTX between accepted connections when a session
-        // cache is configured (`STREAM_XPORT_OP_LISTEN`).
+        // cache is configured (`STREAM_XPORT_OP_LISTEN`); rustls servers
+        // keep no sessions (TODO.md row 15).
         if !plain_tcp
+            && !rtls::ENABLED
             && (sess::cache_enabled(vm, &opts, false)? || early::server_enabled(vm, &opts)?)
         {
             ops.ctx = ctx::create_ctx(vm, &opts, false, method & !IS_CLIENT, ops.persistent)?;
@@ -376,6 +378,22 @@ fn attach_rtls(ops: &mut TlsOps, rctx: Arc<rtls::ClientCtx>, sni: Option<&str>) 
     }
 }
 
+/// [`attach`] of a server on rustls.
+fn attach_rtls_server(ops: &mut TlsOps, sctx: &rtls::ServerCtx) -> bool {
+    let Conn::Plain(tcp) = std::mem::replace(&mut ops.conn, Conn::None) else {
+        warn(Code::CreateFailed, "SSL handle creation failure");
+        return false;
+    };
+    if let Ok(s) = rtls::Stream::server(sctx, tcp) {
+        ops.early_state = early::State::None;
+        ops.conn = Conn::Rtls(Box::new(s));
+        true
+    } else {
+        warn(Code::CreateFailed, "SSL handle creation failure");
+        false
+    }
+}
+
 /// Prepares a fresh `SSL` handle: client SNI and connect/accept state
 /// (`state_set` in `php_openssl_enable_crypto`).
 fn prepare_ssl(vm: &mut Vm, ops: &TlsOps, opts: &SslOpts, ssl: &mut Ssl) -> VmResult<bool> {
@@ -466,13 +484,19 @@ fn setup(
     if ops.is_client {
         match ctx::rtls_client(vm, opts, method_flags)? {
             ctx::ClientTls::Rustls(rctx) => {
-                // No callbacks and no early data (`early_data` is unset).
+                // rustls takes no session callbacks and no early data.
                 ops.callbacks = sess::callbacks_set();
                 let sni = ctx::client_sni(vm, opts, ops.url_name.as_deref())?;
                 return Ok(attach_rtls(ops, rctx, sni.as_deref()));
             }
             ctx::ClientTls::Failed => return Ok(false),
             ctx::ClientTls::Libssl => {}
+        }
+    } else {
+        match ctx::rtls_server(vm, opts, method_flags)? {
+            ctx::ServerTls::Rustls(sctx) => return Ok(attach_rtls_server(ops, &sctx)),
+            ctx::ServerTls::Failed => return Ok(false),
+            ctx::ServerTls::Libssl => {}
         }
     }
     let Some(ctx) = ctx::create_ctx(vm, opts, ops.is_client, method_flags, ops.persistent)? else {

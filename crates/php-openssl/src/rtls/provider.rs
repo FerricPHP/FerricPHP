@@ -25,15 +25,16 @@ use rustls::crypto::{
     SupportedKxGroup, WebPkiSupportedAlgorithms,
 };
 use rustls::pki_types::PrivateKeyDer;
-use rustls::sign::SigningKey;
+use rustls::sign::{Signer, SigningKey};
 use rustls::{
     CipherSuite, ConnectionTrafficSecrets, ContentType, Error, NamedGroup, PeerMisbehaved,
-    ProtocolVersion, SignatureScheme, SupportedCipherSuite, Tls12CipherSuite, Tls13CipherSuite,
+    ProtocolVersion, SignatureAlgorithm, SignatureScheme, SupportedCipherSuite, Tls12CipherSuite,
+    Tls13CipherSuite,
 };
 
 use crate::evp::digest::{HmacKey, MdAlg, Running};
 use crate::evp::{Cipher, CipherCtx, EVP_CTRL_AEAD_GET_TAG, EVP_CTRL_AEAD_SET_TAG};
-use crate::pk::{bn, ec, ecx, err};
+use crate::pk::{bn, ec, ecx, err, rsa, Key, Pkey};
 
 /// The AEAD tag length of every suite here.
 const TAG_LEN: usize = 16;
@@ -854,5 +855,146 @@ pub(super) fn provider() -> CryptoProvider {
         },
         secure_random: &Random,
         key_provider: &NoKeys,
+    }
+}
+
+/// `NID_X9_62_prime256v1`, `NID_secp384r1` and `NID_secp521r1`.
+const NID_X9_62_PRIME256V1: i32 = 415;
+const NID_SECP384R1: i32 = 715;
+const NID_SECP521R1: i32 = 716;
+
+/// The kind of server key [`SignKey`] signs with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyKind {
+    Rsa,
+    /// ECDSA on the named curve whose scheme this is.
+    Ecdsa(SignatureScheme),
+    Ed25519,
+    Ed448,
+}
+
+/// The schemes an RSA server key signs with, in libssl's order
+/// (`tls12_sigalgs`): RSA-PSS, then PKCS#1, SHA-256 first.
+static RSA_SIGN: [SignatureScheme; 6] = [
+    SignatureScheme::RSA_PSS_SHA256,
+    SignatureScheme::RSA_PSS_SHA384,
+    SignatureScheme::RSA_PSS_SHA512,
+    SignatureScheme::RSA_PKCS1_SHA256,
+    SignatureScheme::RSA_PKCS1_SHA384,
+    SignatureScheme::RSA_PKCS1_SHA512,
+];
+
+/// A server's private key as rustls signs with it: RSA, ECDSA on P-256,
+/// P-384 or P-521, Ed25519 or Ed448. [`Pkey`] is not `Send`, so the key
+/// is kept as PKCS#8 and read again for each signature.
+#[derive(Debug)]
+pub(super) struct SignKey {
+    pkcs8: Arc<[u8]>,
+    kind: KeyKind,
+}
+
+impl SignKey {
+    /// The key of `pkcs8`; `None` for a kind rustls cannot sign with.
+    pub(super) fn new(pkcs8: &[u8]) -> Option<SignKey> {
+        let mark = err::set_mark();
+        let k = Pkey::from_pkcs8(pkcs8);
+        err::pop_to_mark(mark);
+        let kind = match k?.key() {
+            Key::Rsa(_) => KeyKind::Rsa,
+            Key::Ec {
+                key,
+                explicit: false,
+            } => KeyKind::Ecdsa(match key.group.nid {
+                NID_X9_62_PRIME256V1 => SignatureScheme::ECDSA_NISTP256_SHA256,
+                NID_SECP384R1 => SignatureScheme::ECDSA_NISTP384_SHA384,
+                NID_SECP521R1 => SignatureScheme::ECDSA_NISTP521_SHA512,
+                _ => return None,
+            }),
+            Key::Ecx(x) if x.kind == ecx::EcxKind::Ed25519 => KeyKind::Ed25519,
+            Key::Ecx(x) if x.kind == ecx::EcxKind::Ed448 => KeyKind::Ed448,
+            _ => return None,
+        };
+        Some(SignKey {
+            pkcs8: pkcs8.into(),
+            kind,
+        })
+    }
+}
+
+impl SigningKey for SignKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        let ours: &[SignatureScheme] = match &self.kind {
+            KeyKind::Rsa => &RSA_SIGN,
+            KeyKind::Ecdsa(s) => std::slice::from_ref(s),
+            KeyKind::Ed25519 => &[SignatureScheme::ED25519],
+            KeyKind::Ed448 => &[SignatureScheme::ED448],
+        };
+        let scheme = *ours.iter().find(|s| offered.contains(s))?;
+        Some(Box::new(Signing {
+            pkcs8: self.pkcs8.clone(),
+            scheme,
+        }))
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        match self.kind {
+            KeyKind::Rsa => SignatureAlgorithm::RSA,
+            KeyKind::Ecdsa(_) => SignatureAlgorithm::ECDSA,
+            KeyKind::Ed25519 => SignatureAlgorithm::ED25519,
+            KeyKind::Ed448 => SignatureAlgorithm::ED448,
+        }
+    }
+}
+
+/// One signature of a handshake ([`SignKey::choose_scheme`]).
+#[derive(Debug)]
+struct Signing {
+    pkcs8: Arc<[u8]>,
+    scheme: SignatureScheme,
+}
+
+impl Signing {
+    fn sign_here(&self, msg: &[u8]) -> Option<Vec<u8>> {
+        use SignatureScheme as S;
+        let k = Pkey::from_pkcs8(&self.pkcs8)?;
+        let md = match self.scheme {
+            S::RSA_PSS_SHA256 | S::RSA_PKCS1_SHA256 | S::ECDSA_NISTP256_SHA256 => {
+                Some(MdAlg::Sha256)
+            }
+            S::RSA_PSS_SHA384 | S::RSA_PKCS1_SHA384 | S::ECDSA_NISTP384_SHA384 => {
+                Some(MdAlg::Sha384)
+            }
+            S::RSA_PSS_SHA512 | S::RSA_PKCS1_SHA512 | S::ECDSA_NISTP521_SHA512 => {
+                Some(MdAlg::Sha512)
+            }
+            _ => None,
+        };
+        let pss = matches!(
+            self.scheme,
+            S::RSA_PSS_SHA256 | S::RSA_PSS_SHA384 | S::RSA_PSS_SHA512
+        );
+        match (k.key(), md) {
+            // RSA_PSS_SALTLEN_DIGEST, as libssl signs.
+            (Key::Rsa(r), Some(md)) if pss => {
+                r.sign_pss(md, &md.digest_of(&[msg]), rsa::saltlen::DIGEST)
+            }
+            (Key::Rsa(r), Some(md)) => r.sign_pkcs1(md, &md.digest_of(&[msg])),
+            (Key::Ec { key, .. }, Some(md)) => key.sign(&md.digest_of(&[msg])),
+            (Key::Ecx(x), None) => x.sign(msg),
+            _ => None,
+        }
+    }
+}
+
+impl Signer for Signing {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        let mark = err::set_mark();
+        let sig = self.sign_here(message);
+        err::pop_to_mark(mark);
+        sig.ok_or_else(|| Error::General("signing failed".into()))
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        self.scheme
     }
 }

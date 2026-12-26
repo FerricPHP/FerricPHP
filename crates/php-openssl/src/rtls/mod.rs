@@ -8,13 +8,16 @@
 //! the OpenSSL error codes libssl would have queued.
 //!
 //! [`ENABLED`] is the one switch: the `rustls-tls` feature (TODO.md row
-//! 15). The module is built and tested either way. [`Blocking`] is the
-//! same client over a blocking transport, for ext/ftp and mysqlnd.
+//! 15). The module is built and tested either way. A [`Stream`] is a
+//! client ([`ClientCtx`]) or a server ([`ServerCtx`], with one
+//! certificate, requesting none of the client); [`Blocking`] is the client
+//! over a blocking transport, for ext/ftp and mysqlnd.
 //!
 //! What this does not do, its callers ignore (TODO.md row 15 lists it):
-//! client certificates, sessions and PSK, early data, cipher strings,
-//! security levels, renegotiation, and TLS 1.0/1.1, whose handshake fails
-//! as libssl's does at security level 2 (`SSL_R_NO_PROTOCOLS_AVAILABLE`).
+//! client certificates, SNI certificates of a server, sessions and PSK,
+//! early data, cipher strings, security levels, renegotiation, and TLS
+//! 1.0/1.1, whose handshake fails as libssl's does at security level 2
+//! (`SSL_R_NO_PROTOCOLS_AVAILABLE`).
 
 pub mod provider;
 pub mod verify;
@@ -26,8 +29,13 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ClientConnection, InvalidMessage, PeerMisbehaved};
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::server::ResolvesServerCert;
+use rustls::sign::CertifiedKey;
+use rustls::{
+    ClientConfig, ClientConnection, Connection, InvalidMessage, PeerMisbehaved, ServerConfig,
+    ServerConnection,
+};
 
 pub use verify::{Trust, TrustStore, VerifySettings};
 
@@ -188,19 +196,7 @@ impl ClientCtx {
     /// handshake fails as libssl's does (`ssl_get_min_max_version`).
     #[must_use]
     pub fn new(opts: ClientOptions) -> Option<ClientCtx> {
-        let mut versions: Vec<&'static rustls::SupportedProtocolVersion> = Vec::new();
-        if opts.tls13 {
-            versions.push(&rustls::version::TLS13);
-        }
-        if opts.tls12 {
-            versions.push(&rustls::version::TLS12);
-        }
-        let refuse = versions
-            .is_empty()
-            .then_some(ssl_err(reason::NO_PROTOCOLS_AVAILABLE));
-        if versions.is_empty() {
-            versions.push(&rustls::version::TLS13);
-        }
+        let (versions, refuse) = versions(opts.tls12, opts.tls13);
         let verifier = Arc::new(verify::ServerVerifier::new(opts.verify));
         let mut config = ClientConfig::builder_with_provider(Arc::new(provider::provider()))
             .with_protocol_versions(&versions)
@@ -225,6 +221,28 @@ impl ClientCtx {
     }
 }
 
+/// The protocol versions of a context, and the error every handshake
+/// fails with when none is left (`ssl_get_min_max_version`).
+fn versions(
+    tls12: bool,
+    tls13: bool,
+) -> (Vec<&'static rustls::SupportedProtocolVersion>, Option<u64>) {
+    let mut v: Vec<&'static rustls::SupportedProtocolVersion> = Vec::new();
+    if tls13 {
+        v.push(&rustls::version::TLS13);
+    }
+    if tls12 {
+        v.push(&rustls::version::TLS12);
+    }
+    if v.is_empty() {
+        return (
+            vec![&rustls::version::TLS13],
+            Some(ssl_err(reason::NO_PROTOCOLS_AVAILABLE)),
+        );
+    }
+    (v, None)
+}
+
 /// The name rustls connects to: peers are verified here, not by name, so
 /// the name only decides the SNI extension, and a name that is not a DNS
 /// name sends none.
@@ -237,9 +255,10 @@ fn server_name(sni: Option<&str>) -> ServerName<'static> {
 
 /// A TLS connection over a non-blocking socket (`SSL` with its socket BIO).
 pub struct Stream {
-    conn: ClientConnection,
+    conn: Connection,
     sock: TcpStream,
-    verifier: Arc<verify::ServerVerifier>,
+    /// A client's verifier of the server.
+    verifier: Option<Arc<verify::ServerVerifier>>,
     /// Bytes of the buffer of a `write` that wanted to write which rustls
     /// took: the retry (with the same buffer, as `SSL_write` wants) goes
     /// on from there.
@@ -272,11 +291,30 @@ impl Stream {
     ) -> Result<Stream, TcpStream> {
         match ClientConnection::new(ctx.config.clone(), server_name(sni)) {
             Ok(conn) => Ok(Stream {
-                conn,
+                conn: Connection::Client(conn),
                 sock,
-                verifier: ctx.verifier.clone(),
+                verifier: Some(ctx.verifier.clone()),
                 unsent: None,
                 failed: ctx.refused().map(|e| (e.code, e.errors)),
+                shut: false,
+            }),
+            Err(_) => Err(sock),
+        }
+    }
+
+    /// `SSL_new` + `SSL_set_fd` + `SSL_set_accept_state`.
+    ///
+    /// # Errors
+    ///
+    /// The socket back when rustls refuses the connection.
+    pub fn server(ctx: &ServerCtx, sock: TcpStream) -> Result<Stream, TcpStream> {
+        match ServerConnection::new(ctx.config.clone()) {
+            Ok(conn) => Ok(Stream {
+                conn: Connection::Server(conn),
+                sock,
+                verifier: None,
+                unsent: None,
+                failed: ctx.refuse.map(|e| (Code::Ssl, vec![e])),
                 shut: false,
             }),
             Err(_) => Err(sock),
@@ -295,7 +333,7 @@ impl Stream {
     }
 
     fn fail(&mut self, e: &rustls::Error) -> Error {
-        let verify_failed = self.verifier.take_failure();
+        let verify_failed = self.verifier.as_ref().is_some_and(|v| v.take_failure());
         let errors = vec![queued(e, verify_failed)];
         // The alert rustls queued goes out before the call returns, as
         // libssl's does.
@@ -349,7 +387,8 @@ impl Stream {
         Ok(true)
     }
 
-    /// `SSL_connect` (or the handshake part of `SSL_do_handshake`).
+    /// `SSL_connect` or `SSL_accept` (the handshake part of
+    /// `SSL_do_handshake`).
     ///
     /// # Errors
     ///
@@ -519,14 +558,18 @@ impl Stream {
     pub fn peer_chain(&self) -> Vec<Vec<u8>> {
         match self.conn.peer_certificates() {
             Some(c) => c.iter().map(|d| d.as_ref().to_vec()).collect(),
-            None => self.verifier.last_chain(),
+            None => self
+                .verifier
+                .as_ref()
+                .map(|v| v.last_chain())
+                .unwrap_or_default(),
         }
     }
 
     /// `SSL_get_verify_result`.
     #[must_use]
     pub fn verify_result(&self) -> i32 {
-        self.verifier.result()
+        self.verifier.as_ref().map_or(0, |v| v.result())
     }
 }
 
@@ -651,5 +694,74 @@ impl<S: Read + Write> Write for Blocking<S> {
 
     fn flush(&mut self) -> io::Result<()> {
         rustls::Stream::new(&mut self.conn, &mut self.sock).flush()
+    }
+}
+
+/// What a server context needs.
+#[derive(Debug, Default)]
+pub struct ServerOptions {
+    /// The ALPN protocols, in the server's order of preference.
+    pub alpn: Vec<Vec<u8>>,
+    /// TLS 1.2 may be negotiated.
+    pub tls12: bool,
+    /// TLS 1.3 may be negotiated.
+    pub tls13: bool,
+    /// The certificate chain (DER, the leaf first) and its private key
+    /// (PKCS#8). Without one, or with a key rustls cannot sign with,
+    /// every handshake fails, as libssl's does without a certificate.
+    pub cert: Option<(Vec<Vec<u8>>, Vec<u8>)>,
+    /// `SSL_OP_CIPHER_SERVER_PREFERENCE` (`honor_cipher_order`).
+    pub server_order: bool,
+}
+
+/// A server TLS context (`SSL_CTX`).
+pub struct ServerCtx {
+    config: Arc<ServerConfig>,
+    refuse: Option<u64>,
+}
+
+impl std::fmt::Debug for ServerCtx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerCtx").finish_non_exhaustive()
+    }
+}
+
+/// The certificate of a server with one.
+#[derive(Debug)]
+struct OneCert(Option<Arc<CertifiedKey>>);
+
+impl ResolvesServerCert for OneCert {
+    fn resolve(&self, _hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.0.clone()
+    }
+}
+
+/// Whether rustls signs with the PKCS#8 private key `pkcs8`.
+#[must_use]
+pub fn signs_with(pkcs8: &[u8]) -> bool {
+    provider::SignKey::new(pkcs8).is_some()
+}
+
+impl ServerCtx {
+    /// The context of `opts`; a server requests no client certificate.
+    #[must_use]
+    pub fn new(opts: ServerOptions) -> Option<ServerCtx> {
+        let (versions, refuse) = versions(opts.tls12, opts.tls13);
+        let key = opts.cert.and_then(|(chain, pkcs8)| {
+            let k = provider::SignKey::new(&pkcs8)?;
+            let chain = chain.into_iter().map(CertificateDer::from).collect();
+            Some(Arc::new(CertifiedKey::new(chain, Arc::new(k))))
+        });
+        let mut config = ServerConfig::builder_with_provider(Arc::new(provider::provider()))
+            .with_protocol_versions(&versions)
+            .ok()?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(OneCert(key)));
+        config.alpn_protocols = opts.alpn;
+        config.ignore_client_order = opts.server_order;
+        Some(ServerCtx {
+            config: Arc::new(config),
+            refuse,
+        })
     }
 }

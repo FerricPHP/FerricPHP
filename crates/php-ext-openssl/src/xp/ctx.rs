@@ -721,9 +721,11 @@ fn ini_path(vm: &Vm, name: &str) -> Option<String> {
 }
 
 /// `php_openssl_create_server_ctx` of a client on rustls, reading the
-/// options in its order ([`create_ctx`]). The options rustls has no use
-/// for are not read (TODO.md row 15): `ciphers`, `security_level`,
-/// `local_cert`, `local_pk`, `passphrase`, `no_ticket`, `num_tickets`,
+/// options in its order ([`create_ctx`]). `ciphers`, `security_level`
+/// and `local_cert` fail as libssl's do ([`rtls_cipher_opts`],
+/// [`rtls_local_cert`]), then rustls goes without them: it offers its own
+/// suites and sends no client certificate. The other options rustls has
+/// no use for are not read (TODO.md row 15): `no_ticket`, `num_tickets`,
 /// `session_data`, `session_new_cb`, `psk_client_cb` and `early_data`.
 pub(crate) fn rtls_client(vm: &mut Vm, opts: &SslOpts, method_flags: i64) -> VmResult<ClientTls> {
     if !rtls::ENABLED {
@@ -774,25 +776,16 @@ pub(crate) fn rtls_client(vm: &mut Vm, opts: &SslOpts, method_flags: i64) -> VmR
         };
         Some((settings, store))
     };
-    let mut alpn = Vec::new();
-    if let Some(protos) = opts.string(vm, "alpn_protocols")? {
-        let Some(wire) = alpn_parse(&protos) else {
-            warn(
-                Code::DecodingFailed,
-                "Failed parsing comma-separated TLS ALPN protocol string",
-            );
-            return Ok(ClientTls::Failed);
-        };
-        // SSL_CTX_set_alpn_protos (alpn_value_ok) refuses an empty name.
-        let names = alpn_entries(&wire);
-        if wire.len() < 2 || names.iter().any(|n| n.is_empty()) {
-            warn(
-                Code::DecodingFailed,
-                "Failed setting TLS ALPN protocols, protocol names must not be empty",
-            );
-            return Ok(ClientTls::Failed);
-        }
-        alpn = names.into_iter().map(<[u8]>::to_vec).collect();
+    if !rtls_cipher_opts(vm, opts)? {
+        return Ok(ClientTls::Failed);
+    }
+    let Ok(alpn) = alpn_option(vm, opts)? else {
+        return Ok(ClientTls::Failed);
+    };
+    // A client sends no certificate; a server that demands one fails the
+    // handshake.
+    if rtls_local_cert(vm, opts)?.is_err() {
+        return Ok(ClientTls::Failed);
     }
     let ctx = rtls::ClientCtx::new(rtls::ClientOptions {
         alpn,
@@ -1122,6 +1115,200 @@ pub(crate) fn capture_peer_certs(
         opts.set("peer_certificate_chain", arr);
     }
     Ok(())
+}
+
+/// `SSL_CTX_set_cipher_list` and `SSL_CTX_set_security_level` of a
+/// context on rustls: a list that selects no cipher fails as libssl's does
+/// (libssl's parser judges it), and a level out of range warns; rustls
+/// then goes without both (TODO.md row 15).
+fn rtls_cipher_opts(vm: &mut Vm, opts: &SslOpts) -> VmResult<bool> {
+    if let Some(list) = opts.string(vm, "ciphers")? {
+        let ok = SslContextBuilder::new(SslMethod::tls())
+            .is_ok_and(|mut b| b.set_cipher_list(&list).is_ok());
+        if !ok {
+            // ERR_LIB_SSL, SSL_R_NO_CIPHER_MATCH
+            php_openssl::pk::err::raise(20, 0xB9);
+            return Ok(false);
+        }
+    }
+    if let Some(level) = opts.long(vm, "security_level")? {
+        if !(0..=5).contains(&level) {
+            warn(Code::Generic, "Security level must be between 0 and 5");
+        }
+    }
+    Ok(true)
+}
+
+/// Where a server connection runs ([`rtls_server`]).
+pub(crate) enum ServerTls {
+    /// On rustls, with this context.
+    Rustls(Arc<rtls::ServerCtx>),
+    /// On libssl: the `rustls-tls` feature is off.
+    Libssl,
+    /// Failed as [`create_ctx`] fails, with its warnings.
+    Failed,
+}
+
+/// A certificate chain (DER, the leaf first) and its PKCS#8 private key.
+type LocalCert = (Vec<Vec<u8>>, Vec<u8>);
+
+/// `php_openssl_set_local_cert` on rustls: the chain and the PKCS#8 key,
+/// with libssl's warnings; `Ok(None)` without `local_cert`.
+fn rtls_local_cert(vm: &mut Vm, opts: &SslOpts) -> VmResult<Result<Option<LocalCert>, ()>> {
+    let Some(certfile) = opts.string_raw(vm, "local_cert")? else {
+        return Ok(Ok(None));
+    };
+    let shown = c_str(&certfile);
+    let Some(mut resolved) = resolve_path(vm, &certfile, "local_cert in ssl stream context") else {
+        warn(
+            Code::NotFound,
+            format!("Unable to get real path of certificate file `{shown}'"),
+        );
+        return Ok(Err(()));
+    };
+    // SSL_CTX_use_certificate_chain_file: the leaf, then its chain.
+    let chain: Vec<Vec<u8>> = std::fs::read(&resolved)
+        .ok()
+        .and_then(|pem| X509::stack_from_pem(&pem).ok())
+        .map(|c| c.iter().filter_map(|x| x.to_der().ok()).collect())
+        .unwrap_or_default();
+    if chain.is_empty() {
+        warn(
+            Code::WriteFailed,
+            format!(
+                "Unable to set local cert chain file `{shown}'; Check that your cafile/capath settings include details of your certificate and its issuer"
+            ),
+        );
+        return Ok(Err(()));
+    }
+    if let Some(pk) = opts.string_raw(vm, "local_pk")? {
+        let Some(r) = resolve_path(vm, &pk, "local_pk in ssl stream context") else {
+            warn(
+                Code::NotFound,
+                format!(
+                    "Unable to get real path of private key file `{}'",
+                    c_str(&pk)
+                ),
+            );
+            return Ok(Err(()));
+        };
+        resolved = r;
+    }
+    let passphrase = opts.string(vm, "passphrase")?;
+    let key = std::fs::read(&resolved).ok().and_then(|pem| {
+        let mark = php_openssl::pk::err::set_mark();
+        let k = php_openssl::pk::Pkey::read_private(&pem, passphrase.as_deref().map(str::as_bytes));
+        php_openssl::pk::err::pop_to_mark(mark);
+        k
+    });
+    let Some(key) = key else {
+        warn(
+            Code::WriteFailed,
+            format!("Unable to set private key file `{resolved}'"),
+        );
+        return Ok(Err(()));
+    };
+    // SSL_CTX_check_private_key: the leaf's public key.
+    let leaf_spki = X509::from_der(&chain[0])
+        .ok()
+        .and_then(|x| x.public_key().ok())
+        .and_then(|k| k.public_key_to_der().ok());
+    if leaf_spki.is_none() || leaf_spki != key.spki_der() {
+        warn(
+            Code::PermissionDenied,
+            "Private key does not match certificate!",
+        );
+    }
+    Ok(Ok(key.pkcs8_der().map(|p8| (chain, p8))))
+}
+
+/// `php_openssl_create_server_ctx` of a server on rustls, reading the
+/// options in its order ([`create_ctx`]). A server requests no client
+/// certificate; `ciphers`, `security_level` and `dh_param` fail as
+/// libssl's do, then rustls goes without them, and the other options
+/// rustls has no use for are not read (TODO.md row 15): `verify_peer` and
+/// the CA options, `single_dh_use`, the session, ticket, PSK and
+/// early-data options, `reneg_limit`, `reneg_window` and
+/// `SNI_server_certs`.
+pub(crate) fn rtls_server(vm: &mut Vm, opts: &SslOpts, method_flags: i64) -> VmResult<ServerTls> {
+    if !rtls::ENABLED {
+        return Ok(ServerTls::Libssl);
+    }
+    let min = opts.long(vm, "min_proto_version")?.unwrap_or(0);
+    let max = opts.long(vm, "max_proto_version")?.unwrap_or(0);
+    let flags = proto_version_flags(method_flags, min, max);
+    let (lo, hi) = (min_proto_flag(flags), max_proto_flag(flags));
+    let tls12 = lo <= TLS1_2 && TLS1_2 <= hi;
+    let tls13 = hi >= TLS1_3;
+    if !rtls_cipher_opts(vm, opts)? {
+        return Ok(ServerTls::Failed);
+    }
+    let Ok(alpn) = alpn_option(vm, opts)? else {
+        return Ok(ServerTls::Failed);
+    };
+    let Ok(cert) = rtls_local_cert(vm, opts)? else {
+        return Ok(ServerTls::Failed);
+    };
+    // php_openssl_set_server_specific_opts, with a context only.
+    let mut server_order = false;
+    if opts.has_context() {
+        if opts.get("rsa_key_size").is_some() {
+            warn(
+                Code::Generic,
+                "rsa_key_size context option has been removed",
+            );
+        }
+        // php_openssl_set_server_dh_param: read, then left unused (rustls
+        // has no finite-field groups).
+        if let Some(path) = opts.string(vm, "dh_param")? {
+            let Ok(pem) = std::fs::read(&path) else {
+                warn(Code::NotFound, "Invalid dh_param");
+                return Ok(ServerTls::Failed);
+            };
+            if Dh::params_from_pem(&pem).is_err() {
+                warn(Code::ReadFailed, "Failed reading DH params");
+                return Ok(ServerTls::Failed);
+            }
+        }
+        server_order = opts.bool(vm, "honor_cipher_order")?.unwrap_or(true);
+    }
+    let ctx = rtls::ServerCtx::new(rtls::ServerOptions {
+        alpn,
+        tls12,
+        tls13,
+        cert,
+        server_order,
+    });
+    let Some(ctx) = ctx else {
+        warn(Code::CreateFailed, "SSL context creation failure");
+        return Ok(ServerTls::Failed);
+    };
+    Ok(ServerTls::Rustls(Arc::new(ctx)))
+}
+
+/// The `alpn_protocols` option as rustls takes it: `Err(())` after the
+/// warning `php_openssl_create_server_ctx` gives a list it refuses.
+fn alpn_option(vm: &mut Vm, opts: &SslOpts) -> VmResult<Result<Vec<Vec<u8>>, ()>> {
+    let Some(protos) = opts.string(vm, "alpn_protocols")? else {
+        return Ok(Ok(Vec::new()));
+    };
+    let Some(wire) = alpn_parse(&protos) else {
+        warn(
+            Code::DecodingFailed,
+            "Failed parsing comma-separated TLS ALPN protocol string",
+        );
+        return Ok(Err(()));
+    };
+    // SSL_CTX_set_alpn_protos (alpn_value_ok) refuses an empty name.
+    let names = alpn_entries(&wire);
+    if wire.len() < 2 || names.iter().any(|n| n.is_empty()) {
+        warn(
+            Code::DecodingFailed,
+            "Failed setting TLS ALPN protocols, protocol names must not be empty",
+        );
+        return Ok(Err(()));
+    }
+    Ok(Ok(names.into_iter().map(<[u8]>::to_vec).collect()))
 }
 
 #[cfg(test)]
