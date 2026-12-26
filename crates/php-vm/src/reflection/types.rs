@@ -338,7 +338,7 @@ pub(crate) fn type_state(t: &TypeDecl, legacy: bool) -> (&'static str, TypeDecl,
             let ty = TypeDecl {
                 mask: t.mask,
                 classes: vec![c.clone()],
-                members: vec![TypeMember::Class(0)],
+                members: vec![TypeMember::Class(0)].into(),
                 ..TypeDecl::default()
             };
             (if one { NAMED } else { UNION }, ty, legacy && one)

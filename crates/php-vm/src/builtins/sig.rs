@@ -671,7 +671,7 @@ pub fn parse_sig_borrowed(sig: &str) -> Sig<&str> {
             variadic: p.variadic,
             ty,
             has_default: p.default.is_some(),
-            default_text: p.default.map(str::to_string),
+            default_text: p.default.map(Box::from),
             promote: p.native,
             sensitive: p.sensitive,
             default_expr: None,
@@ -680,18 +680,18 @@ pub fn parse_sig_borrowed(sig: &str) -> Sig<&str> {
             // attribute (`zend_add_parameter_attribute(...,
             // ZSTR_KNOWN(ZEND_STR_SENSITIVEPARAMETER), 0)`), so Reflection
             // sees it.
-            attributes: if p.sensitive {
-                vec![crate::class::AttributeInfo {
+            attributes: p
+                .sensitive
+                .then(|| crate::class::AttributeInfo {
                     name: ZStr::from("SensitiveParameter"),
                     args: Vec::new(),
                     line: 0,
                     strict: false,
                     source: None,
                     class_cache: crate::class::AttrClassCache::default(),
-                }]
-            } else {
-                Vec::new()
-            },
+                })
+                .into_iter()
+                .collect(),
         });
         defaults.push(Value::from_opt(p.default.and_then(parse_default)));
     }

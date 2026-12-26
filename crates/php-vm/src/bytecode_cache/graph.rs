@@ -34,6 +34,7 @@ use crate::class::{
     TraitRule,
 };
 use crate::compiler::CompiledUnit;
+use crate::few::Few;
 use crate::func::{ClosureUse, UserFunction};
 use crate::opcode::{Code, DeclTable, OpArray, ParamInfo};
 use crate::persistence::{PersistentDeclarations, PreloadInfo};
@@ -43,7 +44,7 @@ use crate::zend_execute::OpArray as ZendOpArray;
 use crate::zend_op::ZendOp;
 use crate::zend_opcode::{LiveRange, OpBlock};
 use php_runtime::{Owned, Value, ZStr};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -220,7 +221,7 @@ impl<'w> Encoder<'w> {
             p.default_text.encode(self.w)?;
             self.w.u32(p.promote);
             self.w.bool(p.sensitive);
-            self.opt_expr(p.default_expr.as_ref())?;
+            self.opt_expr(p.default_expr.as_deref())?;
             p.doc_comment.encode(self.w)?;
             self.attributes(&p.attributes)?;
         }
@@ -390,7 +391,7 @@ impl<'w> Encoder<'w> {
             }
             scope_lc.encode(w)?;
             w.bool(*has_type_hints);
-            return_type.as_deref().cloned().encode(w)?;
+            return_type.encode(w)?;
             w.u32(*return_mask);
             static_variables.encode(w)?;
             w.u64(*ref_args);
@@ -791,9 +792,9 @@ impl<'r, 'a> Decoder<'r, 'a> {
                 default_text: Option::decode(self.r)?,
                 promote: self.r.u32()?,
                 sensitive: self.r.bool()?,
-                default_expr: self.opt_expr()?,
+                default_expr: self.opt_expr()?.map(Box::new),
                 doc_comment: Option::decode(self.r)?,
-                attributes: self.attributes()?,
+                attributes: self.attributes()?.into(),
             });
         }
         Ok(self.param_lists.fill(id, out.into()))
@@ -807,7 +808,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
         let code = OpArray {
             cv_names: Vec::decode(self.r)?,
             num_statics: self.r.u32()?,
-            static_vars: Vec::decode(self.r)?,
+            static_vars: Few::decode(self.r)?,
             filename: self.r.zstr()?,
             strict_types: self.r.bool()?,
             decls: self.table()?,
@@ -882,10 +883,10 @@ impl<'r, 'a> Decoder<'r, 'a> {
             line_start: self.r.u32()?,
             line_end: self.r.u32()?,
             doc_comment: Option::decode(self.r)?,
-            statics: RefCell::new(Vec::new()),
-            uses: Vec::decode(self.r)?,
+            statics: crate::func::Statics::default(),
+            uses: Vec::<ClosureUse>::decode(self.r)?.into(),
             class_name: Option::decode(self.r)?,
-            attributes: self.attributes()?,
+            attributes: self.attributes()?.into(),
             hook_prop: Option::decode(self.r)?,
             call_shape: crate::func::CallShape::default(),
         });
@@ -1166,8 +1167,7 @@ pub(super) fn decode_op_array(r: &mut Reader<'_>, shared: Shared) -> DResult<Box
     }
     let scope_lc = Option::decode(r)?;
     let has_type_hints = r.bool()?;
-    let return_type: Option<crate::types::TypeDecl> = Option::decode(r)?;
-    let return_type = return_type.map(std::rc::Rc::new);
+    let return_type = Option::decode(r)?;
     let return_mask = r.u32()?;
     let static_variables = Vec::decode(r)?;
     let ref_args = r.u64()?;
@@ -1350,6 +1350,27 @@ impl Codec for TypeMember {
     }
 }
 
+/// `members`, or for those of a type naming one class, as most do that name
+/// any, the one list all such types have.
+fn one_list(members: Few<TypeMember>) -> Few<TypeMember> {
+    thread_local! {
+        static ONE_CLASS: Few<TypeMember> = vec![TypeMember::Class(0)].into();
+    }
+    if members == [TypeMember::Class(0)] {
+        return ONE_CLASS.with(Few::clone);
+    }
+    members
+}
+
+impl Codec for Rc<TypeDecl> {
+    fn encode(&self, w: &mut Writer) -> EResult {
+        (**self).encode(w)
+    }
+    fn decode(r: &mut Reader<'_>) -> DResult<Self> {
+        TypeDecl::decode(r).map(Rc::new)
+    }
+}
+
 impl Codec for TypeDecl {
     fn encode(&self, w: &mut Writer) -> EResult {
         w.u32(self.mask);
@@ -1362,9 +1383,9 @@ impl Codec for TypeDecl {
         Ok(TypeDecl {
             mask: r.u32()?,
             classes: Vec::decode(r)?,
-            intersections: Vec::decode(r)?,
+            intersections: Few::decode(r)?,
             pure_intersection: r.bool()?,
-            members: Vec::decode(r)?,
+            members: one_list(Few::decode(r)?),
             lc_cache: std::cell::OnceCell::new(),
             alias_ok: std::cell::RefCell::new([None, None]),
         })

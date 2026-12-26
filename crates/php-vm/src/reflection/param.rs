@@ -33,7 +33,7 @@ fn missing_param() -> ParamInfo {
         sensitive: false,
         default_expr: None,
         doc_comment: None,
-        attributes: Vec::new(),
+        attributes: crate::few::Few::new(),
     }
 }
 
@@ -388,7 +388,7 @@ fn default_constant_name(vm: &Vm, f: &FnRef, p: &ParamInfo) -> Option<Option<Str
             _ => None,
         };
     }
-    if !matches!(p.default_expr, Some(ConstExpr::Code(_))) {
+    if !matches!(p.default_expr.as_deref(), Some(ConstExpr::Code(_))) {
         return None;
     }
     let ns = export::fn_namespace(vm, f);

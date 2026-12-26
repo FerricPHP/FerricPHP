@@ -121,7 +121,7 @@ impl Written {
         let mut old = DeepRelease::new();
         Self::take_each(&self.functions, |f| {
             f.code.clear_mark();
-            let held = std::mem::take(&mut *f.statics.borrow_mut());
+            let held = f.statics.take();
             for r in held.into_iter().flatten() {
                 old.push(Value::Reference(r));
             }

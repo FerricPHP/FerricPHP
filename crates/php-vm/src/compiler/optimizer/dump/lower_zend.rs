@@ -116,7 +116,7 @@ impl Resolver<'_> {
 
     /// The result type of a call of user function `f`.
     fn user_ret(f: &UserFunction) -> u32 {
-        let t = super::passes::decl_type(f.return_type.as_ref());
+        let t = super::passes::decl_type(f.return_type.as_deref());
         if f.flags & crate::func::flags::RETURN_REF != 0 || f.is_generator() {
             super::passes::ty::ANY | super::passes::ty::REF
         } else {

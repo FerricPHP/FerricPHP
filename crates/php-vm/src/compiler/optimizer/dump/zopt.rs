@@ -169,11 +169,12 @@ pub(crate) fn literal_return_value_zend(
     if !oa.static_variables.is_empty() {
         return None;
     }
-    if f.params
-        .iter()
-        .skip(sent as usize)
-        .any(|p| !matches!(p.default_expr, Some(crate::class::ConstExpr::Value(_))))
-    {
+    if f.params.iter().skip(sent as usize).any(|p| {
+        !matches!(
+            p.default_expr.as_deref(),
+            Some(crate::class::ConstExpr::Value(_))
+        )
+    }) {
         return None;
     }
     let ops = oa.block.ops();
@@ -191,7 +192,7 @@ pub(crate) fn literal_return_value_zend(
         unsafe { (*rt_constant(std::ptr::from_ref(first), first.op1)).clone() }
     } else if first.op1_type == IS_UNUSED
         && f.return_type
-            .as_ref()
+            .as_deref()
             .is_none_or(crate::types::TypeDecl::is_void)
     {
         Value::Null

@@ -203,7 +203,7 @@ fn trampoline_params() -> Vec<ParamInfo> {
         sensitive: false,
         default_expr: None,
         doc_comment: None,
-        attributes: Vec::new(),
+        attributes: crate::few::Few::new(),
     }]
 }
 
@@ -497,7 +497,7 @@ impl Vm {
             return Ok(t);
         }
         // A user function's literal default without its text.
-        if let Some(Some(ConstExpr::Value(v))) = p.map(|p| p.default_expr.as_ref()) {
+        if let Some(Some(ConstExpr::Value(v))) = p.map(|p| p.default_expr.as_deref()) {
             if let Some(l) = literal(v) {
                 return Ok(l);
             }

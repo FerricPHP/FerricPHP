@@ -85,7 +85,7 @@ pub(crate) fn drop_cached_closures() {
     drop(kept);
     let cached = CACHED_CLOSURES.with(|c| std::mem::take(&mut *c.borrow_mut()));
     for f in cached.iter().filter_map(Weak::upgrade) {
-        let st = std::mem::take(&mut *f.statics.borrow_mut());
+        let st = f.statics.take();
         drop(st);
     }
 }
@@ -1221,7 +1221,7 @@ impl Vm {
                 sensitive: false,
                 default_expr: None,
                 doc_comment: None,
-                attributes: Vec::new(),
+                attributes: crate::few::Few::new(),
             });
         }
         let tramp = Builtin::new(

@@ -152,7 +152,7 @@ impl FnRef {
                         sensitive: false,
                         default_expr: None,
                         doc_comment: None,
-                        attributes: Vec::new(),
+                        attributes: crate::few::Few::new(),
                     }],
                     defaults: Vec::new(),
                     required: 0,

@@ -26,7 +26,7 @@
 //!   name verbatim (exact case — it feeds runtime errors and reflection),
 //!   while a named function's is `record.name` (declared case,
 //!   namespace-prefixed).
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -584,14 +584,17 @@ fn build_fn_host_inner(
             variadic: p.variadic,
             ty,
             has_default: p.default.is_some(),
-            default_text: p.default.as_ref().map(|d| compiler.const_expr_text(d)),
+            default_text: p
+                .default
+                .as_ref()
+                .map(|d| compiler.const_expr_text(d).into()),
             promote: 0,
             sensitive: attrs
                 .iter()
                 .any(|a| a.name.eq_ignore_ascii_case(b"SensitiveParameter")),
-            default_expr,
+            default_expr: default_expr.map(Box::new),
             doc_comment: p.doc_comment.as_deref().map(ZStr::from),
-            attributes: attrs,
+            attributes: attrs.into(),
         });
     }
     // Closure uses after params: the record's `uses` (the `ZEND_BIND_LEXICAL`
@@ -687,23 +690,23 @@ fn build_fn_host_inner(
         name: ZStr::from(host_name(record)).into_interned(),
         params: params.into(),
         required,
-        return_type,
+        return_type: return_type.map(Rc::new),
         flags: fl,
         code: Code::new(OpArray {
             cv_names,
             filename: compiler.filename.clone(),
             num_statics,
-            static_vars,
+            static_vars: static_vars.into(),
             decls: own,
             ..Default::default()
         }),
         line_start,
         line_end: node.line_end(),
         doc_comment: node.doc_comment().map(ZStr::from),
-        statics: RefCell::new(Vec::new()),
-        uses,
+        statics: crate::func::Statics::default(),
+        uses: uses.into(),
         class_name: class_name.cloned(),
-        attributes,
+        attributes: attributes.into(),
         hook_prop: None,
         call_shape: func::CallShape::default(),
     }))
@@ -765,7 +768,7 @@ fn set_host_own_decls(
     data.decls = own;
     if let Some(sv) = static_vars {
         data.num_statics = u32::try_from(sv.len()).unwrap_or(u32::MAX);
-        data.static_vars = sv;
+        data.static_vars = sv.into();
     }
 }
 
@@ -1497,10 +1500,10 @@ pub(crate) fn build_main_host(
         line_start: 1,
         line_end: 0,
         doc_comment: None,
-        statics: RefCell::new(Vec::new()),
-        uses: Vec::new(),
+        statics: crate::func::Statics::default(),
+        uses: Box::default(),
         class_name: None,
-        attributes: Vec::new(),
+        attributes: crate::few::Few::new(),
         hook_prop: None,
         call_shape: func::CallShape::default(),
     })
@@ -1545,10 +1548,10 @@ mod tests {
             line_start: 1,
             line_end: 1,
             doc_comment: None,
-            statics: std::cell::RefCell::new(Vec::new()),
-            uses: Vec::new(),
+            statics: crate::func::Statics::default(),
+            uses: Box::default(),
             class_name: None,
-            attributes: Vec::new(),
+            attributes: crate::few::Few::new(),
             hook_prop: None,
             call_shape: CallShape::default(),
         })

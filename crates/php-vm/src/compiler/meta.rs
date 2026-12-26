@@ -20,7 +20,6 @@ use crate::func::{flags, UserFunction};
 use crate::opcode::{Code, DeclTable, OpArray, ParamInfo};
 use crate::types::mask;
 use php_runtime::{CollectingContext, Owned, Value, ZArray, ZStr};
-use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Lightweight active-function identity for magic constants (`__FUNCTION__`,
@@ -943,16 +942,16 @@ impl DeclMeta {
             name: spec.name.clone(),
             params: params.into(),
             required,
-            return_type,
+            return_type: return_type.map(Rc::new),
             flags: fl,
             code,
             line_start: spec.line_start,
             line_end: spec.line_end,
             doc_comment: spec.doc_comment.map(|d| ZStr::from(d.as_slice())),
-            statics: RefCell::new(Vec::new()),
-            uses: Vec::new(),
+            statics: crate::func::Statics::default(),
+            uses: Box::default(),
             class_name: self.current_class().map(|c| c.name.clone()),
-            attributes,
+            attributes: attributes.into(),
             hook_prop: None,
             call_shape: crate::func::CallShape::default(),
         })
@@ -1121,14 +1120,14 @@ impl DeclMeta {
                 variadic: p.variadic,
                 ty,
                 has_default: p.default.is_some(),
-                default_text: p.default.as_ref().map(|d| self.const_expr_text(d)),
+                default_text: p.default.as_ref().map(|d| self.const_expr_text(d).into()),
                 promote,
                 sensitive: attrs
                     .iter()
                     .any(|a| a.name.eq_ignore_ascii_case(b"SensitiveParameter")),
-                default_expr,
+                default_expr: default_expr.map(Box::new),
                 doc_comment: p.doc_comment.as_deref().map(ZStr::from),
-                attributes: attrs,
+                attributes: attrs.into(),
             });
         }
         let return_type = match spec.return_type {

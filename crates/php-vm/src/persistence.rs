@@ -202,8 +202,8 @@ impl ImageBuilder {
             .iter()
             .map(|p| {
                 let mut p = p.clone();
-                p.default_expr = p.default_expr.as_ref().map(|e| self.expr(e));
-                p.attributes = self.attributes(&p.attributes);
+                p.default_expr = p.default_expr.as_deref().map(|e| Box::new(self.expr(e)));
+                p.attributes = self.attributes(&p.attributes).into();
                 p
             })
             .collect();
@@ -244,10 +244,10 @@ impl ImageBuilder {
             line_start: original.line_start,
             line_end: original.line_end,
             doc_comment: original.doc_comment.clone(),
-            statics: RefCell::new(Vec::new()),
+            statics: crate::func::Statics::default(),
             uses: original.uses.clone(),
             class_name: original.class_name.clone(),
-            attributes: self.attributes(&original.attributes),
+            attributes: self.attributes(&original.attributes).into(),
             hook_prop: original.hook_prop.clone(),
             call_shape: crate::func::CallShape::default(),
         });

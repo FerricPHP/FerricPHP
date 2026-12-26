@@ -9,6 +9,7 @@
 //! [`FetchMode`], [`IncludeKind`], [`ClassSpec`], [`type_mask`]).
 
 use crate::bytecode_cache::body::OpArraySlot;
+use crate::few::Few;
 use crate::types::TypeDecl;
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
@@ -163,17 +164,17 @@ pub struct ParamInfo {
     /// Whether a default exists (optional parameter).
     pub has_default: bool,
     /// Default value as source text for messages/reflection.
-    pub default_text: Option<String>,
+    pub default_text: Option<Box<str>>,
     /// Constructor promotion flags (0 if not promoted).
     pub promote: u32,
     /// `#[SensitiveParameter]`
     pub sensitive: bool,
     /// Default value expression (for Reflection).
-    pub default_expr: Option<crate::class::ConstExpr>,
+    pub default_expr: Option<Box<crate::class::ConstExpr>>,
     /// Doc comment captured at compile time (`arg_info->doc_comment`).
     pub doc_comment: Option<ZStr>,
     /// Attributes.
-    pub attributes: Vec<crate::class::AttributeInfo>,
+    pub attributes: Few<crate::class::AttributeInfo>,
 }
 
 impl ParamInfo {
@@ -232,7 +233,7 @@ pub struct Code {
     /// A trait method's copy in a class using the trait
     /// (`zend_add_trait_method`): the code the trait declared, and the
     /// lower-case name of the class, its op array's scope.
-    trait_origin: Option<(Rc<Code>, Vec<u8>)>,
+    trait_origin: Option<Box<(Rc<Code>, Vec<u8>)>>,
 }
 
 impl Code {
@@ -248,7 +249,7 @@ impl Code {
         Self::with_origin(data, None)
     }
 
-    fn with_origin(data: Rc<OpArray>, trait_origin: Option<(Rc<Code>, Vec<u8>)>) -> Rc<Self> {
+    fn with_origin(data: Rc<OpArray>, trait_origin: Option<Box<(Rc<Code>, Vec<u8>)>>) -> Rc<Self> {
         Rc::new(Self {
             data,
             used: Cell::new(0),
@@ -274,9 +275,12 @@ impl Code {
         let root = origin
             .trait_origin
             .as_ref()
-            .map_or(origin, |(r, _)| r)
+            .map_or(origin, |o| &o.0)
             .clone();
-        Self::with_origin(origin.data.clone(), Some((root, scope_lc.to_vec())))
+        Self::with_origin(
+            origin.data.clone(),
+            Some(Box::new((root, scope_lc.to_vec()))),
+        )
     }
 
     /// Whether two codes share the same underlying compiled code (a trait
@@ -308,7 +312,7 @@ impl Code {
         &self,
         owner: *const crate::func::UserFunction,
     ) -> Option<&crate::zend_execute::OpArray> {
-        let (root, scope_lc) = self.trait_origin.as_ref()?;
+        let (root, scope_lc) = self.trait_origin.as_deref()?;
         let base = root.zend.get()?;
         let copy = crate::zend_execute::trait_method_op_array(base, scope_lc, owner);
         let _ = self.zend.set(copy);
@@ -388,7 +392,7 @@ pub struct OpArray {
     /// Number of `static` variables.
     pub num_statics: u32,
     /// The `static` variable declarations, indexed by slot.
-    pub static_vars: Vec<StaticVarDecl>,
+    pub static_vars: Few<StaticVarDecl>,
     /// The file the code comes from.
     pub filename: ZStr,
     /// `declare(strict_types=1)`.
@@ -397,7 +401,7 @@ pub struct OpArray {
     /// this code (`dynamic_func_defs`).
     pub decls: Rc<DeclTable>,
     /// [`OpArray::cv_named`]'s index of `cv_names`.
-    pub(crate) cv_index: std::cell::OnceCell<rustc_hash::FxHashMap<ZStr, u32>>,
+    pub(crate) cv_index: std::cell::OnceCell<Box<rustc_hash::FxHashMap<ZStr, u32>>>,
 }
 
 impl OpArray {
@@ -421,7 +425,7 @@ impl OpArray {
                             m.entry(n.clone()).or_insert(i);
                         }
                     }
-                    m
+                    Box::new(m)
                 })
             })
             .get(name)

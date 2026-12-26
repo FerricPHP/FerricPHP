@@ -1310,7 +1310,7 @@ impl Vm {
     /// statement runs, where the check can report the error.
     fn has_unresolved_variance(&self, decl: &ClassDecl) -> bool {
         fn names(f: &UserFunction, out: &mut Vec<Vec<u8>>) {
-            sig_names(&f.params, f.return_type.as_ref(), out);
+            sig_names(&f.params, f.return_type.as_deref(), out);
         }
         fn sig_names(
             params: &[crate::opcode::ParamInfo],
@@ -1414,12 +1414,12 @@ impl Vm {
             if md.name.eq_ignore_ascii_case(b"__construct") && !pm.is_abstract() {
                 return false;
             }
-            let a = sig_iter(&md.func.params, md.func.return_type.as_ref());
+            let a = sig_iter(&md.func.params, md.func.return_type.as_deref());
             // An internal parent's arginfo types count too (GH-13680:
             // `DateTime::createFromFormat()` overridden with an undeclared
             // return class).
             let b = match &pm.func {
-                Func::User(pf) => sig_iter(&pf.params, pf.return_type.as_ref()),
+                Func::User(pf) => sig_iter(&pf.params, pf.return_type.as_deref()),
                 Func::Builtin(pb) => sig_iter(&pb.params, pb.return_type.as_ref()),
             };
             let missing = |n: &ZStr, other: bool| {
@@ -2748,7 +2748,7 @@ fn trait_method_copy(f: &Func, name: &ZStr, scope_lc: &[u8]) -> Func {
             line_start: u.line_start,
             line_end: u.line_end,
             doc_comment: u.doc_comment.clone(),
-            statics: RefCell::new(Vec::new()),
+            statics: crate::func::Statics::default(),
             uses: u.uses.clone(),
             class_name: u.class_name.clone(),
             attributes: u.attributes.clone(),
@@ -4871,7 +4871,7 @@ impl FreshState {
         for u in &self.trait_methods {
             if u.code.was_used() {
                 u.code.clear_mark();
-                u.statics.borrow_mut().clear();
+                u.statics.clear();
             }
         }
     }

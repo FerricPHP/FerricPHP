@@ -15,6 +15,7 @@
 //! ref: `ext/opcache/zend_file_cache.c` (`zend_file_cache_serialize_zval`,
 //! `zend_file_cache_serialize_interned`, `zend_file_cache_serialize_hash`)
 
+use crate::few::Few;
 use php_runtime::string::UNCOUNTED_BLOCK_TEXT;
 use php_runtime::{ArrayKey, BinaryOp, HashTable, Value, ZArray, ZStr};
 use php_runtime::{KeyOwned, KeyRef, Kind};
@@ -672,6 +673,16 @@ impl Codec for String {
     }
 }
 
+impl Codec for Box<str> {
+    fn encode(&self, w: &mut Writer) -> EResult {
+        w.string(self);
+        Ok(())
+    }
+    fn decode(r: &mut Reader<'_>) -> DResult<Self> {
+        r.string().map(String::into_boxed_str)
+    }
+}
+
 impl Codec for ZStr {
     fn encode(&self, w: &mut Writer) -> EResult {
         w.zstr(self);
@@ -728,6 +739,16 @@ impl<T: Codec> Codec for Vec<T> {
             out.push(T::decode(r)?);
         }
         Ok(out)
+    }
+}
+
+impl<T: Codec> Codec for Few<T> {
+    fn encode(&self, w: &mut Writer) -> EResult {
+        w.count(self.len());
+        self.iter().try_for_each(|v| v.encode(w))
+    }
+    fn decode(r: &mut Reader<'_>) -> DResult<Self> {
+        Vec::decode(r).map(Few::from)
     }
 }
 

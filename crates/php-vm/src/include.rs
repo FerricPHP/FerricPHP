@@ -2591,7 +2591,8 @@ pub(crate) fn compile_standalone_core(
             let string_ret;
             let ret = match uf.return_type.as_ref() {
                 None if !is_hook && m_name.eq_ignore_ascii_case(b"__tostring") => {
-                    string_ret = crate::types::TypeDecl::simple(crate::types::mask::STRING);
+                    string_ret =
+                        Rc::new(crate::types::TypeDecl::simple(crate::types::mask::STRING));
                     Some(&string_ret)
                 }
                 r => r,
@@ -3117,8 +3118,9 @@ impl Vm {
                         let string_ret;
                         let ret = match old.func.return_type.as_ref() {
                             None if md.name.name.eq_ignore_ascii_case(b"__tostring") => {
-                                string_ret =
-                                    crate::types::TypeDecl::simple(crate::types::mask::STRING);
+                                string_ret = Rc::new(crate::types::TypeDecl::simple(
+                                    crate::types::mask::STRING,
+                                ));
                                 Some(&string_ret)
                             }
                             r => r,
@@ -4745,7 +4747,7 @@ impl CompiledUnit {
             code.clear_mark();
             // Dropped with nothing borrowed: a value's destructor may run
             // code that includes the unit.
-            let own = std::mem::take(&mut *self.main.statics.borrow_mut());
+            let own = self.main.statics.take();
             drop(own);
         }
     }
@@ -4758,7 +4760,7 @@ pub(crate) fn clear_function(f: &crate::func::UserFunction, keep: bool) {
     // `Code::mark_used`): without a run since the last clear they are
     // empty, and borrowing them would write to the function's page.
     if f.code.was_used() {
-        f.statics.borrow_mut().clear();
+        f.statics.clear();
     }
     f.code.clear_caches(keep);
     for p in f.params.iter() {

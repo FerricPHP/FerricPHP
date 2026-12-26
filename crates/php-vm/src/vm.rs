@@ -5490,10 +5490,10 @@ mod tests {
             line_start: 1,
             line_end: 1,
             doc_comment: None,
-            statics: std::cell::RefCell::new(Vec::new()),
-            uses: Vec::new(),
+            statics: crate::func::Statics::default(),
+            uses: Box::default(),
             class_name: None,
-            attributes: Vec::new(),
+            attributes: crate::few::Few::new(),
             hook_prop: None,
             call_shape: crate::func::CallShape::default(),
         })
