@@ -102,6 +102,7 @@ pub fn decode(image: &[u8]) -> DResult<CompiledUnit> {
 /// `place.is_current` answers `true` for `place.generation`, and stays mapped
 /// for the life of the process.
 pub unsafe fn decode_in_place(place: body::Place) -> DResult<CompiledUnit> {
+    php_memlimit::note_loading();
     php_memlimit::persistent(|| {
         // SAFETY: the caller's.
         let image = unsafe { body::SharedImage::new(place) };

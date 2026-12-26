@@ -749,6 +749,9 @@ impl Vm {
         // dedupe to the same blocks, so both need recording.
         let gen = ZStr::begin_literal_generation();
         let compiling = LiteralCompile;
+        if !is_eval {
+            php_memlimit::note_loading();
+        }
         // (What the compile leaves allocated is what keeping its unit costs.)
         let usage_before = reuse.then(php_memlimit::usage);
         let parsed = self.parse_source(&src, is_eval, skip_shebang);

@@ -53,6 +53,24 @@ pub fn set_huge_pages(on: bool) {
 #[cfg(target_os = "linux")]
 const MADV_COLLAPSE: c_int = 25;
 
+/// Gives the memory of `len` bytes from `start` back to the system
+/// (`zend_mm_chunk_truncate`'s and `zend_mm_munmap`'s effect, but the place
+/// stays): they read as zeros afterwards. Not with huge pages, which this
+/// would take apart.
+///
+/// # Safety
+///
+/// Whole pages of a private anonymous mapping, which nothing has data on.
+pub(crate) unsafe fn give_back(start: *mut u8, len: usize) {
+    #[cfg(target_os = "linux")]
+    if !HUGE_CHUNKS.load(std::sync::atomic::Ordering::Relaxed) {
+        // SAFETY: the caller's contract; a refusal leaves everything as it is.
+        unsafe { libc::madvise(start.cast(), len, libc::MADV_DONTNEED) };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (start, len);
+}
+
 /// Whether the heap's chunks are to lie on huge pages ([`set_huge_chunks`]).
 static HUGE_CHUNKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
