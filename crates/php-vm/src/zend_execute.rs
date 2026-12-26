@@ -25206,8 +25206,65 @@ impl<const T1: u8, const T2: u8, const RW: bool> OpBody for FetchDimW<T1, T2, RW
         unsafe { zend_fetch_dim_w_handler::<T1, T2, RW>(vm, ex, opline) }
     }
 }
+/// `ZEND_FETCH_OBJ_W`/`_RW`'s usual case, `zend_fetch_property_address`'s
+/// hit of the cached class: a literal name on an object in a variable (or
+/// `$this`, or behind an `IS_INDIRECT`), its declared slot set: the slot's
+/// address is the result. No count is taken of the object or the name.
+/// Anything else is [`FetchObjWFull`]'s.
 struct FetchObjW<const T1: u8, const T2: u8, const RW: bool>;
 impl<const T1: u8, const T2: u8, const RW: bool> OpBody for FetchObjW<T1, T2, RW> {
+    #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the op's operand, result slot and cache pair; the slot is
+        // in the object the operand holds, as in `prop_fetch_w_hit`.
+        unsafe {
+            let fetch = (*opline).extended_value;
+            // (`ZEND_FETCH_REF` makes a reference of the slot: not here.)
+            if T2 == IS_CONST && fetch & 1 == 0 {
+                let c: *const Value = if T1 == IS_UNUSED {
+                    ptr::addr_of!((*ex).this).cast()
+                } else if T1 == IS_VAR {
+                    // (A temporary's own object is released after the
+                    // fetch; an `IS_INDIRECT` operand is not.)
+                    let op1 = ex_var(ex, (*opline).op1);
+                    (*op1).as_indirect().unwrap_or(ptr::null_mut())
+                } else {
+                    ex_var(ex, (*opline).op1)
+                };
+                if (T1 != IS_VAR || !c.is_null()) && (*c).ty() == ty::OBJECT {
+                    let data = crate::object::data_unchecked(&*c.cast::<php_runtime::Obj>());
+                    let pair = prop_cache_pair(ex, opline);
+                    if *pair
+                        == std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(
+                            &data.class,
+                        )
+                        && data.not_lazy()
+                    {
+                        // (A dynamic property's word is past every slot.)
+                        if let Some(slot) = data.slots.slot_for_write(*pair.add(1)) {
+                            let t = (*slot).ty();
+                            // `ZEND_FETCH_DIM_WRITE` checks the type of a
+                            // property that would be made an array: a typed
+                            // one (its accept word is not `u32::MAX`) that
+                            // is null or false, itself or by reference.
+                            let as_is = t > ty::FALSE && t != ty::REFERENCE;
+                            if as_is
+                                || (t != ty::UNDEF
+                                    && (fetch & 2 == 0 || *pair.add(2) as u32 == u32::MAX))
+                            {
+                                ptr::write(ex_var(ex, (*opline).result), Value::indirect(slot));
+                                return next(opline);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<FetchObjWFull<T1, T2, RW>> as Handler))
+        }
+    }
+}
+struct FetchObjWFull<const T1: u8, const T2: u8, const RW: bool>;
+impl<const T1: u8, const T2: u8, const RW: bool> OpBody for FetchObjWFull<T1, T2, RW> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
@@ -27153,7 +27210,7 @@ impl<const T1: u8, const T2: u8> OpBody for FetchObjFuncArg<T1, T2> {
         unsafe {
             // `ZEND_FETCH_OBJ_FUNC_ARG`: `ZEND_FETCH_OBJ_W` or `_R`.
             if func_arg_by_ref(ex) {
-                Ok(Flow::Tail(tc_cold::<FetchObjW<T1, T2, false>> as Handler))
+                Ok(Flow::Tail(tc::<FetchObjW<T1, T2, false>> as Handler))
             } else if T1 == IS_CV {
                 Ok(Flow::Tail(tc::<FetchObj<IS_CV, T2, false>> as Handler))
             } else if T1 == IS_UNUSED {
@@ -29259,12 +29316,12 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             macro_rules! fow {
                 ($t2:tt) => {
                     match (opline.op1_type, opline.opcode == op::FETCH_OBJ_RW) {
-                        (IS_CV, false) => Some(hc!(FetchObjW<IS_CV, $t2, false>)),
-                        (IS_VAR, false) => Some(hc!(FetchObjW<IS_VAR, $t2, false>)),
-                        (IS_UNUSED, false) => Some(hc!(FetchObjW<IS_UNUSED, $t2, false>)),
-                        (IS_CV, true) => Some(hc!(FetchObjW<IS_CV, $t2, true>)),
-                        (IS_VAR, true) => Some(hc!(FetchObjW<IS_VAR, $t2, true>)),
-                        (IS_UNUSED, true) => Some(hc!(FetchObjW<IS_UNUSED, $t2, true>)),
+                        (IS_CV, false) => Some(h!(FetchObjW<IS_CV, $t2, false>)),
+                        (IS_VAR, false) => Some(h!(FetchObjW<IS_VAR, $t2, false>)),
+                        (IS_UNUSED, false) => Some(h!(FetchObjW<IS_UNUSED, $t2, false>)),
+                        (IS_CV, true) => Some(h!(FetchObjW<IS_CV, $t2, true>)),
+                        (IS_VAR, true) => Some(h!(FetchObjW<IS_VAR, $t2, true>)),
+                        (IS_UNUSED, true) => Some(h!(FetchObjW<IS_UNUSED, $t2, true>)),
                         _ => None,
                     }
                 };
