@@ -192,6 +192,10 @@ struct Pair {
 impl Pair {
     fn new(xml: &[u8], url: Option<&CStr>, options: c_int) -> Self {
         super::ensure_init();
+        // The trees are compared, not the messages: both libraries would
+        // print their warnings (an element of entity text whose namespace
+        // is bound outside it) and errors straight to stderr.
+        let options = options | ffi::XML_PARSE_NOERROR | ffi::XML_PARSE_NOWARNING;
         let len = c_int::try_from(xml.len()).unwrap_or(c_int::MAX);
         let u = url.map_or(ptr::null(), CStr::as_ptr);
         let buf = xml.as_ptr().cast::<c_char>();
