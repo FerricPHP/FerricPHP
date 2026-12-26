@@ -143,9 +143,12 @@ mod coll_fastlatin_data;
 #[rustfmt::skip]
 mod coll_unsafe_data;
 pub mod collator;
+pub mod decimal;
 mod fastlatin;
+pub mod loc;
 pub mod locale_fallback;
 mod locale_fallback_data;
+pub mod plurals;
 
 /// ICU 74.2's collation data, baked by `tools/icu4x-datagen`.
 #[derive(Debug, Clone, Copy)]

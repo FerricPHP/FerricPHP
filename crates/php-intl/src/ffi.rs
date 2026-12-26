@@ -57,7 +57,6 @@ opaque!(
     UDateTimePatternGenerator,
     UIDNA,
     UNormalizer2,
-    UPluralRules,
     UNumberFormatter,
     UFormattedNumber,
     UNumberRangeFormatter,
@@ -629,14 +628,6 @@ icu! {
     fn u_strFromUTF32WithSub(dest: *mut UChar, destCapacity: i32, pDestLength: *mut i32, src: *const UChar32, srcLength: i32, subchar: UChar32, pNumSubstitutions: *mut i32, pErrorCode: *mut UErrorCode) -> *mut UChar;
     fn u_strToJavaModifiedUTF8(dest: *mut c_char, destCapacity: i32, pDestLength: *mut i32, src: *const UChar, srcLength: i32, pErrorCode: *mut UErrorCode) -> *mut c_char;
     fn u_strFromJavaModifiedUTF8WithSub(dest: *mut UChar, destCapacity: i32, pDestLength: *mut i32, src: *const c_char, srcLength: i32, subchar: UChar32, pNumSubstitutions: *mut i32, pErrorCode: *mut UErrorCode) -> *mut UChar;
-    fn uplrules_open(locale: *const c_char, status: *mut UErrorCode) -> *mut UPluralRules;
-    fn uplrules_openForType(locale: *const c_char, type_: i32, status: *mut UErrorCode) -> *mut UPluralRules;
-    fn uplrules_close(uplrules: *mut UPluralRules);
-    fn uplrules_select(uplrules: *const UPluralRules, number: f64, keyword: *mut UChar, capacity: i32, status: *mut UErrorCode) -> i32;
-    fn uplrules_selectFormatted(uplrules: *const UPluralRules, number: *const UFormattedNumber, keyword: *mut UChar, capacity: i32, status: *mut UErrorCode) -> i32;
-    fn uplrules_selectForRange(uplrules: *const UPluralRules, urange: *const UFormattedNumberRange, keyword: *mut UChar, capacity: i32, status: *mut UErrorCode) -> i32;
-    fn uplrules_selectWithFormat(uplrules: *const UPluralRules, number: f64, fmt: *const UNumberFormat, keyword: *mut UChar, capacity: i32, status: *mut UErrorCode) -> i32;
-    fn uplrules_getKeywords(uplrules: *const UPluralRules, status: *mut UErrorCode) -> *mut UEnumeration;
     fn unumf_openForSkeletonAndLocale(skeleton: *const UChar, skeletonLen: i32, locale: *const c_char, ec: *mut UErrorCode) -> *mut UNumberFormatter;
     fn unumf_openForSkeletonAndLocaleWithError(skeleton: *const UChar, skeletonLen: i32, locale: *const c_char, perror: *mut UParseError, ec: *mut UErrorCode) -> *mut UNumberFormatter;
     fn unumf_formatInt(uformatter: *const UNumberFormatter, value: i64, uresult: *mut UFormattedNumber, ec: *mut UErrorCode);

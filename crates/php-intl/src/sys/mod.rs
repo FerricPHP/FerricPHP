@@ -25,7 +25,6 @@ pub mod umsg;
 pub mod unorm;
 pub mod unum;
 pub mod unumf;
-pub mod uplrules;
 pub mod ureldatefmt;
 pub mod ures;
 pub mod usearch;

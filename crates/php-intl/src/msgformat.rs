@@ -20,13 +20,14 @@ use crate::common;
 use crate::dateformat::{self, DateArg};
 use crate::error::{Error, IntlError, Result, UErrorCode};
 use crate::ffi::UParseError;
+use crate::icu4x::decimal::Rounding;
+use crate::icu4x::plurals::PluralRules;
 use crate::msgpattern::{ArgType, MessagePattern, PartType};
 use crate::sys::udat::DateFormat;
 use crate::sys::udatpg::PatternGenerator;
 use crate::sys::umsg;
 use crate::sys::unum::{NumberFormat, Parsed as NumParsed};
 use crate::sys::unumf::SkeletonFormatter;
-use crate::sys::uplrules::PluralRules;
 use crate::ustr;
 
 /// Argument type expected by a pattern slot (used for re-entrant PHP
@@ -903,7 +904,9 @@ impl MessageFormatter {
             }
             .ok_or(UErrorCode::INTERNAL_PROGRAM_ERROR)?;
             return match self.compiled.formats.get(&k) {
-                Some(SubFormat::Number(nf)) => rules.select_with_format(number, nf),
+                Some(SubFormat::Number(nf)) => {
+                    rules.select_rounded(number, &Rounding::from_attributes(|a| nf.attribute(a)))
+                }
                 _ => rules.select(number),
             };
         }
@@ -919,7 +922,7 @@ impl MessageFormatter {
             .default_nf
             .as_ref()
             .ok_or(UErrorCode::INTERNAL_PROGRAM_ERROR)?;
-        rules.select_with_format(number, nf)
+        rules.select_rounded(number, &Rounding::from_attributes(|a| nf.attribute(a)))
     }
 
     /// `PluralFormat::findSubMessage()`.

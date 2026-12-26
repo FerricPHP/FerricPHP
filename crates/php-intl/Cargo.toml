@@ -19,6 +19,9 @@ icu_locale_fallback = { version = "2.4.0", default-features = false, features = 
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_provider = { version = "2.4.0", default-features = false, features = ["baked"] }
 zerovec = { version = "0.11.9", default-features = false }
+# Plural rules (src/icu4x/plurals.rs) and the decimals they read.
+icu_plurals = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+fixed_decimal = { version = "0.7.3", default-features = false }
 # UConverter's encodings (src/cnv.rs).
 encoding_rs = "0.8"
 # setlocale(LC_MESSAGES, NULL) for ICU's default locale (uloc/default.rs).
