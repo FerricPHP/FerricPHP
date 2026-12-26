@@ -499,7 +499,6 @@ impl Vm {
         self.shutdown_functions.clear();
         self.pending_throw = None;
         self.script_path = ZStr::empty();
-        self.sapi_script_path = ZStr::empty();
         self.argv.clear();
         self.depth = 0;
         self.stack_overflow_mark = None;

@@ -1446,15 +1446,7 @@ impl Vm {
     }
 
     fn run_top_level(&mut self, src: &[u8], path: &ZStr, is_eval: bool) -> Result<(), Throw> {
-        if self.script_path != *path {
-            let given = std::mem::replace(&mut self.script_path, path.clone());
-            // The SAPI's name, given before the request, stays until the
-            // request ends; one an earlier run in this request set (`-B`,
-            // then `-R`) goes now.
-            if self.sapi_script_path.is_empty() {
-                self.sapi_script_path = given;
-            }
-        }
+        self.script_path = path.clone();
         self.apply_compare_depth_limit();
         if !is_eval {
             // php_execute_script adds the primary script to

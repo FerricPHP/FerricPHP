@@ -133,18 +133,6 @@ fn header_remove(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Null)
 }
 
-/// `SG(headers_sent)` as the engine and the extensions read it
-/// ([`Vm::response_headers_sent`]): [`headers_sent`]'s answer, with the
-/// response's MIME state brought over as it brings it.
-fn sapi_headers_sent(vm: &mut Vm) -> bool {
-    let sent = ctx_or(false, RequestCtx::headers_sent);
-    with_ctx(|c| {
-        let h = c.headers.borrow();
-        vm.set_response_mime_state(h.mimetype.clone(), h.send_default_content_type);
-    });
-    sent
-}
-
 /// `headers_sent(&$filename, &$line)`: `SG(headers_sent)` plus where
 /// output started (empty / 0 when the headers went out without output,
 /// e.g. through `flush()`).
@@ -671,14 +659,13 @@ impl Extension for Apache2Handler {
         use php_support::ini::{IniDirective, ModifyHandler};
         {
             // The SAPI's `sapi_module` entries the VM calls back into:
-            // header_handler, send_headers (php_header), SG(headers_sent),
-            // flush, the execution timer, the aborted-connection bailout
-            // the output writer cannot raise itself, and the body parse of
+            // header_handler, send_headers (php_header), flush, the
+            // execution timer, the aborted-connection bailout the output
+            // writer cannot raise itself, and the body parse of
             // request_parse_body().
             let vm = m.vm();
             vm.response_header_hook = Some(add_response_header);
             vm.send_headers_hook = Some(php_header);
-            vm.headers_sent_hook = Some(sapi_headers_sent);
             vm.sapi_flush_hook = Some(crate::request::implicit_flush);
             vm.timer_hook = Some(crate::request::arm_timer);
             vm.interrupt_handlers.push(crate::request::abort_interrupt);

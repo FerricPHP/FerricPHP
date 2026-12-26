@@ -587,18 +587,6 @@ fn header_remove(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Null)
 }
 
-/// `SG(headers_sent)` as the engine and the extensions read it
-/// ([`Vm::response_headers_sent`]): [`headers_sent`]'s answer, with the
-/// response's MIME state brought over as it brings it.
-fn sapi_headers_sent(vm: &mut Vm) -> bool {
-    let sent = ctx_or(false, RequestCtx::headers_sent);
-    with_ctx(|c| {
-        let h = c.headers.borrow();
-        vm.set_response_mime_state(h.mimetype.clone(), h.send_default_content_type);
-    });
-    sent
-}
-
 #[allow(clippy::unnecessary_wraps)]
 fn headers_sent(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let sent = ctx_or(false, RequestCtx::headers_sent);
@@ -1095,7 +1083,6 @@ impl Extension for CliServerModule {
         use php_support::ini::{Access, IniDirective, ModifyHandler};
         m.vm().response_header_hook = Some(add_response_header);
         m.vm().send_headers_hook = Some(php_header);
-        m.vm().headers_sent_hook = Some(sapi_headers_sent);
         m.vm().parse_body_hook = Some(crate::vars::parse_body);
         if self.cgi {
             let (table, module) = if self.fpm {

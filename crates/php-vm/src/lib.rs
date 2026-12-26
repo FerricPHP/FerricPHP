@@ -336,7 +336,6 @@ impl Vm {
             server_input_filter_keys: None,
             output_handler_threw: false,
             script_path: ZStr::empty(),
-            sapi_script_path: ZStr::empty(),
             primary_script_name: None,
             request_info: php_sapi::RequestInfo::default(),
             argv: Vec::new(),
@@ -367,7 +366,6 @@ impl Vm {
             send_default_content_type: true,
             response_header_hook: None,
             send_headers_hook: None,
-            headers_sent_hook: None,
             sapi_flush_hook: None,
             timer_hook: None,
             rfc1867_callback: None,
@@ -506,16 +504,11 @@ impl Vm {
         );
         self.activate();
         self.startup_bailout = false;
-        // By index, as zend_activate_modules() walks its handlers: a copy
-        // of the list was made before a hook could install zend_test's
-        // observed heap and freed after, a free its trace reported.
-        let mut i = 0;
-        while let Some(&hook) = self.startup_hooks.get(i) {
+        for hook in self.startup_hooks.clone() {
             hook(self);
             if self.startup_bailout {
                 break;
             }
-            i += 1;
         }
         // memory_limit accounting starts with the request.
         let limit = u64::try_from(self.ini.get_long("memory_limit")).unwrap_or(u64::MAX);
