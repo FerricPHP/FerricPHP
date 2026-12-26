@@ -1409,13 +1409,9 @@ pub unsafe extern "C" fn xsltForEach(
 
 /// Process an `xsl:message` instruction.
 ///
-/// Wired to the engine's `process_message`, which writes the string value
-/// of the content to stderr and stops the transformation when
-/// `terminate="yes"` (the engine flags `XSLT_STATE_ERROR`, which also
-/// discards the result — upstream uses `XSLT_STATE_STOPPED`; observable
-/// outcome is the same).  NOTE: upstream routes the message through the
-/// per-context error handler (`ctxt->error`) with a trailing newline; the
-/// engine writes directly to stderr — documented simplification.
+/// Wired to the engine's `process_message`, xsltMessage as libxslt has it:
+/// the instantiated content through the context's or the generic error
+/// handler, with a newline, and `terminate="yes"` stops the transformation.
 ///
 /// # UPSTREAM-PARITY
 ///

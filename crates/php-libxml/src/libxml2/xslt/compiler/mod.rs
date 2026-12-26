@@ -214,16 +214,48 @@ pub unsafe fn compile(style: *mut _xsltStylesheet, doc: *mut _xmlDoc) -> c_int {
 ///
 /// - `style` and `node` must be valid pointers.
 unsafe fn validate_content_selects(style: *mut _xsltStylesheet, node: *mut _xmlNode) {
+    precompute_walk(style, node, true);
+}
+
+/// [`validate_content_selects`], flagging extension elements while
+/// `mark_ext` holds: not inside a top-level element of another namespace,
+/// whose content libxslt compiles only for the modules that take it
+/// (func:function, run by the functions module here).
+///
+/// # SAFETY
+///
+/// - `style` and `node` must be valid pointers.
+unsafe fn precompute_walk(style: *mut _xsltStylesheet, node: *mut _xmlNode, mark_ext: bool) {
     let mut cur = node;
     while !cur.is_null() {
         unsafe {
+            let top_level = is_xslt_element((*cur).parent, "stylesheet")
+                || is_xslt_element((*cur).parent, "transform");
             // A template's content is precomputed when it is compiled.
-            if is_xslt_element(cur, "template")
-                && (is_xslt_element((*cur).parent, "stylesheet")
-                    || is_xslt_element((*cur).parent, "transform"))
-            {
+            if top_level && is_xslt_element(cur, "template") {
                 cur = (*cur).next;
                 continue;
+            }
+            let foreign = (*cur).type_ == XML_ELEMENT_NODE as c_int && !is_xslt_namespace(cur);
+            let mark_ext = mark_ext && !(top_level && foreign);
+            // xslt.c xsltParseTemplateContent: an element whose prefix is
+            // an extension prefix of the stylesheet is an extension
+            // element, precomputed by xsltStylePreCompute.
+            if mark_ext
+                && foreign
+                && !(*cur).ns.is_null()
+                && crate::libxml2::xslt::stylesheet::check_ext_prefix(
+                    style,
+                    if (*(*cur).ns).prefix.is_null() {
+                        None
+                    } else {
+                        crate::libxml2::abi::versioning::c_str_to_bytes(
+                            (*(*cur).ns).prefix as *const c_char,
+                        )
+                    },
+                )
+            {
+                crate::libxml2::abi::exports_xslt_compile::xsltStylePreCompute(style, cur);
             }
             // xsltCallTemplateComp and xsltApplyTemplatesComp take the
             // QName attribute before anything else.
@@ -237,12 +269,14 @@ unsafe fn validate_content_selects(style: *mut _xsltStylesheet, node: *mut _xmlN
                 crate::libxml2::xslt::attributes::xslt_attribute_comp(style, cur);
             } else if is_xslt_element(cur, "number") {
                 crate::libxml2::xslt::numbering::comp::xslt_number_comp(style, cur);
+            } else if is_xslt_element(cur, "document") {
+                crate::libxml2::abi::exports_xslt_compile::xsltStylePreCompute(style, cur);
             }
             let top_level_set = is_xslt_element(cur, "attribute-set")
                 && (is_xslt_element((*cur).parent, "stylesheet")
                     || is_xslt_element((*cur).parent, "transform"));
             if !top_level_set {
-                validate_content_selects(style, (*cur).children);
+                precompute_walk(style, (*cur).children, mark_ext);
             }
         }
         cur = unsafe { (*cur).next };

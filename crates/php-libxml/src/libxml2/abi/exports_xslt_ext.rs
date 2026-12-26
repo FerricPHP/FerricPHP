@@ -971,8 +971,10 @@ pub unsafe extern "C" fn xsltGetExtInfo(
     (*style).extInfos
 }
 
-/// `xsltRegisterAllExtras` (extra.c): register the EXSLT "extra" extension
-/// elements (exsl:document) into the global module registry.
+/// `xsltRegisterAllExtras` (extra.c): the extension elements libxslt
+/// ships, all but `libxslt:debug` running through xsltDocumentElem with
+/// xsltDocumentComp as their precomputation, as extra.c registers them.
+/// (`exsl:document` is libexslt's, registered by exsltCommonRegister.)
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -981,47 +983,33 @@ pub unsafe extern "C" fn xsltGetExtInfo(
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn xsltRegisterAllExtras() {
-    // exsl:document — handled natively by the transform engine
-    // (process_exsl_document); registering the module URI makes
-    // xsltCheckExtURI agree with upstream.
-    xsltRegisterExtModule(
-        c"http://exslt.org/common".as_ptr() as *const xmlChar,
-        None,
-        None,
-    );
-    // UPSTREAM-PARITY (extra.c xsltRegisterAllExtras): the classic XSLT-1.1
-    // document elements — saxon:output, xalan:write, xt:document — all run
-    // through xsltDocumentElem (transform.c). Registering them makes
-    // extension-element-prefixes'd instances dispatch at transform time
-    // (php bug54446: saxon:output must be blocked by the security
-    // preferences, never copied as a literal result element).
-    xsltRegisterExtModuleElement(
-        c"output".as_ptr() as *const xmlChar,
-        c"http://icl.com/saxon".as_ptr() as *const xmlChar,
-        None,
-        Some(
-            crate::libxml2::abi::exports_xslt_exec::xsltDocumentElem
-                as crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction,
-        ),
+    use crate::libxml2::abi::exports_xslt_compile::{
+        xsltPreComputeFunction, xsltTransformFunction, xslt_document_comp_fn,
+    };
+    use crate::libxml2::abi::exports_xslt_exec::{xsltDebug, xsltDocumentElem};
+    let document = (
+        xslt_document_comp_fn as xsltPreComputeFunction,
+        xsltDocumentElem as xsltTransformFunction,
     );
     xsltRegisterExtModuleElement(
-        c"write".as_ptr() as *const xmlChar,
-        c"http://xml.apache.org/xalan".as_ptr() as *const xmlChar,
+        c"debug".as_ptr().cast(),
+        c"http://xmlsoft.org/XSLT/namespace".as_ptr().cast(),
         None,
-        Some(
-            crate::libxml2::abi::exports_xslt_exec::xsltDocumentElem
-                as crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction,
-        ),
+        Some(xsltDebug as xsltTransformFunction),
     );
-    xsltRegisterExtModuleElement(
-        c"document".as_ptr() as *const xmlChar,
-        c"http://www.jclark.com/xt".as_ptr() as *const xmlChar,
-        None,
-        Some(
-            crate::libxml2::abi::exports_xslt_exec::xsltDocumentElem
-                as crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction,
-        ),
-    );
+    for (name, uri) in [
+        (c"output", c"http://icl.com/saxon"),
+        (c"write", c"http://xml.apache.org/xalan"),
+        (c"document", c"http://www.jclark.com/xt"),
+        (c"document", c"http://www.w3.org/1999/XSL/Transform"),
+    ] {
+        xsltRegisterExtModuleElement(
+            name.as_ptr().cast(),
+            uri.as_ptr().cast(),
+            Some(document.0),
+            Some(document.1),
+        );
+    }
 }
 
 /// `xsltRegisterExtras` (extra.c): register the EXSLT functions into the
@@ -1051,9 +1039,8 @@ pub unsafe extern "C" fn xsltRegisterExtras(ctxt: *mut _xsltTransformContext) {
 #[no_mangle]
 pub const unsafe extern "C" fn xsltRegisterAllElement(ctxt: *mut _xsltTransformContext) {
     if ctxt.is_null() {}
-    // The engine dispatches EXSLT elements natively (process_exsl_document
-    // and the exslt module registrations); nothing to add to the context's
-    // per-context registration lists.
+    // The XSLT instructions it registers on the context are dispatched by
+    // name in this engine, so there is nothing to add.
 }
 
 /// `xsltRegisterTestModule` (extensions.c): register the libxslt self-test

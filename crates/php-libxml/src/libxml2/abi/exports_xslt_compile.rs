@@ -151,10 +151,16 @@ const XSLT_MAX_NESTING: c_int = 40;
 ///
 /// # UPSTREAM-PARITY
 ///
-/// Upstream exports `xsltExtMarker` as a variable; the candidate engine
-/// never reads `psvi`, so the marker is carried as a private static (the
-/// ext-family ABI exports own the exported variable).
+/// Upstream exports `xsltExtMarker` as a variable; the marker is carried
+/// as a private static here (the ext-family ABI exports own the exported
+/// variable), which the transform tells apart with [`is_ext_marker`].
 static XSLT_EXT_MARKER: [u8; 18] = *b"Extension Element\0";
+
+/// Whether `psvi` is the `xsltExtMarker` of an extension element that has
+/// no precomputed data.
+pub(crate) fn is_ext_marker(psvi: *const c_void) -> bool {
+    core::ptr::eq(psvi.cast::<u8>(), XSLT_EXT_MARKER.as_ptr())
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Types & structures
@@ -536,9 +542,8 @@ unsafe fn xslt_new_stylesheet_internal(parent: *mut _xsltStylesheet) -> *mut _xs
         (*ret).principal = (*parent).principal;
     }
 
-    // Upstream calls xsltInit() (registers built-in extras, sets the
-    // initialized flag). The candidate has no built-in extras; xsltInit
-    // only marks the library initialized.
+    // xslt.c xsltNewStylesheet ends with xsltInit(), which registers the
+    // built-in extras the first time.
     crate::libxml2::abi::exports_xslt::xsltInit();
 
     ret
@@ -1934,8 +1939,25 @@ pub unsafe extern "C" fn xsltDocumentComp(
     if (*comp).has_filename != 0 {
         (*comp).filename = filename;
     }
+    // xsltNewStylePreComp's function for XSLT_FUNC_DOCUMENT, which the
+    // transform calls for an extension element through its precomp.
+    (*comp).base.func = Some(crate::libxml2::abi::exports_xslt_exec::xsltDocumentElem);
 
     &mut (*comp).base as *mut _xsltElemPreComp
+}
+
+/// [`xsltDocumentComp`] as the `xsltPreComputeFunction` that extra.c and
+/// libexslt's common.c register it as.
+///
+/// # SAFETY
+///
+/// As for [`xsltDocumentComp`].
+pub(crate) unsafe extern "C" fn xslt_document_comp_fn(
+    style: *mut _xsltStylesheet,
+    inst: *mut _xmlNode,
+    function: Option<xsltTransformFunction>,
+) -> *mut c_void {
+    xsltDocumentComp(style, inst, function).cast()
 }
 
 /// `xsltInitElemPreComp` (extensions.c): initialize an existing precomp
@@ -2107,11 +2129,10 @@ pub unsafe extern "C" fn xsltFreeStylePreComps(style: *mut _xsltStylesheet) {
 ///
 /// # ENGINE-WIRING
 ///
-/// The candidate engine compiles instructions lazily at transform time
-/// from the raw node (it never reads `inst->psvi`), so the per-instruction
-/// compilers allocate nothing; their observable effect — the error and
-/// warning counters and the `style->preComps` chain for `xsl:document` and
-/// extension elements — is preserved.
+/// Most instructions are still compiled at transform time from the raw
+/// node, so their compilers here allocate nothing and keep only the error
+/// and warning counts. `xsl:number`, `xsl:document` and extension elements
+/// get their precomputed data in `inst->psvi`, which the transform reads.
 ///
 /// # SAFETY
 ///
@@ -2630,6 +2651,8 @@ pub unsafe extern "C" fn xsltInitGlobals() {
 #[no_mangle]
 pub unsafe extern "C" fn xsltUninit() {
     XSLT_GLOBALS_INITIALIZED = 0;
+    crate::libxml2::abi::exports_xslt::XSLT_INITIALIZED
+        .store(false, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Free the memory used by XSLT extensions in a stylesheet.

@@ -120,13 +120,19 @@ use crate::libxml2::abi::structs::*;
 #[no_mangle]
 pub extern "C" fn xsltInit() {
     crate::libxml2::abi::versioning::set_initialized();
-    // UPSTREAM-PARITY (xslt.c xsltInit): registers the built-in extras
-    // (saxon:output / xalan:write / xt:document extension elements and the
-    // exslt module URI) exactly once.
-    unsafe {
-        crate::libxml2::abi::exports_xslt_ext::xsltRegisterAllExtras();
+    // xslt.c xsltInit: the built-in extras (libxslt:debug, saxon:output,
+    // xalan:write, xt:document, xsl:document) are registered once, until
+    // xsltUninit.
+    if !XSLT_INITIALIZED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        unsafe {
+            crate::libxml2::abi::exports_xslt_ext::xsltRegisterAllExtras();
+        }
     }
 }
+
+/// xslt.c's `initialized`: whether xsltInit has registered the extras.
+pub(crate) static XSLT_INITIALIZED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 /// Clean up the XSLT library.
 ///

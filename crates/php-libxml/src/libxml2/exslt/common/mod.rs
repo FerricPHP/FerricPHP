@@ -122,10 +122,25 @@ fn object_type_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathV
     Ok(XPathValue::String(t.to_string()))
 }
 
-/// Register all `exsl:` Common functions.
+/// Register the `exsl:` Common module, as exsltCommonRegister does: its
+/// two functions and the `exsl:document` element, which runs through
+/// libxslt's xsltDocumentComp and xsltDocumentElem.
 pub fn register_all() {
+    use crate::libxml2::abi::exports_xslt_compile::{
+        xsltPreComputeFunction, xsltTransformFunction, xslt_document_comp_fn,
+    };
     register("exsl:node-set", node_set_fn as ExsltFunction);
     register("exsl:object-type", object_type_fn as ExsltFunction);
+    // SAFETY: both strings are NUL-terminated literals and the functions
+    // have the C signatures the registry stores.
+    unsafe {
+        crate::libxml2::abi::exports_xslt_ext::xsltRegisterExtModuleElement(
+            c"document".as_ptr().cast(),
+            c"http://exslt.org/common".as_ptr().cast(),
+            Some(xslt_document_comp_fn as xsltPreComputeFunction),
+            Some(crate::libxml2::abi::exports_xslt_exec::xsltDocumentElem as xsltTransformFunction),
+        );
+    }
 }
 
 #[cfg(test)]

@@ -36,6 +36,25 @@ pub(crate) unsafe fn run(xsl: &str, src: &str) -> Want {
 ///
 /// As for [`run`].
 pub(crate) unsafe fn run_at(xsl: &str, src: &str, url: Option<&str>) -> Want {
+    run_with(xsl, src, url, false)
+}
+
+/// [`run_at`] with PHP's default security preferences when `secure`
+/// holds: XSL_SECPREF_DEFAULT forbids writing files, creating directories
+/// and writing to the network, which php_xsl.c sets on a transform context
+/// of its own before xsltApplyStylesheetUser.
+///
+/// # Safety
+///
+/// As for [`run`].
+pub(crate) unsafe fn run_with(xsl: &str, src: &str, url: Option<&str>, secure: bool) -> Want {
+    use crate::libxml2::xslt::security::{
+        xsltFreeSecurityPrefs, xsltNewSecurityPrefs, xsltSetSecurityPrefs,
+        XSLT_SECPREF_CREATE_DIRECTORY, XSLT_SECPREF_WRITE_FILE, XSLT_SECPREF_WRITE_NETWORK,
+    };
+    unsafe extern "C" fn forbid(_: *mut c_void, _: *mut c_void, _: *const c_char) -> c_int {
+        0
+    }
     use crate::libxml2::abi::exports_xml2::xmlReadMemory;
     use crate::libxml2::xml::tree::free_doc;
     use crate::libxml2::xslt::{serialization, stylesheet, transform};
@@ -58,7 +77,36 @@ pub(crate) unsafe fn run_at(xsl: &str, src: &str, url: Option<&str>) -> Want {
     }
     let doc = read(src, ptr::null());
     assert!(!doc.is_null(), "the source is well-formed");
-    let result = transform::xsltApplyStylesheet(style, doc, ptr::null_mut());
+    let (ctxt, sec) = if secure {
+        let sec = xsltNewSecurityPrefs();
+        for option in [
+            XSLT_SECPREF_WRITE_FILE,
+            XSLT_SECPREF_CREATE_DIRECTORY,
+            XSLT_SECPREF_WRITE_NETWORK,
+        ] {
+            assert_eq!(xsltSetSecurityPrefs(sec, option, Some(forbid)), 0);
+        }
+        let ctxt = transform::xsltNewTransformContext(style, doc);
+        assert_eq!(
+            crate::libxml2::abi::exports_xslt_util::xsltSetCtxtSecurityPrefs(sec, ctxt),
+            0
+        );
+        (ctxt, sec)
+    } else {
+        (ptr::null_mut(), ptr::null_mut())
+    };
+    let result = if ctxt.is_null() {
+        transform::xsltApplyStylesheet(style, doc, ptr::null_mut())
+    } else {
+        transform::xsltApplyStylesheetUser(
+            style,
+            doc,
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null_mut(),
+            ctxt,
+        )
+    };
     let want = if result.is_null() {
         Want::Fail
     } else {
@@ -79,6 +127,10 @@ pub(crate) unsafe fn run_at(xsl: &str, src: &str, url: Option<&str>) -> Want {
         free_doc(result);
         Want::Out(Box::leak(out.into_boxed_str()))
     };
+    if !ctxt.is_null() {
+        transform::xsltFreeTransformContext(ctxt);
+        xsltFreeSecurityPrefs(sec);
+    }
     free_doc(doc);
     stylesheet::xsltFreeStylesheet(style);
     want

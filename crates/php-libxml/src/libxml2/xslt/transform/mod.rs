@@ -846,10 +846,10 @@ pub(crate) unsafe fn apply_templates_to_children(
 pub unsafe fn execute_content(ctxt: *mut _xsltTransformContext, content: *mut _xmlNode) -> c_int {
     let mut cur = content;
     while !cur.is_null() {
-        // UPSTREAM-PARITY (transform.c xsltApplySequenceConstructor): the
-        // instruction loop stops as soon as the context leaves the OK
-        // state (an XPath failure sets STOPPED, a hard error sets ERROR).
-        if (*ctxt).state == XSLT_STATE_ERROR || (*ctxt).state == XSLT_STATE_STOPPED {
+        // transform.c xsltApplySequenceConstructor: CHECK_STOPPED, and the
+        // check after each instruction. An error (XSLT_STATE_ERROR) does not
+        // stop the transformation; it only discards its result.
+        if (*ctxt).state == XSLT_STATE_STOPPED {
             return -1;
         }
         let next = (*cur).next;
@@ -907,60 +907,11 @@ pub unsafe fn xsltProcessInstruction(
         t if t == XML_ELEMENT_NODE as c_int => {
             if is_xslt_namespace(inst) {
                 process_xslt_instruction(ctxt, inst);
+            } else if !(*inst).ns.is_null() && !(*inst).psvi.is_null() {
+                // An element the compile flagged as an extension element:
+                // its prefix is an extension prefix of its stylesheet.
+                process_extension_element(ctxt, inst);
             } else {
-                // UPSTREAM-PARITY (transform.c xsltProcessOneNode): an
-                // element whose namespace is a REGISTERED extension
-                // namespace is an extension-element instruction, NOT a
-                // literal result element — it dispatches to the module's
-                // transform handler (xsltDocumentElem for the built-in
-                // saxon:output / xalan:write / xt:document extras; php
-                // bug54446). exsl:document is dispatched natively.
-                let ns = get_element_ns(inst);
-                if let Some(ref ns_uri) = ns {
-                    if ns_uri == crate::libxml2::exslt::EXSLT_NS_COMMON
-                        && get_element_name(inst).as_deref() == Some("document")
-                    {
-                        process_exsl_document(ctxt, inst);
-                        return 0;
-                    }
-                    let ns_c = str_to_cstr(ns_uri);
-                    let ns_ptr = ns_c.as_ptr() as *const xmlChar;
-                    if !(*inst).name.is_null() {
-                        // Per-context extension-element registration
-                        // (xsltRegisterExtElement).
-                        let ctx_h = crate::libxml2::xslt::extensions::xsltFindExtElement(
-                            ctxt,
-                            (*inst).name,
-                            ns_ptr,
-                        );
-                        if !ctx_h.is_null() {
-                            // UPSTREAM-PARITY (transform.c xsltProcessOneNode /
-                            // xsltExtElementPreCompTest): the registered
-                            // xsltTransformFunction is invoked with the
-                            // transform context, the CURRENT context node
-                            // (ctxt->node), the extension-element instance,
-                            // and NULL for the precomputed data (per-context
-                            // registrations never carry a comp block).
-                            let func: crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction =
-                                core::mem::transmute(ctx_h);
-                            func(ctxt, (*ctxt).node, inst, ptr::null_mut());
-                            return 0;
-                        }
-                        // Global module-element table
-                        // (xsltRegisterExtModuleElement); the built-in
-                        // extras (saxon:output etc.) land here via
-                        // xsltRegisterAllExtras -> xsltInit.
-                        if let Some(handler) =
-                            crate::libxml2::abi::exports_xslt_ext::xsltExtModuleElementLookup(
-                                (*inst).name,
-                                ns_ptr,
-                            )
-                        {
-                            handler(ctxt, (*ctxt).node, inst, ptr::null_mut());
-                            return 0;
-                        }
-                    }
-                }
                 // Literal result element: create the element and process
                 // its content.
                 process_literal_element(ctxt, inst);
@@ -969,6 +920,51 @@ pub unsafe fn xsltProcessInstruction(
         }
         _ => 0,
     }
+}
+
+/// The extension-element case of transform.c
+/// xsltApplySequenceConstructor: the function comes from the element's
+/// precomputed data, or, for an element only flagged as one, from the
+/// context's and then the modules' registrations; with none, the
+/// element's `xsl:fallback` children run, or it is an error.
+///
+/// # SAFETY
+///
+/// - `ctxt` and `inst` must be valid, `inst->psvi` its precomp or
+///   `xsltExtMarker`.
+unsafe fn process_extension_element(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
+    let psvi = (*inst).psvi;
+    let func = if crate::libxml2::abi::exports_xslt_compile::is_ext_marker(psvi) {
+        crate::libxml2::abi::exports_xslt_ext::xsltExtElementLookup(
+            ctxt,
+            (*inst).name,
+            (*(*inst).ns).href,
+        )
+    } else {
+        (*psvi.cast::<crate::libxml2::abi::exports_xslt_compile::_xsltElemPreComp>()).func
+    };
+    let Some(func) = func else {
+        let mut found = false;
+        let mut child = (*inst).children;
+        while !child.is_null() {
+            if is_xslt_element(child, "fallback") {
+                found = true;
+                execute_content(ctxt, (*child).children);
+            }
+            child = (*child).next;
+        }
+        if !found {
+            let mut msg = b"xsltApplySequenceConstructor: failed to find extension ".to_vec();
+            msg.extend_from_slice(
+                crate::libxml2::abi::versioning::c_str_to_bytes((*inst).name as *const c_char)
+                    .unwrap_or_default(),
+            );
+            msg.push(b'\n');
+            crate::libxml2::xslt::errors::transform_error_msg(ctxt, ptr::null_mut(), inst, &msg);
+        }
+        return;
+    };
+    func(ctxt, (*ctxt).node, inst, psvi);
 }
 
 /// Process an XSLT instruction element.
@@ -1045,6 +1041,16 @@ pub(crate) unsafe fn process_xslt_instruction(
         Some("message") => {
             process_message(ctxt, inst);
         }
+        Some("document") => {
+            // The abandoned XSLT 1.1 draft's xsl:document, which libxslt
+            // keeps: its precomp's function, xsltDocumentElem.
+            crate::libxml2::abi::exports_xslt_exec::xsltDocumentElem(
+                ctxt,
+                (*ctxt).node,
+                inst,
+                (*inst).psvi,
+            );
+        }
         Some("fallback") => {
             // Only used when an extension element is unavailable.
         }
@@ -1066,13 +1072,6 @@ pub(crate) unsafe fn process_xslt_instruction(
             // registered extension element.
             let ns = get_element_ns(inst);
             if let Some(ns_uri) = ns {
-                // exsl:document — write the element content to a file.
-                if ns_uri == crate::libxml2::exslt::EXSLT_NS_COMMON
-                    && get_element_name(inst).as_deref() == Some("document")
-                {
-                    process_exsl_document(ctxt, inst);
-                    return 0;
-                }
                 // Check for a registered extension element.
                 let name_ptr = (*inst).name;
                 let ns_cstr = str_to_cstr(&ns_uri);
@@ -1102,74 +1101,6 @@ fn str_to_cstr(s: &str) -> Vec<u8> {
     let mut v = s.as_bytes().to_vec();
     v.push(0);
     v
-}
-
-/// Process the EXSLT `<exsl:document href="...">` extension element:
-/// instantiate the element's content into a separate result document and
-/// write it to the file named by the `href` attribute.
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream libexslt (common.c `exsltDocumentElem`) creates a new document
-/// whose root element copies the attributes of the exsl:document element
-/// (minus href), evaluates the content into it, and saves it to the
-/// resolved href (relative to the stylesheet's base URI).
-///
-/// # SAFETY
-///
-/// - All pointers must be valid.
-unsafe fn process_exsl_document(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let href = get_prop(inst, c"href".as_ptr() as *const xmlChar);
-    if href.is_null() {
-        crate::libxml2::xslt::errors::xsltTransformError(
-            ctxt,
-            (*ctxt).style,
-            inst,
-            c"exsl:document: missing href attribute".as_ptr() as *const c_char,
-        );
-        return;
-    }
-    // Build the fragment document.
-    let frag = libc::calloc(1, core::mem::size_of::<_xmlDoc>()) as *mut _xmlDoc;
-    if frag.is_null() {
-        libc::free(href as *mut libc::c_void);
-        return;
-    }
-    (*frag).type_ = XML_DOCUMENT_NODE as c_int;
-    (*frag).doc = frag;
-    let saved_insert = (*ctxt).insert;
-    let saved_output = (*ctxt).output;
-    (*ctxt).insert = frag as *mut _xmlNode;
-    (*ctxt).output = frag;
-    execute_content(ctxt, (*inst).children);
-    (*ctxt).insert = saved_insert;
-    (*ctxt).output = saved_output;
-
-    // Write the fragment to the file.
-    let fname = crate::libxml2::abi::versioning::c_str_to_bytes(href as *const c_char);
-    if let Some(name) = fname {
-        let path = String::from_utf8_lossy(name);
-        let cpath = str_to_cstr(&path);
-        let out = libc::fopen(
-            cpath.as_ptr() as *const c_char,
-            c"wb".as_ptr() as *const c_char,
-        );
-        if !out.is_null() {
-            let buf = crate::libxml2::xml::io::buf_create(-1);
-            if !buf.is_null() {
-                crate::libxml2::xml::tree::doc_dump(buf, frag);
-                let content = crate::libxml2::xml::io::buf_content(buf);
-                let len = crate::libxml2::xml::io::buf_length(buf);
-                if !content.is_null() && len > 0 {
-                    libc::fwrite(content as *const libc::c_void, 1, len as usize, out);
-                }
-                crate::libxml2::xml::io::buf_free(buf);
-            }
-            libc::fclose(out);
-        }
-    }
-    libc::free(href as *mut libc::c_void);
-    free_doc(frag);
 }
 
 /// Evaluate an XPath expression in the current context.
@@ -1557,9 +1488,8 @@ unsafe fn apply_templates_in_mode(ctxt: *mut _xsltTransformContext, inst: *mut _
                 // Apply templates in sorted order.
                 let mut k = 0;
                 while k < (*sorted).nodeNr {
-                    // UPSTREAM-PARITY (transform.c xsltApplyTemplates): stop
-                    // once the context leaves the OK state.
-                    if (*ctxt).state == XSLT_STATE_ERROR || (*ctxt).state == XSLT_STATE_STOPPED {
+                    // The STOPPED check of the template each node runs.
+                    if (*ctxt).state == XSLT_STATE_STOPPED {
                         break;
                     }
                     let n = *(*sorted).nodeTab.offset(k as isize);
@@ -1589,9 +1519,8 @@ unsafe fn apply_templates_in_mode(ctxt: *mut _xsltTransformContext, inst: *mut _
                 (*(*ctxt).xpathCtxt).contextSize = node_ptrs.len() as c_int;
             }
             for (i, n) in node_ptrs.iter().enumerate() {
-                // UPSTREAM-PARITY (transform.c xsltApplyTemplates): stop
-                // once the context leaves the OK state.
-                if (*ctxt).state == XSLT_STATE_ERROR || (*ctxt).state == XSLT_STATE_STOPPED {
+                // The STOPPED check of the template each node runs.
+                if (*ctxt).state == XSLT_STATE_STOPPED {
                     break;
                 }
                 if !n.is_null() {
@@ -2039,9 +1968,9 @@ pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *m
             }
             let mut k = 0;
             while k < (*sorted).nodeNr {
-                // UPSTREAM-PARITY (transform.c xsltForEach): stop iterating
-                // once the context leaves the OK state.
-                if (*ctxt).state == XSLT_STATE_ERROR || (*ctxt).state == XSLT_STATE_STOPPED {
+                // The STOPPED check of the sequence constructor each node
+                // runs.
+                if (*ctxt).state == XSLT_STATE_STOPPED {
                     break;
                 }
                 let n = *(*sorted).nodeTab.offset(k as isize);
@@ -2068,9 +1997,9 @@ pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *m
             (*xpath_ctxt).contextSize = node_ptrs.len() as c_int;
         }
         for (i, n) in node_ptrs.iter().enumerate() {
-            // UPSTREAM-PARITY (transform.c xsltForEach): stop iterating
-            // once the context leaves the OK state.
-            if (*ctxt).state == XSLT_STATE_ERROR || (*ctxt).state == XSLT_STATE_STOPPED {
+            // The STOPPED check of the sequence constructor each node
+            // runs.
+            if (*ctxt).state == XSLT_STATE_STOPPED {
                 break;
             }
             if !n.is_null() {
@@ -3152,28 +3081,39 @@ pub(crate) unsafe fn process_param(ctxt: *mut _xsltTransformContext, inst: *mut 
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_message(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let content = node_get_content((*inst).children);
-    if !content.is_null() {
-        // UPSTREAM-PARITY (transform.c xsltMessage): the message is emitted
-        // through the transform error handler (ctxt->error) or the global
-        // generic channel, NOT raw stderr — lxml's _receiveXSLTError and
-        // php's xsl_libxslt_error_handler only capture it via that route.
-        let len = libc::strlen(content as *const libc::c_char) as usize;
-        let bytes = core::slice::from_raw_parts(content as *const u8, len);
-        crate::libxml2::xslt::errors::xsltEmitMessage(ctxt, bytes);
-        // terminate attribute: if "yes", stop the transformation.
-        let terminate = get_prop(inst, c"terminate".as_ptr() as *const xmlChar);
-        if !terminate.is_null() {
-            if libc::strcmp(
-                terminate as *const libc::c_char,
-                c"yes".as_ptr() as *const libc::c_char,
-            ) == 0
-            {
-                (*ctxt).state = XSLT_STATE_ERROR;
-            }
-            libc::free(terminate as *mut libc::c_void);
+    // xsltutils.c xsltMessage.
+    let mut terminate = false;
+    let prop = get_prop(inst, c"terminate".as_ptr() as *const xmlChar);
+    if !prop.is_null() {
+        match crate::libxml2::abi::versioning::c_str_to_bytes(prop as *const c_char) {
+            Some(b"yes") => terminate = true,
+            Some(b"no") => {}
+            _ => crate::libxml2::xslt::errors::transform_error_msg(
+                ctxt,
+                ptr::null_mut(),
+                inst,
+                b"xsl:message : terminate expecting 'yes' or 'no'\n",
+            ),
         }
-        libc::free(content as *mut libc::c_void);
+        libc::free(prop as *mut libc::c_void);
+    }
+    let message = eval_template_string(ctxt, inst);
+    if !message.is_null() {
+        let len = libc::strlen(message as *const libc::c_char);
+        let bytes = core::slice::from_raw_parts(message as *const u8, len);
+        // The message through ctxt->error or the generic channel, and a
+        // newline after it when it has none, which is what makes PHP's
+        // handler emit the buffered text.
+        crate::libxml2::xslt::errors::xsltEmitMessage(ctxt, bytes);
+        if bytes.last().is_some_and(|&b| b != b'\n') {
+            crate::libxml2::xslt::errors::xsltEmitMessage(ctxt, b"\n");
+        }
+        #[cfg(test)]
+        crate::libxml2::xslt::errors::captured(bytes);
+        libc::free(message as *mut libc::c_void);
+    }
+    if terminate {
+        (*ctxt).state = XSLT_STATE_STOPPED;
     }
 }
 
@@ -4016,6 +3956,9 @@ pub fn exslt_function_names() -> Vec<String> {
         .map(|(n, _)| n)
         .collect()
 }
+
+#[cfg(test)]
+mod extension_tests;
 
 #[cfg(test)]
 mod tests {
