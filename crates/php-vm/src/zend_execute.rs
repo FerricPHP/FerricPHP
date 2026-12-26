@@ -6489,7 +6489,17 @@ unsafe fn zend_new_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Zen
                     .add((*opline).op2 as usize)
                     .cast::<usize>();
                 if *cache == 0 {
-                    let c = lookup_class_literal(vm, opline, (*opline).op1)?;
+                    // A class not found leaves the result undefined
+                    // (`ZVAL_UNDEF`): `ZEND_HANDLE_EXCEPTION` frees the
+                    // throwing op's result, and the slot still holds what
+                    // an earlier frame left there.
+                    let c = match lookup_class_literal(vm, opline, (*opline).op1) {
+                        Ok(c) => c,
+                        Err(t) => {
+                            ptr::write(ex_var(ex, (*opline).result), Value::UNDEF);
+                            return Err(t);
+                        }
+                    };
                     *cache = std::rc::Rc::as_ptr(&c) as usize;
                     c
                 } else {

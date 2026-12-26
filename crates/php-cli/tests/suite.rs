@@ -100,6 +100,7 @@ mod php_cli_tests {
     mod multibyte;
     mod native_method_calls;
     mod new_dynamic;
+    mod new_missing_class;
     mod object_numbers_after_destructors;
     mod observer_memory_usage;
     mod oom_builtin_trace;
