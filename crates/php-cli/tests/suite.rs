@@ -172,6 +172,7 @@ mod php_cli_tests {
     mod temporary_releases;
     mod trace_strings;
     mod trace_text;
+    mod trait_property_types;
     mod trivial_methods;
     mod typed_param_plain_calls;
     mod uconverter_callbacks;
