@@ -103,6 +103,14 @@ liblzma has no row: only libxml2 and libxslt load it.
     BMP and GD fixtures were the system libgd 2.3.3's and now come from the bundled C
     sources (`crates/php-gd/tests/fixtures/bundled-oracle.sh`); the parts that need
     turso_core itself to change are split out and ignored (§F row 5).
+- [ ] **Class constants are not substituted in a declaration's constant expressions** (found
+  26 Dec while fixing JsonStreamer): C's `zend_try_ct_eval_class_const` folds `self::C` of
+  the class being compiled (declared above) and `E::C` of a class already in the class
+  table (an internal one, or a user class bound earlier while compiling) into a property's
+  default, so `class D { const C = "5"; public int $x = self::C; }` is the compile error
+  "Cannot use string as default value for property D::$x of type int". Ours keeps the fetch
+  (`compiler/meta.rs` `try_fold` has no class constants; `zend_compile.rs` folds the active
+  class's in bodies only), and `new D` then throws the run-time `TypeError` instead. About 2 h.
 - [ ] **Found 26 Dec 00:33 by the stream-allocation agent, outside its crates:**
   - `php://stdin` when fd 0 is a socket: C's `php_stream_url_wrap_php` opens it with
     `php_stream_sock_open_from_socket` (a 32-byte netstream data, another stream type); ours
@@ -154,19 +162,63 @@ liblzma has no row: only libxml2 and libxslt load it.
   plain file and `php://temp` get it (they are written through a descriptor). Also not
   ported: C's FILE is buffered and reaches the stream at the stream's next seek, so
   `ftell()` straight after `curl_exec()` says 0 there and the log's length here.
-- [ ] **The nightly's community job, read from the run of 27 Nov** (`b22a5d8f`, issue #27).
-  A step of that job fails only on a crash or a timeout (an exit status above 128, as
-  upstream), so a green step can hold failing tests. Open, to be read again from the next
-  run's log:
+- [ ] **The nightly's community job, read from the run of 25 Dec** (run 51746958560;
+  Laravel and Symfony at their HEAD of 24 Dec). A step of that job fails only on a crash or
+  a timeout (an exit status above 128, as upstream), so a green step can hold failing tests.
+  The job runs the CLI with opcache on (`opcache.enable_cli=1`, `file_update_protection=0`,
+  `revalidate_freq` 2, the tracing JIT asked for): a script that a run rewrites and includes
+  again is served from the cache, under C as here, so suites that do that fail under C too.
+  Each item was compared test file by test file with `/usr/bin/php8.5` under the job's ini.
+  - WordPress (35,030 tests, release build, 20 min): the step's segfault (`$GLOBALS` sent
+    to a static method called with `->`) is fixed, and the run ends with 23 failures where
+    C fails 1 test of the same classes (`Script_Modules::test_default_script_module_files_exist`:
+    the built JavaScript is not on this host). 19 were a `catch` naming a `class_alias()`
+    (TestHelpers 16, Readme 3), fixed. Left, `Load_WpIsMaintenanceMode_Test` (1 to 3, by
+    test order): opcache's memory accounting. Under the job's
+    `memory_consumption=256M` C's shared memory is full once the test bootstrap has loaded
+    WordPress (`used_memory` 268,435,448, `cache_full`, 2,468 scripts), so C caches no more
+    and compiles afresh the `.maintenance` file the test rewrites; php-ext-opcache
+    charges a script the length of its serialized code (`add_script(..., payload.len())`),
+    108,948,144 bytes for the same scripts, never fills, and serves the stale copy. Matching C
+    means charging what `zend_accel_script_persist_calc()` (`zend_persist_calc.c`) and the
+    interned strings take: 6-10 h.
   - `mysqli.default_socket` has no default here, where `/usr/bin/php8.5` (Debian's build)
     has `/var/run/mysqld/mysqld.sock`, the default our `pdo_mysql.default_socket` already
     has. `mysqli_connect('localhost', ...)` therefore fails here ("No such file or
-    directory") on a host where it connects under C. The WordPress step ended there
-    before its first test and passed; the job now sets both sockets, as upstream's install
-    action does, so that suite runs for the first time in the next nightly.
-  - Laravel, 13 of 16,853: cached routes not found (3), `config:cache` not failing on a
-    value that cannot be serialized (3), `FileFailedJobProviderTest` counting and flushing
-    (4), `ProviderMakeCommandTest` (1). Not ours: `testSortByMany` (2) sorts with
+    directory") on a host where it connects under C. The job sets both sockets, as
+    upstream's install action does.
+  - Ours only (C passes them under the job's ini), open:
+    - Mailer's `SocketStreamTest::testOverlappingHandshakesReportTheirOwnErrors` (1),
+      php-ext-streams (another agent's crate): `stream_socket_enable_crypto()` runs the TLS
+      hook inside `bridge::deferring_flush`, so every stream warning raised meanwhile is
+      queued and raised after the hook, named `stream_socket_enable_crypto()` on its call's
+      line. That includes the warnings of user code the hook calls (a `cafile` option's
+      `__toString()` running `fopen()`: C reports `fopen()` on its own line) and, with
+      fibers, those of another fiber that runs while this one is suspended in the hook.
+      Repro: `ssl6.php` in the item's report (no fibers). About 1 h.
+    - Translation's `FileDumperTest::testDumpWhenTheDirectoryIsCreatedConcurrently` (1),
+      php-streams (another agent's crate): a recursive `mkdir()` expands its path with
+      `paths::expand_filepath` (`CWD_FILEPATH`, symbolic links resolved), where C's
+      `php_plain_files_mkdir` uses `expand_filepath_with_mode(..., CWD_EXPAND)`. So
+      `mkdir("dir/dangling-link", 0777, true)` creates the link's target and returns true;
+      C fails with "File exists". About 30 min.
+  - Not ours, opcache (C fails the same tests under the job's ini and passes them all with
+    `-d opcache.enable_cli=0`): Laravel's `RouteCachingTest` (2), `ConfigCacheCommandTest`
+    (3) and `ProviderMakeCommandTest` (0 or 1, by timing); Symfony Routing's
+    `CompiledUrlGeneratorDumperTest` (11; with `revalidate_freq=0` 10 still fail: a file
+    rewritten within the second keeps its whole-second mtime), Cache's
+    `PhpArrayAdapterTest` (2), AssetMapper's `RemotePackageDownloaderTest` and
+    `ImportMapConfigReaderTest` (4), FrameworkBundle's `SodiumVaultTest` and
+    `Secrets*CommandTest`s (19), Dotenv's `DotenvDumpCommandTest` (2), JsonStreamer's
+    `JsonStreamWriterTest` (1) and `JsonStreamReaderTest::testCreateStreamReaderFileOnlyIfNotExists`
+    (1, when it runs after another test has read a `bool`), and DependencyInjection's `AbstractKernelTest` (ours fails
+    7 to 10 and passes all with opcache off; C fails 2 or 5, by timing, and then segfaults
+    in that component's run).
+  - Not ours: Console's `SymfonyStyleTest::testChoiceReturnsTheDefault` (2 multiselect data
+    sets, `Value "a" is invalid` and `[1]` for `[2]`) fails under C only with its tracing JIT,
+    which the job asks for with hot thresholds of 1, and only in the whole file's run; with
+    `-d opcache.jit=disable` C passes all 76 tests of the file, as ours does.
+  - Not ours: Laravel's `testSortByMany` (2) sorts with
     `usort($e, [collator_create(setlocale(LC_ALL, 0)), 'compare'])` on PHP 8.6 and later
     only; the starting locale's name is 166 bytes (`LC_CTYPE` alone is C.UTF-8), longer
     than intl takes, so master's `collator_create()` gives null as ours does
@@ -178,18 +230,8 @@ liblzma has no row: only libxml2 and libxslt load it.
     the callable when the fiber returned. Those are all the cycles: with the callable
     released at the fiber's end, as 8.5 does, ours passes all 11 `GarbageReferences` tests,
     as php8.5 does.
-  - Symfony, about 96: FrameworkBundle's secrets vault
-    (sodium, about 12), Routing's compiled URL generator for route names with special
-    characters (11), HtmlSanitizer's `UrlSanitizer::parse()` giving null (8), Ldap's
-    security listener (10, `Call to a member function escape() on null`), Intl's
-    `GzipStreamWrapper` (`require` through a user wrapper returns an int;
-    `url_stat`/`mkdir` "is not implemented"), DependencyInjection's `AbstractKernelTest`
-    (5), VarDumper's closure caster (4), Config's `ReflectionClassResourceTest` (4: the
-    string form of an attribute evaluates `new MissingClass` when the source cannot be
-    read again), Security/Http's stubbed `refreshUser()` returning null (3), Cache's
-    `PhpArrayAdapter` (2: "Warm up should create a PHP file that OPCache can load in
-    memory"), AssetMapper (4), Messenger's configuration (4) and its AMPHP SQL transport
-    (4, needs a database service).
+  - Not worked on here: Messenger's AMPHP SQL transport (4, "Could not set up the AMPHP SQL
+    transport" against the job's MySQL), which needs a database set up as the job's.
 - [ ] **When a user stream without `stream_stat()` is told so** (27 Nov). Reading a whole
   stream (`file_get_contents()`, `stream_get_contents()` without a length) asks it for its
   size first, as `_php_stream_copy_to_mem()` does, so a user wrapper's `stream_stat()` runs.
