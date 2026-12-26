@@ -134,6 +134,12 @@ $end = str_repeat('e', 78000 + $argc);
             made.insert(addr(to));
         }
     }
-    assert!(checking && ended, "no marker allocations in the trace:\n{trace}");
-    assert!(unseen.is_empty(), "blocks freed but never reported made: {unseen:?}");
+    assert!(
+        checking && ended,
+        "no marker allocations in the trace:\n{trace}"
+    );
+    assert!(
+        unseen.is_empty(),
+        "blocks freed but never reported made: {unseen:?}"
+    );
 }
