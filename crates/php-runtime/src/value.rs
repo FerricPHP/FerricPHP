@@ -455,6 +455,17 @@ impl Value {
             dst.cast::<u8>().add(TYPE_OFFSET).cast::<u32>().write(info);
         }
     }
+
+    /// What `self` and `with` hold changes places, but for `u2`
+    /// ([`Value::copy_value`] both ways).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn exchange(&mut self, with: &mut Value) {
+        let old = self.assign(std::mem::replace(with, Value::UNDEF));
+        let old = std::mem::ManuallyDrop::new(old);
+        // SAFETY: `with` holds nothing now, and `old` isn't released.
+        unsafe { Value::copy_value(with, &raw const *old) };
+    }
 }
 
 impl Drop for Value {
@@ -1033,13 +1044,28 @@ impl Value {
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[cfg_attr(debug_assertions, inline)]
     const fn raw(value: ZendValue, type_info: u32) -> Value {
-        Value {
-            value,
-            ty: TypeCode::of(type_info as u8),
-            flags: (type_info >> FLAGS_SHIFT) as u8,
-            extra: (type_info >> 16) as u16,
-            u2: 0,
+        /// A [`Value`] with `u1.type_info` as the one word it is written as.
+        #[repr(C)]
+        struct Words {
+            value: ZendValue,
+            type_info: u32,
+            u2: u32,
         }
+        // (Only what is a type: the value's own check.)
+        let _ = TypeCode::of(type_info as u8);
+        let words = Words {
+            value,
+            // (The type is the first byte in memory.)
+            type_info: type_info.to_le(),
+            u2: 0,
+        };
+        // Not made of its fields: with flags known only at run time (a
+        // string's) they would be stored one by one, and whoever then reads
+        // the type word (`copy_value`) would wait for all of them to be in
+        // the cache.
+        // SAFETY: the same layout (asserted with `Value`'s): the type byte
+        // is a type's, the bytes behind it any.
+        unsafe { std::mem::transmute::<Words, Value>(words) }
     }
 
     /// `ZVAL_BOOL`: `IS_TRUE` or `IS_FALSE`.

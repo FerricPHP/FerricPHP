@@ -2162,21 +2162,18 @@ unsafe fn zend_add_array_element_handler<const T1: u8, const T2: u8>(
                 let Some(t) = (*array).as_array_mut() else {
                     unreachable!("ZEND_INIT_ARRAY made it an array");
                 };
-                match t.insert_sym_if_not_ref(s, false, value) {
-                    Ok(None) => return next(opline),
-                    Ok(Some(old)) => {
-                        zval_ptr_dtor(old);
-                        poll_destructors(vm)?;
-                        return next(opline);
-                    }
-                    Err(value) => {
-                        if let Some(old) = t.insert(php_runtime::ArrayKey::Str(s.clone()), value) {
-                            zval_ptr_dtor(old);
-                            poll_destructors(vm)?;
-                        }
-                        return next(opline);
-                    }
+                let mut value = value;
+                if !t.insert_sym_if_not_ref(s, false, &mut value) {
+                    let old = t.insert(php_runtime::ArrayKey::Str(s.clone()), value);
+                    value = old.unwrap_or(Value::UNDEF);
                 }
+                if value.is_refcounted() {
+                    zval_ptr_dtor(value);
+                    poll_destructors(vm)?;
+                } else {
+                    std::mem::forget(value);
+                }
+                return next(opline);
             }
         }
         let key = if T2 == IS_CV && (*kp).is_undef() {
@@ -4431,7 +4428,7 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                     };
                     if dim_ok {
                         let move_var = T3 == IS_VAR && (*vp_raw).ty() != ty::INDIRECT;
-                        let value = if T3 == IS_TMP_VAR {
+                        let mut value = if T3 == IS_TMP_VAR {
                             zval_take(vp)
                         } else if move_var {
                             zval_take(vp_raw)
@@ -4449,50 +4446,49 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                                 .set(Value::Array(php_runtime::ZArray::new()));
                         }
                         let t = (*target).as_array_mut().unwrap();
-                        let done: Result<Option<Value>, Value> = if T2 == IS_UNUSED {
-                            let _ = t.push(value);
-                            Ok(None)
+                        // (Then `value` is what the element held.)
+                        let done = if T2 == IS_UNUSED {
+                            let _ = t.push(std::mem::replace(&mut value, Value::UNDEF));
+                            true
                         } else {
                             let dp = operand::<T2>(ex, opline, (*opline).op2);
                             let d = zval_deref(dp);
                             match (*d).kind() {
-                                php_runtime::Kind::Int(i) => t.insert_int_if_not_ref(*i, value),
+                                php_runtime::Kind::Int(i) => {
+                                    t.insert_int_if_not_ref(*i, &mut value)
+                                }
                                 php_runtime::Kind::Str(k) => {
-                                    t.insert_sym_if_not_ref(k, T2 != IS_CONST, value)
+                                    t.insert_sym_if_not_ref(k, T2 != IS_CONST, &mut value)
                                 }
                                 _ => unreachable!(),
                             }
                         };
-                        match done {
-                            Ok(old) => {
-                                if T2 != IS_UNUSED {
-                                    free_op::<T2>(operand::<T2>(ex, opline, (*opline).op2));
-                                }
-                                if T3 == IS_VAR && !move_var {
-                                    free_var_ptr(vp_raw);
-                                }
-                                if let Some(r) = result {
-                                    ptr::write(ex_var(ex, (*opline).result), r);
-                                }
-                                if let Some(old) = old {
-                                    if old.is_refcounted() {
-                                        (*ex).opline = opline.cast();
-                                        zval_ptr_dtor(old);
-                                        poll_destructors(vm)?;
-                                    }
-                                }
-                                return Ok(Flow::Next(opline.add(2)));
+                        if done {
+                            if T2 != IS_UNUSED {
+                                free_op::<T2>(operand::<T2>(ex, opline, (*opline).op2));
                             }
-                            Err(value) => {
-                                // Existing element is a reference: restore moved
-                                // operand and fall through to slow path.
-                                drop(result);
-                                if T3 == IS_TMP_VAR {
-                                    ptr::write(vp, value);
-                                } else if move_var {
-                                    ptr::write(vp_raw, value);
-                                }
+                            if T3 == IS_VAR && !move_var {
+                                free_var_ptr(vp_raw);
                             }
+                            if let Some(r) = result {
+                                ptr::write(ex_var(ex, (*opline).result), r);
+                            }
+                            if value.is_refcounted() {
+                                (*ex).opline = opline.cast();
+                                zval_ptr_dtor(value);
+                                poll_destructors(vm)?;
+                            } else {
+                                std::mem::forget(value);
+                            }
+                            return Ok(Flow::Next(opline.add(2)));
+                        }
+                        // Existing element is a reference: restore moved
+                        // operand and fall through to slow path.
+                        drop(result);
+                        if T3 == IS_TMP_VAR {
+                            ptr::write(vp, value);
+                        } else if move_var {
+                            ptr::write(vp_raw, value);
                         }
                     }
                 }
@@ -26240,7 +26236,7 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
                                     );
                                 }
                                 let t = (*c).as_array_mut().unwrap();
-                                let v = if T3 == IS_TMP_VAR {
+                                let mut v = if T3 == IS_TMP_VAR {
                                     zval_take(vp)
                                 } else {
                                     (*vp).clone()
@@ -26280,7 +26276,7 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
                                     }
                                     // The next slot of a list with room:
                                     // appended in place, with no call.
-                                    let v = match t.append_packed_at(k, v) {
+                                    v = match t.append_packed_at(k, v) {
                                         Ok(()) => {
                                             if T2 == IS_TMP_VAR {
                                                 free_op::<T2>(dp);
@@ -26289,29 +26285,27 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
                                         }
                                         Err(v) => v,
                                     };
-                                    t.insert_int_if_not_ref(k, v)
+                                    t.insert_int_if_not_ref(k, &mut v)
                                 } else {
-                                    t.insert_sym_if_not_ref(&*d.cast::<ZStr>(), T2 != IS_CONST, v)
+                                    let k = &*d.cast::<ZStr>();
+                                    t.insert_sym_if_not_ref(k, T2 != IS_CONST, &mut v)
                                 };
-                                match done {
-                                    Ok(old) => {
-                                        if T2 == IS_TMP_VAR {
-                                            free_op::<T2>(dp);
-                                        }
-                                        if let Some(old) = old {
-                                            if old.is_refcounted() {
-                                                (*ex).opline = opline.cast();
-                                                zval_ptr_dtor(old);
-                                                poll_destructors(vm)?;
-                                            }
-                                        }
-                                        return Ok(Flow::Next(opline.add(2)));
+                                // (Then `v` is what the element held.)
+                                if done {
+                                    if T2 == IS_TMP_VAR {
+                                        free_op::<T2>(dp);
                                     }
-                                    Err(v) => {
-                                        if T3 == IS_TMP_VAR {
-                                            ptr::write(vp, v);
-                                        }
+                                    if v.is_refcounted() {
+                                        (*ex).opline = opline.cast();
+                                        zval_ptr_dtor(v);
+                                        poll_destructors(vm)?;
+                                    } else {
+                                        std::mem::forget(v);
                                     }
+                                    return Ok(Flow::Next(opline.add(2)));
+                                }
+                                if T3 == IS_TMP_VAR {
+                                    ptr::write(vp, v);
                                 }
                             }
                         }
