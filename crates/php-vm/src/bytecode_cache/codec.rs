@@ -18,6 +18,7 @@
 use php_runtime::{ArrayKey, BinaryOp, Value, ZArray, ZStr};
 use php_runtime::{KeyOwned, KeyRef, Kind};
 use rustc_hash::FxHashMap;
+use std::cell::RefCell;
 use std::fmt;
 
 /// Why a cached image could not be decoded. Any decode error makes the
@@ -88,8 +89,8 @@ impl Writer {
     /// table, the body.
     #[must_use]
     pub fn finish(self, prefix: &[u8]) -> Vec<u8> {
-        let strings: usize = self.strings.iter().map(|(s, _)| s.len() + 9).sum();
-        let table_len = 8 + strings;
+        let strings: usize = self.strings.iter().map(|(s, _)| s.len() + 5).sum();
+        let table_len = 8 + 4 * self.strings.len() + strings;
         let mut out = Writer {
             buf: Vec::with_capacity(prefix.len() + 8 + table_len + self.buf.len()),
             ..Writer::default()
@@ -97,9 +98,17 @@ impl Writer {
         out.buf.extend_from_slice(prefix);
         out.count(table_len);
         out.count(self.strings.len());
+        // Where each string's record begins, so that a function's body can
+        // be read without the strings before its own ([`StringTable`]).
+        let mut at = 0;
+        for (s, _) in &self.strings {
+            out.u32(table_u32(at));
+            at += s.len() + 5;
+        }
         for (s, flags) in &self.strings {
             out.u8(*flags);
-            out.bytes(s.as_bytes());
+            out.u32(table_u32(s.len()));
+            out.buf.extend_from_slice(s.as_bytes());
         }
         debug_assert_eq!(out.buf.len(), prefix.len() + 8 + table_len);
         out.buf.extend_from_slice(&self.buf);
@@ -148,6 +157,17 @@ impl Writer {
         self.buf.extend_from_slice(b);
     }
 
+    /// What `f` writes, after its length, so that a reader can leave it for
+    /// later ([`Reader::sized`]).
+    pub(crate) fn sized(&mut self, f: impl FnOnce(&mut Self) -> EResult) -> EResult {
+        let at = self.buf.len();
+        self.u32(0);
+        f(self)?;
+        let len = table_u32(self.buf.len() - at - 4);
+        self.buf[at..at + 4].copy_from_slice(&len.to_le_bytes());
+        Ok(())
+    }
+
     /// A Rust string (warnings, default texts).
     pub fn string(&mut self, s: &str) {
         self.bytes(s.as_bytes());
@@ -175,12 +195,97 @@ impl Writer {
     }
 }
 
+/// A length or offset of an image, which `u32` holds: past it, a value no
+/// reader accepts (a compiled script is indexed by `u32` throughout).
+fn table_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// The string table of an image: the number of strings, where each one's
+/// record begins, the records (flags, length, bytes).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StringTable<'a> {
+    offsets: &'a [u8],
+    records: &'a [u8],
+}
+
+impl<'a> StringTable<'a> {
+    pub(crate) fn new(table: &'a [u8]) -> DResult<Self> {
+        let (n, rest) = table
+            .split_first_chunk::<8>()
+            .ok_or(DecodeError("truncated"))?;
+        let (offsets, records) = usize::try_from(u64::from_le_bytes(*n))
+            .ok()
+            .and_then(|n| n.checked_mul(4))
+            .and_then(|len| rest.split_at_checked(len))
+            .ok_or(DecodeError("length exceeds input"))?;
+        Ok(StringTable { offsets, records })
+    }
+
+    fn len(self) -> usize {
+        self.offsets.len() / 4
+    }
+
+    /// The flags and bytes of string `id`, and where its record ends.
+    fn get(self, id: usize) -> DResult<(u8, &'a [u8], usize)> {
+        let at = self
+            .offsets
+            .get(id * 4..id * 4 + 4)
+            .and_then(|b| b.first_chunk::<4>())
+            .ok_or(DecodeError("string index out of range"))?;
+        let at = u32::from_le_bytes(*at) as usize;
+        let mut r = Reader {
+            data: self.records,
+            pos: at.min(self.records.len()),
+            strings: Strings::All(Vec::new()),
+        };
+        let flags = r.u8()?;
+        let len = r.u32()? as usize;
+        let bytes = r.take(len)?;
+        Ok((flags, bytes, r.pos))
+    }
+
+    /// String `id`, a new one unless it is interned.
+    fn make(self, id: usize) -> DResult<ZStr> {
+        let (flags, bytes, _) = self.get(id)?;
+        let s = if flags & STR_INTERNED != 0 {
+            // (The unit outlives the request that reads it.)
+            ZStr::intern_permanent(bytes)
+        } else {
+            ZStr::from(bytes)
+        };
+        if flags & STR_VALID_UTF8 != 0 {
+            s.mark_valid_utf8();
+        }
+        Ok(s)
+    }
+}
+
+/// The strings of an image read in parts that are not interned, by their
+/// index: each is one string however many parts name it, as when the image
+/// is read in one go.
+pub(crate) type CountedStrings = RefCell<FxHashMap<u32, ZStr>>;
+
+/// Where a [`Reader`] takes the strings from that its input names by index.
+#[derive(Debug)]
+enum Strings<'a> {
+    /// The whole table, read before the rest.
+    All(Vec<ZStr>),
+    /// Each when it is first named.
+    Asked {
+        table: StringTable<'a>,
+        /// By index, those named before; empty to look each up again.
+        seen: Vec<Option<ZStr>>,
+        counted: &'a CountedStrings,
+    },
+}
+
 /// Reads an encoded graph back.
 #[derive(Debug)]
 pub struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
-    strings: Vec<ZStr>,
+    strings: Strings<'a>,
 }
 
 impl<'a> Reader<'a> {
@@ -190,33 +295,59 @@ impl<'a> Reader<'a> {
     /// # Errors
     /// When the string table is truncated or malformed.
     pub fn new(string_table: &[u8], body: &'a [u8]) -> DResult<Self> {
-        let mut table = Reader {
-            data: string_table,
-            pos: 0,
-            strings: Vec::new(),
-        };
-        let n = table.count()?;
-        let mut strings = prealloc(n);
-        for _ in 0..n {
-            let flags = table.u8()?;
-            let bytes = table.bytes()?;
-            let s = if flags & STR_INTERNED != 0 {
-                // (The unit outlives the request that reads it.)
-                ZStr::intern_permanent(bytes)
-            } else {
-                ZStr::from(bytes)
-            };
-            if flags & STR_VALID_UTF8 != 0 {
-                s.mark_valid_utf8();
-            }
-            strings.push(s);
+        let table = StringTable::new(string_table)?;
+        let mut strings = prealloc(table.len());
+        let mut end = 0;
+        for id in 0..table.len() {
+            strings.push(table.make(id)?);
+            end = table.get(id)?.2;
         }
-        table.expect_end()?;
+        if end != table.records.len() {
+            return Err(DecodeError("trailing bytes"));
+        }
         Ok(Reader {
             data: body,
             pos: 0,
-            strings,
+            strings: Strings::All(strings),
         })
+    }
+
+    /// A reader over `body` that takes a string from `table` only when the
+    /// input names it. `long`: `body` names many, some of them often.
+    pub(crate) fn asking(
+        table: StringTable<'a>,
+        body: &'a [u8],
+        counted: &'a CountedStrings,
+        long: bool,
+    ) -> Self {
+        Reader {
+            data: body,
+            pos: 0,
+            strings: Strings::Asked {
+                table,
+                seen: vec![None; if long { table.len() } else { 0 }],
+                counted,
+            },
+        }
+    }
+
+    /// Where the next byte is read.
+    pub(crate) fn position(&self) -> usize {
+        self.pos
+    }
+
+    /// The length of what [`Writer::sized`] wrote, which follows.
+    pub(crate) fn sized(&mut self) -> DResult<usize> {
+        let n = self.u32()? as usize;
+        if n > self.data.len() - self.pos {
+            return Err(DecodeError("length exceeds input"));
+        }
+        Ok(n)
+    }
+
+    /// Leaves out `n` bytes.
+    pub(crate) fn skip(&mut self, n: usize) -> DResult<()> {
+        self.take(n).map(|_| ())
     }
 
     /// Fails unless every byte was consumed.
@@ -335,11 +466,38 @@ impl<'a> Reader<'a> {
     /// # Errors
     /// When the index is out of range.
     pub fn zstr(&mut self) -> DResult<ZStr> {
-        let id = self.u32()? as usize;
-        self.strings
-            .get(id)
-            .cloned()
-            .ok_or(DecodeError("string index out of range"))
+        let id = self.u32()?;
+        let at = id as usize;
+        match &mut self.strings {
+            Strings::All(strings) => strings
+                .get(at)
+                .cloned()
+                .ok_or(DecodeError("string index out of range")),
+            Strings::Asked {
+                table,
+                seen,
+                counted,
+            } => {
+                if let Some(Some(s)) = seen.get(at) {
+                    return Ok(s.clone());
+                }
+                let known = counted.borrow().get(&id).cloned();
+                let s = match known {
+                    Some(s) => s,
+                    None => {
+                        let s = table.make(at)?;
+                        if !s.is_interned() {
+                            counted.borrow_mut().insert(id, s.clone());
+                        }
+                        s
+                    }
+                };
+                if let Some(slot) = seen.get_mut(at) {
+                    *slot = Some(s.clone());
+                }
+                Ok(s)
+            }
+        }
     }
 }
 

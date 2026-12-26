@@ -8,6 +8,7 @@
 //! [`StaticVarDecl`]) and the small runtime mode enums ([`CastKind`],
 //! [`FetchMode`], [`IncludeKind`], [`ClassSpec`], [`type_mask`]).
 
+use crate::bytecode_cache::body::OpArraySlot;
 use crate::types::TypeDecl;
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
@@ -227,7 +228,7 @@ pub struct Code {
     /// unit is cleared.
     used: Cell<u64>,
     /// The function's op array on C's ops (`zend_execute::OpArray`).
-    pub(crate) zend: std::cell::OnceCell<Box<crate::zend_execute::OpArray>>,
+    pub(crate) zend: OpArraySlot,
     /// A trait method's copy in a class using the trait
     /// (`zend_add_trait_method`): the code the trait declared, and the
     /// lower-case name of the class, its op array's scope.
@@ -251,8 +252,18 @@ impl Code {
         Rc::new(Self {
             data,
             used: Cell::new(0),
-            zend: std::cell::OnceCell::new(),
+            zend: OpArraySlot::default(),
             trait_origin,
+        })
+    }
+
+    /// `data` with its op array on C's ops, as the script cache reads it.
+    pub(crate) fn with_ops(data: OpArray, zend: OpArraySlot) -> Rc<Self> {
+        Rc::new(Self {
+            data: Rc::new(data),
+            used: Cell::new(0),
+            zend,
+            trait_origin: None,
         })
     }
 
@@ -331,7 +342,7 @@ impl Code {
     /// Whether the code has its op array on C's ops.
     #[must_use]
     pub fn has_zend_op_array(&self) -> bool {
-        self.zend.get().is_some()
+        self.zend.is_set()
     }
 
     /// Returns the attached op array on C's ops, if present.

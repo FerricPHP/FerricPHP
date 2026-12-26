@@ -657,10 +657,12 @@ impl<A> CountingAlloc<A> {
     pub fn persistent<R>(&self, f: impl FnOnce() -> R) -> R {
         let before = self.raw_usage();
         let peak = self.peak.load(Relaxed);
+        let base = self.baseline.load(Relaxed);
         let r = f();
         let after = self.raw_usage();
-        if after != before {
-            let base = self.baseline.load(Relaxed);
+        // (The baseline from before `f`: one that `f` ran inside itself has
+        // moved it by a part of the same change.)
+        if after != before || self.baseline.load(Relaxed) != base {
             let (base, peak) = if after > before {
                 let d = after - before;
                 (base.saturating_add(d), peak.saturating_add(d).max(after))

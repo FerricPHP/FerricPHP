@@ -165,7 +165,7 @@ impl ImageBuilder {
                 // Its op array on C's ops (`Vm::eval_const_expr` runs it),
                 // copied with the code, as a function's is.
                 if let Some(oa) = code.zend.get() {
-                    if copy.zend.get().is_none() {
+                    if !copy.zend.is_set() {
                         let c = self.zend_op_array(oa, std::ptr::null());
                         let _ = copy.zend.set(c);
                     }
@@ -255,7 +255,7 @@ impl ImageBuilder {
         // function, copied with the code (once, when two functions share it).
         // (A trait method's copy: made from the trait's now.)
         if let Some(oa) = original.zend_op_array() {
-            if function.code.zend.get().is_none() {
+            if !function.code.zend.is_set() {
                 let statics_of = if oa.statics_of.is_null() {
                     std::ptr::null()
                 } else {

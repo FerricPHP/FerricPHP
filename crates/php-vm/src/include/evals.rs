@@ -240,7 +240,7 @@ fn keepable(unit: &CompiledUnit) -> bool {
         && unit.decls.classes.borrow().is_empty()
         && unit.decls.const_attributes.borrow().is_empty()
         && unit.main.code.num_statics == 0
-        && unit.main.code.zend.get().is_some()
+        && unit.main.code.zend.is_set()
         && !functions.is_empty()
         && functions.iter().all(|f| f.flags & flags::CLOSURE != 0)
 }

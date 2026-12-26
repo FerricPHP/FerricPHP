@@ -33681,7 +33681,7 @@ pub(crate) fn attach_unit_op_arrays(
             .iter()
             .find(|u| u.name.as_bytes().eq_ignore_ascii_case(lc.as_bytes()))
             .cloned()?;
-        if u.code.zend.get().is_none() {
+        if !u.code.zend.is_set() {
             let mut f = f;
             if localize_decls(&mut f, &decls, &u.code.decls).is_none() {
                 continue;
@@ -33750,7 +33750,7 @@ pub(crate) fn build_unit_op_array(
                 u
             }
         };
-        if u.code.zend.get().is_none() {
+        if !u.code.zend.is_set() {
             let mut f = f;
             // Its `ZEND_DECLARE_*` ops index its own declarations (a
             // function not declared by an old unit: the file's).
@@ -33838,7 +33838,7 @@ pub(crate) fn attach_closure_body(
     let Some(u) = d.functions.borrow().get(idx as usize).cloned() else {
         return;
     };
-    if u.code.zend.get().is_some() {
+    if u.code.zend.is_set() {
         return;
     }
     if localize_decls(&mut f, d, &u.code.decls).is_none() {

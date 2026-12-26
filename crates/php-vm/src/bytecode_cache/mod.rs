@@ -14,6 +14,7 @@
 //!
 //! ref: `ext/opcache/zend_file_cache.c`
 
+pub mod body;
 pub mod codec;
 mod graph;
 
@@ -79,6 +80,30 @@ pub fn decode(image: &[u8]) -> DResult<CompiledUnit> {
     let unit = graph::decode_unit(&mut r)?;
     r.expect_end()?;
     Ok(unit)
+}
+
+/// [`decode`], but leaves the op array of each function where it is until it
+/// is first needed ([`body`]).
+///
+/// # Errors
+/// When what is read now is truncated or malformed, or the place was given up.
+///
+/// # Safety
+/// `place.image` was written by [`encode`] (of this build) or read back by
+/// [`decode`] before; it can be read and is not written while
+/// `place.is_current` answers `true` for `place.generation`, and stays mapped
+/// for the life of the process.
+pub unsafe fn decode_in_place(place: body::Place) -> DResult<CompiledUnit> {
+    php_memlimit::persistent(|| {
+        // SAFETY: the caller's.
+        let image = unsafe { body::SharedImage::new(place) };
+        image.read(|table, body, counted| {
+            let mut r = Reader::asking(table, body, counted, true);
+            let unit = graph::decode_unit_in_place(&mut r, image.clone())?;
+            r.expect_end()?;
+            Ok(unit)
+        })
+    })
 }
 
 /// Serializes a preload image: the functions and classes an
@@ -277,6 +302,77 @@ mod tests {
         }
         // Runtime state starts empty.
         assert!(back.main.statics.borrow().is_empty());
+    }
+
+    /// `image` as a segment of its own holds it, at the generation 7.
+    fn placed(image: Vec<u8>, is_current: fn(i64) -> bool) -> body::Place {
+        body::Place {
+            image: std::ptr::NonNull::from(Vec::leak(image)),
+            generation: 7,
+            is_current,
+        }
+    }
+
+    /// Every op array of the unit left in the image, until it is asked for;
+    /// then the unit is the one read in one go.
+    #[test]
+    fn units_read_in_place_are_the_same_unit() {
+        for level in [0, DEFAULT_OPTIMIZATION_LEVEL] {
+            let unit = compile_src(PROGRAM, level);
+            let image = encode(&unit).expect("encode");
+            // SAFETY: the image was leaked, and nothing writes it.
+            let back = unsafe { decode_in_place(placed(image.clone(), |g| g == 7)) };
+            let back = back.expect("decode");
+            for f in back.decls.functions.borrow().iter() {
+                assert!(
+                    format!("{:?}", f.code.zend).starts_with('('),
+                    "not read yet"
+                );
+            }
+            let again = encode(&back).expect("re-encode");
+            assert_eq!(image, again, "level {level}: re-encoding differs");
+            for f in back.decls.functions.borrow().iter() {
+                let oa = f.zend_op_array().expect("on C's ops");
+                assert!(Rc::ptr_eq(&oa.arg_info, &f.params), "one parameter list");
+                assert!(oa.statics_of.is_null() || oa.statics_of == Rc::as_ptr(f));
+            }
+        }
+    }
+
+    /// A run-time cache longer than what is left of the function's bytes.
+    #[test]
+    fn a_function_with_many_calls_is_read_in_place() {
+        let mut src = String::from("<?php function f($o) {");
+        for i in 0..500 {
+            src += &format!("$o->m{i}(C{i}::X, g{i}());");
+        }
+        let unit = compile_src(&(src + "}"), DEFAULT_OPTIMIZATION_LEVEL);
+        let image = encode(&unit).expect("encode");
+        // SAFETY: the image was leaked, and nothing writes it.
+        let back = unsafe { decode_in_place(placed(image.clone(), |g| g == 7)) };
+        assert_eq!(encode(&back.expect("decode")).expect("again"), image);
+    }
+
+    /// Bytes of another generation than the unit's are not used.
+    #[test]
+    fn an_image_given_up_is_not_read() {
+        thread_local! {
+            static NOW: std::cell::Cell<i64> = const { std::cell::Cell::new(7) };
+        }
+        let unit = compile_src(PROGRAM, 0);
+        let place = placed(encode(&unit).expect("encode"), |g| NOW.get() == g);
+        // SAFETY: the image was leaked, and nothing writes it.
+        let image = unsafe { body::SharedImage::new(place) };
+        assert_eq!(image.read(|_, _, _| Ok(1)).ok(), Some(1));
+        // Given up while it is read, and before.
+        let r = image.read(|_, _, _| {
+            NOW.set(8);
+            Ok(1)
+        });
+        assert!(r.is_err());
+        assert!(image.read(|_, _, _| Ok(1)).is_err());
+        // SAFETY: as above.
+        assert!(unsafe { decode_in_place(place) }.is_err());
     }
 
     #[test]

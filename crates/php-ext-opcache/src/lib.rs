@@ -2791,7 +2791,27 @@ fn unit_from_shm_payload(vm: &mut Vm, script: &SharedScript) -> Option<Rc<Compil
     if u64::from_le_bytes(*stored) != fingerprint {
         return None;
     }
-    php_vm::bytecode_cache::decode(image).ok().map(Rc::new)
+    let place = php_vm::bytecode_cache::body::Place {
+        image: std::ptr::NonNull::from(image),
+        generation: SHM.get()?.last_restart_time(),
+        is_current: segment_is_of,
+    };
+    // SAFETY: the payload was stored by `store_shm_payload` (made by
+    // `encode_after`) or from a file cache entry `load_cached_unit` had
+    // decoded. It lies in the segment, which stays mapped (`SHM` is never
+    // dropped), and is written once, before `payload()` finds it: its place
+    // is handed out again only after a restart, which marks itself as
+    // running first and changes `last_restart_time` before it ends.
+    unsafe { php_vm::bytecode_cache::decode_in_place(place) }
+        .ok()
+        .map(Rc::new)
+}
+
+/// Whether the segment was not restarted since `last_restart_time` was
+/// `generation`.
+fn segment_is_of(generation: i64) -> bool {
+    SHM.get()
+        .is_some_and(|shm| !shm.restart_in_progress() && shm.last_restart_time() == generation)
 }
 
 /// An include of a file that cannot be opened: with

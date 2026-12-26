@@ -887,10 +887,8 @@ impl Vm {
                 facts: told.take(),
             });
         }
-        let need_zend_parse = keep_for_zend
-            && !compiled
-                .as_ref()
-                .is_ok_and(|u| u.main.code.zend.get().is_some());
+        let need_zend_parse =
+            keep_for_zend && !compiled.as_ref().is_ok_and(|u| u.main.code.zend.is_set());
         let kept = (multibyte || keep_for_cache || need_zend_parse).then_some(program);
         let lookups = record.map(|r| r.take());
         let auto_globals = self.activate_compiled_auto_globals();
@@ -991,7 +989,7 @@ impl Vm {
             // conversion below normally runs from `zend_include_op_array`
             // only after this returns `Ok`, so it happens here too, before
             // the exception propagates.
-            if matches!(t, Throw::Exception(_)) && unit.main.code.zend.get().is_none() {
+            if matches!(t, Throw::Exception(_)) && !unit.main.code.zend.is_set() {
                 let Some(c) =
                     self.zend_compile_file(&warn_src, filename, &unit, false, None, false)
                 else {
@@ -1514,9 +1512,7 @@ impl Vm {
         let hook = PRECOMPILED_HOOK.with(std::cell::Cell::get)?;
         self.script_path = path.clone();
         match hook(self, path) {
-            Ok(unit) => unit
-                .filter(|u| u.main.code.zend.get().is_some())
-                .map(VmResult::Ok),
+            Ok(unit) => unit.filter(|u| u.main.code.zend.is_set()).map(VmResult::Ok),
             Err(t) => Some(Err(t)),
         }
     }
@@ -1810,7 +1806,7 @@ impl Vm {
             .take()
             .filter(|(f, _)| f.as_bytes() == path.as_bytes())
             .map(|(_, p)| p);
-        if unit.main.code.zend.get().is_some() {
+        if unit.main.code.zend.is_set() {
             return;
         }
         let _persist = crate::zend_opcode::PersistImmutableLiterals::new(true);
@@ -1961,7 +1957,7 @@ impl Vm {
             self.error_at(*level, msg, filename, *line)?;
         }
         let f = unit.decls.functions.borrow().first().cloned();
-        Ok(f.filter(|f| f.code.zend.get().is_some()))
+        Ok(f.filter(|f| f.code.zend.is_set()))
     }
 
     /// Scans top-level statements for `declare(strict_types=...)` (matching
@@ -3849,7 +3845,7 @@ impl Vm {
             let code = unit.main_code_to_run();
             // On C's ops already: it runs in a frame of theirs
             // (`Vm::zend_include_in_function`), none is made here.
-            if code.zend.get().is_some() {
+            if code.zend.is_set() {
                 self.zend_include_code = Some(code);
                 return;
             }

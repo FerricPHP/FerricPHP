@@ -1624,6 +1624,23 @@ fn persistent_growth_and_release_leave_usage_and_peak_alone() {
 }
 
 #[test]
+fn persistent_scopes_nest() {
+    let a = CountingAlloc::new(System);
+    a.set_baseline();
+    let (start, peak) = (a.usage(), a.peak());
+    let both = a.persistent(|| (alloc(&a, 4096), a.persistent(|| alloc(&a, 8192))));
+    assert_eq!((a.usage(), a.peak()), (start, peak));
+    // Freed again by the outer one: the same bytes as before it.
+    a.persistent(|| {
+        let b = a.persistent(|| alloc(&a, 4096));
+        drop(b);
+    });
+    assert_eq!((a.usage(), a.peak()), (start, peak));
+    a.persistent(|| drop(both));
+    assert_eq!((a.usage(), a.peak()), (start, peak));
+}
+
+#[test]
 fn persistent_block_freed_outside_the_scope_shows_as_a_release() {
     let a = CountingAlloc::new(System);
     a.set_baseline();
