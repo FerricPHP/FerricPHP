@@ -698,6 +698,10 @@ const _: () = assert!(size_of::<HashTable>() == 40);
 fn eq_long_in_place(a: &ZStr, b: &ZStr) -> bool {
     std::hint::cold_path();
     let (a, b) = (a.as_bytes(), b.as_bytes());
+    if !string::INLINE_SHORT {
+        // (There `eq_quick` settles no block, whatever its length.)
+        return a == b;
+    }
     let n = a.len();
     debug_assert!(n == b.len() && n >= 16);
     // SAFETY: both hold `n` bytes, at least 16; `i + 16 < n` in the loop.

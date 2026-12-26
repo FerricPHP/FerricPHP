@@ -536,7 +536,7 @@ impl PdoHost for VmHost<'_> {
             return Ok(());
         };
         // A `stdClass` row: no scope and no name to look up.
-        let value = match php_vm::Vm::write_undeclared_property(o, name, value) {
+        let value = match Vm::write_undeclared_property(o, name, value) {
             Ok(()) => return Ok(()),
             Err(value) => value,
         };
