@@ -1134,6 +1134,21 @@ impl ZStr {
         a.bits() == b.bits()
     }
 
+    /// The string as a boolean (`i_zend_is_true`): false when it is empty or
+    /// "0". An uncounted block is not read for it, a cache line often no
+    /// longer there (a literal of a request long ago): what is so short is
+    /// in the word.
+    #[inline(always)]
+    #[must_use]
+    pub fn truth(&self) -> bool {
+        if INLINE_SHORT && self.bits() & TAG_MASK == TAG_UNCOUNTED {
+            debug_assert!(self.len() > INLINE_MAX, "a short uncounted block");
+            return true;
+        }
+        let s = self.as_bytes();
+        s.len() > 1 || s.first().is_some_and(|&c| c != b'0')
+    }
+
     /// `ZSTR_IS_INTERNED`.
     #[inline(always)]
     #[must_use]
@@ -2335,6 +2350,11 @@ impl ZStr {
         }
         if b & TAG_UNCOUNTED != 0 {
             return self;
+        }
+        // (A block may hold a short string, an interned one never does:
+        // [`ZStr::truth`].)
+        if self.len() <= INLINE_MAX {
+            return ZStr::intern(self.as_bytes());
         }
         let r = intern_block(self.as_bytes(), false);
         if self.is_valid_utf8() {
@@ -4385,6 +4405,38 @@ impl std::io::Write for ZStrBuilder {
 
 #[cfg(test)]
 mod tests {
+    /// A string is true or false whatever holds it, and the short ones that
+    /// were blocks of their own are in the word once interned.
+    #[test]
+    fn truth_of_strings_in_words_and_blocks() {
+        use super::ZStr;
+        for s in [
+            "",
+            "0",
+            "00",
+            "a",
+            "0.0",
+            " ",
+            "1234567",
+            "12345678",
+            "a longer string",
+        ] {
+            let want = !(s.is_empty() || s == "0");
+            let mut long = ZStr::new([s, "a longer string"].concat());
+            long.truncate(s.len());
+            assert_eq!(long.as_bytes(), s.as_bytes());
+            for z in [
+                ZStr::new(s),
+                ZStr::intern(s),
+                ZStr::intern_permanent(s),
+                long.clone(),
+                long.into_interned(),
+            ] {
+                assert_eq!(z.truth(), want, "{s:?}");
+            }
+        }
+    }
+
     /// The in-place writer against the buffered one, at every digit count
     /// and sign, the extremes included.
     #[test]

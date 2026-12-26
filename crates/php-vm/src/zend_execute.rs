@@ -24916,8 +24916,7 @@ impl<const T1: u8, const Z: bool> OpBody for JmpzSlow<T1, Z> {
             let t = (*val).ty();
             if (t == ty::STRING || t == ty::ARRAY) && can_free_op_leaf::<T1>(val) {
                 let truth = if t == ty::STRING {
-                    let s = (*val.cast::<ZStr>()).as_bytes();
-                    s.len() > 1 || s.first().is_some_and(|&c| c != b'0')
+                    (*val.cast::<ZStr>()).truth()
                 } else {
                     !(*val.cast::<php_runtime::ZArray>()).is_empty()
                 };

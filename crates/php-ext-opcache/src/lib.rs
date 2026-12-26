@@ -187,14 +187,29 @@ impl ThreadGlobals {
         hash as usize % QUICK_SLOTS
     }
 
+    /// [`Self::quick_place`] of a string there for good, a literal of an
+    /// autoloader's class map say: by its address, so that the string, which
+    /// nothing else may have read for long, is left alone.
+    fn quick_place_by_address(name: &ZStr) -> usize {
+        Self::quick_place((name.identity().0 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32)
+    }
+
     /// What was answered for `name`.
     fn quick_slot(&self, name: &ZStr) -> Option<&QuickSlot> {
+        let slots = |at: usize| {
+            [at, at ^ 1]
+                .into_iter()
+                .filter_map(|i| self.quick.get(i)?.as_ref())
+        };
+        // (A kept name's block is not freed, so its address is no other's.)
+        if !name.is_counted() {
+            let mut at = slots(Self::quick_place_by_address(name));
+            if let Some(slot) = at.find(|s| ZStr::ptr_eq(&s.name, name)) {
+                return Some(slot);
+            }
+        }
         let hash = name.hash_value();
-        let at = Self::quick_place(hash);
-        [at, at ^ 1]
-            .into_iter()
-            .filter_map(|i| self.quick.get(i)?.as_ref())
-            .find(|s| s.hash == hash && (ZStr::ptr_eq(&s.name, name) || s.name == *name))
+        slots(Self::quick_place(hash)).find(|s| s.hash == hash && s.name == *name)
     }
 
     /// Keeps `slot`, found while the segment was at `tag`. (The caller
@@ -207,7 +222,11 @@ impl ThreadGlobals {
         if self.quick.is_empty() {
             self.quick.resize_with(QUICK_SLOTS, || None);
         }
-        let at = Self::quick_place(slot.hash);
+        let at = if slot.name.is_counted() {
+            Self::quick_place(slot.hash)
+        } else {
+            Self::quick_place_by_address(&slot.name)
+        };
         let at = if self.quick[at].is_none() { at } else { at ^ 1 };
         self.quick[at] = Some(slot);
     }
@@ -1723,8 +1742,6 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
     let dirs = QUICK_DIRECTIVES.with(Cell::get);
     if !dirs.quick
         || dirs.generation != vm.ini.generation()
-        // (Another name is a wrapper's, or looked for in the include path.)
-        || filename.as_bytes().first() != Some(&b'/')
         // (`file` may have another wrapper, which then opens the file.)
         || FILE_CACHE_ONLY.load(Ordering::Acquire)
         || php_streams::wrapper::has_volatile()
@@ -1746,6 +1763,8 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
             return None;
         }
         let slot = g.quick_slot(filename)?;
+        // (Needed next, after the script's flags.)
+        php_runtime::hint::prefetch(Rc::as_ptr(&slot.unit));
         if slot.script.corrupted()
             || !quick_timestamp_good(vm, slot.script, &slot.path, once, dirs, g.request_time)
         {
@@ -1760,6 +1779,8 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
     });
     match kept {
         Some(answer) => answer,
+        // (Another name is a wrapper's, or looked for in the include path.)
+        None if filename.as_bytes().first() != Some(&b'/') => QuickInclude::No,
         None => quick_include_first(vm, shm, filename, once, dirs, changes),
     }
 }
