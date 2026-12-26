@@ -5187,7 +5187,7 @@ pub struct Vm {
     pub(crate) method_name_cache_next: usize,
     /// Internal reflection classes by the name `reflection::refl_class`
     /// was asked for (internal classes live as long as the VM).
-    pub(crate) refl_classes: Vec<(Box<str>, Rc<Class>)>,
+    pub(crate) refl_classes: Vec<(&'static str, Rc<Class>)>,
     /// The class the last `getAttributes($name, IS_INSTANCEOF)` filtered
     /// by, with the request it was found in (valid for the rest of that
     /// request: see `class::AttrClassCache`).

@@ -1,0 +1,63 @@
+C::over public C over 3/2 ReflectionNamedType static
+  Parameter #0 [ <required> P $x ] ReflectionNamedType P not null P over C
+  Parameter #1 [ <required> Traversable|array $i ] ReflectionNamedType iterable not null iterable builtin over C
+  Parameter #2 [ <optional> $c = NULL ] none over C
+C::shown public C shown 1/0 ReflectionNamedType ?string
+  Parameter #0 [ <optional> int $n = 3 ] ReflectionNamedType int not null int builtin shown C
+C::hid private C hid 1/0 ReflectionNamedType ?string
+  Parameter #0 [ <optional> int $n = 3 ] ReflectionNamedType int not null int builtin hid C
+C::st public static C st 0/0 null 
+C::tt final public C tt 0/0 null 
+C::t public C t 0/0 null 
+P::__construct public P __construct 3/0 null 
+  Parameter #0 [ <optional> ?D $d = NULL ] ReflectionNamedType ?D null D __construct P
+  Parameter #1 [ <optional> string|int $u = 1 ] ReflectionUnionType string|int not null ReflectionNamedType:string,ReflectionNamedType:int __construct P
+  Parameter #2 [ <optional> ?P $s = NULL ] ReflectionNamedType ?P null P __construct P
+P::mk public P mk 0/0 null 
+P::__call public P __call 2/2 null 
+  Parameter #0 [ <required> $n ] none __call P
+  Parameter #1 [ <required> $a ] none __call P
+P::__callStatic public static P __callStatic 2/2 null 
+  Parameter #0 [ <required> $n ] none __callStatic P
+  Parameter #1 [ <required> $a ] none __callStatic P
+array(2) {
+  [0]=>
+  string(1) "U"
+  [1]=>
+  string(3) "N\T"
+}
+array(2) {
+  [0]=>
+  string(1) "U"
+  [1]=>
+  string(3) "N\T"
+}
+array(0) {
+}
+U ReflectionClass U 2
+N\T ReflectionClass N\T 1
+bound: {closure:P::mk():7} this=C scope=ReflectionClass:P called=ReflectionClass:C closure=true params=z: attrs=0
+   Closure::__invoke 1 false 7
+static: {closure:F:20} this=null scope=null called=null closure=true params=q:int attrs=0
+   Closure::__invoke 1 false 7
+fake: over this=C scope=ReflectionClass:C called=ReflectionClass:C closure=true params=x:P,i:iterable,c: attrs=0
+   Closure::__invoke 3 false 7
+call: nothing this=C scope=ReflectionClass:P called=ReflectionClass:C closure=true params=arguments:mixed attrs=0
+callstatic: nothing2 this=null scope=ReflectionClass:P called=ReflectionClass:C closure=true params=arguments:mixed attrs=0
+name: strlen this=null scope=null called=null closure=true params=string:string attrs=0
+   Closure::__invoke 1 false 7
+st: st this=null scope=ReflectionClass:C called=ReflectionClass:C closure=true params= attrs=0
+   Closure::__invoke 0 false 7
+rebound: {closure:F:21} this=null scope=ReflectionClass:D called=ReflectionClass:D closure=true params= attrs=0
+   Closure::__invoke 0 false 7
+nullnullnull
+held
+~captured
+let go
+P
+param holds
+~this
+gone
+z int variadic
+Error: Internal error: Failed to retrieve the reflection object
+Function no\such() does not exist

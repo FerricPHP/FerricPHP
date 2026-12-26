@@ -1637,7 +1637,7 @@ impl Vm {
         // makes of it, kept for the handler too (it looked the name up
         // twice more otherwise).
         if let Kind::Str(s) = v.kind() {
-            if let Some(f) = self.functions.get(s.as_bytes()) {
+            if let Some(f) = self.functions.get(s) {
                 let call = PendingCall::new(f.clone());
                 self.checked_callable = Some((v.clone(), call));
                 return true;
@@ -1654,7 +1654,7 @@ impl Vm {
     #[inline]
     pub(crate) fn plainly_callable(&self, v: &Value) -> bool {
         match v.kind() {
-            Kind::Str(s) => self.functions.contains_key(s.as_bytes()),
+            Kind::Str(s) => self.functions.contains_key(s),
             Kind::Object(o) => crate::object::class_of(o).lc_name.as_bytes() == b"closure",
             _ => false,
         }

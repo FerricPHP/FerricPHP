@@ -5,7 +5,7 @@
 use super::order::{self, PropMeta};
 use super::{
     class_value, method_value, new_refl, rexc, set_name_props, str_arg, this, this_refl,
-    with_scope, zs, FnRef, PropRef, Refl, PRIV, PUB, RO,
+    with_scope, zs, FnRef, PropRef, Refl, Reflected, PRIV, PUB, RO,
 };
 use crate::builtins::classbuilder::ClassBuilder;
 use crate::class::{cflags, Class, ClassConst, TraitRule};
@@ -58,7 +58,10 @@ fn trait_names(c: &Class) -> Vec<ZStr> {
         Some(d) => d
             .traits
             .iter()
-            .map(|n| ZStr::from(n.as_bytes().strip_prefix(b"\\").unwrap_or(n.as_bytes())))
+            .map(|n| match n.as_bytes().strip_prefix(b"\\") {
+                Some(rest) => ZStr::from(rest),
+                None => n.clone(),
+            })
             .collect(),
         None => c.traits.iter().map(|t| t.name.clone()).collect(),
     }
@@ -312,8 +315,8 @@ fn rc_get_trait_names(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn rc_get_traits(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = this_class(vm, a)?;
     let mut t = HashTable::new();
-    for (n, tc) in trait_names(&c).into_iter().zip(c.traits.clone()) {
-        let v = class_value(vm, &tc)?;
+    for (n, tc) in trait_names(&c).into_iter().zip(&c.traits) {
+        let v = class_value(vm, tc)?;
         t.insert(ArrayKey::Str(n), v);
     }
     Ok(Value::Array(super::listed(t)))
@@ -423,14 +426,13 @@ fn closure_invoke(vm: &Vm, c: &Rc<Class>, o: &Obj) -> Option<FnRef> {
     let d = vm.closure_data(o)?;
     let m = Rc::new(Method {
         name: ZStr::from("__invoke"),
-        func: d.func.clone(),
+        func: d.func,
         flags: flags::PUBLIC,
         scope: Rc::downgrade(c),
         proto_scope: Rc::downgrade(c),
     });
     Some(FnRef {
-        func: d.func,
-        method: Some(m),
+        what: Reflected::Method(m),
         class: Some(c.clone()),
         closure: None,
     })
@@ -517,8 +519,8 @@ fn rc_has_method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rc_get_constructor(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = this_class(vm, a)?;
-    match c.magic.construct.clone() {
-        Some(m) => method_value(vm, &m, &c),
+    match &c.magic.construct {
+        Some(m) => method_value(vm, m, &c),
         None => Ok(Value::Null),
     }
 }

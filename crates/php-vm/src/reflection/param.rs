@@ -6,10 +6,11 @@ use super::class::class_arg;
 use super::export::{self, parse_const_expr};
 use super::{
     class_value, function_value, method_value, rexc, set_name_props, this, this_refl, FnRef, Refl,
-    PRIV, PUB, RO,
+    Reflected, PRIV, PUB, RO,
 };
 use crate::builtins::classbuilder::ClassBuilder;
 use crate::class::{cflags, ConstExpr};
+use crate::closure::ClosureData;
 use crate::func::{Args, Func};
 use crate::object;
 use crate::opcode::ParamInfo;
@@ -47,7 +48,7 @@ fn with_param<R>(
     g: impl FnOnce(&FnRef, usize, &ParamInfo) -> R,
 ) -> VmResult<R> {
     super::with_this_refl(vm, a, |r| match r {
-        Refl::Param { f, idx } => Some(match f.func.params().get(*idx) {
+        Refl::Param { f, idx } => Some(match f.func().params().get(*idx) {
             Some(p) => g(f, *idx, p),
             None => g(f, *idx, &missing_param()),
         }),
@@ -59,7 +60,7 @@ fn this_param(vm: &mut Vm, a: &Args) -> VmResult<(FnRef, usize, ParamInfo)> {
     match this_refl(vm, a)? {
         Refl::Param { f, idx } => {
             let p = f
-                .func
+                .func()
                 .params()
                 .get(idx)
                 .cloned()
@@ -76,7 +77,7 @@ fn this_param(vm: &mut Vm, a: &Args) -> VmResult<(FnRef, usize, ParamInfo)> {
 /// `reflection_parameter_factory`.
 pub(crate) fn param_value(vm: &mut Vm, f: &FnRef, idx: usize) -> VmResult<Value> {
     let name = f
-        .func
+        .func()
         .params()
         .get(idx)
         .map(|p| p.name.clone())
@@ -142,14 +143,13 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                             Some(d) => {
                                 let m = Rc::new(crate::func::Method {
                                     name: ZStr::from("__invoke"),
-                                    func: d.func.clone(),
+                                    func: d.func,
                                     flags: crate::func::flags::PUBLIC,
                                     scope: Rc::downgrade(&c),
                                     proto_scope: Rc::downgrade(&c),
                                 });
                                 FnRef {
-                                    func: d.func,
-                                    method: Some(m),
+                                    what: Reflected::Method(m),
                                     class: Some(c.clone()),
                                     closure: None,
                                 }
@@ -180,8 +180,9 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         Kind::Object(ob) => {
             let c = object::class_of(ob).clone();
-            if let Some(d) = vm.closure_data(ob) {
-                FnRef::of_closure(ob, &d)
+            let reflected = object::internal::<ClosureData, _>(ob, |d| FnRef::of_closure(ob, d));
+            if let Some(f) = reflected {
+                f
             } else {
                 match c.find_method(b"__invoke").cloned() {
                     Some(m) => FnRef::method(&m, &c),
@@ -205,7 +206,7 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             return Err(e);
         }
     };
-    let params = f.func.params();
+    let params = f.func().params();
     let idx = match a.at(1).into_owned() {
         Owned::Str(n) => match params.iter().position(|p| p.name == n) {
             Some(i) => i,
@@ -243,7 +244,7 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rp_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (f, idx, _) = this_param(vm, a)?;
-    let req = idx < f.func.reflected_required() as usize;
+    let req = idx < f.func().reflected_required() as usize;
     Ok(Value::Str(ZStr::from(export::parameter_string(
         vm, &f, idx, req,
     ))))
@@ -263,16 +264,17 @@ fn rp_get_position(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 fn rp_is_optional(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Bool(with_param(vm, a, |f, idx, _| {
-        idx >= f.func.reflected_required() as usize
+        idx >= f.func().reflected_required() as usize
     })?))
 }
 
 /// Whether the parameter has a default value (`RECV_INIT` / arginfo default).
 fn has_default(p: &ParamInfo, f: &FnRef, idx: usize) -> bool {
-    if p.variadic || f.is_trampoline() || (f.func.is_user() && idx < f.func.required() as usize) {
+    if p.variadic || f.is_trampoline() || (f.func().is_user() && idx < f.func().required() as usize)
+    {
         return false;
     }
-    match &f.func {
+    match f.func() {
         Func::Builtin(_) => p.default_text.as_deref().is_some_and(|t| t != "UNKNOWN"),
         Func::User(_) => p.default_expr.is_some(),
     }
@@ -290,7 +292,7 @@ fn no_default(vm: &mut Vm) -> crate::vm::Throw {
 
 /// Evaluates an internal function's default value text.
 fn builtin_default(vm: &mut Vm, f: &FnRef, idx: usize, text: &str) -> VmResult<Value> {
-    if let Func::Builtin(b) = &f.func {
+    if let Func::Builtin(b) = f.func() {
         if let Some(v) = b.defaults.get(idx).and_then(Value::as_opt) {
             return Ok(v.clone());
         }
@@ -353,7 +355,7 @@ fn rp_get_default(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if !has_default(&p, &f, idx) {
         return Err(no_default(vm));
     }
-    match &f.func {
+    match f.func() {
         Func::Builtin(_) => {
             let t = p.default_text.clone().unwrap_or_default();
             builtin_default(vm, &f, idx, &t)
@@ -372,7 +374,7 @@ fn rp_get_default(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// (`ZEND_AST_CONSTANT`, `ZEND_AST_CONSTANT_CLASS`, `ZEND_AST_CLASS_CONST`).
 fn default_constant_name(vm: &Vm, f: &FnRef, p: &ParamInfo) -> Option<Option<String>> {
     let text = p.default_text.clone()?;
-    if !f.func.is_user() {
+    if !f.func().is_user() {
         let t = text.trim();
         let e = parse_const_expr(t)?;
         return match &e.kind {
@@ -459,7 +461,7 @@ fn rp_get_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let vm = &*vm;
         a.this.as_ref().and_then(|o| {
             object::internal::<Refl, _>(o, |r| match r {
-                Refl::Param { f, idx } => Some(f.func.params().get(*idx).and_then(|p| {
+                Refl::Param { f, idx } => Some(f.func().params().get(*idx).and_then(|p| {
                     // The type the arginfo declares, not the one the
                     // function parses with (`ReflectionParameter` reads
                     // `arg_info->type`).
@@ -515,7 +517,7 @@ fn rp_by_val(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Bool(with_param(vm, a, |f, _, p| {
         // `ZEND_SEND_PREFER_REF` parameters of internal functions accept both.
         let prefer_ref =
-            !f.func.is_user() && p.by_ref && p.promote & crate::opcode::PREFER_REF != 0;
+            !f.func().is_user() && p.by_ref && p.promote & crate::opcode::PREFER_REF != 0;
         !p.by_ref || prefer_ref
     })?))
 }
@@ -544,7 +546,7 @@ fn rp_get_attributes(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // place instead of a copy of the parameter's declaration.
     let none = super::with_this_refl(vm, a, |r| match r {
         Refl::Param { f, idx } => Some(
-            f.func
+            f.func()
                 .params()
                 .get(*idx)
                 .is_none_or(|p| p.attributes.is_empty()),
@@ -574,7 +576,7 @@ fn rp_get_attributes(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 fn rp_get_declaring_function(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (f, _, _) = this_param(vm, a)?;
-    if let (Some(m), Some(c)) = (&f.method, &f.class) {
+    if let (Some(m), Some(c)) = (f.entry(), &f.class) {
         return method_value(vm, &m.clone(), &c.clone());
     }
     match f.scope(vm) {
@@ -784,7 +786,7 @@ pub(crate) fn register(vm: &mut Vm) {
             }),
             ("getattributes", |o| {
                 param_of(o, |f, p| {
-                    (matches!(f.func, Func::User(_)) && p.attributes.is_empty())
+                    (matches!(f.func(), Func::User(_)) && p.attributes.is_empty())
                         .then(Value::empty_array)
                 })
             }),
@@ -795,7 +797,7 @@ pub(crate) fn register(vm: &mut Vm) {
 /// [`with_param`] for a [`GetterFn`](crate::func::GetterFn).
 fn param_of(o: &Obj, g: impl FnOnce(&FnRef, &ParamInfo) -> Option<Value>) -> Option<Value> {
     object::internal::<Refl, _>(o, |r| match r {
-        Refl::Param { f, idx } => g(f, f.func.params().get(*idx)?),
+        Refl::Param { f, idx } => g(f, f.func().params().get(*idx)?),
         _ => None,
     })
     .flatten()
