@@ -715,7 +715,7 @@ impl Vm {
             return Err(status.max(1));
         }
         let mut image = ImageBuilder::default();
-        let functions: Vec<(ZStr, Rc<UserFunction>)> = self
+        let mut functions: Vec<(ZStr, Rc<UserFunction>)> = self
             .functions
             .iter()
             .filter_map(|(name, f)| match f {
@@ -723,6 +723,9 @@ impl Vm {
                 Func::Builtin(_) => None,
             })
             .collect();
+        // (`zend_accel_move_user_functions` takes them off the function table
+        // from its end: the last one declared is the first.)
+        functions.reverse();
         // The preloaded classes in the declaration order (each file's own
         // order), then as `preload_sort_classes()` leaves the script's
         // class table.
