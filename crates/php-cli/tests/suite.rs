@@ -332,6 +332,7 @@ mod php_ext_stdstr_tests {
 mod php_ext_streams_tests {
     mod async_connect;
     mod crypto_hook_warnings;
+    mod default_context_sharing;
     mod enclosed_stream;
     mod get_resources;
     mod include_origin;

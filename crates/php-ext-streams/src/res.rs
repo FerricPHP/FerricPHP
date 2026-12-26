@@ -428,18 +428,13 @@ pub fn new_stream(stream: Stream, wrapper_data: Option<Value>) -> Value {
     new_stream_ex(stream, wrapper_data, false)
 }
 
-/// Whether `ctx` is `FG(default_context)`.
-#[inline]
-pub fn is_default_context(ctx: &ContextRef) -> bool {
-    php_streams::context::is_default_context(ctx)
-}
-
 /// Wraps a library stream in a new (optionally persistent) resource.
 pub fn new_stream_ex(mut stream: Stream, wrapper_data: Option<Value>, persistent: bool) -> Value {
-    // A stream opened with the default context does not keep it.
-    if stream.context.as_ref().is_some_and(is_default_context) {
-        stream.context = None;
-    }
+    // The stream keeps the context it was made with, the default one
+    // included: `php_stream_xport_create()` sets any context on a socket
+    // (main/streams/transports.c), so every socket made without one shares
+    // `FG(default_context)`. A wrapper's open leaves the default context
+    // off (`php_stream_open_wrapper_ex()`, [`php_streams::open`]).
     // The user-space wrapper object (`wrapper_data` in the meta data).
     if wrapper_data.is_some() {
         stream.wrapper_object = wrapper_data;

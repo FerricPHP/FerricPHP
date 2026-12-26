@@ -720,7 +720,8 @@ fn server_socket(
 fn stream_socket_server(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let addr = php_runtime::message::text(&str_arg(a, 0)).into_owned();
     let flags = if a.has(3) { a.int(3) } else { 12 };
-    let ctx = res::context_arg(vm, a, 4, false)?;
+    // `php_stream_context_from_zval(zcontext, flags & PHP_FILE_NO_DEFAULT_CONTEXT)`.
+    let ctx = res::context_arg(vm, a, 4, flags & 16 != 0)?;
     set_ref(a, 1, Value::Int(0));
     set_ref(a, 2, bytes(""));
     match xport_create(vm, &addr, None, true, flags, None, ctx)? {
@@ -917,6 +918,9 @@ fn stream_socket_accept(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         };
     }
+    // The accepted socket shares the server's context
+    // (`php_tcp_sockop_accept()`, main/streams/xp_socket.c).
+    conn.context = listener_ctx;
     Ok(res::new_stream(conn, None))
 }
 
