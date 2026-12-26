@@ -549,20 +549,26 @@ fn ra_new_instance(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             &format!("Attribute \"{}\" must not be repeated", r.info.name),
         ));
     }
-    // `zend_get_attribute_object()` evaluates the arguments, as it calls
-    // the constructor below, from a dummy frame at the attribute.
-    let site = r
-        .file
-        .clone()
-        .map(|f| (vm.frames.len().saturating_sub(1), f, r.info.line));
+    // `zend_get_attribute_object()` does the rest from a dummy frame at the
+    // attribute's location.
+    let site = r.file.clone().map(|f| {
+        let at = vm.frames.len().saturating_sub(1);
+        (at, f, r.info.line, vm.current_execute_data)
+    });
     let pushed = site.is_some();
     vm.attribute_call_sites.extend(site);
-    let args = attr_args(vm, &r.info, r.scope.as_ref());
+    let object = attribute_object(vm, &r, &c);
     if pushed {
         vm.attribute_call_sites.pop();
     }
-    let (pos, named) = args?;
-    let o = vm.instantiate(&c)?;
+    object
+}
+
+/// `zend_get_attribute_object`: an instance of `c`, the class of the
+/// attribute `r`, constructed with the attribute's arguments.
+fn attribute_object(vm: &mut Vm, r: &AttrRef, c: &Rc<Class>) -> VmResult<Value> {
+    let (pos, named) = attr_args(vm, &r.info, r.scope.as_ref())?;
+    let o = vm.instantiate(c)?;
     match c.magic.construct.clone() {
         Some(m) => {
             if m.visibility() != flags::PUBLIC {
@@ -592,19 +598,7 @@ fn ra_new_instance(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 mark_ctor_failed(&o);
                 return Err(e);
             }
-            // `zend_get_attribute_object()` calls the constructor from a
-            // dummy frame at the attribute's location.
-            let site = r
-                .file
-                .clone()
-                .map(|f| (vm.frames.len().saturating_sub(1), f, r.info.line));
-            let pushed = site.is_some();
-            vm.attribute_call_sites.extend(site);
-            let result = vm.call_pending(call);
-            if pushed {
-                vm.attribute_call_sites.pop();
-            }
-            if let Err(e) = result {
+            if let Err(e) = vm.call_pending(call) {
                 mark_ctor_failed(&o);
                 return Err(e);
             }

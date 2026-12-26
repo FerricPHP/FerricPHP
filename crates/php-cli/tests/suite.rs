@@ -153,6 +153,7 @@ mod php_cli_tests {
     mod spl_many_files;
     mod spl_method_calls;
     mod static_builtin_sites;
+    mod static_defaults;
     mod static_prop_sites;
     mod static_property_writes;
     mod static_props;

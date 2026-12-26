@@ -166,7 +166,14 @@ impl Vm {
         }
         // `zend_get_executed_lineno`: the innermost frame of user code.
         // SAFETY: the chain of live frames on C's ops.
-        while !ex.is_null() && unsafe { !crate::zend_execute::is_user_code((*ex).func) } {
+        while !ex.is_null() {
+            // `zend_get_attribute_object`'s dummy frame, pushed above `ex`.
+            if let Some(site) = self.attribute_call_sites.iter().rev().find(|s| s.3 == ex) {
+                return Some((site.1.clone(), site.2));
+            }
+            if unsafe { crate::zend_execute::is_user_code((*ex).func) } {
+                break;
+            }
             ex = unsafe { (*ex).prev_execute_data };
         }
         if !ex.is_null() {
