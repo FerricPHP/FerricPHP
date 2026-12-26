@@ -2284,7 +2284,7 @@ unsafe fn zend_fetch_dim_handler<const T1: u8, const T2: u8, const M: u8>(
         // and null/scalar `DIM_IS` chains (`isset($a['x']['y'])`).
         let c_deref = zval_deref(container);
         let c_ty = (*c_deref).ty();
-        if M != DIM_LIST && can_free_op_leaf::<T1>(container) && can_free_op_leaf::<T2>(dim) {
+        if (M == DIM_LIST || can_free_op_leaf::<T1>(container)) && can_free_op_leaf::<T2>(dim) {
             if M == DIM_IS && c_ty <= ty::DOUBLE && !(T2 == IS_CV && (*dim).is_undef()) {
                 ptr::write(ex_var(ex, (*opline).result), Value::Null);
                 free_op_leaf::<T2>(dim);
@@ -2313,7 +2313,9 @@ unsafe fn zend_fetch_dim_handler<const T1: u8, const T2: u8, const M: u8>(
                             let vp = zval_deref(ptr::from_ref(v).cast_mut());
                             zval_copy(ex_var(ex, (*opline).result), vp);
                             free_op_leaf::<T2>(dim);
-                            free_op_leaf::<T1>(container);
+                            if M != DIM_LIST {
+                                free_op_leaf::<T1>(container);
+                            }
                             return next(opline);
                         }
                         if M == DIM_IS {
@@ -2331,7 +2333,7 @@ unsafe fn zend_fetch_dim_handler<const T1: u8, const T2: u8, const M: u8>(
 }
 
 /// Cold path of [`zend_fetch_dim_handler`]: string offsets, unshared temp
-/// arrays, `DIM_LIST`, missing-key warnings, and object `ArrayAccess`.
+/// arrays, missing-key warnings, and object `ArrayAccess`.
 #[inline(always)]
 unsafe fn zend_fetch_dim_full_handler<const M: u8>(
     vm: &mut Vm,
@@ -2361,7 +2363,7 @@ unsafe fn zend_fetch_dim_full_handler<const M: u8>(
                 }
             }
         }
-        // Unshared temporary array, numeric-string key, unhashed string, or `DIM_LIST`.
+        // Unshared temporary array, numeric-string key, unhashed string.
         let d_deref = zval_deref(dim);
         let found = {
             let arr = match (*zval_deref(container)).kind() {
@@ -18632,6 +18634,13 @@ unsafe fn zend_icall_zero_arg(
     }
 }
 
+/// `zend_symtable_exists` of a key that may name an integer or whose hash
+/// is not known yet: out of [`zend_icall_key_exists`]'s way.
+#[inline(never)]
+fn symtable_exists(ht: &php_runtime::HashTable, s: &ZStr) -> bool {
+    ht.get_sym(s).is_some()
+}
+
 /// Direct `ZEND_DO_ICALL` handler for `key_exists($key, $array)` and dynamic
 /// `array_key_exists($key, $array)` directly on `ExecuteData` slots.
 unsafe fn zend_icall_key_exists(
@@ -18653,7 +18662,7 @@ unsafe fn zend_icall_key_exists(
                         let s = &*k.cast::<ZStr>();
                         let hit = match ht.get_sym_fast(s) {
                             Some(v) => v.is_some(),
-                            None => ht.get_sym(s).is_some(),
+                            None => symtable_exists(ht, s),
                         };
                         Some(hit)
                     }
@@ -24246,6 +24255,39 @@ impl<const T1: u8, const T2: u8> OpBody for Assign<T1, T2> {
                 }
             }
             Ok(Flow::Tail(tc_cold::<AssignFull<T1, T2>> as Handler))
+        }
+    }
+}
+/// `ZEND_ASSIGN` of a temporary to a compiled variable whose result is
+/// used (`if ($x = f())`, `g($x = f())`; C's `CV_TMP_RETVAL_USED` handler):
+/// the variable overwritten as [`Assign`] does, the result a copy of it;
+/// an old value that is a reference or needs a release is
+/// [`AssignFull`]'s.
+struct AssignTmpUsed;
+impl OpBody for AssignTmpUsed {
+    #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the op's operands and result slot, as in [`Assign`].
+        unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
+            let variable_ptr = ex_var(ex, (*opline).op1);
+            let ti = *variable_ptr
+                .cast::<u8>()
+                .add(php_runtime::value::TYPE_OFFSET)
+                .cast::<u32>();
+            if can_overwrite_cv_leaf(variable_ptr, ti) {
+                if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                    let rc = *variable_ptr.cast::<*mut u32>();
+                    *rc -= 1;
+                }
+                ptr::copy_nonoverlapping(ex_var(ex, (*opline).op2), variable_ptr, 1);
+                zval_copy(ex_var(ex, (*opline).result), variable_ptr);
+                return next(opline);
+            }
+            Ok(Flow::Tail(
+                tc_cold::<AssignFull<IS_CV, IS_TMP_VAR>> as Handler,
+            ))
         }
     }
 }
@@ -29929,6 +29971,7 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         }),
         op::ASSIGN if opline.op1_type == IS_CV => match opline.op2_type {
             IS_CONST => Some(h!(Assign<IS_CV, IS_CONST>)),
+            IS_TMP_VAR if opline.result_type != IS_UNUSED => Some(h!(AssignTmpUsed)),
             IS_TMP_VAR => Some(h!(Assign<IS_CV, IS_TMP_VAR>)),
             IS_VAR => Some(h!(Assign<IS_CV, IS_VAR>)),
             IS_CV => Some(h!(Assign<IS_CV, IS_CV>)),
