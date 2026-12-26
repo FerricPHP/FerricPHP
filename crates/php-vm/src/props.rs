@@ -4,7 +4,7 @@
 //! `zend_std_has_property`, `zend_std_unset_property`, magic `__get` & co.)
 //! and object instantiation.
 
-use crate::class::{cflags, Class, InternalKind, PropInfo};
+use crate::class::{cflags, Class, ConstExpr, InternalKind, PropInfo, StaticProp};
 use crate::exec::scope_display;
 use crate::func::flags;
 use crate::object::{self, oflags, ObjectData};
@@ -79,18 +79,15 @@ fn same_class_name_bytes(a: &ZStr, b: &ZStr) -> bool {
 /// them: nothing was computed for them, and nothing else is evaluated with
 /// them (a static property, a constant's expression).
 fn defaults_last(cls: &Class, defaults: &[Value]) -> bool {
-    use crate::class::ConstExpr;
     let same = |v: &Value, lit: &Value| match (v.as_str(), v.as_array()) {
         (Some(s), _) => lit.as_str().is_some_and(|l| ZStr::ptr_eq(s, l)),
         (_, Some(a)) => lit.as_array().is_some_and(|l| ZArray::ptr_eq(a, l)),
         _ => false,
     };
-    cls.flags & cflags::INTERNAL == 0
+    // (`HAS_CODE_DEFAULTS` is of its constants and static properties too,
+    // and of its parents'.)
+    cls.flags & (cflags::INTERNAL | cflags::HAS_CODE_DEFAULTS) == 0
         && cls.static_props.is_empty()
-        && cls
-            .consts
-            .iter()
-            .all(|k| !k.is_case && matches!(k.expr, ConstExpr::Value(_)))
         && cls.props.len() == defaults.len()
         && cls
             .props
@@ -2745,6 +2742,11 @@ impl Vm {
         if let Some(d) = cls.defaults.borrow().as_deref() {
             return Ok(object::copy_slots(d));
         }
+        if cls.flags & cflags::HAS_CODE_DEFAULTS != 0 {
+            if let Some(p) = cls.parent.as_ref().filter(|p| p.awaits_update()) {
+                self.class_defaults(p)?;
+            }
+        }
         for constant in &cls.consts {
             if !constant.is_case && constant.value.borrow().is_none() {
                 let scope = if constant.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
@@ -2769,11 +2771,9 @@ impl Vm {
                         self.class_by_name(&pi.class).unwrap_or_else(|| cls.clone())
                     };
                     let v = self.eval_const_expr(e, Some(&decl))?;
-                    if pi.ty.is_some() {
-                        Some(self.coerce_prop(None, pi, v)?)
-                    } else {
-                        Some(v)
-                    }
+                    // ("property initializers must always be evaluated with
+                    // strict types", `update_property`.)
+                    Some(self.coerce_prop_with(None, pi, v, true)?)
                 }
             };
             out.push(Value::from_opt(v));
@@ -2781,19 +2781,9 @@ impl Vm {
         // `zend_update_class_constants` then evaluates the static property
         // initializers.
         for sp in &cls.static_props {
-            if sp.initialized.get() {
-                continue;
+            if !sp.initialized.get() {
+                self.init_static_prop(cls, sp)?;
             }
-            if let Some(d) = &sp.default {
-                let decl = if sp.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
-                    cls.clone()
-                } else {
-                    self.class_by_name(&sp.class).unwrap_or_else(|| cls.clone())
-                };
-                let v = self.eval_const_expr(d, Some(&decl))?;
-                *sp.cell.borrow_mut() = v;
-            }
-            sp.initialized.set(true);
         }
         // php-src builds `default_properties_table` when it compiles the
         // class: the cached copy is not request memory the first `new`
@@ -2804,6 +2794,27 @@ impl Vm {
         cls.sync_defaults_raw();
         cls.defaults_last.set(last);
         Ok(out)
+    }
+
+    /// Gives the static property `sp` of `cls` its default, of its type
+    /// (`update_property`); after an exception the next access tries again.
+    pub(crate) fn init_static_prop(&mut self, cls: &Rc<Class>, sp: &StaticProp) -> VmResult<()> {
+        if let Some(d) = &sp.default {
+            let decl = if sp.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
+                cls.clone()
+            } else {
+                self.class_by_name(&sp.class).unwrap_or_else(|| cls.clone())
+            };
+            let mut v = self.eval_const_expr(d, Some(&decl))?;
+            if let (ConstExpr::Code(_), Some(ty)) = (d, &sp.ty) {
+                // (A literal was checked and converted by the compiler.)
+                let pi = crate::typed_refs::static_prop_info(sp, ty.clone());
+                v = self.coerce_prop_with(None, &pi, v, true)?;
+            }
+            *sp.cell.borrow_mut() = v;
+        }
+        sp.initialized.set(true);
+        Ok(())
     }
 
     /// `object_init_ex`: creates an instance without calling the constructor.

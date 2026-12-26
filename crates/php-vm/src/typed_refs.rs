@@ -371,7 +371,7 @@ fn set_ref_value(r: &PhpRef, v: Value) -> Value {
 }
 
 /// A `PropInfo` view of a static property (for messages and checks).
-fn static_prop_info(sp: &StaticProp, ty: TypeDecl) -> PropInfo {
+pub(crate) fn static_prop_info(sp: &StaticProp, ty: TypeDecl) -> PropInfo {
     PropInfo {
         name: sp.name.clone(),
         slot: 0,

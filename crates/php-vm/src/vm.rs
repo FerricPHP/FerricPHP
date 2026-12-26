@@ -4502,6 +4502,11 @@ impl<T> std::ops::DerefMut for Versioned<T> {
     }
 }
 
+/// The dummy call frame of a `ReflectionAttribute::newInstance()`: the index
+/// of its builtin frame, the attribute's file and line, and the frame on C's
+/// ops it runs above.
+pub(crate) type AttributeSite = (usize, ZStr, u32, *mut crate::vm_stack::ExecuteData);
+
 /// The PHP virtual machine (one request).
 pub struct Vm {
     /// Call frames.
@@ -4690,10 +4695,9 @@ pub struct Vm {
     /// autoload, whichever interpreter its loaders run on).
     pub(crate) autoload_depths: Vec<usize>,
     /// The dummy call frames of `ReflectionAttribute::newInstance()`
-    /// (`zend_get_attribute_object`): the index of the builtin frame and
-    /// the attribute's file and line, which calls made from it report as
-    /// their call site.
-    pub attribute_call_sites: Vec<(usize, ZStr, u32)>,
+    /// (`zend_get_attribute_object`): their location is the executed one,
+    /// and the call site of the calls made from them.
+    pub(crate) attribute_call_sites: Vec<AttributeSite>,
     /// Exit status.
     pub exit_status: i32,
     /// Shutdown functions.
