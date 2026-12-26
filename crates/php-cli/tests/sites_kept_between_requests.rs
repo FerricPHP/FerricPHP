@@ -18,6 +18,8 @@
 //! And sites that name a class (`new Name`, `Name::m()`) or a keyword
 //! (`self::`, `parent::`, `static::`), whose name is another class, an
 //! alias or nothing in the next request (`Class::declared_in`).
+//! And properties of `$this` in methods that subclasses inherit, whose class
+//! has another parent, and other slots, in the next request.
 //! And parameters whose type names a class, which a class is by its name,
 //! an ancestor's or, in one request, an alias; and hooked properties.
 //! And sites that read and write static properties, whose values are the
@@ -169,6 +171,14 @@ fn typed_parameters_ask_again_what_a_type_takes() {
 fn properties_with_a_set_hook_alone_are_read_as_others() {
     for env in WAYS {
         requests_answer_as_in_php("kept_hooked", &[1, 1, 2, 2, 1, 3, 4, 3, 1], env);
+    }
+}
+
+#[test]
+fn inherited_methods_find_the_request_s_slots() {
+    for env in WAYS {
+        let versions = [1, 1, 2, 2, 1, 3, 3, 4, 1, 2, 3, 1];
+        requests_answer_as_in_php("this_slots_between_requests", &versions, env);
     }
 }
 

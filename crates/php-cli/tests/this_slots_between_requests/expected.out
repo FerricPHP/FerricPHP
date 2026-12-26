@@ -1,0 +1,180 @@
+== request 1: v=1
+A ["x","y","z1"] [1,"11","z1",false,false]
+B ["x","y","z1"] [1,"11","z1",false,true]
+C ["cx","y","z1"] [1,"11","z1",false,false]
+D ["x","y","z1"] [1,"11","z1",false,false]
+B ["x","y","z1"] [1,"11","z1",false,true]
+A ["x","y","z1"] [1,"11","z1",false,false]
+A ["x","y","z1"] [2,"22","z1",false,false]
+B ["x","y","z1"] [2,"22","z1",false,true]
+C ["cx","y","z1"] [2,"22","z1",false,false]
+D ["x","y","z1"] [2,"22","z1",false,false]
+B ["x","y","z1"] [2,"22","z1",false,true]
+A ["x","y","z1"] [2,"22","z1",false,false]
+== request 2: v=1
+A ["x","y","z1"] [1,"11","z1",false,false]
+B ["x","y","z1"] [1,"11","z1",false,true]
+C ["cx","y","z1"] [1,"11","z1",false,false]
+D ["x","y","z1"] [1,"11","z1",false,false]
+B ["x","y","z1"] [1,"11","z1",false,true]
+A ["x","y","z1"] [1,"11","z1",false,false]
+A ["x","y","z1"] [2,"22","z1",false,false]
+B ["x","y","z1"] [2,"22","z1",false,true]
+C ["cx","y","z1"] [2,"22","z1",false,false]
+D ["x","y","z1"] [2,"22","z1",false,false]
+B ["x","y","z1"] [2,"22","z1",false,true]
+A ["x","y","z1"] [2,"22","z1",false,false]
+== request 3: v=2
+A ["x","y","z2"] [1,"11","z2",true,false]
+B set
+["(bx)","y","z2"] ["(1)","11","z2",true,true]
+C ["cx","y","z2"] [1,"11","z2",true,false]
+D ["x","y","z2"] [1,"11","z2",true,false]
+B set
+["(bx)","y","z2"] ["(1)","11","z2",true,true]
+A ["x","y","z2"] [1,"11","z2",true,false]
+A ["x","y","z2"] [2,"22","z2",true,false]
+B set
+["(bx)","y","z2"] ["(2)","22","z2",true,true]
+C ["cx","y","z2"] [2,"22","z2",true,false]
+D ["x","y","z2"] [2,"22","z2",true,false]
+B set
+["(bx)","y","z2"] ["(2)","22","z2",true,true]
+A ["x","y","z2"] [2,"22","z2",true,false]
+== request 4: v=2
+A ["x","y","z2"] [1,"11","z2",true,false]
+B set
+["(bx)","y","z2"] ["(1)","11","z2",true,true]
+C ["cx","y","z2"] [1,"11","z2",true,false]
+D ["x","y","z2"] [1,"11","z2",true,false]
+B set
+["(bx)","y","z2"] ["(1)","11","z2",true,true]
+A ["x","y","z2"] [1,"11","z2",true,false]
+A ["x","y","z2"] [2,"22","z2",true,false]
+B set
+["(bx)","y","z2"] ["(2)","22","z2",true,true]
+C ["cx","y","z2"] [2,"22","z2",true,false]
+D ["x","y","z2"] [2,"22","z2",true,false]
+B set
+["(bx)","y","z2"] ["(2)","22","z2",true,true]
+A ["x","y","z2"] [2,"22","z2",true,false]
+== request 5: v=1
+A ["x","y","z1"] [1,"11","z1",false,false]
+B ["x","y","z1"] [1,"11","z1",false,true]
+C ["cx","y","z1"] [1,"11","z1",false,false]
+D ["x","y","z1"] [1,"11","z1",false,false]
+B ["x","y","z1"] [1,"11","z1",false,true]
+A ["x","y","z1"] [1,"11","z1",false,false]
+A ["x","y","z1"] [2,"22","z1",false,false]
+B ["x","y","z1"] [2,"22","z1",false,true]
+C ["cx","y","z1"] [2,"22","z1",false,false]
+D ["x","y","z1"] [2,"22","z1",false,false]
+B ["x","y","z1"] [2,"22","z1",false,true]
+A ["x","y","z1"] [2,"22","z1",false,false]
+== request 6: v=3
+A ["x","y","z1"] [1,"11","z1",false,false]
+B set
+["(bx)","y","z1"] ["(1)","11","z1",false,true]
+C ["cx","y","z1"] [1,"11","z1",false,false]
+D ["x","y","z1"] [1,"11","z1",false,false]
+B set
+["(bx)","y","z1"] ["(1)","11","z1",false,true]
+A ["x","y","z1"] [1,"11","z1",false,false]
+A ["x","y","z1"] [2,"22","z1",false,false]
+B set
+["(bx)","y","z1"] ["(2)","22","z1",false,true]
+C ["cx","y","z1"] [2,"22","z1",false,false]
+D ["x","y","z1"] [2,"22","z1",false,false]
+B set
+["(bx)","y","z1"] ["(2)","22","z1",false,true]
+A ["x","y","z1"] [2,"22","z1",false,false]
+== request 7: v=3
+A ["x","y","z1"] [1,"11","z1",false,false]
+B set
+["(bx)","y","z1"] ["(1)","11","z1",false,true]
+C ["cx","y","z1"] [1,"11","z1",false,false]
+D ["x","y","z1"] [1,"11","z1",false,false]
+B set
+["(bx)","y","z1"] ["(1)","11","z1",false,true]
+A ["x","y","z1"] [1,"11","z1",false,false]
+A ["x","y","z1"] [2,"22","z1",false,false]
+B set
+["(bx)","y","z1"] ["(2)","22","z1",false,true]
+C ["cx","y","z1"] [2,"22","z1",false,false]
+D ["x","y","z1"] [2,"22","z1",false,false]
+B set
+["(bx)","y","z1"] ["(2)","22","z1",false,true]
+A ["x","y","z1"] [2,"22","z1",false,false]
+== request 8: v=4
+A ["x","y","z2"] [1,"11","z2",true,false]
+B ["x","y","z2"] [1,"11","z2",true,true]
+C ["cx","y","z2"] [1,"11","z2",true,false]
+D ["x","y","z2"] [1,"11","z2",true,false]
+B ["x","y","z2"] [1,"11","z2",true,true]
+A ["x","y","z2"] [1,"11","z2",true,false]
+A ["x","y","z2"] [2,"22","z2",true,false]
+B ["x","y","z2"] [2,"22","z2",true,true]
+C ["cx","y","z2"] [2,"22","z2",true,false]
+D ["x","y","z2"] [2,"22","z2",true,false]
+B ["x","y","z2"] [2,"22","z2",true,true]
+A ["x","y","z2"] [2,"22","z2",true,false]
+== request 9: v=1
+A ["x","y","z1"] [1,"11","z1",false,false]
+B ["x","y","z1"] [1,"11","z1",false,true]
+C ["cx","y","z1"] [1,"11","z1",false,false]
+D ["x","y","z1"] [1,"11","z1",false,false]
+B ["x","y","z1"] [1,"11","z1",false,true]
+A ["x","y","z1"] [1,"11","z1",false,false]
+A ["x","y","z1"] [2,"22","z1",false,false]
+B ["x","y","z1"] [2,"22","z1",false,true]
+C ["cx","y","z1"] [2,"22","z1",false,false]
+D ["x","y","z1"] [2,"22","z1",false,false]
+B ["x","y","z1"] [2,"22","z1",false,true]
+A ["x","y","z1"] [2,"22","z1",false,false]
+== request 10: v=2
+A ["x","y","z2"] [1,"11","z2",true,false]
+B set
+["(bx)","y","z2"] ["(1)","11","z2",true,true]
+C ["cx","y","z2"] [1,"11","z2",true,false]
+D ["x","y","z2"] [1,"11","z2",true,false]
+B set
+["(bx)","y","z2"] ["(1)","11","z2",true,true]
+A ["x","y","z2"] [1,"11","z2",true,false]
+A ["x","y","z2"] [2,"22","z2",true,false]
+B set
+["(bx)","y","z2"] ["(2)","22","z2",true,true]
+C ["cx","y","z2"] [2,"22","z2",true,false]
+D ["x","y","z2"] [2,"22","z2",true,false]
+B set
+["(bx)","y","z2"] ["(2)","22","z2",true,true]
+A ["x","y","z2"] [2,"22","z2",true,false]
+== request 11: v=3
+A ["x","y","z1"] [1,"11","z1",false,false]
+B set
+["(bx)","y","z1"] ["(1)","11","z1",false,true]
+C ["cx","y","z1"] [1,"11","z1",false,false]
+D ["x","y","z1"] [1,"11","z1",false,false]
+B set
+["(bx)","y","z1"] ["(1)","11","z1",false,true]
+A ["x","y","z1"] [1,"11","z1",false,false]
+A ["x","y","z1"] [2,"22","z1",false,false]
+B set
+["(bx)","y","z1"] ["(2)","22","z1",false,true]
+C ["cx","y","z1"] [2,"22","z1",false,false]
+D ["x","y","z1"] [2,"22","z1",false,false]
+B set
+["(bx)","y","z1"] ["(2)","22","z1",false,true]
+A ["x","y","z1"] [2,"22","z1",false,false]
+== request 12: v=1
+A ["x","y","z1"] [1,"11","z1",false,false]
+B ["x","y","z1"] [1,"11","z1",false,true]
+C ["cx","y","z1"] [1,"11","z1",false,false]
+D ["x","y","z1"] [1,"11","z1",false,false]
+B ["x","y","z1"] [1,"11","z1",false,true]
+A ["x","y","z1"] [1,"11","z1",false,false]
+A ["x","y","z1"] [2,"22","z1",false,false]
+B ["x","y","z1"] [2,"22","z1",false,true]
+C ["cx","y","z1"] [2,"22","z1",false,false]
+D ["x","y","z1"] [2,"22","z1",false,false]
+B ["x","y","z1"] [2,"22","z1",false,true]
+A ["x","y","z1"] [2,"22","z1",false,false]

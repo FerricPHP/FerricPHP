@@ -12328,6 +12328,97 @@ fn prop_poly_put(pair: *mut usize, cls_word: usize, slot: usize, accept: u32) {
     });
 }
 
+/// With the address of the class of the running method, the first word of a
+/// site of `$this` whose other words are what the method's own class answered
+/// ([`scope_slot`]). (A class's address is even.)
+const OF_SCOPE: usize = 1;
+
+const _: () = assert!(align_of::<crate::class::Class>() > OF_SCOPE);
+
+/// Whether the words at `pair` are what the running method's class answered
+/// ([`scope_slot`]) and hold for `$this`, an object of class `cls`.
+///
+/// # Safety
+/// `ex` is the live frame of a running op, `pair` a property site's words.
+#[inline(always)]
+#[allow(clippy::inline_always, clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
+unsafe fn holds_for_this(
+    ex: *mut ExecuteData,
+    pair: *const usize,
+    cls: &std::rc::Rc<crate::class::Class>,
+) -> bool {
+    // SAFETY: the caller's.
+    unsafe {
+        let (word, func) = (*pair, (*ex).func);
+        word & OF_SCOPE != 0
+            && *func == ZEND_USER_FUNCTION
+            && (*func.cast::<OpArray>()).scope_ptr.get() == word ^ OF_SCOPE
+            && cls.flags & crate::class::cflags::KEEPS_PROPS != 0
+    }
+}
+
+/// A site of `$this->name` in a method that has seen an object of another
+/// class than `$this`'s, which [keeps the properties of its
+/// ancestors](crate::class::cflags::KEEPS_PROPS): the slot and accepted type
+/// bits the property has for the method's own class, which the site has from
+/// here on for the objects of every such class ([`OF_SCOPE`]). A method
+/// that many subclasses inherit (a base class's constructor) otherwise
+/// looked the property up for each object of another class than the last
+/// one's. `None` when the method's class has no such property, or one with
+/// hooks, `readonly` or a set visibility of its own.
+///
+/// `$this` is an object of the method's class or a subclass, but in a
+/// closure, which may be bound to any object in any scope: not there.
+///
+/// The words outlive the request as others do ([`crate::kept_cache`]), and
+/// need no more for it: the class whose address they have is the class of
+/// that name only where the method's scope is that address.
+///
+/// # Safety
+/// `ex` is the live frame of a running op whose site's words are at `pair`,
+/// `name` the site's literal.
+#[cold]
+#[inline(never)]
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
+unsafe fn scope_slot(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    pair: *mut usize,
+    name: &ZStr,
+) -> Option<(usize, u32)> {
+    use crate::func::flags;
+    // SAFETY: the caller's; a frame's scope is a declared class.
+    unsafe {
+        if *(*ex).func != ZEND_USER_FUNCTION {
+            return None;
+        }
+        let oa = &*(*ex).func.cast::<OpArray>();
+        let scope = frame_scope_ptr(vm, ex)?;
+        let word = scope as usize | OF_SCOPE;
+        if *pair == word {
+            #[allow(clippy::cast_possible_truncation)] // the type's bits
+            return Some((*pair.add(1), *pair.add(2) as u32));
+        }
+        if oa.scope_lc.is_none()
+            || oa.scope_ptr.get() != scope as usize
+            || oa.fn_flags & flags::CLOSURE != 0
+            || !oa.closure_data.is_null()
+        {
+            return None;
+        }
+        let info = (*scope).prop_map.get(name)?;
+        let special = flags::STATIC | flags::VIRTUAL | flags::READONLY | flags::SET_MASK;
+        if info.flags & special != 0 || info.hooks.is_some() {
+            return None;
+        }
+        let accept = info.ty.as_ref().map_or(u32::MAX, |t| t.mask);
+        *pair = word;
+        *pair.add(1) = info.slot as usize;
+        *pair.add(2) = accept as usize;
+        Some((info.slot as usize, accept))
+    }
+}
+
 /// [`prop_cache_fill`] into the slots at `pair` (`ZEND_ASSIGN_OBJ_OP`'s are
 /// its `OP_DATA`'s).
 #[cold]
@@ -12345,6 +12436,15 @@ unsafe fn prop_cache_fill_at(
         let cls = crate::object::class_of(o);
         let cls_word = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(cls);
         let name = (*rt_constant(opline, (*opline).op2)).as_str()?;
+        // `$this`, of another class than the last time.
+        if (*opline).op1_type == IS_UNUSED
+            && *pair != 0
+            && cls.flags & crate::class::cflags::KEEPS_PROPS != 0
+        {
+            if let Some(found) = scope_slot(vm, ex, pair, name) {
+                return Some(found);
+            }
+        }
         // What a site found before for the class and the name
         // ([`remember_prop`]): one cache line, where the class, its table
         // and the property's description are five.
@@ -27619,6 +27719,7 @@ impl<const T1: u8, const T2: u8, const IS: bool> OpBody for FetchObj<T1, T2, IS>
                         == std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(
                             &data.class,
                         )
+                        || (T1 == IS_UNUSED && holds_for_this(ex, pair, &data.class))
                     {
                         if let Some(p) = data.slots.slot_for_read(*pair.add(1)) {
                             let ti = *p
@@ -27708,6 +27809,7 @@ impl<const T1: u8, const T3: u8> OpBody for AssignObj<T1, T3> {
                         == std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(
                             &data.class,
                         )
+                        || (T1 == IS_UNUSED && holds_for_this(ex, pair, &data.class))
                     {
                         if let Some(p) = data.slots.slot_for_write(*pair.add(1)) {
                             let data_op = opline.add(1);

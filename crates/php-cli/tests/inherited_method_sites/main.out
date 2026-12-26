@@ -1,0 +1,950 @@
+get Same
+  ["p","q","r",1]
+get More
+  ["p","q","r",1]
+get Again
+  ["again","wider","r",7]
+get Deeper
+  ["again","wider","r",7]
+get Hooked
+  get
+  ["h","q","r",3]
+get BelowHooked
+  get
+  ["h","q","r",3]
+get SetOnce
+  ["p","q","r",1]
+get Magic
+  ["p","q","r",1]
+get Base
+  ["p","q","r",1]
+get Same
+  ["p","q","r",1]
+get More
+  ["p","q","r",1]
+get Again
+  ["again","wider","r",7]
+get Deeper
+  ["again","wider","r",7]
+get Hooked
+  get
+  ["h","q","r",3]
+get BelowHooked
+  get
+  ["h","q","r",3]
+get SetOnce
+  ["p","q","r",1]
+get Magic
+  ["p","q","r",1]
+get Base
+  ["p","q","r",1]
+set Same
+  ["v","v","v",1]
+set More
+  ["v","v","v",1]
+set Again
+  ["v","v","v",7]
+set Deeper
+  ["v","v","v",7]
+set Hooked
+  set
+  get
+  ["<v>","v","v",3]
+set BelowHooked
+  set
+  get
+  ["<v>","v","v",3]
+set SetOnce
+  ["v","v","v",1]
+set Magic
+  ["v","v","v",1]
+set Base
+  ["v","v","v",1]
+set Same
+  ["v","v","v",1]
+set More
+  ["v","v","v",1]
+set Again
+  ["v","v","v",7]
+set Deeper
+  ["v","v","v",7]
+set Hooked
+  set
+  get
+  ["<v>","v","v",3]
+set BelowHooked
+  set
+  get
+  ["<v>","v","v",3]
+set SetOnce
+  ["v","v","v",1]
+set Magic
+  ["v","v","v",1]
+set Base
+  ["v","v","v",1]
+num Same
+  [6,6]
+num More
+  [6,6]
+num Again
+  [6,6]
+num Deeper
+  [6,6]
+num Hooked
+  num
+  num
+  num
+  num
+  [42090,42090]
+num BelowHooked
+  num
+  num
+  num
+  num
+  [42090,42090]
+num SetOnce
+  [6,6]
+num Magic
+  [6,6]
+num Base
+  [6,6]
+num Same
+  [6,6]
+num More
+  [6,6]
+num Again
+  [6,6]
+num Deeper
+  [6,6]
+num Hooked
+  num
+  num
+  num
+  num
+  [42090,42090]
+num BelowHooked
+  num
+  num
+  num
+  num
+  [42090,42090]
+num SetOnce
+  [6,6]
+num Magic
+  [6,6]
+num Base
+  [6,6]
+bad num Same
+  TypeError: Cannot assign string to property Base::$num of type int
+bad num More
+  TypeError: Cannot assign string to property Base::$num of type int
+bad num Again
+  TypeError: Cannot assign string to property Again::$num of type int
+bad num Deeper
+  TypeError: Cannot assign string to property Again::$num of type int
+bad num Hooked
+  TypeError: Hooked::$num::set(): Argument #1 ($v) must be of type int, string given, called in %DIR%/main.php on line 14
+bad num BelowHooked
+  TypeError: Hooked::$num::set(): Argument #1 ($v) must be of type int, string given, called in %DIR%/main.php on line 14
+bad num SetOnce
+  TypeError: Cannot assign string to property Base::$num of type int
+bad num Magic
+  TypeError: Cannot assign string to property Base::$num of type int
+bad num Base
+  TypeError: Cannot assign string to property Base::$num of type int
+bad num Same
+  TypeError: Cannot assign string to property Base::$num of type int
+bad num More
+  TypeError: Cannot assign string to property Base::$num of type int
+bad num Again
+  TypeError: Cannot assign string to property Again::$num of type int
+bad num Deeper
+  TypeError: Cannot assign string to property Again::$num of type int
+bad num Hooked
+  TypeError: Hooked::$num::set(): Argument #1 ($v) must be of type int, string given, called in %DIR%/main.php on line 14
+bad num BelowHooked
+  TypeError: Hooked::$num::set(): Argument #1 ($v) must be of type int, string given, called in %DIR%/main.php on line 14
+bad num SetOnce
+  TypeError: Cannot assign string to property Base::$num of type int
+bad num Magic
+  TypeError: Cannot assign string to property Base::$num of type int
+bad num Base
+  TypeError: Cannot assign string to property Base::$num of type int
+coerced Same
+  43
+coerced More
+  43
+coerced Again
+  43
+coerced Deeper
+  43
+coerced Hooked
+  num
+  num
+  num
+  num
+  412090
+coerced BelowHooked
+  num
+  num
+  num
+  num
+  412090
+coerced SetOnce
+  43
+coerced Magic
+  43
+coerced Base
+  43
+coerced Same
+  43
+coerced More
+  43
+coerced Again
+  43
+coerced Deeper
+  43
+coerced Hooked
+  num
+  num
+  num
+  num
+  412090
+coerced BelowHooked
+  num
+  num
+  num
+  num
+  412090
+coerced SetOnce
+  43
+coerced Magic
+  43
+coerced Base
+  43
+text Same
+  "ab"
+text More
+  "ab"
+text Again
+  "ab"
+text Deeper
+  "ab"
+text Hooked
+  set
+  get
+  set
+  get
+  "<<a>b>"
+text BelowHooked
+  set
+  get
+  set
+  get
+  "<<a>b>"
+text SetOnce
+  "ab"
+text Magic
+  "ab"
+text Base
+  "ab"
+text Same
+  "ab"
+text More
+  "ab"
+text Again
+  "ab"
+text Deeper
+  "ab"
+text Hooked
+  set
+  get
+  set
+  get
+  "<<a>b>"
+text BelowHooked
+  set
+  get
+  set
+  get
+  "<<a>b>"
+text SetOnce
+  "ab"
+text Magic
+  "ab"
+text Base
+  "ab"
+add Same
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add More
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add Again
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add Deeper
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add Hooked
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add BelowHooked
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add SetOnce
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add Magic
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add Base
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add Same
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add More
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add Again
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add Deeper
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add Hooked
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add BelowHooked
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add SetOnce
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add Magic
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+add Base
+  [2,3,{"0":5,"k":{"0":6,"l":6},"1":6}]
+has Same
+  [true,true,true,false,"r","p"]
+has More
+  [true,true,true,false,"r","p"]
+has Again
+  [true,true,true,false,"r","again"]
+has Deeper
+  [true,true,true,false,"r","again"]
+has Hooked
+  get
+  get
+  [true,true,true,false,"r","h"]
+has BelowHooked
+  get
+  get
+  [true,true,true,false,"r","h"]
+has SetOnce
+  [true,true,true,false,"r","p"]
+has Magic
+  [true,true,true,false,"r","p"]
+has Base
+  [true,true,true,false,"r","p"]
+has Same
+  [true,true,true,false,"r","p"]
+has More
+  [true,true,true,false,"r","p"]
+has Again
+  [true,true,true,false,"r","again"]
+has Deeper
+  [true,true,true,false,"r","again"]
+has Hooked
+  get
+  get
+  [true,true,true,false,"r","h"]
+has BelowHooked
+  get
+  get
+  [true,true,true,false,"r","h"]
+has SetOnce
+  [true,true,true,false,"r","p"]
+has Magic
+  [true,true,true,false,"r","p"]
+has Base
+  [true,true,true,false,"r","p"]
+drop Same
+  [Undefined property: Same::$plain]
+  [[false,true,true,false,"r","none"],[null,"q","r",1],["again","again","again",1]]
+drop More
+  [Undefined property: More::$plain]
+  [[false,true,true,false,"r","none"],[null,"q","r",1],["again","again","again",1]]
+drop Again
+  [Undefined property: Again::$plain]
+  [[false,true,true,false,"r","none"],[null,"wider","r",7],["again","again","again",7]]
+drop Deeper
+  [Undefined property: Deeper::$plain]
+  [[false,true,true,false,"r","none"],[null,"wider","r",7],["again","again","again",7]]
+drop Hooked
+  Error: Cannot unset hooked property Hooked::$plain
+drop BelowHooked
+  Error: Cannot unset hooked property BelowHooked::$plain
+drop SetOnce
+  [Undefined property: SetOnce::$plain]
+  [[false,true,true,false,"r","none"],[null,"q","r",1],["again","again","again",1]]
+drop Magic
+  __isset plain
+  __isset plain
+  __get plain
+  __get plain
+  __set plain
+  __get plain
+  [[true,true,true,false,"r","magic plain"],["magic plain","q","r",1],["magic plain","again","again",1]]
+drop Base
+  [Undefined property: Base::$plain]
+  [[false,true,true,false,"r","none"],[null,"q","r",1],["again","again","again",1]]
+drop Same
+  [Undefined property: Same::$plain]
+  [[false,true,true,false,"r","none"],[null,"q","r",1],["again","again","again",1]]
+drop More
+  [Undefined property: More::$plain]
+  [[false,true,true,false,"r","none"],[null,"q","r",1],["again","again","again",1]]
+drop Again
+  [Undefined property: Again::$plain]
+  [[false,true,true,false,"r","none"],[null,"wider","r",7],["again","again","again",7]]
+drop Deeper
+  [Undefined property: Deeper::$plain]
+  [[false,true,true,false,"r","none"],[null,"wider","r",7],["again","again","again",7]]
+drop Hooked
+  Error: Cannot unset hooked property Hooked::$plain
+drop BelowHooked
+  Error: Cannot unset hooked property BelowHooked::$plain
+drop SetOnce
+  [Undefined property: SetOnce::$plain]
+  [[false,true,true,false,"r","none"],[null,"q","r",1],["again","again","again",1]]
+drop Magic
+  __isset plain
+  __isset plain
+  __get plain
+  __get plain
+  __set plain
+  __get plain
+  [[true,true,true,false,"r","magic plain"],["magic plain","q","r",1],["magic plain","again","again",1]]
+drop Base
+  [Undefined property: Base::$plain]
+  [[false,true,true,false,"r","none"],[null,"q","r",1],["again","again","again",1]]
+ref Same
+  Cannot assign string to reference held by property Base::$num of type int
+  ["by ref",12]
+ref More
+  Cannot assign string to reference held by property Base::$num of type int
+  ["by ref",12]
+ref Again
+  Cannot assign string to reference held by property Again::$num of type int
+  ["by ref",12]
+ref Deeper
+  Cannot assign string to reference held by property Again::$num of type int
+  ["by ref",12]
+ref Hooked
+  get
+  Error: Indirect modification of Hooked::$plain is not allowed
+ref BelowHooked
+  get
+  Error: Indirect modification of BelowHooked::$plain is not allowed
+ref SetOnce
+  Cannot assign string to reference held by property Base::$num of type int
+  ["by ref",12]
+ref Magic
+  Cannot assign string to reference held by property Base::$num of type int
+  ["by ref",12]
+ref Base
+  Cannot assign string to reference held by property Base::$num of type int
+  ["by ref",12]
+ref Same
+  Cannot assign string to reference held by property Base::$num of type int
+  ["by ref",12]
+ref More
+  Cannot assign string to reference held by property Base::$num of type int
+  ["by ref",12]
+ref Again
+  Cannot assign string to reference held by property Again::$num of type int
+  ["by ref",12]
+ref Deeper
+  Cannot assign string to reference held by property Again::$num of type int
+  ["by ref",12]
+ref Hooked
+  get
+  Error: Indirect modification of Hooked::$plain is not allowed
+ref BelowHooked
+  get
+  Error: Indirect modification of BelowHooked::$plain is not allowed
+ref SetOnce
+  Cannot assign string to reference held by property Base::$num of type int
+  ["by ref",12]
+ref Magic
+  Cannot assign string to reference held by property Base::$num of type int
+  ["by ref",12]
+ref Base
+  Cannot assign string to reference held by property Base::$num of type int
+  ["by ref",12]
+later Same
+  null
+later More
+  null
+later Again
+  null
+later Deeper
+  "sub"
+later Hooked
+  null
+later BelowHooked
+  null
+later SetOnce
+  null
+later Magic
+  null
+later Base
+  null
+later Same
+  null
+later More
+  null
+later Again
+  null
+later Deeper
+  "sub"
+later Hooked
+  null
+later BelowHooked
+  null
+later SetOnce
+  null
+later Magic
+  null
+later Base
+  null
+nowhere Same
+  [Undefined property: Same::$missing]
+  null
+nowhere More
+  [Undefined property: More::$missing]
+  null
+nowhere Again
+  [Undefined property: Again::$missing]
+  null
+nowhere Deeper
+  [Undefined property: Deeper::$missing]
+  null
+nowhere Hooked
+  [Undefined property: Hooked::$missing]
+  null
+nowhere BelowHooked
+  [Undefined property: BelowHooked::$missing]
+  null
+nowhere SetOnce
+  [Undefined property: SetOnce::$missing]
+  null
+nowhere Magic
+  __get missing
+  "magic missing"
+nowhere Base
+  [Undefined property: Base::$missing]
+  null
+nowhere Same
+  [Undefined property: Same::$missing]
+  null
+nowhere More
+  [Undefined property: More::$missing]
+  null
+nowhere Again
+  [Undefined property: Again::$missing]
+  null
+nowhere Deeper
+  [Undefined property: Deeper::$missing]
+  null
+nowhere Hooked
+  [Undefined property: Hooked::$missing]
+  null
+nowhere BelowHooked
+  [Undefined property: BelowHooked::$missing]
+  null
+nowhere SetOnce
+  [Undefined property: SetOnce::$missing]
+  null
+nowhere Magic
+  __get missing
+  "magic missing"
+nowhere Base
+  [Undefined property: Base::$missing]
+  null
+make Same
+  [Creation of dynamic property Same::$made is deprecated]
+  [1,2]
+make More
+  [Creation of dynamic property More::$made is deprecated]
+  [1,2]
+make Again
+  [Creation of dynamic property Again::$made is deprecated]
+  [1,2]
+make Deeper
+  [Creation of dynamic property Deeper::$made is deprecated]
+  [1,2]
+make Hooked
+  [Creation of dynamic property Hooked::$made is deprecated]
+  [1,2]
+make BelowHooked
+  [Creation of dynamic property BelowHooked::$made is deprecated]
+  [1,2]
+make SetOnce
+  [Creation of dynamic property SetOnce::$made is deprecated]
+  [1,2]
+make Magic
+  __set made
+  __get made
+  __set made
+  __get made
+  ["magic made","magic made"]
+make Base
+  [Creation of dynamic property Base::$made is deprecated]
+  [1,2]
+make Same
+  [Creation of dynamic property Same::$made is deprecated]
+  [1,2]
+make More
+  [Creation of dynamic property More::$made is deprecated]
+  [1,2]
+make Again
+  [Creation of dynamic property Again::$made is deprecated]
+  [1,2]
+make Deeper
+  [Creation of dynamic property Deeper::$made is deprecated]
+  [1,2]
+make Hooked
+  [Creation of dynamic property Hooked::$made is deprecated]
+  [1,2]
+make BelowHooked
+  [Creation of dynamic property BelowHooked::$made is deprecated]
+  [1,2]
+make SetOnce
+  [Creation of dynamic property SetOnce::$made is deprecated]
+  [1,2]
+make Magic
+  __set made
+  __get made
+  __set made
+  __get made
+  ["magic made","magic made"]
+make Base
+  [Creation of dynamic property Base::$made is deprecated]
+  [1,2]
+args Same
+  value 'q'
+  "p&"
+args More
+  value 'q'
+  "p&"
+args Again
+  value 'wider'
+  "again&"
+args Deeper
+  value 'wider'
+  "again&"
+args Hooked
+  get
+  Error: Indirect modification of Hooked::$plain is not allowed
+args BelowHooked
+  get
+  Error: Indirect modification of BelowHooked::$plain is not allowed
+args SetOnce
+  value 'q'
+  "p&"
+args Magic
+  value 'q'
+  "p&"
+args Base
+  value 'q'
+  "p&"
+args Same
+  value 'q'
+  "p&"
+args More
+  value 'q'
+  "p&"
+args Again
+  value 'wider'
+  "again&"
+args Deeper
+  value 'wider'
+  "again&"
+args Hooked
+  get
+  Error: Indirect modification of Hooked::$plain is not allowed
+args BelowHooked
+  get
+  Error: Indirect modification of BelowHooked::$plain is not allowed
+args SetOnce
+  value 'q'
+  "p&"
+args Magic
+  value 'q'
+  "p&"
+args Base
+  value 'q'
+  "p&"
+gen Same
+  ["p",1]
+gen More
+  ["p",1]
+gen Again
+  ["again",1]
+gen Deeper
+  ["again",1]
+gen Hooked
+  get
+  set
+  get
+  set
+  ["h","<1>"]
+gen BelowHooked
+  get
+  set
+  get
+  set
+  ["h","<1>"]
+gen SetOnce
+  ["p",1]
+gen Magic
+  ["p",1]
+gen Base
+  ["p",1]
+gen Same
+  ["p",1]
+gen More
+  ["p",1]
+gen Again
+  ["again",1]
+gen Deeper
+  ["again",1]
+gen Hooked
+  get
+  set
+  get
+  set
+  ["h","<1>"]
+gen BelowHooked
+  get
+  set
+  get
+  set
+  ["h","<1>"]
+gen SetOnce
+  ["p",1]
+gen Magic
+  ["p",1]
+gen Base
+  ["p",1]
+inc Same
+  ["p","inc","r",true]
+inc More
+  ["p","inc","r",true]
+inc Again
+  ["again","inc","r",true]
+inc Deeper
+  ["again","inc","r",true]
+inc Hooked
+  get
+  ["h","inc","r",true]
+inc BelowHooked
+  get
+  ["h","inc","r",true]
+inc SetOnce
+  ["p","inc","r",true]
+inc Magic
+  ["p","inc","r",true]
+inc Base
+  ["p","inc","r",true]
+inc Same
+  ["p","inc","r",true]
+inc More
+  ["p","inc","r",true]
+inc Again
+  ["again","inc","r",true]
+inc Deeper
+  ["again","inc","r",true]
+inc Hooked
+  get
+  ["h","inc","r",true]
+inc BelowHooked
+  get
+  ["h","inc","r",true]
+inc SetOnce
+  ["p","inc","r",true]
+inc Magic
+  ["p","inc","r",true]
+inc Base
+  ["p","inc","r",true]
+lambda Same
+  "qr"
+lambda More
+  "qr"
+lambda Again
+  "widerr"
+lambda Deeper
+  "widerr"
+lambda Hooked
+  "qr"
+lambda BelowHooked
+  "qr"
+lambda SetOnce
+  "qr"
+lambda Magic
+  "qr"
+lambda Base
+  "qr"
+lambda Same
+  "qr"
+lambda More
+  "qr"
+lambda Again
+  "widerr"
+lambda Deeper
+  "widerr"
+lambda Hooked
+  "qr"
+lambda BelowHooked
+  "qr"
+lambda SetOnce
+  "qr"
+lambda Magic
+  "qr"
+lambda Base
+  "qr"
+title Same
+  null
+title More
+  null
+title Again
+  null
+title Deeper
+  null
+title Hooked
+  null
+title BelowHooked
+  null
+title SetOnce
+  "new"
+title Magic
+  null
+title Base
+  null
+title Same
+  null
+title More
+  null
+title Again
+  null
+title Deeper
+  null
+title Hooked
+  null
+title BelowHooked
+  null
+title SetOnce
+  "new"
+title Magic
+  null
+title Base
+  null
+"own"
+  p!
+  p!
+  again!
+  again!
+  get
+  set
+    get
+<h!>
+  get
+  set
+    get
+<h!>
+  p!
+  p!
+  p!
+fault Fault
+  ["mn","n",5]
+fault Fault2
+  ["mn","n",5]
+fault Fault3
+  ["ownn","n",5]
+fault Fault3
+  ["mn","n",5]
+fault Fault
+  ["mnn","n",5]
+fault Fault2
+  ["mnn","n",5]
+fault Fault3
+  ["ownnn","n",5]
+fault Fault3
+  ["mnn","n",5]
+bag Bag
+  3
+bag Bag2
+  3
+bag Bag
+  3
+bag Bag
+  3
+bag Bag2
+  3
+bag Bag
+  3
+trait U1
+  ["t",3]
+trait U2
+  ["t",3]
+trait U3
+  ["t3",3]
+trait U2
+  ["t",3]
+trait U1
+  [3,3]
+trait U2
+  [3,3]
+trait U3
+  [3,3]
+trait U2
+  [3,3]
+[["p","q"],"p+","p++"]
+[["other","open"],"other+","other++"]
+[["p","q"],"p+","p++"]
+[["other","open"],"other+","other++"]
+[["again","wider"],"again+","again++"]
+[["p","q"],"p+","p++"]
+[["other","open"],"other+","other++"]
+[["p","q"],"p+","p++"]
+[["other","open"],"other+","other++"]
+[["again","wider"],"again+","again++"]
+[["p","q"],"p+","p++"]
+[["other","open"],"other+","other++"]
+[["p","q"],"p+","p++"]
+[["other","open"],"other+","other++"]
+[["again","wider"],"again+","again++"]
+["p","q","r",1]
+["again","wider","r",7]
+["p","q","r",1]
+  [Cannot bind method Base::get() to object of class Other, this will be an error in PHP 9]
+not bound
+  init
+["lazy","lazy","lazy",1]
+  make
+[["written","written","written",1],["written","written","written",1]]
+  init
+["lazy","lazy","lazy",1]
+  make
+[["written","written","written",1],["written","written","written",1]]
+  init
+["lazy","lazy","lazy",7]
+  make
+[["written","written","written",7],["written","written","written",7]]
+  init
+["lazy","lazy","lazy",1]
+  make
+[["written","written","written",1],["written","written","written",1]]
+  init
+["lazy","lazy","lazy",1]
+  make
+[["written","written","written",1],["written","written","written",1]]
+  init
+["lazy","lazy","lazy",7]
+  make
+[["written","written","written",7],["written","written","written",7]]
+  held
+  gone 0
+  held
+  gone 1
+  held
+  gone 2
+  held
+  gone 3
