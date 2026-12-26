@@ -64,6 +64,11 @@ pub mod cflags {
     /// needs to probe an ancestor scope's map for hidden parent-private
     /// properties.
     pub const HAS_ANCESTOR_PRIVATE: u32 = 1 << 16;
+    /// A constant or the default of a property, of the class's own or an
+    /// inherited one, is code and not a literal: the class's first instance
+    /// and its first static access evaluate them all (what is left of
+    /// `ZEND_ACC_CONSTANTS_UPDATED` when a class is linked).
+    pub const HAS_CODE_DEFAULTS: u32 = 1 << 18;
 }
 
 /// An attribute applied to a declaration (for Reflection).
@@ -685,6 +690,13 @@ impl Class {
     /// Whether this is an interface.
     pub fn is_interface(&self) -> bool {
         self.flags & cflags::INTERFACE != 0
+    }
+    /// Whether the constants and defaults of the class are still to be
+    /// evaluated before a static property is accessed (no
+    /// `ZEND_ACC_CONSTANTS_UPDATED`; a class of literals never asks).
+    #[inline]
+    pub(crate) fn awaits_update(&self) -> bool {
+        self.flags & cflags::HAS_CODE_DEFAULTS != 0 && self.defaults.borrow().is_none()
     }
     /// Whether this is a trait.
     pub fn is_trait(&self) -> bool {
