@@ -49,7 +49,8 @@ use std::sync::atomic::{
     Ordering::{AcqRel, Relaxed, Release},
 };
 
-/// The most PHP threads attached at a time.
+/// The most PHP threads attached at a time, each counted from its
+/// [`attach_thread`] until it ends.
 pub const MAX_THREADS: usize = 128;
 
 // mimalloc v3's heap API (`mimalloc.h`), linked through `libmimalloc-sys`
@@ -210,8 +211,40 @@ unsafe impl GlobalAlloc for MiHeap {
 static POOL: [CountingAlloc<MiHeap>; MAX_THREADS] =
     [const { CountingAlloc::new(MiHeap::main()) }; MAX_THREADS];
 
-/// Which pool slots a thread holds.
+/// Which pool slots a thread holds: from its [`attach_thread`] until the
+/// thread ends ([`Departure`]), or until its guard drops if it no longer
+/// has thread-locals then.
 static TAKEN: [AtomicBool; MAX_THREADS] = [const { AtomicBool::new(false) }; MAX_THREADS];
+
+/// No slot, in [`Departure`].
+const NO_SLOT: usize = usize::MAX;
+
+/// The slot of a thread that [detached](Attached) and has not ended yet,
+/// [`NO_SLOT`] otherwise. Its destructor gives the slot back to the pool.
+///
+/// A thread's thread-locals are destroyed after its guard (a SAPI drops
+/// the guard where its thread's function returns), and they free what
+/// they hold then: a VM's stack, its interned strings, the extensions'
+/// state, all blocks of the slot. php-src ZTS frees a thread's heap with
+/// the thread, so nothing of it reaches another thread. Were the slot
+/// back in the pool at the guard's drop, a thread that took it meanwhile
+/// (php-server's replacement for a thread that panicked, started before
+/// the old one has ended) would have those frees come off its own
+/// request's `memory_get_usage()` and `memory_limit`. Destructors of
+/// thread-locals run in the reverse order of their registration, and
+/// [`attach_thread`] registers this one before the thread's VM exists:
+/// it runs after every thread-local the VM made, so the slot comes back
+/// with nothing of the thread left to free.
+struct Departure(Cell<usize>);
+
+impl Drop for Departure {
+    fn drop(&mut self) {
+        let slot = self.0.replace(NO_SLOT);
+        if slot != NO_SLOT {
+            TAKEN[slot].store(false, Release);
+        }
+    }
+}
 
 /// Set when the first thread attaches, never cleared: from then on frees
 /// and reallocations are routed to the block's owner.
@@ -239,6 +272,8 @@ thread_local! {
     /// for longer than one call ([`refresh_owned`]: an explicit bind,
     /// `request_start`, the end of observing, attaching) sets it after.
     static OWNED: Cell<*const CountingAlloc<MiHeap>> = const { Cell::new(NOT_OWNED) };
+    /// The calling thread's [`Departure`]. The allocator never reads it.
+    static DEPARTING: Departure = const { Departure(Cell::new(NO_SLOT)) };
 }
 
 /// [`OWNED`] of a thread that owns no allocator `ThreadAlloc` serves it
@@ -320,34 +355,42 @@ impl Attached {
 /// Gives the calling thread an allocator of its own for as long as the
 /// returned guard lives (php-src ZTS's per-thread heap). Call it first
 /// thing on a PHP thread, before the thread's VM exists, so that
-/// everything the VM allocates is the thread's. `None` when the thread is
-/// attached already, every slot is taken, or mimalloc gives no heap.
+/// everything the VM allocates is the thread's, and so that the slot is
+/// given back only once the thread's thread-locals are gone (they are
+/// destroyed after the guard, and free what they hold). A thread that attaches again before it ends gets its
+/// slot back. `None` when the thread is attached already, every slot is
+/// taken, or mimalloc gives no heap.
 pub fn attach_thread() -> Option<Attached> {
     if attached().is_some() {
         return None;
     }
-    for (slot, taken) in TAKEN.iter().enumerate() {
-        if taken
-            .compare_exchange(false, true, AcqRel, Relaxed)
-            .is_err()
-        {
-            continue;
-        }
-        let alloc = &POOL[slot];
-        if !alloc.inner().own_heap() || !alloc.bind_to_current_thread() {
-            taken.store(false, Release);
-            return None;
-        }
-        ATTACHED.with(|s| s.set(ptr::from_ref(alloc)));
-        // `current()` is `alloc` now, which the thread owns.
-        refresh_owned();
-        THREADED.store(true, Release);
-        return Some(Attached {
-            slot,
-            _thread: PhantomData,
-        });
+    // The first use registers `DEPARTING`'s destructor, before any
+    // thread-local of the VM to come. `Err` while the thread's
+    // thread-locals are being destroyed: then the guard gives the slot
+    // back itself.
+    let kept = DEPARTING
+        .try_with(|d| d.0.replace(NO_SLOT))
+        .unwrap_or(NO_SLOT);
+    let slot = if kept == NO_SLOT {
+        TAKEN
+            .iter()
+            .position(|taken| taken.compare_exchange(false, true, AcqRel, Relaxed).is_ok())?
+    } else {
+        kept
+    };
+    let alloc = &POOL[slot];
+    if !alloc.inner().own_heap() || !alloc.bind_to_current_thread() {
+        TAKEN[slot].store(false, Release);
+        return None;
     }
-    None
+    ATTACHED.with(|s| s.set(ptr::from_ref(alloc)));
+    // `current()` is `alloc` now, which the thread owns.
+    refresh_owned();
+    THREADED.store(true, Release);
+    Some(Attached {
+        slot,
+        _thread: PhantomData,
+    })
 }
 
 impl Drop for Attached {
@@ -363,7 +406,12 @@ impl Drop for Attached {
         alloc.unbind_current_thread();
         // `GLOBAL`, should this thread own it.
         refresh_owned();
-        TAKEN[self.slot].store(false, Release);
+        // The slot stays the thread's until the thread ends, when its
+        // thread-locals have freed what they hold ([`Departure`]); at once
+        // if they are being destroyed already.
+        if DEPARTING.try_with(|d| d.0.set(self.slot)).is_err() {
+            TAKEN[self.slot].store(false, Release);
+        }
     }
 }
 
