@@ -13072,8 +13072,9 @@ unsafe fn zend_instanceof_handler<const T1: u8, const SB: u8>(
         // `SAVE_OPLINE()`.
         (*ex).opline = opline.cast();
         let p = operand::<T1>(ex, opline, (*opline).op1);
-        let v = (*p).deref();
-        let result = match v.as_object() {
+        // `ZVAL_DEREF`: read in place, the operand (released below) its
+        // holder; nothing here runs PHP code while the object is read.
+        let result = match (*zval_deref(p)).as_object() {
             Some(o) => {
                 // `CACHED_PTR(opline->extended_value)`, else
                 // `zend_lookup_class_ex(name, lc, ZEND_FETCH_CLASS_NO_AUTOLOAD)`
@@ -13092,7 +13093,7 @@ unsafe fn zend_instanceof_handler<const T1: u8, const SB: u8>(
                         *cache = ce as usize;
                     }
                 }
-                !ce.is_null() && crate::object::class_of(o).is_subclass_of(&*ce)
+                !ce.is_null() && crate::object::data_unchecked(o).class.is_subclass_of(&*ce)
             }
             None => {
                 if T1 == IS_CV && (*p).is_undef() {
@@ -13102,7 +13103,6 @@ unsafe fn zend_instanceof_handler<const T1: u8, const SB: u8>(
                 false
             }
         };
-        drop(v);
         free_op::<T1>(p);
         if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
             // `FREE_OP1()`: a released object's destructor runs here.
@@ -13134,28 +13134,26 @@ unsafe fn zend_instanceof_dyn_handler<const T1: u8, const SB: u8>(
     unsafe {
         (*ex).opline = opline.cast();
         let p = operand::<T1>(ex, opline, (*opline).op1);
-        let v = (*p).deref();
-        let result = match v.as_object() {
+        // (Read in place, as in `zend_instanceof_handler`.)
+        let result = match (*zval_deref(p)).as_object() {
             Some(o) => {
-                let ce = if (*opline).op2_type == IS_UNUSED {
+                let class = &crate::object::data_unchecked(o).class;
+                if (*opline).op2_type == IS_UNUSED {
                     match vm.resolve_class_spec(&fetch_type_spec((*opline).op2)) {
-                        Ok(c) => Some(c),
+                        Ok(c) => class.is_subclass_of(&c),
                         Err(t) => {
-                            drop(v);
                             free_op::<T1>(p);
                             ptr::write(ex_var(ex, (*opline).result), Value::UNDEF);
                             return Err(t);
                         }
                     }
                 } else {
-                    let slot = ex_var(ex, (*opline).op2);
-                    if ptr::read(slot.cast::<*const crate::class::Class>()).is_null() {
-                        None
-                    } else {
-                        Some(class_of_var(slot))
-                    }
-                };
-                ce.is_some_and(|c| crate::object::class_of(o).is_subclass_of(&c))
+                    // (A class lives in the class table while code runs, as
+                    // `class_of_var` says: no count is taken.)
+                    let ce =
+                        ptr::read(ex_var(ex, (*opline).op2).cast::<*const crate::class::Class>());
+                    !ce.is_null() && class.is_subclass_of(&*ce)
+                }
             }
             None => {
                 if T1 == IS_CV && (*p).is_undef() {
@@ -13164,7 +13162,6 @@ unsafe fn zend_instanceof_dyn_handler<const T1: u8, const SB: u8>(
                 false
             }
         };
-        drop(v);
         free_op::<T1>(p);
         if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
             // `FREE_OP1()`: a released object's destructor runs here.
