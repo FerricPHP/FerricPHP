@@ -1308,6 +1308,39 @@ fn fast_path_defers_to_the_limit_check() {
 }
 
 #[test]
+fn a_request_far_above_the_usual_is_collected() {
+    let a = CountingAlloc::new(System);
+    assert!(a.bind_to_current_thread());
+    let request = |mb: usize| {
+        a.request_start(None).unwrap();
+        drop((mb != 0).then(|| alloc(&a, mb * M)));
+        a.request_end();
+        a.collect_at_request_end()
+    };
+    assert!(!request(1));
+    assert!(!request(40), "20 more than usual");
+    assert!(request(150));
+    assert!(!request(1), "nothing is held any more");
+    // Where every request is as large, its memory stays for the next, until
+    // smaller ones have become the usual.
+    let collected: Vec<bool> = (0..6).map(|_| request(150)).collect();
+    assert!(!collected[4] && !collected[5], "{collected:?}");
+    assert!((0..3).any(|_| request(1)));
+    assert!(!request(1));
+    // A peak the script reset counts too.
+    a.request_start(None).unwrap();
+    drop(alloc(&a, 300 * M));
+    a.reset_peak();
+    a.request_end();
+    assert!(a.collect_at_request_end());
+    a.unbind_current_thread();
+    assert!(
+        !a.collect_at_request_end(),
+        "only the heap's owner collects"
+    );
+}
+
+#[test]
 fn observing_takes_the_owner_off_the_heap_and_gives_it_back() {
     let a = CountingAlloc::new(System);
     assert!(a.bind_to_current_thread());

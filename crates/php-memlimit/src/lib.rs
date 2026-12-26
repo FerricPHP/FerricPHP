@@ -300,9 +300,14 @@ pub fn request_end() {
 }
 
 /// [`CountingAlloc::collect_at_request_end`] on the calling thread's
-/// allocator.
+/// allocator, and mimalloc's part of it: a freed large block stays with
+/// mimalloc for a second and then until some later one is freed, so a worker
+/// that waits for requests, or gets small ones, held it for good. (Zend
+/// unmaps a huge block when it is freed.)
 pub fn collect_at_request_end() {
-    current().collect_at_request_end();
+    if current().collect_at_request_end() {
+        current().inner().collect();
+    }
 }
 
 // ---- Hard-exit temporary file tracking (GHSA-626f-5vcj-8h2p / CVE-2024-8928) ----

@@ -8503,7 +8503,8 @@ unsafe fn release_slot_last_other<H: ElementRelease>(slot: *mut u8, rc: *mut u32
 
 /// Asks for the block of the element three after the one at `at`, which
 /// [`free_array_with`] is about to release: it reads each block's count,
-/// and most blocks left the caches since they were written.
+/// and most blocks left the caches since they were written. Only a counted
+/// element asks: what follows a number is mostly numbers.
 ///
 /// # Safety
 /// `at` is an element of a table whose elements end at `end`, `step` bytes
@@ -8569,14 +8570,18 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
                     // `arPacked` (zvals only), or
                     // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
                     while at != end {
-                        ask_ahead(at, end, step);
-                        release_slot::<H>(at);
+                        if *at.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
+                            ask_ahead(at, end, step);
+                            release_slot::<H>(at);
+                        }
                         at = at.add(step);
                     }
                 } else {
                     while at != end {
-                        ask_ahead(at, end, step);
-                        release_slot::<H>(at);
+                        if *at.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
+                            ask_ahead(at, end, step);
+                            release_slot::<H>(at);
+                        }
                         let kw = *b_key(at.cast());
                         if kw != 0 && (kw & 3) == 0 {
                             let rc = kw as *mut u32;

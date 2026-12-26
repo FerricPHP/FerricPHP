@@ -498,13 +498,17 @@ fn the_script_is_in_the_realpath_cache() {
     }
 }
 
-/// Most of what one large request took is not the worker's for good.
+/// What one large request took is not the worker's for good: of a list of
+/// arrays (small blocks and a large one), and of one string (C's worker is
+/// at its first size again at once after the string, some ten requests
+/// after the list).
 #[test]
 fn a_large_request_gives_its_memory_back() {
     let fpm = Fpm::start("memory", &[]);
     let script = fpm.write(
         "x.php",
-        "<?php $a = []; for ($i = 0; isset($_GET['big']) && $i < 600000; $i++) $a[] = [$i, \"n$i\"]; \
+        "<?php $a = []; for ($i = 0; $_GET['q'] === 'list' && $i < 600000; $i++) $a[] = [$i, \"n$i\"]; \
+         if ($_GET['q'] === 'string') { $a = str_repeat('x', 150 << 20); $a[5] = 'y'; } \
          echo intdiv((int) explode(' ', file_get_contents('/proc/self/statm'))[1], 256);",
     );
     let resident = |query: &str| -> u32 {
@@ -512,19 +516,16 @@ fn a_large_request_gives_its_memory_back() {
             .parse()
             .unwrap()
     };
-    let mut before = 0;
-    for _ in 0..3 {
-        before = resident("");
+    for large in ["q=list", "q=string"] {
+        let before = (0..3).map(|_| resident("q=")).last().unwrap();
+        let big = resident(large);
+        assert!(big > before + 100, "{before} MB, then {big} MB");
+        let after = (0..12).map(|_| resident("q=")).last().unwrap();
+        assert!(
+            after < before + 15,
+            "{large}: {before}, {big}, then {after} MB"
+        );
     }
-    let big = resident("big");
-    assert!(big > before + 100, "{before} MB, then {big} MB");
-    // Most of it goes back with the request that follows. (C's worker is at
-    // its first size again some ten requests later, ours keeps some 30 MB.)
-    let after = (0..5).map(|_| resident("")).last().unwrap();
-    assert!(
-        after < before + (big - before) / 3,
-        "{before}, {big}, then {after} MB"
-    );
 }
 
 const QUIET: &str = r"<?php
