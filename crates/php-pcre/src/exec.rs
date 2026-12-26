@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use crate::cache::MatchConfig;
-use crate::engine::{self, MatchContext, MatchData, Pooled};
+use crate::engine::{self, DirectSearch, MatchContext, MatchData, Pooled};
 use crate::regex::Regex;
 use crate::value::{Key, MatchArray, Value};
 use crate::{PREG_OFFSET_CAPTURE, PREG_UNMATCHED_AS_NULL};
@@ -18,6 +18,9 @@ pub(crate) struct Exec<'a> {
     md: Pooled,
     ctx: MatchContext,
     known_valid_utf8: bool,
+    /// php-pcre: the direct way of the matches, once the pattern has native
+    /// code that they may take, worked out once for all of them.
+    direct: Option<DirectSearch<'a>>,
 }
 
 impl<'a> Exec<'a> {
@@ -27,11 +30,13 @@ impl<'a> Exec<'a> {
     #[inline]
     pub(crate) fn new(re: &'a Regex, cfg: &MatchConfig, subject: &'a [u8]) -> Option<Self> {
         let md = MatchData::acquire(re.capture_count() + 1)?;
+        let ctx = MatchContext::new(cfg.backtrack_limit, cfg.recursion_limit);
         Some(Self {
             re,
             subject,
             md,
-            ctx: MatchContext::new(cfg.backtrack_limit, cfg.recursion_limit),
+            direct: engine::direct_search(re.code(), subject, &ctx),
+            ctx,
             known_valid_utf8: cfg.known_valid_utf8,
         })
     }
@@ -59,8 +64,17 @@ impl<'a> Exec<'a> {
     /// `pcre2_match()` at `start` with `options`.
     #[inline]
     pub(crate) fn run(&mut self, start: usize, options: u32) -> i32 {
-        self.md
-            .run(self.re.code(), self.subject, start, options, &self.ctx)
+        let (code, subject) = (self.re.code(), self.subject);
+        if let Some(direct) = &self.direct {
+            return self
+                .md
+                .run_direct(direct, code, subject, start, options, &self.ctx);
+        }
+        let rc = self.md.run(code, subject, start, options, &self.ctx);
+        // php-pcre: the pattern may have got its native code in that match,
+        // which the next ones then take.
+        self.direct = engine::direct_search(code, subject, &self.ctx);
+        rc
     }
 
     /// Plain follow-up match (subject already validated).

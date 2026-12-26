@@ -171,6 +171,16 @@ same results, in less code:
   pcre2-oxide-jit tests it.
 - `lean::rest()` (`src/match/direct/lean.rs`) takes its `Search` by
   reference instead of a copy.
+- `DirectSearch` (`src/match.rs`, in `raw`) is `match_direct_in()` for the
+  matches of one search of PHP: what is the same for all of them (the
+  parts of the pattern, the checks of the settings and of the fit of the
+  native code, the limits) is worked out once when the search begins,
+  `Prepared` in `src/match/direct.rs`, and each match takes only the
+  checks of its offset and options. `Search` reads the prepared parts
+  through a reference. `direct::run()` takes whether the subject is part
+  of a stream in place of the whole state of a global search, so that
+  `match_direct_in()` makes none, and `top_of()` in `lean.rs` is a loop
+  of its own, which a pattern without captures passes at once.
 
 ## Native code
 

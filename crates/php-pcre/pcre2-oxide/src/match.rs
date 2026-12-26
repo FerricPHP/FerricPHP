@@ -125,7 +125,6 @@ pub fn match_direct_in<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results
     }
     // With native code the pattern is not warming, so `match_with()` has
     // nothing to count after it.
-    let scan = &mut GlobalSearch::default();
     direct::run(
         code,
         native,
@@ -135,8 +134,48 @@ pub fn match_direct_in<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results
         options,
         settings,
         data,
-        scan,
+        false,
     )
+}
+
+/// php-pcre: the matches of a search of PHP on the direct way, each of
+/// them `match_direct_in()` at its offset with what is the same for all of
+/// them worked out once, when the search begins. Not part of the API and
+/// outside semver.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct DirectSearch<'p, U: CodeUnit = u8>(direct::Prepared<'p, U>);
+
+impl<'p, U: CodeUnit> DirectSearch<'p, U> {
+    /// The search of a pattern with native code in a subject, or `None`
+    /// when its matches take the full way.
+    #[inline]
+    pub fn new<P: Compiled<U> + ?Sized>(
+        code: &'p P,
+        subject: &'p [U],
+        settings: &MatchSettings<'_, U>,
+    ) -> Option<DirectSearch<'p, U>> {
+        let native = code.native()?;
+        let plan = native.direct()?;
+        direct::Prepared::of(code, native, plan, subject, settings, false).map(DirectSearch)
+    }
+
+    /// `match_direct_in()` at `start_offset` with `options`, in the subject
+    /// and with the settings of the search.
+    #[inline(never)]
+    pub fn run<D: Frames + Results<U>>(
+        &self,
+        start_offset: usize,
+        options: u32,
+        data: &mut D,
+    ) -> Option<i32> {
+        // A larger buffer, or the release of a copy of an earlier subject,
+        // takes the memory functions.
+        if data.size() < self.0.size() || data.keeps_copy() {
+            return None;
+        }
+        self.0.run(start_offset, options, data)
+    }
 }
 
 /// `match_in()` with what a check of the subject found before, for the
@@ -435,7 +474,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 options,
                 settings,
                 data,
-                scan,
+                scan.stream.is_some(),
             );
             if let Some(rc) = way {
                 return Ok(rc);

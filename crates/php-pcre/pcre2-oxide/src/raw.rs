@@ -103,6 +103,8 @@ pub use crate::r#match::match_direct_in;
 #[doc(hidden)]
 pub use crate::r#match::match_in;
 #[doc(hidden)]
+pub use crate::r#match::DirectSearch;
+#[doc(hidden)]
 pub use crate::serialize::serialize_decode_in;
 #[doc(hidden)]
 pub use crate::substitute::{substitute_live, LiveContext};

@@ -72,12 +72,18 @@ fn rest<U: CodeUnit>(search: &Search<'_, '_, U>, call: &mut Call<'_>, from: usiz
 }
 
 /// The number of words up to the end of the last capture that is set.
+/// php-pcre: a loop of its own, which a pattern without captures passes at
+/// once, where the search of a reversed range took a call.
 #[inline(always)]
 fn top_of(captures: &[Word]) -> usize {
-    (0..captures.len() / 2)
-        .rev()
-        .find(|&c| captures[2 * c + 1] != Word::UNSET)
-        .map_or(0, |c| 2 * c + 2)
+    let mut top = captures.len() & !1;
+    while top > 0 {
+        if captures[top - 1] != Word::UNSET {
+            break;
+        }
+        top -= 2;
+    }
+    top
 }
 
 /// The words of the buffer that the captures and the stack of the code may

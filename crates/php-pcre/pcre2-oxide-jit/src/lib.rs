@@ -517,7 +517,12 @@ mod tests {
             native.jit().unwrap();
             assert_eq!(native.has_native(), NATIVE, "{pattern}");
             let (mut data, mut whole) = (MatchData::new(32), MatchData::new(32));
-            let mut direct = 0;
+            // php-pcre: the matches of one search, which works out what is
+            // the same for them once.
+            let search = raw::DirectSearch::new(&native, subject, &settings);
+            assert_eq!(search.is_some(), NATIVE, "{pattern}");
+            let mut searched = MatchData::new(32);
+            let (mut direct, mut direct_searched) = (0, 0);
             for start in 0..=subject.len() {
                 for options in [0, PCRE2_NOTBOL, PCRE2_ANCHORED, PCRE2_NOTEMPTY_ATSTART] {
                     let at = |code: &Code, data: &mut MatchData| {
@@ -533,8 +538,19 @@ mod tests {
                     assert_eq!(got, rc, "{case}");
                     assert_eq!(data.ovector(), whole.ovector(), "{case}");
                     assert_eq!(data.startchar(), whole.startchar(), "{case}");
+                    let alone = search.and_then(|s| s.run(start, options, &mut searched));
+                    direct_searched += usize::from(alone.is_some());
+                    let got = alone.unwrap_or_else(|| at(&native, &mut searched));
+                    assert_eq!(got, rc, "{case} in a search");
+                    assert_eq!(searched.ovector(), whole.ovector(), "{case} in a search");
+                    assert_eq!(
+                        searched.startchar(),
+                        whole.startchar(),
+                        "{case} in a search"
+                    );
                 }
             }
+            assert_eq!(direct_searched, direct, "{pattern}");
             // Once the first match gave the block its buffer, the direct
             // way takes every match, but one at an offset inside a
             // character or before text that is not valid UTF, which the

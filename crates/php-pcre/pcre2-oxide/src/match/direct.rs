@@ -12,7 +12,7 @@ use super::engine::{Frames, Results, MATCH_MATCH, MATCH_NOMATCH, READY_STEP, STA
 use super::frame::{unset_captures, HEADER_WORDS};
 use super::leads::{may_skip, Advance, Leads};
 use super::native::{Attempt, Call, FrameStack, NativeCode, StackNeeds};
-use super::{GlobalSearch, StartSubject, StartUnits, REQ_CU_MAX};
+use super::{StartSubject, StartUnits, REQ_CU_MAX};
 use crate::code_unit::{back_char, skip_continuation, CodeUnit};
 use crate::compile::{Compiled, Header, RealCode};
 use crate::consts::*;
@@ -255,7 +255,8 @@ impl<B: Block<Word>> FrameStack for Stack<'_, B> {
 }
 
 /// A match on the direct way, or nothing for one that takes the full way.
-/// Its result is in `data` as after `run_match()`.
+/// Its result is in `data` as after `run_match()`. `streaming` tells that
+/// the subject is a part of a stream.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
@@ -267,120 +268,181 @@ pub(super) fn run<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
-    scan: &GlobalSearch,
+    streaming: bool,
 ) -> Option<i32> {
-    // The parts of the pattern are cut out here, so that a match pays
-    // only for those that this way reads.
-    let whole = code.real_code();
-    let re = Parts {
-        header: whole.header,
-        tables: whole.tables,
-        id: whole.id(),
-    };
-    let end = subject.len();
-    let heap_limit = settings.heap_limit.min(re.limit_heap) as usize;
-    // The native code counts neither the work nor the failures, and the
-    // full way keeps such a match on the interpreter.
-    if options & !OPTIONS != 0
-        || start_offset > end
-        || settings.offset_limit != PCRE2_UNSET
-        || settings.work_limit != u64::MAX
-        || settings.interrupt.is_some()
-        || settings.failure_memory.kibibytes != 0
-        || scan.stream.is_some()
-        || plan.size / 1024 > heap_limit
-        || !native.fits(&whole)
-    {
-        return None;
-    }
-    let bytes = U::as_bytes(subject)?;
-    // php-pcre: a subject of UTF mode is checked as at the start of
-    // `run_match()`.
-    if plan.utf
-        && options & PCRE2_NO_UTF_CHECK == 0
-        && !utf_ready(subject, start_offset, re.max_lookbehind)
-    {
-        return None;
-    }
-    if data.size() < plan.size && !data.renew(plan.size) {
-        return None;
-    }
-    let search = Search {
-        re,
-        native,
-        plan,
-        subject,
-        bytes,
-        start_offset,
-        original_options: options,
-        options: options | plan.set_options,
-        limit: (settings.match_limit.min(re.limit_match))
-            .min(settings.depth_limit.min(re.limit_depth)),
-    };
-    // Code that needs no stack takes all that it reads in one structure,
-    // and the buffer of the frames stays as it is.
-    if plan.stackless {
-        return lean::run(&search, data);
-    }
-    if let Some(needs) = plan.stack.filter(|_| search.at_once()) {
-        return lean::run_with_stack(search, needs, data);
+    let prepared = Prepared::of(code, native, plan, subject, settings, streaming)?;
+    prepared.run(start_offset, options, data)
+}
+
+/// php-pcre: what the matches of a search on the direct way take from the
+/// pattern, the subject and the settings, which is the same for each of
+/// them. `run()` works it out for one match, and a search of several
+/// matches once for all of them (`DirectSearch`).
+#[derive(Clone, Copy)]
+pub(crate) struct Prepared<'p, U: CodeUnit> {
+    re: Parts<'p>,
+    native: &'p NativeCode,
+    plan: &'p Direct,
+    subject: &'p [U],
+    bytes: &'p [u8],
+    match_limit: u32,
+    depth_limit: u32,
+    /// The lower of the two limits.
+    limit: u32,
+}
+
+impl<'p, U: CodeUnit> Prepared<'p, U> {
+    /// The parts of the matches on the direct way of the pattern with its
+    /// native code and its plan in a subject, or nothing when they take the
+    /// full way.
+    #[inline(always)]
+    pub(crate) fn of<P: Compiled<U> + ?Sized>(
+        code: &'p P,
+        native: &'p NativeCode,
+        plan: &'p Direct,
+        subject: &'p [U],
+        settings: &MatchSettings<'_, U>,
+        streaming: bool,
+    ) -> Option<Prepared<'p, U>> {
+        // The parts of the pattern are cut out here, so that a match pays
+        // only for those that this way reads.
+        let whole = code.real_code();
+        let re = Parts {
+            header: whole.header,
+            tables: whole.tables,
+            id: whole.id(),
+        };
+        let heap_limit = settings.heap_limit.min(re.limit_heap) as usize;
+        // The native code counts neither the work nor the failures, and the
+        // full way keeps such a match on the interpreter.
+        if settings.offset_limit != PCRE2_UNSET
+            || settings.work_limit != u64::MAX
+            || settings.interrupt.is_some()
+            || settings.failure_memory.kibibytes != 0
+            || streaming
+            || plan.size / 1024 > heap_limit
+            || !native.fits(&whole)
+        {
+            return None;
+        }
+        let (match_limit, depth_limit) = (
+            settings.match_limit.min(re.limit_match),
+            settings.depth_limit.min(re.limit_depth),
+        );
+        Some(Prepared {
+            re,
+            native,
+            plan,
+            subject,
+            bytes: U::as_bytes(subject)?,
+            match_limit,
+            depth_limit,
+            limit: match_limit.min(depth_limit),
+        })
     }
 
-    data.release_subject();
-    data.set_startchar(0);
-    let size = data.size();
-    let mut frames = data.take()?;
-    if let Some(captures) = frames
-        .extend(READY_STEP.max(plan.frame_words))
-        .get_mut(..plan.ovec_len)
-    {
-        unset_captures(captures);
+    /// The size in bytes of the first buffer of the frames.
+    #[inline]
+    pub(crate) fn size(&self) -> usize {
+        self.plan.size
     }
-    let mut stack = Stack {
-        frames: &mut frames,
-        grow_depth: grow_depth(size, plan.frame_words),
-    };
-    let mut attempt = Attempt {
-        subject: bytes,
-        true_end: end,
-        start: start_offset,
-        last_start: start_offset,
-        start_offset,
-        moptions: search.options,
-        poptions: re.overall_options,
-        tables: re.tables,
-        nltype: plan.newline.nltype,
-        nllen: plan.newline.nllen,
-        nl: plan.newline.nl,
-        match_limit: settings.match_limit.min(re.limit_match),
-        depth_limit: settings.depth_limit.min(re.limit_depth),
-        calls: 0,
-        last_used: start_offset,
-        start_used: start_offset,
-        end: start_offset,
-        otop: 0,
-        base: plan.ovec_len,
-        frames: &mut stack,
-    };
-    let (rc, start) = search.starts().run(start_offset, |first, last| {
-        attempt.start = first;
-        attempt.last_start = last;
-        attempt.calls = 0;
-        attempt.last_used = first;
-        attempt.start_used = first;
-        (native.attempt(&mut attempt), attempt.start)
-    });
-    let (eptr, otop) = (attempt.end, attempt.otop);
-    let used = (attempt.start_used, attempt.last_used.max(eptr));
-    if rc == GROW {
+
+    /// A match at `start_offset` with `options`, or nothing for one that
+    /// takes the full way. Its result is in `data` as after `run_match()`.
+    #[inline(always)]
+    pub(crate) fn run<D: Frames + Results<U>>(
+        &self,
+        start_offset: usize,
+        options: u32,
+        data: &mut D,
+    ) -> Option<i32> {
+        let (plan, end) = (self.plan, self.bytes.len());
+        if options & !OPTIONS != 0 || start_offset > end {
+            return None;
+        }
+        // php-pcre: a subject of UTF mode is checked as at the start of
+        // `run_match()`.
+        if plan.utf
+            && options & PCRE2_NO_UTF_CHECK == 0
+            && !utf_ready(self.subject, start_offset, self.re.max_lookbehind)
+        {
+            return None;
+        }
+        if data.size() < plan.size && !data.renew(plan.size) {
+            return None;
+        }
+        let search = Search {
+            p: self,
+            start_offset,
+            original_options: options,
+            options: options | plan.set_options,
+        };
+        // Code that needs no stack takes all that it reads in one structure,
+        // and the buffer of the frames stays as it is.
+        if plan.stackless {
+            return lean::run(&search, data);
+        }
+        if let Some(needs) = plan.stack.filter(|_| search.at_once()) {
+            return lean::run_with_stack(search, needs, data);
+        }
+
+        data.release_subject();
+        data.set_startchar(0);
+        let size = data.size();
+        let mut frames = data.take()?;
+        if let Some(captures) = frames
+            .extend(READY_STEP.max(plan.frame_words))
+            .get_mut(..plan.ovec_len)
+        {
+            unset_captures(captures);
+        }
+        let mut stack = Stack {
+            frames: &mut frames,
+            grow_depth: grow_depth(size, plan.frame_words),
+        };
+        let mut attempt = Attempt {
+            subject: self.bytes,
+            true_end: end,
+            start: start_offset,
+            last_start: start_offset,
+            start_offset,
+            moptions: search.options,
+            poptions: self.re.overall_options,
+            tables: self.re.tables,
+            nltype: plan.newline.nltype,
+            nllen: plan.newline.nllen,
+            nl: plan.newline.nl,
+            match_limit: self.match_limit,
+            depth_limit: self.depth_limit,
+            calls: 0,
+            last_used: start_offset,
+            start_used: start_offset,
+            end: start_offset,
+            otop: 0,
+            base: plan.ovec_len,
+            frames: &mut stack,
+        };
+        let native = self.native;
+        let (rc, start) = search.starts().run(start_offset, |first, last| {
+            attempt.start = first;
+            attempt.last_start = last;
+            attempt.calls = 0;
+            attempt.last_used = first;
+            attempt.start_used = first;
+            (native.attempt(&mut attempt), attempt.start)
+        });
+        let (eptr, otop) = (attempt.end, attempt.otop);
+        let used = (attempt.start_used, attempt.last_used.max(eptr));
+        if rc == GROW {
+            data.put(frames, size);
+            return None;
+        }
+        let captures = frames.ready().get(..plan.ovec_len).unwrap_or_default();
+        let outcome = search.finish(data, rc, start, (eptr, otop, used), captures);
         data.put(frames, size);
-        return None;
+        data.set(&outcome);
+        Some(outcome.rc)
     }
-    let captures = frames.ready().get(..plan.ovec_len).unwrap_or_default();
-    let outcome = search.finish(data, rc, start, (eptr, otop, used), captures);
-    data.put(frames, size);
-    data.set(&outcome);
-    Some(outcome.rc)
 }
 
 /// php-pcre: whether a match of a pattern of UTF mode that checks its
@@ -415,26 +477,31 @@ fn grow_depth(size: usize, frame_words: usize) -> usize {
     size.div_ceil(frame_words * WORD_BYTES).saturating_sub(1)
 }
 
-/// A match on the direct way with what it takes from its pattern. A
-/// function that is not inlined takes it by value, so that a short match
-/// does not write it to memory.
+/// A match on the direct way with what it takes from its pattern, its
+/// subject and its settings. A function that is not inlined takes it by
+/// value, so that a short match does not write it to memory. php-pcre:
+/// what is the same for the matches of a search is in `Prepared`, which
+/// it reads through.
 #[derive(Clone, Copy)]
-struct Search<'s, 'p, U: CodeUnit> {
-    re: Parts<'p>,
-    native: &'p NativeCode,
-    plan: &'p Direct,
-    subject: &'s [U],
-    bytes: &'s [u8],
+struct Search<'a, 'p, U: CodeUnit> {
+    p: &'a Prepared<'p, U>,
     start_offset: usize,
     /// The options that the caller gave.
     original_options: u32,
     /// Those and the options that the pattern sets.
     options: u32,
-    /// The lower of the match limit and the depth limit.
-    limit: u32,
 }
 
-impl<'s, U: CodeUnit> Search<'s, '_, U> {
+impl<'p, U: CodeUnit> std::ops::Deref for Search<'_, 'p, U> {
+    type Target = Prepared<'p, U>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Prepared<'p, U> {
+        self.p
+    }
+}
+
+impl<'p, U: CodeUnit> Search<'_, 'p, U> {
     /// Whether one call of the native code may take all the starts, those
     /// that `StartUnits::skip()` would pass with them.
     #[inline(always)]
@@ -505,7 +572,7 @@ impl<'s, U: CodeUnit> Search<'s, '_, U> {
         start: usize,
         (eptr, otop, used): (usize, usize, (usize, usize)),
         captures: &[Word],
-    ) -> Outcome<'s, U> {
+    ) -> Outcome<'p, U> {
         let count = self.plan.ovec_len;
         let mut outcome = Outcome {
             rc,

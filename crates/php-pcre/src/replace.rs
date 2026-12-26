@@ -650,6 +650,29 @@ mod tests {
         assert_eq!(out.count, 2);
     }
 
+    /// php-pcre: a search whose pattern gets its native code in its first
+    /// match takes the direct way of the search for the matches after it,
+    /// with the result that the interpreter gives.
+    #[test]
+    fn a_pattern_that_gets_native_code_in_a_replace_replaces_as_before() {
+        let re = Regex::compile(b"/a(b+)c/").unwrap();
+        let cfg = MatchConfig::default();
+        let subject = b"xxabbbc yy abc-".repeat(10_000);
+        let out = replace(
+            &re,
+            &cfg,
+            &subject,
+            &Replacement::parse(b"[$1]"),
+            usize::MAX,
+        );
+        assert_eq!(out.result, Ok(b"xx[bbb] yy [b]-".repeat(10_000)));
+        assert_eq!(out.count, 20_000);
+        // And so does the next search, which starts on the direct way.
+        let out = replace(&re, &cfg, b"abc abbc", &Replacement::parse(b"<$1>"), 1);
+        assert_eq!(out.result, Ok(b"<b> abbc".to_vec()));
+        assert_eq!(out.count, 1);
+    }
+
     #[test]
     fn parse_backrefs() {
         assert_eq!(

@@ -256,6 +256,26 @@ impl MatchData {
         uncharged(|| raw::match_in(code, subject, start, options, &ctx.0, md))
     }
 
+    /// `run()` of a search that worked out the direct way of its matches
+    /// when it began (`direct_search()`), with the pattern, the subject and
+    /// the context of that.
+    #[inline]
+    pub(crate) fn run_direct(
+        &mut self,
+        search: &DirectSearch<'_>,
+        code: &Code,
+        subject: &[u8],
+        start: usize,
+        options: u32,
+        ctx: &MatchContext,
+    ) -> i32 {
+        let md = &mut self.md;
+        if let Some(rc) = search.0.run(start, options, md) {
+            return rc;
+        }
+        uncharged(|| raw::match_in(&code.0, subject, start, options, &ctx.0, md))
+    }
+
     /// The `2 * pairs` offsets of the last match.
     #[inline]
     pub(crate) fn ovector(&self) -> &[usize] {
@@ -267,6 +287,22 @@ impl MatchData {
     pub(crate) fn mark(&self, code: &Code) -> Option<Vec<u8>> {
         self.md.mark(&code.0).map(<[u8]>::to_vec)
     }
+}
+
+/// php-pcre: what the matches of a search of a pattern with native code in
+/// a subject take the direct way with, worked out once.
+#[derive(Clone, Copy)]
+pub(crate) struct DirectSearch<'a>(raw::DirectSearch<'a>);
+
+/// The direct way of the matches of `code` in `subject` under `ctx`, once
+/// the pattern has native code that they may take.
+#[inline]
+pub(crate) fn direct_search<'a>(
+    code: &'a Code,
+    subject: &'a [u8],
+    ctx: &MatchContext,
+) -> Option<DirectSearch<'a>> {
+    raw::DirectSearch::new(&code.0, subject, &ctx.0).map(DirectSearch)
 }
 
 /// A [`MatchData`] that goes back to the pool when it drops: the larger
