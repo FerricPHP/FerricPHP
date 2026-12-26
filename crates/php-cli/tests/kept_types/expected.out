@@ -1,0 +1,991 @@
+== request 1: v=1
+A:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #2 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 A
+== request 2: v=1
+A:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #2 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 A
+== request 3: v=2
+A:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 TypeError: preset(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 34 @sites.php:15
+now: A A,A A
+== request 4: v=2
+A:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 TypeError: preset(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 34 @sites.php:15
+now: A A,A A
+== request 5: v=3
+A:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: A
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+B:
+ one: B
+ maybe: B
+ either: B
+ text: B
+ both: B
+ all: B
+ Lib\own: B
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, B given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,B,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 B
+ some: nB,null,B
+ byref: BNULL
+ method: B B
+ self: SiteB SubSiteB TypeError: Site::s(): Argument #1 ($x) must be of type Site, B given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: B B,B
+ trait: U1B U2B TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: B B
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, B given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #2 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: A
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 A
+== request 6: v=3
+A:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: A
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+B:
+ one: B
+ maybe: B
+ either: B
+ text: B
+ both: B
+ all: B
+ Lib\own: B
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, B given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,B,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 B
+ some: nB,null,B
+ byref: BNULL
+ method: B B
+ self: SiteB SubSiteB TypeError: Site::s(): Argument #1 ($x) must be of type Site, B given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: B B,B
+ trait: U1B U2B TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: B B
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, B given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #2 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: A
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 A
+== request 7: v=1
+A:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #2 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 A
+== request 8: v=2
+A:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 TypeError: preset(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 34 @sites.php:15
+now: A A,A A
+== request 9: v=4
+A:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+B:
+ one: B
+ maybe: B
+ either: B
+ text: B
+ both: B
+ all: B
+ Lib\own: B
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, B given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 B
+ some: nB,null,B
+ byref: BNULL
+ method: B B
+ self: SiteB SubSiteB TypeError: Site::s(): Argument #1 ($x) must be of type Site, B given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: B B,B
+ trait: U1B U2B TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: B B
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, B given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 TypeError: preset(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 34 @sites.php:15
+== request 10: v=4
+A:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+B:
+ one: B
+ maybe: B
+ either: B
+ text: B
+ both: B
+ all: B
+ Lib\own: B
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, B given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 B
+ some: nB,null,B
+ byref: BNULL
+ method: B B
+ self: SiteB SubSiteB TypeError: Site::s(): Argument #1 ($x) must be of type Site, B given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: B B,B
+ trait: U1B U2B TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: B B
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, B given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 TypeError: preset(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 34 @sites.php:15
+== request 11: v=5
+A:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: ArrayObject
+ maybe: ArrayObject
+ either: ArrayObject
+ text: ArrayObject
+ both: ArrayObject
+ all: ArrayObject
+ Lib\own: ArrayObject
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 ArrayObject
+ some: nArrayObject,null,ArrayObject
+ byref: ArrayObjectNULL
+ method: ArrayObject ArrayObject
+ self: SiteArrayObject SubSiteArrayObject TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: ArrayObject ArrayObject,ArrayObject
+ trait: U1ArrayObject U2ArrayObject TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: ArrayObject ArrayObject
+ known: ArrayObject1
+A2:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 TypeError: preset(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 34 @sites.php:15
+== request 12: v=5
+A:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: ArrayObject
+ maybe: ArrayObject
+ either: ArrayObject
+ text: ArrayObject
+ both: ArrayObject
+ all: ArrayObject
+ Lib\own: ArrayObject
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 ArrayObject
+ some: nArrayObject,null,ArrayObject
+ byref: ArrayObjectNULL
+ method: ArrayObject ArrayObject
+ self: SiteArrayObject SubSiteArrayObject TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: ArrayObject ArrayObject,ArrayObject
+ trait: U1ArrayObject U2ArrayObject TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: ArrayObject ArrayObject
+ known: ArrayObject1
+A2:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 TypeError: preset(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 34 @sites.php:15
+== request 13: v=2
+A:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 TypeError: preset(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 34 @sites.php:15
+now: A A,A A
+== request 14: v=1
+A:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #2 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 A
+== request 15: v=3
+A:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: A
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+B:
+ one: B
+ maybe: B
+ either: B
+ text: B
+ both: B
+ all: B
+ Lib\own: B
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, B given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,B,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 B
+ some: nB,null,B
+ byref: BNULL
+ method: B B
+ self: SiteB SubSiteB TypeError: Site::s(): Argument #1 ($x) must be of type Site, B given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: B B,B
+ trait: U1B U2B TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: B B
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, B given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #2 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: A
+ maybe: A
+ either: A
+ text: A
+ both: A
+ all: A
+ Lib\own: A
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: A,A,A TypeError: all(): Argument #2 must be of type T, int given, called in %DIR%/main.php on line 24 @sites.php:12 A
+ some: nA,null,A
+ byref: ANULL
+ method: A A
+ self: SiteA SubSiteA TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: A A,A
+ trait: U1A U2A TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: A A
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 A
+== request 16: v=2
+A:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+AO:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: TypeError: text(): Argument #1 ($x) must be of type T|string, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:10
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, ArrayObject given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, ArrayObject given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, ArrayObject given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, ArrayObject given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, ArrayObject given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, ArrayObject given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, ArrayObject given, called in %DIR%/main.php on line 31 @main.php:31
+ known: ArrayObject1
+A2:
+ one: TypeError: one(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:7
+ maybe: TypeError: maybe(): Argument #1 ($x) must be of type ?T, A given, called in %DIR%/main.php on line 22 @sites.php:8
+ either: TypeError: either(): Argument #1 ($x) must be of type T|int, A given, called in %DIR%/main.php on line 22 @sites.php:9
+ text: string a
+ both: TypeError: both(): Argument #1 ($x) must be of type T&Countable, A given, called in %DIR%/main.php on line 22 @sites.php:11
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:12
+ Lib\own: TypeError: Lib\own(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 22 @sites.php:3
+ Lib\other: TypeError: Lib\other(): Argument #1 ($x) must be of type Lib\T, A given, called in %DIR%/main.php on line 22 @sites.php:4
+ all: TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12 TypeError: all(): Argument #1 must be of type T, A given, called in %DIR%/main.php on line 24 @sites.php:12
+ some: TypeError: some(): Argument #2 must be of type ?T, A given, called in %DIR%/main.php on line 25 @sites.php:13
+ byref: TypeError: byref(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 26 @sites.php:14
+ method: TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18 TypeError: Site::m(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 27 @sites.php:18
+ self: TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 28 @sites.php:19 TypeError: Site::s(): Argument #1 ($x) must be of type Site, A given, called in %DIR%/main.php on line 28 @sites.php:19
+ invoke: TypeError: Site::__invoke(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 29 @sites.php:20 TypeError: one(): Argument #1 ($x) must be of type T, A given @sites.php:7
+ trait: TypeError: U1::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #2 ($y) must be of type T, A given, called in %DIR%/main.php on line 30 @sites.php:23 TypeError: U2::t(): Argument #1 ($x) must be of type U2, U1 given, called in %DIR%/main.php on line 30 @sites.php:23
+ closure: TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31 TypeError: {closure:{closure:%DIR%/main.php:31}:31}(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 31 @main.php:31
+ known: TypeError: known(): Argument #1 ($x) must be of type ArrayAccess, A given, called in %DIR%/main.php on line 32 @sites.php:16
+int 7 TypeError: either(): Argument #1 ($x) must be of type T|int, string given, called in %DIR%/main.php on line 34 @sites.php:9 string 7 null TypeError: one(): Argument #1 ($x) must be of type T, null given, called in %DIR%/main.php on line 34 @sites.php:7 TypeError: preset(): Argument #1 ($x) must be of type T, A given, called in %DIR%/main.php on line 34 @sites.php:15
+now: A A,A A
