@@ -48,6 +48,10 @@ target/debug/php -r 'echo 1+2, "\n";'           # 3
 target/debug/php script.php
 ```
 
+`target/debug/php-server` is a web server with PHP inside, in place of nginx and php-fpm, with
+static files, HTTP/2, TLS, a worker mode and WebSockets: see
+[high-performance-server.md](high-performance-server.md), and try `target/debug/php-server -t site_demo_ws`.
+
 Run the php-src suite (or any subdirectory of it) against our binary:
 
 ```sh

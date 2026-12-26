@@ -18,9 +18,9 @@ Where it stands (ours / nginx; > 1 favours ours):
 | `hello.php` | 0.60–0.63× | 0.56–0.63× |
 | `page.php`, 200-row table | 0.37–0.43× | 0.41× |
 
-## Desk review (not compiled or run by the reviewer)
+## Request handling, and how it differs from `php -S` and php-fpm
 
-Done in the review: SIGINT and SIGTERM both stop the listener, let
+Done: SIGINT and SIGTERM both stop the listener, let
 in-flight requests finish for `--grace` seconds (default 10; a second
 signal stops at once), then exit; a header-read timeout
 (`--header-timeout`, default 30 s) and HTTP/2 keep-alive pings, so a
@@ -30,18 +30,17 @@ joined by "; " (`cgi::merge_headers`); the engine's "not the CLI" switch
 (no `STDIN` constants) is set before the first VM; a recycled worker VM
 releases the dropped VM's objects as `php-cgi` does.
 
-Done after the review (written, not yet compiled or run; verify when built):
+Also done, and checked by `tests/smoke.sh` and the unit tests:
 - `--router SCRIPT`, as `php -S`: the script runs for every request (the
   request is also `SCRIPT_FILENAME`/`SCRIPT_NAME`/`PATH_INFO` as `php -S`
   names them); returning `false` serves the requested file (404 when there
-  is none) or, for a PHP script, runs it. A router implies `--walk-paths`
-  and excludes `--worker` (worker mode runs its handler with no request
-  to route).
-- `--walk-paths`: `php -S`'s mapping of the path
+  is none) or, for a PHP script, runs it. A router excludes `--worker`
+  (worker mode runs its handler with no request to route).
+- With a router, paths map as `php -S` maps them
   (`php_cli_server::request::translate_vpath`): a directory serves
   `index.php`, then `index.html`; a path that is no file walks up for a
-  script with `PATH_INFO`; static DELETE, PUT and PATCH answer 405 and
-  other methods get the file.
+  script with `PATH_INFO`. Static files answer DELETE, PUT and PATCH with
+  405.
 - `--body-timeout SEC` (default 30): a request body that stalls that long
   without a byte is answered 408 (with `Connection: close` on HTTP/1.x).
 - Static files: `Last-Modified`, `Accept-Ranges`, `Range` with `If-Range`
@@ -58,8 +57,7 @@ Done after the review (written, not yet compiled or run; verify when built):
   forms) counts for GET and HEAD without `If-None-Match`.
 - Error pages are `php -S`'s HTML pages (`php_cli_server::status::error_body`,
   from `sapi/cli/php_cli_server.c`) with `Content-Type`, `X-Powered-By` and,
-  for 405, `Allow` (`GET, HEAD, POST` with `--walk-paths`, else
-  `GET, HEAD`); HEAD gets the head and a length of 0. 404, 405, 413 (it
+  for 405, `Allow: GET, HEAD, POST`; HEAD gets the head and a length of 0. 404, 405, 413 (it
   names `--max-body`, where `php -S` names `post_max_size`) and 500 are
   `php -S`'s; 408, 412, 502 and 503 have no page in `php -S`, they use the
   same layout with their own text.
@@ -103,6 +101,8 @@ Not done, differences from `php -S` and php-fpm:
   the output is the response, as in `php -S`.
 - `fastcgi.error_header` and the "Unable to open primary script" log line of
   php-fpm are not produced (`CgiInfo.fpm_log` is `None`).
+- An idle keep-alive connection is closed after 30 s (`--header-timeout`);
+  nginx's default `keepalive_timeout` keeps one 75 s. Not decided.
 
 ## The engine (the biggest gap for PHP pages)
 
@@ -127,11 +127,11 @@ output buffer is the second, as every row above that echoes is slow.
 
 ## PHP execution in the server
 
-- **Several PHP threads in one process: implemented, not yet verified.**
-  Build with `cargo build -p php-cli --features fast` (the `php-server`
-  binary; the feature turns on the engine's per-thread state for it).
-  `--php-threads N` (default 8, at most `php_memlimit::MAX_THREADS`)
-  starts N std threads:
+- **Several PHP threads in one process.** `cargo build -p php-cli -p
+  php-shims` builds the `php-server` binary (the `fast` feature, on by
+  default, turns on the engine's per-thread state for it).
+  `--php-threads N` (default one per available CPU, at most
+  `php_memlimit::MAX_THREADS`) starts N std threads:
   - each owns a VM (`prepare`, `run_request`, `request_reset`, as with one
     thread) and an allocator (`php_memlimit::attach_thread`), so
     `memory_limit` is per thread;
@@ -149,8 +149,8 @@ output buffer is the second, as every row above that echoes is slow.
   - a panic in a PHP thread answers its request 500 (when no output had
     begun) and replaces the thread after 250 ms; five panics in a row
     without a served request stop the replacing.
-  Not verified: nothing here was built or run when it was written. Still to
-  do: a stress harness for the server (many scripts, many threads, outputs
+  `tests/smoke.sh` runs two PHP threads, and worker mode with one and two.
+  Still to do: a stress harness for the server (many scripts, many threads, outputs
   equal to a single-threaded run, `memory_limit` holding per thread);
   module startup per VM and libmagic's
   stderr capture; worker mode with N threads (written, see below); zero-copy shared compiled
@@ -164,12 +164,18 @@ output buffer is the second, as every row above that echoes is slow.
   `perf/OPCACHE_ZTS_PLAN.md` (`Rc<CompiledUnit>` and `ZStr` are `!Send`),
   weeks of engine work, so it is documented, not attempted; the default timezone and `intl.default_locale` per
   thread.
+- **`max_execution_time` counts wall-clock time** under ZTS, as C's ZTS
+  build does (`Zend/zend_max_execution_timer.c`, `CLOCK_BOOTTIME`), where
+  php-fpm's usual NTS build counts CPU time (`ITIMER_PROF`): a page that
+  streams or waits for 30 s is stopped here and would not be behind
+  php-fpm. Not decided: counting CPU time per thread, as NTS does, is 1 to
+  2 hours.
 - **opcache tuned for the server:** `validate_timestamps=0` with the file
   watcher invalidating changed scripts, so no `stat` per included file;
   `opcache.preload` at startup. Compiled scripts are already kept across
   requests.
-- **Response cache** in the network threads (`cache.rs`): **written, not yet
-  verified** (nothing was built or run). A PHP response marked cacheable
+- **Response cache** in the network threads (`cache.rs`): unit-tested, not
+  yet checked end to end or measured. A PHP response marked cacheable
   (`Cache-Control` `s-maxage`, then `max-age`, else `Expires` less `Date`;
   not `private`, `no-store`, `no-cache`; no `Set-Cookie`; no `Vary: *`;
   statuses 200, 203, 204, 300, 301, 308, 404, 410) is stored when the script
@@ -187,9 +193,8 @@ output buffer is the second, as every row above that echoes is slow.
   that streams (not stored), `--cache-default-ttl` for responses with no
   freshness header is off (0).
 - **Worker mode** is in (`--worker FILE`, `--max-requests N`,
-  `php_server_handle_request(callable)`; `examples/worker.php`). Written,
-  not yet verified (nothing was compiled or run): the end of each handler
-  call now does the parts of `php_request_shutdown()` a long-running script
+  `php_server_handle_request(callable)`; `examples/worker.php`), checked by
+  `tests/smoke.sh`. The end of each handler call does the parts of `php_request_shutdown()` a long-running script
   has (`php_cli_server::sapi::worker_request_end`):
   - the shutdown functions the handler registered run, in order, and are
     forgotten (`Vm::worker_run_shutdown_functions`; the ones the worker
@@ -214,17 +219,17 @@ output buffer is the second, as every row above that echoes is slow.
     so is the C library's locale (with glibc; elsewhere it is the process's).
   - With `--php-threads N` each thread boots its own worker script and
     takes jobs from the shared queue; all worker state is per thread
-    (`WORKER`, the VM, the allocator), so nothing new is shared. Reviewed,
-    not run: needs a test with N > 1 (idle workers, a handler that
-    sleeps, queue close with several workers waiting, `--max-requests`).
+    (`WORKER`, the VM, the allocator), so nothing new is shared.
+    `tests/smoke.sh` runs two worker threads (a slow request on one does
+    not show on the other); not tested yet: idle workers, queue close with
+    several workers waiting, `--max-requests`.
   Still to do: it is not measured yet (against per-request mode and
   FrankenPHP's worker mode); whether `RSHUTDOWN` of every extension (not
   only the session's) should run per handler call.
 - **Per-request overhead:** `hello.php` costs 270 µs of CPU per request
   against 170 µs for nginx and `php-cgi` together, so about 100 µs more is
-  spent around a request that does nothing. Not profiled (no build was
-  possible); changes made by reading the code, each written but not
-  verified or measured:
+  spent around a request that does nothing. Not profiled yet; changes made
+  by reading the code, built and tested but not measured:
   - `$_SERVER`/`$_ENV` no longer register every process environment
     variable again per request: the arrays are built once per thread, kept
     in persistent memory and shared copy-on-write until `putenv()` changes
@@ -237,10 +242,8 @@ output buffer is the second, as every row above that echoes is slow.
     second 8 KiB buffer allocated when a response ends;
   - `read_body` returns at once for a request with no body (no timer);
     `php_response` slices the first output record instead of copying it.
-  Second round, also written by reading the code and NOT built, tested or
-  measured (no `cargo` was run; treat every item as unverified until the
-  coordinator's build and `cargo test -p php-server-single -p php-cli-server`
-  pass):
+  Second round, also by reading the code, built and unit-tested
+  (`script.rs`, `cgi.rs`), not measured:
   - `script::ScriptCache`: the PHP thread no longer reads the script per
     request. One `stat` gives a stamp (device, inode, size, mtime, ctime);
     a match returns the kept source (`Arc<[u8]>`, handed to
@@ -264,8 +267,7 @@ output buffer is the second, as every row above that echoes is slow.
     of formatting a date and a string;
   - `php_cli_server::sapi.rs` was touched (outside this crate): only
     `CgiInfo.preread` and its use in `run_cgi_script`.
-  Deliberately not done (needs a build and a profile, or touches files this
-  round was told to leave alone):
+  Not done (each needs a profile first, or a change outside this crate):
   - the execution timer under ZTS: `arm_timer` takes the `ZTS_TIMERS` lock
     and scans it, and `wake_watchdog` does a `getpid` and a futex wake per
     arm; a skip when the watchdog is already due before the new deadline
@@ -328,8 +330,8 @@ Done:
   or an untrusted entry, on the network thread (no hop to tokio's blocking
   pool).
 
-Written, **not yet verified** (no build, test or run yet; `src/inotify.rs`,
-`src/statics.rs`, `src/sendfile.rs`, `src/config.rs`, `src/route.rs`):
+Also done (unit tests in `src/inotify.rs`, `src/statics.rs`,
+`src/sendfile.rs`, `src/config.rs` and `src/route.rs`; `tests/smoke.sh`):
 
 - **File watcher:** inotify through `libc` (`src/inotify.rs`, no `notify`
   crate) on every directory the cache holds a file of; a thread drops a
@@ -343,8 +345,8 @@ Written, **not yet verified** (no build, test or run yet; `src/inotify.rs`,
   entries are never trusted, they are re-checked every request).
 - **One `stat` instead of two:** routing asks the cache (`is_fresh_file`) before
   it stats, and a fresh hit then makes none; a miss still costs routing's
-  `stat` and the fill's. Walk mode (`--router`, `--walk-paths`) still stats
-  while routing.
+  `stat` and the fill's. With `--router`, routing still stats as it
+  walks the path.
 - **Keeping the mapping:** a file of 64 KiB and more is mapped once
   (`SharedMap`) and the mapping lives with the cache entry (up to 256 MiB a
   file, 512 files, 2 GiB mapped in all, least recently served dropped first;
@@ -387,24 +389,22 @@ Not done:
 - **HTTP/1.0 clients** (ab, nginx's `proxy_pass` by default) get PHP
   responses of up to 1 MiB collected to send their length, so the
   connection stays open; larger ones close it.
-- **Small PHP responses with a length** (`collect.rs`): **written, not yet
-  verified.** When the script has ended before the head is sent (its channel
+- **Small PHP responses with a length** (`collect.rs`): unit-tested, not
+  measured. When the script has ended before the head is sent (its channel
   is closed, or closes within 15 µs of being found empty), a body of up to
   64 KiB goes out with `Content-Length` in one write instead of chunked;
   a script that runs on (a `flush()`, a long page) still streams. Not done:
   measured (the 15 µs spin is a guess; it could be smaller or replaced by an
   "ended" flag from the PHP thread, but `php.rs` is not touched here).
 - **TLS** (`tls.rs`, `--tls-cert`, `--tls-key`, `--tls-no-h2`,
-  `--tls-no-tickets`, `--tls-session-cache`): **written, not yet verified.**
-  rustls with the `ring` provider behind the cargo feature `tls` (on by
+  `--tls-no-tickets`, `--tls-session-cache`): rustls with the `ring` provider behind the cargo feature `tls` (on by
   default; the crates resolve offline), ALPN `h2` and `http/1.1`, session
   tickets (rotating keys) and an id cache, `HTTPS=on` and
-  `REQUEST_SCHEME=https` for PHP. No handshake was ever run, so no test
-  exercises one (the unit tests load an `openssl`-made certificate). Not
-  done: `sendfile` over TLS (kTLS: static files are written through the
+  `REQUEST_SCHEME=https` for PHP. `tests/smoke.sh` serves HTTPS with
+  `--secure`, and `wss://` was checked with node's client. Not done: `sendfile` over TLS (kTLS: static files are written through the
   stream), OCSP stapling, client certificates, SNI with several
   certificates, certificate reload, 0-RTT, measuring the cost.
-- **Accept** (`listener.rs`): **written, not yet verified.** With more than
+- **Accept** (`listener.rs`, unit-tested): with more than
   one network thread each thread is a current-thread runtime with its own
   listener on the address (`SO_REUSEPORT`, `--no-reuse-port` for one
   listener on one multi-thread runtime, `--backlog`). Connections stay on
@@ -414,7 +414,7 @@ Not done:
   (`spawn_conn`). The kernel picks the listener by a hash of
   the addresses, so a few connections can land unevenly; not measured against
   the old arrangement, which could steal work between threads.
-- **HTTP/2 and HTTP/1 tuning** (`tuning.rs`): **written, not yet verified.**
+- **HTTP/2 and HTTP/1 tuning** (`tuning.rs`, its options unit-tested):
   `--h2-stream-window`, `--h2-conn-window`, `--h2-adaptive-window`,
   `--h2-max-streams`, `--h2-max-frame`, `--h2-max-send-buf`,
   `--h2-max-header-list`, `--h2-ping`, `--h1-max-buf`, `--h1-max-headers`,
@@ -423,7 +423,13 @@ Not done:
 
 ## WebSockets
 
-Built in (`src/ws/`, `SERVER_PLAN.md` step 6). Not done yet:
+Built in (`src/ws/`, `SERVER_PLAN.md` step 6); how to use them is in
+`high-performance-server.md` at the top of the repository. Checked by the
+unit tests in `src/ws/` and by `tests/smoke.sh`: the handshake's answers
+with curl, the messages with node's client against the handler files it
+writes (`tests/ws-client.mjs`), and the demo in the repository's
+`site_demo_ws` (chat, echo, announce; `tests/ws-demo.mjs`). `wss://` over
+`--tls-cert` was checked by hand with node. Not done yet:
 - permessage-deflate (RFC 7692): tungstenite has none, so the handshake
   agrees to no extension.
 - WebSockets over HTTP/2 (RFC 8441, extended CONNECT): an HTTP/2 request
@@ -443,17 +449,19 @@ Built in (`src/ws/`, `SERVER_PLAN.md` step 6). Not done yet:
 - Measured on the debug build (10,000 idle connections to a persistent
   handler: 29–34 kB each, a page's publish to all of them in 223–241 ms, all
   closed with 1001 within 0.6–0.7 s of SIGTERM); not yet on the release build.
+- The demo's pages were not run in a browser: `tests/ws-demo.mjs` speaks
+  their protocol with node, and their scripts are only syntax-checked.
 
 ## Measuring
 
 - `ab` speaks HTTP/1.0, so nginx's PHP responses close the connection (no
   length) while ours keep it: the PHP rows compare slightly different things.
-  A keep-alive HTTP/1.1 load generator (wrk, oha, h2load; none installed)
-  would compare like with like and add HTTP/2.
+  `../bench/loadgen.py`, a keep-alive HTTP/1.1 and HTTP/2 (h2c) load
+  generator, compares like with like; `compare.py` still runs `ab`.
 - php-fpm is not installed; `php-cgi8.5` with one process stands in for one
   FPM worker. FrankenPHP, the plan's yardstick for the single-process
   design, is not installed either.
 - The application pages of `perf/bench/timing.py` (the plan's ruler) are not
   run through the server yet, only the three-page site.
-- `perf` is not allowed on this box (`perf_event_paranoid` is 4), so the
-  server has not been profiled.
+- The server has not been profiled (`perf` is allowed:
+  `perf_event_paranoid` is 1).

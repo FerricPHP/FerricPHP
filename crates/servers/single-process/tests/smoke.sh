@@ -5,15 +5,17 @@
 # Smoke test of the `php-server` binary (crates/servers/single-process) with
 # curl: static files, Range, If-Range, the RFC 9110 preconditions, the HTML
 # error pages, a PHP script, WebSockets (their messages with node's client,
-# ws-client.mjs, when node is installed), and a `--router` that falls through.
+# ws-client.mjs, when node is installed), the WebSocket demo in the
+# repository's site_demo_ws (ws-demo.mjs), worker mode, and a `--router`
+# that falls through.
 #
 #   crates/servers/single-process/tests/smoke.sh target/debug/php-server [PORT]
 #
-# Build it with `cargo build -p php-cli --features fast --bin php-server`.
-# Four servers are started in a temporary document root (PORT to PORT+3; a
-# port above 20000 is picked when PORT is not given) and each is killed by
-# its own PID when the script ends. Exit status: 0 when every check passes,
-# 1 when one fails, 2 for a usage error.
+# Build it with `cargo build -p php-cli -p php-shims`. Six servers are
+# started on PORT to PORT+5 (a port above 20000 is picked when PORT is not
+# given), the demo's in site_demo_ws and the others in a temporary document
+# root, and each is killed by its own PID when the script ends. Exit
+# status: 0 when every check passes, 1 when one fails, 2 for a usage error.
 
 set -u
 
@@ -83,9 +85,10 @@ header() {
               v = substr($0, i + 1); sub(/^[ \t]+/, "", v); print v; exit } }'
 }
 
-# start NAME PORT [server options]: starts a server, waits until it answers.
+# start NAME PORT [server options]: starts a server, waits until it answers
+# (for $PROBE, /a.txt when it is not set).
 start() {
-    local name=$1 port=$2
+    local name=$1 port=$2 probe=${PROBE:-/a.txt}
     shift 2
     "$BIN" -l "127.0.0.1:$port" -t "$DOC" --php-threads 2 --network-threads 1 \
         --grace 1 "$@" >"$LOGS/$name.log" 2>&1 &
@@ -99,7 +102,7 @@ start() {
             FAILED=1
             exit 1
         fi
-        if [ "$(code "http://127.0.0.1:$port/a.txt")" = 200 ]; then return 0; fi
+        if [ "$(code "http://127.0.0.1:$port$probe")" = 200 ]; then return 0; fi
         sleep 0.2
     done
     echo "the $name server did not answer on port $port" >&2
@@ -484,6 +487,35 @@ if command -v node >/dev/null && node -e 'process.exit(typeof WebSocket === "fun
     done < <(node "$(dirname "$0")/ws-client.mjs" "ws://127.0.0.1:$PORT" 2>&1)
 else
     echo "skip the WebSocket messages: no node with a WebSocket client"
+fi
+
+echo "== the WebSocket demo (site_demo_ws)"
+DEMO=$(readlink -f "$(dirname "$0")/../../../../site_demo_ws")
+DPORT=$((PORT + 5))
+DBASE="http://127.0.0.1:$DPORT"
+PROBE=/style.css start demo "$DPORT" -t "$DEMO"
+for page in / /chat.html /chat.js /echo.html /echo.js /announce.php; do
+    check "demo: $page" 200 "$(code "$DBASE$page")"
+done
+check "demo: its handlers are no pages" 404 "$(code "$DBASE/ws/chat.php")"
+DH=$(curl -s -D - --max-time 2 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+    "$DBASE/chat?room=lobby" | tr -d '\r')
+check "demo: a chat without a name: 400" 400 "$(printf '%s\n' "$DH" | status)"
+contains "demo: and why" "Give a name of 1 to 20" "$DH"
+if command -v node >/dev/null && node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)'; then
+    DOUT=$(node "$(dirname "$0")/ws-demo.mjs" "ws://127.0.0.1:$DPORT" 2>&1)
+    DRC=$?
+    while IFS= read -r line; do
+        case $line in
+            "ok   "*) pass "demo: ${line#ok   }" ;;
+            "FAIL "*) fail "demo: ${line#FAIL }" ;;
+        esac
+    done <<<"$DOUT"
+    check "demo: the node checks ran to their end" 0 "$DRC"
+    [ "$DRC" -eq 0 ] || printf '%s\n' "$DOUT" | grep -v '^ok' | head -20
+else
+    echo "skip the demo's WebSocket messages: no node with a WebSocket client"
 fi
 
 echo "== worker mode: nothing of one client's request reaches the next"
