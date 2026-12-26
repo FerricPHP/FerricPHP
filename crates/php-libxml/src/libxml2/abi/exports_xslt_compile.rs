@@ -1814,8 +1814,8 @@ unsafe fn xslt_free_style_pre_comp(comp: *mut c_void) {
     if comp.is_null() {
         return;
     }
-    // An xsl:attribute's precomputed name and namespace are its own, and
-    // an xsl:number's strings and patterns.
+    // An xsl:attribute's precomputed name and namespace are its own, an
+    // xsl:number's strings and patterns, and an xsl:sort's strings.
     let type_ = (*(comp as *mut _xsltElemPreComp)).type_;
     if type_ == crate::libxml2::xslt::attributes::XSLT_FUNC_ATTRIBUTE {
         crate::libxml2::xslt::attributes::free_attribute_comp(comp.cast());
@@ -1823,6 +1823,10 @@ unsafe fn xslt_free_style_pre_comp(comp: *mut c_void) {
     }
     if type_ == crate::libxml2::xslt::numbering::comp::XSLT_FUNC_NUMBER {
         crate::libxml2::xslt::numbering::comp::free_number_comp(comp.cast());
+        return;
+    }
+    if type_ == crate::libxml2::xslt::sorting::XSLT_FUNC_SORT {
+        crate::libxml2::xslt::sorting::free_sort_comp(comp.cast());
         return;
     }
     xmlFreeImpl(comp);

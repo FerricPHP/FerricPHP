@@ -4,7 +4,8 @@
 // The recursion cases of variables_tests.rs with /usr/bin/php8.5's
 // results: the stylesheet run through XSLTProcessor over the source
 // given, with $maxTemplateDepth set to 10, each case at the deepest
-// nesting that still runs and one past it.
+// nesting that still runs and one past it, and a template whose match
+// pattern holds printf directives, which the stack dump prints as text.
 
 /// (name, source, stylesheet, php8.5's result, its messages).
 const DEPTH: &[(&str, &str, &str, Want, &[&str])] = &[
@@ -63,5 +64,12 @@ const DEPTH: &[(&str, &str, &str, Want, &[&str])] = &[
         "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:output method=\"text\"/><xsl:template match=\"/\"><xsl:for-each select=\".\"><xsl:for-each select=\".\"><xsl:for-each select=\".\"><xsl:for-each select=\".\"><xsl:for-each select=\".\"><xsl:for-each select=\".\"><xsl:for-each select=\".\"><xsl:for-each select=\".\"><xsl:for-each select=\".\"><xsl:for-each select=\".\">x</xsl:for-each></xsl:for-each></xsl:for-each></xsl:for-each></xsl:for-each></xsl:for-each></xsl:for-each></xsl:for-each></xsl:for-each></xsl:for-each></xsl:template></xsl:stylesheet>",
         Want::Fail,
         &["xsltApplySequenceConstructor: A potential infinite template recursion was detected.\nYou can adjust xsltMaxDepth (--maxdepth) in order to raise the maximum number of nested template calls and variables/params (currently set to 10).", "Templates:", "#0 name / ", "Variables:"],
+    ),
+    (
+        "recursion in a template matching %n%s",
+        "<r/>",
+        "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:output method=\"text\"/><xsl:template match=\"r[not(contains(., '%n%s'))]\"><xsl:apply-templates select=\".\"/></xsl:template></xsl:stylesheet>",
+        Want::Fail,
+        &["xsltApplySequenceConstructor: A potential infinite template recursion was detected.\nYou can adjust xsltMaxDepth (--maxdepth) in order to raise the maximum number of nested template calls and variables/params (currently set to 10).", "Templates:", "#0 name r[not(contains(., '%n%s'))] ", "#1 name r[not(contains(., '%n%s'))] ", "#2 name r[not(contains(., '%n%s'))] ", "#3 name r[not(contains(., '%n%s'))] ", "#4 name r[not(contains(., '%n%s'))] ", "#5 name r[not(contains(., '%n%s'))] ", "#6 name r[not(contains(., '%n%s'))] ", "#7 name r[not(contains(., '%n%s'))] ", "#8 name r[not(contains(., '%n%s'))] ", "#9 name r[not(contains(., '%n%s'))] ", "Variables:"],
     ),
 ];

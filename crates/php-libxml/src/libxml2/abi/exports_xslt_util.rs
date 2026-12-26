@@ -1,4 +1,4 @@
-// Derived from libxslt 1.1.45 xsltlocale.c, xsltutils.c, security.c, xslt.c and documents.c, through libxml-rs 0.1.0-alpha.60 src/abi/exports_xslt_util.rs.
+// Derived from libxslt 1.1.39 xsltlocale.c and 1.1.45 xsltutils.c, security.c, xslt.c and documents.c, through libxml-rs 0.1.0-alpha.60 src/abi/exports_xslt_util.rs. Similarity metric to original: 26%
 //   libxslt: Copyright (C) 2001-2002 Daniel Veillard.  All Rights Reserved. Authors: Nick Wellnhofer, winapi port: Roumen Petrov, daniel@veillard.com
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -20,10 +20,10 @@
 //!
 //! # Upstream contract
 //!
-//! Parity target is upstream libxslt 1.1.45 `xsltutils.c` (plus `security.c`
-//! and `xsltlocale.c`) with the upstream headers; residuals R-000160 (trivial
-//! security/debug bodies), R-000161 (variadic generic error printers) and
-//! R-000168 (LC_ALL_MASK on musl) touch this module.
+//! Parity target is upstream libxslt 1.1.45 `xsltutils.c` (plus `security.c`)
+//! and 1.1.39 `xsltlocale.c`, the version C PHP links here, with the
+//! upstream headers; residuals R-000160 (trivial security/debug bodies) and
+//! R-000161 (variadic generic error printers) touch this module.
 //!
 //! # Conceptual behavior
 //!
@@ -50,8 +50,8 @@
 //! dispositioned as intentional no-ops rather than stubs. R-000161 (11.1-K):
 //! `xsltGenericError`/`xsltGenericErrorContext` default to the variadic stderr
 //! printers via x86-64 SysV inline-asm va_list shims (stable Rust cannot
-//! define variadic extern fns). R-000168 (11.1-U): LC_ALL_MASK is built by
-//! hand on musl because the libc crate lacks it there.
+//! define variadic extern fns). LC_COLLATE_MASK is built by hand because the
+//! libc crate lacks it for musl.
 //!
 //! # Deliberate oddities
 //!
@@ -97,13 +97,9 @@ use crate::libxml2::abi::allocator::xmlMallocImpl;
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::*;
 
-// LC_ALL_MASK: the libc crate does not export it for musl targets; the mask
-// is every category bit below LC_ALL (upstream xsltlocale.c builds the same
-// mask from the individual categories on non-glibc systems).
-#[cfg(target_env = "musl")]
-const LC_ALL_MASK: c_int = (1 << libc::LC_ALL) - 1;
-#[cfg(not(target_env = "musl"))]
-use libc::LC_ALL_MASK;
+// LC_COLLATE_MASK, the one category xsltNewLocale asks newlocale for,
+// built as glibc and musl build it (the libc crate lacks it for musl).
+const LC_COLLATE_MASK: c_int = 1 << libc::LC_COLLATE;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Security (security.c)
@@ -563,8 +559,9 @@ static CALIBRATION_OFFSET: core::sync::atomic::AtomicI64 = core::sync::atomic::A
 // Collation locales (xsltlocale.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// `xsltNewLocale` (xsltlocale.c): create a collation locale for a language
-/// tag. Returns an opaque locale handle, or NULL on failure.
+/// `xsltNewLocale` (xsltlocale.c): the collation locale (a `locale_t`
+/// with LC_COLLATE only) of a language tag, or NULL when none is
+/// installed.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -576,87 +573,132 @@ pub unsafe extern "C" fn xsltNewLocale(
     languageTag: *const xmlChar,
     _lowerFirst: c_int,
 ) -> *mut c_void {
+    // libxslt 1.1.39 xsltlocale.c xsltNewLocale (XSLT_LOCALE_POSIX):
+    // "pt-br" becomes "pt_BR.UTF-8", a collation locale; then the
+    // language alone; then, for a two-letter language, its most common
+    // region (xsltDefaultRegion).
     if languageTag.is_null() {
         return ptr::null_mut();
     }
-    // Port of upstream 1.1.45 xsltlocale.c xsltNewLocale (XSLT_LOCALE_POSIX):
-    // convert "pt-br" -> "pt_BR.UTF-8" and try newlocale(LC_ALL_MASK, ...).
     let tag = std::ffi::CStr::from_ptr(languageTag as *const c_char).to_bytes();
-    let mut name: Vec<u8> = Vec::new();
-    let mut i = 0;
-    while i < tag.len() && tag[i].is_ascii_alphabetic() {
-        name.push(tag[i].to_ascii_lowercase());
-        i += 1;
-    }
-    let llen = i;
-    if llen == 0 {
+    let open = |name: &[u8]| {
+        let mut z = name.to_vec();
+        z.extend_from_slice(b".UTF-8\0");
+        libc::newlocale(
+            LC_COLLATE_MASK,
+            z.as_ptr().cast::<c_char>(),
+            ptr::null_mut(),
+        )
+    };
+    let lang: Vec<u8> = tag
+        .iter()
+        .take(XSLTMAX_ISO639LANGLEN)
+        .take_while(|c| c.is_ascii_alphabetic())
+        .map(u8::to_ascii_lowercase)
+        .collect();
+    if lang.is_empty() {
         return ptr::null_mut();
     }
-    if i < tag.len() {
-        if tag[i] != b'-' {
+    let rest = &tag[lang.len()..];
+    if !rest.is_empty() {
+        let Some(country) = rest.strip_prefix(b"-") else {
+            return ptr::null_mut();
+        };
+        let region: Vec<u8> = country
+            .iter()
+            .take(XSLTMAX_ISO3166CNTRYLEN)
+            .take_while(|c| c.is_ascii_alphabetic())
+            .map(u8::to_ascii_uppercase)
+            .collect();
+        if region.is_empty() || region.len() != country.len() {
             return ptr::null_mut();
         }
-        i += 1;
-        name.push(b'_');
-        let mut j = 0;
-        while i < tag.len() && tag[i].is_ascii_alphabetic() && j < 2 {
-            name.push(tag[i].to_ascii_uppercase());
-            i += 1;
-            j += 1;
-        }
-        if j == 0 || i < tag.len() {
-            return ptr::null_mut();
-        }
-        name.extend_from_slice(b".UTF-8");
-        name.push(0);
-        let locale = libc::newlocale(LC_ALL_MASK, name.as_ptr() as *const c_char, ptr::null_mut());
+        let locale = open(&[lang.as_slice(), b"_", &region].concat());
         if !locale.is_null() {
             return locale;
         }
-        // Continue without the country code.
-        name.truncate(llen);
     }
-    // Try the language without a territory (e.g. "eo.UTF-8").
-    name.extend_from_slice(b".UTF-8");
-    name.push(0);
-    let locale = libc::newlocale(LC_ALL_MASK, name.as_ptr() as *const c_char, ptr::null_mut());
+    let locale = open(&lang);
     if !locale.is_null() {
         return locale;
     }
-    // For two-letter languages upstream consults xsltDefaultRegion; the
-    // candidate keeps the common ISO-3166 fallbacks. Divergence: languages
-    // absent from the table return NULL where upstream may find a region.
-    if llen == 2 {
-        let region: Option<&[u8]> = match &name[..llen] {
-            b"en" => Some(b"US"),
-            b"fr" => Some(b"FR"),
-            b"de" => Some(b"DE"),
-            b"es" => Some(b"ES"),
-            b"it" => Some(b"IT"),
-            b"pt" => Some(b"BR"),
-            b"nl" => Some(b"NL"),
-            b"sv" => Some(b"SE"),
-            b"ja" => Some(b"JP"),
-            b"zh" => Some(b"CN"),
-            b"ko" => Some(b"KR"),
-            b"ru" => Some(b"RU"),
-            b"pl" => Some(b"PL"),
-            _ => None,
-        };
-        if let Some(region) = region {
-            let mut rn: Vec<u8> = name[..llen].to_vec();
-            rn.push(b'_');
-            rn.extend_from_slice(region);
-            rn.extend_from_slice(b".UTF-8");
-            rn.push(0);
-            let locale =
-                libc::newlocale(LC_ALL_MASK, rn.as_ptr() as *const c_char, ptr::null_mut());
-            if !locale.is_null() {
-                return locale;
-            }
-        }
+    if lang.len() != 2 {
+        return ptr::null_mut();
     }
-    ptr::null_mut()
+    match xslt_default_region(lang[0], lang[1]) {
+        Some(region) => open(&[lang.as_slice(), b"_", region].concat()),
+        None => ptr::null_mut(),
+    }
+}
+
+/// `XSLTMAX_ISO639LANGLEN` and `XSLTMAX_ISO3166CNTRYLEN` (xsltlocale.c).
+const XSLTMAX_ISO639LANGLEN: usize = 8;
+const XSLTMAX_ISO3166CNTRYLEN: usize = 8;
+
+/// `xsltDefaultRegion` (xsltlocale.c): the most common region of a
+/// two-letter language, from the locales of glibc 2.3.3.
+fn xslt_default_region(c0: u8, c: u8) -> Option<&'static [u8]> {
+    let region: &[u8] = match (c0, c) {
+        (b'a', b'a' | b'm') | (b'o', b'm') | (b's', b'o') => b"ET",
+        (b'a', b'f') | (b's', b't') | (b'x', b'h') | (b'z', b'u') => b"ZA",
+        (b'a', b'n') | (b'c', b'a') | (b'e', b's' | b'u') | (b'g', b'l') => b"ES",
+        (b'a', b'r') => b"AE",
+        (b'a', b'z') => b"AZ",
+        (b'b', b'e') => b"BY",
+        (b'b', b'g') => b"BG",
+        (b'b', b'n') => b"BD",
+        (b'b', b'r') | (b'f', b'r') => b"FR",
+        (b'b', b's') => b"BA",
+        (b'c', b's') => b"CZ",
+        (b'c', b'y') | (b'g', b'v') | (b'k', b'w') => b"GB",
+        (b'd', b'a') => b"DK",
+        (b'd', b'e') => b"DE",
+        (b'e', b'l') => b"GR",
+        (b'e', b'n' | b'o') => b"US",
+        (b'e', b't') => b"EE",
+        (b'f', b'a') => b"IR",
+        (b'f', b'i') => b"FI",
+        (b'f', b'o') => b"FO",
+        (b'g', b'a') => b"IE",
+        (b'h', b'e') | (b'i', b'w') => b"IL",
+        (b'h', b'i') | (b'm', b'l' | b'r') | (b'p', b'a') | (b't', b'a' | b'e') => b"IN",
+        (b'h', b'r') => b"HT",
+        (b'h', b'u') => b"HU",
+        (b'i', b'd') => b"ID",
+        (b'i', b's') => b"IS",
+        (b'i', b't') => b"IT",
+        (b'j', b'a') => b"JP",
+        (b'k', b'l') => b"GL",
+        (b'k', b'o') => b"KR",
+        (b'l', b't') => b"LT",
+        (b'l', b'v') => b"LV",
+        (b'm', b'k') => b"MK",
+        (b'm', b'n') => b"MN",
+        (b'm', b's') => b"MY",
+        (b'm', b't') => b"MT",
+        (b'n', b'b' | b'n' | b'o') | (b's', b'e') => b"NO",
+        (b'n', b'e') => b"NP",
+        (b'n', b'l') => b"NL",
+        (b'p', b'l') => b"PL",
+        (b'p', b't') => b"PT",
+        (b'r', b'o') => b"RO",
+        (b'r', b'u') | (b't', b't') => b"RU",
+        (b's', b'h') => b"YU",
+        (b's', b'k') => b"SK",
+        (b's', b'l') => b"SI",
+        (b's', b'q') => b"AL",
+        (b's', b'v') => b"SE",
+        (b't', b'h') => b"TH",
+        (b't', b'i') => b"ER",
+        (b't', b'r') => b"TR",
+        (b'u', b'k') => b"UA",
+        (b'u', b'r') => b"PK",
+        (b'v', b'i') => b"VN",
+        (b'w', b'a') => b"BE",
+        (b'z', b'h') => b"CN",
+        _ => return None,
+    };
+    Some(region)
 }
 
 /// `xsltFreeLocale` (xsltlocale.c): free a locale created by
@@ -685,8 +727,8 @@ pub unsafe extern "C" fn xsltFreeLocale(locale: *mut c_void) {
 #[no_mangle]
 pub const unsafe extern "C" fn xsltFreeLocales() {}
 
-/// `xsltLocaleStrcmp` (xsltlocale.c): compare two strings in a collation
-/// locale (upstream uses strcoll).
+/// `xsltLocaleStrcmp` (xsltlocale.c): deprecated in 1.1.39, where it
+/// compares the strings as xmlStrcmp does, whatever the locale.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -695,23 +737,27 @@ pub const unsafe extern "C" fn xsltFreeLocales() {}
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn xsltLocaleStrcmp(
-    locale: *mut c_void,
+    _locale: *mut c_void,
     str1: *const xmlChar,
     str2: *const xmlChar,
 ) -> c_int {
-    if str1.is_null() || str2.is_null() {
-        return 0;
-    }
-    if locale.is_null() {
-        return libc::strcmp(str1 as *const c_char, str2 as *const c_char);
-    }
-    // Upstream 1.1.45 xsltlocale.c uses strcoll with the process locale
-    // (the newlocale handle is created but never selected); match that.
-    libc::strcoll(str1 as *const c_char, str2 as *const c_char)
+    // libxslt 1.1.39: deprecated, the same as xmlStrcmp.
+    crate::libxml2::xml::string::xml_strcmp(str1, str2)
 }
 
-/// `xsltStrxfrm` (xsltlocale.c): transform a string for collation
-/// comparison (upstream uses strxfrm_l into a newly allocated buffer).
+extern "C" {
+    /// glibc's strxfrm_l (string.h, POSIX.1-2008), which the libc crate
+    /// does not declare for this target.
+    fn strxfrm_l(
+        dest: *mut c_char,
+        src: *const c_char,
+        n: libc::size_t,
+        locale: libc::locale_t,
+    ) -> libc::size_t;
+}
+
+/// `xsltStrxfrm` (xsltlocale.c): the collation key of `string` in
+/// `locale`, a string the caller frees with xmlFree; NULL on error.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -723,35 +769,37 @@ pub unsafe extern "C" fn xsltStrxfrm(locale: *mut c_void, string: *const xmlChar
     if string.is_null() {
         return ptr::null_mut();
     }
-    let len = libc::strlen(string as *const c_char);
-    let mut out = vec![0u8; len + 1];
-    // Upstream 1.1.45 xsltlocale.c uses plain strxfrm (process locale).
-    let n = libc::strxfrm(
-        out.as_mut_ptr() as *mut c_char,
-        string as *const c_char,
-        len + 1,
-    );
-    if n > len {
-        // Buffer too small (should not happen with len+1): return a copy.
-        let mut copy = vec![0u8; n + 1];
-        libc::strxfrm(
-            copy.as_mut_ptr() as *mut c_char,
-            string as *const c_char,
-            n + 1,
+    // SAFETY: `locale` is a locale_t of xsltNewLocale and `string` a
+    // NUL-terminated string (the callers' contract); strxfrm_l writes at
+    // most `xstrlen` bytes into the buffer allocated for them.
+    let xstrlen = strxfrm_l(ptr::null_mut(), string.cast::<c_char>(), 0, locale.cast()) + 1;
+    let xstr = xmlMallocImpl(xstrlen).cast::<xmlChar>();
+    if xstr.is_null() {
+        crate::libxml2::xslt::errors::transform_error_msg(
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            b"xsltStrxfrm : out of memory error\n",
         );
-        let p = xmlMallocImpl(n + 1) as *mut xmlChar;
-        if p.is_null() {
-            return ptr::null_mut();
-        }
-        ptr::copy_nonoverlapping(copy.as_ptr(), p, n + 1);
-        return p;
-    }
-    let p = xmlMallocImpl(n + 1) as *mut xmlChar;
-    if p.is_null() {
         return ptr::null_mut();
     }
-    ptr::copy_nonoverlapping(out.as_ptr(), p, n + 1);
-    p
+    let r = strxfrm_l(
+        xstr.cast::<c_char>(),
+        string.cast::<c_char>(),
+        xstrlen,
+        locale.cast(),
+    );
+    if r >= xstrlen {
+        crate::libxml2::xslt::errors::transform_error_msg(
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            b"xsltStrxfrm : strxfrm failed\n",
+        );
+        crate::libxml2::abi::allocator::xmlFreeImpl(xstr.cast());
+        return ptr::null_mut();
+    }
+    xstr
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

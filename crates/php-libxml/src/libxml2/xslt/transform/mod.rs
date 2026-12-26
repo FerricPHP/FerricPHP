@@ -213,6 +213,18 @@ pub unsafe extern "C" fn xsltNewTransformContext(
         // xsltproc --maxdepth/--maxvars).
         (*ctxt).maxTemplateDepth = unsafe { xsltMaxDepth };
         (*ctxt).maxTemplateVars = unsafe { xsltMaxVars };
+        // transform.c: the locale handlers xsl:sort's lang uses.
+        {
+            use crate::libxml2::abi::exports_xslt_compile::{
+                xsltFreeLocaleFunc, xsltGenSortKeyFunc, xsltNewLocaleFunc,
+            };
+            use crate::libxml2::abi::exports_xslt_util::{
+                xsltFreeLocale, xsltNewLocale, xsltStrxfrm,
+            };
+            (*ctxt).newLocale = (xsltNewLocale as xsltNewLocaleFunc) as *mut c_void;
+            (*ctxt).freeLocale = (xsltFreeLocale as xsltFreeLocaleFunc) as *mut c_void;
+            (*ctxt).genSortKey = (xsltStrxfrm as xsltGenSortKeyFunc) as *mut c_void;
+        }
 
         // libxslt 1.1.39: `cur->dict = xmlDictCreateSub(style->dict)`, which
         // draws from __xmlRandom; the XPath context below draws too.
@@ -1211,7 +1223,14 @@ pub(crate) unsafe fn process_xslt_instruction(
             // Only valid inside call-template/apply-templates; ignored.
         }
         Some("sort") => {
-            // Only valid inside for-each/apply-templates; ignored.
+            // transform.c xsltSort: one that xsl:for-each did not take as
+            // its key is an error.
+            crate::libxml2::abi::exports_xslt_exec::xsltSort(
+                ctxt,
+                (*ctxt).node,
+                inst,
+                (*inst).psvi,
+            );
         }
         Some("message") => {
             process_message(ctxt, inst);
@@ -1671,7 +1690,7 @@ unsafe fn apply_templates_in_mode_with(
             ptr::null_mut()
         };
         // Check for xsl:sort children.
-        let sort = find_sort_children(ctxt, inst);
+        let sort = find_sort_children(ctxt, inst, false).unwrap_or(ptr::null_mut());
         let mut node_ptrs: Vec<*mut _xmlNode> = Vec::new();
         let mut i = 0;
         while i < (*nodes).nodeNr {
@@ -2112,8 +2131,18 @@ pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *m
     // body (xsl:apply-imports there is an error).
     let saved_rule = (*ctxt).currentTemplateRule;
     (*ctxt).currentTemplateRule = ptr::null_mut();
-    // Check for xsl:sort children.
-    let sort = find_sort_children(ctxt, inst);
+    // The leading xsl:sort children; too many is an error and nothing
+    // runs (transform.c xsltForEach's `goto error`).
+    let Some(sort) = find_sort_children(ctxt, inst, true) else {
+        (*ctxt).currentTemplateRule = saved_rule;
+        xmlXPathFreeObject(obj);
+        return;
+    };
+    // The sequence constructor starts after them.
+    let mut content = (*inst).children;
+    while is_xslt_element(content, "sort") {
+        content = (*content).next;
+    }
     // Save the current node list state (contextSize/proximityPosition live
     // on the XPath context; UPSTREAM-PARITY: xpath.h).
     let saved_node = (*ctxt).node;
@@ -2175,7 +2204,7 @@ pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *m
                             (*xpath_ctxt).doc = (*n).doc;
                         }
                     }
-                    execute_content(ctxt, (*inst).children);
+                    execute_content(ctxt, content);
                 }
                 k += 1;
             }
@@ -2201,7 +2230,7 @@ pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *m
                         (*xpath_ctxt).doc = (**n).doc;
                     }
                 }
-                execute_content(ctxt, (*inst).children);
+                execute_content(ctxt, content);
             }
         }
     }
@@ -2217,10 +2246,16 @@ pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *m
     xmlXPathFreeObject(obj);
 }
 
-/// Compile every `xsl:sort` child of an instruction, in order, into one
-/// chain (first = primary key; upstream `xsltSortComp` gives each its
-/// own precomp and `xsltDefaultSortFunction` walks all `nbsorts`). The
-/// caller frees the chain with `xsltFreeSortList`.
+/// The `xsl:sort` children of an instruction, compiled in order into one
+/// chain (first = primary key), as transform.c collects them: for
+/// xsl:for-each the leading ones (xsltForEach), for xsl:apply-templates
+/// those among its leading XSLT elements, text skipped, until the
+/// transformation stops (xsltApplyTemplates). One more than XSLT_MAX_SORT
+/// is an error: xsl:for-each then runs nothing (None), and
+/// xsl:apply-templates stops the transformation, with the chain
+/// collected, which xsltSortNodeSet leaves unsorted, as
+/// xsltDefaultSortFunction does. The caller frees the chain with
+/// `xsltFreeSortList`.
 ///
 /// # SAFETY
 ///
@@ -2229,31 +2264,76 @@ pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *m
 unsafe fn find_sort_children(
     ctxt: *mut _xsltTransformContext,
     inst: *mut _xmlNode,
-) -> *mut _xsltSort {
+    for_each: bool,
+) -> Option<*mut _xsltSort> {
+    use crate::libxml2::xslt::sorting::{xsltCompileSort, xsltFreeSortList, XSLT_MAX_SORT};
     if ctxt.is_null() || inst.is_null() {
-        return ptr::null_mut();
+        return Some(ptr::null_mut());
     }
     let mut head: *mut _xsltSort = ptr::null_mut();
     let mut tail: *mut _xsltSort = ptr::null_mut();
+    let mut count = 0;
     let mut child = (*inst).children;
     while !child.is_null() {
-        if is_xslt_element(child, "sort") {
-            // Compile the sort from the instruction node, with the actual
-            // stylesheet so xsltCompileSort can record it on the sort.
-            let style = (*ctxt).style;
-            let sort = crate::libxml2::xslt::sorting::xsltCompileSort(style, child);
-            if !sort.is_null() {
-                if tail.is_null() {
-                    head = sort;
-                } else {
-                    (*tail).next = sort;
-                }
-                tail = sort;
+        if for_each {
+            if !is_xslt_element(child, "sort") {
+                break;
+            }
+        } else {
+            if (*ctxt).state == XSLT_STATE_STOPPED {
+                break;
+            }
+            if (*child).type_ == XML_TEXT_NODE as c_int {
+                child = (*child).next;
+                continue;
+            }
+            if !is_xslt_namespace(child) {
+                break;
+            }
+            if !is_xslt_element(child, "sort") {
+                child = (*child).next;
+                continue;
             }
         }
+        if count >= XSLT_MAX_SORT {
+            if for_each {
+                let msg = format!(
+                    "The number of xsl:sort instructions exceeds the maximum ({XSLT_MAX_SORT}) allowed by this processor.\n"
+                );
+                crate::libxml2::xslt::errors::transform_error_msg(
+                    ctxt,
+                    ptr::null_mut(),
+                    child,
+                    msg.as_bytes(),
+                );
+                xsltFreeSortList(head);
+                return None;
+            }
+            let msg = format!(
+                "The number ({count}) of xsl:sort instructions exceeds the maximum allowed by this processor's settings.\n"
+            );
+            crate::libxml2::xslt::errors::transform_error_msg(
+                ctxt,
+                ptr::null_mut(),
+                child,
+                msg.as_bytes(),
+            );
+            (*ctxt).state = XSLT_STATE_STOPPED;
+            break;
+        }
+        let sort = xsltCompileSort((*ctxt).style, child);
+        if !sort.is_null() {
+            if tail.is_null() {
+                head = sort;
+            } else {
+                (*tail).next = sort;
+            }
+            tail = sort;
+        }
+        count += 1;
         child = (*child).next;
     }
-    head
+    Some(head)
 }
 
 /// Process `xsl:value-of`.
@@ -4189,6 +4269,8 @@ mod availability_tests;
 #[cfg(test)]
 mod extension_tests;
 
+#[cfg(test)]
+mod sort_tests;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]

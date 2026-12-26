@@ -265,7 +265,9 @@ unsafe fn precompute_walk(style: *mut _xsltStylesheet, node: *mut _xmlNode, mark
                 let _ = qname_property(style, cur, c"mode", false);
             }
             validate_one_select(style, cur);
-            if is_xslt_element(cur, "attribute") {
+            if is_xslt_element(cur, "sort") {
+                crate::libxml2::xslt::sorting::xslt_sort_comp_content(style, cur);
+            } else if is_xslt_element(cur, "attribute") {
                 crate::libxml2::xslt::attributes::xslt_attribute_comp(style, cur);
             } else if is_xslt_element(cur, "number") {
                 crate::libxml2::xslt::numbering::comp::xslt_number_comp(style, cur);
@@ -425,6 +427,12 @@ unsafe fn validate_one_select(style: *mut _xsltStylesheet, inst: *mut _xmlNode) 
             let _ = msg_len;
             unsafe { (*style).errors += 1 };
         }
+    }
+    // preproc.c xsltSortComp: data-type, order, case-order and lang come
+    // before the select.
+    if is_sort {
+        // SAFETY: style and inst are valid, inst in the stylesheet tree.
+        unsafe { crate::libxml2::xslt::sorting::xslt_sort_comp(style, inst) };
     }
     let attr = if is_if || is_when {
         c"test".as_ptr() as *const xmlChar
