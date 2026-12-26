@@ -141,6 +141,7 @@ mod php_cli_tests {
     mod trace_text;
     mod trait_property_types;
     mod typed_param_plain_calls;
+    mod typed_property_strictness;
     mod uconverter_callbacks;
     mod uninit_props;
     mod user_stream_stat_warning;
