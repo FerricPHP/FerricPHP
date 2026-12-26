@@ -41,6 +41,7 @@ mod php_cli_tests {
     mod cached_constant_expressions;
     mod call_plans;
     mod catch_alias;
+    mod catch_class_alias;
     mod cgi_requests;
     mod cgi_script_dir_and_preload;
     mod cgi_startup_errors;
