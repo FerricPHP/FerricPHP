@@ -472,20 +472,32 @@ struct DzState {
 /// every live frame but the dumping function's own (whose slot is the
 /// argument slot the count adds itself).
 ///
+/// A reference such a variable holds is one holder of its value, however
+/// many variables share the reference (php-src's `zend_reference` holds the
+/// string once).
+///
 /// Not counted here: the elements of an array (which php-src shares only
 /// when the very same block is stored twice, something an uncounted value
-/// cannot show), what a reference targets and what an object holds, and
-/// two separately built short strings that are equal, which php-src keeps
-/// as two blocks and this VM as one value.
+/// cannot show), what an object holds, and two separately built short
+/// strings that are equal, which php-src keeps as two blocks and this VM
+/// as one value.
 fn in_word_holders(vm: &Vm) -> HashMap<(usize, usize), usize> {
-    fn note(map: &mut HashMap<(usize, usize), usize>, v: &Value) {
+    fn note(map: &mut HashMap<(usize, usize), usize>, refs: &mut HashSet<usize>, v: &Value) {
         if let Some(s) = v.as_str() {
             if !s.is_interned() && !s.is_empty() && !s.is_counted() {
                 *map.entry(s.identity()).or_insert(0) += 1;
             }
+        } else if let Kind::Reference(r) = v.kind() {
+            if refs.insert(r.addr()) {
+                let target = r.get();
+                if !target.is_reference() {
+                    note(map, refs, &target);
+                }
+            }
         }
     }
     let mut map = HashMap::new();
+    let mut refs = HashSet::new();
     // The innermost frame, when a builtin's, is the dumping function's: its
     // slots are the argument slots, and `rc()` adds the one a sent argument
     // is in.
@@ -499,7 +511,7 @@ fn in_word_holders(vm: &Vm) -> HashMap<(usize, usize), usize> {
         };
         for slot in frame.slots.cvs() {
             if let Some(v) = crate::vm::CvSlot::get(slot) {
-                note(&mut map, v);
+                note(&mut map, &mut refs, v);
             }
         }
     }
@@ -515,7 +527,11 @@ fn in_word_holders(vm: &Vm) -> HashMap<(usize, usize), usize> {
                 if crate::zend_execute::is_user_code((*ex).func) {
                     let oa: &crate::zend_execute::OpArray = &*(*ex).func.cast();
                     for i in 0..oa.last_var as usize {
-                        note(&mut map, &*crate::vm_stack::ExecuteData::var_num(ex, i));
+                        note(
+                            &mut map,
+                            &mut refs,
+                            &*crate::vm_stack::ExecuteData::var_num(ex, i),
+                        );
                     }
                 }
                 ex = (*ex).prev_execute_data;
