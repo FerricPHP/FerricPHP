@@ -409,6 +409,12 @@ pub struct PropInfo {
 }
 
 impl PropInfo {
+    /// Whether reading the property is reading its slot: it has one, and no
+    /// `get` hook (`zend_std_read_property`: with a `set` hook alone the
+    /// backing value is read).
+    pub fn reads_slot(&self) -> bool {
+        !self.is_virtual() && self.hooks.as_ref().is_none_or(|h| h.get.is_none())
+    }
     /// Whether the property is virtual (hooked, no backing store).
     pub fn is_virtual(&self) -> bool {
         self.flags & crate::func::flags::VIRTUAL != 0

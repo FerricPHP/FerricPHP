@@ -12267,8 +12267,8 @@ unsafe fn settle_builtin_method(ex: *mut ExecuteData, rec: *const InternalFuncti
 }
 
 /// `zend_get_property_offset` filling the pair for `o`'s class: a declared,
-/// accessible property without hooks of a class without native property
-/// handlers (and, for a write, not readonly, without a set visibility); its
+/// accessible property without a `get` hook of a class without native property
+/// handlers (and, for a write, without hooks, not readonly, without a set visibility); its
 /// type mask for writes. `__get`/`__set` do not block the cache: C fills it
 /// for declared properties regardless (the `silent` flag only suppresses the
 /// bad-name/bad-access notices; the magic is consulted only by the caller —
@@ -12432,7 +12432,7 @@ unsafe fn prop_cache_look_up(
             };
             if let Some(info) = cls.prop_map.get(name) {
                 if info.flags & special == 0
-                    && info.hooks.is_none()
+                    && (info.hooks.is_none() || (!write && info.reads_slot()))
                     && (info.visibility() == flags::PUBLIC
                         || (own && info.visibility() == flags::PROTECTED)
                         || scope.is_some_and(|s| ZStr::ptr_eq(&info.class, &(*s).name)))
@@ -12470,7 +12470,7 @@ unsafe fn prop_cache_look_up(
         }
         match vm.lookup_prop_ref(cls, name, scope.map(|p| &*p)) {
             crate::props::PropLookupRef::Found(info) => {
-                if info.hooks.is_some() || info.is_virtual() {
+                if !info.reads_slot() || (write && info.hooks.is_some()) {
                     return None;
                 }
                 if write
@@ -12536,7 +12536,8 @@ unsafe fn prop_cache_look_up(
 
 /// Remembers in the VM's memo ([`crate::lookup_memo`]) the slot
 /// [`prop_cache_fill_at`] found for `name` on objects of class `cls`:
-/// declared property `info` (not static, virtual or hooked), which the code
+/// declared property `info` (not static, virtual or with a `get` hook; one
+/// with a `set` hook is only read by it), which the code
 /// of `scope` may read. It holds for every scope when the property is
 /// public and no ancestor has private ones, else for `scope`, if that is
 /// the class or an ancestor (so that the class keeps it, and its address).
@@ -12567,7 +12568,7 @@ fn remember_prop(
             _ => return,
         }
     };
-    if info.flags & (flags::READONLY | flags::SET_MASK) == 0 {
+    if info.flags & (flags::READONLY | flags::SET_MASK) == 0 && info.hooks.is_none() {
         word |= WRITE;
     }
     let answer = u64::from(info.slot) | (u64::from(accept) << 32);
