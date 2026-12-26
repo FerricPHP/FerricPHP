@@ -346,6 +346,14 @@ pub struct XmlTextReader {
     /// document is incomplete (the first parse consumed the context's
     /// stashed buffer). Consumed by `run_eof_finalize`.
     reparse_input: Option<InputBuffer>,
+    /// The parser context kept for xmlreader.c's streaming DTD validation:
+    /// xmlTextReaderValidatePush / ValidateCData / ValidatePop run on
+    /// `reader->ctxt->vctxt` as the cursor moves, and their errors carry that
+    /// context's input position. NULL when the reader does not validate
+    /// against the DTD.
+    valid_ctxt: *mut _xmlParserCtxt,
+    /// How many events the streaming DTD validation has reached.
+    valid_done: usize,
 }
 
 impl XmlTextReader {
@@ -405,6 +413,8 @@ impl XmlTextReader {
             doc_incomplete: false,
             finalized: false,
             reparse_input: None,
+            valid_ctxt: ptr::null_mut(),
+            valid_done: 0,
         }
     }
 
@@ -518,8 +528,20 @@ impl XmlTextReader {
             }
         }
 
-        // Free the parser context - we no longer need it.
-        if !self.ctxt.is_null() {
+        // UPSTREAM-PARITY (xmlreader.c xmlTextReaderRead): a reader that
+        // validates against the DTD goes on validating the stream as the
+        // cursor moves, on its parser context, so a complete document keeps
+        // the context, its input standing where the parse stopped. libxml2
+        // 2.9.14 parses a document under 512 bytes (CHUNK_SIZE) in one go,
+        // so there the errors carry the end of the document; a longer one
+        // is parsed chunk by chunk as the cursor needs it, which this
+        // whole-document parse does not reproduce.
+        let complete = result == 0 && well_formed != 0 && !doc.is_null();
+        if complete && (self.options & XML_PARSE_DTDVALID) != 0 && self.did_validate == 1 {
+            let (line, col) = parser.input_line_col();
+            unsafe { self.keep_validation_ctxt(line, col) };
+        } else if !self.ctxt.is_null() {
+            // The parser context is not needed any more.
             unsafe { free_parser_ctxt(self.ctxt) };
         }
         self.ctxt = ptr::null_mut();
@@ -630,6 +652,315 @@ impl XmlTextReader {
             self.state = ReadState::ERROR;
             self.errors.push("Failed to parse document".to_string());
             return -1;
+        }
+    }
+
+    /// Keep the parser context for the streaming DTD validation: only its
+    /// validation context and its input position are used from now on. The
+    /// input windows point into the parse's buffers, which go with the
+    /// parse, and the reader owns the document.
+    ///
+    /// # Safety
+    ///
+    /// `self.ctxt` is the valid parser context of the parse just finished.
+    unsafe fn keep_validation_ctxt(&mut self, line: c_int, col: c_int) {
+        let ctxt = self.ctxt;
+        unsafe {
+            let tab = (*ctxt).inputTab;
+            if !tab.is_null() {
+                for i in 0..(*ctxt).inputNr.max(0) as usize {
+                    let input = *tab.add(i);
+                    if !input.is_null() {
+                        (*input).base = ptr::null();
+                        (*input).cur = ptr::null();
+                        (*input).end = ptr::null();
+                        (*input).length = 0;
+                    }
+                }
+            }
+            if !(*ctxt).input.is_null() {
+                (*(*ctxt).input).line = line;
+                (*(*ctxt).input).col = col;
+            }
+            (*ctxt).myDoc = ptr::null_mut();
+            (*ctxt).node = ptr::null_mut();
+        }
+        self.valid_ctxt = ctxt;
+        self.valid_done = 0;
+    }
+
+    /// Free the context kept for the streaming DTD validation. Runs before
+    /// the document is freed: the open validation states point at its
+    /// element declarations.
+    ///
+    /// # Safety
+    ///
+    /// `self.valid_ctxt` is NULL or the context `keep_validation_ctxt` kept,
+    /// and `self.doc` is still alive.
+    unsafe fn free_valid_ctxt(&mut self) {
+        if self.valid_ctxt.is_null() {
+            return;
+        }
+        unsafe {
+            crate::libxml2::xml::validation::free_vstates(ptr::addr_of_mut!(
+                (*self.valid_ctxt).vctxt
+            ));
+            free_parser_ctxt(self.valid_ctxt);
+        }
+        self.valid_ctxt = ptr::null_mut();
+    }
+
+    /// xmlreader.c's streaming DTD validation (libxml2 2.9.14
+    /// xmlTextReaderValidatePush, ValidateCData, ValidatePop and
+    /// ValidateEntity) for the events the cursor passes on its way to event
+    /// `index` (`events.len()`: past the last one). An element is pushed when
+    /// the cursor reaches it and popped when the cursor leaves it for good,
+    /// from its END_ELEMENT or, when it has none, from the element itself;
+    /// text and CDATA are pushed as character data, and the replacement of
+    /// an entity reference (entities not substituted) is walked.
+    fn validate_stream_to(&mut self, index: usize) {
+        if self.valid_ctxt.is_null() {
+            return;
+        }
+        let len = self.events.len();
+        let target = index.min(len);
+        while self.valid_done <= target {
+            let j = self.valid_done;
+            self.valid_done += 1;
+            // SAFETY: the events' nodes belong to the live document, and
+            // valid_ctxt is the kept context.
+            unsafe {
+                if j > 0 {
+                    self.validate_leave(j - 1);
+                }
+                if j < len {
+                    self.validate_arrive(j);
+                }
+            }
+        }
+    }
+
+    /// The cursor leaves event `i`: an element it will not come back to is
+    /// popped (xmlTextReaderRead's xmlTextReaderValidatePop calls).
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::validate_stream_to`].
+    unsafe fn validate_leave(&mut self, i: usize) {
+        let ev = &self.events[i];
+        let node = ev.node;
+        unsafe {
+            if (*node).type_ != XML_ELEMENT_NODE as c_int {
+                return;
+            }
+            let closes = ev.is_end
+                || ((*node).children.is_null()
+                    && !self
+                        .events
+                        .get(i + 1)
+                        .is_some_and(|next| next.is_end && next.node == node));
+            if closes {
+                self.validate_pop(node);
+            }
+        }
+    }
+
+    /// The cursor reaches event `j` (xmlTextReaderRead past `node_found`).
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::validate_stream_to`].
+    unsafe fn validate_arrive(&mut self, j: usize) {
+        let ev = &self.events[j];
+        if ev.is_end {
+            return;
+        }
+        let node = ev.node;
+        unsafe {
+            match (*node).type_ {
+                t if t == XML_ELEMENT_NODE as c_int => self.validate_push(node),
+                t if t == XML_TEXT_NODE as c_int || t == XML_CDATA_SECTION_NODE as c_int => {
+                    self.validate_cdata(node);
+                }
+                t if t == XML_ENTITY_REF_NODE as c_int
+                    && (*self.valid_ctxt).replaceEntities != 1 =>
+                {
+                    self.validate_entity(node);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// xmlreader.c `xmlTextReaderValidateEntity`: walk the replacement of
+    /// the entity reference `oldnode`, nested references included, pushing,
+    /// popping and pushing character data as the reader would.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::validate_stream_to`]; `oldnode` is an entity reference
+    /// node of the document.
+    unsafe fn validate_entity(&mut self, oldnode: *mut _xmlNode) {
+        let mut ents: Vec<*mut _xmlNode> = Vec::new();
+        let mut node = oldnode;
+        unsafe {
+            loop {
+                let mut descend = true;
+                if (*node).type_ == XML_ENTITY_REF_NODE as c_int {
+                    let decl = (*node).children;
+                    if !decl.is_null()
+                        && (*decl).type_ == XML_ENTITY_DECL as c_int
+                        && !(*decl).children.is_null()
+                    {
+                        ents.push(node);
+                        node = (*decl).children;
+                        if node == oldnode {
+                            break;
+                        }
+                        continue;
+                    }
+                    // The error has probably been raised already.
+                    if node == oldnode {
+                        break;
+                    }
+                    descend = false;
+                } else if (*node).type_ == XML_ELEMENT_NODE as c_int {
+                    self.validate_push(node);
+                } else if (*node).type_ == XML_TEXT_NODE as c_int
+                    || (*node).type_ == XML_CDATA_SECTION_NODE as c_int
+                {
+                    self.validate_cdata(node);
+                }
+                if descend {
+                    if !(*node).children.is_null() {
+                        node = (*node).children;
+                        if node == oldnode {
+                            break;
+                        }
+                        continue;
+                    } else if (*node).type_ == XML_ELEMENT_NODE as c_int {
+                        self.validate_pop(node);
+                    }
+                }
+                // skip_children:
+                if !(*node).next.is_null() {
+                    node = (*node).next;
+                    if node == oldnode {
+                        break;
+                    }
+                    continue;
+                }
+                loop {
+                    node = (*node).parent;
+                    if node.is_null() {
+                        break;
+                    }
+                    if (*node).type_ == XML_ELEMENT_NODE as c_int {
+                        self.validate_pop(node);
+                    }
+                    if (*node).type_ == XML_ENTITY_DECL as c_int
+                        && ents.last().is_some_and(|&r| (*r).children == node)
+                    {
+                        node = ents.pop().unwrap_or(ptr::null_mut());
+                    }
+                    if node.is_null() || node == oldnode {
+                        break;
+                    }
+                    if !(*node).next.is_null() {
+                        node = (*node).next;
+                        break;
+                    }
+                }
+                if node.is_null() || node == oldnode {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// `prefix:name` of an element, NUL-terminated, as xmlreader.c builds
+    /// the qname it validates.
+    ///
+    /// # Safety
+    ///
+    /// `node` is a valid element node.
+    unsafe fn validate_qname(node: *mut _xmlNode) -> Vec<u8> {
+        let mut q = Vec::new();
+        unsafe {
+            let ns = (*node).ns;
+            if !ns.is_null() && !(*ns).prefix.is_null() {
+                q.extend_from_slice(core::ffi::CStr::from_ptr((*ns).prefix.cast()).to_bytes());
+                q.push(b':');
+            }
+            if !(*node).name.is_null() {
+                q.extend_from_slice(core::ffi::CStr::from_ptr((*node).name.cast()).to_bytes());
+            }
+        }
+        q.push(0);
+        q
+    }
+
+    /// xmlreader.c `xmlTextReaderValidatePush`.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::validate_stream_to`]; `node` is an element of the document.
+    unsafe fn validate_push(&mut self, node: *mut _xmlNode) {
+        let q = unsafe { Self::validate_qname(node) };
+        unsafe {
+            let ctxt = self.valid_ctxt;
+            let r = crate::libxml2::xml::validation::validate_push_element(
+                ptr::addr_of_mut!((*ctxt).vctxt),
+                self.doc,
+                node,
+                q.as_ptr(),
+            );
+            (*ctxt).valid &= r;
+            self.was_valid &= r;
+        }
+    }
+
+    /// xmlreader.c `xmlTextReaderValidatePop`.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::validate_push`].
+    unsafe fn validate_pop(&mut self, node: *mut _xmlNode) {
+        let q = unsafe { Self::validate_qname(node) };
+        unsafe {
+            let ctxt = self.valid_ctxt;
+            let r = crate::libxml2::xml::validation::validate_pop_element(
+                ptr::addr_of_mut!((*ctxt).vctxt),
+                self.doc,
+                node,
+                q.as_ptr(),
+            );
+            (*ctxt).valid &= r;
+            self.was_valid &= r;
+        }
+    }
+
+    /// xmlreader.c `xmlTextReaderValidateCData` for a text or CDATA node.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::validate_stream_to`]; `node` is a text or CDATA node.
+    unsafe fn validate_cdata(&mut self, node: *mut _xmlNode) {
+        unsafe {
+            let content = (*node).content;
+            let len = if content.is_null() {
+                0
+            } else {
+                libc::strlen(content.cast()) as c_int
+            };
+            let ctxt = self.valid_ctxt;
+            let r = crate::libxml2::xml::validation::validate_push_cdata(
+                ptr::addr_of_mut!((*ctxt).vctxt),
+                content,
+                len,
+            );
+            (*ctxt).valid &= r;
+            self.was_valid &= r;
         }
     }
 
@@ -970,6 +1301,7 @@ impl XmlTextReader {
     ///
     /// Updates all cached fields (name, value, depth, node_type, etc.).
     fn position_at(&mut self, index: usize) {
+        self.validate_stream_to(index);
         if index >= self.events.len() {
             self.state = ReadState::EOF;
             self.cur_node = ptr::null_mut();
@@ -1364,6 +1696,7 @@ impl XmlTextReader {
             // failing read).
             -1
         } else {
+            self.validate_stream_to(self.events.len());
             self.state = ReadState::EOF;
             self.cur_node = ptr::null_mut();
             self.node_type = ReaderNodeType::NONE;
@@ -2463,6 +2796,11 @@ impl Drop for XmlTextReader {
         if !self.doc.is_null() {
             crate::libxml2::xml::parser::helpers::drop_self_closed(self.doc);
         }
+
+        // The streaming DTD validation context goes before the document its
+        // states point into.
+        // SAFETY: valid_ctxt is NULL or the kept context; doc is still alive.
+        unsafe { self.free_valid_ctxt() };
 
         // Free the document if we own it (walker readers borrow the doc).
         // xmlTextReaderCurrentDoc sets `preserve`, transferring ownership to
@@ -3822,6 +4160,8 @@ pub unsafe extern "C" fn xmlTextReaderSetup(
             // consumed by parse_and_build_events) discards the old document and
             // resets — upstream xmlTextReaderSetup tears the previous parse
             // state down.
+            // SAFETY: valid_ctxt is NULL or the kept context; doc is alive.
+            unsafe { r.free_valid_ctxt() };
             if r.ctxt.is_null() && !r.doc.is_null() {
                 // SAFETY: doc was allocated by the parser.
                 unsafe { tree::free_doc(r.doc) };
@@ -3830,7 +4170,9 @@ pub unsafe extern "C" fn xmlTextReaderSetup(
             return 0;
         }
 
-        // Free the old document.
+        // Free the old document (the streaming validation context first).
+        // SAFETY: valid_ctxt is NULL or the kept context; doc is alive.
+        unsafe { r.free_valid_ctxt() };
         if !r.doc.is_null() {
             // SAFETY: doc was allocated by the parser.
             unsafe { tree::free_doc(r.doc) };

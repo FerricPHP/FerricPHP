@@ -333,3 +333,110 @@ validate=true
 "##
     );
 }
+
+/// XMLReader validates the stream as the cursor moves (xmlTextReaderValidatePush,
+/// ValidateCData, ValidatePop and ValidateEntity): each error is raised by the
+/// read that reaches or leaves the node, entity replacements are walked, a
+/// next() over a subtree validates it, and a content model that already
+/// failed reports no "Expecting more child".
+#[test]
+fn the_reader_validates_the_stream_as_c_does() {
+    let out = php(r##"libxml_use_internal_errors(true);
+$errs = function ($tag = '') {
+  foreach (libxml_get_errors() as $e) echo "  $tag", $e->level, ' ', $e->code, ' ', $e->line, ' ', $e->column, ' ', $e->message;
+  libxml_clear_errors();
+};
+$dtd = "<!ELEMENT root (a,b)><!ELEMENT a (#PCDATA)><!ELEMENT b EMPTY><!ELEMENT p:c EMPTY><!ENTITY e '<b/>'><!ENTITY t 'txt'><!ENTITY n '&e;'>";
+$docs = [
+  "<root><b/><a/>text</root>",
+  "<root><a>x</a></root>",
+  "<root>&n;<a/></root>",
+  "<root><a/>&e;&e;</root>",
+  "<root>\n  <a>1</a>\n  <b/>\n  <c/>\n</root>\n",
+  "<root><a><b/></a><b></b></root>",
+];
+foreach ($docs as $body) {
+  $x = "<!DOCTYPE root [$dtd]>$body";
+  echo json_encode($body), "\n";
+  $r = XMLReader::XML($x, null, LIBXML_DTDVALID); $i = 0;
+  while ($r->read()) { $errs("r$i " . $r->nodeType . " "); $i++; }
+  $errs("end "); echo "valid=", var_export($r->isValid(), true), "\n";
+  $r = XMLReader::XML($x, null, LIBXML_DTDVALID); $r->read(); $errs("n0 "); $r->next(); $errs("n1 "); $r->next(); $errs("n2 ");
+  echo "valid=", var_export($r->isValid(), true), "\n";
+  $r = XMLReader::XML($x, null, LIBXML_DTDVALID|LIBXML_NOENT); while ($r->read()); $errs("noent ");
+}
+"##);
+    assert_eq!(
+        out,
+        r##""<root><b\/><a\/>text<\/root>"
+  r0 10 2 504 1 177 Element root content does not follow the DTD, expecting (a , b), got (b a CDATA)
+  r2 1 2 504 1 177 Element root content does not follow the DTD, Misplaced b
+  r3 1 2 504 1 177 Element root content does not follow the DTD, Misplaced a
+  r4 3 2 504 1 177 Element root content does not follow the DTD, Text not allowed
+valid=false
+  n0 2 504 1 177 Element root content does not follow the DTD, expecting (a , b), got (b a CDATA)
+  n2 2 504 1 177 Element root content does not follow the DTD, Misplaced b
+  n2 2 504 1 177 Element root content does not follow the DTD, Misplaced a
+  n2 2 504 1 177 Element root content does not follow the DTD, Text not allowed
+valid=false
+  noent 2 504 1 177 Element root content does not follow the DTD, expecting (a , b), got (b a CDATA)
+  noent 2 504 1 177 Element root content does not follow the DTD, Misplaced b
+  noent 2 504 1 177 Element root content does not follow the DTD, Misplaced a
+  noent 2 504 1 177 Element root content does not follow the DTD, Text not allowed
+"<root><a>x<\/a><\/root>"
+  r0 10 2 504 1 173 Element root content does not follow the DTD, expecting (a , b), got (a)
+  end 2 504 1 173 Element root content does not follow the DTD, Expecting more child
+valid=false
+  n0 2 504 1 173 Element root content does not follow the DTD, expecting (a , b), got (a)
+  n2 2 504 1 173 Element root content does not follow the DTD, Expecting more child
+valid=false
+  noent 2 504 1 173 Element root content does not follow the DTD, expecting (a , b), got (a)
+  noent 2 504 1 173 Element root content does not follow the DTD, Expecting more child
+"<root>&n;<a\/><\/root>"
+  r0 10 2 504 1 172 Element root content does not follow the DTD, expecting (a , b), got (CDATA a)
+  r2 5 2 504 1 172 Element root content does not follow the DTD, Misplaced b
+  r3 1 2 504 1 172 Element root content does not follow the DTD, Misplaced a
+valid=false
+  n0 2 504 1 172 Element root content does not follow the DTD, expecting (a , b), got (CDATA a)
+  n2 2 504 1 172 Element root content does not follow the DTD, Misplaced b
+  n2 2 504 1 172 Element root content does not follow the DTD, Misplaced a
+valid=false
+  noent 2 504 1 172 Element root content does not follow the DTD, expecting (a , b), got (b a)
+  noent 2 504 1 172 Element root content does not follow the DTD, Misplaced b
+  noent 2 504 1 172 Element root content does not follow the DTD, Misplaced a
+"<root><a\/>&e;&e;<\/root>"
+  r0 10 2 504 1 175 Element root content does not follow the DTD, expecting (a , b), got (a CDATA CDATA)
+  r4 5 2 504 1 175 Element root content does not follow the DTD, Misplaced b
+valid=false
+  n0 2 504 1 175 Element root content does not follow the DTD, expecting (a , b), got (a CDATA CDATA)
+  n2 2 504 1 175 Element root content does not follow the DTD, Misplaced b
+valid=false
+  noent 2 504 1 175 Element root content does not follow the DTD, expecting (a , b), got (a b b)
+  noent 2 504 1 175 Element root content does not follow the DTD, Misplaced b
+"<root>\n  <a>1<\/a>\n  <b\/>\n  <c\/>\n<\/root>\n"
+  r0 10 2 534 4 7 No declaration for element c
+  r0 10 2 504 5 8 Element root content does not follow the DTD, expecting (a , b), got (a b c )
+  r9 1 2 504 6 1 Element root content does not follow the DTD, Misplaced c
+  r9 1 2 534 6 1 No declaration for element c
+valid=false
+  n0 2 534 4 7 No declaration for element c
+  n0 2 504 5 8 Element root content does not follow the DTD, expecting (a , b), got (a b c )
+  n2 2 504 6 1 Element root content does not follow the DTD, Misplaced c
+  n2 2 534 6 1 No declaration for element c
+valid=false
+  noent 2 534 4 7 No declaration for element c
+  noent 2 504 5 8 Element root content does not follow the DTD, expecting (a , b), got (a b c )
+  noent 2 504 6 1 Element root content does not follow the DTD, Misplaced c
+  noent 2 534 6 1 No declaration for element c
+"<root><a><b\/><\/a><b><\/b><\/root>"
+  r0 10 2 529 1 169 Element a was declared #PCDATA but contains non text nodes
+  r3 1 2 529 1 183 Element a was declared #PCDATA but contains non text nodes
+valid=false
+  n0 2 529 1 169 Element a was declared #PCDATA but contains non text nodes
+  n2 2 529 1 183 Element a was declared #PCDATA but contains non text nodes
+valid=false
+  noent 2 529 1 169 Element a was declared #PCDATA but contains non text nodes
+  noent 2 529 1 183 Element a was declared #PCDATA but contains non text nodes
+"##
+    );
+}

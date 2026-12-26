@@ -4771,6 +4771,9 @@ pub struct ContentModelExec {
     nfa: *mut ContentModelNfa,
     /// current state set after epsilon closure
     current: Vec<u32>,
+    /// 0 while the input so far matches; -1 once a push failed (upstream
+    /// `exec->status`: every later push returns it).
+    status: c_int,
 }
 
 /// Thompson-style NFA builder over the content tree.
@@ -4929,10 +4932,10 @@ pub unsafe fn free_content_model_nfa(nfa: *mut ContentModelNfa) {
     if nfa.is_null() {
         return;
     }
-    unsafe {
-        ptr::drop_in_place(nfa);
-        allocator::xmlFreeImpl(nfa as *mut c_void);
-    }
+    // build_content_nfa allocates it as a Box: free it through the same
+    // allocator (xmlFree is the C heap, which the Rust global allocator need
+    // not be).
+    drop(unsafe { Box::from_raw(nfa) });
 }
 
 /// Epsilon closure of a state set.
@@ -4968,6 +4971,7 @@ unsafe fn new_content_exec(nfa: *mut ContentModelNfa) -> *mut ContentModelExec {
         let cur = eps_closure(&*nfa, &[(*nfa).start]);
         ptr::write(&mut (*exec).nfa, nfa);
         ptr::write(&mut (*exec).current, cur);
+        ptr::write(&mut (*exec).status, 0);
         exec
     }
 }
@@ -4993,7 +4997,9 @@ unsafe fn free_content_exec(exec: *mut ContentModelExec) {
 /// Push a full element name (or NULL = end of input) into the exec context.
 ///
 /// Mirrors upstream xmlRegExecPushString contract: 1 = match complete,
-/// 0 = more input needed, -1 = cannot continue (Misplaced).
+/// 0 = more input needed, -1 = cannot continue (Misplaced). A failed push
+/// leaves the exec failed, as upstream's `exec->status` does: every later
+/// push, the end of input included, returns -1.
 ///
 /// # Safety
 ///
@@ -5005,6 +5011,9 @@ unsafe fn content_exec_push(exec: *mut ContentModelExec, value: *const xmlChar) 
     unsafe {
         if exec.is_null() {
             return -1;
+        }
+        if (*exec).status != 0 {
+            return (*exec).status;
         }
         let nfa = &*(*exec).nfa;
         if value.is_null() {
@@ -5026,6 +5035,7 @@ unsafe fn content_exec_push(exec: *mut ContentModelExec, value: *const xmlChar) 
         next.sort_unstable();
         next.dedup();
         if next.is_empty() {
+            (*exec).status = -1;
             return -1;
         }
         let closed = eps_closure(nfa, &next);
@@ -5139,6 +5149,30 @@ unsafe fn vstate_vpop(ctxt: *mut _xmlValidCtxt) -> c_int {
             (*ctxt).vstate = ptr::null_mut();
         }
         0
+    }
+}
+
+/// Pop every validation state left on `ctxt` (a stream that stopped before
+/// its elements closed) and free the state table.
+///
+/// # Safety
+///
+/// - `ctxt` is NULL or a valid validation context whose states' element
+///   declarations are still alive (free it before their document).
+pub(crate) unsafe fn free_vstates(ctxt: *mut _xmlValidCtxt) {
+    if ctxt.is_null() {
+        return;
+    }
+    unsafe {
+        while (*ctxt).vstateNr > 0 {
+            vstate_vpop(ctxt);
+        }
+        if !(*ctxt).vstateTab.is_null() {
+            allocator::xmlFreeImpl((*ctxt).vstateTab);
+        }
+        (*ctxt).vstateTab = ptr::null_mut();
+        (*ctxt).vstate = ptr::null_mut();
+        (*ctxt).vstateMax = 0;
     }
 }
 
@@ -5389,7 +5423,10 @@ pub unsafe fn validate_pop_element(
                 && !(*state).exec.is_null()
             {
                 ret = content_exec_push((*state).exec, ptr::null());
-                if ret <= 0 {
+                // Only an unfinished model is reported: an exec that already
+                // failed (a "Misplaced" push, -1) counts as valid here, as
+                // in upstream.
+                if ret == 0 {
                     let msg = format!(
                         "Element {} content does not follow the DTD, Expecting more child\0",
                         string::xmlstr_to_string((*(*state).node).name)
@@ -5400,7 +5437,6 @@ pub unsafe fn validate_pop_element(
                         XML_DTD_CONTENT_MODEL,
                         msg.as_ptr().cast(),
                     );
-                    ret = 0;
                 } else {
                     ret = 1;
                 }

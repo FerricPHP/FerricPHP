@@ -8215,6 +8215,13 @@ impl XmlParser {
         }
     }
 
+    /// The line and column the current input stands at: once a parse has
+    /// returned, where C's `input->line` and `input->col` are left.
+    pub(crate) fn input_line_col(&self) -> (c_int, c_int) {
+        let (line, col, _) = self.tokenizer.input().current_ref().pos();
+        (line as c_int, col as c_int)
+    }
+
     /// Runs `f` with the C input standing at `at`, an offset in the current
     /// input (as the C parser's input stands when it calls back there), and
     /// puts the tokenizer's position back afterwards.
