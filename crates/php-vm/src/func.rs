@@ -417,11 +417,21 @@ pub(crate) struct DirectMeta {
     pub(crate) upto: u8,
     /// First by-ref parameter index (`u8::MAX` if none).
     pub(crate) first_ref: u8,
-    /// Valid entries in `accepts_inline` (0..=4; `u8::MAX` if >4 params).
-    pub(crate) accepts_len: u8,
-    /// Fallback mask for variadic args past `accepts_len`.
+    /// The counts of arguments a usual call may have
+    /// ([`Vm::zend_icall_direct_ex`]): what the function takes, short of
+    /// its first by-reference parameter, at most 16, and at most 4 when it
+    /// has more than 4 parameters. No count at all while the record is not
+    /// made, for an ineligible function and for one with more than 16
+    /// parameters.
+    pub(crate) quick_min: u8,
+    /// See [`Self::quick_min`].
+    pub(crate) quick_max: u8,
+    /// The last parameter's mask: a variadic one's, for the arguments past
+    /// the table.
     pub(crate) accepts_last: u32,
-    /// Inline parameter type masks for params `0..4`.
+    /// Inline parameter type masks for params `0..4`; past the last
+    /// parameter `accepts_last`. (No mask has a reference's bit: a reference
+    /// is never taken by its mask alone.)
     pub(crate) accepts_inline: [u32; 4],
 }
 
@@ -432,7 +442,8 @@ impl DirectMeta {
         max_args: 0,
         upto: 0,
         first_ref: u8::MAX,
-        accepts_len: 0,
+        quick_min: u8::MAX,
+        quick_max: 0,
         accepts_last: u32::MAX,
         accepts_inline: [u32::MAX; 4],
     };
@@ -456,7 +467,7 @@ pub struct Builtin {
     pub handler: BuiltinFn,
     /// C's `zend_internal_function.handler` (`ZEND_DO_ICALL` direct entry
     /// point): initialised to `zend_icall_resolve`, which patches itself on
-    /// first call to the exact specialised handler (or `zend_icall_generic`).
+    /// first call to the exact specialised handler (or `Vm::zend_icall_direct_ex`).
     pub(crate) zend_handler: Cell<ZendIcallFn>,
     /// Cached `DirectFn` pointer for `zend_icall_direct_fn`, filled once by
     /// `zend_icall_resolve` (eliminates `GROUPS[k/32][k%32]` table lookup).
@@ -718,6 +729,17 @@ impl Builtin {
         unsafe { &*self.direct_meta.as_ptr() }
     }
 
+    /// The record as it stands, made or not: before it is, no count of
+    /// arguments is within its `quick_min..=quick_max`. Not to be held
+    /// across [`Self::direct_meta`].
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a pointer
+    pub(crate) fn direct_meta_now(&self) -> &DirectMeta {
+        // SAFETY: the record is written once, by `compute_direct_meta`; a
+        // caller that sees it not made does not keep the borrow.
+        unsafe { &*self.direct_meta.as_ptr() }
+    }
+
     #[cold]
     #[inline(never)]
     fn compute_direct_meta(&self) -> DirectMeta {
@@ -747,27 +769,30 @@ impl Builtin {
             nparams
         };
         let table = self.accepts();
-        let accepts_last = table.last().copied().unwrap_or(u32::MAX);
-        let mut accepts_inline = [u32::MAX; 4];
-        let accepts_len = if table.len() <= 4 {
-            for (i, &mask) in table.iter().enumerate() {
-                accepts_inline[i] = mask;
-            }
+        let accepts_last = table.last().copied().unwrap_or(u32::MAX) & !ACCEPT_REF;
+        let mut accepts_inline = [accepts_last; 4];
+        for (slot, &mask) in accepts_inline.iter_mut().zip(table) {
+            *slot = mask & !ACCEPT_REF;
+        }
+        let (quick_min, quick_max) = if upto > 16 || sig.required > 16 {
+            (DirectMeta::UNINIT.quick_min, DirectMeta::UNINIT.quick_max)
+        } else {
+            let masks = if table.len() <= 4 { 16 } else { 4 };
             #[allow(clippy::cast_possible_truncation)]
             {
-                table.len() as u8
+                let max = first_ref.min(usize::from(max_args)).min(masks);
+                (sig.required as u8, max as u8)
             }
-        } else {
-            u8::MAX
         };
         #[allow(clippy::cast_possible_truncation)]
         let m = DirectMeta {
             state: 1,
+            quick_min,
+            quick_max,
             required: sig.required.min(u32::from(u8::MAX)) as u8,
             max_args,
             upto: upto.min(usize::from(u8::MAX)) as u8,
             first_ref: first_ref.min(usize::from(u8::MAX)) as u8,
-            accepts_len,
             accepts_last,
             accepts_inline,
         };
