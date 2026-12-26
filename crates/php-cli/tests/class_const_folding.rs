@@ -11,6 +11,9 @@
 //! the file is compiled folds too, in declarations and bodies
 //! (`zend_try_ct_eval_const`, `can_ct_eval_const`), unless it is deprecated
 //! or opcache compiles the file (`ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`).
+//! An error raised while a bare constant is resolved (`ZEND_AST_CONSTANT`,
+//! which sets no `EG(filename_override)`) is reported at the executing op,
+//! not at the declaration.
 //! Expected output from `php8.5 -n` (`%DIR%` the scripts' directory).
 
 use std::process::Command;
@@ -1615,6 +1618,101 @@ array(1) refcount(3){
   ["xy"]=>
   int(1)
 }
+"#,
+    },
+    Case {
+        name: r#"l01"#,
+        files: &[
+            (
+                r#"l01.php"#,
+                r#"<?php
+include __DIR__ . '/l01b.inc';
+try { echo B::X; } catch (Error $e) { echo $e->getMessage(), " @", basename($e->getFile()), ":", $e->getLine(), "\n"; }
+echo B::Y, "\n";
+try { new B; } catch (Error $e) { echo $e->getMessage(), " @", basename($e->getFile()), ":", $e->getLine(), "\n"; }
+try { echo B::$s, "\n"; } catch (Error $e) { echo $e->getMessage(), " @", basename($e->getFile()), ":", $e->getLine(), "\n"; }
+echo g(), "\n";
+"#,
+            ),
+            (
+                r#"l01b.inc"#,
+                r#"<?php
+#[\Deprecated] const DEP = "5";
+class B {
+    const X = UNDEF;
+    const Y = DEP;
+    public $p = UNDEF2;
+    public static $s = DEP;
+}
+function g($a = DEP) { return $a; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"Undefined constant "UNDEF" @l01.php:3
+
+Deprecated: Constant DEP is deprecated in %DIR%/l01.php on line 4
+5
+Undefined constant "UNDEF" @l01.php:5
+Undefined constant "UNDEF" @l01.php:6
+
+Deprecated: Constant DEP is deprecated in %DIR%/l01b.inc on line 9
+5
+"#,
+    },
+    Case {
+        name: r#"l02"#,
+        files: &[(
+            r#"l02.php"#,
+            r#"<?php
+#[\Deprecated] const DEP = "5";
+class C { public $x = DEP; }
+echo "compiled\n";
+new C;
+function f() {
+    static $s = DEP;
+    return $s;
+}
+f();
+class D { const Z = NOPE; }
+function h() {
+    return D::Z;
+}
+try { h(); } catch (Error $e) { echo $e->getMessage(), " @", $e->getLine(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+
+Deprecated: Constant DEP is deprecated in %DIR%/l02.php on line 5
+
+Deprecated: Constant DEP is deprecated in %DIR%/l02.php on line 7
+Undefined constant "NOPE" @13
+"#,
+    },
+    Case {
+        name: r#"u08"#,
+        files: &[
+            (
+                r#"u08.php"#,
+                r#"<?php
+#[\Deprecated] const DEP = "5";
+include __DIR__ . '/u08b.inc';
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"u08b.inc"#,
+                r#"<?php
+class B { public int $x = DEP; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"compiled
+
+Deprecated: Constant DEP is deprecated in %DIR%/u08.php on line 4
+Cannot assign string to property B::$x of type int
 "#,
     },
     Case {

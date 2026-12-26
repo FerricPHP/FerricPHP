@@ -141,10 +141,15 @@ pub type ErrorCb = fn(&mut Vm, &ErrorCbCall<'_>) -> VmResult<()>;
 
 impl Vm {
     /// The file and line of the currently executing user code ("Unknown"
-    /// on line 0 when none is: `php_error_cb`'s).
+    /// on line 0 when none is: `php_error_cb`'s), or those a constant
+    /// expression of a class scope being evaluated sets
+    /// (`EG(filename_override)`, `EG(lineno_override)`, which
+    /// `zend_get_executed_filename_ex()` and `zend_get_executed_lineno()`
+    /// give first).
     pub fn current_location(&self) -> (ZStr, u32) {
-        // `php_error_cb` with nothing executing.
-        self.executed_location()
+        self.filename_override()
+            .or_else(|| self.executed_location())
+            // `php_error_cb` with nothing executing.
             .unwrap_or_else(|| (ZStr::from("Unknown"), 0))
     }
 
@@ -164,14 +169,19 @@ impl Vm {
             // Old frames run above the frames on C's ops: theirs.
             ex = std::ptr::null_mut();
         }
-        // `zend_get_executed_lineno`: the innermost frame of user code.
+        // `zend_get_executed_lineno`: the innermost frame of user code. (A
+        // constant expression has no frame in C: `zend_ast_evaluate` runs
+        // in its caller's, at the op that asked for the value.)
         // SAFETY: the chain of live frames on C's ops.
         while !ex.is_null() {
             // `zend_get_attribute_object`'s dummy frame, pushed above `ex`.
             if let Some(site) = self.attribute_call_sites.iter().rev().find(|s| s.3 == ex) {
                 return Some((site.1.clone(), site.2));
             }
-            if unsafe { crate::zend_execute::is_user_code((*ex).func) } {
+            if unsafe {
+                crate::zend_execute::is_user_code((*ex).func)
+                    && !crate::zend_execute::is_const_expr_frame(ex)
+            } {
                 break;
             }
             ex = unsafe { (*ex).prev_execute_data };
@@ -186,7 +196,7 @@ impl Vm {
                 return Some((oa.filename.clone(), op.lineno));
             }
         }
-        self.old_frames_location(|f| f.kind() == FrameKind::Builtin)
+        self.old_frames_location(|f| matches!(f.kind(), FrameKind::Builtin | FrameKind::ConstExpr))
     }
 
     /// The innermost user code's location from the old frames down: the
