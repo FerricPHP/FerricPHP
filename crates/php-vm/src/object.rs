@@ -1658,8 +1658,7 @@ unsafe fn release_tailed(o: &Obj) {
         if flags & oflags::TAIL_STATE != 0 {
             d.flags.set(flags & !oflags::TAIL_STATE);
             if let Some(state) = d.tail_cell().read().into_inner() {
-                crate::gc::root_block_state(&*state);
-                drop(state);
+                crate::gc::free_block_state(state);
             }
         }
         release_store_slot(handle, anchor_since(seq));

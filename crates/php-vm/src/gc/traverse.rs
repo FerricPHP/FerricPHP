@@ -230,6 +230,29 @@ pub(crate) fn root_block_state(state: &dyn Any) {
     root_native_state(state);
 }
 
+/// [`root_block_state`] of `state`, then its drop (`free_obj` of an object
+/// with state in its own block). A reflection object's that holds no object
+/// has nothing to offer, and its type and size are known where it goes.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one user, `object::release_tailed`
+pub(crate) fn free_block_state(state: Box<dyn Any>) {
+    match state.downcast::<Refl>() {
+        Ok(r) => {
+            if r.holds_object() {
+                r.gc_traverse(&mut GcVisitor {
+                    graph: None,
+                    from: super::graph::NONE,
+                });
+            }
+            drop(r);
+        }
+        Err(state) => {
+            root_native_state(&*state);
+            drop(state);
+        }
+    }
+}
+
 /// Native object state whose references the collector can enumerate (the
 /// `get_gc` object handler). See the module documentation for the
 /// contract.

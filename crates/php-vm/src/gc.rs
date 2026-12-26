@@ -1030,7 +1030,8 @@ pub(crate) fn possible_root_ref(r: &php_runtime::PhpRef) {
 }
 
 pub(crate) use traverse::{
-    is_traversed, root_block_state, root_closure_state, root_frame, root_native_state,
+    free_block_state, is_traversed, root_block_state, root_closure_state, root_frame,
+    root_native_state,
 };
 
 /// [`possible_root`] of the last handle of a reference: its value.
