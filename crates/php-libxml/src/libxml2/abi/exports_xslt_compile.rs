@@ -1809,11 +1809,15 @@ unsafe fn xslt_free_style_pre_comp(comp: *mut c_void) {
     if comp.is_null() {
         return;
     }
-    // An xsl:attribute's precomputed name and namespace are its own.
-    if (*(comp as *mut _xsltElemPreComp)).type_
-        == crate::libxml2::xslt::attributes::XSLT_FUNC_ATTRIBUTE
-    {
+    // An xsl:attribute's precomputed name and namespace are its own, and
+    // an xsl:number's strings and patterns.
+    let type_ = (*(comp as *mut _xsltElemPreComp)).type_;
+    if type_ == crate::libxml2::xslt::attributes::XSLT_FUNC_ATTRIBUTE {
         crate::libxml2::xslt::attributes::free_attribute_comp(comp.cast());
+        return;
+    }
+    if type_ == crate::libxml2::xslt::numbering::comp::XSLT_FUNC_NUMBER {
+        crate::libxml2::xslt::numbering::comp::free_number_comp(comp.cast());
         return;
     }
     xmlFreeImpl(comp);
@@ -2167,8 +2171,10 @@ pub unsafe extern "C" fn xsltStylePreCompute(style: *mut _xsltStylesheet, inst: 
                 b"apply-templates",
                 c"for-each".as_ptr() as *const u8,
             );
+        } else if is_xslt_name(inst, b"number") {
+            xslt_check_instruction_element(style, inst);
+            crate::libxml2::xslt::numbering::comp::xslt_number_comp(style, inst);
         } else if is_xslt_name(inst, b"comment")
-            || is_xslt_name(inst, b"number")
             || is_xslt_name(inst, b"processing-instruction")
             || is_xslt_name(inst, b"call-template")
         {

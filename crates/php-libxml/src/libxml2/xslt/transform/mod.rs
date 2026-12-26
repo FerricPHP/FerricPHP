@@ -1182,7 +1182,41 @@ pub(crate) unsafe fn eval_xpath(
     ctxt: *mut _xsltTransformContext,
     expr: *const xmlChar,
 ) -> *mut _xmlXPathObject {
-    if ctxt.is_null() || expr.is_null() {
+    if expr.is_null() {
+        return ptr::null_mut();
+    }
+    eval_in_context(ctxt, |xpath_ctxt| xmlXPathEvalExpression(expr, xpath_ctxt))
+}
+
+/// [`eval_xpath`] for an expression compiled already (an
+/// `xmlXPathCompile` handle, which the caller keeps).
+///
+/// # SAFETY
+///
+/// - `ctxt` must be valid; `comp` NULL or a live compiled expression.
+pub(crate) unsafe fn eval_compiled_xpath(
+    ctxt: *mut _xsltTransformContext,
+    comp: *mut c_void,
+) -> *mut _xmlXPathObject {
+    if comp.is_null() {
+        return ptr::null_mut();
+    }
+    eval_in_context(ctxt, |xpath_ctxt| {
+        crate::libxml2::xml::xpath::exports::xmlXPathCompiledEval(comp, xpath_ctxt)
+    })
+}
+
+/// Run `eval` on the transformation's XPath context, set up for the
+/// current node and instruction.
+///
+/// # SAFETY
+///
+/// - `ctxt` must be NULL or valid.
+unsafe fn eval_in_context(
+    ctxt: *mut _xsltTransformContext,
+    eval: impl FnOnce(*mut _xmlXPathContext) -> *mut _xmlXPathObject,
+) -> *mut _xmlXPathObject {
+    if ctxt.is_null() {
         return ptr::null_mut();
     }
     let xpath_ctxt = (*ctxt).xpathCtxt;
@@ -1210,9 +1244,7 @@ pub(crate) unsafe fn eval_xpath(
         (*internal).context_position = (*xpath_ctxt).proximityPosition;
         (*internal).proximity_position = (*xpath_ctxt).proximityPosition;
     }
-    with_in_scope_ns(ctxt, (*ctxt).inst, || {
-        xmlXPathEvalExpression(expr, xpath_ctxt)
-    })
+    with_in_scope_ns(ctxt, (*ctxt).inst, || eval(xpath_ctxt))
 }
 
 /// Run `eval` with the XPath context's namespaces as libxslt 1.1.39 sets
@@ -2903,50 +2935,13 @@ pub(crate) unsafe fn process_pi(ctxt: *mut _xsltTransformContext, inst: *mut _xm
     xmlFreeImpl(name_str as *mut c_void);
 }
 
-/// Process `xsl:number`.
+/// Process `xsl:number` on the current node (transform.c xsltNumber).
 ///
 /// # SAFETY
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_number(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let value_attr = get_prop(inst, c"value".as_ptr() as *const xmlChar);
-    let mut number: f64 = f64::NAN;
-    if !value_attr.is_null() {
-        let obj = eval_xpath(ctxt, value_attr);
-        libc::free(value_attr as *mut libc::c_void);
-        if !obj.is_null() {
-            number = (*obj).floatval;
-            xmlXPathFreeObject(obj);
-        } else {
-            report_xpath_eval_failure(ctxt, inst, "number");
-            return;
-        }
-    } else {
-        // Compute the number from the level (single/multiple/any) and
-        // count patterns. Phase 8: full implementation computes preceding
-        // siblings etc. Simplified: count preceding siblings + 1.
-        number = 1.0;
-        let node = (*ctxt).node;
-        if !node.is_null() {
-            let mut sib = (*node).prev;
-            while !sib.is_null() {
-                if (*sib).type_ == XML_ELEMENT_NODE as c_int {
-                    number += 1.0;
-                }
-                sib = (*sib).prev;
-            }
-        }
-    }
-    // Format the number: format attribute with tokens.
-    let format = get_prop(inst, c"format".as_ptr() as *const xmlChar);
-    let formatted = crate::libxml2::xslt::numbering::xsltFormatNumber(number, format);
-    if !format.is_null() {
-        libc::free(format as *mut libc::c_void);
-    }
-    if !formatted.is_null() {
-        append_text_node(ctxt, formatted);
-        libc::free(formatted as *mut libc::c_void);
-    }
+    crate::libxml2::xslt::numbering::comp::xslt_number(ctxt, (*ctxt).node, inst);
 }
 
 /// XPath 1.0 boolean conversion (§4.3) of a C ABI XPath object.

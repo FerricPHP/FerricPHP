@@ -235,6 +235,8 @@ unsafe fn validate_content_selects(style: *mut _xsltStylesheet, node: *mut _xmlN
             validate_one_select(style, cur);
             if is_xslt_element(cur, "attribute") {
                 crate::libxml2::xslt::attributes::xslt_attribute_comp(style, cur);
+            } else if is_xslt_element(cur, "number") {
+                crate::libxml2::xslt::numbering::comp::xslt_number_comp(style, cur);
             }
             let top_level_set = is_xslt_element(cur, "attribute-set")
                 && (is_xslt_element((*cur).parent, "stylesheet")

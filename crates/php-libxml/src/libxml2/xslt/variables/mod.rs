@@ -731,11 +731,18 @@ pub(crate) unsafe fn register_global_value(
         }
         let saved_insert = (*ctxt).insert;
         let saved_output = (*ctxt).output;
+        // xsltEvalGlobalVariables runs with the source document as the
+        // context node (transform.c sets ctxt->node to it first).
+        let saved_node = (*ctxt).node;
+        if !(*ctxt).document.is_null() {
+            (*ctxt).node = (*(*ctxt).document).doc as *mut _xmlNode;
+        }
         (*ctxt).insert = doc as *mut _xmlNode;
         (*ctxt).output = doc;
         crate::libxml2::xslt::transform::execute_content(ctxt, (*var).tree);
         (*ctxt).insert = saved_insert;
         (*ctxt).output = saved_output;
+        (*ctxt).node = saved_node;
         // Own the RVT via the context's document cache (freed exactly once
         // at transform-context teardown, after the XPath context is freed).
         crate::libxml2::xslt::documents::xsltRegisterRVT(ctxt, doc);

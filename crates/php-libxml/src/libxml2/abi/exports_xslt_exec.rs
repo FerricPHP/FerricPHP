@@ -551,12 +551,15 @@ unsafe fn xslt_number_format_roman(
         return;
     }
     let mut number = number;
+    // The numeral in the case asked for, NUL-terminated for xmlBufferCCat.
     let hi = |s: &[u8]| -> Vec<u8> {
-        if is_upper != 0 {
+        let mut v = if is_upper != 0 {
             s.to_vec()
         } else {
             s.to_ascii_lowercase()
-        }
+        };
+        v.push(0);
+        v
     };
     let ccat_hi = |s: &[u8], n: &mut f64, dec: f64| {
         xmlBufferCCat(buffer, hi(s).as_ptr() as *const c_char);
@@ -904,8 +907,13 @@ unsafe fn xslt_number_format_get_multiple_level(
 
         if xslt_test_comp_match_count(context, ancestor, count_pat, node) != 0 {
             /* count(preceding-sibling::*) */
+            // An attribute has no siblings: 1.1.39 (php8.5's) walks the
+            // preceding-sibling axis, empty for an attribute, where 1.1.45's
+            // rework follows `prev` into the attributes before it.
             let mut cnt: c_int = 1;
-            let mut preceding = if (*ancestor).type_ != XML_NAMESPACE_DECL as c_int {
+            let mut preceding = if (*ancestor).type_ != XML_NAMESPACE_DECL as c_int
+                && (*ancestor).type_ != XML_ATTRIBUTE_NODE as c_int
+            {
                 (*ancestor).prev
             } else {
                 ptr::null_mut()
@@ -939,7 +947,8 @@ unsafe fn xslt_number_format_get_multiple_level(
 }
 
 /// `xsltNumberFormatGetValue` (numbers.c): evaluate the `value` attribute
-/// wrapped in `number(...)` against `node`.
+/// wrapped in `number(...)` against `node`; an expression that does not
+/// compile gives XPath's error and no number.
 unsafe fn xslt_number_format_get_value(
     context: *mut _xsltTransformContext,
     node: *mut _xmlNode,
@@ -952,16 +961,21 @@ unsafe fn xslt_number_format_get_value(
         xmlBufferCCat(pattern, c"number(".as_ptr() as *const c_char);
         xmlBufferCat(pattern, value);
         xmlBufferCCat(pattern, c")".as_ptr() as *const c_char);
-        let old_node = (*context).node;
-        (*context).node = node;
-        let obj = crate::libxml2::xslt::transform::eval_xpath(context, xmlBufferContent(pattern));
-        if !obj.is_null() {
-            *number = (*obj).floatval;
-            amount += 1;
-            xmlXPathFreeObject(obj);
+        let comp =
+            crate::libxml2::xslt::patterns::xpath_compile_flags(xmlBufferContent(pattern), false);
+        if !comp.is_null() {
+            let old_node = (*context).node;
+            (*context).node = node;
+            let obj = crate::libxml2::xslt::transform::eval_compiled_xpath(context, comp);
+            if !obj.is_null() {
+                *number = (*obj).floatval;
+                amount += 1;
+                xmlXPathFreeObject(obj);
+            }
+            (*context).node = old_node;
+            crate::libxml2::abi::exports_xml2::xmlXPathFreeCompExpr(comp);
         }
         xmlBufferFree(pattern);
-        (*context).node = old_node;
     }
     amount
 }

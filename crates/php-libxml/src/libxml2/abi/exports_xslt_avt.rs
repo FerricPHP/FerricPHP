@@ -688,20 +688,12 @@ pub unsafe extern "C" fn xsltAttrTemplateValueProcessNode(
         // no extra namespace mapping.
         return crate::libxml2::xslt::transform::eval_avt(ctxt, str);
     }
-    /*
-     * The engine's `eval_avt` resolves XPath namespace prefixes through
-     * `ctxt->node` (upstream passes the in-scope namespace list of @inst
-     * separately). Swapping in @inst for the duration of the evaluation
-     * reproduces the upstream namespace context. Note: as a consequence
-     * the XPath context node is temporarily @inst; upstream keeps the
-     * source context node and only extends the namespace list.
-     */
-    let saved_node = (*ctxt).node;
+    // The expressions take their namespaces from @inst (the engine's XPath
+    // evaluation reads them from `ctxt->inst`) and keep the source context
+    // node, as upstream's xmlGetNsList(inst->doc, inst) does.
     let saved_inst = (*ctxt).inst;
-    (*ctxt).node = inst;
     (*ctxt).inst = inst;
     let ret = crate::libxml2::xslt::transform::eval_avt(ctxt, str);
-    (*ctxt).node = saved_node;
     (*ctxt).inst = saved_inst;
     ret
 }
