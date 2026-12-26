@@ -1086,8 +1086,8 @@ unsafe fn zend_jmpz_handler<const T1: u8, const Z: bool>(
     }
 }
 
-/// Cold path of [`zend_jmpz_handler`]: undefined CV warning or `to_bool` on
-/// non-bool/null/int values (plus `FREE_OP1` for temporaries).
+/// Cold path of [`zend_jmpz_handler`] past [`JmpzSlow`]: undefined CV
+/// warning or `to_bool` on other values (plus `FREE_OP1` for temporaries).
 #[inline(always)]
 unsafe fn zend_jmpz_slow_handler<const T1: u8, const Z: bool>(
     vm: &mut Vm,
@@ -24017,8 +24017,39 @@ impl<const T1: u8, const Z: bool> OpBody for Jmpz<T1, Z> {
         unsafe { zend_jmpz_handler::<T1, Z>(vm, ex, opline) }
     }
 }
+/// `ZEND_JMPZ`/`ZEND_JMPNZ` of a string or an array (`if ($list)`,
+/// `if ($name = f())`), whose release, if it is a temporary, frees nothing
+/// (`zend_is_true`'s own cases): no call, so nothing is spilled. Anything
+/// else [`JmpzRest`].
 struct JmpzSlow<const T1: u8, const Z: bool>;
 impl<const T1: u8, const Z: bool> OpBody for JmpzSlow<T1, Z> {
+    #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the op's operand and jump target, as `pass_two` made
+        // them; the operand is read as the type its type byte names.
+        unsafe {
+            let val = operand::<T1>(ex, opline, (*opline).op1);
+            let t = (*val).ty();
+            if (t == ty::STRING || t == ty::ARRAY) && can_free_op_leaf::<T1>(val) {
+                let truth = if t == ty::STRING {
+                    let s = (*val.cast::<ZStr>()).as_bytes();
+                    s.len() > 1 || s.first().is_some_and(|&c| c != b'0')
+                } else {
+                    !(*val.cast::<php_runtime::ZArray>()).is_empty()
+                };
+                free_op_leaf::<T1>(val);
+                return if truth == Z {
+                    next(opline)
+                } else {
+                    Ok(Flow::Jump(op_jmp_addr(opline, (*opline).op2)))
+                };
+            }
+            Ok(Flow::Tail(tc_cold::<JmpzRest<T1, Z>> as Handler))
+        }
+    }
+}
+struct JmpzRest<const T1: u8, const Z: bool>;
+impl<const T1: u8, const Z: bool> OpBody for JmpzRest<T1, Z> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
