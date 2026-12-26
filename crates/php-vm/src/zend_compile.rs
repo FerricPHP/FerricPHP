@@ -3304,7 +3304,7 @@ impl ZendCompile {
             .as_ref()
             .and_then(|c| c.get(resolved.as_slice()))
         {
-            return Ok(Znode::Const(v.clone()));
+            return Ok(Znode::Const(v));
         }
         // `__COMPILER_HALT_OFFSET__` in a file that ends in
         // `__halt_compiler();`: the offset, a literal (`zend_compile_const`).
@@ -4230,7 +4230,7 @@ impl ZendCompile {
                 if self.ns.current.is_some() {
                     return None;
                 }
-                self.ct_constants.as_ref().and_then(|c| c.get(w)).cloned()
+                self.ct_constants.as_ref().and_then(|c| c.get(w))
             }
             ExprKind::Unary {
                 op: uop @ (UnaryOp::Minus | UnaryOp::Plus),

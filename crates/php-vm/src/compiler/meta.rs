@@ -429,7 +429,7 @@ impl DeclMeta {
         if self.no_const_subst {
             return None;
         }
-        self.ct_constants.as_ref()?.get(resolved).cloned()
+        self.ct_constants.as_ref()?.get(resolved)
     }
 
     /// Constant folding of simple expressions, after

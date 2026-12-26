@@ -103,16 +103,6 @@ liblzma has no row: only libxml2 and libxslt load it.
     BMP and GD fixtures were the system libgd 2.3.3's and now come from the bundled C
     sources (`crates/php-gd/tests/fixtures/bundled-oracle.sh`); the parts that need
     turso_core itself to change are split out and ignored (§F row 5).
-- [ ] **User constants are not substituted in a declaration's constant expressions** (found
-  26 Dec while porting the class-constant folding): C's `can_ct_eval_const` also takes a
-  constant `define()`d or declared by `const` before the file is compiled when its value is
-  a scalar and opcache does not compile the file, so after `define('FOO', "5")` an included
-  `class B { public int $x = FOO; }` is the compile error "Cannot use string as default
-  value for property B::$x of type int", and a `static $e = FOO;` shows its value in
-  `getStaticVariables()` before the function runs. Ours substitutes the internal constants
-  only (`Vm::ct_constants`), so `new B` throws the run-time `TypeError`. Needs a user-constant
-  lookup for `DeclMeta` (`compiler/ct_eval.rs`'s `CtClassTable`) recorded for the include
-  reuse cache and the eval cache as the class constants are. About 1 h.
 - [ ] **A class constant's array has fewer holders than in C** (found 26 Dec, porting the
   declarations' class-constant folding): C's `zend_try_ct_eval_class_const` also folds a
   class constant in function and method bodies (the class's own, declared above; another

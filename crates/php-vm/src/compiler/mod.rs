@@ -179,12 +179,24 @@ pub struct UnitMeta {
 /// The global constants `zend_try_ct_eval_const` (`Zend/zend_compile.c`)
 /// may substitute while compiling: the persistent internal constants with
 /// scalar values that are not deprecated (`can_ct_eval_const`), by their
-/// case-sensitive name. Shared by every compilation of a request.
+/// case-sensitive name, shared by every compilation of a request; and,
+/// for a compilation without `ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`, the
+/// user constants defined before it ([`CtUserConstants`]).
 #[derive(Clone, Default)]
 pub struct CtConstants(
     Rc<crate::class::NameMap<Value>>,
     Option<Rc<std::cell::RefCell<Vec<CtLookup>>>>,
+    Option<CtUserConstants>,
 );
+
+/// The value of a user constant (by its table key) the compiler may
+/// substitute (`can_ct_eval_const`: not deprecated, a scalar or an array of
+/// scalars), as [`crate::vm::Vm::ct_user_constant`] gives it.
+#[derive(Clone)]
+pub(crate) struct CtUserConstants(pub(crate) UserConstantLookup);
+
+/// [`CtUserConstants`]' lookup, by the constant's table key.
+pub(crate) type UserConstantLookup = Rc<dyn Fn(&[u8]) -> Option<Value>>;
 
 /// A constant a compilation asked for, and what it was if it may be
 /// substituted.
@@ -193,22 +205,34 @@ pub(crate) type CtLookup = (Box<[u8]>, Option<Value>);
 impl CtConstants {
     /// Wraps a name → value table.
     pub(crate) fn new(constants: crate::class::NameMap<Value>) -> Self {
-        Self(Rc::new(constants), None)
+        Self(Rc::new(constants), None, None)
     }
 
     /// The same table, noting what is asked of it in the list returned.
     pub(crate) fn recording(&self) -> (Self, Rc<std::cell::RefCell<Vec<CtLookup>>>) {
         let log = Rc::default();
-        (Self(self.0.clone(), Some(Rc::clone(&log))), log)
+        (
+            Self(self.0.clone(), Some(Rc::clone(&log)), self.2.clone()),
+            log,
+        )
+    }
+
+    /// The same table, with the user constants `user` gives.
+    pub(crate) fn with_user(&self, user: CtUserConstants) -> Self {
+        Self(self.0.clone(), self.1.clone(), Some(user))
     }
 
     /// The value of the constant `name`, if it may be substituted.
-    pub fn get(&self, name: &[u8]) -> Option<&Value> {
-        let found = self.0.get(name);
+    pub fn get(&self, name: &[u8]) -> Option<Value> {
+        let found = match self.0.get(name) {
+            Some(v) => Some(v.clone()),
+            None => self.2.as_ref().and_then(|user| (user.0)(name)),
+        };
         if let Some(log) = &self.1 {
             let mut log = log.borrow_mut();
             if !log.iter().any(|(n, _)| **n == *name) {
-                log.push((name.into(), found.cloned()));
+                // (No holder of the constant's value: `ct_eval::detached`.)
+                log.push((name.into(), found.as_ref().map(ct_eval::detached)));
             }
         }
         found
@@ -647,10 +671,13 @@ pub fn compile_with_functions(
 }
 
 /// Whether a folded array holds an empty or one-byte string that is not
-/// the shared interned instance, or a string key that is not interned.
+/// the shared interned instance, or a counted string key.
 fn has_uninterned_strings(a: &php_runtime::ZArray) -> bool {
+    // (A key in the word, which is not counted, is as good as interned: no
+    // one sees a key's refcount, and copying the array for it would take a
+    // folded constant's array from the literal, as C's does not.)
     a.keys()
-        .any(|k| matches!(k.kind(), KeyRef::Str(s) if !s.is_interned()))
+        .any(|k| matches!(k.kind(), KeyRef::Str(s) if s.is_counted()))
         || a.values().any(|v| match v.kind() {
             Kind::Str(s) => s.len() <= 1 && !s.is_interned(),
             Kind::Array(inner) => has_uninterned_strings(inner),

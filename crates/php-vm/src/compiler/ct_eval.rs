@@ -53,7 +53,9 @@ impl std::fmt::Debug for CtClassTable {
     }
 }
 
-/// An answer of [`CtClassTable`] a unit's compile used, kept with the unit:
+/// An answer of [`CtClassTable`] or of the user constants
+/// ([`crate::compiler::CtUserConstants`]) a unit's compile used, kept with
+/// the unit:
 /// a cache serving the unit again (the VM's script cache in a later
 /// request, an include reused in the same one) asks again first, as
 /// without opcache C compiles the file again and could fold otherwise.
@@ -66,13 +68,17 @@ pub(crate) enum CtAsked {
     /// Whether the unit's class declaration at this index (in its
     /// declaration table) links to the classes declared before it.
     EarlyBinds(usize, bool),
+    /// The value user constant `name` was substituted by
+    /// ([`crate::vm::Vm::ct_user_constant`]).
+    Constant(Box<[u8]>, Option<Value>),
 }
 
 impl CtAsked {
     /// Whether `self` asks what `other` does.
     fn same_question(&self, other: &CtAsked) -> bool {
         match (self, other) {
-            (CtAsked::Class(a, _), CtAsked::Class(b, _)) => a == b,
+            (CtAsked::Class(a, _), CtAsked::Class(b, _))
+            | (CtAsked::Constant(a, _), CtAsked::Constant(b, _)) => a == b,
             (CtAsked::ClassConstant(a, n, _), CtAsked::ClassConstant(b, m, _)) => a == b && n == m,
             (CtAsked::EarlyBinds(a, _), CtAsked::EarlyBinds(b, _)) => a == b,
             _ => false,
@@ -128,6 +134,24 @@ pub(crate) fn keep_past_request(v: &Value) {
                 ZStr::permanentize(s);
             }
         }
+    }
+}
+
+/// A copy of `v`, a substituted value, sharing nothing counted with it: what
+/// a cache keeps to compare a later answer with ([`CtAsked`]) must be no
+/// holder of the constant's array or string, as C keeps none
+/// (`debug_zval_dump` shows their refcounts).
+pub(crate) fn detached(v: &Value) -> Value {
+    match v.kind() {
+        Kind::Str(s) if s.is_counted() => Value::Str(ZStr::from(s.as_bytes())),
+        Kind::Array(a) => {
+            let mut t = php_runtime::HashTable::with_capacity(a.len());
+            for (k, v) in a {
+                t.insert(k.clone(), detached(v));
+            }
+            Value::Array(ZArray::from_table(t))
+        }
+        _ => v.clone(),
     }
 }
 

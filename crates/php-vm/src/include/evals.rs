@@ -307,7 +307,7 @@ impl Vm {
                 .iter()
                 .all(|(name, was)| match (self.ct_constant(name), was) {
                     (None, None) => true,
-                    (Some(now), Some(was)) => same_constant(now, was),
+                    (Some(now), Some(was)) => same_constant(&now, was),
                     _ => false,
                 })
             || !e.facts.iter().all(|f| f.holds(self))
@@ -390,13 +390,15 @@ impl Vm {
     }
 
     /// The value of constant `name` where the compiler may substitute it:
-    /// what [`Vm::ct_constants`]'s table holds, without the table.
-    fn ct_constant(&self, name: &[u8]) -> Option<&Value> {
+    /// what [`Vm::ct_constants`]'s table holds, without the table, or the
+    /// user constant's ([`Vm::ct_user_constant`]).
+    fn ct_constant(&self, name: &[u8]) -> Option<Value> {
+        if self.const_files.contains_key(name) {
+            return self.ct_user_constant(name);
+        }
         let v = self.constants.get(name)?;
-        (v.ty_in(super::CT_CONSTANT_TYPES)
-            && !self.user_constants.iter().any(|n| n.as_bytes() == name)
-            && !self.deprecated_constants.contains_key(name))
-        .then_some(v)
+        (v.ty_in(super::CT_CONSTANT_TYPES) && !self.deprecated_constants.contains_key(name))
+            .then(|| v.clone())
     }
 
     /// How many evals are kept.

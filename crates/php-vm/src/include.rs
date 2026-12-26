@@ -2028,6 +2028,27 @@ impl Vm {
         // (What each lookup answered is kept with the unit.)
         let ct_asked: Rc<std::cell::RefCell<Vec<crate::compiler::ct_eval::CtAsked>>> =
             Rc::default();
+        // The user constants defined before the file, which a compile
+        // without opcache's `ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`
+        // substitutes (`can_ct_eval_const`).
+        let ct_constants = opts.ct_constants.as_ref().map(|table| {
+            if !seen {
+                return table.clone();
+            }
+            let asked = ct_asked.clone();
+            // SAFETY: as `classes_ptr`: the VM is not changed while `env`
+            // (holding this closure) lives; it is only read.
+            let vm_ptr: *const Vm = std::ptr::from_ref(&*self);
+            table.with_user(crate::compiler::CtUserConstants(Rc::new(
+                move |name: &[u8]| {
+                    // SAFETY: see `vm_ptr`.
+                    let v = unsafe { &*vm_ptr }.ct_user_constant(name);
+                    let was = v.as_ref().map(crate::compiler::ct_eval::detached);
+                    crate::compiler::ct_eval::CtAsked::Constant(name.into(), was).note(&asked);
+                    v
+                },
+            )))
+        });
         let ct_class_table = seen.then(|| {
             use crate::compiler::ct_eval::CtAsked;
             let (find_const, find_has) = (find_class.clone(), find_class.clone());
@@ -2040,7 +2061,8 @@ impl Vm {
             crate::compiler::ct_eval::CtClassTable {
                 constant: Rc::new(move |lc: &[u8], name: &[u8]| {
                     let v = find_const(lc).and_then(|c| ct_class_constant(c, name));
-                    CtAsked::ClassConstant(lc.into(), name.into(), v.clone()).note(&asked_const);
+                    let was = v.as_ref().map(crate::compiler::ct_eval::detached);
+                    CtAsked::ClassConstant(lc.into(), name.into(), was).note(&asked_const);
                     evals::note(told_const.as_ref(), || {
                         evals::Fact::decl_constant(lc, name, v.as_ref())
                     });
@@ -2103,7 +2125,6 @@ impl Vm {
                 known
             }))
         });
-        let ct_constants = opts.ct_constants.clone();
         compile_standalone_core(
             program,
             src,
@@ -2155,7 +2176,40 @@ impl Vm {
                 .borrow()
                 .get(*index)
                 .is_some_and(|decl| self.can_early_bind(decl) == *was),
+            CtAsked::Constant(name, was) => match (self.ct_user_constant(name), was) {
+                (None, None) => true,
+                (Some(now), Some(was)) => {
+                    php_runtime::ops::is_identical(&now, was).unwrap_or(false)
+                }
+                _ => false,
+            },
         })
+    }
+
+    /// The value of user constant `name` (its table key) where the compiler
+    /// may substitute it (`can_ct_eval_const` without
+    /// `ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`): one not deprecated
+    /// (`#[\Deprecated]`), with a scalar value or an array of scalars
+    /// ([`crate::compiler::ct_eval::substitutable`]).
+    pub(crate) fn ct_user_constant(&self, name: &[u8]) -> Option<Value> {
+        // (Every user constant has its file: `declare_constant`.)
+        if !self.const_files.contains_key(name) {
+            return None;
+        }
+        let v = self.constants.get(name)?;
+        let deprecated = self.const_attributes.get(name).is_some_and(|attrs| {
+            attrs
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case(b"Deprecated"))
+        });
+        if deprecated
+            || self.deprecated_constants.contains_key(name)
+            || !crate::compiler::ct_eval::substitutable(v)
+        {
+            return None;
+        }
+        crate::compiler::ct_eval::keep_past_request(v);
+        Some(v.clone())
     }
 }
 
@@ -2256,6 +2310,7 @@ pub(crate) fn compile_standalone_core(
     };
 
     let class_table = classes.clone();
+    let decl_ct_constants = ct_constants.clone();
     let mut env = crate::zend_compile::ZendCompile::env(
         internal,
         ct_constants,
@@ -2524,6 +2579,8 @@ pub(crate) fn compile_standalone_core(
 
     let mut replay_opts = opts.clone();
     replay_opts.strict_types = strict_types;
+    // (The declarations substitute what the bodies do.)
+    replay_opts.ct_constants = decl_ct_constants;
     let built = match crate::decl_builder::build_decls(
         program,
         src.clone(),

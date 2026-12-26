@@ -7,8 +7,11 @@
 //! none of them while opcache compiles), comparisons, `&&`/`||`, `??`, `?:`,
 //! offsets and casts. A property default that folds to a value its type
 //! refuses is then a compile error, and a `static` initializer that does
-//! not fold is null until the function runs. Expected output from
-//! `php8.5 -n` (`%DIR%` the scripts' directory).
+//! not fold is null until the function runs. A user constant defined before
+//! the file is compiled folds too, in declarations and bodies
+//! (`zend_try_ct_eval_const`, `can_ct_eval_const`), unless it is deprecated
+//! or opcache compiles the file (`ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`).
+//! Expected output from `php8.5 -n` (`%DIR%` the scripts' directory).
 
 use std::process::Command;
 
@@ -1139,6 +1142,482 @@ var_dump((new ReflectionMethod('D', 'f'))->getStaticVariables());
 "#,
     },
     Case {
+        name: r#"u01"#,
+        files: &[
+            (
+                r#"u01.php"#,
+                r#"<?php
+define('FOO', "5");
+include __DIR__ . '/u01b.inc';
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"u01b.inc"#,
+                r#"<?php
+class B { public int $x = FOO; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type int in %DIR%/u01b.inc on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"u02"#,
+        files: &[
+            (
+                r#"u02.php"#,
+                r#"<?php
+const BAR = "5";
+include __DIR__ . '/u02b.inc';
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"u02b.inc"#,
+                r#"<?php
+class B { public int $x = BAR; public string $y = BAR . "1"; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type int in %DIR%/u02b.inc on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"u03"#,
+        files: &[(
+            r#"u03.php"#,
+            r#"<?php
+define('FOO', "5");
+class B { public int $x = FOO; }
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        )],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"u04"#,
+        files: &[
+            (
+                r#"u04.php"#,
+                r#"<?php
+define('FOO', 1);
+include __DIR__ . '/u04b.inc';
+var_dump((new ReflectionFunction('g'))->getStaticVariables());
+define('FOO2', 2);
+g();
+var_dump((new ReflectionFunction('g'))->getStaticVariables());
+"#,
+            ),
+            (
+                r#"u04b.inc"#,
+                r#"<?php
+function g() { static $a = FOO, $b = FOO2, $c = FOO + 1; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"array(3) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  NULL
+  ["c"]=>
+  int(2)
+}
+array(3) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+  ["c"]=>
+  int(2)
+}
+"#,
+    },
+    Case {
+        name: r#"u05"#,
+        files: &[
+            (
+                r#"u05.php"#,
+                r#"<?php
+define('FOO', "5");
+include __DIR__ . '/u05b.inc';
+echo "compiled\n"; try { new N\B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { new N\C; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"u05b.inc"#,
+                r#"<?php
+namespace N;
+class B { public int $x = FOO; }
+class C { public int $x = \FOO; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property N\C::$x of type int in %DIR%/u05b.inc on line 4
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"u06"#,
+        files: &[
+            (
+                r#"u06.php"#,
+                r#"<?php
+define('ARR', [1]);
+include __DIR__ . '/u06b.inc';
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"u06b.inc"#,
+                r#"<?php
+class B { public int $x = ARR; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use array as default value for property B::$x of type int in %DIR%/u06b.inc on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"u09"#,
+        files: &[(
+            r#"u09.php"#,
+            r#"<?php
+define('FOO', "5");
+eval('class B { public int $x = FOO; }');
+echo "compiled\n";
+"#,
+        )],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property B::$x of type int in %DIR%/u09.php(3) : eval()'d code on line 1
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"u10"#,
+        files: &[
+            (
+                r#"u10.php"#,
+                r#"<?php
+define('FOO', 7);
+include __DIR__ . '/u10b.inc';
+include __DIR__ . '/u10b.inc';
+"#,
+            ),
+            (
+                r#"u10b.inc"#,
+                r#"<?php
+$f = function () { static $a = FOO, $b = LATER; };
+var_dump((new ReflectionFunction($f))->getStaticVariables());
+if (!defined('LATER')) define('LATER', 8);
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"array(2) {
+  ["a"]=>
+  int(7)
+  ["b"]=>
+  NULL
+}
+array(2) {
+  ["a"]=>
+  int(7)
+  ["b"]=>
+  int(8)
+}
+"#,
+    },
+    Case {
+        name: r#"u11"#,
+        files: &[
+            (
+                r#"u11.php"#,
+                r#"<?php
+define('N\FOO', "5");
+include __DIR__ . '/u11b.inc';
+echo "compiled\n"; try { new N\B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"u11b.inc"#,
+                r#"<?php
+namespace N;
+class B { public int $x = FOO; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"compiled
+Cannot assign string to property N\B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"u12"#,
+        files: &[
+            (
+                r#"u12.php"#,
+                r#"<?php
+define('N\FOO', "5");
+include __DIR__ . '/u12b.inc';
+echo "compiled\n"; try { new n\B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"u12b.inc"#,
+                r#"<?php
+namespace n;
+class B { public int $x = FOO; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as default value for property n\B::$x of type int in %DIR%/u12b.inc on line 3
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"u13"#,
+        files: &[
+            (
+                r#"u13.php"#,
+                r#"<?php
+define('FOO', "5");
+include __DIR__ . '/u13b.inc';
+echo "compiled\n"; var_dump(B::X);
+"#,
+            ),
+            (
+                r#"u13b.inc"#,
+                r#"<?php
+class B { const int X = FOO; }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use string as value for class constant B::X of type int in %DIR%/u13b.inc on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"u14"#,
+        files: &[
+            (
+                r#"u14.php"#,
+                r#"<?php
+define('FOO', "5");
+include __DIR__ . '/u14b.inc';
+$p = new ReflectionParameter('f', 0);
+var_dump($p->isDefaultValueConstant(), $p->getDefaultValueConstantName());
+try { f(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"u14b.inc"#,
+                r#"<?php
+function f(int $x = FOO) { var_dump($x); }
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"bool(true)
+string(3) "FOO"
+int(5)
+"#,
+    },
+    Case {
+        name: r#"u15"#,
+        files: &[
+            (
+                r#"u15.php"#,
+                r#"<?php
+define('ARR', [[1]]);
+define('S', str_repeat('a', 3));
+include __DIR__ . '/u15b.inc';
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"u15b.inc"#,
+                r#"<?php
+class B { public int $x = ARR; }
+debug_zval_dump(S);
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"string(3) "aaa" interned
+compiled
+Cannot assign array to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"u16"#,
+        files: &[
+            (
+                r#"u16.php"#,
+                r#"<?php
+define('S', str_repeat('a', 3));
+define('A', [1, 'x' => 2]);
+include __DIR__ . '/u16b.inc';
+"#,
+            ),
+            (
+                r#"u16b.inc"#,
+                r#"<?php
+debug_zval_dump(S);
+debug_zval_dump(A);
+var_dump(defined('S'));
+function h() { return S; }
+debug_zval_dump(h());
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"string(3) "aaa" interned
+array(2) refcount(3){
+  [0]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+bool(true)
+string(3) "aaa" interned
+"#,
+    },
+    Case {
+        name: r#"u17"#,
+        files: &[
+            (
+                r#"u17.php"#,
+                r#"<?php
+define('FOO', 3);
+include __DIR__ . '/u17b.inc';
+echo "compiled\n";
+"#,
+            ),
+            (
+                r#"u17b.inc"#,
+                r#"<?php
+class B { public string $s = FOO > 2 ? FOO : "x"; public array $a = [FOO, FOO * 2]; }
+var_dump(new B);
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"
+Fatal error: Cannot use int as default value for property B::$s of type string in %DIR%/u17b.inc on line 2
+Stack trace:
+#0 {main}
+"#,
+    },
+    Case {
+        name: r#"u18"#,
+        files: &[
+            (
+                r#"u18.php"#,
+                r#"<?php
+define('X', 5);
+include __DIR__ . '/u18b.inc';
+m(fn() => [] * X);
+"#,
+            ),
+            (
+                r#"u18b.inc"#,
+                r#"<?php
+function m($f) { try { $f(); } catch (Error $e) { echo $e->getMessage(), "\n"; } }
+m(fn() => [] * X);
+m(fn() => [] * LATER);
+m(fn() => [] * \X);
+define('LATER', 1);
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"Unsupported operand types: array * int
+Undefined constant "LATER"
+Unsupported operand types: array * int
+Unsupported operand types: int * array
+"#,
+    },
+    Case {
+        name: r#"u19"#,
+        files: &[
+            (
+                r#"u19.php"#,
+                r#"<?php
+const B1 = ['x' => 1];
+define('B2', B1);
+$k = 'x'; define('B3', [$k => 1]);
+define('B4', ['x' => 1, 'yy' => 2]);
+define('B5', ['xy' => 1]);
+include __DIR__ . '/u19b.inc';
+"#,
+            ),
+            (
+                r#"u19b.inc"#,
+                r#"<?php
+debug_zval_dump(B1);
+debug_zval_dump(B2);
+debug_zval_dump(B3);
+debug_zval_dump(B4);
+debug_zval_dump(B5);
+"#,
+            ),
+        ],
+        opts: &[],
+        expected: r#"array(1) refcount(4){
+  ["x"]=>
+  int(1)
+}
+array(1) refcount(3){
+  ["x"]=>
+  int(1)
+}
+array(1) refcount(3){
+  ["x"]=>
+  int(1)
+}
+array(2) refcount(3){
+  ["x"]=>
+  int(1)
+  ["yy"]=>
+  int(2)
+}
+array(1) refcount(3){
+  ["xy"]=>
+  int(1)
+}
+"#,
+    },
+    Case {
         name: r#"c01_opcache"#,
         files: &[(
             r#"c01.php"#,
@@ -1478,6 +1957,225 @@ var_dump((new ReflectionMethod('D', 'f'))->getStaticVariables());
   ["z"]=>
   NULL
 }
+"#,
+    },
+    Case {
+        name: r#"u01_opcache"#,
+        files: &[
+            (
+                r#"u01.php"#,
+                r#"<?php
+define('FOO', "5");
+include __DIR__ . '/u01b.inc';
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"u01b.inc"#,
+                r#"<?php
+class B { public int $x = FOO; }
+"#,
+            ),
+        ],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"u02_opcache"#,
+        files: &[
+            (
+                r#"u02.php"#,
+                r#"<?php
+const BAR = "5";
+include __DIR__ . '/u02b.inc';
+echo "compiled\n"; try { new B; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            ),
+            (
+                r#"u02b.inc"#,
+                r#"<?php
+class B { public int $x = BAR; public string $y = BAR . "1"; }
+"#,
+            ),
+        ],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"compiled
+Cannot assign string to property B::$x of type int
+"#,
+    },
+    Case {
+        name: r#"u04_opcache"#,
+        files: &[
+            (
+                r#"u04.php"#,
+                r#"<?php
+define('FOO', 1);
+include __DIR__ . '/u04b.inc';
+var_dump((new ReflectionFunction('g'))->getStaticVariables());
+define('FOO2', 2);
+g();
+var_dump((new ReflectionFunction('g'))->getStaticVariables());
+"#,
+            ),
+            (
+                r#"u04b.inc"#,
+                r#"<?php
+function g() { static $a = FOO, $b = FOO2, $c = FOO + 1; }
+"#,
+            ),
+        ],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"array(3) {
+  ["a"]=>
+  NULL
+  ["b"]=>
+  NULL
+  ["c"]=>
+  NULL
+}
+array(3) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+  ["c"]=>
+  int(2)
+}
+"#,
+    },
+    Case {
+        name: r#"u10_opcache"#,
+        files: &[
+            (
+                r#"u10.php"#,
+                r#"<?php
+define('FOO', 7);
+include __DIR__ . '/u10b.inc';
+include __DIR__ . '/u10b.inc';
+"#,
+            ),
+            (
+                r#"u10b.inc"#,
+                r#"<?php
+$f = function () { static $a = FOO, $b = LATER; };
+var_dump((new ReflectionFunction($f))->getStaticVariables());
+if (!defined('LATER')) define('LATER', 8);
+"#,
+            ),
+        ],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"array(2) {
+  ["a"]=>
+  NULL
+  ["b"]=>
+  NULL
+}
+array(2) {
+  ["a"]=>
+  NULL
+  ["b"]=>
+  NULL
+}
+"#,
+    },
+    Case {
+        name: r#"u13_opcache"#,
+        files: &[
+            (
+                r#"u13.php"#,
+                r#"<?php
+define('FOO', "5");
+include __DIR__ . '/u13b.inc';
+echo "compiled\n"; var_dump(B::X);
+"#,
+            ),
+            (
+                r#"u13b.inc"#,
+                r#"<?php
+class B { const int X = FOO; }
+"#,
+            ),
+        ],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"compiled
+
+Fatal error: Uncaught TypeError: Cannot assign string to class constant B::X of type int in %DIR%/u13.php:4
+Stack trace:
+#0 {main}
+  thrown in %DIR%/u13.php on line 4
+"#,
+    },
+    Case {
+        name: r#"u18_opcache"#,
+        files: &[
+            (
+                r#"u18.php"#,
+                r#"<?php
+define('X', 5);
+include __DIR__ . '/u18b.inc';
+m(fn() => [] * X);
+"#,
+            ),
+            (
+                r#"u18b.inc"#,
+                r#"<?php
+function m($f) { try { $f(); } catch (Error $e) { echo $e->getMessage(), "\n"; } }
+m(fn() => [] * X);
+m(fn() => [] * LATER);
+m(fn() => [] * \X);
+define('LATER', 1);
+"#,
+            ),
+        ],
+        opts: &[
+            r#"-d"#,
+            r#"opcache.enable=1"#,
+            r#"-d"#,
+            r#"opcache.enable_cli=1"#,
+            r#"-d"#,
+            r#"opcache.file_update_protection=0"#,
+        ],
+        expected: r#"Unsupported operand types: int * array
+Undefined constant "LATER"
+Unsupported operand types: int * array
+Unsupported operand types: int * array
 "#,
     },
 ];

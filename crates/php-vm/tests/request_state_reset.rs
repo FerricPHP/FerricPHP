@@ -45,7 +45,12 @@ fn compile_and_keep(
     filename: &ZStr,
     skip_shebang: bool,
 ) -> VmResult<CompileOutcome> {
-    let out = vm.compile_source_default(src, filename, false, skip_shebang)?;
+    // As a script cache compiles a file it keeps for later requests
+    // (`ZEND_COMPILE_IGNORE_OTHER_FILES`, `ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`):
+    // nothing of the request it is compiled in, like `FOO`, is substituted.
+    let out = vm.with_ignore_other_files(|vm| {
+        vm.compile_source_default(src, filename, false, skip_shebang)
+    })?;
     if let CompileOutcome::Ok(unit) = &out {
         UNITS.with(|u| {
             u.borrow_mut()
