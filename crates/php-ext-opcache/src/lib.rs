@@ -456,10 +456,7 @@ impl Extension for Opcache {
                 Ok(shm) => {
                     let _ = SHM.set(shm);
                     ACCEL_STARTUP_OK.store(true, Ordering::Release);
-                    php_vm::set_shared_preload(php_vm::SharedPreload {
-                        load: shared_preload_load,
-                        publish: shared_preload_publish,
-                    });
+                    share_preload();
                 }
                 Err(e) => {
                     accel_log(
@@ -804,6 +801,15 @@ fn init_shm_interned_strings(shm: &Shm) {
     php_runtime::string::set_shm_intern_hook(Some(shm_intern_hook));
 }
 
+/// Lets what one process or thread preloads be read by others from the
+/// segment, which is there from now on.
+fn share_preload() {
+    php_vm::set_shared_preload(php_vm::SharedPreload {
+        load: shared_preload_load,
+        publish: shared_preload_publish,
+    });
+}
+
 /// `accel_startup` / `zend_accel_init_shm`: validates file-cache directives
 /// and maps the shared segment once per process.
 fn init_startup_shm(vm: &Vm) {
@@ -849,6 +855,7 @@ fn init_startup_shm(vm: &Vm) {
         Ok(shm) => {
             init_shm_interned_strings(&shm);
             let _ = SHM.set(shm);
+            share_preload();
             ACCEL_STARTUP_OK.store(true, Ordering::Release);
         }
         Err(e) => {

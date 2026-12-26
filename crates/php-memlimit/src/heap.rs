@@ -713,6 +713,10 @@ const GC_SLACK_PAGES: usize = 16384;
 /// [`Heap::gc_at_request_end`] keeps cached for subsequent requests before
 /// walking free lists.
 const GC_SLACK_CHUNKS: usize = 32;
+/// The pages (2 MiB) by which a heap may have grown since the last collection
+/// without being collected once its thread [has loaded](crate::note_loading)
+/// what it needs.
+const SETTLED_SLACK_PAGES: usize = 512;
 
 impl Heap {
     pub(crate) const fn new() -> Self {
@@ -1086,6 +1090,51 @@ impl Heap {
         }
         // SAFETY: forwarded contract.
         unsafe { self.gc(inner) }
+    }
+
+    /// Whether the pages in use are many more than the last collection left,
+    /// for a heap that [stays as it is](Self::gc_at_request_end) from here on.
+    ///
+    /// # Safety
+    ///
+    /// The calling thread owns the heap.
+    pub(crate) unsafe fn has_grown(&self) -> bool {
+        // SAFETY: forwarded contract.
+        unsafe { self.used_pages() > self.gc_pages.load(Relaxed) + SETTLED_SLACK_PAGES }
+    }
+
+    /// Gives the memory of the pages not in use back to the system; the
+    /// chunks keep their places.
+    ///
+    /// # Safety
+    ///
+    /// The calling thread owns the heap.
+    pub(crate) unsafe fn trim(&self) {
+        let mut chunk = self.first.load(Relaxed);
+        while !chunk.is_null() {
+            // SAFETY: `chunk` is a live chunk of this heap's list.
+            let c = unsafe { &*chunk };
+            let mut i = FIRST_PAGE;
+            while i < PAGES {
+                let from = i;
+                while i < PAGES && !bitmap_is_set(&c.free_map, i) {
+                    i += 1;
+                }
+                if i > from {
+                    // SAFETY: pages of the chunk that no run has: nothing
+                    // reads them before a run is carved there, which writes
+                    // them first.
+                    unsafe {
+                        crate::huge_pages::give_back(
+                            chunk.cast::<u8>().add(from * PAGE_SIZE),
+                            (i - from) * PAGE_SIZE,
+                        );
+                    }
+                }
+                i += 1;
+            }
+            chunk = c.next;
+        }
     }
 
     /// Pages in use over all chunks, the header pages included.
@@ -1814,6 +1863,64 @@ mod tests {
         // SAFETY: as above.
         assert_eq!(unsafe { heap.gc_at_request_end(&System) }, 0);
         assert_eq!(free_list(&heap, bin).len(), 2 * per_run);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_loading_took_goes_back_to_the_system() {
+        let heap = Heap::new();
+        let bin = 29;
+        let per_run = usize::from(BIN_ELEMENTS[bin]);
+        let runs = 2 * SETTLED_SLACK_PAGES / usize::from(BIN_PAGES[bin]);
+        // Written to, as blocks in use are.
+        let blocks: Vec<*mut u8> = (0..runs * per_run)
+            .map(|i| {
+                // SAFETY: this thread owns `heap`; the block has 3072 bytes.
+                unsafe {
+                    let p = heap.alloc(&System, bin);
+                    p.write_bytes(i.to_le_bytes()[0], 3072);
+                    p
+                }
+            })
+            .collect();
+        let resident = || {
+            let first = heap.first.load(Relaxed).cast::<libc::c_void>();
+            let mut pages = [0u8; PAGES];
+            // SAFETY: the first chunk is mapped, one byte for each page.
+            assert_eq!(
+                unsafe { libc::mincore(first, PAGES * PAGE_SIZE, pages.as_mut_ptr()) },
+                0
+            );
+            pages.iter().filter(|&&p| p & 1 != 0).count()
+        };
+        // SAFETY: this thread owns `heap`, here and below.
+        assert!(unsafe { heap.has_grown() });
+        assert!(resident() > PAGES - 8);
+        // One block of every eighth run stays.
+        let stays = |i: usize| i % (8 * per_run) == 0;
+        for (i, &p) in blocks.iter().enumerate() {
+            if !stays(i) {
+                // SAFETY: allocated above, freed once, by the owner.
+                unsafe { heap.free(p, bin, true) };
+            }
+        }
+        // SAFETY: as above.
+        unsafe {
+            heap.gc(&System);
+            assert!(!heap.has_grown());
+            heap.trim();
+        }
+        assert!(resident() < PAGES / 4, "{}", resident());
+        for (i, &p) in blocks.iter().enumerate() {
+            if stays(i) {
+                // SAFETY: still allocated, 3072 bytes.
+                let bytes = unsafe { std::slice::from_raw_parts(p, 3072) };
+                assert!(bytes.iter().all(|&b| b == i.to_le_bytes()[0]));
+            }
+        }
+        // The pages given back serve again.
+        // SAFETY: as above.
+        unsafe { heap.alloc(&System, bin).write_bytes(1, 3072) };
     }
 
     #[test]
