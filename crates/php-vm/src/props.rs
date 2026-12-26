@@ -2882,9 +2882,11 @@ impl Vm {
                     self.class_by_name(&sp.class).unwrap_or_else(|| cls.clone())
                 };
                 let v = self.eval_const_expr(d, Some(&decl))?;
-                self.written.note_static(sp, self.request_id);
+                self.written.note_static(cls, sp, self.request_id);
                 *sp.cell.borrow_mut() = v;
             }
+            // (One without a default is not listed: said here.)
+            crate::classlink::note_statics_written(cls);
             sp.initialized.set(true);
         }
         // php-src builds `default_properties_table` when it compiles the

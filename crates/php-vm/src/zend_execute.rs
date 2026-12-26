@@ -146,6 +146,28 @@ pub struct OpArray {
 /// [`OpArray::kept_from`] of a cache that is the request's as a whole.
 pub const NO_KEPT: u16 = u16::MAX;
 
+impl OpArray {
+    /// Whether the code is that of a file with nothing in it but the class
+    /// `d`: `ZEND_DECLARE_CLASS`, and the `return 1` every file ends with.
+    pub(crate) fn only_declares(&self, d: &std::rc::Rc<crate::class::ClassDecl>) -> bool {
+        let [first, second, ..] = self.block.ops() else {
+            return false;
+        };
+        let declares = first.opcode == crate::zend_op::op::DECLARE_CLASS
+            && self.decls.as_ref().is_some_and(|t| {
+                t.classes
+                    .borrow()
+                    .get(first.extended_value as usize)
+                    .is_some_and(|c| std::rc::Rc::ptr_eq(c, d))
+            });
+        declares
+            && second.opcode == crate::zend_op::op::RETURN
+            && second.op1_type == IS_CONST
+            // SAFETY: a constant operand of one of the code's own ops.
+            && unsafe { &*rt_constant(second, second.op1) }.as_int() == Some(1)
+    }
+}
+
 /// [`OpArray::code_scope`] of a cache no code has run on in this request.
 pub const CODE_SCOPE_OPEN: usize = usize::MAX;
 
@@ -22766,17 +22788,52 @@ pub(crate) unsafe fn function_symbol_table(ex: *mut ExecuteData) -> *mut php_run
                 ht.symtab_point_at(ExecuteData::var_num(ex, 0), oa.vars.len());
                 Box::into_raw(ht)
             }
-            _ => {
-                let mut ht = php_runtime::HashTable::with_capacity_mixed(oa.vars.len());
-                for (i, name) in oa.vars.iter().enumerate() {
-                    ht.append_ind(name.clone(), ExecuteData::var_num(ex, i));
-                }
-                Box::into_raw(Box::new(ht))
+            other => {
+                let new = new_symbol_table(ex, oa);
+                drop(other);
+                new
             }
         };
         (*ex).symbol_table = p.cast();
         (*ex).add_call_flag(call_info::HAS_SYMBOL_TABLE);
         p
+    }
+}
+
+/// A table of its own for the frame `ex` of `oa`
+/// ([`function_symbol_table`]).
+///
+/// # Safety
+/// `ex` is a live frame of `oa`.
+#[cold]
+#[inline(never)]
+unsafe fn new_symbol_table(ex: *mut ExecuteData, oa: &OpArray) -> *mut php_runtime::HashTable {
+    let mut ht = php_runtime::HashTable::with_capacity_mixed(oa.vars.len());
+    for (i, name) in oa.vars.iter().enumerate() {
+        // SAFETY: the caller's: the frame has a slot for each variable.
+        ht.append_ind(name.clone(), unsafe { ExecuteData::var_num(ex, i) });
+    }
+    Box::into_raw(Box::new(ht))
+}
+
+/// Whether [`function_symbol_table`] of the frame `ex` would allocate
+/// nothing, or a table in the place of one of the same size: the frame has
+/// its table, or one is kept with as many variables.
+///
+/// # Safety
+/// `ex` is a live frame on C's ops.
+#[inline]
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
+pub(crate) unsafe fn symbol_table_at_hand(ex: *mut ExecuteData) -> bool {
+    use crate::vm_stack::call_info;
+    // SAFETY: the caller's; the kept table is only looked at, and nothing
+    // else runs meanwhile.
+    unsafe {
+        if (*ex).call_info() & call_info::HAS_SYMBOL_TABLE != 0 {
+            return true;
+        }
+        let vars = (*(*ex).func.cast::<OpArray>()).last_var as usize;
+        SPARE_SYMBOL_TABLE.with(|s| (*s.as_ptr()).as_ref().is_some_and(|ht| ht.len() == vars))
     }
 }
 
@@ -33333,8 +33390,11 @@ unsafe fn run_code_in_table_of(
         for i in 0..n {
             ptr::write(ExecuteData::var_num(ex, i), Value::UNDEF);
         }
-        attach_symbol_table(&mut *t, ex);
-        if !oa.vars.is_empty() {
+        // (A file that only declares has no variables to attach: known by
+        // the op array's first line.)
+        let attached = oa.last_var != 0;
+        if attached {
+            attach_symbol_table(&mut *t, ex);
             SYMTAB_TAKEOVERS.with(|c| c.set(c.get().wrapping_add(1)));
         }
         (*ex).opline = oa.block.ops().as_ptr().cast();
@@ -33348,7 +33408,9 @@ unsafe fn run_code_in_table_of(
         }
         let r = execute_ex(vm, ex);
         vm.zend_old_base = saved_base;
-        detach_symbol_table(&mut *t, ex);
+        if attached {
+            detach_symbol_table(&mut *t, ex);
+        }
         (*stack).free_call_frame(ex);
         r
     };
@@ -36523,12 +36585,7 @@ unsafe fn code_run_time_cache(vm: &Vm, oa: &OpArray, ex: *mut ExecuteData) -> Co
             oa.code_scope.set(scope);
             None
         } else {
-            Some(
-                oa.cache
-                    .iter()
-                    .map(|_| std::cell::Cell::new(0))
-                    .collect::<Box<[_]>>(),
-            )
+            Some(empty_code_cache(oa))
         };
         (*ex).run_time_cache = own
             .as_deref()
@@ -36538,6 +36595,14 @@ unsafe fn code_run_time_cache(vm: &Vm, oa: &OpArray, ex: *mut ExecuteData) -> Co
             .cast();
         CodeCache(own)
     }
+}
+
+/// An empty run-time cache for one run of the file's code `oa` from another
+/// scope ([`code_run_time_cache`]).
+#[cold]
+#[inline(never)]
+fn empty_code_cache(oa: &OpArray) -> Box<[std::cell::Cell<u64>]> {
+    oa.cache.iter().map(|_| std::cell::Cell::new(0)).collect()
 }
 
 #[inline(always)]

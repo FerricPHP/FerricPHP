@@ -335,7 +335,6 @@ impl Vm {
             eval_asked: None,
             autoloaders: Vec::new(),
             autoloading: Vec::new(),
-            autoload_depths: Vec::new(),
             attribute_call_sites: Vec::new(),
             exit_status: 0,
             shutdown_functions: Vec::new(),

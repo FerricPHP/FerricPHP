@@ -78,6 +78,12 @@ pub(crate) fn note_compiled_index(i: u8) {
     });
 }
 
+/// Whether [`Vm::activate_compiled_auto_globals`] has anything to do.
+#[inline]
+pub(crate) fn any_compiled() -> bool {
+    COMPILED.with(|c| !c.borrow().is_empty())
+}
+
 /// The armed (not yet created) auto-globals of a request.
 pub struct AutoGlobals {
     /// `zend_auto_global.armed` with its callback, per

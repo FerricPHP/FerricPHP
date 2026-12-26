@@ -4,6 +4,7 @@
 //! asked for by the name they were declared with.
 
 use crate::class::{cflags, Class, NameMap};
+use crate::name_map::tag_of;
 use php_runtime::ZStr;
 use std::cell::Cell;
 use std::ops::Deref;
@@ -14,6 +15,9 @@ use std::rc::Rc;
 /// hundred classes: with 512 places most lookups of such a page found
 /// their class's place taken.
 const PLACES: usize = 2048;
+
+/// Places of the names remembered with no class ([`ClassTable::note_asked`]).
+const ASKED: usize = 2048;
 
 /// How many kept classes get a number ([`ClassTable::mark_kept`]) in a
 /// thread's life: numbers are not used again, so that one never stands for
@@ -48,6 +52,14 @@ pub struct ClassTable {
     /// name. Clear says nothing. What a kept link was made with is so
     /// checked in a few words, without looking up a name or at a class.
     kept_here: Vec<u64>,
+    /// Names asked for while no class had them, by their hash: the word of
+    /// a permanent string that is a valid class name ([`ZStr::identity`])
+    /// and the hash of that name in lower case; empty until the first class
+    /// is declared. Neither ever changes, so an entry is good for the
+    /// table's life, whatever classes come and go: a request that asks for
+    /// the class an earlier one asked for, before it is loaded, need not
+    /// lower-case, hash and check the name again.
+    asked: Vec<Cell<(usize, u64)>>,
 }
 
 impl std::fmt::Debug for ClassTable {
@@ -86,6 +98,30 @@ impl ClassTable {
         // leaves the table. An `Rc` is that pointer.
         let class = unsafe { &*std::ptr::from_ref(p).cast::<Rc<Class>>() };
         (class.name == *name).then_some(class)
+    }
+
+    /// Whether `name` is remembered as a valid class name, and no class of
+    /// the table has it in any case; `false` says nothing.
+    #[inline]
+    pub(crate) fn lacks_asked(&self, name: &ZStr) -> bool {
+        // (Never out of range once the places are there.)
+        #[allow(clippy::cast_possible_truncation)]
+        let Some(place) = self.asked.get(name.hash_value() as usize % ASKED) else {
+            return false;
+        };
+        let (word, lc_hash) = place.get();
+        word == name.identity().0 && self.classes.lacks(tag_of(lc_hash))
+    }
+
+    /// Remembers `name`, a permanent string, a valid class name without a
+    /// leading backslash, with the hash of its lower case.
+    pub(crate) fn note_asked(&self, name: &ZStr, lc_hash: u64) {
+        debug_assert!(name.is_permanent());
+        // (As above.)
+        #[allow(clippy::cast_possible_truncation)]
+        if let Some(place) = self.asked.get(name.hash_value() as usize % ASKED) {
+            place.set((name.identity().0, lc_hash));
+        }
     }
 
     /// Remembers `class`, which the table gave for `name`, when that is the
@@ -194,6 +230,7 @@ impl ClassTable {
                 self.known
                     .resize_with(PLACES, || Cell::new(std::ptr::null()));
                 self.taken.resize_with(PLACES, || Cell::new(0));
+                self.asked.resize_with(ASKED, || Cell::new((0, 0)));
             });
         }
         if class.flags & cflags::INTERNAL != 0 {
@@ -325,6 +362,35 @@ mod tests {
         }
         vm.classes.remove(&ZStr::from("k0"));
         assert!(vm.classes.known(&ZStr::from("K2999")).is_none());
+    }
+
+    /// A name asked for with no class is known to have none until a class
+    /// gets it, in whatever case or as an alias, and again once it is gone.
+    /// Only a permanent string of a valid name is remembered.
+    #[test]
+    fn a_name_without_a_class_is_remembered_until_a_class_has_it() {
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(std::io::sink()));
+        vm.run_script(b"<?php class Mn {}", "t.php");
+        // (Short names are in the handle's word: permanent.)
+        let (op, lc) = (ZStr::from("Op"), ZStr::from("op"));
+        assert!(op.is_permanent());
+        assert!(!vm.classes.lacks_asked(&op));
+        assert!(vm.find_class_named(&op).is_none());
+        assert!(vm.classes.lacks_asked(&op));
+        assert!(vm.find_class_named(&op).is_none());
+        let class = vm.find_class(b"mn").expect("declared");
+        vm.classes.insert(lc.clone(), class.clone());
+        assert!(!vm.classes.lacks_asked(&op));
+        let found = vm.find_class_named(&op).expect("an alias");
+        assert!(std::rc::Rc::ptr_eq(&found, &class));
+        vm.classes.remove(&lc);
+        assert!(vm.classes.lacks_asked(&op));
+        assert!(vm.find_class_named(&op).is_none());
+        for other in ["\\Qr", "a-b", ""] {
+            let name = ZStr::from(other);
+            assert!(vm.find_class_named(&name).is_none());
+            assert!(!vm.classes.lacks_asked(&name), "{other}");
+        }
     }
 
     /// A kept class's mark says that it is in the table; it goes when any

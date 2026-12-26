@@ -91,11 +91,12 @@ impl Written {
         Self::add(&self.functions, f);
     }
 
-    /// The storage slot of `sp` is handed out in request `request`, to be
-    /// written perhaps.
+    /// The storage slot of `sp`, found through `cls`, is handed out in
+    /// request `request`, to be written perhaps.
     #[inline]
-    pub(crate) fn note_static(&self, sp: &StaticProp, request: u64) {
+    pub(crate) fn note_static(&self, cls: &Class, sp: &StaticProp, request: u64) {
         if sp.initialized.list(request) {
+            crate::classlink::note_statics_written(cls);
             Self::add(&self.statics, sp.cell.clone());
         }
     }
@@ -531,7 +532,6 @@ impl Vm {
         // 5. Autoloaders.
         self.autoloaders.clear();
         self.autoloading.clear();
-        self.autoload_depths.clear();
 
         // 6. Error & exception handlers.
         self.error_handlers.clear();

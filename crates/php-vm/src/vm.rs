@@ -15,7 +15,7 @@ use php_runtime::Owned;
 use php_runtime::{HashTable, Obj, PhpRef, Value, ZStr};
 use php_support::ini::IniRegistry;
 use php_support::output::OutputStack;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::mem::ManuallyDrop;
@@ -101,6 +101,65 @@ pub struct ClassLoader {
     pub callable: Value,
     /// The resolved call; `None` resolves `callable` at call time.
     pub fcc: Option<PendingCall>,
+    /// `fcc` as a frame is made for it, once it was called so.
+    pub direct: Cell<Option<DirectLoader>>,
+}
+
+/// The call of a [`ClassLoader`] that needs no more than a frame, as
+/// `zend_execute::registered_fast_call` answers it for the loader's `fcc`:
+/// every class of a page is loaded by the same one or two.
+#[derive(Debug, Clone, Copy)]
+pub struct DirectLoader {
+    oa: *const crate::zend_execute::OpArray,
+    this_word: u64,
+    has_this: bool,
+    /// The method's class (`fcc`'s scope), 0 for none.
+    scope: usize,
+}
+
+impl DirectLoader {
+    /// `call`, answered for an `fcc` of scope `scope`.
+    pub(crate) fn new(
+        (oa, this_word, has_this): (*const crate::zend_execute::OpArray, u64, bool),
+        scope: Option<&Rc<Class>>,
+    ) -> Self {
+        Self {
+            oa,
+            this_word,
+            has_this,
+            scope: scope.map_or(0, |c| Rc::as_ptr(c) as usize),
+        }
+    }
+
+    /// The call, unless the op array serves another class now.
+    ///
+    /// # Safety
+    /// The `fcc` it was made for, which holds the op array, is alive.
+    #[inline]
+    pub(crate) unsafe fn call(&self) -> Option<(*const crate::zend_execute::OpArray, u64, bool)> {
+        if self.scope != 0 {
+            // (Emptied with the run-time cache, once a request.)
+            // SAFETY: the caller's.
+            let at = unsafe { &(*self.oa).scope_ptr };
+            match at.get() {
+                0 => at.set(self.scope),
+                same if same == self.scope => {}
+                _ => return None,
+            }
+        }
+        Some((self.oa, self.this_word, self.has_this))
+    }
+}
+
+/// A class being autoloaded ([`Vm::autoloading`]).
+#[derive(Debug)]
+pub(crate) struct Autoload {
+    /// Its name as it was asked for, without a leading backslash.
+    pub(crate) name: ZStr,
+    /// How many old frames there were as the autoload began
+    /// (`zend_lookup_class_ex` clears `EG(filename_override)` for the
+    /// autoload, whichever interpreter its loaders run on).
+    pub(crate) depth: usize,
 }
 
 impl ClassLoader {
@@ -110,6 +169,7 @@ impl ClassLoader {
         Self {
             callable,
             fcc: None,
+            direct: Cell::new(None),
         }
     }
 
@@ -4804,11 +4864,7 @@ pub struct Vm {
     pub autoloaders: Vec<ClassLoader>,
     /// Classes currently being autoloaded (`EG(in_autoload)`), innermost
     /// last: as many as autoloads are nested, so a scan beats hashing.
-    pub autoloading: Vec<ZStr>,
-    /// How many old frames there were as each autoload under way began
-    /// (`zend_lookup_class_ex` clears `EG(filename_override)` for the
-    /// autoload, whichever interpreter its loaders run on).
-    pub(crate) autoload_depths: Vec<usize>,
+    pub(crate) autoloading: Vec<Autoload>,
     /// The dummy call frames of `ReflectionAttribute::newInstance()`
     /// (`zend_get_attribute_object`): the index of the builtin frame and
     /// the attribute's file and line, which calls made from it report as

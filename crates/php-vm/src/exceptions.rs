@@ -175,7 +175,7 @@ impl Vm {
             return Some(o);
         }
         // The innermost autoload under way began above this many frames.
-        let autoload_at = self.autoload_depths.last().copied();
+        let autoload_at = self.autoloading.last().map(|a| a.depth);
         for (i, f) in self.frames.iter().enumerate().rev() {
             // `zend_lookup_class` clears the override while autoloading:
             // one set before the autoload began is not in effect.
