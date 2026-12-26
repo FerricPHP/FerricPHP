@@ -132,6 +132,20 @@ pub fn stream_from_file(file: File, mode: &str, zero_position: bool) -> Stream {
     s
 }
 
+/// `_php_stream_fopen_from_pipe()`: the stream of a `popen()` pipe. It is
+/// a `FILE*` stream in C (`self->file`), so `stream_set_write_buffer()`
+/// succeeds on it and a copy goes through the stream, stdio reading
+/// ahead; it is a pipe, not seekable, at position 0.
+pub fn stream_from_pipe(file: File, mode: &str) -> Stream {
+    let mut ops = Box::new(StdioOps::new(file));
+    ops.is_seekable = false;
+    ops.is_pipe = true;
+    ops.is_stdio_file = true;
+    let mut s = Stream::new(ops, mode);
+    s.add_flags(flags::NO_SEEK);
+    s
+}
+
 /// Like [`stream_from_file`] for the process' standard streams opened via
 /// `FILE*` (`php_stream_fopen_from_file`): `stream_set_write_buffer()`
 /// succeeds on them.
@@ -388,6 +402,15 @@ impl StreamOps for StdioOps {
             CastAs::SocketFd => None,
             _ => (self.fd() != -1).then_some(self.fd()),
         }
+    }
+
+    fn cast_for_copy(&self) -> Option<crate::io::IoFd> {
+        // stdio may read ahead: a `FILE*` stream copies through the stream.
+        if self.is_stdio_file {
+            return None;
+        }
+        let fd = self.fd();
+        (fd != -1).then(|| crate::io::IoFd::file(fd, self.is_pipe))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

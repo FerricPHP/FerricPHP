@@ -629,6 +629,117 @@ pub fn poll_fds(fds: &[(RawFd, i16)], timeout_ms: i32) -> Result<Vec<i16>, i32> 
     Ok(p.iter().map(|e| e.revents).collect())
 }
 
+/// `php_pollfd_for_ms(fd, POLLIN, timeout_ms)`: the `revents` once `fd`
+/// is readable, 0 when the wait timed out, -1 (with `errno`) on error.
+pub fn poll_in(fd: RawFd, timeout_ms: i32) -> i32 {
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `p` is one valid pollfd entry.
+    let n = unsafe { libc::poll(&raw mut p, 1, timeout_ms) };
+    if n > 0 {
+        i32::from(p.revents)
+    } else {
+        n
+    }
+}
+
+/// `read(2)` from `fd` into `buf`: the bytes read, or -1 with `errno`.
+pub fn fd_read(fd: RawFd, buf: &mut [u8]) -> isize {
+    // SAFETY: `buf` is valid for `buf.len()` bytes of writes.
+    unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) }
+}
+
+/// `write(2)` of `buf` to `fd`: the bytes written, or -1 with `errno`.
+pub fn fd_write(fd: RawFd, buf: &[u8]) -> isize {
+    // SAFETY: `buf` is valid for `buf.len()` bytes of reads.
+    unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) }
+}
+
+/// `copy_file_range(2)` of up to `len` bytes from `src` to `dest`, at
+/// and advancing their own offsets: the bytes copied, or -1 with `errno`.
+#[cfg(target_os = "linux")]
+pub fn copy_file_range(src: RawFd, dest: RawFd, len: usize) -> isize {
+    // SAFETY: null offsets: the call reads and writes no memory of ours.
+    unsafe {
+        libc::copy_file_range(
+            src,
+            std::ptr::null_mut(),
+            dest,
+            std::ptr::null_mut(),
+            len,
+            0,
+        )
+    }
+}
+
+/// `sendfile(2)` of up to `len` bytes from `src`, at and advancing its
+/// own offset, to `dest`: the bytes sent, or -1 with `errno`.
+#[cfg(target_os = "linux")]
+pub fn sendfile(dest: RawFd, src: RawFd, len: usize) -> isize {
+    // SAFETY: a null offset: the call reads and writes no memory of ours.
+    unsafe { libc::sendfile(dest, src, std::ptr::null_mut(), len) }
+}
+
+/// `splice(2)` of up to `len` bytes from `src` to `dest`, one of them a
+/// pipe: the bytes moved, or -1 with `errno`.
+#[cfg(target_os = "linux")]
+pub fn splice(src: RawFd, dest: RawFd, len: usize, flags: u32) -> isize {
+    // SAFETY: null offsets: the call reads and writes no memory of ours.
+    unsafe {
+        libc::splice(
+            src,
+            std::ptr::null_mut(),
+            dest,
+            std::ptr::null_mut(),
+            len,
+            flags,
+        )
+    }
+}
+
+/// `pipe(2)`: the read and write ends, closed when dropped.
+pub fn pipe() -> Option<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::OwnedFd;
+    let mut fds: [RawFd; 2] = [-1; 2];
+    // SAFETY: `fds` has room for the two descriptors.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } == -1 {
+        return None;
+    }
+    // SAFETY: `pipe` opened both descriptors, which nothing else owns.
+    Some(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+/// `fcntl(fd, F_SETPIPE_SZ, size)`; a failure leaves the pipe's size.
+#[cfg(target_os = "linux")]
+pub fn set_pipe_size(fd: RawFd, size: i32) {
+    // SAFETY: `F_SETPIPE_SZ` takes an int and touches no memory of ours.
+    unsafe {
+        libc::fcntl(fd, libc::F_SETPIPE_SZ, size);
+    }
+}
+
+/// `setsockopt(fd, IPPROTO_TCP, TCP_CORK, 0)`: sends the segment a
+/// corked socket holds; harmlessly fails on a socket that is not TCP.
+#[cfg(target_os = "linux")]
+pub fn tcp_uncork(fd: RawFd) {
+    let off: libc::c_int = 0;
+    #[allow(clippy::cast_possible_truncation)] // sizeof(int)
+    let len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `off` is a live int of `len` bytes.
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_CORK,
+            (&raw const off).cast(),
+            len,
+        );
+    }
+}
+
 /// The `send` of a socket stream's write (`php_sockop_write()` in
 /// `main/streams/xp_socket.c`). A blocking socket with a timeout sends
 /// without waiting (`MSG_DONTWAIT`) and, when there is no room, waits for

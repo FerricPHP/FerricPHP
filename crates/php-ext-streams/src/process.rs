@@ -63,9 +63,7 @@ fn popen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Bool(false));
     };
     let mode_s = php_runtime::message::text(&mode).into_owned();
-    let mut stream = plain::stream_from_file(File::from(fd), &mode_s, true);
-    // _php_stream_fopen_from_pipe(): NO_SEEK, but the position stays 0.
-    stream.position = 0;
+    let stream = plain::stream_from_pipe(File::from(fd), &mode_s);
     CHILDREN.with(|m| m.borrow_mut().insert(stream.id(), child));
     Ok(res::new_stream(stream, None))
 }

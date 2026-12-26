@@ -223,6 +223,78 @@ fn copy_between_streams() {
     assert_eq!(b.copy_to_mem(None).unwrap(), b"0123456789");
 }
 
+/// Master's `_php_stream_copy_to_stream_ex()` copies two plain files'
+/// descriptors (`php_io_copy()`), moving both positions by what it copied;
+/// the source is not read through the stream, so it is not at EOF after
+/// it. A source with buffered data, or a destination opened for appending
+/// (`copy_file_range()` refuses `O_APPEND`), copies through the streams,
+/// which read the source to its end.
+#[test]
+fn plain_files_copy_their_descriptors() {
+    let dir = TempDir::new();
+    let (from, to, log) = (dir.file("from"), dir.file("to"), dir.file("log"));
+    let content: Vec<u8> = (0..100_000u32)
+        .map(|i| b'a' + u8::try_from(i % 26).unwrap())
+        .collect();
+    std::fs::write(crate::util::os_path(&from), &content).unwrap();
+    let mut a = open::fopen(&from, "r", false, None).unwrap();
+    let mut b = open::fopen(&to, "w+", false, None).unwrap();
+    assert_eq!(copy_to_stream(&mut a, &mut b, Some(30_000)), (true, 30_000));
+    assert_eq!((a.tell(), b.tell()), (30_000, 30_000));
+    assert_eq!(copy_to_stream(&mut a, &mut b, None), (true, 70_000));
+    assert_eq!((a.tell(), b.tell()), (100_000, 100_000));
+    assert!(!a.eof());
+    b.rewind();
+    assert_eq!(b.copy_to_mem(None).unwrap(), content);
+
+    // Buffered data: through the streams, from the stream's position.
+    a.rewind();
+    assert_eq!(a.read_vec(10).unwrap(), &content[..10]);
+    assert!(a.unread_bytes() > 0);
+    let mut c = open::fopen(&log, "w", false, None).unwrap();
+    assert_eq!(copy_to_stream(&mut a, &mut c, None), (true, 99_990));
+    assert!(a.eof());
+    drop(c);
+    assert_eq!(
+        std::fs::read(crate::util::os_path(&log)).unwrap(),
+        &content[10..]
+    );
+
+    // Appending: through the streams.
+    a.rewind();
+    let mut d = open::fopen(&log, "a", false, None).unwrap();
+    assert_eq!(copy_to_stream(&mut a, &mut d, Some(5)), (true, 5));
+    assert_eq!(copy_to_stream(&mut a, &mut d, None), (true, 99_995));
+    assert!(a.eof());
+    drop(d);
+    assert_eq!(
+        std::fs::read(crate::util::os_path(&log)).unwrap().len(),
+        99_990 + 100_000
+    );
+}
+
+/// A `popen()` pipe is a `FILE*` stream (`_php_stream_fopen_from_pipe()`):
+/// `stream_set_write_buffer()` succeeds on it (php8.5: 0), and it copies
+/// through the stream, so the source reaches EOF (php8.5: true).
+#[test]
+fn a_process_pipe_is_a_stdio_file() {
+    let (rd, wr) = crate::sys::pipe().unwrap();
+    let mut w = crate::plain::stream_from_pipe(std::fs::File::from(wr), "w");
+    assert_eq!(w.tell(), 0);
+    assert!(!w.is_seekable());
+    assert_eq!(
+        w.set_option(&mut StreamOption::WriteBuffer(BufferMode::None, None)),
+        0
+    );
+    assert_eq!(w.write(b"piped"), Ok(5));
+    drop(w);
+    let mut r = crate::plain::stream_from_pipe(std::fs::File::from(rd), "r");
+    let dir = TempDir::new();
+    let mut f = open::fopen(&dir.file("out"), "w", false, None).unwrap();
+    assert_eq!(copy_to_stream(&mut r, &mut f, None), (true, 5));
+    assert!(r.eof());
+}
+
 #[test]
 fn chunk_size_option() {
     let mut m = memory_create(TempMode::Default);

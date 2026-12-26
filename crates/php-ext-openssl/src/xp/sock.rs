@@ -648,6 +648,19 @@ impl StreamOps for TlsOps {
         }
     }
 
+    fn cast_for_copy(&self) -> Option<php_streams::io::IoFd> {
+        // The bytes of an active TLS session are not the socket's.
+        if self.ssl_active {
+            return None;
+        }
+        let fd = self.fd()?;
+        Some(php_streams::io::IoFd::socket(
+            fd,
+            self.timeout,
+            self.is_blocked,
+        ))
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

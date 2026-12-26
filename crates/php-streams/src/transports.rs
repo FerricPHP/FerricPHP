@@ -188,6 +188,11 @@ impl StreamOps for SocketOps {
         self.sock.as_ref().map(Sock::fd)
     }
 
+    fn cast_for_copy(&self) -> Option<crate::io::IoFd> {
+        let fd = self.sock.as_ref().map(Sock::fd)?;
+        Some(crate::io::IoFd::socket(fd, self.timeout, self.is_blocked))
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

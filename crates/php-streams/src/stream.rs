@@ -390,6 +390,13 @@ pub trait StreamOps: fmt::Debug + Any {
         None
     }
 
+    /// `PHP_STREAM_AS_FD_FOR_COPY`: the descriptor a kernel copy may read
+    /// or write in the stream's place, with its kind, or `None` (the copy
+    /// goes through the stream).
+    fn cast_for_copy(&self) -> Option<crate::io::IoFd> {
+        None
+    }
+
     /// Reads the next directory entry (directory streams only).
     fn readdir(&mut self, _st: &mut StreamState) -> Option<Vec<u8>> {
         None
@@ -2205,11 +2212,55 @@ impl StreamOps for FreedOps {
 
 /// `_php_stream_copy_to_stream_ex()`: copies up to `maxlen` bytes (`None`
 /// for all). Returns `(success, bytes_copied)`.
+///
+/// Between two streams whose descriptors a kernel copy may use
+/// ([`StreamOps::cast_for_copy`]), the descriptors are copied directly
+/// ([`crate::io::copy`]) and the positions moved by what that copied: the
+/// source is not read through the stream, so it is not at EOF afterwards.
 pub fn copy_to_stream(src: &mut Stream, dest: &mut Stream, maxlen: Option<usize>) -> (bool, usize) {
     if maxlen == Some(0) {
         return (true, 0);
     }
-    let mut buf = vec![0u8; CHUNK_SIZE];
+    if let Some((from, to)) = copy_fds(src, dest) {
+        let (ok, copied) = crate::io::copy(&from, &to, maxlen.unwrap_or(crate::io::COPY_ALL));
+        src.position += to_i64(copied);
+        dest.position += to_i64(copied);
+        return (ok, copied);
+    }
+    copy_fallback(src, dest, maxlen)
+}
+
+/// The descriptors `_php_stream_copy_to_stream_ex()` copies in place of
+/// `src` and `dest`: neither is user-space, filtered or notified (the
+/// descriptors know nothing of those), and both have their read buffers
+/// empty, so that their descriptors' offsets are their positions.
+fn copy_fds(src: &Stream, dest: &Stream) -> Option<(crate::io::IoFd, crate::io::IoFd)> {
+    use crate::io::FdType;
+    let direct = |s: &Stream| {
+        !s.ops.is_userspace()
+            && s.readpos == s.writepos
+            && !s.is_filtered()
+            && !s.context.as_ref().is_some_and(|c| c.has_notifier())
+    };
+    if !direct(src) || !direct(dest) {
+        return None;
+    }
+    let from = src.ops.cast_for_copy()?;
+    let to = dest.ops.cast_for_copy()?;
+    // `copy_file_range()` does not work with `O_APPEND`.
+    if from.fd_type == FdType::File
+        && to.fd_type == FdType::File
+        && crate::mode::parse_fopen_mode(dest.mode.as_str()).is_some_and(|f| f.append)
+    {
+        return None;
+    }
+    Some((from, to))
+}
+
+/// `php_stream_copy_fallback()`: the copy through the streams' read and
+/// write, a chunk at a time.
+fn copy_fallback(src: &mut Stream, dest: &mut Stream, maxlen: Option<usize>) -> (bool, usize) {
+    let mut buf = [0u8; CHUNK_SIZE];
     let mut haveread = 0usize;
     loop {
         let mut readchunk = buf.len();
