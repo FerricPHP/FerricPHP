@@ -1229,21 +1229,33 @@ impl HashTable {
     }
 
     /// `zend_hash_do_resize`: makes room for one more bucket, by squeezing
-    /// out the holes when there are enough of them, else by doubling.
+    /// out the holes when there are enough of them, else by doubling. (Three
+    /// functions, reached by tail calls: none saves registers for another.)
     #[inline(never)]
     fn hash_grow(&mut self) {
         debug_assert!(!self.is_packed());
         if self.cap == 0 {
-            let cap = self.first_size();
-            self.data = Self::hash_alloc(cap);
-            self.cap = cap;
-            self.mask = (cap as i32).wrapping_neg() as u32;
-            return;
-        }
-        if self.used > self.count + (self.count >> 5) {
+            self.hash_first_block();
+        } else if self.used > self.count + (self.count >> 5) {
             self.rehash();
-            return;
+        } else {
+            self.hash_double();
         }
+    }
+
+    /// `zend_hash_real_init_mixed`: the first block of a hash.
+    #[inline(never)]
+    fn hash_first_block(&mut self) {
+        let cap = self.first_size();
+        self.data = Self::hash_alloc(cap);
+        self.cap = cap;
+        self.mask = (cap as i32).wrapping_neg() as u32;
+    }
+
+    /// [`Self::hash_grow`] of a hash without holes worth squeezing out: a
+    /// block twice the size.
+    #[inline(never)]
+    fn hash_double(&mut self) {
         assert!(
             self.cap < MAX_SIZE,
             "Possible integer overflow in memory allocation"
@@ -8387,12 +8399,11 @@ unsafe fn release_slot_last_other<H: ElementRelease>(slot: *mut u8, rc: *mut u32
 /// `zend_array_destroy` of the block `p`, whose last handle is gone: out
 /// of the root buffer only if it is in it (`GC_REMOVE_FROM_BUFFER`; no
 /// root bookkeeping otherwise), the elements released in place by
-/// [`release_slot`] with the hook `H` inlined, in one loop per storage kind
-/// with the packed / static-keys tests hoisted out of it, the data block
-/// freed in the same branch (no second test of the kind or the size), then
-/// the `ArrBox` (`FREE_HASHTABLE`). Both release paths come here:
-/// [`ZArray::release_last_with`] with the engine's root-buffering hook,
-/// and `Drop` ([`free_array`]) with [`PlainRelease`].
+/// [`release_slot`] with the hook `H` inlined, in one loop for elements
+/// without keys to release and one for those with, the data block freed
+/// after either, then the `ArrBox` (`FREE_HASHTABLE`). Both release paths
+/// come here: [`ZArray::release_last_with`] with the engine's
+/// root-buffering hook, and `Drop` ([`free_array`]) with [`PlainRelease`].
 #[inline(never)]
 fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
     // SAFETY: the last handle is gone; the block came from a `Box` of an
@@ -8420,46 +8431,41 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
         // `HASH_FLAG_UNINITIALIZED`: no data block, so nothing stored.
         if cap != 0 {
             let data = t.data.as_ptr();
-            let used = t.used as usize;
-            if t.flags & PACKED != 0 {
-                // `arPacked`: zvals only, then `efree(HT_GET_DATA_ADDR)`.
-                if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
-                    let mut zv = data;
-                    let end = data.add(used * 16);
-                    while zv != end {
-                        release_slot::<H>(zv);
-                        zv = zv.add(16);
-                    }
-                }
-                alloc::dealloc(data.sub(8), packed_layout(cap));
+            // `HT_GET_DATA_ADDR` and `HT_SIZE`, and an element's size: with
+            // them known before the elements go, one loop and one `efree`
+            // serve lists and hashes.
+            let (block, layout, step) = if t.flags & PACKED != 0 {
+                (data.sub(8), packed_layout(cap), 16)
             } else {
-                if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
-                    let mut bk = data;
-                    let end = data.add(used * 32);
-                    if t.flags & STATIC_KEYS != 0 {
-                        // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
-                        while bk != end {
-                            release_slot::<H>(bk);
-                            bk = bk.add(32);
-                        }
-                    } else {
-                        while bk != end {
-                            release_slot::<H>(bk);
-                            let kw = *b_key(bk.cast());
-                            if kw != 0 && (kw & 3) == 0 {
-                                let rc = kw as *mut u32;
-                                let c = (*rc).wrapping_sub(1);
-                                *rc = c;
-                                if unexpected(c == 0) {
-                                    crate::string::free_block(rc.cast());
-                                }
+                (data.sub(cap as usize * 4), hash_layout(cap), 32)
+            };
+            if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
+                let mut at = data;
+                let end = data.add(t.used as usize * step);
+                if t.flags & (PACKED | STATIC_KEYS) != 0 {
+                    // `arPacked` (zvals only), or
+                    // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
+                    while at != end {
+                        release_slot::<H>(at);
+                        at = at.add(step);
+                    }
+                } else {
+                    while at != end {
+                        release_slot::<H>(at);
+                        let kw = *b_key(at.cast());
+                        if kw != 0 && (kw & 3) == 0 {
+                            let rc = kw as *mut u32;
+                            let c = (*rc).wrapping_sub(1);
+                            *rc = c;
+                            if unexpected(c == 0) {
+                                crate::string::free_block(rc.cast());
                             }
-                            bk = bk.add(32);
                         }
+                        at = at.add(32);
                     }
                 }
-                alloc::dealloc(data.sub(cap as usize * 4), hash_layout(cap));
             }
+            alloc::dealloc(block, layout);
         }
         // `zend_hash_iterators_remove`, after the walk as in C.
         if unexpected(t.flags & ITER_MASK != 0) {
