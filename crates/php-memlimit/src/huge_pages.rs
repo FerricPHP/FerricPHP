@@ -49,6 +49,10 @@ pub fn set_huge_pages(on: bool) {
     }
 }
 
+/// `MADV_COLLAPSE` of `asm-generic/mman-common.h`.
+#[cfg(target_os = "linux")]
+const MADV_COLLAPSE: c_int = 25;
+
 /// Whether the heap's chunks are to lie on huge pages ([`set_huge_chunks`]).
 static HUGE_CHUNKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -67,16 +71,22 @@ pub fn set_huge_chunks(on: bool) {
     HUGE_CHUNKS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Advises huge pages for the fresh chunk of `size` bytes at `chunk`, when
+/// Puts the fresh chunk of `size` bytes at `chunk` on a huge page, when
 /// [`set_huge_chunks`] asked for them. The kernel may decline.
+///
+/// The advice alone does nothing here: mimalloc has written into the block,
+/// so its first 4 KiB page is there, and the kernel brings a huge page in
+/// only where there is none yet. `MADV_COLLAPSE` (Linux 6.1; an error
+/// before) makes one of what is there, in about half a millisecond.
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 pub(crate) fn advise_chunk(chunk: *mut u8, size: usize) {
     #[cfg(target_os = "linux")]
     if HUGE_CHUNKS.load(std::sync::atomic::Ordering::Relaxed) {
-        // SAFETY: madvise only changes the advice of this process's own
-        // mapping; MADV_HUGEPAGE does not touch its data.
+        // SAFETY: madvise on this process's own mapping; neither advice
+        // changes its data.
         unsafe {
             libc::madvise(chunk.cast::<c_void>(), size, libc::MADV_HUGEPAGE);
+            libc::madvise(chunk.cast::<c_void>(), size, MADV_COLLAPSE);
         }
     }
 }
