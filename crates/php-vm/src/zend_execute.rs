@@ -18362,9 +18362,7 @@ unsafe fn icall_direct(
     ret: *mut Value,
 ) -> IcallRet {
     // SAFETY: forwarded contract.
-    unsafe {
-        vm.zend_icall_direct_ex::<false>(b, slots, n, ret)
-    }
+    unsafe { vm.zend_icall_direct_ex::<false>(b, slots, n, ret) }
 }
 
 /// A call entry's throw: kept for its caller ([`IcallRet::Threw`]).
@@ -23484,7 +23482,9 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
     }
 }
 
-/// Releases compiled variables in `[start_cv, end)` for a returning frame.
+/// Releases compiled variables in `[start_cv, end)` for a returning frame
+/// (`i_free_compiled_variables`): counts taken down and strings freed here,
+/// the rest in [`release_cv_counted`], one copy for all who leave a frame.
 #[inline(always)]
 pub(crate) unsafe fn release_cvs_range(mut cv: *mut Value, end: *mut Value) {
     // SAFETY: caller guarantees `[cv, end)` are live CV slots of a detached frame.
@@ -23497,37 +23497,12 @@ pub(crate) unsafe fn release_cvs_range(mut cv: *mut Value, end: *mut Value) {
             if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
                 let count = *cv.cast::<*mut u32>();
                 let c = *count;
-                let t = ti as u8;
-                if c > 1 {
-                    if ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0 {
-                        *count = c - 1;
-                    } else if t == ty::ARRAY {
-                        let a = &*cv.cast::<php_runtime::ZArray>();
-                        *count = c - 1;
-                        if php_runtime::hint::unexpected(a.gc_root_mark() == 0 && !a.is_empty()) {
-                            php_runtime::ref_roots::array_released(a);
-                        }
-                    } else if t == ty::OBJECT {
-                        let o = &*cv.cast::<php_runtime::Obj>();
-                        *count = c - 1;
-                        if php_runtime::hint::unexpected(
-                            crate::object::data_unchecked(o).flags.get()
-                                & crate::object::oflags::GC_ROOTED
-                                == 0,
-                        ) {
-                            crate::gc::root_shared_obj(o);
-                        }
-                    } else if t == ty::REFERENCE {
-                        drop(ptr::read(cv.cast::<php_runtime::PhpRef>()));
-                    } else {
-                        zval_ptr_dtor(ptr::read(cv));
-                    }
-                } else if t == ty::STRING {
+                if c > 1 && ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0 {
+                    *count = c - 1;
+                } else if ti as u8 == ty::STRING {
                     php_runtime::string::free_block(count.cast());
-                } else if t == ty::ARRAY {
-                    crate::gc::release_array(ptr::read(cv.cast::<php_runtime::ZArray>()));
                 } else {
-                    zval_ptr_dtor(ptr::read(cv));
+                    release_cv_counted(cv);
                 }
             }
             cv = cv.add(1);
@@ -23535,9 +23510,62 @@ pub(crate) unsafe fn release_cvs_range(mut cv: *mut Value, end: *mut Value) {
     }
 }
 
+/// [`release_cvs_range`] of an array, object or reference, or of a
+/// resource's last handle. It calls nothing but in its last act.
+///
+/// # Safety
+/// `cv` is a counted value of a detached frame, not read again.
+#[inline(never)]
+unsafe fn release_cv_counted(cv: *mut Value) {
+    // SAFETY: the caller's; a count above one stays above zero.
+    unsafe {
+        let count = *cv.cast::<*mut u32>();
+        let c = *count;
+        if c > 1 {
+            match (*cv).ty() {
+                ty::OBJECT => {
+                    let o = &*cv.cast::<php_runtime::Obj>();
+                    *count = c - 1;
+                    if crate::object::data_unchecked(o).flags.get()
+                        & crate::object::oflags::GC_ROOTED
+                        == 0
+                    {
+                        crate::gc::root_shared_obj(o);
+                    }
+                    return;
+                }
+                ty::ARRAY => {
+                    let a = &*cv.cast::<php_runtime::ZArray>();
+                    *count = c - 1;
+                    if a.gc_root_mark() == 0 && !a.is_empty() {
+                        php_runtime::ref_roots::array_released(a);
+                    }
+                    return;
+                }
+                ty::REFERENCE => {
+                    drop(ptr::read(cv.cast::<php_runtime::PhpRef>()));
+                    return;
+                }
+                _ => {}
+            }
+        }
+        release_cv_last(cv);
+    }
+}
+
+/// [`release_cv_counted`] of a last handle.
+///
+/// # Safety
+/// As [`release_cv_counted`].
+#[inline(never)]
+unsafe fn release_cv_last(cv: *mut Value) {
+    // SAFETY: the caller's.
+    zval_ptr_dtor(unsafe { ptr::read(cv) });
+}
+
 /// Finishes leaving a detached frame after CVs and symbol-table/extra-named
 /// cleanup: releases `$this`/closure, frees the call frame, and runs queued
-/// destructors / release handlers.
+/// destructors / release handlers ([`zend_leave_due`]).
 #[inline(always)]
 unsafe fn zend_leave_tail(
     vm: &mut Vm,
@@ -23562,62 +23590,77 @@ unsafe fn zend_leave_tail(
                     crate::gc::root_shared_obj(o);
                 }
             } else {
-                release_this(ex);
+                zend_leave_last_this(ex);
             }
         } else if php_runtime::hint::unexpected(ci & call_info::CLOSURE != 0) {
             release_closure(ex);
         }
         (*vm.vm_stack).free_call_frame(ex);
-        if crate::object::has_pending_destructors() {
-            if unwinding {
-                destruct_unwinding(vm);
-            } else if let Err(t) = vm.run_pending_destructors() {
-                vm.eg_exception = Some(t);
-                return Flow::Tail(zend_rethrow_in_caller as Handler);
-            }
-        }
-        if crate::interrupt::take_release_pending() {
-            std::hint::cold_path();
-            for h in vm.release_handlers.clone() {
-                if let Err(t) = h(vm) {
-                    if !unwinding {
-                        vm.eg_exception = Some(t);
-                        return Flow::Tail(zend_rethrow_in_caller as Handler);
-                    }
-                }
-            }
+        // A queued destructor and a deferred release each raise the safe
+        // point's flag, and `resync_safe_point` keeps it up while one is
+        // left: one test for both.
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+            return zend_leave_due(vm, prev, unwinding);
         }
         Flow::Enter((*prev).opline.cast::<ZendOp>().add(1))
     }
 }
 
-/// Resumes `LeaveFast` directly from the CV pointer stashed in `(*ex).opline`
-/// without re-scanning already-decremented CVs or re-testing rare `call_info` bits.
+/// [`release_this`] of a returning frame that holds its object's last
+/// handle.
+///
+/// # Safety
+/// As [`release_this`].
 #[inline(never)]
-unsafe fn zend_leave_resume_cvs(vm: &mut Vm, ex: *mut ExecuteData) -> Flow {
-    // SAFETY: `LeaveFast` verified no uncommon `call_info` flags and stashed
-    // the exact first non-leaf CV pointer in `(*ex).opline`.
+unsafe fn zend_leave_last_this(ex: *mut ExecuteData) {
+    // SAFETY: the caller's.
+    unsafe { release_this(ex) }
+}
+
+/// The end of [`zend_leave_tail`] with the safe point's flag up: the
+/// destructors the frame's release queued and the deferred releases, run
+/// in the caller `prev`.
+///
+/// # Safety
+/// `prev` is the running frame, its saved op the call's.
+#[cold]
+#[inline(never)]
+unsafe fn zend_leave_due(vm: &mut Vm, prev: *mut ExecuteData, unwinding: bool) -> Flow {
+    if crate::object::has_pending_destructors() {
+        if unwinding {
+            destruct_unwinding(vm);
+        } else if let Err(t) = vm.run_pending_destructors() {
+            vm.eg_exception = Some(t);
+            return Flow::Tail(zend_rethrow_in_caller as Handler);
+        }
+    }
+    if crate::interrupt::take_release_pending() {
+        for h in vm.release_handlers.clone() {
+            if let Err(t) = h(vm) {
+                if !unwinding {
+                    vm.eg_exception = Some(t);
+                    return Flow::Tail(zend_rethrow_in_caller as Handler);
+                }
+            }
+        }
+    }
+    // SAFETY: the caller's.
+    unsafe { Flow::Enter((*prev).opline.cast::<ZendOp>().add(1)) }
+}
+
+/// Finishes `LeaveFast` from the compiled variable `start_cv` on (the end of
+/// them when only `$this` or the closure is left) without re-scanning
+/// already-decremented CVs or re-testing rare `call_info` bits.
+#[inline(never)]
+unsafe fn zend_leave_resume_cvs(vm: &mut Vm, ex: *mut ExecuteData, start_cv: *mut Value) -> Flow {
+    // SAFETY: `LeaveFast` verified no uncommon `call_info` flags; the
+    // variables from `start_cv` on are still the frame's.
     unsafe {
-        let start_cv = (*ex).opline.cast::<Value>().cast_mut();
         let ci = (*ex).call_info();
         let prev = (*ex).prev_execute_data;
         vm.current_execute_data = prev;
         let f: &OpArray = &*(*ex).func.cast::<OpArray>();
-        let end = ExecuteData::var_num(ex, f.last_var as usize);
-        release_cvs_range(start_cv, end);
-        zend_leave_tail(vm, ex, prev, ci, false)
-    }
-}
-
-/// Finishes `LeaveFast` after all CVs were already released in leaf code
-/// (only `$this` or closure teardown needed the slow path).
-#[inline(never)]
-unsafe fn zend_leave_after_cvs(vm: &mut Vm, ex: *mut ExecuteData) -> Flow {
-    // SAFETY: `LeaveFast` already released all CVs and verified no uncommon flags.
-    unsafe {
-        let ci = (*ex).call_info();
-        let prev = (*ex).prev_execute_data;
-        vm.current_execute_data = prev;
+        release_cvs_range(start_cv, ExecuteData::var_num(ex, f.last_var as usize));
         zend_leave_tail(vm, ex, prev, ci, false)
     }
 }
@@ -24198,7 +24241,15 @@ impl OpBody for LeaveFull {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, _opline: *const ZendOp) -> Body {
         // SAFETY: the returning frame.
-        Ok(unsafe { zend_leave_full(vm, ex, false) })
+        unsafe {
+            use crate::vm_stack::call_info;
+            // The outermost frame of a call from a builtin or of the
+            // script: its caller releases it.
+            if (*ex).call_info() & (call_info::CODE | call_info::TOP) != 0 {
+                return Ok(Flow::Return);
+            }
+            Ok(zend_leave_full(vm, ex, false))
+        }
     }
 }
 struct LeaveResumeCvs;
@@ -24206,7 +24257,10 @@ impl OpBody for LeaveResumeCvs {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, _opline: *const ZendOp) -> Body {
         // SAFETY: `LeaveFast` stashed the first non-leaf CV pointer in `(*ex).opline`.
-        Ok(unsafe { zend_leave_resume_cvs(vm, ex) })
+        Ok(unsafe {
+            let start_cv = (*ex).opline.cast::<Value>().cast_mut();
+            zend_leave_resume_cvs(vm, ex, start_cv)
+        })
     }
 }
 struct LeaveAfterCvs;
@@ -24214,7 +24268,10 @@ impl OpBody for LeaveAfterCvs {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, _opline: *const ZendOp) -> Body {
         // SAFETY: `LeaveFast` already released all CVs.
-        Ok(unsafe { zend_leave_after_cvs(vm, ex) })
+        Ok(unsafe {
+            let last_var = (*(*ex).func.cast::<OpArray>()).last_var as usize;
+            zend_leave_resume_cvs(vm, ex, ExecuteData::var_num(ex, last_var))
+        })
     }
 }
 struct CompareHelper<const T1: u8, const T2: u8, const SB: u8>;
@@ -31901,41 +31958,6 @@ pub unsafe fn call_function(
     unsafe { call_function_named(vm, oa, this, called, strict, args, Vec::new(), closure) }
 }
 
-/// Fast CV release for a returning top-level user frame (`call_plain_fast` /
-/// `call_function_named`): skips non-refcounted slots in one bit test, handles
-/// refcounted strings inline, and routes collectable values through
-/// `zval_ptr_dtor` for exact GC root buffering.
-#[inline(always)]
-unsafe fn free_cvs_fast(ex: *mut ExecuteData, last_var: usize) {
-    // SAFETY: `ex` has `last_var` initialized CV slots and is freed immediately after.
-    unsafe {
-        let mut p = ExecuteData::var_num(ex, 0);
-        let end = p.add(last_var);
-        while p < end {
-            let ti = *p
-                .cast::<u8>()
-                .add(php_runtime::value::TYPE_OFFSET)
-                .cast::<u32>();
-            if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
-                if ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0 {
-                    let rc = *p.cast::<*mut u32>();
-                    let c = *rc;
-                    if php_runtime::hint::expected(c > 1) {
-                        *rc = c - 1;
-                    } else if ti as u8 == ty::STRING {
-                        php_runtime::string::free_block(rc.cast());
-                    } else {
-                        ptr::drop_in_place(p);
-                    }
-                } else {
-                    zval_ptr_dtor(ptr::read(p));
-                }
-            }
-            p = p.add(1);
-        }
-    }
-}
-
 /// Fast `zend_call_known_function` path for a pre-resolved [`PlainClosure`]
 /// (`array_map`, `array_filter`, `array_reduce`, `array_find*`, `u*sort`):
 /// borrows the caller's already-owned closure/`$this` without cloning/dropping
@@ -31964,18 +31986,10 @@ pub unsafe fn call_plain_fast(
         });
     }
     if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
-        // `zend_call_function`: `if (ZEND_HAS_OOM()) zend_handle_delayed_oom()`,
-        // the caller (the builtin calling back) still the current frame.
-        if php_memlimit::is_pending() {
-            vm.raise_pending_oom()?;
-        }
-        vm.check_interrupt()?;
+        callback_due(vm)?;
     }
     if php_runtime::hint::unexpected(vm.native_stack_exhausted() || vm.past_stack_overflow_mark()) {
-        if !vm.past_stack_overflow_mark() {
-            vm.stack_overflow_mark = Some((vm.depth, vm.native_stack_base));
-        }
-        return Err(crate::builtins::dump::stack_size_error(vm));
+        return Err(callback_overflow(vm));
     }
     // SAFETY: caller's contract; frame sized for `oa` + `extra`.
     unsafe {
@@ -31997,17 +32011,16 @@ pub unsafe fn call_plain_fast(
         (*ex).prev_execute_data = prev;
         let mut dst = ExecuteData::var_num(ex, 0);
         for (i, a) in args.iter_mut().enumerate() {
-            let v = std::mem::replace(a, Value::UNDEF);
+            // The value moved (`UNDEF` holds nothing to release).
+            ptr::copy_nonoverlapping(ptr::from_mut(a), dst, 1);
+            ptr::write(a, Value::UNDEF);
             // A by-value parameter gets the value; a by-reference one the
             // reference (the caller checked that it is one).
-            let v = if php_runtime::hint::unexpected(v.is_reference())
+            if php_runtime::hint::unexpected((*dst).is_reference())
                 && oa.ref_args & (1u64 << i.min(63)) == 0
             {
-                v.deref()
-            } else {
-                v
-            };
-            ptr::write(dst, v);
+                callback_arg_deref(dst);
+            }
             dst = dst.add(1);
         }
         let mut ret = Value::Null;
@@ -32019,34 +32032,97 @@ pub unsafe fn call_plain_fast(
         let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
         let saved_strict = std::mem::replace(&mut vm.zend_entry_strict, false);
         vm.depth += 1;
-        let r = execute_loop(vm, ex);
+        let mut r = execute_loop(vm, ex);
         vm.depth -= 1;
         vm.zend_entry_strict = saved_strict;
         vm.zend_old_base = saved_base;
         vm.vm_stack = saved_stack;
         vm.current_execute_data = prev;
-        free_cvs_fast(ex, oa.last_var as usize);
-        let info = (*ex).call_info();
+        release_cvs_range(
+            ExecuteData::var_num(ex, 0),
+            ExecuteData::var_num(ex, oa.last_var as usize),
+        );
         if php_runtime::hint::unexpected(
-            info & (call_info::HAS_SYMBOL_TABLE | call_info::FREE_EXTRA_ARGS) != 0,
+            (*ex).call_info() & (call_info::HAS_SYMBOL_TABLE | call_info::FREE_EXTRA_ARGS) != 0,
         ) {
-            if info & call_info::HAS_SYMBOL_TABLE != 0 {
-                release_symbol_table(ex);
-            }
-            if info & call_info::FREE_EXTRA_ARGS != 0 {
-                free_extra_args(ex, oa);
-            }
+            callback_release_extra(ex, oa);
         }
         (*stack).free_call_frame(ex);
         // `zend_call_function`'s interrupt check after the call, as
         // [`call_function_named`]'s.
-        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due())
-            && php_memlimit::is_pending()
-            && !matches!(r, Err(Throw::Fatal | Throw::Exit))
-        {
-            vm.raise_pending_oom()?;
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+            r = callback_due_after(vm, r);
         }
         r.map(|()| ret)
+    }
+}
+
+/// [`call_plain_fast`] with the safe point's flag up: `zend_call_function`'s
+/// `if (ZEND_HAS_OOM()) zend_handle_delayed_oom()`, the caller (the builtin
+/// calling back) still the current frame, then the interrupt.
+#[cold]
+#[inline(never)]
+fn callback_due(vm: &mut Vm) -> VmResult<()> {
+    if php_memlimit::is_pending() {
+        vm.raise_pending_oom()?;
+    }
+    vm.check_interrupt()
+}
+
+/// [`call_plain_fast`]'s delayed `memory_limit` fatal after a call that
+/// returned `r` (no bailout), which it replaces.
+#[cold]
+#[inline(never)]
+fn callback_due_after(vm: &mut Vm, r: VmResult<()>) -> VmResult<()> {
+    if php_memlimit::is_pending() && !matches!(r, Err(Throw::Fatal | Throw::Exit)) {
+        vm.raise_pending_oom()?;
+    }
+    r
+}
+
+/// [`call_plain_fast`]'s error on an exhausted native stack
+/// (`zend_call_stack_overflowed()`).
+#[cold]
+#[inline(never)]
+fn callback_overflow(vm: &mut Vm) -> Throw {
+    if !vm.past_stack_overflow_mark() {
+        vm.stack_overflow_mark = Some((vm.depth, vm.native_stack_base));
+    }
+    crate::builtins::dump::stack_size_error(vm)
+}
+
+/// The reference in `slot` replaced by its value (`ZVAL_COPY_DEREF`).
+///
+/// # Safety
+/// `slot` is an argument slot holding a reference.
+#[cold]
+#[inline(never)]
+unsafe fn callback_arg_deref(slot: *mut Value) {
+    // SAFETY: the caller's.
+    unsafe {
+        let v = ptr::read(slot);
+        ptr::write(slot, v.deref());
+    }
+}
+
+/// The symbol table and the extra arguments of a frame [`call_plain_fast`]
+/// ran.
+///
+/// # Safety
+/// `ex` is the frame of `oa`, its compiled variables released.
+#[cold]
+#[inline(never)]
+unsafe fn callback_release_extra(ex: *mut ExecuteData, oa: &OpArray) {
+    use crate::vm_stack::call_info;
+    // SAFETY: the caller's.
+    unsafe {
+        let info = (*ex).call_info();
+        if info & call_info::HAS_SYMBOL_TABLE != 0 {
+            release_symbol_table(ex);
+        }
+        if info & call_info::FREE_EXTRA_ARGS != 0 {
+            free_extra_args(ex, oa);
+        }
     }
 }
 
@@ -32196,7 +32272,10 @@ pub unsafe fn call_function_named(
         vm.depth -= 1;
         vm.zend_entry_strict = saved_strict;
         vm.zend_old_base = saved_base;
-        free_cvs_fast(ex, oa.last_var as usize);
+        release_cvs_range(
+            ExecuteData::var_num(ex, 0),
+            ExecuteData::var_num(ex, oa.last_var as usize),
+        );
         let info = (*ex).call_info();
         if php_runtime::hint::unexpected(info & call_info::HAS_SYMBOL_TABLE != 0) {
             release_symbol_table(ex);
