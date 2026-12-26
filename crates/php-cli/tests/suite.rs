@@ -119,6 +119,7 @@ mod php_cli_tests {
     mod objects_freed;
     mod oom_builtin_trace;
     mod oom_location;
+    mod op_pairs;
     mod opcache_echo_merge;
     mod opcache_multiprocess;
     mod own_callables_and_traces;

@@ -30696,6 +30696,7 @@ pub fn set_handlers(ops: &mut [ZendOp]) -> bool {
             None => return false,
         }
     }
+    crate::op_pairs::count(ops);
     true
 }
 
