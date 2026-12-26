@@ -818,6 +818,14 @@ pub(crate) struct ObjectBlock<const N: usize> {
     inline: UnsafeCell<[MaybeUninit<Value>; N]>,
 }
 
+/// Where a block's inline slots start: behind the fixed part, whatever `N`.
+const INLINE_AT: usize = std::mem::offset_of!(ObjectBlock<1>, inline);
+
+const _: () = assert!(
+    INLINE_AT == std::mem::offset_of!(ObjectBlock<0>, inline)
+        && INLINE_AT == std::mem::offset_of!(ObjectBlock<MAX_INLINE>, inline)
+);
+
 /// Every object payload: [`data`] finds its [`ObjectData`] through the
 /// family header ([`Obj::new_in_family`]).
 impl<const N: usize> PhpObject for ObjectBlock<N> {
@@ -835,6 +843,10 @@ impl<const N: usize> PhpObject for ObjectBlock<N> {
     #[inline]
     fn release_last(&self, this: &Obj) {
         self.data.release_last(this);
+    }
+    unsafe fn release(o: &Obj) {
+        // SAFETY: the caller's, for this type.
+        unsafe { release_plain(o) }
     }
 }
 
@@ -901,6 +913,10 @@ impl<const N: usize> PhpObject for TailBlock<N> {
     #[inline]
     fn release_last(&self, this: &Obj) {
         self.data.release_last(this);
+    }
+    unsafe fn release(o: &Obj) {
+        // SAFETY: the caller's, for this type.
+        unsafe { release_tailed(o) }
     }
 }
 
@@ -1020,6 +1036,18 @@ impl<T: 'static> PhpObject for NativeBlock<T> {
     fn release_last(&self, this: &Obj) {
         self.data.release_last(this);
     }
+    unsafe fn release(o: &Obj) {
+        // SAFETY: the caller's: the last handle of an object whose payload
+        // is a `Self`; one with a destructor to run goes the long way.
+        unsafe {
+            let d = data_unchecked(o);
+            if d.flags.get() & oflags::DESTRUCTED == 0 && d.class.has_destructor() {
+                Obj::release_by_steps(o);
+            } else {
+                Obj::free_last::<Self>(o);
+            }
+        }
+    }
 }
 
 impl<T: 'static> Drop for NativeBlock<T> {
@@ -1070,7 +1098,14 @@ impl<T: 'static> Drop for NativeBlock<T> {
             }
         }
         drop(state);
-        free_object(&mut self.data, &mut [], cell);
+        if flags & (oflags::STALE_PROPS | oflags::EXTRA) == 0
+            && self.data.dynamic.get_mut().is_none()
+        {
+            // All that is left of `free_object`, there being no slots.
+            free_handle(handle);
+        } else {
+            free_object(&mut self.data, &mut [], cell);
+        }
     }
 }
 
@@ -1500,20 +1535,137 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
         crate::gc::forget_root(cell, handle);
     }
     if php_runtime::hint::expected(plain && flags & oflags::WEAKLY_REF == 0) {
-        // Nothing released here can queue a destructor, so skip both
-        // `PENDING_SEQ` TLS reads and only test `has_pending_destructors()`.
-        let anchor = if php_runtime::hint::expected(!has_pending_destructors()) {
-            None
-        } else {
-            last_pending_handle()
-        };
-        release_store_slot(handle, anchor);
-        return;
+        return free_handle(handle);
     }
     if bare && flags & oflags::WEAKLY_REF == 0 {
-        return free_slots(handle, slots);
+        let r = slots.as_mut_ptr_range();
+        // SAFETY: the values of an object without a handle left, which
+        // nobody else reads or drops.
+        return unsafe { free_slots(handle, r.start, r.end) };
     }
     free_object_with(d, slots, flags, plain, None);
+}
+
+/// The handle of an object that released nothing, so queued no destructor
+/// itself: it goes back unless one is waiting ([`anchor_since`]).
+#[inline(never)]
+fn free_handle(handle: u32) {
+    let anchor = if php_runtime::hint::expected(!has_pending_destructors()) {
+        None
+    } else {
+        last_pending_handle()
+    };
+    release_store_slot(handle, anchor);
+}
+
+/// Whether the release of the last handle of `d` (its `flags` read before)
+/// has nothing to do beyond what [`release_plain`] and [`release_tailed`]
+/// do: no destructor to run, nothing kept for the object outside its block,
+/// no dynamic properties, a handle in the store.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a few tests in front of the two
+fn is_simple_release(d: &ObjectData, flags: u32) -> bool {
+    const SIDE: u32 =
+        oflags::STALE_PROPS | oflags::EXTRA | oflags::WEAKLY_REF | oflags::UNREGISTERED;
+    flags & SIDE == 0
+        && (flags & oflags::DESTRUCTED != 0 || !d.class.has_destructor())
+        // SAFETY: the reference is only tested, nothing runs meanwhile.
+        && unsafe { d.dynamic.try_borrow_unguarded() }.is_ok_and(Option::is_none)
+}
+
+/// [`PhpObject::release`] of an [`ObjectBlock`]: `zend_objects_store_del` of
+/// an object that has only its declared properties, in one function where
+/// [`Obj::release_by_steps`] goes through the payload's trait, its drop glue
+/// ([`free_object`]) and that of its fields. The same things in the same
+/// order: the count at zero, the root buffer entry, the properties
+/// (`zend_object_std_dtor`), the handle on the free list, the class, the
+/// block. Anything else than such an object goes the long way.
+///
+/// (One body for every `N`, of which the compiler keeps one copy.)
+///
+/// # Safety
+/// As [`PhpObject::release`]; the payload is an `ObjectBlock`.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the body of `ObjectBlock::release`
+unsafe fn release_plain(o: &Obj) {
+    // SAFETY: the last handle of the object: nobody else reads or drops
+    // what it holds, and a weak handle finds the count 0. The slot pointer
+    // reaches the slots (`Slots::first`), of which there are `len`,
+    // initialized; the references made here cover the fixed part alone.
+    unsafe {
+        // (What holds the handle may be gone before the object is.)
+        let o = std::mem::ManuallyDrop::new(ptr::read(o));
+        let d = data_unchecked(&o);
+        let flags = d.flags.get();
+        let first = d.slots.first.get().as_ptr();
+        // Slots in a buffer of their own: `ObjectBlock`'s drop has it.
+        let own_buffer = first.addr() != ptr::from_ref(d).addr() + INLINE_AT;
+        if own_buffer || !is_simple_release(d, flags) {
+            return Obj::release_by_steps(&o);
+        }
+        let handle = d.handle.get();
+        o.count_down_last();
+        if flags & oflags::GC_BUFFERED != 0 {
+            crate::gc::forget_root(o.addr(), handle);
+        }
+        let end = first.add(d.slots.len());
+        let mut p = first;
+        while p != end && owns_nothing(&*p) {
+            p = p.add(1);
+        }
+        if p == end {
+            free_handle(handle);
+        } else {
+            free_slots(handle, p, end);
+        }
+        drop(ptr::read(&raw const d.class));
+        o.free_block();
+    }
+}
+
+/// [`release_plain`] for a [`TailBlock`] (a reflection object, nearly
+/// always) whose properties own nothing: its state is offered to the
+/// collector and dropped where the properties would be released
+/// ([`free_object_with`]).
+///
+/// # Safety
+/// As [`PhpObject::release`]; the payload is a `TailBlock`.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the body of `TailBlock::release`
+unsafe fn release_tailed(o: &Obj) {
+    // SAFETY: as in `release_plain`; with `TAIL_STATE` the room after the
+    // slots holds the written cell, moved out here and not read again (the
+    // flag is cleared).
+    unsafe {
+        let o = std::mem::ManuallyDrop::new(ptr::read(o));
+        let d = data_unchecked(&o);
+        let flags = d.flags.get();
+        let first = d.slots.first.get().as_ptr();
+        let end = first.add(d.slots.len());
+        let mut p = first;
+        while p != end && owns_nothing(&*p) {
+            p = p.add(1);
+        }
+        if p != end || !is_simple_release(d, flags) {
+            return Obj::release_by_steps(&o);
+        }
+        let handle = d.handle.get();
+        o.count_down_last();
+        if flags & oflags::GC_BUFFERED != 0 {
+            crate::gc::forget_root(o.addr(), handle);
+        }
+        let seq = PENDING_SEQ.try_with(Cell::get).unwrap_or(0);
+        if flags & oflags::TAIL_STATE != 0 {
+            d.flags.set(flags & !oflags::TAIL_STATE);
+            if let Some(state) = d.tail_cell().read().into_inner() {
+                crate::gc::root_block_state(&*state);
+                drop(state);
+            }
+        }
+        release_store_slot(handle, anchor_since(seq));
+        drop(ptr::read(&raw const d.class));
+        o.free_block();
+    }
 }
 
 /// The boxed internal state and the lazy state of an object being freed:
@@ -1549,14 +1701,16 @@ fn root_state(state: &dyn Any, in_block: bool) {
 /// [`free_object`] of an object that holds nothing but its declared
 /// properties: they are released in order (`zend_object_std_dtor`'s
 /// `i_zval_ptr_dtor`), as a returning function's variables are, then the
-/// handle is. The slots are not read or dropped after.
+/// handle is.
+///
+/// # Safety
+/// `first` to `end` are values of an object without a handle left: nobody
+/// else reads them, and nobody reads or drops them after.
 #[inline(never)]
-fn free_slots(handle: u32, slots: &mut [Value]) {
+unsafe fn free_slots(handle: u32, first: *mut Value, end: *mut Value) {
     let seq = PENDING_SEQ.try_with(Cell::get).unwrap_or(0);
-    let r = slots.as_mut_ptr_range();
-    // SAFETY: the values of an object without a handle left, which nobody
-    // else reads; whoever has them does not drop them (`free_object`).
-    unsafe { crate::zend_execute::release_cvs_range(r.start, r.end) };
+    // SAFETY: the caller's.
+    unsafe { crate::zend_execute::release_cvs_range(first, end) };
     release_store_slot(handle, anchor_since(seq));
 }
 
