@@ -206,6 +206,21 @@ fn kept_class_tests_ask_for_the_request_s_class() {
     }
 }
 
+/// A call by name finds the function the request declared: another file's of
+/// the name, one behind `function_exists()`, a conditional or evaluated one,
+/// a file written anew, none (an `Error`), after the cache was emptied, and
+/// whatever stands before it in the table.
+#[test]
+fn calls_by_name_find_the_request_s_functions() {
+    let versions = [
+        0, 0, 0, 1, 1, 0, 32, 32, 0, 33, 2, 2, 0, 3, 35, 4, 4, 0, 8, 8, 12, 16, 16, 0, 16, 48, 48,
+        64, 0, 0, 128, 0, 0, 65, 33, 1, 130, 2, 2, 0,
+    ];
+    for env in WAYS {
+        requests_answer_as_in_php("functions_between_requests", &versions, env);
+    }
+}
+
 #[test]
 fn namespaced_calls_ask_for_the_request_s_functions() {
     let versions = [1, 1, 2, 1, 3, 3, 1, 4, 1, 5, 6, 2, 1];

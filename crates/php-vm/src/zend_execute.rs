@@ -18522,6 +18522,23 @@ unsafe fn zend_init_fcall_miss(vm: &mut Vm, ex: *mut ExecuteData, opline: *const
     }
 }
 
+/// The kept words of the `INIT_FCALL_BY_NAME` at `opline`.
+///
+/// # Safety
+/// `ex` is the live frame whose op `opline` is, with its run-time cache.
+#[inline(always)]
+#[allow(clippy::cast_ptr_alignment)] // the cache is made of words
+unsafe fn kept_function(
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> *mut crate::kept_cache::KeptFunction {
+    // SAFETY: the caller's; `op1` is the offset of two slots.
+    unsafe {
+        let cache = (*ex).run_time_cache.cast::<u8>();
+        cache.add((*opline).op1 as usize).cast()
+    }
+}
+
 /// `ZEND_INIT_FCALL_BY_NAME`: the callee looked up by its lower-case name
 /// (the literal after the name) and cached, its block pushed with the size
 /// `zend_vm_calc_used_stack` works out now, linked as `EX(call)`.
@@ -18590,7 +18607,17 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
                 site_callee(vm, name)
             };
             fbc = match found {
-                Callee::Ops(f) => f,
+                Callee::Ops(f) => {
+                    if !NS && running_op_array(ex).kept_from.get() < KEPT_VOID {
+                        let place = vm.functions.position(name);
+                        let kept =
+                            place.and_then(|at| vm.kept_caches.hold_function(&vm.functions, at));
+                        if let Some(kept) = kept {
+                            *kept_function(ex, opline) = kept;
+                        }
+                    }
+                    f
+                }
                 found => {
                     // A function without C's ops, or an internal one: its
                     // call begun as any other (not cached).
@@ -29557,7 +29584,32 @@ impl<const NS: bool> OpBody for InitFcallByName<NS> {
                     return next(opline);
                 }
             }
+            if !NS && fbc.is_null() {
+                return Ok(Flow::Tail(tc::<InitFcallByNameAgain> as Handler));
+            }
             Ok(Flow::Tail(tc_cold::<InitFcallByNameMiss<NS>> as Handler))
+        }
+    }
+}
+/// `INIT_FCALL_BY_NAME` at a site that runs for the first time in the
+/// request: the function an earlier request found there, if the table has it
+/// again ([`crate::kept_cache::KeptFunction`]).
+struct InitFcallByNameAgain;
+impl OpBody for InitFcallByNameAgain {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract; `op1` is the offset of the site's
+        // two kept words, `result` of its slot. The table has the function,
+        // so its op array is there.
+        unsafe {
+            if let Some(oa) = (*kept_function(ex, opline)).declared(&vm.functions) {
+                let cache = (*ex).run_time_cache.cast::<u8>();
+                #[allow(clippy::cast_ptr_alignment)] // the cache is made of words
+                let slot = cache.add((*opline).result as usize).cast::<usize>();
+                *slot = oa as usize;
+                return Ok(Flow::Tail(tc::<InitFcallByName<false>> as Handler));
+            }
+            Ok(Flow::Tail(tc_cold::<InitFcallByNameMiss<false>> as Handler))
         }
     }
 }
@@ -33991,6 +34043,7 @@ pub(crate) fn build_unit_op_array(
                     code: crate::opcode::Code::new(crate::opcode::OpArray::default()),
                     line_start: 0,
                     line_end: 0,
+                    held_by: std::cell::Cell::default(),
                     doc_comment: None,
                     statics: crate::func::Statics::default(),
                     uses: Box::default(),

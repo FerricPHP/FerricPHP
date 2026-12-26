@@ -198,6 +198,9 @@ pub struct UserFunction {
     pub hook_prop: Option<ZStr>,
     /// Last line.
     pub line_end: u32,
+    /// The VM that holds the function's address last
+    /// ([`crate::kept_cache::KeptCaches::hold_function`]); 0 for none.
+    pub(crate) held_by: Cell<u32>,
 }
 
 /// The first cache line of a function's allocation, and its size: a worker

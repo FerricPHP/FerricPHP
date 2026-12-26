@@ -947,6 +947,7 @@ impl DeclMeta {
             code,
             line_start: spec.line_start,
             line_end: spec.line_end,
+            held_by: std::cell::Cell::default(),
             doc_comment: spec.doc_comment.map(|d| ZStr::from(d.as_slice())),
             statics: crate::func::Statics::default(),
             uses: Box::default(),

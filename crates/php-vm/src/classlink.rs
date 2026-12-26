@@ -2814,6 +2814,7 @@ fn trait_method_copy(f: &Func, name: &ZStr, scope_lc: &[u8]) -> Func {
             code: crate::opcode::Code::trait_copy(&u.code, scope_lc),
             line_start: u.line_start,
             line_end: u.line_end,
+            held_by: std::cell::Cell::default(),
             doc_comment: u.doc_comment.clone(),
             statics: crate::func::Statics::default(),
             uses: u.uses.clone(),

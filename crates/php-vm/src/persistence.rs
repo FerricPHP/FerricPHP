@@ -243,6 +243,7 @@ impl ImageBuilder {
             code: self.code(&original.code),
             line_start: original.line_start,
             line_end: original.line_end,
+            held_by: std::cell::Cell::default(),
             doc_comment: original.doc_comment.clone(),
             statics: crate::func::Statics::default(),
             uses: original.uses.clone(),

@@ -1,0 +1,640 @@
+== request 1: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 2: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 3: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 4: v=1
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+more_1 more_2 more_3 calls guarded first second
+== request 5: v=1
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+more_1 more_2 more_3 calls guarded first second
+== request 6: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 7: v=32
+b 1, 11
+b 2, 12
+the usual 1
+second of b(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+13 second of b(second of b(x))
+b 2, 15
+b 3, 16
+the usual 2
+second of b(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+13 second of b(second of b(x))
+calls guarded second between first
+== request 8: v=32
+b 1, 11
+b 2, 12
+the usual 1
+second of b(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+13 second of b(second of b(x))
+b 2, 15
+b 3, 16
+the usual 2
+second of b(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+13 second of b(second of b(x))
+calls guarded second between first
+== request 9: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 10: v=33
+b 1, 11
+b 2, 12
+the usual 1
+second of b(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+13 second of b(second of b(x))
+b 2, 15
+b 3, 16
+the usual 2
+second of b(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+13 second of b(second of b(x))
+more_1 more_2 more_3 calls guarded second between first
+== request 11: v=2
+a1-1
+a2-2
+plugged 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+plugged 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 12: v=2
+a1-1
+a2-2
+plugged 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+plugged 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 13: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 14: v=3
+a1-1
+a2-2
+plugged 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+plugged 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+more_1 more_2 more_3 calls guarded first second
+== request 15: v=35
+b 1, 11
+b 2, 12
+plugged 1
+second of b(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+13 second of b(second of b(x))
+b 2, 15
+b 3, 16
+plugged 2
+second of b(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+13 second of b(second of b(x))
+more_1 more_2 more_3 calls guarded second between first
+== request 16: v=4
+a1-1
+a2-2
+the usual 1
+second of a(1)
+main's 1
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+main's 2
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded sometimes first second
+== request 17: v=4
+a1-1
+a2-2
+the usual 1
+second of a(1)
+main's 1
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+main's 2
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded sometimes first second
+== request 18: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 19: v=8
+a1-1
+a2-2
+the usual 1
+second of a(1)
+evaluated in 19, 1
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+evaluated in 19, 2
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded sometimes first second
+== request 20: v=8
+a1-1
+a2-2
+the usual 1
+second of a(1)
+evaluated in 20, 1
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+evaluated in 20, 2
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded sometimes first second
+== request 21: v=12
+a1-1
+a2-2
+the usual 1
+second of a(1)
+main's 1
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+main's 2
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded sometimes first second
+== request 22: v=16
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+made in 22, 1
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+made in 22, 2
+7 second of a(second of a(x))
+calls guarded made first second
+== request 23: v=16
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+made in 23, 1
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+made in 23, 2
+7 second of a(second of a(x))
+calls guarded made first second
+== request 24: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 25: v=16
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+made in 25, 1
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+made in 25, 2
+7 second of a(second of a(x))
+calls guarded made first second
+== request 26: v=48
+b 1, 11
+b 2, 12
+the usual 1
+second of b(1)
+Error: Call to undefined function sometimes() on line 7
+made in 26, 1
+13 second of b(second of b(x))
+b 2, 15
+b 3, 16
+the usual 2
+second of b(2)
+Error: Call to undefined function sometimes() on line 7
+made in 26, 2
+13 second of b(second of b(x))
+calls guarded made second between first
+== request 27: v=48
+b 1, 11
+b 2, 12
+the usual 1
+second of b(1)
+Error: Call to undefined function sometimes() on line 7
+made in 27, 1
+13 second of b(second of b(x))
+b 2, 15
+b 3, 16
+the usual 2
+second of b(2)
+Error: Call to undefined function sometimes() on line 7
+made in 27, 2
+13 second of b(second of b(x))
+calls guarded made second between first
+== request 28: v=64
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 29: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 30: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 31: v=128
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 32: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 33: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 34: v=65
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+more_1 more_2 more_3 calls guarded first second
+== request 35: v=33
+b 1, 11
+b 2, 12
+the usual 1
+second of b(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+13 second of b(second of b(x))
+b 2, 15
+b 3, 16
+the usual 2
+second of b(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+13 second of b(second of b(x))
+more_1 more_2 more_3 calls guarded second between first
+== request 36: v=1
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+more_1 more_2 more_3 calls guarded first second
+== request 37: v=130
+a1-1
+a2-2
+plugged 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+plugged 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 38: v=2
+a1-1
+a2-2
+plugged 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+plugged 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 39: v=2
+a1-1
+a2-2
+plugged 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+plugged 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
+== request 40: v=0
+a1-1
+a2-2
+the usual 1
+second of a(1)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+a2-5
+a3-6
+the usual 2
+second of a(2)
+Error: Call to undefined function sometimes() on line 7
+Error: Call to undefined function made() on line 7
+7 second of a(second of a(x))
+calls guarded first second
