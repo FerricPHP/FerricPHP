@@ -20,6 +20,7 @@ pub use php_opcache::{JitBuffer, JitConfig, JitTraceInfo, JitTraceTracker};
 use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
 use php_support::ini::{Access, IniDirective, ModifyHandler};
+use php_vm::bytecode_cache::body::{Bodies, Place};
 use php_vm::compiler::CompiledUnit;
 use php_vm::ext::{Args, Extension, InfoItem, ModuleBuilder, Throw, VmResult};
 use php_vm::include::{CompileOutcome, QuickInclude};
@@ -116,6 +117,9 @@ struct ThreadGlobals {
     /// Process/thread-local compiled units keyed by `SharedScript::id`
     /// (until O6 moves compiled bytecode into SHM).
     local_units: HashMap<u64, LocalUnit, std::hash::BuildHasherDefault<IdHasher>>,
+    /// The scripts this request compiled and stored: what it does not use of
+    /// them is left to the segment when it ends ([`leave_unasked`]).
+    compiled: Vec<(Bodies, Place)>,
     /// Preload statistics (until O7 moves preload into SHM).
     preload_stats: Option<PreloadStats>,
     /// Accounting-only JIT buffer (until O8 moves JIT into SHM).
@@ -872,6 +876,8 @@ fn opcache_request_startup(vm: &mut Vm) {
         g.cache_script = 0;
         g.lookup_missed = None;
         g.hydrate_hit = None;
+        // (Nothing is here unless a request had no end.)
+        g.compiled.clear();
     });
 
     let dirs = Directives::current(vm);
@@ -966,7 +972,8 @@ fn opcache_request_startup(vm: &mut Vm) {
 /// off until the next RINIT. After the other modules' shutdown: a session's
 /// save handler is code of the request, whose functions may still have to
 /// be read from the segment.
-fn opcache_post_deactivate(_vm: &mut Vm) {
+fn opcache_post_deactivate(vm: &mut Vm) {
+    leave_unasked(vm);
     let was_counted = ZCG.with(|g| {
         let mut g = g.borrow_mut();
         g.pending_key = None;
@@ -988,6 +995,25 @@ fn opcache_post_deactivate(_vm: &mut Vm) {
             }
             shm.reader_leave();
         }
+    }
+}
+
+/// Leaves the functions of the scripts this request compiled to the segment
+/// that it did not use, as a process that found the scripts there has them
+/// (`cache_script_in_shared_memory` frees the compiler's copy). Not sooner:
+/// reading back those it uses cost a tenth of a request that compiles an
+/// application.
+fn leave_unasked(vm: &Vm) {
+    let compiled = ZCG.with(|g| std::mem::take(&mut g.borrow_mut().compiled));
+    // (A child of `pcntl_fork()` is no reader of the segment. The CLI's
+    // process ends with its script.)
+    if compiled.is_empty() || !counted() || vm.sapi_is_cli() {
+        return;
+    }
+    for (bodies, place) in compiled {
+        // SAFETY: the place of the image `store_shm_payload` encoded and
+        // stored, as `unit_from_shm_payload` has it.
+        unsafe { bodies.leave_unasked(place) };
     }
 }
 
@@ -2731,7 +2757,6 @@ fn persistent_compile(
 
     // (Its parse kept for the compile to C's ops below.)
     vm.keep_next_parse_for_cache();
-    let mut in_segment = None;
     let res = vm.with_ignore_other_files(|vm| {
         vm.compile_source_default(src.clone(), filename, false, skip_shebang)
     })?;
@@ -2759,18 +2784,13 @@ fn persistent_compile(
                     };
                     s.touch(request_time);
                     if stored {
-                        store_shm_payload(vm, shm, s, unit);
-                        // From now on the script in the segment, as in every
-                        // other process (`cache_script_in_shared_memory` moves
-                        // it there and frees the compiler's copy): only the
-                        // functions this one needs are read back.
-                        // (Preloading keeps every function anyway.)
-                        if !Vm::is_preloading() {
-                            in_segment = unit_from_shm_payload(vm, s);
+                        let compiled = store_shm_payload(vm, shm, s, unit);
+                        // (Preloading keeps every function.)
+                        if let Some(compiled) = compiled.filter(|_| !Vm::is_preloading()) {
+                            ZCG.with(|g| g.borrow_mut().compiled.push(compiled));
                         }
                     }
                     ZCG.with(|g| {
-                        let unit = in_segment.as_ref().unwrap_or(unit);
                         g.borrow_mut().keep_unit(s.id, unit);
                     });
                 }
@@ -2784,7 +2804,7 @@ fn persistent_compile(
             }
         }
     }
-    Ok(in_segment.map_or(res, CompileOutcome::Ok))
+    Ok(res)
 }
 
 /// Compiles `src` and stores only in the file cache (when SHM is bypassed or
@@ -2928,18 +2948,36 @@ fn shared_preload_publish(
 /// Stores `unit`'s bytecode image in the segment with `script`, for the
 /// other processes and threads that find the script (`zend_persist_script`).
 /// A unit that cannot be serialized, or an image that does not fit, leaves
-/// the script without a payload: each process then compiles it.
-fn store_shm_payload(vm: &mut Vm, shm: &Shm, script: &SharedScript, unit: &CompiledUnit) {
+/// the script without a payload: each process then compiles it. Where the
+/// unit's op arrays are now. (Only the process that added the script stores
+/// a payload with it.)
+fn store_shm_payload(
+    vm: &mut Vm,
+    shm: &Shm,
+    script: &SharedScript,
+    unit: &CompiledUnit,
+) -> Option<(Bodies, Place)> {
     if script.payload().is_some() {
-        return;
+        return None;
     }
-    let Some(fingerprint) = vm.compile_fingerprint() else {
-        return;
-    };
-    let Ok(payload) = php_vm::bytecode_cache::encode_after(&fingerprint.to_le_bytes(), unit) else {
-        return;
-    };
-    shm.set_payload(script, &payload);
+    let fingerprint = vm.compile_fingerprint()?.to_le_bytes();
+    let encoded = php_vm::bytecode_cache::encode_in_two(&fingerprint, unit).ok()?;
+    let [head, body] = &encoded.image;
+    if !shm.set_payload_parts(script, &[head, body]) {
+        return None;
+    }
+    let stored = script.payload()?;
+    debug_assert_eq!(stored, encoded.image.concat());
+    Some((encoded.bodies, place_of(stored.get(fingerprint.len()..)?)?))
+}
+
+/// The image `image` of a script in the segment.
+fn place_of(image: &[u8]) -> Option<Place> {
+    Some(Place {
+        image: std::ptr::NonNull::from(image),
+        generation: SHM.get()?.last_restart_time(),
+        is_current: segment_is_of,
+    })
 }
 
 /// Decodes the bytecode image stored with `script`, when there is one and it
@@ -2957,11 +2995,7 @@ fn unit_from_shm_payload(vm: &mut Vm, script: &SharedScript) -> Option<Rc<Compil
     if Vm::is_preloading() {
         return php_vm::bytecode_cache::decode(image).ok().map(Rc::new);
     }
-    let place = php_vm::bytecode_cache::body::Place {
-        image: std::ptr::NonNull::from(image),
-        generation: SHM.get()?.last_restart_time(),
-        is_current: segment_is_of,
-    };
+    let place = place_of(image)?;
     // SAFETY: the payload was stored by `store_shm_payload` (made by
     // `encode_after`) or from a file cache entry `load_cached_unit` had
     // decoded. It lies in the segment, which stays mapped (`SHM` is never

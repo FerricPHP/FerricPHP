@@ -3665,9 +3665,9 @@ pub fn hash_bytes_fast(bytes: &[u8]) -> u64 {
 /// the odd uncounted block pointer (`slot + 1`).
 ///
 /// # Safety
-/// `slot` must be 8-aligned and point to at least
-/// `uncounted_block_size(bytes.len())` writable bytes that outlive every
-/// `ZStr` referencing the returned block.
+/// `slot` must point to at least `uncounted_block_size(bytes.len())`
+/// writable bytes, and be 8-aligned and outlive every `ZStr` referencing the
+/// returned block, if one is made of it.
 pub unsafe fn write_uncounted_block(slot: *mut u8, bytes: &[u8], hash: u64) -> *mut u8 {
     let len = bytes.len();
     let flags = F_INTERNED | F_PERMANENT | F_STATIC;
@@ -3684,26 +3684,28 @@ pub unsafe fn write_uncounted_block(slot: *mut u8, bytes: &[u8], hash: u64) -> *
     }
 }
 
-/// Where the bytes of a string begin in its [`uncounted_block_image`].
+/// Where the bytes of a string begin in its block
+/// ([`append_uncounted_block`]).
 pub const UNCOUNTED_BLOCK_TEXT: usize = 1 + HDR;
 
-/// The block [`write_uncounted_block`] writes, as bytes to be copied to an
-/// 8-aligned place, for a string that lives there until the place is given
-/// up: unlike a permanent one's, its address must not be kept to stand for
-/// it ([`ZStr::is_permanent`] is false).
-#[must_use]
-pub fn uncounted_block_image(bytes: &[u8], valid_utf8: bool) -> Vec<u8> {
-    let mut words = vec![0u64; uncounted_block_size(bytes.len()).div_ceil(8)];
+/// Appends the block [`write_uncounted_block`] writes
+/// ([`uncounted_block_size`] bytes) to `out`, whose bytes are to be copied
+/// to a place where it is 8-aligned, for a string that lives there until the
+/// place is given up: unlike a permanent one's, its address must not be kept
+/// to stand for it ([`ZStr::is_permanent`] is false).
+pub fn append_uncounted_block(out: &mut Vec<u8>, bytes: &[u8], valid_utf8: bool) {
+    let at = out.len();
+    out.resize(at + uncounted_block_size(bytes.len()), 0);
     let mut flags = F_INTERNED | F_STATIC;
     if valid_utf8 {
         flags |= F_VALID_UTF8;
     }
-    // SAFETY: an aligned place of the block's size, read back as bytes.
+    // SAFETY: a place of the block's size. (Not aligned: the writes don't
+    // ask for it, only the address of a string does, and none is made here.)
     unsafe {
-        let p = write_uncounted_block(words.as_mut_ptr().cast(), bytes, hash_slice(bytes));
+        let p = write_uncounted_block(out[at..].as_mut_ptr(), bytes, hash_slice(bytes));
         wr32(p.add(OFF_FLAGS), flags);
     }
-    words.iter().flat_map(|w| w.to_ne_bytes()).collect()
 }
 
 /// Reads the byte slice of a live uncounted block previously written by

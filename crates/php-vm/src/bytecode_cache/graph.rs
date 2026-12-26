@@ -27,7 +27,7 @@
 //! ref: `ext/opcache/zend_file_cache.c` (`zend_file_cache_serialize_op_array`,
 //! `zend_file_cache_serialize_class`, `zend_file_cache_serialize_func`)
 
-use super::body::{Body, Shared, SharedImage, Stored};
+use super::body::{Bodies, Body, Shared, SharedImage, Stored};
 use super::codec::{prealloc, Codec, DResult, DecodeError, EResult, EncodeError, Reader, Writer};
 use crate::class::{
     AttributeInfo, ClassDecl, ClassKind, ConstDecl, ConstExpr, MethodDecl, PropDecl, PropHooks,
@@ -90,6 +90,8 @@ struct Encoder<'w> {
     tables: Ids,
     /// Tables referenced but not yet written.
     pending: Vec<(u32, Rc<DeclTable>)>,
+    /// Where each code's op array is written.
+    bodies: Bodies,
 }
 
 impl<'w> Encoder<'w> {
@@ -104,6 +106,7 @@ impl<'w> Encoder<'w> {
             param_lists: Ids::default(),
             tables: Ids::default(),
             pending: Vec::new(),
+            bodies: Bodies::default(),
         }
     }
 
@@ -254,12 +257,14 @@ impl<'w> Encoder<'w> {
         self.w.bool(*strict_types);
         self.table(decls);
         // Its op array on C's ops, which opcache keeps with the script.
-        match code.zend.get() {
-            None => self.w.u8(0),
-            Some(oa) => {
-                self.w.u8(1);
-                self.zend_op_array(oa)?;
-            }
+        let written = code.zend.look(|oa| {
+            self.w.u8(1);
+            self.zend_op_array(oa)
+        });
+        if let Some(body) = written.transpose()? {
+            self.bodies.note(code, body.start, body.len());
+        } else {
+            self.w.u8(0);
         }
         Ok(())
     }
@@ -269,8 +274,9 @@ impl<'w> Encoder<'w> {
     /// again when it is read back, as `zend_file_cache_unserialize_op_array`
     /// sets them), its literals with their `Z_EXTRA`, and its tables. What a
     /// request fills in (the run-time cache, the scope found) is not stored;
-    /// a closure's copy, made when the closure is, is never kept.
-    fn zend_op_array(&mut self, oa: &ZendOpArray) -> EResult {
+    /// a closure's copy, made when the closure is, is never kept. The place
+    /// in the body of what it does not share with the unit.
+    fn zend_op_array(&mut self, oa: &ZendOpArray) -> EResult<std::ops::Range<usize>> {
         // Every field, so a new one is a compile error here until it is
         // encoded (or named as request state).
         let ZendOpArray {
@@ -344,17 +350,16 @@ impl<'w> Encoder<'w> {
             w.u8(*ty);
             let ops = block.ops();
             w.count(ops.len());
-            for o in ops {
-                w.u8(o.opcode);
-                w.u8(o.op1_type);
-                w.u8(o.op2_type);
-                w.u8(o.result_type);
-                w.u32(o.op1);
-                w.u32(o.op2);
-                w.u32(o.result);
-                w.u32(o.extended_value);
-                w.u32(o.lineno);
-            }
+            w.records(ops, |o| {
+                let mut b = [0; 24];
+                b[..4].copy_from_slice(&[o.opcode, o.op1_type, o.op2_type, o.result_type]);
+                b[4..8].copy_from_slice(&o.op1.to_le_bytes());
+                b[8..12].copy_from_slice(&o.op2.to_le_bytes());
+                b[12..16].copy_from_slice(&o.result.to_le_bytes());
+                b[16..20].copy_from_slice(&o.extended_value.to_le_bytes());
+                b[20..].copy_from_slice(&o.lineno.to_le_bytes());
+                b
+            });
             let literals = block.literals();
             w.count(literals.len());
             for v in literals {
@@ -559,13 +564,15 @@ impl<'w> Encoder<'w> {
     }
 }
 
-/// Appends `unit` to `w`.
+/// Appends `unit` to `w`; where its op arrays are.
 ///
 /// # Errors
 /// When the unit holds a value without a compile-time form; such a unit
 /// is not cached.
-pub fn encode_unit(unit: &CompiledUnit, w: &mut Writer) -> EResult {
-    Encoder::new(w).unit(unit)
+pub fn encode_unit(unit: &CompiledUnit, w: &mut Writer) -> EResult<Bodies> {
+    let mut e = Encoder::new(w);
+    e.unit(unit)?;
+    Ok(e.bodies)
 }
 
 /// Appends a preload image to `w`.
@@ -1432,39 +1439,46 @@ pub(super) fn zend_ops_in_range(
     live_range: &[LiveRange],
 ) -> bool {
     use crate::zend_op::{op, IS_CONST, IS_CV, IS_TMP_VAR, IS_VAR};
-    const OP: i64 = size_of::<ZendOp>() as i64;
-    const SLOT: i64 = size_of::<Value>() as i64;
+    const OP: u64 = size_of::<ZendOp>() as u64;
+    const SLOT: u64 = size_of::<Value>() as u64;
+    const { assert!(OP.is_power_of_two() && SLOT.is_power_of_two()) };
     let last = ops.len() as i64;
+    // (Every op of every script a process compiles comes by here: offsets are
+    // compared in bytes and without a sign, one below 0 being past any end.)
+    let ops_len = ops.len() as u64 * OP;
+    let literals_len = literals.len() as u64 * SLOT;
     // `pass_two`'s block: the literals 16-byte aligned after the ops.
-    let lit_base = (OP * last + 15) & !15;
-    let first_slot = i64::from(crate::zend_op::ex_num_to_var(0));
+    let lit_base = ops_len.next_multiple_of(16);
+    let first_slot = u64::from(crate::zend_op::ex_num_to_var(0));
+    let vars_len = u64::from(last_var) * SLOT;
+    let slots_len = vars_len + u64::from(t) * SLOT;
     // A frame offset: a compiled variable's (`cv`), or any slot's.
     let slot_ok = |var: u32, cv: bool| {
-        let off = i64::from(var) - first_slot;
-        let slots = i64::from(last_var) + if cv { 0 } else { i64::from(t) };
-        off >= 0 && off % SLOT == 0 && off / SLOT < slots
+        let off = u64::from(var).wrapping_sub(first_slot);
+        off % SLOT == 0 && off < if cv { vars_len } else { slots_len }
     };
-    // The literal at byte offset `off` from op `at`.
-    let literal = |at: i64, off: u32| -> Option<&Value> {
-        let p = at * OP + i64::from(off as i32) - lit_base;
-        if p < 0 || p % SLOT != 0 {
-            return None;
-        }
-        literals.get(usize::try_from(p / SLOT).ok()?)
+    let from = |at: u64, off: u32| at.wrapping_add_signed(i64::from(off as i32));
+    // The literal at byte offset `off` from the op at `at`.
+    let literal_at = |at: u64, off: u32| -> Option<u64> {
+        let p = from(at, off).wrapping_sub(lit_base);
+        (p % SLOT == 0 && p < literals_len).then_some(p / SLOT)
     };
-    // The op at byte offset `off` from op `at`.
-    let jump_ok = |at: i64, off: u32| {
-        let p = at * OP + i64::from(off as i32);
-        p >= 0 && p % OP == 0 && p / OP < last
+    let literal = |at: u64, off: u32| -> Option<&Value> {
+        literals.get(usize::try_from(literal_at(at, off)?).ok()?)
     };
-    let operand_ok = |at: i64, ty: u8, v: u32| match ty {
-        IS_CONST => literal(at, v).is_some(),
+    // The op at byte offset `off` from the op at `at`.
+    let jump_ok = |at: u64, off: u32| {
+        let p = from(at, off);
+        p % OP == 0 && p < ops_len
+    };
+    let operand_ok = |at: u64, ty: u8, v: u32| match ty {
+        IS_CONST => literal_at(at, v).is_some(),
         IS_CV => slot_ok(v, true),
         IS_TMP_VAR | IS_VAR => slot_ok(v, false),
         _ => true,
     };
     for (at, o) in ops.iter().enumerate() {
-        let at = at as i64;
+        let at = at as u64 * OP;
         // (The result's type may carry a smart branch's bits.)
         let result_ok = match o.result_type & (IS_CONST | IS_TMP_VAR | IS_VAR | IS_CV) {
             0 => true,
