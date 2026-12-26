@@ -622,10 +622,9 @@ impl Vm {
         self.main_return = Value::Null;
         self.call_bufs.renew(&self.empty_code);
         self.prop_guards.clear();
-        self.observer.release_table();
-        self.observer = crate::observer::ObserverState::default();
-        self.user_opcode_handlers.clear();
-        crate::observer::clear_user_opcodes();
+        // The hooks and the opcode handlers are the process's: an extension
+        // installs them once, at module startup.
+        self.observer.renew();
         self.ext = crate::builtins::ExtState::default();
         // What a request in progress holds, as a fresh VM starts it: a
         // throw the tape left for its caller (an out-of-memory error in a

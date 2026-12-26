@@ -119,6 +119,7 @@ mod php_cli_tests {
     mod ns_calls;
     mod object_numbers_after_destructors;
     mod objects_freed;
+    mod observer_between_requests;
     mod oom_builtin_trace;
     mod oom_location;
     mod op_pairs;
