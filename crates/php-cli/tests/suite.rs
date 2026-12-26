@@ -624,6 +624,7 @@ mod php_spl_tests {
 mod php_sqlite_tests {
     #[macro_use]
     pub(crate) mod common;
+    mod journal_mode;
     mod pdo;
     mod pdo_parser;
     mod sqlite3;

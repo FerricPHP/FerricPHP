@@ -471,9 +471,10 @@ impl Sqlite3 {
         conn.set_authorizer(Box::new(Authorizer {
             shared: Rc::clone(&db.shared),
         }));
-        // sqlite3.defensive turns on SQLITE_DBCONFIG_DEFENSIVE, which locks
-        // writable_schema and similar ways to corrupt a database. The engine
-        // has none of them, so the setting has nothing to change.
+        // sqlite3.defensive turns on SQLITE_DBCONFIG_DEFENSIVE (sqlite3.c's
+        // php_sqlite3_open), which refuses journal_mode=OFF among other ways
+        // to corrupt a database (the engine has none of the others).
+        conn.set_defensive(host.sqlite3_defensive());
         *db.conn.borrow_mut() = Some(conn);
         Ok(())
     }

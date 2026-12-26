@@ -48,6 +48,9 @@ impl Extension for Pdo {
         // `le_ppdo = zend_register_list_destructors_ex(..., "PDO persistent
         // database", ...)`: a type `get_resources()` accepts.
         php_runtime::Resource::register_type("PDO persistent database");
+        // A persistent connection's data goes into its database file at the
+        // end of each request, as SQLite's rollback journal leaves it.
+        m.on_request_shutdown(|_| php_sqlite::checkpoint_open_files());
         for &(name, v) in php_sqlite::constants::SQLITE3_GLOBAL_CONSTANTS {
             m.constant(name, Value::Int(v));
         }

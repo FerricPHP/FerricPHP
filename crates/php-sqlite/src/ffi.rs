@@ -31,9 +31,11 @@ use php_runtime::Value;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_int;
 use std::num::NonZero;
+use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use turso_core as tc;
 use turso_core::types::IOResultOr;
 use turso_core::{IOResult, LimboError, Numeric};
@@ -118,6 +120,8 @@ thread_local! {
     static SCOPES: RefCell<Vec<*mut Cx<'static>>> = const { RefCell::new(Vec::new()) };
     /// Alive until thread-local teardown reaches it; see [`engine_tls_alive`].
     static ENGINE_TLS_MARK: TlsMark = const { TlsMark };
+    /// This thread's connections to file databases ([`checkpoint_open_files`]).
+    static LIVE_FILES: RefCell<Vec<std::rc::Weak<Connection>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The value of [`ENGINE_TLS_MARK`]: it only needs a destructor, so that
@@ -827,6 +831,19 @@ pub(crate) struct Connection {
     /// Whether the database is a shared in-memory one (`cache=shared`):
     /// lock conflicts there are `SQLITE_LOCKED` and never wait.
     shared: bool,
+    /// The canonical path of a named file database ([`OPEN_FILES`]).
+    file: Option<PathBuf>,
+    /// What the main database is to `PRAGMA journal_mode`.
+    kind: DbKind,
+    /// The journal mode (`PAGER_JOURNALMODE_*`) of the main database and of
+    /// `temp`, as `PRAGMA journal_mode` reports and sets it.
+    journal: Cell<u8>,
+    temp_journal: Cell<u8>,
+    /// `SQLITE_DBCONFIG_DEFENSIVE` (ext/sqlite3's `sqlite3.defensive`).
+    defensive: Cell<bool>,
+    /// Whether the `temp` database is open (`db->aDb[1].pBt`): a
+    /// `journal_mode` pragma naming no schema sets only open databases.
+    temp_open: Cell<bool>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -901,6 +918,301 @@ fn percent_decode(s: &str) -> Vec<u8> {
     out
 }
 
+/// `sqlite3JournalModename()`: the journal modes by `PAGER_JOURNALMODE_*`.
+const JOURNAL_MODES: [&str; 6] = ["delete", "persist", "off", "truncate", "memory", "wal"];
+/// `PAGER_JOURNALMODE_DELETE`.
+const JOURNAL_DELETE: u8 = 0;
+/// `PAGER_JOURNALMODE_OFF`.
+const JOURNAL_OFF: u8 = 2;
+/// `PAGER_JOURNALMODE_MEMORY`.
+const JOURNAL_MEMORY: u8 = 4;
+/// `PAGER_JOURNALMODE_WAL`.
+const JOURNAL_WAL: u8 = 5;
+
+/// The first 16 bytes of every database file.
+const DB_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+
+/// What a database is to its journal: in memory, a connection's private
+/// temporary file (an empty file name), or a named file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DbKind {
+    Memory,
+    Private,
+    File,
+}
+
+/// A file database open in this process. The engine runs every database in
+/// WAL mode, with a `-wal` file beside it and 2 in header bytes 18 and 19,
+/// where `SQLite` keeps a rollback journal by default, with 1 in them and
+/// nothing beside the file once the last connection has closed. A database
+/// is in WAL mode only once a connection asked for it (`PRAGMA
+/// journal_mode=WAL`), which its header keeps for the next process.
+struct OpenFile {
+    /// The canonical path.
+    path: PathBuf,
+    /// Its connections in this process.
+    conns: usize,
+    /// Whether it is in WAL mode.
+    wal: bool,
+}
+
+/// The file databases open in this process (the engine shares one database
+/// per file between its connections, whatever their thread).
+static OPEN_FILES: Mutex<Vec<OpenFile>> = Mutex::new(Vec::new());
+
+fn open_files() -> std::sync::MutexGuard<'static, Vec<OpenFile>> {
+    OPEN_FILES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The key of a database file: its canonical path, or its directory's for a
+/// file not made yet.
+fn file_key(path: &str) -> Option<PathBuf> {
+    let p = Path::new(path);
+    if let Ok(c) = std::fs::canonicalize(p) {
+        return Some(c);
+    }
+    let name = p.file_name()?;
+    let dir = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Some(std::fs::canonicalize(dir).ok()?.join(name))
+}
+
+/// Whether the header of the database file at `path` says WAL mode (read
+/// and write versions 2, bytes 18 and 19).
+fn header_says_wal(path: &Path) -> bool {
+    let mut h = [0u8; 20];
+    std::fs::File::open(path)
+        .and_then(|f| f.read_exact_at(&mut h, 0))
+        .is_ok()
+        && h.starts_with(DB_MAGIC)
+        && h[18] == 2
+        && h[19] == 2
+}
+
+/// `path` with `suffix` appended (`-wal`, `-shm`).
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// `PRAGMA wal_checkpoint(TRUNCATE)`: the log's frames into the database
+/// file, and the log emptied.
+fn checkpoint_truncate(conn: &Arc<tc::Connection>) {
+    if let Ok(mut stmt) = conn.prepare("PRAGMA wal_checkpoint(TRUNCATE)") {
+        while let Ok(true) = step_blocking(&mut stmt) {}
+    }
+}
+
+/// The last connection to the file database `path` has closed: it is left
+/// as `SQLite` leaves it. The write-ahead log goes (`sqlite3WalClose()`
+/// deletes a log it checkpointed whole, and a database not in WAL mode has
+/// none), and the header of a database not in WAL mode says so (1 in bytes
+/// 18 and 19). A log the engine did not empty keeps its frames and the
+/// file stays in WAL mode, as after a crash.
+fn finish_file(path: &Path, wal: bool) {
+    let log = sibling(path, "-wal");
+    let emptied = match std::fs::metadata(&log) {
+        Ok(m) => m.len() == 0 && std::fs::remove_file(&log).is_ok(),
+        Err(_) => true,
+    };
+    if !emptied {
+        return;
+    }
+    let _ = std::fs::remove_file(sibling(path, "-shm"));
+    let Ok(f) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    else {
+        return;
+    };
+    let mut h = [0u8; 100];
+    if f.read_exact_at(&mut h, 0).is_err() || !h.starts_with(DB_MAGIC) {
+        return;
+    }
+    let len = f.metadata().map_or(0, |m| m.len());
+    if sqlite_header(&mut h, wal, len) {
+        let _ = f.write_all_at(&h, 0);
+    }
+}
+
+/// Makes the header of a database file the engine wrote what `SQLite`
+/// writes; whether it changed. Out of WAL mode the read and write versions
+/// (bytes 18 and 19) are 1. The suggested cache size (48) is 0, which
+/// `SQLite` reads as its default of -2000, where the engine writes -2000.
+/// The library version (96) is the one `sqlite3_libversion_number()`
+/// reports, valid for the change counter (24, copied to 92), as `SQLite`
+/// leaves them after a write: then the page count at 28 is trusted, so it
+/// is copied only when it is the file's size.
+fn sqlite_header(h: &mut [u8; 100], wal: bool, len: u64) -> bool {
+    let before = *h;
+    if !wal && h[18] == 2 && h[19] == 2 {
+        h[18] = 1;
+        h[19] = 1;
+    }
+    if h[48..52] == (-2000i32).to_be_bytes() {
+        h[48..52].copy_from_slice(&[0; 4]);
+    }
+    let page = match u16::from_be_bytes([h[16], h[17]]) {
+        1 => 65536,
+        n => u64::from(n),
+    };
+    let pages = u64::from(u32::from_be_bytes([h[28], h[29], h[30], h[31]]));
+    if pages > 0 && pages * page == len {
+        let counter = [h[24], h[25], h[26], h[27]];
+        h[92..96].copy_from_slice(&counter);
+        h[96..100].copy_from_slice(&libversion_number().to_be_bytes());
+    }
+    *h != before
+}
+
+/// Makes the file of a new database as `SQLite` does, mode 0644 less the
+/// umask (`SQLITE_DEFAULT_FILE_PERMISSIONS`), before the engine opens it.
+fn make_file(path: &str) {
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(path);
+}
+
+/// Gives the log the engine opened beside `path` the database file's mode,
+/// as `SQLite` makes its journals (`robust_open()` with the main file's
+/// permissions).
+fn match_log_mode(path: &Path) {
+    let (Ok(db), Ok(log)) = (
+        std::fs::metadata(path),
+        std::fs::metadata(sibling(path, "-wal")),
+    ) else {
+        return;
+    };
+    let mode = db.permissions().mode() & 0o777;
+    if log.permissions().mode() & 0o777 != mode {
+        let _ =
+            std::fs::set_permissions(sibling(path, "-wal"), std::fs::Permissions::from_mode(mode));
+    }
+}
+
+/// Checkpoints the file databases still open at the end of a request (a
+/// persistent PDO connection): their data is in the database file, as with
+/// `SQLite`'s rollback journal, and an empty log is what the process leaves
+/// when it ends with the connection open, which it cannot close then
+/// (see [`engine_tls_alive`]).
+pub fn checkpoint_open_files() {
+    let _ = LIVE_FILES.try_with(|l| {
+        let conns: Vec<Rc<Connection>> = l
+            .borrow()
+            .iter()
+            .filter_map(std::rc::Weak::upgrade)
+            .collect();
+        for c in conns {
+            if let Some(conn) = c.engine() {
+                if conn.get_auto_commit() {
+                    checkpoint_truncate(&conn);
+                }
+            }
+        }
+        l.borrow_mut().retain(|w| w.strong_count() > 0);
+    });
+}
+
+/// A `PRAGMA [schema.]journal_mode [= mode | (mode)]` statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JournalPragma {
+    schema: Option<String>,
+    mode: Option<String>,
+}
+
+/// An identifier without its quotes.
+fn unquote(s: &str) -> String {
+    let b = s.as_bytes();
+    match (b.first(), b.last()) {
+        (Some(b'"'), Some(b'"')) | (Some(b'`'), Some(b'`')) if b.len() >= 2 => {
+            s[1..s.len() - 1].replace(&s[..1].repeat(2), &s[..1])
+        }
+        (Some(b'['), Some(b']')) if b.len() >= 2 => s[1..s.len() - 1].to_string(),
+        _ => dequote(s),
+    }
+}
+
+/// The `journal_mode` pragma `sql` starts with, if it is one.
+fn journal_pragma(sql: &[u8]) -> Option<JournalPragma> {
+    use turso_core::ast::{Cmd, PragmaBody, Stmt};
+    if !starts_with_keyword(sql, b"pragma") {
+        return None;
+    }
+    let Some(Ok(Cmd::Stmt(Stmt::Pragma { name, body }))) =
+        turso_parser::parser::Parser::new(sql).next()
+    else {
+        return None;
+    };
+    if !unquote(name.name.as_str()).eq_ignore_ascii_case("journal_mode") {
+        return None;
+    }
+    let schema = name.namespace.as_ref().map(|n| unquote(n.as_str()));
+    // An attached database's is the engine's.
+    if schema
+        .as_deref()
+        .is_some_and(|s| !s.eq_ignore_ascii_case("main") && !s.eq_ignore_ascii_case("temp"))
+    {
+        return None;
+    }
+    let mode = body.map(|b| match b {
+        PragmaBody::Equals(v) | PragmaBody::Call(v) => {
+            unquote(&name_argument(&v).unwrap_or_else(|| v.to_string()))
+        }
+    });
+    Some(JournalPragma { schema, mode })
+}
+
+/// Whether `sql` opens the `temp` database, as SQLite does for a pragma
+/// naming it (`sqlite3Pragma()`'s `sqlite3OpenTempDatabase()`) and for a
+/// temporary table, view or trigger.
+fn opens_temp(sql: &[u8]) -> bool {
+    use turso_core::ast::{Cmd, Stmt};
+    if !starts_with_keyword(sql, b"pragma") && !starts_with_keyword(sql, b"create") {
+        return false;
+    }
+    let Some(Ok(Cmd::Stmt(stmt))) = turso_parser::parser::Parser::new(sql).next() else {
+        return false;
+    };
+    let temp = |q: &turso_core::ast::QualifiedName| schema_db(q).1;
+    match stmt {
+        Stmt::Pragma { name, .. } => temp(&name),
+        Stmt::CreateTable {
+            temporary,
+            tbl_name: name,
+            ..
+        }
+        | Stmt::CreateView {
+            temporary,
+            view_name: name,
+            ..
+        }
+        | Stmt::CreateTrigger {
+            temporary,
+            trigger_name: name,
+            ..
+        } => temporary || temp(&name),
+        _ => false,
+    }
+}
+
+/// The `PAGER_JOURNALMODE_*` a pragma's argument names (`sqlite3StrNICmp()`
+/// over the argument's length: `w` is `wal`, an empty one `delete`), or the
+/// query for none or an unknown one.
+fn journal_mode_named(mode: Option<&str>) -> Option<u8> {
+    let m = mode?;
+    let n = m.len();
+    JOURNAL_MODES
+        .iter()
+        .position(|name| name.len() >= n && name.as_bytes()[..n].eq_ignore_ascii_case(m.as_bytes()))
+        .and_then(|i| u8::try_from(i).ok())
+}
+
 /// Resolves the file name and flags of `sqlite3_open_v2()` (`sqlite3ParseUri`
 /// for `file:` names when `SQLITE_OPEN_URI` is set).
 fn resolve_target(filename: &str, flags: i32) -> Result<Target, i32> {
@@ -972,6 +1284,53 @@ fn database_opts() -> tc::DatabaseOpts {
         .with_autovacuum(true)
 }
 
+/// The engine database `sqlite3_open_v2()` opens for `target` (made
+/// read-only when its file is).
+fn open_engine(target: &mut Target, flags: i32) -> Result<Arc<tc::Database>, OpenError> {
+    let dialect: Arc<dyn tc::dialect::Dialect> = Arc::new(turso_sqlite::SqliteDialect);
+    if let Some(shared) = &target.shared {
+        tc::Database::open_shared_memory(shared, dialect)
+            .map_err(|_| OpenError::new(SQLITE_CANTOPEN))
+    } else {
+        let io: Arc<dyn tc::IO> = if target.memory {
+            Arc::new(tc::MemoryIO::new())
+        } else {
+            let exists = std::path::Path::new(&target.path).exists();
+            if !exists && (target.readonly || flags & SQLITE_OPEN_CREATE == 0) {
+                return Err(OpenError::new(SQLITE_CANTOPEN));
+            }
+            if std::path::Path::new(&target.path).is_dir() {
+                return Err(OpenError::new(SQLITE_CANTOPEN));
+            }
+            let writable =
+                std::fs::metadata(&target.path).map_or(true, |m| !m.permissions().readonly());
+            if !writable {
+                target.readonly = true;
+            }
+            if !target.readonly {
+                make_file(&target.path);
+            }
+            Arc::new(tc::PlatformIO::new().map_err(|_| OpenError::new(SQLITE_CANTOPEN))?)
+        };
+        let open_flags = if target.readonly {
+            tc::OpenFlags::ReadOnly
+        } else {
+            tc::OpenFlags::Create
+        };
+        tc::Database::open(
+            io,
+            &target.path,
+            tc::OpenOptions::new(dialect)
+                .flags(open_flags)
+                .db_opts(database_opts()),
+        )
+        .map_err(|e| match e {
+            LimboError::NotADB => OpenError::new(SQLITE_NOTADB),
+            _ => OpenError::new(SQLITE_CANTOPEN),
+        })
+    }
+}
+
 impl Connection {
     /// `sqlite3_open_v2(filename, &db, flags, NULL)`.
     pub fn open(filename: &[u8], flags: i32) -> Result<Rc<Connection>, OpenError> {
@@ -987,45 +1346,27 @@ impl Connection {
             target.path = p.to_string_lossy().into_owned();
             temp_path = Some(p);
         }
-        let dialect: Arc<dyn tc::dialect::Dialect> = Arc::new(turso_sqlite::SqliteDialect);
-        let db = if let Some(shared) = &target.shared {
-            tc::Database::open_shared_memory(shared, dialect)
-                .map_err(|_| OpenError::new(SQLITE_CANTOPEN))?
+        let kind = if target.memory {
+            DbKind::Memory
+        } else if temp_path.is_some() {
+            DbKind::Private
         } else {
-            let io: Arc<dyn tc::IO> = if target.memory {
-                Arc::new(tc::MemoryIO::new())
-            } else {
-                let exists = std::path::Path::new(&target.path).exists();
-                if !exists && (target.readonly || flags & SQLITE_OPEN_CREATE == 0) {
-                    return Err(OpenError::new(SQLITE_CANTOPEN));
-                }
-                if std::path::Path::new(&target.path).is_dir() {
-                    return Err(OpenError::new(SQLITE_CANTOPEN));
-                }
-                let writable =
-                    std::fs::metadata(&target.path).map_or(true, |m| !m.permissions().readonly());
-                if !writable {
-                    target.readonly = true;
-                }
-                Arc::new(tc::PlatformIO::new().map_err(|_| OpenError::new(SQLITE_CANTOPEN))?)
-            };
-            let open_flags = if target.readonly {
-                tc::OpenFlags::ReadOnly
-            } else {
-                tc::OpenFlags::Create
-            };
-            tc::Database::open(
-                io,
-                &target.path,
-                tc::OpenOptions::new(dialect)
-                    .flags(open_flags)
-                    .db_opts(database_opts()),
-            )
-            .map_err(|e| match e {
-                LimboError::NotADB => OpenError::new(SQLITE_NOTADB),
-                _ => OpenError::new(SQLITE_CANTOPEN),
-            })?
+            DbKind::File
         };
+        // A file database opens under the registry's lock, which its last
+        // close holds while it leaves the file as SQLite does.
+        let key = (kind == DbKind::File)
+            .then(|| file_key(&target.path))
+            .flatten();
+        let mut files = key.as_ref().map(|_| open_files());
+        let wal = match (&key, &files) {
+            (Some(k), Some(f)) => f
+                .iter()
+                .find(|o| &o.path == k)
+                .map_or_else(|| header_says_wal(k), |o| o.wal),
+            _ => false,
+        };
+        let db = open_engine(&mut target, flags)?;
         let conn = db
             .connect(tc::ConnectOpts::new(tc::SessionRole::Superuser))
             .map_err(|_| OpenError::new(SQLITE_CANTOPEN))?;
@@ -1034,7 +1375,26 @@ impl Connection {
             // open read-write already; this connection refuses writes itself.
             conn.set_query_only(true);
         }
-        Ok(Rc::new(Connection {
+        if let (Some(k), Some(f)) = (&key, files.as_mut()) {
+            match f.iter_mut().find(|o| &o.path == k) {
+                Some(o) => o.conns += 1,
+                None => f.push(OpenFile {
+                    path: k.clone(),
+                    conns: 1,
+                    wal,
+                }),
+            }
+        }
+        drop(files);
+        if let Some(k) = &key {
+            match_log_mode(k);
+        }
+        let journal = match kind {
+            DbKind::Memory => JOURNAL_MEMORY,
+            DbKind::File if wal => JOURNAL_WAL,
+            DbKind::Private | DbKind::File => JOURNAL_DELETE,
+        };
+        let c = Rc::new(Connection {
             conn: RefCell::new(Some(conn)),
             busy: Cell::new(0),
             live: Cell::new(0),
@@ -1043,7 +1403,94 @@ impl Connection {
             temp_path,
             authorizer: RefCell::new(None),
             shared: target.shared.is_some(),
-        }))
+            file: key,
+            kind,
+            journal: Cell::new(journal),
+            temp_journal: Cell::new(JOURNAL_DELETE),
+            defensive: Cell::new(false),
+            temp_open: Cell::new(false),
+        });
+        if c.file.is_some() {
+            LIVE_FILES.with(|l| {
+                let mut l = l.borrow_mut();
+                l.retain(|w| w.strong_count() > 0);
+                l.push(Rc::downgrade(&c));
+            });
+        }
+        Ok(c)
+    }
+
+    /// `sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, on, NULL)`.
+    pub fn set_defensive(&self, on: bool) {
+        self.defensive.set(on);
+    }
+
+    /// `OP_JournalMode` for the `journal_mode` pragma `p`: the mode it
+    /// leaves, or the error of a change into or out of WAL mode inside a
+    /// transaction. A pragma naming no schema sets every database and
+    /// reports `main`'s. The engine keeps every database in WAL mode;
+    /// [`finish_file`] leaves the file as the mode says.
+    fn journal_mode(&self, p: &JournalPragma) -> Result<&'static str, (i32, Vec<u8>)> {
+        let mut want = journal_mode_named(p.mode.as_deref());
+        if want == Some(JOURNAL_OFF) && self.defensive.get() {
+            // Defensive mode refuses OFF: a query.
+            want = None;
+        }
+        let temp = p
+            .schema
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("temp"));
+        if p.schema.is_none() && want.is_some() && self.temp_open.get() {
+            let _ = self.journal_op(true, want)?;
+        }
+        let e = self.journal_op(temp, want)?;
+        Ok(JOURNAL_MODES[usize::from(e)])
+    }
+
+    /// One database's `OP_JournalMode` (`temp` or `main`).
+    fn journal_op(&self, temp: bool, want: Option<u8>) -> Result<u8, (i32, Vec<u8>)> {
+        let (cell, kind) = if temp {
+            (&self.temp_journal, DbKind::Private)
+        } else {
+            (&self.journal, self.kind)
+        };
+        let old = cell.get();
+        let mut new = want.unwrap_or(old);
+        // No WAL for a temporary database or one in memory.
+        if new == JOURNAL_WAL && kind != DbKind::File {
+            new = old;
+        }
+        if new != old && (old == JOURNAL_WAL || new == JOURNAL_WAL) {
+            if !self.get_autocommit() {
+                let msg = format!(
+                    "cannot change {} wal mode from within a transaction",
+                    if new == JOURNAL_WAL { "into" } else { "out of" }
+                );
+                return Err((SQLITE_ERROR, msg.into_bytes()));
+            }
+            if let Some(key) = &self.file {
+                if let Some(f) = open_files().iter_mut().find(|o| &o.path == key) {
+                    f.wal = new == JOURNAL_WAL;
+                }
+            }
+        }
+        // `sqlite3PagerSetJournalMode()`: a database in memory keeps MEMORY
+        // or OFF.
+        if kind == DbKind::Memory && new != JOURNAL_MEMORY && new != JOURNAL_OFF {
+            new = old;
+        }
+        cell.set(new);
+        Ok(new)
+    }
+
+    /// Prepares `sql` on the engine connection, past the authorizer (the
+    /// statement standing for a `journal_mode` pragma).
+    fn prepare_internal(&self, sql: &str) -> Result<tc::Statement, i32> {
+        let Some(conn) = self.engine() else {
+            return Err(SQLITE_MISUSE);
+        };
+        let _busy = BusyGuard::new(&self.busy);
+        conn.prepare(sql).map_err(|e| self.fail(e))
     }
 
     /// The engine connection (`None` once closed).
@@ -1097,19 +1544,36 @@ impl Connection {
     }
 
     /// Closes the engine connection and removes a private database file.
+    /// The last connection to a file database checkpoints it whole first and
+    /// leaves it as `SQLite` does ([`finish_file`]).
     fn shut(&self) {
         if let Some(conn) = self.conn.borrow_mut().take() {
-            if engine_tls_alive() {
+            let alive = engine_tls_alive();
+            let mut files = self.file.as_ref().map(|_| open_files());
+            let last = match (&self.file, files.as_mut()) {
+                (Some(key), Some(f)) => f.iter().position(|o| &o.path == key).and_then(|i| {
+                    f[i].conns = f[i].conns.saturating_sub(1);
+                    (f[i].conns == 0).then(|| f.swap_remove(i).wal)
+                }),
+                _ => None,
+            };
+            if alive {
+                if last.is_some() {
+                    checkpoint_truncate(&conn);
+                }
                 let _ = conn.close();
+                drop(conn);
             } else {
                 std::mem::forget(conn);
             }
+            if let (Some(key), Some(wal)) = (&self.file, last) {
+                finish_file(key, wal);
+            }
+            drop(files);
         }
         if let Some(p) = &self.temp_path {
             let _ = std::fs::remove_file(p);
-            let mut wal = p.clone().into_os_string();
-            wal.push("-wal");
-            let _ = std::fs::remove_file(wal);
+            let _ = std::fs::remove_file(sibling(p, "-wal"));
         }
     }
 
@@ -1160,10 +1624,25 @@ impl Connection {
                 Ok(v) => v,
                 Err(rc) => return Err((rc, Some(self.errmsg()))),
             };
+            let pragma = stmt.as_ref().and_then(|_| journal_pragma(&rest[..used]));
+            if stmt.is_some() && opens_temp(&rest[..used]) {
+                self.temp_open.set(true);
+            }
             rest = &rest[used..];
             let Some(mut stmt) = stmt else {
                 continue;
             };
+            if let Some(p) = pragma {
+                drop(stmt);
+                if let Err((rc, msg)) = self.journal_mode(&p) {
+                    self.set_error(rc, Some(msg.clone()));
+                    return Err((rc, Some(msg)));
+                }
+                while rest.first().is_some_and(u8::is_ascii_whitespace) {
+                    rest = &rest[1..];
+                }
+                continue;
+            }
             loop {
                 match step_blocking(&mut stmt) {
                     Ok(true) => {}
@@ -1220,11 +1699,21 @@ impl Connection {
     /// statement, exactly like the C API.
     pub fn prepare(self: &Rc<Self>, sql: &[u8]) -> Result<RawStatement, i32> {
         let sql = until_nul(sql);
-        let (stmt, used) = self.prepare_engine(sql)?;
+        let (mut stmt, used) = self.prepare_engine(sql)?;
+        // A `journal_mode` pragma runs here ([`RawStatement::step`]): the
+        // engine statement stands for its one row.
+        let journal = stmt.as_ref().and_then(|_| journal_pragma(&sql[..used]));
+        if stmt.is_some() && opens_temp(&sql[..used]) {
+            self.temp_open.set(true);
+        }
+        if journal.is_some() {
+            stmt = Some(self.prepare_internal("SELECT NULL AS journal_mode")?);
+        }
         if stmt.is_some() {
             self.live.set(self.live.get() + 1);
         }
         Ok(RawStatement {
+            journal,
             stmt: RefCell::new(stmt),
             sql: sql[..used].into(),
             conn: Rc::clone(self),
@@ -1694,6 +2183,8 @@ fn tail_of(sql: &[u8], consumed: usize) -> usize {
 /// represented too; it behaves like the C API with a NULL pointer.
 pub(crate) struct RawStatement {
     stmt: RefCell<Option<tc::Statement>>,
+    /// The `journal_mode` pragma the statement is, run by [`Self::step`].
+    journal: Option<JournalPragma>,
     /// The statement's text as given, through its tail (`p->zSql`): the
     /// engine keeps it trimmed, and as UTF-8.
     sql: Box<[u8]>,
@@ -1757,6 +2248,26 @@ impl RawStatement {
         if self.state.get() == StepState::Halted {
             let _ = stmt.reset();
             self.state.set(StepState::Ready);
+        }
+        if let (Some(p), StepState::Ready) = (&self.journal, self.state.get()) {
+            let row = self.conn.journal_mode(p).and_then(|mode| {
+                self.conn
+                    .prepare_internal(&format!("SELECT '{mode}' AS journal_mode"))
+                    .map_err(|rc| (rc, self.conn.errmsg()))
+            });
+            match row {
+                Ok(s) => *stmt = s,
+                Err((code, message)) => {
+                    drop(guard);
+                    self.state.set(StepState::Halted);
+                    *self.result.borrow_mut() = LastError {
+                        code,
+                        message: Some(message.clone()),
+                    };
+                    self.conn.set_error(code, Some(message));
+                    return code;
+                }
+            }
         }
         let _busy = BusyGuard::new(&self.conn.busy);
         self.stepping.set(self.stepping.get() + 1);
@@ -2063,6 +2574,9 @@ impl RawStatement {
 
     /// `sqlite3_stmt_readonly()`.
     pub fn readonly(&self) -> bool {
+        if self.journal.is_some() {
+            return false;
+        }
         self.with(|s| s.get_program().is_readonly()).unwrap_or(true)
     }
 
@@ -2297,6 +2811,143 @@ mod tests {
 
     fn open() -> Rc<Connection> {
         Connection::open(b":memory:", 0x2 | SQLITE_OPEN_CREATE).expect("open")
+    }
+
+    fn mode_of(db: &Rc<Connection>, sql: &str) -> Result<Vec<u8>, i32> {
+        let s = db.prepare(sql.as_bytes())?;
+        match s.step() {
+            SQLITE_ROW => Ok(s.column_text(0).unwrap_or_default()),
+            rc => Err(rc),
+        }
+    }
+
+    #[test]
+    fn journal_pragmas_are_recognised_as_sqlite_parses_them() {
+        let p = |m: Option<&str>| JournalPragma {
+            schema: None,
+            mode: m.map(str::to_string),
+        };
+        assert_eq!(journal_pragma(b"PRAGMA journal_mode"), Some(p(None)));
+        assert_eq!(
+            journal_pragma(b" /* c */ pragma Journal_Mode = 'WAL'; select 1"),
+            Some(p(Some("WAL")))
+        );
+        assert_eq!(
+            journal_pragma(b"PRAGMA journal_mode(\"delete\")"),
+            Some(p(Some("delete")))
+        );
+        assert_eq!(
+            journal_pragma(b"PRAGMA main.journal_mode=off").map(|j| j.schema),
+            Some(Some("main".to_string()))
+        );
+        assert_eq!(journal_pragma(b"PRAGMA aux.journal_mode"), None);
+        assert_eq!(journal_pragma(b"PRAGMA journal_size_limit"), None);
+        assert_eq!(journal_pragma(b"SELECT 1"), None);
+        assert_eq!(journal_mode_named(Some("w")), Some(JOURNAL_WAL));
+        assert_eq!(journal_mode_named(Some("")), Some(JOURNAL_DELETE));
+        assert_eq!(journal_mode_named(Some("PERS")), Some(1));
+        assert_eq!(journal_mode_named(Some("wall")), None);
+        assert_eq!(journal_mode_named(None), None);
+    }
+
+    #[test]
+    fn a_file_database_closes_as_sqlite_leaves_it() {
+        let dir = std::env::temp_dir().join(format!("ffi_journal_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("j.db");
+        let name = path.to_string_lossy().into_owned();
+        let db = Connection::open(name.as_bytes(), 0x2 | SQLITE_OPEN_CREATE).expect("open");
+        assert_eq!(
+            db.exec(b"CREATE TABLE t(a); INSERT INTO t VALUES (1)"),
+            Ok(())
+        );
+        assert_eq!(mode_of(&db, "PRAGMA journal_mode"), Ok(b"delete".to_vec()));
+        assert_eq!(db.close(), SQLITE_OK);
+        let header = std::fs::read(&path).expect("read");
+        assert_eq!(&header[18..20], &[1, 1]);
+        assert!(!sibling(&path, "-wal").exists());
+        assert_eq!(
+            std::fs::metadata(&path).expect("stat").permissions().mode() & 0o022,
+            0
+        );
+        let db = Connection::open(name.as_bytes(), 0x2).expect("reopen");
+        assert_eq!(mode_of(&db, "PRAGMA journal_mode=WAL"), Ok(b"wal".to_vec()));
+        assert_eq!(db.exec(b"BEGIN"), Ok(()));
+        assert_eq!(
+            mode_of(&db, "PRAGMA journal_mode=delete"),
+            Err(SQLITE_ERROR)
+        );
+        assert_eq!(
+            db.errmsg(),
+            b"cannot change out of wal mode from within a transaction"
+        );
+        assert_eq!(db.exec(b"COMMIT"), Ok(()));
+        assert_eq!(db.close(), SQLITE_OK);
+        assert_eq!(&std::fs::read(&path).expect("read")[18..20], &[2, 2]);
+        assert!(!sibling(&path, "-wal").exists());
+        let db = Connection::open(name.as_bytes(), 0x2).expect("reopen");
+        assert_eq!(mode_of(&db, "PRAGMA journal_mode"), Ok(b"wal".to_vec()));
+        assert_eq!(db.close(), SQLITE_OK);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `journal_mode` pragma naming no schema sets `temp` only once it is
+    /// open: a pragma naming it opens it, as a temporary table does
+    /// (php8.5's output for `new SQLite3("")`).
+    #[test]
+    fn a_pragma_without_schema_sets_temp_once_it_is_open() {
+        let db = Connection::open(b"", 0x2 | SQLITE_OPEN_CREATE).expect("open");
+        let modes: Vec<Vec<u8>> = [
+            "PRAGMA journal_mode=persist",
+            "PRAGMA temp.journal_mode",
+            "PRAGMA journal_mode=truncate",
+            "PRAGMA temp.journal_mode",
+        ]
+        .iter()
+        .map(|q| mode_of(&db, q).expect("pragma"))
+        .collect();
+        assert_eq!(
+            modes,
+            [&b"persist"[..], b"delete", b"truncate", b"truncate"]
+        );
+        let db = Connection::open(b"", 0x2 | SQLITE_OPEN_CREATE).expect("open");
+        assert_eq!(db.exec(b"CREATE TEMP TABLE x(a)"), Ok(()));
+        assert_eq!(
+            mode_of(&db, "PRAGMA journal_mode=persist"),
+            Ok(b"persist".to_vec())
+        );
+        assert_eq!(
+            mode_of(&db, "PRAGMA temp.journal_mode"),
+            Ok(b"persist".to_vec())
+        );
+    }
+
+    /// The header of the file the engine left (C's a.db differs from it in
+    /// bytes 18, 19, 27, 48 to 51 and 92 to 99).
+    #[test]
+    fn the_header_is_made_sqlite_s() {
+        let mut h = [0u8; 100];
+        h[..16].copy_from_slice(DB_MAGIC);
+        h[16..18].copy_from_slice(&4096u16.to_be_bytes());
+        h[18] = 2;
+        h[19] = 2;
+        h[24..28].copy_from_slice(&1u32.to_be_bytes());
+        h[28..32].copy_from_slice(&2u32.to_be_bytes());
+        h[48..52].copy_from_slice(&(-2000i32).to_be_bytes());
+        h[92..96].copy_from_slice(&3_047_000u32.to_be_bytes());
+        h[96..100].copy_from_slice(&3_047_000u32.to_be_bytes());
+        let mut w = h;
+        assert!(sqlite_header(&mut h, false, 8192));
+        assert_eq!(&h[18..20], &[1, 1]);
+        assert_eq!(&h[48..52], &[0; 4]);
+        assert_eq!(&h[92..96], &1u32.to_be_bytes());
+        assert_eq!(&h[96..100], &libversion_number().to_be_bytes());
+        assert!(!sqlite_header(&mut h, false, 8192));
+        // WAL mode stays; a page count that is not the file's is not vouched for.
+        assert!(sqlite_header(&mut w, true, 4096));
+        assert_eq!(&w[18..20], &[2, 2]);
+        assert_eq!(&w[92..96], &3_047_000u32.to_be_bytes());
     }
 
     #[test]

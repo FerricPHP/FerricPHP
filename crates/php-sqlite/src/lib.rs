@@ -45,6 +45,7 @@ pub mod sqlite3;
 
 pub use blob::BlobStream;
 pub use error::{Exception, ExceptionClass, PhpError};
+pub use ffi::checkpoint_open_files;
 pub use host::{Cx, Host};
 pub use sqlite3::{ParamKey, Sqlite3, Sqlite3Result, Sqlite3Stmt};
 
