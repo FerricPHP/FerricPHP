@@ -12,6 +12,7 @@ use php_streams::file as lib;
 use php_streams::stream::CastAs;
 use php_streams::{paths, state, transports, wrapper};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
+use php_vm::vm::PendingCall;
 use php_vm::Vm;
 
 use crate::bridge::{self, bytes};
@@ -442,17 +443,72 @@ pub(crate) fn unset_option(ctx: &StreamContext, w: &[u8], o: &[u8]) {
     ctx.unset(&ws, &os);
 }
 
+/// The `notification` callback as `parse_context_params()` keeps it: the
+/// call `zend_is_callable()` resolved when it was set (the
+/// `zend_fcall_info_cache`), and the callable that call stands for.
+struct UserNotifier {
+    call: PendingCall,
+    callable: Value,
+}
+
+impl UserNotifier {
+    /// The resolved `notification` callback of `nf`, if it is one.
+    fn of(nf: &Notifier) -> Option<Rc<UserNotifier>> {
+        let user = nf.func.is_some_and(|f| {
+            std::ptr::fn_addr_eq(
+                f,
+                user_space_stream_notifier as fn(&ContextRef, &Notification),
+            )
+        });
+        if !user {
+            return None;
+        }
+        Rc::clone(nf.ptr.as_ref()?).downcast::<UserNotifier>().ok()
+    }
+}
+
+/// `zend_get_callable_zval_from_fcc()`: the callable a resolved call
+/// stands for (`v`, the value it was resolved from): an object (a closure
+/// or one with `__invoke`) itself; a method as `[$object, 'name']`, or
+/// `['Class', 'name']` when it is called without an object; a function by
+/// its declared name.
+fn callable_zval_from_fcc(v: &Value, call: &PendingCall) -> Value {
+    if let Kind::Object(_) = v.kind() {
+        return v.clone();
+    }
+    if let Some(o) = call.extra.as_ref().and_then(|e| e.invoked.clone()) {
+        return Value::Array(ZArray::from_values([
+            Value::Object(o),
+            Value::Str(ZStr::from("__invoke")),
+        ]));
+    }
+    // A `__call` trampoline is named as it was called.
+    let name = call
+        .extra
+        .as_ref()
+        .and_then(|e| e.magic_name.clone())
+        .unwrap_or_else(|| call.func.name().clone());
+    let Some(scope) = call.called.as_ref().or(call.scope.as_ref()) else {
+        return Value::Str(name);
+    };
+    let first = match &call.this {
+        Some(o) if !call.func.is_static() => Value::Object(o.clone()),
+        _ => Value::Str(scope.name.clone()),
+    };
+    Value::Array(ZArray::from_values([first, Value::Str(name)]))
+}
+
 /// `user_space_stream_notifier()`: calls the context's `notification`
-/// callback with the notification's six values.
+/// callback with the notification's six values (`zend_call_known_fcc()`).
 fn user_space_stream_notifier(ctx: &ContextRef, n: &Notification) {
-    let Some(Some(callback)) = ctx.with_notifier(|nf| nf.ptr.as_deref().cloned()) else {
+    let Some(Some(user)) = ctx.with_notifier(|nf| UserNotifier::of(nf)) else {
         return;
     };
     if bridge::has_pending() {
         return;
     }
     let to_long = |v: u64| i64::from_ne_bytes(v.to_ne_bytes());
-    let args = vec![
+    let mut args = [
         Value::Int(n.code),
         Value::Int(n.severity),
         n.message.as_ref().map_or(Value::Null, bytes),
@@ -462,15 +518,10 @@ fn user_space_stream_notifier(ctx: &ContextRef, n: &Notification) {
     ];
     bridge::with_vm(|vm| {
         bridge::flush_diags(vm);
-        if let Err(t) = vm.call_value(&callback, args) {
+        if let Err(t) = vm.call_prepared(&user.call, &mut args) {
             bridge::set_pending(t);
         }
     });
-}
-
-/// `user_space_stream_notifier_dtor()`: releases the callback.
-fn user_space_stream_notifier_dtor(nf: &mut Notifier) {
-    nf.ptr = None;
 }
 
 /// `parse_context_params`.
@@ -480,18 +531,18 @@ fn parse_params(vm: &mut Vm, a: &Args, ctx: &StreamContext, params: &ZArray) -> 
         // callable.
         ctx.set_notifier(None);
         let n = n.deref();
-        if !vm.is_callable(&n) {
+        let Ok(call) = vm.resolve_callable(&n)? else {
             let why = callable_error(vm, &n);
             return Err(a.type_error(
                 vm,
                 1,
                 &format!("must be an array with valid callbacks as values, {why}"),
             ));
-        }
+        };
+        let callable = callable_zval_from_fcc(&n, &call);
         let mut nf = Notifier::new();
         nf.func = Some(user_space_stream_notifier);
-        nf.ptr = Some(Box::new(n));
-        nf.dtor = Some(user_space_stream_notifier_dtor);
+        nf.ptr = Some(Rc::new(UserNotifier { call, callable }));
         ctx.set_notifier(Some(nf));
     }
     if let Some(o) = params.get_str(b"options") {
@@ -670,21 +721,8 @@ fn stream_context_set_params(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn stream_context_get_params(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = decode_context(vm, a)?;
     let mut arr = ZArray::init();
-    let user = c
-        .with_notifier(|nf| {
-            nf.func
-                .is_some_and(|f| {
-                    std::ptr::fn_addr_eq(
-                        f,
-                        user_space_stream_notifier as fn(&ContextRef, &Notification),
-                    )
-                })
-                .then(|| nf.ptr.as_deref().cloned())
-                .flatten()
-        })
-        .flatten();
-    if let Some(n) = user {
-        arr.make_mut().insert("notification", n);
+    if let Some(Some(user)) = c.with_notifier(|nf| UserNotifier::of(nf)) {
+        arr.make_mut().insert("notification", user.callable.clone());
     }
     arr.make_mut().insert("options", Value::Array(c.options()));
     Ok(Value::Array(arr))

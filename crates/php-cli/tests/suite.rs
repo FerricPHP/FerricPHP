@@ -339,6 +339,7 @@ mod php_ext_streams_tests {
     mod get_resources;
     mod include_origin;
     mod mkdir_recursive;
+    mod notification_callable;
     mod socket_recvfrom;
     mod socket_write_timeout;
     mod stdio_teardown;

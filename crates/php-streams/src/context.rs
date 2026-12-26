@@ -87,10 +87,9 @@ pub type NotifyFn = fn(&ContextRef, &Notification);
 pub struct Notifier {
     /// `func`.
     pub func: Option<NotifyFn>,
-    /// `dtor`: releases `ptr`.
-    pub dtor: Option<fn(&mut Notifier)>,
-    /// `ptr`: the data `func` reads (the user-space callback).
-    pub ptr: Option<Box<php_runtime::Value>>,
+    /// `ptr`: the data `func` reads (the user-space callback, resolved),
+    /// released with the notifier (C's `dtor`).
+    pub ptr: Option<Rc<dyn std::any::Any>>,
     /// `mask` (`NOTIFIER_PROGRESS`).
     pub mask: u32,
     /// `progress`.
@@ -117,21 +116,11 @@ impl Notifier {
     pub fn new() -> Box<Self> {
         Box::new(Notifier {
             func: None,
-            dtor: None,
             ptr: None,
             mask: 0,
             progress: 0,
             progress_max: 0,
         })
-    }
-}
-
-impl Drop for Notifier {
-    /// `php_stream_notification_free()`.
-    fn drop(&mut self) {
-        if let Some(dtor) = self.dtor.take() {
-            dtor(self);
-        }
     }
 }
 
