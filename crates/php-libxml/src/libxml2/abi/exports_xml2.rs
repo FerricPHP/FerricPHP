@@ -6785,6 +6785,33 @@ fn split_qualified(qualified: &str) -> (String, Option<String>) {
     (qualified.to_string(), None)
 }
 
+/// What 2.9.14's xmlXPathCompOpEval (XPATH_OP_FUNCTION) makes of a C
+/// function's return, with the arguments pushed on an empty stack: an error
+/// the function set ends the evaluation with no message of its own, and
+/// otherwise exactly one value must be left, else XPATH_STACK_ERROR.
+///
+/// # Safety
+///
+/// `pc` must be the live parser context the function ran on.
+unsafe fn c_function_result(
+    pc: *mut crate::libxml2::xml::xpath::parser_context::XmlXPathParserContext,
+) -> Result<XPathValue, String> {
+    if (*pc).error != 0 {
+        return Err(XPATH_FAILED_SILENTLY.to_string());
+    }
+    if (*pc).value_nr != 1 {
+        return Err("Stack usage error".to_string());
+    }
+    let ret = crate::libxml2::xml::xpath::parser_context::value_pop(pc);
+    if ret.is_null() {
+        return Err("Stack usage error".to_string());
+    }
+    let v = object_to_xpathvalue(ret);
+    // The popped object is heap-allocated; free it after converting.
+    xmlXPathFreeObject(ret);
+    Ok(v)
+}
+
 /// Call a C-ABI `xmlXPathFunction` through a synthesized
 /// `xmlXPathParserContext`: push the evaluated arguments as XPath objects,
 /// invoke the function, pop and convert the result — the upstream
@@ -6864,15 +6891,7 @@ pub(crate) unsafe fn call_c_xpath_function(
         unsafe { func(pc as *mut c_void, args.len() as c_int) };
         (*c_ctxt).function = saved_function;
         (*c_ctxt).functionURI = saved_function_uri;
-        let ret = crate::libxml2::xml::xpath::parser_context::value_pop(pc);
-        if ret.is_null() {
-            Err("XPath: C function returned no value".to_string())
-        } else {
-            let v = object_to_xpathvalue(ret);
-            // The popped object is heap-allocated; free it after converting.
-            unsafe { xmlXPathFreeObject(ret) };
-            Ok(v)
-        }
+        c_function_result(pc)
     } else {
         Err("XPath: failed to push arguments to C function".to_string())
     };
@@ -6975,15 +6994,7 @@ pub(crate) unsafe fn call_xslt_ext_function(
             // parser-context value stack exactly as upstream would leave them
             // and the context names the invoked function.
             func(pc as *mut c_void, args.len() as c_int);
-            let ret = crate::libxml2::xml::xpath::parser_context::value_pop(pc);
-            if ret.is_null() {
-                Err("XPath: C function returned no value".to_string())
-            } else {
-                let v = object_to_xpathvalue(ret);
-                // The popped object is heap-allocated; free it after converting.
-                xmlXPathFreeObject(ret);
-                Ok(v)
-            }
+            c_function_result(pc)
         } else {
             Err("XPath: failed to push arguments to C function".to_string())
         };
@@ -7242,6 +7253,7 @@ pub(crate) unsafe fn raise_internal_xpath_error(
         // reports "XPath error : Invalid type" (verified against xmllint
         // 2.15.3).
         Some(m) if m == "Invalid type" => (XPATH_INVALID_TYPE, m),
+        Some(m) if m == "Stack usage error" => (crate::libxml2::abi::types::XPATH_STACK_ERROR, m),
         // 2.9.14 xmlXPathLastFunction / xmlXPathPositionFunction on a context
         // without a list (contextSize or proximityPosition below 0).
         Some(m) if m == "Invalid context size" => (XPATH_INVALID_CTXT_SIZE, m),

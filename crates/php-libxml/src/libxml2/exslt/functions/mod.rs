@@ -56,30 +56,19 @@
 //! behave in a specific way. Inlining changes evaluation order and
 //! redefinition semantics; keep the registered-lookup indirection.
 
-use super::{register, ExsltFunction};
+use super::register;
 use crate::libxml2::xml::xpath::context::XPathContext;
 use crate::libxml2::xml::xpath::types::XPathValue;
 
 /// The EXSLT Functions namespace URI.
 pub const FUNC_NS: &str = "http://exslt.org/functions";
 
-/// Register the module. `func:function`/`func:result`/`func:script` are
-/// extension *elements*; no standalone functions are registered here.
-/// The element handling is wired through the stylesheet compiler via
+/// Register the module. `func:function`, `func:result` and `func:script`
+/// are elements, not XPath functions: libexslt registers no function in
+/// this namespace, so `function-available('func:function')` is false. The
+/// element handling is wired through the stylesheet compiler via
 /// [`register_stylesheet_functions`].
-pub fn register_all() {
-    // Marker registration so `function-available('func:function')` and
-    // `element-available('func:function')` report availability.
-    register("func:function", func_marker as ExsltFunction);
-    register("func:result", func_marker as ExsltFunction);
-    register("func:script", func_marker as ExsltFunction);
-}
-
-/// Marker function (the element forms are handled by the compiler, not as
-/// XPath functions).
-const fn func_marker(_ctx: &mut XPathContext, _args: &[XPathValue]) -> Result<XPathValue, String> {
-    Ok(XPathValue::String(String::new()))
-}
+pub const fn register_all() {}
 
 /// Scan a stylesheet document for `<func:function>` elements and register
 /// callable functions for each definition whose body is a single XPath
@@ -198,10 +187,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_module_registered() {
+    fn test_module_registers_no_functions() {
         register_all();
-        assert!(super::super::lookup("func:function").is_some());
-        assert!(super::super::lookup("func:result").is_some());
-        assert!(super::super::lookup("func:script").is_some());
+        assert!(super::super::lookup("func:function").is_none());
+        assert!(super::super::lookup("func:result").is_none());
+        assert!(super::super::lookup("func:script").is_none());
     }
 }

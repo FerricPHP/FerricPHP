@@ -1,4 +1,4 @@
-// Derived from libxslt 1.1.45 extensions.c and extra.c, through libxml-rs 0.1.0-alpha.60 src/abi/exports_xslt_ext.rs.
+// Derived from libxslt 1.1.45 extensions.c, extra.c and transform.c, through libxml-rs 0.1.0-alpha.60 src/abi/exports_xslt_ext.rs.
 //   libxslt: Copyright (C) 2001-2002 Daniel Veillard.  All Rights Reserved. Author: daniel@veillard.com
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -589,9 +589,89 @@ pub unsafe extern "C" fn xsltCheckExtURI(
     0
 }
 
+/// The XSLT instructions `xsltRegisterAllElement` (transform.c) registers
+/// on every transform context, in the XSLT namespace, with the function
+/// each runs. The last seven have no entry point of their own and run
+/// `xsltDebug`, as there.
+static XSLT_INSTRUCTIONS: [(
+    &CStr,
+    crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction,
+); 24] = {
+    use crate::libxml2::abi::exports_xslt_apply::{
+        xsltApplyImports, xsltApplyTemplates, xsltCallTemplate,
+    };
+    use crate::libxml2::abi::exports_xslt_exec::{
+        xsltAttribute, xsltChoose, xsltComment, xsltCopy, xsltCopyOf, xsltDebug, xsltElement,
+        xsltForEach, xsltIf, xsltNumber, xsltProcessingInstruction, xsltSort, xsltText,
+        xsltValueOf,
+    };
+    [
+        (c"apply-templates", xsltApplyTemplates),
+        (c"apply-imports", xsltApplyImports),
+        (c"call-template", xsltCallTemplate),
+        (c"element", xsltElement),
+        (c"attribute", xsltAttribute),
+        (c"text", xsltText),
+        (c"processing-instruction", xsltProcessingInstruction),
+        (c"comment", xsltComment),
+        (c"copy", xsltCopy),
+        (c"value-of", xsltValueOf),
+        (c"number", xsltNumber),
+        (c"for-each", xsltForEach),
+        (c"if", xsltIf),
+        (c"choose", xsltChoose),
+        (c"sort", xsltSort),
+        (c"copy-of", xsltCopyOf),
+        (c"message", xslt_message_wrapper),
+        (c"variable", xsltDebug),
+        (c"param", xsltDebug),
+        (c"with-param", xsltDebug),
+        (c"decimal-format", xsltDebug),
+        (c"when", xsltDebug),
+        (c"otherwise", xsltDebug),
+        (c"fallback", xsltDebug),
+    ]
+};
+
+/// `xsltMessageWrapper` (transform.c, static): xsltMessage with the
+/// transform-function signature.
+unsafe extern "C" fn xslt_message_wrapper(
+    ctxt: *mut _xsltTransformContext,
+    node: *mut _xmlNode,
+    inst: *mut _xmlNode,
+    _comp: *mut c_void,
+) {
+    crate::libxml2::abi::exports_xslt_exec::xsltMessage(ctxt, node, inst);
+}
+
+/// The instruction `xsltRegisterAllElement` registered as `{URI}name`.
+///
+/// # Safety
+///
+/// `name` and `URI` must be non-NULL, NUL-terminated strings.
+unsafe fn xslt_instruction(
+    name: *const xmlChar,
+    URI: *const xmlChar,
+) -> Option<crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction> {
+    if CStr::from_ptr(URI.cast()).to_bytes() != b"http://www.w3.org/1999/XSL/Transform" {
+        return None;
+    }
+    let name = CStr::from_ptr(name.cast());
+    XSLT_INSTRUCTIONS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, f)| *f)
+}
+
 /// `xsltExtElementLookup` (extensions.c): resolve an extension element's
-/// transform function, consulting the per-context registrations first then
-/// the global module registry.
+/// transform function: the context's registrations, then the module
+/// registry.
+///
+/// Every context's registrations hold the 24 XSLT instructions
+/// (`xsltRegisterAllElement`, through XSLT_REGISTER_VARIABLE_LOOKUP in
+/// xsltNewTransformContext); here the static [`XSLT_INSTRUCTIONS`] table,
+/// consulted right after the context's own list, stands in for them, so no
+/// context allocates them.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -606,32 +686,25 @@ pub unsafe extern "C" fn xsltExtElementLookup(
     name: *const xmlChar,
     URI: *const xmlChar,
 ) -> Option<crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction> {
-    if ctxt.is_null() || name.is_null() || URI.is_null() {
+    if name.is_null() || URI.is_null() {
         return None;
     }
-    // Per-context registrations (xsltRegisterExtElement).
-    let found = crate::libxml2::xslt::extensions::xsltFindExtElement(ctxt, name, URI);
-    if !found.is_null() {
-        return Some(unsafe {
-            core::mem::transmute::<
-                *mut c_void,
-                crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction,
-            >(found)
-        });
-    }
-    let key = ext_key(name, URI)?;
-    EXT_ELEMENTS.read().get(&key).and_then(|e| {
-        if e.transform == 0 {
-            None
-        } else {
-            Some(unsafe {
+    if !ctxt.is_null() {
+        // Per-context registrations (xsltRegisterExtElement).
+        let found = crate::libxml2::xslt::extensions::xsltFindExtElement(ctxt, name, URI);
+        if !found.is_null() {
+            return Some(unsafe {
                 core::mem::transmute::<
-                    usize,
+                    *mut c_void,
                     crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction,
-                >(e.transform)
-            })
+                >(found)
+            });
         }
-    })
+        if let Some(f) = xslt_instruction(name, URI) {
+            return Some(f);
+        }
+    }
+    xsltExtModuleElementLookup(name, URI)
 }
 
 /// `xsltExtModuleElementLookup` (extensions.c): global element lookup.
@@ -971,8 +1044,18 @@ pub unsafe extern "C" fn xsltGetExtInfo(
     (*style).extInfos
 }
 
-/// `xsltRegisterAllExtras` (extra.c): the extension elements libxslt
-/// ships, all but `libxslt:debug` running through xsltDocumentElem with
+/// xsltFunctionNodeSet with the registry's `xmlXPathFunction` signature.
+unsafe extern "C" fn xslt_function_node_set(
+    ctxt: *mut crate::libxml2::xml::xpath::parser_context::XmlXPathParserContext,
+    nargs: c_int,
+) -> *mut crate::libxml2::abi::structs::_xmlXPathObject {
+    crate::libxml2::abi::exports_xslt_functions::xsltFunctionNodeSet(ctxt.cast(), nargs);
+    ptr::null_mut()
+}
+
+/// `xsltRegisterAllExtras` (extra.c): the extensions libxslt ships: the
+/// node-set() function of the libxslt, saxon and xt namespaces, and the
+/// elements, all but `libxslt:debug` running through xsltDocumentElem with
 /// xsltDocumentComp as their precomputation, as extra.c registers them.
 /// (`exsl:document` is libexslt's, registered by exsltCommonRegister.)
 ///
@@ -991,6 +1074,17 @@ pub unsafe extern "C" fn xsltRegisterAllExtras() {
         xslt_document_comp_fn as xsltPreComputeFunction,
         xsltDocumentElem as xsltTransformFunction,
     );
+    for uri in [
+        c"http://xmlsoft.org/XSLT/namespace",
+        c"http://icl.com/saxon",
+        c"http://www.jclark.com/xt",
+    ] {
+        xsltRegisterExtModuleFunction(
+            c"node-set".as_ptr().cast(),
+            uri.as_ptr().cast(),
+            Some(xslt_function_node_set),
+        );
+    }
     xsltRegisterExtModuleElement(
         c"debug".as_ptr().cast(),
         c"http://xmlsoft.org/XSLT/namespace".as_ptr().cast(),
@@ -999,7 +1093,7 @@ pub unsafe extern "C" fn xsltRegisterAllExtras() {
     );
     for (name, uri) in [
         (c"output", c"http://icl.com/saxon"),
-        (c"write", c"http://xml.apache.org/xalan"),
+        (c"write", c"org.apache.xalan.xslt.extensions.Redirect"),
         (c"document", c"http://www.jclark.com/xt"),
         (c"document", c"http://www.w3.org/1999/XSL/Transform"),
     ] {
@@ -1028,8 +1122,10 @@ pub unsafe extern "C" fn xsltRegisterExtras(ctxt: *mut _xsltTransformContext) {
     crate::libxml2::abi::exports_xslt_functions::xsltRegisterAllFunctions((*ctxt).xpathCtxt);
 }
 
-/// `xsltRegisterAllElement` (extra.c): register the EXSLT elements into the
-/// transform context.
+/// `xsltRegisterAllElement` (transform.c): register the 24 XSLT
+/// instructions on the context as elements of the XSLT namespace. The
+/// static table [`xsltExtElementLookup`] consults after the context's own
+/// registrations holds them for every context, so there is nothing to add.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -1037,11 +1133,7 @@ pub unsafe extern "C" fn xsltRegisterExtras(ctxt: *mut _xsltTransformContext) {
 /// void xsltRegisterAllElement(xsltTransformContextPtr ctxt);
 /// ```
 #[no_mangle]
-pub const unsafe extern "C" fn xsltRegisterAllElement(ctxt: *mut _xsltTransformContext) {
-    if ctxt.is_null() {}
-    // The XSLT instructions it registers on the context are dispatched by
-    // name in this engine, so there is nothing to add.
-}
+pub const unsafe extern "C" fn xsltRegisterAllElement(_ctxt: *mut _xsltTransformContext) {}
 
 /// `xsltRegisterTestModule` (extensions.c): register the libxslt self-test
 /// extension module (a no-op surface in the candidate).

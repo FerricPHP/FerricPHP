@@ -3,7 +3,7 @@
 
 //! Extension elements as libxslt runs them: only an element whose prefix
 //! is an extension prefix of its stylesheet is one, `exsl:document`,
-//! `xt:document` and `saxon:output` go through xsltDocumentComp and
+//! `xt:document`, `saxon:output` and `xalan:write` go through xsltDocumentComp and
 //! xsltDocumentElem (security preferences, an href AVT on the current
 //! node, the output attributes), and one without an implementation runs
 //! its `xsl:fallback` children or fails. With them, xsl:message as
@@ -30,7 +30,7 @@ include!("extension_table.rs");
 
 /// The stylesheet every case runs, with its extension-element-prefixes
 /// (EEP) and template body (BODY).
-const STYLESHEET: &str = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:exsl="http://exslt.org/common" xmlns:xt="http://www.jclark.com/xt" xmlns:saxon="http://icl.com/saxon" xmlns:my="urn:my"EEP><xsl:template match="/">BODY<done/></xsl:template></xsl:stylesheet>"#;
+const STYLESHEET: &str = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:exsl="http://exslt.org/common" xmlns:xt="http://www.jclark.com/xt" xmlns:saxon="http://icl.com/saxon" xmlns:my="urn:my" xmlns:redirect="org.apache.xalan.xslt.extensions.Redirect"EEP><xsl:template match="/">BODY<done/></xsl:template></xsl:stylesheet>"#;
 
 #[test]
 fn extension_elements_as_php85() {

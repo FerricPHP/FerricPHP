@@ -474,6 +474,27 @@ unsafe fn xslt_error(ctxt: *mut _xsltTransformContext, msg: &'static [u8]) {
     );
 }
 
+/// "`fname`() : prefix `prefix` is not bound", as the functions of
+/// functions.c report a QName argument whose prefix has no namespace.
+///
+/// # SAFETY
+///
+/// - `ctxt` may be NULL; `prefix` must be NULL or NUL-terminated.
+unsafe fn report_unbound_prefix(
+    ctxt: *mut _xsltTransformContext,
+    fname: &str,
+    prefix: *const xmlChar,
+) {
+    let mut msg = format!("{fname}() : prefix ").into_bytes();
+    if prefix.is_null() {
+        msg.extend_from_slice(b"(null)");
+    } else {
+        msg.extend_from_slice(CStr::from_ptr(prefix.cast()).to_bytes());
+    }
+    msg.extend_from_slice(b" is not bound\n");
+    emit_fn_error(ctxt, &msg);
+}
+
 /// Emit a transform error through the XSLT error machinery with a
 /// pre-formatted message (the upstream messages are variadic; the candidate
 /// formats before calling).
@@ -991,7 +1012,7 @@ pub unsafe extern "C" fn xsltKeyFunction(ctxt: *mut c_void, nargs: c_int) {
                 } else if !prefix.is_null() {
                     key_uri = crate::libxml2::xml::xpath::exports::xmlXPathNsLookup(xpctxt, prefix);
                     if key_uri.is_null() {
-                        xslt_error(tctxt, b"key() : prefix %s is not bound\n\0");
+                        report_unbound_prefix(tctxt, "key", prefix);
                     }
                     xmlFreeImpl(prefix as *mut c_void);
                 } else {
@@ -2230,9 +2251,10 @@ pub unsafe extern "C" fn xsltSystemPropertyFunction(ctxt: *mut c_void, nargs: c_
                 crate::libxml2::xml::xpath::exports::xmlXPathNsLookup(xpctxt, prefix)
             };
             if ns_uri.is_null() {
-                xslt_error(
+                report_unbound_prefix(
                     transform_context_from_parser(ctxt),
-                    b"system-property() : prefix %s is not bound\n\0",
+                    "system-property",
+                    prefix,
                 );
             }
         }
@@ -2308,66 +2330,6 @@ pub unsafe extern "C" fn xsltSystemPropertyFunction(ctxt: *mut c_void, nargs: c_
     crate::libxml2::abi::exports_xml2::xmlXPathFreeObject(obj);
 }
 
-/// The standard XSLT elements registered by upstream `xsltRegisterAllElement`
-/// (transform.c) — used by element-available().
-static XSLT_ELEMENTS: &[&[u8]] = &[
-    b"apply-templates\0",
-    b"apply-imports\0",
-    b"call-template\0",
-    b"element\0",
-    b"attribute\0",
-    b"text\0",
-    b"processing-instruction\0",
-    b"comment\0",
-    b"copy\0",
-    b"value-of\0",
-    b"number\0",
-    b"for-each\0",
-    b"if\0",
-    b"choose\0",
-    b"sort\0",
-    b"copy-of\0",
-    b"message\0",
-    b"variable\0",
-    b"param\0",
-    b"with-param\0",
-    b"decimal-format\0",
-    b"when\0",
-    b"otherwise\0",
-    b"fallback\0",
-];
-
-/// `xsltExtElementLookup` (extensions.c): context-level extension elements
-/// first, then the module registry.
-///
-/// UPSTREAM-PARITY (simplified): the candidate has no module-level element
-/// registry (`xsltRegisterExtModuleElement`); the standard XSLT instruction
-/// elements that upstream registers globally are reported available here.
-unsafe fn xslt_ext_element_lookup(
-    ctxt: *mut _xsltTransformContext,
-    name: *const xmlChar,
-    ns_uri: *const xmlChar,
-) -> *mut c_void {
-    if name.is_null() || ns_uri.is_null() {
-        return ptr::null_mut();
-    }
-    if !ctxt.is_null() && !(*ctxt).extElements.is_null() {
-        let f = crate::libxml2::xslt::extensions::xsltFindExtElement(ctxt, name, ns_uri);
-        if !f.is_null() {
-            return f;
-        }
-    }
-    if xml_chars_equal(ns_uri, XSLT_NAMESPACE.as_ptr() as *const xmlChar) {
-        for e in XSLT_ELEMENTS {
-            if xml_chars_equal(name, e.as_ptr() as *const xmlChar) {
-                // Only a non-NULL presence marker is tested by the caller.
-                return std::ptr::dangling_mut::<c_void>();
-            }
-        }
-    }
-    ptr::null_mut()
-}
-
 /// Implement the XSLT `element-available()` function:
 /// `boolean element-available(string)`.
 ///
@@ -2439,11 +2401,11 @@ pub unsafe extern "C" fn xsltElementAvailableFunction(ctxt: *mut c_void, nargs: 
             crate::libxml2::xml::xpath::exports::xmlXPathNsLookup(xpctxt, prefix)
         };
         if ns_uri.is_null() {
-            xslt_error(tctxt, b"element-available() : prefix %s is not bound\n\0");
+            report_unbound_prefix(tctxt, "element-available", prefix);
         }
     }
 
-    if !xslt_ext_element_lookup(tctxt, name, ns_uri).is_null() {
+    if crate::libxml2::abi::exports_xslt_ext::xsltExtElementLookup(tctxt, name, ns_uri).is_some() {
         value_push(pc, crate::libxml2::abi::exports_xml2::xmlXPathNewBoolean(1));
     } else {
         value_push(pc, crate::libxml2::abi::exports_xml2::xmlXPathNewBoolean(0));
@@ -2511,9 +2473,10 @@ pub unsafe extern "C" fn xsltFunctionAvailableFunction(ctxt: *mut c_void, nargs:
             crate::libxml2::xml::xpath::exports::xmlXPathNsLookup(xpctxt, prefix)
         };
         if ns_uri.is_null() {
-            xslt_error(
+            report_unbound_prefix(
                 transform_context_from_parser(ctxt),
-                b"function-available() : prefix %s is not bound\n\0",
+                "function-available",
+                prefix,
             );
         }
     }

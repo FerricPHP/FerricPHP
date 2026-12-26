@@ -3675,133 +3675,156 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
         Ok(XPathValue::String(s))
     });
 
-    // system-property() — returns system properties (xsl:version,
-    // xsl:vendor, xsl:vendor-url).
-    internal.register_function("system-property", |_ctx, args| {
-        let name = match args.first() {
-            Some(v) => v.as_string(),
-            None => return Err("system-property() requires an argument".to_string()),
+    // system-property() (functions.c xsltSystemPropertyFunction): one
+    // string argument, a QName whose prefix resolves as a call's does; only
+    // the XSLT namespace has properties.
+    internal.register_function("system-property", |ctx, args| {
+        let tctxt = ctx.func_lookup_data as *mut _xsltTransformContext;
+        if args.len() != 1 {
+            return Err(availability_error(
+                tctxt,
+                b"system-property() : expects one string arg\n",
+            ));
+        }
+        let XPathValue::String(qname) = &args[0] else {
+            return Err(availability_error(
+                tctxt,
+                b"system-property() : invalid arg expecting a string\n",
+            ));
         };
-        let value = match name.as_str() {
-            "xsl:version" => "1.0",
-            "xsl:vendor" => "libxslt",
-            "xsl:vendor-url" => "http://xmlsoft.org/XSLT/",
-            _ => "",
+        let (local, uri) = match split_qname2(qname) {
+            None => (qname.as_str(), None),
+            Some((prefix, local)) => (
+                local,
+                qname_prefix_uri(ctx, tctxt, "system-property", prefix),
+            ),
+        };
+        let value = if uri.as_deref() == Some(XSLT_NAMESPACE_STR) {
+            match local {
+                // SAFETY: tctxt is NULL or the live transform context.
+                "vendor" => unsafe { docbook_vendor(tctxt) },
+                "version" => "1.0",
+                "vendor-url" => "http://xmlsoft.org/XSLT/",
+                _ => "",
+            }
+        } else {
+            ""
         };
         Ok(XPathValue::String(value.to_string()))
     });
 
-    // element-available() / function-available() — check availability of
-    // XSLT elements/functions (all standard ones are available).
-    internal.register_function("element-available", |_ctx, args| {
-        let name = match args.first() {
-            Some(v) => v.as_string(),
-            None => return Err("element-available() requires an argument".to_string()),
+    // element-available() (functions.c xsltElementAvailableFunction): the
+    // argument as a string, a QName whose unprefixed form takes the
+    // instruction's default namespace, answered by the element registry
+    // (the context's, which holds the XSLT instructions, then the modules').
+    internal.register_function("element-available", |ctx, args| {
+        let tctxt = ctx.func_lookup_data as *mut _xsltTransformContext;
+        if args.len() != 1 {
+            return Err(availability_error(
+                tctxt,
+                b"element-available() : expects one string arg\n",
+            ));
+        }
+        let qname = args[0].as_string();
+        // SAFETY: tctxt is NULL or the live transform context, whose inst
+        // is NULL or the instruction being run.
+        let inst = if tctxt.is_null() {
+            ptr::null_mut()
+        } else {
+            unsafe { (*tctxt).inst }
         };
-        // All standard XSLT 1.0 elements are available, plus EXSLT elements.
-        let exslt_elements = [
-            "exsl:document",
-            "exsl:node-set",
-            "exsl:object-type",
-            "func:function",
-            "func:result",
-            "func:script",
-            "dyn:element",
-            "dyn:attribute",
-            "dyn:call",
-            "dyn:evaluate",
-        ];
-        let available = name.starts_with("xsl:")
-            || exslt_elements.contains(&name.as_str())
-            || matches!(
-                name.as_str(),
-                "apply-templates"
-                    | "call-template"
-                    | "apply-imports"
-                    | "for-each"
-                    | "value-of"
-                    | "copy-of"
-                    | "copy"
-                    | "element"
-                    | "attribute"
-                    | "text"
-                    | "comment"
-                    | "processing-instruction"
-                    | "number"
-                    | "choose"
-                    | "if"
-                    | "variable"
-                    | "param"
-                    | "sort"
-                    | "message"
-                    | "fallback"
-                    | "output"
-                    | "decimal-format"
-                    | "namespace-alias"
-                    | "attribute-set"
-                    | "key"
-                    | "strip-space"
-                    | "preserve-space"
-                    | "import"
-                    | "include"
-                    | "stylesheet"
-                    | "transform"
+        if inst.is_null() {
+            availability_error(
+                tctxt,
+                b"element-available() : internal error tctxt == NULL\n",
             );
+            return Ok(XPathValue::Boolean(false));
+        }
+        let (local, uri) = match split_qname2(&qname) {
+            None => {
+                // SAFETY: inst is a live node of the stylesheet.
+                let ns =
+                    unsafe { crate::libxml2::xml::tree::search_ns((*inst).doc, inst, ptr::null()) };
+                // SAFETY: a namespace found has a NUL-terminated href.
+                let uri = (!ns.is_null() && unsafe { !(*ns).href.is_null() }).then(|| unsafe {
+                    String::from_utf8_lossy(std::ffi::CStr::from_ptr((*ns).href.cast()).to_bytes())
+                        .into_owned()
+                });
+                (qname.as_str(), uri)
+            }
+            Some((prefix, local)) => (
+                local,
+                qname_prefix_uri(ctx, tctxt, "element-available", prefix),
+            ),
+        };
+        let available = uri.is_some_and(|uri| {
+            let (local_c, uri_c) = (nul_terminated(local), nul_terminated(&uri));
+            // SAFETY: both strings are NUL-terminated and outlive the call.
+            unsafe {
+                crate::libxml2::abi::exports_xslt_ext::xsltExtElementLookup(
+                    tctxt,
+                    local_c.as_ptr(),
+                    uri_c.as_ptr(),
+                )
+            }
+            .is_some()
+        });
         Ok(XPathValue::Boolean(available))
     });
 
-    internal.register_function("function-available", |_ctx, args| {
-        let name = match args.first() {
-            Some(v) => v.as_string(),
-            None => return Err("function-available() requires an argument".to_string()),
+    // function-available() (functions.c xsltFunctionAvailableFunction): the
+    // argument as a string, a QName looked up as xmlXPathFunctionLookupNS
+    // would find a call to it: unprefixed, the core and XSLT functions;
+    // prefixed, the context's functions, then the module registry.
+    internal.register_function("function-available", |ctx, args| {
+        let tctxt = ctx.func_lookup_data as *mut _xsltTransformContext;
+        if args.len() != 1 {
+            return Err(availability_error(
+                tctxt,
+                b"function-available() : expects one string arg\n",
+            ));
+        }
+        let qname = args[0].as_string();
+        let available = match split_qname2(&qname) {
+            None => {
+                ctx.functions.contains_key(qname.as_str())
+                    || crate::libxml2::xml::xpath::functions::lookup_core_function(&qname).is_some()
+            }
+            Some((prefix, local)) => {
+                match qname_prefix_uri(ctx, tctxt, "function-available", prefix) {
+                    // An unbound prefix looks the local part up with no
+                    // namespace, as xmlXPathFunctionLookupNS(name, NULL) does.
+                    None => {
+                        ctx.functions.contains_key(local)
+                            || crate::libxml2::xml::xpath::functions::lookup_core_function(local)
+                                .is_some()
+                    }
+                    Some(uri) => {
+                        let (local_c, uri_c) = (nul_terminated(local), nul_terminated(&uri));
+                        ctx.functions.contains_key(&format!("{{{uri}}}{local}"))
+                        // SAFETY: both strings are NUL-terminated and
+                        // outlive the calls; tctxt is NULL or live.
+                        || (!tctxt.is_null()
+                            && unsafe {
+                                !crate::libxml2::xslt::extensions::xsltFindExtFunction(
+                                    tctxt,
+                                    local_c.as_ptr(),
+                                    uri_c.as_ptr(),
+                                )
+                                .is_null()
+                            })
+                        || unsafe {
+                            crate::libxml2::abi::exports_xslt_ext::xsltExtModuleFunctionLookup(
+                                local_c.as_ptr(),
+                                uri_c.as_ptr(),
+                            )
+                        }
+                        .is_some()
+                    }
+                }
+            }
         };
-        // All XPath 1.0 core functions plus the XSLT functions are available.
-        let core = [
-            "last",
-            "position",
-            "count",
-            "id",
-            "local-name",
-            "namespace-uri",
-            "name",
-            "string",
-            "concat",
-            "starts-with",
-            "contains",
-            "substring-before",
-            "substring-after",
-            "substring",
-            "string-length",
-            "normalize-space",
-            "translate",
-            "boolean",
-            "not",
-            "true",
-            "false",
-            "lang",
-            "number",
-            "sum",
-            "floor",
-            "ceiling",
-            "round",
-        ];
-        let xslt_fn = [
-            "document",
-            "key",
-            "generate-id",
-            "system-property",
-            "element-available",
-            "function-available",
-            "current",
-            "unparsed-entity-uri",
-        ];
-        // EXSLT functions (e.g. math:max, exsl:node-set) are available when
-        // the EXSLT registry has been populated (exsltRegisterAll).
-        let exslt_available = crate::libxml2::exslt::lookup(&name).is_some();
-        let local = name.rsplit(':').next().unwrap_or(&name);
-        Ok(XPathValue::Boolean(
-            core.contains(&local) || xslt_fn.contains(&local) || exslt_available,
-        ))
+        Ok(XPathValue::Boolean(available))
     });
 
     // current() — returns the TRANSFORM context's current node (upstream
@@ -3933,29 +3956,93 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
     }));
 }
 
-/// The set of EXSLT element names recognized by `element-available()`.
-pub const fn exslt_element_names() -> &'static [&'static str] {
-    &[
-        "exsl:document",
-        "exsl:node-set",
-        "exsl:object-type",
-        "func:function",
-        "func:result",
-        "func:script",
-        "dyn:element",
-        "dyn:attribute",
-        "dyn:call",
-        "dyn:evaluate",
-    ]
+/// The XSLT namespace, as `system-property()` compares it.
+const XSLT_NAMESPACE_STR: &str = "http://www.w3.org/1999/XSL/Transform";
+
+/// `xmlSplitQName2` over a string: the prefix and the rest when the name
+/// has a colon that does not start it, else `None`.
+fn split_qname2(qname: &str) -> Option<(&str, &str)> {
+    if qname.starts_with(':') {
+        return None;
+    }
+    qname.split_once(':')
 }
 
-/// The set of EXSLT function QNames (prefix:local) for `function-available()`.
-pub fn exslt_function_names() -> Vec<String> {
-    crate::libxml2::exslt::iter_functions()
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect()
+/// The bytes of `s` with a terminating NUL, for the C-shaped registries.
+fn nul_terminated(s: &str) -> Vec<u8> {
+    let mut v = Vec::with_capacity(s.len() + 1);
+    v.extend_from_slice(s.as_bytes());
+    v.push(0);
+    v
 }
+
+/// Report `msg` as xsltTransformError does, and the XPath error the
+/// function sets (XPATH_INVALID_ARITY or XPATH_INVALID_TYPE), which ends
+/// the evaluation with no result and no message of its own.
+fn availability_error(tctxt: *mut _xsltTransformContext, msg: &[u8]) -> String {
+    crate::libxml2::xslt::errors::transform_error_msg(tctxt, ptr::null_mut(), ptr::null_mut(), msg);
+    crate::libxml2::abi::exports_xml2::XPATH_FAILED_SILENTLY.to_string()
+}
+
+/// The namespace of a QName argument's prefix, by `xmlXPathNsLookup`: the
+/// xml prefix, then the evaluating instruction's in-scope declarations. An
+/// unbound prefix is reported as functions.c does, and gives `None`.
+fn qname_prefix_uri(
+    ctx: &crate::libxml2::xml::xpath::context::XPathContext,
+    tctxt: *mut _xsltTransformContext,
+    fname: &str,
+    prefix: &str,
+) -> Option<String> {
+    if prefix == "xml" {
+        return Some("http://www.w3.org/XML/1998/namespace".to_string());
+    }
+    let uri = ctx.namespaces.get(prefix).cloned();
+    if uri.is_none() {
+        let msg = format!("{fname}() : prefix {prefix} is not bound\n");
+        crate::libxml2::xslt::errors::transform_error_msg(
+            tctxt,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            msg.as_bytes(),
+        );
+    }
+    uri
+}
+
+/// `system-property('xsl:vendor')` under functions.c's DOCBOOK_XSL_HACK,
+/// which libxslt builds with: "libxslt (SAXON 6.2 compatible)" in an
+/// `xsl:variable` directly inside an `xsl:template` of a stylesheet whose
+/// URL contains "chunk", else "libxslt".
+///
+/// # Safety
+///
+/// `tctxt` must be NULL or a live transform context.
+unsafe fn docbook_vendor(tctxt: *mut _xsltTransformContext) -> &'static str {
+    let named = |node: *mut _xmlNode, name: &[u8]| {
+        !node.is_null()
+            && !(*node).name.is_null()
+            && std::ffi::CStr::from_ptr((*node).name.cast()).to_bytes() == name
+    };
+    if tctxt.is_null()
+        || !named((*tctxt).inst, b"variable")
+        || !named((*(*tctxt).inst).parent, b"template")
+    {
+        return "libxslt";
+    }
+    let style = (*tctxt).style;
+    if style.is_null() || (*style).doc.is_null() || (*(*style).doc).URL.is_null() {
+        return "libxslt";
+    }
+    let url = std::ffi::CStr::from_ptr((*(*style).doc).URL.cast()).to_bytes();
+    if url.windows(5).any(|w| w == b"chunk") {
+        "libxslt (SAXON 6.2 compatible)"
+    } else {
+        "libxslt"
+    }
+}
+
+#[cfg(test)]
+mod availability_tests;
 
 #[cfg(test)]
 mod extension_tests;

@@ -125,7 +125,8 @@ const XML_CHAR_ENCODING_UTF8: c_int = 3;
 
 /// Extension-element namespaces handled by `xsltDocumentElem`.
 const XSLT_SAXON_NAMESPACE: &[u8] = b"http://icl.com/saxon\0";
-const XSLT_XALAN_NAMESPACE: &[u8] = b"http://xml.apache.org/xalan\0";
+/// extra.h XSLT_XALAN_NAMESPACE: the Redirect extension class, not a URL.
+const XSLT_XALAN_NAMESPACE: &[u8] = b"org.apache.xalan.xslt.extensions.Redirect\0";
 
 /// `XSLT_MAX_SORT` (upstream xsltInternals.h): max xsl:sort instructions.
 const XSLT_MAX_SORT: c_int = 15;
