@@ -783,6 +783,9 @@ fn fastcgi_main(
     {
         return 0;
     }
+    // `zend_mm_use_huge_pages`, for the chunks this process takes from here
+    // on: a parent's stay on small pages, which its children share.
+    php_memlimit::set_huge_chunks(crate::huge_chunks(false));
     if let Some(status) = help_pass(argv, argv0, skip_getopt) {
         return status;
     }
