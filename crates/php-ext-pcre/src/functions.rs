@@ -560,8 +560,9 @@ pub(crate) fn replace_in_place(
     }
     let utf_known = state::known_valid_utf8(subject);
     let limit = limit_from_php(limit);
-    let repl = Replacement::parse(replacement.as_bytes());
-    if !memory::replace_fits(memory::literal_len(&repl), subject.len(), limit) {
+    // (Its literal parts are at most as long as the string itself.)
+    let repl = replacement.as_bytes();
+    if !memory::replace_fits(repl.len() as u64, subject.len(), limit) {
         return None;
     }
     // The head's buffer is only taken out of its cell for a match, and the
@@ -572,7 +573,7 @@ pub(crate) fn replace_in_place(
                 let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
                 let cfg = p.config().with_known_valid_utf8(utf_known);
                 let out =
-                    php_pcre::replace_split_with(re, &cfg, subject.as_bytes(), &repl, limit, spare);
+                    php_pcre::replace_split_with(re, &cfg, subject.as_bytes(), repl, limit, spare);
                 let value = match out.result {
                     Err(_) => return None,
                     Ok(None) => Value::Str(subject.clone()),
