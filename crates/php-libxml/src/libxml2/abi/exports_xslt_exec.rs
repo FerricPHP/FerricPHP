@@ -157,22 +157,12 @@ static mut XSLT_SORT_FUNCTION: Option<xsltSortFunc> = None;
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Emit a message through the global `xsltGenericError` handler (falling
-/// back to stderr), mirroring upstream `xsltGenericError(...)` calls with a
-/// literal message.
+/// back to stderr), mirroring upstream `xsltGenericError(ctx, "%s", ...)`
+/// calls: the text goes as the argument of a format, so a '%' in a
+/// template's name or match pattern stays literal. A trailing NUL is
+/// dropped.
 unsafe fn emit_generic_error(msg: &[u8]) {
-    let handler = crate::libxml2::abi::data_globals::xsltGenericError;
-    if let Some(f) = handler {
-        // NUL-terminate: several callers pass format!() output without a
-        // terminator (extra.c xsltDebug emits "#%d ", "name %s " pieces).
-        let mut cmsg = msg.to_vec();
-        cmsg.push(0);
-        f(
-            crate::libxml2::abi::data_globals::xsltGenericErrorContext,
-            cmsg.as_ptr() as *const c_char,
-        );
-    } else {
-        let _ = libc::write(2, msg.as_ptr() as *const c_void, msg.len());
-    }
+    crate::libxml2::xslt::errors::generic_error_msg(msg.strip_suffix(&[0]).unwrap_or(msg));
 }
 
 /// Compare two NUL-terminated xmlChar strings for equality.

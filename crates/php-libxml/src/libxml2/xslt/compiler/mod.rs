@@ -1611,6 +1611,32 @@ pub(crate) unsafe fn compile_variable(
     (*var).tree = (*inst).children;
     crate::libxml2::xslt::variables::note_global_elem(var, inst);
 
+    // variables.c xsltRegisterGlobalVariable: a variable named as an
+    // earlier variable of this stylesheet is an error, once per earlier
+    // one.
+    if is_param == 0 && !name.is_null() {
+        let raw = core::ffi::CStr::from_ptr(name.cast::<libc::c_char>()).to_bytes();
+        let mine = crate::libxml2::xslt::variables::runtime::expanded_name(inst, raw);
+        let mut earlier = Vec::new();
+        let mut cur = (*style).variables;
+        while !cur.is_null() {
+            earlier.push(cur);
+            cur = (*cur).next;
+        }
+        for prev in earlier.into_iter().rev() {
+            if (*prev).flags & 2 == 0
+                && crate::libxml2::xslt::variables::runtime::declared_name(prev).as_ref()
+                    == Some(&mine)
+            {
+                let mut m = b"redefinition of global variable ".to_vec();
+                m.extend_from_slice(&mine.0);
+                m.push(b'\n');
+                crate::libxml2::xslt::errors::transform_error_msg(ptr::null_mut(), style, inst, &m);
+                (*style).errors += 1;
+            }
+        }
+    }
+
     // Add to the stylesheet's variable list (upstream: `variables` is the
     // xsltStackElem list head).
     (*var).next = (*style).variables;

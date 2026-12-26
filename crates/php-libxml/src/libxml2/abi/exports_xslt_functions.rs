@@ -2969,29 +2969,6 @@ pub unsafe extern "C" fn xsltXPathFunctionLookup(
     None
 }
 
-/// Look up a global XSLT variable in the internal XPath context's variable
-/// hash (the candidate keeps globals there — see xsltInitGlobalVariables).
-unsafe fn internal_global_variable_lookup(
-    tctxt: *mut _xsltTransformContext,
-    name: *const xmlChar,
-) -> *mut _xmlXPathObject {
-    if tctxt.is_null() || name.is_null() || (*tctxt).xpathCtxt.is_null() {
-        return ptr::null_mut();
-    }
-    let internal = internal_xpath_ctxt((*tctxt).xpathCtxt);
-    if internal.is_null() {
-        return ptr::null_mut();
-    }
-    let name_str = match CStr::from_ptr(name as *const c_char).to_str() {
-        Ok(s) => s,
-        Err(_) => return ptr::null_mut(),
-    };
-    match (*internal).variables.get(name_str) {
-        Some(v) => crate::libxml2::abi::exports_xml2::xpath_to_object_pub(v.clone()),
-        None => ptr::null_mut(),
-    }
-}
-
 /// Look up a variable for the XPath interpreter (registered as the
 /// context's `varLookupFunc`; `ctxt` is the transform context).
 ///
@@ -3016,44 +2993,9 @@ pub unsafe extern "C" fn xsltXPathVariableLookup(
     if ctxt.is_null() || name.is_null() {
         return ptr::null_mut();
     }
-    let tctxt = ctxt as *mut _xsltTransformContext;
-    let mut value_obj: *mut _xmlXPathObject = ptr::null_mut();
-
-    // Local variables/params: lookup from the top of the stack.
-    if (*tctxt).varsNr != 0 {
-        let variable = crate::libxml2::xslt::variables::xsltLookupVariable(tctxt, name, ns_uri);
-        if !variable.is_null() {
-            if (*variable).computed == 0 {
-                // UPSTREAM-PARITY: upstream computes lazily and stores the
-                // value on the stack element; the candidate computes
-                // variables eagerly at push time, so xsltEvalVariable
-                // returns a copy of the stored value.
-                let v = crate::libxml2::xslt::variables::xsltEvalVariable(tctxt, variable);
-                (*variable).computed = 1;
-                if !v.is_null() {
-                    value_obj = v;
-                }
-            } else if !(*variable).value.is_null() {
-                value_obj =
-                    crate::libxml2::abi::exports_xml2::xmlXPathObjectCopy((*variable).value);
-            }
-            if !value_obj.is_null() {
-                return value_obj;
-            }
-        }
-    }
-
-    // Global variables/params.
-    if value_obj.is_null() {
-        value_obj = internal_global_variable_lookup(tctxt, name);
-    }
-
-    if value_obj.is_null() {
-        let name = CStr::from_ptr(name.cast()).to_string_lossy();
-        let uri = (!ns_uri.is_null()).then(|| CStr::from_ptr(ns_uri.cast()).to_string_lossy());
-        crate::libxml2::xslt::variables::report_undeclared_variable(tctxt, uri.as_deref(), &name);
-    }
-    value_obj
+    let name = CStr::from_ptr(name.cast()).to_bytes();
+    let uri = (!ns_uri.is_null()).then(|| CStr::from_ptr(ns_uri.cast()).to_bytes());
+    crate::libxml2::xslt::variables::runtime::xpath_variable_lookup_object(ctxt.cast(), name, uri)
 }
 
 /// Provide the XSLT transformation context from the XPath parser context.

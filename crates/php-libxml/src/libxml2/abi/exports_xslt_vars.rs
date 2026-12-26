@@ -106,60 +106,22 @@ const XSLT_VAR_INTERNAL: c_int = 1 << 2;
 /// # UPSTREAM-PARITY
 ///
 /// ```c
-/// xsltStackElemPtr xsltVariableLookup(xsltTransformContextPtr ctxt,
-///                                     const xmlChar *name,
-///                                     const xmlChar *nameURI);
+/// xmlXPathObjectPtr xsltVariableLookup(xsltTransformContextPtr ctxt,
+///                                      const xmlChar *name,
+///                                      const xmlChar *ns_uri);
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn xsltVariableLookup(
     ctxt: *mut _xsltTransformContext,
     name: *const xmlChar,
-    nameURI: *const xmlChar,
-) -> *mut _xsltStackElem {
+    ns_uri: *const xmlChar,
+) -> *mut crate::libxml2::abi::structs::_xmlXPathObject {
     if ctxt.is_null() || name.is_null() {
         return ptr::null_mut();
     }
-    let ns = if nameURI.is_null() {
-        b""
-    } else {
-        CStr::from_ptr(nameURI as *const c_char).to_bytes()
-    };
-    // Local stack first (upstream xsltVariableLookup → xsltGetVariable).
-    let mut cur = (*ctxt).vars;
-    while !cur.is_null() {
-        if (*cur).name == name
-            || (!(*cur).name.is_null()
-                && libc::strcmp((*cur).name as *const c_char, name as *const c_char) == 0)
-        {
-            let cur_ns = if (*cur).nameURI.is_null() {
-                b""
-            } else {
-                CStr::from_ptr((*cur).nameURI as *const c_char).to_bytes()
-            };
-            if cur_ns == ns {
-                return cur;
-            }
-        }
-        cur = (*cur).next;
-    }
-    // Global variables.
-    let mut g = (*ctxt).globalVars as *mut _xsltStackElem;
-    while !g.is_null() {
-        if !(*g).name.is_null()
-            && libc::strcmp((*g).name as *const c_char, name as *const c_char) == 0
-        {
-            let g_ns = if (*g).nameURI.is_null() {
-                b""
-            } else {
-                CStr::from_ptr((*g).nameURI as *const c_char).to_bytes()
-            };
-            if g_ns == ns {
-                return g;
-            }
-        }
-        g = (*g).next;
-    }
-    ptr::null_mut()
+    let name = CStr::from_ptr(name.cast::<c_char>()).to_bytes();
+    let uri = (!ns_uri.is_null()).then(|| CStr::from_ptr(ns_uri.cast::<c_char>()).to_bytes());
+    crate::libxml2::xslt::variables::runtime::variable_lookup_object(ctxt, name, uri)
 }
 
 /// `xsltEvalGlobalVariables` (variables.c): evaluate all global variables.
@@ -176,8 +138,7 @@ pub unsafe extern "C" fn xsltEvalGlobalVariables(ctxt: *mut _xsltTransformContex
     if ctxt.is_null() {
         return -1;
     }
-    crate::libxml2::xslt::variables::xsltInitGlobalVariables(ctxt);
-    0
+    crate::libxml2::xslt::variables::runtime::eval_global_variables(ctxt)
 }
 
 /// `xsltEvalUserParams` (variables.c): evaluate a NULL-terminated array of
@@ -193,10 +154,61 @@ pub unsafe extern "C" fn xsltEvalUserParams(
     ctxt: *mut _xsltTransformContext,
     params: *mut *const c_char,
 ) -> c_int {
-    if ctxt.is_null() || params.is_null() {
+    user_params(ctxt, params, true)
+}
+
+/// xsltEvalUserParams and xsltQuoteUserParams: the NULL-terminated
+/// name, value pairs of `params`, until one fails.
+///
+/// # SAFETY
+///
+/// - `params` is NULL or a NULL-terminated array of string pairs.
+unsafe fn user_params(
+    ctxt: *mut _xsltTransformContext,
+    params: *mut *const c_char,
+    eval: bool,
+) -> c_int {
+    if params.is_null() {
+        return 0;
+    }
+    let mut i = 0;
+    while !(*params.add(i)).is_null() {
+        let name = (*params.add(i)).cast::<xmlChar>();
+        let value = (*params.add(i + 1)).cast::<xmlChar>();
+        i += 2;
+        if user_param(ctxt, name, value, eval) != 0 {
+            return -1;
+        }
+        if value.is_null() {
+            break;
+        }
+    }
+    0
+}
+
+/// xsltProcessUserParamInternal's NULL checks.
+///
+/// # SAFETY
+///
+/// - `name` and `value` are NULL or NUL-terminated strings.
+unsafe fn user_param(
+    ctxt: *mut _xsltTransformContext,
+    name: *const xmlChar,
+    value: *const xmlChar,
+    eval: bool,
+) -> c_int {
+    if ctxt.is_null() {
         return -1;
     }
-    crate::libxml2::xslt::parameters::xsltParseStylesheetParams((*ctxt).style, params)
+    if name.is_null() || value.is_null() {
+        return 0;
+    }
+    crate::libxml2::xslt::variables::runtime::process_user_param(
+        ctxt,
+        CStr::from_ptr(name.cast::<c_char>()).to_bytes(),
+        CStr::from_ptr(value.cast::<c_char>()).to_bytes(),
+        eval,
+    )
 }
 
 /// `xsltEvalOneUserParam` (variables.c): evaluate a single global parameter.
@@ -213,18 +225,7 @@ pub unsafe extern "C" fn xsltEvalOneUserParam(
     name: *const xmlChar,
     value: *const xmlChar,
 ) -> c_int {
-    if ctxt.is_null() || name.is_null() || value.is_null() {
-        return -1;
-    }
-    if (*ctxt).style.is_null() {
-        return -1;
-    }
-    let name_bytes = CStr::from_ptr(name as *const c_char).to_bytes();
-    let value_bytes = CStr::from_ptr(value as *const c_char).to_bytes();
-    match install_user_param(ctxt, name_bytes, value_bytes, false) {
-        Ok(_) => 0,
-        Err(()) => -1,
-    }
+    user_param(ctxt, name, value, true)
 }
 
 /// `xsltQuoteUserParams` (variables.c): like `xsltEvalUserParams` but the
@@ -240,23 +241,7 @@ pub unsafe extern "C" fn xsltQuoteUserParams(
     ctxt: *mut _xsltTransformContext,
     params: *mut *const c_char,
 ) -> c_int {
-    if ctxt.is_null() || params.is_null() {
-        return -1;
-    }
-    let mut i = 0;
-    while !(*params.add(i)).is_null() {
-        let pair = CStr::from_ptr(*params.add(i)).to_bytes();
-        if let Some(eq) = pair.iter().position(|&b| b == b'=') {
-            let name = &pair[..eq];
-            let value = &pair[eq + 1..];
-            let escaped = xml_escape(value);
-            if install_user_param(ctxt, name, &escaped, true).is_err() {
-                return -1;
-            }
-        }
-        i += 1;
-    }
-    0
+    user_params(ctxt, params, false)
 }
 
 /// `xsltQuoteOneUserParam` (variables.c): register one parameter whose value
@@ -272,254 +257,14 @@ pub unsafe extern "C" fn xsltQuoteUserParams(
 /// Upstream (variables.c xsltProcessUserParamInternal, eval=0) splits the
 /// QName, skips when a stylesheet TOP-LEVEL `xsl:variable` owns the name
 /// (only `xsl:param` defaults may be overridden), then stores a COMPUTED
-/// literal-string stack element in the context's global parameter table.
-/// The candidate keeps caller params on the stylesheet's `variables` list
-/// (xsltInitGlobalVariables registers them first and skips stylesheet
-/// defaults for bound names), so this installs a PARAM|INTERNAL element with
-/// the literal string value set and deduplicated per (name, URI).
+/// literal-string stack element in the context's global pool.
 #[no_mangle]
 pub unsafe extern "C" fn xsltQuoteOneUserParam(
     ctxt: *mut _xsltTransformContext,
     name: *const xmlChar,
     value: *const xmlChar,
 ) -> c_int {
-    if ctxt.is_null() || name.is_null() || value.is_null() {
-        return -1;
-    }
-    let style = (*ctxt).style;
-    if style.is_null() {
-        return -1;
-    }
-    let name_bytes = CStr::from_ptr(name as *const c_char).to_bytes();
-    let value_bytes = CStr::from_ptr(value as *const c_char).to_bytes();
-    match install_user_param(ctxt, name_bytes, value_bytes, true) {
-        Ok(_) => 0,
-        Err(()) => -1,
-    }
-}
-
-/// Escape `&<>"` for use in a quoted parameter value (upstream
-/// `xmlEncodeSpecialChars`-equivalent).
-fn xml_escape(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    for &b in bytes {
-        match b {
-            b'&' => out.extend_from_slice(b"&amp;"),
-            b'<' => out.extend_from_slice(b"&lt;"),
-            b'>' => out.extend_from_slice(b"&gt;"),
-            b'"' => out.extend_from_slice(b"&quot;"),
-            _ => out.push(b),
-        }
-    }
-    out
-}
-
-/// NUL-terminated xmlChar copy of `bytes`.
-unsafe fn xmlChar_of(bytes: &[u8]) -> *mut xmlChar {
-    let p = libc::malloc(bytes.len() + 1) as *mut xmlChar;
-    if p.is_null() {
-        return ptr::null_mut();
-    }
-    libc::memcpy(
-        p as *mut libc::c_void,
-        bytes.as_ptr() as *const libc::c_void,
-        bytes.len(),
-    );
-    *p.add(bytes.len()) = 0;
-    p
-}
-
-/// Install one caller parameter on the transform context's global parameter
-/// list (`ctxt->globalVars`, upstream variables.c xsltProcessUserParamInternal
-/// storage). The list is per-transform (a fresh context is created for every
-/// xsltApplyStylesheetUser call), so parameters removed between transforms
-/// unbind automatically (php req30622).
-///
-/// Returns `Ok(true)` when installed, `Ok(false)` when skipped (the name is
-/// owned by a stylesheet top-level `xsl:variable`, which caller parameters
-/// never override — upstream variables.c xsltProcessUserParamInternal), and
-/// `Err(())` on parse failure.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid transform context; `name` the raw QName or
-///   `{uri}local` parameter name.
-unsafe fn install_user_param(
-    ctxt: *mut _xsltTransformContext,
-    name: &[u8],
-    value: &[u8],
-    literal: bool,
-) -> Result<bool, ()> {
-    unsafe {
-        let style = (*ctxt).style;
-        if style.is_null() {
-            return Err(());
-        }
-        // libxslt 1.1.39 xsltProcessUserParamInternal: ctxt->globalVars.
-        crate::libxml2::xslt::stylesheet::draw_for_table(
-            ctxt as *const c_void,
-            crate::libxml2::xslt::stylesheet::CTable::GlobalVars,
-        );
-        // Normalize `prefix:local` into `{uri}local` against the stylesheet's
-        // in-scope namespace declarations (upstream resolves the prefix
-        // through xmlSearchNs on the stylesheet root).
-        let mut normalized: Vec<u8> = Vec::new();
-        if !name.starts_with(b"{") {
-            if let Some(colon) = name.iter().position(|b| *b == b':') {
-                let prefix = &name[..colon];
-                let pfx_c = xmlChar_of(prefix);
-                if pfx_c.is_null() {
-                    return Err(());
-                }
-                let style_doc = (*style).doc;
-                let root = if style_doc.is_null() {
-                    ptr::null_mut()
-                } else {
-                    (*style_doc).children
-                };
-                let ns = crate::libxml2::xml::tree::search_ns(style_doc, root, pfx_c);
-                libc::free(pfx_c as *mut libc::c_void);
-                if !ns.is_null() && !(*ns).href.is_null() {
-                    let href = CStr::from_ptr((*ns).href as *const c_char)
-                        .to_bytes()
-                        .to_vec();
-                    normalized.push(b'{');
-                    normalized.extend_from_slice(&href);
-                    normalized.push(b'}');
-                    normalized.extend_from_slice(&name[colon + 1..]);
-                } else {
-                    normalized.extend_from_slice(name);
-                }
-            } else {
-                normalized.extend_from_slice(name);
-            }
-        } else {
-            normalized.extend_from_slice(name);
-        }
-
-        let name_c = xmlChar_of(&normalized);
-        if name_c.is_null() {
-            return Err(());
-        }
-        let (local, uri): (Vec<u8>, Option<Vec<u8>>) = if normalized.starts_with(b"{") {
-            if let Some(close) = normalized.iter().position(|b| *b == b'}') {
-                if close > 0 && close < normalized.len() - 1 {
-                    (
-                        normalized[close + 1..].to_vec(),
-                        Some(normalized[1..close].to_vec()),
-                    )
-                } else {
-                    (normalized.clone(), None)
-                }
-            } else {
-                (normalized.clone(), None)
-            }
-        } else {
-            (normalized.clone(), None)
-        };
-        libc::free(name_c as *mut libc::c_void);
-
-        // A stylesheet top-level `xsl:variable` (no PARAM flag) with the
-        // same EXPANDED name wins — caller parameters are skipped (upstream
-        // variables.c xsltProcessUserParamInternal walks style->variables
-        // comparing elem->name + elem->nameURI).
-        let mut cur = (*style).variables;
-        while !cur.is_null() {
-            if (*cur).flags & XSLT_VAR_PARAM == 0 && !(*cur).name.is_null() {
-                let raw = CStr::from_ptr((*cur).name as *const c_char)
-                    .to_bytes()
-                    .to_vec();
-                let (l, u) = crate::libxml2::xslt::variables::expanded_global_name(style, &raw);
-                if l == local && u.as_deref() == uri.as_deref() {
-                    return Ok(false);
-                }
-            }
-            cur = (*cur).next;
-        }
-
-        let nm = xmlChar_of(&local);
-        if nm.is_null() {
-            return Err(());
-        }
-        let elem = libc::calloc(1, core::mem::size_of::<_xsltStackElem>()) as *mut _xsltStackElem;
-        if elem.is_null() {
-            libc::free(nm as *mut libc::c_void);
-            return Err(());
-        }
-        (*elem).name = nm;
-        (*elem).nameURI = match uri {
-            Some(ref u) => xmlChar_of(u),
-            None => ptr::null_mut(),
-        };
-        (*elem).flags = XSLT_VAR_PARAM | XSLT_VAR_INTERNAL;
-        if literal {
-            // Literal semantics (xsltQuoteOneUserParam): store the value as a
-            // pre-computed string object.
-            let vc = xmlChar_of(value);
-            if vc.is_null() {
-                crate::libxml2::xslt::variables::xsltFreeStackElem(elem);
-                return Err(());
-            }
-            let obj = crate::libxml2::xml::xpath::exports::xmlXPathNewString(vc);
-            libc::free(vc as *mut libc::c_void);
-            if obj.is_null() {
-                crate::libxml2::xslt::variables::xsltFreeStackElem(elem);
-                return Err(());
-            }
-            (*elem).value = obj;
-            (*elem).computed = 1;
-        } else {
-            // Evaluation semantics (xsltEvalOneUserParam): the value is an
-            // XPath expression held in `select` and evaluated when the
-            // globals are bound (register_global_value).
-            let vc = xmlChar_of(value);
-            if vc.is_null() {
-                crate::libxml2::xslt::variables::xsltFreeStackElem(elem);
-                return Err(());
-            }
-            (*elem).select = vc;
-        }
-
-        // Deduplicate any earlier caller parameter with the same name/URI
-        // (the newest registration wins).
-        let mut head = (*ctxt).globalVars as *mut _xsltStackElem;
-        let mut prev: *mut _xsltStackElem = ptr::null_mut();
-        let mut cur2 = head;
-        while !cur2.is_null() {
-            let next = (*cur2).next;
-            let same = !(*cur2).name.is_null()
-                && libc::strcmp(
-                    (*cur2).name as *const c_char,
-                    local.as_ptr() as *const c_char,
-                ) == 0
-                && match uri {
-                    None => (*cur2).nameURI.is_null(),
-                    Some(ref u) => {
-                        !(*cur2).nameURI.is_null()
-                            && libc::strcmp(
-                                (*cur2).nameURI as *const c_char,
-                                u.as_ptr() as *const c_char,
-                            ) == 0
-                    }
-                };
-            if same {
-                if prev.is_null() {
-                    head = next;
-                } else {
-                    (*prev).next = next;
-                }
-                crate::libxml2::xslt::variables::xsltFreeStackElem(cur2);
-            } else {
-                prev = cur2;
-            }
-            cur2 = next;
-        }
-        // Prepend (upstream prepends caller params; xsltInitGlobalVariables
-        // registers the head first).
-        (*elem).next = head;
-        (*ctxt).globalVars = elem as *mut c_void;
-        Ok(true)
-    }
+    user_param(ctxt, name, value, false)
 }
 
 /// `xsltParseStylesheetCallerParam` (variables.c): compile an `xsl:param`
@@ -686,41 +431,17 @@ pub unsafe extern "C" fn xsltFreeGlobalVariables(ctxt: *mut _xsltTransformContex
 ///                           xsltStackElemPtr variable, int level);
 /// ```
 ///
-/// Returns the new stack depth, or -1 on error.
+/// Returns 0, or -1 when the stack cannot grow.
 #[no_mangle]
 pub unsafe extern "C" fn xsltLocalVariablePush(
     ctxt: *mut _xsltTransformContext,
     variable: *mut _xsltStackElem,
     level: c_int,
 ) -> c_int {
-    if ctxt.is_null() {
+    if ctxt.is_null() || variable.is_null() {
         return -1;
     }
-    // Grow the varsTab if needed.
-    if (*ctxt).varsNr >= (*ctxt).varsMax {
-        let new_max = if (*ctxt).varsMax == 0 {
-            10
-        } else {
-            (*ctxt).varsMax * 2
-        };
-        let new_tab = libc::realloc(
-            (*ctxt).varsTab as *mut libc::c_void,
-            (new_max as usize) * size_of::<*mut _xsltStackElem>(),
-        ) as *mut *mut _xsltStackElem;
-        if new_tab.is_null() {
-            return -1;
-        }
-        (*ctxt).varsTab = new_tab;
-        (*ctxt).varsMax = new_max;
-    }
-    if !variable.is_null() {
-        (*variable).level = level;
-    }
-    *(*ctxt).varsTab.add((*ctxt).varsNr as usize) = variable;
-    (*ctxt).varsNr += 1;
-    (*ctxt).vars = variable;
-    (*ctxt).varsBase = level;
-    (*ctxt).varsNr
+    crate::libxml2::xslt::variables::runtime::local_variable_push(ctxt, variable, level)
 }
 
 /// `xsltLocalVariablePop` (transform.c): pop variables back to a scope.
@@ -739,15 +460,7 @@ pub unsafe extern "C" fn xsltLocalVariablePop(
     if ctxt.is_null() {
         return;
     }
-    while (*ctxt).varsNr > limitNr {
-        (*ctxt).varsNr -= 1;
-        let var = *(*ctxt).varsTab.add((*ctxt).varsNr as usize);
-        if !var.is_null() {
-            crate::libxml2::xslt::variables::xsltFreeStackElem(var);
-        }
-        *(*ctxt).varsTab.add((*ctxt).varsNr as usize) = ptr::null_mut();
-    }
-    let _ = level;
+    crate::libxml2::xslt::variables::runtime::local_variable_pop(ctxt, limitNr, level);
 }
 
 /// `xsltAddStackElemList` (transform.c): add a list of stack elements to

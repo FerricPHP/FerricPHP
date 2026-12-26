@@ -377,35 +377,6 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
             }
             own_ctxt = true;
         }
-        // libxslt 1.1.39 xsltApplyStylesheetInternal: ctxt->globalVars.
-        crate::libxml2::xslt::stylesheet::draw_for_table(
-            ctxt as *const c_void,
-            crate::libxml2::xslt::stylesheet::CTable::GlobalVars,
-        );
-
-        // UPSTREAM-PARITY (transform.c xsltApplyStylesheetInternal): the
-        // context list is the root node alone before the parameters and
-        // globals are evaluated (xmlXPathNewContext left it unset).
-        if !(*ctxt).xpathCtxt.is_null() {
-            (*(*ctxt).xpathCtxt).contextSize = 1;
-            (*(*ctxt).xpathCtxt).proximityPosition = 1;
-        }
-
-        // Parse the stylesheet parameters.
-        if !params.is_null() {
-            crate::libxml2::xslt::parameters::xslt_eval_user_params(ctxt, style, params);
-        }
-
-        // transform.c xsltApplyStylesheetInternal: the keys are counted
-        // before the global variables are evaluated, and computed on demand.
-        crate::libxml2::xslt::keys::xslt_count_keys(ctxt);
-
-        // Initialize global variables.
-        crate::libxml2::xslt::variables::xsltInitGlobalVariables(ctxt);
-
-        // Apply the strip-space rules to the source document.
-        crate::libxml2::xslt::whitespace::xsltApplyStripSpaces(style, doc);
-
         // Build the result document. UPSTREAM-PARITY (transform.c
         // xsltApplyStylesheetInternal -> xmlNewDoc): the result document is a
         // fresh xmlNewDoc, whose defaults are standalone=-1 (undeclared),
@@ -450,9 +421,33 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
         // context here (transform.c 1.1.42); global variable evaluation uses it.
         (*ctxt).initialContextDoc = doc;
         (*ctxt).initialContextNode = doc as *mut _xmlNode;
-
+        (*ctxt).node = doc as *mut _xmlNode;
         (*ctxt).output = result;
+
+        // UPSTREAM-PARITY (transform.c xsltApplyStylesheetInternal): the
+        // context list is the root node alone before the parameters and
+        // globals are evaluated (xmlXPathNewContext left it unset).
+        if !(*ctxt).xpathCtxt.is_null() {
+            (*(*ctxt).xpathCtxt).contextSize = 1;
+            (*(*ctxt).xpathCtxt).proximityPosition = 1;
+        }
+
+        // The source tree is stripped before the parameters and the
+        // globals see it.
+        crate::libxml2::xslt::whitespace::xsltApplyStripSpaces(style, doc);
+
+        // libxslt 1.1.39 xsltApplyStylesheetInternal: ctxt->globalVars,
+        // then the user's parameters, the keys (counted before the globals
+        // and computed on demand) and the stylesheet's globals.
+        crate::libxml2::xslt::variables::runtime::ensure_global_pool(ctxt);
+        if !params.is_null() {
+            crate::libxml2::xslt::parameters::xslt_eval_user_params(ctxt, style, params);
+        }
+        crate::libxml2::xslt::keys::xslt_count_keys(ctxt);
+        crate::libxml2::xslt::variables::xsltInitGlobalVariables(ctxt);
+
         (*ctxt).insert = result as *mut _xmlNode;
+        (*ctxt).varsBase = (*ctxt).varsNr - 1;
 
         // Apply the root template: XSLT 1.0 §5.1 applies the template
         // matching "/" to the document node (the root of the source tree).
@@ -466,6 +461,8 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
         }
         let result_code = apply_templates_to_node(ctxt, doc as *mut _xmlNode);
         let _ = result_code;
+        // Remove all remaining variables from the stack.
+        crate::libxml2::xslt::variables::runtime::local_variable_pop(ctxt, 0, -2);
 
         // UPSTREAM-PARITY: a transformation whose context is no longer in the
         // OK state produces no result (xsltApplyStylesheetInternal frees the
@@ -682,12 +679,12 @@ unsafe fn report_template_recursion(
         };
         let text = if depth_guard {
             format!(
-                "xsltApplySequenceConstructor: A potential infinite template recursion was detected.\nYou can adjust $maxTemplateDepth in order to raise the maximum number of nested template calls and variables/params (currently set to {}).\n",
+                "xsltApplySequenceConstructor: A potential infinite template recursion was detected.\nYou can adjust xsltMaxDepth (--maxdepth) in order to raise the maximum number of nested template calls and variables/params (currently set to {}).\n",
                 limit
             )
         } else {
             format!(
-                "xsltApplyXSLTTemplate: A potential infinite template recursion was detected.\nYou can adjust $maxTemplateVars in order to raise the maximum number of variables/params (currently set to {}).\n",
+                "xsltApplyXSLTTemplate: A potential infinite template recursion was detected.\nYou can adjust maxTemplateVars (--maxvars) in order to raise the maximum number of variables/params (currently set to {}).\n",
                 limit
             )
         };
@@ -717,6 +714,21 @@ pub(crate) unsafe fn default_process_one_node(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
 ) {
+    default_process_one_node_with(ctxt, node, &[]);
+}
+
+/// [`default_process_one_node`] with the caller's `xsl:with-param`
+/// elements, which the built-in rules pass on to the templates of the
+/// children.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn default_process_one_node_with(
+    ctxt: *mut _xsltTransformContext,
+    node: *mut _xmlNode,
+    params: &[*mut _xsltStackElem],
+) {
     let typ = (*node).type_;
     if typ == XML_TEXT_NODE as c_int
         || typ == XML_CDATA_SECTION_NODE as c_int
@@ -731,7 +743,7 @@ pub(crate) unsafe fn default_process_one_node(
         || typ == XML_DOCUMENT_NODE as c_int
         || typ == XML_HTML_DOCUMENT_NODE as c_int
     {
-        apply_templates_to_children(ctxt, node);
+        apply_templates_to_children_with(ctxt, node, params);
     }
 }
 
@@ -745,19 +757,33 @@ pub(crate) unsafe fn apply_templates_to_node(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
 ) -> c_int {
+    apply_templates_to_node_with(ctxt, node, &[])
+}
+
+/// [`apply_templates_to_node`] with the caller's `xsl:with-param`
+/// elements (transform.c xsltProcessOneNode's `withParams`).
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+pub(crate) unsafe fn apply_templates_to_node_with(
+    ctxt: *mut _xsltTransformContext,
+    node: *mut _xmlNode,
+    params: &[*mut _xsltStackElem],
+) -> c_int {
     let style = (*ctxt).style;
     if style.is_null() {
         return -1;
     }
     let templ = crate::libxml2::xslt::patterns::xsltGetTemplate(ctxt, node, ptr::null_mut());
     if templ.is_null() {
-        default_process_one_node(ctxt, node);
+        default_process_one_node_with(ctxt, node, params);
         return 0;
     }
     // The template is the current template rule while it runs.
     let old_rule = (*ctxt).currentTemplateRule;
     (*ctxt).currentTemplateRule = templ;
-    apply_xslt_template(ctxt, node, templ);
+    apply_xslt_template(ctxt, node, templ, params);
     (*ctxt).currentTemplateRule = old_rule;
     0
 }
@@ -771,40 +797,114 @@ unsafe fn apply_xslt_template(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     templ: *mut _xsltTemplate,
+    params: &[*mut _xsltStackElem],
 ) {
-    // UPSTREAM-PARITY (transform.c xsltApplyXSLTTemplate): the template is
-    // pushed onto the template stack (the recursion dump lists it) before
-    // the recursion guards run.
-    template_stack_push(ctxt, templ);
-    (*ctxt).depth += 1;
-    // Check recursion depth (php bug71571_a): stop once the maximum of
-    // nested templates is exceeded, report, dump, and stop the transform.
-    if (*ctxt).depth > (*ctxt).maxTemplateDepth {
-        report_template_recursion(ctxt, node, true);
-        (*ctxt).depth -= 1;
-        template_stack_pop(ctxt);
+    // transform.c xsltApplyXSLTTemplate: an empty template does nothing;
+    // the variables are counted before the template is pushed (the
+    // recursion dump lists the templates entered), and the depth is the
+    // sequence constructor's (execute_content).
+    let list = (*templ).content;
+    if list.is_null() || (*ctxt).state == XSLT_STATE_STOPPED {
         return;
     }
     if (*ctxt).varsNr >= (*ctxt).maxTemplateVars {
-        let err_node = if (*templ).content.is_null() {
-            node
-        } else {
-            (*templ).content
-        };
-        report_template_recursion(ctxt, err_node, false);
-        (*ctxt).depth -= 1;
-        template_stack_pop(ctxt);
+        report_template_recursion(ctxt, list, false);
         return;
     }
+    template_stack_push(ctxt, templ);
+    let saved_templ = (*ctxt).templ;
     (*ctxt).templ = templ;
     (*ctxt).node = node;
+    // transform.c xsltApplyXSLTTemplate: the template's params and
+    // variables are a scope of their own, which hides the caller's.
+    let old_vars_base = (*ctxt).varsBase;
+    (*ctxt).varsBase = (*ctxt).varsNr;
+    let body = push_template_params(ctxt, (*templ).content, params);
     // UPSTREAM-PARITY (transform.c xsltApplyXSLTTemplate): the template body
     // runs with the caller's context list, so position() and last() are the
     // node's place in the list xsl:apply-templates selected.
-    execute_content(ctxt, (*templ).content);
-    (*ctxt).depth -= 1;
+    execute_content(ctxt, body);
+    if (*ctxt).varsNr > (*ctxt).varsBase {
+        crate::libxml2::xslt::variables::runtime::template_params_cleanup(ctxt);
+    }
+    (*ctxt).varsBase = old_vars_base;
     template_stack_pop(ctxt);
-    (*ctxt).templ = ptr::null_mut();
+    (*ctxt).templ = saved_templ;
+}
+
+/// The leading `xsl:param` elements of a template (transform.c
+/// xsltApplyXSLTTemplate): each takes the caller's `xsl:with-param` of
+/// its expanded name, the last one given when there are several, or else
+/// its own value. Returns the content after them.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn push_template_params(
+    ctxt: *mut _xsltTransformContext,
+    content: *mut _xmlNode,
+    params: &[*mut _xsltStackElem],
+) -> *mut _xmlNode {
+    use crate::libxml2::xslt::variables::runtime;
+    let mut list = content;
+    let mut cur = content;
+    while !cur.is_null() {
+        if (*cur).type_ == XML_TEXT_NODE as c_int {
+            cur = (*cur).next;
+            continue;
+        }
+        if !is_xslt_element(cur, "param") {
+            break;
+        }
+        list = (*cur).next;
+        let passed = variable_name(cur).and_then(|(local, uri)| {
+            params
+                .iter()
+                .rev()
+                .copied()
+                .find(|p| runtime_named(*p, &local, uri.as_deref()))
+        });
+        match passed {
+            Some(p) => {
+                runtime::local_variable_push(ctxt, p, runtime::WITH_PARAM_LEVEL);
+            }
+            None => process_param(ctxt, cur),
+        }
+        cur = (*cur).next;
+    }
+    list
+}
+
+/// Whether the stack element `p` has the expanded name (`local`, `uri`).
+///
+/// # SAFETY
+///
+/// - `p` must be a live stack element.
+unsafe fn runtime_named(p: *mut _xsltStackElem, local: &[u8], uri: Option<&[u8]>) -> bool {
+    let b = |s: *const xmlChar| {
+        (!s.is_null()).then(|| std::ffi::CStr::from_ptr(s.cast::<libc::c_char>()).to_bytes())
+    };
+    b((*p).name) == Some(local) && b((*p).nameURI) == uri
+}
+
+/// The expanded name of the `name` attribute of a variable, param or
+/// with-param element (its QName resolved on the element).
+///
+/// # SAFETY
+///
+/// - `inst` must be a valid element.
+unsafe fn variable_name(inst: *mut _xmlNode) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    let raw = get_prop(inst, c"name".as_ptr() as *const xmlChar);
+    if raw.is_null() {
+        return None;
+    }
+    let qname = std::ffi::CStr::from_ptr(raw.cast::<libc::c_char>())
+        .to_bytes()
+        .to_vec();
+    libc::free(raw as *mut libc::c_void);
+    Some(crate::libxml2::xslt::variables::runtime::expanded_name(
+        inst, &qname,
+    ))
 }
 
 /// Apply templates to all children of a node.
@@ -815,6 +915,20 @@ unsafe fn apply_xslt_template(
 pub(crate) unsafe fn apply_templates_to_children(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
+) -> c_int {
+    apply_templates_to_children_with(ctxt, node, &[])
+}
+
+/// [`apply_templates_to_children`] with the caller's `xsl:with-param`
+/// elements.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn apply_templates_to_children_with(
+    ctxt: *mut _xsltTransformContext,
+    node: *mut _xmlNode,
+    params: &[*mut _xsltStackElem],
 ) -> c_int {
     // Collect the children in document order.
     let mut children: Vec<*mut _xmlNode> = Vec::new();
@@ -834,30 +948,90 @@ pub(crate) unsafe fn apply_templates_to_children(
         if !(*ctxt).xpathCtxt.is_null() {
             (*(*ctxt).xpathCtxt).proximityPosition = (i + 1) as c_int;
         }
-        apply_templates_to_node(ctxt, *node);
+        // transform.c xsltDefaultProcessOneNode: an element child is
+        // processed one level deeper.
+        let typ = (**node).type_;
+        if typ == XML_ELEMENT_NODE as c_int
+            || typ == XML_DOCUMENT_NODE as c_int
+            || typ == XML_HTML_DOCUMENT_NODE as c_int
+        {
+            if (*ctxt).depth >= (*ctxt).maxTemplateDepth {
+                let m = format!(
+                    "xsltDefaultProcessOneNode: Maximum template depth exceeded.\nYou can adjust xsltMaxDepth (--maxdepth) in order to raise the maximum number of nested template calls and variables/params (currently set to {}).\n",
+                    (*ctxt).maxTemplateDepth
+                );
+                crate::libxml2::xslt::errors::transform_error_msg(
+                    ctxt,
+                    ptr::null_mut(),
+                    *node,
+                    m.as_bytes(),
+                );
+                (*ctxt).state = XSLT_STATE_STOPPED;
+                return 0;
+            }
+            (*ctxt).depth += 1;
+            apply_templates_to_node_with(ctxt, *node, params);
+            (*ctxt).depth -= 1;
+        } else {
+            apply_templates_to_node_with(ctxt, *node, params);
+        }
     }
     0
 }
 
-/// Execute the content of a template (a list of nodes).
+/// Execute a sequence constructor (transform.c
+/// xsltApplySequenceConstructor): nothing for an empty one or a stopped
+/// transformation; past `maxTemplateDepth` nested ones, the recursion is
+/// reported at its first node and the transformation stops.
 ///
 /// # SAFETY
 ///
 /// - All pointers must be valid.
 pub unsafe fn execute_content(ctxt: *mut _xsltTransformContext, content: *mut _xmlNode) -> c_int {
+    if content.is_null() {
+        return 0;
+    }
+    if (*ctxt).state == XSLT_STATE_STOPPED {
+        return -1;
+    }
+    if (*ctxt).depth >= (*ctxt).maxTemplateDepth {
+        report_template_recursion(ctxt, content, true);
+        return -1;
+    }
+    (*ctxt).depth += 1;
+    let ret = execute_sequence(ctxt, content);
+    (*ctxt).depth -= 1;
+    ret
+}
+
+/// The instructions of a sequence constructor, and the end of the
+/// variables they declared; a literal result element's content runs here
+/// directly, at the depth of the sequence it is in.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn execute_sequence(ctxt: *mut _xsltTransformContext, content: *mut _xmlNode) -> c_int {
+    let old_vars_nr = (*ctxt).varsNr;
+    let mut ret = 0;
     let mut cur = content;
     while !cur.is_null() {
         // transform.c xsltApplySequenceConstructor: CHECK_STOPPED, and the
         // check after each instruction. An error (XSLT_STATE_ERROR) does not
         // stop the transformation; it only discards its result.
         if (*ctxt).state == XSLT_STATE_STOPPED {
-            return -1;
+            ret = -1;
+            break;
         }
         let next = (*cur).next;
         xsltProcessInstruction(ctxt, cur);
         cur = next;
     }
-    0
+    // The variables the sequence declared end with it (xsltLocalVariablePop).
+    if (*ctxt).varsNr > old_vars_nr {
+        crate::libxml2::xslt::variables::runtime::local_variable_pop(ctxt, old_vars_nr, -1);
+    }
+    ret
 }
 
 /// Process a single instruction node.
@@ -1412,10 +1586,25 @@ unsafe fn split_qname_prop(
 ///
 /// - All pointers must be valid.
 unsafe fn apply_templates_in_mode(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    // select attribute (default: all children).
-    let select = get_prop(inst, c"select".as_ptr() as *const xmlChar);
     // with-param children.
     let params = collect_with_params(ctxt, inst);
+    apply_templates_in_mode_with(ctxt, inst, &params);
+    free_with_params(params);
+}
+
+/// [`apply_templates_in_mode`] with the `xsl:with-param` elements
+/// evaluated.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn apply_templates_in_mode_with(
+    ctxt: *mut _xsltTransformContext,
+    inst: *mut _xmlNode,
+    params: &[*mut _xsltStackElem],
+) {
+    // select attribute (default: all children).
+    let select = get_prop(inst, c"select".as_ptr() as *const xmlChar);
 
     let obj = if !select.is_null() {
         eval_xpath(ctxt, select)
@@ -1528,7 +1717,7 @@ unsafe fn apply_templates_in_mode(ctxt: *mut _xsltTransformContext, inst: *mut _
                                 (*(*ctxt).xpathCtxt).doc = (*n).doc;
                             }
                         }
-                        apply_templates_with_params(ctxt, n, params);
+                        apply_templates_to_node_with(ctxt, n, params);
                     }
                     k += 1;
                 }
@@ -1553,7 +1742,7 @@ unsafe fn apply_templates_in_mode(ctxt: *mut _xsltTransformContext, inst: *mut _
                             (*(*ctxt).xpathCtxt).doc = (**n).doc;
                         }
                     }
-                    apply_templates_with_params(ctxt, *n, params);
+                    apply_templates_to_node_with(ctxt, *n, params);
                 }
             }
         }
@@ -1578,29 +1767,13 @@ pub(crate) unsafe fn apply_templates_with_params(
     node: *mut _xmlNode,
     params: *mut _xsltStackElem,
 ) {
-    // Push the params onto the parameter stack.
-    //
-    // Snapshot the with-param list BEFORE pushing: `xsltPushVariable` rewires
-    // `(*var).next` into the variable-stack chain, so walking `params.next`
-    // while pushing reads a link that has already been rewritten. When the
-    // rewritten link points back at the same element the traversal becomes a
-    // cycle and the push loop never terminates (unbounded allocation) — the
-    // `iso_abstract_expand.xsl` non-termination.
-    let mut to_push: Vec<*mut _xsltStackElem> = Vec::new();
+    let mut list = Vec::new();
     let mut p = params;
     while !p.is_null() {
-        to_push.push(p);
+        list.push(p);
         p = (*p).next;
     }
-    let nparams = to_push.len();
-    for param in to_push {
-        crate::libxml2::xslt::parameters::xsltPushParam(ctxt, param);
-    }
-    apply_templates_to_node(ctxt, node);
-    // Pop the params.
-    for _ in 0..nparams {
-        crate::libxml2::xslt::parameters::xsltPopParam(ctxt);
-    }
+    apply_templates_to_node_with(ctxt, node, &list);
 }
 
 /// Build a node-set from the children of the current node.
@@ -1685,9 +1858,8 @@ unsafe fn append_to_node_set(ns: *mut _xmlNodeSet, node: *mut _xmlNode) {
 pub(crate) unsafe fn collect_with_params(
     ctxt: *mut _xsltTransformContext,
     inst: *mut _xmlNode,
-) -> *mut _xsltStackElem {
-    let mut head: *mut _xsltStackElem = ptr::null_mut();
-    let mut tail: *mut _xsltStackElem = ptr::null_mut();
+) -> Vec<*mut _xsltStackElem> {
+    let mut params = Vec::new();
     let mut child = (*inst).children;
     while !child.is_null() {
         let next = (*child).next;
@@ -1695,18 +1867,24 @@ pub(crate) unsafe fn collect_with_params(
             let param = evaluate_with_param(ctxt, child);
             if !param.is_null() {
                 (*param).next = ptr::null_mut();
-                if tail.is_null() {
-                    head = param;
-                    tail = param;
-                } else {
-                    (*tail).next = param;
-                    tail = param;
-                }
+                params.push(param);
             }
         }
         child = next;
     }
-    head
+    params
+}
+
+/// Free the `xsl:with-param` elements of an instruction once the
+/// templates it applied are done (xsltFreeStackElemList(withParams)).
+///
+/// # SAFETY
+///
+/// - Nothing on the stack refers to the elements any more.
+pub(crate) unsafe fn free_with_params(params: Vec<*mut _xsltStackElem>) {
+    for p in params {
+        crate::libxml2::xslt::variables::xsltFreeStackElem(p);
+    }
 }
 
 /// Evaluate a single `xsl:with-param` element.
@@ -1718,43 +1896,73 @@ pub(crate) unsafe fn evaluate_with_param(
     ctxt: *mut _xsltTransformContext,
     inst: *mut _xmlNode,
 ) -> *mut _xsltStackElem {
-    let name = get_prop(inst, c"name".as_ptr() as *const xmlChar);
-    if name.is_null() {
+    // variables.c xsltParseStylesheetCallerParam: built as a variable is,
+    // its value computed in the caller's scope.
+    let Some((local, uri)) = variable_name(inst) else {
         return ptr::null_mut();
+    };
+    // comp type marker for the xsltDebug variable dump (extra.c reads
+    // cur->comp->type): a with-param prints its bare name.
+    build_variable(
+        ctxt,
+        inst,
+        &local,
+        uri.as_deref(),
+        &XSLT_COMP_TYPE_WITHPARAM,
+        2,
+    )
+}
+
+/// variables.c xsltBuildVariable and xsltEvalVariable: a stack element
+/// named (`local`, `uri`) for `inst`, its value its `select` evaluated on
+/// the current node with the namespaces in scope at `inst`, else its
+/// content as a result tree fragment, else the empty string. A select
+/// that fails is "Failed to evaluate the expression of variable '%s'.",
+/// which stops the transformation, and leaves the value NULL.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn build_variable(
+    ctxt: *mut _xsltTransformContext,
+    inst: *mut _xmlNode,
+    local: &[u8],
+    uri: Option<&[u8]>,
+    comp: &'static c_int,
+    flags: c_int,
+) -> *mut _xsltStackElem {
+    let var = libc::calloc(1, core::mem::size_of::<_xsltStackElem>()) as *mut _xsltStackElem;
+    if var.is_null() {
+        return var;
     }
+    (*var).name = crate::libxml2::xslt::variables::runtime::dup(local);
+    (*var).nameURI = uri.map_or(ptr::null(), |u| {
+        crate::libxml2::xslt::variables::runtime::dup(u).cast_const()
+    });
+    (*var).flags = flags | 4; // INTERNAL: the stack owns the strings.
+    (*var).comp = comp as *const c_int as *mut c_void;
+    (*var).computed = 1;
     let select = get_prop(inst, c"select".as_ptr() as *const xmlChar);
-    let param = libc::calloc(1, core::mem::size_of::<_xsltStackElem>()) as *mut _xsltStackElem;
-    if param.is_null() {
-        libc::free(name as *mut libc::c_void);
-        if !select.is_null() {
-            libc::free(select as *mut libc::c_void);
-        }
-        return ptr::null_mut();
-    }
-    (*param).name = name;
-    (*param).flags = 2 | 4; // PARAM | INTERNAL
-                            // comp type marker for the xsltDebug variable dump (extra.c reads
-                            // cur->comp->type): a with-param prints its bare name (not PARAM/VARIABLE).
-    (*param).comp = &XSLT_COMP_TYPE_WITHPARAM as *const c_int as *mut c_void;
     if !select.is_null() {
+        (*var).select = select;
+        let saved_inst = (*ctxt).inst;
+        (*ctxt).inst = inst;
         let obj = eval_xpath(ctxt, select);
-        if !obj.is_null() {
-            (*param).value = obj;
-        } else {
-            report_xpath_eval_failure(ctxt, inst, "with-param");
-            libc::free(select as *mut libc::c_void);
-            libc::free(param as *mut libc::c_void);
-            return ptr::null_mut();
+        (*ctxt).inst = saved_inst;
+        if obj.is_null() {
+            let mut m = b"Failed to evaluate the expression of variable '".to_vec();
+            m.extend_from_slice(local);
+            m.extend_from_slice(b"'.\n");
+            crate::libxml2::xslt::errors::transform_error_msg(ctxt, ptr::null_mut(), inst, &m);
+            (*ctxt).state = XSLT_STATE_STOPPED;
         }
-        libc::free(select as *mut libc::c_void);
+        (*var).value = obj;
+    } else if (*inst).children.is_null() {
+        (*var).value = crate::libxml2::abi::exports_xml2::xmlXPathNewCString(c"".as_ptr().cast());
     } else {
-        // Inline content: result tree fragment.
-        let value = eval_content_fragment(ctxt, (*inst).children);
-        if !value.is_null() {
-            (*param).value = value;
-        }
+        (*var).value = eval_content_fragment(ctxt, (*inst).children);
     }
-    param
+    var
 }
 
 /// Evaluate inline content into a result tree fragment object.
@@ -1821,63 +2029,12 @@ pub(crate) unsafe fn process_call_template(ctxt: *mut _xsltTransformContext, ins
         crate::libxml2::xslt::errors::transform_error_msg(ctxt, ptr::null_mut(), inst, &m);
         return;
     }
-    // UPSTREAM-PARITY (transform.c xsltApplyXSLTTemplate): push the
-    // template before the recursion guards run so the debug dump lists it.
-    template_stack_push(ctxt, templ);
-    (*ctxt).depth += 1;
-    // Depth guard (php bug71571_a): report + dump + STOPPED instead of the
-    // previous silent early return.
-    if (*ctxt).depth > (*ctxt).maxTemplateDepth {
-        report_template_recursion(ctxt, inst, true);
-        (*ctxt).depth -= 1;
-        template_stack_pop(ctxt);
-        return;
-    }
-    // UPSTREAM-PARITY (templates.c xsltApplyTemplate): remember the variable
-    // stack depth, push the with-params, instantiate the template (whose
-    // xsl:param defaults may push MORE variables on top), then pop back to
-    // the saved depth — never a fixed count. A fixed count misaligns the
-    // stack whenever a default parameter was materialized during the call
-    // and leaves stale bindings behind (R-000158).
-    let old_vars_nr = (*ctxt).varsNr;
+    // transform.c xsltCallTemplate: the with-params are evaluated in the
+    // caller's scope, then the template is applied with them.
     let params = collect_with_params(ctxt, inst);
-    // Snapshot the with-param list BEFORE pushing: xsltPushVariable rewires
-    // (*var).next into the variable-stack chain, clobbering the list links.
-    let mut to_push: Vec<*mut _xsltStackElem> = Vec::new();
-    let mut p = params;
-    while !p.is_null() {
-        to_push.push(p);
-        p = (*p).next;
-    }
-    for param in to_push {
-        crate::libxml2::xslt::parameters::xsltPushParam(ctxt, param);
-    }
-    // Variable-count guard (php bug71571_b): the caller's with-params are on
-    // the stack by now; report against the template's first content node
-    // (its xsl:param) like upstream's xsltApplyXSLTTemplate error.
-    if (*ctxt).varsNr >= (*ctxt).maxTemplateVars {
-        let err_node = if (*templ).content.is_null() {
-            inst
-        } else {
-            (*templ).content
-        };
-        report_template_recursion(ctxt, err_node, false);
-        (*ctxt).depth -= 1;
-        template_stack_pop(ctxt);
-        while (*ctxt).varsNr > old_vars_nr {
-            crate::libxml2::xslt::parameters::xsltPopParam(ctxt);
-        }
-        return;
-    }
-    let saved_templ = (*ctxt).templ;
-    (*ctxt).templ = templ;
-    execute_content(ctxt, (*templ).content);
-    (*ctxt).templ = saved_templ;
-    while (*ctxt).varsNr > old_vars_nr {
-        crate::libxml2::xslt::parameters::xsltPopParam(ctxt);
-    }
-    (*ctxt).depth -= 1;
-    template_stack_pop(ctxt);
+    let node = (*ctxt).node;
+    apply_xslt_template(ctxt, node, templ, &params);
+    free_with_params(params);
 }
 
 /// Process `xsl:apply-imports` (transform.c xsltApplyImports): the node
@@ -1908,9 +2065,7 @@ pub(crate) unsafe fn process_apply_imports(ctxt: *mut _xsltTransformContext, ins
         return;
     }
     (*ctxt).currentTemplateRule = templ;
-    let saved_templ = (*ctxt).templ;
-    apply_xslt_template(ctxt, node, templ);
-    (*ctxt).templ = saved_templ;
+    apply_xslt_template(ctxt, node, templ, &[]);
     (*ctxt).currentTemplateRule = rule;
 }
 
@@ -3004,111 +3159,62 @@ pub(crate) unsafe fn process_if(ctxt: *mut _xsltTransformContext, inst: *mut _xm
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_variable(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let name = get_prop(inst, c"name".as_ptr() as *const xmlChar);
-    if name.is_null() {
+    use crate::libxml2::xslt::variables::runtime;
+    // variables.c xsltRegisterVariable: a variable may not share its name
+    // with one in scope in the template, except a caller's parameter.
+    let Some((local, uri)) = variable_name(inst) else {
+        return;
+    };
+    let present = runtime::check_stack_elem(ctxt, &local, uri.as_deref());
+    if present != 0 && present != 3 {
+        let mut m = b"XSLT-variable: Redefinition of variable '".to_vec();
+        m.extend_from_slice(&local);
+        m.extend_from_slice(b"'.\n");
+        crate::libxml2::xslt::errors::transform_error_msg(ctxt, ptr::null_mut(), inst, &m);
         return;
     }
-    let select = get_prop(inst, c"select".as_ptr() as *const xmlChar);
-    let var = libc::calloc(1, core::mem::size_of::<_xsltStackElem>()) as *mut _xsltStackElem;
-    if var.is_null() {
-        libc::free(name as *mut libc::c_void);
-        if !select.is_null() {
-            libc::free(select as *mut libc::c_void);
-        }
-        return;
+    // comp type marker for the xsltDebug variable dump: an xsl:variable
+    // prints "var".
+    let var = build_variable(
+        ctxt,
+        inst,
+        &local,
+        uri.as_deref(),
+        &XSLT_COMP_TYPE_VARIABLE,
+        0,
+    );
+    if !var.is_null() {
+        runtime::local_variable_push(ctxt, var, 0);
     }
-    (*var).name = name;
-    (*var).flags = 4; // INTERNAL
-                      // comp type marker for the xsltDebug variable dump: an xsl:variable
-                      // prints "var".
-    (*var).comp = &XSLT_COMP_TYPE_VARIABLE as *const c_int as *mut c_void;
-    if !select.is_null() {
-        let obj = eval_xpath(ctxt, select);
-        if !obj.is_null() {
-            (*var).value = obj;
-        } else {
-            report_xpath_eval_failure(ctxt, inst, "variable");
-            libc::free(select as *mut libc::c_void);
-            libc::free(var as *mut libc::c_void);
-            return;
-        }
-        libc::free(select as *mut libc::c_void);
-    } else {
-        let value = eval_content_fragment(ctxt, (*inst).children);
-        if !value.is_null() {
-            (*var).value = value;
-        }
-    }
-    crate::libxml2::xslt::variables::xsltPushVariable(ctxt, var);
 }
 
-/// Process `xsl:param` (local param with default).
+/// Process `xsl:param` (variables.c xsltParseStylesheetParam): a
+/// template's parameter that no `xsl:with-param` gave takes its own value.
 ///
 /// # SAFETY
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_param(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let name = get_prop(inst, c"name".as_ptr() as *const xmlChar);
-    if name.is_null() {
+    use crate::libxml2::xslt::variables::runtime;
+    let Some((local, uri)) = variable_name(inst) else {
         return;
-    }
-    // Check whether a value was passed (via xsl:with-param or a global
-    // caller parameter). With-params are registered in the XPath context's
-    // variable hash by xsltPushParam, so consult the hash.
-    let already_bound = {
-        let xpath_ctxt = (*ctxt).xpathCtxt;
-        if xpath_ctxt.is_null() {
-            false
-        } else {
-            let internal =
-                (*xpath_ctxt).extra as *mut crate::libxml2::xml::xpath::context::XPathContext;
-            if internal.is_null() {
-                false
-            } else {
-                let name_len = libc::strlen(name as *const libc::c_char);
-                let name_bytes = core::slice::from_raw_parts(name, name_len);
-                let name_owned = String::from_utf8_lossy(name_bytes).into_owned();
-                (*internal).variables.contains_key(&name_owned)
-            }
-        }
     };
-    if already_bound {
-        // Value already provided by with-param / caller.
-        libc::free(name as *mut libc::c_void);
-        return;
-    }
-    let select = get_prop(inst, c"select".as_ptr() as *const xmlChar);
-    let var = libc::calloc(1, core::mem::size_of::<_xsltStackElem>()) as *mut _xsltStackElem;
-    if var.is_null() {
-        libc::free(name as *mut libc::c_void);
-        if !select.is_null() {
-            libc::free(select as *mut libc::c_void);
+    let present = runtime::check_stack_elem(ctxt, &local, uri.as_deref());
+    if present != 0 {
+        if present == 1 || present == 2 {
+            let mut m = b"XSLT-param: Redefinition of parameter '".to_vec();
+            m.extend_from_slice(&local);
+            m.extend_from_slice(b"'.\n");
+            crate::libxml2::xslt::errors::transform_error_msg(ctxt, ptr::null_mut(), inst, &m);
         }
         return;
     }
-    (*var).name = name;
-    (*var).flags = 2 | 4; // PARAM | INTERNAL
-                          // comp type marker for the xsltDebug variable dump: an xsl:param prints
-                          // "param".
-    (*var).comp = &XSLT_COMP_TYPE_PARAM as *const c_int as *mut c_void;
-    if !select.is_null() {
-        let obj = eval_xpath(ctxt, select);
-        if !obj.is_null() {
-            (*var).value = obj;
-        } else {
-            report_xpath_eval_failure(ctxt, inst, "param");
-            libc::free(select as *mut libc::c_void);
-            libc::free(var as *mut libc::c_void);
-            return;
-        }
-        libc::free(select as *mut libc::c_void);
-    } else {
-        let value = eval_content_fragment(ctxt, (*inst).children);
-        if !value.is_null() {
-            (*var).value = value;
-        }
+    // comp type marker for the xsltDebug variable dump: an xsl:param prints
+    // "param".
+    let var = build_variable(ctxt, inst, &local, uri.as_deref(), &XSLT_COMP_TYPE_PARAM, 2);
+    if !var.is_null() {
+        runtime::local_variable_push(ctxt, var, 0);
     }
-    crate::libxml2::xslt::variables::xsltPushVariable(ctxt, var);
 }
 
 /// Process `xsl:message`.
@@ -3298,10 +3404,10 @@ pub(crate) unsafe fn process_literal_element(
     if !(*inst).properties.is_null() {
         avt::xsltAttrListTemplateProcess(ctxt, elem, (*inst).properties);
     }
-    // Process the content.
+    // Process the content, inside the sequence the element is in.
     let saved_insert = (*ctxt).insert;
     (*ctxt).insert = elem;
-    execute_content(ctxt, (*inst).children);
+    execute_sequence(ctxt, (*inst).children);
     (*ctxt).insert = saved_insert;
 }
 
@@ -4085,6 +4191,8 @@ mod extension_tests;
 
 #[cfg(test)]
 mod stream_tests;
+#[cfg(test)]
+mod variables_tests;
 
 #[cfg(test)]
 mod tests {

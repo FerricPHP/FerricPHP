@@ -48,6 +48,44 @@ pub(crate) unsafe fn run_at(xsl: &str, src: &str, url: Option<&str>) -> Want {
 ///
 /// As for [`run`].
 pub(crate) unsafe fn run_with(xsl: &str, src: &str, url: Option<&str>, secure: bool) -> Want {
+    run_full(xsl, src, url, secure, &[], None)
+}
+
+/// [`run_with`] with PHP's security preferences and the parameters
+/// XSLTProcessor::setParameter gave, which php_xsl.c passes to
+/// xsltQuoteOneUserParam before xsltApplyStylesheetUser.
+///
+/// # Safety
+///
+/// As for [`run`].
+pub(crate) unsafe fn run_params(xsl: &str, src: &str, params: &[(&str, &str)]) -> Want {
+    run_full(xsl, src, None, true, params, None)
+}
+
+/// [`run_with`] with PHP's security preferences, the stylesheet document
+/// at `url`, and XSLTProcessor's `maxTemplateDepth` set to `depth`, which
+/// php_xsl.c copies into the transform context's maxTemplateDepth.
+///
+/// # Safety
+///
+/// As for [`run`].
+pub(crate) unsafe fn run_limited(xsl: &str, src: &str, url: &str, depth: c_int) -> Want {
+    run_full(xsl, src, Some(url), true, &[], Some(depth))
+}
+
+/// The run behind [`run_with`], [`run_params`] and [`run_limited`].
+///
+/// # Safety
+///
+/// As for [`run`].
+unsafe fn run_full(
+    xsl: &str,
+    src: &str,
+    url: Option<&str>,
+    secure: bool,
+    params: &[(&str, &str)],
+    depth: Option<c_int>,
+) -> Want {
     use crate::libxml2::xslt::security::{
         xsltFreeSecurityPrefs, xsltNewSecurityPrefs, xsltSetSecurityPrefs,
         XSLT_SECPREF_CREATE_DIRECTORY, XSLT_SECPREF_WRITE_FILE, XSLT_SECPREF_WRITE_NETWORK,
@@ -87,10 +125,30 @@ pub(crate) unsafe fn run_with(xsl: &str, src: &str, url: Option<&str>, secure: b
             assert_eq!(xsltSetSecurityPrefs(sec, option, Some(forbid)), 0);
         }
         let ctxt = transform::xsltNewTransformContext(style, doc);
+        if let Some(depth) = depth {
+            (*ctxt).maxTemplateDepth = depth;
+        }
         assert_eq!(
             crate::libxml2::abi::exports_xslt_util::xsltSetCtxtSecurityPrefs(sec, ctxt),
             0
         );
+        for (name, value) in params {
+            let name = std::ffi::CString::new(*name).unwrap_or_default();
+            let value = std::ffi::CString::new(*value).unwrap_or_default();
+            if crate::libxml2::abi::exports_xslt_vars::xsltQuoteOneUserParam(
+                ctxt,
+                name.as_ptr().cast::<xmlChar>(),
+                value.as_ptr().cast::<xmlChar>(),
+            ) < 0
+            {
+                // php_xsl.c: the transformation is not run.
+                transform::xsltFreeTransformContext(ctxt);
+                xsltFreeSecurityPrefs(sec);
+                free_doc(doc);
+                stylesheet::xsltFreeStylesheet(style);
+                return Want::Fail;
+            }
+        }
         (ctxt, sec)
     } else {
         (ptr::null_mut(), ptr::null_mut())

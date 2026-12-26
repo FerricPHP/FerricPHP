@@ -420,9 +420,10 @@ fn eval_filter(
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Evaluate a variable reference, as 2.9.14's XPATH_OP_VARIABLE: a
-/// prefix bound to nothing fails first, then a variable not found is
-/// "Undefined variable", which a transformation's lookup
-/// (xsltXPathVariableLookup) reports as undeclared before.
+/// prefix bound to nothing fails first, then the variable is looked up by
+/// its expanded name: in a transformation through libxslt's lookup
+/// (xsltXPathVariableLookup, which reports an undeclared one), elsewhere
+/// among the registered variables; one not found is "Undefined variable".
 fn eval_variable(ctx: &mut XPathContext, name: &str) -> Result<XPathValue, String> {
     let (prefix, local) = match name.split_once(':') {
         Some((p, l)) => (Some(p), l),
@@ -436,20 +437,23 @@ fn eval_variable(ctx: &mut XPathContext, name: &str) -> Result<XPathValue, Strin
         },
         None => None,
     };
-    if let Some(value) = ctx.resolve_variable(name) {
-        return Ok(value);
-    }
     if !ctx.xslt_ctxt.is_null() {
         // SAFETY: xslt_ctxt is the live transformation that owns ctx.
-        unsafe {
-            crate::libxml2::xslt::variables::report_undeclared_variable(
+        let found = unsafe {
+            crate::libxml2::xslt::variables::runtime::xpath_variable_lookup(
                 ctx.xslt_ctxt.cast(),
-                uri.as_deref(),
-                local,
-            );
-        }
+                local.as_bytes(),
+                uri.as_deref().map(str::as_bytes),
+            )
+        };
+        return found.ok_or_else(|| "Undefined variable".to_owned());
     }
-    Err("Undefined variable".to_owned())
+    let key = match &uri {
+        Some(uri) => format!("{{{uri}}}{local}"),
+        None => local.to_owned(),
+    };
+    ctx.resolve_variable_ns(&key, local, uri.as_deref())
+        .ok_or_else(|| "Undefined variable".to_owned())
 }
 
 /// Resolve a function-call name to the qualified `{URI}local` key used by

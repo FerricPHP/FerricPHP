@@ -156,11 +156,10 @@ pub unsafe fn xslt_eval_user_params(
     if ctxt.is_null() || style.is_null() || params.is_null() {
         return -1;
     }
-    // A reused transform context must not carry the previous call's
-    // parameters into this one: each parameter is registered straight into
-    // the transform's variable map (upstream `xsltEvalOneUserParam` ->
-    // `xmlXPathRegisterVariableNS`) and the temporary stack element is then
-    // released, so nothing persists on the context or the stylesheet.
+    // variables.c xsltEvalUserParams: each parameter is an XPath
+    // expression, evaluated now into the transformation's pool
+    // (xsltProcessUserParamInternal); a failed one stops the rest.
+    let _ = style;
     let mut i = 0;
     let mut count = 0;
     while !unsafe { *params.offset(i) }.is_null() {
@@ -169,14 +168,19 @@ pub unsafe fn xslt_eval_user_params(
         if value.is_null() {
             break;
         }
-        let parsed = unsafe { xsltParseStylesheetParam(style, name, value) };
-        if !parsed.is_null() {
-            unsafe {
-                crate::libxml2::xslt::variables::register_global_value(ctxt, parsed, false);
-                xsltFreeStackElem(parsed);
-            }
-            count += 1;
+        let (name, value) = unsafe {
+            (
+                std::ffi::CStr::from_ptr(name).to_bytes(),
+                std::ffi::CStr::from_ptr(value).to_bytes(),
+            )
+        };
+        if unsafe {
+            crate::libxml2::xslt::variables::runtime::process_user_param(ctxt, name, value, true)
+        } != 0
+        {
+            return -1;
         }
+        count += 1;
         i += 2;
     }
     count

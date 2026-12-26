@@ -425,6 +425,41 @@ impl XPathContext {
         None
     }
 
+    /// Look up a variable by expanded name, as 2.9.14's
+    /// xmlXPathVariableLookupNS: the registered lookup function first
+    /// (`varLookupFunc(varLookupData, name, ns_uri)`), then the variables
+    /// registered on the context, `key` being their key (`local`, or
+    /// `{uri}local` when there is a URI).
+    pub fn resolve_variable_ns(
+        &self,
+        key: &str,
+        local: &str,
+        uri: Option<&str>,
+    ) -> Option<XPathValue> {
+        if let Some(lookup) = self.var_lookup_func {
+            let name = std::ffi::CString::new(local).ok()?;
+            let ns = match uri {
+                Some(u) => Some(std::ffi::CString::new(u).ok()?),
+                None => None,
+            };
+            // SAFETY: the callback was registered with this data pointer and
+            // gets NUL-terminated strings; the object it returns is ours.
+            unsafe {
+                let result = lookup(
+                    self.var_lookup_data,
+                    name.as_ptr().cast(),
+                    ns.as_ref().map_or(std::ptr::null(), |n| n.as_ptr().cast()),
+                );
+                if !result.is_null() {
+                    let value = crate::libxml2::abi::exports_xml2::object_to_xpathvalue_pub(result);
+                    crate::libxml2::abi::exports_xml2::xmlXPathFreeObject(result);
+                    return Some(value);
+                }
+            }
+        }
+        self.variables.get(key).cloned()
+    }
+
     /// Look up a namespace URI by prefix.
     ///
     /// Checks the local `namespaces` map first. If the prefix is not found
