@@ -23832,9 +23832,12 @@ unsafe fn zend_jmp_frameless_handler(
     unsafe {
         let slot = jmp_frameless_slot(ex, opline);
         if *slot == 0 {
-            let found = (*rt_constant(opline, (*opline).op1))
-                .as_str()
-                .is_some_and(|name| vm.functions.get(name).is_some());
+            // (`result`: the name's tag, which is all to read for a name no
+            // function has.)
+            let found = !vm.functions.lacks((*opline).result)
+                && (*rt_constant(opline, (*opline).op1))
+                    .as_str()
+                    .is_some_and(|name| vm.functions.get(name).is_some());
             *slot = if found { JMP_FL_MISS } else { JMP_FL_HIT };
         }
         if *slot == JMP_FL_HIT {

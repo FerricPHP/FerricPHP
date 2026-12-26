@@ -782,3 +782,48 @@ $dynamic:DO_FCALL
 strpos:DO_ICALL"
     );
 }
+
+/// The question `ZEND_JMP_FRAMELESS` asks of its namespace is asked again of
+/// a script out of the file cache, in a process that never compiled it.
+#[test]
+fn namespaced_frameless_calls_from_the_file_cache() {
+    let dir = std::env::temp_dir().join(format!("frameless-cache-{}", std::process::id()));
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(&cache).expect("make a folder");
+    let sites =
+        "<?php namespace S; return [in_array(1, [1]), trim(' t '), str_contains('ab', 'b')];";
+    std::fs::write(dir.join("sites.php"), sites).expect("write");
+    let main = r#"<?php
+if ($argc > 1) { eval('namespace S; function trim($s) { return "mine"; }'); }
+echo json_encode(include __DIR__ . '/sites.php');
+"#;
+    std::fs::write(dir.join("main.php"), main).expect("write");
+    for (args, expected) in [
+        (&["main.php"][..], r#"[true,"t",true]"#),
+        (&["main.php", "own"], r#"[true,"mine",true]"#),
+        (&["main.php"], r#"[true,"t",true]"#),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_php"))
+            .args(["-n", "-d", "opcache.enable_cli=1", "-d"])
+            .args([
+                "opcache.file_cache_only=1",
+                "-d",
+                "opcache.file_update_protection=0",
+                "-d",
+            ])
+            .arg(format!("opcache.file_cache={}", cache.display()))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .expect("run the script");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{args:?}");
+    }
+    assert!(
+        std::fs::read_dir(&cache)
+            .expect("the cache")
+            .next()
+            .is_some(),
+        "nothing was cached"
+    );
+    std::fs::remove_dir_all(&dir).expect("remove the folder");
+}

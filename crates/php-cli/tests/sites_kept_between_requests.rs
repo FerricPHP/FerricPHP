@@ -24,6 +24,8 @@
 //! request's, that read class constants, some of them evaluated in every
 //! request, and that ask whether an object is of a class by its name
 //! (`instanceof`, `catch`), declared there, an alias or missing.
+//! And calls of builtin functions from a namespace, which has functions of
+//! those names in some requests, from the start or later.
 //! And requests that end with hundreds of objects alive, held in every
 //! way there is (`object::empty_objects`): the next one starts afresh.
 //! Expected: `/usr/bin/php8.5 -n -d memory_limit=1G -S` with the same
@@ -191,5 +193,13 @@ fn kept_class_tests_ask_for_the_request_s_class() {
     let versions = [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 1, 2, 4, 3, 1, 1];
     for env in WAYS {
         requests_answer_as_in_php("kept_tests", &versions, env);
+    }
+}
+
+#[test]
+fn namespaced_calls_ask_for_the_request_s_functions() {
+    let versions = [1, 1, 2, 1, 3, 3, 1, 4, 1, 5, 6, 2, 1];
+    for env in WAYS {
+        requests_answer_as_in_php("kept_frameless", &versions, env);
     }
 }

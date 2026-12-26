@@ -7574,6 +7574,9 @@ impl ZendCompile {
                 Znode::Unused,
                 false,
             );
+            // (The name's tag in the unused result, so that the lookup need
+            // not read the literal and its string.)
+            self.ops[jmp_fl].result = crate::name_map::tag_of(lc.hash_value());
             let r = self.compile_call_by_name(resolved, lc, Some(short), args)?;
             let Znode::Tmp(t) = r else {
                 return Err(unsup());
