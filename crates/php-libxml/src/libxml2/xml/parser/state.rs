@@ -6207,31 +6207,16 @@ impl XmlParser {
                     } else {
                         // External entity with no in-memory content: load it
                         // through the registered loader and re-parse.
-                        let loaded = unsafe {
-                            let sys = (*entity).SystemID as *const c_char;
-                            let ext = (*entity).ExternalID as *const c_char;
-                            crate::libxml2::abi::exports_parser::xmlLoadExternalEntity(
-                                sys, ext, self.ctxt,
-                            )
-                        };
-                        if loaded.is_null() {
+                        let Some(bytes) = (unsafe { load_general_entity(entity, self.ctxt) })
+                        else {
                             // UPSTREAM-PARITY (xmlCtxtParseEntity): an external
                             // entity that cannot be loaded (e.g. XML_PARSE_NONET
                             // refusing an http URL) fails silently — the reference
                             // simply expands to nothing.
                             return Ok(());
-                        }
-                        unsafe {
-                            // The loader's input may still hold its bytes
-                            // behind a read callback (a php stream).
-                            let bytes =
-                                crate::libxml2::abi::exports_parser::parser_input_contents(loaded);
-                            let buf = InputBuffer::from_memory(&bytes, None);
-                            self.tokenizer.push_input(buf);
-                            // free_parser_input (xmlFreeInputStream) frees the
-                            // owned buffer; no separate buffer free here.
-                            crate::libxml2::abi::exports_xml2::xmlFreeInputStream(loaded);
-                        }
+                        };
+                        let buf = InputBuffer::from_memory(&bytes, None);
+                        self.tokenizer.push_input(buf);
                     }
                 }
             } else {
@@ -6377,24 +6362,7 @@ impl XmlParser {
                         c.replaceEntities != 0 || c.validate != 0
                     };
                 if want_load {
-                    let loaded = {
-                        let sys = (*ent).SystemID as *const c_char;
-                        let ext = (*ent).ExternalID as *const c_char;
-                        crate::libxml2::abi::exports_parser::xmlLoadExternalEntity(
-                            sys, ext, self.ctxt,
-                        )
-                    };
-                    if !loaded.is_null() {
-                        let base = (*loaded).base;
-                        let end = (*loaded).end;
-                        let len = end.offset_from(base).max(0) as usize;
-                        if !base.is_null() && len > 0 {
-                            owned_ext = Some(core::slice::from_raw_parts(base, len).to_vec());
-                        }
-                        // free_parser_input (xmlFreeInputStream) frees the
-                        // owned buffer; no separate buffer free here.
-                        crate::libxml2::abi::exports_xml2::xmlFreeInputStream(loaded);
-                    }
+                    owned_ext = load_general_entity(ent, self.ctxt).filter(|b| !b.is_empty());
                 }
                 if owned_ext.is_none() {
                     // Unloaded external entity (plain parse, NO_XXE, or a
@@ -6824,20 +6792,7 @@ impl XmlParser {
                     (*ent).flags |= XML_ENT_PARSED;
                     return Ok(());
                 }
-                let loaded = {
-                    let sys = (*ent).SystemID as *const c_char;
-                    let ext = (*ent).ExternalID as *const c_char;
-                    crate::libxml2::abi::exports_parser::xmlLoadExternalEntity(sys, ext, self.ctxt)
-                };
-                if !loaded.is_null() {
-                    let base = (*loaded).base;
-                    let end = (*loaded).end;
-                    let len = end.offset_from(base).max(0) as usize;
-                    if !base.is_null() && len > 0 {
-                        owned = Some(core::slice::from_raw_parts(base, len).to_vec());
-                    }
-                    crate::libxml2::abi::exports_xml2::xmlFreeInputStream(loaded);
-                }
+                owned = load_general_entity(ent, self.ctxt).filter(|b| !b.is_empty());
                 if owned.is_none() {
                     // Unloadable external entity: nothing to parse, exactly as
                     // in the tree path.
@@ -9590,6 +9545,30 @@ impl TrimAscii for [u8] {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Trim leading and trailing ASCII whitespace.
+/// The bytes of external general entity `ent`, loaded in a context of its
+/// own (`load_external_general_entity`) from `ent->URI`, the system ID
+/// resolved against the base at declaration, which is what
+/// xmlParseReference hands xmlParseExternalEntityPrivate (libxml2 2.9.14),
+/// or, without one, the system ID.
+///
+/// # Safety
+///
+/// `ent` must be a live `_xmlEntity`; `ctxt` NULL or a live parser context.
+unsafe fn load_general_entity(ent: *mut _xmlEntity, ctxt: *mut _xmlParserCtxt) -> Option<Vec<u8>> {
+    unsafe {
+        let url = if (*ent).URI.is_null() {
+            (*ent).SystemID
+        } else {
+            (*ent).URI
+        };
+        crate::libxml2::abi::exports_parser::load_external_general_entity(
+            url as *const c_char,
+            (*ent).ExternalID as *const c_char,
+            ctxt,
+        )
+    }
+}
+
 fn trim_ascii(s: &[u8]) -> &[u8] {
     let start = s
         .iter()

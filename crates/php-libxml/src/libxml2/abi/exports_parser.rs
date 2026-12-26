@@ -4334,6 +4334,55 @@ pub unsafe extern "C" fn xmlLoadExternalEntity(
     })
 }
 
+/// Load an external general entity's bytes as libxml2 2.9.14 does.
+///
+/// UPSTREAM-PARITY (parser.c xmlParseExternalEntityPrivate ->
+/// xmlCreateEntityParserCtxtInternal, libxml2 2.9.14): the entity is loaded
+/// in a context of its own, a fresh `xmlNewParserCtxt` that takes only the
+/// parent's options and `input_id + 1`. The loader is handed that context,
+/// with no input and no DTD names, so php's `$context` array is all NULL and
+/// its "resolver function returned null" warning has no position. A failed
+/// load reaches that context's default SAX warning handler, which prints
+/// "I/O warning : failed to load external entity ..." through the generic
+/// channel with no file, line or source excerpt. (The parent's `_private` is
+/// not copied: here it holds the parent's own input buffer, which
+/// `xmlFreeParserCtxt` frees, and no loader reads it.)
+///
+/// Returns the entity's bytes, or `None` when it cannot be loaded.
+///
+/// # Safety
+///
+/// - `url` and `id` must be NULL or valid NUL-terminated C strings.
+/// - `parent` must be NULL or a live parser context.
+pub(crate) unsafe fn load_external_general_entity(
+    url: *const c_char,
+    id: *const c_char,
+    parent: *mut _xmlParserCtxt,
+) -> Option<Vec<u8>> {
+    unsafe {
+        let ctxt = xmlNewParserCtxt();
+        if ctxt.is_null() {
+            return None;
+        }
+        if !parent.is_null() {
+            (*ctxt).options = (*parent).options;
+            (*ctxt).input_id = (*parent).input_id + 1;
+        }
+        let input = xmlLoadExternalEntity(url, id, ctxt);
+        let bytes = if input.is_null() {
+            None
+        } else {
+            // The loader's input may still hold its bytes behind a read
+            // callback (a php stream).
+            let bytes = parser_input_contents(input);
+            crate::libxml2::abi::exports_xml2::xmlFreeInputStream(input);
+            Some(bytes)
+        };
+        crate::libxml2::abi::exports_xml2::xmlFreeParserCtxt(ctxt);
+        bytes
+    }
+}
+
 /// Check an input for HTTP access; with XML_PARSE_NONET set, HTTP inputs are
 /// refused and freed.
 ///
