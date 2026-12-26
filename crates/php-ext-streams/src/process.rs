@@ -92,7 +92,9 @@ fn pclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let mut closed = 0;
     if let Some(mut s) = cell.take() {
-        closed = bridge::run(vm, || s.close())?;
+        let ret = bridge::run(vm, || s.close());
+        cell.release_context();
+        closed = ret?;
     }
     r.close();
     // `FG(pclose_ret)`: the child's exit status for a `popen()` stream,

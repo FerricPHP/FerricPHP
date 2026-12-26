@@ -204,7 +204,6 @@ impl Extension for Streams {
             res::worker_request(phase);
             files::worker_request(phase);
         });
-        php_vm::ext::set_resource_refs_hook(res::context_refs_held);
         m.vm()
             .register_interrupt_handler(res::close_deferred_on_interrupt);
         m.vm()

@@ -350,3 +350,30 @@ debug_zval_dump($c);");
     .concat();
     assert_eq!(out, expected);
 }
+
+/// Master's stream holds its explicit context's resource
+/// (`php_stream_context_set()` in `_php_stream_open_wrapper_ex()`) until it
+/// is freed (`zend_list_delete(context->res)`, the last step of
+/// `_php_stream_free()`): the context stays listed after the script drops
+/// it, its options are the stream's, and it goes with the stream. (php8.5
+/// does not attach it: the context goes with `unset($c)`, the stream has no
+/// options and no context is listed while `$g` is open.)
+#[test]
+fn a_stream_keeps_its_contexts_resource_listed() {
+    let out = php(r"$c = stream_context_create(['x' => ['y' => 1]]);
+$f = fopen('php://memory', 'r', false, $c);
+$n = (int) $c;
+unset($c);
+var_dump(get_resource_type(get_resources()[$n]));
+echo json_encode(stream_context_get_options($f)), PHP_EOL;
+fclose($f);
+var_dump(isset(get_resources()[$n]));
+$g = fopen('php://temp', 'r', false, stream_context_create(['a' => ['b' => 2]]));
+echo count(get_resources('stream-context')), PHP_EOL;
+unset($g);
+echo count(get_resources('stream-context')), PHP_EOL;");
+    assert_eq!(
+        out,
+        "string(14) \"stream-context\"\n{\"x\":{\"y\":1}}\nbool(false)\n1\n0\n"
+    );
+}

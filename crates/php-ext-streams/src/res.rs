@@ -41,9 +41,10 @@ pub struct StreamCell {
     handle: Cell<i64>,
     /// Opened with `pfsockopen()`.
     pub persistent: bool,
-    /// The context resource state attached to the stream (kept alive like
-    /// PHP's `stream->ctx` reference).
-    ctx_keep: Cell<Option<ContextRef>>,
+    /// `stream->ctx`: the resource of the context the stream was opened
+    /// with, one reference to it (`php_stream_context_set()`'s
+    /// `GC_ADDREF`), given back when the stream closes.
+    ctx_keep: Cell<Option<Resource>>,
     /// `fclose()` was called while the stream was in use: close it when
     /// the running operation ends.
     close_requested: Cell<bool>,
@@ -127,11 +128,19 @@ impl StreamCell {
         self.handle.get()
     }
 
-    /// Keeps a context resource alive with the stream.
+    /// Keeps a context resource alive with the stream
+    /// (`stream->ctx = context->res`).
     pub fn keep_context(&self, v: Value) {
         if let Owned::Resource(r) = v.into_owned() {
-            self.ctx_keep.set(ctx_cell_of(&r));
+            self.ctx_keep.set(Some(r));
         }
+    }
+
+    /// The last step of `_php_stream_free()`,
+    /// `zend_list_delete(context->res)`: the closed stream gives back its
+    /// reference to its context's resource.
+    pub(crate) fn release_context(&self) {
+        drop(self.ctx_keep.take());
     }
 }
 
@@ -171,7 +180,8 @@ impl Drop for StreamCell {
             // Released by the executor itself (a CV going out of scope):
             // the close runs PHP code, so it waits for the next safe point
             // (`zend_list_free` closes at once in php-src).
-            let _ = DEFERRED.try_with(|d| d.borrow_mut().push(s));
+            let ctx = self.ctx_keep.take();
+            let _ = DEFERRED.try_with(|d| d.borrow_mut().push((s, ctx)));
             php_vm::interrupt::request_release();
         } else {
             s.close();
@@ -300,7 +310,9 @@ impl Registry {
 // multiply), not SipHash: every stream open and close touches them.
 thread_local! {
     static STREAMS: RefCell<Registry> = const { RefCell::new(Registry::new()) };
-    static DEFERRED: RefCell<Vec<Stream>> = const { RefCell::new(Vec::new()) };
+    /// Streams to close at the next safe point, with the reference each
+    /// holds to its context's resource.
+    static DEFERRED: RefCell<Vec<(Stream, Option<Resource>)>> = const { RefCell::new(Vec::new()) };
     /// Streams a fatal error left open (see [`park_bailed`]).
     static BAILED: RefCell<Vec<Stream>> = const { RefCell::new(Vec::new()) };
     /// Streams whose resource was released while they still close (one per
@@ -406,8 +418,15 @@ pub fn new_stream_ex(mut stream: Stream, wrapper_data: Option<Value>, persistent
     let id = stream.id();
     let number = stream.resource_number();
     let encloses = has_enclosed_stream(&stream);
+    // `php_stream_context_set()`: the stream holds its context's resource;
+    // a directory stream does not attach its context.
+    let ctx_keep = stream
+        .context
+        .as_ref()
+        .filter(|_| !stream.has_flag(php_streams::stream::flags::IS_DIR))
+        .and_then(context_resource);
     let cell = Rc::new(StreamCell {
-        ctx_keep: Cell::new(stream.context.as_ref().filter(|c| c.res() != 0).cloned()),
+        ctx_keep: Cell::new(ctx_keep),
         stream: RefCell::new(Some(stream)),
         id: Cell::new(id),
         handle: Cell::new(0),
@@ -449,10 +468,14 @@ pub fn close_failed(v: &Value) {
     let Kind::Resource(r) = v.kind() else {
         return;
     };
-    if let Some(mut s) = cell_of(r).and_then(|c| c.take()) {
+    let cell = cell_of(r);
+    if let Some(mut s) = cell.as_ref().and_then(|c| c.take()) {
         s.close();
     }
     r.close();
+    if let Some(c) = cell {
+        c.release_context();
+    }
 }
 
 /// `php_stream_from_persistent_id()`: the live stream opened with `pid`.
@@ -549,9 +572,10 @@ pub fn close_deferred(vm: &mut Vm) {
         if pending.is_empty() {
             break;
         }
-        for mut s in pending {
+        for (mut s, ctx) in pending {
             let id = s.id();
             let _ = bridge::run(vm, || s.close());
+            drop(ctx);
             unrelease(id);
         }
     }
@@ -622,6 +646,7 @@ pub fn shutdown(vm: &mut Vm) {
         if let Some(mut s) = c.take() {
             let _ = bridge::run(vm, || s.close());
         }
+        c.release_context();
         close_bailed(vm);
     }
     close_deferred(vm);
@@ -689,31 +714,6 @@ fn new_context_shared(lib: &ContextRef) -> Value {
     Value::Resource(r)
 }
 
-/// The references open streams hold to context resource `r`
-/// (`php_stream_context_set()`: `GC_ADDREF(context->res)` for
-/// `stream->ctx`), which `debug_zval_dump()` counts (GH-10885). Directory
-/// streams do not attach their context.
-pub fn context_refs_held(r: &Resource) -> usize {
-    let Some(ctx) = ctx_cell_of(r) else {
-        return 0;
-    };
-    let cells: Vec<Rc<StreamCell>> = STREAMS.with(|m| m.borrow().cells());
-    let holds = |c: &StreamCell| {
-        let kept = c.ctx_keep.take();
-        let keeps = kept.as_ref().is_some_and(|k| Rc::ptr_eq(k, &ctx));
-        c.ctx_keep.set(kept);
-        keeps
-            && match c.stream.try_borrow() {
-                Ok(s) => s
-                    .as_ref()
-                    .is_some_and(|s| !s.has_flag(php_streams::stream::flags::IS_DIR)),
-                // In use by a running operation: still open.
-                Err(_) => true,
-            }
-    };
-    cells.iter().filter(|c| holds(c)).count()
-}
-
 /// The context of a context resource.
 pub fn ctx_cell_of(r: &Resource) -> Option<ContextRef> {
     if r.is_closed() {
@@ -726,10 +726,14 @@ pub fn ctx_cell_of(r: &Resource) -> Option<ContextRef> {
 /// context's own, one more reference to it (`GC_ADDREF(context->res)` in
 /// `user_stream_create_object()`).
 pub fn context_value(ctx: &ContextRef) -> Value {
+    context_resource(ctx).map_or(Value::Null, Value::Resource)
+}
+
+/// The resource of a library context, while it is listed.
+fn context_resource(ctx: &ContextRef) -> Option<Resource> {
     own_resource(ctx.res(), |r| {
         ctx_cell_of(r).is_some_and(|o| Rc::ptr_eq(&o, ctx))
     })
-    .map_or(Value::Null, Value::Resource)
 }
 
 /// The listed resource numbered `handle`, if `is_it` says it is the one
@@ -986,7 +990,9 @@ pub fn with_stream<R>(
     let r = bridge::run_stream(vm, || cell.get().map(|mut s| f(&mut s)));
     if cell.close_requested.replace(false) {
         if let Some(mut s) = cell.take() {
-            bridge::run(vm, || s.close())?;
+            let closed = bridge::run(vm, || s.close());
+            cell.release_context();
+            closed?;
         }
     }
     r
@@ -1147,17 +1153,17 @@ mod tests {
             panic!()
         };
         let ctx = ctx_cell_of(cr).expect("ctx");
-        assert_eq!(context_refs_held(cr), 0);
+        let alone = cr.refcount();
         let mut s = php_streams::memory::memory_create(php_streams::mode::TempMode::Default);
         s.context = Some(Rc::clone(&ctx));
         let sv = new_stream(s, None);
         let Kind::Resource(sr) = &sv.kind() else {
             panic!()
         };
-        assert_eq!(context_refs_held(cr), 1);
-        let cell = cell_of(sr).expect("cell");
-        drop(cell.take());
-        assert_eq!(context_refs_held(cr), 0);
+        assert_eq!(cr.refcount(), alone + 1);
+        close_failed(&sv);
+        assert!(sr.is_closed());
+        assert_eq!(cr.refcount(), alone);
     }
 
     #[test]
