@@ -36,8 +36,8 @@ thread_local! {
     static ORIG_INI_RESTORE: Cell<Option<NativeFn>> = const { Cell::new(None) };
     /// `ini_restore()` is running: the modify hooks restore.
     static RESTORING: Cell<bool> = const { Cell::new(false) };
-    /// The (VM registry generation, store revision) [`sync`] last left in
-    /// sync.
+    /// The (generation of the session directives in the VM registry, store
+    /// revision) [`sync`] last left in sync.
     static LAST_SYNC: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
 }
 
@@ -138,14 +138,15 @@ pub(crate) fn config_value(vm: &Vm, name: &str) -> Option<Vec<u8>> {
 /// Copies the library's values into the VM registry.
 ///
 /// Runs after every session entry point and at request start and end, so
-/// it first compares the two sides' stamps (the VM registry's generation
-/// and the store's revision) with those of the last pass: when neither
-/// side changed since a pass that left them in sync, there is nothing to
-/// copy. Otherwise each directive costs two registry probes, and only
+/// it first compares the two sides' stamps (the generation of the session
+/// module's directives in the VM registry, which the `ini_set()` calls and
+/// end-of-request restores of other directives leave alone, and the store's
+/// revision) with those of the last pass: when neither side changed since
+/// a pass that left them in sync, there is nothing to copy. Otherwise each directive costs two registry probes, and only
 /// directives that differ are restored or altered.
 pub(crate) fn sync(h: &mut VmHost<'_>) {
     let (state, vm) = h.state_and_vm();
-    let stamp = (vm.ini.generation(), state.ini.revision());
+    let stamp = (vm.ini.module_generation("session"), state.ini.revision());
     if LAST_SYNC.with(Cell::get) == Some(stamp) {
         return;
     }
@@ -171,7 +172,7 @@ pub(crate) fn sync(h: &mut VmHost<'_>) {
             );
         }
     }
-    let stamp = (vm.ini.generation(), state.ini.revision());
+    let stamp = (vm.ini.module_generation("session"), state.ini.revision());
     LAST_SYNC.with(|c| c.set(Some(stamp)));
 }
 

@@ -31,6 +31,7 @@ use super::graph::Graph;
 use crate::closure::ClosureData;
 use crate::fiber::FiberData;
 use crate::generator::{Delegate, GenData};
+use crate::reflection::Refl;
 use crate::vm::{FinState, ForeachIter, Frame, PendingCall};
 use php_runtime::{HashTable, Obj, ObjWeak, PhpRef, Value, ZArray};
 use rustc_hash::FxHashMap;
@@ -203,6 +204,32 @@ pub(crate) fn root_native_state(state: &dyn Any) {
     }
 }
 
+/// [`root_native_state`] of a closure's state, the commonest native state
+/// freed (every callback of a request): traversed directly.
+pub(crate) fn root_closure_state(c: &ClosureData) {
+    c.gc_traverse(&mut GcVisitor {
+        graph: None,
+        from: super::graph::NONE,
+    });
+}
+
+/// [`root_native_state`] of state kept in its object's own block
+/// (`object::TailBlock`): a reflection object's, the commonest boxed state
+/// by far and one that mostly holds nothing (only a `ReflectionObject`, a
+/// reflected closure, generator or fiber does). It is traversed directly,
+/// without the registry's lookup and its erased call; other state takes
+/// the usual way.
+pub(crate) fn root_block_state(state: &dyn Any) {
+    if let Some(r) = state.downcast_ref::<Refl>() {
+        r.gc_traverse(&mut GcVisitor {
+            graph: None,
+            from: super::graph::NONE,
+        });
+        return;
+    }
+    root_native_state(state);
+}
+
 /// Native object state whose references the collector can enumerate (the
 /// `get_gc` object handler). See the module documentation for the
 /// contract.
@@ -313,6 +340,7 @@ pub(super) fn register_engine_traversals() {
     insert::<ClosureData>(ClosureData::gc_traverse, false);
     insert::<GenData>(GenData::gc_traverse, false);
     insert::<FiberData>(FiberData::gc_traverse, false);
+    insert::<Refl>(Refl::gc_traverse, false);
 }
 
 /// Statics storage shared through an `Rc`: owned only when unshared.
@@ -352,6 +380,7 @@ fn frame(v: &mut GcVisitor<'_>, f: &Frame) {
             ForeachIter::ArrayRef { r, .. } => v.reference(r),
             ForeachIter::Props { subject, .. } => v.value(subject),
             ForeachIter::Iterator { obj, .. } | ForeachIter::Generator { obj, .. } => v.obj(obj),
+            ForeachIter::PropsTable(walk) | ForeachIter::PropsSlots(walk) => v.obj(&walk.obj),
             // Native iterators keep their own handles.
             ForeachIter::Native(..) | ForeachIter::Empty => {}
         }
@@ -422,6 +451,29 @@ impl GcTraverse for GenData {
         }
         if let Some(c) = &self.closure {
             v.obj(c);
+        }
+    }
+}
+
+/// `reflection_get_gc`: the object a reflection object holds
+/// (`intern->obj`): the object of a `ReflectionObject`, the closure of a
+/// reflected closure or of its parameter, a generator, a fiber.
+impl GcTraverse for Refl {
+    fn gc_traverse(&self, v: &mut GcVisitor<'_>) {
+        match self {
+            Refl::Class { obj: Some(o), .. } | Refl::Fiber(o) => v.obj(o),
+            Refl::Function(f) | Refl::Param { f, .. } => {
+                if let Some(c) = &f.closure {
+                    v.obj(c);
+                }
+            }
+            Refl::Generator(g, f) => {
+                v.obj(g);
+                if let Some(c) = f.as_ref().and_then(|f| f.closure.as_ref()) {
+                    v.obj(c);
+                }
+            }
+            _ => {}
         }
     }
 }

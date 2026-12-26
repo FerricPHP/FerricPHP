@@ -1079,6 +1079,35 @@ impl Drop for CompareDepth {
     }
 }
 
+/// The nesting level and the recursion protection of one table being
+/// compared (`zend_hash_compare`'s `GC_PROTECT_RECURSION` and stack check),
+/// taken when the comparison first reaches an element that could lead
+/// back to a table: at once inside another array comparison (the table may
+/// be the one being compared further out), otherwise at the first element
+/// pair that is not two integers or two strings. A table of scalars
+/// compared on its own never takes them: nothing can observe them there.
+struct CompareGuards(Option<(CompareDepth, RecursionGuard)>);
+
+impl CompareGuards {
+    fn unless_outermost(addr: usize) -> RtResult<Self> {
+        let (depth, limit) = COMPARE_DEPTH.with(std::cell::Cell::get);
+        let mut g = CompareGuards(None);
+        if depth != 0 || limit == 0 {
+            g.enter(addr)?;
+        }
+        Ok(g)
+    }
+
+    #[inline]
+    fn enter(&mut self, addr: usize) -> RtResult<()> {
+        if self.0.is_none() {
+            let depth = CompareDepth::enter()?;
+            self.0 = Some((depth, RecursionGuard::enter(addr)?));
+        }
+        Ok(())
+    }
+}
+
 /// `zend_hash_compare(ht1, ht2, zend_compare, ordered = 0)` on tables.
 pub fn compare_tables(
     a: &HashTable,
@@ -1088,8 +1117,8 @@ pub fn compare_tables(
     if std::ptr::eq(a, b) {
         return Ok(0);
     }
-    let _depth = CompareDepth::enter()?;
-    let _guard = RecursionGuard::enter(std::ptr::from_ref(a) as usize)?;
+    let addr = std::ptr::from_ref(a) as usize;
+    let mut guards = CompareGuards::unless_outermost(addr)?;
     if a.len() != b.len() {
         return Ok(if a.len() > b.len() { 1 } else { -1 });
     }
@@ -1097,6 +1126,27 @@ pub fn compare_tables(
         let Some(v2) = b.get(k) else {
             return Ok(1);
         };
+        // Two integers or two strings: `zend_compare`'s answer at once,
+        // nothing that could come back to this table.
+        match (v1.kind(), v2.kind()) {
+            (Kind::Int(x), Kind::Int(y)) => {
+                if x != y {
+                    return Ok(three_way_i(*x, *y));
+                }
+                continue;
+            }
+            (Kind::Str(x), Kind::Str(y)) => {
+                if !ZStr::ptr_eq(x, y) {
+                    let r = smart_strcmp(x.as_bytes(), y.as_bytes());
+                    if r != 0 {
+                        return Ok(r);
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        guards.enter(addr)?;
         let r = compare(v1, v2, ctx)?;
         if r != 0 {
             return Ok(r);
@@ -1184,13 +1234,33 @@ pub fn is_identical(a: &Value, b: &Value) -> RtResult<bool> {
 }
 
 fn tables_identical(a: &HashTable, b: &HashTable) -> RtResult<bool> {
-    let _depth = CompareDepth::enter()?;
-    let _guard = RecursionGuard::enter(std::ptr::from_ref(a) as usize)?;
+    let addr = std::ptr::from_ref(a) as usize;
+    let mut guards = CompareGuards::unless_outermost(addr)?;
     if a.len() != b.len() {
         return Ok(false);
     }
     for ((k1, v1), (k2, v2)) in a.iter().zip(b.iter()) {
-        if k1 != k2 || !is_identical(v1, v2)? {
+        if k1 != k2 {
+            return Ok(false);
+        }
+        // (As in [`compare_tables`].)
+        match (v1.kind(), v2.kind()) {
+            (Kind::Int(x), Kind::Int(y)) => {
+                if x != y {
+                    return Ok(false);
+                }
+                continue;
+            }
+            (Kind::Str(x), Kind::Str(y)) => {
+                if x != y {
+                    return Ok(false);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        guards.enter(addr)?;
+        if !is_identical(v1, v2)? {
             return Ok(false);
         }
     }

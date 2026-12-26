@@ -1849,6 +1849,23 @@ impl Value {
         Some(unsafe { &mut *t })
     }
 
+    /// The table of a counted array, writable where it is, whoever else
+    /// holds the array ([`ZArray::table_mut_shared`]); `None` for anything
+    /// else. Nothing about the handle changes.
+    ///
+    /// # Safety
+    /// As [`ZArray::table_mut_shared`].
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub unsafe fn array_mut_shared(&mut self) -> Option<&mut crate::array::HashTable> {
+        if self.ty() != ty::ARRAY {
+            return None;
+        }
+        // SAFETY: an `IS_ARRAY` value's word is its `ZArray`; the rest is
+        // the caller's.
+        unsafe { self.handle_mut::<ZArray>().table_mut_shared() }
+    }
+
     /// The array's table when this is an array held by this handle alone
     /// (no separation, so the type info stays as it is).
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -2105,6 +2122,20 @@ pub trait PhpObject: Any {
     /// reaches zero (`zend_objects_store_del` calls the destructor there).
     /// A clone of `this` taken here keeps the object alive.
     fn release_last(&self, _this: &Obj) {}
+    /// The whole release of the last handle, `o` (`zend_objects_store_del`):
+    /// [`Obj::release_by_steps`], unless a type of which thousands come and
+    /// go does the same in one function of its own.
+    ///
+    /// # Safety
+    /// `o` is the last handle of an object whose payload is a `Self`; it is
+    /// not used after.
+    unsafe fn release(o: &Obj)
+    where
+        Self: Sized,
+    {
+        // SAFETY: the caller's.
+        unsafe { Obj::release_by_steps(o) }
+    }
 }
 
 /// The block an [`Obj`] points to: a 16-byte header, then the object.
@@ -2136,6 +2167,8 @@ struct ObjMeta {
     /// dropped and only weak handles keep the block.
     size: usize,
     align: usize,
+    /// The payload's [`PhpObject::release`].
+    release: unsafe fn(&Obj),
 }
 
 /// The [`ObjMeta`] of the blocks holding a `T` that
@@ -2152,6 +2185,7 @@ impl<T: PhpObject, F: 'static> MetaOf<T, F> {
         type_id: TypeId::of::<F>(),
         size: size_of::<ObjBox<T>>(),
         align: align_of::<ObjBox<T>>(),
+        release: T::release,
     };
 }
 
@@ -2173,6 +2207,7 @@ const EMPTY_META: ObjMeta = ObjMeta {
     type_id: TypeId::of::<ObjHead>(),
     size: size_of::<ObjHead>(),
     align: align_of::<ObjHead>(),
+    release: Obj::release_by_steps,
 };
 
 /// The offset of an object of type `T` inside its block: 16 for every type
@@ -2443,6 +2478,72 @@ impl Obj {
         self.head().strong.get()
     }
 
+    /// The release of the last handle `o` through the payload's trait: the
+    /// object acts first ([`PhpObject::release_last`]; it may take a new
+    /// handle), then the count drops and, at zero, the object is dropped
+    /// and its block freed.
+    ///
+    /// # Safety
+    /// `o` is the last handle of its object and is not used after.
+    #[cold]
+    #[inline(never)]
+    pub unsafe fn release_by_steps(o: &Obj) {
+        o.as_dyn().release_last(o);
+        let c = &o.head().strong;
+        let n = c.get() - 1;
+        c.set(n);
+        if n == 0 {
+            free_obj(o.0);
+        }
+    }
+
+    /// The last part of [`release_by_steps`](Self::release_by_steps) for a
+    /// payload the caller knows to be a `T`, whose drop and layout are then
+    /// the compiler's to know: the count at zero, the payload dropped, the
+    /// block freed.
+    ///
+    /// # Safety
+    /// `o` is the last handle of an object whose payload is a `T`, has
+    /// nothing to do before it goes, and is not used after.
+    #[inline]
+    pub unsafe fn free_last<T: PhpObject>(o: &Obj) {
+        let head = o.0.as_ptr();
+        // SAFETY: the caller's: the block holds a `T` nobody else reaches
+        // (a weak handle finds the count 0). As in `free_obj`.
+        unsafe {
+            debug_assert_eq!((*head).strong.get(), 1);
+            (*head).strong.set(0);
+            std::ptr::drop_in_place(&raw mut (*head.cast::<ObjBox<T>>()).value);
+            give_block(head, Layout::new::<ObjBox<T>>());
+        }
+    }
+
+    /// `GC_REFCOUNT` 0, before the object is taken apart: no weak handle
+    /// finds it from here on. [`free_block`](Self::free_block) ends what
+    /// this begins.
+    ///
+    /// # Safety
+    /// This is the last handle of the object; it is neither cloned nor
+    /// dropped after.
+    #[inline]
+    pub unsafe fn count_down_last(&self) {
+        debug_assert_eq!(self.head().strong.get(), 1);
+        self.head().strong.set(0);
+    }
+
+    /// Frees the block of an object taken apart, unless a weak handle still
+    /// holds it (which frees it then).
+    ///
+    /// # Safety
+    /// [`count_down_last`](Self::count_down_last) was called, everything
+    /// the payload owned was released, and nothing reads the object after.
+    #[inline]
+    pub unsafe fn free_block(&self) {
+        let head = self.0.as_ptr();
+        // SAFETY: the caller's; the block's layout is its `ObjMeta`'s.
+        unsafe { give_block(head, block_layout(head)) }
+    }
+
     /// A handle that does not keep the object alive (`WeakReference`).
     #[inline]
     #[must_use]
@@ -2500,19 +2601,33 @@ impl Drop for Obj {
     }
 }
 
-/// The last handle of an object lets go: the object acts first (it may
-/// take a new handle), then the count drops and, at zero, the object is
-/// freed. Out of line and cold, as `zend_objects_store_del` is behind
-/// `rc_dtor_func`.
+/// The last handle of an object lets go: the payload type's
+/// [`PhpObject::release`]. Out of line and cold, as
+/// `zend_objects_store_del` is behind `rc_dtor_func`: three loads and a
+/// jump, for the many places that drop a handle.
 #[cold]
 #[inline(never)]
 fn release_last_obj(o: &Obj) {
-    o.as_dyn().release_last(o);
-    let c = &o.head().strong;
-    let n = c.get() - 1;
-    c.set(n);
-    if n == 0 {
-        free_obj(o.0);
+    // SAFETY: the one caller drops `o`, whose count it found to be 1; the
+    // block's `ObjMeta` is its payload type's.
+    unsafe { (o.head().meta.release)(o) }
+}
+
+/// Gives back the weak count the strong handles of the block at `head` held
+/// together: they are gone and the payload is dropped. The block, of
+/// `layout`, goes with it unless a weak handle is left.
+///
+/// # Safety
+/// As said, once for a block.
+#[inline]
+unsafe fn give_block(head: *mut ObjHead, layout: Layout) {
+    // SAFETY: the caller's.
+    unsafe {
+        let w = (*head).weak.get() - 1;
+        (*head).weak.set(w);
+        if w == 0 {
+            alloc::dealloc(head.cast(), layout);
+        }
     }
 }
 
@@ -2541,11 +2656,7 @@ fn free_obj(p: NonNull<ObjHead>) {
             (*head).meta.vtable.cast_mut(),
         ]);
         std::ptr::drop_in_place(fat);
-        let w = (*head).weak.get() - 1;
-        (*head).weak.set(w);
-        if w == 0 {
-            alloc::dealloc(p.as_ptr().cast(), block_layout(head));
-        }
+        give_block(head, block_layout(head));
     }
 }
 

@@ -1,0 +1,126 @@
+int(4)
+int(4)
+string(2) "4x"
+string(2) "4x"
+float(9.223372036854776E+18)
+float(1.8446744073709552E+19)
+float(-9.223372036854776E+18)
+int(3)
+TypeError: Cannot assign string to property A::$t of type int
+
+Deprecated: Implicit conversion from float 4.5 to int loses precision in Standard input code on line 21
+int(4)
+int(1)
+string(2) "ab"
+float(5)
+array(2) {
+  ["k"]=>
+  int(0)
+  [0]=>
+  int(1)
+}
+int(5)
+int(7)
+TypeError: Unsupported operand types: int + array
+DivisionByZeroError: Modulo by zero
+int(6)
+int(11)
+int(11)
+int(2)
+int(2)
+int(2)
+int(103)
+int(2)
+int(-3)
+Error: Cannot access private property A::$priv
+Error: Access to undeclared static property A::$nope
+Error: Class "Nope" not found
+
+Warning: Undefined variable $undef in Standard input code on line 36
+int(0)
+int(16)
+float(2.5)
+int(4)
+int(5)
+string(2) "5x"
+string(2) "5x"
+float(9.223372036854776E+18)
+float(1.8446744073709552E+19)
+float(-9.223372036854776E+18)
+int(3)
+TypeError: Cannot assign string to property A::$t of type int
+
+Deprecated: Implicit conversion from float 4.5 to int loses precision in Standard input code on line 21
+int(4)
+int(1)
+string(2) "ab"
+float(5)
+array(2) {
+  ["k"]=>
+  int(1)
+  [0]=>
+  int(1)
+}
+int(5)
+int(7)
+TypeError: Unsupported operand types: int + array
+DivisionByZeroError: Modulo by zero
+int(6)
+int(11)
+int(11)
+int(2)
+int(2)
+int(2)
+int(103)
+int(4)
+int(-8)
+Error: Cannot access private property A::$priv
+Error: Access to undeclared static property A::$nope
+Error: Class "Nope" not found
+
+Warning: Undefined variable $undef in Standard input code on line 36
+int(0)
+int(16)
+float(2.5)
+int(4)
+int(6)
+string(2) "6x"
+string(2) "6x"
+float(9.223372036854776E+18)
+float(1.8446744073709552E+19)
+float(-9.223372036854776E+18)
+int(3)
+TypeError: Cannot assign string to property A::$t of type int
+
+Deprecated: Implicit conversion from float 4.5 to int loses precision in Standard input code on line 21
+int(4)
+int(1)
+string(2) "ab"
+float(5)
+array(2) {
+  ["k"]=>
+  int(2)
+  [0]=>
+  int(1)
+}
+int(5)
+int(7)
+TypeError: Unsupported operand types: int + array
+DivisionByZeroError: Modulo by zero
+int(6)
+int(11)
+int(11)
+int(2)
+int(2)
+int(2)
+int(103)
+int(8)
+int(-13)
+Error: Cannot access private property A::$priv
+Error: Access to undeclared static property A::$nope
+Error: Class "Nope" not found
+
+Warning: Undefined variable $undef in Standard input code on line 36
+int(0)
+int(16)
+float(2.5)

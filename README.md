@@ -194,21 +194,26 @@ The standard release build is `scripts/nopie-build.sh`, what `scripts/acceptance
 default: `php` non-PIE (`-C relocation-model=static`, at the cost of ASLR for the executable's
 own image; shared libraries and the Apache module keep it), then laid out by LLVM BOLT
 (`scripts/bolt-build.sh`, when `apt install bolt-21` has installed it) from a run of the
-benchmarks: the code requests run is packed together, which saves few instructions but
-instruction-cache misses. Measured on 19 Dec 2026 (`eeb64f97`) on WordPress pages, which
-neither step is trained on, against the plain build: simulated cycles (callgrind's cache and
-branch simulation) 1633M -> 1596M (-2.3%), first-level instruction-cache misses -15%, CPU time
-a round 172 -> 165 ms. Non-PIE alone is -0.4%; it is there because BOLT cannot rewrite the PIE
-build. The profile-guided build below is opt-in: trained on the benchmarks and php-src tests,
-it speeds up what it was trained on (Zend/bench.php -7.5% CPU) but made WordPress +3.7%
-simulated cycles (+4.4% instructions), with or without BOLT. WordPress and MediaWiki are
-measurement benchmarks, never training targets.
+benchmarks and of an application, Doctrine DBAL (`scripts/train/app.sh`; fetch it once with
+`app-tests/run-all-app-tests.sh --fetch-only doctrine-dbal`, without it the benchmarks are all
+the training): the code requests run is packed together, which saves few instructions but
+instruction-cache misses. Measured on 26 Dec 2026 on warm Laravel pages, which nothing is
+trained on, in CPU time a round (C PHP: 15.86 ms): plain build 35.9 ms, non-PIE 34.7, with BOLT
+trained on the benchmarks alone 34.5, on the benchmarks and DBAL 31.05. Non-PIE is there because
+BOLT cannot rewrite the PIE build. The profile-guided build below is opt-in: trained on the
+benchmarks and php-src tests, without DBAL, it speeds up what it was trained on (Zend/bench.php
+-7.5% CPU) but made WordPress +3.7% simulated cycles (+4.4% instructions), with or without BOLT.
+WordPress and MediaWiki are measurement benchmarks, never training targets.
+
+The built-in servers (`php -S`, `php-server`) keep PHP's heap on transparent huge pages where
+Linux offers them (warm Laravel pages: -5.7% CPU time); `USE_ZEND_ALLOC_HUGE_PAGES=0` turns that
+off, and any other number turns huge pages on for every SAPI, as in C PHP.
 
 `scripts/pgo-build.sh` builds the release binaries twice. The first build is instrumented and
-runs the benchmarks above and eight php-src test folders (Zend, tests, ext/standard, spl, pcre,
-json, date, mbstring); the second build is compiled with the record of
-how that code ran, so the compiler lays out and inlines the interpreter for the paths PHP code
-takes. The source is the same and so is the behaviour: the whole in-scope php-src suite gives
+runs the benchmarks above, eight php-src test folders (Zend, tests, ext/standard, spl, pcre,
+json, date, mbstring) and Doctrine DBAL when it is there; the second build is compiled with the
+record of how that code ran, so the compiler lays out and inlines the interpreter for the paths
+PHP code takes. The source is the same and so is the behaviour: the whole in-scope php-src suite gives
 the same results on these binaries as on the plain build.
 
 ```sh

@@ -4,8 +4,8 @@
 
 use php_date::api::{self, DateStringIntervalError, Interval, IntervalKind};
 use php_date::{RelTime, UNSET};
+use php_runtime::{ArrayKey, Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_runtime::{Kind, Owned};
-use php_runtime::{Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_vm::ext::{acc, Args, ClassBuilder, ClassHooks, ModuleBuilder, PropCtx, VmResult};
 use php_vm::object;
 use php_vm::Vm;
@@ -15,8 +15,8 @@ use crate::datetime::{
     add_common_properties, clone_hook, obj_arg, restore_custom, wakeup_deprecation,
 };
 use crate::objects::{
-    class, instantiate, interval_of, new_interval, require_interval, set_interval, std_props,
-    sync_interval_props, IntervalObj,
+    class, instantiate, interval_entries, interval_of, new_interval, require_interval,
+    set_interval, std_props, sync_interval_props, IntervalObj,
 };
 
 /// The properties backed by the native interval.
@@ -78,11 +78,10 @@ fn format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `date_interval_object_to_hash()`.
 fn add_interval_props(props: &mut ZArray, iv: &Interval) {
-    if let Owned::Array(d) = to_php(&iv.props()).into_owned() {
-        for (k, v) in &d {
-            props.make_mut().insert(k.clone(), v.clone());
-        }
-    }
+    let t = props.make_mut();
+    interval_entries(iv, |k, v| {
+        t.insert(ArrayKey::Str(k.clone()), v);
+    });
 }
 
 /// `zval_get_long()` for the hash restore (silent).
@@ -250,44 +249,127 @@ fn get_properties(_vm: &mut Vm, o: &Obj) -> VmResult<Option<ZArray>> {
     Ok(None)
 }
 
+/// The names `date_interval_read_property()`, `_write_property()` and
+/// `_get_property_ptr_ptr()` answer for themselves; every other name is
+/// the standard handlers'.
+const NATIVE_PROPS: &[&[u8]] = &[b"y", b"m", b"d", b"h", b"i", b"s", b"f", b"invert", b"days"];
+
 /// `date_interval_read_property()`.
 fn read_property(_vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
-    let Ok(n) = std::str::from_utf8(name.as_bytes()) else {
-        return Ok(None);
+    // The names the interval answers for, told by their bytes in one look
+    // (checking every name for UTF-8 first cost more than the read: Carbon
+    // reads these a thousand times a page), and the field read where it
+    // is: the interval is not cloned, nor its value built twice.
+    #[derive(Clone, Copy)]
+    enum Field {
+        Y,
+        M,
+        D,
+        H,
+        I,
+        S,
+        F,
+        Invert,
+        Days,
+    }
+    let field = match name.as_bytes() {
+        [b'y'] => Field::Y,
+        [b'm'] => Field::M,
+        [b'd'] => Field::D,
+        [b'h'] => Field::H,
+        [b'i'] => Field::I,
+        [b's'] => Field::S,
+        [b'f'] => Field::F,
+        b"invert" => Field::Invert,
+        b"days" => Field::Days,
+        _ => return Ok(None),
     };
-    // Read in place: the interval is not cloned for one field.
-    Ok(
-        object::internal::<IntervalObj, _>(o, |s| s.iv.as_ref().and_then(|iv| iv.read_prop(n)))
-            .flatten()
-            .map(|v| to_php(&v)),
-    )
+    Ok(object::internal::<IntervalObj, _>(o, |s| {
+        let iv = s.iv.as_ref()?;
+        let r = &iv.rel;
+        Some(match field {
+            Field::Y => Value::Int(r.y),
+            Field::M => Value::Int(r.m),
+            Field::D => Value::Int(r.d),
+            Field::H => Value::Int(r.h),
+            Field::I => Value::Int(r.i),
+            Field::S => Value::Int(r.s),
+            // (As `Interval::read_prop`: the fraction of a second.)
+            #[allow(clippy::cast_precision_loss)]
+            Field::F => Value::Float(r.us as f64 / 1_000_000.0),
+            Field::Invert => Value::Int(i64::from(r.invert)),
+            // An unset day count reads `false`: the library's rule.
+            Field::Days => return iv.read_prop("days").map(|v| to_php(&v)),
+        })
+    })
+    .flatten())
 }
 
 /// `date_interval_write_property()`.
+///
+/// The field is written where it is, after the value is converted
+/// (`obj->diff->y = zval_get_long(value)`): the interval is not copied out
+/// and put back for one field.
 fn write_property(vm: &mut Vm, o: &Obj, name: &ZStr, v: &Value) -> VmResult<bool> {
-    let Some(mut iv) = interval_of(o) else {
-        return Ok(false);
+    let n = match name.as_bytes() {
+        b"y" => "y",
+        b"m" => "m",
+        b"d" => "d",
+        b"h" => "h",
+        b"i" => "i",
+        b"s" => "s",
+        b"f" => "f",
+        b"invert" => "invert",
+        _ => return Ok(false),
     };
-    let n = name.as_bytes();
-    if n == b"f" {
-        let f = vm.value_to_float(v)? * 1_000_000.0;
-        iv.rel.us = dval_to_lval(vm, f)?;
-    } else if matches!(n, b"y" | b"m" | b"d" | b"h" | b"i" | b"s" | b"invert") {
-        let i = vm.value_to_int(v)?;
-        iv.write_prop(&lossy(n), i);
-    } else {
+    // (`!obj->initialized`: the standard handler's.)
+    if !object::internal::<IntervalObj, _>(o, |s| s.iv.is_some()).unwrap_or(false) {
         return Ok(false);
     }
-    set_interval(o, Some(iv));
+    if n == "f" {
+        let f = vm.value_to_float(v)? * 1_000_000.0;
+        let us = dval_to_lval(vm, f)?;
+        object::internal::<IntervalObj, _>(o, |s| {
+            if let Some(iv) = s.iv.as_mut() {
+                iv.rel.us = us;
+            }
+        });
+    } else {
+        let i = vm.value_to_int(v)?;
+        object::internal::<IntervalObj, _>(o, |s| {
+            if let Some(iv) = s.iv.as_mut() {
+                iv.write_prop(n, i);
+            }
+        });
+    }
     Ok(true)
 }
 
 /// `date_interval_has_property()`.
+///
+/// An initialised interval reads before it asks: one of its own names is
+/// answered from the interval, and any other name goes to
+/// `zend_std_read_property` with `BP_VAR_IS`, which calls `__isset()` and
+/// `__get()`. So `isset()` and `property_exists()` of a subclass with
+/// `__get()` alone (Carbon's `CarbonInterval`) call `__get()` and answer
+/// for what it returns, and a subclass's `__isset()` that says no is asked
+/// a second time by `zend_std_has_property`, which only then decides.
 fn has_property(vm: &mut Vm, o: &Obj, name: &ZStr, check_empty: bool) -> VmResult<Option<bool>> {
-    let Some(v) = read_property(vm, o, name)? else {
-        return Ok(None);
+    // (Read before `__get()` can run a handler of its own.)
+    let exists = vm.property_context() == PropCtx::Exists;
+    let v = if let Some(v) = read_property(vm, o, name)? {
+        v
+    } else {
+        // `!obj->initialized`: `zend_std_has_property`'s.
+        if !object::internal::<IntervalObj, _>(o, |s| s.iv.is_some()).unwrap_or(false) {
+            return Ok(None);
+        }
+        let Some(v) = vm.std_read_property_is(o, name)? else {
+            return Ok(None);
+        };
+        v
     };
-    if vm.property_context() == PropCtx::Exists {
+    if exists {
         return Ok(Some(true));
     }
     if check_empty {
@@ -334,6 +416,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
             read_property: Some(read_property),
             write_property: Some(write_property),
             has_property: Some(has_property),
+            native_props: Some(NATIVE_PROPS),
             compare: Some(compare),
             ..ClassHooks::default()
         })

@@ -974,7 +974,7 @@ fn explicit_binding_survives_request_end() {
     drop(c);
     a.unbind_current_thread();
     assert!(!a.is_bound_to_current_thread());
-    // A thread bound by `request_start` itself (a php -S request thread) is
+    // A thread bound by `request_start` itself (a per-request thread) is
     // unbound by `request_end`, also after a second `request_start` on it.
     a.request_start(None).expect("unlimited");
     assert!(a.is_bound_to_current_thread());
@@ -1464,7 +1464,7 @@ fn gc_mem_caches_gives_empty_runs_and_chunks_back() {
 
 #[test]
 fn request_end_collects_the_heap_of_a_request_bound_thread() {
-    // A php -S / mod_php request thread, bound by `request_start`, gives
+    // A request thread bound by `request_start` gives
     // back the runs and chunks its request freed before it gives the heap
     // up (php-src resets its whole heap at every request end).
     let (per_run, _, runs) = three_k_runs();

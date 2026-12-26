@@ -131,8 +131,9 @@ pub enum QuickInclude {
     No,
     /// An `_once` of a file included before.
     Included,
-    /// The cached unit, counted as a hit, installed, and its path among the
-    /// included files.
+    /// The cached unit, counted as a hit, and its path among the included
+    /// files. It has no anonymous classes, and is not installed yet
+    /// ([`Vm::install_cached_unit`]): the VM does it.
     Unit(Rc<CompiledUnit>),
 }
 
@@ -393,6 +394,16 @@ impl Vm {
         new
     }
 
+    /// [`Vm::note_included`] of a path whose hash the caller has: the
+    /// string is read only to tell it from another path of its chain.
+    pub fn note_included_hashed(&mut self, path: &ZStr, hash: u64) -> bool {
+        let new = self.included_set.insert_hashed(path, hash);
+        if new {
+            self.included.push(path.clone());
+        }
+        new
+    }
+
     /// `zend_optimizer_register_pass`: `pass` runs after opcache's
     /// optimizer on each script it compiles.
     pub fn register_optimizer_pass(pass: OptimizerPassFn) {
@@ -533,6 +544,15 @@ impl Vm {
     /// then compiles the file) when the unit declares anonymous classes
     /// named for a different counter than the current one.
     pub fn install_cached_unit(&mut self, unit: &Rc<CompiledUnit>, filename: &ZStr) -> bool {
+        // The usual file did nothing but to declare: known by its first
+        // lines.
+        let brief = unit.brief();
+        if brief.bare && !crate::auto_globals::any_compiled() {
+            if brief.declares {
+                self.units.push(unit.clone());
+            }
+            return true;
+        }
         let meta = &unit.meta;
         let declares_anon = unit.anon_end != meta.anon_base;
         if declares_anon && meta.anon_base != self.anon_counter {
@@ -548,7 +568,7 @@ impl Vm {
         if let Some(off) = meta.halt_offset {
             self.ext.halt_offsets.insert(filename.clone(), off);
         }
-        if declares_anything(unit) {
+        if brief.declares {
             self.units.push(unit.clone());
         }
         true
@@ -557,8 +577,8 @@ impl Vm {
     /// The constants the compiler may substitute (`zend_try_ct_eval_const`,
     /// `can_ct_eval_const` in `Zend/zend_compile.c`): the internal (not
     /// user-defined) constants with a scalar value that are not deprecated.
-    /// Built once and rebuilt only when internal or deprecated constants
-    /// are added or removed.
+    /// Built once per request and rebuilt only when internal or deprecated
+    /// constants are added or removed.
     pub(crate) fn ct_constants(&mut self) -> CtConstants {
         let key = (
             self.constants
@@ -582,7 +602,15 @@ impl Vm {
         for name in self.deprecated_constants.keys() {
             table.remove(name);
         }
-        let c = CtConstants::new(table);
+        // A request nearly always lists what the last one did
+        // (`Vm::request_reset` only marks the table as to be listed
+        // again): then the table stays the one it was, and with it the
+        // fingerprint taken of it, a sort and a hash of all its names that
+        // every request storing or loading a cached script asks for.
+        let c = match self.ct_constants.take() {
+            Some((_, last)) if last.holds(&table) => last,
+            _ => CtConstants::new(table),
+        };
         self.ct_constants = Some((key, c.clone()));
         c
     }
@@ -1105,6 +1133,14 @@ impl Vm {
 
     /// Declares the hoisted functions and classes of a unit.
     pub(crate) fn declare_hoisted(&mut self, unit: &CompiledUnit) -> VmResult<()> {
+        // The usual files: one named class, or nothing to declare.
+        let brief = unit.brief();
+        if let Some(d) = &brief.class {
+            return self.declare_hoisted_one(unit, d, brief.hoisted);
+        }
+        if !brief.declares {
+            return Ok(());
+        }
         if !unit.hoisted_functions.is_empty() {
             // The table grows once for the file (`zend_hash_extend` in
             // `zend_accel_load_script`), not entry by entry, and the
@@ -1122,10 +1158,10 @@ impl Vm {
         // anonymous class is named when it is declared), and where its
         // classes start in the declaration order.
         let start = self.class_order.len();
-        // The usual file, of one named class: the steps below for it alone.
+        // One named class: the steps below for it alone.
         if let [d] = unit.decls.classes.borrow().as_slice() {
             if d.flags & crate::class::cflags::ANON == 0 {
-                return self.declare_hoisted_one(unit, d, start);
+                return self.declare_hoisted_one(unit, d, !unit.hoisted_classes.is_empty());
             }
         }
         let fresh = {
@@ -1149,19 +1185,34 @@ impl Vm {
                 if self.classes.contains_key(&d.lc_name) {
                     continue;
                 }
-                if self.can_early_bind(d) {
-                    // Early binding; errors surface when the declaration runs.
-                    // (A binding may let another class of the file bind;
-                    // an only one is done.)
-                    if self.bind_early(d)? {
-                        progress = unit.hoisted_classes.len() > 1;
-                    }
+                // Early binding; errors surface when the declaration runs.
+                // (A binding may let another class of the file bind;
+                // an only one is done.)
+                if self.try_early_bind(d)? {
+                    progress = unit.hoisted_classes.len() > 1;
                 }
             }
         }
         self.link_unbound_anon_classes(unit)?;
         self.order_unit_classes(unit, start, &fresh);
         Ok(())
+    }
+
+    /// Binds `d` before its file runs if it can be: whether it did. A
+    /// class an earlier request bound so, with the classes it was bound
+    /// with there again, is bound without asking anew.
+    fn try_early_bind(&mut self, d: &Rc<crate::class::ClassDecl>) -> VmResult<bool> {
+        if self.declare_kept(d, true).is_some() {
+            return Ok(true);
+        }
+        let Some(asked) = self.early_bind_asked(d) else {
+            return Ok(false);
+        };
+        let bound = self.bind_early(d)?;
+        if bound {
+            asked.keep(d);
+        }
+        Ok(bound)
     }
 
     /// Binds `d` before its file runs; whether it did (what it throws is
@@ -1178,25 +1229,30 @@ impl Vm {
     }
 
     /// [`Vm::declare_hoisted`] for a file whose one class is `d`, not
-    /// anonymous: bound early if it can be, else listed in its place in the
-    /// declaration order (see [`Vm::order_unit_classes`]).
+    /// anonymous: bound early if it is `hoisted` and can be, else listed in
+    /// its place in the declaration order (see [`Vm::order_unit_classes`]).
     fn declare_hoisted_one(
         &mut self,
         unit: &CompiledUnit,
         d: &Rc<crate::class::ClassDecl>,
-        start: usize,
+        hoisted: bool,
     ) -> VmResult<()> {
+        let start = self.class_order.len();
+        // (Then its name alone was added to the order.)
+        if hoisted && self.declare_kept(d, true).is_some() {
+            return Ok(());
+        }
         if self.classes.contains_key(&d.lc_name) {
             return Ok(());
         }
-        if !unit.hoisted_classes.is_empty() && self.can_early_bind(d) {
-            self.bind_early(d)?;
+        if hoisted {
+            self.try_early_bind(d)?;
         }
         match self.class_order.get(start..) {
             Some([n]) if *n == d.lc_name => {}
             Some([]) => {
                 self.class_order.push(d.lc_name.clone());
-                crate::classlink::note_order_placeholder(Rc::as_ptr(d) as usize);
+                crate::classlink::note_order_placeholder(Rc::as_ptr(d) as usize, start);
             }
             // (The binding declared more.)
             _ => self.order_unit_classes(unit, start, &DeclSet::new(1, |_| true)),
@@ -1350,8 +1406,9 @@ impl Vm {
                 used[j] = true;
                 self.class_order.push(bound[j].clone());
             } else {
+                let place = self.class_order.len();
                 self.class_order.push(d.lc_name.clone());
-                crate::classlink::note_order_placeholder(Rc::as_ptr(d) as usize);
+                crate::classlink::note_order_placeholder(Rc::as_ptr(d) as usize, place);
             }
         }
         for (j, n) in bound.into_iter().enumerate() {
@@ -3284,42 +3341,48 @@ impl Vm {
         }
     }
 
-    /// `include`/`require`/`eval`. Returns `true` if a frame was pushed.
-    pub(crate) fn op_include(&mut self, kind: IncludeKind, v: Value, dst: u32) -> VmResult<bool> {
-        // The usual include, of a file the script cache holds: every class
-        // of an application comes this way.
-        if kind != IncludeKind::Eval && self.url_openers_only && self.plain_file_runs() {
-            if let (Some(hook), Some(s)) =
-                (QUICK_INCLUDE_HOOK.with(std::cell::Cell::get), v.as_str())
-            {
-                let once = matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce);
-                match hook(self, s, once) {
-                    QuickInclude::No => {}
-                    QuickInclude::Included => {
-                        self.include_result(dst, Value::Bool(true));
-                        return Ok(false);
-                    }
-                    QuickInclude::Unit(unit) => {
-                        self.declare_hoisted(&unit)?;
-                        // (The hook cleared the unit, which notes that it
-                        // ran in this request: `main_code_to_run`.)
-                        let code = &unit.main.code;
-                        if self.zend_include_ctx.is_some() && code.zend.get().is_some() {
-                            self.zend_include_ctx = None;
-                            self.zend_include_code = Some(code.clone());
-                        } else {
-                            let name = Some(include_name(kind));
-                            self.push_include_frame(&unit, FrameKind::Include, dst, name);
-                        }
-                        return Ok(true);
-                    }
-                }
-            }
+    /// The usual include, of a file the script cache holds, asked of the
+    /// cache: every class of an application comes this way.
+    #[inline]
+    fn quick_include(&mut self, kind: IncludeKind, v: &Value) -> QuickInclude {
+        if kind == IncludeKind::Eval || !self.url_openers_only || !self.plain_file_runs() {
+            return QuickInclude::No;
         }
-        self.op_include_full(kind, &v, dst)
+        let (Some(hook), Some(s)) = (QUICK_INCLUDE_HOOK.with(std::cell::Cell::get), v.as_str())
+        else {
+            return QuickInclude::No;
+        };
+        let once = matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce);
+        hook(self, s, once)
     }
 
-    /// [`Vm::op_include`] with every case.
+    /// Installs a unit [`Vm::quick_include`] answered with.
+    #[inline]
+    fn install_quick_unit(&mut self, unit: &Rc<CompiledUnit>) {
+        unit.clear_runtime_caches();
+        let installed = self.install_cached_unit(unit, &unit.brief().code.filename);
+        debug_assert!(installed, "a unit without anonymous classes");
+    }
+
+    /// `include`/`require`/`eval`. Returns `true` if a frame was pushed.
+    pub(crate) fn op_include(&mut self, kind: IncludeKind, v: Value, dst: u32) -> VmResult<bool> {
+        match self.quick_include(kind, &v) {
+            QuickInclude::No => self.op_include_full(kind, &v, dst),
+            QuickInclude::Included => {
+                self.include_result(dst, Value::Bool(true));
+                Ok(false)
+            }
+            QuickInclude::Unit(unit) => {
+                self.install_quick_unit(&unit);
+                self.declare_hoisted(&unit)?;
+                self.push_include_frame(&unit, FrameKind::Include, dst, Some(include_name(kind)));
+                Ok(true)
+            }
+        }
+    }
+
+    /// [`Vm::op_include`] of a file the script cache does not answer for by
+    /// itself, with every case.
     #[inline(never)]
     #[allow(clippy::too_many_lines)]
     fn op_include_full(&mut self, kind: IncludeKind, v: &Value, dst: u32) -> VmResult<bool> {
@@ -3846,6 +3909,111 @@ impl Vm {
         v: Value,
         ex: *mut crate::vm_stack::ExecuteData,
     ) -> VmResult<Value> {
+        // SAFETY: the caller's, handed on.
+        unsafe {
+            match self.quick_include(kind, &v) {
+                QuickInclude::No => self.include_in_function_full(kind, Opening::File(v), ex),
+                QuickInclude::Included => Ok(Value::Bool(true)),
+                QuickInclude::Unit(unit) => {
+                    drop(v);
+                    if self.declares_alone(&unit, ex) {
+                        // (As `Vm::install_cached_unit` keeps it.)
+                        self.units.push(unit);
+                        return Ok(Value::Int(1));
+                    }
+                    self.run_quick_unit(kind, unit, ex)
+                }
+            }
+        }
+    }
+
+    /// Whether the include of `unit` from frame `ex` is done by declaring
+    /// its class: that is all its code does ([`UnitBrief::alone`]), and the
+    /// class is one an earlier request linked, handed out here. Its code
+    /// then does not run: it would find the class declared, and return 1.
+    /// Nothing is changed when it is not.
+    ///
+    /// (Left to the usual way while the function has no symbol table and
+    /// none is kept for it either: making one is memory a program can see
+    /// taken, and it is kept for the next include.)
+    ///
+    /// # Safety
+    /// `ex` is the live frame on C's ops running the include.
+    #[inline]
+    unsafe fn declares_alone(
+        &mut self,
+        unit: &CompiledUnit,
+        ex: *mut crate::vm_stack::ExecuteData,
+    ) -> bool {
+        let brief = unit.brief();
+        let Some(d) = &brief.class else {
+            return false;
+        };
+        // SAFETY: the caller's.
+        brief.alone.get().unwrap_or_else(|| unit.is_alone())
+            && !crate::auto_globals::any_compiled()
+            // (`zend_set_user_opcode_handler`: one may watch these ops.)
+            && self.user_opcode_handlers.is_empty()
+            && unsafe { crate::zend_execute::symbol_table_at_hand(ex) }
+            && self.hand_out_kept(d, true)
+    }
+
+    /// [`Vm::zend_include_in_function`] of a unit the script cache answered
+    /// with, whose code runs.
+    ///
+    /// # Safety
+    /// `ex` is the live frame on C's ops running the include.
+    #[inline(never)]
+    unsafe fn run_quick_unit(
+        &mut self,
+        kind: IncludeKind,
+        unit: Rc<CompiledUnit>,
+        ex: *mut crate::vm_stack::ExecuteData,
+    ) -> VmResult<Value> {
+        self.install_quick_unit(&unit);
+        // (The unit, which holds the op array, is kept while it runs.)
+        let Some(oa) = unit.brief().code.zend.get() else {
+            // SAFETY: the caller's, handed on.
+            return unsafe { self.include_in_function_full(kind, Opening::Unit(unit), ex) };
+        };
+        // SAFETY: the caller's; the table lives as long as its function's
+        // frame, suspended in this op (attached again if need be:
+        // `Vm::include_in_function_full`).
+        unsafe {
+            let t = crate::zend_execute::function_symbol_table(ex);
+            let takeovers = crate::zend_execute::symtab_takeovers();
+            let was = std::mem::replace(&mut self.zend_including, true);
+            let declared = self.declare_hoisted(&unit);
+            self.zend_including = was;
+            let r = match declared {
+                Ok(()) => {
+                    // (What an include that failed may have left.)
+                    if self.zend_include_src.is_some() || self.zend_include_parse.is_some() {
+                        self.zend_include_src = None;
+                        self.zend_include_parse = None;
+                    }
+                    crate::zend_execute::run_code_in_table(self, oa, t)
+                }
+                Err(e) => Err(e),
+            };
+            if crate::zend_execute::symtab_takeovers() != takeovers {
+                crate::zend_execute::attach_symbol_table(&mut *t, ex);
+            }
+            r
+        }
+    }
+
+    /// [`Vm::zend_include_in_function`] with every case.
+    ///
+    /// # Safety
+    /// `ex` is the live frame on C's ops running the include.
+    #[inline(never)]
+    unsafe fn include_in_function_full(
+        &mut self,
+        kind: IncludeKind,
+        opening: Opening,
+        ex: *mut crate::vm_stack::ExecuteData,
+    ) -> VmResult<Value> {
         // SAFETY: the caller's; the table lives as long as its function's
         // frame, suspended in this op.
         unsafe {
@@ -3855,10 +4023,25 @@ impl Vm {
             // share, and the function's is attached again after it, as
             // `zend_leave_helper` does; a variable new to the table goes
             // after the function's, which keep their places.)
+            //
+            // Attached again only when some code with compiled variables
+            // ran with a table meanwhile (`ZEND_CALL_NEEDS_REATTACH`, which
+            // code without any passes on to its includer): a file that only
+            // declares, as most a class loader includes, took nothing over,
+            // and nor did an `_once` that found the file included.
+            let takeovers = crate::zend_execute::symtab_takeovers();
+            let mut bridged = false;
             self.zend_include_ctx = Some(ex);
             let r = (|| {
                 let was = std::mem::replace(&mut self.zend_including, true);
-                let opened = self.op_include(kind, v, 0);
+                let opened = match opening {
+                    Opening::File(v) => self.op_include_full(kind, &v, 0),
+                    Opening::Unit(unit) => self.declare_hoisted(&unit).map(|()| {
+                        let name = Some(include_name(kind));
+                        self.push_include_frame(&unit, FrameKind::Include, 0, name);
+                        true
+                    }),
+                };
                 self.zend_including = was;
                 self.zend_include_ctx = None;
                 // (Not run: an `_once` already included, a failure: its
@@ -3884,6 +4067,7 @@ impl Vm {
                     drop(code);
                     return r;
                 }
+                bridged = true;
                 let ex0 = std::mem::replace(&mut self.current_execute_data, std::ptr::null_mut());
                 let base = self.frames.len() - 1;
                 self.zend_bridges.push((base, ex0));
@@ -3892,7 +4076,9 @@ impl Vm {
                 self.current_execute_data = ex0;
                 r.map(Some)
             })();
-            crate::zend_execute::attach_symbol_table(&mut *t, ex);
+            if bridged || crate::zend_execute::symtab_takeovers() != takeovers {
+                crate::zend_execute::attach_symbol_table(&mut *t, ex);
+            }
             r.map(|ran| {
                 ran.unwrap_or_else(|| self.zend_include_value.take().unwrap_or(Value::Bool(true)))
             })
@@ -4291,6 +4477,13 @@ fn include_name(kind: IncludeKind) -> &'static str {
     }
 }
 
+/// Runs `f`, whose allocations are a script cache's own (`pemalloc`), not
+/// the request's: `memory_get_usage()` does not count them. Not to be
+/// nested: what the inner one allocates would be left out twice.
+pub fn beyond_request<R>(f: impl FnOnce() -> R) -> R {
+    php_memlimit::persistent(f)
+}
+
 fn declares_anything(unit: &CompiledUnit) -> bool {
     !unit.hoisted_functions.is_empty()
         || !unit.hoisted_classes.is_empty()
@@ -4348,160 +4541,108 @@ impl DeclSet {
     }
 }
 
+/// What [`Vm::include_in_function_full`] is to run.
+enum Opening {
+    /// The file of this name (or, for `eval()`, this code).
+    File(Value),
+    /// A unit the script cache answered with, installed.
+    Unit(Rc<CompiledUnit>),
+}
+
+/// What an include of a unit that has run before asks of it, in one place:
+/// taken from the unit, its functions and its declaration table, each a few
+/// cache lines away, once the unit is whole ([`CompiledUnit::brief`]).
+#[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // facts of the unit, side by side
+pub(crate) struct UnitBrief {
+    /// The code of `main`.
+    code: Rc<crate::opcode::Code>,
+    /// The unit's class, when it has a single one, not anonymous, and no
+    /// functions to hoist.
+    class: Option<Rc<crate::class::ClassDecl>>,
+    /// Whether a class is to be declared before the file runs.
+    hoisted: bool,
+    /// Whether the unit declares anything ([`declares_anything`]).
+    declares: bool,
+    /// Whether installing the unit has nothing to repeat of its compiling
+    /// ([`crate::compiler::UnitMeta`]).
+    bare: bool,
+    /// Whether the file's own code has static variables.
+    statics: bool,
+    /// Whether all the file's code does is to declare `class`, which is
+    /// bound before it runs, and to return 1; not known until the unit
+    /// with its code on C's ops is asked ([`CompiledUnit::is_alone`]).
+    alone: std::cell::Cell<Option<bool>>,
+}
+
 impl CompiledUnit {
-    /// The main code, for a frame about to run it: the unit has run in
-    /// this request from here on (see [`CompiledUnit::clear_runtime_caches`]).
+    /// What an include asks of the unit. Asked for from the first install
+    /// or declaration on: by then the unit is compiled or read back, and
+    /// neither its code nor its declarations change any more.
+    #[inline]
+    pub(crate) fn brief(&self) -> &UnitBrief {
+        self.brief.get_or_init(|| {
+            let class = match self.decls.classes.borrow().as_slice() {
+                [d] if self.hoisted_functions.is_empty()
+                    && d.flags & crate::class::cflags::ANON == 0 =>
+                {
+                    Some(d.clone())
+                }
+                _ => None,
+            };
+            UnitBrief {
+                code: self.main.code.clone(),
+                class,
+                hoisted: !self.hoisted_classes.is_empty(),
+                declares: declares_anything(self),
+                bare: self.anon_end == self.meta.anon_base
+                    && self.meta.auto_globals.is_empty()
+                    && self.meta.halt_offset.is_none(),
+                statics: self.main.has_statics(),
+                alone: std::cell::Cell::new(None),
+            }
+        })
+    }
+
+    /// Finds out [`UnitBrief::alone`].
+    #[cold]
+    #[inline(never)]
+    fn is_alone(&self) -> bool {
+        let brief = self.brief();
+        // (Asked again while it has no code on C's ops.)
+        let (Some(d), Some(oa)) = (&brief.class, brief.code.zend.get()) else {
+            return false;
+        };
+        let alone = brief.hoisted && brief.bare && !brief.statics && oa.only_declares(d);
+        brief.alone.set(Some(alone));
+        alone
+    }
+
+    /// The main code, for a frame about to run it.
     pub(crate) fn main_code_to_run(&self) -> Rc<crate::opcode::Code> {
-        self.note_seen();
         self.main.code.clone()
     }
 
-    /// Records that the unit was cleared or ran in this request; whether
-    /// it had not yet.
-    fn note_seen(&self) -> bool {
-        UNITS_SEEN.with(|u| u.borrow_mut().insert(std::ptr::from_ref(self) as usize))
-    }
-
-    /// Clears run-time caches on all op arrays in this unit so the unit
-    /// carries no request state: the main code, the functions and methods,
-    /// and the code of every constant expression (class constants,
-    /// property defaults, enum case values, parameter defaults, attribute
-    /// arguments) and property hook. A cache kept from an earlier request
-    /// would answer with that request's classes: a class constant read
-    /// from a property default (`private static $x = A::LIST;`) found the
-    /// earlier request's `A`, never declared in this one (no autoloading;
-    /// its private constants then not accessible from it).
-    ///
-    /// A clear of a unit that already ran in this request (it is included again)
-    /// may find its code running, or suspended in a generator or fiber, or
-    /// held by a frame kept for the next call of the same function: such
-    /// code fills its caches again without being marked used again
-    /// ([`crate::opcode::Code::mark_used`]), so it keeps the mark, and the
-    /// next request's clear empties what it filled.
+    /// Makes the unit ready to be included: the static variables of the
+    /// file's own code are dropped, as php-src gives every include a new
+    /// copy of that code. Those of its functions, methods and property
+    /// hooks need no look here: php-src declares them once a request, and
+    /// what they hold goes with the request ([`crate::reset::Written`]).
+    /// The run-time caches of its op arrays start every request empty by
+    /// themselves.
     pub fn clear_runtime_caches(&self) {
-        let keep = !self.note_seen();
-        let lens = (
-            self.decls.functions.borrow().len(),
-            self.decls.classes.borrow().len(),
-            self.decls.const_attributes.borrow().len(),
-        );
-        let mut list = self.clear_list.borrow_mut();
-        if list.entries.is_empty() || list.lens != lens {
-            list.entries.clear();
-            list.lens = lens;
-            self.collect_codes(&mut list.entries);
-        }
-        for e in &list.entries {
-            e.clear(keep);
-        }
-    }
-
-    /// Every code of the unit, in the order the clear visits them: the
-    /// main code, the functions, then each class's constants, properties
-    /// (defaults, attributes, hooks), methods and enum cases, then the
-    /// attributes of `const` statements.
-    fn collect_codes(&self, out: &mut Vec<ClearEntry>) {
-        function_codes(&self.main, out);
-        for f in self.decls.functions.borrow().iter() {
-            function_codes(f, out);
-        }
-        for c in self.decls.classes.borrow().iter() {
-            attribute_codes(&c.attributes, out);
-            for k in &c.consts {
-                expr_code(&k.value, out);
-                attribute_codes(&k.attributes, out);
-            }
-            for p in &c.props {
-                if let Some(e) = &p.default {
-                    expr_code(e, out);
-                }
-                attribute_codes(&p.attributes, out);
-                if let Some(h) = &p.hooks {
-                    for f in [&h.get, &h.set].into_iter().flatten() {
-                        function_codes(f, out);
-                    }
-                }
-            }
-            for m in &c.methods {
-                function_codes(&m.func, out);
-            }
-            for (_, e, _) in &c.cases {
-                if let Some(e) = e {
-                    expr_code(e, out);
-                }
-            }
-            for a in &c.case_attributes {
-                attribute_codes(a, out);
-            }
-        }
-        for a in self.decls.const_attributes.borrow().iter() {
-            attribute_codes(a, out);
-        }
-    }
-}
-
-/// The codes of a unit [`CompiledUnit::clear_runtime_caches`] visits, and
-/// the lengths of the unit's declaration lists they were collected from.
-/// Walking the declarations themselves cost ~75 instructions a function on
-/// every include of a cached file (most of them never ran); the list costs
-/// a few.
-#[derive(Debug, Default)]
-pub(crate) struct ClearList {
-    lens: (usize, usize, usize),
-    entries: Vec<ClearEntry>,
-}
-
-/// One code to clear, with the function whose static variables go with it.
-#[derive(Debug)]
-struct ClearEntry {
-    code: Rc<crate::opcode::Code>,
-    func: Option<Rc<crate::func::UserFunction>>,
-}
-
-impl ClearEntry {
-    fn clear(&self, keep: bool) {
-        // Static variables are set only while the function runs (or through
-        // `Code::mark_used`): without a run since the last clear they are
-        // empty, and borrowing them would write to the function's page.
-        if !self.code.was_used() {
-            return;
-        }
-        if let Some(f) = &self.func {
-            f.statics.borrow_mut().clear();
-        }
-        self.code.clear_mark(keep);
-    }
-}
-
-/// [`CompiledUnit::collect_codes`] of a function: its code, its parameters'
-/// defaults and attributes and its own.
-fn function_codes(f: &Rc<crate::func::UserFunction>, out: &mut Vec<ClearEntry>) {
-    out.push(ClearEntry {
-        code: Rc::clone(&f.code),
-        func: Some(Rc::clone(f)),
-    });
-    for p in &f.params {
-        if let Some(e) = &p.default_expr {
-            expr_code(e, out);
-        }
-        attribute_codes(&p.attributes, out);
-    }
-    attribute_codes(&f.attributes, out);
-}
-
-fn expr_code(e: &crate::class::ConstExpr, out: &mut Vec<ClearEntry>) {
-    if let crate::class::ConstExpr::Code(code) = e {
-        out.push(ClearEntry {
-            code: Rc::clone(code),
-            func: None,
-        });
-    }
-}
-
-fn attribute_codes(attrs: &[crate::class::AttributeInfo], out: &mut Vec<ClearEntry>) {
-    for a in attrs {
-        for (_, e) in &a.args {
-            expr_code(e, out);
+        // (By the unit's first lines when it has run before.)
+        let code = match self.brief.get() {
+            Some(b) if !b.statics => return,
+            Some(b) => &b.code,
+            None => &self.main.code,
+        };
+        if code.was_used() {
+            code.clear_mark();
+            // Dropped with nothing borrowed: a value's destructor may run
+            // code that includes the unit.
+            let own = std::mem::take(&mut *self.main.statics.borrow_mut());
+            drop(own);
         }
     }
 }
@@ -4539,24 +4680,6 @@ fn clear_attributes(attrs: &[crate::class::AttributeInfo], keep: bool) {
             clear_expr(e, keep);
         }
     }
-}
-
-thread_local! {
-    /// The units cleared ([`CompiledUnit::clear_runtime_caches`]) or run
-    /// in this request, by address (emptied by [`forget_seen_units`]). An
-    /// address reused by another unit only keeps marks that need not be.
-    static UNITS_SEEN: std::cell::RefCell<rustc_hash::FxHashSet<usize>> =
-        std::cell::RefCell::default();
-}
-
-/// The end of a request: the next clear of each unit is its first.
-pub(crate) fn forget_seen_units() {
-    UNITS_SEEN.with(|u| {
-        let mut u = u.borrow_mut();
-        if !u.is_empty() {
-            u.clear();
-        }
-    });
 }
 
 /// `BUZZS_ZEND_OPS_DUMP`: the ops of a compiled script and of the

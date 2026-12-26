@@ -141,3 +141,49 @@ fn what_a_request_used_starts_the_next_request_fresh() {
     assert_eq!(run(full(&t.0, 3)), "12 11,22 1 12 12 12 3 3 3 3 1 same\n");
     assert_eq!(run(full(&t.0, 4)), "12 11,22 1 12 12 12 3 4 4 4 1 same\n");
 }
+
+/// A file with a static variable of its own, a function and a property
+/// hook that have one each.
+const AGAIN: &str = "<?php
+static $top = 0;
+echo ++$top;
+if (!function_exists('counted')) {
+    function counted() { static $n = 0; return ++$n; }
+    class Hooked { public int $h { get { static $g = 0; return ++$g; } } }
+}
+";
+
+#[test]
+fn a_file_included_again_keeps_its_functions_counts_for_the_request_only() {
+    Vm::set_compile_hook(compile_and_keep);
+    Vm::set_precompiled_hook(kept_unit);
+    let dir = std::env::temp_dir().join(format!("php-vm-include-again-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let t = Tree(dir.canonicalize().expect("canonical temp dir"));
+    std::fs::write(t.0.join("again.php"), AGAIN).expect("write");
+    let sink = Sink::default();
+    let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+    let main = format!(
+        "<?php
+include '{d}/again.php';
+$o = new Hooked;
+echo ' ', counted(), counted(), $o->h, ' ';
+include '{d}/again.php';
+echo ' ', counted(), $o->h, (new Hooked)->h, ' ';
+include '{d}/again.php';
+echo ' ', counted(), \"\\n\";
+",
+        d = t.0.display()
+    );
+    // The file's own variable starts again at every include, the others
+    // count on until the request ends (php 8.5, the request run on its own).
+    for _ in 0..3 {
+        sink.0.borrow_mut().clear();
+        vm.run_script(main.as_bytes(), "index.php");
+        vm.request_reset();
+        assert_eq!(
+            String::from_utf8_lossy(&sink.0.borrow()),
+            "1 121 1 323 1 4\n"
+        );
+    }
+}

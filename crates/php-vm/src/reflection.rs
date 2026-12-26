@@ -436,37 +436,49 @@ pub(crate) fn set_name_props(o: &Obj, name: Option<&ZStr>, class: Option<&ZStr>)
 thread_local! {
     /// The slots of `$name` and `$class` of the reflection classes
     /// [`set_name_props`] filled last (each reflection object made looked
-    /// both up by name): the class held weakly, which pins the address
-    /// compared.
-    static NAME_SLOTS: std::cell::RefCell<[(std::rc::Weak<Class>, Option<u32>, Option<u32>); 4]> =
-        std::cell::RefCell::new(std::array::from_fn(|_| (std::rc::Weak::new(), None, None)));
+    /// both up by name), by the class's address, which [`NAME_SLOTS_PINS`]
+    /// keeps from being another class's.
+    static NAME_SLOTS: [std::cell::Cell<(usize, NameSlots)>; 4] =
+        const { [const { std::cell::Cell::new((0, (None, None))) }; 4] };
+    /// The classes of [`NAME_SLOTS`]' entries, held weakly.
+    static NAME_SLOTS_PINS: std::cell::RefCell<[std::rc::Weak<Class>; 4]> =
+        std::cell::RefCell::new(std::array::from_fn(|_| std::rc::Weak::new()));
     static NAME_SLOTS_NEXT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The slots of a reflection class's `$name` and `$class`.
+type NameSlots = (Option<u32>, Option<u32>);
+
 /// The slots of `cls`'s `$name` and `$class` properties ([`NAME_SLOTS`]).
-fn name_slots(cls: &Rc<Class>) -> (Option<u32>, Option<u32>) {
-    let addr = Rc::as_ptr(cls);
+#[inline]
+fn name_slots(cls: &Rc<Class>) -> NameSlots {
+    let addr = Rc::as_ptr(cls) as usize;
     let hit = NAME_SLOTS.with(|c| {
-        c.borrow()
-            .iter()
-            .find(|(w, _, _)| std::ptr::eq(w.as_ptr(), addr))
-            .map(|(_, n, k)| (*n, *k))
+        c.iter()
+            .map(std::cell::Cell::get)
+            .find(|(a, _)| *a == addr)
+            .map(|(_, slots)| slots)
     });
-    if let Some(h) = hit {
-        return h;
+    match hit {
+        Some(slots) => slots,
+        None => name_slots_by_name(cls),
     }
+}
+
+/// [`name_slots`] looked up in the class and noted.
+#[cold]
+#[inline(never)]
+fn name_slots_by_name(cls: &Rc<Class>) -> NameSlots {
     let n = cls.prop_map.get(b"name".as_slice()).map(|pi| pi.slot);
     let k = cls.prop_map.get(b"class".as_slice()).map(|pi| pi.slot);
-    NAME_SLOTS.with(|c| {
-        let i = NAME_SLOTS_NEXT.with(|x| {
-            let i = x.get();
-            x.set((i + 1) % 4);
-            i
-        });
-        if let Some(e) = c.borrow_mut().get_mut(i) {
-            *e = (Rc::downgrade(cls), n, k);
-        }
+    let i = NAME_SLOTS_NEXT.with(|x| {
+        let i = x.get();
+        x.set((i + 1) % 4);
+        i
     });
+    // (The entry and its pin change together.)
+    NAME_SLOTS_PINS.with(|p| p.borrow_mut()[i] = Rc::downgrade(cls));
+    NAME_SLOTS.with(|c| c[i].set((Rc::as_ptr(cls) as usize, (n, k))));
     (n, k)
 }
 
@@ -531,6 +543,23 @@ pub(crate) fn new_refl_of(
     name: Option<&ZStr>,
     cname: Option<&ZStr>,
 ) -> VmResult<Value> {
+    // The object, its state and its name properties in one go, when the
+    // class's defaults are evaluated and nothing else happens at its
+    // creation (every builtin reflection class after its first instance).
+    let (dptr, dlen, _) = cls.defaults_raw.get();
+    if !dptr.is_null()
+        && cls.flags & crate::class::cflags::NATIVE_STATE != 0
+        && cls.internal != crate::class::InternalKind::Throwable
+        && cls.hooks.as_ref().is_none_or(|h| h.create.is_none())
+    {
+        // SAFETY: `defaults_raw` mirrors `cls.defaults`, live for the
+        // request (as in `Vm::instantiate_unchecked`).
+        let d = unsafe { std::slice::from_raw_parts(dptr, dlen) };
+        let (name_slot, class_slot) = name_slots(cls);
+        let names = [name.zip(name_slot), cname.zip(class_slot)].map(|p| p.map(|(n, i)| (i, n)));
+        let o = object::new_with_state(cls.clone(), d, Box::new(r), names);
+        return Ok(Value::Object(o));
+    }
     let o = vm.instantiate_unchecked(cls)?;
     set_name_props(&o, name, cname);
     object::set_internal(&o, r);

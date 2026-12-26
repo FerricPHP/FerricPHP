@@ -7,7 +7,7 @@ Last updated 18 Dec 2026.
 
 ## A. Current Steering Priority (Track 1: Exceed C on user-experienced performance, no JIT)
 
-**Active rule (owner, 18 Dec):** Stay on Track 1 until general-purpose PHP runtime performance (measured via `perf/bench/timing.py` plus WordPress / MediaWiki as useful real-world metrics, **not** targets to overfit or PGO-train toward) **exceeds C PHP** (`< 1.00× C`) — **without a JIT compiler**. Once Track 1 crosses that bar, re-evaluate Sections B–D (several earlier conformance/community/opcache failures have already been fixed and must be re-measured before working them).
+**Active rule (owner, 18 Dec):** Stay on Track 1 until general-purpose PHP runtime performance (measured via `perf/bench/timing.py` plus WordPress / MediaWiki as useful real-world metrics, **not** targets to overfit or PGO-train toward; PGO and BOLT train on the benchmarks, php-src tests and Doctrine DBAL, `scripts/train/app.sh`, and on nothing that is measured) **exceeds C PHP** (`< 1.00× C`) — **without a JIT compiler**. Once Track 1 crosses that bar, re-evaluate Sections B–D (several earlier conformance/community/opcache failures have already been fixed and must be re-measured before working them).
 
 **Baseline after Wave 16 general-purpose VM/optimizer/stdlib wave (`6865a7aed`..`682c2f72e`, plain release, 18 Dec 2026):**
 - **`perf/bench/timing.py` (plain release, all ops + suite)**: **`0.988× C` wall / `0.988× C` cpu** (`15.578s` ours vs `15.774s` C, **faster than C overall**; worst single op down from `1.37×` to `1.29×`; `>= 1.12×` count down `49 -> 42`; 13 ops graduated below `1.10×` screening including `array_replace`, `array_diff_key`, `array_diff_assoc`, `array_intersect_assoc`, `levenshtein`, `mb_encoding_aliases`, `ip2long`, `soundex`).

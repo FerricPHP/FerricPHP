@@ -49,6 +49,26 @@ pub(crate) fn attributes_array_decl(
     hook: bool,
     a: &Args,
 ) -> VmResult<Value> {
+    // Nothing declared and no filter flag to check or class to look up (a
+    // name alone filters by comparison only): the shared empty array.
+    if attrs.is_empty() && a.get(1).is_none_or(|f| f.as_int().is_none_or(|i| i == 0)) {
+        return Ok(Value::empty_array());
+    }
+    attributes_array_filtered(vm, attrs, tgt, scope, file, hook, a)
+}
+
+/// [`attributes_array_decl`] when there is something to filter, or a flag
+/// that may be invalid or ask for a class that must exist.
+#[inline(never)]
+fn attributes_array_filtered(
+    vm: &mut Vm,
+    attrs: &[AttributeInfo],
+    tgt: i64,
+    scope: Option<&Rc<Class>>,
+    file: Option<ZStr>,
+    hook: bool,
+    a: &Args,
+) -> VmResult<Value> {
     let name = match a.get(0).map(Value::into_owned) {
         Some(Owned::Str(s)) => Some(s),
         _ => None,
@@ -616,7 +636,7 @@ fn clone_error(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 pub(crate) fn register(vm: &mut Vm) {
     ClassBuilder::new("ReflectionAttribute")
         .implements(vm, &["Reflector"])
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .hooks(super::constant::hooks())
         .constant("IS_INSTANCEOF", Value::Int(2))
         .prop("name", super::RO, Some("string"), None)

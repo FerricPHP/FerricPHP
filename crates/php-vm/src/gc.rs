@@ -246,6 +246,9 @@ fn weak_addr(w: &php_runtime::ObjWeak) -> usize {
 }
 
 impl RootBuffer {
+    /// The shortest index [`RootBuffer::grow_index`] makes.
+    const INDEX_MIN: usize = 1024;
+
     /// An empty buffer that is [`GcState::roots`].
     fn new_current() -> Self {
         let mut b = RootBuffer::default();
@@ -319,13 +322,17 @@ impl RootBuffer {
         }
     }
 
-    /// Makes room in the index for `handle` `h` (outside the counted heap;
-    /// `resize` grows the capacity geometrically).
+    /// Makes room in the index for `handle` `h` (outside the counted heap).
+    /// Its length at least doubles, from 1,024 entries: a request's objects
+    /// get rising handles, and an index that ends at the highest handle
+    /// buffered so far sends every root with a higher one the slow way
+    /// (737 of the 3,638 roots of one Laravel page did).
     #[cold]
     #[inline(never)]
     fn grow_index(&mut self, h: usize) {
         let by_handle = &mut self.by_handle;
-        php_memlimit::persistent(|| by_handle.resize(h + 1, 0));
+        let len = (h + 1).max(by_handle.len() * 2).max(Self::INDEX_MIN);
+        php_memlimit::persistent(|| by_handle.resize(len, 0));
     }
 
     /// Forgets that `handle` is at slot `i` (if that is what is recorded).
@@ -1014,7 +1021,9 @@ pub(crate) fn possible_root_ref(r: &php_runtime::PhpRef) {
     }
 }
 
-pub(crate) use traverse::{is_traversed, root_frame, root_native_state};
+pub(crate) use traverse::{
+    is_traversed, root_block_state, root_closure_state, root_frame, root_native_state,
+};
 
 /// [`possible_root`] of the last handle of a reference: its value.
 #[inline(never)]

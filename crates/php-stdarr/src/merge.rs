@@ -56,6 +56,11 @@ pub fn merge_two_shared<'a>(a: &'a ZArray, b: &'a ZArray) -> Option<&'a ZArray> 
     };
     let shared = if ret.is_packed_initialized() {
         ret.is_without_holes()
+    } else if ret.table().next_free_element() == i64::MIN {
+        // No integer key was ever put in (the next free index is still
+        // unset): every key is a string, without looking at each.
+        debug_assert!(ret.keys().all(|k| matches!(k.kind(), KeyRef::Str(_))));
+        true
     } else {
         ret.keys().all(|k| matches!(k.kind(), KeyRef::Str(_)))
     };
@@ -122,6 +127,22 @@ pub fn array_merge_tables(tables: &[&ZArray]) -> RtResult<ZArray> {
         dest.merge_next(a).map_err(|_| cannot_add_element())?;
     }
     Ok(ZArray::from_table(dest))
+}
+
+/// [`array_merge_tables`] of two arrays that are neither empty
+/// ([`merge_two_shared`]) nor both lists ([`merges_as_lists`]), which the
+/// caller has looked at. `None` when the result is too large or has no
+/// next index: [`array_merge_tables`] reports it.
+#[must_use]
+pub fn merge_two_mixed(a: &ZArray, b: &ZArray) -> Option<ZArray> {
+    let size = a.len() + b.len();
+    if size as u64 >= u64::from(HT_MAX_SIZE) {
+        return None;
+    }
+    let mut dest = merge_dest(a, size);
+    dest.merge_first(a);
+    dest.merge_next(b).ok()?;
+    Some(ZArray::from_table(dest))
 }
 
 /// `php_array_merge_recursive`.
@@ -293,6 +314,14 @@ pub fn php_array_replace_recursive(dest: &mut HashTable, src: &HashTable) -> RtR
 fn replace_recursive(dest: &mut HashTable, src: &HashTable, guard: &mut Guard) -> RtResult<()> {
     for (k, src_entry) in src {
         let src_zval = deref(src_entry);
+        if !matches!(src_zval.kind(), Kind::Array(_)) {
+            // (Whatever is there: replaced, no key or old value copied.)
+            match k.kind() {
+                KeyRef::Int(i) => drop(dest.insert_int(*i, copy_elem(src_entry))),
+                KeyRef::Str(s) => drop(dest.insert_str_raw_ref(s, copy_elem(src_entry))),
+            }
+            continue;
+        }
         let dest_entry = dest.get(k).cloned();
         let (Kind::Array(sa), Some(dest_entry)) = (src_zval.kind(), dest_entry) else {
             dest.insert(k.clone(), copy_elem(src_entry));
@@ -382,4 +411,51 @@ pub fn array_replace(args: &[Value]) -> RtResult<ZArray> {
 /// `array_replace_recursive(array $array, array ...$replacements): array`.
 pub fn array_replace_recursive(args: &[Value]) -> RtResult<ZArray> {
     replace_wrapper("array_replace_recursive", args, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_two_shared;
+    use php_runtime::{ArrayKey, Value, ZArray, ZStr};
+
+    fn hash(keys: &[&str]) -> ZArray {
+        let mut a = ZArray::new();
+        for k in keys {
+            a.make_mut()
+                .insert(ArrayKey::Str(ZStr::from(*k)), Value::Int(1));
+        }
+        a
+    }
+
+    /// One of two arrays empty: the other one itself when `array_merge`
+    /// would copy it key for key (a list without holes, a hash of string
+    /// keys only), whether or not the hash ever held an integer key.
+    #[test]
+    fn an_empty_array_and_another_share_the_other_when_no_key_is_renumbered() {
+        let empty = ZArray::new();
+        let strings = hash(&["a", "b", "c"]);
+        assert!(
+            merge_two_shared(&empty, &strings).is_some_and(|r| std::ptr::eq(r, &raw const strings))
+        );
+        assert!(
+            merge_two_shared(&strings, &empty).is_some_and(|r| std::ptr::eq(r, &raw const strings))
+        );
+        // An integer key among them is renumbered: a copy.
+        let mut mixed = hash(&["a"]);
+        mixed.make_mut().insert(ArrayKey::Int(7), Value::Int(1));
+        assert!(merge_two_shared(&empty, &mixed).is_none());
+        assert!(merge_two_shared(&mixed, &empty).is_none());
+        // The integer key gone again: string keys only, found by looking.
+        let _ = mixed.make_mut().remove(&ArrayKey::Int(7));
+        assert!(merge_two_shared(&mixed, &empty).is_some_and(|r| std::ptr::eq(r, &raw const mixed)));
+        // A list without holes.
+        let mut list = ZArray::new();
+        for i in 0..3 {
+            let _ = list.make_mut().push(Value::Int(i));
+        }
+        assert!(merge_two_shared(&empty, &list).is_some_and(|r| std::ptr::eq(r, &raw const list)));
+        // Two arrays with elements are merged, not shared.
+        assert!(merge_two_shared(&strings, &list).is_none());
+        assert!(merge_two_shared(&empty, &empty).is_some());
+    }
 }

@@ -205,6 +205,9 @@ pub struct UserFunction {
 #[derive(Debug, Default)]
 pub struct CallShape {
     kind: Cell<u8>,
+    /// [`UserFunction::has_statics`], worked out once: unknown,
+    /// [`CallShape::NO_STATICS`] or [`CallShape::STATICS`].
+    statics: Cell<u8>,
 }
 
 impl CallShape {
@@ -218,6 +221,10 @@ impl CallShape {
     pub const UNTYPED: u8 = 2;
     /// Plain, with a parameter whose type each argument must pass.
     pub const TYPED: u8 = 3;
+    /// The function declares no static variables.
+    const NO_STATICS: u8 = 1;
+    /// It declares some.
+    const STATICS: u8 = 2;
 }
 
 impl fmt::Debug for UserFunction {
@@ -290,6 +297,23 @@ impl UserFunction {
         } else {
             CallShape::UNTYPED
         }
+    }
+
+    /// Whether the function declares static variables (`static $x`). The
+    /// count is two pointers away (its code's op array, cold lines both
+    /// when a closure is only made, not called), so the answer, which never
+    /// changes, is kept in the function's own line.
+    #[inline]
+    pub(crate) fn has_statics(&self) -> bool {
+        let known = &self.call_shape.statics;
+        if known.get() == CallShape::UNKNOWN {
+            known.set(if self.code.num_statics == 0 {
+                CallShape::NO_STATICS
+            } else {
+                CallShape::STATICS
+            });
+        }
+        known.get() == CallShape::STATICS
     }
 
     /// Whether the function is a generator.
@@ -393,11 +417,21 @@ pub(crate) struct DirectMeta {
     pub(crate) upto: u8,
     /// First by-ref parameter index (`u8::MAX` if none).
     pub(crate) first_ref: u8,
-    /// Valid entries in `accepts_inline` (0..=4; `u8::MAX` if >4 params).
-    pub(crate) accepts_len: u8,
-    /// Fallback mask for variadic args past `accepts_len`.
+    /// The counts of arguments a usual call may have
+    /// ([`Vm::zend_icall_direct_ex`]): what the function takes, short of
+    /// its first by-reference parameter, at most 16, and at most 4 when it
+    /// has more than 4 parameters. No count at all while the record is not
+    /// made, for an ineligible function and for one with more than 16
+    /// parameters.
+    pub(crate) quick_min: u8,
+    /// See [`Self::quick_min`].
+    pub(crate) quick_max: u8,
+    /// The last parameter's mask: a variadic one's, for the arguments past
+    /// the table.
     pub(crate) accepts_last: u32,
-    /// Inline parameter type masks for params `0..4`.
+    /// Inline parameter type masks for params `0..4`; past the last
+    /// parameter `accepts_last`. (No mask has a reference's bit: a reference
+    /// is never taken by its mask alone.)
     pub(crate) accepts_inline: [u32; 4],
 }
 
@@ -408,7 +442,8 @@ impl DirectMeta {
         max_args: 0,
         upto: 0,
         first_ref: u8::MAX,
-        accepts_len: 0,
+        quick_min: u8::MAX,
+        quick_max: 0,
         accepts_last: u32::MAX,
         accepts_inline: [u32::MAX; 4],
     };
@@ -432,7 +467,7 @@ pub struct Builtin {
     pub handler: BuiltinFn,
     /// C's `zend_internal_function.handler` (`ZEND_DO_ICALL` direct entry
     /// point): initialised to `zend_icall_resolve`, which patches itself on
-    /// first call to the exact specialised handler (or `zend_icall_generic`).
+    /// first call to the exact specialised handler (or `Vm::zend_icall_direct_ex`).
     pub(crate) zend_handler: Cell<ZendIcallFn>,
     /// Cached `DirectFn` pointer for `zend_icall_direct_fn`, filled once by
     /// `zend_icall_resolve` (eliminates `GROUPS[k/32][k%32]` table lookup).
@@ -469,6 +504,9 @@ pub struct Builtin {
     pub(crate) named_default_absent: Cell<u8>,
     /// [`Builtin::getter`], when the method has one.
     getter: Cell<Option<GetterFn>>,
+    /// The method's [`crate::ext::QuickMethodFn`], once asked for
+    /// ([`Method::quick`]).
+    quick: OnceCell<Option<crate::ext::QuickMethodFn>>,
 }
 
 /// One parameter's entry of [`Builtin::cached_default`].
@@ -517,20 +555,28 @@ const NO_REF_PARAM: u8 = u8::MAX;
 /// it is, the test `call::accepts_without_coercion` makes.
 #[inline]
 pub(crate) fn accept_bit(v: &Value) -> u32 {
-    use crate::types::mask;
-    match v.kind() {
-        Kind::Undef | Kind::Null => mask::NULL,
-        Kind::Bool(false) => mask::FALSE,
-        Kind::Bool(true) => mask::TRUE,
-        Kind::Int(_) => mask::LONG,
-        Kind::Float(_) => mask::DOUBLE,
-        Kind::Str(_) => mask::STRING,
-        Kind::Array(_) => mask::ARRAY,
-        Kind::Object(_) => mask::OBJECT,
-        Kind::Resource(_) => mask::RESOURCE,
-        Kind::Reference(_) => ACCEPT_REF,
-    }
+    // (By type code: a table is read where a `match` jumped.)
+    ACCEPT_BITS[usize::from(v.ty() & 31)]
 }
+
+/// [`accept_bit`] by type code.
+static ACCEPT_BITS: [u32; 32] = {
+    use crate::types::mask;
+    use php_runtime::value::ty;
+    let mut t = [0; 32];
+    t[ty::UNDEF as usize] = mask::NULL;
+    t[ty::NULL as usize] = mask::NULL;
+    t[ty::FALSE as usize] = mask::FALSE;
+    t[ty::TRUE as usize] = mask::TRUE;
+    t[ty::LONG as usize] = mask::LONG;
+    t[ty::DOUBLE as usize] = mask::DOUBLE;
+    t[ty::STRING as usize] = mask::STRING;
+    t[ty::ARRAY as usize] = mask::ARRAY;
+    t[ty::OBJECT as usize] = mask::OBJECT;
+    t[ty::RESOURCE as usize] = mask::RESOURCE;
+    t[ty::REFERENCE as usize] = ACCEPT_REF;
+    t
+};
 
 /// Whether `v` passes a [`Builtin::accepts`] entry `bits`: its
 /// [`accept_bit`], or a Closure at a `callable` parameter (it needs no
@@ -647,11 +693,17 @@ impl Builtin {
             named_defaults: RefCell::new(Vec::new()),
             named_default_absent: Cell::new(0),
             getter: Cell::new(None),
+            quick: OnceCell::new(),
         }
     }
 
     /// Gives the method the [`GetterFn`] `g`, which must answer as its
     /// handler does for a call without arguments.
+    pub(crate) fn getter(&self) -> Option<GetterFn> {
+        self.getter.get()
+    }
+
+    /// Sets [`Builtin::getter`].
     pub(crate) fn set_getter(&self, g: GetterFn) {
         self.getter.set(Some(g));
     }
@@ -664,6 +716,28 @@ impl Builtin {
             return m;
         }
         self.compute_direct_meta()
+    }
+
+    /// [`Self::direct_meta`] read in place.
+    #[inline]
+    pub(crate) fn direct_meta_ref(&self) -> &DirectMeta {
+        if php_runtime::hint::unexpected(self.direct_meta.get().state == 0) {
+            self.compute_direct_meta();
+        }
+        // SAFETY: the record is written once, by `compute_direct_meta`,
+        // which has run; nothing writes it afterwards.
+        unsafe { &*self.direct_meta.as_ptr() }
+    }
+
+    /// The record as it stands, made or not: before it is, no count of
+    /// arguments is within its `quick_min..=quick_max`. Not to be held
+    /// across [`Self::direct_meta`].
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a pointer
+    pub(crate) fn direct_meta_now(&self) -> &DirectMeta {
+        // SAFETY: the record is written once, by `compute_direct_meta`; a
+        // caller that sees it not made does not keep the borrow.
+        unsafe { &*self.direct_meta.as_ptr() }
     }
 
     #[cold]
@@ -695,27 +769,30 @@ impl Builtin {
             nparams
         };
         let table = self.accepts();
-        let accepts_last = table.last().copied().unwrap_or(u32::MAX);
-        let mut accepts_inline = [u32::MAX; 4];
-        let accepts_len = if table.len() <= 4 {
-            for (i, &mask) in table.iter().enumerate() {
-                accepts_inline[i] = mask;
-            }
+        let accepts_last = table.last().copied().unwrap_or(u32::MAX) & !ACCEPT_REF;
+        let mut accepts_inline = [accepts_last; 4];
+        for (slot, &mask) in accepts_inline.iter_mut().zip(table) {
+            *slot = mask & !ACCEPT_REF;
+        }
+        let (quick_min, quick_max) = if upto > 16 || sig.required > 16 {
+            (DirectMeta::UNINIT.quick_min, DirectMeta::UNINIT.quick_max)
+        } else {
+            let masks = if table.len() <= 4 { 16 } else { 4 };
             #[allow(clippy::cast_possible_truncation)]
             {
-                table.len() as u8
+                let max = first_ref.min(usize::from(max_args)).min(masks);
+                (sig.required as u8, max as u8)
             }
-        } else {
-            u8::MAX
         };
         #[allow(clippy::cast_possible_truncation)]
         let m = DirectMeta {
             state: 1,
+            quick_min,
+            quick_max,
             required: sig.required.min(u32::from(u8::MAX)) as u8,
             max_args,
             upto: upto.min(usize::from(u8::MAX)) as u8,
             first_ref: first_ref.min(usize::from(u8::MAX)) as u8,
-            accepts_len,
             accepts_last,
             accepts_inline,
         };
@@ -749,6 +826,7 @@ impl Builtin {
             named_defaults: RefCell::new(Vec::new()),
             named_default_absent: Cell::new(0),
             getter: Cell::new(None),
+            quick: OnceCell::new(),
         }
     }
 
@@ -772,6 +850,7 @@ impl Builtin {
             named_defaults: RefCell::new(Vec::new()),
             named_default_absent: Cell::new(0),
             getter: Cell::new(None),
+            quick: OnceCell::new(),
         }
     }
 
@@ -1217,6 +1296,22 @@ impl Method {
     /// Panics if the class was dropped (classes live for the whole request).
     pub fn scope(&self) -> Rc<Class> {
         self.scope.upgrade().expect("method scope class alive")
+    }
+
+    /// The [`crate::ext::QuickMethodFn`] of a native instance method (of
+    /// its exceptions, its module), asked for once: what a call without
+    /// arguments answers when it only reads the object's state.
+    #[inline]
+    pub(crate) fn quick(&self) -> Option<crate::ext::QuickMethodFn> {
+        let Func::Builtin(b) = &self.func else {
+            return None;
+        };
+        *b.quick.get_or_init(|| {
+            if self.is_static() || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
+                return None;
+            }
+            crate::zend_execute::quick_method(self.scope().name.as_bytes(), b.name.as_bytes())
+        })
     }
 
     /// Whether `class` is the method's scope (`fbc->common.scope == ce`),

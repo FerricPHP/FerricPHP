@@ -160,6 +160,15 @@ fn is_multicall_mode(base: &[u8], prefix: &[u8]) -> bool {
     })
 }
 
+/// Whether the heap's chunks lie on huge pages: as `USE_ZEND_ALLOC_HUGE_PAGES`
+/// says when it is set, else in a `server` that answers from one process
+/// ([`php_memlimit::set_huge_chunks`]).
+fn huge_chunks(server: bool) -> bool {
+    std::env::var_os("USE_ZEND_ALLOC_HUGE_PAGES").map_or(server, |v| {
+        php_memlimit::huge_pages_from_env(Some(v.as_bytes()))
+    })
+}
+
 fn main() {
     // Multicall dispatch on `argv[0]` basename (or `PHP_MULTICALL_MODE` from
     // `php-shims`, needed when Valgrind rewrites `argv[0]` on `execve`) so
@@ -188,6 +197,7 @@ fn main() {
         }
         #[cfg(feature = "fast")]
         if is_multicall_mode(base, b"php-server") {
+            php_memlimit::set_huge_chunks(huge_chunks(true));
             let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
             std::process::exit(php_server::main(&args, extensions::all));
         }
@@ -199,6 +209,9 @@ fn main() {
         std::env::var_os("USE_ZEND_ALLOC_HUGE_PAGES")
             .as_deref()
             .map(std::os::unix::ffi::OsStrExt::as_bytes),
+    ));
+    php_memlimit::set_huge_chunks(huge_chunks(
+        php_cli_server::parse_args(argv.get(1..).unwrap_or_default()).is_some(),
     ));
     let on_main_thread = main_stack::ensure(&argv);
     memcap::limit_memory();

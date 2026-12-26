@@ -77,7 +77,12 @@ fn same_class_name_bytes(a: &ZStr, b: &ZStr) -> bool {
 /// Whether the evaluated `defaults` of `cls` are the declaration's own
 /// literals, as every request that is handed the class again would find
 /// them: nothing was computed for them, and nothing else is evaluated with
-/// them (a static property, a constant's expression).
+/// them (a static property's or a constant's expression). A static
+/// property with a literal default, or none, is no obstacle (`Macroable`'s
+/// `$macros = []` sits in most classes of a Laravel application): a
+/// request that finds the defaults in place gives it its value at its
+/// first use ([`Vm::static_prop_cell`]), as in a class that is never
+/// instantiated.
 fn defaults_last(cls: &Class, defaults: &[Value]) -> bool {
     use crate::class::ConstExpr;
     let same = |v: &Value, lit: &Value| match (v.as_str(), v.as_array()) {
@@ -86,7 +91,10 @@ fn defaults_last(cls: &Class, defaults: &[Value]) -> bool {
         _ => false,
     };
     cls.flags & cflags::INTERNAL == 0
-        && cls.static_props.is_empty()
+        && cls
+            .static_props
+            .iter()
+            .all(|sp| !matches!(sp.default, Some(ConstExpr::Code(_))))
         && cls
             .consts
             .iter()
@@ -472,6 +480,18 @@ impl Vm {
         r
     }
 
+    /// Whether `name` is one the class's native property handlers answer
+    /// for themselves ([`crate::ext::ClassHooks::native_props`]): it has no
+    /// place a reference could point at (`get_property_ptr_ptr` returning
+    /// NULL, `date_interval_get_property_ptr_ptr`).
+    pub(crate) fn native_prop_listed(o: &Obj, name: &ZStr) -> bool {
+        object::class_of(o)
+            .hooks
+            .as_ref()
+            .and_then(|h| h.native_props)
+            .is_some_and(|names| names.contains(&name.as_bytes()))
+    }
+
     /// Whether a value the native `read_property` hook returned for `name`
     /// stands in for `get_property_ptr_ptr` returning NULL: the property is
     /// declared virtual (no storage), or readonly / `private(set)`, where
@@ -656,9 +676,10 @@ impl Vm {
         // the ones with a native `read_property` hook. `native_read_property`
         // tests exactly that (`hooks.read_property` is None whenever
         // `cls.hooks` is None), so gate the call on the same test: a plain
-        // class skips it entirely. Hooked classes never reach the slot
-        // cache either (`prop_cache_fill_at` bails on a `read_property`
-        // hook), so this is the whole of their read path.
+        // class skips it entirely. For a class with such a hook this is
+        // the read path of every name the hook may answer
+        // (`prop_cache_fill_at` caches a declared slot only for a name the
+        // class lists as not the hook's, `ClassHooks::native_props`).
         if cls.hooks.is_some() {
             if let Some(v) = self.native_read_property(o, name, ctx)? {
                 return Ok(v);
@@ -971,6 +992,76 @@ impl Vm {
                 .and_then(|t| t.get_str(name).map(Value::deref)),
             _ => None,
         }
+    }
+
+    /// `zend_std_read_property(zobj, name, BP_VAR_IS, …)` for a native
+    /// `has_property` handler that reads before it asks
+    /// (`date_interval_has_property`): the property's value — a declared or
+    /// a dynamic one's, or what `__isset()` (when the class has it) and
+    /// then `__get()` give — or `None` where C returns
+    /// `&EG(uninitialized_zval)`: nothing there, `__isset()` said no, or no
+    /// `__get()` to ask.
+    ///
+    /// # Errors
+    /// What `__isset()`, `__get()` or a property hook throws.
+    ///
+    /// # Panics
+    /// Never: the class has the `__isset()` its guard was taken for.
+    pub fn std_read_property_is(&mut self, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
+        let data = object::data(o);
+        if !data.not_lazy() {
+            return Ok(None);
+        }
+        let cls = data.class.clone();
+        let scope = self.scope();
+        match self.lookup_prop(&cls, name, scope.as_ref()) {
+            PropLookup::Found(pi) => {
+                if pi.hooks.is_some() {
+                    // A hooked property: the general read's (its `get`).
+                    return self.read_property(o, name, FetchMode::Is).map(Some);
+                }
+                let v = data.slots.borrow()[pi.slot as usize].clone();
+                if let Some(v) = v.into_opt() {
+                    return Ok(Some(v.deref()));
+                }
+                // An unset slot is the magic methods'; a typed one that
+                // was never initialised is not.
+                if pi.ty.is_some() && !data.slot_unset(pi.slot as usize) {
+                    return Ok(None);
+                }
+            }
+            PropLookup::Inaccessible(_) => {}
+            PropLookup::NotFound => {
+                if !self.undeclared_prop_check(&cls, name, true, scope.as_deref())? {
+                    let v = data
+                        .dynamic
+                        .borrow()
+                        .as_ref()
+                        .and_then(|t| t.get_str(name).cloned());
+                    if let Some(v) = v {
+                        return Ok(Some(v.deref()));
+                    }
+                }
+            }
+        }
+        // `zend_std_read_property`'s magic for `BP_VAR_IS`: `__isset()`
+        // first, `__get()` only when it said yes.
+        if self.has_magic(o, name, G_ISSET) {
+            let m = cls.magic.isset.clone().expect("__isset");
+            let r = self.with_guard(o, name, G_ISSET, |vm| {
+                vm.call_known_method(o, &m, &mut [Value::Str(name.clone())])
+            })?;
+            if !self.to_bool(&r)? {
+                return Ok(None);
+            }
+            if let Some(v) = self.materialised_prop(o, name) {
+                return Ok(Some(v));
+            }
+        }
+        if !self.has_magic(o, name, G_GET) {
+            return Ok(None);
+        }
+        Ok(Some(self.call_magic_get(o, name)?.deref()))
     }
 
     pub(crate) fn magic_read(&mut self, o: &Obj, name: &ZStr, mode: FetchMode) -> VmResult<Value> {
@@ -1482,6 +1573,52 @@ impl Vm {
         drop(old);
         data.set_slot_unset(slot, false);
         Ok(ret)
+    }
+
+    /// `zend_std_write_property` of an object whose class declares no
+    /// property at all, has no `__set` and lets properties be created (a
+    /// `stdClass`): `v` stored in the property table, whatever the scope.
+    /// The value is given back for any other object and for a property
+    /// that holds a reference ([`Vm::write_property_ex`]'s).
+    pub fn write_undeclared_property(o: &Obj, name: &ZStr, v: Value) -> Result<(), Value> {
+        const KINDS: u32 = cflags::ALLOW_DYNAMIC
+            | cflags::HAS_ANCESTOR_PRIVATE
+            | cflags::READONLY
+            | cflags::NO_DYNAMIC_PROPERTIES
+            | cflags::ENUM;
+        let data = object::data(o);
+        let cls = &data.class;
+        if cls.flags & KINDS != cflags::ALLOW_DYNAMIC
+            || !cls.prop_map.is_empty()
+            || !cls.static_map.is_empty()
+            || cls.hooks.is_some()
+            || cls.magic.set.is_some()
+            || !data.not_lazy()
+            || name.as_bytes().first() == Some(&0)
+        {
+            return Err(v);
+        }
+        let old = {
+            let mut dynp = data.dynamic.borrow_mut();
+            let t = dynp
+                .get_or_insert_with(php_runtime::ZArray::init)
+                .make_mut();
+            match t.get_str_mut(name) {
+                Some(slot) => {
+                    if matches!(
+                        slot.ty(),
+                        php_runtime::ty::UNDEF | php_runtime::ty::REFERENCE
+                    ) {
+                        return Err(v);
+                    }
+                    Some(slot.replace(v))
+                }
+                None => t.insert(ArrayKey::Str(name.clone()), v),
+            }
+        };
+        // (Its destructor may run: the table is no longer borrowed.)
+        drop(old);
+        Ok(())
     }
 
     /// [`Vm::write_property`]; `caller_temps` counts the handles to `o`
@@ -2791,8 +2928,11 @@ impl Vm {
                     self.class_by_name(&sp.class).unwrap_or_else(|| cls.clone())
                 };
                 let v = self.eval_const_expr(d, Some(&decl))?;
+                self.written.note_static(cls, sp, self.request_id);
                 *sp.cell.borrow_mut() = v;
             }
+            // (One without a default is not listed: said here.)
+            crate::classlink::note_statics_written(cls);
             sp.initialized.set(true);
         }
         // php-src builds `default_properties_table` when it compiles the
@@ -2803,6 +2943,9 @@ impl Vm {
         *cls.defaults.borrow_mut() = Some(saved);
         cls.sync_defaults_raw();
         cls.defaults_last.set(last);
+        if !last {
+            self.written.note_class(cls);
+        }
         Ok(out)
     }
 
@@ -2886,7 +3029,13 @@ impl Vm {
             object::new_object_from_defaults_fast(cls.clone(), d, all_plain)
         } else {
             let slots = self.class_defaults(cls)?;
-            object::new_object(cls.clone(), slots)
+            if cls.flags & cflags::NATIVE_STATE != 0 {
+                // In a block with room for its native state, as every
+                // later instance is.
+                object::new_object_from_defaults(cls.clone(), &slots)
+            } else {
+                object::new_object(cls.clone(), slots)
+            }
         };
         if cls.internal == InternalKind::Throwable {
             self.init_throwable(&o)?;
@@ -2914,7 +3063,7 @@ impl Vm {
     pub(crate) fn create_std_object_vm(&mut self) -> VmResult<Value> {
         let cls = self
             .classes
-            .get(&ZStr::from("stdclass"))
+            .get(&b"stdclass"[..])
             .cloned()
             .expect("stdClass");
         Ok(Value::Object(object::new_object(cls, Vec::new())))
@@ -3010,7 +3159,7 @@ impl Vm {
             std::hint::cold_path();
             return None;
         }
-        if d.class.hooks.is_none() && d.extra().is_none() {
+        if d.class.hooks.is_none() && !d.has_side_state() {
             return object::shared_property_table(d, true);
         }
         let arr = match d.dynamic.borrow().as_ref() {
@@ -3032,8 +3181,54 @@ impl Vm {
         Some(arr)
     }
 
+    /// `(array)` of an object with declared properties and the standard
+    /// handlers, its properties in the usual order
+    /// (`zend_std_build_object_properties_array`, and the dynamic ones
+    /// after them). `None`, with nothing changed, for any other object.
+    fn plain_object_to_array(o: &Obj) -> Option<ZArray> {
+        let d = object::data(o);
+        if d.class.props.is_empty()
+            || d.class.hooks.is_some()
+            || d.has_side_state()
+            || !d.not_lazy()
+            || d.flags.get() & (oflags::PROP_ORDER | oflags::STALE_PROPS) != 0
+        {
+            return None;
+        }
+        // A reference only the property holds is unwrapped.
+        let copy = |v: &Value| match v.kind() {
+            Kind::Reference(r) if r.refcount() == 1 => r.get(),
+            _ => v.clone(),
+        };
+        let slots = d.slots.borrow();
+        let dynamic = d.dynamic.borrow();
+        let more = dynamic.as_ref().map_or(0, |t| t.len());
+        let mut t = HashTable::with_capacity_mixed(d.class.props.len() + more);
+        for pi in &d.class.props {
+            if pi.is_virtual() {
+                continue;
+            }
+            if let Some(v) = slots.get(pi.slot as usize).and_then(Value::as_opt) {
+                t.insert_str_raw(mangled_name(pi), copy(v));
+            }
+        }
+        if let Some(dynamic) = dynamic.as_ref() {
+            for (k, v) in dynamic.iter() {
+                let k = match k.kind() {
+                    KeyRef::Str(s) => ArrayKey::from_zstr(s),
+                    KeyRef::Int(i) => ArrayKey::Int(*i),
+                };
+                t.insert(k, copy(v));
+            }
+        }
+        Some(ZArray::from_table(t))
+    }
+
     /// `(array) $obj`.
     pub(crate) fn object_to_array(&mut self, o: &Obj) -> VmResult<ZArray> {
+        if let Some(a) = Self::plain_object_to_array(o) {
+            return Ok(a);
+        }
         if let Some(instance) = crate::reflection::lazy::proxy_instance(o) {
             return self.object_to_array(&instance);
         }
@@ -3062,7 +3257,7 @@ impl Vm {
         let d = object::data(o);
         if d.class.props.is_empty()
             && d.class.hooks.is_none()
-            && d.extra().is_none()
+            && !d.has_side_state()
             && d.not_lazy()
             && d.flags.get() & (oflags::PROP_ORDER | oflags::STALE_PROPS) == 0
         {
@@ -3291,15 +3486,20 @@ pub(crate) fn clone_plain_raw(o: &Obj) -> Option<Obj> {
 
 /// The mangled property-table key of a declared property.
 pub(crate) fn mangle(pi: &PropInfo) -> ArrayKey {
+    ArrayKey::Str(mangled_name(pi))
+}
+
+/// [`mangle`]'s name.
+fn mangled_name(pi: &PropInfo) -> ZStr {
     match pi.visibility() {
-        flags::PRIVATE => ArrayKey::Str(ZStr::concat_all(&[
+        flags::PRIVATE => ZStr::concat_all(&[
             &b"\0"[..],
             pi.class.as_bytes(),
             &b"\0"[..],
             pi.name.as_bytes(),
-        ])),
-        flags::PROTECTED => ArrayKey::Str(ZStr::concat(b"\0*\0", pi.name.as_bytes())),
-        _ => ArrayKey::Str(pi.name.clone()),
+        ]),
+        flags::PROTECTED => ZStr::concat(b"\0*\0", pi.name.as_bytes()),
+        _ => pi.name.clone(),
     }
 }
 

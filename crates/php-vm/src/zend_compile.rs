@@ -209,8 +209,12 @@ pub struct ZendCompile {
     pub t: u32,
     /// `CG(zend_lineno)`.
     line: u32,
-    /// `cache_size`: the run-time cache's size in bytes.
+    /// `cache_size`: the run-time cache's size in bytes (until
+    /// [`ZendCompile::place_kept_slots`], without the kept slots).
     pub cache_size: u32,
+    /// The size in bytes of the kept slots allocated
+    /// ([`ZendCompile::alloc_kept_slots`]).
+    kept_size: u32,
     /// `num_args` (the declared parameters) of a function.
     pub num_args: u32,
     /// Each parameter's `ZEND_SEND_BY_REF` (`arg_info`'s pass by reference).
@@ -3105,6 +3109,44 @@ impl ZendCompile {
         slot
     }
 
+    /// `zend_alloc_cache_slots(n)` for a site whose entry may stay over
+    /// requests ([`crate::kept_cache`]): the first one's offset among the
+    /// kept slots, marked with [`KEPT_SLOT`], in an op [`kept_slot_of`]
+    /// knows, until [`Self::place_kept_slots`] gives it its place. (The
+    /// code of a constant expression runs in the scope it is given, which
+    /// may be another each time: its entries are not kept.)
+    fn alloc_kept_slots(&mut self, n: u32) -> u32 {
+        if self.const_expr {
+            let slot = self.cache_size;
+            self.cache_size += 8 * n;
+            return slot;
+        }
+        let slot = self.kept_size;
+        self.kept_size += 8 * n;
+        slot | KEPT_SLOT
+    }
+
+    /// Places the kept slots after the others in the run-time cache, when
+    /// all ops are there. Returns the number of the first
+    /// ([`crate::zend_execute::OpArray::kept_from`]).
+    pub(crate) fn place_kept_slots(&mut self) -> u16 {
+        let kept = std::mem::take(&mut self.kept_size);
+        if kept == 0 {
+            return crate::zend_execute::NO_KEPT;
+        }
+        let first = self.cache_size;
+        for o in &mut self.ops {
+            if let Some(slot) = kept_slot_of(o) {
+                if *slot & KEPT_SLOT != 0 {
+                    *slot = (*slot & !KEPT_SLOT) + first;
+                }
+            }
+        }
+        self.cache_size += kept;
+        // (Behind more slots than the number holds, none is kept.)
+        u16::try_from(first / 8).unwrap_or(crate::zend_execute::NO_KEPT)
+    }
+
     /// `zend_compile_call` of a function declared earlier in the file, by
     /// its plain name (`INIT_FCALL`, a send per argument, `DO_UCALL`); any
     /// other call is not ported yet.
@@ -3502,6 +3544,7 @@ impl ZendCompile {
                 .flatten()
                 .map(|u| (u.num_args, u.last_var, u.t))
         });
+        let internal = callee.is_none();
         let used = if let Some((fn_num_args, fn_last_var, fn_t)) = callee {
             crate::vm_stack::CALL_FRAME_SLOT as u32 + num_args + fn_t + fn_last_var
                 - fn_num_args.min(num_args)
@@ -3525,7 +3568,12 @@ impl ZendCompile {
             Znode::Const(Value::Str(ZStr::from(lc))),
             false,
         );
-        let slot = self.alloc_cache_slot();
+        // (An internal function is the same one in every request.)
+        let slot = if internal {
+            self.alloc_kept_slots(1)
+        } else {
+            self.alloc_cache_slot()
+        };
         let o = &mut self.ops[init];
         o.op1 = used * size_of::<Value>() as u32;
         o.extended_value = num_args;
@@ -3667,7 +3715,7 @@ impl ZendCompile {
                 Znode::Const(Value::Str(lc)),
                 false,
             );
-            let slot = self.alloc_cache_slot();
+            let slot = self.alloc_kept_slots(1);
             let o = &mut self.ops[init];
             o.result = slot;
             o.lineno = line;
@@ -3704,7 +3752,7 @@ impl ZendCompile {
                 Znode::Const(Value::Str(lc)),
                 false,
             );
-            let slot = self.alloc_cache_slot();
+            let slot = self.alloc_kept_slots(1);
             let argc = self.compile_args_unknown(args)?;
             let o = &mut self.ops[init];
             o.op1 = (crate::vm_stack::CALL_FRAME_SLOT as u32 + argc) * size_of::<Value>() as u32;
@@ -3764,7 +3812,7 @@ impl ZendCompile {
             Znode::Const(Value::Str(lc)),
             false,
         );
-        let slot = self.alloc_cache_slot();
+        let slot = self.alloc_kept_slots(1);
         {
             let o = &mut self.ops[init];
             // `zend_vm_calc_used_stack` of an internal function.
@@ -4934,9 +4982,7 @@ impl ZendCompile {
             {
                 // `zend_alloc_cache_slots(3)` for a literal name, the fetch
                 // flags in its low bits.
-                let slot = self.alloc_cache_slot();
-                self.alloc_cache_slot();
-                self.alloc_cache_slot();
+                let slot = self.alloc_kept_slots(3);
                 self.ops[at].extended_value = slot | d.ext;
             } else {
                 self.ops[at].extended_value = d.ext;
@@ -5028,9 +5074,7 @@ impl ZendCompile {
             false,
         );
         (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
-        let slot = self.alloc_cache_slot();
-        self.alloc_cache_slot();
-        self.alloc_cache_slot();
+        let slot = self.alloc_kept_slots(3);
         self.ops[at].extended_value = slot;
         self.emit_op(op::OP_DATA, expr, Znode::Unused, false);
         Ok(Znode::Tmp(r))
@@ -5140,14 +5184,7 @@ impl ZendCompile {
         self.line = data_line;
         (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
         self.ops[at].extended_value = u32::from(opcode);
-        let slot = if slots {
-            let slot = self.alloc_cache_slot();
-            self.alloc_cache_slot();
-            self.alloc_cache_slot();
-            slot
-        } else {
-            0
-        };
+        let slot = if slots { self.alloc_kept_slots(3) } else { 0 };
         let (data, _) = self.emit_op(op::OP_DATA, expr, Znode::Unused, false);
         self.ops[data].extended_value = slot;
         Ok(Znode::Tmp(r))
@@ -5318,9 +5355,7 @@ impl ZendCompile {
                     let (at, _) = self.emit_op(op::ASSIGN_OBJ, var, key, false);
                     (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
                     if slots {
-                        let slot = self.alloc_cache_slot();
-                        self.alloc_cache_slot();
-                        self.alloc_cache_slot();
+                        let slot = self.alloc_kept_slots(3);
                         self.ops[at].extended_value = slot;
                     }
                     self.emit_op(op::OP_DATA, default_node, Znode::Unused, false);
@@ -5424,9 +5459,7 @@ impl ZendCompile {
             false,
         );
         (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
-        let slot = self.alloc_cache_slot();
-        self.alloc_cache_slot();
-        self.alloc_cache_slot();
+        let slot = self.alloc_kept_slots(3);
         self.ops[at].extended_value = slot;
         self.emit_op(op::OP_DATA, value, Znode::Unused, false);
         Ok(Znode::Tmp(r))
@@ -5725,9 +5758,7 @@ impl ZendCompile {
             false,
         );
         (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
-        let slot = self.alloc_cache_slot();
-        self.alloc_cache_slot();
-        self.alloc_cache_slot();
+        let slot = self.alloc_kept_slots(3);
         self.ops[at].extended_value = slot;
         self.emit_op(op::OP_DATA, expr, Znode::Unused, false);
         Ok(Znode::Tmp(r))
@@ -5820,9 +5851,7 @@ impl ZendCompile {
                 let (at, _) = self.emit_op(op::ASSIGN_OBJ, var, key, false);
                 (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
                 if slots {
-                    let slot = self.alloc_cache_slot();
-                    self.alloc_cache_slot();
-                    self.alloc_cache_slot();
+                    let slot = self.alloc_kept_slots(3);
                     self.ops[at].extended_value = slot;
                 }
                 self.emit_op(op::OP_DATA, expr, Znode::Unused, false);
@@ -5861,9 +5890,7 @@ impl ZendCompile {
                 let (at, _) = self.emit_op(op::ASSIGN_OBJ, var, key, false);
                 (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
                 if slots {
-                    let slot = self.alloc_cache_slot();
-                    self.alloc_cache_slot();
-                    self.alloc_cache_slot();
+                    let slot = self.alloc_kept_slots(3);
                     self.ops[at].extended_value = slot;
                 }
                 self.emit_op(op::OP_DATA, expr, Znode::Unused, false);
@@ -6775,9 +6802,7 @@ impl ZendCompile {
             (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
             if slots {
                 // `zend_alloc_cache_slots(3)`.
-                let slot = self.alloc_cache_slot();
-                self.alloc_cache_slot();
-                self.alloc_cache_slot();
+                let slot = self.alloc_kept_slots(3);
                 self.ops[at].extended_value = slot;
             }
             if i + 1 == n && isset == Some(true) {
@@ -8296,9 +8321,7 @@ impl ZendCompile {
                 Znode::Const(Value::Str(ZStr::from(&p.name.name[..]))),
                 false,
             );
-            let slot = self.alloc_cache_slot();
-            self.alloc_cache_slot();
-            self.alloc_cache_slot();
+            let slot = self.alloc_kept_slots(3);
             self.ops[at].extended_value = slot;
             self.emit_op(op::OP_DATA, cv, Znode::Unused, false);
         }
@@ -8732,9 +8755,7 @@ impl ZendCompile {
                             let slots = matches!(key, Znode::Const(_));
                             let (at, _) = self.emit_op(op::UNSET_OBJ, var, key, false);
                             if slots {
-                                let slot = self.alloc_cache_slot();
-                                self.alloc_cache_slot();
-                                self.alloc_cache_slot();
+                                let slot = self.alloc_kept_slots(3);
                                 self.ops[at].extended_value = slot;
                             }
                         }
@@ -9374,10 +9395,13 @@ impl ZendCompile {
                     // (In a function outside a class the compile error is
                     // the old compiler's; a file's own code and a constant
                     // expression (`function f($x = new self)`) fetch the
-                    // class at run time, `zend_compile_const_expr_new`.)
+                    // class at run time, `zend_compile_const_expr_new`, and
+                    // so does a closure, which may be bound to a class
+                    // later: `zend_is_scope_known`.)
                     if self.class_lc.is_none()
                         && fetch_type != ZEND_FETCH_CLASS_STATIC
                         && !self.function_name.is_empty()
+                        && !self.in_closure
                         && !self.const_expr
                     {
                         return Err(unsup());
@@ -9647,8 +9671,7 @@ impl ZendCompile {
             }
             let lit = self.add_literal(Value::Str(ZStr::from(&name[..])));
             self.add_literal(Value::Str(ZStr::from(lc)));
-            let slot = self.alloc_cache_slot();
-            self.alloc_cache_slot();
+            let slot = self.alloc_kept_slots(2);
             let o = &mut self.ops[at];
             (o.op2_type, o.op2) = (IS_CONST, lit);
             o.result = slot;
@@ -14489,6 +14512,34 @@ const ZEND_FCALL_MAY_HAVE_EXTRA_NAMED_PARAMS: u32 = 1;
 /// `ZEND_FETCH_DIM_REF`: a `ZEND_FETCH_DIM_W` whose element is then taken
 /// by reference.
 const ZEND_FETCH_DIM_REF: u32 = 1;
+/// Marks an op's cache slot as one of the kept slots, whose offsets are
+/// counted apart ([`ZendCompile::alloc_kept_slots`]).
+const KEPT_SLOT: u32 = 1 << 31;
+
+/// Where op `o` has the offset of its cache slots, when it is one that may
+/// have kept ones. (An `OP_DATA` has those of its `ZEND_ASSIGN_OBJ_OP`.)
+fn kept_slot_of(o: &mut ZendOp) -> Option<&mut u32> {
+    match o.opcode {
+        op::INIT_METHOD_CALL | op::INIT_FCALL => Some(&mut o.result),
+        op::FETCH_OBJ_R
+        | op::FETCH_OBJ_W
+        | op::FETCH_OBJ_RW
+        | op::FETCH_OBJ_IS
+        | op::FETCH_OBJ_FUNC_ARG
+        | op::FETCH_OBJ_UNSET
+        | op::ASSIGN_OBJ
+        | op::ASSIGN_OBJ_REF
+        | op::UNSET_OBJ
+        | op::ISSET_ISEMPTY_PROP_OBJ
+        | op::PRE_INC_OBJ
+        | op::PRE_DEC_OBJ
+        | op::POST_INC_OBJ
+        | op::POST_DEC_OBJ
+        | op::OP_DATA => Some(&mut o.extended_value),
+        _ => None,
+    }
+}
+
 /// `ZEND_FETCH_REF`: a `ZEND_FETCH_OBJ_*` whose property is then taken
 /// by reference (a typed one's reference gets its type source).
 const ZEND_FETCH_REF: u32 = 1;
@@ -15130,8 +15181,14 @@ mod tests {
     }
 
     /// Compiles `src` to C's ops and runs them, returning the script's
-    /// return value and output.
+    /// return value.
     fn run(src: &str) -> Value {
+        run_counted(src).0
+    }
+
+    /// [`run`], and whether the script's ops have machine-code templates
+    /// after it.
+    fn run_counted(src: &str) -> (Value, bool) {
         let c = compile(src).expect("compiles to C's ops");
         let last_var = u32::try_from(c.vars.len()).expect("vars");
         let block = pass_two(
@@ -15152,6 +15209,8 @@ mod tests {
         let oa = OpArray {
             ty: crate::zend_execute::ZEND_USER_FUNCTION,
             cache_epoch: std::cell::Cell::new(0),
+            kept_from: crate::zend_execute::NO_KEPT,
+            kept_gen: std::cell::Cell::new(0),
             try_catch: Vec::new(),
             live_range: Vec::new(),
             decls: None,
@@ -15162,9 +15221,12 @@ mod tests {
             ref_args: 0,
             arg_info: Vec::new(),
             has_type_hints: false,
+            templated: std::cell::Cell::new(false),
+            strikes: std::cell::Cell::new(0),
             return_type: None,
             strict_types: false,
             returns_ref: false,
+            code_scope: std::cell::Cell::new(crate::zend_execute::CODE_SCOPE_OPEN),
             return_mask: 0,
             closure_data: std::ptr::null(),
             closure_obj: 0,
@@ -15203,7 +15265,27 @@ mod tests {
             }
             stack.free_call_frame(ex);
         }
-        ret
+        (ret, oa.templated.get())
+    }
+
+    /// A loop of some thousand rounds gets its templates while it runs, and
+    /// ends as it would without; one of a hundred stays on the handlers.
+    #[test]
+    fn a_hot_loop_gets_its_templates_while_it_runs() {
+        let sum = |n: i64| {
+            run_counted(&format!(
+                "<?php $s = 0; for ($i = 0; $i < {n}; ++$i) {{ $s += $i; }} return $s;"
+            ))
+        };
+        let (s, templated) = sum(2000);
+        assert_eq!(s.as_int(), Some(1_999_000));
+        assert_eq!(
+            templated,
+            cfg!(all(target_arch = "x86_64", target_os = "linux"))
+        );
+        let (s, templated) = sum(100);
+        assert_eq!(s.as_int(), Some(4950));
+        assert!(!templated);
     }
 
     #[test]
@@ -15361,6 +15443,53 @@ mod tests {
         assert_eq!((conv.op2_type, conv.op2), (IS_UNUSED, 0));
         assert_eq!(conv.extended_value, 8);
         assert_eq!(c.cache_size, 24);
+    }
+
+    /// The sites whose entries may stay over requests have their slots
+    /// after all others, each its own, and no op keeps the mark.
+    #[test]
+    fn kept_slots_are_placed_after_the_others() {
+        let src = "<?php function f($a, $n) {
+            $a->m($a->p, A::$s); $a->p = N; $a->p .= 'x'; $a->p++; --$a->q; A::$s += 1;
+            $a->r = &$n; $b = &$a->t; unset($a->p); global $g; $a->p[1] = isset($a->q->r);
+            $a->{$n} = $a->$n(); foreach ($a->list as $a->v) { g($a->p, ...$n); }
+            return static fn() => $a?->p ?? empty($a->q);
+        }";
+        let mut c = compile(src).expect("compiles");
+        let at = c.functions.iter().position(|(n, _)| n.as_bytes() == b"f");
+        let (_, mut f) = c.functions.remove(at.expect("compiled"));
+        let (others, kept) = (f.cache_size, f.kept_size);
+        assert!(others > 0 && kept > 0);
+        let marked = |c: &ZendCompile| {
+            // (All ones is no slot: a closure's without one, a return's.)
+            let m = |o: &&ZendOp| {
+                (o.extended_value & KEPT_SLOT != 0 && o.extended_value != u32::MAX)
+                    || (o.opcode == op::INIT_METHOD_CALL && o.result & KEPT_SLOT != 0)
+            };
+            c.ops.iter().filter(m).count()
+        };
+        assert!(marked(&f) > 0);
+        assert_eq!(u32::from(f.place_kept_slots()) * 8, others);
+        assert_eq!((f.cache_size, f.kept_size), (others + kept, 0));
+        assert_eq!(marked(&f), 0);
+        let mut words = 0;
+        let mut seen = std::collections::HashSet::new();
+        for o in &mut f.ops {
+            let n = if o.opcode == op::INIT_METHOD_CALL {
+                2
+            } else {
+                3
+            };
+            let slot = kept_slot_of(o).map_or(0, |s| *s & !7);
+            if slot >= others {
+                assert!(seen.insert(slot) && slot + 8 * n <= f.cache_size);
+                words += n;
+            }
+        }
+        assert!(words > 0 && words * 8 <= kept);
+        // Without such a site nothing is kept.
+        let mut c = compile("<?php g(N);").expect("compiles");
+        assert_eq!(c.place_kept_slots(), crate::zend_execute::NO_KEPT);
     }
 
     #[test]

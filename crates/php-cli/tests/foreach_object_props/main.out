@@ -1,0 +1,176 @@
+--- plain objects
+  'a' => 1
+  'b' => "two"
+  'c' => null
+  'd' => [4]
+  'e' => 5.5
+  1
+  "two"
+  null
+  [4]
+  5.5
+  'x' => 1
+  '5' => "five"
+  '7' => "seven"
+  '-1' => "m"
+  '00' => "zz"
+  '' => "empty"
+  'a' => 1
+  'b' => stdClass
+  '3' => [1,2]
+  '' => 0
+  'priv' => 1
+  'prot' => 2
+  'pub' => 3
+--- adds and removes during the loop
+  a=1
+  c=3
+  d=4
+  'a' => 1
+  'c' => 3
+  'd' => 4
+  a=1
+  b=2
+  c=changed
+  a=again
+  'b' => 2
+  'c' => "changed"
+  'a' => "again"
+  a=1
+object(stdClass)#2 (0) {
+}
+  a=1
+  b=2
+  z=26
+  b=back
+  a=1
+  p1=1
+  p2=2
+  p3=3
+  a=1
+  c=moved
+  b=moved too
+  a=1
+  fresh=f
+--- values
+string(1) "x"
+string(1) "p"
+  r=x
+  p=changed too
+  at a
+  unset a
+  ~D1
+  at b
+  unset b
+  ~D2
+  after
+  1,2
+  3,4
+object(stdClass)#2 (2) {
+  ["v"]=>
+  array(2) {
+    [0]=>
+    int(3)
+    [1]=>
+    int(4)
+  }
+  ["k"]=>
+  string(4) "pair"
+}
+--- nested loops, loops left early, the object replaced
+  aa  ab  ba  bb
+  a  b
+  a  b
+object(stdClass)#1 (2) {
+  ["a"]=>
+  string(2) "o1"
+  ["b"]=>
+  string(2) "o2"
+}
+object(stdClass)#3 (2) {
+  ["a"]=>
+  string(2) "c1"
+  ["b"]=>
+  string(2) "c2"
+}
+--- by reference
+object(stdClass)#5 (3) {
+  ["a"]=>
+  int(10)
+  ["b"]=>
+  int(20)
+  ["c"]=>
+  int(30)
+}
+object(stdClass)#5 (2) {
+  ["a"]=>
+  string(1) "r"
+  ["c"]=>
+  string(1) "r"
+}
+--- classes with properties of their own
+
+Deprecated: Creation of dynamic property P::$dyn is deprecated in main.php on line 81
+  'a' => 1
+  'd' => null
+  'dyn' => "dyn"
+  a=1
+  b=2
+  c=3
+  d=null
+  dyn="dyn"
+  a
+
+Deprecated: Creation of dynamic property P::$late is deprecated in main.php on line 84
+  dyn
+  late
+
+Deprecated: Creation of dynamic property Q::$c2 is deprecated in main.php on line 86
+  'a' => 1
+  'd' => null
+  'e' => 5
+  'c2' => "dyn"
+  a=1
+  b=2
+  c=3
+  d=null
+  e=5
+  c2="dyn"
+  a=1
+  b=2
+  d=null
+  c="q"
+  e=5
+  c2="dyn"
+  's' => null
+  'typed' => 1
+  's' => null
+
+Deprecated: Creation of dynamic property S::$a is deprecated in main.php on line 91
+
+Deprecated: Creation of dynamic property S::$st2 is deprecated in main.php on line 91
+  'a' => 1
+  'st2' => 2
+  a
+
+Deprecated: Creation of dynamic property S::$b is deprecated in main.php on line 93
+  st2
+  b
+  'x' => 1
+  'y' => 2
+  x=1
+  y=2
+  added=in
+  __set(a)
+  a=1
+  c=3
+  'name' => "A"
+  'value' => "a"
+  'not' => "props"
+  'x' => 2
+  'y' => 2
+--- lazy objects
+--- long loops
+int(4512390)
+int(4500)
+done

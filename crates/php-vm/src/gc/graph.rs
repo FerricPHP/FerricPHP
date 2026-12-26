@@ -570,8 +570,8 @@ impl Graph {
         }) {
             self.pin(me);
         }
-        if let Some(extra) = d.extra() {
-            match extra.internal.try_borrow() {
+        if let Some(cell) = d.state_cell() {
+            match cell.try_borrow() {
                 Ok(state) => {
                     if let Some(state) = state.as_ref() {
                         let any: &dyn std::any::Any = &**state;

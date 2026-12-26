@@ -1154,6 +1154,19 @@ impl ZStr {
         self.bits() & TAG_MASK == 0
     }
 
+    /// Whether the handle's word ([`ZStr::identity`]) stands for this
+    /// string as long as the thread lives: an in-word string, or a block of
+    /// the permanent table or of static memory, which is never freed. (A
+    /// request's interned string is not counted either, but after
+    /// [`InternScope::leave`] its address may be another string's.)
+    #[inline]
+    #[must_use]
+    pub fn is_permanent(&self) -> bool {
+        // SAFETY: not in the word: a block.
+        self.is_inline()
+            || (!self.is_counted() && unsafe { flags_of(self.0.as_ptr()) } & F_PERMANENT != 0)
+    }
+
     /// `zend_string_refcount`: 1 for a string that is not counted.
     #[inline]
     #[must_use]
@@ -1864,29 +1877,36 @@ impl ZStr {
         // forgets a cached hash.
         unsafe {
             let mut p = self.0.as_ptr();
-            if self.is_counted() && rd32(p) == 1 {
-                let (add, keep) = (other.as_bytes(), other.content_flags());
-                let n = add.len();
-                if n == 0 {
-                    return;
-                }
-                let len = len_of(p);
-                if n > MAX_LEN - len {
-                    too_long();
-                }
-                let new_len = len + n;
-                let mut size = block_size(p);
-                if HDR + new_len + 1 > size {
-                    (p, size) = extend_block(p, size, new_len);
-                    self.0 = NonNull::new_unchecked(p);
-                }
-                copy_bytes(add.as_ptr(), p.add(HDR + len), n);
-                wr64(p.add(OFF_LEN), new_len as u64);
-                wr64(p.add(OFF_HASH), (size - HDR - 1) as u64);
-                wr32(p.add(OFF_FLAGS), flags_of(p) & (!F_CONTENT | keep));
+            if !self.is_counted() || rd32(p) != 1 {
+                return self.extend_anew(other);
+            }
+            let (add, keep) = (other.as_bytes(), other.content_flags());
+            let n = add.len();
+            if n == 0 {
                 return;
             }
+            let len = len_of(p);
+            if n > MAX_LEN - len {
+                too_long();
+            }
+            let new_len = len + n;
+            let mut size = block_size(p);
+            if HDR + new_len + 1 > size {
+                (p, size) = extend_block(p, size, new_len);
+                self.0 = NonNull::new_unchecked(p);
+            }
+            copy_bytes(add.as_ptr(), p.add(HDR + len), n);
+            wr64(p.add(OFF_LEN), new_len as u64);
+            wr64(p.add(OFF_HASH), (size - HDR - 1) as u64);
+            wr32(p.add(OFF_FLAGS), flags_of(p) & (!F_CONTENT | keep));
         }
+    }
+
+    /// [`extend_exact`](Self::extend_exact) of a string that is not this
+    /// handle's alone, or is no block: a new one. Out of line, so that the
+    /// growth in place keeps none of its registers and code.
+    #[inline(never)]
+    fn extend_anew(&mut self, other: &ZStr) {
         let s = ZStr::concat_str(self, other);
         *self = s;
     }
@@ -2445,9 +2465,11 @@ unsafe fn grow_block(p: *mut u8, size: usize, new_len: usize) -> *mut u8 {
 
 /// `zend_string_extend`: moves a block of `size` bytes to the size a new
 /// string of `new_len` bytes gets ([`new_block_bin`]: its allocator bin up
-/// to [`MAX_SMALL_SIZE`], the exact size above it), which is larger; the
-/// new tail is zeroed. Returns the block and its size, which
-/// [`block_size`] gives only once the new length is stored.
+/// to [`MAX_SMALL_SIZE`], the exact size above it), which is larger. Zeroed
+/// is the word that will hold the NUL and what is behind it, as in
+/// [`new_block_bin`]: the caller writes every byte from the old length to
+/// the new one. Returns the block and its size, which [`block_size`] gives
+/// only once the new length is stored.
 #[inline(never)]
 unsafe fn extend_block(p: *mut u8, size: usize, new_len: usize) -> (*mut u8, usize) {
     let exact = exact_size(new_len);
@@ -2458,14 +2480,25 @@ unsafe fn extend_block(p: *mut u8, size: usize, new_len: usize) -> (*mut u8, usi
         let bin = class_size(k);
         (bin, if bin == exact { 0 } else { k })
     };
-    debug_assert!(new_size > size);
-    // SAFETY: `p` was allocated with `size`; the new block is `new_size`.
+    // (Sizes are multiples of 8, and the new length did not fit `size`: the
+    // word of the NUL is behind the old block's end.)
+    debug_assert!(new_size > size && exact - 8 >= size);
+    // SAFETY: `p` was allocated with `size`; the new block is `new_size`,
+    // at least `exact`: the words zeroed lie inside it.
     unsafe {
         let q = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), new_size);
         if q.is_null() {
             out_of_memory();
         }
-        ptr::write_bytes(q.add(size), 0, new_size - size);
+        let mut i = exact - 8;
+        if new_size - i <= 64 {
+            while i < new_size {
+                wr64(q.add(i), 0);
+                i += 8;
+            }
+        } else {
+            ptr::write_bytes(q.add(i), 0, new_size - i);
+        }
         wr32(
             q.add(OFF_FLAGS),
             (flags_of(q) & ((1 << CAP_SHIFT) - 1)) | (k << CAP_SHIFT),

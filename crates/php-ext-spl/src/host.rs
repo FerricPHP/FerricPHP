@@ -144,12 +144,19 @@ fn same_callable(a: &Value, b: &Value) -> bool {
 }
 
 /// Whether the method `lc` of `cls` is implemented in user code.
+#[inline]
 pub(crate) fn is_user_method(cls: &Rc<Class>, name: &str) -> bool {
     // An internal class has no user methods (most iterators asked about
     // on every step are `ArrayIterator`s themselves, not subclasses).
     if cls.flags & php_vm::class::cflags::INTERNAL != 0 {
         return false;
     }
+    declared_in_user_code(cls, name)
+}
+
+/// [`is_user_method`] of a class that is not internal: the lookup.
+#[inline(never)]
+fn declared_in_user_code(cls: &Rc<Class>, name: &str) -> bool {
     let b = name.as_bytes();
     let mut buf = [0u8; 32];
     let found = match buf.get_mut(..b.len()) {
@@ -718,6 +725,10 @@ impl SplHost for VmHost<'_> {
         is_user_method(class_of(obj), name)
     }
 
+    fn string_in_state(&mut self, obj: &Obj) -> Option<ZStr> {
+        php_vm::ext::string_in_state(obj)
+    }
+
     fn observer_enabled(&mut self) -> bool {
         self.vm.observer_enabled()
     }
@@ -922,6 +933,9 @@ impl SplHost for VmHost<'_> {
         Ok(true)
     }
 
+    fn set_preg_error(&mut self, e: php_pcre::PregError) {
+        php_ext_pcre::set_last_error(e);
+    }
     fn pcre(&mut self) -> &mut php_pcre::Pcre {
         if self.pcre.is_none() {
             self.pcre = Some(pooled_pcre(self.vm));
@@ -1126,6 +1140,9 @@ impl SplHost for BridgedHost {
     fn has_user_method(&mut self, obj: &Obj, name: &str) -> bool {
         is_user_method(class_of(obj), name)
     }
+    fn string_in_state(&mut self, obj: &Obj) -> Option<ZStr> {
+        php_vm::ext::string_in_state(obj)
+    }
     fn observer_enabled(&mut self) -> bool {
         lent(|h| h.observer_enabled()).unwrap_or(false)
     }
@@ -1197,6 +1214,9 @@ impl SplHost for BridgedHost {
     }
     fn autoload_include(&mut self, file: &ZStr) -> RtResult<bool> {
         lent_rt(|h| h.autoload_include(file))
+    }
+    fn set_preg_error(&mut self, e: php_pcre::PregError) {
+        php_ext_pcre::set_last_error(e);
     }
     fn pcre(&mut self) -> &mut php_pcre::Pcre {
         if self.pcre.is_none() {

@@ -13,7 +13,7 @@
 
 use crate::args::{value_name, Args, IntoValid};
 use crate::exceptions::{error, invalid_argument, out_of_bounds, type_error, unexpected_value};
-use crate::host::{ObjectIterator, SplHost};
+use crate::host::{ObjectIterator, QuickStep, SplHost};
 use crate::object::{state_of, SplObject};
 use crate::serial;
 use crate::util::{private_prop, this_obj, to_long, DimKind};
@@ -205,7 +205,11 @@ fn skip_protected(ht: &HashTable, mut pos: u32) -> u32 {
 
 /// Runs `f` on the storage table and the iteration position
 /// (`spl_array_get_pos_ptr`, creating the registered iterator on first use,
-/// positioned at the first element); `f` returns the new position. All
+/// positioned at the first element); `f` returns the new position. The
+/// position is the iterator's own whatever the table: php-src reads
+/// `EG(ht_iterators)[ht_iter].pos` and never `zend_hash_iterator_pos()`,
+/// so an iterator over storage that was replaced goes on from the same
+/// index in the new one. All
 /// position work happens inside one table access, so copy-on-write
 /// separation cannot desynchronise positions and table layout.
 fn with_pos<R>(
@@ -218,7 +222,7 @@ fn with_pos<R>(
     let id = st.array(|a| a.ht_iter)?;
     let (r, new_id) = with_ht(host, tgt, |ht| {
         let (id, pos) = if let Some(id) = id {
-            (id, ht.iterator_pos(id))
+            (id, ht.iterator_pos_kept(id))
         } else {
             let mut p = ht.valid_pos(0);
             if is_obj {
@@ -389,6 +393,107 @@ fn get_dimension(
     thrown.and(found)
 }
 
+/// [`SplObject::quick_dimension_read`] of an array object: the element
+/// under an integer or string key of its own array (not of an object's
+/// property table: `IS_SELF`, a wrapped object), unless it is a
+/// reference. As [`get_dimension`] finds it, without the host.
+pub(crate) fn quick_element(a: &ArrayObject, offset: &Value) -> Option<Value> {
+    if a.flags & IS_SELF != 0 {
+        return None;
+    }
+    let Kind::Array(array) = a.array.kind() else {
+        return None;
+    };
+    let key = quick_key(offset)?;
+    array.get(&key).filter(|v| !v.is_reference()).cloned()
+}
+
+/// The key of an offset the state-only paths take: an integer, or a
+/// string (`"12"` being the integer 12). Every other type of offset has a
+/// diagnostic, a conversion or an error of its own
+/// ([`hash_key_going_on`]).
+#[inline]
+fn quick_key(offset: &Value) -> Option<ArrayKey> {
+    match offset.kind() {
+        Kind::Int(n) => Some(ArrayKey::Int(*n)),
+        Kind::Str(s) => Some(match handle_numeric_str(s.as_bytes()) {
+            Some(n) => ArrayKey::Int(n),
+            None => ArrayKey::Str(s.clone()),
+        }),
+        _ => None,
+    }
+}
+
+/// `$ao[$k] = $v` done on the state alone, as [`write_dimension_ex`] does
+/// it for an integer or string key of the object's own array, outside a
+/// sort, when the value is no reference. `old` gets what the element
+/// held, for the caller to drop once the state is released. `false`:
+/// nothing was done, the handler has to.
+pub(crate) fn quick_store(
+    a: &mut ArrayObject,
+    offset: &Value,
+    value: &Value,
+    old: &mut Option<Value>,
+) -> bool {
+    if a.flags & IS_SELF != 0 || a.apply_count > 0 || value.is_reference() {
+        return false;
+    }
+    if !matches!(a.array.kind(), Kind::Array(_)) {
+        return false;
+    }
+    let (Some(key), Some(ht)) = (quick_key(offset), a.array.as_array_mut()) else {
+        return false;
+    };
+    if let Some(slot) = ht.get_mut(&key) {
+        *old = Some(slot.replace(value.clone()));
+        return true;
+    }
+    match key.kind() {
+        KeyRef::Str(s) => {
+            ht.insert_str_raw(s.clone(), value.clone());
+        }
+        KeyRef::Int(_) => {
+            ht.insert(key.clone(), value.clone());
+        }
+    }
+    true
+}
+
+/// `$ao[] = $v` done on the state alone, under [`quick_store`]'s
+/// conditions; `None` (nothing done) also when the next index is taken.
+pub(crate) fn quick_append(a: &mut ArrayObject, value: &Value) -> Option<()> {
+    if a.flags & IS_SELF != 0 || a.apply_count > 0 || value.is_reference() {
+        return None;
+    }
+    if !matches!(a.array.kind(), Kind::Array(_)) {
+        return None;
+    }
+    a.array.as_array_mut()?.push(value.clone()).ok()
+}
+
+/// `isset($ao[$k])`, `!empty($ao[$k])` or `offsetExists($k)` answered
+/// from the state alone, as [`has_dimension_ex`] answers for an integer
+/// or string key of the object's own array; `None` where the answer
+/// takes more (a reference, a value whose truth needs the host).
+pub(crate) fn quick_has(a: &ArrayObject, offset: &Value, what: crate::QuickHas) -> Option<bool> {
+    if a.flags & IS_SELF != 0 {
+        return None;
+    }
+    let Kind::Array(array) = a.array.kind() else {
+        return None;
+    };
+    let key = quick_key(offset)?;
+    let Some(v) = array.get(&key) else {
+        return Some(false);
+    };
+    match what {
+        crate::QuickHas::Exists => Some(true),
+        crate::QuickHas::Isset if v.is_reference() => None,
+        crate::QuickHas::Isset => Some(!v.is_null()),
+        crate::QuickHas::NotEmpty => crate::plain_truth(v),
+    }
+}
+
 /// `spl_array_read_dimension_ex`.
 fn read_dimension_ex(
     host: &mut dyn SplHost,
@@ -454,25 +559,21 @@ fn write_dimension_ex(
     let (tgt, is_obj) = target(host, this, st)?;
     let offset = offset.map(Value::deref);
     let Some(offset) = offset.filter(|o| !o.is_null()) else {
-        let pushed = with_ht(host, &tgt, |ht| ht.push(value).is_ok())?;
-        if !pushed {
-            return Err(error(
-                "Cannot add element to the array as the next element is already occupied",
-            ));
-        }
+        // `zend_hash_next_index_insert()`, its result not looked at: with
+        // the next index taken nothing is added and nothing is reported.
+        with_ht(host, &tgt, |ht| {
+            let _ = ht.push(value);
+        })?;
         return Ok(());
     };
     let mut thrown = Ok(());
     let Some(key) = hash_key_going_on(host, &offset, is_obj, &mut thrown) else {
         return Err(illegal_offset(this, &offset, DimKind::Write));
     };
+    // `zend_hash_update_ind()` / `zend_hash_index_update()`: the element
+    // is replaced, also one that is a reference (the store does not go
+    // through it; whatever else shares the reference keeps its value).
     let garbage = with_ht(host, &tgt, |ht| match ht.get_mut(&key) {
-        Some(slot) if slot.is_reference() => {
-            let Kind::Reference(r) = slot.kind() else {
-                unreachable!("a reference")
-            };
-            Some(r.replace(value))
-        }
         Some(slot) => Some(slot.replace(value)),
         None => {
             match key.kind() {
@@ -715,6 +816,63 @@ pub(crate) fn quick_at<R>(st: &SplObject, f: impl FnOnce(&HashTable, u32) -> R) 
     .flatten()
 }
 
+/// `next()` (or `rewind()`) of an `ArrayIterator` without a host, where
+/// [`next`] would only move the position ([`quick_at`]'s conditions);
+/// `None` otherwise, nothing done.
+pub(crate) fn quick_step(st: &SplObject, rewind: bool) -> Option<Value> {
+    st.array(|a| {
+        if a.flags & IS_SELF != 0 {
+            return None;
+        }
+        let id = a.ht_iter?;
+        if !matches!(a.array.kind(), Kind::Array(z) if z.refcount() == 1) {
+            return None;
+        }
+        let ht = a.array.as_array_mut()?;
+        let pos = ht.iterator_pos_here(id)?;
+        let np = if rewind {
+            ht.valid_pos(0)
+        } else {
+            ht.pos_forward(pos)
+        };
+        ht.iterator_set_pos(id, np);
+        Some(Value::Null)
+    })
+    .ok()
+    .flatten()
+}
+
+/// `__construct()` of an `ArrayObject` or an `ArrayIterator` given one
+/// array and nothing else, without a host: what [`set_array`] does with
+/// it (`spl_array_set_array`: an array held elsewhere too is copied, the
+/// flags stay). `None` otherwise (an object, an array nothing else
+/// holds, a sort in progress), nothing done.
+pub(crate) fn quick_construct(st: &SplObject, array: &Value) -> Option<Value> {
+    let Kind::Array(src) = array.kind() else {
+        return None;
+    };
+    if src.refcount() == 1 {
+        return None;
+    }
+    let garbage = st
+        .array(|a| {
+            if a.apply_count > 0 {
+                return None;
+            }
+            let new_array = Value::Array(ZArray::from_table(src.table().clone()));
+            a.release_ht_iter();
+            let old = std::mem::replace(&mut a.array, new_array);
+            a.flags &= !IS_SELF & !USE_OTHER;
+            Some(old)
+        })
+        .ok()
+        .flatten()?;
+    // (After the state is let go: releasing the old storage may run
+    // destructors, as in `set_array`.)
+    drop(garbage);
+    Some(Value::Null)
+}
+
 /// The table a fresh `ArrayIterator` over `st`'s storage walks, when that
 /// is what iterating the `ArrayObject` amounts to: no `getIterator()` of
 /// user code (`overridden`), the default iterator class and an array of
@@ -916,14 +1074,25 @@ pub fn native_iterator(
     st: &Rc<SplObject>,
     by_ref: bool,
 ) -> RtResult<Option<Box<dyn ObjectIterator>>> {
-    if !host.instance_of(obj, "ArrayIterator") {
+    // (Of the family, all but `ArrayObject` are `ArrayIterator`s.)
+    if st.base() == "ArrayObject" {
         return Ok(None);
     }
+    // The `ArrayObject` behind an iterator its `getIterator()` made, known
+    // from the first step on.
+    let inner = st.array(|a| match a.array.kind() {
+        Kind::Object(o) if a.flags & (USE_OTHER | IS_SELF) == USE_OTHER => Some(o.clone()),
+        _ => None,
+    })?;
+    let other = inner.and_then(|o| {
+        let ist = state_of(host, &o).ok()?;
+        (!Rc::ptr_eq(&ist, st)).then_some((o, ist))
+    });
     Ok(Some(Box::new(ArrayIter {
         obj: obj.clone(),
         st: st.clone(),
         by_ref,
-        other: None,
+        other,
     })))
 }
 
@@ -977,28 +1146,11 @@ impl ObjectIterator for ArrayIter {
         want_key: bool,
     ) -> RtResult<Option<(Option<Value>, Option<Value>)>> {
         let by_ref = self.by_ref;
-        // The common case in one borrow of the state: the iterator's own
-        // array (not an object's properties), its position registered by
-        // an earlier step. What `target` and `with_pos` do, without their
-        // three borrows.
-        let fast = self.st.array(|a| {
-            let id = a.ht_iter?;
-            if a.flags & IS_SELF != 0 || !matches!(a.array.kind(), Kind::Array(_)) {
-                return None;
-            }
-            let ht = a.array.as_array_mut()?;
-            let pos = ht.iterator_pos(id);
-            let (np, r) = fetch_step(ht, pos, advance, want_key, by_ref, false);
-            ht.iterator_set_pos(id, np);
-            Some(r)
-        })?;
-        if let Some(r) = fast {
-            return Ok(r);
-        }
-        if let Some((cached, inner)) = &self.other {
-            if let Some(r) = fetch_through(&self.st, cached, inner, advance, want_key, by_ref) {
-                return Ok(r);
-            }
+        let (mut v, mut k) = (Value::Null, Value::Null);
+        match self.quick_fetch(advance, &mut v, want_key.then_some(&mut k)) {
+            QuickStep::Item => return Ok(Some((Some(v), want_key.then_some(k)))),
+            QuickStep::End => return Ok(None),
+            QuickStep::No => {}
         }
         if self.other.is_none() {
             // Remember the `ArrayObject` behind the iterator (when it is
@@ -1020,54 +1172,174 @@ impl ObjectIterator for ArrayIter {
             fetch_step(ht, pos, advance, want_key, by_ref, is_obj)
         })
     }
+    /// `rewind` on the array the iterator walks, when that is a plain
+    /// array (its own, or the one of the `ArrayObject` that made it): the
+    /// position registered there, at the first element.
+    fn quick_rewind(&mut self) -> bool {
+        if let Some((cached, inner)) = &self.other {
+            return self
+                .st
+                .array(|a| {
+                    if a.flags & (IS_SELF | USE_OTHER) != USE_OTHER {
+                        return false;
+                    }
+                    let Kind::Object(o) = a.array.kind() else {
+                        return false;
+                    };
+                    if !Obj::ptr_eq(o, cached) {
+                        return false;
+                    }
+                    let id = a.ht_iter;
+                    let id = inner.array(|b| {
+                        if b.flags & (IS_SELF | USE_OTHER) != 0 {
+                            return None;
+                        }
+                        Some(rewind_at(b.array.as_array_mut()?, id))
+                    });
+                    let Ok(Some(id)) = id else {
+                        return false;
+                    };
+                    a.ht_iter = Some(id);
+                    true
+                })
+                .unwrap_or(false);
+        }
+        self.st
+            .array(|a| {
+                if a.flags & IS_SELF != 0 || !matches!(a.array.kind(), Kind::Array(_)) {
+                    return false;
+                }
+                let id = a.ht_iter;
+                let Some(ht) = a.array.as_array_mut() else {
+                    return false;
+                };
+                let id = rewind_at(ht, id);
+                a.ht_iter = Some(id);
+                true
+            })
+            .unwrap_or(false)
+    }
+    /// The step on the array the iterator walks, when that is a plain
+    /// array (its own, or the one of the `ArrayObject` that made it) and
+    /// the position is registered (`rewind` has seen to it): what `target`
+    /// and `with_pos` do, in one access of the state.
+    fn quick_fetch(
+        &mut self,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        let by_ref = self.by_ref;
+        if let Some((cached, inner)) = &self.other {
+            return fetch_through(&self.st, cached, inner, advance, by_ref, value, key);
+        }
+        self.st
+            .array(|a| {
+                let Some(id) = a.ht_iter else {
+                    return QuickStep::No;
+                };
+                if a.flags & IS_SELF != 0 || !matches!(a.array.kind(), Kind::Array(_)) {
+                    return QuickStep::No;
+                }
+                match a.array.as_array_mut() {
+                    Some(ht) => fetch_at(ht, id, advance, by_ref, value, key),
+                    None => QuickStep::No,
+                }
+            })
+            .unwrap_or(QuickStep::No)
+    }
 }
 
-/// [`ArrayIter::fetch`]'s single step for an iterator reading through
-/// the `ArrayObject` that made it (`USE_OTHER`): that object's own array,
+/// [`ArrayIter::quick_fetch`] for an iterator reading through the
+/// `ArrayObject` that made it (`USE_OTHER`): that object's own array,
 /// when `st` still stores `cached` and its state `inner` holds a plain
-/// array. `None` leaves the step to the general way; `Some(None)` is the
-/// end of the iteration, as `fetch` gives it.
-#[inline(never)]
-#[allow(
-    clippy::type_complexity,
-    clippy::fn_params_excessive_bools,
-    clippy::option_option
-)]
+/// array.
 fn fetch_through(
     st: &SplObject,
     cached: &Obj,
     inner: &SplObject,
     advance: bool,
-    want_key: bool,
     by_ref: bool,
-) -> Option<Option<(Option<Value>, Option<Value>)>> {
+    value: &mut Value,
+    key: Option<&mut Value>,
+) -> QuickStep {
     st.array(|a| {
-        let id = a.ht_iter?;
+        let Some(id) = a.ht_iter else {
+            return QuickStep::No;
+        };
         if a.flags & (IS_SELF | USE_OTHER) != USE_OTHER {
-            return None;
+            return QuickStep::No;
         }
         let Kind::Object(o) = a.array.kind() else {
-            return None;
+            return QuickStep::No;
         };
         if !Obj::ptr_eq(o, cached) {
-            return None;
+            return QuickStep::No;
         }
         inner
             .array(|b| {
                 if b.flags & (IS_SELF | USE_OTHER) != 0 {
-                    return None;
+                    return QuickStep::No;
                 }
-                let ht = b.array.as_array_mut()?;
-                let pos = ht.iterator_pos(id);
-                let (np, r) = fetch_step(ht, pos, advance, want_key, by_ref, false);
-                ht.iterator_set_pos(id, np);
-                Some(r)
+                match b.array.as_array_mut() {
+                    Some(ht) => fetch_at(ht, id, advance, by_ref, value, key),
+                    None => QuickStep::No,
+                }
             })
-            .ok()
-            .flatten()
+            .unwrap_or(QuickStep::No)
     })
-    .ok()
-    .flatten()
+    .unwrap_or(QuickStep::No)
+}
+
+/// [`rewind`] on a plain array: its iterator `id` (registered now when
+/// there is none) at the first element, as `with_pos` leaves it.
+fn rewind_at(ht: &mut HashTable, id: Option<php_runtime::IterId>) -> php_runtime::IterId {
+    let first = ht.valid_pos(0);
+    match id {
+        Some(id) => {
+            // (Asked for its position: an iterator of another table moves
+            // to this one.)
+            let _ = ht.iterator_pos_kept(id);
+            ht.iterator_set_pos(id, first);
+            id
+        }
+        None => ht.iterator_add(first),
+    }
+}
+
+/// [`fetch_step`] of a plain array at the position of its iterator `id`,
+/// the element written to `value` and `key`.
+#[inline]
+fn fetch_at(
+    ht: &mut HashTable,
+    id: php_runtime::IterId,
+    advance: bool,
+    by_ref: bool,
+    value: &mut Value,
+    key: Option<&mut Value>,
+) -> QuickStep {
+    let mut pos = ht.iterator_pos_kept(id);
+    if advance {
+        pos = ht.pos_forward(pos);
+    }
+    ht.iterator_set_pos(id, pos);
+    let p = ht.valid_pos(pos);
+    if by_ref {
+        let Some(slot) = ht.at_mut(p) else {
+            return QuickStep::End;
+        };
+        *value = Value::Reference(slot.make_ref());
+    }
+    let Some((k, v)) = ht.at(p) else {
+        return QuickStep::End;
+    };
+    if !by_ref {
+        *value = v.clone();
+    }
+    if let Some(key) = key {
+        *key = k.to_value();
+    }
+    QuickStep::Item
 }
 
 /// One `foreach` step of an `ArrayIterator` over `ht` from `pos`: moved on
@@ -1272,6 +1544,15 @@ fn class_arg(host: &mut dyn SplHost, a: &Args<'_>, i: usize) -> RtResult<ZStr> {
 /// `ArrayObject::getIterator()`: a new object of the configured iterator
 /// class iterating `this`.
 fn new_iterator(host: &mut dyn SplHost, this: &Obj, st: &Rc<SplObject>) -> RtResult<Obj> {
+    new_iterator_with_state(host, this, st).map(|(it, _)| it)
+}
+
+/// [`new_iterator`], with the new object's state.
+fn new_iterator_with_state(
+    host: &mut dyn SplHost,
+    this: &Obj,
+    st: &Rc<SplObject>,
+) -> RtResult<(Obj, Rc<SplObject>)> {
     let (flags, ic) = st.array(|s| (s.flags, s.iterator_class.clone()))?;
     let it = host.create_object(&ic)?;
     let ist = state_of(host, &it)?;
@@ -1281,7 +1562,7 @@ fn new_iterator(host: &mut dyn SplHost, this: &Obj, st: &Rc<SplObject>) -> RtRes
         s.array = this_val;
         s.iterator_class = ic;
     })?;
-    Ok(it)
+    Ok((it, ist))
 }
 
 /// `foreach` over an `ArrayObject` whose `getIterator()` is its own and
@@ -1292,11 +1573,16 @@ fn new_iterator(host: &mut dyn SplHost, this: &Obj, st: &Rc<SplObject>) -> RtRes
 /// observer sees calls: `ArrayObject` has no `get_iterator` handler
 /// (`spl_array.c`), so C calls `getIterator()` through
 /// `zend_user_it_new_iterator`, and the observer sees that call.
-pub(crate) fn aggregate_iterator(
+///
+/// With it, that object's `foreach` iterator: the one `get_iterator` of
+/// its class gives, which is `ArrayIterator`'s own for both classes
+/// (neither has a method of a user class, and both iterate by reference).
+pub(crate) fn aggregate_native_iterator(
     host: &mut dyn SplHost,
     this: &Obj,
     st: &Rc<SplObject>,
-) -> RtResult<Option<Obj>> {
+    by_ref: bool,
+) -> RtResult<Option<Box<dyn ObjectIterator>>> {
     let plain = st.array(|s| {
         let ic = s.iterator_class.as_bytes();
         ic.eq_ignore_ascii_case(b"ArrayIterator")
@@ -1305,13 +1591,22 @@ pub(crate) fn aggregate_iterator(
     if !plain || host.has_user_method(this, "getIterator") || host.observer_enabled() {
         return Ok(None);
     }
-    new_iterator(host, this, st).map(Some)
+    let (it, ist) = new_iterator_with_state(host, this, st)?;
+    Ok(Some(Box::new(ArrayIter {
+        obj: it,
+        st: ist,
+        by_ref,
+        // (Each step checks that the iterator still reads through `this`
+        // and that `this` holds a plain array.)
+        other: Some((this.clone(), st.clone())),
+    })))
 }
 
 pub(crate) fn call(
     host: &mut dyn SplHost,
     class: &'static str,
     method: &str,
+    known: Option<&'static str>,
     this: Option<&Obj>,
     args: &[Value],
 ) -> Option<RtResult<Value>> {
@@ -1319,11 +1614,19 @@ pub(crate) fn call(
         Ok(t) => t,
         Err(e) => return Some(Err(e)),
     };
-    let name = crate::classes::find_method_static(class, method)
-        .filter(|(decl, _)| *decl == class)
-        .map(|(_, m)| m.name)?;
-    let func = crate::classes::func_name(class, name);
-    let func = &*func;
+    // `Class::method` for the argument errors: given (`known`) for a method
+    // `class` is known to declare (`crate::MethodNames::func`), else made
+    // from the declaration found by name.
+    let made;
+    let func: &str = if let Some(f) = known {
+        f
+    } else {
+        let name = crate::classes::find_method_static(class, method)
+            .filter(|(decl, _)| *decl == class)
+            .map(|(_, m)| m.name)?;
+        made = crate::classes::func_name(class, name);
+        &made
+    };
     Some((|| -> RtResult<Value> {
         let st = state_of(host, this)?;
         match method {

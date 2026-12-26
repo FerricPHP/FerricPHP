@@ -255,9 +255,10 @@ fn define(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         other => Value::from(other),
     };
     let special = name.as_bytes() == b"__COMPILER_HALT_OFFSET__"
-        || [&b"true"[..], b"false", b"null"]
-            .iter()
-            .any(|k| name.as_bytes().eq_ignore_ascii_case(k));
+        || matches!(name.len(), 4 | 5)
+            && [&b"true"[..], b"false", b"null"]
+                .iter()
+                .any(|k| name.as_bytes().eq_ignore_ascii_case(k));
     if special {
         vm.warning(&format!(
             "Constant {} already defined, this will be an error in PHP 9",
@@ -636,7 +637,7 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // object's own table, shared (`zend_proptable_to_symtable`), built
     // empty when it has none; converted below when a name is numeric.
     let cls = object::class_of(&o);
-    if cls.props.is_empty() && cls.hooks.is_none() && object::data(&o).extra().is_none() {
+    if cls.props.is_empty() && cls.hooks.is_none() && !object::data(&o).has_side_state() {
         crate::lazy::mark_props_built(object::data(&o));
         if let Some(t) = object::shared_property_table(object::data(&o), true) {
             return Ok(Value::Array(t));
@@ -1170,7 +1171,10 @@ fn spl_autoload_register(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         let prepend = b(a, 2);
         let fcc = vm.zend_is_callable(&cb, true)?.ok();
-        let loader = crate::vm::ClassLoader { callable: cb, fcc };
+        let loader = crate::vm::ClassLoader {
+            fcc,
+            ..crate::vm::ClassLoader::unresolved(cb)
+        };
         if !vm.autoloaders.iter().any(|x| x.is_same(&loader)) {
             if prepend {
                 vm.autoloaders.insert(0, loader);
@@ -1308,16 +1312,14 @@ fn error_reporting(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let old = vm.error_reporting;
     if let Some(v) = opt(a, 0) {
         let n = vm.to_long(&v)?;
-        vm.error_reporting = n;
-        let mut sink = Vec::new();
-        vm.ini.alter(
-            "error_reporting",
-            n.to_string().as_bytes(),
-            php_support::ini::Access::USER,
-            php_support::ini::Stage::Runtime,
-            true,
-            &mut sink,
-        );
+        // The level already set leaves the directive as it is.
+        if n != old {
+            // `EG(error_reporting)` is an `int`.
+            #[allow(clippy::cast_possible_truncation)]
+            let level = i64::from(n as i32);
+            vm.error_reporting = level;
+            vm.ini.set_error_reporting(n, level);
+        }
     }
     Ok(Value::Int(old))
 }

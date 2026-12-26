@@ -375,18 +375,18 @@ pub fn native_iterator(
     let Some((st, fam)) = state(host, obj)? else {
         return Ok(None);
     };
-    let aggregate = fam == Family::Array && host.instance_of(obj, "IteratorAggregate");
+    // (`ArrayObject` is the one class of its family that is an
+    // `IteratorAggregate`; the others are `Iterator`s, which no class can
+    // be at the same time.)
+    let aggregate = fam == Family::Array && st.base() == "ArrayObject";
     if aggregate {
-        // An `ArrayObject`: its iterator object, then that one's iterator.
-        return match crate::array::aggregate_iterator(host, obj, &st)? {
-            Some(it) => crate::iter::get_own_iterator_unhandled(host, &it, by_ref).map(Some),
-            None => Ok(None),
-        };
+        // An `ArrayObject`: its iterator object and that one's iterator.
+        return crate::array::aggregate_native_iterator(host, obj, &st, by_ref);
     }
     // User iterator methods and `ArrayObject`'s configured iterator class
     // require method dispatch (`zend_implement_iterator` / aggregate).
     let method_dispatch = match fam {
-        Family::Fixed | Family::Storage => host.has_user_method(obj, "getIterator"),
+        Family::Fixed => host.has_user_method(obj, "getIterator"),
         Family::Array if aggregate => true,
         _ => ["rewind", "valid", "key", "current", "next"]
             .iter()
@@ -421,6 +421,14 @@ pub fn native_iterator(
             Some(it) => it,
             None => return Ok(None),
         },
+        // An `SplObjectStorage` iterates through its `Iterator` methods
+        // (`zend_user_it`), none of them a user class's here: their work
+        // without the calls, unless an observer is to see them.
+        Family::Storage
+            if !by_ref && st.base() == "SplObjectStorage" && !host.observer_enabled() =>
+        {
+            Box::new(crate::observer::StorageIter::new(st))
+        }
         Family::Storage | Family::Dual => return Ok(None),
     };
     Ok(Some(it))

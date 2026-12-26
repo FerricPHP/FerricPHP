@@ -1,0 +1,303 @@
+== request 1: v=1
+cond: a1,Cannot access protected property Cond::$b,m1,Call to private method Cond::p() from global scope,isset,full,nothing
+cond: a1,Cannot access protected property Cond::$b,m1,Call to private method Cond::p() from global scope,isset,full,nothing
+ev: ea1,eb1,ea1,ep1,isset,full,nothing
+stable: sa,sb,sm,sq,isset,full,nothing
+ev: ea1,eb1,ea1,ep1,isset,full,nothing
+gen: gxgygy 
+Warning: Undefined property: Gen::$a in %DIR%/sites.php on line 4
+
+Warning: Undefined property: Gen::$b in %DIR%/sites.php on line 5
+,,gxgy,Call to undefined method Gen::p(),unset,empty,nothing
+
+Deprecated: Creation of dynamic property Ev::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,3,gone,{"k":[1]}
+
+Deprecated: Creation of dynamic property Stable::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,7,gone,{"k":[1]}
+writes: by reference,9,gone,{"k":[1]}
+family: top|top hidden|left step|shared top|top hidden|left step top|top hidden|top step+right|right shared top|top hidden|top step+right top step+rightright shared Call to protected method Left::step() from global scope Call to private method Right::hidden() from global scope
+traits: UsesAUsesA/UsesA<Cannot access private property UsesB::$mine><Call to protected method UsesB::name() from scope UsesA>UsesACannot access private property UsesB::$mine UsesBUsesB/UsesB<Cannot access private property UsesA::$mine><Call to protected method UsesA::name() from scope UsesB>UsesBCannot access private property UsesA::$mine UsesAUsesA/UsesA<UsesA><UsesA/UsesA>UsesAUsesA
+scopes: guarded/told Cannot access private property Guarded::$deep Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from scope Stranger Cannot access protected property Guarded::$secret Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from global scope Cannot access protected property Guarded::$secret guarded/told guardedtolddeep
+builtin: 2,101,3,0,UpuUp,Thu02,run359
+read only: 1,2,s,set12,Cannot modify readonly property Ro::$n,Cannot modify readonly property Ro::$n,Cannot modify private(set) property Ro::$s from global scope,Cannot access protected property Ro::$l
+functions: 3,A B C,c-b-a,a<br />
+b<br />
+c,2 own 3
+many: 904500
+== request 2: v=1
+cond: a1,Cannot access protected property Cond::$b,m1,Call to private method Cond::p() from global scope,isset,full,nothing
+cond: a1,Cannot access protected property Cond::$b,m1,Call to private method Cond::p() from global scope,isset,full,nothing
+ev: ea1,eb1,ea1,ep1,isset,full,nothing
+stable: sa,sb,sm,sq,isset,full,nothing
+ev: ea1,eb1,ea1,ep1,isset,full,nothing
+gen: gxgygy 
+Warning: Undefined property: Gen::$a in %DIR%/sites.php on line 4
+
+Warning: Undefined property: Gen::$b in %DIR%/sites.php on line 5
+,,gxgy,Call to undefined method Gen::p(),unset,empty,nothing
+
+Deprecated: Creation of dynamic property Ev::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,3,gone,{"k":[1]}
+
+Deprecated: Creation of dynamic property Stable::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,7,gone,{"k":[1]}
+writes: by reference,9,gone,{"k":[1]}
+family: top|top hidden|left step|shared top|top hidden|left step top|top hidden|top step+right|right shared top|top hidden|top step+right top step+rightright shared Call to protected method Left::step() from global scope Call to private method Right::hidden() from global scope
+traits: UsesAUsesA/UsesA<Cannot access private property UsesB::$mine><Call to protected method UsesB::name() from scope UsesA>UsesACannot access private property UsesB::$mine UsesBUsesB/UsesB<Cannot access private property UsesA::$mine><Call to protected method UsesA::name() from scope UsesB>UsesBCannot access private property UsesA::$mine UsesAUsesA/UsesA<UsesA><UsesA/UsesA>UsesAUsesA
+scopes: Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from scope Stranger Cannot access protected property Guarded::$secret Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from global scope Cannot access protected property Guarded::$secret guarded/told guardedtolddeep guarded/told Cannot access private property Guarded::$deep
+builtin: 2,101,3,0,UpuUp,Thu02,run359
+read only: 1,2,s,set12,Cannot modify readonly property Ro::$n,Cannot modify readonly property Ro::$n,Cannot modify private(set) property Ro::$s from global scope,Cannot access protected property Ro::$l
+functions: 3,A B C,c-b-a,a<br />
+b<br />
+c,2 own 3
+many: 908955
+== request 3: v=2
+cond: a2,b2,call2 m,call2 p,isset,full,nothing
+cond: a2,b2,call2 m,call2 p,isset,full,nothing
+ev: ea2,eb2,eb20,ep2,isset,full,nothing
+stable: sa,sb,sm,sq,isset,full,nothing
+ev: ea2,eb2,eb20,ep2,isset,full,nothing
+gen: hzhyhz 
+Warning: Undefined property: Gen::$a in %DIR%/sites.php on line 4
+
+Warning: Undefined property: Gen::$b in %DIR%/sites.php on line 5
+,,hz,Call to undefined method Gen::p(),unset,empty,nothing
+
+Deprecated: Creation of dynamic property Ev::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,4,gone,{"k":[1]}
+
+Deprecated: Creation of dynamic property Stable::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,7,gone,{"k":[1]}
+writes: by reference,9,gone,{"k":[1]}
+family: top|top hidden|top step+right|right shared top|top hidden|top step+right top|top hidden|left step|shared top|top hidden|left step top step+rightright shared Call to protected method Left::step() from global scope Call to private method Right::hidden() from global scope
+traits: UsesAUsesA/UsesA<Cannot access private property UsesB::$mine><Call to protected method UsesB::name() from scope UsesA>UsesACannot access private property UsesB::$mine UsesBUsesB/UsesB<Cannot access private property UsesA::$mine><Call to protected method UsesA::name() from scope UsesB>UsesBCannot access private property UsesA::$mine UsesAUsesA/UsesA<UsesA><UsesA/UsesA>UsesAUsesA
+scopes: Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from global scope Cannot access protected property Guarded::$secret guarded/told guardedtolddeep guarded/told Cannot access private property Guarded::$deep Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from scope Stranger Cannot access protected property Guarded::$secret
+builtin: 0,3,101,2,DowndUp,Fri03,err459
+read only: 2,3,s,set22,Cannot modify readonly property Ro::$n,Cannot modify readonly property Ro::$n,Cannot modify private(set) property Ro::$s from global scope,Cannot access protected property Ro::$l
+functions: 3,A B C,c-b-a,a<br />
+b<br />
+c,2 -
+many: 904500
+== request 4: v=3
+cond: get3 a,get3 b,Call to protected method Cond::m() from global scope,p3,unset,empty,get3 nothing
+cond: get3 a,get3 b,Call to protected method Cond::m() from global scope,p3,unset,empty,get3 nothing
+ev: eg3 a,eg3 b,em3,Call to undefined method Ev::p(),isset,empty,nothing
+stable: sa,sb,sm,sq,isset,full,nothing
+ev: eg3 a,eg3 b,em3,Call to undefined method Ev::p(),isset,empty,nothing
+gen: gxgygy 
+Warning: Undefined property: Gen::$a in %DIR%/sites.php on line 4
+
+Warning: Undefined property: Gen::$b in %DIR%/sites.php on line 5
+,,gxgy,Call to undefined method Gen::p(),unset,empty,nothing
+set3 a
+set3 b
+writes: Unsupported operand types: string + int
+
+Deprecated: Creation of dynamic property Stable::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,7,gone,{"k":[1]}
+
+Warning: Undefined property: Dyn::$c in %DIR%/sites.php on line 15
+writes: by reference,2,gone,{"k":[1]}
+family: top|top hidden|top step+right|right shared top|top hidden|top step+right top|top hidden|left step|shared top|top hidden|left step top step+rightright shared Call to protected method Left::step() from global scope Call to private method Right::hidden() from global scope
+traits: UsesAUsesA/UsesA<Cannot access private property UsesB::$mine><Call to protected method UsesB::name() from scope UsesA>UsesACannot access private property UsesB::$mine UsesBUsesB/UsesB<Cannot access private property UsesA::$mine><Call to protected method UsesA::name() from scope UsesB>UsesBCannot access private property UsesA::$mine UsesAUsesA/UsesA<UsesA><UsesA/UsesA>UsesAUsesA
+scopes: guarded/told guardedtolddeep guarded/told Cannot access private property Guarded::$deep Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from scope Stranger Cannot access protected property Guarded::$secret Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from global scope Cannot access protected property Guarded::$secret
+builtin: 2,101,3,0,DowndUp,Sat04,err459
+read only: 3,4,s,set32,Cannot modify readonly property Ro::$n,Cannot modify readonly property Ro::$n,Cannot modify private(set) property Ro::$s from global scope,Cannot access protected property Ro::$l
+functions: 3,A B C,c-b-a,a<br />
+b<br />
+c,2 -
+many: 908955
+== request 5: v=3
+cond: get3 a,get3 b,Call to protected method Cond::m() from global scope,p3,unset,empty,get3 nothing
+cond: get3 a,get3 b,Call to protected method Cond::m() from global scope,p3,unset,empty,get3 nothing
+ev: eg3 a,eg3 b,em3,Call to undefined method Ev::p(),isset,empty,nothing
+stable: sa,sb,sm,sq,isset,full,nothing
+ev: eg3 a,eg3 b,em3,Call to undefined method Ev::p(),isset,empty,nothing
+gen: gxgygy 
+Warning: Undefined property: Gen::$a in %DIR%/sites.php on line 4
+
+Warning: Undefined property: Gen::$b in %DIR%/sites.php on line 5
+,,gxgy,Call to undefined method Gen::p(),unset,empty,nothing
+set3 a
+set3 b
+writes: Unsupported operand types: string + int
+
+Deprecated: Creation of dynamic property Stable::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,7,gone,{"k":[1]}
+
+Warning: Undefined property: Dyn::$c in %DIR%/sites.php on line 15
+writes: by reference,2,gone,{"k":[1]}
+family: top|top hidden|top step+right|right shared top|top hidden|top step+right top|top hidden|left step|shared top|top hidden|left step top step+rightright shared Call to protected method Left::step() from global scope Call to private method Right::hidden() from global scope
+traits: UsesAUsesA/UsesA<Cannot access private property UsesB::$mine><Call to protected method UsesB::name() from scope UsesA>UsesACannot access private property UsesB::$mine UsesBUsesB/UsesB<Cannot access private property UsesA::$mine><Call to protected method UsesA::name() from scope UsesB>UsesBCannot access private property UsesA::$mine UsesAUsesA/UsesA<UsesA><UsesA/UsesA>UsesAUsesA
+scopes: guarded/told Cannot access private property Guarded::$deep Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from scope Stranger Cannot access protected property Guarded::$secret Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from global scope Cannot access protected property Guarded::$secret guarded/told guardedtolddeep
+builtin: 2,101,3,0,DowndUp,Sat04,err459
+read only: 3,4,s,set32,Cannot modify readonly property Ro::$n,Cannot modify readonly property Ro::$n,Cannot modify private(set) property Ro::$s from global scope,Cannot access protected property Ro::$l
+functions: 3,A B C,c-b-a,a<br />
+b<br />
+c,2 -
+many: 904500
+== request 6: v=1
+cond: a1,Cannot access protected property Cond::$b,m1,Call to private method Cond::p() from global scope,isset,full,nothing
+cond: a1,Cannot access protected property Cond::$b,m1,Call to private method Cond::p() from global scope,isset,full,nothing
+ev: ea1,eb1,ea1,ep1,isset,full,nothing
+stable: sa,sb,sm,sq,isset,full,nothing
+ev: ea1,eb1,ea1,ep1,isset,full,nothing
+gen: gxgygy 
+Warning: Undefined property: Gen::$a in %DIR%/sites.php on line 4
+
+Warning: Undefined property: Gen::$b in %DIR%/sites.php on line 5
+,,gxgy,Call to undefined method Gen::p(),unset,empty,nothing
+
+Deprecated: Creation of dynamic property Ev::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,3,gone,{"k":[1]}
+
+Deprecated: Creation of dynamic property Stable::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,7,gone,{"k":[1]}
+writes: by reference,9,gone,{"k":[1]}
+family: top|top hidden|left step|shared top|top hidden|left step top|top hidden|top step+right|right shared top|top hidden|top step+right top step+rightright shared Call to protected method Left::step() from global scope Call to private method Right::hidden() from global scope
+traits: UsesAUsesA/UsesA<Cannot access private property UsesB::$mine><Call to protected method UsesB::name() from scope UsesA>UsesACannot access private property UsesB::$mine UsesBUsesB/UsesB<Cannot access private property UsesA::$mine><Call to protected method UsesA::name() from scope UsesB>UsesBCannot access private property UsesA::$mine UsesAUsesA/UsesA<UsesA><UsesA/UsesA>UsesAUsesA
+scopes: Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from scope Stranger Cannot access protected property Guarded::$secret Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from global scope Cannot access protected property Guarded::$secret guarded/told guardedtolddeep guarded/told Cannot access private property Guarded::$deep
+builtin: 2,101,3,0,UpuUp,Thu02,run359
+read only: 1,2,s,set12,Cannot modify readonly property Ro::$n,Cannot modify readonly property Ro::$n,Cannot modify private(set) property Ro::$s from global scope,Cannot access protected property Ro::$l
+functions: 3,A B C,c-b-a,a<br />
+b<br />
+c,2 own 3
+many: 908955
+== request 7: v=2
+cond: a2,b2,call2 m,call2 p,isset,full,nothing
+cond: a2,b2,call2 m,call2 p,isset,full,nothing
+ev: ea2,eb2,eb20,ep2,isset,full,nothing
+stable: sa,sb,sm,sq,isset,full,nothing
+ev: ea2,eb2,eb20,ep2,isset,full,nothing
+gen: hzhyhz 
+Warning: Undefined property: Gen::$a in %DIR%/sites.php on line 4
+
+Warning: Undefined property: Gen::$b in %DIR%/sites.php on line 5
+,,hz,Call to undefined method Gen::p(),unset,empty,nothing
+
+Deprecated: Creation of dynamic property Ev::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,4,gone,{"k":[1]}
+
+Deprecated: Creation of dynamic property Stable::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,7,gone,{"k":[1]}
+writes: by reference,9,gone,{"k":[1]}
+family: top|top hidden|top step+right|right shared top|top hidden|top step+right top|top hidden|left step|shared top|top hidden|left step top step+rightright shared Call to protected method Left::step() from global scope Call to private method Right::hidden() from global scope
+traits: UsesAUsesA/UsesA<Cannot access private property UsesB::$mine><Call to protected method UsesB::name() from scope UsesA>UsesACannot access private property UsesB::$mine UsesBUsesB/UsesB<Cannot access private property UsesA::$mine><Call to protected method UsesA::name() from scope UsesB>UsesBCannot access private property UsesA::$mine UsesAUsesA/UsesA<UsesA><UsesA/UsesA>UsesAUsesA
+scopes: Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from global scope Cannot access protected property Guarded::$secret guarded/told guardedtolddeep guarded/told Cannot access private property Guarded::$deep Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from scope Stranger Cannot access protected property Guarded::$secret
+builtin: 0,3,101,2,DowndUp,Fri03,err459
+read only: 2,3,s,set22,Cannot modify readonly property Ro::$n,Cannot modify readonly property Ro::$n,Cannot modify private(set) property Ro::$s from global scope,Cannot access protected property Ro::$l
+functions: 3,A B C,c-b-a,a<br />
+b<br />
+c,2 -
+many: 904500
+== request 8: v=2
+cond: a2,b2,call2 m,call2 p,isset,full,nothing
+cond: a2,b2,call2 m,call2 p,isset,full,nothing
+ev: ea2,eb2,eb20,ep2,isset,full,nothing
+stable: sa,sb,sm,sq,isset,full,nothing
+ev: ea2,eb2,eb20,ep2,isset,full,nothing
+gen: hzhyhz 
+Warning: Undefined property: Gen::$a in %DIR%/sites.php on line 4
+
+Warning: Undefined property: Gen::$b in %DIR%/sites.php on line 5
+,,hz,Call to undefined method Gen::p(),unset,empty,nothing
+
+Deprecated: Creation of dynamic property Ev::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,4,gone,{"k":[1]}
+
+Deprecated: Creation of dynamic property Stable::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,7,gone,{"k":[1]}
+writes: by reference,9,gone,{"k":[1]}
+family: top|top hidden|top step+right|right shared top|top hidden|top step+right top|top hidden|left step|shared top|top hidden|left step top step+rightright shared Call to protected method Left::step() from global scope Call to private method Right::hidden() from global scope
+traits: UsesAUsesA/UsesA<Cannot access private property UsesB::$mine><Call to protected method UsesB::name() from scope UsesA>UsesACannot access private property UsesB::$mine UsesBUsesB/UsesB<Cannot access private property UsesA::$mine><Call to protected method UsesA::name() from scope UsesB>UsesBCannot access private property UsesA::$mine UsesAUsesA/UsesA<UsesA><UsesA/UsesA>UsesAUsesA
+scopes: guarded/told guardedtolddeep guarded/told Cannot access private property Guarded::$deep Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from scope Stranger Cannot access protected property Guarded::$secret Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from global scope Cannot access protected property Guarded::$secret
+builtin: 0,3,101,2,DowndUp,Fri03,err459
+read only: 2,3,s,set22,Cannot modify readonly property Ro::$n,Cannot modify readonly property Ro::$n,Cannot modify private(set) property Ro::$s from global scope,Cannot access protected property Ro::$l
+functions: 3,A B C,c-b-a,a<br />
+b<br />
+c,2 -
+many: 908955
+== request 9: v=3
+cond: get3 a,get3 b,Call to protected method Cond::m() from global scope,p3,unset,empty,get3 nothing
+cond: get3 a,get3 b,Call to protected method Cond::m() from global scope,p3,unset,empty,get3 nothing
+ev: eg3 a,eg3 b,em3,Call to undefined method Ev::p(),isset,empty,nothing
+stable: sa,sb,sm,sq,isset,full,nothing
+ev: eg3 a,eg3 b,em3,Call to undefined method Ev::p(),isset,empty,nothing
+gen: gxgygy 
+Warning: Undefined property: Gen::$a in %DIR%/sites.php on line 4
+
+Warning: Undefined property: Gen::$b in %DIR%/sites.php on line 5
+,,gxgy,Call to undefined method Gen::p(),unset,empty,nothing
+set3 a
+set3 b
+writes: Unsupported operand types: string + int
+
+Deprecated: Creation of dynamic property Stable::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,7,gone,{"k":[1]}
+
+Warning: Undefined property: Dyn::$c in %DIR%/sites.php on line 15
+writes: by reference,2,gone,{"k":[1]}
+family: top|top hidden|top step+right|right shared top|top hidden|top step+right top|top hidden|left step|shared top|top hidden|left step top step+rightright shared Call to protected method Left::step() from global scope Call to private method Right::hidden() from global scope
+traits: UsesAUsesA/UsesA<Cannot access private property UsesB::$mine><Call to protected method UsesB::name() from scope UsesA>UsesACannot access private property UsesB::$mine UsesBUsesB/UsesB<Cannot access private property UsesA::$mine><Call to protected method UsesA::name() from scope UsesB>UsesBCannot access private property UsesA::$mine UsesAUsesA/UsesA<UsesA><UsesA/UsesA>UsesAUsesA
+scopes: guarded/told Cannot access private property Guarded::$deep Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from scope Stranger Cannot access protected property Guarded::$secret Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from global scope Cannot access protected property Guarded::$secret guarded/told guardedtolddeep
+builtin: 2,101,3,0,DowndUp,Sat04,err459
+read only: 3,4,s,set32,Cannot modify readonly property Ro::$n,Cannot modify readonly property Ro::$n,Cannot modify private(set) property Ro::$s from global scope,Cannot access protected property Ro::$l
+functions: 3,A B C,c-b-a,a<br />
+b<br />
+c,2 -
+many: 904500
+== request 10: v=1
+cond: a1,Cannot access protected property Cond::$b,m1,Call to private method Cond::p() from global scope,isset,full,nothing
+cond: a1,Cannot access protected property Cond::$b,m1,Call to private method Cond::p() from global scope,isset,full,nothing
+ev: ea1,eb1,ea1,ep1,isset,full,nothing
+stable: sa,sb,sm,sq,isset,full,nothing
+ev: ea1,eb1,ea1,ep1,isset,full,nothing
+gen: gxgygy 
+Warning: Undefined property: Gen::$a in %DIR%/sites.php on line 4
+
+Warning: Undefined property: Gen::$b in %DIR%/sites.php on line 5
+,,gxgy,Call to undefined method Gen::p(),unset,empty,nothing
+
+Deprecated: Creation of dynamic property Ev::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,3,gone,{"k":[1]}
+
+Deprecated: Creation of dynamic property Stable::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,7,gone,{"k":[1]}
+writes: by reference,9,gone,{"k":[1]}
+family: top|top hidden|left step|shared top|top hidden|left step top|top hidden|top step+right|right shared top|top hidden|top step+right top step+rightright shared Call to protected method Left::step() from global scope Call to private method Right::hidden() from global scope
+traits: UsesAUsesA/UsesA<Cannot access private property UsesB::$mine><Call to protected method UsesB::name() from scope UsesA>UsesACannot access private property UsesB::$mine UsesBUsesB/UsesB<Cannot access private property UsesA::$mine><Call to protected method UsesA::name() from scope UsesB>UsesBCannot access private property UsesA::$mine UsesAUsesA/UsesA<UsesA><UsesA/UsesA>UsesAUsesA
+scopes: Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from scope Stranger Cannot access protected property Guarded::$secret Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from global scope Cannot access protected property Guarded::$secret guarded/told guardedtolddeep guarded/told Cannot access private property Guarded::$deep
+builtin: 2,101,3,0,UpuUp,Thu02,run359
+read only: 1,2,s,set12,Cannot modify readonly property Ro::$n,Cannot modify readonly property Ro::$n,Cannot modify private(set) property Ro::$s from global scope,Cannot access protected property Ro::$l
+functions: 3,A B C,c-b-a,a<br />
+b<br />
+c,2 own 3
+many: 908955
+== request 11: v=1
+cond: a1,Cannot access protected property Cond::$b,m1,Call to private method Cond::p() from global scope,isset,full,nothing
+cond: a1,Cannot access protected property Cond::$b,m1,Call to private method Cond::p() from global scope,isset,full,nothing
+ev: ea1,eb1,ea1,ep1,isset,full,nothing
+stable: sa,sb,sm,sq,isset,full,nothing
+ev: ea1,eb1,ea1,ep1,isset,full,nothing
+gen: gxgygy 
+Warning: Undefined property: Gen::$a in %DIR%/sites.php on line 4
+
+Warning: Undefined property: Gen::$b in %DIR%/sites.php on line 5
+,,gxgy,Call to undefined method Gen::p(),unset,empty,nothing
+
+Deprecated: Creation of dynamic property Ev::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,3,gone,{"k":[1]}
+
+Deprecated: Creation of dynamic property Stable::$list is deprecated in %DIR%/sites.php on line 17
+writes: by reference,7,gone,{"k":[1]}
+writes: by reference,9,gone,{"k":[1]}
+family: top|top hidden|left step|shared top|top hidden|left step top|top hidden|top step+right|right shared top|top hidden|top step+right top step+rightright shared Call to protected method Left::step() from global scope Call to private method Right::hidden() from global scope
+traits: UsesAUsesA/UsesA<Cannot access private property UsesB::$mine><Call to protected method UsesB::name() from scope UsesA>UsesACannot access private property UsesB::$mine UsesBUsesB/UsesB<Cannot access private property UsesA::$mine><Call to protected method UsesA::name() from scope UsesB>UsesBCannot access private property UsesA::$mine UsesAUsesA/UsesA<UsesA><UsesA/UsesA>UsesAUsesA
+scopes: Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from global scope Cannot access protected property Guarded::$secret guarded/told guardedtolddeep guarded/told Cannot access private property Guarded::$deep Cannot access protected property Guarded::$secret/Call to protected method Guarded::tell() from scope Stranger Cannot access protected property Guarded::$secret
+builtin: 2,101,3,0,UpuUp,Thu02,run359
+read only: 1,2,s,set12,Cannot modify readonly property Ro::$n,Cannot modify readonly property Ro::$n,Cannot modify private(set) property Ro::$s from global scope,Cannot access protected property Ro::$l
+functions: 3,A B C,c-b-a,a<br />
+b<br />
+c,2 own 3
+many: 904500

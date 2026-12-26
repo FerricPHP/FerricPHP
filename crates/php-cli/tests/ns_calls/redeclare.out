@@ -1,0 +1,5 @@
+before
+
+Fatal error: Cannot redeclare function App\Util\twice() (previously declared in redeclare.php:4) in redeclare.php on line 7
+Stack trace:
+#0 {main}

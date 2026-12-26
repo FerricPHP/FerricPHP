@@ -56,7 +56,10 @@ mod generator;
 pub mod include;
 pub mod interrupt;
 mod iter;
+mod jit_templates;
+mod kept_cache;
 mod lazy;
+mod lookup_memo;
 pub mod name_map;
 pub mod object;
 mod observer;
@@ -275,8 +278,13 @@ impl Vm {
             display_errors_off: false,
             eg_exception: None,
             vm_stack: std::ptr::null_mut(),
-            zend_internal_functions: std::collections::HashMap::new(),
+            zend_internal_functions: name_map::NameMap::default(),
             zend_internal_by_ptr: rustc_hash::FxHashMap::default(),
+            method_memo: lookup_memo::LookupMemo::default(),
+            prop_memo: lookup_memo::LookupMemo::default(),
+            function_memo: lookup_memo::FunctionMemo::default(),
+            kept_caches: kept_cache::KeptCaches::default(),
+            zend_method_recs: std::cell::RefCell::default(),
             callable_cache: Box::new(std::array::from_fn(|_| {
                 zend_execute::CallableByName::default()
             })),
@@ -292,6 +300,7 @@ impl Vm {
             zend_dim_obj: None,
             zend_gen_link: std::ptr::null_mut(),
             zend_lent: Vec::new(),
+            zend_lent_marks: Vec::new(),
             gc_aliases: Vec::new(),
             magic_rec_pool: Vec::new(),
             zend_including: false,
@@ -300,7 +309,10 @@ impl Vm {
             icall_mirror: (std::ptr::null_mut(), 0, std::ptr::null()),
             zend_bare_icall: (std::ptr::null(), 0, std::ptr::null(), 0),
             cache_epoch: crate::zend_execute::request_epoch(),
+            hot_left: jit_templates::countdown(),
+            hot_samples: 0,
             class_exists_memo: crate::zend_execute::ClassExistsMemo::default(),
+            written: reset::Written::default(),
             functions: class::NameMap::default(),
             classes: vm::Versioned::default(),
             class_order: vm::Versioned::default(),
@@ -323,7 +335,6 @@ impl Vm {
             eval_asked: None,
             autoloaders: Vec::new(),
             autoloading: Vec::new(),
-            autoload_depths: Vec::new(),
             attribute_call_sites: Vec::new(),
             exit_status: 0,
             shutdown_functions: Vec::new(),
@@ -387,6 +398,7 @@ impl Vm {
             ini_stage: crate::ext::IniStage::Runtime,
             magic_call_name: None,
             closure_cls: None,
+            generator_cls: None,
             startup_diagnostics: Vec::new(),
             module_diagnostics: Vec::new(),
             log_hook: None,
@@ -529,11 +541,22 @@ impl Vm {
         // goes through `request_startup` (php-server's warm VM does not).
         crate::zend_execute::next_request_epoch();
         self.cache_epoch = crate::zend_execute::request_epoch();
+        // (What the run-time caches keep of earlier requests.)
+        self.kept_caches.activate(self.internal_fn_gen);
+        self.hot_left = jit_templates::countdown();
+        self.hot_samples = 0;
         self.request_time = current_epoch_secs();
         // `PG(connection_status) = PHP_CONNECTION_NORMAL`.
         php_sapi::connection::request_startup();
         gc::mark_activated();
         self.request_timer();
+    }
+
+    /// Notes that class `cls` was made: whatever makes one says so before
+    /// an object of it is, for the run-time caches kept over requests
+    /// know classes by their addresses.
+    pub fn class_made(&self, cls: &std::rc::Rc<crate::class::Class>) {
+        self.kept_caches.class_made(cls);
     }
 
     /// Unix timestamp in seconds when the current request started
