@@ -1807,6 +1807,47 @@ impl ZStr {
         }
     }
 
+    /// `bytes` repeated `times` times, in one exactly sized string
+    /// (`str_repeat()`: `zend_string_safe_alloc`, a `memset` for one byte,
+    /// else copies doubling in size). Nothing is zeroed first.
+    ///
+    /// # Panics
+    /// "String size overflow" when the result is too long for a string.
+    #[must_use]
+    pub fn repeat(bytes: &[u8], times: usize) -> ZStr {
+        let unit = bytes.len();
+        let Some(len) = unit.checked_mul(times).filter(|&n| n <= MAX_LEN) else {
+            too_long();
+        };
+        if len <= INLINE_MAX {
+            return ZStr::build(len, |out| {
+                for (o, &b) in out.iter_mut().zip(bytes.iter().cycle()) {
+                    *o = b;
+                }
+            });
+        }
+        // SAFETY: the block has room for `len` bytes, a multiple of `unit`
+        // and not zero. The first `done` of them are always written; each
+        // copy reads those and writes at most as many after them, up to
+        // `len`, so all are written when the string is made.
+        unsafe {
+            let p = new_block(len, 0);
+            let area = p.add(HDR);
+            if let &[b] = bytes {
+                ptr::write_bytes(area, b, len);
+            } else {
+                ptr::copy_nonoverlapping(bytes.as_ptr(), area, unit);
+                let mut done = unit;
+                while done < len {
+                    let n = done.min(len - done);
+                    ptr::copy_nonoverlapping(area.cast_const(), area.add(done), n);
+                    done += n;
+                }
+            }
+            ZStr::from_block(p)
+        }
+    }
+
     // -- mutation -----------------------------------------------------------
 
     /// `$s .= bytes`: appended in place when this is the only holder
@@ -4862,6 +4903,16 @@ mod tests {
         b.push(b'/');
         b.push_long(-7);
         assert_eq!(b.finish().as_bytes(), b"id-42/-7");
+    }
+
+    #[test]
+    fn repeat_is_the_slices_repeat() {
+        for unit in [&b""[..], b"a", b"ab", b"abc", b"0123456789", &[0, 255]] {
+            for times in [0, 1, 2, 3, 5, 8, 31, 100, 4097] {
+                let s = ZStr::repeat(unit, times);
+                assert_eq!(s.as_bytes(), unit.repeat(times), "{unit:?} x {times}");
+            }
+        }
     }
 
     #[test]
