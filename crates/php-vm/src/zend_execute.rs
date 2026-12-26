@@ -32332,7 +32332,7 @@ unsafe fn flf_copy_path<const N: u8>(
                 } else {
                     let b = flf_func(vm, (*opline).extended_value);
                     let mut out = std::mem::MaybeUninit::<Value>::uninit();
-                    let slots = args.as_mut_ptr().cast::<Value>();
+                    let slots = args.as_mut_ptr();
                     let mut done = vm.zend_icall_direct_ex::<true>(&*b, slots, n, out.as_mut_ptr());
                     if matches!(done, IcallRet::Declined)
                         && !frame_strict(ex)
