@@ -1215,8 +1215,7 @@ mod tests {
             // The limit counts this thread's CPU time: burn it, for up to
             // 10 s of wall time on a loaded box, until the 1 s timer fires.
             let start = std::time::Instant::now();
-            while !super::timeout_pending()
-                && start.elapsed() < std::time::Duration::from_secs(10)
+            while !super::timeout_pending() && start.elapsed() < std::time::Duration::from_secs(10)
             {
                 std::hint::spin_loop();
             }
