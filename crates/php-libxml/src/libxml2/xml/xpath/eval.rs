@@ -419,10 +419,37 @@ fn eval_filter(
 // Variable / Function Call Evaluation
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Evaluate a variable reference.
+/// Evaluate a variable reference, as 2.9.14's XPATH_OP_VARIABLE: a
+/// prefix bound to nothing fails first, then a variable not found is
+/// "Undefined variable", which a transformation's lookup
+/// (xsltXPathVariableLookup) reports as undeclared before.
 fn eval_variable(ctx: &mut XPathContext, name: &str) -> Result<XPathValue, String> {
-    ctx.resolve_variable(name)
-        .ok_or_else(|| format!("Undefined variable: ${}", name))
+    let (prefix, local) = match name.split_once(':') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, name),
+    };
+    let uri = match prefix {
+        Some("xml") => Some("http://www.w3.org/XML/1998/namespace".to_owned()),
+        Some(p) => match ctx.resolve_namespace(p) {
+            Some(uri) => Some(uri),
+            None => return Err(format!("variable {local} bound to undefined prefix {p}")),
+        },
+        None => None,
+    };
+    if let Some(value) = ctx.resolve_variable(name) {
+        return Ok(value);
+    }
+    if !ctx.xslt_ctxt.is_null() {
+        // SAFETY: xslt_ctxt is the live transformation that owns ctx.
+        unsafe {
+            crate::libxml2::xslt::variables::report_undeclared_variable(
+                ctx.xslt_ctxt.cast(),
+                uri.as_deref(),
+                local,
+            );
+        }
+    }
+    Err("Undefined variable".to_owned())
 }
 
 /// Resolve a function-call name to the qualified `{URI}local` key used by

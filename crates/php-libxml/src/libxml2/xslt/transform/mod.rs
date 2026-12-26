@@ -232,6 +232,7 @@ pub unsafe extern "C" fn xsltNewTransformContext(
                 (*xpath_ctxt).extra as *mut crate::libxml2::xml::xpath::context::XPathContext;
             if !internal.is_null() {
                 (*internal).func_lookup_data = ctxt as *mut c_void;
+                (*internal).xslt_ctxt = ctxt as *mut c_void;
             }
             // Register the standard XSLT extension functions and variable
             // lookup for XSLT evaluation. UPSTREAM-PARITY: transform.c
@@ -1116,7 +1117,9 @@ pub(crate) unsafe fn eval_xpath(
     if expr.is_null() {
         return ptr::null_mut();
     }
-    eval_in_context(ctxt, |xpath_ctxt| xmlXPathEvalExpression(expr, xpath_ctxt))
+    eval_in_context(ctxt, |xpath_ctxt| {
+        crate::libxml2::abi::exports_xml2::xslt_eval_expression(expr, xpath_ctxt)
+    })
 }
 
 /// [`eval_xpath`] for an expression compiled already (an
@@ -1424,8 +1427,27 @@ unsafe fn apply_templates_in_mode(ctxt: *mut _xsltTransformContext, inst: *mut _
     if !select.is_null() {
         libc::free(select as *mut libc::c_void);
     }
+    // transform.c xsltApplyTemplates (1.1.39): a select that fails, or
+    // gives no node-set, is an error that stops the transformation.
     if obj.is_null() {
-        report_xpath_eval_failure(ctxt, inst, "apply-templates");
+        crate::libxml2::xslt::errors::xsltTransformError(
+            ctxt,
+            ptr::null_mut(),
+            inst,
+            c"Failed to evaluate the 'select' expression.\n".as_ptr(),
+        );
+        (*ctxt).state = XSLT_STATE_STOPPED;
+        return;
+    }
+    if (*obj).type_ != xmlXPathObjectType::XPATH_NODESET as c_int {
+        crate::libxml2::xslt::errors::xsltTransformError(
+            ctxt,
+            ptr::null_mut(),
+            inst,
+            c"The 'select' expression did not evaluate to a node set.\n".as_ptr(),
+        );
+        (*ctxt).state = XSLT_STATE_STOPPED;
+        xmlXPathFreeObject(obj);
         return;
     }
 
@@ -1904,11 +1926,25 @@ pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *m
     }
     let obj = eval_xpath(ctxt, select);
     libc::free(select as *mut libc::c_void);
+    // transform.c xsltForEach (1.1.39): a select that fails, or gives no
+    // node-set, is a transformation error; the failure also stops it.
     if obj.is_null() {
-        report_xpath_eval_failure(ctxt, inst, "for-each");
+        crate::libxml2::xslt::errors::xsltTransformError(
+            ctxt,
+            ptr::null_mut(),
+            inst,
+            c"Failed to evaluate the 'select' expression.\n".as_ptr(),
+        );
+        (*ctxt).state = XSLT_STATE_STOPPED;
         return;
     }
     if (*obj).type_ != xmlXPathObjectType::XPATH_NODESET as c_int {
+        crate::libxml2::xslt::errors::xsltTransformError(
+            ctxt,
+            ptr::null_mut(),
+            inst,
+            c"The 'select' expression does not evaluate to a node set.\n".as_ptr(),
+        );
         xmlXPathFreeObject(obj);
         return;
     }
@@ -4046,6 +4082,9 @@ mod availability_tests;
 
 #[cfg(test)]
 mod extension_tests;
+
+#[cfg(test)]
+mod stream_tests;
 
 #[cfg(test)]
 mod tests {

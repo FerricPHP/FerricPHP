@@ -3049,14 +3049,9 @@ pub unsafe extern "C" fn xsltXPathVariableLookup(
     }
 
     if value_obj.is_null() {
-        // UPSTREAM-PARITY: upstream reports the undeclared variable via
-        // xsltTransformError (the format arguments are not expanded in the
-        // candidate's safe error subset).
-        if !ns_uri.is_null() {
-            xslt_error(tctxt, b"Variable '{%s}%s' has not been declared.\n\0");
-        } else {
-            xslt_error(tctxt, b"Variable '%s' has not been declared.\n\0");
-        }
+        let name = CStr::from_ptr(name.cast()).to_string_lossy();
+        let uri = (!ns_uri.is_null()).then(|| CStr::from_ptr(ns_uri.cast()).to_string_lossy());
+        crate::libxml2::xslt::variables::report_undeclared_variable(tctxt, uri.as_deref(), &name);
     }
     value_obj
 }

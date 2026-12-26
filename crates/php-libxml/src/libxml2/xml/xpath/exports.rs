@@ -2157,6 +2157,20 @@ pub unsafe extern "C" fn xmlXPathEvalExpr(ctxt: *mut c_void) {
             return;
         }
         let internal = unsafe { &mut *internal };
+        // 2.9.14: an expression compiled to a streamable pattern (the
+        // context's namespaces resolving its prefixes) runs as a walk.
+        if let Some(stream) = crate::libxml2::xml::xpath::stream::try_stream_compile(ctx, expr_str)
+        {
+            if let crate::libxml2::xml::xpath::stream::StreamOutcome::Nodes(nodes) =
+                crate::libxml2::xml::xpath::stream::run_stream_eval(ctx, &stream, false)
+            {
+                let obj = crate::libxml2::abi::exports_xml2::xpath_to_object_pub(
+                    crate::libxml2::xml::xpath::types::XPathValue::NodeSet(nodes),
+                );
+                value_push(pc, obj);
+            }
+            return;
+        }
         match crate::libxml2::xml::xpath::evaluate_str(expr_str, internal) {
             Some(mut val) => {
                 crate::libxml2::xml::xpath::sort_result(&mut val);
@@ -4993,7 +5007,7 @@ pub unsafe extern "C" fn xmlXPathCtxtCompile(
         };
         let novar =
             !ctxt.is_null() && (*ctxt).flags & crate::libxml2::abi::constants::XML_XPATH_NOVAR != 0;
-        match crate::libxml2::abi::exports_xml2::xpath_compile_store_flags(expr_str, novar) {
+        match crate::libxml2::abi::exports_xml2::xpath_compile_store_ctxt(ctxt, expr_str, novar) {
             Ok(key) => key,
             Err(e) => {
                 if ctxt.is_null() {
@@ -5064,6 +5078,9 @@ pub unsafe extern "C" fn xmlXPathCompiledEval(
             return ptr::null_mut();
         }
         let internal = &mut *internal;
+        if let Some(pattern) = crate::libxml2::abi::exports_xml2::xpath_stream_pattern(comp) {
+            return stream_compiled_eval(ctx, pattern, false);
+        }
         // UPSTREAM-PARITY (xpath.c xmlXPathCompiledEvalInternal): the context
         // node, document and position come from the C context fields — consumers
         // (lxml's compiled XPath evaluator) set xpathCtxt->doc/node per
@@ -5109,6 +5126,36 @@ pub unsafe extern "C" fn xmlXPathCompiledEval(
     })
 }
 
+/// 2.9.14 xmlXPathCompiledEvalInternal for a stream-compiled expression:
+/// the walk of the context node's subtree, a boolean object for `to_bool`.
+///
+/// # SAFETY
+///
+/// `ctx` must be a valid context; `pattern` a live stream-compiled pattern.
+unsafe fn stream_compiled_eval(
+    ctx: *mut _xmlXPathContext,
+    pattern: crate::libxml2::abi::exports_automata::xmlPatternPtr,
+    to_bool: bool,
+) -> *mut _xmlXPathObject {
+    use crate::libxml2::xml::xpath::stream::{run_stream_pattern, StreamOutcome};
+    match run_stream_pattern(ctx, pattern, to_bool) {
+        StreamOutcome::Nodes(nodes) => crate::libxml2::abi::exports_xml2::xpath_to_object_pub(
+            crate::libxml2::xml::xpath::types::XPathValue::NodeSet(nodes),
+        ),
+        StreamOutcome::Boolean(b) => crate::libxml2::abi::exports_xml2::xpath_to_object_pub(
+            crate::libxml2::xml::xpath::types::XPathValue::Boolean(b),
+        ),
+        StreamOutcome::Failed => {
+            if !to_bool {
+                crate::libxml2::abi::exports_xml2::xpath_generic_error(
+                    "xmlXPathCompiledEval: No result on the stack.\n",
+                );
+            }
+            ptr::null_mut()
+        }
+    }
+}
+
 /// `int xmlXPathCompiledEvalToBoolean(xmlXPathCompExpr *comp, xmlXPathContext *ctxt)`.
 ///
 /// Returns 1 / 0 for the boolean result, -1 on error.
@@ -5122,6 +5169,17 @@ pub unsafe extern "C" fn xmlXPathCompiledEvalToBoolean(
     ctxt: *mut _xmlXPathContext,
 ) -> c_int {
     crate::libxml2::c_heap(|| {
+        if !comp.is_null() && !ctxt.is_null() {
+            if let Some(pattern) = crate::libxml2::abi::exports_xml2::xpath_stream_pattern(comp) {
+                let obj = stream_compiled_eval(ctxt, pattern, true);
+                if obj.is_null() {
+                    return -1;
+                }
+                let b = (*obj).boolval;
+                crate::libxml2::abi::exports_xml2::xmlXPathFreeObject(obj);
+                return b;
+            }
+        }
         let obj = xmlXPathCompiledEval(comp, ctxt);
         if obj.is_null() {
             return -1;
@@ -5610,6 +5668,15 @@ pub unsafe extern "C" fn xmlXPathDebugDumpCompExpr(
 ) {
     crate::libxml2::c_heap(|| {
         if output.is_null() || comp.is_null() {
+            return;
+        }
+        if crate::libxml2::abi::exports_xml2::xpath_stream_pattern(comp).is_some() {
+            let mut s = String::new();
+            for _ in 0..depth.clamp(0, 25) {
+                s.push_str("  ");
+            }
+            s.push_str("Streaming Expression\n");
+            dump_write(output, &s);
             return;
         }
         let registry = crate::libxml2::abi::exports_xml2::xpath_compiled_registry();

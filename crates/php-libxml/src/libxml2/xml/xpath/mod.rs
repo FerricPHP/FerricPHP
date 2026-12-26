@@ -89,6 +89,7 @@ pub mod functions;
 pub mod lexer;
 pub mod parser;
 pub mod parser_context;
+pub mod stream;
 pub mod types;
 
 use ast::CompiledExpr;

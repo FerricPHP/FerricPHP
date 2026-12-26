@@ -343,6 +343,31 @@ pub unsafe extern "C" fn xmlIsLetter(c: c_int) -> c_int {
     }
 }
 
+/// parserInternals.h IS_LETTER: a BaseChar or Ideographic of XML 1.0
+/// (4th edition), as 2.9.14's XPath name scanner tests it.
+pub(crate) fn is_letter(c: u32) -> bool {
+    // SAFETY: the classifiers read only their static range tables.
+    unsafe { xmlIsLetter(c as c_int) != 0 }
+}
+
+/// parserInternals.h IS_DIGIT.
+pub(crate) fn is_digit(c: u32) -> bool {
+    // SAFETY: as for is_letter.
+    unsafe { xmlIsDigit(c) != 0 }
+}
+
+/// parserInternals.h IS_COMBINING.
+pub(crate) fn is_combining(c: u32) -> bool {
+    // SAFETY: as for is_letter.
+    unsafe { xmlIsCombining(c) != 0 }
+}
+
+/// parserInternals.h IS_EXTENDER.
+pub(crate) fn is_extender(c: u32) -> bool {
+    // SAFETY: as for is_letter.
+    unsafe { xmlIsExtender(c) != 0 }
+}
+
 /// `xmlIsBlankNode(const xmlNode *node)` — text/CDATA node with empty or
 /// whitespace-only content (tree.c 2.15).
 ///

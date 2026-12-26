@@ -6698,6 +6698,31 @@ static COMPILED_EXPRS: Lazy<Mutex<HashMap<u64, Box<CompiledExpr>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static NEXT_COMPILED_KEY: Lazy<Mutex<u64>> = Lazy::new(|| Mutex::new(1));
 
+/// Expressions compiled to a streamable pattern (2.9.14 `comp->stream`),
+/// under keys from the same counter as [`COMPILED_EXPRS`].
+static STREAM_EXPRS: Lazy<Mutex<HashMap<u64, crate::libxml2::xml::xpath::stream::StreamExpr>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// The pattern of a stream-compiled expression, if `comp` is one. It stays
+/// valid while the expression is registered: its owner frees it only after
+/// the evaluation using it returns.
+pub(crate) fn xpath_stream_pattern(
+    comp: *mut c_void,
+) -> Option<crate::libxml2::abi::exports_automata::xmlPatternPtr> {
+    STREAM_EXPRS
+        .lock()
+        .get(&(comp as u64))
+        .map(crate::libxml2::xml::xpath::stream::StreamExpr::pattern)
+}
+
+/// The next compiled-expression key.
+fn next_compiled_key() -> u64 {
+    let mut counter = NEXT_COMPILED_KEY.lock();
+    let key = *counter;
+    *counter += 1;
+    key
+}
+
 /// Accessor for the compiled-expression registry (used by the XPath export
 /// bridge for `xmlXPathCompiledEval` / `xmlXPathCompiledEvalToBoolean`).
 pub(crate) fn xpath_compiled_registry() -> &'static Mutex<HashMap<u64, Box<CompiledExpr>>> {
@@ -7142,6 +7167,30 @@ pub unsafe extern "C" fn xmlXPathEvalExpression(
     str_: *const xmlChar,
     ctxt: *mut _xmlXPathContext,
 ) -> *mut _xmlXPathObject {
+    eval_expression(str_, ctxt, true)
+}
+
+/// [`xmlXPathEvalExpression`] for a stylesheet's expression, which libxslt
+/// compiles on its stylesheet's XPath context: that context has no
+/// namespaces, so a prefixed name never streams.
+///
+/// # Safety
+///
+/// As for [`xmlXPathEvalExpression`].
+pub(crate) unsafe fn xslt_eval_expression(
+    str_: *const xmlChar,
+    ctxt: *mut _xmlXPathContext,
+) -> *mut _xmlXPathObject {
+    eval_expression(str_, ctxt, false)
+}
+
+/// `xmlXPathEval`: the stream compile resolves prefixes through `ctxt`'s
+/// namespaces when `ctxt_namespaces` is set, else through none.
+unsafe fn eval_expression(
+    str_: *const xmlChar,
+    ctxt: *mut _xmlXPathContext,
+    ctxt_namespaces: bool,
+) -> *mut _xmlXPathObject {
     crate::libxml2::c_heap(|| {
         if str_.is_null() || ctxt.is_null() {
             return ptr::null_mut();
@@ -7155,6 +7204,19 @@ pub unsafe extern "C" fn xmlXPathEvalExpression(
             return ptr::null_mut();
         }
         let internal = &mut *internal;
+        // 2.9.14 xmlXPathEvalExpr: an expression that compiles to a
+        // streamable pattern is evaluated by walking the context node's
+        // subtree, the result left unsorted.
+        let stream_ctxt = if ctxt_namespaces {
+            ctxt.cast_const()
+        } else {
+            ptr::null()
+        };
+        if let Some(stream) =
+            crate::libxml2::xml::xpath::stream::try_stream_compile(stream_ctxt, expr_str)
+        {
+            return stream_result_object(ctxt, &stream);
+        }
         // UPSTREAM-PARITY (xpath.c xmlXPathEvalExpression): the evaluation
         // context node and position come from the C context fields — consumers
         // (lxml XPathElementEvaluator) set xpathCtxt->node per evaluation — so
@@ -7198,6 +7260,27 @@ pub unsafe extern "C" fn xmlXPathEvalExpression(
     })
 }
 
+/// The object a streamed evaluation leaves (xmlXPathEval's `valuePop`):
+/// its node-set, or NULL with "No result on the stack" when it failed.
+///
+/// # Safety
+///
+/// `ctxt` must be a valid context.
+pub(crate) unsafe fn stream_result_object(
+    ctxt: *mut _xmlXPathContext,
+    stream: &crate::libxml2::xml::xpath::stream::StreamExpr,
+) -> *mut _xmlXPathObject {
+    use crate::libxml2::xml::xpath::stream::{run_stream_eval, StreamOutcome};
+    match run_stream_eval(ctxt, stream, false) {
+        StreamOutcome::Nodes(nodes) => xpath_to_object(XPathValue::NodeSet(nodes)),
+        StreamOutcome::Boolean(b) => xpath_to_object(XPathValue::Boolean(b)),
+        StreamOutcome::Failed => {
+            xpath_generic_error("xmlXPathCompiledEval: No result on the stack.\n");
+            ptr::null_mut()
+        }
+    }
+}
+
 /// Map an internal XPath error message to its upstream `xmlXPathError` code
 /// (0-based, xpath.h) and raise it through the C context.
 /// The error a function returns to fail the evaluation with no message, as
@@ -7238,7 +7321,16 @@ pub(crate) unsafe fn raise_internal_xpath_error(
             }
             (XPATH_UNKNOWN_FUNC_ERROR, "Unregistered function")
         }
-        Some(m) if m.starts_with("Undefined variable") => (XPATH_UNDEF_VARIABLE_ERROR, m),
+        // XPATH_OP_VARIABLE: "xmlXPathCompOpEval: variable %s bound to
+        // undefined prefix %s\n" through xmlGenericError and
+        // XPATH_UNDEF_PREFIX_ERROR, nothing raised.
+        Some(m) if m.starts_with("variable ") && m.contains(" bound to undefined prefix ") => {
+            unsafe { xpath_generic_error(&format!("xmlXPathCompOpEval: {m}\n")) };
+            return;
+        }
+        Some(m) if m.starts_with("Undefined variable") => {
+            (XPATH_UNDEF_VARIABLE_ERROR, "Undefined variable")
+        }
         // UPSTREAM-PARITY (xpath.c XPATH_RECURSION_LIMIT_EXCEEDED — the
         // compile recursion budget, e.g. a 500th nested '(' group): the
         // oracle reports "XPath error : Recursion limit exceeded" (verified
@@ -7274,8 +7366,12 @@ pub(crate) unsafe fn raise_internal_xpath_error(
 /// # SAFETY
 ///
 /// The installed generic handler, if any, is a live C callback.
-unsafe fn xpath_generic_error(msg: &str) {
+pub(crate) unsafe fn xpath_generic_error(msg: &str) {
     use crate::libxml2::xml::globals;
+    #[cfg(test)]
+    if crate::libxml2::xslt::errors::captured(msg.as_bytes()) {
+        return;
+    }
     let handler = globals::get_generic_error_func()
         .or_else(crate::libxml2::abi::data_globals::default_generic_error_func);
     match handler {
@@ -7918,13 +8014,31 @@ pub(crate) fn xpath_compile_store_flags(
     expr_str: &str,
     novar: bool,
 ) -> Result<*mut c_void, crate::libxml2::xml::xpath::parser::ParseError> {
+    // SAFETY: a NULL context.
+    unsafe { xpath_compile_store_ctxt(ptr::null(), expr_str, novar) }
+}
+
+/// [`xpath_compile_store_flags`] as `xmlXPathCtxtCompile` does it for
+/// `ctxt`: 2.9.14 first tries the expression as a streamable pattern,
+/// whose prefixes resolve through `ctxt`'s namespaces.
+///
+/// # Safety
+///
+/// `ctxt` must be NULL or a valid context.
+pub(crate) unsafe fn xpath_compile_store_ctxt(
+    ctxt: *const _xmlXPathContext,
+    expr_str: &str,
+    novar: bool,
+) -> Result<*mut c_void, crate::libxml2::xml::xpath::parser::ParseError> {
+    if let Some(stream) = crate::libxml2::xml::xpath::stream::try_stream_compile(ctxt, expr_str) {
+        let key = next_compiled_key();
+        STREAM_EXPRS.lock().insert(key, stream);
+        return Ok(key as *mut c_void);
+    }
     match crate::libxml2::xml::xpath::compile_result_flags(expr_str, novar) {
         Ok(compiled) => {
-            let mut map = COMPILED_EXPRS.lock();
-            let mut counter = NEXT_COMPILED_KEY.lock();
-            let key = *counter;
-            *counter += 1;
-            map.insert(key, Box::new(compiled));
+            let key = next_compiled_key();
+            COMPILED_EXPRS.lock().insert(key, Box::new(compiled));
             Ok(key as *mut c_void)
         }
         Err(e) => Err(e),
@@ -8023,8 +8137,10 @@ pub unsafe extern "C" fn xmlXPathFreeCompExpr(comp: *mut c_void) {
         if comp.is_null() {
             return;
         }
-        let mut map = COMPILED_EXPRS.lock();
-        map.remove(&(comp as u64));
+        let key = comp as u64;
+        if COMPILED_EXPRS.lock().remove(&key).is_none() {
+            drop(STREAM_EXPRS.lock().remove(&key));
+        }
     })
 }
 

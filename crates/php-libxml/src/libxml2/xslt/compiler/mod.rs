@@ -439,7 +439,14 @@ unsafe fn validate_one_select(style: *mut _xsltStylesheet, inst: *mut _xmlNode) 
         core::slice::from_raw_parts(prop as *const u8, libc::strlen(prop as *const libc::c_char))
     })
     .into_owned();
-    if crate::libxml2::xml::xpath::compile(&s).is_none() {
+    // xsltXPathCompileFlags compiles on the stylesheet's XPath context,
+    // which has no namespaces: libxml2 2.9.14 first tries the expression as
+    // a streamable pattern ("a|", which XPath rejects, is one).
+    // SAFETY: a NULL context.
+    let streams =
+        unsafe { crate::libxml2::xml::xpath::stream::try_stream_compile(ptr::null(), &s) }
+            .is_some();
+    if !streams && crate::libxml2::xml::xpath::compile(&s).is_none() {
         let msg = if is_value_of {
             format!(
                 "xsl:value-of : could not compile select expression '{}'\n",

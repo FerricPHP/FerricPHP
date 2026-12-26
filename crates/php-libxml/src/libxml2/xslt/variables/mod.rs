@@ -232,6 +232,33 @@ pub unsafe fn xsltLookupVariable(
     ptr::null_mut()
 }
 
+/// The report xsltXPathVariableLookup (variables.c, 1.1.39) makes when a
+/// variable is not found: "Variable '{uri}name' has not been declared."
+/// at the instruction being run, before XPath raises "Undefined variable".
+///
+/// # SAFETY
+///
+/// - `ctxt` must be a valid `_xsltTransformContext`.
+pub(crate) unsafe fn report_undeclared_variable(
+    ctxt: *mut _xsltTransformContext,
+    uri: Option<&str>,
+    name: &str,
+) {
+    let msg = match uri {
+        Some(uri) => format!("Variable '{{{uri}}}{name}' has not been declared.\n"),
+        None => format!("Variable '{name}' has not been declared.\n"),
+    };
+    let Ok(cmsg) = std::ffi::CString::new(msg) else {
+        return;
+    };
+    crate::libxml2::xslt::errors::xsltTransformError(
+        ctxt,
+        ptr::null_mut(),
+        (*ctxt).inst,
+        cmsg.as_ptr(),
+    );
+}
+
 /// Evaluate a variable and return its value.
 ///
 /// If the variable already has a value, returns a copy.
@@ -665,7 +692,7 @@ pub(crate) unsafe fn register_global_value(
             ptr::null_mut()
         };
         let obj = crate::libxml2::xslt::transform::with_in_scope_ns(ctxt, elem, || {
-            crate::libxml2::abi::exports_xml2::xmlXPathEvalExpression((*var).select, xpath_ctxt)
+            crate::libxml2::abi::exports_xml2::xslt_eval_expression((*var).select, xpath_ctxt)
         });
         (*xpath_ctxt).node = saved_node;
         let result = if !obj.is_null() {

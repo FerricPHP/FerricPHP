@@ -80,6 +80,9 @@ pub enum Token {
     // ── Names ────────────────────────────────────────────────────────────
     /// Name (NCName or QName)
     Name(String),
+    /// A QName with blanks before its colon (`p :i`), which 2.9.14's
+    /// xmlXPathCompNodeTest takes only as the name a step starts with.
+    SpacedName(String),
     /// `*` wildcard
     Star,
     /// `.` (self)
@@ -185,7 +188,7 @@ pub enum Token {
 impl fmt::Display for Token {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Token::Name(n) => write!(f, "{}", n),
+            Token::Name(n) | Token::SpacedName(n) => write!(f, "{}", n),
             Token::Star => write!(f, "*"),
             Token::Dot => write!(f, "."),
             Token::DotDot => write!(f, ".."),
@@ -318,16 +321,63 @@ impl Lexer {
         }
     }
 
-    /// Read a name token (NCName).
+    /// The character at the current position, decoded from UTF-8 as
+    /// xpath.c xmlXPathCurrentChar does, and its length in bytes: `(0, 0)` at
+    /// the end, and `u32::MAX` for a byte that starts no valid sequence.
+    fn cur_char(&self) -> (u32, usize) {
+        let rest = self.input.get(self.pos..).unwrap_or_default();
+        let Some(&b0) = rest.first() else {
+            return (0, 0);
+        };
+        let (len, init) = match b0 {
+            0..=0x7f => return (u32::from(b0), 1),
+            0xc2..=0xdf => (2, u32::from(b0 & 0x1f)),
+            0xe0..=0xef => (3, u32::from(b0 & 0x0f)),
+            0xf0..=0xf4 => (4, u32::from(b0 & 0x07)),
+            _ => return (u32::MAX, 1),
+        };
+        if rest.len() < len {
+            return (u32::MAX, 1);
+        }
+        let mut c = init;
+        for &b in &rest[1..len] {
+            if b & 0xc0 != 0x80 {
+                return (u32::MAX, 1);
+            }
+            c = (c << 6) | u32::from(b & 0x3f);
+        }
+        (c, len)
+    }
+
+    /// Whether the current character starts an NCName: xmlXPathParseNameComplex
+    /// (2.9.14) takes a letter or '_'.
+    fn at_name_start(&self) -> bool {
+        let (c, _) = self.cur_char();
+        c == u32::from(b'_') || crate::libxml2::xml::chvalid::is_letter(c)
+    }
+
+    /// Read a name token (NCName): after its first character, the letters,
+    /// digits, '.', '-', '_', combining characters and extenders that
+    /// xmlXPathParseNameComplex (2.9.14) takes, XML 1.0's 4th-edition classes.
     fn read_name(&mut self) -> String {
+        use crate::libxml2::xml::chvalid::{is_combining, is_digit, is_extender, is_letter};
         let start = self.pos;
-        while self.ch != 0
-            && (self.ch.is_ascii_alphanumeric()
-                || self.ch == b'_'
-                || self.ch == b'-'
-                || self.ch == b'.')
-        {
-            self.advance();
+        loop {
+            let (c, len) = self.cur_char();
+            let name_char = len != 0
+                && (c == u32::from(b'.')
+                    || c == u32::from(b'-')
+                    || c == u32::from(b'_')
+                    || is_letter(c)
+                    || is_digit(c)
+                    || is_combining(c)
+                    || is_extender(c));
+            if !name_char {
+                break;
+            }
+            for _ in 0..len {
+                self.advance();
+            }
         }
         String::from_utf8_lossy(&self.input[start..self.pos]).to_string()
     }
@@ -534,7 +584,11 @@ impl Lexer {
                     self.advance();
                     return Token::Ne;
                 }
-                // Invalid character, skip
+                // xmlXPathCompRelationalExpr and its callers take '!' only
+                // before '=': alone it is a syntax error, not skipped.
+                if self.invalid.is_none() {
+                    self.invalid = Some(self.pos);
+                }
                 self.advance();
                 return self.next_token();
             }
@@ -572,10 +626,12 @@ impl Lexer {
                     self.advance();
                     return Token::DoubleColon;
                 }
-                // Single colon is part of a QName, handled below
-                // Actually, if we see a colon, it should be part of a name
-                // This case handles axis::name or prefix:name
-                // Since we read the full name first, this shouldn't normally happen alone
+                // A QName's colon is read with its prefix below, so a colon
+                // here follows no name (":a", "p :a"): xmlXPathCompNodeTest
+                // finds no NCName there, a syntax error.
+                if self.invalid.is_none() {
+                    self.invalid = Some(self.pos);
+                }
                 self.advance();
                 return self.next_token();
             }
@@ -593,27 +649,26 @@ impl Lexer {
         }
 
         // ── Name ─────────────────────────────────────────────────────────
-        if self.ch.is_ascii_alphabetic() || self.ch == b'_' {
+        if self.at_name_start() {
             let name = self.read_name();
 
             // Check for QName (prefix:local)
             if self.ch == b':' && self.peek() != b':' {
                 self.advance(); // consume ':'
-                if self.ch.is_ascii_alphabetic() || self.ch == b'_' || self.ch == b'*' {
-                    if self.ch == b'*' {
-                        self.advance();
-                        let full = format!("{}:*", name);
-                        return Token::Name(full);
-                    }
+                if self.ch == b'*' {
+                    self.advance();
+                    let full = format!("{}:*", name);
+                    return Token::Name(full);
+                }
+                if self.at_name_start() {
                     let local = self.read_name();
                     return Token::Name(format!("{}:{}", name, local));
                 }
-                // If the colon is not followed by a valid name character,
-                // it might be an axis separator that got split. Push back?
-                // Actually in well-formed XPath, `name:` is followed by `:`
-                // for axis:: or by a local name for QName.
-                // We already checked peek != ':', so this is a QName prefix.
-                // If the local part is missing, treat the whole thing as a name.
+                // "p:" with no local part: xmlXPathParseQName finds no NCName
+                // after the colon, a syntax error.
+                if self.invalid.is_none() {
+                    self.invalid = Some(self.pos);
+                }
                 return Token::Name(name);
             }
 
@@ -627,6 +682,28 @@ impl Lexer {
                 // Not an axis keyword — could be a QName prefix followed by ::?
                 // Treat it as a regular name and let the :: be consumed separately.
                 return Token::Name(name);
+            }
+
+            // xmlXPathCompNodeTest (2.9.14) skips the blanks after a name
+            // its step read already before it looks for a prefix's colon.
+            if matches!(self.ch, b' ' | b'\t' | b'\n' | b'\r') {
+                let (pos, ch) = (self.pos, self.ch);
+                while matches!(self.ch, b' ' | b'\t' | b'\n' | b'\r') {
+                    self.advance();
+                }
+                if self.ch == b':' && self.peek() != b':' {
+                    self.advance();
+                    if self.ch == b'*' {
+                        self.advance();
+                        return Token::SpacedName(format!("{name}:*"));
+                    }
+                    if self.at_name_start() {
+                        let local = self.read_name();
+                        return Token::SpacedName(format!("{name}:{local}"));
+                    }
+                }
+                self.pos = pos;
+                self.ch = ch;
             }
 
             // Check for keyword or axis

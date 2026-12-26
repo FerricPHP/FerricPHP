@@ -398,17 +398,18 @@ impl Parser {
         // Otherwise it's a FilterExpr (primary with optional predicates and path)
         let mut expr = self.parse_filter_expr()?;
 
-        // Optional / or // followed by relative location path
+        // Optional / or // followed by relative location path: as in
+        // xmlXPathCompPathExpr, the '/' is the RelativeLocationPath's own
+        // leading one, and after '//' it may have one more ("(a)///b").
         loop {
             match self.current() {
                 Token::Slash => {
-                    self.advance();
-                    let step = self.parse_relative_location_path()?;
+                    let step = self.parse_relative_location_path_leading()?;
                     expr = Expr::RelativePath(Box::new(expr), Box::new(step));
                 }
                 Token::DoubleSlash => {
                     self.advance();
-                    let step = self.parse_relative_location_path()?;
+                    let step = self.parse_relative_location_path_leading()?;
                     // // is shorthand for /descendant-or-self::node()/
                     let descendant = Expr::Step(Step {
                         axis: Axis::DescendantOrSelf,
@@ -432,6 +433,8 @@ impl Parser {
             Token::Dot | Token::DotDot => true,
             Token::At => true,
             Token::Star => true,
+            // xmlXPathCompPathExpr finds a ':' after the name: a step.
+            Token::SpacedName(_) => true,
             // Name that could be a step (not followed by '(' which means function call)
             Token::Name(ref n) => {
                 // Check if this is followed by :: (axis), /, //, [, or is a simple step
@@ -472,41 +475,105 @@ impl Parser {
         }
     }
 
-    /// LocationPath ::= AbsoluteLocationPath | RelativeLocationPath
+    /// LocationPath, as 2.9.14's xmlXPathCompLocationPath: after the root
+    /// any run of '/' and '//' (so "/ /r" is "/r", "/ /" is "/" and "///r"
+    /// is "//r"), where a '/' takes a RelativeLocationPath only before an
+    /// ASCII letter, '_', '.', '@' or '*'.
     fn parse_location_path(&mut self) -> Result<Expr, ParseError> {
-        match self.current() {
-            Token::Slash => {
-                self.advance();
-                if self.is_location_path_start() {
-                    let path = self.parse_relative_location_path()?;
-                    Ok(Expr::AbsolutePath(Box::new(path)))
-                } else {
-                    // Just "/" — XPath 1.0 AbsoluteLocationPath with an
-                    // omitted RelativeLocationPath selects the document root
-                    // node, not the context node. Upstream evaluates this as
-                    // an absolute path from the document node
-                    // (xmlXPathRoot), so `tree.xpath('/')` yields the
-                    // document node (lxml maps it to []); returning
-                    // `self::node()` here made it yield the root element.
-                    Ok(Expr::AbsolutePath(Box::new(Expr::Step(Step {
-                        axis: Axis::Self_,
+        if !matches!(self.current(), Token::Slash | Token::DoubleSlash) {
+            return self.parse_relative_location_path();
+        }
+        let mut path: Option<Expr> = None;
+        loop {
+            let segment = match self.current() {
+                Token::DoubleSlash => {
+                    self.advance();
+                    let rel = self.parse_relative_location_path_leading()?;
+                    let descendant = Expr::Step(Step {
+                        axis: Axis::DescendantOrSelf,
                         node_test: NodeTest::Node,
                         predicates: vec![],
-                    }))))
+                    });
+                    Some(Expr::RelativePath(Box::new(descendant), Box::new(rel)))
                 }
+                Token::Slash => {
+                    self.advance();
+                    if self.starts_relative_after_slash() {
+                        Some(self.parse_relative_location_path()?)
+                    } else {
+                        None
+                    }
+                }
+                _ => break,
+            };
+            if let Some(segment) = segment {
+                path = Some(match path {
+                    Some(p) => Expr::RelativePath(Box::new(p), Box::new(segment)),
+                    None => segment,
+                });
             }
+        }
+        if let Some(path) = path {
+            return Ok(Expr::AbsolutePath(Box::new(path)));
+        }
+        // Just "/" — XPath 1.0 AbsoluteLocationPath with an omitted
+        // RelativeLocationPath selects the document root node, not the
+        // context node (xmlXPathRoot).
+        Ok(Expr::AbsolutePath(Box::new(Expr::Step(Step {
+            axis: Axis::Self_,
+            node_test: NodeTest::Node,
+            predicates: vec![],
+        }))))
+    }
+
+    /// xmlXPathCompLocationPath's test after a '/': the RelativeLocationPath
+    /// follows only if the next character is an ASCII letter, '_', '.', '@'
+    /// or '*'.
+    fn starts_relative_after_slash(&self) -> bool {
+        match self.current() {
+            Token::Name(ref n) | Token::SpacedName(ref n) => n
+                .as_bytes()
+                .first()
+                .is_some_and(|&b| b.is_ascii_alphabetic() || b == b'_'),
+            Token::Dot | Token::DotDot | Token::At | Token::Star => true,
+            Token::Or
+            | Token::And
+            | Token::Mod
+            | Token::Div
+            | Token::Ancestor
+            | Token::AncestorOrSelf
+            | Token::Attribute
+            | Token::Child
+            | Token::Descendant
+            | Token::DescendantOrSelf
+            | Token::Following
+            | Token::FollowingSibling
+            | Token::Namespace
+            | Token::Parent
+            | Token::Preceding
+            | Token::PrecedingSibling
+            | Token::Self_ => true,
+            _ => false,
+        }
+    }
+
+    /// xmlXPathCompRelativeLocationPath: one leading '//' or '/' (taken
+    /// before the first step), then the steps.
+    fn parse_relative_location_path_leading(&mut self) -> Result<Expr, ParseError> {
+        match self.current() {
             Token::DoubleSlash => {
                 self.advance();
-                let path = self.parse_relative_location_path()?;
+                let rel = self.parse_relative_location_path()?;
                 let descendant = Expr::Step(Step {
                     axis: Axis::DescendantOrSelf,
                     node_test: NodeTest::Node,
                     predicates: vec![],
                 });
-                Ok(Expr::AbsolutePath(Box::new(Expr::RelativePath(
-                    Box::new(descendant),
-                    Box::new(path),
-                ))))
+                Ok(Expr::RelativePath(Box::new(descendant), Box::new(rel)))
+            }
+            Token::Slash => {
+                self.advance();
+                self.parse_relative_location_path()
             }
             _ => self.parse_relative_location_path(),
         }
@@ -561,6 +628,13 @@ impl Parser {
                 }));
             }
             _ => {}
+        }
+
+        // xmlXPathCompStep reads a step's name before xmlXPathCompNodeTest
+        // skips the blanks after it and looks for a prefix's colon: "p :i"
+        // is the QName p:i where a step starts with its name.
+        if let Token::SpacedName(name) = self.current() {
+            self.tokens[self.pos] = Token::Name(name);
         }
 
         // Determine axis

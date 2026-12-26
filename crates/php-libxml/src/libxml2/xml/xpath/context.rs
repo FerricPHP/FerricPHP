@@ -237,6 +237,11 @@ pub struct XPathContext {
     /// Recursion depth counter (to prevent infinite recursion).
     pub recursion_depth: u32,
 
+    /// The XSLT transformation whose variables an evaluation looks up
+    /// (libxslt registers xsltXPathVariableLookup on its XPath context),
+    /// NULL outside XSLT.
+    pub xslt_ctxt: *mut c_void,
+
     /// C callback for variable lookup.
     pub var_lookup_func: Option<VarLookupFunc>,
 
@@ -289,6 +294,7 @@ impl Clone for XPathContext {
         cloned.proximity_position = self.proximity_position;
         cloned.context_list = self.context_list.clone();
         cloned.recursion_depth = self.recursion_depth;
+        cloned.xslt_ctxt = self.xslt_ctxt;
         cloned.var_lookup_func = self.var_lookup_func;
         cloned.var_lookup_data = self.var_lookup_data;
         cloned.func_lookup_func = self.func_lookup_func;
@@ -328,6 +334,7 @@ impl XPathContext {
             proximity_position: 1,
             context_list: Vec::new(),
             recursion_depth: 0,
+            xslt_ctxt: std::ptr::null_mut(),
             var_lookup_func: None,
             var_lookup_data: std::ptr::null_mut(),
             func_lookup_func: None,

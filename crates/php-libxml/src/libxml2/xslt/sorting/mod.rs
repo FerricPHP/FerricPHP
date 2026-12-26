@@ -94,7 +94,7 @@
 
 use crate::libxml2::abi::allocator::xmlFreeImpl;
 use crate::libxml2::abi::exports_xml2::{
-    xmlXPathCastStringToNumber, xmlXPathCastToString, xmlXPathEvalExpression, xmlXPathFreeObject,
+    xmlXPathCastStringToNumber, xmlXPathCastToString, xmlXPathFreeObject,
 };
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlElementType::XML_ATTRIBUTE_NODE;
@@ -290,7 +290,7 @@ pub(crate) unsafe fn xsltEvalSortKey(
     let select = (*sort).select;
     // xsltComputeSortResult: the xsl:sort element's comp->nsList.
     let xpath_obj = crate::libxml2::xslt::transform::with_in_scope_ns(ctxt, (*sort).inst, || {
-        xmlXPathEvalExpression(select, xpath_ctxt)
+        crate::libxml2::abi::exports_xml2::xslt_eval_expression(select, xpath_ctxt)
     });
     (*xpath_ctxt).node = saved_node;
     (*xpath_ctxt).doc = saved_doc;

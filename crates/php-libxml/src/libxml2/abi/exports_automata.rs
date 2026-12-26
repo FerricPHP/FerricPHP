@@ -1162,20 +1162,45 @@ const fn is_blank(c: u8) -> bool {
     c == 0x20 || c == 0x9 || c == 0xA || c == 0xD
 }
 
-const fn is_name_start(c: u8) -> bool {
-    c >= 0x80 || c == b'_' || c == b':' || c.is_ascii_alphabetic()
+/// The character at `pos` and its length, as 2.9.14's
+/// `xmlStringCurrentChar(NULL, ...)` reads UTF-8: `(0, 0)` at the end, and
+/// a byte that starts no valid sequence as itself.
+fn utf8_char_at(base: &[u8], pos: usize) -> (u32, usize) {
+    let rest = base.get(pos..).unwrap_or_default();
+    let Some(&b0) = rest.first() else {
+        return (0, 0);
+    };
+    let (len, init) = match b0 {
+        0..=0x7f => return (u32::from(b0), 1),
+        0xc2..=0xdf => (2, u32::from(b0 & 0x1f)),
+        0xe0..=0xef => (3, u32::from(b0 & 0x0f)),
+        0xf0..=0xf4 => (4, u32::from(b0 & 0x07)),
+        _ => return (u32::from(b0), 1),
+    };
+    if rest.len() < len {
+        return (u32::from(b0), 1);
+    }
+    let mut c = init;
+    for &b in &rest[1..len] {
+        if b & 0xc0 != 0x80 {
+            return (u32::from(b0), 1);
+        }
+        c = (c << 6) | u32::from(b & 0x3f);
+    }
+    (c, len)
 }
 
-const fn is_name_char(c: u8) -> bool {
-    c >= 0x80 || c.is_ascii_alphanumeric() || c == b'.' || c == b'-' || c == b'_' || c == b':'
-}
-
-const fn is_ncname_start(c: u8) -> bool {
-    c >= 0x80 || c == b'_' || c.is_ascii_alphabetic()
-}
-
-const fn is_ncname_char(c: u8) -> bool {
-    c >= 0x80 || c.is_ascii_alphanumeric() || c == b'.' || c == b'-' || c == b'_'
+/// 2.9.14 pattern.c's name characters after the first: letters, digits,
+/// '.', '-', '_', combining characters and extenders (no ':').
+fn is_pat_name_char(c: u32) -> bool {
+    use crate::libxml2::xml::chvalid::{is_combining, is_digit, is_extender, is_letter};
+    c == u32::from(b'.')
+        || c == u32::from(b'-')
+        || c == u32::from(b'_')
+        || is_letter(c)
+        || is_digit(c)
+        || is_combining(c)
+        || is_extender(c)
 }
 
 impl<'a> PatCtxt<'a> {
@@ -1197,40 +1222,36 @@ impl<'a> PatCtxt<'a> {
         }
     }
 
-    /// `xmlPatScanName` — scans an XML Name.
+    /// `xmlPatScanName` (2.9.14): a name starting with a letter, '_' or
+    /// ':', whose later characters are those of [`is_pat_name_char`]; a
+    /// leading ':' gives the empty name.
     fn scan_name(&mut self) -> Option<Vec<u8>> {
-        self.skip_blanks();
-        let start = self.cur;
-        let mut cur = start;
-        if self.base.get(cur).is_some_and(|&c| !is_name_start(c)) {
-            return None;
-        }
-        cur += 1;
-        while self.base.get(cur).is_some_and(|&c| is_name_char(c)) {
-            cur += 1;
-        }
-        if cur == start {
-            return None;
-        }
-        let ret = self.base[start..cur].to_vec();
-        self.cur = cur;
-        Some(ret)
+        self.scan_name_from(true)
     }
 
-    /// `xmlPatScanNCName` — scans an NCName.
+    /// `xmlPatScanNCName` (2.9.14): as [`Self::scan_name`], with no ':'.
     fn scan_ncname(&mut self) -> Option<Vec<u8>> {
+        self.scan_name_from(false)
+    }
+
+    fn scan_name_from(&mut self, colon_start: bool) -> Option<Vec<u8>> {
+        use crate::libxml2::xml::chvalid::is_letter;
         self.skip_blanks();
         let start = self.cur;
+        let (first, _) = utf8_char_at(self.base, start);
+        if !is_letter(first)
+            && first != u32::from(b'_')
+            && !(colon_start && first == u32::from(b':'))
+        {
+            return None;
+        }
         let mut cur = start;
-        if self.base.get(cur).is_some_and(|&c| !is_ncname_start(c)) {
-            return None;
-        }
-        cur += 1;
-        while self.base.get(cur).is_some_and(|&c| is_ncname_char(c)) {
-            cur += 1;
-        }
-        if cur == start {
-            return None;
+        loop {
+            let (c, len) = utf8_char_at(self.base, cur);
+            if len == 0 || !is_pat_name_char(c) {
+                break;
+            }
+            cur += len;
         }
         let ret = self.base[start..cur].to_vec();
         self.cur = cur;
@@ -1386,8 +1407,8 @@ fn compile_step_pattern(ctxt: &mut PatCtxt, comp: &mut CompiledPattern) {
                     ctxt.cur += 1;
                     comp.steps.push(StepOp {
                         op: XML_OP_NS,
-                        value: None,
-                        value2: Some(url),
+                        value: Some(url),
+                        value2: None,
                     });
                 } else {
                     ctxt.error = 1;
@@ -1397,6 +1418,8 @@ fn compile_step_pattern(ctxt: &mut PatCtxt, comp: &mut CompiledPattern) {
         }
         // `child::` / `attribute::` axes.
         ctxt.cur += 1;
+        // 2.9.14 pushes XML_OP_CHILD for the child axis: a stream step like
+        // XML_OP_ELEM, but xmlPatternMatch tests for such a child.
         if name == b"child" {
             match ctxt.scan_name() {
                 None => {
@@ -1429,7 +1452,7 @@ fn compile_step_pattern(ctxt: &mut PatCtxt, comp: &mut CompiledPattern) {
                 };
                 if let Some(token) = token {
                     comp.steps.push(StepOp {
-                        op: XML_OP_ELEM,
+                        op: XML_OP_CHILD,
                         value: Some(token),
                         value2: Some(url),
                     });
@@ -1438,8 +1461,8 @@ fn compile_step_pattern(ctxt: &mut PatCtxt, comp: &mut CompiledPattern) {
                         ctxt.cur += 1;
                         comp.steps.push(StepOp {
                             op: XML_OP_NS,
-                            value: None,
-                            value2: Some(url),
+                            value: Some(url),
+                            value2: None,
                         });
                     } else {
                         ctxt.error = 1;
@@ -1448,7 +1471,7 @@ fn compile_step_pattern(ctxt: &mut PatCtxt, comp: &mut CompiledPattern) {
                 return;
             }
             comp.steps.push(StepOp {
-                op: XML_OP_ELEM,
+                op: XML_OP_CHILD,
                 value: Some(name),
                 value2: None,
             });
@@ -1900,7 +1923,13 @@ unsafe fn pattern_compile_safe_impl(
     let mut streamable = 1;
     let mut pat_type: c_int = 0;
 
-    for segment in pat_bytes.split(|&b| b == b'|') {
+    // `while (*or != 0)`: after a final '|' the string has ended, so "a|"
+    // is the one alternative "a" (and "a||b" has an empty one, an error).
+    let mut segments: Vec<&[u8]> = pat_bytes.split(|&b| b == b'|').collect();
+    if segments.len() > 1 && segments.last().is_some_and(|s| s.is_empty()) {
+        segments.pop();
+    }
+    for segment in segments {
         let mut ctxt = PatCtxt {
             cur: 0,
             base: segment,
@@ -2394,7 +2423,13 @@ fn stream_ctxt_add_state(st: &mut StreamCtxtState, idx: i32, level: i32) -> c_in
             return i as c_int;
         }
     }
-    st.states.push((idx, level));
+    // States past nbState are discarded ones (xmlStreamPop lowers the
+    // count), so the new one takes the first of their slots.
+    if st.nb_state < st.states.len() {
+        st.states[st.nb_state] = (idx, level);
+    } else {
+        st.states.push((idx, level));
+    }
     st.nb_state += 1;
     (st.nb_state - 1) as c_int
 }
@@ -2411,216 +2446,222 @@ unsafe fn stream_push_internal(
     let mut cur = Some(head);
 
     while let Some(h) = cur {
-        let next = registry.get(&h).and_then(|s| s.next);
         let Some(st) = registry.get_mut(&h) else {
             return -1;
         };
-
-        // Document node (or reset): both name and ns NULL.
-        if node_type == XML_ELEMENT_NODE && name.is_null() && ns.is_null() {
-            st.nb_state = 0;
-            st.level = 0;
-            st.block_level = -1;
-            if st.comp.flags & XML_STREAM_FROM_ROOT != 0 {
-                if st.comp.nb_step == 0
-                    || (st.comp.nb_step == 1
-                        && st.comp.steps[0].node_type == XML_STREAM_ANY_NODE
-                        && st.comp.steps[0].flags & XML_STREAM_STEP_DESC != 0)
-                {
-                    ret = 1;
-                } else if st.comp.steps[0].flags & XML_STREAM_STEP_ROOT != 0
-                    && stream_ctxt_add_state(st, 0, 0) < 0
-                {
-                    return -1;
-                }
-            }
-            cur = next;
-            continue;
+        let next = st.next;
+        match stream_push_one(st, name, ns, node_type) {
+            -1 => return -1,
+            0 => {}
+            _ => ret = 1,
         }
-
-        // Fast check for "." (stream with no steps).
-        if st.comp.nb_step == 0 {
-            if st.flags & XML_PATTERN_XPATH != 0 {
-                cur = next;
-                continue;
-            }
-            if node_type != XML_ATTRIBUTE_NODE
-                && ((st.flags & XML_PATTERN_NOTPATTERN) == 0 || st.level == 0)
-            {
-                ret = 1;
-            }
-            st.level += 1;
-            cur = next;
-            continue;
-        }
-
-        if st.block_level != -1 {
-            st.level += 1;
-            cur = next;
-            continue;
-        }
-
-        if node_type != XML_ELEMENT_NODE
-            && node_type != XML_ATTRIBUTE_NODE
-            && (st.comp.flags & XML_STREAM_FINAL_IS_ANY_NODE) == 0
-        {
-            st.level += 1;
-            cur = next;
-            continue;
-        }
-
-        // Evolution of existing states.
-        let mut i = 0usize;
-        let m = st.nb_state;
-        let mut final_: c_int = 0;
-        while i < m {
-            let step_nr: i32;
-            if (st.comp.flags & XML_STREAM_DESC) == 0 {
-                step_nr = st.states[st.nb_state - 1].0;
-                if st.states[st.nb_state - 1].1 < st.level {
-                    return -1;
-                }
-                i = m; // loop-stopper
-            } else {
-                step_nr = st.states[i].0;
-                if step_nr < 0 {
-                    i += 1;
-                    continue;
-                }
-                let tmp = st.states[i].1;
-                if tmp > st.level {
-                    i += 1;
-                    continue;
-                }
-                if tmp < st.level
-                    && (st.comp.steps[step_nr as usize].flags & XML_STREAM_STEP_DESC) == 0
-                {
-                    i += 1;
-                    continue;
-                }
-            }
-            let Some(step) = st.comp.steps.get(step_nr as usize).cloned() else {
-                i += 1;
-                continue;
-            };
-            if step.node_type != node_type {
-                if step.node_type == XML_ATTRIBUTE_NODE {
-                    if (st.comp.flags & XML_STREAM_DESC) == 0 {
-                        st.block_level = st.level + 1;
-                    }
-                    i += 1;
-                    continue;
-                } else if step.node_type != XML_STREAM_ANY_NODE {
-                    i += 1;
-                    continue;
-                }
-            }
-            let mut match_ = false;
-            if step.node_type == XML_STREAM_ANY_NODE {
-                match_ = true;
-            } else if step.name.is_none() {
-                if step.ns.is_none() {
-                    match_ = true;
-                } else if !ns.is_null() {
-                    match_ = cstr_eq_opt(step.ns.as_deref(), ns);
-                }
-            } else if (step.ns.is_some() == !ns.is_null())
-                && !name.is_null()
-                && step.name.as_ref().unwrap()[0] == *name
-                && cstr_eq_opt(step.name.as_deref(), name)
-                && (step.ns.is_none() || cstr_eq_opt(step.ns.as_deref(), ns))
-            {
-                match_ = true;
-            }
-            if match_ {
-                final_ = step.flags & XML_STREAM_STEP_FINAL;
-                if final_ != 0 {
-                    ret = 1;
-                } else if stream_ctxt_add_state(st, step_nr + 1, st.level + 1) < 0 {
-                    return -1;
-                }
-                if ret != 1 && step.flags & XML_STREAM_STEP_IN_SET != 0 {
-                    ret = 1;
-                }
-            }
-            if (st.comp.flags & XML_STREAM_DESC) == 0 && (!match_ || final_ != 0) {
-                st.block_level = st.level + 1;
-            }
-            i += 1;
-        }
-
-        st.level += 1;
-
-        // Re/enter the expression.
-        let step0 = st.comp.steps[0].clone();
-        if step0.flags & XML_STREAM_STEP_ROOT != 0 {
-            cur = next;
-            continue;
-        }
-        let desc = step0.flags & XML_STREAM_STEP_DESC != 0;
-        let do_compare = if st.flags & XML_PATTERN_NOTPATTERN != 0 {
-            if st.level == 1 {
-                if st.flags & (XML_PATTERN_XSSEL | XML_PATTERN_XSFIELD) != 0 {
-                    // XS-IDC: the missing self::node() always matches the
-                    // first given node.
-                    cur = next;
-                    continue;
-                }
-                true
-            } else if desc
-                || (st.level == 2 && st.flags & (XML_PATTERN_XSSEL | XML_PATTERN_XSFIELD) != 0)
-            {
-                true
-            } else {
-                cur = next;
-                continue;
-            }
-        } else {
-            true
-        };
-
-        if do_compare {
-            if step0.node_type != node_type
-                && (node_type == XML_ATTRIBUTE_NODE || step0.node_type != XML_STREAM_ANY_NODE)
-            {
-                cur = next;
-                continue;
-            }
-            let mut match_ = false;
-            if step0.node_type == XML_STREAM_ANY_NODE {
-                match_ = true;
-            } else if step0.name.is_none() {
-                if step0.ns.is_none() {
-                    match_ = true;
-                } else if !ns.is_null() {
-                    match_ = cstr_eq_opt(step0.ns.as_deref(), ns);
-                }
-            } else if (step0.ns.is_some() == !ns.is_null())
-                && !name.is_null()
-                && step0.name.as_ref().unwrap()[0] == *name
-                && cstr_eq_opt(step0.name.as_deref(), name)
-                && (step0.ns.is_none() || cstr_eq_opt(step0.ns.as_deref(), ns))
-            {
-                match_ = true;
-            }
-            final_ = step0.flags & XML_STREAM_STEP_FINAL;
-            if match_ {
-                if final_ != 0 {
-                    ret = 1;
-                } else if stream_ctxt_add_state(st, 1, st.level) < 0 {
-                    return -1;
-                }
-                if ret != 1 && step0.flags & XML_STREAM_STEP_IN_SET != 0 {
-                    ret = 1;
-                }
-            }
-            if (st.comp.flags & XML_STREAM_DESC) == 0 && (!match_ || final_ != 0) {
-                st.block_level = st.level;
-            }
-        }
-
         cur = next;
     }
+    ret
+}
+
+/// One stream context's part of `xmlStreamPushInternal`: 1 if the node
+/// matches its branch, -1 on error, else 0.
+unsafe fn stream_push_one(
+    st: &mut StreamCtxtState,
+    name: *const xmlChar,
+    ns: *const xmlChar,
+    node_type: c_int,
+) -> c_int {
+    let mut ret = 0;
+    // Document node (or reset): both name and ns NULL.
+    if node_type == XML_ELEMENT_NODE && name.is_null() && ns.is_null() {
+        st.nb_state = 0;
+        st.level = 0;
+        st.block_level = -1;
+        if st.comp.flags & XML_STREAM_FROM_ROOT != 0 {
+            if st.comp.nb_step == 0
+                || (st.comp.nb_step == 1
+                    && st.comp.steps[0].node_type == XML_STREAM_ANY_NODE
+                    && st.comp.steps[0].flags & XML_STREAM_STEP_DESC != 0)
+            {
+                ret = 1;
+            } else if st.comp.steps[0].flags & XML_STREAM_STEP_ROOT != 0
+                && stream_ctxt_add_state(st, 0, 0) < 0
+            {
+                return -1;
+            }
+        }
+        return ret;
+    }
+
+    // Fast check for "." (stream with no steps).
+    if st.comp.nb_step == 0 {
+        if st.flags & XML_PATTERN_XPATH != 0 {
+            return ret;
+        }
+        if node_type != XML_ATTRIBUTE_NODE
+            && ((st.flags & XML_PATTERN_NOTPATTERN) == 0 || st.level == 0)
+        {
+            ret = 1;
+        }
+        st.level += 1;
+        return ret;
+    }
+
+    if st.block_level != -1 {
+        st.level += 1;
+        return ret;
+    }
+
+    if node_type != XML_ELEMENT_NODE
+        && node_type != XML_ATTRIBUTE_NODE
+        && (st.comp.flags & XML_STREAM_FINAL_IS_ANY_NODE) == 0
+    {
+        st.level += 1;
+        return ret;
+    }
+
+    // Evolution of existing states.
+    let mut i = 0usize;
+    let m = st.nb_state;
+    let mut final_: c_int = 0;
+    while i < m {
+        let step_nr: i32;
+        if (st.comp.flags & XML_STREAM_DESC) == 0 {
+            step_nr = st.states[st.nb_state - 1].0;
+            if st.states[st.nb_state - 1].1 < st.level {
+                return -1;
+            }
+            i = m; // loop-stopper
+        } else {
+            step_nr = st.states[i].0;
+            if step_nr < 0 {
+                i += 1;
+                continue;
+            }
+            let tmp = st.states[i].1;
+            if tmp > st.level {
+                i += 1;
+                continue;
+            }
+            if tmp < st.level && (st.comp.steps[step_nr as usize].flags & XML_STREAM_STEP_DESC) == 0
+            {
+                i += 1;
+                continue;
+            }
+        }
+        let Some(step) = st.comp.steps.get(step_nr as usize).cloned() else {
+            i += 1;
+            continue;
+        };
+        if step.node_type != node_type {
+            if step.node_type == XML_ATTRIBUTE_NODE {
+                if (st.comp.flags & XML_STREAM_DESC) == 0 {
+                    st.block_level = st.level + 1;
+                }
+                i += 1;
+                continue;
+            } else if step.node_type != XML_STREAM_ANY_NODE {
+                i += 1;
+                continue;
+            }
+        }
+        let mut match_ = false;
+        if step.node_type == XML_STREAM_ANY_NODE {
+            match_ = true;
+        } else if step.name.is_none() {
+            if step.ns.is_none() {
+                match_ = true;
+            } else if !ns.is_null() {
+                match_ = cstr_eq_opt(step.ns.as_deref(), ns);
+            }
+        } else if (step.ns.is_some() == !ns.is_null())
+            && !name.is_null()
+            && step.name.as_ref().unwrap()[0] == *name
+            && cstr_eq_opt(step.name.as_deref(), name)
+            && (step.ns.is_none() || cstr_eq_opt(step.ns.as_deref(), ns))
+        {
+            match_ = true;
+        }
+        if match_ {
+            final_ = step.flags & XML_STREAM_STEP_FINAL;
+            if final_ != 0 {
+                ret = 1;
+            } else if stream_ctxt_add_state(st, step_nr + 1, st.level + 1) < 0 {
+                return -1;
+            }
+            if ret != 1 && step.flags & XML_STREAM_STEP_IN_SET != 0 {
+                ret = 1;
+            }
+        }
+        if (st.comp.flags & XML_STREAM_DESC) == 0 && (!match_ || final_ != 0) {
+            st.block_level = st.level + 1;
+        }
+        i += 1;
+    }
+
+    st.level += 1;
+
+    // Re/enter the expression.
+    let step0 = st.comp.steps[0].clone();
+    if step0.flags & XML_STREAM_STEP_ROOT != 0 {
+        return ret;
+    }
+    let desc = step0.flags & XML_STREAM_STEP_DESC != 0;
+    let do_compare = if st.flags & XML_PATTERN_NOTPATTERN != 0 {
+        if st.level == 1 {
+            if st.flags & (XML_PATTERN_XSSEL | XML_PATTERN_XSFIELD) != 0 {
+                // XS-IDC: the missing self::node() always matches the
+                // first given node.
+                return ret;
+            }
+            true
+        } else if desc
+            || (st.level == 2 && st.flags & (XML_PATTERN_XSSEL | XML_PATTERN_XSFIELD) != 0)
+        {
+            true
+        } else {
+            return ret;
+        }
+    } else {
+        true
+    };
+
+    if do_compare {
+        if step0.node_type != node_type
+            && (node_type == XML_ATTRIBUTE_NODE || step0.node_type != XML_STREAM_ANY_NODE)
+        {
+            return ret;
+        }
+        let mut match_ = false;
+        if step0.node_type == XML_STREAM_ANY_NODE {
+            match_ = true;
+        } else if step0.name.is_none() {
+            if step0.ns.is_none() {
+                match_ = true;
+            } else if !ns.is_null() {
+                match_ = cstr_eq_opt(step0.ns.as_deref(), ns);
+            }
+        } else if (step0.ns.is_some() == !ns.is_null())
+            && !name.is_null()
+            && step0.name.as_ref().unwrap()[0] == *name
+            && cstr_eq_opt(step0.name.as_deref(), name)
+            && (step0.ns.is_none() || cstr_eq_opt(step0.ns.as_deref(), ns))
+        {
+            match_ = true;
+        }
+        final_ = step0.flags & XML_STREAM_STEP_FINAL;
+        if match_ {
+            if final_ != 0 {
+                ret = 1;
+            } else if stream_ctxt_add_state(st, 1, st.level) < 0 {
+                return -1;
+            }
+            if ret != 1 && step0.flags & XML_STREAM_STEP_IN_SET != 0 {
+                ret = 1;
+            }
+        }
+        if (st.comp.flags & XML_STREAM_DESC) == 0 && (!match_ || final_ != 0) {
+            st.block_level = st.level;
+        }
+    }
+
     ret
 }
 
@@ -2748,33 +2789,110 @@ pub unsafe extern "C" fn xmlStreamPop(stream: xmlStreamCtxtPtr) -> c_int {
     let mut registry = STREAM_CTXTS.lock();
     let mut cur = Some(stream as usize);
     while let Some(h) = cur {
-        let next = registry.get(&h).and_then(|s| s.next);
         let Some(st) = registry.get_mut(&h) else {
             return -1;
         };
-        // Reset block-level.
-        if st.block_level == st.level {
-            st.block_level = -1;
-        }
-        // `level` can be zero when FINAL_IS_ANY_NODE is set.
-        if st.level > 0 {
-            st.level -= 1;
-        }
-        // Discard obsoleted states.
-        let mut i = st.nb_state as isize - 1;
-        while i >= 0 {
-            let lev = st.states[i as usize].1;
-            if lev > st.level {
-                st.nb_state -= 1;
-            }
-            if lev <= st.level {
-                break;
-            }
-            i -= 1;
-        }
+        let next = st.next;
+        stream_pop_one(st);
         cur = next;
     }
     0
+}
+
+/// One stream context's part of `xmlStreamPop`.
+fn stream_pop_one(st: &mut StreamCtxtState) {
+    // Reset block-level.
+    if st.block_level == st.level {
+        st.block_level = -1;
+    }
+    // `level` can be zero when FINAL_IS_ANY_NODE is set.
+    if st.level > 0 {
+        st.level -= 1;
+    }
+    // Discard obsoleted states.
+    let mut i = st.nb_state as isize - 1;
+    while i >= 0 {
+        let lev = st.states[i as usize].1;
+        if lev > st.level {
+            st.nb_state -= 1;
+        }
+        if lev <= st.level {
+            break;
+        }
+        i -= 1;
+    }
+}
+
+/// The stream contexts of one compiled pattern, kept by their caller for
+/// one walk instead of registered as an `xmlStreamCtxtPtr`: libxml2's
+/// streamed XPath (xpath.c `xmlXPathRunStreamEval`) gets them with
+/// `xmlPatternGetStreamCtxt`, pushes every node of a subtree through them
+/// and frees them at the end.
+pub(crate) struct PatternStream {
+    ctxts: Vec<StreamCtxtState>,
+}
+
+impl PatternStream {
+    /// `xmlPatternGetStreamCtxt`: one context per branch, or None if a
+    /// branch has no stream compilation.
+    pub(crate) fn new(comp: xmlPatternPtr) -> Option<Self> {
+        if comp.is_null() {
+            return None;
+        }
+        let reg = PATTERNS.lock();
+        let ps = reg.get(&(comp as usize))?;
+        let mut ctxts = Vec::with_capacity(ps.branches.len());
+        for branch in &ps.branches {
+            ctxts.push(StreamCtxtState {
+                comp: branch.stream.clone()?,
+                next: None,
+                nb_state: 0,
+                states: Vec::new(),
+                level: 0,
+                flags: branch.flags,
+                block_level: -1,
+            });
+        }
+        Some(Self { ctxts })
+    }
+
+    /// `xmlStreamPushNode`: 1 if a branch matches the node, -1 on error,
+    /// else 0. An element with `name` and `ns` both NULL is the document.
+    ///
+    /// # Safety
+    ///
+    /// `name` and `ns` must be NULL or NUL-terminated strings.
+    pub(crate) unsafe fn push_node(
+        &mut self,
+        name: *const xmlChar,
+        ns: *const xmlChar,
+        node_type: c_int,
+    ) -> c_int {
+        let mut ret = 0;
+        for st in &mut self.ctxts {
+            match stream_push_one(st, name, ns, node_type) {
+                -1 => return -1,
+                0 => {}
+                _ => ret = 1,
+            }
+        }
+        ret
+    }
+
+    /// `xmlStreamPop`.
+    pub(crate) fn pop(&mut self) {
+        for st in &mut self.ctxts {
+            stream_pop_one(st);
+        }
+    }
+
+    /// `xmlStreamWantsAnyNode`: whether text, CDATA, comment and PI nodes
+    /// must be pushed as well.
+    pub(crate) fn wants_any_node(&self) -> bool {
+        self.ctxts
+            .iter()
+            .any(|st| st.comp.flags & XML_STREAM_FINAL_IS_ANY_NODE != 0)
+    }
 }
 
 /// Upstream `int xmlStreamWantsAnyNode(xmlStreamCtxt *streamCtxt)` — 1 if the
