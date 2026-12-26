@@ -2736,6 +2736,10 @@ thread_local! {
     /// [`KINDS`] (compared by address: callers pass the same constant).
     static KIND_CACHE: std::cell::RefCell<Vec<(&'static str, u32)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The type name [`kind_index`] found last, with its index: a request
+    /// makes its resources mostly of one type (streams), and a hit is one
+    /// compare instead of a scan of [`KIND_CACHE`].
+    static KIND_LAST: Cell<Option<(&'static str, u32)>> = const { Cell::new(None) };
 }
 
 /// Bits of [`ResBox::meta`] holding the type index.
@@ -2766,7 +2770,21 @@ static KINDS_LEN: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 
 /// The index of type name `kind` (`zend_register_list_destructors_ex`
 /// hands it out once per type).
+#[inline]
 fn kind_index(kind: &'static str) -> u32 {
+    if let Ok(Some((last, i))) = KIND_LAST.try_with(Cell::get) {
+        if std::ptr::eq(last, kind) {
+            return i;
+        }
+    }
+    let i = kind_index_scan(kind);
+    let _ = KIND_LAST.try_with(|c| c.set(Some((kind, i))));
+    i
+}
+
+/// [`kind_index`] past its last hit: the thread's [`KIND_CACHE`], then the
+/// process-wide [`KINDS`].
+fn kind_index_scan(kind: &'static str) -> u32 {
     let cached = KIND_CACHE.try_with(|c| {
         c.borrow()
             .iter()
@@ -3270,6 +3288,23 @@ mod tests {
         assert!(w.upgrade::<std::cell::Cell<u8>>().is_none());
         w.close();
         assert!(!w.is_weak());
+    }
+
+    /// A resource has the type it was made with however the types of the
+    /// resources made alternate: the last-hit cache of `kind_index`
+    /// answers only for the name it holds.
+    #[test]
+    fn resource_types_survive_alternating_kinds() {
+        const A: &str = "kind-cache-test-a";
+        const B: &str = "kind-cache-test-b";
+        for (handle, kind) in (1..).zip([A, B, B, A, A, B, A]) {
+            let r = Resource::with_handle(handle, kind, None);
+            assert_eq!(r.kind(), kind);
+            assert_eq!(r.handle(), handle);
+        }
+        // The same name at another address is the same type.
+        let other: &'static str = String::from(A).leak();
+        assert_eq!(Resource::with_handle(9, other, None).kind(), A);
     }
 
     #[test]
