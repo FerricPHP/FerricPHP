@@ -106,6 +106,7 @@ mod php_cli_tests {
     mod release;
     mod release_roots;
     mod request_objects_end;
+    mod row_objects;
     mod server_client_abort;
     mod short_circuit_conditions;
     mod single_file_app;
