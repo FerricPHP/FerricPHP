@@ -14,7 +14,7 @@ use std::rc::Rc;
 /// take it from each other, and a page of a framework declares several
 /// hundred classes: with 512 places most lookups of such a page found
 /// their class's place taken.
-const PLACES: usize = 4096;
+const PLACES: usize = 2048;
 
 /// Places of the names remembered with no class ([`ClassTable::note_asked`]).
 /// Each name can be in two of them, side by side: with one, a name in three
