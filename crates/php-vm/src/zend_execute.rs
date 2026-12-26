@@ -32839,6 +32839,7 @@ pub unsafe fn call_plain_fast(
     unsafe {
         let stack = crate::vm_stack::current();
         let n = args.len();
+        prefetch_callee(oa, n as u32);
         let extra = n.saturating_sub(oa.num_args as usize);
         let slots = (oa.last_var + oa.t) as usize + extra;
         let ex = (*stack).push_call_frame(
