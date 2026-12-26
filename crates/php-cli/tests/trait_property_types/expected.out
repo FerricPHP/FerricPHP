@@ -1,0 +1,63 @@
+== self in both
+A takes A
+A takes D
+Cannot assign A to property D::$p of type ?self
+D takes D
+ok
+== self|int in both
+A takes A
+A takes D
+Cannot assign A to property D::$p of type self|int
+D takes D
+ok
+== static self in both
+A takes A
+A takes D
+Cannot assign A to property D::$p of type ?self
+D takes D
+ok
+== self, two names
+
+Fatal error: Type of D::$p must be A|B|null (as in class A) in /main.php(26) : eval()'d code on line 1
+== two names
+Cannot assign A to property A::$p of type C|B|null
+Cannot assign D to property A::$p of type C|B|null
+Cannot assign A to property D::$p of type C|B|null
+Cannot assign D to property D::$p of type C|B|null
+ok
+== parent in both
+A takes A
+A takes D
+D takes A
+D takes D
+ok
+== two traits
+A takes A
+A takes D
+Cannot assign A to property D::$p of type ?self
+D takes D
+ok
+== another spelling
+
+Fatal error: Type of D::$p must be ?A (as in class A) in /main.php(26) : eval()'d code on line 1
+== self in the parent only
+
+Fatal error: Type of D::$p must be ?A (as in class A) in /main.php(26) : eval()'d code on line 1
+== self in the child only
+
+Fatal error: Type of D::$p must be ?A (as in class A) in /main.php(26) : eval()'d code on line 1
+== the class by name
+A takes A
+A takes D
+D takes A
+D takes D
+ok
+== parent in the parent only
+
+Fatal error: Type of D::$p must be ?B (as in class A) in /main.php(26) : eval()'d code on line 1
+== self and a method
+
+Fatal error: Declaration of D::m(D $o) must be compatible with A::m(A $o) in /main.php(26) : eval()'d code on line 1
+== no trait
+
+Fatal error: Type of D::$p must be ?A (as in class A) in /main.php(26) : eval()'d code on line 1

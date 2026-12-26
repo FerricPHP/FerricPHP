@@ -121,6 +121,7 @@ mod php_cli_tests {
     mod svg_probe_libxml_errors;
     mod temporary_release;
     mod trace_text;
+    mod trait_property_types;
     mod typed_param_plain_calls;
     mod uconverter_callbacks;
     mod uninit_props;

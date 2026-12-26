@@ -809,8 +809,22 @@ pub(crate) struct PropertyObligation {
     error: Option<String>,
 }
 
+/// Whether two property types are the same as they are written, with one class
+/// name at most: `full_property_types_compatible()` looks no further then. The
+/// `self` of a trait's property, which is another class wherever the trait is
+/// used, matches itself so (in a class it is that class's name by now), and
+/// does not in a list of several names, which C compares by class.
+fn written_alike(a: &TypeDecl, b: &TypeDecl) -> bool {
+    a.classes.len() <= 1 && a.intersections.is_empty() && a == b
+}
+
 impl PropertyObligation {
     pub(crate) fn check(&self, vm: &Vm, linking: &Rc<Class>, unresolved: &mut Vec<ZStr>) -> Status {
+        if let (Some(child), Some(proto)) = (&self.child.ty, &self.proto.ty) {
+            if written_alike(child, proto) {
+                return Status::Ok;
+            }
+        }
         let mut checker = Checker::new(vm, linking);
         let child_type = self.child.ty.clone().unwrap_or_else(TypeDecl::mixed);
         let proto_type = self.proto.ty.clone().unwrap_or_else(TypeDecl::mixed);
@@ -869,7 +883,11 @@ impl PropertyObligation {
         }
         let need = self.proto.ty.as_ref().map_or_else(
             || "not be defined".to_string(),
-            |ty| format!("be {}", ty.display(None, None, None)),
+            |ty| {
+                let scope = &self.proto_scope;
+                let parent = scope.parent.as_ref().map(|p| &p.name);
+                format!("be {}", ty.display(Some(&scope.name), parent, None))
+            },
         );
         (
             format!(
