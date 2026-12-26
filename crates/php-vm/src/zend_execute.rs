@@ -23940,10 +23940,57 @@ unsafe fn zend_recv_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Ze
         let param = ex_var(ex, (*opline).result);
         if (*opline).op2 >> (*param).ty() & 1 == 0 {
             // `zend_verify_recv_arg_type_helper`.
-            (*ex).opline = opline.cast();
-            verify_recv_arg_type(vm, ex, (*opline).op1, param)?;
+            if !recv_took_class(ex, opline, param) {
+                (*ex).opline = opline.cast();
+                verify_recv_arg_type(vm, ex, (*opline).op1, param)?;
+            }
         }
         next(opline)
+    }
+}
+
+/// Whether `param` is an object of the class that the site, a `ZEND_RECV`
+/// or `ZEND_RECV_VARIADIC` of a type naming classes, took last: its kept
+/// slot ([`crate::kept_cache`]) has the class, where php-src's
+/// (`zend_check_type_slow`'s `CACHE_PTR`) have those the type names. The
+/// parameter's declaration, a cache line of its own at least, is not read.
+///
+/// # Safety
+/// `ex` is the running frame, `opline` such an op of it, `param` an
+/// argument's slot.
+#[inline(always)]
+unsafe fn recv_took_class(
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    param: *const Value,
+) -> bool {
+    // SAFETY: the caller's.
+    unsafe {
+        match (*param).kind() {
+            php_runtime::Kind::Object(o) if (*opline).extended_value & 1 != 0 => {
+                let class = std::rc::Rc::as_ptr(crate::object::class_of(o));
+                *recv_class_slot(ex, opline) == class as usize
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The kept slot of [`recv_took_class`].
+///
+/// # Safety
+/// As [`recv_took_class`], of an op that has the slot.
+#[inline(always)]
+#[allow(clippy::cast_ptr_alignment)] // run-time cache slots are 8-byte words
+unsafe fn recv_class_slot(ex: *mut ExecuteData, opline: *const ZendOp) -> *mut usize {
+    // SAFETY: the caller's; the slot's offset, a multiple of 8, is beside
+    // its mark.
+    unsafe {
+        (*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add(((*opline).extended_value & !7) as usize)
+            .cast::<usize>()
     }
 }
 
@@ -24001,7 +24048,9 @@ unsafe fn zend_recv_variadic_handler(
                 let param = ExecuteData::var_num(ex, first + i);
                 if typed {
                     (*ex).add_call_flag(crate::vm_stack::call_info::FREE_EXTRA_ARGS);
-                    verify_recv_arg_type(vm, ex, arg_num, param)?;
+                    if !recv_took_class(ex, opline, param) {
+                        verify_recv_arg_type(vm, ex, arg_num, param)?;
+                    }
                 }
                 let _ = t.push((*param).clone());
                 i += 1;
@@ -24142,12 +24191,29 @@ unsafe fn verify_recv_arg_type(
         let Some(ty) = &p.ty else {
             return Ok(());
         };
-        // An object of a class the type took before: asked first, as
-        // `ZEND_RECV` has tested the type mask (its own copy) already, and
-        // the usual argument then needs no more of the declaration, which
-        // is three cache lines long.
+        // An object of a class the type names (the class, a parent or an
+        // interface), by the classes it took before: the site keeps it
+        // ([`recv_took_class`]), unless an alias let it in, which is this
+        // request's.
+        let keep = |v: &Value| {
+            #[allow(clippy::cast_ptr_alignment)] // the running op
+            let opline = (*ex).opline.cast::<ZendOp>();
+            if let php_runtime::Kind::Object(o) = v.kind() {
+                if matches!((*opline).opcode, op::RECV | op::RECV_VARIADIC)
+                    && (*opline).extended_value & 1 != 0
+                    && ty.took_without_alias()
+                {
+                    let class = std::rc::Rc::as_ptr(crate::object::class_of(o));
+                    *recv_class_slot(ex, opline) = class as usize;
+                }
+            }
+        };
+        // Asked first, as `ZEND_RECV` has tested the type mask (its own
+        // copy) already, and the usual argument then needs no more of the
+        // declaration, which is three cache lines long.
         let object = (*param).ty() == php_runtime::value::ty::OBJECT;
         if object && ty.took_object(&*param) {
+            keep(&*param);
             return Ok(());
         }
         // `ZEND_TYPE_CONTAINS_CODE`: a value of a type the declaration
@@ -24156,9 +24222,10 @@ unsafe fn verify_recv_arg_type(
         if may_be_mask(ty) >> (*zval_deref(param)).ty() & 1 != 0 {
             return Ok(());
         }
-        // An object of a class the type names (the class, a parent or an
-        // interface).
         if object && crate::call::param_accepts(ty, &*param) {
+            if ty.took_object(&*param) {
+                keep(&*param);
+            }
             return Ok(());
         }
         // The declaring class: for `self`/`parent` in the type, else only
