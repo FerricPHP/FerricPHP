@@ -275,11 +275,200 @@ pub fn time_zone_id_enumeration(
     Err(UNSUPPORTED)
 }
 
-/// `ucal_getKeywordValuesForLocale()`.
+/// ICU's `CAL_TYPES`: every calendar type, in ICU's order.
+const CAL_TYPES: [&str; 18] = [
+    "gregorian",
+    "japanese",
+    "buddhist",
+    "roc",
+    "persian",
+    "islamic-civil",
+    "islamic",
+    "hebrew",
+    "chinese",
+    "indian",
+    "coptic",
+    "ethiopic",
+    "ethiopic-amete-alem",
+    "iso8601",
+    "dangi",
+    "islamic-umalqura",
+    "islamic-tbla",
+    "islamic-rgsa",
+];
+
+/// `supplementalData/calendarPreferenceData` of ICU 74.2 (CLDR 44): the
+/// regions whose preference is not plain `gregorian` (the `001` default).
+const CALENDAR_PREFERENCE: [(&[&str], &[&str]); 14] = [
+    (
+        &["AE", "BH", "KW", "QA"],
+        &[
+            "gregorian",
+            "islamic-umalqura",
+            "islamic",
+            "islamic-civil",
+            "islamic-tbla",
+        ],
+    ),
+    (
+        &["AF", "IR"],
+        &[
+            "persian",
+            "gregorian",
+            "islamic",
+            "islamic-civil",
+            "islamic-tbla",
+        ],
+    ),
+    (
+        &["AL", "AZ", "MV", "TJ", "TM", "TR", "UZ", "XK"],
+        &["gregorian", "islamic-civil", "islamic-tbla"],
+    ),
+    (
+        &[
+            "BD", "DJ", "DZ", "EH", "ER", "ID", "IQ", "JO", "KM", "LB", "LY", "MA", "MR", "MY",
+            "NE", "OM", "PK", "PS", "SD", "SY", "TD", "TN", "YE",
+        ],
+        &["gregorian", "islamic", "islamic-civil", "islamic-tbla"],
+    ),
+    (&["CN", "CX", "HK", "MO", "SG"], &["gregorian", "chinese"]),
+    (
+        &["EG"],
+        &[
+            "gregorian",
+            "coptic",
+            "islamic",
+            "islamic-civil",
+            "islamic-tbla",
+        ],
+    ),
+    (&["ET"], &["gregorian", "ethiopic"]),
+    (
+        &["IL"],
+        &[
+            "gregorian",
+            "hebrew",
+            "islamic",
+            "islamic-civil",
+            "islamic-tbla",
+        ],
+    ),
+    (&["IN"], &["gregorian", "indian"]),
+    (&["JP"], &["gregorian", "japanese"]),
+    (&["KR"], &["gregorian", "dangi"]),
+    (
+        &["SA"],
+        &["islamic-umalqura", "gregorian", "islamic", "islamic-rgsa"],
+    ),
+    (&["TH"], &["buddhist", "gregorian"]),
+    (&["TW"], &["gregorian", "roc", "chinese"]),
+];
+
+/// `ulocimp_getRegionForSupplementalData(locale, inferRegion = true)` as of
+/// ICU 74: a six-letter `rg` keyword ending in `zzzz`, else the region
+/// subtag, else the region of the likely subtags.
+fn region_for_supplemental_data(locale: &str) -> String {
+    if let Ok(rg) = super::loc::keyword_value(locale, "rg") {
+        let rg = rg.to_ascii_uppercase();
+        if rg.len() == 6 && rg.ends_with("ZZZZ") {
+            return rg[..2].to_owned();
+        }
+    }
+    match super::loc::country(locale) {
+        Ok(region) if !region.is_empty() => region,
+        _ => super::loc::add_likely_subtags(locale)
+            .and_then(|full| super::loc::country(&full))
+            .unwrap_or_default(),
+    }
+}
+
+/// `ucal_getKeywordValuesForLocale()`. ICU ignores the key: the values are
+/// the calendar types the locale's region prefers, then (unless only the
+/// commonly used ones are asked for) every other type.
 pub fn keyword_values_for_locale(
     _key: &str,
-    _locale: &str,
-    _commonly_used: bool,
+    locale: &str,
+    commonly_used: bool,
 ) -> Result<Vec<String>, UErrorCode> {
-    Err(UNSUPPORTED)
+    let region = region_for_supplemental_data(locale);
+    let preferred = CALENDAR_PREFERENCE
+        .iter()
+        .find(|(regions, _)| regions.contains(&region.as_str()))
+        .map_or(&["gregorian"][..], |&(_, order)| order);
+    let mut values: Vec<String> = preferred.iter().map(|&t| t.to_owned()).collect();
+    if !commonly_used {
+        for t in CAL_TYPES {
+            if !preferred.contains(&t) {
+                values.push(t.to_owned());
+            }
+        }
+    }
+    Ok(values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keyword_values_for_locale;
+
+    fn common(locale: &str) -> String {
+        keyword_values_for_locale("calendar", locale, true)
+            .expect("values")
+            .join(" ")
+    }
+
+    // Expected values: /usr/bin/php8.5 (ICU 74.2),
+    // IntlCalendar::getKeywordValuesForLocale('calendar', $locale, true).
+    #[test]
+    fn commonly_used_values_follow_the_region() {
+        for (locale, want) in [
+            (
+                "fa_IR",
+                "persian gregorian islamic islamic-civil islamic-tbla",
+            ),
+            (
+                "fa-IR",
+                "persian gregorian islamic islamic-civil islamic-tbla",
+            ),
+            ("fa", "persian gregorian islamic islamic-civil islamic-tbla"),
+            ("ar", "gregorian coptic islamic islamic-civil islamic-tbla"),
+            ("th", "buddhist gregorian"),
+            ("ja", "gregorian japanese"),
+            ("zh", "gregorian chinese"),
+            ("zh_Hant", "gregorian roc chinese"),
+            ("he", "gregorian hebrew islamic islamic-civil islamic-tbla"),
+            ("und_SA", "islamic-umalqura gregorian islamic islamic-rgsa"),
+            ("und_001", "gregorian"),
+            ("en", "gregorian"),
+            ("xx", "gregorian"),
+            ("en_US@rg=thzzzz", "buddhist gregorian"),
+            (
+                "en@rg=sazzzz",
+                "islamic-umalqura gregorian islamic islamic-rgsa",
+            ),
+            ("ar_SA@rg=uszzzz", "gregorian"),
+            ("en@rg=th", "gregorian"),
+            ("en@sd=thbk", "gregorian"),
+            ("en_US@calendar=japanese", "gregorian"),
+        ] {
+            assert_eq!(common(locale), want, "{locale}");
+        }
+    }
+
+    #[test]
+    fn all_values_append_the_other_types_in_icu_order() {
+        let fa = keyword_values_for_locale("calendar", "fa_IR", false).expect("values");
+        assert_eq!(
+            fa.join(" "),
+            "persian gregorian islamic islamic-civil islamic-tbla japanese buddhist roc \
+             hebrew chinese indian coptic ethiopic ethiopic-amete-alem iso8601 dangi \
+             islamic-umalqura islamic-rgsa"
+        );
+        let en = keyword_values_for_locale("currency", "en", false).expect("values");
+        assert_eq!(
+            en.join(" "),
+            "gregorian japanese buddhist roc persian islamic-civil islamic hebrew chinese \
+             indian coptic ethiopic ethiopic-amete-alem iso8601 dangi islamic-umalqura \
+             islamic-tbla islamic-rgsa"
+        );
+    }
 }
