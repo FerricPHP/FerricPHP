@@ -96,14 +96,18 @@ pub(crate) fn second(
         return None;
     }
     // php-pcre: the assertions and `OP_FAIL` have the code of the first
-    // scheme.
+    // scheme, and so have UTF mode and the word boundaries of a class.
     let asserts = |inst: &Inst| {
         matches!(
             inst,
-            Inst::Assert { .. } | Inst::AssertKet { .. } | Inst::Reverse(_) | Inst::Fail
+            Inst::Assert { .. }
+                | Inst::AssertKet { .. }
+                | Inst::Reverse(_)
+                | Inst::Fail
+                | Inst::Boundary { .. }
         )
     };
-    if insts.iter().any(asserts) {
+    if prog.utf() || insts.iter().any(asserts) {
         return None;
     }
     let mut kets = vec![usize::MAX; insts.len()];
@@ -187,6 +191,7 @@ pub(crate) fn second(
         resumes: Vec::new(),
         numbers: HashMap::new(),
         room: unused,
+        wide: unused,
         backoffs: HashMap::new(),
         outer_blocks: HashMap::new(),
         outer_pending: Vec::new(),

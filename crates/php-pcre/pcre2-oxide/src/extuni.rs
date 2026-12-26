@@ -21,13 +21,17 @@ pub struct Cluster {
 
 /// Finds the end of the extended grapheme sequence that starts with the
 /// character `c`. The position `eptr` is the one after `c`, the subject
-/// ends where its slice ends, and `check_subject` is the start of the part
-/// of the subject that is valid.
+/// ends where its slice ends, and `start_subject` is as far back as
+/// Regional Indicators are counted: the start of the subject, as in the
+/// original.
+// php-pcre: the matchers passed the start of the part checked for valid
+// UTF, so `\X` at an offset paired an indicator with the next one where
+// C, which counts the indicators before it from the subject start, did not.
 pub fn extuni<U: CodeUnit>(
     c: u32,
     subject: &[U],
     mut eptr: usize,
-    check_subject: usize,
+    start_subject: usize,
     utf: bool,
 ) -> Cluster {
     let mut was_ep_zwj = false;
@@ -57,7 +61,7 @@ pub fn extuni<U: CodeUnit>(
                 bptr = back_char(subject, bptr);
             }
             // bptr is at the left-hand character.
-            while bptr > check_subject {
+            while bptr > start_subject {
                 bptr -= 1;
                 if utf {
                     bptr = back_char(subject, bptr);
@@ -206,16 +210,16 @@ mod tests {
     }
 
     #[test]
-    fn indicators_before_the_checked_part_are_not_counted() {
+    fn indicators_before_the_start_are_not_counted() {
         let flags = "\u{1f1e6}\u{1f1e7}\u{1f1e8}".as_bytes();
-        let sequence = |start: usize, check_subject: usize| {
+        let sequence = |start: usize, start_subject: usize| {
             let mut eptr = start;
             let c = get_char_inc(flags, &mut eptr, true);
-            extuni(c, flags, eptr, check_subject, true).end - start
+            extuni(c, flags, eptr, start_subject, true).end - start
         };
         assert_eq!(sequence(4, 0), 4);
-        // The first indicator is outside of the valid part, so the second
-        // one starts a pair.
+        // The first indicator is before the start, so the second one
+        // starts a pair.
         assert_eq!(sequence(4, 4), 8);
         assert_eq!(sequence(4, 5), 8);
     }
@@ -250,8 +254,8 @@ mod tests {
             for start in 0..subject.len() {
                 let mut eptr = start;
                 let c = get_char_inc(subject, &mut eptr, true);
-                for check_subject in 0..=start {
-                    let end = extuni(c, subject, eptr, check_subject, true).end;
+                for start_subject in 0..=start {
+                    let end = extuni(c, subject, eptr, start_subject, true).end;
                     assert!(end >= eptr && end <= subject.len());
                 }
             }

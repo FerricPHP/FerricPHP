@@ -11,8 +11,8 @@ character further on and accepts syntax that 10.44 refuses.
 
 Every change is marked in the source with a comment that starts with
 `php-pcre:`. The matcher, the compiler after the parser and everything
-else are as published, apart from the Unicode tables, which are 10.44's
-(below). `Cargo.toml` gained
+else are as published, apart from the Unicode tables, which are 10.44's,
+and the changes of the matcher listed below. `Cargo.toml` gained
 `publish = false` and a comment. The parser's error codes, offsets and
 syntax are 10.44's, and so are two compile-time decisions that change what
 matches (below). One of them brings back a 10.44 bug that 10.45 fixed,
@@ -92,6 +92,28 @@ And these at the character itself, where 10.50 points after it:
 | `\p{Lu}`, `\p{Ll}`, `\p{Lt}` (and `\P`) with PCRE2_CASELESS, in a class or not | that property only | any cased letter (`\p{L&}`) | compile/generate.rs, compile/parse_ucp.rs |
 | A first code unit that an assertion at the start requires, when it is also the required code unit, as in `/(?=a)x?a/` | used, so both count in the least length and `"a"` does not match (10.42 does the same) | not used, `"a"` matches | compile.rs |
 
+## Look-back at an offset
+
+In UTF mode the matchers looked back no further than `check_subject`,
+where the check of the UTF starts (the offset less the longest
+lookbehind), in two places where the original looks back to the start of
+the subject:
+
+- the newline before a place, `WAS_NEWLINE` (`Newline::before()` in
+  `src/newline.rs`, `was_newline()` in `src/match/engine.rs`), for `^` of
+  multiline and the search for the start of a line when the newline
+  convention is ANY or ANYCRLF;
+- the Regional Indicators that `extuni()` (`src/extuni.rs`) counts before
+  one, for `\X`.
+
+So `(*ANYCRLF)(?m)^c` did not match `"ab\rc"` at offset 3, and `\X` at
+offset 4 of four flags took two of them, in the matcher of frames and in
+the DFA matcher. Both now read back to the start, which is safe on any
+bytes. The tests `utf_matches_at_an_offset_look_back_to_the_subject_start`
+in `src/match.rs` and `src/dfa_match/tests.rs` expect the original's
+results. The lookbehinds and the word boundaries still stop at
+`check_subject`, as in the original.
+
 ## Version
 
 `PCRE2_MINOR` is 44 and `PCRE2_DATE` is `2024-06-07` (raw.rs), so that
@@ -168,6 +190,28 @@ same results, in less code:
   `other_opcodes_and_options_leave_no_program`, assertions that keep no
   program take the place of `(?=a)`, and
   `assertions_decode_with_their_branches_and_moves_back` is new.
+- The program takes patterns of UTF mode (`PCRE2_UTF`) and of
+  `PCRE2_UCP`, which the original leaves to the engine of the frames
+  (`Program::utf()`). A class (`OP_CLASS`, `OP_NCLASS`, `OP_XCLASS`), a
+  property (`OP_PROP`, `OP_NOTPROP`, also as the item of a repeat) and the
+  word test of UCP become an `Item::Class` with a map of the code points
+  below 256, made with the interpreter's own functions, and a `Wide` for
+  those above: `No`, `All`, or `Test(k)`, a `WideTest` that native code
+  asks through a call (`WideTest::matches_at()`, which reads the character
+  with the interpreter's `get_char_inc()`). A character of several bytes
+  becomes one `Item::Char` for each byte, and the word boundaries of UTF
+  mode and of UCP become `Inst::Boundary`. A repeat of a character of
+  several bytes, a caseless character or one of `OP_NOT` at or above 128
+  in UTF or UCP mode, and `\C` in UTF mode still leave no program. `Fit`
+  compares the options `PCRE2_UTF`, `PCRE2_UCP` and
+  `PCRE2_MATCH_INVALID_UTF`, so a pattern with the last keeps no program.
+  `native_runs()` (`src/match/leads.rs`) reads the leads with the UTF
+  flag, so that its maps hold only the units below 128 that start a
+  character, and `prop_min_resume_point()` (`src/match/repeat_prop.rs`)
+  is `pub(super)`, for the program. In
+  `other_opcodes_and_options_leave_no_program`, `a` keeps a program in
+  UTF and UCP mode and the refused items keep none, and
+  `utf_mode_decodes_characters_classes_and_properties` is new.
 
 ## Tests
 

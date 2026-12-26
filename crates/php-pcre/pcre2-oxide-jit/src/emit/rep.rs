@@ -5,13 +5,15 @@
 //! that takes one more character when backtracking reaches it. A greedy
 //! one takes as many characters as it can and leaves a point that gives
 //! them back one at a time.
+//!
+//! php-pcre: in UTF mode the counts and the steps are those of characters,
+//! except for an item that tests one code unit.
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::I64;
 use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, Value};
-use pcre2_oxide::raw::internal::{Inst, Item, RepMode, FCC_OFFSET};
+use pcre2_oxide::raw::internal::{Inst, Item, RepMode, FCC_OFFSET, UNLIMITED};
 
-use super::char::advance_one;
 use super::{Emitter, Resume};
 
 /// The positions after a failed test in the least count of a repeat that
@@ -74,12 +76,20 @@ impl Emitter<'_, '_> {
             return Some(());
         }
         let from = eptr;
-        let limit = self.b.ins().iadd_imm_s(from, i64::from(max - min));
-        let stop = self.b.ins().umin(limit, self.e.len);
-        let eptr = if item == Item::AllAny {
-            stop
+        let eptr = if self.by_char(item) {
+            // php-pcre: a run of characters.
+            match (item, max) {
+                (Item::AllAny, UNLIMITED) => self.e.len,
+                _ => self.run_chars(item, from, (max != UNLIMITED).then_some(max - min))?,
+            }
         } else {
-            self.run(item, from, stop)?
+            let limit = self.b.ins().iadd_imm_s(from, i64::from(max - min));
+            let stop = self.b.ins().umin(limit, self.e.len);
+            if item == Item::AllAny {
+                stop
+            } else {
+                self.run(item, from, stop)?
+            }
         };
         self.set(self.v.eptr, eptr);
         if mode == RepMode::Max {
@@ -91,7 +101,7 @@ impl Emitter<'_, '_> {
                 self.b
                     .ins()
                     .jump(block, &[BlockArg::Value(eptr), BlockArg::Value(from)]);
-                return self.backoff(block, at, after, next);
+                return self.backoff(block, at, item, after, next);
             }
         }
         match mode {
@@ -111,10 +121,28 @@ impl Emitter<'_, '_> {
         Some(())
     }
 
+    /// php-pcre: whether the steps of a repeat of `item` are characters of
+    /// UTF-8 in place of code units.
+    fn by_char(&self, item: Item) -> bool {
+        self.prog.utf() && !item.is_unit()
+    }
+
+    /// php-pcre: the position of the character before `p`, not before
+    /// `low`, which a repeat of `item` gives back.
+    fn give_back(&mut self, item: Item, p: Value, low: Value) -> Value {
+        match self.by_char(item) {
+            true => self.back_char(p, low),
+            false => self.b.ins().iadd_imm_s(p, -1),
+        }
+    }
+
     /// The least count of a repeat. A failed test fails the try.
     fn least(&mut self, item: Item, min: u32) -> Option<()> {
         if min == 0 {
             return Some(());
+        }
+        if self.by_char(item) {
+            return self.least_chars(item, min);
         }
         let eptr = self.get(self.v.eptr);
         let stop = self.b.ins().iadd_imm_s(eptr, i64::from(min));
@@ -158,6 +186,119 @@ impl Emitter<'_, '_> {
         self.b.switch_to_block(done);
         self.set(self.v.eptr, stop);
         Some(())
+    }
+
+    /// php-pcre: the least count of a repeat of characters of UTF-8.
+    fn least_chars(&mut self, item: Item, min: u32) -> Option<()> {
+        let eptr = self.get(self.v.eptr);
+        let zero = self.int(0);
+        let (head, test, body, done) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.append_block_param(head, I64);
+        self.b.append_block_param(head, I64);
+        self.b.append_block_param(body, I64);
+        self.b.append_block_param(done, I64);
+        self.b
+            .ins()
+            .jump(head, &[BlockArg::Value(eptr), BlockArg::Value(zero)]);
+
+        self.b.switch_to_block(head);
+        let p = self.b.block_params(head)[0];
+        let k = self.b.block_params(head)[1];
+        let counted = self.b.ins().icmp_imm_u(IntCC::Equal, k, i64::from(min));
+        self.b
+            .ins()
+            .brif(counted, done, &[BlockArg::Value(p)], test, &[]);
+        self.b.switch_to_block(test);
+        let at_end = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, p, self.e.len);
+        self.fail_if(at_end, p);
+        let (ok, after) = self.test_char(item, p, true)?;
+        let fold = match advance_min(item) {
+            0 => p,
+            _ => after,
+        };
+        self.b.ins().brif(
+            ok,
+            body,
+            &[BlockArg::Value(after)],
+            self.fail,
+            &[BlockArg::Value(fold)],
+        );
+
+        self.b.switch_to_block(body);
+        let after = self.b.block_params(body)[0];
+        let k = self.b.ins().iadd_imm_s(k, 1);
+        self.b
+            .ins()
+            .jump(head, &[BlockArg::Value(after), BlockArg::Value(k)]);
+
+        self.b.switch_to_block(done);
+        let eptr = self.b.block_params(done)[0];
+        self.set(self.v.eptr, eptr);
+        Some(())
+    }
+
+    /// php-pcre: the end of the run of characters of UTF-8 from `from`
+    /// that pass the test of an item, of `count` of them at most.
+    fn run_chars(&mut self, item: Item, from: Value, count: Option<u32>) -> Option<Value> {
+        let zero = self.int(0);
+        let (head, test, more, done) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.append_block_param(head, I64);
+        self.b.append_block_param(head, I64);
+        self.b.append_block_param(more, I64);
+        self.b.append_block_param(done, I64);
+        self.b
+            .ins()
+            .jump(head, &[BlockArg::Value(from), BlockArg::Value(zero)]);
+
+        self.b.switch_to_block(head);
+        let p = self.b.block_params(head)[0];
+        let k = self.b.block_params(head)[1];
+        let ended = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, p, self.e.len);
+        let ended = match count {
+            Some(count) => {
+                let full = self.b.ins().icmp_imm_u(IntCC::Equal, k, i64::from(count));
+                self.b.ins().bor(ended, full)
+            }
+            None => ended,
+        };
+        self.b
+            .ins()
+            .brif(ended, done, &[BlockArg::Value(p)], test, &[]);
+
+        self.b.switch_to_block(test);
+        let (ok, after) = self.test_char(item, p, true)?;
+        self.b.ins().brif(
+            ok,
+            more,
+            &[BlockArg::Value(after)],
+            done,
+            &[BlockArg::Value(p)],
+        );
+        self.b.switch_to_block(more);
+        let after = self.b.block_params(more)[0];
+        let k = self.b.ins().iadd_imm_s(k, 1);
+        self.b
+            .ins()
+            .jump(head, &[BlockArg::Value(after), BlockArg::Value(k)]);
+
+        self.b.switch_to_block(done);
+        Some(self.b.block_params(done)[0])
     }
 
     /// The end of the run of characters from `from` up to `stop` that pass
@@ -205,7 +346,7 @@ impl Emitter<'_, '_> {
     /// leaves at once costs, `RMATCH` and `RRETURN`. A frame that needs
     /// `room` or passes the match limit takes the general way, which makes
     /// the point and stops where the original stops.
-    fn backoff(&mut self, bo: Block, at: u32, after: Item, next: Block) -> Option<()> {
+    fn backoff(&mut self, bo: Block, at: u32, item: Item, after: Item, next: Block) -> Option<()> {
         let (miss, hit, test) = (
             self.b.create_block(),
             self.b.create_block(),
@@ -215,17 +356,13 @@ impl Emitter<'_, '_> {
         self.b.switch_to_block(bo);
         let p = self.b.block_params(bo)[0];
         let from = self.b.block_params(bo)[1];
-        let at_end = self
-            .b
-            .ins()
-            .icmp(IntCC::UnsignedGreaterThanOrEqual, p, self.e.len);
+        let at_end = self.short(after, p);
         self.b
             .ins()
             .brif(at_end, miss, &[BlockArg::Value(p)], test, &[]);
         self.b.switch_to_block(test);
-        let unit = self.unit(p);
-        let ok = self.test_one(after, unit, p)?;
-        let fold = self.b.ins().iadd_imm_s(p, advance_one(after));
+        let (ok, past) = self.test_char(after, p, false)?;
+        let fold = self.fold(after, p, past);
         self.b
             .ins()
             .brif(ok, hit, &[], miss, &[BlockArg::Value(fold)]);
@@ -253,7 +390,7 @@ impl Emitter<'_, '_> {
         let last_used = self.get(self.v.last_used);
         let last_used = self.b.ins().umax(last_used, fold);
         self.set(self.v.last_used, last_used);
-        let lower = self.b.ins().iadd_imm_s(p, -1);
+        let lower = self.give_back(item, p, from);
         self.b
             .ins()
             .jump(bo, &[BlockArg::Value(lower), BlockArg::Value(from)]);
@@ -301,15 +438,16 @@ impl Emitter<'_, '_> {
                     .ins()
                     .icmp(IntCC::UnsignedGreaterThanOrEqual, e, self.e.len);
                 self.branch_if(at_end, back, &[]);
-                let unit = self.unit(e);
-                let ok = self.test_rep(item, unit, e)?;
-                let fold = self.b.ins().iadd_imm_s(e, advance_step(item));
+                let (ok, eptr) = self.test_char(item, e, true)?;
+                let fold = match advance_step(item) {
+                    0 => e,
+                    _ => eptr,
+                };
                 let cont = self.b.create_block();
                 self.b
                     .ins()
                     .brif(ok, cont, &[], self.fail, &[BlockArg::Value(fold)]);
                 self.b.switch_to_block(cont);
-                let eptr = self.b.ins().iadd_imm_s(e, 1);
                 let count = self.b.ins().iadd_imm_s(aux, 1);
                 self.push(resume, eptr, count, group);
                 eptr
@@ -318,7 +456,7 @@ impl Emitter<'_, '_> {
             // where the repeat has one.
             Resume::RepMax(_) if self.backoffs.contains_key(&at) => {
                 let block = *self.backoffs.get(&at)?;
-                let eptr = self.b.ins().iadd_imm_s(e, -1);
+                let eptr = self.give_back(item, e, aux);
                 self.set(self.v.group, group);
                 self.b
                     .ins()
@@ -328,7 +466,7 @@ impl Emitter<'_, '_> {
             // One character back, with a point for the next one while
             // the run has more.
             Resume::RepMax(_) => {
-                let eptr = self.b.ins().iadd_imm_s(e, -1);
+                let eptr = self.give_back(item, e, aux);
                 let more = self.b.ins().icmp(IntCC::UnsignedGreaterThan, eptr, aux);
                 let (point, done) = (self.b.create_block(), self.b.create_block());
                 self.b.ins().brif(more, point, &[], done, &[]);
@@ -343,7 +481,7 @@ impl Emitter<'_, '_> {
             _ => {
                 let first = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, e, aux);
                 self.branch_if(first, back, &[]);
-                let eptr = self.b.ins().iadd_imm_s(e, -1);
+                let eptr = self.give_back(item, e, aux);
                 self.push(resume, eptr, aux, group);
                 eptr
             }

@@ -14,7 +14,7 @@ use super::engine::{Frames, Matcher};
 use super::property::has_prop;
 use crate::code_unit::{get_char_len, CodeUnit};
 use crate::compile::RealCode;
-use crate::consts::PCRE2_FIRSTLINE;
+use crate::consts::{PCRE2_FIRSTLINE, PCRE2_UTF};
 use crate::internal::*;
 use crate::match_data::Results;
 use crate::reader::{link, next_item, op, unit};
@@ -132,8 +132,12 @@ fn may_skip<U: CodeUnit>(re: &RealCode<'_, U>) -> bool {
 /// failed try. Gives the maps of their items and whether a start right
 /// after a run fails too, or `Err` for a run of a property, which the
 /// search skips.
+///
+/// php-pcre: in UTF mode the maps have the code units below 128 alone,
+/// which the native code reads as whole characters.
 pub(super) fn native_runs<U: CodeUnit>(re: &RealCode<'_, U>) -> Result<(Vec<Map>, bool), ()> {
-    match Leads::of(*re, false).filter(|_| may_skip(re)) {
+    let utf = re.overall_options & PCRE2_UTF != 0;
+    match Leads::of(*re, utf).filter(|_| may_skip(re)) {
         None => Ok((Vec::new(), false)),
         Some(leads) if leads.prop.is_some() => Err(()),
         Some(leads) => Ok((leads.maps[..leads.count].to_vec(), leads.single)),

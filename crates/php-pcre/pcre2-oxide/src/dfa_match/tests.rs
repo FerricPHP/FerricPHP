@@ -148,6 +148,23 @@ fn arguments_are_checked_like_in_the_original() {
 }
 
 #[test]
+fn utf_matches_at_an_offset_look_back_to_the_subject_start() {
+    // php-pcre: as in the matcher of frames. The results are the ones of
+    // the original.
+    let at = |offset| Run {
+        compile_options: PCRE2_UTF,
+        offset,
+        ..Run::default()
+    };
+    let lines = "ab\ncé".as_bytes();
+    assert_eq!(at(3).found(b"(*ANYCRLF)(?m)^.+$", lines), (1, vec![3, 6]));
+    assert_eq!(at(3).found(b"(*ANYCRLF)(?m)^c", b"ab\rc"), (1, vec![3, 4]));
+    let flags = "\u{1f1e6}\u{1f1e7}\u{1f1e8}\u{1f1e9}".as_bytes();
+    assert_eq!(at(4).found(br"\X", flags), (1, vec![4, 8]));
+    assert_eq!(at(4).found(br"\X.", flags), (1, vec![4, 12]));
+}
+
+#[test]
 fn groups_and_anchors_match_like_the_original() {
     assert_eq!(found(b"", b"abc"), (1, vec![0, 0]));
     assert_eq!(found(b"^$", b""), (1, vec![0, 0]));

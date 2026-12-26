@@ -209,7 +209,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             OP_EXTUNI => {
                 if at_character {
                     let subject = &self.subject[..self.end_subject];
-                    let cluster = extuni(c, subject, ptr + f.clen, self.check_subject, self.utf);
+                    let cluster = extuni(c, subject, ptr + f.clen, 0, self.utf);
                     self.count_pass(cluster.end - ptr + cluster.looked_back)?;
                     if limit
                         && cluster.end >= self.end_subject

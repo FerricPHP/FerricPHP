@@ -60,7 +60,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let c = self.next_char(st);
         let subject = &self.subject[..self.mb.end_subject];
         let start = st.fr().eptr();
-        let cluster = extuni(c, subject, start, self.mb.check_subject, self.utf);
+        let cluster = extuni(c, subject, start, 0, self.utf);
         st.fm().set_eptr(cluster.end);
         self.passed_in_repeat(cluster.end - first + cluster.looked_back)?;
         self.check_partial(st)?;

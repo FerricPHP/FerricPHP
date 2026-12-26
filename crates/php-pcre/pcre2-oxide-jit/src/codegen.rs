@@ -115,8 +115,8 @@ pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeC
         .collect();
     // SAFETY: the emitter made the code from `program`. Its classes, the
     // map of the first code units and those of the runs after them are the
-    // maps of the code.
-    let native = unsafe { JitCode::new(mem, tables, second) };
+    // maps of the code, and its tests above 255 are the tests of the code.
+    let native = unsafe { JitCode::new(mem, tables, program.tests().into(), second) };
     Ok(NativeCode::new(program, Box::new(native)))
 }
 

@@ -303,12 +303,14 @@ mod tests {
     fn a_pattern_without_a_program_stays_on_the_interpreter() {
         // php-pcre: an assertion has native code unless a capture is inside
         // it; the original had `(?=a)b` here.
-        for pattern in [r"(a)\1", r"(?=(a))b", r"\p{L}", r"a(*THEN)b"] {
+        // php-pcre: properties and UTF mode have native code; the original
+        // had `\p{L}` here, and UTF mode alone.
+        for pattern in [r"(a)\1", r"(?=(a))b", r"\X", r"a(*THEN)b"] {
             let re = Regex::new(pattern).unwrap();
             assert_eq!(re.jit(), Err(JitError::Unsupported), "{pattern}");
             assert!(!re.is_jit());
         }
-        let utf = RegexBuilder::new().utf(true).build("abc").unwrap();
+        let utf = RegexBuilder::new().utf(true).build("(?i)é").unwrap();
         assert_eq!(utf.jit(), Err(JitError::Unsupported));
     }
 

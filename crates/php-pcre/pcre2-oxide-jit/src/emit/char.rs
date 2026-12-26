@@ -1,12 +1,19 @@
 //! Tests of one character, of a newline and of the edges of words, for
 //! 8-bit code without UTF.
+//!
+//! php-pcre: and in UTF mode, where a character of UTF-8 below 128 takes
+//! the test of its code unit, one below 256 the test of its code point,
+//! and one above 255 the `Wide` test of its item. Native code reads
+//! valid UTF-8 as the interpreter does. It stays inside the subject on
+//! text that is not valid UTF-8, which a match checks unless it is told
+//! not to, and gives there what it gives.
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{I64, I8};
 use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, MemFlagsData, Value};
 use pcre2_oxide::raw::internal::{
-    Item, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET, LCC_OFFSET, OP_CIRC, OP_CIRCM, OP_DOLL, OP_DOLLM,
-    OP_EOD, OP_EODN, OP_SOD, OP_SOM,
+    Item, Wide, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET, LCC_OFFSET, OP_CIRC, OP_CIRCM, OP_DOLL,
+    OP_DOLLM, OP_EOD, OP_EODN, OP_SOD, OP_SOM,
 };
 use pcre2_oxide::raw::{
     PCRE2_NEWLINE_ANY, PCRE2_NEWLINE_ANYCRLF, PCRE2_NEWLINE_CR, PCRE2_NEWLINE_CRLF,
@@ -14,7 +21,7 @@ use pcre2_oxide::raw::{
 };
 
 use super::Emitter;
-use crate::call::{F_DOLLAR_ENDONLY, F_NOTBOL, F_NOTEOL};
+use crate::call::{off, F_DOLLAR_ENDONLY, F_NOTBOL, F_NOTEOL};
 
 const CR: u8 = 0x0d;
 const LF: u8 = 0x0a;
@@ -82,26 +89,242 @@ impl Emitter<'_, '_> {
     /// `OP_CHAR` and the other tests of one character without repeat.
     pub(super) fn one(&mut self, item: Item, next: Block) -> Option<()> {
         let eptr = self.get(self.v.eptr);
-        let at_end = self
-            .b
-            .ins()
-            .icmp(IntCC::UnsignedGreaterThanOrEqual, eptr, self.e.len);
+        let at_end = self.short(item, eptr);
         self.fail_if(at_end, eptr);
-        let unit = self.unit(eptr);
-        let ok = self.test_one(item, unit, eptr)?;
-        let fold = self.b.ins().iadd_imm_s(eptr, advance_one(item));
+        let (ok, after) = self.test_char(item, eptr, false)?;
+        let fold = self.fold(item, eptr, after);
         let cont = self.b.create_block();
         self.b
             .ins()
             .brif(ok, cont, &[], self.fail, &[BlockArg::Value(fold)]);
         self.b.switch_to_block(cont);
-        let eptr = self.b.ins().iadd_imm_s(eptr, 1);
-        self.set(self.v.eptr, eptr);
+        self.set(self.v.eptr, after);
         self.b.ins().jump(next, &[]);
         Some(())
     }
 
+    /// Whether the subject has no room at `p` for the test of an item
+    /// without repeat. php-pcre: in UTF mode the first code unit of a
+    /// character of several needs room for all of them, which the original
+    /// checks before it reads any, `OP_CHAR`, so such a test that fails
+    /// there notes `p` as used.
+    pub(super) fn short(&mut self, item: Item, p: Value) -> Value {
+        match item {
+            Item::Char(c) if self.prog.utf() && c >= 0xc0 => {
+                let need = 2 + i64::from(c >= 0xe0) + i64::from(c >= 0xf0);
+                let end = self.b.ins().iadd_imm_s(p, need);
+                self.b
+                    .ins()
+                    .icmp(IntCC::UnsignedGreaterThan, end, self.e.len)
+            }
+            _ => self
+                .b
+                .ins()
+                .icmp(IntCC::UnsignedGreaterThanOrEqual, p, self.e.len),
+        }
+    }
+
+    /// php-pcre: the position that a failed test of an item at `eptr`
+    /// notes as used, with the position `after` its character.
+    pub(super) fn fold(&mut self, item: Item, eptr: Value, after: Value) -> Value {
+        match advance_one(item) {
+            0 => eptr,
+            _ => after,
+        }
+    }
+
+    /// php-pcre: the test of an item on the character at `p`, which is
+    /// inside the subject, and the position after the character. `rep`
+    /// takes the test of a repeat.
+    pub(super) fn test_char(&mut self, item: Item, p: Value, rep: bool) -> Option<(Value, Value)> {
+        if !self.prog.utf() || item.is_unit() {
+            let unit = self.unit(p);
+            let ok = match rep {
+                true => self.test_rep(item, unit, p)?,
+                false => self.test_one(item, unit, p)?,
+            };
+            let after = self.b.ins().iadd_imm_s(p, 1);
+            return Some((ok, after));
+        }
+        let unit = self.unit(p);
+        let (ascii, multi, join) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.append_block_param(join, I8);
+        self.b.append_block_param(join, I64);
+        let is_ascii = self.b.ins().icmp_imm_u(IntCC::UnsignedLessThan, unit, 0x80);
+        self.b.ins().brif(is_ascii, ascii, &[], multi, &[]);
+
+        self.b.switch_to_block(ascii);
+        let ok = self.test_one(item, unit, p)?;
+        let after = self.b.ins().iadd_imm_s(p, 1);
+        self.b
+            .ins()
+            .jump(join, &[BlockArg::Value(ok), BlockArg::Value(after)]);
+
+        // A character below 256 has two code units, and a code unit that
+        // continues a character is one of its own, as the interpreter
+        // reads them, `GETCHARINC`.
+        self.b.switch_to_block(multi);
+        self.b.set_cold_block(multi);
+        let room = self.b.ins().isub(self.e.len, p);
+        let (latin, wide) = (self.b.create_block(), self.b.create_block());
+        let small = self.b.ins().icmp_imm_u(IntCC::UnsignedLessThan, unit, 0xc4);
+        self.b.ins().brif(small, latin, &[], wide, &[]);
+
+        self.b.switch_to_block(latin);
+        self.b.set_cold_block(latin);
+        let stray = self.b.ins().icmp_imm_u(IntCC::UnsignedLessThan, unit, 0xc0);
+        let last = self.b.ins().iadd_imm_s(self.e.len, -1);
+        let second = self.b.ins().iadd_imm_s(p, 1);
+        let second = self.b.ins().umin(second, last);
+        let next = self.unit(second);
+        let high = self.b.ins().band_imm_u(unit, 0x1f);
+        let high = self.b.ins().ishl_imm_u(high, 6);
+        let low = self.b.ins().band_imm_u(next, 0x3f);
+        let pair = self.b.ins().bor(high, low);
+        let c = self.b.ins().select(stray, unit, pair);
+        let two = self.int(2);
+        let two = self.b.ins().umin(two, room);
+        let one = self.int(1);
+        let length = self.b.ins().select(stray, one, two);
+        let after = self.b.ins().iadd(p, length);
+        let ok = self.test_one(item, c, p)?;
+        self.b
+            .ins()
+            .jump(join, &[BlockArg::Value(ok), BlockArg::Value(after)]);
+
+        // A first code unit from 0xc4 on starts a character above 255.
+        self.b.switch_to_block(wide);
+        self.b.set_cold_block(wide);
+        let three = self
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, unit, 0xe0);
+        let four = self
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, unit, 0xf0);
+        let three = self.b.ins().uextend(I64, three);
+        let four = self.b.ins().uextend(I64, four);
+        let length = self.b.ins().iadd(three, four);
+        let length = self.b.ins().iadd_imm_s(length, 2);
+        let length = self.b.ins().umin(length, room);
+        let after = self.b.ins().iadd(p, length);
+        let ok = self.wide_test(item, p)?;
+        self.b
+            .ins()
+            .jump(join, &[BlockArg::Value(ok), BlockArg::Value(after)]);
+
+        self.b.switch_to_block(join);
+        let params = self.b.block_params(join);
+        Some((params[0], params[1]))
+    }
+
+    /// php-pcre: the test of an item on a character above 255 at `p`.
+    fn wide_test(&mut self, item: Item, p: Value) -> Option<Value> {
+        let pass = match item {
+            Item::Not(_) | Item::NotI(_) | Item::Any | Item::AllAny => true,
+            // The tables have no types above 255.
+            Item::Ctype(_, want) => !want,
+            Item::Class(n) => match self.prog.wide(n)? {
+                Wide::No => false,
+                Wide::All => true,
+                Wide::Test(k) => {
+                    let wide = self.ctx_load(off::WIDE);
+                    let k = self.int(i64::from(k));
+                    let call = self
+                        .b
+                        .ins()
+                        .call_indirect(self.wide, wide, &[self.e.ctx, k, p]);
+                    let rc = self.b.inst_results(call)[0];
+                    return Some(self.b.ins().icmp_imm_u(IntCC::NotEqual, rc, 0));
+                }
+            },
+            Item::Char(_) | Item::CharI(_) => return None,
+        };
+        Some(self.b.ins().iconst(I8, i64::from(pass)))
+    }
+
+    /// php-pcre: the first code unit of the character before `p`, not before
+    /// `low`, `BACKCHAR_TO`. In UTF mode it moves back over the code units
+    /// that continue a character.
+    pub(super) fn back_char(&mut self, p: Value, low: Value) -> Value {
+        let before = self.b.ins().iadd_imm_s(p, -1);
+        if !self.prog.utf() {
+            return before;
+        }
+        let (head, test, done) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.append_block_param(head, I64);
+        self.b.append_block_param(done, I64);
+        self.b.ins().jump(head, &[BlockArg::Value(before)]);
+        self.b.switch_to_block(head);
+        let q = self.b.block_params(head)[0];
+        let above = self.b.ins().icmp(IntCC::UnsignedGreaterThan, q, low);
+        self.b
+            .ins()
+            .brif(above, test, &[], done, &[BlockArg::Value(q)]);
+        self.b.switch_to_block(test);
+        let unit = self.unit(q);
+        let top = self.b.ins().band_imm_u(unit, 0xc0);
+        let continues = self.b.ins().icmp_imm_u(IntCC::Equal, top, 0x80);
+        let lower = self.b.ins().iadd_imm_s(q, -1);
+        self.b.ins().brif(
+            continues,
+            head,
+            &[BlockArg::Value(lower)],
+            done,
+            &[BlockArg::Value(q)],
+        );
+        self.b.switch_to_block(done);
+        self.b.block_params(done)[0]
+    }
+
+    /// php-pcre: `p` moved over the code units that continue a character,
+    /// up to the end of the subject, `ACROSSCHAR`. Without UTF it is `p`.
+    pub(super) fn across(&mut self, p: Value) -> Value {
+        if !self.prog.utf() {
+            return p;
+        }
+        let (head, test, done) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.append_block_param(head, I64);
+        self.b.append_block_param(done, I64);
+        self.b.ins().jump(head, &[BlockArg::Value(p)]);
+        self.b.switch_to_block(head);
+        let q = self.b.block_params(head)[0];
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, q, self.e.len);
+        self.b
+            .ins()
+            .brif(inside, test, &[], done, &[BlockArg::Value(q)]);
+        self.b.switch_to_block(test);
+        let unit = self.unit(q);
+        let top = self.b.ins().band_imm_u(unit, 0xc0);
+        let continues = self.b.ins().icmp_imm_u(IntCC::Equal, top, 0x80);
+        let higher = self.b.ins().iadd_imm_s(q, 1);
+        self.b.ins().brif(
+            continues,
+            head,
+            &[BlockArg::Value(higher)],
+            done,
+            &[BlockArg::Value(q)],
+        );
+        self.b.switch_to_block(done);
+        self.b.block_params(done)[0]
+    }
+
     /// Whether `unit` at `eptr` passes the test of an item alone.
+    /// php-pcre: in UTF mode `unit` is the code point of a character below
+    /// 256 at `eptr`.
     pub(super) fn test_one(&mut self, item: Item, unit: Value, eptr: Value) -> Option<Value> {
         Some(match item {
             Item::Char(c) => self.b.ins().icmp_imm_u(IntCC::Equal, unit, i64::from(c)),
@@ -414,6 +637,60 @@ impl Emitter<'_, '_> {
         let types = self.table(CTYPES_OFFSET, unit);
         let set = self.b.ins().band_imm_u(types, i64::from(CTYPE_WORD));
         self.b.ins().icmp_imm_u(IntCC::NotEqual, set, 0)
+    }
+
+    /// php-pcre: `\b` when `boundary` is true, `\B` when it is false, with
+    /// the word characters of a class, in UTF mode or with the word
+    /// characters of Unicode, pcre2_match.c, `OP_UCP_WORD_BOUNDARY`.
+    pub(super) fn boundary(&mut self, boundary: bool, class: u16, next: Block) -> Option<()> {
+        let eptr = self.get(self.v.eptr);
+        let no = self.b.ins().iconst(I8, 0);
+        let word = Item::Class(class);
+
+        let (before, before_done) = (self.b.create_block(), self.b.create_block());
+        self.b.append_block_param(before_done, I8);
+        let has_before = self.b.ins().icmp_imm_u(IntCC::NotEqual, eptr, 0);
+        self.b
+            .ins()
+            .brif(has_before, before, &[], before_done, &[BlockArg::Value(no)]);
+        self.b.switch_to_block(before);
+        let zero = self.int(0);
+        let last = self.back_char(eptr, zero);
+        let start_used = self.get(self.v.start_used);
+        let start_used = self.b.ins().umin(start_used, last);
+        self.set(self.v.start_used, start_used);
+        let (prev, _) = self.test_char(word, last, false)?;
+        self.b.ins().jump(before_done, &[BlockArg::Value(prev)]);
+        self.b.switch_to_block(before_done);
+        let prev = self.b.block_params(before_done)[0];
+
+        let (here, here_done) = (self.b.create_block(), self.b.create_block());
+        self.b.append_block_param(here_done, I8);
+        let has_here = self.b.ins().icmp(IntCC::UnsignedLessThan, eptr, self.e.len);
+        self.b
+            .ins()
+            .brif(has_here, here, &[], here_done, &[BlockArg::Value(no)]);
+        self.b.switch_to_block(here);
+        let after = self.b.ins().iadd_imm_s(eptr, 1);
+        let after = self.across(after);
+        let last_used = self.get(self.v.last_used);
+        let last_used = self.b.ins().umax(last_used, after);
+        self.set(self.v.last_used, last_used);
+        let (cur, _) = self.test_char(word, eptr, false)?;
+        self.b.ins().jump(here_done, &[BlockArg::Value(cur)]);
+        self.b.switch_to_block(here_done);
+        let cur = self.b.block_params(here_done)[0];
+
+        let cc = if boundary {
+            IntCC::NotEqual
+        } else {
+            IntCC::Equal
+        };
+        let ok = self.b.ins().icmp(cc, prev, cur);
+        self.b
+            .ins()
+            .brif(ok, next, &[], self.fail, &[BlockArg::Value(eptr)]);
+        Some(())
     }
 
     /// `\b` when `boundary` is true, `\B` when it is false. Without UTF

@@ -378,17 +378,18 @@ mod tests {
 
     /// A pattern that pcre2-oxide-jit covers gets native code once its
     /// searches have looked at 64 KiB of text, and then answers as the
-    /// interpreter does, under PHP's default and low limits; a UTF pattern
-    /// stays on the interpreter. PHP sees a build without JIT either way.
+    /// interpreter does, under PHP's default and low limits, UTF patterns
+    /// too. PHP sees a build without JIT either way.
     #[test]
     fn hot_patterns_get_native_code_with_the_interpreters_results() {
         let subject = b"<p class=x>some <b>bold</b> aaaaac TEXT words</p>\n".repeat(2048);
-        let patterns: [(&[u8], u32); 5] = [
+        let patterns: [(&[u8], u32); 6] = [
             (b"<[^>]+>", 0),
             (b"(a+)+b", 0),
             (b"(?:\\w+\\s)+", PCRE2_CASELESS),
             (b"(?<tag></?\\w+)|(\\w)(\\w*)\\b", 0),
             (b"<[^>]+>", PCRE2_UTF),
+            (b"\\b\\p{L}+\\b", PCRE2_UTF | PCRE2_UCP),
         ];
         let default = MatchContext::new(1_000_000, 100_000);
         for (pattern, options) in patterns {
@@ -397,8 +398,7 @@ mod tests {
             for _ in 0..3 {
                 assert_eq!(all(&code, &subject, 0, &default), expected, "{pattern:?}");
             }
-            let native = NATIVE && options & PCRE2_UTF == 0;
-            assert_eq!(code.0.is_jit(), native, "{pattern:?}");
+            assert_eq!(code.0.is_jit(), NATIVE, "{pattern:?}");
             for (match_limit, depth_limit) in [(50, 1000), (1000, 3), (100_000, 5)] {
                 let ctx = MatchContext::new(match_limit, depth_limit);
                 assert_eq!(

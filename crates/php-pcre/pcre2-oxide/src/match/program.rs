@@ -5,6 +5,11 @@
 //! runs the instructions in the order of `match()` in pcre2_match.c. A
 //! pattern with any other opcode has no program and always runs in the
 //! engine of the frames.
+//!
+//! php-pcre: a pattern in UTF mode, with Unicode properties or with the
+//! word boundaries of Unicode has a program as well. Its classes, extended
+//! classes and properties are maps of the characters below 256 with a test
+//! of the characters above (`Wide`), which only UTF mode has.
 
 use super::repeat_char::{REPTYPE_MAX, REPTYPE_MIN, REPTYPE_POS, REP_MAX, REP_MIN, REP_TYP};
 use crate::code_unit::CodeUnit;
@@ -70,8 +75,99 @@ pub enum Item {
     /// `\d \s \w` and their negations.
     Ctype(u8, bool),
     /// An index of a bitmap in `Program::classes`, `OP_CLASS` and
-    /// `OP_NCLASS`.
+    /// `OP_NCLASS`. php-pcre: also `OP_XCLASS`, `OP_PROP` and
+    /// `OP_NOTPROP`, and the characters above 255 in UTF mode take the
+    /// test of `Program::wide()`.
     Class(u16),
+}
+
+impl Item {
+    /// php-pcre: whether the item tests one code unit in UTF mode as well,
+    /// where the others test a character. A character of the code below
+    /// 128 is one code unit, and its other case too, and a character of
+    /// several code units is a string of them.
+    pub fn is_unit(self) -> bool {
+        matches!(self, Item::Char(_) | Item::CharI(_))
+    }
+}
+
+/// php-pcre: the test of a class on a character above 255, which only UTF
+/// mode has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wide {
+    /// No such character is in the class, `OP_CLASS`.
+    No,
+    /// Every one is, `OP_NCLASS`.
+    All,
+    /// The test of `Program::tests()` at the index, which native code
+    /// calls back for.
+    Test(u16),
+}
+
+/// php-pcre: a test of a character that native code leaves to Rust, for
+/// the characters above 255.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WideTest {
+    /// An extended class, `OP_XCLASS`.
+    XClass {
+        /// The data of the class from its flags on.
+        data: Box<[u8]>,
+        /// The lists of characters of the pattern.
+        lists: Box<[u8]>,
+        /// Whether the class is in UTF mode.
+        utf: bool,
+    },
+    /// A property, `OP_PROP` and `OP_NOTPROP`.
+    Prop {
+        /// The type of the property, `PT_`.
+        ptype: u8,
+        /// Its value.
+        value: u8,
+        /// True for `OP_PROP` and false for `OP_NOTPROP`.
+        has: bool,
+    },
+    /// A character of a word in Unicode, `OP_UCP_WORD_BOUNDARY`.
+    Word,
+}
+
+impl WideTest {
+    /// Whether a character passes the test.
+    pub fn matches(&self, c: u32) -> bool {
+        match self {
+            WideTest::XClass { data, lists, utf } => crate::xclass::xclass(c, data, lists, *utf),
+            WideTest::Prop { ptype, value, has } => {
+                super::property::has_prop(c, *ptype, *value) == Some(*has)
+            }
+            WideTest::Word => {
+                let chartype = crate::ucd::ucd_chartype(c);
+                let category = crate::ucd::ucd_category(c);
+                category == crate::ucd::UCP_L
+                    || category == crate::ucd::UCP_N
+                    || chartype == crate::ucd::UCP_MN
+                    || chartype == crate::ucd::UCP_PC
+            }
+        }
+    }
+
+    /// Whether the character of UTF-8 at `at` passes the test, read as the
+    /// interpreter reads it, `GETCHARINC`. The position is inside the
+    /// subject.
+    pub fn matches_at(&self, subject: &[u8], at: usize) -> bool {
+        let mut end = at;
+        let c = crate::utf::get_char_inc(subject, &mut end, true);
+        self.matches(c)
+    }
+
+    /// The bitmap of the characters below 256 that pass the test.
+    fn map(&self) -> [u8; 32] {
+        let mut map = [0; 32];
+        for c in 0..256u32 {
+            if self.matches(c) {
+                map[c as usize / 8] |= 1 << (c % 8);
+            }
+        }
+        map
+    }
 }
 
 /// How a repeat backtracks.
@@ -101,6 +197,15 @@ pub enum Inst {
     Anchor(u8),
     /// `\b` when true, `\B` when false.
     WordBoundary(bool),
+    /// php-pcre: `\b` or `\B` in UTF mode or with the word characters of
+    /// Unicode.
+    Boundary {
+        /// True for `\b` and false for `\B`.
+        boundary: bool,
+        /// The class at an index of `Program::classes` that tests a
+        /// character of a word.
+        class: u16,
+    },
     /// A repeated character, type or class.
     Rep {
         /// The test of a character.
@@ -209,6 +314,12 @@ pub struct Program {
     required: Option<(u8, u8)>,
     insts: Vec<Inst>,
     classes: Vec<[u8; 32]>,
+    /// php-pcre: the test of each class on the characters above 255, and
+    /// the tests that the native code calls back for.
+    wides: Vec<Wide>,
+    tests: Vec<WideTest>,
+    /// php-pcre: the characters are those of UTF-8.
+    utf: bool,
     fit: Fit,
     /// A search skips runs of a property at the start of the pattern,
     /// which the native code does not do when it tries the starts by
@@ -226,6 +337,8 @@ pub struct Program {
 pub(crate) struct Fit {
     code_len: usize,
     top_bracket: u16,
+    /// php-pcre: PCRE2_UTF and PCRE2_UCP of the pattern.
+    unicode: u32,
 }
 
 impl Fit {
@@ -237,7 +350,8 @@ impl Fit {
         U::WIDTH == 8
             && re.code.len() == self.code_len
             && re.top_bracket == self.top_bracket
-            && re.overall_options & (PCRE2_UTF | PCRE2_UCP | PCRE2_MATCH_INVALID_UTF) == 0
+            && re.overall_options & (PCRE2_UTF | PCRE2_UCP | PCRE2_MATCH_INVALID_UTF)
+                == self.unicode
             && re.flags & (PCRE2_HASTHEN | PCRE2_HASACCEPT) == 0
     }
 }
@@ -246,9 +360,11 @@ impl Program {
     /// Decodes the code of a pattern, or gives `None` when it has an
     /// opcode that only the engine of the frames runs.
     pub fn build<U: CodeUnit>(re: &RealCode<'_, U>) -> Option<Program> {
+        let unicode = re.overall_options & (PCRE2_UTF | PCRE2_UCP);
         let fit = Fit {
             code_len: re.code.len(),
             top_bracket: re.top_bracket,
+            unicode,
         };
         if !fit.fits(re) {
             return None;
@@ -257,21 +373,30 @@ impl Program {
         if reader::op(code, 0) != OP_BRA {
             return None;
         }
+        // php-pcre: UTF mode and the cases of Unicode.
+        let utf = unicode & PCRE2_UTF != 0;
+        let unicode_case = unicode != 0;
 
-        // The first pass finds where the instructions start.
+        // The first pass finds where the instructions start. php-pcre: a
+        // character of several code units is an instruction for each.
         let mut index = vec![NONE; code.len()];
         let mut starts = Vec::new();
+        let mut count = 0usize;
         let mut pos = 0;
         loop {
-            *index.get_mut(pos)? = u32::try_from(starts.len()).ok().filter(|&i| i != NONE)?;
+            *index.get_mut(pos)? = u32::try_from(count).ok().filter(|&i| i != NONE)?;
             starts.push(pos);
-            if starts.len() > MAX_INSTS {
+            count += match reader::op(code, pos) {
+                OP_CHAR if utf => 1 + crate::utf::extra_units(*code.get(pos + 1)?),
+                _ => 1,
+            };
+            if count > MAX_INSTS {
                 return None;
             }
             if reader::op(code, pos) == OP_END {
                 break;
             }
-            pos = pos.checked_add(length(code, pos)?)?;
+            pos = pos.checked_add(length(code, pos, utf)?)?;
         }
 
         let target = |pos: usize| index.get(pos).copied().filter(|&i| i != NONE);
@@ -293,7 +418,7 @@ impl Program {
         };
 
         let runs = super::leads::native_runs(re);
-        let units = StartUnits::of(*re, false, false);
+        let units = StartUnits::of(*re, utf, unicode & PCRE2_UCP != 0);
         let optimized = re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0;
         let mut prog = Program {
             first: units.program(re.header),
@@ -301,8 +426,11 @@ impl Program {
                 .required
                 .filter(|_| optimized)
                 .map(|(cu, cu2)| (cu as u8, cu2 as u8)),
-            insts: Vec::with_capacity(starts.len()),
+            insts: Vec::with_capacity(count),
             classes: Vec::new(),
+            wides: Vec::new(),
+            tests: Vec::new(),
+            utf,
             fit,
             skips_runs: runs.is_err(),
             runs: Vec::new(),
@@ -325,40 +453,98 @@ impl Program {
                 // newline, and stays there.
                 OP_CIRCM if re.overall_options & PCRE2_ALT_CIRCUMFLEX != 0 => return None,
                 OP_DOLLM | OP_CIRCM => Inst::Anchor(op),
-                OP_NOT_WORD_BOUNDARY => Inst::WordBoundary(false),
-                OP_WORD_BOUNDARY => Inst::WordBoundary(true),
+                OP_NOT_WORD_BOUNDARY | OP_WORD_BOUNDARY if !utf => {
+                    Inst::WordBoundary(op == OP_WORD_BOUNDARY)
+                }
+                // php-pcre: the word characters of the tables, which UTF
+                // mode reads as characters, and those of Unicode.
+                OP_NOT_WORD_BOUNDARY | OP_WORD_BOUNDARY => {
+                    let mut map = [0; 32];
+                    for c in 0..256 {
+                        if re.tables.get(CTYPES_OFFSET + c)? & CTYPE_WORD != 0 {
+                            map[c / 8] |= 1 << (c % 8);
+                        }
+                    }
+                    Inst::Boundary {
+                        boundary: op == OP_WORD_BOUNDARY,
+                        class: prog.add_class(map, Wide::No)?,
+                    }
+                }
+                OP_NOT_UCP_WORD_BOUNDARY | OP_UCP_WORD_BOUNDARY => Inst::Boundary {
+                    boundary: op == OP_UCP_WORD_BOUNDARY,
+                    class: prog.add_test(WideTest::Word)?,
+                },
+                // php-pcre: `\C` of UTF mode, which leaves the position
+                // inside a character.
+                OP_ANYBYTE if utf => return None,
                 OP_NOT_DIGIT..=OP_ANYBYTE => Inst::One(type_item(op)?),
-                OP_CHAR..=OP_NOTI => Inst::One(char_item(op, reader::op(code, p + 1))),
+                // php-pcre: properties.
+                OP_PROP | OP_NOTPROP => Inst::One(prog.prop(op, code, p + 1, false)?),
+                // php-pcre: a character of several code units in UTF mode
+                // is a test of each, as the original compares them.
+                OP_CHAR if utf => {
+                    let extra = crate::utf::extra_units(*code.get(p + 1)?);
+                    for k in 0..extra {
+                        prog.insts
+                            .push(Inst::One(Item::Char(*code.get(p + 1 + k)?)));
+                    }
+                    Inst::One(Item::Char(*code.get(p + 1 + extra)?))
+                }
+                OP_CHAR..=OP_NOTI => {
+                    let c = reader::op(code, p + 1);
+                    if !one_unit(op, c, utf, unicode_case) {
+                        return None;
+                    }
+                    Inst::One(char_item(op, c))
+                }
                 OP_STAR..=OP_NOTPOSUPTOI => {
                     let r = usize::from((op - OP_STAR) % 13);
                     let item_op = OP_CHAR + (op - OP_STAR) / 13;
                     let (min, max, at) = counts(code, p, r);
-                    let item = char_item(item_op, reader::op(code, at));
+                    let c = reader::op(code, at);
+                    if !one_unit(item_op, c, utf, unicode_case) {
+                        return None;
+                    }
+                    let item = char_item(item_op, c);
                     repeat(item, ONE_TYP[r], min, max, RepMode::Max)?
                 }
                 OP_TYPESTAR..=OP_TYPEPOSUPTO => {
                     let r = usize::from(op - OP_TYPESTAR);
                     let (min, max, at) = counts(code, p, r);
-                    repeat(
-                        type_item(reader::op(code, at))?,
-                        ONE_TYP[r],
-                        min,
-                        max,
-                        RepMode::Max,
-                    )?
+                    let item = match reader::op(code, at) {
+                        // php-pcre: repeats of properties.
+                        t @ (OP_PROP | OP_NOTPROP) => prog.prop(t, code, at + 1, true)?,
+                        OP_ANYBYTE if utf => return None,
+                        t => type_item(t)?,
+                    };
+                    repeat(item, ONE_TYP[r], min, max, RepMode::Max)?
                 }
-                OP_CLASS | OP_NCLASS => {
-                    let map: [u8; 32] = code.get(p + 1..p + 33)?.try_into().ok()?;
-                    let item = Item::Class(u16::try_from(prog.classes.len()).ok()?);
-                    prog.classes.push(map);
-                    let cr = reader::op(code, p + 33);
+                // php-pcre: extended classes, whose repeats are those of a
+                // class.
+                OP_CLASS | OP_NCLASS | OP_XCLASS => {
+                    let (item, cr_at) = if op == OP_XCLASS {
+                        let length = reader::link(code, p + 1);
+                        let data = code.get(p + 1 + U::LINK_SIZE..p.checked_add(length)?)?;
+                        let lists = U::as_bytes(re.char_lists)?;
+                        let test = WideTest::XClass {
+                            data: data.into(),
+                            lists: lists.into(),
+                            utf,
+                        };
+                        (Item::Class(prog.add_test(test)?), p + length)
+                    } else {
+                        let map: [u8; 32] = code.get(p + 1..p + 33)?.try_into().ok()?;
+                        let wide = if op == OP_NCLASS { Wide::All } else { Wide::No };
+                        (Item::Class(prog.add_class(map, wide)?), p + 33)
+                    };
+                    let cr = reader::op(code, cr_at);
                     match cr {
                         OP_CRSTAR..=OP_CRPOSRANGE => {
                             let i = usize::from(cr - OP_CRSTAR);
                             let (mut min, mut max) = (REP_MIN[i], REP_MAX[i]);
                             if matches!(cr, OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE) {
-                                min = reader::imm2(code, p + 34);
-                                max = reader::imm2(code, p + 36);
+                                min = reader::imm2(code, cr_at + 1);
+                                max = reader::imm2(code, cr_at + 3);
                                 // A maximum of 0 is no maximum, pcre2_match.c, OP_CRRANGE.
                                 if max == 0 {
                                     max = UNLIMITED;
@@ -449,6 +635,57 @@ impl Program {
         &self.insts
     }
 
+    /// php-pcre: whether the characters are those of UTF-8.
+    pub fn utf(&self) -> bool {
+        self.utf
+    }
+
+    /// php-pcre: the test of the class at an index on the characters above
+    /// 255.
+    pub fn wide(&self, class: u16) -> Option<Wide> {
+        self.wides.get(usize::from(class)).copied()
+    }
+
+    /// php-pcre: the tests that native code calls back for.
+    pub fn tests(&self) -> &[WideTest] {
+        &self.tests
+    }
+
+    /// php-pcre: a class of a map and its test above 255.
+    fn add_class(&mut self, map: [u8; 32], wide: Wide) -> Option<u16> {
+        let n = u16::try_from(self.classes.len()).ok()?;
+        self.classes.push(map);
+        self.wides.push(wide);
+        Some(n)
+    }
+
+    /// php-pcre: a class of a test, which native code calls back for above
+    /// 255.
+    fn add_test(&mut self, test: WideTest) -> Option<u16> {
+        let map = test.map();
+        let k = u16::try_from(self.tests.len()).ok()?;
+        self.tests.push(test);
+        self.add_class(map, Wide::Test(k))
+    }
+
+    /// php-pcre: the class of `OP_PROP` or `OP_NOTPROP` with the type and
+    /// the value of the property at `at`. A type that the interpreter
+    /// refuses with an internal error has none, and so has one that a
+    /// repeat refuses.
+    fn prop(&mut self, op: u8, code: &[u8], at: usize, repeated: bool) -> Option<Item> {
+        let (ptype, value) = (*code.get(at)?, *code.get(at + 1)?);
+        super::property::has_prop(0, ptype, value)?;
+        if repeated {
+            super::repeat_prop::prop_min_resume_point(ptype)?;
+        }
+        let test = WideTest::Prop {
+            ptype,
+            value,
+            has: op == OP_PROP,
+        };
+        Some(Item::Class(self.add_test(test)?))
+    }
+
     /// The bitmaps of the classes, a bit for each character.
     pub fn classes(&self) -> &[[u8; 32]] {
         &self.classes
@@ -484,26 +721,46 @@ impl Program {
 }
 
 /// The length of an instruction of the program in the code, or `None` for
-/// an opcode that the program does not have.
-fn length(code: &[u8], p: usize) -> Option<usize> {
+/// an opcode that the program does not have. php-pcre: in UTF mode a
+/// character has the code units after its first one as well.
+fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
     let op = reader::op(code, p);
+    // php-pcre: the code units of a character at `at` after its first one.
+    let extra = |at: usize| match utf {
+        true => code.get(at).map_or(0, |&c| crate::utf::extra_units(c)),
+        false => 0,
+    };
+    // php-pcre: the repeat of a class that ends at `end`.
+    let class_repeat = |end: usize| match reader::op(code, end) {
+        OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => 5,
+        OP_CRSTAR..=OP_CRPOSRANGE => 1,
+        _ => 0,
+    };
+    // php-pcre: the property of a repeat of a type, which takes two code
+    // units more.
+    let prop = |at: usize| 2 * usize::from(matches!(reader::op(code, at), OP_PROP | OP_NOTPROP));
     Some(match op {
         OP_END | OP_SOD | OP_SOM | OP_NOT_WORD_BOUNDARY | OP_WORD_BOUNDARY | OP_EODN | OP_EOD
         | OP_DOLL | OP_CIRC | OP_DOLLM | OP_CIRCM | OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO => 1,
+        OP_NOT_UCP_WORD_BOUNDARY | OP_UCP_WORD_BOUNDARY => 1,
         OP_NOT_DIGIT..=OP_ANYBYTE => 1,
-        OP_CHAR..=OP_NOTI => 2,
+        OP_PROP | OP_NOTPROP => 3,
+        OP_CHAR..=OP_NOTI => 2 + extra(p + 1),
         OP_STAR..=OP_NOTPOSUPTOI => {
-            2 + 2 * usize::from(ONE_COUNT[usize::from((op - OP_STAR) % 13)] != 0)
+            let counted = 2 * usize::from(ONE_COUNT[usize::from((op - OP_STAR) % 13)] != 0);
+            2 + counted + extra(p + 1 + counted)
         }
         OP_TYPESTAR..=OP_TYPEPOSUPTO => {
-            2 + 2 * usize::from(ONE_COUNT[usize::from(op - OP_TYPESTAR)] != 0)
+            let counted = 2 * usize::from(ONE_COUNT[usize::from(op - OP_TYPESTAR)] != 0);
+            2 + counted + prop(p + 1 + counted)
         }
-        OP_CLASS | OP_NCLASS => {
-            33 + match reader::op(code, p + 33) {
-                OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => 5,
-                OP_CRSTAR..=OP_CRPOSRANGE => 1,
-                _ => 0,
+        OP_CLASS | OP_NCLASS => 33 + class_repeat(p + 33),
+        OP_XCLASS => {
+            let length = reader::link(code, p + 1);
+            if length <= 1 + crate::config::LINK_SIZE {
+                return None;
             }
+            length + class_repeat(p + length)
         }
         OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_BRA | OP_SBRA => 3,
         // php-pcre: assertions, `OP_REVERSE` and `OP_FAIL`.
@@ -544,6 +801,14 @@ fn repeat(item: Item, typ: u8, min: u32, max: u32, max_mode: RepMode) -> Option<
         min,
         max,
     })
+}
+
+/// php-pcre: whether a character of `OP_CHAR` to `OP_NOTI` or of their
+/// repeats is a test of one code unit. In UTF mode one from 128 on is a
+/// character of several, which only a single `OP_CHAR` has a test for,
+/// and the cases of Unicode change the other case of one from 128 on.
+fn one_unit(op: u8, c: u8, utf: bool, unicode_case: bool) -> bool {
+    c < 0x80 || !utf && !(unicode_case && matches!(op, OP_CHARI | OP_NOTI))
 }
 
 fn char_item(op: u8, c: u8) -> Item {
@@ -672,8 +937,23 @@ mod tests {
         ] {
             assert!(program(pattern, 0).is_none(), "{pattern}");
         }
-        assert!(program("a", PCRE2_UTF).is_none());
-        assert!(program("a", PCRE2_UCP).is_none());
+        // php-pcre: UTF mode and the properties of Unicode have programs,
+        // but `\C` of UTF mode, the repeats of a character of several code
+        // units and the cases of Unicode above 127 have none; the original
+        // had none for UTF and UCP.
+        for (pattern, options) in [
+            ("a\\C", PCRE2_UTF),
+            ("\\C*", PCRE2_UTF),
+            ("é+", PCRE2_UTF),
+            ("[^é]", PCRE2_UTF),
+            ("(?i)é", PCRE2_UTF),
+            ("(?i)\\xe9", PCRE2_UCP),
+            ("(?i)[^\\xe9]", PCRE2_UCP),
+        ] {
+            assert!(program(pattern, options).is_none(), "{pattern}");
+        }
+        assert!(program("a", PCRE2_UTF).is_some());
+        assert!(program("a", PCRE2_UCP).is_some());
         // php-pcre: `^` and `$` of multiline have a program, except `^`
         // with PCRE2_ALT_CIRCUMFLEX; the original's test expected none.
         assert!(program("^a$", PCRE2_MULTILINE).is_some());
@@ -729,6 +1009,64 @@ mod tests {
         );
         // A capture outside the assertions keeps the program.
         assert!(program("(a)(?=b)(?<!c)", 0).is_some());
+    }
+
+    // php-pcre: the decoding of UTF mode and of properties.
+    #[test]
+    fn utf_mode_decodes_characters_classes_and_properties() {
+        use Inst::*;
+        let utf = PCRE2_UTF | PCRE2_UCP;
+        // A character of two code units is a test of each.
+        let prog = program("é", utf).unwrap();
+        assert!(prog.utf());
+        assert_eq!(
+            &prog.insts()[1..3],
+            [One(Item::Char(0xc3)), One(Item::Char(0xa9))]
+        );
+        assert!(!program("é", 0).unwrap().utf());
+        // A negated class takes every character above 255, a class none.
+        let prog = program("[^ab][a-z]", PCRE2_UTF).unwrap();
+        assert_eq!(prog.wide(0), Some(Wide::All));
+        assert_eq!(prog.wide(1), Some(Wide::No));
+        // A property and an extended class call back above 255, and their
+        // maps have the characters below 256.
+        let prog = program("\\p{L}+[\\x{100}-\\x{200}\\d]", utf).unwrap();
+        assert!(matches!(
+            prog.insts()[1],
+            Rep {
+                item: Item::Class(0),
+                mode: RepMode::Max,
+                ..
+            }
+        ));
+        assert_eq!(prog.wide(0), Some(Wide::Test(0)));
+        assert_eq!(prog.wide(1), Some(Wide::Test(1)));
+        let has = |n: usize, c: usize| prog.classes()[n][c / 8] >> (c % 8) & 1 == 1;
+        assert!(has(0, usize::from(b'a')) && has(0, 0xe9) && !has(0, usize::from(b'1')));
+        assert!(has(1, usize::from(b'7')) && !has(1, usize::from(b'a')));
+        let [letters, class] = prog.tests() else {
+            panic!("{:?}", prog.tests());
+        };
+        assert!(letters.matches(0x3b1) && !letters.matches(0x2028));
+        assert!(class.matches(0x150) && class.matches(0x663) && !class.matches(0x250));
+        assert!(class.matches_at("x\u{663}".as_bytes(), 1));
+        // A word boundary of Unicode tests its own class.
+        let prog = program("\\b", utf).unwrap();
+        assert_eq!(
+            prog.insts()[1],
+            Boundary {
+                boundary: true,
+                class: 0
+            }
+        );
+        assert_eq!(prog.tests(), [WideTest::Word]);
+        // Without UCP the word characters are those of the tables.
+        let prog = program("\\B", PCRE2_UTF).unwrap();
+        assert_eq!(prog.wide(0), Some(Wide::No));
+        assert_eq!(
+            prog.classes()[0][usize::from(b'_') / 8] >> (b'_' % 8) & 1,
+            1
+        );
     }
 
     #[test]

@@ -89,19 +89,15 @@ impl Newline {
     }
 
     /// Tests for a newline that ends before a position. Returns its length
-    /// in code units. `WAS_NEWLINE` of the original. A newline that is not
-    /// fixed may be a character of several code units, so nothing before
-    /// `check_subject`, the start of the part that is valid UTF, counts
-    /// for it.
-    pub(crate) fn before<U: CodeUnit>(
-        &self,
-        text: &[U],
-        ptr: usize,
-        check_subject: usize,
-        utf: bool,
-    ) -> Option<usize> {
+    /// in code units. `WAS_NEWLINE` of the original, which looks back as far
+    /// as the start of the subject, `PSSTART`.
+    // php-pcre: not only as far as `check_subject`, the start of the part
+    // checked for valid UTF. C reads back to the subject start, so `(?m)^`
+    // after a newline of the types ANY and ANYCRLF matched at an offset
+    // past it in UTF mode only in C. The reading is safe on any bytes.
+    pub(crate) fn before<U: CodeUnit>(&self, text: &[U], ptr: usize, utf: bool) -> Option<usize> {
         if self.nltype != NLTYPE_FIXED {
-            return was_newline(text, ptr, self.nltype, check_subject, utf);
+            return was_newline(text, ptr, self.nltype, 0, utf);
         }
         let is = |at: usize, unit: u8| text[at].to_u32() == u32::from(unit);
         let found = ptr >= self.nllen
@@ -161,24 +157,24 @@ pub(crate) fn is_newline<U: CodeUnit>(
 
 /// Tests for a newline of the types `NLTYPE_ANY` and `NLTYPE_ANYCRLF` that
 /// ends before a position. Returns its length in code units. Nothing before
-/// `check_subject` is read. `PRIV(was_newline)`.
+/// `start`, the start of the subject, is read. `PRIV(was_newline)`.
 pub(crate) fn was_newline<U: CodeUnit>(
     text: &[U],
     ptr: usize,
     nltype: u32,
-    check_subject: usize,
+    start: usize,
     utf: bool,
 ) -> Option<usize> {
-    if ptr <= check_subject {
+    if ptr <= start {
         return None;
     }
-    let mut start = ptr - 1;
+    let mut before = ptr - 1;
     if utf {
-        start = U::back_char(text, start);
+        before = U::back_char(text, before);
     }
-    let mut after = start;
+    let mut after = before;
     let c = U::get_char_inc(text, &mut after, utf);
-    let crlf = if start > check_subject && text[start - 1].to_u32() == 0x0d {
+    let crlf = if before > start && text[before - 1].to_u32() == 0x0d {
         2
     } else {
         1
@@ -223,13 +219,16 @@ mod tests {
     }
 
     #[test]
-    fn newline_before_the_checked_part_does_not_count() {
+    fn newline_before_the_start_does_not_count() {
         assert_eq!(was_newline(b"a\r\nb", 3, NLTYPE_ANY, 3, true), None);
         assert_eq!(was_newline(b"a\r\nb", 3, NLTYPE_ANY, 2, true), Some(1));
         assert_eq!(was_newline(b"\x80\nb", 1, NLTYPE_ANY, 1, true), None);
-        // A fixed newline is looked for from the start.
+        // Both kinds of newline are looked for back to the subject start.
         let newline = Newline::from_convention(PCRE2_NEWLINE_CRLF).unwrap();
-        assert_eq!(newline.before(b"a\r\nb", 3, 3, true), Some(2));
+        assert_eq!(newline.before(b"a\r\nb", 3, true), Some(2));
+        let newline = Newline::from_convention(PCRE2_NEWLINE_ANYCRLF).unwrap();
+        assert_eq!(newline.before(b"a\r\nb", 3, true), Some(2));
+        assert_eq!(newline.before("ab\ncé".as_bytes(), 3, true), Some(1));
     }
 
     #[test]

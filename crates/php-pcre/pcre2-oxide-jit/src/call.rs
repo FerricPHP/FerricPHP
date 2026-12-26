@@ -9,7 +9,8 @@ use std::mem::offset_of;
 use std::ptr;
 
 use pcre2_oxide::raw::internal::{
-    Attempt, Call, Native, StackNeeds, CALL_FIELDS, NATIVE_BAIL, NATIVE_MATCH, NATIVE_ROOM,
+    Attempt, Call, Native, StackNeeds, WideTest, CALL_FIELDS, NATIVE_BAIL, NATIVE_MATCH,
+    NATIVE_ROOM,
 };
 use pcre2_oxide::raw::{
     PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_INTERNAL, PCRE2_NOTBOL, PCRE2_NOTEMPTY,
@@ -45,6 +46,11 @@ pub(crate) const F_END_ANCHORED: u64 = 16;
 /// points, or 0 for the record of a capture: `room(ctx, depth, top)`.
 /// Returns 0, or the error that ends the match.
 pub(crate) type Room = extern "C" fn(*mut Ctx, usize, usize) -> i32;
+
+/// php-pcre: the callback that tests the character above 255 at a
+/// position with a test of the code: `wide(ctx, test, at)`. Returns 1 when
+/// the character passes and 0 when it fails.
+pub(crate) type WideFn = extern "C" fn(*mut Ctx, usize, usize) -> i32;
 
 /// What a call passes to the native code, and the state of its try that the
 /// code rarely needs, which leaves the registers to the rest. Every field is a word, so the
@@ -112,6 +118,11 @@ pub(crate) struct Ctx {
     pub room: Room,
     /// The `Attempt` of the try, for `room`.
     pub attempt: *mut c_void,
+    /// php-pcre: the callback for the tests of characters above 255, and
+    /// the tests.
+    pub wide: WideFn,
+    pub tests: *const WideTest,
+    pub tests_len: usize,
 }
 
 /// The bytes of the fields that code without a stack reads and writes.
@@ -184,6 +195,7 @@ pub(crate) mod off {
     pub const STACK: i32 = at(offset_of!(Ctx, stack));
     pub const STACK_END: i32 = at(offset_of!(Ctx, stack_end));
     pub const REQ: i32 = at(offset_of!(Ctx, req));
+    pub const WIDE: i32 = at(offset_of!(Ctx, wide));
 }
 
 /// What the code of the second scheme needs of its caller.
@@ -211,6 +223,8 @@ pub(crate) struct JitCode {
     mem: ExecMemory,
     /// php-pcre: tables of 256 bytes (`Ctx::classes`).
     classes: Box<[[u8; 256]]>,
+    /// php-pcre: the tests of characters above 255 (`Ctx::tests`).
+    tests: Box<[WideTest]>,
     /// What the code of the second scheme needs, or `None` for the code
     /// of the first one.
     second: Option<Needs>,
@@ -220,18 +234,21 @@ impl JitCode {
     /// # Safety
     ///
     /// `mem` has the code of a function `extern "C" fn(*mut Ctx) -> i32`
-    /// that the emitter made from a program with `classes`. The code reads
-    /// and writes only through the pointers of its `Ctx`, inside the
-    /// lengths that the `Ctx` gives. The code of the second scheme writes
-    /// its stack only between `stack` and `stack_end`.
+    /// that the emitter made from a program with `classes` and `tests`. The
+    /// code reads and writes only through the pointers of its `Ctx`, inside
+    /// the lengths that the `Ctx` gives. The code of the second scheme
+    /// writes its stack only between `stack` and `stack_end`, and calls
+    /// nothing.
     pub(crate) unsafe fn new(
         mem: ExecMemory,
         classes: Box<[[u8; 256]]>,
+        tests: Box<[WideTest]>,
         second: Option<Needs>,
     ) -> JitCode {
         JitCode {
             mem,
             classes,
+            tests,
             second,
         }
     }
@@ -290,6 +307,9 @@ impl JitCode {
                 rec_group: 0,
                 room,
                 attempt: ptr::null_mut(),
+                wide,
+                tests: self.tests.as_ptr(),
+                tests_len: self.tests.len(),
                 stack: buf as usize + 8 * at.base,
                 stack_end: buf as usize + 8 * cap.min(most),
                 req: usize::MAX,
@@ -476,6 +496,9 @@ impl Native for JitCode {
             rec_group: 0,
             room,
             attempt: ptr::from_mut(at).cast(),
+            wide,
+            tests: self.tests.as_ptr(),
+            tests_len: self.tests.len(),
             stack: 0,
             stack_end: 0,
             req: usize::MAX,
@@ -522,6 +545,26 @@ extern "C" fn room(ctx: *mut Ctx, depth: usize, top: usize) -> i32 {
     ctx.buf = words.as_mut_ptr().cast();
     ctx.cap = words.len();
     0
+}
+
+/// php-pcre: whether the character above 255 at `at` passes the test at
+/// the index `test` of the code, `WideFn`.
+extern "C" fn wide(ctx: *mut Ctx, test: usize, at: usize) -> i32 {
+    // SAFETY: the native code passes the `Ctx` that `attempt` made, which
+    // lives across the call and which the code does not use until it
+    // returns. Its subject and its tests are those of live slices with
+    // their lengths.
+    let (subject, tests) = unsafe {
+        let ctx = &*ctx;
+        (
+            std::slice::from_raw_parts(ctx.subject, ctx.len),
+            std::slice::from_raw_parts(ctx.tests, ctx.tests_len),
+        )
+    };
+    match tests.get(test) {
+        Some(test) if at < subject.len() => i32::from(test.matches_at(subject, at)),
+        _ => 0,
+    }
 }
 
 #[cfg(test)]

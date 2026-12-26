@@ -428,13 +428,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         }
     }
 
-    /// Tests for a newline before a position, `WAS_NEWLINE`.
+    /// Tests for a newline before a position, `WAS_NEWLINE`, which looks
+    /// back as far as the start of the subject.
+    // php-pcre: not only as far as `check_subject`, as in `Newline::before`.
     pub fn was_newline(&mut self, ptr: usize) -> bool {
         let nl = self.mb.newline;
         if nl.nltype != NLTYPE_FIXED {
-            let check_subject = self.mb.check_subject;
-            let found =
-                crate::newline::was_newline(self.subject, ptr, nl.nltype, check_subject, self.utf);
+            let found = crate::newline::was_newline(self.subject, ptr, nl.nltype, 0, self.utf);
             return match found {
                 Some(length) => {
                     self.mb.newline.nllen = length;

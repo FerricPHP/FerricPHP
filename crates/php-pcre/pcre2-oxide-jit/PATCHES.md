@@ -3,7 +3,8 @@
 This is `crates/pcre2-jit` of github.com/BrineStorm/pcre2-oxide at commit
 `3fc13ce2`, the commit that pcre2-oxide 0.1.5 (vendored beside it, in
 `../pcre2-oxide`) was published from. It is not on crates.io. It turns the
-compiled code of common 8-bit, non-UTF patterns into machine code with
+compiled code of common 8-bit patterns, in UTF mode too (a change, below),
+into machine code with
 Cranelift (x86-64 and ARM64), through the native-code hook of
 pcre2-oxide's matcher (`src/match/native.rs` there). A pattern it does not
 cover, and any match it does not cover, stays on the interpreter.
@@ -85,6 +86,37 @@ Changes:
   every function save registers, and made `/needle/i` 3.6 times slower to
   run. Cranelift's single-pass register allocator takes 28% less time and
   made `/\s*,\s*/` 1.9 times slower.
+- Native code reads UTF-8 in UTF mode (the original makes none for UTF
+  patterns): `test_char()` in `src/emit/char.rs` tests a unit below 0x80
+  on its fast path, a first byte below 0xC4 (a code point below 256; a
+  stray continuation byte is a character of its own, as the interpreter's
+  `get_char_inc()` reads it) in a cold block, and any other character in a
+  second cold block, which gives the answer of its `Wide` or calls
+  `wide()` (`src/call.rs`) to run its `WideTest`. `Ctx` gains that call
+  and the tests (`Ctx::wide`, `Ctx::tests`), which `JitCode` keeps.
+  Repeats step by characters (`least_chars()`, `run_chars()` and
+  `give_back()` in `src/emit/rep.rs`) and give back one at a time to the
+  start of their run, the next start moves on by a character (`across()`),
+  a lookbehind moves back by characters (`reverse_chars()` in
+  `src/emit/group.rs`), and `boundary()` in `src/emit/char.rs` makes the
+  code of the word boundaries. A character of several code units is a
+  test of each, after a check that the subject has room for all of them
+  (`short()`), as in the original, which reads none of them otherwise. A pattern of UTF mode with the newline
+  convention ANY stays on the interpreter (`function()` in
+  `src/emit/mod.rs`), and the second scheme leaves UTF patterns and
+  boundaries to the first. Native code looks back to the start of the
+  subject where the interpreter stops at `check_subject`; for the matches
+  PHP makes that is the same place, as the check starts the longest
+  lookbehind before the offset (a word boundary counts as one character)
+  and a pattern with `PCRE2_MATCH_INVALID_UTF` has no program. Tests:
+  `utf_patterns_match_as_in_the_interpreter` (43 patterns on 23 subjects,
+  under five sets of options, three newline conventions and four options
+  of a match, at each offset that starts a character),
+  `the_limits_stop_utf_repeats_where_they_stop_the_interpreter`,
+  `utf_mode_reads_text_that_is_not_utf_inside_the_subject` (pages that
+  fault on both sides of the subject, `PCRE2_NO_UTF_CHECK`), and
+  `a_pattern_without_a_program_stays_on_the_interpreter` takes `(?i)é` of
+  UTF mode.
 - `examples/jit_race.rs` is left out.
 - The tests of hotness in `src/lib.rs` count each search for 64 code units
   besides its text, as pcre2-oxide's matcher does in php-pcre

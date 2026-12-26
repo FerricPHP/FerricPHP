@@ -772,7 +772,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             re: re.header,
             subject,
             end_subject,
-            check_subject: matcher.mb.check_subject,
             utf,
             partial,
             newline,
@@ -1012,8 +1011,6 @@ pub(crate) struct StartSubject<'a, U: CodeUnit = u8> {
     pub re: &'a Header,
     pub subject: &'a [U],
     pub end_subject: usize,
-    /// The start of the part of the subject that is valid UTF.
-    pub check_subject: usize,
     pub utf: bool,
     /// The kind of partial match, as in `MatchBlock`.
     pub partial: u16,
@@ -1066,9 +1063,7 @@ impl<U: CodeUnit> StartSubject<'_, U> {
     /// Tests for a newline before a position, `WAS_NEWLINE`.
     #[inline(always)]
     fn was_newline(&self, ptr: usize) -> bool {
-        self.newline()
-            .before(self.subject, ptr, self.check_subject, self.utf)
-            .is_some()
+        self.newline().before(self.subject, ptr, self.utf).is_some()
     }
 }
 
@@ -3061,6 +3056,32 @@ mod tests {
         assert_eq!(match_pattern(&code, b"c", 0, 0, &mut data, None), 4);
         assert_eq!(match_pattern(&code, b"ab", 0, 0, &mut data, None), 3);
         assert_eq!(data.ovector()[..], [0, 2, 0, 1, 1, 2, U, U]);
+    }
+
+    #[test]
+    fn utf_matches_at_an_offset_look_back_to_the_subject_start() {
+        // php-pcre: a newline of the types ANY and ANYCRLF before the
+        // offset starts a line, and the Regional Indicators before it are
+        // counted, although the check of the UTF starts at the offset. The
+        // results are the ones of the original.
+        let at = |pattern: &[u8], subject: &[u8], offset| {
+            let code = compile(pattern, PCRE2_UTF, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, subject, offset, 0, &mut data, None);
+            (rc, data.ovector()[..2].to_vec())
+        };
+        let lines = "ab\ncé".as_bytes();
+        assert_eq!(at(b"(*ANYCRLF)(?m)^.+$", lines, 3), (1, vec![3, 6]));
+        let lines = "ab\r\ncé".as_bytes();
+        assert_eq!(at(b"(*ANY)(?m)^.+$", lines, 4), (1, vec![4, 7]));
+        assert_eq!(at(b"(*ANYCRLF)(?m)^c", b"ab\rc", 3), (1, vec![3, 4]));
+        assert_eq!(at(b"(*ANY)(?m)^c", b"ab\r\nxc\x0bc", 4), (1, vec![7, 8]));
+        let flags = "\u{1f1e6}\u{1f1e7}\u{1f1e8}\u{1f1e9}".as_bytes();
+        assert_eq!(at(br"\X", flags, 4), (1, vec![4, 8]));
+        assert_eq!(at(br"\X", flags, 8), (1, vec![8, 16]));
+        assert_eq!(at(br"\X+", flags, 4), (1, vec![4, 16]));
+        assert_eq!(at(br"\X{2}", flags, 4), (1, vec![4, 16]));
+        assert_eq!(at(br"\X.", flags, 4), (1, vec![4, 12]));
     }
 
     #[test]

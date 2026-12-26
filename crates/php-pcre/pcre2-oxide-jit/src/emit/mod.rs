@@ -155,6 +155,9 @@ struct Emitter<'p, 'f> {
     resumes: Vec<(Resume, Block)>,
     numbers: HashMap<Resume, usize>,
     room: SigRef,
+    /// php-pcre: the signature of the call back for a test of a character
+    /// above 255.
+    wide: SigRef,
     /// The blocks that give back the characters of a greedy repeat, by
     /// its instruction.
     backoffs: HashMap<u32, Block>,
@@ -173,6 +176,11 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
     if insts.len() > MAX_INSTS || isa.pointer_type() != I64 {
         return None;
     }
+    // php-pcre: the newlines of Unicode above 127 have several code units,
+    // which the tests of newlines do not read.
+    if prog.utf() && newline == Newline::Any {
+        return None;
+    }
     let call_conv = isa.default_call_conv();
     let mut sig = Signature::new(call_conv);
     sig.params.push(AbiParam::new(I64));
@@ -184,6 +192,8 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
     let mut func = Function::with_name_signature(UserFuncName::default(), sig);
     let mut fctx = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(&mut func, &mut fctx);
+    // php-pcre: `wide(ctx, test, at)` has the signature of `room`.
+    let wide = b.import_signature(room.clone());
     let room = b.import_signature(room);
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
@@ -239,6 +249,7 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
         resumes: Vec::new(),
         numbers: HashMap::new(),
         room,
+        wide,
         backoffs: HashMap::new(),
         outer_blocks: HashMap::new(),
         outer_pending: Vec::new(),
@@ -524,6 +535,11 @@ impl Emitter<'_, '_> {
                 let next = self.next(i)?;
                 self.word_boundary(boundary, next);
             }
+            // php-pcre: the word boundaries of UTF mode and of Unicode.
+            Inst::Boundary { boundary, class } => {
+                let next = self.next(i)?;
+                self.boundary(boundary, class, next)?;
+            }
             Inst::Rep {
                 item,
                 mode,
@@ -693,6 +709,16 @@ impl Emitter<'_, '_> {
             .icmp(IntCC::UnsignedGreaterThanOrEqual, done, last);
         self.exit_if(no_more, NATIVE_NOMATCH);
         let start = self.b.ins().iadd_imm_s(done, 1);
+        // php-pcre: in UTF mode the next start is the next character, which
+        // may lie past the last start.
+        let start = if self.prog.utf() {
+            let start = self.across(start);
+            let past = self.b.ins().icmp(IntCC::UnsignedGreaterThan, start, last);
+            self.exit_if(past, NATIVE_NOMATCH);
+            start
+        } else {
+            start
+        };
         let can_start = match first {
             FirstUnits::Any => None,
             FirstUnits::Unit(a, b) => {

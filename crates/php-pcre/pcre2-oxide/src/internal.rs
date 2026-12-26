@@ -10,7 +10,7 @@ pub use crate::r#match::native::{
     NATIVE_BAIL, NATIVE_MATCH, NATIVE_NOMATCH, NATIVE_ROOM,
 };
 pub use crate::r#match::program::{
-    FirstUnits, Inst, Item, Program, RepMode, MAX_INSTS, NONE, UNLIMITED,
+    FirstUnits, Inst, Item, Program, RepMode, Wide, WideTest, MAX_INSTS, NONE, UNLIMITED,
 };
 pub use crate::serialize::{decoded_header_fits, serialized_data_count, serialized_data_header};
 pub use crate::tables::DEFAULT_TABLES;

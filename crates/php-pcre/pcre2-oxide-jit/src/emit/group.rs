@@ -15,7 +15,6 @@ use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, MemFlagsData, Value};
 use pcre2_oxide::raw::internal::{Inst, NONE, OP_KET, OP_KETRMIN};
 use pcre2_oxide::raw::PCRE2_ERROR_INTERNAL;
 
-use super::char::advance_one;
 use super::{Emitter, Resume};
 use crate::call::{off, REC};
 
@@ -121,17 +120,13 @@ impl Emitter<'_, '_> {
             self.b.create_block(),
         );
         self.b.append_block_param(miss, I64);
-        let at_end = self
-            .b
-            .ins()
-            .icmp(IntCC::UnsignedGreaterThanOrEqual, eptr, self.e.len);
+        let at_end = self.short(item, eptr);
         self.b
             .ins()
             .brif(at_end, miss, &[BlockArg::Value(eptr)], test, &[]);
         self.b.switch_to_block(test);
-        let unit = self.unit(eptr);
-        let ok = self.test_one(item, unit, eptr)?;
-        let fold = self.b.ins().iadd_imm_s(eptr, advance_one(item));
+        let (ok, after) = self.test_char(item, eptr, false)?;
+        let fold = self.fold(item, eptr, after);
         self.b
             .ins()
             .brif(ok, real, &[], miss, &[BlockArg::Value(fold)]);
@@ -365,6 +360,9 @@ impl Emitter<'_, '_> {
     /// `OP_REVERSE`: the branch of a lookbehind starts `count` code units
     /// back, and fails when the subject has fewer before the position.
     pub(super) fn reverse(&mut self, count: u32, next: Block) {
+        if self.prog.utf() {
+            return self.reverse_chars(count, next);
+        }
         let eptr = self.get(self.v.eptr);
         let short = self
             .b
@@ -372,6 +370,47 @@ impl Emitter<'_, '_> {
             .icmp_imm_u(IntCC::UnsignedLessThan, eptr, i64::from(count));
         self.fail_if(short, eptr);
         let back = self.b.ins().iadd_imm_s(eptr, -i64::from(count));
+        self.set(self.v.eptr, back);
+        let start_used = self.get(self.v.start_used);
+        let start_used = self.b.ins().umin(start_used, back);
+        self.set(self.v.start_used, start_used);
+        self.b.ins().jump(next, &[]);
+    }
+
+    /// php-pcre: `OP_REVERSE` of UTF mode, which moves back by a count of
+    /// characters.
+    fn reverse_chars(&mut self, count: u32, next: Block) {
+        let eptr = self.get(self.v.eptr);
+        let zero = self.int(0);
+        let (head, step, done) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.append_block_param(head, I64);
+        self.b.append_block_param(head, I64);
+        self.b.append_block_param(done, I64);
+        self.b
+            .ins()
+            .jump(head, &[BlockArg::Value(eptr), BlockArg::Value(zero)]);
+        self.b.switch_to_block(head);
+        let p = self.b.block_params(head)[0];
+        let k = self.b.block_params(head)[1];
+        let counted = self.b.ins().icmp_imm_u(IntCC::Equal, k, i64::from(count));
+        self.b
+            .ins()
+            .brif(counted, done, &[BlockArg::Value(p)], step, &[]);
+        self.b.switch_to_block(step);
+        let at_start = self.b.ins().icmp_imm_u(IntCC::Equal, p, 0);
+        self.fail_if(at_start, p);
+        let zero = self.int(0);
+        let back = self.back_char(p, zero);
+        let k = self.b.ins().iadd_imm_s(k, 1);
+        self.b
+            .ins()
+            .jump(head, &[BlockArg::Value(back), BlockArg::Value(k)]);
+        self.b.switch_to_block(done);
+        let back = self.b.block_params(done)[0];
         self.set(self.v.eptr, back);
         let start_used = self.get(self.v.start_used);
         let start_used = self.b.ins().umin(start_used, back);

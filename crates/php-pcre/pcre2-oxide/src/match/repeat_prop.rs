@@ -20,7 +20,9 @@ use crate::ucd::{get_ucd, ucd_category, ucd_graphbreak, UCP_GBTABLE, UCP_LL, UCP
 /// number that the original has for the type of the property. A type that
 /// `\p` cannot give has none, and the original reports an internal error
 /// for it.
-fn prop_min_resume_point(ptype: u8) -> Option<u8> {
+///
+/// php-pcre: the program of native code refuses the same types.
+pub(super) fn prop_min_resume_point(ptype: u8) -> Option<u8> {
     Some(match ptype {
         PT_LAMP => RM208,
         PT_GC => RM209,

@@ -543,10 +543,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             OP_CIRCM => {
                 if (ptr == 0 && self.moptions & PCRE2_NOTBOL == 0)
                     || ((ptr != end_subject || self.poptions & PCRE2_ALT_CIRCUMFLEX != 0)
-                        && self
-                            .newline
-                            .before(self.subject, ptr, self.check_subject, self.utf)
-                            .is_some())
+                        && self.newline.before(self.subject, ptr, self.utf).is_some())
                 {
                     f.add_active(ws, state_offset + 1, 0)?;
                 }

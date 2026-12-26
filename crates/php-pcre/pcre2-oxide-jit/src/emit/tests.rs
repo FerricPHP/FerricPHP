@@ -1273,6 +1273,184 @@ fn native_code_runs_with_any_newline_convention() {
     }
 }
 
+// php-pcre: native code for UTF mode and the properties of Unicode.
+/// Patterns of characters of UTF-8, classes, properties and word
+/// boundaries, with repeats that give back characters.
+const UTF_PATTERNS: &[&str] = &[
+    "é",
+    "aé|éa",
+    ".",
+    ".+",
+    ".*?b",
+    "a.{2}b",
+    ".{2,3}?$",
+    "^.$",
+    "[^a]",
+    "[^a]+b",
+    "[^a]{2,}?$",
+    "[à-ÿ]+",
+    "[a-zé]*b",
+    r"\w+",
+    r"\d+",
+    r"\s\S",
+    r"\W\w",
+    r"\b\w+\b",
+    r"\B.",
+    r"\p{L}+",
+    r"\P{L}",
+    r"\p{Lu}\p{Ll}*",
+    r"[\p{L}\d]+",
+    r"[^\p{L}]+?a",
+    r"\p{Greek}+",
+    r"[\x{100}-\x{2000}]+",
+    r"[^\x{2028}a]+",
+    r"(?<=é)x",
+    r"(?<=\w\w)\d",
+    r"(?<!\p{L})a",
+    r"x(?=\p{L})",
+    "(?:é|ab)+c",
+    "([^x]+)x",
+    "(?m)^.+$",
+    r"\G.",
+    r"[^\d\s]+",
+    r"\d*(?:1st|2nd|(?![12])\dth)(?=\b|[A-Z_])",
+    r"[A-Z\xc0-\xd6]?[a-z\xdf-\xf6]+(?=[\x00-\x2f\x{2000}-\x{206f}]|[A-Z]|$)",
+    // A character of several code units where fewer are left is not read,
+    // so the match notes less text as used.
+    "ß|",
+    "日|",
+    "😀|",
+    r"\W{1,3}\x{e9}\W??",
+    r"\p{L}*Ω\S*+",
+];
+
+/// Valid UTF-8, with characters of one to four code units.
+const UTF_SUBJECTS: &[&str] = &[
+    "",
+    "a",
+    "é",
+    "aé",
+    "éab",
+    "ééé",
+    "aébx",
+    "α β",
+    "Ωmega1",
+    "日本語",
+    "x日yx",
+    "😀a😀b",
+    "a\u{2028}b",
+    "1٣2th",
+    "ÀÉÎõü",
+    "ab\ncé",
+    "fontSize",
+    "lineHeight1x",
+    "XMLHttpRequest",
+    "3rd2ND1stA",
+    "é\r\nx",
+    "\u{feff}a",
+    "ﬀ ‿x",
+];
+
+#[test]
+fn utf_patterns_match_as_in_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_UCP, PCRE2_UTF};
+    let mc = MatchContext::new();
+    let mut jitted = 0;
+    for newline in [2, 3, 5] {
+        for options in [
+            PCRE2_UTF | PCRE2_UCP,
+            PCRE2_UTF,
+            PCRE2_UTF | PCRE2_UCP | PCRE2_CASELESS,
+            PCRE2_UTF | PCRE2_UCP | PCRE2_NO_START_OPTIMIZE,
+            PCRE2_UTF | PCRE2_NO_AUTO_POSSESS,
+        ] {
+            for &pattern in UTF_PATTERNS {
+                let Some(code) = try_code(pattern.as_bytes(), options, newline) else {
+                    continue;
+                };
+                jitted += 1;
+                let what = format!("{pattern} nl {newline} opt {options:#x}");
+                ran(&what, || {
+                    for subject in UTF_SUBJECTS {
+                        let offsets = subject.char_indices().map(|(at, _)| at);
+                        for offset in offsets.chain([subject.len()]) {
+                            for moptions in [0, PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_ANCHORED] {
+                                same(&code, subject.as_bytes(), offset, moptions, &mc, &what);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+    // The caseless characters above 127 stay on the interpreter.
+    assert!(jitted > 170, "only {jitted} patterns have native code");
+}
+
+#[test]
+fn the_limits_stop_utf_repeats_where_they_stop_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_UCP, PCRE2_UTF};
+    for subject in ["ééééééa", "a日b日c日d", "😀😀😀😀x"] {
+        for pattern in [
+            "[^x]*y",
+            r"\p{L}*?y",
+            r"(?:é|a)+y",
+            ".*y",
+            r"[\x{100}-\x{1ffff}a-d]+y",
+            r"\w+(?<=d)",
+            r"\P{Lu}{2,}?y",
+        ] {
+            let options = PCRE2_UTF | PCRE2_UCP | PCRE2_NO_START_OPTIMIZE | PCRE2_NO_AUTO_POSSESS;
+            let code = code(pattern.as_bytes(), options, 2);
+            ran(pattern, || {
+                for limit in 0..40 {
+                    let mut mc = MatchContext::new();
+                    mc.set_match_limit(limit);
+                    same(&code, subject.as_bytes(), 0, 0, &mc, pattern);
+                    let mut mc = MatchContext::new();
+                    mc.set_depth_limit(limit);
+                    same(&code, subject.as_bytes(), 0, 0, &mc, pattern);
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn utf_mode_reads_text_that_is_not_utf_inside_the_subject() {
+    use pcre2_oxide::raw::{PCRE2_NO_UTF_CHECK, PCRE2_UCP, PCRE2_UTF};
+    // Without the check of the subject the results are those of the code,
+    // but the code reads nothing outside the subject, which the pages of
+    // the guard would show.
+    let mc = MatchContext::new();
+    for pattern in [
+        r"\p{L}+",
+        ".+",
+        "[^a]*b",
+        r"\b\w",
+        r"(?<=..)x",
+        r"[\x{100}-\x{2000}]",
+    ] {
+        let code = code(pattern.as_bytes(), PCRE2_UTF | PCRE2_UCP, 2);
+        for subject in [
+            &b"\xe6"[..],
+            b"a\xf0\x9f",
+            b"\x80\x80b",
+            b"\xc3",
+            b"x\xe2\x82",
+        ] {
+            GUARD.with_borrow_mut(|guard| {
+                for at_end in [false, true] {
+                    let guarded = guard.fill(subject, at_end).unwrap();
+                    let mut data = MatchData::from_pattern(&code);
+                    let _ =
+                        match_pattern(&code, guarded, 0, PCRE2_NO_UTF_CHECK, &mut data, Some(&mc));
+                }
+            });
+        }
+    }
+}
+
 /// The instructions of a function in its layout, those that it runs.
 fn laid_out(func: &cranelift_codegen::ir::Function) -> usize {
     let layout = &func.layout;
