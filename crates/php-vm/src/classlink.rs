@@ -4230,6 +4230,7 @@ fn build_class(
         defaults: crate::class::ResetCell::new(None),
         defaults_raw: Cell::new((std::ptr::null(), 0, false)),
         defaults_last: Cell::new(false),
+        update: std::cell::OnceCell::new(),
         backing: decl.backing,
         enum_cases: crate::class::ResetCell::new(NameMap::default()),
         decl: Some(decl.clone()),
@@ -4511,6 +4512,11 @@ impl Drop for LinkedEntry {
 pub(crate) struct KeptSlot(Cell<Option<NonNull<LinkedEntry>>>);
 
 impl KeptSlot {
+    /// Whether the declaration has a kept link.
+    pub(crate) fn is_some(&self) -> bool {
+        self.0.get().is_some()
+    }
+
     /// The kept link, unless its class was emptied ([`forget_links`]).
     #[inline]
     fn entry(&self) -> Option<&LinkedEntry> {

@@ -1525,6 +1525,7 @@ pub(crate) fn register_hook_type(vm: &mut Vm) {
             defaults: crate::class::ResetCell::new(None),
             defaults_raw: Cell::new((std::ptr::null(), 0, false)),
             defaults_last: Cell::new(false),
+            update: std::cell::OnceCell::new(),
             backing: Some(mask::STRING),
             enum_cases: crate::class::ResetCell::new(NameMap::default()),
             decl: None,

@@ -582,6 +582,7 @@ impl ClassBuilder {
                 defaults: crate::class::ResetCell::new(None),
                 defaults_raw: Cell::new((std::ptr::null(), 0, false)),
                 defaults_last: Cell::new(false),
+                update: std::cell::OnceCell::new(),
                 backing: self.enum_backing.mask(),
                 enum_cases: crate::class::ResetCell::new(NameMap::default()),
                 decl: None,

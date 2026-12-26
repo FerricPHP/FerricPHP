@@ -3,7 +3,9 @@
 //! Request reset restoring clean VM state across request boundaries
 //! without rebuilding the VM (for persistent worker SAPIs such as `mod_php`).
 
-use crate::class::{cflags, Class, ClassConst, ConstExpr, StaticProp, StaticState};
+use crate::class::{
+    cflags, Class, ClassConst, ClassUpdate, ConstExpr, StaticProp, StaticState,
+};
 use crate::func::{Func, UserFunction};
 use crate::vm::{Throw, Vm};
 use php_runtime::array::DeepRelease;
@@ -148,6 +150,9 @@ impl Written {
         Self::take_each(&self.consts, |k| k.value.clear_with(|| None));
         Self::take_each(&self.classes, |c| {
             if !c.defaults_last.get() {
+                if c.defaults.borrow().is_some() {
+                    ClassUpdate::keep(c);
+                }
                 c.defaults.clear_with(|| None);
                 c.clear_defaults_raw();
             }

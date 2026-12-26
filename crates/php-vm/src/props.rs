@@ -2880,17 +2880,12 @@ impl Vm {
                 self.class_defaults(p)?;
             }
         }
+        if let Some(Some(update)) = cls.update.get() {
+            return self.class_defaults_again(cls, update);
+        }
         for constant in &cls.consts {
             if !constant.is_case && constant.value.borrow().is_none() {
-                let scope = if constant.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
-                    cls.clone()
-                } else {
-                    self.class_by_name(&constant.class)
-                        .unwrap_or_else(|| cls.clone())
-                };
-                crate::reflection::with_scope(self, Some(scope), |vm| {
-                    vm.update_class_constant(cls, &constant.name)
-                })?;
+                self.evaluate_constant(cls, constant)?;
             }
         }
         let mut out = Vec::with_capacity(cls.props.len());
@@ -2904,17 +2899,7 @@ impl Vm {
                 {
                     Some(lit.clone())
                 }
-                Some(e) => {
-                    let decl = if pi.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
-                        cls.clone()
-                    } else {
-                        self.class_by_name(&pi.class).unwrap_or_else(|| cls.clone())
-                    };
-                    let v = self.eval_const_expr(e, Some(&decl))?;
-                    // ("property initializers must always be evaluated with
-                    // strict types", `update_property`.)
-                    Some(self.coerce_prop_with(None, pi, v, true)?)
-                }
+                Some(e) => Some(self.evaluate_default(cls, pi, e)?),
             };
             out.push(Value::from_opt(v));
         }
@@ -2937,6 +2922,75 @@ impl Vm {
             self.written.note_class(cls);
         }
         Ok(out)
+    }
+
+    /// [`Self::class_defaults`] of a class an earlier request evaluated, whose
+    /// parent is done: what `update` lists, in the same order.
+    #[inline(never)]
+    fn class_defaults_again(
+        &mut self,
+        cls: &Rc<Class>,
+        update: &crate::class::ClassUpdate,
+    ) -> VmResult<Vec<Value>> {
+        for &i in &update.consts {
+            let constant = &cls.consts[i as usize];
+            if constant.value.borrow().is_none() {
+                self.evaluate_constant(cls, constant)?;
+            }
+        }
+        let mut out = object::copy_slots(&update.values);
+        for &i in &update.props {
+            let pi = &cls.props[i as usize];
+            if let Some(e) = &pi.default {
+                out[i as usize] = self.evaluate_default(cls, pi, e)?;
+            }
+        }
+        for &i in &update.statics {
+            let sp = &cls.static_props[i as usize];
+            if !sp.initialized.get() {
+                self.init_static_prop(cls, sp)?;
+            }
+        }
+        let saved = php_memlimit::persistent(|| out.clone());
+        *cls.defaults.borrow_mut() = Some(saved);
+        cls.sync_defaults_raw();
+        self.written.note_class(cls);
+        Ok(out)
+    }
+
+    /// Evaluates the constant `constant` of `cls` in its class's scope.
+    fn evaluate_constant(
+        &mut self,
+        cls: &Rc<Class>,
+        constant: &crate::class::ClassConst,
+    ) -> VmResult<()> {
+        let scope = if constant.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
+            cls.clone()
+        } else {
+            self.class_by_name(&constant.class)
+                .unwrap_or_else(|| cls.clone())
+        };
+        crate::reflection::with_scope(self, Some(scope), |vm| {
+            vm.update_class_constant(cls, &constant.name)
+        })
+    }
+
+    /// The value of the default `e` of property `pi` of `cls`, of its type.
+    fn evaluate_default(
+        &mut self,
+        cls: &Rc<Class>,
+        pi: &Rc<PropInfo>,
+        e: &ConstExpr,
+    ) -> VmResult<Value> {
+        let decl = if pi.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
+            cls.clone()
+        } else {
+            self.class_by_name(&pi.class).unwrap_or_else(|| cls.clone())
+        };
+        let v = self.eval_const_expr(e, Some(&decl))?;
+        // ("property initializers must always be evaluated with strict
+        // types", `update_property`.)
+        self.coerce_prop_with(None, pi, v, true)
     }
 
     /// Gives the static property `sp` of `cls` its default, of its type
