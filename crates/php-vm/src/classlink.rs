@@ -4353,8 +4353,9 @@ const USUAL_DEPS: usize = 16;
 /// A warm page declares hundreds of classes from links like this one, and
 /// each was checked name by name: a string, a place of the class table and
 /// a class to read for every class it was linked with, none of them in the
-/// CPU's cache. What the usual link needs comes first here, in two cache
-/// lines ([`Vm::declare_kept`]); the rest is for the others.
+/// CPU's cache. What the usual link needs comes first here, in one cache
+/// line, two with more than three classes to look for
+/// ([`Vm::hand_out_kept`]); the rest is for the others.
 #[repr(C, align(64))]
 struct LinkedEntry {
     cls: Rc<Class>,
@@ -4381,12 +4382,12 @@ struct LinkedEntry {
     /// dropped, perhaps without the end of its request, which puts these
     /// back ([`crate::reset::Written`]).
     stale: Cell<bool>,
-    /// The numbers of the kept classes the link was made with, and early
-    /// binding asked for.
-    deps: [Cell<u32>; USUAL_DEPS],
     /// The VM whose run-time caches hold the class's address
     /// ([`crate::kept_cache::KeptCaches::class_handed_out`]).
     held_by: Cell<u32>,
+    /// The numbers of the kept classes the link was made with, and early
+    /// binding asked for.
+    deps: [Cell<u32>; USUAL_DEPS],
     /// The declaration (held: it points here, see [`KeptSlot`]).
     decl: Rc<ClassDecl>,
     log: LinkLog,
