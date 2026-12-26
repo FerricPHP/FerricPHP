@@ -20,6 +20,7 @@ pub mod ustr;
 pub mod breakiterator;
 pub mod brk;
 pub mod calendar;
+pub mod cnv;
 pub mod collator;
 pub mod common;
 pub mod constants;

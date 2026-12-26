@@ -1,7 +1,7 @@
 [package]
 name = "php-intl"
 autotests = false
-description = "PHP's ext/intl: NumberFormatter, IntlDateFormatter, MessageFormatter, Locale, Collator, IntlCalendar, IntlTimeZone, break iterators, grapheme_*, IDN, Normalizer, Transliterator, IntlChar, UConverter, ResourceBundle, Spoofchecker and friends, bound to the system ICU C API"
+description = "PHP's ext/intl: NumberFormatter, IntlDateFormatter, MessageFormatter, Locale, Collator, IntlCalendar, IntlTimeZone, break iterators, grapheme_*, IDN, Normalizer, Transliterator, IntlChar, UConverter (on encoding_rs), ResourceBundle, Spoofchecker and friends, partly bound to the system ICU C API"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,6 +19,8 @@ icu_locale_fallback = { version = "2.4.0", default-features = false, features = 
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_provider = { version = "2.4.0", default-features = false, features = ["baked"] }
 zerovec = { version = "0.11.9", default-features = false }
+# UConverter's encodings (src/cnv.rs).
+encoding_rs = "0.8"
 # setlocale(LC_MESSAGES, NULL) for ICU's default locale (uloc/default.rs).
 libc = "0.2"
 

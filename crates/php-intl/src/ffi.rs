@@ -54,7 +54,6 @@ opaque!(
     UBreakIterator,
     UTransliterator,
     UResourceBundle,
-    UConverter,
     UDateTimePatternGenerator,
     UIDNA,
     UNormalizer2,
@@ -129,59 +128,6 @@ pub struct UTransPosition {
     pub start: i32,
     pub limit: i32,
 }
-
-/// `UConverterFromUnicodeArgs`.
-#[repr(C)]
-#[derive(Debug)]
-pub struct UConverterFromUnicodeArgs {
-    pub size: u16,
-    pub flush: UBool,
-    pub converter: *mut UConverter,
-    pub source: *const UChar,
-    pub sourceLimit: *const UChar,
-    pub target: *mut c_char,
-    pub targetLimit: *const c_char,
-    pub offsets: *mut i32,
-}
-
-/// `UConverterToUnicodeArgs`.
-#[repr(C)]
-#[derive(Debug)]
-pub struct UConverterToUnicodeArgs {
-    pub size: u16,
-    pub flush: UBool,
-    pub converter: *mut UConverter,
-    pub source: *const c_char,
-    pub sourceLimit: *const c_char,
-    pub target: *mut UChar,
-    pub targetLimit: *const UChar,
-    pub offsets: *mut i32,
-}
-
-/// `UConverterToUCallback`.
-pub type UConverterToUCallback = Option<
-    unsafe extern "C" fn(
-        context: *const c_void,
-        args: *mut UConverterToUnicodeArgs,
-        codeUnits: *const c_char,
-        length: i32,
-        reason: i32,
-        pErrorCode: *mut UErrorCode,
-    ),
->;
-
-/// `UConverterFromUCallback`.
-pub type UConverterFromUCallback = Option<
-    unsafe extern "C" fn(
-        context: *const c_void,
-        args: *mut UConverterFromUnicodeArgs,
-        codeUnits: *const UChar,
-        length: i32,
-        codePoint: UChar32,
-        reason: i32,
-        pErrorCode: *mut UErrorCode,
-    ),
->;
 
 /// `UCharEnumTypeRange` callback (`u_enumCharTypes`).
 pub type UCharEnumTypeRange = Option<
@@ -540,69 +486,6 @@ icu! {
     fn ures_getStringByKey(resB: *const UResourceBundle, key: *const c_char, len: *mut i32, status: *mut UErrorCode) -> *const UChar;
     fn ures_getUTF8StringByKey(resB: *const UResourceBundle, key: *const c_char, dest: *mut c_char, pLength: *mut i32, forceCopy: UBool, status: *mut UErrorCode) -> *const c_char;
     fn ures_openAvailableLocales(packageName: *const c_char, status: *mut UErrorCode) -> *mut UEnumeration;
-    fn ucnv_compareNames(name1: *const c_char, name2: *const c_char) -> i32;
-    fn ucnv_open(converterName: *const c_char, err: *mut UErrorCode) -> *mut UConverter;
-    fn ucnv_openU(name: *const UChar, err: *mut UErrorCode) -> *mut UConverter;
-    fn ucnv_openCCSID(codepage: i32, platform: i32, err: *mut UErrorCode) -> *mut UConverter;
-    fn ucnv_openPackage(packageName: *const c_char, converterName: *const c_char, err: *mut UErrorCode) -> *mut UConverter;
-    fn ucnv_clone(cnv: *const UConverter, status: *mut UErrorCode) -> *mut UConverter;
-    fn ucnv_close(converter: *mut UConverter);
-    fn ucnv_getSubstChars(converter: *const UConverter, subChars: *mut c_char, len: *mut i8, err: *mut UErrorCode);
-    fn ucnv_setSubstChars(converter: *mut UConverter, subChars: *const c_char, len: i8, err: *mut UErrorCode);
-    fn ucnv_setSubstString(cnv: *mut UConverter, s: *const UChar, length: i32, err: *mut UErrorCode);
-    fn ucnv_getInvalidChars(converter: *const UConverter, errBytes: *mut c_char, len: *mut i8, err: *mut UErrorCode);
-    fn ucnv_getInvalidUChars(converter: *const UConverter, errUChars: *mut UChar, len: *mut i8, err: *mut UErrorCode);
-    fn ucnv_reset(converter: *mut UConverter);
-    fn ucnv_resetToUnicode(converter: *mut UConverter);
-    fn ucnv_resetFromUnicode(converter: *mut UConverter);
-    fn ucnv_getMaxCharSize(converter: *const UConverter) -> i8;
-    fn ucnv_getMinCharSize(converter: *const UConverter) -> i8;
-    fn ucnv_getDisplayName(converter: *const UConverter, displayLocale: *const c_char, displayName: *mut UChar, displayNameCapacity: i32, err: *mut UErrorCode) -> i32;
-    fn ucnv_getName(converter: *const UConverter, err: *mut UErrorCode) -> *const c_char;
-    fn ucnv_getCCSID(converter: *const UConverter, err: *mut UErrorCode) -> i32;
-    fn ucnv_getPlatform(converter: *const UConverter, err: *mut UErrorCode) -> i32;
-    fn ucnv_getType(converter: *const UConverter) -> i32;
-    fn ucnv_getUnicodeSet(cnv: *const UConverter, setFillIn: *mut USet, whichSet: i32, pErrorCode: *mut UErrorCode);
-    fn ucnv_getToUCallBack(converter: *const UConverter, action: *mut UConverterToUCallback, context: *mut *const c_void);
-    fn ucnv_getFromUCallBack(converter: *const UConverter, action: *mut UConverterFromUCallback, context: *mut *const c_void);
-    fn ucnv_setToUCallBack(converter: *mut UConverter, newAction: UConverterToUCallback, newContext: *const c_void, oldAction: *mut UConverterToUCallback, oldContext: *mut *const c_void, err: *mut UErrorCode);
-    fn ucnv_setFromUCallBack(converter: *mut UConverter, newAction: UConverterFromUCallback, newContext: *const c_void, oldAction: *mut UConverterFromUCallback, oldContext: *mut *const c_void, err: *mut UErrorCode);
-    fn ucnv_fromUnicode(converter: *mut UConverter, target: *mut *mut c_char, targetLimit: *const c_char, source: *mut *const UChar, sourceLimit: *const UChar, offsets: *mut i32, flush: UBool, err: *mut UErrorCode);
-    fn ucnv_toUnicode(converter: *mut UConverter, target: *mut *mut UChar, targetLimit: *const UChar, source: *mut *const c_char, sourceLimit: *const c_char, offsets: *mut i32, flush: UBool, err: *mut UErrorCode);
-    fn ucnv_fromUChars(cnv: *mut UConverter, dest: *mut c_char, destCapacity: i32, src: *const UChar, srcLength: i32, pErrorCode: *mut UErrorCode) -> i32;
-    fn ucnv_toUChars(cnv: *mut UConverter, dest: *mut UChar, destCapacity: i32, src: *const c_char, srcLength: i32, pErrorCode: *mut UErrorCode) -> i32;
-    fn ucnv_getNextUChar(converter: *mut UConverter, source: *mut *const c_char, sourceLimit: *const c_char, err: *mut UErrorCode) -> UChar32;
-    fn ucnv_convertEx(targetCnv: *mut UConverter, sourceCnv: *mut UConverter, target: *mut *mut c_char, targetLimit: *const c_char, source: *mut *const c_char, sourceLimit: *const c_char, pivotStart: *mut UChar, pivotSource: *mut *mut UChar, pivotTarget: *mut *mut UChar, pivotLimit: *const UChar, reset: UBool, flush: UBool, pErrorCode: *mut UErrorCode);
-    fn ucnv_convert(toConverterName: *const c_char, fromConverterName: *const c_char, target: *mut c_char, targetCapacity: i32, source: *const c_char, sourceLength: i32, pErrorCode: *mut UErrorCode) -> i32;
-    fn ucnv_toAlgorithmic(algorithmicType: i32, cnv: *mut UConverter, target: *mut c_char, targetCapacity: i32, source: *const c_char, sourceLength: i32, pErrorCode: *mut UErrorCode) -> i32;
-    fn ucnv_fromAlgorithmic(cnv: *mut UConverter, algorithmicType: i32, target: *mut c_char, targetCapacity: i32, source: *const c_char, sourceLength: i32, pErrorCode: *mut UErrorCode) -> i32;
-    fn ucnv_flushCache() -> i32;
-    fn ucnv_countAvailable() -> i32;
-    fn ucnv_getAvailableName(n: i32) -> *const c_char;
-    fn ucnv_openAllNames(pErrorCode: *mut UErrorCode) -> *mut UEnumeration;
-    fn ucnv_countAliases(alias: *const c_char, pErrorCode: *mut UErrorCode) -> u16;
-    fn ucnv_getAlias(alias: *const c_char, n: u16, pErrorCode: *mut UErrorCode) -> *const c_char;
-    fn ucnv_getAliases(alias: *const c_char, aliases: *mut *const c_char, pErrorCode: *mut UErrorCode);
-    fn ucnv_openStandardNames(convName: *const c_char, standard: *const c_char, pErrorCode: *mut UErrorCode) -> *mut UEnumeration;
-    fn ucnv_countStandards() -> u16;
-    fn ucnv_getStandard(n: u16, pErrorCode: *mut UErrorCode) -> *const c_char;
-    fn ucnv_getStandardName(name: *const c_char, standard: *const c_char, pErrorCode: *mut UErrorCode) -> *const c_char;
-    fn ucnv_getCanonicalName(alias: *const c_char, standard: *const c_char, pErrorCode: *mut UErrorCode) -> *const c_char;
-    fn ucnv_getDefaultName() -> *const c_char;
-    fn ucnv_setDefaultName(name: *const c_char);
-    fn ucnv_fixFileSeparator(cnv: *const UConverter, source: *mut UChar, sourceLen: i32);
-    fn ucnv_isAmbiguous(cnv: *const UConverter) -> UBool;
-    fn ucnv_setFallback(cnv: *mut UConverter, usesFallback: UBool);
-    fn ucnv_usesFallback(cnv: *const UConverter) -> UBool;
-    fn ucnv_detectUnicodeSignature(source: *const c_char, sourceLength: i32, signatureLength: *mut i32, pErrorCode: *mut UErrorCode) -> *const c_char;
-    fn ucnv_fromUCountPending(cnv: *const UConverter, status: *mut UErrorCode) -> i32;
-    fn ucnv_toUCountPending(cnv: *const UConverter, status: *mut UErrorCode) -> i32;
-    fn ucnv_isFixedWidth(cnv: *mut UConverter, status: *mut UErrorCode) -> UBool;
-    fn ucnv_cbFromUWriteBytes(args: *mut UConverterFromUnicodeArgs, source: *const c_char, length: i32, offsetIndex: i32, err: *mut UErrorCode);
-    fn ucnv_cbFromUWriteSub(args: *mut UConverterFromUnicodeArgs, offsetIndex: i32, err: *mut UErrorCode);
-    fn ucnv_cbFromUWriteUChars(args: *mut UConverterFromUnicodeArgs, source: *mut *const UChar, sourceLimit: *const UChar, offsetIndex: i32, err: *mut UErrorCode);
-    fn ucnv_cbToUWriteUChars(args: *mut UConverterToUnicodeArgs, source: *const UChar, length: i32, offsetIndex: i32, err: *mut UErrorCode);
-    fn ucnv_cbToUWriteSub(args: *mut UConverterToUnicodeArgs, offsetIndex: i32, err: *mut UErrorCode);
     fn udatpg_open(locale: *const c_char, pErrorCode: *mut UErrorCode) -> *mut UDateTimePatternGenerator;
     fn udatpg_openEmpty(pErrorCode: *mut UErrorCode) -> *mut UDateTimePatternGenerator;
     fn udatpg_close(dtpg: *mut UDateTimePatternGenerator);

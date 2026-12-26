@@ -17,7 +17,6 @@ pub mod ucal;
 pub mod ubidi;
 #[cfg(test)]
 pub mod uchar;
-pub mod ucnv;
 pub mod ucol;
 pub mod udat;
 pub mod udatpg;

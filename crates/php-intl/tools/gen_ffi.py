@@ -6,17 +6,17 @@ import re, sys
 
 INC = '/usr/include/unicode/'
 HEADERS = ['utypes', 'uversion', 'uenum', 'uloc', 'unum', 'udat', 'ucal', 'ucol', 'unorm2', 'uidna',
-           'ubrk', 'utrans', 'ures', 'ucnv', 'ucnv_cb', 'udatpg', 'uchar',
+           'ubrk', 'utrans', 'ures', 'udatpg', 'uchar',
            'ustring', 'upluralrules', 'unumberformatter', 'unumberrangeformatter', 'ureldatefmt',
            'usearch', 'uset', 'uscript', 'ucurr', 'ufieldpositer', 'uformattedvalue', 'uldnames',
            'unumsys', 'umsg', 'ucasemap', 'uiter', 'ucoleitr', 'putil', 'uclean', 'udisplaycontext',
            'icudataver', 'ulocdata', 'uformattednumber', 'uformattable', 'ustring', 'utext']
 OPAQUE = set('''UNumberFormat UDateFormat UCollator UEnumeration UCalendar UBreakIterator UTransliterator
-UResourceBundle UConverter UDateTimePatternGenerator UIDNA UNormalizer2 UPluralRules UNumberFormatter UFormattedNumber UNumberRangeFormatter
+UResourceBundle UDateTimePatternGenerator UIDNA UNormalizer2 UPluralRules UNumberFormatter UFormattedNumber UNumberRangeFormatter
 UFormattedNumberRange URelativeDateTimeFormatter UStringSearch USet UFieldPositionIterator
 ULocaleDisplayNames UFormattedValue UConstrainedFieldPosition UCharsetDetector UNumberingSystem UText'''.split())
-STRUCTS = {'UParseError', 'UFieldPosition', 'UIDNAInfo', 'UTransPosition', 'UConverterFromUnicodeArgs',
-           'UConverterToUnicodeArgs'}
+# ucnv is not bound: UConverter runs on encoding_rs (src/cnv.rs).
+STRUCTS = {'UParseError', 'UFieldPosition', 'UIDNAInfo', 'UTransPosition'}
 SKIP_TYPES = {'UCharIterator', 'UCaseMap', 'UReplaceable', 'UReplaceableCallbacks',
               'va_list', 'UDataInfo', 'UCollationElements', 'UBreakIterator*const',
               'UDateFormatOpener', 'UCPMap', 'UCPTrie', 'UMutableCPTrie', 'UTraceEntry',

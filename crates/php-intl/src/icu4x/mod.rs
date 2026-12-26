@@ -127,8 +127,8 @@
 //!   data); the `setAllowedChars()` pattern parser (`uset_applyPattern`)
 //!   and the bidi skeletons' reordering (`ubidi_writeReordered`) stay on
 //!   ICU4C.
-//! * **`UConverter`** (26; `ucnv_*` 17): missing (ICU's converters, aliases
-//!   and callbacks).
+//! * **`UConverter`** (26): on the `encoding_rs` crate (`crate::cnv`), not
+//!   on ICU: the WHATWG encodings and labels, not ICU's converters.
 //! * **`ResourceBundle`** (16; `ures_*` 15): missing (ICU's binary `.res`
 //!   format, which the tests' own bundles use).
 //! * Strings (`u_strFromUTF8`, `u_strToUTF8`): std; error names, `u_*`
