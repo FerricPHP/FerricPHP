@@ -353,8 +353,8 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
     let base = u.zend_op_array()?;
     // (The copy shares the declaration's run-time cache: this request's
     // before it is copied, or each closure's first call would clear it.)
-    let (was_scope, was_of) = (base.scope_ptr.get(), base.kept_gen.get());
-    crate::zend_execute::fresh_run_time_cache(base);
+    let was_scope = base.scope_ptr.get();
+    let same_generation = crate::zend_execute::fresh_run_time_cache(base);
     // `closure->func.common.scope = scope`: the class itself, which the
     // closure holds, so no call looks it up by its name.
     let scope_ptr = d.scope.as_ref().map_or(0, |c| Rc::as_ptr(c) as usize);
@@ -364,9 +364,7 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
     // generation is the same (`crate::kept_cache`): the names are compared
     // once.
     let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes());
-    let known = scope_ptr != 0
-        && (base.scope_ptr.get() == scope_ptr
-            || (was_scope == scope_ptr && was_of != 0 && was_of == base.kept_gen.get()));
+    let known = scope_ptr != 0 && was_scope == scope_ptr && same_generation;
     let same_scope = known || scope_lc == base.scope_lc.as_deref();
     if same_scope {
         base.scope_ptr.set(scope_ptr);

@@ -37092,10 +37092,13 @@ fn empty_code_cache(oa: &OpArray) -> Box<[std::cell::Cell<u64>]> {
     oa.cache.iter().map(|_| std::cell::Cell::new(0)).collect()
 }
 
+/// The op array's run-time cache, made this request's if it is not yet:
+/// whether what it had is still of the VM's generation.
 #[inline(always)]
-pub(crate) fn fresh_run_time_cache(oa: &OpArray) {
+pub(crate) fn fresh_run_time_cache(oa: &OpArray) -> bool {
     let e = request_epoch();
     if php_runtime::hint::unexpected(oa.cache_epoch.get() != e) {
-        reset_run_time_cache(oa, e);
+        return reset_run_time_cache(oa, e);
     }
+    true
 }
