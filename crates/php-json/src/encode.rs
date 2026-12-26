@@ -428,6 +428,18 @@ impl<'h> Encoder<'h> {
             self.append_output(buf, b"null")?;
             return Ok(false);
         }
+        if let (Kind::Object(o), None) = (val.kind(), &native) {
+            if let Some(n) = self.host.json_declared(o) {
+                self.nesting += 1;
+                let result = self.encode_declared(buf, o, n, options);
+                self.nesting -= 1;
+                self.host.json_unprotect(guard);
+                return match result? {
+                    Some(empty) => self.end_table(buf, options, empty, true),
+                    None => Ok(false),
+                };
+            }
+        }
         let owned_table: Option<ZArray> = match (val.kind(), native) {
             (_, Some((table, _))) => Some(table),
             (Kind::Array(_), _) => None,
@@ -451,14 +463,24 @@ impl<'h> Encoder<'h> {
         if guarded {
             self.host.json_unprotect(guard);
         }
-        let empty = match result {
-            Ok(Some(empty)) => empty,
-            Ok(None) => return Ok(false),
-            Err(e) => return Err(e),
-        };
+        match result? {
+            Some(empty) => self.end_table(buf, options, empty, encode_as_object),
+            None => Ok(false),
+        }
+    }
+
+    /// The end of `php_json_encode_array`: the depth check and the closing
+    /// bracket.
+    fn end_table(
+        &mut self,
+        buf: &mut ZStrBuilder,
+        options: i64,
+        empty: bool,
+        encode_as_object: bool,
+    ) -> Step {
         if self.depth > self.max_depth {
             self.error = ErrorCode::Depth;
-            if !partial {
+            if options & PARTIAL_OUTPUT_ON_ERROR == 0 {
                 return Ok(false);
             }
         }
@@ -469,6 +491,55 @@ impl<'h> Encoder<'h> {
         }
         self.push_output(buf, if encode_as_object { b'}' } else { b']' })?;
         Ok(true)
+    }
+
+    /// The members of an object with nothing but its `n` declared
+    /// properties ([`JsonHost::json_declared`]), read one by one as they are
+    /// written: what a `jsonSerialize()` called for one changes in a later
+    /// one is seen. The answer is [`encode_table`](Self::encode_table)'s.
+    fn encode_declared(
+        &mut self,
+        buf: &mut ZStrBuilder,
+        obj: &Obj,
+        n: usize,
+        options: i64,
+    ) -> RtResult<Option<bool>> {
+        let partial = options & PARTIAL_OUTPUT_ON_ERROR != 0;
+        let pretty = options & PRETTY_PRINT != 0;
+        self.push_output(buf, b'{')?;
+        self.depth += 1;
+        for i in 0..n {
+            let Some((name, value)) = self.host.json_declared_at(obj, i) else {
+                continue;
+            };
+            if pretty {
+                self.push_output(buf, b'\n')?;
+                self.pretty_indent(buf, options)?;
+            }
+            let (kb, valid) = (name.as_bytes(), name.is_valid_utf8());
+            if !self.escape_string_with(buf, kb, options & !NUMERIC_CHECK, valid)? {
+                if !partial {
+                    return Ok(None);
+                }
+                // Replace the `null` written on error with an empty string.
+                buf.truncate(buf.len() - 4);
+                self.append_output(buf, b"\"\"")?;
+            }
+            self.push_output(buf, b':')?;
+            if pretty {
+                self.push_output(buf, b' ')?;
+            }
+            if !self.encode_zval(buf, &value, options)? && !partial {
+                return Ok(None);
+            }
+            self.push_output(buf, b',')?;
+        }
+        let empty = buf.as_bytes().last() != Some(&b',');
+        if !empty {
+            // Drop the trailing comma.
+            buf.pop();
+        }
+        Ok(Some(empty))
     }
 
     /// The body of `php_json_encode_array` between the recursion guards:
