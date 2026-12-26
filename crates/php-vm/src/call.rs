@@ -5698,7 +5698,7 @@ fn zend_call_trampoline(call: &mut PendingCall) {
 fn init_cvs(uf: &UserFunction, f: &mut Frame) -> usize {
     let ncv = uf.code.cv_names.len();
     let (slots, args) = f.slots_args_mut();
-    for (i, (arg, p)) in args.iter_mut().zip(&uf.params).enumerate() {
+    for (i, (arg, p)) in args.iter_mut().zip(uf.params.iter()).enumerate() {
         if p.variadic || i == ncv {
             break;
         }

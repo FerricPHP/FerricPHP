@@ -15219,7 +15219,7 @@ mod tests {
             statics_of: std::ptr::null(),
             fn_flags: 0,
             ref_args: 0,
-            arg_info: Vec::new(),
+            arg_info: std::rc::Rc::default(),
             has_type_hints: false,
             templated: std::cell::Cell::new(false),
             strikes: std::cell::Cell::new(0),

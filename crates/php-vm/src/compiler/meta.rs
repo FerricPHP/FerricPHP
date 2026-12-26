@@ -941,7 +941,7 @@ impl DeclMeta {
         }
         Ok(UserFunction {
             name: spec.name.clone(),
-            params,
+            params: params.into(),
             required,
             return_type,
             flags: fl,

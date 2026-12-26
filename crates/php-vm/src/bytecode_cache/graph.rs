@@ -56,8 +56,8 @@ struct Ids {
 
 impl Ids {
     /// The id of `ptr` and whether it is new (its body must be written).
-    fn get<T>(&mut self, ptr: *const T) -> (u32, bool) {
-        let key = ptr as usize;
+    fn get<T: ?Sized>(&mut self, ptr: *const T) -> (u32, bool) {
+        let key = ptr.cast::<()>() as usize;
         if let Some(&id) = self.map.get(&key) {
             return (id, false);
         }
@@ -76,6 +76,8 @@ struct Encoder<'w> {
     classes: Ids,
     hooks: Ids,
     attr_lists: Ids,
+    /// A function's parameters, which its op array's `arg_info` shares.
+    param_lists: Ids,
     tables: Ids,
     /// Tables referenced but not yet written.
     pending: Vec<(u32, Rc<DeclTable>)>,
@@ -90,6 +92,7 @@ impl<'w> Encoder<'w> {
             classes: Ids::default(),
             hooks: Ids::default(),
             attr_lists: Ids::default(),
+            param_lists: Ids::default(),
             tables: Ids::default(),
             pending: Vec::new(),
         }
@@ -185,9 +188,14 @@ impl<'w> Encoder<'w> {
         Ok(())
     }
 
-    fn params(&mut self, params: &[ParamInfo]) -> EResult {
+    fn params(&mut self, params: &Rc<[ParamInfo]>) -> EResult {
+        let (id, new) = self.param_lists.get(Rc::as_ptr(params));
+        self.w.u32(id);
+        if !new {
+            return Ok(());
+        }
         self.w.count(params.len());
-        for p in params {
+        for p in params.iter() {
             self.w.zstr(&p.name);
             self.w.bool(p.by_ref);
             self.w.bool(p.variadic);
@@ -527,15 +535,15 @@ pub(crate) fn encode_declarations(d: &PersistentDeclarations, w: &mut Writer) ->
 
 /// Objects decoded so far, by id; `None` while an object's body is
 /// being read (a reference to it then would be a cycle).
-struct Slots<T>(Vec<Option<Rc<T>>>);
+struct Slots<T: ?Sized>(Vec<Option<Rc<T>>>);
 
-impl<T> Default for Slots<T> {
+impl<T: ?Sized> Default for Slots<T> {
     fn default() -> Self {
         Self(Vec::new())
     }
 }
 
-impl<T> Slots<T> {
+impl<T: ?Sized> Slots<T> {
     /// The object `id` refers to, or `None` when `id` is the next new
     /// one (its slot is then reserved and its body follows).
     fn lookup(&mut self, id: u32) -> DResult<Option<Rc<T>>> {
@@ -567,6 +575,7 @@ struct Decoder<'r, 'a> {
     classes: Slots<ClassDecl>,
     hooks: Slots<PropHooks>,
     attr_lists: Slots<Vec<AttributeInfo>>,
+    param_lists: Slots<[ParamInfo]>,
     /// Tables are created empty at first reference and filled later.
     tables: Vec<Rc<DeclTable>>,
     filled: Vec<bool>,
@@ -585,6 +594,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             classes: Slots::default(),
             hooks: Slots::default(),
             attr_lists: Slots::default(),
+            param_lists: Slots::default(),
             tables: Vec::new(),
             filled: Vec::new(),
             zend_pending: rustc_hash::FxHashMap::default(),
@@ -712,7 +722,11 @@ impl<'r, 'a> Decoder<'r, 'a> {
         Ok(self.attr_lists.fill(id, attrs))
     }
 
-    fn params(&mut self) -> DResult<Vec<ParamInfo>> {
+    fn params(&mut self) -> DResult<Rc<[ParamInfo]>> {
+        let id = self.r.u32()?;
+        if let Some(p) = self.param_lists.lookup(id)? {
+            return Ok(p);
+        }
         let n = self.r.count()?;
         let mut out = prealloc(n);
         for _ in 0..n {
@@ -730,7 +744,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
                 attributes: self.attributes()?,
             });
         }
-        Ok(out)
+        Ok(self.param_lists.fill(id, out.into()))
     }
 
     fn code(&mut self) -> DResult<Rc<Code>> {

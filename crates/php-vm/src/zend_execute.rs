@@ -138,7 +138,7 @@ pub struct OpArray {
     pub scope_lc: Option<Vec<u8>>,
     /// `arg_info`: the parameters' names and types (the old unit's, set
     /// when the op array is attached to its function).
-    pub arg_info: Vec<crate::opcode::ParamInfo>,
+    pub arg_info: std::rc::Rc<[crate::opcode::ParamInfo]>,
     /// `static_variables`: the initial values of its `static` variables.
     pub static_variables: Vec<Value>,
 }
@@ -399,12 +399,12 @@ fn may_be_mask(ty: &crate::types::TypeDecl) -> u32 {
 /// type mask in `op2` (`ZEND_TYPE_FULL_MASK`, or `MAY_BE_ANY` untyped).
 pub fn attach_arg_info(
     oa: &mut OpArray,
-    params: &[crate::opcode::ParamInfo],
+    params: &std::rc::Rc<[crate::opcode::ParamInfo]>,
     return_type: Option<&crate::types::TypeDecl>,
 ) {
     oa.return_type = return_type.cloned().map(std::rc::Rc::new);
     oa.return_mask = return_type.map_or(0, may_be_mask);
-    oa.arg_info = params.to_vec();
+    oa.arg_info = params.clone();
     oa.has_type_hints = params.iter().any(|p| p.ty.is_some());
     oa.ref_args = params
         .iter()
@@ -32727,7 +32727,7 @@ fn build_op_array_with_decls(
         live_range,
         decls: None,
         scope_lc: c.class_lc,
-        arg_info: Vec::new(),
+        arg_info: std::rc::Rc::default(),
         has_type_hints: false,
         templated: std::cell::Cell::new(false),
         strikes: std::cell::Cell::new(0),
@@ -33490,7 +33490,7 @@ pub(crate) fn build_unit_op_array(
                 // alone): declared here, its old op array empty.
                 let u = std::rc::Rc::new(crate::func::UserFunction {
                     name: f.function_name.clone(),
-                    params: Vec::new(),
+                    params: std::rc::Rc::default(),
                     required: f.required_num_args,
                     return_type: None,
                     flags: 0,
@@ -33827,7 +33827,7 @@ mod tests {
             statics_of: std::ptr::null(),
             fn_flags: 0,
             ref_args: 0,
-            arg_info: Vec::new(),
+            arg_info: std::rc::Rc::default(),
             has_type_hints: false,
             templated: std::cell::Cell::new(false),
             strikes: std::cell::Cell::new(0),
@@ -33987,7 +33987,7 @@ mod tests {
             ref_args: 0,
             statics_of: std::ptr::null(),
             fn_flags: 0,
-            arg_info: Vec::new(),
+            arg_info: std::rc::Rc::default(),
             has_type_hints: false,
             templated: std::cell::Cell::new(false),
             strikes: std::cell::Cell::new(0),
