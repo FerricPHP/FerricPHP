@@ -91,7 +91,6 @@ liblzma has no row: only libxml2 and libxslt load it.
     - 4,000 objects of a class with 5 properties (public, protected, private, one an array;
       586 KB): 22.7 M
     - 4,000 arrays holding 8,000 `R:` and 3,999 `r:` (472 KB): 18.1 M
-
     Ours is to be measured on the same inputs with a release build.
     The plan, C's shape (`var_unserializer.re`):
     - `var_hash` as blocks of `*mut Value` into the values' final places: tables made at
@@ -106,7 +105,6 @@ liblzma has no row: only libxml2 and libxslt load it.
       `unserialize_nested_cell`/`unwrap_unserialized_cells` (php-ext-session, php-session)
       move to `var_tmp_var` slots as C's do;
     - the raw pointers are `unsafe`, each justified by the exact-size table it points into.
-
     About 10-14 h at 1 CPU with ext/standard/tests/serialize, ext/session, ext/spl, the
     Zend/tests `unserialize`/`oom_unserialize` tests and the php-cli suite. A cheaper first
     step, to measure before choosing (2-3 h): keep the cells, but drop the `cells` set (mark
@@ -123,7 +121,6 @@ liblzma has no row: only libxml2 and libxslt load it.
     - the constant is not deprecated, and public or of the scope itself;
     - a `CONSTANT_AST` value folds only when it is a plain persistent constant;
     - the op becomes a literal through `replace_by_const_or_qm_assign`.
-
     Ours (`zend_opt.rs` `pass1`) has no `FETCH_CLASS_CONSTANT` case: at
     `opcache.opt_debug_level=0x20000`, `echo ReflectionMethod::IS_PUBLIC` stays a fetch, where
     C folds it into the `ECHO`. This is speed and the dumps. The optimizer runs from
@@ -133,7 +130,7 @@ liblzma has no row: only libxml2 and libxslt load it.
     declarations. The scope comes from `ZendCompile` (`class_lc`, `class_consts`,
     `in_trait`). 1-2 h (row 15's estimate), with a suite test comparing an
     `opt_debug_level` dump against `php8.5 -n -d opcache.enable_cli=1`.
-  - `get_browser()` about **30× C** (`1.1 s` vs `0.03 s` release on test `browscap.ini`, `php-stdmisc` browscap matching; causes `gh12621.phpt` timeout in debug runs).
+  - `get_browser()` (`php-stdmisc` `browscap.rs`, the INI scanner and parser in `php-support`): measured 26 Dec 17:00 on a debug build against php8.5, `instructions:u`, with `ext/standard/tests/misc/browscap.ini` (300 KB, 3,198 sections, about 10K entries). Loading the file: **546M** ours (at the first call) against C's **30.7M** (at MINIT: `-d browscap=` set and no call, 52.1M, minus a bare run, 21.3M). One lookup: **224K** against **90K** (a Konqueror user agent), **1.8M** against **0.45M** (a Chrome one). A debug profile put the load in the INI scanner (a list of candidate rules and a list of lengths per token), the parser (`split_off` and clones of each token's bytes) and the memmove and free of both. `35248b5f8` takes those out: the scanner keeps only the best rule and a bitmask of lengths, the parser moves the bytes, and the matcher reads the lower-cased pattern and agent without copying them. Not yet measured on a release build (the old "30×, 1.1 s against 0.03 s" is from before and unverified): load = (ini set, no call) minus (bare), one lookup = (101 calls minus 1 call) / 100, on both binaries; then decide whether to load at MINIT as C does (FPM and `php -S` would then load once per process, not per request). The goal is ≤ 1.10× C; causes `gh12621.phpt` timeout in debug runs.
   - Measured 26 Dec 01:50 (plain release, `instructions:u` against php8.5):
     - generator `->send()` in a loop: **4.9× C** (`ext/zlib/tests/inflate_add_basic.phpt`, 18.5 G against 3.76 G). The time is in the VM's internal method-call path: `call_builtin_impl` 9%, `ObjectData::extra_entry` 5.6%, the cold `InitMethodCallFull` 4.7%, a `ParamInfo` clone and drop per call 3%, and an INI quantity `parse_internal` per call 1.2%. zlib itself is 5.7%.
     - the `zlib.*` stream filters on 16 MiB, the filter's cost alone: deflate **1.18× C** (69% in php-zlib's `longest_match` and `deflate_slow`, the Rust zlib port's match finder) and inflate **1.29× C** (`ZStream::run` and a memmove on the filter read path).
@@ -163,6 +160,30 @@ liblzma has no row: only libxml2 and libxslt load it.
     BMP and GD fixtures were the system libgd 2.3.3's and now come from the bundled C
     sources (`crates/php-gd/tests/fixtures/bundled-oracle.sh`); the parts that need
     turso_core itself to change are split out and ignored (§F row 5).
+- [~] **Internal classes' constants are typed** (found 26 Dec, done in `9f02539fa`): php-src
+  master's stubs type every internal class constant with its value's type, so
+  `ReflectionClassConstant::getType()` and `hasType()`, `ReflectionClass::__toString()`, and a
+  redeclaration in a child class ("Type of X::C must be compatible with P::C of type int") show
+  it; ours had none. Now `ClassBuilder::constant` takes the value's type, `untyped_constant` and
+  `deprecated_untyped_constant` give none (zend_test's 4 untyped stub constants, and the PDO
+  driver aliases C declares at MINIT without a type: `PDO::MYSQL_ATTR_*`, `PDO::SQLITE_*`), and
+  `lazy_constant` names its type. Test: `crates/php-cli/tests/typed_internal_constants.rs`, with
+  C's types of its 1,393 internal class constants (`.out`). Not yet built: the round runs it.
+  If it fails, the item's estimate stands (3-5 h); the places to look are the constants whose
+  stub type is not their value's (`mixed`, `int|array`, `int|string`, set by `set_const_type`)
+  and the error text of `variance.rs`'s `ConstantObligation`.
+- [ ] **The optimizer does not fold an internal class's constant** (found 26 Dec, given to the
+  Laravel agent; about 1-2 h): C's opcache pass 1 (`Zend/Optimizer/pass1.c`) replaces a
+  `FETCH_CLASS_CONSTANT` with the constant's value (`replace_by_const_or_qm_assign`) when
+  `zend_fetch_class_const_info` finds it: a class of the script or of `CG(class_table)`
+  (internal classes included), or `self`/`parent`; not deprecated; public or of the scope; not
+  `static::` of a non-final constant; a `CONSTANT_AST` value only when it is a bare persistent
+  constant. Ours keeps the fetch for an internal class's constant: at
+  `opcache.opt_debug_level=0x20000`, `ReflectionMethod::IS_PUBLIC`, `DateTimeInterface::ATOM`
+  and `ZipArchive::CREATE` stay `FETCH_CLASS_CONSTANT`. Visible in those dumps and in the
+  instructions run. C folds `ZipArchive::LIBZIP_VERSION` too (its value is set at MINIT);
+  ours computes it when first read (`ConstExpr::Native`, `f9885f9a9`), so folding it would load
+  libzip at compile time: the one case to weigh.
 - [ ] **Found 26 Dec 00:33 by the stream-allocation agent, outside its crates:**
   - `php://stdin` when fd 0 is a socket: C's `php_stream_url_wrap_php` opens it with
     `php_stream_sock_open_from_socket` (a 32-byte netstream data, another stream type); ours
