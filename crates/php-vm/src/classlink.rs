@@ -4515,13 +4515,14 @@ impl std::fmt::Debug for KeptSlot {
 }
 
 /// A static property found through `cls` may be written from now on: the
-/// kept links of the classes it may belong to, `cls` and its parents, put
-/// theirs back when they are next handed out ([`LinkedEntry::refresh`]).
+/// kept links of the classes it may belong to, `cls`, its parents and the
+/// traits they use, put theirs back when they are next handed out
+/// ([`LinkedEntry::refresh`]).
 pub(crate) fn note_statics_written(cls: &Class) {
     let mut class = Some(cls);
     while let Some(c) = class {
-        if let Some(e) = c.decl.as_ref().and_then(|d| d.kept.entry()) {
-            if !e.stale.get() {
+        for c in std::iter::once(c).chain(c.traits.iter().map(|t| &**t)) {
+            if let Some(e) = c.decl.as_ref().and_then(|d| d.kept.entry()) {
                 e.stale.set(true);
             }
         }
