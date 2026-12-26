@@ -5,7 +5,7 @@
 use super::order::{self, PropMeta};
 use super::{
     class_value, method_value, new_refl, rexc, set_name_props, str_arg, this, this_refl,
-    with_scope, zs, FnRef, PropRef, Refl, Reflected, PRIV, PUB, RO,
+    with_scope, zs, FnRef, PropRef, Refl, PRIV, PUB, RO,
 };
 use crate::builtins::classbuilder::ClassBuilder;
 use crate::class::{cflags, Class, ClassConst, TraitRule};
