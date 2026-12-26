@@ -36,6 +36,7 @@ mod php_cli_tests {
     mod builtin_function_short_ways;
     mod builtin_method_short_ways;
     mod builtin_named_skips;
+    mod cached_constant_expressions;
     mod call_plans;
     mod cgi_requests;
     mod cgi_script_dir_and_preload;
