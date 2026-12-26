@@ -456,6 +456,27 @@ impl Drop for PhpRef {
     }
 }
 
+/// The value of the reference at `block` when this is its last handle and
+/// nothing else is to be done with it (it is in no root buffer, bound to no
+/// typed property): moved out, the block freed. `None` leaves everything as
+/// it is.
+///
+/// # Safety
+///
+/// `block` is a live reference's; with `Some` the caller's handle is gone.
+pub(crate) unsafe fn into_inner(block: *mut u32) -> Option<Value> {
+    let p = block.cast::<RefBox>();
+    // SAFETY: the caller's; nobody else can reach the reference.
+    unsafe {
+        if (*p).count.get() != 1 || (*p).gc.get() != 0 || (*(*p).sources.get()).is_some() {
+            return None;
+        }
+        let v = (*p).value.get().read();
+        alloc::dealloc(p.cast(), Layout::new::<RefBox>());
+        Some(v)
+    }
+}
+
 /// `rc_dtor_func` of a reference: out of line and cold, so that the
 /// inline release stays the decrement and the possible-root check.
 #[cold]
