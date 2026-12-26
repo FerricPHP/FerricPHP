@@ -340,15 +340,6 @@ pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
 #[inline(never)]
 fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
     object::internal_ref::<ClosureData, _>(o, |d| {
-        if let Some(copy) = d.zend.0.get() {
-            let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
-            let this = d.this.as_ref().map(|t| crate::zend_execute::obj_word(t));
-            let called = d
-                .called
-                .as_ref()
-                .map_or(0, crate::zend_execute::called_scope_word);
-            return Some(ZendClosureCall { oa, this, called });
-        }
         if d.fake || d.magic_name.is_some() {
             return None;
         }
@@ -361,6 +352,11 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
         crate::zend_execute::fresh_run_time_cache(base);
         let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes());
         let same_scope = scope_lc == base.scope_lc.as_deref();
+        let this = d.this.as_ref().map(crate::zend_execute::obj_word);
+        let called = d
+            .called
+            .as_ref()
+            .map_or(0, crate::zend_execute::called_scope_word);
         let mut made = Box::<ClosureOpArray>::new_uninit();
         // SAFETY: every field of the block is written before it is taken as
         // made. The op array is a bitwise copy (`memcpy`) whose borrowed
@@ -373,10 +369,7 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
             let oa = (&raw mut (*p).oa).cast::<crate::zend_execute::OpArray>();
             std::ptr::copy_nonoverlapping(&raw const **base, oa, 1);
             if !same_scope {
-                (&raw mut (*oa).scope_lc).write(scope_lc.map(<[u8]>::to_vec));
-                let cache: Box<[std::cell::Cell<u64>]> =
-                    base.cache.iter().map(|_| std::cell::Cell::new(0)).collect();
-                (&raw mut (*oa).cache).write(cache);
+                give_own_scope(oa, scope_lc, base.cache.len());
             }
             (&raw mut (*oa).statics_of).write(std::ptr::null());
             // (Its scope found again: it may not be the declaration's.)
@@ -385,26 +378,39 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
             (&raw mut (*oa).closure_obj).write(crate::zend_execute::obj_word(o));
             (&raw mut (*p).own_scope).write(!same_scope);
             (&raw mut (*p).own_cache).write(!same_scope);
-            (&raw mut (*p).this_word)
-                .write(d.this.as_ref().map_or(0, crate::zend_execute::obj_word));
-            (&raw mut (*p).called_word).write(
-                d.called
-                    .as_ref()
-                    .map_or(0, crate::zend_execute::called_scope_word),
-            );
+            (&raw mut (*p).this_word).write(this.unwrap_or(0));
+            (&raw mut (*p).called_word).write(called);
             made.assume_init()
         };
         let _ = d.zend.0.set(made);
         let copy = d.zend.0.get()?;
         let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
-        let this = d.this.as_ref().map(|t| crate::zend_execute::obj_word(t));
-        let called = d
-            .called
-            .as_ref()
-            .map_or(0, crate::zend_execute::called_scope_word);
         Some(ZendClosureCall { oa, this, called })
     })
     .flatten()
+}
+
+/// The scope of a closure bound to another class than its declaration's,
+/// and an empty run-time cache of `cache_len` slots, for the copy `oa` of
+/// the declaration's op array ([`zend_closure_call_first`]).
+///
+/// # Safety
+/// `oa` is a bitwise copy whose own `scope_lc` and `cache` are the
+/// declaration's: they are replaced without being released.
+#[cold]
+#[inline(never)]
+unsafe fn give_own_scope(
+    oa: *mut crate::zend_execute::OpArray,
+    scope_lc: Option<&[u8]>,
+    cache_len: usize,
+) {
+    let cache: Box<[std::cell::Cell<u64>]> =
+        (0..cache_len).map(|_| std::cell::Cell::new(0)).collect();
+    // SAFETY: the caller's.
+    unsafe {
+        (&raw mut (*oa).scope_lc).write(scope_lc.map(<[u8]>::to_vec));
+        (&raw mut (*oa).cache).write(cache);
+    }
 }
 
 /// A closure's static-variable store.
