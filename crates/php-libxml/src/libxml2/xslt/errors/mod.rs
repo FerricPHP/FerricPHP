@@ -277,6 +277,48 @@ pub fn xsltSetTransformErrorFunc(
     }
 }
 
+/// xsltTransformError with a message the caller formatted: `msg` without
+/// its terminating NUL.
+pub(crate) fn transform_error_msg(
+    ctxt: *mut _xsltTransformContext,
+    style: *mut _xsltStylesheet,
+    node: *mut _xmlNode,
+    msg: &[u8],
+) {
+    let mut m = Vec::with_capacity(msg.len() + 1);
+    m.extend_from_slice(msg);
+    m.push(0);
+    xsltTransformError(ctxt, style, node, m.as_ptr().cast());
+}
+
+/// xsltGenericError(xsltGenericErrorContext, msg): the message alone, with
+/// no context line, through the handler PHP installs, or to stderr when
+/// none is set.
+pub(crate) fn generic_error_msg(msg: &[u8]) {
+    let mut m = Vec::with_capacity(msg.len() + 1);
+    m.extend_from_slice(msg);
+    m.push(0);
+    // SAFETY: the handler is the C variadic function registered with
+    // xsltSetGenericErrorFunc; the message goes as the argument of a "%s"
+    // format, so a '%' in it stays literal.
+    unsafe {
+        match crate::libxml2::abi::data_globals::xsltGenericError {
+            Some(handler) => {
+                let hv: unsafe extern "C" fn(*mut c_void, *const c_char, ...) =
+                    core::mem::transmute(handler);
+                hv(
+                    crate::libxml2::abi::data_globals::xsltGenericErrorContext,
+                    c"%s".as_ptr(),
+                    m.as_ptr().cast::<c_char>(),
+                );
+            }
+            None => {
+                let _ = libc::write(2, msg.as_ptr().cast(), msg.len());
+            }
+        }
+    }
+}
+
 /// Report an XSLT error.
 ///
 /// Faithful port of upstream xsltutils.c `xsltTransformError`: the

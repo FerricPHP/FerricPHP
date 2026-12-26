@@ -7189,12 +7189,18 @@ pub unsafe extern "C" fn xmlXPathEvalExpression(
 
 /// Map an internal XPath error message to its upstream `xmlXPathError` code
 /// (0-based, xpath.h) and raise it through the C context.
+/// The error a function returns to fail the evaluation with no message, as
+/// a C XPath function does by setting `ctxt->error` alone (xsltKeyFunction's
+/// XPATH_INVALID_ARITY after its own transform error).
+pub(crate) const XPATH_FAILED_SILENTLY: &str = "\u{1}failed silently";
+
 pub(crate) unsafe fn raise_internal_xpath_error(
     ctxt: *mut _xmlXPathContext,
     internal: &mut XPathContext,
     expr: &str,
 ) {
     let (xpath_code, message) = match internal.error.as_deref() {
+        Some(XPATH_FAILED_SILENTLY) => return,
         // libxml2 2.9.14 (xpath.c xmlXPathNodeCollectAndTest): the message
         // is the code's own text, without the prefix.
         Some(m) if m.starts_with("Undefined namespace prefix") => {
@@ -7891,7 +7897,16 @@ pub unsafe extern "C" fn xmlXPathFreeNodeSet(ns: *mut _xmlNodeSet) {
 pub(crate) fn xpath_compile_store(
     expr_str: &str,
 ) -> Result<*mut c_void, crate::libxml2::xml::xpath::parser::ParseError> {
-    match crate::libxml2::xml::xpath::compile_result(expr_str) {
+    xpath_compile_store_flags(expr_str, false)
+}
+
+/// [`xpath_compile_store`] for a context with `XML_XPATH_NOVAR` set when
+/// `novar` is true.
+pub(crate) fn xpath_compile_store_flags(
+    expr_str: &str,
+    novar: bool,
+) -> Result<*mut c_void, crate::libxml2::xml::xpath::parser::ParseError> {
+    match crate::libxml2::xml::xpath::compile_result_flags(expr_str, novar) {
         Ok(compiled) => {
             let mut map = COMPILED_EXPRS.lock();
             let mut counter = NEXT_COMPILED_KEY.lock();

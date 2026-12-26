@@ -386,11 +386,57 @@ pub unsafe fn xsltFreeDocCache(ctxt: *mut _xsltTransformContext) {
             libc::free((*cur).uri as *mut libc::c_void);
         }
         if !(*cur).doc.is_null() {
+            if (*cur).uri.is_null() {
+                crate::libxml2::xslt::keys::free_fragment_keys((*cur).doc);
+            }
             crate::libxml2::xml::tree::free_doc((*cur).doc);
         }
         libc::free(cur as *mut libc::c_void);
         cur = next;
     }
+}
+
+/// Whether `doc` is a result tree fragment of the transformation: named
+/// " fake node libxslt" (variables.c xsltCreateRVT), or one of the
+/// fragments kept in the document cache with no URI.
+///
+/// # SAFETY
+///
+/// - `ctxt` is a valid transform context and `doc` a valid document.
+pub(crate) unsafe fn is_result_tree_fragment(
+    ctxt: *mut _xsltTransformContext,
+    doc: *mut _xmlDoc,
+) -> bool {
+    if !(*doc).name.is_null() && *(*doc).name == b' ' as c_char {
+        return true;
+    }
+    let mut cur = (*ctxt).cache as *mut _xsltDocCacheEntry;
+    while !cur.is_null() {
+        if (*cur).doc == doc {
+            return (*cur).uri.is_null();
+        }
+        cur = (*cur).next;
+    }
+    false
+}
+
+/// Whether document() loaded `doc` for the transformation.
+///
+/// # SAFETY
+///
+/// - `ctxt` is a valid transform context.
+pub(crate) unsafe fn is_loaded_document(
+    ctxt: *mut _xsltTransformContext,
+    doc: *mut _xmlDoc,
+) -> bool {
+    let mut cur = (*ctxt).cache as *mut _xsltDocCacheEntry;
+    while !cur.is_null() {
+        if (*cur).doc == doc {
+            return !(*cur).uri.is_null();
+        }
+        cur = (*cur).next;
+    }
+    false
 }
 
 use std::ffi::c_void;

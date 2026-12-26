@@ -301,106 +301,40 @@ fn fn_id(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, Stri
     Ok(XPathValue::NodeSet(ret))
 }
 
-/// local-name(node-set?) — local part of name.
-///
-/// # Safety
-///
-/// - The node returned by `get_first_node` must be NULL or a valid
-///   `_xmlNode` that stays alive for the call; its `name` field must be
-///   NULL or a valid NUL-terminated string.
+/// local-name(node-set?) — the name of the first node: an element's,
+/// attribute's or processing instruction's name field, a namespace node's
+/// prefix, "" for any other node (xpath.c xmlXPathLocalNameFunction).
 fn fn_local_name(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
     let node = get_first_node(ctx, args, 0);
-    if let Some(node) = node {
-        unsafe {
-            // UPSTREAM-PARITY (xpath.c xmlXPathLocalNameFunction): a namespace
-            // node's name is its PREFIX, not the `name` field (which overlaps
-            // the `_xmlNs` layout). The Schematron skeleton selects
-            // `namespace::*[local-name()='xsi']`; reading the wrong field made
-            // the predicate fail and dropped every namespace declaration.
-            if (*node).type_
-                == crate::libxml2::abi::types::xmlElementType::XML_NAMESPACE_DECL as i32
-            {
-                let ns = node as *mut crate::libxml2::abi::structs::_xmlNs;
-                return Ok(XPathValue::String(
-                    crate::libxml2::xml::string::xmlstr_to_string((*ns).prefix),
-                ));
-            }
-            let name = crate::libxml2::xml::string::xmlstr_to_string((*node).name);
-            // Strip prefix if present
-            if let Some(pos) = name.find(':') {
-                Ok(XPathValue::String(name[pos + 1..].to_string()))
-            } else {
-                Ok(XPathValue::String(name))
-            }
-        }
-    } else {
-        Ok(XPathValue::String(String::new()))
-    }
+    // SAFETY: get_first_node gives a live node of the evaluated tree.
+    let name = node.map_or_else(String::new, |n| unsafe {
+        crate::libxml2::xml::xpath::exports::node_local_name(n)
+    });
+    Ok(XPathValue::String(name))
 }
 
-/// namespace-uri(node-set?) — namespace URI of node.
-///
-/// # Safety
-///
-/// - The node returned by `get_first_node` must be NULL or a valid
-///   `_xmlNode` that stays alive for the call; its `ns` pointer, when
-///   non-NULL, must point to a valid `_xmlNs` whose `href` is NULL or a
-///   valid NUL-terminated string.
+/// namespace-uri(node-set?) — the namespace URI of the first node when it
+/// is an element or attribute, "" otherwise (xpath.c
+/// xmlXPathNamespaceURIFunction).
 fn fn_namespace_uri(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
     let node = get_first_node(ctx, args, 0);
-    if let Some(node) = node {
-        unsafe {
-            if let Some(ns) = (*node).ns.as_ref() {
-                let uri = crate::libxml2::xml::string::xmlstr_to_string(ns.href);
-                Ok(XPathValue::String(uri))
-            } else {
-                Ok(XPathValue::String(String::new()))
-            }
-        }
-    } else {
-        Ok(XPathValue::String(String::new()))
-    }
+    // SAFETY: get_first_node gives a live node of the evaluated tree.
+    let uri = node.map_or_else(String::new, |n| unsafe {
+        crate::libxml2::xml::xpath::exports::node_namespace_uri(n)
+    });
+    Ok(XPathValue::String(uri))
 }
 
-/// name(node-set?) — QName of the first node in document order.
-///
-/// Element/attribute nodes bound to a prefixed namespace return
-/// `prefix:local`; everything else follows the local-name rule.
-///
-/// # Safety
-///
-/// - The node returned by `get_first_node` must be NULL or a valid
-///   `_xmlNode` that stays alive for the call; its `name` and `ns` fields
-///   must be valid.
+/// name(node-set?) — the QName of the first node: `prefix:name` for an
+/// element or attribute in a prefixed namespace, the local-name rule for
+/// every other node (xpath.c xmlXPathNameFunction).
 fn fn_name(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
     let node = get_first_node(ctx, args, 0);
-    if let Some(node) = node {
-        unsafe {
-            use crate::libxml2::abi::types::xmlElementType as ET;
-            let t = (*node).type_;
-            // UPSTREAM-PARITY (xpath.c xmlXPathNameFunction): a namespace
-            // node's name is its prefix.
-            if t == ET::XML_NAMESPACE_DECL as i32 {
-                let ns = node as *mut crate::libxml2::abi::structs::_xmlNs;
-                return Ok(XPathValue::String(
-                    crate::libxml2::xml::string::xmlstr_to_string((*ns).prefix),
-                ));
-            }
-            let name = crate::libxml2::xml::string::xmlstr_to_string((*node).name);
-            if (t == ET::XML_ELEMENT_NODE as i32 || t == ET::XML_ATTRIBUTE_NODE as i32)
-                && !name.is_empty()
-                && !(*node).ns.is_null()
-                && !(*(*node).ns).prefix.is_null()
-            {
-                let prefix = crate::libxml2::xml::string::xmlstr_to_string((*(*node).ns).prefix);
-                Ok(XPathValue::String(format!("{prefix}:{name}")))
-            } else {
-                Ok(XPathValue::String(name))
-            }
-        }
-    } else {
-        Ok(XPathValue::String(String::new()))
-    }
+    // SAFETY: get_first_node gives a live node of the evaluated tree.
+    let name = node.map_or_else(String::new, |n| unsafe {
+        crate::libxml2::xml::xpath::exports::node_qname(n)
+    });
+    Ok(XPathValue::String(name))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

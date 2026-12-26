@@ -88,7 +88,7 @@ use crate::libxml2::abi::allocator::xmlFreeImpl;
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::*;
 use crate::libxml2::xml::string::xml_strcmp;
-use crate::libxml2::xslt::patterns::{_xsltPattern, xsltFreePattern, xsltTestPattern};
+use crate::libxml2::xslt::patterns::{_xsltPattern, xsltFreePattern};
 use std::os::raw::{c_int, c_void};
 use std::ptr;
 
@@ -367,6 +367,11 @@ pub(crate) unsafe fn xsltFindTemplateInCtxt(
     if style.is_null() || node.is_null() {
         return ptr::null_mut();
     }
+    // pattern.c xsltGetTemplate: with a template pattern ending in key(),
+    // the document's keys are computed before matching.
+    if crate::libxml2::xslt::keys::compute_keys_for_template_lookup(ctxt, node) == -1 {
+        return ptr::null_mut();
+    }
     let mut best: *mut _xsltTemplate = ptr::null_mut();
     let mut best_priority: f64 = f64::NEG_INFINITY;
     let mut best_depth: c_int = c_int::MAX;
@@ -434,18 +439,15 @@ unsafe fn xsltFindTemplateRec(
             templ = (*templ).next;
             continue;
         }
-        if xsltTestPattern(ctxt, pattern_ptr, node) == 0 {
+        // ── Priority / import-precedence comparison ────────────────────
+        // Each `|` branch matches with its own priority, or with the
+        // template's priority attribute (pattern.c xsltAddTemplate).
+        let Some(effective_priority) =
+            crate::libxml2::xslt::patterns::pattern_match_priority(ctxt, pattern_ptr, node)
+        else {
             templ = (*templ).next;
             continue;
-        }
-
-        // ── Priority / import-precedence comparison ────────────────────
-        let effective_priority: f64 =
-            if (*templ).priority as f64 != crate::libxml2::xslt::patterns::XSLT_PAT_NO_PRIORITY {
-                (*templ).priority as f64
-            } else {
-                xsltDefaultPriorityFromNode((*templ).params as *mut _xmlNode)
-            };
+        };
 
         // Lower import depth wins; otherwise strictly higher priority;
         // otherwise keep the first candidate seen. The compiler PREPENDS match

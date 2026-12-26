@@ -1144,7 +1144,7 @@ pub unsafe extern "C" fn xsltParseStylesheetInclude(
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// `xsltParseContentError` (xslt.c): report a misplaced child node.
-unsafe fn xslt_parse_content_error(style: *mut _xsltStylesheet, node: *mut _xmlNode) {
+pub(crate) unsafe fn xslt_parse_content_error(style: *mut _xsltStylesheet, node: *mut _xmlNode) {
     if style.is_null() || node.is_null() {
         return;
     }

@@ -1033,16 +1033,10 @@ pub unsafe extern "C" fn xsltFindDocument(
         }
         cur = (*cur).next;
     }
-    // Also search the stylesheet's document list (upstream checks
-    // ctxt->style->docList for style documents).
-    if !(*ctxt).style.is_null() {
-        let mut s = (*(*ctxt).style).docList;
-        while !s.is_null() {
-            if (*s).doc == doc {
-                return s;
-            }
-            s = (*s).next;
-        }
+    // documents.c: the stylesheet's own document gives the source
+    // document's info.
+    if !(*ctxt).style.is_null() && doc == (*(*ctxt).style).doc {
+        return (*ctxt).document;
     }
     ptr::null_mut()
 }
@@ -1064,6 +1058,7 @@ pub unsafe extern "C" fn xsltFreeDocuments(ctxt: *mut _xsltTransformContext) {
     (*ctxt).docList = ptr::null_mut();
     while !cur.is_null() {
         let next = (*cur).next;
+        crate::libxml2::xslt::keys::xsltFreeDocumentKeys(cur);
         libc::free(cur as *mut libc::c_void);
         cur = next;
     }

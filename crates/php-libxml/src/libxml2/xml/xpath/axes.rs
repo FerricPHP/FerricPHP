@@ -828,7 +828,8 @@ mod tests {
     }
 }
 
-/// The axes and `node()` against libxml2 2.9.14 (php8.5's DOMXPath).
+/// The axes, `node()` and the node name functions against libxml2 2.9.14
+/// (php8.5's DOMXPath).
 #[cfg(test)]
 mod c_axes {
     use crate::libxml2::abi::structs::{_xmlNodeSet, _xmlXPathObject};
@@ -876,6 +877,38 @@ mod c_axes {
             x::xmlXPathFreeContext(ctx);
             crate::libxml2::xml::tree::free_doc(doc);
             out
+        }
+    }
+
+    /// name(), local-name() and namespace-uri() (xpath.c): the name field
+    /// whole, prefix and all, when the prefix was unbound at parse time; ""
+    /// for comments, text and the namespace URI of a namespace node.
+    #[test]
+    fn name_functions_as_2_9_14() {
+        let src = b"<!DOCTYPE r><r xmlns:p=\"urn:p\"><!--c--><?pi x?>t<![CDATA[d]]><a:b c:d=\"1\"/><p:e p:f=\"2\"/></r>";
+        for (expr, want) in [
+            ("name(/r/comment())", ""),
+            ("local-name(/r/comment())", ""),
+            ("name(/r/text())", ""),
+            ("local-name(/r/text())", ""),
+            ("namespace-uri(/r/text())", ""),
+            ("name(/r/processing-instruction())", "pi"),
+            ("local-name(/r/processing-instruction())", "pi"),
+            ("name(/r/*[1])", "a:b"),
+            ("local-name(/r/*[1])", "a:b"),
+            ("namespace-uri(/r/*[1])", ""),
+            ("local-name(/r/*[1]/@*)", "c:d"),
+            ("name(/r/*[2])", "p:e"),
+            ("local-name(/r/*[2])", "e"),
+            ("namespace-uri(/r/*[2])", "urn:p"),
+            ("name(/r/*[2]/@*)", "p:f"),
+            ("local-name(/r/*[2]/@*)", "f"),
+            ("name(/r/namespace::p)", "p"),
+            ("local-name(/r/namespace::p)", "p"),
+            ("namespace-uri(/r/namespace::p)", ""),
+            ("name(/)", ""),
+        ] {
+            assert_eq!(eval(src, expr), want, "{expr}");
         }
     }
 

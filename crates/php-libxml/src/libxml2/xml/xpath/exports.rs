@@ -3840,7 +3840,7 @@ pub unsafe extern "C" fn xmlXPathIdFunction(ctxt: *mut c_void, _nargs: c_int) {
 
 /// Local part of a node name (upstream `xmlXPathLocalNameFunction` first-node
 /// logic). Returns an empty string when the node has no local name.
-unsafe fn node_local_name(node: *mut _xmlNode) -> String {
+pub(crate) unsafe fn node_local_name(node: *mut _xmlNode) -> String {
     use crate::libxml2::abi::types::xmlElementType as ET;
     if node.is_null() {
         return String::new();
@@ -3855,13 +3855,12 @@ unsafe fn node_local_name(node: *mut _xmlNode) -> String {
                 if name.is_null() || *name == b' ' {
                     String::new()
                 } else {
-                    let s = CStr::from_ptr(name as *const c_char)
+                    // The name field as it is: an element or attribute whose
+                    // prefix was unbound at parse time keeps "a:b" there,
+                    // and C gives all of it.
+                    CStr::from_ptr(name as *const c_char)
                         .to_string_lossy()
-                        .into_owned();
-                    match s.split_once(':') {
-                        Some((_, local)) => local.to_string(),
-                        None => s,
-                    }
+                        .into_owned()
                 }
             }
             t if t == ET::XML_NAMESPACE_DECL as c_int => {
@@ -3884,7 +3883,7 @@ unsafe fn node_local_name(node: *mut _xmlNode) -> String {
 /// element/attribute nodes return `prefix:local` when bound to a prefixed
 /// namespace, else the plain name; every other node type falls back to the
 /// local-name rule.
-unsafe fn node_qname(node: *mut _xmlNode) -> String {
+pub(crate) unsafe fn node_qname(node: *mut _xmlNode) -> String {
     use crate::libxml2::abi::types::xmlElementType as ET;
     if node.is_null() {
         return String::new();
@@ -4047,7 +4046,7 @@ pub unsafe extern "C" fn xmlXPathNameFunction(ctxt: *mut c_void, nargs: c_int) {
 }
 
 /// Namespace URI of a node (upstream `xmlXPathNamespaceURIFunction`).
-unsafe fn node_namespace_uri(node: *mut _xmlNode) -> String {
+pub(crate) unsafe fn node_namespace_uri(node: *mut _xmlNode) -> String {
     use crate::libxml2::abi::types::xmlElementType as ET;
     if node.is_null() {
         return String::new();
@@ -4064,16 +4063,8 @@ unsafe fn node_namespace_uri(node: *mut _xmlNode) -> String {
                         .into_owned()
                 }
             }
-            t if t == ET::XML_NAMESPACE_DECL as c_int => {
-                let ns = node as *mut crate::libxml2::abi::structs::_xmlNs;
-                if (*ns).href.is_null() {
-                    String::new()
-                } else {
-                    CStr::from_ptr((*ns).href as *const c_char)
-                        .to_string_lossy()
-                        .into_owned()
-                }
-            }
+            // A namespace node has no namespace URI: C gives "" for every
+            // other node type.
             _ => String::new(),
         }
     }
@@ -5000,7 +4991,9 @@ pub unsafe extern "C" fn xmlXPathCtxtCompile(
             Ok(s) => s,
             Err(_) => return ptr::null_mut(),
         };
-        match crate::libxml2::abi::exports_xml2::xpath_compile_store(expr_str) {
+        let novar =
+            !ctxt.is_null() && (*ctxt).flags & crate::libxml2::abi::constants::XML_XPATH_NOVAR != 0;
+        match crate::libxml2::abi::exports_xml2::xpath_compile_store_flags(expr_str, novar) {
             Ok(key) => key,
             Err(e) => {
                 if ctxt.is_null() {
@@ -5019,26 +5012,7 @@ pub unsafe extern "C" fn xmlXPathCtxtCompile(
                     // exceeded") and the predicate grammar failure
                     // (XPATH_INVALID_PREDICATE_ERROR, "Invalid predicate") —
                     // both verified against the 2.15.3 oracle.
-                    let (code, msg) = if e.error_code
-                        == crate::libxml2::abi::types::XPATH_INVALID_PREDICATE_ERROR
-                    {
-                        (
-                            crate::libxml2::abi::types::XPATH_INVALID_PREDICATE_ERROR,
-                            "Invalid predicate",
-                        )
-                    } else if e.error_code
-                        == crate::libxml2::abi::types::XPATH_RECURSION_LIMIT_EXCEEDED
-                    {
-                        (
-                            crate::libxml2::abi::types::XPATH_RECURSION_LIMIT_EXCEEDED,
-                            "Recursion limit exceeded",
-                        )
-                    } else {
-                        (
-                            crate::libxml2::abi::types::XPATH_EXPR_ERROR,
-                            "Invalid expression",
-                        )
-                    };
+                    let (code, msg) = compile_error_code_message(e.error_code);
                     unsafe {
                         crate::libxml2::abi::exports_xml2::raise_xpath_error(
                             ctxt, code, msg, expr_str,
@@ -5049,6 +5023,26 @@ pub unsafe extern "C" fn xmlXPathCtxtCompile(
             }
         }
     })
+}
+
+/// The xpath.c error code and message a failed compile reports: compile
+/// failures surface as "Invalid expression" (XPATH_EXPR_ERROR) except the
+/// variable reference under `XML_XPATH_NOVAR` ("Forbidden variable"), the
+/// predicate grammar failure ("Invalid predicate") and the recursion budget
+/// ("Recursion limit exceeded").
+pub(crate) fn compile_error_code_message(error_code: c_int) -> (c_int, &'static str) {
+    use crate::libxml2::abi::types::{
+        XPATH_EXPR_ERROR, XPATH_FORBID_VARIABLE_ERROR, XPATH_INVALID_PREDICATE_ERROR,
+        XPATH_RECURSION_LIMIT_EXCEEDED,
+    };
+    match error_code {
+        XPATH_FORBID_VARIABLE_ERROR => (XPATH_FORBID_VARIABLE_ERROR, "Forbidden variable"),
+        XPATH_INVALID_PREDICATE_ERROR => (XPATH_INVALID_PREDICATE_ERROR, "Invalid predicate"),
+        XPATH_RECURSION_LIMIT_EXCEEDED => {
+            (XPATH_RECURSION_LIMIT_EXCEEDED, "Recursion limit exceeded")
+        }
+        _ => (XPATH_EXPR_ERROR, "Invalid expression"),
+    }
 }
 
 /// `xmlXPathObject *xmlXPathCompiledEval(xmlXPathCompExpr *comp, xmlXPathContext *ctx)`.
@@ -5077,9 +5071,18 @@ pub unsafe extern "C" fn xmlXPathCompiledEval(
         // evaluating, exactly like xmlXPathEvalExpression does.
         let state = crate::libxml2::abi::exports_xml2::enter_xpath_eval(ctx, internal);
         internal.clear_error();
-        let registry = crate::libxml2::abi::exports_xml2::xpath_compiled_registry();
-        let map = registry.lock();
-        let result = match map.get(&(comp as u64)) {
+        // The registry lock is released before evaluating: an evaluation can
+        // compile or evaluate another expression (key() building a key table
+        // evaluates the key's 'match' and 'use'). Each expression is boxed, so
+        // its address holds while it stays registered, and its owner frees it
+        // only after this call returns.
+        let compiled: *const crate::libxml2::xml::xpath::ast::CompiledExpr = {
+            let registry = crate::libxml2::abi::exports_xml2::xpath_compiled_registry();
+            let map = registry.lock();
+            map.get(&(comp as u64))
+                .map_or(ptr::null(), |c| &raw const **c)
+        };
+        let result = match compiled.as_ref() {
             Some(compiled) => match crate::libxml2::xml::xpath::evaluate(compiled, internal) {
                 Some(mut val) => {
                     crate::libxml2::xml::xpath::sort_result(&mut val);
@@ -5101,7 +5104,6 @@ pub unsafe extern "C" fn xmlXPathCompiledEval(
             },
             None => ptr::null_mut(),
         };
-        drop(map);
         crate::libxml2::abi::exports_xml2::leave_xpath_eval(internal, state);
         result
     })

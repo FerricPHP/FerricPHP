@@ -926,7 +926,6 @@ pub unsafe extern "C" fn xsltKeyFunction(ctxt: *mut c_void, nargs: c_int) {
         let mut key_uri: *const xmlChar = ptr::null();
         let tctxt = transform_context_from_parser(ctxt);
         let xpctxt = (*pc).context;
-        let mut tmp_node: *mut _xmlNode = ptr::null_mut();
 
         if tctxt.is_null() || xpctxt.is_null() {
             (*pc).error = XPATH_INVALID_TYPE as c_int;
@@ -978,59 +977,21 @@ pub unsafe extern "C" fn xsltKeyFunction(ctxt: *mut c_void, nargs: c_int) {
                     (*pc).error = XPATH_INVALID_TYPE as c_int;
                 } else {
                     let value = (*obj2).stringval;
-
-                    // Determine the context node's owner doc.
-                    if (*xpctxt).node.is_null() {
-                        tmp_node = ptr::null_mut();
-                    } else if (*xpctxt).node.is_null()
-                        || (*(*xpctxt).node).type_ != XML_NAMESPACE_DECL as c_int
-                    {
-                        tmp_node = (*xpctxt).node;
-                    } else {
-                        // Namespace node: the owner element is stored in
-                        // ns->next (libxml2 XPath hack).
-                        let ns = (*xpctxt).node as *mut _xmlNs;
-                        if !(*ns).next.is_null() && (*(*ns).next).type_ == XML_ELEMENT_NODE as c_int
-                        {
-                            tmp_node = (*ns).next as *mut _xmlNode;
-                        }
-                    }
-
-                    if tmp_node.is_null() || (*tmp_node).doc.is_null() {
-                        xslt_error(
-                            tctxt,
-                            b"Internal error in xsltKeyFunction(): Couldn't get the doc of the XPath context node.\n\0",
-                        );
-                    } else if (*tctxt).document.is_null()
-                        || (*(*tctxt).document).doc != (*tmp_node).doc
-                    {
-                        // UPSTREAM-PARITY (simplified): upstream switches
-                        // tctxt->document to the context node's document
-                        // wrapper (xsltNewDocument / xsltFindDocument).
-                        // The candidate indexes key tables on the main
-                        // document wrapper only (see xsltInitKeys /
-                        // xsltEvalKeyFunction in src/xslt/keys), so no
-                        // switch is performed here; the lookup below uses
-                        // ctxt->document as-is.
-                        if (*tctxt).document.is_null() {
-                            (*tctxt).state = XSLT_STATE_STOPPED;
-                        }
-                    }
-
-                    if (*tctxt).document.is_null() {
-                        xslt_error(
-                            tctxt,
-                            b"Internal error in xsltKeyFunction(): Could not get the document info of a context doc.\n\0",
-                        );
-                        (*tctxt).state = XSLT_STATE_STOPPED;
-                    } else {
-                        // Get/compute the key value. UPSTREAM-PARITY: the
-                        // candidate's key-table lookup (xsltEvalKeyFunction)
-                        // matches tables by local name only; the namespace
-                        // URI resolved above is not part of the lookup
-                        // (same behaviour as the internal engine's key()).
-                        nodelist =
-                            crate::libxml2::xslt::keys::xsltEvalKeyFunction(tctxt, key, value);
+                    // functions.c: the key's document is the context node's
+                    // (keys.rs key_function_lookup reports the failures).
+                    let mut found: Vec<*mut _xmlNode> = Vec::new();
+                    let _ = crate::libxml2::xslt::keys::key_function_lookup(
+                        tctxt,
+                        (*xpctxt).node,
+                        key,
+                        key_uri,
+                        value,
+                        &mut found,
+                    );
+                    nodelist =
+                        crate::libxml2::abi::exports_xml2::xmlXPathNodeSetCreate(ptr::null_mut());
+                    for node in found {
+                        crate::libxml2::xml::xpath::exports::xmlXPathNodeSetAdd(nodelist, node);
                     }
                 }
 

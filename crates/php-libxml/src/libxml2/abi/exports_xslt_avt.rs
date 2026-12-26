@@ -2076,6 +2076,17 @@ pub unsafe extern "C" fn xsltGetQNameURI(
     *qname.add(len) = 0;
     let ns = xmlSearchNs((*node).doc, node, qname);
     if ns.is_null() {
+        // "%s:%s : no namespace bound to prefix %s\n"
+        let prefix = core::slice::from_raw_parts(qname, len);
+        let local = core::slice::from_raw_parts(qname.add(len + 1), qlen - len - 1);
+        let mut m = Vec::with_capacity(2 * len + local.len() + 36);
+        m.extend_from_slice(prefix);
+        m.push(b':');
+        m.extend_from_slice(local);
+        m.extend_from_slice(b" : no namespace bound to prefix ");
+        m.extend_from_slice(prefix);
+        m.push(b'\n');
+        crate::libxml2::xslt::errors::generic_error_msg(&m);
         *name = ptr::null_mut();
         xmlFreeImpl(qname as *mut c_void);
         return ptr::null();

@@ -1,4 +1,5 @@
-// Derived from libxslt 1.1.45 pattern.c, through libxml-rs 0.1.0-alpha.60 src/xslt/patterns/mod.rs.
+// Derived from libxslt 1.1.45 pattern.c. Similarity metric to original: 7%
+// Through libxml-rs 0.1.0-alpha.60 src/xslt/patterns/mod.rs.
 //   libxslt: Copyright (C) 2001-2002 Daniel Veillard.  All Rights Reserved. Author: daniel@veillard.com
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -135,6 +136,9 @@ pub(crate) struct XsltPattern {
     /// The parsed XPath expression (kept for predicate evaluation).
     #[allow(dead_code)]
     pub expr: Expr,
+    /// The branch's default priority (pattern.c xsltCompilePattern): each
+    /// `|` alternative has its own.
+    pub priority: f64,
 }
 
 /// One entry in the step chain of a compiled pattern.
@@ -145,6 +149,14 @@ pub(crate) enum PatternStepEntry {
     /// A `//` separator — matches descendant-or-self::node().
     #[allow(dead_code)]
     DescendantOrSelf,
+    /// `key('name', 'value')` (pattern.c XSLT_OP_KEY): the node is one the
+    /// key gives for the value in the current document. The name is the
+    /// literal as written, its prefix not resolved, as in libxslt. Both
+    /// are NUL-terminated.
+    Key { name: Vec<u8>, value: Vec<u8> },
+    /// `id('value')` (pattern.c XSLT_OP_ID): the node is the element whose
+    /// ID is the value. NUL-terminated.
+    Id(Vec<u8>),
 }
 
 /// Full compiled pattern (union of multiple sub-patterns).
@@ -152,6 +164,9 @@ pub(crate) enum PatternStepEntry {
 pub(crate) struct CompiledPattern {
     /// The branches of a union pattern (`pattern1 | pattern2`).
     pub patterns: Vec<XsltPattern>,
+    /// The template's `priority` attribute, which every branch takes
+    /// (pattern.c xsltAddTemplate).
+    pub explicit_priority: Option<f64>,
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -340,7 +355,10 @@ fn compile_pattern_string(pattern_str: &str) -> Option<CompiledPattern> {
     // Decompose the expression into pattern branches
     let patterns = decompose_pattern(&expr, pattern_str)?;
 
-    Some(CompiledPattern { patterns })
+    Some(CompiledPattern {
+        patterns,
+        explicit_priority: None,
+    })
 }
 
 /// Decompose an XPath expression into a list of pattern branches.
@@ -367,13 +385,26 @@ fn decompose_pattern(expr: &Expr, original: &str) -> Option<Vec<XsltPattern>> {
 /// Convert a single (non-union) XPath expression into a `XsltPattern`.
 fn expr_to_pattern(expr: &Expr, original: &str) -> Option<XsltPattern> {
     let (steps, is_absolute) = collect_steps(expr)?;
-
+    let priority = branch_priority(&steps, is_absolute);
     Some(XsltPattern {
         steps,
         is_absolute,
         original: original.to_string(),
         expr: expr.clone(),
+        priority,
     })
+}
+
+/// The default priority of one branch (pattern.c xsltCompilePattern): a
+/// single step without predicates takes its node test's priority; a path,
+/// an absolute pattern, a predicate, `id()` and `key()` take 0.5.
+fn branch_priority(steps: &[PatternStepEntry], is_absolute: bool) -> f64 {
+    match steps {
+        [PatternStepEntry::Step(step)] if !is_absolute && step.predicates.is_empty() => {
+            node_test_priority(&step.node_test)
+        }
+        _ => 0.5,
+    }
 }
 
 /// Collect the steps from an XPath expression in reverse order.
@@ -452,15 +483,22 @@ fn collect_steps(expr: &Expr) -> Option<(Vec<PatternStepEntry>, bool)> {
                     });
                     Some((vec![entry], false))
                 }
-                // id() and key() are handled as filter-like patterns.
-                None if name == "id" || name == "key" => {
-                    let entry = PatternStepEntry::Step(XsltPatternStep {
-                        axis: Axis::Self_,
-                        node_test: NodeTest::Node,
-                        predicates: vec![],
-                    });
-                    Some((vec![entry], false))
-                }
+                // IdKeyPattern: id(Literal) and key(Literal, Literal)
+                // (pattern.c xsltCompileIdKeyPattern).
+                None if name == "id" => match args.as_slice() {
+                    [Expr::StringLiteral(v)] => Some((vec![PatternStepEntry::Id(nul(v))], false)),
+                    _ => None,
+                },
+                None if name == "key" => match args.as_slice() {
+                    [Expr::StringLiteral(n), Expr::StringLiteral(v)] => Some((
+                        vec![PatternStepEntry::Key {
+                            name: nul(n),
+                            value: nul(v),
+                        }],
+                        false,
+                    )),
+                    _ => None,
+                },
                 None => None,
             }
         }
@@ -470,6 +508,84 @@ fn collect_steps(expr: &Expr) -> Option<(Vec<PatternStepEntry>, bool)> {
             None
         }
     }
+}
+
+/// `s` as NUL-terminated bytes.
+fn nul(s: &str) -> Vec<u8> {
+    let mut v = Vec::with_capacity(s.len() + 1);
+    v.extend_from_slice(s.as_bytes());
+    v.push(0);
+    v
+}
+
+/// Give every branch of `pattern` the template's `priority` attribute.
+///
+/// # Safety
+///
+/// `pattern` is NULL or was returned by [`xsltCompilePattern`] and not freed.
+pub(crate) unsafe fn set_explicit_priority(pattern: *mut _xsltPattern, priority: f64) {
+    if let Some(compiled) = pattern.cast::<CompiledPattern>().as_mut() {
+        compiled.explicit_priority = Some(priority);
+    }
+}
+
+/// Whether a template of `style` has a pattern branch ending in key(),
+/// which libxslt files in `style->keyMatch` (pattern.c xsltAddTemplate).
+///
+/// # Safety
+///
+/// `style` is a valid stylesheet whose templates carry their compiled
+/// patterns in `params`.
+pub(crate) unsafe fn style_has_key_match(style: *mut _xsltStylesheet) -> bool {
+    let mut templ = (*style).templates;
+    while !templ.is_null() {
+        if let Some(compiled) = (*templ).params.cast::<CompiledPattern>().as_ref() {
+            if compiled
+                .patterns
+                .iter()
+                .any(|b| matches!(b.steps.first(), Some(PatternStepEntry::Key { .. })))
+            {
+                return true;
+            }
+        }
+        templ = (*templ).next;
+    }
+    false
+}
+
+/// The priority with which `node` matches `pattern`: the highest of the
+/// matching branches (each `|` alternative is a template entry of its own
+/// in libxslt), or `None` when no branch matches.
+///
+/// # Safety
+///
+/// `pattern` is NULL or a compiled pattern; `ctxt` NULL or a valid
+/// transform context; `node` NULL or a valid node.
+pub(crate) unsafe fn pattern_match_priority(
+    ctxt: *mut _xsltTransformContext,
+    pattern: *mut _xsltPattern,
+    node: *mut _xmlNode,
+) -> Option<f64> {
+    let compiled = pattern.cast::<CompiledPattern>().as_ref()?;
+    if node.is_null() {
+        return None;
+    }
+    let xpath_ctxt = if ctxt.is_null() {
+        ptr::null_mut()
+    } else {
+        (*ctxt).xpathCtxt
+    };
+    let mut best: Option<f64> = None;
+    for branch in &compiled.patterns {
+        let p = compiled.explicit_priority.unwrap_or(branch.priority);
+        if best.is_some_and(|b| b >= p) {
+            continue;
+        }
+        if match_sub_pattern(branch, node, xpath_ctxt, ctxt) {
+            best = Some(p);
+        }
+    }
+    best
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -528,7 +644,7 @@ pub unsafe fn xsltTestPattern(
     };
 
     for sub_pattern in &compiled.patterns {
-        if match_sub_pattern(sub_pattern, node, xpath_ctxt) {
+        if match_sub_pattern(sub_pattern, node, xpath_ctxt, ctxt) {
             return 1;
         }
     }
@@ -747,116 +863,137 @@ unsafe fn match_pattern_step(pattern_node: *mut _xmlNode, node: *mut _xmlNode) -
 }
 
 /// Check if a node matches a single (non-union) sub-pattern.
+///
+/// The steps run from the matched node outwards (pattern.c
+/// xsltTestCompMatchDirect over the reversed steps): each step after the
+/// first is tested on the parent of the node the step before it matched
+/// (XSLT_OP_PARENT), a `//` on any ancestor (XSLT_OP_ANCESTOR, trying each
+/// in turn), and an absolute pattern's outermost step on a child of the
+/// document node (XSLT_OP_ROOT).
 unsafe fn match_sub_pattern(
     pattern: &XsltPattern,
     node: *mut _xmlNode,
     xpath_ctxt: *mut _xmlXPathContext,
+    tctxt: *mut _xsltTransformContext,
 ) -> bool {
-    // The steps are stored in reverse order (innermost first).
-    // Walk them from the node upward through the tree.
     if pattern.steps.is_empty() {
-        // Empty steps with is_absolute means the pattern is "/", which
-        // matches only the document root node.
+        // "/" matches only the document node.
         return pattern.is_absolute && is_document_node(node);
     }
-
-    // Start with the first step (the one closest to the matched node)
-    let mut current_node = node;
-
-    for (i, entry) in pattern.steps.iter().enumerate() {
-        match entry {
-            PatternStepEntry::Step(step) => {
-                if !match_step(step, current_node, xpath_ctxt, i == 0) {
-                    return false;
-                }
-                // For the first step, we stay on the current node (Self_ axis)
-                // or traverse to children/parent depending on the axis.
-                // For subsequent steps, we need to move upward.
-                if i > 0 {
-                    // Move to parent for the next step
-                    current_node = (*current_node).parent;
-                    if current_node.is_null() {
-                        return false;
-                    }
-                }
-            }
-            PatternStepEntry::DescendantOrSelf => {
-                // `//` matches descendant-or-self::node()
-                // This means any ancestor path is valid.
-                // Since steps are in reverse order, this separates
-                // the inner steps (already matched) from outer steps.
-                // We need to find an ancestor that matches the remaining steps.
-                let remaining: Vec<_> = pattern.steps[i + 1..]
-                    .iter()
-                    .filter_map(|e| {
-                        if let PatternStepEntry::Step(s) = e {
-                            Some(s.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-
-                if remaining.is_empty() {
-                    return true;
-                }
-
-                // Try each ancestor
-                let mut ancestor = current_node;
-                loop {
-                    ancestor = (*ancestor).parent;
-                    if ancestor.is_null() {
-                        return false;
-                    }
-                    if match_steps_sequence(&remaining, ancestor, xpath_ctxt) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
-    // If the pattern is absolute, the final ancestor must be the document root
-    if pattern.is_absolute {
-        // After walking up all steps, current_node should be the document node
-        if current_node.is_null() {
-            return true;
-        }
-        // Walk up to root
-        let mut n = node;
-        loop {
-            let parent = (*n).parent;
-            if parent.is_null() {
-                break;
-            }
-            n = parent;
-        }
-        // n is now the root — check if it's the document node
-        return (*n).type_ == 9 || (*n).type_ == 13; // XML_DOCUMENT_NODE or XML_HTML_DOCUMENT_NODE
-    }
-
-    true
+    match_entries(
+        &pattern.steps,
+        0,
+        node,
+        xpath_ctxt,
+        tctxt,
+        pattern.is_absolute,
+    )
 }
 
-/// Match a sequence of steps against a node, starting from the innermost step.
-unsafe fn match_steps_sequence(
-    steps: &[XsltPatternStep],
+/// Whether `entry` is the `descendant-or-self::node()` step a `//` stands for.
+fn is_descendant_or_self(entry: &PatternStepEntry) -> bool {
+    match entry {
+        PatternStepEntry::DescendantOrSelf => true,
+        PatternStepEntry::Step(s) => {
+            s.axis == Axis::DescendantOrSelf
+                && s.node_test == NodeTest::Node
+                && s.predicates.is_empty()
+        }
+        _ => false,
+    }
+}
+
+/// The parent a pattern step moves to (XSLT_OP_PARENT): none for a
+/// document or namespace node.
+unsafe fn pattern_parent(node: *mut _xmlNode) -> *mut _xmlNode {
+    let t = (*node).type_;
+    if t == xmlElementType::XML_DOCUMENT_NODE as c_int
+        || t == xmlElementType::XML_HTML_DOCUMENT_NODE as c_int
+        || t == xmlElementType::XML_NAMESPACE_DECL as c_int
+    {
+        return ptr::null_mut();
+    }
+    (*node).parent
+}
+
+/// Whether `steps[i..]` match, `node` being the node for `steps[i]`.
+unsafe fn match_entries(
+    steps: &[PatternStepEntry],
+    i: usize,
     node: *mut _xmlNode,
     xpath_ctxt: *mut _xmlXPathContext,
+    tctxt: *mut _xsltTransformContext,
+    is_absolute: bool,
 ) -> bool {
-    let mut current = node;
-    for (i, step) in steps.iter().enumerate() {
-        if !match_step(step, current, xpath_ctxt, i == 0) {
-            return false;
-        }
-        if i < steps.len() - 1 {
-            current = (*current).parent;
-            if current.is_null() {
-                return false;
-            }
-        }
+    if node.is_null() {
+        return false;
     }
-    true
+    let entry = &steps[i];
+    if is_descendant_or_self(entry) {
+        // A leading `//` matches wherever the node is.
+        if i + 1 == steps.len() {
+            return true;
+        }
+        let mut ancestor = pattern_parent(node);
+        while !ancestor.is_null() {
+            if match_entries(steps, i + 1, ancestor, xpath_ctxt, tctxt, is_absolute) {
+                return true;
+            }
+            ancestor = pattern_parent(ancestor);
+        }
+        return false;
+    }
+    let matched = match entry {
+        PatternStepEntry::Step(step) => match_step(step, node, xpath_ctxt),
+        PatternStepEntry::Key { name, value } => match_key(tctxt, name, value, node),
+        PatternStepEntry::Id(value) => match_id(value, node),
+        PatternStepEntry::DescendantOrSelf => true,
+    };
+    if !matched {
+        return false;
+    }
+    if i + 1 == steps.len() {
+        if !is_absolute {
+            return true;
+        }
+        let parent = pattern_parent(node);
+        return !parent.is_null() && is_document_node(parent);
+    }
+    if is_descendant_or_self(&steps[i + 1]) {
+        return match_entries(steps, i + 1, node, xpath_ctxt, tctxt, is_absolute);
+    }
+    let parent = pattern_parent(node);
+    !parent.is_null() && match_entries(steps, i + 1, parent, xpath_ctxt, tctxt, is_absolute)
+}
+
+/// XSLT_OP_KEY: `node` is among the nodes the key gives for the value in
+/// the current document (xsltGetKey, which computes the keys if needed).
+unsafe fn match_key(
+    tctxt: *mut _xsltTransformContext,
+    name: &[u8],
+    value: &[u8],
+    node: *mut _xmlNode,
+) -> bool {
+    if tctxt.is_null() {
+        return false;
+    }
+    let list =
+        crate::libxml2::xslt::keys::xsltGetKey(tctxt, name.as_ptr(), ptr::null(), value.as_ptr());
+    if list.is_null() {
+        return false;
+    }
+    let n = usize::try_from((*list).nodeNr).unwrap_or(0);
+    (0..n).any(|k| *(*list).nodeTab.add(k) == node)
+}
+
+/// XSLT_OP_ID: `node` is the element that owns the ID attribute of the
+/// value.
+unsafe fn match_id(value: &[u8], node: *mut _xmlNode) -> bool {
+    if (*node).type_ != xmlElementType::XML_ELEMENT_NODE as c_int {
+        return false;
+    }
+    let id = crate::libxml2::abi::exports_xml2::xmlGetID((*node).doc, value.as_ptr());
+    !id.is_null() && (*id).parent == node
 }
 
 /// Check if a node is a document node (XML_DOCUMENT_NODE or XML_HTML_DOCUMENT_NODE).
@@ -867,184 +1004,144 @@ unsafe fn is_document_node(node: *mut _xmlNode) -> bool {
     (*node).type_ == 9 || (*node).type_ == 13
 }
 
-/// Check if a single step matches a node.
-///
-/// A step `axis::node-test[predicates]` matches if:
-/// 1. The axis relationship holds between the context and the node.
-/// 2. The node test matches the node.
-/// 3. All predicates evaluate to true.
+/// Check if a single step matches a node: its test (pattern.c
+/// xsltTestStepMatch), then its predicates.
 unsafe fn match_step(
     step: &XsltPatternStep,
     node: *mut _xmlNode,
     xpath_ctxt: *mut _xmlXPathContext,
-    _is_first: bool,
 ) -> bool {
     if node.is_null() {
         return false;
     }
-
-    let node_ref = &*node;
-    let node_type = node_ref.type_;
-
-    // Step 1: Check the axis
-    match step.axis {
-        Axis::Attribute => {
-            // Must be an attribute node
-            if node_type != 2 {
-                // XML_ATTRIBUTE_NODE
-                return false;
-            }
-        }
-        Axis::Child | Axis::Self_
-            // Child and Self axes match elements, text, comments, PIs
-            // (all non-document, non-attribute, non-namespace nodes)
-            if (node_type == 2 || node_type == 9 || node_type == 13)
-                // Skip attributes and document nodes for child:: tests
-                && step.axis == Axis::Child
-                    && node_type != 1
-                    && node_type != 3
-                    && node_type != 4
-                    && node_type != 7
-                    && node_type != 8
-                => {
-                    return false;
-                }
-        _ => {
-            // Other axes are not typically used in patterns
-            // For completeness, accept the node
-        }
-    }
-
-    // Step 2: Check the node test
-    if !match_node_test(node, &step.node_test) {
+    let test_ok = if step.axis == Axis::Attribute {
+        match_attribute_test(node, &step.node_test)
+    } else {
+        match_node_test(node, &step.node_test)
+    };
+    if !test_ok {
         return false;
     }
-
-    // Step 3: Evaluate predicates (if any)
-    if !step.predicates.is_empty() {
-        if xpath_ctxt.is_null() {
-            // Without an XPath context, we can't evaluate predicates
-            // For now, skip predicates (libxslt would also need a context)
-            return true;
-        }
-
-        if !evaluate_predicates(node, &step.predicates, xpath_ctxt) {
-            return false;
-        }
+    if !step.predicates.is_empty()
+        && !xpath_ctxt.is_null()
+        && !evaluate_predicates(node, &step.predicates, xpath_ctxt)
+    {
+        return false;
     }
-
     true
 }
 
-/// Check if a node matches a node test.
+/// Whether the node's name field is `name`.
+unsafe fn node_name_is(node: *mut _xmlNode, name: &str) -> bool {
+    let n = (*node).name;
+    !n.is_null() && std::ffi::CStr::from_ptr(n.cast()).to_bytes() == name.as_bytes()
+}
+
+/// The namespace URI of an element or attribute, None when it has no
+/// namespace or the namespace has no URI.
+unsafe fn node_ns_href<'a>(node: *mut _xmlNode) -> Option<&'a [u8]> {
+    let ns = (*node).ns;
+    if ns.is_null() || (*ns).href.is_null() {
+        return None;
+    }
+    Some(std::ffi::CStr::from_ptr((*ns).href.cast()).to_bytes())
+}
+
+/// The namespace test of XSLT_OP_ELEM and XSLT_OP_NS: an element without
+/// a namespace needs a test without a URI, and one with a namespace URI
+/// needs that URI.
+unsafe fn element_ns_matches(node: *mut _xmlNode, uri: Option<&str>) -> bool {
+    if (*node).ns.is_null() {
+        return uri.is_none();
+    }
+    match node_ns_href(node) {
+        None => true,
+        Some(href) => uri.is_some_and(|u| u.as_bytes() == href),
+    }
+}
+
+/// The node test of a child-axis step (pattern.c xsltTestStepMatch): a
+/// name or `*` matches elements only, `node()` elements, text, CDATA
+/// sections, comments and processing instructions; an unprefixed name has
+/// no namespace.
 unsafe fn match_node_test(node: *mut _xmlNode, node_test: &NodeTest) -> bool {
     if node.is_null() {
         return false;
     }
-
-    let node_ref = &*node;
-    let node_type = node_ref.type_;
-
+    let t = (*node).type_;
+    let element = t == xmlElementType::XML_ELEMENT_NODE as c_int;
     match node_test {
         NodeTest::Node => {
-            // Matches any node
-            true
+            element
+                || t == xmlElementType::XML_TEXT_NODE as c_int
+                || t == xmlElementType::XML_CDATA_SECTION_NODE as c_int
+                || t == xmlElementType::XML_COMMENT_NODE as c_int
+                || t == xmlElementType::XML_PI_NODE as c_int
         }
         NodeTest::Text => {
-            // text() — text nodes (type 3) or CDATA sections (type 4)
-            node_type == 3 || node_type == 4
+            t == xmlElementType::XML_TEXT_NODE as c_int
+                || t == xmlElementType::XML_CDATA_SECTION_NODE as c_int
         }
-        NodeTest::Comment => {
-            // comment() — comment nodes (type 8)
-            node_type == 8
-        }
+        NodeTest::Comment => t == xmlElementType::XML_COMMENT_NODE as c_int,
         NodeTest::ProcessingInstruction(target) => {
-            // processing-instruction() or processing-instruction("target")
-            if node_type != 7 {
-                // XML_PI_NODE
-                return false;
-            }
-            if let Some(target) = target {
-                let name = xmlstr_to_string(node_ref.name);
-                name == *target
-            } else {
-                true
-            }
+            t == xmlElementType::XML_PI_NODE as c_int
+                && target
+                    .as_deref()
+                    .is_none_or(|name| node_name_is(node, name))
         }
         NodeTest::NameTest(name_test) => match_name_test(node, name_test),
-        NodeTest::Wildcard => {
-            // * — matches any element node
-            node_type == 1
+        NodeTest::Wildcard => element,
+        NodeTest::NsWildcardUri(uri) => element && element_ns_matches(node, Some(uri)),
+        NodeTest::NsWildcard(prefix) => element && ns_prefix_is(node, prefix),
+    }
+}
+
+/// The element name test of XSLT_OP_ELEM (`*` is XSLT_OP_ALL).
+unsafe fn match_name_test(node: *mut _xmlNode, name_test: &NameTest) -> bool {
+    if node.is_null() || (*node).type_ != xmlElementType::XML_ELEMENT_NODE as c_int {
+        return false;
+    }
+    match name_test {
+        NameTest::Any => true,
+        NameTest::LocalName(local) => node_name_is(node, local) && element_ns_matches(node, None),
+        NameTest::QNameUri { uri, local } => {
+            node_name_is(node, local) && element_ns_matches(node, Some(uri))
         }
-        NodeTest::NsWildcard(prefix) => {
-            // prefix:* — matches any element in that namespace
-            if node_type != 1 {
-                return false;
-            }
-            if let Some(ns) = node_ref.ns.as_ref() {
-                let ns_prefix = xmlstr_to_string(ns.prefix);
-                ns_prefix == *prefix
-            } else {
-                prefix.is_empty()
-            }
-        }
-        NodeTest::NsWildcardUri(uri) => {
-            // {uri}:* — matches any element in that namespace (URI form)
-            if node_type != 1 {
-                return false;
-            }
-            if let Some(ns) = node_ref.ns.as_ref() {
-                let ns_uri = xmlstr_to_string(ns.href);
-                ns_uri == *uri
-            } else {
-                uri.is_empty()
-            }
+        NameTest::QName { prefix, local } => {
+            node_name_is(node, local) && ns_prefix_is(node, prefix)
         }
     }
 }
 
-/// Check if a node matches a name test.
-unsafe fn match_name_test(node: *mut _xmlNode, name_test: &NameTest) -> bool {
-    if node.is_null() {
+/// XSLT_OP_ATTR: an attribute with the name, if the test has one; a test
+/// with a URI needs it, and one without a URI takes an attribute in any
+/// namespace.
+unsafe fn match_attribute_test(node: *mut _xmlNode, node_test: &NodeTest) -> bool {
+    if (*node).type_ != xmlElementType::XML_ATTRIBUTE_NODE as c_int {
         return false;
     }
-
-    let node_ref = &*node;
-
-    match name_test {
-        NameTest::Any => {
-            // * — matches any element or attribute
-            node_ref.type_ == 1 || node_ref.type_ == 2
+    let uri_matches = |uri: &str| node_ns_href(node).is_some_and(|h| h == uri.as_bytes());
+    match node_test {
+        NodeTest::NameTest(NameTest::LocalName(local)) => node_name_is(node, local),
+        NodeTest::NameTest(NameTest::QNameUri { uri, local }) => {
+            node_name_is(node, local) && uri_matches(uri)
         }
-        NameTest::LocalName(local) => {
-            let name = xmlstr_to_string(node_ref.name);
-            name == *local
+        NodeTest::NameTest(NameTest::QName { prefix, local }) => {
+            node_name_is(node, local) && ns_prefix_is(node, prefix)
         }
-        NameTest::QName { prefix, local } => {
-            let name = xmlstr_to_string(node_ref.name);
-            if name != *local {
-                return false;
-            }
-            if let Some(ns) = node_ref.ns.as_ref() {
-                let ns_prefix = xmlstr_to_string(ns.prefix);
-                ns_prefix == *prefix
-            } else {
-                prefix.is_empty()
-            }
-        }
-        NameTest::QNameUri { uri, local } => {
-            let name = xmlstr_to_string(node_ref.name);
-            if name != *local {
-                return false;
-            }
-            if let Some(ns) = node_ref.ns.as_ref() {
-                let ns_uri = xmlstr_to_string(ns.href);
-                ns_uri == *uri
-            } else {
-                uri.is_empty()
-            }
-        }
+        NodeTest::NsWildcardUri(uri) => uri_matches(uri),
+        NodeTest::NsWildcard(prefix) => ns_prefix_is(node, prefix),
+        _ => true,
     }
+}
+
+/// A prefix the stylesheet did not bind, compared with the node's own.
+unsafe fn ns_prefix_is(node: *mut _xmlNode, prefix: &str) -> bool {
+    let ns = (*node).ns;
+    if ns.is_null() || (*ns).prefix.is_null() {
+        return prefix.is_empty();
+    }
+    std::ffi::CStr::from_ptr((*ns).prefix.cast()).to_bytes() == prefix.as_bytes()
 }
 
 /// Evaluate predicates for a node match.
@@ -1197,72 +1294,21 @@ pub unsafe fn xsltDefaultPriority(pattern: *const xmlChar) -> f64 {
 
 /// Internal: compute default priority from a pattern string.
 fn compute_default_priority(pattern_str: &str) -> f64 {
-    // Parse the pattern
-    let expr = match parse_xpath(pattern_str) {
-        Ok(e) => e,
-        Err(_) => return 0.5, // Default for unparseable patterns
-    };
-
-    compute_expr_priority(&expr)
-}
-
-/// Compute the default priority of an expression.
-fn compute_expr_priority(expr: &Expr) -> f64 {
-    match expr {
-        // Union patterns: use the highest priority of any branch
-        Expr::Union(left, right) => {
-            let left_p = compute_expr_priority(left);
-            let right_p = compute_expr_priority(right);
-            left_p.max(right_p)
-        }
-
-        // Absolute path: analyze the inner expression
-        Expr::AbsolutePath(inner) => compute_expr_priority(inner),
-
-        // Relative path: priority is based on the final step (rightmost)
-        Expr::RelativePath(_, right) => compute_expr_priority(right),
-
-        // Single step: determine priority from the node test and axis
-        Expr::Step(step) => compute_step_priority(step),
-
-        // Filter expression: priority based on the primary expression
-        Expr::Filter(primary, _) => compute_expr_priority(primary),
-
-        // id() and key() functions: priority 0.0
-        Expr::FunctionCall { name, args } => {
-            if name == "id" || name == "key" {
-                0.0
-            } else {
-                // Bare node tests (node(), text(), comment(),
-                // processing-instruction()) parse as function calls at the
-                // top level; translate them to their step priorities
-                // (upstream pattern.c: NODE/TEXT/ALL/COMMENT and nameless PI
-                // are -0.5; processing-instruction('literal') is 0).
-                match name.as_str() {
-                    "node" | "text" | "comment" => -0.5,
-                    "processing-instruction" => {
-                        if args.iter().any(|a| matches!(a, Expr::StringLiteral(_))) {
-                            0.0
-                        } else {
-                            -0.5
-                        }
-                    }
-                    _ => 0.5,
-                }
-            }
-        }
-
-        // Other expressions (literals, variables, etc.) — not typical patterns
-        _ => 0.5,
+    // The highest of the branches' priorities; each branch matches with its
+    // own (see `pattern_match_priority`).
+    match compile_pattern_string(pattern_str) {
+        Some(compiled) => compiled
+            .patterns
+            .iter()
+            .map(|b| b.priority)
+            .fold(f64::NEG_INFINITY, f64::max),
+        None => 0.5,
     }
 }
 
-/// Compute the default priority of a single step (upstream pattern.c
-/// xsltCompilePattern priority rules: QName tests (element/attribute, PI
-/// with literal) are 0; namespace wildcards (NCName:*) are -0.25;
-/// node()/text()/comment()/nameless PI and the * wildcards are -0.5).
-fn compute_step_priority(_step: &Step) -> f64 {
-    match &_step.node_test {
+/// The default priority of a single step's node test.
+fn node_test_priority(node_test: &NodeTest) -> f64 {
+    match node_test {
         // node() test: -0.5
         NodeTest::Node => -0.5,
 
@@ -1517,11 +1563,18 @@ mod tests {
 
     #[test]
     fn test_default_priority_compound_path() {
-        // Path "foo/bar" → priority of last step "bar" = 0.0
+        // A path of more than one step takes 0.5 (pattern.c
+        // xsltCompilePattern; php8.5 prefers match="r/i" to match="i").
         let priority = compute_default_priority("foo/bar");
         assert!(
-            (priority - 0.0).abs() < f64::EPSILON,
-            "Expected 0.0 for foo/bar, got {}",
+            (priority - 0.5).abs() < f64::EPSILON,
+            "Expected 0.5 for foo/bar, got {}",
+            priority
+        );
+        let priority = compute_default_priority("i[@n=1]");
+        assert!(
+            (priority - 0.5).abs() < f64::EPSILON,
+            "Expected 0.5 for a predicate, got {}",
             priority
         );
     }

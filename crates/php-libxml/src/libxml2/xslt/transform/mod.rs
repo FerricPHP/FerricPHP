@@ -291,8 +291,18 @@ pub unsafe extern "C" fn xsltFreeTransformContext(ctxt: *mut _xsltTransformConte
         // result when the caller releases it.
         // Free global variables.
         crate::libxml2::xslt::variables::xsltFreeGlobalVariables(ctxt);
-        // Free key tables.
-        crate::libxml2::xslt::keys::xsltFreeKeyTables(ctxt);
+        // Free the document infos and their key tables (documents.c
+        // xsltFreeDocuments); the documents belong to the caller and to the
+        // document cache.
+        let mut docu = (*ctxt).docList;
+        (*ctxt).docList = ptr::null_mut();
+        while !docu.is_null() {
+            let next = (*docu).next;
+            crate::libxml2::xslt::keys::xsltFreeDocumentKeys(docu);
+            libc::free(docu.cast::<libc::c_void>());
+            docu = next;
+        }
+        (*ctxt).document = ptr::null_mut();
         // Free the document cache.
         crate::libxml2::xslt::documents::xsltFreeDocCache(ctxt);
         // Free extension registrations.
@@ -303,14 +313,6 @@ pub unsafe extern "C" fn xsltFreeTransformContext(ctxt: *mut _xsltTransformConte
         }
         if !(*ctxt).templTab.is_null() {
             libc::free((*ctxt).templTab as *mut libc::c_void);
-        }
-        // Free the document wrapper (the wrapped _xmlDoc belongs to the caller;
-        // only the _xsltDocument shell and its key tables are owned here).
-        if !(*ctxt).document.is_null() {
-            let docu = (*ctxt).document;
-            (*docu).doc = ptr::null_mut();
-            libc::free(docu as *mut libc::c_void);
-            (*ctxt).document = ptr::null_mut();
         }
         libc::free(ctxt as *mut libc::c_void);
     })
@@ -391,11 +393,12 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
             crate::libxml2::xslt::parameters::xslt_eval_user_params(ctxt, style, params);
         }
 
+        // transform.c xsltApplyStylesheetInternal: the keys are counted
+        // before the global variables are evaluated, and computed on demand.
+        crate::libxml2::xslt::keys::xslt_count_keys(ctxt);
+
         // Initialize global variables.
         crate::libxml2::xslt::variables::xsltInitGlobalVariables(ctxt);
-
-        // Initialize key tables.
-        crate::libxml2::xslt::keys::xsltInitKeys(ctxt, style);
 
         // Apply the strip-space rules to the source document.
         crate::libxml2::xslt::whitespace::xsltApplyStripSpaces(style, doc);
@@ -1881,12 +1884,15 @@ pub(crate) unsafe fn process_apply_imports(ctxt: *mut _xsltTransformContext, ins
             templ = (*templ).next;
             continue;
         }
-        if crate::libxml2::xslt::patterns::xsltTestPattern(ctxt, pattern_ptr, node) == 0 {
+        // Priority: the template's attribute, or the matching branch's.
+        let Some(priority) =
+            crate::libxml2::xslt::patterns::pattern_match_priority(ctxt, pattern_ptr, node)
+        else {
             templ = (*templ).next;
             continue;
-        }
-        // Priority: explicit or default.
-        let priority = (*templ).priority;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let priority = priority as f32;
         if priority > best_priority || (priority == best_priority && (*templ).position > best_depth)
         {
             best = templ;
@@ -3537,61 +3543,72 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
         Ok(XPathValue::NodeSet(out))
     });
 
-    // key() — looks up the key tables built by xsltInitKeys. The value is
-    // matched against the key table's stored string keys (upstream
-    // xsltEvalKeyFunction, keys.c). The transform context is reached through
-    // the XPath context's opaque func_lookup_data slot, which is set below.
+    // key() (functions.c xsltKeyFunction): the key's document is the
+    // context node's; a node-set value looks up each node's string value.
+    // The transform context is reached through the XPath context's opaque
+    // func_lookup_data slot, which is set below.
     internal.register_function("key", |ctx, args| {
         let tctxt = ctx.func_lookup_data as *mut _xsltTransformContext;
         if tctxt.is_null() {
             return Ok(XPathValue::NodeSet(NodeSet::new()));
         }
-        let name_str = match args.first() {
-            Some(v) => v.as_string(),
-            None => return Err("key() requires a name argument".to_string()),
-        };
-        // The value may be a node-set: use the string value of the first node
-        // (upstream iterates every node; the common case is a single value).
-        let value_str = match args.get(1) {
-            Some(XPathValue::NodeSet(ns)) => match ns.first() {
-                Some(n) => crate::libxml2::xml::xpath::types::node_string_value(n),
-                None => return Ok(XPathValue::NodeSet(NodeSet::new())),
-            },
-            Some(v) => v.as_string(),
-            None => return Err("key() requires a value argument".to_string()),
-        };
-        let name_c = crate::libxml2::xml::string::bytes_to_xmlstr(name_str.as_bytes());
-        let value_c = crate::libxml2::xml::string::bytes_to_xmlstr(value_str.as_bytes());
-        if name_c.is_null() || value_c.is_null() {
-            if !name_c.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(name_c as *mut c_void);
-            }
-            if !value_c.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(value_c as *mut c_void);
-            }
-            return Ok(XPathValue::NodeSet(NodeSet::new()));
+        if args.len() != 2 {
+            crate::libxml2::xslt::errors::transform_error_msg(
+                tctxt,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                b"key() : expects two arguments\n",
+            );
+            return Err(crate::libxml2::abi::exports_xml2::XPATH_FAILED_SILENTLY.to_string());
         }
-        let ns = unsafe { crate::libxml2::xslt::keys::xsltEvalKeyFunction(tctxt, name_c, value_c) };
-        crate::libxml2::abi::allocator::xmlFreeImpl(name_c as *mut c_void);
-        crate::libxml2::abi::allocator::xmlFreeImpl(value_c as *mut c_void);
-        if ns.is_null() {
-            return Ok(XPathValue::NodeSet(NodeSet::new()));
-        }
-        let mut out = NodeSet::new();
-        unsafe {
-            let node_nr = (*ns).nodeNr;
-            let node_tab = (*ns).nodeTab;
-            if !node_tab.is_null() {
-                for i in 0..node_nr as isize {
-                    let n = *node_tab.add(i as usize);
-                    if !n.is_null() {
-                        out.push(n);
-                    }
+        // Everything read from the XPath context is read before the first
+        // lookup, which may evaluate the key's expressions on it.
+        let qname = args[0].as_string();
+        let (local, uri, unbound) =
+            crate::libxml2::xslt::keys::key_function_name(qname.as_bytes(), |p| {
+                let p = std::str::from_utf8(p).ok()?;
+                ctx.namespaces.get(p).map(|u| u.as_bytes().to_vec())
+            });
+        let context_node = ctx.context_node;
+        let values: Vec<String> = match &args[1] {
+            XPathValue::NodeSet(ns) => ns
+                .iter()
+                .map(crate::libxml2::xml::xpath::types::node_string_value)
+                .collect(),
+            v => vec![v.as_string()],
+        };
+        let nul = |b: &[u8]| {
+            let mut v = Vec::with_capacity(b.len() + 1);
+            v.extend_from_slice(b);
+            v.push(0);
+            v
+        };
+        let local_c = nul(&local);
+        let uri_c = uri.as_deref().map(nul);
+        let mut out: Vec<*mut _xmlNode> = Vec::new();
+        for value in values {
+            let value_c = nul(value.as_bytes());
+            // SAFETY: tctxt is the live transform context; the strings are
+            // NUL-terminated and outlive the call.
+            unsafe {
+                if let Some(prefix) = &unbound {
+                    crate::libxml2::xslt::keys::report_unbound_key_prefix(tctxt, prefix);
                 }
+                let _ = crate::libxml2::xslt::keys::key_function_lookup(
+                    tctxt,
+                    context_node,
+                    local_c.as_ptr(),
+                    uri_c.as_ref().map_or(ptr::null(), |u| u.as_ptr()),
+                    value_c.as_ptr(),
+                    &mut out,
+                );
             }
-            crate::libxml2::abi::exports_xml2::xmlXPathFreeNodeSet(ns);
         }
-        Ok(XPathValue::NodeSet(out))
+        let mut set = NodeSet::new();
+        for n in out {
+            set.push(n);
+        }
+        Ok(XPathValue::NodeSet(set))
     });
 
     // generate-id() — returns a unique ID for the first node of the

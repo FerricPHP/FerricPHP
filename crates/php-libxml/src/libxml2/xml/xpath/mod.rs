@@ -93,7 +93,6 @@ pub mod types;
 
 use ast::CompiledExpr;
 use context::XPathContext;
-use parser::parse_xpath;
 use types::XPathValue;
 
 /// Parse and compile an XPath expression string.
@@ -109,7 +108,17 @@ pub fn compile(expr_str: &str) -> Option<CompiledExpr> {
 pub fn compile_result(
     expr_str: &str,
 ) -> Result<CompiledExpr, crate::libxml2::xml::xpath::parser::ParseError> {
-    parse_xpath(expr_str).map(|expr| CompiledExpr::new(expr_str.to_string(), expr))
+    compile_result_flags(expr_str, false)
+}
+
+/// [`compile_result`] with the context's `XML_XPATH_NOVAR` flag: `novar`
+/// makes a variable reference the "Forbidden variable" error.
+pub fn compile_result_flags(
+    expr_str: &str,
+    novar: bool,
+) -> Result<CompiledExpr, crate::libxml2::xml::xpath::parser::ParseError> {
+    crate::libxml2::xml::xpath::parser::parse_xpath_flags(expr_str, novar)
+        .map(|expr| CompiledExpr::new(expr_str.to_string(), expr))
 }
 
 /// Evaluate a compiled XPath expression.

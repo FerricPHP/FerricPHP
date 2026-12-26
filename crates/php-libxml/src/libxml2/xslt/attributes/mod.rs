@@ -36,7 +36,7 @@ use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlElementType::*;
 use crate::libxml2::abi::types::*;
 use std::ffi::c_void;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_int;
 use std::ptr;
 
 /// The XSLT namespace (xslt.h XSLT_NAMESPACE), NUL-terminated.
@@ -155,38 +155,9 @@ fn nul(bytes: &[u8]) -> Vec<u8> {
     v
 }
 
-/// xsltTransformError with a message formatted by the caller.
-unsafe fn transform_error(
-    ctxt: *mut _xsltTransformContext,
-    style: *mut _xsltStylesheet,
-    node: *mut _xmlNode,
-    msg: &[u8],
-) {
-    let m = nul(msg);
-    crate::libxml2::xslt::errors::xsltTransformError(ctxt, style, node, m.as_ptr().cast());
-}
-
-/// xsltGenericError(xsltGenericErrorContext, msg): the message alone, with
-/// no context line.
-unsafe fn generic_error(msg: &[u8]) {
-    let m = nul(msg);
-    match crate::libxml2::abi::data_globals::xsltGenericError {
-        Some(handler) => {
-            // The C handler is variadic; the message goes as the argument
-            // of a "%s" format so that a '%' in a name stays literal.
-            let hv: unsafe extern "C" fn(*mut c_void, *const c_char, ...) =
-                core::mem::transmute(handler);
-            hv(
-                crate::libxml2::abi::data_globals::xsltGenericErrorContext,
-                c"%s".as_ptr(),
-                m.as_ptr().cast::<c_char>(),
-            );
-        }
-        None => {
-            let _ = libc::write(2, msg.as_ptr().cast(), msg.len());
-        }
-    }
-}
+use crate::libxml2::xslt::errors::{
+    generic_error_msg as generic_error, transform_error_msg as transform_error,
+};
 
 /// Whether `node` is the XSLT element `name` (IS_XSLT_ELEM && IS_XSLT_NAME).
 unsafe fn is_xslt_named(node: *mut _xmlNode, name: &[u8]) -> bool {
@@ -1182,69 +1153,10 @@ mod tests {
         assert_eq!(split_qname(b":a"), (None, &b":a"[..]));
     }
 
-    /// What PHP's XSLTProcessor gives for a stylesheet: importStylesheet fails,
-    /// transformToXml returns false, or it returns this text (null when empty).
-    #[derive(Debug, PartialEq)]
-    enum Want {
-        Import,
-        Fail,
-        Out(&'static str),
-    }
-    use Want::{Fail, Import, Out};
+    use crate::libxml2::xslt::php_run::Want::{self, Fail, Import, Out};
 
-    /// Each stylesheet as PHP's binding runs it: the document parsed with no
-    /// options, `xsltParseStylesheetDoc`, `xsltApplyStylesheet` and
-    /// `xsltSaveResultToString`.
-    ///
-    /// # Safety
-    ///
-    /// Every pointer comes from the call before it and is freed before return.
-    unsafe fn run(xsl: &str) -> Want {
-        use crate::libxml2::abi::exports_xml2::xmlReadMemory;
-        use crate::libxml2::xml::tree::free_doc;
-        use crate::libxml2::xslt::{serialization, stylesheet, transform};
-        let read = |s: &str| {
-            xmlReadMemory(
-                s.as_ptr().cast::<c_char>(),
-                c_int::try_from(s.len()).unwrap_or(c_int::MAX),
-                ptr::null(),
-                ptr::null(),
-                0,
-            )
-        };
-        let sdoc = read(xsl);
-        assert!(!sdoc.is_null(), "the stylesheet is well-formed");
-        let style = stylesheet::xsltParseStylesheetDoc(sdoc);
-        if style.is_null() {
-            free_doc(sdoc);
-            return Import;
-        }
-        let doc = read(r#"<r><i n="1"/><i n="2"/></r>"#);
-        let result = transform::xsltApplyStylesheet(style, doc, ptr::null_mut());
-        let want = if result.is_null() {
-            Fail
-        } else {
-            let mut txt: *mut xmlChar = ptr::null_mut();
-            let mut len: c_int = 0;
-            assert_eq!(
-                serialization::xsltSaveResultToString(&mut txt, &mut len, result, style),
-                0
-            );
-            let out = if txt.is_null() {
-                String::new()
-            } else {
-                let bytes = core::slice::from_raw_parts(txt, usize::try_from(len).unwrap_or(0));
-                let s = String::from_utf8_lossy(bytes).into_owned();
-                libc::free(txt.cast::<c_void>());
-                s
-            };
-            free_doc(result);
-            Out(Box::leak(out.into_boxed_str()))
-        };
-        free_doc(doc);
-        stylesheet::xsltFreeStylesheet(style);
-        want
-    }
+    /// The source document of every attribute-set case.
+    const SRC: &str = r#"<r><i n="1"/><i n="2"/></r>"#;
 
     /// Attribute sets and `xsl:attribute`: use-attribute-sets on literal result
     /// elements, `xsl:element` and `xsl:copy`, merging, recursion, namespaces,
@@ -1332,7 +1244,7 @@ mod tests {
         let mut wrong = Vec::new();
         for (name, xsl, want) in cases {
             // SAFETY: `run` owns everything it allocates.
-            let got = unsafe { run(xsl) };
+            let got = unsafe { crate::libxml2::xslt::php_run::run(xsl, SRC) };
             if &got != want {
                 wrong.push(format!("{name}: want {want:?}, got {got:?}"));
             }

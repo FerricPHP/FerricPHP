@@ -380,6 +380,12 @@ unsafe fn validate_one_select(style: *mut _xsltStylesheet, inst: *mut _xmlNode) 
 /// for the XPath errors of a transformation) and prints it with its
 /// "XPath error : " prefix otherwise.
 unsafe fn report_invalid_expression() {
+    report_xpath_compile_error("Invalid expression");
+}
+
+/// [`report_invalid_expression`] for any of xpath.c's compile error
+/// messages ("Forbidden variable" under `XML_XPATH_NOVAR`, say).
+pub(crate) unsafe fn report_xpath_compile_error(message: &str) {
     let installed = crate::libxml2::abi::data_globals::xsltGenericError;
     let default = crate::libxml2::abi::data_globals::xslt_default_generic_error_func()
         .map_or(ptr::null(), |d| d as *const ());
@@ -388,15 +394,16 @@ unsafe fn report_invalid_expression() {
             // SAFETY: a variadic C callback (xmlGenericErrorFunc).
             let hv: unsafe extern "C" fn(*mut c_void, *const c_char, ...) =
                 core::mem::transmute(handler);
+            let line = std::ffi::CString::new(format!("{message}\n")).unwrap_or_default();
             hv(
                 crate::libxml2::abi::data_globals::xsltGenericErrorContext,
                 c"%s".as_ptr(),
-                c"Invalid expression\n".as_ptr(),
+                line.as_ptr(),
             );
             return;
         }
     }
-    let xerr = "XPath error : Invalid expression\n";
+    let xerr = format!("XPath error : {message}\n");
     libc::write(2, xerr.as_ptr() as *const libc::c_void, xerr.len());
 }
 
@@ -1438,6 +1445,10 @@ pub(crate) unsafe fn compile_template(
         let p = crate::libxml2::abi::exports_xml2::xmlXPathCastStringToNumber(priority_str);
         if !p.is_nan() {
             (*templ).priority = p as f32;
+            crate::libxml2::xslt::patterns::set_explicit_priority(
+                (*templ).params.cast(),
+                f64::from((*templ).priority),
+            );
         }
         libc::free(priority_str as *mut libc::c_void);
     }
@@ -1489,34 +1500,11 @@ pub(crate) unsafe fn compile_variable(
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn compile_key(style: *mut _xsltStylesheet, inst: *mut _xmlNode, _depth: c_int) {
-    let name = get_prop(inst, c"name".as_ptr() as *const xmlChar);
-    let match_str = get_prop(inst, c"match".as_ptr() as *const xmlChar);
-    let use_str = get_prop(inst, c"use".as_ptr() as *const xmlChar);
-    if name.is_null() || match_str.is_null() || use_str.is_null() {
-        if !name.is_null() {
-            libc::free(name as *mut libc::c_void);
-        }
-        if !match_str.is_null() {
-            libc::free(match_str as *mut libc::c_void);
-        }
-        if !use_str.is_null() {
-            libc::free(use_str as *mut libc::c_void);
-        }
+    // An include's shell stylesheet is compiled again by its parent.
+    if crate::libxml2::xslt::stylesheet::draws_nothing(style as *const c_void) {
         return;
     }
-    let def = libc::calloc(1, core::mem::size_of::<_xsltKeyDef>()) as *mut _xsltKeyDef;
-    if def.is_null() {
-        libc::free(name as *mut libc::c_void);
-        libc::free(match_str as *mut libc::c_void);
-        libc::free(use_str as *mut libc::c_void);
-        return;
-    }
-    (*def).inst = inst;
-    (*def).name = name;
-    (*def).r#match = match_str;
-    (*def).r#use = use_str;
-    (*def).next = (*style).keys as *mut _xsltKeyDef;
-    (*style).keys = def as *mut c_void;
+    crate::libxml2::xslt::keys::xslt_parse_stylesheet_key(style, inst);
 }
 
 /// Compile an `xsl:decimal-format` element.

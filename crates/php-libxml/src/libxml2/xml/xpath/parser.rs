@@ -141,6 +141,10 @@ pub struct Parser {
     /// Nested-expression depth budget (upstream `ctxt->context->depth`),
     /// incremented by 10 per `Expr` production entered.
     depth: u32,
+    /// The context carries `XML_XPATH_NOVAR` (xpath.c
+    /// xmlXPathCompVariableReference): a variable reference is the error
+    /// `XPATH_FORBID_VARIABLE_ERROR`, raised once its name is read.
+    novar: bool,
 }
 
 impl Parser {
@@ -150,6 +154,7 @@ impl Parser {
             tokens,
             pos: 0,
             depth: 0,
+            novar: false,
         }
     }
 
@@ -765,6 +770,13 @@ impl Parser {
                 if let Token::Name(name) = self.current() {
                     let name = name.clone();
                     self.advance();
+                    if self.novar {
+                        return Err(ParseError {
+                            message: "Forbidden variable".to_string(),
+                            pos: self.pos,
+                            error_code: crate::libxml2::abi::types::XPATH_FORBID_VARIABLE_ERROR,
+                        });
+                    }
                     Ok(Expr::Variable(name))
                 } else {
                     Err(self.error("Expected variable name after $".to_string()))
@@ -821,6 +833,12 @@ impl Parser {
 
 /// Parse an XPath expression string into an AST.
 pub fn parse_xpath(input: &str) -> Result<Expr, ParseError> {
+    parse_xpath_flags(input, false)
+}
+
+/// [`parse_xpath`] for a context whose flags hold `XML_XPATH_NOVAR` when
+/// `novar` is set: a variable reference fails with "Forbidden variable".
+pub fn parse_xpath_flags(input: &str, novar: bool) -> Result<Expr, ParseError> {
     let mut lexer = crate::libxml2::xml::xpath::lexer::Lexer::new(input);
     let mut tokens = Vec::new();
     loop {
@@ -842,6 +860,7 @@ pub fn parse_xpath(input: &str) -> Result<Expr, ParseError> {
     }
     let starts = lexer.token_starts();
     let mut parser = Parser::new(tokens);
+    parser.novar = novar;
     parser.parse().map_err(|e| {
         // UPSTREAM-PARITY (xpath.c xmlXPathErrFmt): the recorded error
         // position is the BYTE offset into the expression (`int1 =

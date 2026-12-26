@@ -912,6 +912,7 @@ pub unsafe extern "C" fn xsltReleaseRVT(ctxt: *mut _xsltTransformContext, RVT: *
             } else {
                 (*prev).next = (*cur).next;
             }
+            crate::libxml2::xslt::keys::free_fragment_keys(RVT);
             crate::libxml2::xml::tree::free_doc(RVT);
             return;
         }
@@ -977,6 +978,7 @@ pub unsafe extern "C" fn xsltFreeRVTs(ctxt: *mut _xsltTransformContext) {
     (*ctxt).tmpRVT = ptr::null_mut();
     while !cur.is_null() {
         let next = (*cur).next as *mut _xmlDoc;
+        crate::libxml2::xslt::keys::free_fragment_keys(cur);
         crate::libxml2::xml::tree::free_doc(cur);
         cur = next;
     }
@@ -984,6 +986,7 @@ pub unsafe extern "C" fn xsltFreeRVTs(ctxt: *mut _xsltTransformContext) {
     (*ctxt).localRVT = ptr::null_mut();
     while !cur.is_null() {
         let next = (*cur).next as *mut _xmlDoc;
+        crate::libxml2::xslt::keys::free_fragment_keys(cur);
         crate::libxml2::xml::tree::free_doc(cur);
         cur = next;
     }
@@ -991,6 +994,7 @@ pub unsafe extern "C" fn xsltFreeRVTs(ctxt: *mut _xsltTransformContext) {
     (*ctxt).persistRVT = ptr::null_mut();
     while !cur.is_null() {
         let next = (*cur).next as *mut _xmlDoc;
+        crate::libxml2::xslt::keys::free_fragment_keys(cur);
         crate::libxml2::xml::tree::free_doc(cur);
         cur = next;
     }
@@ -1000,178 +1004,86 @@ pub unsafe extern "C" fn xsltFreeRVTs(ctxt: *mut _xsltTransformContext) {
 // Keys (keys.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// `xsltAddKey` (keys.c): register a key definition on the stylesheet.
+/// `xsltAddKey` (keys.c): add a key definition to a stylesheet.
 ///
-/// # UPSTREAM-PARITY
+/// # SAFETY
 ///
-/// ```c
-/// int xsltAddKey(xsltStylesheetPtr style, const xmlChar *name,
-///                const xmlChar *nameURI, const xmlChar *match,
-///                const xmlChar *use, xmlNodePtr inst);
-/// ```
+/// - `style` is a valid stylesheet; the strings are NULL or NUL-terminated.
 #[no_mangle]
 pub unsafe extern "C" fn xsltAddKey(
     style: *mut _xsltStylesheet,
     name: *const xmlChar,
-    _nameURI: *const xmlChar,
+    nameURI: *const xmlChar,
     match_: *const xmlChar,
     use_: *const xmlChar,
     inst: *mut _xmlNode,
 ) -> c_int {
-    crate::libxml2::xslt::keys::xsltAddKeyDef(style, name, match_, use_, inst)
+    crate::libxml2::xslt::keys::xsltAddKey(style, name, nameURI, match_, use_, inst)
 }
 
-/// `xsltInitCtxtKeys` (keys.c): build the key tables of a document.
+/// `xsltInitCtxtKeys` (keys.c): compute every key for a document.
 ///
-/// # UPSTREAM-PARITY
+/// # SAFETY
 ///
-/// ```c
-/// void xsltInitCtxtKeys(xsltTransformContextPtr ctxt, xsltDocumentPtr idoc);
-/// ```
+/// - `ctxt` is a valid transform context and `idoc` a document info.
 #[no_mangle]
 pub unsafe extern "C" fn xsltInitCtxtKeys(
     ctxt: *mut _xsltTransformContext,
     idoc: *mut _xsltDocument,
 ) {
-    if ctxt.is_null() || idoc.is_null() {
-        return;
-    }
-    let doc = (*idoc).doc;
-    if doc.is_null() {
-        return;
-    }
-    let mut cur = (*(*ctxt).style).keys as *mut _xsltKeyDef;
-    while !cur.is_null() {
-        let _ = xsltInitCtxtKey(ctxt, idoc, cur);
-        cur = (*cur).next;
-    }
+    crate::libxml2::xslt::keys::xsltInitCtxtKeys(ctxt, idoc);
 }
 
-/// `xsltInitCtxtKey` (keys.c): build one key table for a document.
+/// `xsltInitCtxtKey` (keys.c): compute one key for a document.
 ///
-/// # UPSTREAM-PARITY
+/// # SAFETY
 ///
-/// ```c
-/// int xsltInitCtxtKey(xsltTransformContextPtr ctxt, xsltDocumentPtr idoc,
-///                     xsltKeyDefPtr keyDef);
-/// ```
+/// - `ctxt` is a valid transform context, `idoc` a document info and
+///   `keyDef` one of the stylesheet's key definitions.
 #[no_mangle]
 pub unsafe extern "C" fn xsltInitCtxtKey(
     ctxt: *mut _xsltTransformContext,
     idoc: *mut _xsltDocument,
     keyDef: *mut _xsltKeyDef,
 ) -> c_int {
-    if ctxt.is_null() || idoc.is_null() || keyDef.is_null() || (*idoc).doc.is_null() {
-        return -1;
-    }
-    let doc = (*idoc).doc;
-    let pat = crate::libxml2::xslt::patterns::xsltCompilePattern((*keyDef).r#match, doc);
-    if pat.is_null() {
-        return 0;
-    }
-    let table = crate::libxml2::xslt::keys::xsltNewKeyTable((*keyDef).name, (*keyDef).nameURI);
-    if table.is_null() {
-        crate::libxml2::xslt::patterns::xsltFreePattern(pat);
-        return -1;
-    }
-    crate::libxml2::xslt::transform::with_in_scope_ns(ctxt, (*keyDef).inst, || {
-        crate::libxml2::xslt::keys::build_key_table(
-            ctxt,
-            doc,
-            doc as *mut _xmlNode,
-            pat,
-            (*keyDef).r#use,
-            table,
-        );
-    });
-    crate::libxml2::xslt::patterns::xsltFreePattern(pat);
-    // Prepend the table to the document's key-table list.
-    (*table).next = (*idoc).keys as *mut _xsltKeyTable;
-    (*idoc).keys = table as *mut c_void;
-    0
+    crate::libxml2::xslt::keys::xsltInitCtxtKey(ctxt, idoc, keyDef)
 }
 
-/// `xsltInitAllDocKeys` (keys.c): build key tables for every document of
-/// the context.
+/// `xsltInitAllDocKeys` (keys.c): compute the keys of the current document.
 ///
-/// # UPSTREAM-PARITY
+/// # SAFETY
 ///
-/// ```c
-/// int xsltInitAllDocKeys(xsltTransformContextPtr ctxt);
-/// ```
+/// - `ctxt` is NULL or a valid transform context whose `document` is set.
 #[no_mangle]
 pub unsafe extern "C" fn xsltInitAllDocKeys(ctxt: *mut _xsltTransformContext) -> c_int {
-    if ctxt.is_null() {
+    if ctxt.is_null() || (*ctxt).document.is_null() {
         return -1;
     }
-    let mut ret = 0;
-    let mut cur = (*ctxt).docList;
-    while !cur.is_null() {
-        if !(*cur).doc.is_null() {
-            let mut k = (*(*ctxt).style).keys as *mut _xsltKeyDef;
-            while !k.is_null() {
-                let table = crate::libxml2::xslt::keys::xsltNewKeyTable((*k).name, (*k).nameURI);
-                if table.is_null() {
-                    ret = -1;
-                } else {
-                    let pat = crate::libxml2::xslt::patterns::xsltCompilePattern(
-                        (*k).r#match,
-                        (*cur).doc,
-                    );
-                    if pat.is_null() {
-                        crate::libxml2::xslt::keys::xsltFreeKeyTable(table);
-                    } else {
-                        crate::libxml2::xslt::transform::with_in_scope_ns(ctxt, (*k).inst, || {
-                            crate::libxml2::xslt::keys::build_key_table(
-                                ctxt,
-                                (*cur).doc,
-                                (*cur).doc as *mut _xmlNode,
-                                pat,
-                                (*k).r#use,
-                                table,
-                            );
-                        });
-                        crate::libxml2::xslt::patterns::xsltFreePattern(pat);
-                        (*table).next = (*cur).keys as *mut _xsltKeyTable;
-                        (*cur).keys = table as *mut c_void;
-                    }
-                }
-                k = (*k).next;
-            }
-        }
-        cur = (*cur).next;
-    }
-    ret
+    crate::libxml2::xslt::keys::xsltInitAllDocKeys(ctxt)
 }
 
-/// `xsltGetKey` (keys.c): return the node-set of nodes matching a key value.
+/// `xsltGetKey` (keys.c): the node-set of a key value in the current
+/// document, owned by the key table.
 ///
-/// # UPSTREAM-PARITY
+/// # SAFETY
 ///
-/// ```c
-/// xmlNodeSetPtr xsltGetKey(xsltTransformContextPtr ctxt, const xmlChar *name,
-///                          const xmlChar *nameURI, const xmlChar *value);
-/// ```
+/// - `ctxt` is NULL or a valid transform context; the strings are NULL or
+///   NUL-terminated.
 #[no_mangle]
 pub unsafe extern "C" fn xsltGetKey(
     ctxt: *mut _xsltTransformContext,
     name: *const xmlChar,
-    _nameURI: *const xmlChar,
+    nameURI: *const xmlChar,
     value: *const xmlChar,
 ) -> *mut _xmlNodeSet {
-    if ctxt.is_null() || name.is_null() || value.is_null() {
-        return ptr::null_mut();
-    }
-    crate::libxml2::xslt::keys::xsltEvalKeyFunction(ctxt, name, value)
+    crate::libxml2::xslt::keys::xsltGetKey(ctxt, name, nameURI, value)
 }
 
-/// `xsltFreeKeys` (keys.c): free the stylesheet's key definitions.
+/// `xsltFreeKeys` (keys.c): free a stylesheet's key definitions.
 ///
-/// # UPSTREAM-PARITY
+/// # SAFETY
 ///
-/// ```c
-/// void xsltFreeKeys(xsltStylesheetPtr style);
-/// ```
+/// - `style` is NULL or a valid stylesheet.
 #[no_mangle]
 pub unsafe extern "C" fn xsltFreeKeys(style: *mut _xsltStylesheet) {
     crate::libxml2::xslt::keys::xsltFreeKeys(style);
@@ -1179,23 +1091,12 @@ pub unsafe extern "C" fn xsltFreeKeys(style: *mut _xsltStylesheet) {
 
 /// `xsltFreeDocumentKeys` (keys.c): free a document's key tables.
 ///
-/// # UPSTREAM-PARITY
+/// # SAFETY
 ///
-/// ```c
-/// void xsltFreeDocumentKeys(xsltDocumentPtr idoc);
-/// ```
+/// - `idoc` is NULL or a valid document info.
 #[no_mangle]
 pub unsafe extern "C" fn xsltFreeDocumentKeys(idoc: *mut _xsltDocument) {
-    if idoc.is_null() {
-        return;
-    }
-    let mut cur = (*idoc).keys as *mut _xsltKeyTable;
-    (*idoc).keys = ptr::null_mut();
-    while !cur.is_null() {
-        let next = (*cur).next;
-        crate::libxml2::xslt::keys::xsltFreeKeyTable(cur);
-        cur = next;
-    }
+    crate::libxml2::xslt::keys::xsltFreeDocumentKeys(idoc);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
