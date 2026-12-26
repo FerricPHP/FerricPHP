@@ -248,13 +248,25 @@ liblzma has no row: only libxml2 and libxslt load it.
   One without that method gets "`V::stream_stat is not implemented!`": C prints it straight
   after `stream_open()`, ours after the read has finished (the warning is raised when the
   call returns to the VM). The text and count match; only the place in the output differs.
-- [ ] **A closure's memory against C's `zend_closure`** (found 26 Dec): C allocates the
-  closure object (its 384-byte bin, the op array copy inside it, `zend_create_closure_ex`)
-  when the closure is made and nothing at its first call. Ours allocates 192 bytes at
-  creation (`Closure::fromCallable('strlen')` 232) and the op array copy
-  (`ClosureOpArray`, 384) at the first call: `memory_get_usage()` differs at both steps,
-  and a closure that has been called costs 576 bytes to C's 384. About 3-4 h (php-vm
-  closure.rs: the copy made at creation, in an object of C's size).
+- [ ] **A closure's memory against C's `zend_closure`** (found 26 Dec): C allocates one
+  384-byte block when a closure is made (`zend_create_closure_ex`: the object, with the op
+  array copy `closure->func` inside it) and nothing at its first call. Ours allocates the
+  object (`NativeBlock<ClosureData>`, 192) when it is made and the op array copy
+  (`ClosureOpArray`, 384) at its first call. php8.5 `-n` against ours, made / first call:
+  a plain or static closure 384 / 0 against 192 / 384; one with `use ($x)`, or an arrow
+  function that captures, 760 / 0 against 288 / 384 (C's extra 376 is `zend_array_dup()`
+  of the bound variables, which it keeps in the copy's `static_variables`); `use (&$x)`
+  792 against 328; `bindTo()` 400 / 0 against 360 / 400; a closure with a `static` 760 / 32
+  against 240 / 456; `strlen(...)` 384 against 392. The copy cannot move into an object of
+  C's size: the object's 64-byte header and `ClosureData` (97-128 bytes) with an `OpArray`
+  copy (321-384 bytes, against C's 256-byte `zend_op_array`) come to at least 489. It needs
+  `zend_op_array` in C's layout first (ALIGNING_DATA.md, "More like C" 1), then
+  `zend_closure`'s fields: `this_ptr`, `called_scope`, `orig_internal_handler`, and the
+  bound variables in the copy's `static_variables`. About 40 h and then 9 h at 1 CPU
+  (ALIGNING_DATA.md, step 5, "Closures"); not started. (A closure
+  called back by `array_map()` is not part of it: every array made at run time,
+  `[$a, $b]`, `range(1, 2)` or `array_map()`'s result, costs 208 to C's 216, the
+  `zend_array` header of ALIGNING_DATA.md.)
 - [ ] **The heap's 2 MiB chunks in the memory-limit checks** (php-memlimit; found 26 Dec
   08:45). Huge blocks are mapped, grown in place and moved with C's system calls
   (`huge_map.rs`; strace shows the same mmap/munmap/mremap sequence as php8.5), and

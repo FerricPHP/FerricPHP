@@ -54,7 +54,7 @@ of "Where each structure stands".
 | `EG(symbol_table)` (step 4) | `EG(symbol_table)` (`Vm::globals`) is one `HashTable` with `IS_INDIRECT` entries pointing directly at the attached frame's CV slots (`attach_symbol_table` / `detach_symbol_table`); `EX(symbol_table)` is `*mut HashTable`; `ZEND_BIND_GLOBAL` uses 1-slot `CACHED_PTR` (`symtab_bind_cached` + `ZEND_VM_REPEAT_OPCODE`) over interned `OpArray::vars`; `VarStore` and all CV↔symtab copying/moving are deleted (`80448976c`, `50554e10e`, `ab25c395d`). | `HashTable` itself is 40 bytes vs C's 56-byte `zend_array` (tracked in the `zend_array` row below). |
 | `zend_object`, `zend_class_entry` (step 5) | — | Not started. |
 | `zend_reference` (step 6) | — | Not started. |
-| `zend_array` | — | No step yet (ours 40 bytes, C's 56; "Smaller", item 5). |
+| `zend_array` | — | No step yet (ours 48 bytes with its refcount, C's 56; every array made at run time costs 208 bytes to C's 216; "Smaller", item 5). |
 | Opcache (2b, item 16) | C's op arrays kept in every form the cache hands a script back: this thread's cache, the shared segment, the file cache, `file_cache_only`, preloading. True recursive `IS_ARRAY_IMMUTABLE` (`IMMUTABLE_TAG` bit 1, `type_flags == 0`) for constant array literals, nested arrays, and class constant/property defaults on cached scripts (`fdbdf03d4`). `opcache.opt_debug_level` (`0x20000`, `0x200000`, `0x400000`) lowers and optimizes C's `code.zend` ops directly (`lower_zend.rs` + `zopt.rs`; all of `ext/opcache/tests/opt`, 170 pass and 1 XFAIL, and **5/5** `ext/opcache/tests/match`), with the DFA pass's SCCP, `zend_dfa_optimize_jmps` and DCE on the dump's SSA form (`dump/ssa/{sccp,jmps,dce}.rs`). Executed cached `OpArray`s run C's optimizer passes 1, 3 (`JMPZ_EX`/`JMPNZ_EX` short-circuit threading), 5, 6 (cross-block CFG forward dataflow / SCCP with path-sensitive branch narrowing on `TYPE_CHECK`/`ISSET_ISEMPTY_CV`/`IS_IDENTICAL`), 10, and post-opt `IS_SMART_BRANCH_*` recomputation (`crates/php-vm/src/zend_opt.rs`, `6220b8ac2`) plus unused `static` DCE (`ZendCompile::dce_unused_statics`). | Full SSA phi-node / range-inference passes beyond 64-CV CFG SCCP: executed op arrays do not run the DFA pass (SCCP, DCE), so with opcache on a dead store C removes stays and what it holds is destroyed later (`$b = ['k' => $o]; unset($o); echo 1;`: C runs `$o`'s destructor before `1`). Dumps at non-default `opcache.optimization_level` masks differ (with pass 5 off, unreachable blocks; temporaries reused where C keeps their numbers). Dumps: the block-pass levels (`0x40000`, `0x80000`) and the per-pass and CFG/SSA detail bits print nothing; the DFA dumps (`0x200000`, `0x400000`) place no `Pi` nodes, print no `loop_header`, and infer weaker types and ranges than `zend_inference.c`. |
 | Builtins (2b, C and E) | Compile-time `const FLF_HANDLERS: [FlfHandler; 37]` direct pointer table (`ZEND_FLF_HANDLER`, `48fea16ed`); self-patching `Builtin::zend_handler: Cell<ZendIcallFn>` dispatching `ZEND_DO_ICALL` directly on `ZEND_CALL_ARG` (including 2..=5-arg `preg_match` with `PREG_OFFSET_CAPTURE`/offset, `json_decode`, 1-elem/`SORT_NUMERIC` `sort`/`ksort`, `[Object, Str]` fast callables for `usort`/`array_map`/`array_filter`/`array_reduce`, direct `strtr`, 3-arg UTF-8 `html_entity_decode`/`htmlentities`, and 2-arg/`[Object, Str]` `is_callable`, `0b338a3d7`); zero-drop `ManuallyDrop<Args>` borrowing `ExecuteData` slots + `named_default_absent` bitmask in `builtin_default` (`f6a8ef12e`); `ExecuteData`-native `call_prepared_builtin`, direct `InternalFunction` frames for `INIT_USER_CALL`/`INIT_DYNAMIC_CALL` standalone builtins, and zero-`PendingCall` `try_push_fast_callable` (`d6545ebd1`). | Per-builtin migration of the remaining extension handlers from `Args` ZPP to direct `ZEND_CALL_ARG` (`zend_internal_function` handler signature), internal-class method frames, and observer hooks on `ExecuteData` (2b, items 17, 19-21). |
 | The gate (2b, F) | The full PHPT suite on `43961afbb` (`17-DEC-2026.full-test-run.log`): 22,154 pass, 5 fail, 0 warn (all 5 baseline regressions fixed in `e098719f1`); post-Wave 16 plain release (`682c2f72e`) `timing.py` is **0.988x wall / 0.988x cpu** (`MET <= 1.10x`, faster than C overall; 13 ops graduated below `1.10x`), WP home cached **304.6M Ir (1.29x, -6.4M vs prior plain release)** (plain release, no app-specific PGO). | Next full-suite archive run after `e098719f1`; `scripts/acceptance.sh` not yet run on the one interpreter; 8 pre-existing `php-vm --lib` unit tests from `69e916133` deferred to `TODO.md` §B. |
@@ -678,13 +678,53 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
    `Box<dyn Any>` in each object.
 4. **Memory per page against C:** not measured yet; the measure of
    "smaller" that drives cache misses.
-5. **`HashTable` against `zend_array`:** ours 40 bytes, C's 56. Exact
-   C makes it bigger; decide whether it is in scope.
+5. **`HashTable` against `zend_array`:** ours 48 bytes (`ArrBox`: the
+   refcount and `GC_INFO`, then the 40-byte `HashTable`), C's 56. Ours
+   has C's fields in another order (`arData` at 8 where C has `u.flags`,
+   the flags at 36 with `nIteratorsCount` in their bits 2-7, flag bits of
+   its own) and no `pDestructor`. So every array made at run time costs 8
+   bytes less than C's: `[$a, $b]`, `range(1, 2)` and `array_map()`'s
+   result are 208 bytes to C's 216 (`memory_get_usage()` deltas against
+   php8.5 `-n`), and a dynamic-properties table (step 5) is 8 bytes
+   smaller. Exact C makes it bigger; decide whether it is in scope.
+   **Estimate:** about 8 h at 1 CPU. 3 h of edits in php-runtime's
+   `array.rs`: the refcount and `GC_INFO` move into the table, so every
+   `HashTable`, the embedded ones too, is the 56-byte `zend_array`; C's
+   field order and flag bits, with `u.v.flags` and `nIteratorsCount` as
+   bytes; `pDestructor`, set where `zend_hash_init` sets it and called for
+   each element destroyed, as `zend_hash_destroy` and
+   `_zend_hash_del_el_ex` call it; `const` offset asserts. The ~330 sites
+   outside `array.rs` that make or embed a table keep compiling, as its
+   fields are private. 5 h of builds and the gate: a php-runtime change
+   rebuilds the workspace (about 45 min at 1 CPU), every memory figure
+   that includes an array moves by 8 bytes (the whole PHPT suite and the
+   php-cli suite's memory asserts), and acceptance, as the table is the
+   hottest structure and each element destroyed would pay C's indirect
+   call.
 
 ### More like C
 
-1. **`zend_op_array` in C's layout** (2b, item 25). (Opcache caching C's
-   op arrays, 2b, item 16, is delivered.)
+1. **`zend_op_array` in C's layout** (2b, item 25): C's is 256 bytes.
+   (Opcache caching C's op arrays, 2b, item 16, is delivered.) Closures
+   wait on it (step 5, "Closures"). **Estimate:** about 40 h at 1 CPU,
+   give or take 10. `OpArray` and `UserFunction` become one 256-byte
+   `zend_op_array` at C's offsets (`const` asserts). The `Vec`s (`vars`,
+   `try_catch`, `live_range`, the run-time cache, the block of ops and
+   literals) become C's pointer and count pairs; `return_mask`,
+   `has_type_hints`, `strict_types` and `returns_ref` become `fn_flags`
+   bits and `arg_info[-1]`; `scope_ptr` and `scope_lc` become `scope`;
+   `decls` (170 uses) becomes `dynamic_func_defs`; `cache_epoch`,
+   `statics_of`, `closure_data` and `closure_obj` go; the opcache image
+   (`bytecode_cache/graph.rs`) persists the pointers as `zend_persist.c`
+   does. That is about 400 field uses in php-vm and php-ext-opcache (186
+   mentions of `OpArray` in `zend_execute.rs` alone): about 28 h of
+   edits, and 12 h of builds and gates (some 40 php-vm rebuilds of 5 min
+   each at 1 CPU; then the whole PHPT suite, the php-cli suite, and a
+   release build with acceptance, as the executor reads these fields on
+   every call). `scope`, `prototype`, `arg_info` and `prop_info` point at
+   our class, function, parameter and property records until those are
+   ported (step 5 for `zend_class_entry`; `zend_arg_info` with
+   `zend_type`, about 10 h more, has no step).
 2. **Builtins as C's handlers on the call frame** (2b, items 19-21).
 3. **Objects and class entries by pointer** (step 5).
 4. **The remaining old frames deleted** (2b, item 18 — legacy `Compiler`
@@ -792,13 +832,14 @@ however much faster its paths have become.
 | `Bucket` (`val` 0, `h` 16, `key` 24) | `Bucket`, at C's offsets | yes | |
 | `zend_refcounted_h` (refcount, type info) | `count: Cell<u32>`, `gc: Cell<u32>` on `ArrBox`, `RefBox`, the string header | yes | |
 | `zend_string` (refcount, flags, hash, len, bytes) | `ZStr`: a tagged word over a 24-byte `zend_string` header, the bytes and a NUL; strings of up to 7 bytes inline in the word | out of scope | inline short strings are ours (C interns them); measured not slower; their missing reference count is step 1's open defect |
-| `zend_array` (56 bytes: `gc` 0, `u` 8, `nTableMask` 12, `arData` 16, `nNumUsed` 24, `nNumOfElements` 28, `nTableSize` 32, `nInternalPointer` 36, `nNextFreeElement` 40, `pDestructor` 48) | `HashTable`, 40 bytes | no | not C's fields at C's offsets; no step names it yet |
+| `zend_array` (56 bytes: `gc` 0, `u` 8, `nTableMask` 12, `arData` 16, `nNumUsed` 24, `nNumOfElements` 28, `nTableSize` 32, `nInternalPointer` 36, `nNextFreeElement` 40, `pDestructor` 48) | `ArrBox`, 48 bytes: the refcount 0, `GC_INFO` 4, then the 40-byte `HashTable` (`arData` 8, `nTableMask` 16, `nTableSize` 20, `nNumUsed` 24, `nNumOfElements` 28, `nInternalPointer` 32, the flags with `nIteratorsCount` 36, `nNextFreeElement` 40) | no | not C's fields at C's offsets, and no `pDestructor`; every array made at run time costs 208 bytes to C's 216 (`[$a, $b]`, `range(1, 2)`, `array_map()`'s result); no step names it yet ("Smaller", item 5) |
 | `zend_execute_data` (80 bytes) followed by the CVs and temporaries | `ExecuteData`: C's header at C's offsets, the CVs and temporaries after it at `ZEND_CALL_VAR_NUM`, one block per frame on the VM stack | the header and the block: yes | the header is the running state (including direct standalone builtin calls since `3e4bb3147`); the old `Frame`/`FrameStack` still exist beside it for fallback/observed/method builtins (2b, items 17-20) |
 | the VM stack (`zend_vm_stack`) | `VmStack`: C's pages, push, free, page cache; a fiber's own stack | yes | |
 | `zend_op` (32 bytes) and `zend_vm_execute.h`'s handlers | `ZendOp`, C's 32 bytes at C's offsets; handlers ported from `zend_vm_def.h`, specialised by operand type | the op: yes; the handlers: no | handlers still reach our protocols (builtins through `Args`, prepared calls, callbacks into PHP) and fast paths of our own (TODO, Faster, item 6); the legacy `Op` is deleted (`9b9bd7442`) |
-| `zend_op_array` | `zend_execute::OpArray`: the block of ops and literals, `last_var`, `T`, the names, `arg_info`, a run-time cache array, and `return_mask`, `scope_ptr`, `cache_epoch`, `closure_data`, `closure_obj` | no | not C's fields or offsets, and fields C does not have; no step names it yet (to decide: step 2b or step 7) |
+| `zend_op_array` (256 bytes) | `zend_execute::OpArray`: the block of ops and literals, `last_var`, `T`, the names, `arg_info`, a run-time cache array, and `return_mask`, `scope_ptr`, `cache_epoch`, `closure_data`, `closure_obj` | no | not C's fields or offsets, and fields C does not have; no step names it yet (to decide: step 2b or step 7) |
 | `EG(symbol_table)` with `IS_INDIRECT` entries | `Vm::globals` (`HashTable`) and `EX(symbol_table)` (`*mut HashTable`), attached/detached via `IS_INDIRECT` entries pointing directly at CV slots; `ZEND_BIND_GLOBAL` uses 1-slot `CACHED_PTR` over interned `OpArray::vars`; `VarStore` deleted (`80448976c`, `50554e10e`, `ab25c395d`). | yes | `HashTable` itself is 40 bytes vs C's 56-byte `zend_array` (tracked in the `zend_array` row above) |
 | `zend_object` (gc, handle, `ce`, handlers, `properties`, `properties_table[]`) | the 16-byte `Obj` header (counts, metadata pointer) and the 48-byte `ObjectData`: handle, flags, `class: Rc<Class>`, the `Slots` descriptor, `dynamic: RefCell<..>`; the slots inline after it; internal state in a side table (`oflags::EXTRA`) | no | the class a counted `Rc`; no `handlers` pointer; `RefCell`s; freed handles not reused as C reuses them (step 5). An object with one declared property takes 80 bytes where C's takes 56: the `Slots` descriptor (borrow flag, length, first pointer) is +16, as C counts `properties_table` by `ce->default_properties_count`, and the `RefCell` around `dynamic` is +8 over C's `HashTable *properties` (measured 26 Dec 2026 on a user stream wrapper's object) |
+| `zend_closure` (336 bytes in the 384 bin: `std` 0, `func` 56, `this_ptr` 312, `called_scope` 320, `orig_internal_handler` 328), made with the closure | `NativeBlock<ClosureData>` (the 64-byte object header and `ClosureData`, 192 bin) made with the closure, and `ClosureOpArray` (384 bin) made at its first call | no | two blocks where C has one, the second at the first call; waits on `zend_op_array` ("More like C", item 1; step 5, "Closures") |
 | `zend_class_entry` | `Class`, held by `Rc`, with `RefCell`/`ResetCell` state | no | counted handles instead of pointers (step 5) |
 | `zend_reference` | `RefBox`: count, GC info, value, typed sources, a borrow-state word | no | the borrow-state word (step 6) |
 | the run-time cache (one `void*` array per op array, slot offsets in the ops) | one array of words per `OpArray`, cleared once a request (`Code`'s legacy per-kind vectors and `rtcache.rs` deleted in `9b9bd7442`) | no | entries of our own shape (values, markers) where C caches pointers (step 7) |
@@ -816,7 +857,7 @@ To avoid chasing low-ROI structural changes while user-experienced performance i
   - **The JIT (`ext/opcache/jit` port)**: explicitly parked per owner decision (18 Dec); Track 1 beats C in the interpreter + optimizer + PGO.
   - **Step 5** (`zend_object`, `zend_class_entry` raw pointers): objects are 1.0% of the WP cached gap (`6.0M` Ir); an empty object is 64 bytes against C's 40.
   - **Step 6** (`zend_reference` borrow-state word) & **Step 7** (pointer-only run-time cache entries) & **2b-E** (`OpArray` exact C fields): structural purity, not top WP bottlenecks.
-  - **`zend_array` (40B vs C's 56B)** and **Step 1 inline short-string refcount (`<= 7B`)**: our representation is smaller/faster than C's.
+  - **`zend_array` (48 B with its refcount vs C's 56 B)** and **Step 1 inline short-string refcount (`<= 7B`)**: our representation is smaller/faster than C's.
   - **Remaining 10/212 rare opcodes**.
 
 ## The steps: worst first
@@ -1370,6 +1411,45 @@ this list belongs to 2a.
   properties) is missing from `memory_get_usage()`, and the roots a
   comparison or `serialize()` buffers through it are missing from
   `gc_status()`.
+- **Closures (`zend_closure`):** C allocates one block when a closure is
+  made (`zend_create_closure_ex`): the object with the op array copy
+  `func` inside it, then `this_ptr`, `called_scope` and
+  `orig_internal_handler`, 336 bytes in the 384 bin. It copies the bound
+  variables into the copy's `static_variables` with `zend_array_dup()`,
+  and allocates nothing at the first call. Ours allocates the object
+  (`NativeBlock<ClosureData>`: the 64-byte header and `ClosureData`, 97 to
+  128 bytes, in the 192 bin) when the closure is made, and the op array
+  copy (`ClosureOpArray`, 384 bin) at its first call. `memory_get_usage()`
+  deltas, against `/usr/bin/php8.5 -n`:
+
+  | closure | C, made | C, first call | ours, made | ours, first call |
+  |---|---|---|---|---|
+  | plain, or `static` | 384 | 0 | 192 | 384 |
+  | `use ($x)`, or an arrow function that captures | 760 | 0 | 288 | 384 |
+  | `use (&$x)` | 792 | | 328 | |
+  | `bindTo()` of a made closure | 400 | 0 | 360 | 400 |
+  | with a `static` variable | 760 | 32 | 240 | 456 |
+  | `strlen(...)` | 384 | | 392 | |
+
+  C's extra 376 bytes with bound variables are the `zend_array_dup()`.
+  The copy cannot move into our object at C's size: the header,
+  `ClosureData` and an `OpArray` copy (321 to 384 bytes, against C's 256)
+  come to at least 489 bytes, past the 384 bin. **Waits on** "More like
+  C", item 1 (`zend_op_array` in C's 256-byte layout). Then the closure
+  becomes `zend_closure`'s fields in one block made with it: the bound
+  variables in the copy's `static_variables`, as C duplicates them; the
+  statics behind `static_variables_ptr`; `this` and `called` as
+  `this_ptr` and `called_scope`; the scope in `func.common.scope`; `fake`
+  as `ZEND_ACC_FAKE_CLOSURE`; `closure_data` and `closure_obj` leave the
+  op array, as C finds the closure at `ZEND_CLOSURE_OBJECT`'s offset.
+  With our 64-byte object header that block is 344 bytes, in C's 384 bin;
+  `func` at C's offset 56 needs this step's 56-byte `zend_object`.
+  **Estimate:** about 9 h at 1 CPU once item 1 is done: 6 h of edits
+  (`closure.rs`; `Closure::bind`, `call`, `fromCallable` and `__invoke`;
+  reflection's and generators' closure paths; the 35 uses of
+  `closure_data`), and 3 h of builds and the gate (php-vm, the php-cli
+  suite, Zend/tests, ext/reflection, ext/opcache, acceptance). Not
+  started.
 - **Status: not started.**
 
 ### 6. References (`zend_reference`)
