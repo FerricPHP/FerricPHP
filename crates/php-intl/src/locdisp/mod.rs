@@ -39,13 +39,20 @@ fn region() -> &'static Tree {
     T.get_or_init(|| Tree::new(include_str!("region.txt")))
 }
 
-fn curr() -> &'static Tree {
+/// ICU's `curr` bundles: `Currencies` and `Currencies%narrow`.
+pub(crate) fn curr() -> &'static Tree {
     static T: OnceLock<Tree> = OnceLock::new();
     T.get_or_init(|| Tree::new(include_str!("curr.txt")))
 }
 
+/// ICU's locale bundles' `NumberElements`, and `numberingSystems`.
+pub(crate) fn num() -> &'static Tree {
+    static T: OnceLock<Tree> = OnceLock::new();
+    T.get_or_init(|| Tree::new(include_str!("num.txt")))
+}
+
 /// `uloc_getDefault()`.
-fn default_locale() -> String {
+pub(crate) fn default_locale() -> String {
     crate::sys::loc::get_default()
 }
 

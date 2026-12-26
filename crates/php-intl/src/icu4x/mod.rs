@@ -80,12 +80,16 @@
 //!   `lang`, `region` and `curr` bundles): ICU4X's are CLDR 46+ and have
 //!   no keyword names, ICU's fallback chains or its capacity effects.
 //! * **`NumberFormatter`** (52; `unum_*` 24, `ufmt_*` 6, `ucurr_*`,
-//!   `unumsys_*`): `icu_decimal` (grouping, numbering systems),
-//!   `fixed_decimal` (rounding modes, digit limits),
-//!   `icu_experimental::dimension` (percent, currency) — partial: no
-//!   `DecimalFormat` patterns (`applyPattern`, `toPattern`), attributes,
-//!   text attributes or symbol get/set, scientific, padding, no parsing
-//!   (`unum_parse*`), no RBNF (spellout, ordinal, duration) — missing.
+//!   `unumsys_*`): `icu_decimal` (digits, separators, grouping sizes,
+//!   compact notation), `fixed_decimal` (rounding modes, increments,
+//!   digit limits), `icu_experimental::dimension` (percent and currency
+//!   patterns, symbols, fraction digits) — **moved, see [`numfmt`]**.
+//!   ICU4X has no `DecimalFormat` patterns, attributes, padding,
+//!   scientific notation or parsing, and no RBNF: ICU 74.2's
+//!   `DecimalFormat` property model is ported over those crates
+//!   ([`numpat`], [`numfmt`]), and its `RuleBasedNumberFormat` engine
+//!   with its rule data ([`rbnf`]: spellout, ordinal, duration,
+//!   numbering systems).
 //! * **`Intl\NumberFormatter` / `NumberRangeFormatter`** (10; `unumf_*` 8,
 //!   `unumrf_*` 7): skeletons and range formatting — missing.
 //! * **`IntlDateFormatter`** (78; `udat_*` 15): `icu_datetime` (semantic
@@ -148,7 +152,11 @@ mod fastlatin;
 pub mod loc;
 pub mod locale_fallback;
 mod locale_fallback_data;
+pub mod numdata;
+pub mod numfmt;
+pub mod numpat;
 pub mod plurals;
+pub mod rbnf;
 
 /// ICU 74.2's collation data, baked by `tools/icu4x-datagen`.
 #[derive(Debug, Clone, Copy)]

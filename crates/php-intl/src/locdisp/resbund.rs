@@ -11,10 +11,10 @@
 //   and others. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Unicode-3.0
-//! ICU's resource bundles, as far as the locale display names read them:
-//! a tree of bundles (`lang`, `region`, `curr`) opened with
-//! `URES_OPEN_LOCALE_DEFAULT_ROOT` fallback, and the item lookups that
-//! walk the opened chain.
+//! ICU's resource bundles, as far as the locale display names and the
+//! number formats read them: a tree of bundles (`lang`, `region`,
+//! `curr`, `num`) opened with `URES_OPEN_LOCALE_DEFAULT_ROOT` fallback,
+//! and the item lookups that walk the opened chain.
 //!
 //! The trees come from `tools/gen_display_names.py`; a bundle is parsed
 //! the first time a chain reaches it.
@@ -25,12 +25,14 @@ use std::sync::OnceLock;
 use crate::error::UErrorCode;
 use crate::icu4x::locale_fallback::parent_locale_id;
 
-/// A resource: a string, a table (items in key order) or an array.
+/// A resource: a string, a table (items in key order), an array, or an
+/// alias (`/LOCALE/` and a key path; only `num` has them).
 #[derive(Debug)]
 pub enum Node {
     Str(&'static str),
     Table(Vec<(&'static str, Node)>),
     Array(Vec<Node>),
+    Alias(&'static str),
 }
 
 impl Node {
@@ -41,14 +43,14 @@ impl Node {
     /// `res_countArrayItems()`: 1 for a scalar.
     fn size(&self) -> usize {
         match self {
-            Self::Str(_) => 1,
+            Self::Str(_) | Self::Alias(_) => 1,
             Self::Table(t) => t.len(),
             Self::Array(a) => a.len(),
         }
     }
 
     /// `res_getTableItemByKey()`: tables only.
-    fn item_by_key(&self, key: &str) -> Option<&Self> {
+    pub fn item_by_key(&self, key: &str) -> Option<&Self> {
         match self {
             Self::Table(t) => t
                 .binary_search_by(|(k, _)| k.as_bytes().cmp(key.as_bytes()))
@@ -63,7 +65,7 @@ impl Node {
         match self {
             Self::Table(t) => t.get(i).map(|(_, n)| n),
             Self::Array(a) => a.get(i),
-            Self::Str(_) => None,
+            Self::Str(_) | Self::Alias(_) => None,
         }
     }
 }
@@ -113,8 +115,9 @@ impl Tree {
         Self { bundles }
     }
 
-    /// The root table of bundle `name` (which exists).
-    fn root(&self, name: &str) -> &Node {
+    /// The root table of bundle `name` (an empty one when it does not
+    /// exist).
+    pub fn root(&self, name: &str) -> &Node {
         static EMPTY: Node = Node::Table(Vec::new());
         self.bundles
             .get(name)
@@ -164,6 +167,9 @@ fn parse(body: &'static str) -> Node {
                 };
                 push(&mut stack, key, node);
             }
+        } else if let Some(a) = line.strip_prefix('>') {
+            let (k, v) = a.split_once('\t').unwrap_or((a, ""));
+            push(&mut stack, k, Node::Alias(v));
         } else {
             let (k, v) = line.split_once('\t').unwrap_or((line, ""));
             push(&mut stack, k, Node::Str(v));
@@ -325,8 +331,61 @@ pub struct Res {
 }
 
 impl Opened {
-    fn root(&self, entry: usize) -> &'static Node {
+    /// The root table of bundle `entry` of the chain.
+    pub fn root(&self, entry: usize) -> &'static Node {
         self.tree.root(self.chain[entry])
+    }
+
+    /// The resource at key path `path` (`a/b/0`: an array part is an
+    /// index) in the first bundle of the chain that has it, following
+    /// aliases: a `/LOCALE/` alias, met at any part of the path, restarts
+    /// its key path with the rest of `path` from the opened bundle
+    /// (`getAliasTargetAsResourceBundle()`, for the aliases ICU's locale
+    /// data has).
+    pub fn lookup_node(&self, path: &str) -> Option<&'static Node> {
+        self.lookup_at(path, 0)
+    }
+
+    /// The string at key path `path`, as [`Self::lookup_node`] finds it.
+    pub fn lookup(&self, path: &str) -> Option<&'static str> {
+        match self.lookup_node(path)? {
+            Node::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn lookup_at(&self, path: &str, depth: u32) -> Option<&'static Node> {
+        // URES_MAX_ALIAS_LEVEL
+        if depth > 256 {
+            return None;
+        }
+        'bundles: for e in 0..self.chain.len() {
+            let mut node = self.root(e);
+            let mut rest = path;
+            while !rest.is_empty() {
+                let (part, next) = rest.split_once('/').unwrap_or((rest, ""));
+                let item = match node {
+                    Node::Array(a) => part.parse::<usize>().ok().and_then(|i| a.get(i)),
+                    n => n.item_by_key(part),
+                };
+                match item {
+                    Some(Node::Alias(target)) => {
+                        let target = target.strip_prefix("/LOCALE/")?;
+                        let full = if next.is_empty() {
+                            target.to_owned()
+                        } else {
+                            format!("{target}/{next}")
+                        };
+                        return self.lookup_at(&full, depth + 1);
+                    }
+                    Some(n) => node = n,
+                    None => continue 'bundles,
+                }
+                rest = next;
+            }
+            return Some(node);
+        }
+        None
     }
 
     /// The opened bundle's root table.
@@ -565,7 +624,7 @@ fn find_resource<'a, 'p>(r: &'a Node, path: &'p str) -> (Option<&'a Node>, &'p s
             Node::Array(a) => strtol_index(part)
                 .and_then(|i| usize::try_from(i).ok())
                 .and_then(|i| a.get(i)),
-            Node::Str(_) => None,
+            Node::Str(_) | Node::Alias(_) => None,
         };
         p = rest;
         match t2 {

@@ -2,9 +2,12 @@
 # buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 # Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 """Write the `lang`, `region` and `curr` resource bundles that ICU 74.2's
-locale display names read (locdispnames.cpp), and the bare-language
+locale display names read (locdispnames.cpp), the bare-language
 entries of metadata's `alias/language` table (Locale::createCanonical),
-from the bundle sources of ICU 74.2's data release, to src/locdisp/:
+and the `NumberElements` of the locale bundles with the numbering
+systems (dcfmtsym.cpp, numsys.cpp, number_utils.cpp: what a
+NumberFormatter reads), from the bundle sources of ICU 74.2's data
+release, to src/locdisp/:
 
     python3 -I tools/gen_display_names.py icu4c-74_2-data/data src/locdisp
 
@@ -17,9 +20,18 @@ Each tree file holds its bundles in name order, a pre-order dump of each:
     [key             an array starts
     }  ]             the table or array ends
     key<TAB>text     a string (in an array the key is empty)
+    >key<TAB>path    an alias (num.txt only; its path starts /LOCALE/)
 
-Integer, binary and int-vector resources are left out, and of `curr` only
-`Currencies` is kept: display names read nothing else.  alias.txt has one `language<TAB>replacement` line per entry.
+Integer, binary and int-vector resources are left out.  Of `curr` only
+`Currencies` and `Currencies%narrow` are kept (display names and
+DecimalFormatSymbols::setCurrency read nothing else), and of the locale
+bundles only `NumberElements`.  num.txt ends with a `numberingSystems`
+bundle: misc/numberingSystems.txt, its integers as strings, and a
+`supplementalData` one: the `CurrencyMap` of curr/supplementalData.txt
+resolved to each region's currency as ucurr_forLocale() picks it (the
+first legal tender, else the first), and its `CurrencyMeta` (digits,
+rounding, cash digits, cash rounding, space-separated).  alias.txt has
+one `language<TAB>replacement` line per entry.
 """
 
 import os
@@ -105,11 +117,11 @@ class Parser:
                     if cur:
                         items.append(''.join(cur))
                     break
+                elif k == '{':
+                    # an array after strings (a currency's format data)
+                    items.append(self.value(''))
                 else:
-                    # an array of tables after strings: skip the rest
-                    self.i -= 1
-                    self.value('raw')
-                    break
+                    raise ValueError(f'unexpected {k} in an array at token {self.i}')
             if ty == 'alias':
                 return ('alias', items[0] if items else '')
             return ('str', items[0]) if len(items) == 1 and ty != 'array' else ('array', items)
@@ -143,32 +155,34 @@ class Parser:
 
 
 
-def emit(out, key, node):
+def emit(out, key, node, aliases=False):
     kind, v = node
-    assert not key.startswith(('{', '[', '}', ']', '@')), key
+    assert not key.startswith(('{', '[', '}', ']', '@', '>')), key
     assert '\t' not in key and '\n' not in key, key
     if kind == 'table':
         out.append('{' + key)
         for k in sorted(v, key=lambda s: s.encode('utf-16-be') if False else s.encode()):
-            emit(out, k, v[k])
+            emit(out, k, v[k], aliases)
         out.append('}')
     elif kind == 'array':
         out.append('[' + key)
         for item in v:
             if isinstance(item, tuple):
-                emit(out, '', item)
+                emit(out, '', item, aliases)
             else:
-                emit(out, '', ('str', item))
+                emit(out, '', ('str', item), aliases)
         out.append(']')
     elif kind == 'str':
         assert '\t' not in v and '\n' not in v, (key, v)
         out.append(key + '\t' + v)
     elif kind == 'alias':
-        raise ValueError(f'alias at {key}: {v}')
+        if not aliases or not v.startswith('/LOCALE/'):
+            raise ValueError(f'alias at {key}: {v}')
+        out.append('>' + key + '\t' + v)
     # raw (int, binary, intvector): dropped
 
 
-def tree(src, out_path, keep=None):
+def tree(src, out_path, keep=None, aliases=False, extra=()):
     out = []
     for f in sorted(os.listdir(src)):
         if not f.endswith('.txt') or f in ('pool.res',):
@@ -187,7 +201,8 @@ def tree(src, out_path, keep=None):
         for k in sorted(top, key=lambda s: s.encode()):
             if k == 'Version' or (keep is not None and k not in keep):
                 continue
-            emit(out, k, top[k])
+            emit(out, k, top[k], aliases)
+    out.extend(extra)
     with open(out_path, 'w', encoding='utf-8') as fh:
         fh.write('\n'.join(out) + '\n')
     print(out_path, len(out), 'lines')
@@ -209,11 +224,62 @@ def aliases(path, out_path):
     print(out_path, len(out), 'lines')
 
 
+def numbering_systems(path):
+    """misc/numberingSystems.txt as a `numberingSystems` bundle."""
+    with open(path, encoding='utf-8-sig') as fh:
+        text = fh.read()
+    entry = re.compile(r'(\w+)\{\s*algorithmic:int\{(\d+)\}\s*desc\{"((?:[^"\\]|\\.)*)"\}'
+                       r'\s*radix:int\{(\d+)\}\s*\}')
+    found = sorted(entry.findall(text))
+    assert len(found) == text.count('algorithmic:int'), len(found)
+    out = ['@B numberingSystems', '{numberingSystems']
+    for name, alg, desc, radix in found:
+        out += ['{' + name, 'algorithmic\t' + alg, 'desc\t' + unescape(desc),
+                'radix\t' + radix, '}']
+    out.append('}')
+    return out
+
+
+def currency_data(path):
+    """curr/supplementalData.txt's CurrencyMap and CurrencyMeta as a
+    `supplementalData` bundle."""
+    with open(path, encoding='utf-8-sig') as fh:
+        text = fh.read()
+    _, (kind, top) = Parser(text).bundle()
+    regions = {}
+    for region, (rk, entries) in top['CurrencyMap'][1].items():
+        assert rk == 'array', region
+        ids = []
+        for kind, e in entries:
+            assert kind == 'table', region
+            tender = e.get('tender', ('str', 'true'))[1] != 'false'
+            ids.append((e['id'][1], tender))
+        tender = [i for i, t in ids if t]
+        regions[region] = tender[0] if tender else ids[0][0]
+    meta_start = text.index('    CurrencyMeta{')
+    nxt = re.compile(r'^    \S', re.M).search(text, meta_start + 1)
+    section = text[meta_start:nxt.start() if nxt else len(text)]
+    meta = re.findall(r'(\w+):intvector\{\s*(-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+),?\s*\}',
+                      section)
+    assert len(meta) == section.count(':intvector{'), len(meta)
+    out = ['@B supplementalData', '{CurrencyMap']
+    out += [f'{r}\t{regions[r]}' for r in sorted(regions, key=lambda k: k.encode())]
+    out += ['}', '{CurrencyMeta']
+    out += [f'{c}\t{a} {b} {d} {e}' for c, a, b, d, e in sorted(meta, key=lambda m: m[0].encode())]
+    out.append('}')
+    return out
+
+
 def main():
     data, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
-    for t, keep in (('lang', None), ('region', None), ('curr', {'Currencies'})):
+    for t, keep in (('lang', None), ('region', None),
+                    ('curr', {'Currencies', 'Currencies%narrow'})):
         tree(os.path.join(data, t), os.path.join(out, t + '.txt'), keep)
+    tree(os.path.join(data, 'locales'), os.path.join(out, 'num.txt'), {'NumberElements'},
+         aliases=True,
+         extra=numbering_systems(os.path.join(data, 'misc', 'numberingSystems.txt'))
+         + currency_data(os.path.join(data, 'curr', 'supplementalData.txt')))
     aliases(os.path.join(data, 'misc', 'metadata.txt'), os.path.join(out, 'alias.txt'))
 
 

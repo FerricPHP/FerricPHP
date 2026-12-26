@@ -23,7 +23,6 @@ pub mod udatpg;
 pub mod umsg;
 #[cfg(test)]
 pub mod unorm;
-pub mod unum;
 pub mod unumf;
 pub mod ureldatefmt;
 pub mod ures;

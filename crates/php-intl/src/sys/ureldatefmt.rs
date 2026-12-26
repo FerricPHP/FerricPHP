@@ -5,7 +5,6 @@
 
 use crate::error::UErrorCode;
 use crate::ffi::{self, len32, URelativeDateTimeFormatter};
-use crate::sys::unum::NumberFormat;
 
 /// `UBRK_SENTENCE`.
 const UBRK_SENTENCE: i32 = 3;
@@ -27,21 +26,20 @@ impl Drop for RelDateFormatter {
 }
 
 impl RelDateFormatter {
-    /// `ureldatefmt_open(locale, nf, width, capitalizationContext)`; the
-    /// number format (if any) is adopted by ICU.
-    pub fn open(
-        locale: &str,
-        nf: Option<NumberFormat>,
-        width: i32,
-        capitalization: i32,
-    ) -> Result<Self, UErrorCode> {
+    /// `ureldatefmt_open(locale, NULL, width, capitalizationContext)`.
+    pub fn open(locale: &str, width: i32, capitalization: i32) -> Result<Self, UErrorCode> {
         let l = ffi::cstring(locale);
         let mut st = UErrorCode::ZERO;
-        let nf = nf.map_or(std::ptr::null_mut(), NumberFormat::into_raw);
-        // SAFETY: l is NUL-terminated; nf is null or an owned handle that
-        // ICU adopts (the callers only pass valid styles and contexts, for
-        // which the constructor always takes ownership).
-        let p = unsafe { ffi::ureldatefmt_open(l.as_ptr(), nf, width, capitalization, &mut st) };
+        // SAFETY: l is NUL-terminated; no number format is passed.
+        let p = unsafe {
+            ffi::ureldatefmt_open(
+                l.as_ptr(),
+                std::ptr::null_mut(),
+                width,
+                capitalization,
+                &mut st,
+            )
+        };
         if p.is_null() {
             return Err(if st.is_failure() {
                 st

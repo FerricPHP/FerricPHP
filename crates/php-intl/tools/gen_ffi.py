@@ -5,12 +5,12 @@ committed (pasted between the DECLS markers of src/ffi.rs)."""
 import re, sys
 
 INC = '/usr/include/unicode/'
-HEADERS = ['utypes', 'uversion', 'uenum', 'uloc', 'unum', 'udat', 'ucal', 'ucol', 'unorm2', 'uidna',
+HEADERS = ['utypes', 'uversion', 'uenum', 'uloc', 'udat', 'ucal', 'ucol', 'unorm2', 'uidna',
            'ubrk', 'utrans', 'ures', 'udatpg', 'uchar',
            'ustring', 'unumberformatter', 'unumberrangeformatter', 'ureldatefmt',
            'usearch', 'uset', 'uscript', 'ucurr', 'ufieldpositer', 'uformattedvalue', 'uldnames',
            'unumsys', 'umsg', 'ucasemap', 'uiter', 'ucoleitr', 'putil', 'uclean', 'udisplaycontext',
-           'icudataver', 'ulocdata', 'uformattednumber', 'uformattable', 'ustring', 'utext']
+           'icudataver', 'ulocdata', 'uformattednumber', 'ustring', 'utext']
 OPAQUE = set('''UNumberFormat UDateFormat UCollator UEnumeration UCalendar UBreakIterator UTransliterator
 UResourceBundle UDateTimePatternGenerator UIDNA UNormalizer2 UNumberFormatter UFormattedNumber UNumberRangeFormatter
 UFormattedNumberRange URelativeDateTimeFormatter UStringSearch USet UFieldPositionIterator

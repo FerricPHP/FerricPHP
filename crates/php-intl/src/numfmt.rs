@@ -6,7 +6,7 @@
 
 use crate::common;
 use crate::error::{Error, Result, StatusExt, UErrorCode};
-use crate::sys::unum::NumberFormat;
+use crate::icu4x::numfmt::NumberFormat;
 use crate::ustr;
 
 /// `UNumberFormatStyle` values used by php-src's constructor switch.

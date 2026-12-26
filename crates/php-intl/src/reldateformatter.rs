@@ -217,8 +217,11 @@ fn open(
         ureldatefmt::check_sentence_iterator(locale)?;
         ctx = Capitalization::None;
     }
-    let nf = nf.map(|n| n.raw().try_clone()).transpose()?;
-    RelDateFormatter::open(locale, nf, style.icu(), ctx.icu())
+    // The bound NumberFormatter runs on Rust now and ICU's formatter
+    // cannot adopt it; it is applied again when this formatter moves to
+    // ICU4X.
+    let _ = nf;
+    RelDateFormatter::open(locale, style.icu(), ctx.icu())
 }
 
 impl IntlRelativeDateTimeFormatter {

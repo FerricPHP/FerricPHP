@@ -689,6 +689,11 @@
 	Zimbabwiese dollar
 ]
 }
+{Currencies%narrow
+BYN	р.
+RON	leu
+TWD	NT$
+}
 @B af_NA
 {Currencies
 [NAD
@@ -1841,6 +1846,10 @@
 	የዚምቧቡዌ ዶላር
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B ar
 {Currencies
 [ADP
@@ -2884,7 +2893,42 @@
 	دولار زمبابوي 2009
 ]
 }
+{Currencies%narrow
+ARS	AR$
+AUD	AU$
+BBD	BB$
+BMD	BM$
+BND	BN$
+BSD	BS$
+BYN	р.
+BZD	BZ$
+CAD	CA$
+CLP	CL$
+CNY	CN¥
+COP	CO$
+CUP	CU$
+DOP	DO$
+FJD	FJ$
+GBP	UK£
+GYD	GY$
+HKD	HK$
+JMD	JM$
+JPY	JP¥
+KYD	KY$
+LRD	$LR
+MXN	MX$
+NZD	NZ$
+SBD	SB$
+SRD	SR$
+TTD	TT$
+TWD	NT$
+USD	US$
+UYU	UY$
+}
 @B ar_AE
+{Currencies%narrow
+BND	$
+}
 @B ar_DJ
 {Currencies
 [DJF
@@ -3584,6 +3628,9 @@
 	ZMW
 	জাম্বিয়ান কোৱাচা
 ]
+}
+{Currencies%narrow
+BYN	р.
 }
 @B asa
 {Currencies
@@ -5031,6 +5078,15 @@
 	Dólar zimbabuanu (2008)
 ]
 }
+{Currencies%narrow
+DKK	DKK
+HRK	HRK
+ISK	ISK
+NOK	NOK
+PLN	PLN
+SEK	SEK
+TWD	NT$
+}
 @B az
 {Currencies
 [ADP
@@ -6114,6 +6170,12 @@
 	Zimbabve Dolları (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+RON	ley
+SYP	S£
+TWD	NT$
+}
 @B az_AZ
 @A az_Latn_AZ
 @B az_Cyrl
@@ -7015,6 +7077,33 @@
 	ZMW
 	замбійская квача
 ]
+}
+{Currencies%narrow
+AUD	A$
+BBD	Bds$
+BMD	BD$
+BSD	B$
+BZD	BZ$
+CAD	CA$
+CUC	CUC$
+CUP	$MN
+DOP	RD$
+FJD	FJ$
+FKP	FK£
+GYD	G$
+ISK	Íkr
+JMD	J$
+KYD	CI$
+LRD	L$
+MXN	MX$
+NAD	N$
+NZD	NZ$
+RUB	руб.
+SBD	SI$
+SGD	S$
+TTD	TT$
+UYU	$U
+XCD	EC$
 }
 @B bem
 {Currencies
@@ -8340,6 +8429,60 @@
 	ZWL
 	Зимбабвийски долар (2009)
 ]
+}
+{Currencies%narrow
+AFN	Af
+AMD	AMD
+ARS	ARS
+AUD	AUD
+AZN	AZN
+BBD	BBD
+BDT	BDT
+BMD	BMD
+BND	BND
+BRL	BRL
+BSD	BSD
+BZD	BZD
+CAD	CAD
+CLP	CLP
+CNY	CNY
+COP	COP
+CRC	CRC
+CUP	CUP
+DOP	DOP
+FJD	FJD
+FKP	FKP
+GHS	GHS
+GIP	GIP
+GYD	GYD
+HKD	HKD
+ILS	ILS
+INR	INR
+JMD	JMD
+KHR	KHR
+KRW	KRW
+KYD	KYD
+KZT	KZT
+LAK	LAK
+LRD	LRD
+MNT	MNT
+MXN	MXN
+NAD	NAD
+NGN	NGN
+NZD	NZD
+PHP	PHP
+PYG	PYG
+RON	RON
+SBD	SBD
+SGD	SGD
+SRD	SRD
+SSP	SSP
+TRY	TRY
+TTD	TTD
+TWD	TWD
+UAH	UAH
+UYU	UYU
+VND	VND
 }
 @B bgc
 @B bho
@@ -10320,6 +10463,10 @@
 	জিম্বাবুয়ে ডলার (২০০৮)
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B bn_IN
 {Currencies
 [ANG
@@ -11464,6 +11611,13 @@
 	dollar Zimbabwe (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+EGP	£ E
+LBP	£L
+RUR	р.
+TOP	$ T
+}
 @B brx
 {Currencies
 [ADP
@@ -12570,6 +12724,30 @@
 	ZWD
 	ज़ीम्बाबवेई डॉलर
 ]
+}
+{Currencies%narrow
+AOA	के.जेत
+BAM	के.एम
+BOB	बि.एस
+BWP	पि
+DKK	के.आर
+GHS	जि.ऐत्स₵
+GNF	एफ.जि
+HRK	के.एन
+HUF	एफ.ति
+ISK	के.आर
+KMF	सि.एफ
+LBP	एल£
+MGA	ए.आर
+MUR	आर.एस
+NIO	सि $
+NOK	के.आर
+RON	लेई
+RWF	आर.एफ
+SEK	के.आर
+STN	दि.बि
+ZAR	आर
+ZMW	जेत.के
 }
 @B bs
 {Currencies
@@ -13765,6 +13943,10 @@
 	ZWR
 	Zimbabvejski dolar (2008)
 ]
+}
+{Currencies%narrow
+BYN	р.
+TWD	NT$
 }
 @B bs_BA
 @A bs_Latn_BA
@@ -15271,6 +15453,11 @@
 [ESP
 	₧
 	pesseta espanyola
+[
+	¤ #,##0.00
+	,
+	.
+]
 ]
 [ETB
 	ETB
@@ -16104,6 +16291,10 @@
 	ZWR
 	dòlar zimbabuès (2008)
 ]
+}
+{Currencies%narrow
+BYN	р.
+VEF	Bs F
 }
 @B ca_FR
 {Currencies
@@ -17183,6 +17374,11 @@
 	𑄎𑄨𑄟𑄴𑄝𑄝𑄪𑄠𑄬 𑄓𑄧𑄣𑄢𑄴 (𑄸𑄶𑄶𑄾)
 ]
 }
+{Currencies%narrow
+BYN	р.
+STD	Db
+TWD	NT$
+}
 @B ce
 {Currencies
 [AED
@@ -17825,6 +18021,10 @@
 	ZMW
 	Замбин квача
 ]
+}
+{Currencies%narrow
+BYN	р.
+RON	лей
 }
 @B ceb
 {Currencies
@@ -19347,6 +19547,9 @@
 	ᏏᎻᏆᏇ ᎠᏕᎳ
 ]
 }
+{Currencies%narrow
+BYN	р.
+}
 @B ckb
 {Currencies
 [IQD
@@ -20564,6 +20767,12 @@
 	ZWR
 	zimbabwský dolar (2008)
 ]
+}
+{Currencies%narrow
+BYN	р.
+RON	L
+RUR	р.
+TWD	NT$
 }
 @B csw
 @B cv
@@ -22248,6 +22457,15 @@
 	Doler Zimbabwe (2008)
 ]
 }
+{Currencies%narrow
+BDT	TK
+BWP	BWP
+BYN	р.
+HKD	HK$
+TWD	NT$
+ZAR	ZAR
+ZMW	ZMW
+}
 @B da
 {Currencies
 [ADP
@@ -23342,6 +23560,15 @@
 	ZWR
 	Zimbabwisk dollar (2008)
 ]
+}
+{Currencies%narrow
+BYN	Br.
+DKK	kr.
+ISK	kr.
+NOK	kr.
+RON	L
+SEK	kr.
+TWD	NT$
 }
 @B dav
 {Currencies
@@ -24793,6 +25020,20 @@
 	Simbabwe-Dollar (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+CUC	Cub$
+FKP	Fl£
+GHS	₵
+GNF	F.G.
+KMF	FC
+RON	L
+RUR	р.
+RWF	F.Rw
+SYP	SYP
+TWD	NT$
+ZMW	K
+}
 @B de_CH
 {Currencies
 [BYN
@@ -24812,6 +25053,9 @@
 	São-toméischer Dobra (2018)
 ]
 }
+{Currencies%narrow
+EUR	EUR
+}
 @B de_LI
 {Currencies
 [EUR
@@ -24824,6 +25068,11 @@
 [LUF
 	F
 	Luxemburgischer Franc
+[
+	#,##0.00 ¤
+	.
+	,
+]
 ]
 }
 @B dje
@@ -27696,6 +27945,9 @@
 	zimbabwega dollar (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+}
 @B el
 {Currencies
 [ADP
@@ -28081,6 +28333,11 @@
 [GRD
 	Δρχ
 	Δραχμή Ελλάδας
+[
+	#,##0.00 ¤
+	,
+	.
+]
 ]
 [GTQ
 	GTQ
@@ -28782,6 +29039,9 @@
 	ZWL
 	Δολάριο Ζιμπάμπουε (2009)
 ]
+}
+{Currencies%narrow
+BYN	р.
 }
 @B en
 {Currencies
@@ -30059,6 +30319,11 @@
 [EUR
 	€
 	Euro
+[
+	¤#,##0.00
+	.
+	,
+]
 ]
 }
 @B en_AG
@@ -30083,6 +30348,11 @@
 [EUR
 	€
 	Euro
+[
+	¤ #,##0.00
+	,
+	.
+]
 ]
 }
 @B en_AU
@@ -30209,6 +30479,15 @@
 	CFP Franc
 ]
 }
+{Currencies%narrow
+BDT	Tk
+CUP	₱
+EGP	£
+ISK	Kr
+PYG	Gs
+SEK	Kr
+UYU	$U
+}
 @B en_BB
 @P en_001
 {Currencies
@@ -30320,6 +30599,9 @@
 	¤
 	unknown currency
 ]
+}
+{Currencies%narrow
+USD	US$
 }
 @B en_CC
 @P en_001
@@ -30466,6 +30748,9 @@
 	Rp
 	Indonesian Rupiah
 ]
+}
+{Currencies%narrow
+IDR	Rp
 }
 @B en_IE
 @P en_001
@@ -32027,6 +32312,12 @@
 	dólar zimbabuense
 ]
 }
+{Currencies%narrow
+BYN	р.
+EGP	EGP
+RON	L
+TWD	NT$
+}
 @B es_419
 {Currencies
 [ANG
@@ -32073,6 +32364,13 @@
 	VND
 	dong
 ]
+}
+{Currencies%narrow
+EGP	E£
+FKP	FK£
+SSP	SD£
+SYP	S£
+VEF	BsF
 }
 @B es_AR
 @P es_419
@@ -32253,6 +32551,14 @@
 	kwacha zambiano
 ]
 }
+{Currencies%narrow
+BYN	p.
+FKP	£
+RON	lei
+SSP	£
+SYP	£
+VEF	Bs
+}
 @B es_NI
 @P es_419
 {Currencies
@@ -32356,6 +32662,13 @@
 	kwacha zambiano
 ]
 }
+{Currencies%narrow
+FKP	£
+RON	lei
+SSP	£
+SYP	£
+VEF	Bs
+}
 @B es_UY
 @P es_419
 {Currencies
@@ -32383,6 +32696,9 @@
 	Bs.S
 	bolívar soberano
 ]
+}
+{Currencies%narrow
+VEF	Bs.
 }
 @B et
 {Currencies
@@ -32689,6 +33005,11 @@
 [EEK
 	kr
 	Eesti kroon
+[
+	#,##0.00 ¤
+	.
+	 
+]
 ]
 [EGP
 	EGP
@@ -33487,6 +33808,9 @@
 	Zimbabwe dollar (2008)
 ]
 }
+{Currencies%narrow
+TWD	NT$
+}
 @B eu
 {Currencies
 [ADP
@@ -33856,6 +34180,11 @@
 [ESP
 	₧
 	pezeta espainiarra
+[
+	¤ #,##0.00
+	,
+	.
+]
 ]
 [ETB
 	ETB
@@ -34709,6 +35038,10 @@
 	ZWR
 	dolar zimbabwetarra (2008)
 ]
+}
+{Currencies%narrow
+BYN	р.
+TWD	NT$
 }
 @B ewo
 {Currencies
@@ -35892,6 +36225,9 @@
 	دلار زیمبابوه (۲۰۰۸)
 ]
 }
+{Currencies%narrow
+BYN	р.
+}
 @B fa_AF
 {Currencies
 [AUD
@@ -36965,6 +37301,10 @@
 	ZMW
 	𞤑𞤢𞤱𞤢𞤧𞤢 𞤟𞤢𞤥𞤦𞤭𞤲𞤳𞤮
 ]
+}
+{Currencies%narrow
+BYN	р.
+GNF	𞤊𞤘
 }
 @B ff_Adlm_BF
 {Currencies
@@ -38346,6 +38686,99 @@
 	Zimbabwen dollari (2008)
 ]
 }
+{Currencies%narrow
+AOA	AOA
+ARS	ARS
+AUD	AUD
+BAM	BAM
+BBD	BBD
+BDT	BDT
+BMD	BMD
+BND	BND
+BOB	BOB
+BRL	BRL
+BSD	BSD
+BWP	BWP
+BZD	BZD
+CAD	CAD
+CLP	CLP
+CNY	CNY
+COP	COP
+CRC	CRC
+CUC	CUC
+CUP	CUP
+CZK	CZK
+DKK	DKK
+DOP	DOP
+EGP	EGP
+ESP	ESP
+FJD	FJD
+FKP	FKP
+GEL	GEL
+GIP	GIP
+GNF	GNF
+GTQ	GTQ
+GYD	GYD
+HKD	HKD
+HNL	HNL
+HRK	HRK
+HUF	HUF
+IDR	IDR
+ILS	ILS
+INR	INR
+ISK	ISK
+JMD	JMD
+KHR	KHR
+KMF	KMF
+KPW	KPW
+KRW	KRW
+KYD	KYD
+KZT	KZT
+LAK	LAK
+LBP	LBP
+LKR	LKR
+LRD	LRD
+LTL	LTL
+LVL	LVL
+MGA	MGA
+MMK	MMK
+MNT	MNT
+MUR	MUR
+MXN	MXN
+MYR	MYR
+NAD	NAD
+NGN	NGN
+NIO	NIO
+NOK	NOK
+NPR	NPR
+NZD	NZD
+PHP	PHP
+PKR	PKR
+PLN	PLN
+PYG	PYG
+RON	RON
+RWF	RWF
+SBD	SBD
+SEK	SEK
+SGD	SGD
+SHP	SHP
+SRD	SRD
+SSP	SSP
+STN	STD
+SYP	SYP
+THB	THB
+TOP	TOP
+TRY	TRY
+TTD	TTD
+TWD	TWD
+UAH	UAH
+UYU	UYU
+VEF	VEF
+VND	VND
+XCD	XCD
+ZAR	ZAR
+ZMW	ZMW
+}
 @B fil
 {Currencies
 [AED
@@ -39033,6 +39466,10 @@
 	Zambian Kwacha
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B fil_PH
 @B fo
 {Currencies
@@ -39700,6 +40137,9 @@
 	ZMW
 	Sambia kwacha
 ]
+}
+{Currencies%narrow
+BYN	р.
 }
 @B fo_DK
 {Currencies
@@ -40839,6 +41279,18 @@
 	dollar zimbabwéen (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+EGP	£E
+KMF	FC
+LBP	£L
+NIO	$C
+RON	L
+RWF	FR
+TOP	$T
+TWD	NT$
+ZMW	Kw
+}
 @B fr_BI
 {Currencies
 [BIF
@@ -41028,6 +41480,13 @@
 	YER
 	rial yéménite
 ]
+}
+{Currencies%narrow
+BYN	Br
+GEL	GEL
+KMF	CF
+NIO	C$
+ZMW	ZK
 }
 @B fr_CD
 {Currencies
@@ -43707,6 +44166,10 @@
 	Dollar Siombábach (1980–2008)
 ]
 }
+{Currencies%narrow
+RUR	р.
+TWD	NT$
+}
 @B gd
 {Currencies
 [ADP
@@ -44930,6 +45393,12 @@
 	Dolar Sìombabuthach (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+RON	leu
+RUR	р.
+TWD	NT$
+}
 @B gl
 {Currencies
 [ADP
@@ -45183,6 +45652,11 @@
 [ESP
 	₧
 	Peseta española
+[
+	#,##0.00 ¤
+	,
+	.
+]
 ]
 [ETB
 	ETB
@@ -45776,6 +46250,12 @@
 	ZMW
 	kwacha zambiano
 ]
+}
+{Currencies%narrow
+BYN	Br
+KMF	FC
+RUB	руб
+TWD	NT$
 }
 @B gsw
 {Currencies
@@ -47538,6 +48018,11 @@
 	ZMW
 	ઝામ્બિયન ક્વાચા
 ]
+}
+{Currencies%narrow
+BYN	р.
+MUR	રૂ.
+TWD	NT$
 }
 @B guz
 {Currencies
@@ -49375,6 +49860,10 @@
 	דולר זימבבואי
 ]
 }
+{Currencies%narrow
+BYN	р
+TWD	NT$
+}
 @B he_IL
 @B hi
 {Currencies
@@ -50138,6 +50627,11 @@
 	ZMW
 	ज़ाम्बियन क्वाचा
 ]
+}
+{Currencies%narrow
+BYN	р.
+RON	लेई
+TWD	NT$
 }
 @B hi_Latn
 @P en_IN
@@ -51373,6 +51867,11 @@
 	ZWR
 	zimbabveanski dolar (2008)
 ]
+}
+{Currencies%narrow
+BYN	р.
+RUR	р.
+TWD	NT$
 }
 @B hr_BA
 {Currencies
@@ -53303,6 +53802,10 @@
 	Zimbabwei dollár (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B hy
 {Currencies
 [AED
@@ -53965,6 +54468,10 @@
 	ZMW
 	զամբիական կվաչա
 ]
+}
+{Currencies%narrow
+BYN	р.
+TWD	NT$
 }
 @B ia
 {Currencies
@@ -55832,6 +56339,10 @@
 	Dolar Zimbabwe (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B id_ID
 @B ie
 @B ig
@@ -57399,6 +57910,13 @@
 	Simbabveskur dalur
 ]
 }
+{Currencies%narrow
+DKK	kr.
+ISK	kr.
+NOK	kr.
+SEK	kr.
+TWD	NT$
+}
 @B it
 {Currencies
 [ADP
@@ -57860,6 +58378,11 @@
 [ITL
 	ITL
 	lira italiana
+[
+	¤ #,##0.00
+	,
+	.
+]
 ]
 [JMD
 	JMD
@@ -58501,6 +59024,12 @@
 	ZWL
 	dollaro zimbabwiano (2009)
 ]
+}
+{Currencies%narrow
+BYN	Br
+EGP	£E
+NOK	NKr
+TWD	NT$
 }
 @B iw
 @A he
@@ -59720,6 +60249,12 @@
 	ZWR
 	シンバブエ ドル（2008）
 ]
+}
+{Currencies%narrow
+BYN	р.
+CNY	￥
+JPY	￥
+RON	レイ
 }
 @B jgo
 {Currencies
@@ -61621,6 +62156,10 @@
 	ზიმბაბვეს დოლარი
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B kab
 {Currencies
 [AED
@@ -62379,6 +62918,11 @@
 [CVE
 	​
 	Skudu Kabuverdianu
+[
+	#,##0.00 ¤
+	$
+	 
+]
 ]
 [DJF
 	DJF
@@ -63828,6 +64372,12 @@
 	Jimamuvé Nórar (2008)
 ]
 }
+{Currencies%narrow
+BYN	p.
+RON	L
+SYP	S£
+TWD	NT$
+}
 @B khq
 {Currencies
 [AED
@@ -64961,6 +65511,10 @@
 	Замбия квачасы
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B kkj
 {Currencies
 [XAF
@@ -65877,6 +66431,10 @@
 	ក្វាចាហ្សំប៊ី
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B kn
 {Currencies
 [AED
@@ -66539,6 +67097,11 @@
 	ZMW
 	ಜಾಂಬಿಯಾ ಕ್ವಾಚ
 ]
+}
+{Currencies%narrow
+BYN	р.
+RON	ಲೀ
+TWD	NT$
 }
 @B ko
 {Currencies
@@ -67715,6 +68278,11 @@
 	짐바브웨 달러 (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+RON	L
+TWD	NT$
+}
 @B kok
 {Currencies
 [AED
@@ -68349,6 +68917,10 @@
 	ZMW
 	झांबियन क्वाचा
 ]
+}
+{Currencies%narrow
+BYN	р.
+RON	लेई
 }
 @B ks
 {Currencies
@@ -71948,6 +72520,20 @@
 	Замбия квачасы
 ]
 }
+{Currencies%narrow
+BMD	BD$
+BSD	B$
+BYN	р.
+BZD	BZ$
+CAD	C$
+DOP	RD$
+EGP	LE
+HKD	HK$
+HRK	Kn
+JMD	J$
+TTD	TT$
+TWD	NT$
+}
 @B lag
 {Currencies
 [AED
@@ -73301,6 +73887,9 @@
 	ZWR
 	Simbabwe-Dollar (2008)
 ]
+}
+{Currencies%narrow
+TWD	NT$
 }
 @B lg
 {Currencies
@@ -74983,6 +75572,10 @@
 	ດອນລາ ຊິມບັບເວ (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B lrc
 {Currencies
 [BRL
@@ -76236,6 +76829,19 @@
 	ZWR
 	Zimbabvės doleris (2008)
 ]
+}
+{Currencies%narrow
+BDT	BDT
+BYN	Br
+ILS	ILS
+INR	INR
+KHR	KHR
+LAK	LAK
+MNT	MNT
+PLN	zl
+PYG	Gs
+RUB	rb
+VND	VND
 }
 @B lu
 {Currencies
@@ -77788,6 +78394,11 @@
 	ZWL
 	Zimbabves dolārs (2009)
 ]
+}
+{Currencies%narrow
+BYN	р.
+GHS	GHS
+TWD	NT$
 }
 @B mai
 {Currencies
@@ -80359,6 +80970,10 @@
 	Зимбабвиски долар
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B ml
 {Currencies
 [ADP
@@ -81478,6 +82093,10 @@
 	സിംബാബ്‌വെ ഡോളർ
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B mn
 {Currencies
 [AED
@@ -82140,6 +82759,11 @@
 	ZMW
 	Замбийн квача
 ]
+}
+{Currencies%narrow
+BYN	р.
+SEK	кр
+TWD	NT$
 }
 @B mni
 {Currencies
@@ -82849,6 +83473,9 @@
 	झांबियन क्वाचा
 ]
 }
+{Currencies%narrow
+TWD	NT$
+}
 @B ms
 {Currencies
 [AED
@@ -83544,6 +84171,10 @@
 	Dolar Zimbabwe (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B ms_BN
 {Currencies
 [BND
@@ -83583,6 +84214,9 @@
 	¤
 	Munita Mhix Magħrufa jew Mhix Valida
 ]
+}
+{Currencies%narrow
+BYN	р.
 }
 @B mua
 {Currencies
@@ -84574,6 +85208,11 @@
 	ဇင်ဘာဘွေ ဒေါ်လာ
 ]
 }
+{Currencies%narrow
+BBD	Bds$
+BSD	B$
+BYN	р.
+}
 @B mzn
 {Currencies
 [AED
@@ -85176,6 +85815,9 @@
 	ZMW
 	زامبیای ِکواچا
 ]
+}
+{Currencies%narrow
+BYN	р.
 }
 @B naq
 {Currencies
@@ -86324,6 +86966,10 @@
 	ZMW
 	जाम्बियाली क्वाचा
 ]
+}
+{Currencies%narrow
+BYN	р.
+NPR	रू
 }
 @B nl
 {Currencies
@@ -87548,6 +88194,11 @@
 	Zimbabwaanse dollar (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+RUR	р.
+TWD	NT$
+}
 @B nl_AW
 {Currencies
 [AWG
@@ -88249,6 +88900,10 @@
 	ZWD
 	zimbabwisk dollar
 ]
+}
+{Currencies%narrow
+RON	lei
+TWD	$
 }
 @B nn_NO
 @B nnh
@@ -89473,6 +90128,11 @@
 	zimbabwisk dollar (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+RON	L
+TWD	NT$
+}
 @B no_NO
 @A no
 @B no_NO_NY
@@ -89751,6 +90411,18 @@
 	ߖ߭ߥߙ
 	ߖ߭ߌ߲ߓߊߓߏߦߋߞߊ ߟߎ߬ ߟߊ߫ ߘߏߟߊ߯ߙ ( ߂߀߀߈ )
 ]
+}
+{Currencies%narrow
+AOA	ߞߖ߭
+BWP	ߔ
+GNF	߿
+KMF	ߝߛ
+MGA	ߊߙ
+MUR	ߙߛ
+NAD	ߛ
+RWF	ߝߙ
+STN	ߛߓ
+ZMW	ߖ߭ߞ
 }
 @B nus
 {Currencies
@@ -90696,6 +91368,9 @@
 	ଜାମ୍ବୀୟ କ୍ୱାଚା
 ]
 }
+{Currencies%narrow
+BYN	р.
+}
 @B os
 {Currencies
 [BRL
@@ -91493,6 +92168,10 @@
 	ਜ਼ਾਮਬੀਆਈ ਕਵਾਚਾ
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B pa_Arab
 @P root
 {Currencies
@@ -92150,6 +92829,9 @@
 	ZMW
 	Zámbiá Kwácha
 ]
+}
+{Currencies%narrow
+BYN	p.
 }
 @B pl
 {Currencies
@@ -93226,6 +93908,10 @@
 	dolar Zimbabwe (2008)
 ]
 }
+{Currencies%narrow
+RON	lej
+TWD	NT$
+}
 @B prg
 @B ps
 {Currencies
@@ -93865,6 +94551,9 @@
 	ZMW
 	زيمبي کواچا
 ]
+}
+{Currencies%narrow
+BYN	р.
 }
 @B ps_PK
 {Currencies
@@ -95080,6 +95769,12 @@
 	Dólar do Zimbábue (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+RON	L
+SYP	S£
+TWD	NT$
+}
 @B pt_AO
 @P pt_PT
 {Currencies
@@ -95096,6 +95791,11 @@
 [CVE
 	​
 	escudo cabo-verdiano
+[
+	#,##0.00 ¤
+	$
+	 
+]
 ]
 [PTE
 	PTE
@@ -95627,6 +96327,11 @@
 [PTE
 	​
 	escudo português
+[
+	#,##0.00 ¤
+	$
+	,
+]
 ]
 [PYG
 	PYG
@@ -95824,6 +96529,9 @@
 	ZMW
 	kwacha zambiano
 ]
+}
+{Currencies%narrow
+SYP	£
 }
 @B pt_ST
 @P pt_PT
@@ -96469,6 +97177,9 @@
 	ZMW
 	Kwacha Zambiano
 ]
+}
+{Currencies%narrow
+GHS	GHC
 }
 @B qu_BO
 {Currencies
@@ -98926,6 +99637,10 @@
 	dolar Zimbabwe (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B ro_MD
 {Currencies
 [MDL
@@ -99258,6 +99973,109 @@
 	¤
 	XXX
 ]
+}
+{Currencies%narrow
+AFN	؋
+AMD	֏
+AOA	Kz
+ARS	$
+AUD	$
+AZN	₼
+BAM	KM
+BBD	$
+BDT	৳
+BMD	$
+BND	$
+BOB	Bs
+BRL	R$
+BSD	$
+BWP	P
+BZD	$
+CAD	$
+CLP	$
+CNY	¥
+COP	$
+CRC	₡
+CUC	$
+CUP	$
+CZK	Kč
+DKK	kr
+DOP	$
+EGP	E£
+ESP	₧
+EUR	€
+FJD	$
+FKP	£
+GBP	£
+GEL	₾
+GHS	GH₵
+GIP	£
+GNF	FG
+GTQ	Q
+GYD	$
+HKD	$
+HNL	L
+HRK	kn
+HUF	Ft
+IDR	Rp
+ILS	₪
+INR	₹
+ISK	kr
+JMD	$
+JPY	¥
+KGS	⃀
+KHR	៛
+KMF	CF
+KPW	₩
+KRW	₩
+KYD	$
+KZT	₸
+LAK	₭
+LBP	L£
+LKR	Rs
+LRD	$
+LTL	Lt
+LVL	Ls
+MGA	Ar
+MMK	K
+MNT	₮
+MUR	Rs
+MXN	$
+MYR	RM
+NAD	$
+NGN	₦
+NIO	C$
+NOK	kr
+NPR	Rs
+NZD	$
+PHP	₱
+PKR	Rs
+PLN	zł
+PYG	₲
+RON	lei
+RUB	₽
+RWF	RF
+SBD	$
+SEK	kr
+SGD	$
+SHP	£
+SRD	$
+SSP	£
+STN	Db
+SYP	£
+THB	฿
+TOP	T$
+TRY	₺
+TTD	$
+TWD	$
+UAH	₴
+USD	$
+UYU	$
+VEF	Bs
+VND	₫
+XCD	$
+ZAR	R
+ZMW	ZK
 }
 @B ru
 {Currencies
@@ -100382,6 +101200,12 @@
 	Доллар Зимбабве (2009)
 ]
 }
+{Currencies%narrow
+BYN	р.
+GEL	ლ
+RON	L
+TWD	NT$
+}
 @B ru_BY
 {Currencies
 [BYN
@@ -100392,6 +101216,9 @@
 	RUR
 	Российский рубль (1991–1998)
 ]
+}
+{Currencies%narrow
+BYN	Br
 }
 @B ru_KG
 {Currencies
@@ -103093,6 +103920,9 @@
 	زمبائي ڪواچا
 ]
 }
+{Currencies%narrow
+BYN	р.
+}
 @B sd_Arab
 @B sd_Arab_PK
 @B sd_Deva
@@ -105057,6 +105887,11 @@
 	සැම්බියානු ක්වාචා
 ]
 }
+{Currencies%narrow
+BYN	р.
+LKR	රු.
+TWD	NT$
+}
 @B sk
 {Currencies
 [ADP
@@ -106272,6 +107107,11 @@
 	zimbabwiansky dolár (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+RUR	р.
+TWD	NT$
+}
 @B sl
 {Currencies
 [ADP
@@ -107386,6 +108226,10 @@
 	ZWL
 	zimbabvejski dolar (2009)
 ]
+}
+{Currencies%narrow
+BYN	р.
+TWD	NT$
 }
 @B smn
 {Currencies
@@ -109024,6 +109868,102 @@
 	Kuaça e Zambikut
 ]
 }
+{Currencies%narrow
+AFN	AFN
+AMD	AMD
+AOA	AOA
+ARS	ARS
+AUD	AUD
+AZN	AZN
+BAM	BAM
+BBD	BBD
+BDT	BDT
+BMD	BMD
+BND	BND
+BOB	BOB
+BRL	BRL
+BSD	BSD
+BWP	BWP
+BZD	BZD
+CAD	CAD
+CLP	CLP
+CNY	CNY
+COP	COP
+CRC	CRC
+CUC	CUC
+CUP	CUP
+CZK	CZK
+DKK	DKK
+DOP	DOP
+EGP	EGP
+FJD	FJD
+FKP	FKP
+GBP	GBP
+GEL	GEL
+GIP	GIP
+GNF	GNF
+GTQ	GTQ
+GYD	GYD
+HKD	HKS
+HNL	HNL
+HRK	HRK
+HUF	HUF
+IDR	IDR
+ILS	ILS
+INR	INR
+ISK	ISK
+JMD	JMD
+JPY	JPY
+KHR	KHR
+KMF	KMF
+KPW	KPW
+KRW	KRW
+KYD	KYD
+KZT	KZT
+LAK	LAK
+LBP	LBP
+LKR	LKR
+LRD	LRD
+MGA	MGA
+MMK	MMK
+MNT	MNT
+MUR	MUR
+MXN	MXN
+MYR	MYR
+NAD	NAD
+NGN	NGN
+NIO	NIO
+NOK	NOK
+NPR	NPR
+NZD	NZD
+PHP	PHP
+PKR	PKR
+PLN	PLN
+PYG	PYG
+RON	RON
+RUB	RUB
+RWF	RWF
+SBD	SBD
+SEK	SEK
+SGD	SGD
+SHP	SHP
+SRD	SRD
+SSP	SSP
+STN	STN
+SYP	SYP
+THB	THB
+TOP	TOP
+TRY	TRY
+TTD	TTD
+TWD	TWD
+UAH	UAH
+USD	USD
+UYU	UYU
+VND	VND
+XCD	XCD
+ZAR	ZAR
+ZMW	ZMW
+}
 @B sq_MK
 {Currencies
 [MKD
@@ -110169,6 +111109,11 @@
 	ZWR
 	Зимбабвеански долар (2008)
 ]
+}
+{Currencies%narrow
+BYN	р.
+GEL	ლ
+TWD	NT$
 }
 @B sr_BA
 @A sr_Cyrl_BA
@@ -111339,6 +112284,11 @@
 	ZWR
 	Zimbabveanski dolar (2008)
 ]
+}
+{Currencies%narrow
+BYN	r.
+GEL	ლ
+TWD	NT$
 }
 @B sr_Latn_BA
 {Currencies
@@ -112640,6 +113590,12 @@
 	Zimbabwe-dollar (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+ESP	ESP
+RON	L
+TWD	NT$
+}
 @B sw
 {Currencies
 [AED
@@ -113322,6 +114278,10 @@
 	ZWD
 	Dola ya Zimbabwe
 ]
+}
+{Currencies%narrow
+BYN	р.
+TWD	NT$
 }
 @B sw_CD
 {Currencies
@@ -114315,6 +115275,10 @@
 	ஸாம்பியன் குவாச்சா
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B ta_LK
 {Currencies
 [LKR
@@ -115010,6 +115974,10 @@
 	ZMW
 	జాంబియన్ క్వాచా
 ]
+}
+{Currencies%narrow
+BYN	р.
+TWD	NT$
 }
 @B teo
 {Currencies
@@ -116491,6 +117459,10 @@
 	ดอลลาร์ซิมบับเว (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+TWD	NT$
+}
 @B ti
 {Currencies
 [BRL
@@ -117204,6 +118176,9 @@
 	Zambiýa kwaçasy
 ]
 }
+{Currencies%narrow
+BYN	р.
+}
 @B tl
 @A fil
 @B tl_PH
@@ -117254,6 +118229,12 @@
 	¤
 	Pa’anga Ta’e’ilo
 ]
+}
+{Currencies%narrow
+AUD	AU$
+FJD	F$
+NZD	NZ$
+SBD	S$
 }
 @B tok
 @B tr
@@ -118241,6 +119222,11 @@
 [TRY
 	₺
 	Türk lirası
+[
+	¤#,##0.00
+	,
+	.
+]
 ]
 [TTD
 	TTD
@@ -118470,6 +119456,12 @@
 	ZWR
 	Zimbabve Doları (2008)
 ]
+}
+{Currencies%narrow
+BYN	р.
+RON	L
+RUR	р.
+TWD	NT$
 }
 @B tt
 {Currencies
@@ -121322,6 +122314,10 @@
 	зімбабвійський долар (2009)
 ]
 }
+{Currencies%narrow
+BYN	р.
+RUR	р.
+}
 @B ur
 {Currencies
 [AED
@@ -122004,6 +123000,10 @@
 	ZMW
 	زامبیائی کواچا
 ]
+}
+{Currencies%narrow
+BYN	р.
+TWD	NT$
 }
 @B ur_IN
 {Currencies
@@ -122698,6 +123698,9 @@
 	ZMW
 	Zambiya kvachasi
 ]
+}
+{Currencies%narrow
+BYN	р.
 }
 @B uz_AF
 @A uz_Arab_AF
@@ -124004,6 +125007,10 @@
 	kwacha zanbian
 ]
 }
+{Currencies%narrow
+RON	L
+TWD	NT$
+}
 @B vi
 {Currencies
 [ADP
@@ -125190,6 +126197,10 @@
 	ZWR
 	Đồng Đô la Zimbabwe (2008)
 ]
+}
+{Currencies%narrow
+BYN	р.
+TWD	NT$
 }
 @B vmw
 @B vun
@@ -129449,6 +130460,15 @@
 	Dóra Sĩbabuwewara (2008)
 ]
 }
+{Currencies%narrow
+BYN	p.
+COP	COP
+RON	L
+SYP	S£
+TWD	NT$
+VES	VES
+ZMW	Zk
+}
 @B yrl_CO
 {Currencies
 [AOR
@@ -130674,6 +131694,10 @@
 	辛巴威元 (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+RUR	р.
+}
 @B yue_CN
 @A yue_Hans_CN
 @B yue_HK
@@ -131889,6 +132913,10 @@
 	ZWR
 	辛巴威元 (2008)
 ]
+}
+{Currencies%narrow
+BYN	р.
+RUR	р.
 }
 @B yue_Hans_CN
 @B yue_Hant
@@ -133360,6 +134388,11 @@
 	津巴布韦元 (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+RUR	р.
+TWD	NT$
+}
 @B zh_CN
 @A zh_Hans_CN
 @B zh_HK
@@ -134623,6 +135656,11 @@
 	辛巴威元 (2008)
 ]
 }
+{Currencies%narrow
+BYN	р.
+RON	L
+RUR	р.
+}
 @B zh_Hant_HK
 {Currencies
 [AED
@@ -135575,4 +136613,14 @@
 	ZMW
 	i-Zambian Kwacha
 ]
+}
+{Currencies%narrow
+BYN	P.
+DKK	Kr
+HRK	Kn
+ISK	Kr
+NOK	Kr
+PLN	Zł
+SEK	Kr
+TWD	NT$
 }

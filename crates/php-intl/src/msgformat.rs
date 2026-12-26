@@ -21,12 +21,12 @@ use crate::dateformat::{self, DateArg};
 use crate::error::{Error, IntlError, Result, UErrorCode};
 use crate::ffi::UParseError;
 use crate::icu4x::decimal::Rounding;
+use crate::icu4x::numfmt::{NumberFormat, Parsed as NumParsed};
 use crate::icu4x::plurals::PluralRules;
 use crate::msgpattern::{ArgType, MessagePattern, PartType};
 use crate::sys::udat::DateFormat;
 use crate::sys::udatpg::PatternGenerator;
 use crate::sys::umsg;
-use crate::sys::unum::{NumberFormat, Parsed as NumParsed};
 use crate::sys::unumf::SkeletonFormatter;
 use crate::ustr;
 
