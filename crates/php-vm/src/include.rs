@@ -3952,6 +3952,8 @@ impl Vm {
         // SAFETY: the caller's.
         brief.alone.get().unwrap_or_else(|| unit.is_alone())
             && !crate::auto_globals::any_compiled()
+            // (`zend_set_user_opcode_handler`: one may watch these ops.)
+            && self.user_opcode_handlers.is_empty()
             && unsafe { crate::zend_execute::symbol_table_at_hand(ex) }
             && self.hand_out_kept(d, true)
     }
