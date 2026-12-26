@@ -170,14 +170,15 @@ pub struct SharedScript {
     /// copy under this id, so a script cached again after a restart or an
     /// invalidation is never mistaken for the old one.
     pub id: u64,
+    // (What every include of the script reads and writes, side by side.)
+    corrupted: AtomicBool,
+    timestamp: AtomicI64,
+    revalidate: AtomicI64,
+    last_used: AtomicI64,
+    hits: AtomicU64,
     path: *const u8,
     path_len: usize,
-    timestamp: AtomicI64,
-    corrupted: AtomicBool,
     memory_consumption: usize,
-    hits: AtomicU64,
-    last_used: AtomicI64,
-    revalidate: AtomicI64,
     /// Address of the serialized compiled script in the payload region, or
     /// 0 while there is none. Set once, after `payload_len`.
     payload: AtomicUsize,
@@ -242,11 +243,11 @@ impl SharedScript {
         self.revalidate.store(at, Ordering::Relaxed);
     }
 
-    /// Counts a hit at `now` (`ZCSG(hits)++` and the script's own count,
-    /// with `last_used`).
+    /// Counts a hit at `now` (`dynamic_members.hits++` and `last_used`; as
+    /// there, one of two hits counted at the same moment may be lost).
     pub fn record_hit(&self, now: i64) {
         self.last_used.store(now, Ordering::Relaxed);
-        self.hits.fetch_add(1, Ordering::Relaxed);
+        count_one(&self.hits);
     }
 
     /// Sets `last_used` without counting a hit.
@@ -269,6 +270,13 @@ impl SharedScript {
             std::slice::from_raw_parts(ptr as *const u8, self.payload_len.load(Ordering::Relaxed))
         })
     }
+}
+
+/// Adds one to a count, as `persistent_compile_file` counts hits: without
+/// a locked instruction, which waits for every load before it. One counted
+/// by another process at the same moment may be lost.
+fn count_one(n: &AtomicU64) {
+    n.store(n.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
 }
 
 /// `ZEND_ACCEL_HASH_INDIRECT`: bit 0 of an entry's data marks an indirect
@@ -1148,9 +1156,9 @@ impl Shm {
     pub fn manual_restarts(&self) -> u64 {
         self.g().manual_restarts.load(Ordering::Relaxed)
     }
-    /// Counts a hit (`ZCSG(hits)++`).
+    /// Counts a hit (`ZCSG(hits)++`: "may lose one hit").
     pub fn count_hit(&self) {
-        self.g().hits.fetch_add(1, Ordering::Relaxed);
+        count_one(&self.g().hits);
     }
     /// Counts a miss (`ZCSG(misses)++`).
     pub fn count_miss(&self) {
