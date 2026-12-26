@@ -4,7 +4,7 @@
 //! `zend_std_has_property`, `zend_std_unset_property`, magic `__get` & co.)
 //! and object instantiation.
 
-use crate::class::{cflags, Class, InternalKind, PropInfo};
+use crate::class::{cflags, Class, ConstExpr, InternalKind, PropInfo};
 use crate::exec::scope_display;
 use crate::func::flags;
 use crate::object::{self, oflags, ObjectData};
@@ -84,7 +84,6 @@ fn same_class_name_bytes(a: &ZStr, b: &ZStr) -> bool {
 /// first use ([`Vm::static_prop_cell`]), as in a class that is never
 /// instantiated.
 fn defaults_last(cls: &Class, defaults: &[Value]) -> bool {
-    use crate::class::ConstExpr;
     let same = |v: &Value, lit: &Value| match (v.as_str(), v.as_array()) {
         (Some(s), _) => lit.as_str().is_some_and(|l| ZStr::ptr_eq(s, l)),
         (_, Some(a)) => lit.as_array().is_some_and(|l| ZArray::ptr_eq(a, l)),
@@ -2899,6 +2898,13 @@ impl Vm {
         for pi in &cls.props {
             let v = match &pi.default {
                 None => None,
+                // Most are literals of the declared type: nothing to
+                // evaluate or convert, so no declaring class to look up.
+                Some(ConstExpr::Value(lit))
+                    if pi.ty.as_ref().is_none_or(|t| t.keeps_default(lit)) =>
+                {
+                    Some(lit.clone())
+                }
                 Some(e) => {
                     let decl = if pi.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
                         cls.clone()
@@ -2922,12 +2928,16 @@ impl Vm {
                 continue;
             }
             if let Some(d) = &sp.default {
-                let decl = if sp.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
-                    cls.clone()
+                let v = if let ConstExpr::Value(lit) = d {
+                    lit.clone()
                 } else {
-                    self.class_by_name(&sp.class).unwrap_or_else(|| cls.clone())
+                    let decl = if sp.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
+                        cls.clone()
+                    } else {
+                        self.class_by_name(&sp.class).unwrap_or_else(|| cls.clone())
+                    };
+                    self.eval_const_expr(d, Some(&decl))?
                 };
-                let v = self.eval_const_expr(d, Some(&decl))?;
                 self.written.note_static(cls, sp, self.request_id);
                 *sp.cell.borrow_mut() = v;
             }
