@@ -7,14 +7,14 @@
 //! drives: open by name, the converter type, substitution characters, and
 //! conversion to and from UTF-16 with error callbacks, including the
 //! `REASON_RESET`, `REASON_CLOSE` and `REASON_CLONE` calls ICU makes. The
-//! encodings, their names and their mappings are encoding_rs's, which are
+//! encodings, their names and their mappings are `encoding_rs`'s, which are
 //! the WHATWG Encoding Standard's, so they differ from ICU's:
 //!
 //! * names resolve as WHATWG labels: `latin1`, `iso-8859-1` and `ascii`
 //!   are windows-1252, `utf-16` is UTF-16LE;
 //! * UTF-16 decodes but does not encode (`U_UNSUPPORTED_ERROR`), and there
 //!   is no UTF-32, UTF-7, CESU-8, SCSU, BOCU-1, EBCDIC or ISO-2022-KR/CN;
-//! * a malformed sequence is reported as encoding_rs splits it (an
+//! * a malformed sequence is reported as `encoding_rs` splits it (an
 //!   overlong UTF-8 pair is two errors, not one), as `REASON_UNASSIGNED`
 //!   in a single-byte encoding and `REASON_ILLEGAL` in the others;
 //! * `getAliases()` gives the encoding's own name and `getStandards()`
@@ -393,7 +393,7 @@ impl Converter {
     /// [`Self::to_uchars`] is.
     ///
     /// # Errors
-    /// `U_UNSUPPORTED_ERROR` for an encoding encoding_rs only decodes
+    /// `U_UNSUPPORTED_ERROR` for an encoding `encoding_rs` only decodes
     /// (UTF-16), or the status a callback leaves failed.
     pub fn from_uchars(&mut self, src: &[u16]) -> Result<Vec<u8>, UErrorCode> {
         if self.enc.output_encoding() != self.enc {
@@ -502,7 +502,7 @@ mod tests {
         assert!(Converter::open("iso-2022-kr").is_err());
         assert_eq!(available().len(), 39);
         assert_eq!(aliases("latin1").unwrap(), ["windows-1252"]);
-        assert!(aliases("nope").unwrap().is_empty());
+        assert_eq!(aliases("nope").unwrap(), Vec::<String>::new());
     }
 
     #[test]
@@ -531,7 +531,10 @@ mod tests {
         );
     }
 
-    struct Log(std::rc::Rc<RefCell<Vec<(i32, Vec<u8>)>>>);
+    /// The (reason, detail) of every callback, shared by the converters.
+    type Calls = std::rc::Rc<RefCell<Vec<(i32, Vec<u8>)>>>;
+
+    struct Log(Calls);
 
     impl Callbacks for Log {
         fn to_u(&mut self, r: i32, _: &[u8], units: &[u8], e: &mut i32, sink: &mut U16Sink<'_>) {
