@@ -2,7 +2,7 @@
 
 The VM architecture specification, C-layout alignment reference, and WordPress/MediaWiki performance profiling log that tracks how we drive runtime performance past C PHP. Companion docs: **`TODO.md`** is the single priority-ordered work queue deciding what gets worked on next across the entire project (currently Track 1: exceed C on WordPress/MediaWiki & `timing.py`), and **`FEATURE_GAP.md`** is the factual per-area completion scorecard (`%` pass rates and status).
 
-**Owner, 26 Dec 2026 16:31:** a structure is not ported to make `memory_get_usage()` match C; that "is not an important deliverable, at all". The `zend_op_array`, `zend_closure` and 56-byte `zend_array` rebuilds will not start for memory's sake. A port goes ahead only for speed, measured in instructions against C.
+**Owner, 26 Dec 2026 16:31:** a structure is not ported to make `memory_get_usage()` match C; that "is not an important deliverable, at all". The `zend_op_array`, `zend_closure` and 56-byte `zend_array` rebuilds will not start for memory's sake. A port goes ahead only for speed, measured in instructions against C. **Owner, 16:39: "FAST is 10x more important than ALIGNING."** The mandate below is subordinate to speed: a C-identical structure that is slower is not wanted, and a faster one that differs from C is acceptable.
 
 > **EXACT, C-IDENTICAL, OR NOT AT ALL.**
 > Every structure in scope must be **bit-identical to C's**: the same
