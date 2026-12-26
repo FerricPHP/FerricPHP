@@ -3,8 +3,10 @@
 //! User-space wrapper protocol tests with a mock class (mirroring the
 //! classic `VariableStream` examples from ext/standard/tests/file).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+use php_runtime::{PhpObject, ZStr};
 
 use super::*;
 use crate::diag;
@@ -20,13 +22,40 @@ struct Shared {
 #[derive(Debug)]
 struct VarStream {
     shared: Rc<RefCell<Shared>>,
-    pos: usize,
+    pos: Cell<usize>,
     implement: &'static [&'static str],
     open_result: Value,
 }
 
-impl UserStreamObject for VarStream {
-    fn call(&mut self, method: &str, args: &mut [Value]) -> UserCall {
+impl PhpObject for VarStream {
+    fn handle(&self) -> u32 {
+        1
+    }
+
+    fn class_name(&self) -> ZStr {
+        ZStr::from("VariableStream")
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// The mock's [`UserHooks`].
+static VAR_HOOKS: UserHooks = UserHooks {
+    call: |obj, method, args| {
+        obj.downcast_ref::<VarStream>()
+            .map_or(UserCall::Threw, |v| v.call(method, args))
+    },
+    is_callable: |obj, method| {
+        obj.downcast_ref::<VarStream>()
+            .is_some_and(|v| v.implement.contains(&method))
+    },
+    cast_stream: |_, _| None,
+};
+
+impl VarStream {
+    fn call(&self, method: &str, args: &mut [Value]) -> UserCall {
         if !self.implement.contains(&method) {
             return UserCall::NotImplemented;
         }
@@ -43,27 +72,29 @@ impl UserStreamObject for VarStream {
             }
             "stream_read" => {
                 let n = usize::try_from(args[0].to_long()).unwrap();
-                let end = (self.pos + n).min(sh.data.len());
-                let out = sh.data[self.pos..end].to_vec();
-                self.pos = end;
+                let pos = self.pos.get();
+                let end = (pos + n).min(sh.data.len());
+                let out = sh.data[pos..end].to_vec();
+                self.pos.set(end);
                 Value::Str(out)
             }
             "stream_write" => {
                 let Value::Str(b) = &args[0] else {
                     unreachable!()
                 };
-                let end = self.pos + b.len();
+                let pos = self.pos.get();
+                let end = pos + b.len();
                 if sh.data.len() < end {
                     sh.data.resize(end, 0);
                 }
-                sh.data[self.pos..end].copy_from_slice(b);
-                self.pos = end;
+                sh.data[pos..end].copy_from_slice(b);
+                self.pos.set(end);
                 Value::Int(i64::try_from(b.len()).unwrap())
             }
-            "stream_eof" => Value::Bool(self.pos >= sh.data.len()),
-            "stream_tell" => Value::Int(i64::try_from(self.pos).unwrap()),
+            "stream_eof" => Value::Bool(self.pos.get() >= sh.data.len()),
+            "stream_tell" => Value::Int(i64::try_from(self.pos.get()).unwrap()),
             "stream_seek" => {
-                self.pos = usize::try_from(args[0].to_long()).unwrap();
+                self.pos.set(usize::try_from(args[0].to_long()).unwrap());
                 Value::Bool(true)
             }
             "stream_stat" | "url_stat" => Value::Array(vec![(
@@ -72,9 +103,10 @@ impl UserStreamObject for VarStream {
             )]),
             "dir_opendir" | "unlink" | "stream_flush" => Value::Bool(true),
             "dir_readdir" => {
-                if self.pos < 2 {
-                    self.pos += 1;
-                    Value::str(format!("entry{}", self.pos))
+                let pos = self.pos.get();
+                if pos < 2 {
+                    self.pos.set(pos + 1);
+                    Value::str(format!("entry{}", pos + 1))
                 } else {
                     Value::Bool(false)
                 }
@@ -83,10 +115,6 @@ impl UserStreamObject for VarStream {
             _ => Value::Null,
         };
         UserCall::Returned(r)
-    }
-
-    fn is_callable(&self, method: &str) -> bool {
-        self.implement.contains(&method)
     }
 }
 
@@ -102,13 +130,14 @@ impl UserWrapperClass for Class {
         "VariableStream".into()
     }
 
-    fn instantiate(&self, _context: Option<&ContextRef>) -> Option<Box<dyn UserStreamObject>> {
-        Some(Box::new(VarStream {
+    fn instantiate(&self, _context: Option<&ContextRef>) -> Option<UserObject> {
+        let obj = Obj::new(VarStream {
             shared: Rc::clone(&self.shared),
-            pos: 0,
+            pos: Cell::new(0),
             implement: self.implement,
             open_result: self.open_result.clone(),
-        }))
+        });
+        Some(UserObject::new(obj, &VAR_HOOKS))
     }
 }
 
@@ -284,6 +313,21 @@ fn directories_and_url_stat() {
     assert!(crate::file::unlink(b"vdir://x", None));
     let r = crate::filestat::php_stat(b"vdir://x", crate::filestat::FsType::Size);
     assert_eq!(r, crate::filestat::StatResult::Int(0));
+    wrapper::reset_volatile();
+}
+
+#[test]
+fn user_ops_take_php_userstream_data_bytes() {
+    // `php_userstream_data` is `{php_user_stream_wrapper *, zend_object *}`.
+    assert_eq!(size_of::<UserStreamOps>(), 16);
+    assert_eq!(size_of::<UserDirOps>(), 16);
+    wrapper::reset_volatile();
+    setup(b"vsz", FULL, Value::Bool(true));
+    let mut opened = None;
+    let s = open::open_wrapper(b"vsz://x", "r", REPORT_ERRORS, &mut opened, None).unwrap();
+    assert_eq!(class_of(&s).as_deref(), Some("VariableStream"));
+    let d = crate::open::opendir(b"vsz://x", REPORT_ERRORS, None).unwrap();
+    assert_eq!(class_of(&d).as_deref(), Some("VariableStream"));
     wrapper::reset_volatile();
 }
 

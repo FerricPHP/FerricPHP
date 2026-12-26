@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `stream_wrapper_register()` & co.: user-space wrapper classes, bound to
 //! the library's calling protocol through [`UserWrapperClass`] and
-//! [`UserStreamObject`].
+//! [`UserHooks`].
 
 use php_runtime::Owned;
 use std::cell::{Cell, RefCell};
@@ -12,7 +12,7 @@ use std::rc::Rc;
 use php_runtime::{Obj, PhpRef, Resource, Value, ZArray};
 use php_streams::context::ContextRef;
 use php_streams::stream::CastAs;
-use php_streams::user::{self, RegisterResult, UserStreamObject, UserWrapperClass};
+use php_streams::user::{self, RegisterResult, UserHooks, UserObject, UserWrapperClass};
 use php_streams::value::{UserCall, Value as SValue};
 use php_vm::class::Class;
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
@@ -77,25 +77,19 @@ struct WrapperClass {
     class: Rc<Class>,
 }
 
-/// An instance of a wrapper class.
-#[derive(Debug)]
-pub struct WrapperObject {
-    obj: Obj,
-}
-
-impl WrapperObject {
-    /// The PHP object.
-    pub fn object(&self) -> &Obj {
-        &self.obj
-    }
-}
+/// The calls of wrapper objects.
+static WRAPPER_HOOKS: UserHooks = UserHooks {
+    call: wrapper_call,
+    is_callable: wrapper_is_callable,
+    cast_stream: wrapper_cast_stream,
+};
 
 impl UserWrapperClass for WrapperClass {
     fn class_name(&self) -> String {
         php_vm::object::display_name(&self.class.name).to_string_lossy()
     }
 
-    fn instantiate(&self, context: Option<&ContextRef>) -> Option<Box<dyn UserStreamObject>> {
+    fn instantiate(&self, context: Option<&ContextRef>) -> Option<UserObject> {
         bridge::with_vm(|vm| {
             if bridge::has_pending() {
                 return None;
@@ -120,7 +114,7 @@ impl UserWrapperClass for WrapperClass {
             }
             LAST_OBJECT.with(|l| *l.borrow_mut() = Some(obj.clone()));
             LAST_SET.with(|f| f.set(true));
-            Some(Box::new(WrapperObject { obj }) as Box<dyn UserStreamObject>)
+            Some(UserObject::new(obj, &WRAPPER_HOOKS))
         })
         .flatten()
     }
@@ -185,28 +179,26 @@ pub fn method_exists(vm: &mut Vm, obj: &Obj, method: &str) -> bool {
     vm.is_callable(&Value::Array(cb))
 }
 
-impl UserStreamObject for WrapperObject {
-    fn call(&mut self, method: &str, args: &mut [SValue]) -> UserCall {
-        let by_ref: &[usize] = if method == user::methods::OPEN {
-            &[3]
-        } else {
-            &[]
-        };
-        call_method(&self.obj, method, args, by_ref)
-    }
+fn wrapper_call(obj: &Obj, method: &str, args: &mut [SValue]) -> UserCall {
+    let by_ref: &[usize] = if method == user::methods::OPEN {
+        &[3]
+    } else {
+        &[]
+    };
+    call_method(obj, method, args, by_ref)
+}
 
-    fn is_callable(&self, method: &str) -> bool {
-        bridge::with_vm(|vm| method_exists(vm, &self.obj, method)).unwrap_or(false)
-    }
+fn wrapper_is_callable(obj: &Obj, method: &str) -> bool {
+    bridge::with_vm(|vm| method_exists(vm, obj, method)).unwrap_or(false)
+}
 
-    fn cast_stream(&mut self, stream_id: u64, kind: CastAs) -> Option<RawFd> {
-        let Owned::Resource(r) = res::stream_value_by_id(stream_id)?.into_owned() else {
-            return None;
-        };
-        let cell = res::cell_of(&r)?;
-        let mut s = cell.get()?;
-        s.cast(kind, true)
-    }
+fn wrapper_cast_stream(stream_id: u64, kind: CastAs) -> Option<RawFd> {
+    let Owned::Resource(r) = res::stream_value_by_id(stream_id)?.into_owned() else {
+        return None;
+    };
+    let cell = res::cell_of(&r)?;
+    let mut s = cell.get()?;
+    s.cast(kind, true)
 }
 
 fn stream_wrapper_register(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
