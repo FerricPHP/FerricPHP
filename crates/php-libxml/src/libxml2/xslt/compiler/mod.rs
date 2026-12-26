@@ -1,4 +1,4 @@
-// Derived from libxslt 1.1.45 xslt.c, preproc.c and imports.c, through libxml-rs 0.1.0-alpha.60 src/xslt/compiler/mod.rs.
+// Derived from libxslt 1.1.45 xslt.c, preproc.c and imports.c, through libxml-rs 0.1.0-alpha.60 src/xslt/compiler/mod.rs. Similarity metric to original: 21%
 //   libxslt: Copyright (C) 2001-2002 Daniel Veillard.  All Rights Reserved. Author: daniel@veillard.com
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -2064,15 +2064,12 @@ unsafe fn compile_output(style: *mut _xsltStylesheet, inst: *mut _xmlNode) {
     if !media_type.is_null() {
         (*style).mediaType = media_type;
     }
-    // libxslt 1.1.39 xsltParseStylesheetOutput: style->cdataSection.
-    let cdata = get_ns_prop(
-        inst,
-        c"cdata-section-elements".as_ptr() as *const xmlChar,
-        ptr::null(),
-    );
-    if !cdata.is_null() {
-        draw_for_table(style as *const c_void, CTable::CdataSection);
-        libc::free(cdata as *mut libc::c_void);
+    // libxslt 1.1.39 xsltParseStylesheetOutput: style->cdataSection. The
+    // stylesheet an xsl:include is first parsed into has no C counterpart:
+    // the including stylesheet, which C parses the include into, keeps
+    // the names.
+    if !crate::libxml2::xslt::stylesheet::draws_nothing(style as *const c_void) {
+        crate::libxml2::abi::exports_xslt_compile::xslt_parse_cdata_section_elements(style, inst);
     }
 }
 

@@ -1,4 +1,4 @@
-// Derived from libxslt 1.1.45 transform.c, through libxml-rs 0.1.0-alpha.60 src/xslt/transform/mod.rs.
+// Derived from libxslt 1.1.45 transform.c, through libxml-rs 0.1.0-alpha.60 src/xslt/transform/mod.rs. Similarity metric to original: 27%
 //   libxslt: Copyright (C) 2001-2002 Daniel Veillard.  All Rights Reserved. Author: daniel@veillard.com
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -435,6 +435,7 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
         (*ctxt).initialContextNode = doc as *mut _xmlNode;
         (*ctxt).node = doc as *mut _xmlNode;
         (*ctxt).output = result;
+        (*ctxt).type_ = output_type(style);
 
         // UPSTREAM-PARITY (transform.c xsltApplyStylesheetInternal): the
         // context list is the root node alone before the parameters and
@@ -2607,6 +2608,58 @@ unsafe fn set_node_doc(node: *mut _xmlNode, doc: *mut _xmlDoc) {
     }
 }
 
+/// `xsltOutputType` (libxslt xsltInternals.h): XML, HTML and text.
+pub(crate) const XSLT_OUTPUT_XML: c_int = 0;
+pub(crate) const XSLT_OUTPUT_HTML: c_int = 1;
+pub(crate) const XSLT_OUTPUT_TEXT: c_int = 2;
+
+/// The output type transform.c xsltApplyStylesheetInternal gives the
+/// context: from the method of the first stylesheet, in import order
+/// (XSLT_GET_IMPORT_PTR), that has one, and XML without one.
+///
+/// # SAFETY
+///
+/// - `style` must be a valid stylesheet whose import lists are valid.
+unsafe fn output_type(style: *mut _xsltStylesheet) -> c_int {
+    let mut st = style;
+    while !st.is_null() {
+        let method = (*st).method;
+        if !method.is_null() {
+            return match std::ffi::CStr::from_ptr(method.cast()).to_bytes() {
+                b"html" | b"xhtml" => XSLT_OUTPUT_HTML,
+                b"text" => XSLT_OUTPUT_TEXT,
+                _ => XSLT_OUTPUT_XML,
+            };
+        }
+        st = crate::libxml2::abi::exports_xslt_apply::xsltNextImport(st);
+    }
+    XSLT_OUTPUT_XML
+}
+
+/// Whether text written into `target` becomes a CDATA section
+/// (transform.c xsltCopyTextString and xsltCopyText): XML output, and an
+/// element the main stylesheet's cdata-section-elements names, by local
+/// name and namespace.
+///
+/// # SAFETY
+///
+/// - `ctxt` must be a valid context; `target` a valid node.
+unsafe fn is_cdata_target(ctxt: *mut _xsltTransformContext, target: *mut _xmlNode) -> bool {
+    if (*ctxt).type_ != XSLT_OUTPUT_XML
+        || (*ctxt).style.is_null()
+        || (*(*ctxt).style).cdataSection.is_null()
+        || (*target).type_ != XML_ELEMENT_NODE as c_int
+    {
+        return false;
+    }
+    let href = if (*target).ns.is_null() {
+        ptr::null()
+    } else {
+        (*(*target).ns).href
+    };
+    !xmlHashLookup2((*(*ctxt).style).cdataSection, (*target).name, href).is_null()
+}
+
 /// Append a text node to the result tree.
 ///
 /// # SAFETY
@@ -2615,6 +2668,21 @@ unsafe fn set_node_doc(node: *mut _xmlNode, doc: *mut _xmlDoc) {
 pub(crate) unsafe fn append_text_node(ctxt: *mut _xsltTransformContext, content: *const xmlChar) {
     let insert = (*ctxt).insert;
     if insert.is_null() || content.is_null() {
+        return;
+    }
+    if is_cdata_target(ctxt, insert) {
+        // "cdata-section-elements": the text continues the CDATA section
+        // the element ends with, or starts one.
+        let len = xmlStrlen(content);
+        let last = (*insert).last;
+        if !last.is_null() && (*last).type_ == XML_CDATA_SECTION_NODE as c_int {
+            crate::libxml2::abi::exports_tree::xmlNodeAddContentLen(last, content, len);
+        } else {
+            let cdata = new_cdata_block((*ctxt).output, content, len);
+            if !cdata.is_null() {
+                append_to_result(ctxt, cdata);
+            }
+        }
         return;
     }
     let text = new_text(content);
@@ -4265,6 +4333,8 @@ unsafe fn docbook_vendor(tctxt: *mut _xsltTransformContext) -> &'static str {
 
 #[cfg(test)]
 mod availability_tests;
+#[cfg(test)]
+mod cdata_tests;
 
 #[cfg(test)]
 mod extension_tests;

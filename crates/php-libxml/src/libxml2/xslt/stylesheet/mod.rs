@@ -1,4 +1,4 @@
-// Derived from libxslt 1.1.45 xslt.c, through libxml-rs 0.1.0-alpha.60 src/xslt/stylesheet/mod.rs.
+// Derived from libxslt 1.1.45 xslt.c, through libxml-rs 0.1.0-alpha.60 src/xslt/stylesheet/mod.rs. Similarity metric to original: 22%
 //   libxslt: Copyright (C) 2001-2002 Daniel Veillard.  All Rights Reserved. Author: daniel@veillard.com
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -133,8 +133,6 @@ pub unsafe extern "C" fn xsltStylesheetCreate() -> *mut _xsltStylesheet {
 #[derive(Clone, Copy)]
 #[repr(u32)]
 pub(crate) enum CTable {
-    /// `style->cdataSection` (xslt.c xsltParseStylesheetOutput).
-    CdataSection = 1 << 2,
     /// `style->stripSpaces` (xslt.c xsltParseStylesheetStripSpace and
     /// xsltParseStylesheetPreserveSpace).
     StripSpaces = 1 << 3,
@@ -539,6 +537,9 @@ pub unsafe extern "C" fn xsltFreeStylesheet(style: *mut _xsltStylesheet) {
     crate::libxml2::abi::exports_xslt_compile::xsltFreeStylePreComps(style);
     // Free strip/preserve-space rules.
     crate::libxml2::xslt::whitespace::xsltFreeStripSpaces(style);
+    // The cdata-section-elements names (xslt.c: xmlHashFree, no payloads).
+    crate::libxml2::xml::hash::hash_free((*style).cdataSection.cast(), None);
+    (*style).cdataSection = ptr::null_mut();
     // Free global variables and parameters (both live in `variables`).
     free_stack_elems((*style).variables);
     (*style).variables = ptr::null_mut();

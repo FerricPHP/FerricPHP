@@ -1,4 +1,4 @@
-// Derived from libxslt 1.1.45 xslt.c, preproc.c, extensions.c, imports.c, documents.c, variables.c, attributes.c and attrvt.c, through libxml-rs 0.1.0-alpha.60 src/abi/exports_xslt_compile.rs.
+// Derived from libxslt 1.1.45 xslt.c, preproc.c, extensions.c, imports.c, documents.c, variables.c, attributes.c and attrvt.c, through libxml-rs 0.1.0-alpha.60 src/abi/exports_xslt_compile.rs. Similarity metric to original: 26%
 //   libxslt: Copyright (C) 2001-2002 Daniel Veillard.  All Rights Reserved. Author: daniel@veillard.com
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -1169,6 +1169,96 @@ pub(crate) unsafe fn xslt_parse_content_error(style: *mut _xsltStylesheet, node:
     (*style).errors += 1;
 }
 
+/// The `cdata-section-elements` attribute of an `xsl:output` (xslt.c
+/// xsltParseStylesheetOutput): each QName, expanded with the namespaces in
+/// scope there (an unprefixed one takes the default namespace), keys
+/// `style->cdataSection`; a value that is no QName, or whose prefix is
+/// unbound, is an error. False when the table cannot be made, where C
+/// returns from xsltParseStylesheetOutput.
+///
+/// # SAFETY
+///
+/// - `style` must be a valid `_xsltStylesheet`; `cur` a valid element.
+pub(crate) unsafe fn xslt_parse_cdata_section_elements(
+    style: *mut _xsltStylesheet,
+    cur: *mut _xmlNode,
+) -> bool {
+    let elements = xmlGetNsProp(
+        cur,
+        c"cdata-section-elements".as_ptr() as *const xmlChar,
+        ptr::null(),
+    );
+    if !elements.is_null() {
+        if (*style).cdataSection.is_null() {
+            (*style).cdataSection = crate::libxml2::xml::hash::hash_create(10) as *mut c_void;
+        }
+        if (*style).cdataSection.is_null() {
+            xmlFreeImpl(elements as *mut c_void);
+            return false;
+        }
+
+        let mut element: *mut xmlChar = elements;
+        while *element != 0 {
+            while matches!(*element, b' ' | b'\t' | b'\n' | b'\r') {
+                element = element.add(1);
+            }
+            if *element == 0 {
+                break;
+            }
+            let mut end = element;
+            while *end != 0 && !matches!(*end, b' ' | b'\t' | b'\n' | b'\r') {
+                end = end.add(1);
+            }
+            let len = end.offset_from(element) as usize;
+            let token = xmlMallocImpl(len + 1) as *mut xmlChar;
+            if !token.is_null() {
+                core::ptr::copy_nonoverlapping(element, token, len);
+                *token.add(len) = 0;
+                if xmlValidateQName(token, 0) != 0 {
+                    let mut msg = b"Attribute 'cdata-section-elements': The value '".to_vec();
+                    msg.extend_from_slice(core::slice::from_raw_parts(token, len));
+                    msg.extend_from_slice(b"' is not a valid QName.\n");
+                    report_error(style, cur, &msg);
+                    xmlFreeImpl(token as *mut c_void);
+                    (*style).errors += 1;
+                } else {
+                    let mut qname = token;
+                    let quri =
+                        crate::libxml2::abi::exports_xslt_avt::xsltGetQNameURI(cur, &mut qname);
+                    if qname.is_null() {
+                        report_error(
+                            style,
+                            cur,
+                            b"Attribute 'cdata-section-elements': Not a valid QName.\n",
+                        );
+                        (*style).errors += 1;
+                    } else {
+                        let mut uri = quri;
+                        // XSLT-1.0: QNames without a prefix use the default
+                        // namespace in effect on xsl:output (bug #339570).
+                        if uri.is_null() {
+                            let ns = xmlSearchNs((*style).doc, cur, ptr::null());
+                            if !ns.is_null() {
+                                uri = (*ns).href;
+                            }
+                        }
+                        crate::libxml2::xml::hash::hash_add_entry2(
+                            (*style).cdataSection as *mut crate::libxml2::xml::hash::HashTable,
+                            qname,
+                            uri,
+                            c"cdata".as_ptr() as *const c_void as *mut c_void,
+                        );
+                        xmlFreeImpl(qname as *mut c_void);
+                    }
+                }
+            }
+            element = end;
+        }
+        xmlFreeImpl(elements as *mut c_void);
+    }
+    true
+}
+
 /// Parse an XSLT stylesheet output element and record the output settings.
 ///
 /// # UPSTREAM-PARITY
@@ -1333,79 +1423,8 @@ pub unsafe extern "C" fn xsltParseStylesheetOutput(
     }
 
     // cdata-section-elements
-    let elements = xmlGetNsProp(
-        cur,
-        c"cdata-section-elements".as_ptr() as *const xmlChar,
-        ptr::null(),
-    );
-    if !elements.is_null() {
-        if (*style).cdataSection.is_null() {
-            (*style).cdataSection = crate::libxml2::xml::hash::hash_create(10) as *mut c_void;
-        }
-        if (*style).cdataSection.is_null() {
-            xmlFreeImpl(elements as *mut c_void);
-            return;
-        }
-
-        let mut element: *mut xmlChar = elements;
-        while *element != 0 {
-            while matches!(*element, b' ' | b'\t' | b'\n' | b'\r') {
-                element = element.add(1);
-            }
-            if *element == 0 {
-                break;
-            }
-            let mut end = element;
-            while *end != 0 && !matches!(*end, b' ' | b'\t' | b'\n' | b'\r') {
-                end = end.add(1);
-            }
-            let len = end.offset_from(element) as usize;
-            let token = xmlMallocImpl(len + 1) as *mut xmlChar;
-            if !token.is_null() {
-                core::ptr::copy_nonoverlapping(element, token, len);
-                *token.add(len) = 0;
-                if xmlValidateQName(token, 0) != 0 {
-                    report_error(
-                        style,
-                        cur,
-                        b"Attribute 'cdata-section-elements': The value is not a valid QName.\n",
-                    );
-                    xmlFreeImpl(token as *mut c_void);
-                    (*style).errors += 1;
-                } else {
-                    let mut qname = token;
-                    let quri =
-                        crate::libxml2::abi::exports_xslt_avt::xsltGetQNameURI(cur, &mut qname);
-                    if qname.is_null() {
-                        report_error(
-                            style,
-                            cur,
-                            b"Attribute 'cdata-section-elements': Not a valid QName.\n",
-                        );
-                        (*style).errors += 1;
-                    } else {
-                        let mut uri = quri;
-                        // XSLT-1.0: QNames without a prefix use the default
-                        // namespace in effect on xsl:output (bug #339570).
-                        if uri.is_null() {
-                            let ns = xmlSearchNs((*style).doc, cur, ptr::null());
-                            if !ns.is_null() {
-                                uri = (*ns).href;
-                            }
-                        }
-                        crate::libxml2::xml::hash::hash_add_entry2(
-                            (*style).cdataSection as *mut crate::libxml2::xml::hash::HashTable,
-                            qname,
-                            uri,
-                            c"cdata".as_ptr() as *const c_void as *mut c_void,
-                        );
-                        xmlFreeImpl(qname as *mut c_void);
-                    }
-                }
-            }
-            element = end;
-        }
-        xmlFreeImpl(elements as *mut c_void);
+    if !xslt_parse_cdata_section_elements(style, cur) {
+        return;
     }
 
     // media-type
