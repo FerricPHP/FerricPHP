@@ -1,0 +1,73 @@
+-- by value, called again
+first: [[10,1,[2,3],"c"]]
+second: [[11,1,[2,3],"c"]]
+after outer change: [[12,1,[2,3],"c"]]
+-- by reference
+calls: [1,3,6]
+outer: [6,[101,102,103]]
+after outer write: [51,51]
+-- recursion through a reference to itself
+fact: [1,120,3628800]
+fib: [610]
+-- six variables, mixed
+h: [["one",3,[3],9,null,7],["one",4,[3],18,null,8]]
+outer: [4,18,8]
+-- arrow functions, a variable not defined among them
+af: [[1,"p","no q","r"],[2,"p","no q","r"]]
+af2: [["no zz","p","no yy","r","no xx"],["no zz","p","no yy","r","no xx"]]
+nested: [[1,2,3,"p","none","r"],["a","b","c","p","none","r"]]
+af keeps what it saw: [[3,"p","no q","r"]]
+af3: [["p","q now","r"]]
+-- an undefined variable in use
+handler(p): Undefined variable $undefined1
+handler(p): Undefined variable $undefined2
+u: [[null,"p",null],[null,"p",null]]
+u2: [[null,"r"]]
+-- static variables beside bound ones
+counter: [[1,111],[2,213],[3,316],3]
+clone: [[4,417],[4,417]]
+each its own: ["x1","x2","y1","x3","y2"]
+-- bound to another object and scope
+plain: [["box","e1",1]]
+bound: [["other","e1",2],["box","e1",3]]
+bindTo: [["box","e1",4]]
+call: [["box","e1",5]]
+static: [[1,100,"p",false],[2,100,"p",false]]
+fromCallable: [["box","e1",6]]
+first-class: [["box","e1",7]]
+-- generators
+1=>100 n=1
+2=>200 n=2
+3=>300 n=3
+return: ["done",9]
+-- objects with destructors
+new held
+calls: held held
+dropping the closure
+gone held
+dropped
+new by ref
+gone by ref
+set null
+after
+-- parameters and bound variables
+pm: [[1,5,[],100,"p",[1]],[1,2,[],100,"p",[1,2]],[1,2,[3,4],100,"p",[1,2,3,4]]]
+named: ["p:1:7","p:3:2","p:1:9"]
+array_map: [["p1100","p2100","p3100"]]
+usort: [[3,2,1]]
+compact: [{"a":100,"p":"p"}]
+get_defined_vars: [{"x":0,"a":100,"p":"p"}]
+-- reflection
+used: [{"a":1,"b":[2,3],"c":"c"}]
+used af2: [{"p":"p","r":"r"}]
+static counter: [{"a":100,"n":9,"calls":4,"sum":417}]
+used h: [["v1","v2","v3","v4","v5","v6"]]
+used af: [{"p":"p","r":"r"},{"x":1,"y":2,"p":"p","r":"r"}]
+-- many closures and objects, their roots
+kept: [1334,300,3999]
+status: [true,false]
+collect: [5332]
+collect kept: [2668]
+roots: [3000]
+roots after: [1,0]
+done

@@ -824,12 +824,14 @@ impl DeclMeta {
             } else {
                 name.to_ascii_lowercase().into_interned()
             },
-            name,
+            // (Interned, as the names it is linked by: a class loader's call for
+            // one is remembered by the string, `ClassTable::note_asked`.)
+            name: if is_anon { name } else { name.into_interned() },
             kind,
             flags: cflag | if top_level { cflags::TOP_LEVEL } else { 0 },
-            parent,
-            interfaces,
-            traits,
+            parent: parent.map(ZStr::into_interned),
+            interfaces: interfaces.into_iter().map(ZStr::into_interned).collect(),
+            traits: traits.into_iter().map(ZStr::into_interned).collect(),
             trait_rules,
             consts,
             props,
@@ -843,6 +845,7 @@ impl DeclMeta {
             filename: self.filename.clone(),
             line_start: cd.span.line,
             line_end: cd.end_line,
+            kept: crate::classlink::KeptSlot::default(),
         };
         Ok(decl)
     }
@@ -1007,7 +1010,7 @@ impl DeclMeta {
                                 );
                             }
                         }
-                        let default = match &p.default {
+                        let mut default = match &p.default {
                             Some(d) => {
                                 self.check_const_expr(d, false)?;
                                 let saved_prop = self.hook_prop.replace(p.name.name.to_vec());
@@ -1023,8 +1026,8 @@ impl DeclMeta {
                                 }
                             }
                         };
-                        if let (Some(ty), Some(ConstExpr::Value(value))) = (&ty, &default) {
-                            if !ty.accepts_default(value) {
+                        if let (Some(ty), Some(ConstExpr::Value(value))) = (&ty, &mut default) {
+                            if !ty.fit_default(value) {
                                 let type_name = ty.to_php_string();
                                 let message = if value.is_null() && !ty.pure_intersection {
                                     let mut nullable = ty.clone();

@@ -264,6 +264,10 @@ pub struct Stats {
     pub reallocs: usize,
 }
 
+/// How much more than its requests usually take a thread may hold between
+/// them ([`CountingAlloc::collect_at_request_end`]).
+const REQUEST_SLACK: usize = 32 << 20;
+
 /// A [`GlobalAlloc`] wrapper that counts live bytes and enforces PHP's
 /// `memory_limit`.
 ///
@@ -393,6 +397,14 @@ pub struct CountingAlloc<A> {
     big_base: AtomicUsize,
     /// Of the [forgiven](Self::forgiven) allocations, the big ones.
     forgiven_big: AtomicUsize,
+    /// The highest [`peak`](Self::peak) of the request, also where the
+    /// script reset it, for [`outgrown`](Self::outgrown).
+    top: AtomicUsize,
+    /// What the largest request since the last collection took and freed,
+    /// and what requests usually do (each counts for half of what the next
+    /// one does, as `zend_mm_shutdown`'s `avg_chunks_count`).
+    held: AtomicUsize,
+    usual: AtomicUsize,
     hard_handler: OnceLock<HardLimitHandler>,
     in_hard_handler: AtomicBool,
     /// Called when a violation becomes pending.
@@ -450,6 +462,9 @@ impl<A> CountingAlloc<A> {
             big: AtomicUsize::new(0),
             big_base: AtomicUsize::new(0),
             forgiven_big: AtomicUsize::new(0),
+            top: AtomicUsize::new(0),
+            held: AtomicUsize::new(0),
+            usual: AtomicUsize::new(0),
             hard_handler: OnceLock::new(),
             in_hard_handler: AtomicBool::new(false),
             pending_hook: OnceLock::new(),
@@ -608,6 +623,8 @@ impl<A> CountingAlloc<A> {
 
     /// `memory_reset_peak_usage()`: the peak becomes the current usage.
     pub fn reset_peak(&self) {
+        self.top
+            .store(self.top.load(Relaxed).max(self.peak.load(Relaxed)), Relaxed);
         self.peak.store(self.raw_usage(), Relaxed);
     }
 
@@ -1888,8 +1905,8 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     /// [`bind_to_current_thread`](Self::bind_to_current_thread) keeps it, so
     /// its teardown frees stay on the owner path).
     ///
-    /// A thread that `request_start` bound (`php -S` request threads,
-    /// `mod_php`) first [collects](Self::collect_heap) the heap: `zend_mm`
+    /// A thread that `request_start` bound (a SAPI whose requests move
+    /// between threads) first [collects](Self::collect_heap) the heap: `zend_mm`
     /// resets its whole heap at the end of every request
     /// (`zend_mm_shutdown`), which Rust's object lifetimes do not allow,
     /// so a long-running SAPI gives back at least the runs and chunks its
@@ -1923,13 +1940,40 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     /// keeps its heap across requests (an
     /// [attached](crate::attach_thread) PHP thread): after the request's
     /// teardown, the heap's empty runs and chunks go back once the free
-    /// lists hold more than a little beyond the last collection.
-    pub fn collect_at_request_end(&self) {
-        if self.is_owner() {
-            // SAFETY: the calling thread owns the heap, whose chunks all
-            // come from `inner`.
-            unsafe { self.heap.gc_at_request_end(&self.inner) };
+    /// lists hold more than a little beyond the last collection, or when
+    /// the thread holds much more than its requests usually take. Whether
+    /// that was so: the caller then has the inner allocator give back what
+    /// it holds for the larger blocks.
+    pub fn collect_at_request_end(&self) -> bool {
+        if !self.is_owner() {
+            return false;
         }
+        let outgrown = self.outgrown();
+        // SAFETY: the calling thread owns the heap, whose chunks all come
+        // from `inner`.
+        unsafe {
+            if outgrown {
+                self.heap.gc(&self.inner);
+            } else {
+                self.heap.gc_at_request_end(&self.inner);
+            }
+        }
+        outgrown
+    }
+
+    /// Whether some request since the last time took over
+    /// [`REQUEST_SLACK`] more than requests usually do. Asked once at each
+    /// request's end. Where all are large, all of it is kept for the next;
+    /// what one took among small ones is not, as `zend_mm_shutdown` keeps
+    /// the average number of chunks.
+    fn outgrown(&self) -> bool {
+        let took = self.top.swap(0, Relaxed).saturating_sub(self.raw_usage());
+        let held = self.held.load(Relaxed).max(took);
+        let usual = usize::midpoint(self.usual.load(Relaxed), took);
+        self.usual.store(usual, Relaxed);
+        let outgrown = held > usual.saturating_add(REQUEST_SLACK);
+        self.held.store(if outgrown { 0 } else { held }, Relaxed);
+        outgrown
     }
 
     /// `gc_mem_caches()` (`zend_mm_gc`): [collects](Self::collect_heap) the
@@ -2114,7 +2158,9 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         // calling thread: tested above, or guaranteed by `alloc_owned`'s
         // caller) touches: a free block holding the next link
         // (`zend_mm_get_next_free_slot`).
-        head.store(unsafe { heap::read_next(p) }, Relaxed);
+        let next = unsafe { heap::read_next(p) };
+        head.store(next, Relaxed);
+        heap::prefetch(next);
         self.owned.store(owned, Relaxed);
         if new > self.peak.load(Relaxed) {
             self.peak.store(new, Relaxed);

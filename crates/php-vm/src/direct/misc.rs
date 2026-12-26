@@ -643,7 +643,7 @@ fn is_a_object(vm: &Vm, args: &[&Value], subclass_only: bool) -> Option<Value> {
         }
         _ => return None,
     };
-    let Some(t) = vm.find_class(target.as_bytes()) else {
+    let Some(t) = vm.find_class_named(target) else {
         return Some(Value::Bool(false));
     };
     if subclass_only && std::ptr::eq(std::rc::Rc::as_ptr(cls), std::rc::Rc::as_ptr(&t)) {

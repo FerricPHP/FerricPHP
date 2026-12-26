@@ -1,0 +1,490 @@
+-- heap names
+ArgumentCountError: SplHeap::count() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::isEmpty() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::extract() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::top() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::recoverFromCorruption() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::isCorrupted() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::key() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::next() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::valid() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::rewind() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::current() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::__debugInfo() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::__serialize() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::insert() expects exactly 1 argument, 0 given
+ArgumentCountError: SplHeap::__unserialize() expects exactly 1 argument, 0 given
+ArgumentCountError: SplHeap::count() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::isEmpty() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::extract() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::top() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::recoverFromCorruption() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::isCorrupted() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::key() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::next() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::valid() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::rewind() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::current() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::__debugInfo() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::__serialize() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplHeap::insert() expects exactly 1 argument, 0 given
+ArgumentCountError: SplHeap::__unserialize() expects exactly 1 argument, 0 given
+ArgumentCountError: SplPriorityQueue::count() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::isEmpty() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::extract() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::top() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::recoverFromCorruption() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::isCorrupted() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::key() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::next() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::valid() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::rewind() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::current() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::__debugInfo() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::__serialize() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::insert() expects exactly 2 arguments, 0 given
+ArgumentCountError: SplPriorityQueue::__unserialize() expects exactly 1 argument, 0 given
+ArgumentCountError: SplPriorityQueue::getExtractFlags() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::setExtractFlags() expects exactly 1 argument, 0 given
+ArgumentCountError: SplPriorityQueue::insert() expects exactly 2 arguments, 1 given
+Error: Call to protected method SplMinHeap::compare() from global scope
+ArgumentCountError: SplPriorityQueue::compare() expects exactly 2 arguments, 1 given
+Error: Call to protected method SplMinHeap::compare() from global scope
+Error: Call to protected method SplMaxHeap::compare() from global scope
+1
+2
+'v2'
+2
+2
+-- array names
+ArgumentCountError: ArrayObject::offsetGet() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayObject::offsetSet() expects exactly 2 arguments, 1 given
+ArgumentCountError: ArrayObject::offsetExists() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayObject::offsetUnset() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayObject::count() expects exactly 0 arguments, 2 given
+ArgumentCountError: ArrayObject::getArrayCopy() expects exactly 0 arguments, 1 given
+ArgumentCountError: ArrayObject::append() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayObject::getFlags() expects exactly 0 arguments, 1 given
+ArgumentCountError: ArrayObject::setFlags() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayObject::uasort() expects exactly 1 argument, 0 given
+2
+
+Warning: Undefined array key "nope" in main.php on line 54
+NULL
+true
+3
+ArgumentCountError: ArrayIterator::offsetGet() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayIterator::offsetSet() expects exactly 2 arguments, 1 given
+ArgumentCountError: ArrayIterator::offsetExists() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayIterator::offsetUnset() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayIterator::count() expects exactly 0 arguments, 2 given
+ArgumentCountError: ArrayIterator::getArrayCopy() expects exactly 0 arguments, 1 given
+ArgumentCountError: ArrayIterator::append() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayIterator::getFlags() expects exactly 0 arguments, 1 given
+ArgumentCountError: ArrayIterator::setFlags() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayIterator::uasort() expects exactly 1 argument, 0 given
+2
+
+Warning: Undefined array key "nope" in main.php on line 54
+NULL
+true
+2
+ArgumentCountError: ArrayIterator::offsetGet() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayIterator::offsetSet() expects exactly 2 arguments, 1 given
+ArgumentCountError: ArrayIterator::offsetExists() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayIterator::offsetUnset() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayIterator::count() expects exactly 0 arguments, 2 given
+ArgumentCountError: ArrayIterator::getArrayCopy() expects exactly 0 arguments, 1 given
+ArgumentCountError: ArrayIterator::append() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayIterator::getFlags() expects exactly 0 arguments, 1 given
+ArgumentCountError: ArrayIterator::setFlags() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayIterator::uasort() expects exactly 1 argument, 0 given
+2
+
+Warning: Undefined array key "nope" in main.php on line 54
+NULL
+true
+2
+ArgumentCountError: RecursiveArrayIterator::hasChildren() expects exactly 0 arguments, 1 given
+ArgumentCountError: RecursiveArrayIterator::getChildren() expects exactly 0 arguments, 1 given
+true
+ArgumentCountError: ArrayIterator::seek() expects exactly 1 argument, 0 given
+OutOfBoundsException: Seek position 9 is out of range
+ArgumentCountError: ArrayObject::exchangeArray() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayObject::setIteratorClass() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayObject::getIterator() expects exactly 0 arguments, 1 given
+-- other classes
+ArgumentCountError: SplFixedArray::offsetGet() expects exactly 1 argument, 0 given
+OutOfBoundsException: Index invalid or out of range
+ArgumentCountError: SplFixedArray::setSize() expects exactly 1 argument, 0 given
+ArgumentCountError: SplFixedArray::getSize() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplDoublyLinkedList::push() expects exactly 1 argument, 0 given
+ArgumentCountError: SplDoublyLinkedList::pop() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplQueue::enqueue() expects exactly 1 argument, 0 given
+ArgumentCountError: SplQueue::dequeue() expects exactly 0 arguments, 1 given
+RuntimeException: Can't shift from an empty datastructure
+RuntimeException: Can't peek at an empty datastructure
+ArgumentCountError: SplObjectStorage::offsetExists() expects exactly 1 argument, 0 given
+ArgumentCountError: SplObjectStorage::count() expects at most 1 argument, 3 given
+ArgumentCountError: SplObjectStorage::getHash() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayIterator::current() expects exactly 0 arguments, 1 given
+ArgumentCountError: LimitIterator::getPosition() expects exactly 0 arguments, 1 given
+ArgumentCountError: CachingIterator::hasNext() expects exactly 0 arguments, 1 given
+-- arguments as passed
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+string(3) "str"
+string(4) "str!"
+string(4) "data"
+bool(true)
+int(1)
+string(1) "z"
+string(1) "b"
+string(1) "z"
+int(1)
+int(1)
+int(1)
+string(2) "f0"
+bool(false)
+int(2)
+-- named and skipped arguments
+int(0)
+string(22) "RecursiveArrayIterator"
+int(0)
+array(2) {
+  ["b"]=>
+  int(1)
+  ["a"]=>
+  int(2)
+}
+int(0)
+int(1)
+int(2)
+Error: Unknown named parameter $nope
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+}
+array(2) {
+  [0]=>
+  string(5) "apple"
+  [2]=>
+  string(7) "avocado"
+}
+array(2) {
+  ["data"]=>
+  string(5) "named"
+  ["priority"]=>
+  int(5)
+}
+ArgumentCountError: ArrayObject::offsetSet(): Argument #1 ($key) not passed
+NULL
+int(7)
+-- methods treated apart
+array(3) {
+  ["c"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+  ["a"]=>
+  int(3)
+}
+array(3) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+  [2]=>
+  string(1) "c"
+}
+array(3) {
+  ["a"]=>
+  int(3)
+  ["b"]=>
+  int(2)
+  ["c"]=>
+  int(1)
+}
+array(3) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+  [2]=>
+  string(1) "c"
+}
+ArgumentCountError: ArrayObject::asort() expects at most 1 argument, 2 given
+TypeError: uasort(): Argument #2 ($callback) must be a valid callback, function "no_such_function" not found or invalid function name
+Error: [] operator not supported for SplFixedArray
+TypeError: Cannot access offset of type null on SplFixedArray
+20
+0=10
+1=20
+ArgumentCountError: SplFixedArray::getIterator() expects exactly 0 arguments, 1 given
+array(2) {
+  ["x"]=>
+  int(1)
+  ["y"]=>
+  int(2)
+}
+string(13) "ArrayIterator"
+LogicException: Class to downcast to not found or not base class or does not implement Traversable
+ArgumentCountError: IteratorIterator::__construct() expects at least 1 argument, 0 given
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(4)
+}
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(4)
+}
+TypeError: CallbackFilterIterator::__construct(): Argument #2 ($callback) must be a valid callback, function "no_such_function" not found or invalid function name
+ArgumentCountError: CallbackFilterIterator::__construct() expects exactly 2 arguments, 1 given
+array(3) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+  [2]=>
+  int(4)
+}
+array(2) {
+  [0]=>
+  int(1)
+  ["k"]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+}
+ArgumentCountError: ArrayObject::unserialize() expects exactly 1 argument, 0 given
+UnexpectedValueException: Error at offset 0 of 7 bytes
+int(2)
+string(3) "two"
+int(1)
+-- subclasses
+int(1)
+int(2)
+int(103)
+int(103)
+array(4) {
+  [0]=>
+  string(5) "set:b"
+  [1]=>
+  string(5) "set:c"
+  [2]=>
+  string(5) "get:a"
+  [3]=>
+  string(5) "get:b"
+}
+ArgumentCountError: Too few arguments to function Bag::offsetGet(), 0 passed in main.php on line 182 and exactly 1 expected
+int(9)
+int(4)
+int(2)
+ArgumentCountError: SplHeap::insert() expects exactly 1 argument, 0 given
+string(1) "B"
+string(1) "A"
+int(1)
+-- the same site, different methods
+6
+0
+array
+6
+'ArrayIterator'
+6
+ArgumentCountError: ArrayObject::count() expects exactly 0 arguments, 1 given
+2
+ArgumentCountError: ArrayIterator::count() expects exactly 0 arguments, 1 given
+2
+ArgumentCountError: SplFixedArray::count() expects exactly 0 arguments, 1 given
+1
+ArgumentCountError: SplDoublyLinkedList::count() expects exactly 0 arguments, 1 given
+1
+1
+2
+ArgumentCountError: SplHeap::count() expects exactly 0 arguments, 1 given
+2
+ArgumentCountError: SplPriorityQueue::count() expects exactly 0 arguments, 1 given
+-- array access, read
+string(4) "zero"
+string(2) "kv"
+string(4) "five"
+string(4) "five"
+string(5) "seven"
+string(5) "seven"
+string(4) "lead"
+int(2)
+NULL
+string(2) "r0"
+int(2)
+int(3)
+string(2) "r0"
+string(2) "r1"
+
+Warning: Undefined array key "missing" in main.php on line 218
+NULL
+
+Warning: Undefined array key 99 in main.php on line 219
+NULL
+
+Warning: Undefined array key 1 in main.php on line 220
+
+Warning: Undefined array key 1 in main.php on line 220
+NULL
+NULL
+string(4) "zero"
+TypeError: Cannot access offset of type array on ArrayObject
+TypeError: Cannot access offset of type stdClass on ArrayObject
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+string(4) "dflt"
+string(4) "zero"
+string(2) "kv"
+string(4) "five"
+string(4) "five"
+string(5) "seven"
+string(5) "seven"
+string(4) "lead"
+int(2)
+NULL
+string(2) "r0"
+int(2)
+int(3)
+string(2) "r0"
+string(2) "r1"
+
+Warning: Undefined array key "missing" in main.php on line 218
+NULL
+
+Warning: Undefined array key 99 in main.php on line 219
+NULL
+
+Warning: Undefined array key 1 in main.php on line 220
+
+Warning: Undefined array key 1 in main.php on line 220
+NULL
+NULL
+string(4) "zero"
+TypeError: Cannot access offset of type array on ArrayIterator
+TypeError: Cannot access offset of type stdClass on ArrayIterator
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+string(4) "dflt"
+string(4) "zero"
+string(2) "kv"
+string(4) "five"
+string(4) "five"
+string(5) "seven"
+string(5) "seven"
+string(4) "lead"
+int(2)
+NULL
+string(2) "r0"
+int(2)
+int(3)
+string(2) "r0"
+string(2) "r1"
+
+Warning: Undefined array key "missing" in main.php on line 218
+NULL
+
+Warning: Undefined array key 99 in main.php on line 219
+NULL
+
+Warning: Undefined array key 1 in main.php on line 220
+
+Warning: Undefined array key 1 in main.php on line 220
+NULL
+NULL
+string(4) "zero"
+TypeError: Cannot access offset of type array on RecursiveArrayIterator
+TypeError: Cannot access offset of type stdClass on RecursiveArrayIterator
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+string(4) "dflt"
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in main.php on line 225
+string(2) "pv"
+int(4)
+
+Warning: Undefined array key "none" in main.php on line 227
+NULL
+int(1)
+int(1)
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in main.php on line 233
+string(2) "px"
+string(4) "mine"
+int(1)
+array(5) {
+  [0]=>
+  string(5) "set:b"
+  [1]=>
+  string(5) "set:c"
+  [2]=>
+  string(5) "get:a"
+  [3]=>
+  string(5) "get:b"
+  [4]=>
+  string(5) "get:a"
+}
+
+Warning: Undefined array key "nope" in main.php on line 238
+NULL
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in main.php on line 239
+string(5) "inner"
+int(12)
+array(1) {
+  [0]=>
+  string(6) "pushed"
+}
+string(2) "f0"
+NULL
+int(2)
+OutOfBoundsException: Index invalid or out of range
+OutOfBoundsException: Index invalid or out of range
+NULL
+TypeError: Cannot access offset of type string on SplFixedArray
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in main.php on line 253
+NULL
+NULL
+string(13) "via method e0"
+string(4) "info"
+UnexpectedValueException: Object not found
+string(2) "d0"
+string(2) "d1"
+OutOfRangeException: SplDoublyLinkedList::offsetGet(): Argument #1 ($index) is out of range
+int(48)
+done

@@ -100,14 +100,17 @@ var_dump(stream_socket_sendto($c, 'ok'));
 }
 
 /// Writing to a socket pair whose other end is closed: EPIPE, reported by
-/// `fwrite()`'s warning (php8.5's output).
+/// `fwrite()`'s warning (php8.5's output). A child process another test
+/// forks at that moment holds the closed end too until its `exec()`, so a
+/// write that still succeeds is tried again for a while.
 #[test]
 fn write_to_closed_pair_warns() {
     let out = run(r#"
 [$a, $b] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
 stream_set_blocking($a, false);
 fclose($b);
-var_dump(@fwrite($a, "foo"), error_get_last()['message'] ?? null);
+for ($i = 0; ($r = @fwrite($a, "foo")) === 3 && $i < 200; $i++) usleep(10000);
+var_dump($r, error_get_last()['message'] ?? null);
 "#);
     assert_eq!(
         out,

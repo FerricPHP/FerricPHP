@@ -98,6 +98,19 @@ pub fn set_connect_error(errno: u32, msg: &[u8]) {
 /// `PHP_RINIT_FUNCTION(mysqli)`: resets per-request state and snapshots
 /// the system-level INI directives.
 pub fn request_startup(vm: &mut Vm) {
+    thread_local! {
+        /// The INI generation (`IniRegistry::generation`) the settings
+        /// were read in: only a changed directive changes them.
+        static READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    if READ.replace(vm.ini.generation()) == vm.ini.generation() {
+        with(|g| {
+            g.error_msg = None;
+            g.error_no = 0;
+            g.report_mode = REPORT_ERROR | REPORT_STRICT;
+        });
+        return;
+    }
     let max_links = vm.ini_long("mysqli.max_links");
     let max_persistent = vm.ini_long("mysqli.max_persistent");
     let allow_persistent = vm.ini_bool("mysqli.allow_persistent");

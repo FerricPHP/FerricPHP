@@ -65,6 +65,7 @@ pub(crate) fn magic_of(methods: &NameMap<Rc<Method>>) -> Magic {
         wakeup: g("__wakeup"),
         array_access: php_vm::class::ArrayAccessCache::default(),
         named: php_vm::class::NamedMethodCache::default(),
+        traversal: php_vm::class::TraversalCache::default(),
     }
 }
 
@@ -124,8 +125,10 @@ pub(crate) fn rebuild_class(
             reflection_methods: std::cell::OnceCell::new(),
             implicit_abstract: std::cell::OnceCell::new(),
             defaults: php_vm::class::ResetCell::new(cls.defaults.borrow().clone()),
-            defaults_raw: Cell::new((std::ptr::null(), 0, false)),
+            defaults_at: Cell::default(),
+            new_with: Cell::new(0),
             defaults_last: Cell::new(false),
+            update: std::cell::OnceCell::new(),
             backing: cls.backing,
             enum_cases: php_vm::class::ResetCell::new(cls.enum_cases.borrow().clone()),
             decl: cls.decl.clone(),
@@ -142,6 +145,7 @@ pub(crate) fn rebuild_class(
         c.magic = magic_of(&c.methods);
         c
     });
+    vm.class_made(&new);
     vm.classes.insert(new.lc_name.clone(), new.clone());
     new
 }

@@ -19,6 +19,7 @@
 //! with PHP's exact notices; they are reported as docref diagnostics, so the
 //! VM prefixes them with the active function name (`ob_end_clean(): …`).
 
+use std::borrow::Cow;
 use std::io::Write;
 
 use crate::diag::{Diagnostic, ErrorLevel};
@@ -261,7 +262,14 @@ impl<C> OutputStack<C> {
 
     /// `php_output_get_contents()`: `None` when no buffer is active.
     pub fn contents(&self) -> Option<Vec<u8>> {
-        self.active_handler().map(|h| h.buffer.clone())
+        self.contents_with(<[u8]>::to_vec)
+    }
+
+    /// [`Self::contents`] handed to `make` in place: a caller that builds
+    /// its own value from the bytes (a PHP string) copies them once, as
+    /// `php_output_get_contents()` does.
+    pub fn contents_with<T>(&self, make: impl FnOnce(&[u8]) -> T) -> Option<T> {
+        self.active_handler().map(|h| make(&h.buffer))
     }
 
     /// `php_output_get_length()`.
@@ -467,34 +475,37 @@ enum Status {
 }
 
 /// `php_output_context`.
-struct Context {
+struct Context<'a> {
     op: i32,
-    input: Vec<u8>,
+    /// The caller's data for the first handler, borrowed as
+    /// `php_output_op()` points `context.in` at it (the handler's buffer
+    /// takes the one copy); then what a handler handed on.
+    input: Cow<'a, [u8]>,
     output: Option<Vec<u8>>,
 }
 
-impl Context {
+impl Context<'_> {
     fn new(op: i32) -> Self {
         Self {
             op,
-            input: Vec::new(),
+            input: Cow::Borrowed(&[]),
             output: None,
         }
     }
 
     /// `php_output_context_swap()`.
     fn swap(&mut self) {
-        self.input = self.output.take().unwrap_or_default();
+        self.input = Cow::Owned(self.output.take().unwrap_or_default());
     }
 
     /// `php_output_context_pass()`.
     fn pass(&mut self) {
-        self.output = Some(std::mem::take(&mut self.input));
+        self.output = Some(std::mem::take(&mut self.input).into_owned());
     }
 
     /// `php_output_context_reset()`.
     fn reset(&mut self) {
-        self.input.clear();
+        self.input = Cow::Borrowed(&[]);
         self.output = None;
     }
 }
@@ -593,7 +604,7 @@ fn handler_append<C>(o: &mut OutputStack<C>, id: u64, data: &[u8]) -> bool {
 
 /// `php_output_handler_op()`.
 #[allow(clippy::too_many_lines)]
-fn handler_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context) -> Status {
+fn handler_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context<'_>) -> Status {
     let original_op = ctx.op;
     {
         let Some(h) = host.output().find(id) else {
@@ -734,7 +745,7 @@ fn handler_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context) 
             .find_mut(id)
             .map(|h| std::mem::take(&mut h.buffer))
             .unwrap_or_default();
-        ctx.input.clear();
+        ctx.input = Cow::Borrowed(&[]);
         let result = match (passthrough, taken_internal) {
             (Some(true), _) => Some(std::mem::take(&mut buffer)),
             (Some(false), _) => Some(Vec::new()),
@@ -805,7 +816,7 @@ fn handler_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context) 
 }
 
 /// `php_output_stack_apply_op()`: returns `true` to stop the walk.
-fn stack_apply_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context) -> bool {
+fn stack_apply_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context<'_>) -> bool {
     let (was_disabled, level) = match host.output().find(id) {
         Some(h) => (h.flags & flags::DISABLED != 0, h.level),
         None => return false,
@@ -855,7 +866,7 @@ fn output_op<H: OutputHost + ?Sized>(host: &mut H, op: i32, data: &[u8]) {
     let o = host.output();
     let count = o.handlers.len();
     if o.active.is_some() && count > 0 {
-        ctx.input = data.to_vec();
+        ctx.input = Cow::Borrowed(data);
         if count > 1 {
             let ids: Vec<u64> = o.handlers.iter().rev().map(|h| h.id).collect();
             for id in ids {
@@ -1293,7 +1304,16 @@ pub fn ob_end_clean<H: OutputHost + ?Sized>(host: &mut H) -> bool {
 
 /// `ob_get_flush()`: `None` is PHP's `false`.
 pub fn ob_get_flush<H: OutputHost + ?Sized>(host: &mut H) -> Option<Vec<u8>> {
-    let Some(contents) = host.output().contents() else {
+    ob_get_flush_with(host, <[u8]>::to_vec)
+}
+
+/// [`ob_get_flush`] with the contents made into the caller's value in
+/// place ([`OutputStack::contents_with`]).
+pub fn ob_get_flush_with<H: OutputHost + ?Sized, T>(
+    host: &mut H,
+    make: impl FnOnce(&[u8]) -> T,
+) -> Option<T> {
+    let Some(contents) = host.output().contents_with(make) else {
         notice(
             host,
             "Failed to delete and flush buffer. No buffer to delete or flush".into(),
@@ -1309,7 +1329,16 @@ pub fn ob_get_flush<H: OutputHost + ?Sized>(host: &mut H) -> Option<Vec<u8>> {
 
 /// `ob_get_clean()`: `None` is PHP's `false`.
 pub fn ob_get_clean<H: OutputHost + ?Sized>(host: &mut H) -> Option<Vec<u8>> {
-    let contents = host.output().contents()?;
+    ob_get_clean_with(host, <[u8]>::to_vec)
+}
+
+/// [`ob_get_clean`] with the contents made into the caller's value in
+/// place ([`OutputStack::contents_with`]).
+pub fn ob_get_clean_with<H: OutputHost + ?Sized, T>(
+    host: &mut H,
+    make: impl FnOnce(&[u8]) -> T,
+) -> Option<T> {
+    let contents = host.output().contents_with(make)?;
     if !discard(host) && !host.has_pending_fatal() {
         let (n, l) = active_name_level(host);
         notice(host, format!("Failed to delete buffer of {n} ({l})"));
@@ -1320,6 +1349,15 @@ pub fn ob_get_clean<H: OutputHost + ?Sized>(host: &mut H) -> Option<Vec<u8>> {
 /// `ob_get_contents()`.
 pub fn ob_get_contents<H: OutputHost + ?Sized>(host: &mut H) -> Option<Vec<u8>> {
     host.output().contents()
+}
+
+/// [`ob_get_contents`] with the contents made into the caller's value in
+/// place ([`OutputStack::contents_with`]).
+pub fn ob_get_contents_with<H: OutputHost + ?Sized, T>(
+    host: &mut H,
+    make: impl FnOnce(&[u8]) -> T,
+) -> Option<T> {
+    host.output().contents_with(make)
 }
 
 /// `ob_get_length()`.

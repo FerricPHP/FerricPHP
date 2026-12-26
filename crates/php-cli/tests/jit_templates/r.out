@@ -1,0 +1,79 @@
+int(1)
+string(3) "lit"
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+NULL
+int(5)
+string(1) "s"
+array(1) {
+  [0]=>
+  int(1)
+}
+object(stdClass)#1 (0) {
+}
+string(2) "ab"
+string(1) "q"
+NULL
+int(4)
+int(8)
+float(1.5)
+int(3)
+string(2) "yx"
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(2)
+}
+int(1)
+string(3) "118"
+array(1) {
+  [0]=>
+  &int(5)
+}
+dtor 3
+dtor 3
+int(3)
+bool(true)
+int(8)
+int(3)
+int(5)
+dtor 9
+int(7)
+int(10)
+dtor 9
+NULL
+int(4)
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(4)
+}
+array(1) {
+  [0]=>
+  string(1) "a"
+}
+fin
+int(2)
+int(4)
+int(3)
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+int(1)
+int(500)
+dtor thr
+caught
+900270000 30000
+mem ok
+dtor 3

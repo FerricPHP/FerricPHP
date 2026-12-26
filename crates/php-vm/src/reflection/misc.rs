@@ -626,7 +626,7 @@ fn rg_get_trace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// Registers `ReflectionGenerator`.
 pub(crate) fn register_generator(vm: &mut Vm) {
     ClassBuilder::new("ReflectionGenerator")
-        .flags(cflags::FINAL | cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::FINAL | cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method("__construct(Generator $generator)", PUB, rg_construct)
         .method("getExecutingLine(): int", PUB, rg_get_executing_line)
         .method("getExecutingFile(): string", PUB, rg_get_executing_file)
@@ -782,7 +782,7 @@ fn rfb_get_trace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// Registers `ReflectionFiber`.
 pub(crate) fn register_fiber(vm: &mut Vm) {
     ClassBuilder::new("ReflectionFiber")
-        .flags(cflags::FINAL | cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::FINAL | cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method("__construct(Fiber $fiber)", PUB, rfb_construct)
         .method("getFiber(): Fiber", PUB, rfb_get_fiber)
         .method("getExecutingFile(): ?string", PUB, rfb_get_executing_file)
@@ -863,7 +863,7 @@ pub(crate) fn register_reference(vm: &mut Vm) {
     // Not `NO_NEW`: `new ReflectionReference()` reaches the private
     // constructor and fails its visibility check, as in php-src.
     ClassBuilder::new("ReflectionReference")
-        .flags(cflags::FINAL | cflags::NOT_SERIALIZABLE)
+        .flags(cflags::FINAL | cflags::NOT_SERIALIZABLE | cflags::NATIVE_STATE)
         .method(
             "fromArrayElement(array $array, int|string $key): ?ReflectionReference",
             STAT,
@@ -1390,7 +1390,7 @@ fn rze_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 pub(crate) fn register_extension(vm: &mut Vm) {
     ClassBuilder::new("ReflectionExtension")
         .implements(vm, &["Reflector"])
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .hooks(super::constant::hooks())
         .prop("name", RO, Some("string"), None)
         .method("__clone(): void", PRIV, clone_error)
@@ -1410,7 +1410,7 @@ pub(crate) fn register_extension(vm: &mut Vm) {
         .register(vm);
     ClassBuilder::new("ReflectionZendExtension")
         .implements(vm, &["Reflector"])
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .hooks(super::constant::hooks())
         .prop("name", RO, Some("string"), None)
         .method("__clone(): void", PRIV, clone_error)
@@ -1523,8 +1523,10 @@ pub(crate) fn register_hook_type(vm: &mut Vm) {
             implicit_abstract: std::cell::OnceCell::new(),
             magic,
             defaults: crate::class::ResetCell::new(None),
-            defaults_raw: Cell::new((std::ptr::null(), 0, false)),
+            defaults_at: Cell::default(),
+            new_with: Cell::new(0),
             defaults_last: Cell::new(false),
+            update: std::cell::OnceCell::new(),
             backing: Some(mask::STRING),
             enum_cases: crate::class::ResetCell::new(NameMap::default()),
             decl: None,

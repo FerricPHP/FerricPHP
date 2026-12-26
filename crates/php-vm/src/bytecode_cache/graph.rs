@@ -56,8 +56,8 @@ struct Ids {
 
 impl Ids {
     /// The id of `ptr` and whether it is new (its body must be written).
-    fn get<T>(&mut self, ptr: *const T) -> (u32, bool) {
-        let key = ptr as usize;
+    fn get<T: ?Sized>(&mut self, ptr: *const T) -> (u32, bool) {
+        let key = ptr.cast::<()>() as usize;
         if let Some(&id) = self.map.get(&key) {
             return (id, false);
         }
@@ -76,6 +76,8 @@ struct Encoder<'w> {
     classes: Ids,
     hooks: Ids,
     attr_lists: Ids,
+    /// A function's parameters, which its op array's `arg_info` shares.
+    param_lists: Ids,
     tables: Ids,
     /// Tables referenced but not yet written.
     pending: Vec<(u32, Rc<DeclTable>)>,
@@ -90,6 +92,7 @@ impl<'w> Encoder<'w> {
             classes: Ids::default(),
             hooks: Ids::default(),
             attr_lists: Ids::default(),
+            param_lists: Ids::default(),
             tables: Ids::default(),
             pending: Vec::new(),
         }
@@ -185,9 +188,14 @@ impl<'w> Encoder<'w> {
         Ok(())
     }
 
-    fn params(&mut self, params: &[ParamInfo]) -> EResult {
+    fn params(&mut self, params: &Rc<[ParamInfo]>) -> EResult {
+        let (id, new) = self.param_lists.get(Rc::as_ptr(params));
+        self.w.u32(id);
+        if !new {
+            return Ok(());
+        }
         self.w.count(params.len());
-        for p in params {
+        for p in params.iter() {
             self.w.zstr(&p.name);
             self.w.bool(p.by_ref);
             self.w.bool(p.variadic);
@@ -260,16 +268,20 @@ impl<'w> Encoder<'w> {
             required_num_args,
             cache,
             cache_epoch: _,
+            kept_from,
             try_catch,
             live_range,
             decls,
             scope_lc,
             arg_info,
             has_type_hints,
+            templated: _,
+            strikes: _,
             return_type,
             scope_ptr: _,
             closure_data,
             closure_obj,
+            lambdas: _,
             return_mask,
             static_variables,
             ref_args,
@@ -277,6 +289,7 @@ impl<'w> Encoder<'w> {
             fn_flags,
             strict_types,
             returns_ref,
+            code_scope: _,
         } = oa;
         if !closure_data.is_null() || *closure_obj != 0 {
             return Err(EncodeError("a closure's op array in compiled data"));
@@ -309,6 +322,8 @@ impl<'w> Encoder<'w> {
         self.w.u32(*num_args);
         self.w.u32(*required_num_args);
         self.w.count(cache.len());
+        self.w
+            .u32(u32::from(crate::zend_execute::first_kept(kept_from)));
         self.w.count(try_catch.len());
         for tc in try_catch {
             self.w.u32(tc.try_op);
@@ -521,15 +536,15 @@ pub(crate) fn encode_declarations(d: &PersistentDeclarations, w: &mut Writer) ->
 
 /// Objects decoded so far, by id; `None` while an object's body is
 /// being read (a reference to it then would be a cycle).
-struct Slots<T>(Vec<Option<Rc<T>>>);
+struct Slots<T: ?Sized>(Vec<Option<Rc<T>>>);
 
-impl<T> Default for Slots<T> {
+impl<T: ?Sized> Default for Slots<T> {
     fn default() -> Self {
         Self(Vec::new())
     }
 }
 
-impl<T> Slots<T> {
+impl<T: ?Sized> Slots<T> {
     /// The object `id` refers to, or `None` when `id` is the next new
     /// one (its slot is then reserved and its body follows).
     fn lookup(&mut self, id: u32) -> DResult<Option<Rc<T>>> {
@@ -561,6 +576,7 @@ struct Decoder<'r, 'a> {
     classes: Slots<ClassDecl>,
     hooks: Slots<PropHooks>,
     attr_lists: Slots<Vec<AttributeInfo>>,
+    param_lists: Slots<[ParamInfo]>,
     /// Tables are created empty at first reference and filled later.
     tables: Vec<Rc<DeclTable>>,
     filled: Vec<bool>,
@@ -579,6 +595,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             classes: Slots::default(),
             hooks: Slots::default(),
             attr_lists: Slots::default(),
+            param_lists: Slots::default(),
             tables: Vec::new(),
             filled: Vec::new(),
             zend_pending: rustc_hash::FxHashMap::default(),
@@ -706,7 +723,11 @@ impl<'r, 'a> Decoder<'r, 'a> {
         Ok(self.attr_lists.fill(id, attrs))
     }
 
-    fn params(&mut self) -> DResult<Vec<ParamInfo>> {
+    fn params(&mut self) -> DResult<Rc<[ParamInfo]>> {
+        let id = self.r.u32()?;
+        if let Some(p) = self.param_lists.lookup(id)? {
+            return Ok(p);
+        }
         let n = self.r.count()?;
         let mut out = prealloc(n);
         for _ in 0..n {
@@ -724,7 +745,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
                 attributes: self.attributes()?,
             });
         }
-        Ok(out)
+        Ok(self.param_lists.fill(id, out.into()))
     }
 
     fn code(&mut self) -> DResult<Rc<Code>> {
@@ -821,6 +842,8 @@ impl<'r, 'a> Decoder<'r, 'a> {
         let num_args = self.r.u32()?;
         let required_num_args = self.r.u32()?;
         let cache_len = self.r.count()?;
+        let kept_from =
+            u16::try_from(self.r.u32()?).map_err(|_| DecodeError("kept cache slots"))?;
         let n = self.r.count()?;
         let mut try_catch = prealloc(n);
         for _ in 0..n {
@@ -887,18 +910,22 @@ impl<'r, 'a> Decoder<'r, 'a> {
             function_name,
             num_args,
             required_num_args,
-            cache: (0..cache_len).map(|_| Cell::new(0)).collect(),
+            cache: crate::run_time_cache::RunTimeCache::new(cache_len),
             cache_epoch: Cell::new(0),
+            kept_from: Cell::new(kept_from),
             try_catch,
             live_range,
             decls,
             scope_lc,
             arg_info,
             has_type_hints,
+            templated: Cell::new(false),
+            strikes: Cell::new(0),
             return_type,
             scope_ptr: Cell::new(0),
             closure_data: std::ptr::null(),
             closure_obj: 0,
+            lambdas: Cell::new(std::ptr::null()),
             return_mask,
             static_variables,
             ref_args,
@@ -906,6 +933,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             fn_flags,
             strict_types,
             returns_ref,
+            code_scope: Cell::new(crate::zend_execute::CODE_SCOPE_OPEN),
         };
         Ok((Box::new(oa), statics))
     }
@@ -1052,6 +1080,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             filename: self.r.zstr()?,
             line_start: self.r.u32()?,
             line_end: self.r.u32()?,
+            kept: crate::classlink::KeptSlot::default(),
         });
         Ok(self.classes.fill(id, c))
     }
@@ -1111,7 +1140,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             },
             // Read back from the script cache.
             in_script_cache: Cell::new(true),
-            clear_list: std::cell::RefCell::default(),
+            brief: std::cell::OnceCell::new(),
         };
         self.tables()?;
         self.zend_all_attached()?;

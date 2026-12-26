@@ -10,9 +10,11 @@
 #   1. an instrumented release build, in target/pgo/gen (its own build directory)
 #   2. training: that build runs php-src's Zend/bench.php and Zend/micro_bench.php,
 #      perf/bench/suite, and the php-src test folders ordinary application code leans on
-#      (Zend, tests, ext/standard, spl, pcre, json, date, mbstring)
+#      (Zend, tests, ext/standard, spl, pcre, json, date, mbstring), and an application:
+#      Doctrine DBAL's tests and a page over it (scripts/train/app.sh; fetched once with
+#      `app-tests/run-all-app-tests.sh --fetch-only doctrine-dbal`, left out without it)
 #      (never WordPress or MediaWiki pages: they are measurement benchmarks, not training
-#      targets - owner's rule of 18 Dec 2026, TODO.md)
+#      targets - owner's rule of 18 Dec 2026, TODO.md; nor Laravel, measured on as well)
 #   3. the optimised release build from the merged profile, in target/release as usual
 #   4. with PGO_NOPIE=1 and llvm-bolt installed: the BOLT layout pass (scripts/bolt-build.sh)
 #
@@ -28,15 +30,19 @@
 #                             (`--target <host>`, `-C relocation-model=static`; both builds
 #                             alike, or the profile matches no function); the result is in
 #                             target/nopie/<host>/release instead of target/release.
-#                             Measured 19 Dec 2026 (eeb64f97) against a plain build:
+#                             Measured 19 Dec 2026 (eeb64f97), trained without the
+#                             application, against a plain build:
 #                             Zend/bench.php -7.5% CPU (trained on), WordPress (not trained
 #                             on) +2.5% simulated cycles; the standard release build is
 #                             scripts/nopie-build.sh (non-PIE + BOLT, no profile)
 #        PGO_BOLT=0|1         with PGO_NOPIE=1 (default: 1 when llvm-bolt is installed,
 #                             PGO_BOLT=0 to leave it out): a fourth step, scripts/bolt-build.sh
-#                             on php, trained on the benchmarks (the code they run packed
-#                             together; see scripts/bolt-build.sh). The build before the
-#                             rewrite is kept as php.nobolt.
+#                             on php, with its own training: the benchmarks and the
+#                             application (the code they run packed together). Trained on
+#                             both, that step took 10% off the CPU time of warm Laravel
+#                             pages on the build without a profile (26 Dec 2026; the
+#                             figures are in scripts/bolt-build.sh). The build before
+#                             the rewrite is kept as php.nobolt.
 #                             Needs llvm-bolt (apt: bolt-21).
 # Needs: the compiler's llvm-profdata (`rustup component add llvm-tools`) and the php-src
 #        tests (scripts/fetch-phpt-tests.sh).
@@ -92,6 +98,8 @@ echo "pgo-build: 2/$steps training"
 # itself - left it truncated, and the whole training was lost: "truncated profile data",
 # "no profile can be merged". Now the merge below skips a damaged file and keeps the rest.)
 export LLVM_PROFILE_FILE="$raw/%8m.profraw"
+# As in scripts/bolt-build.sh: the handlers that templates stand for are counted.
+export BUZZS_JIT_TEMPLATES=${BUZZS_JIT_TEMPLATES-0}
 for script in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do
     "$gen/php" -d memory_limit=1G "$script" > /dev/null 2>&1
 done
@@ -103,6 +111,7 @@ env -u LANGUAGE "${CARGO_TARGET_DIR:-$root/target}/release/phpt-runner" --php "$
     modules/php-src/ext/spl/tests modules/php-src/ext/pcre/tests modules/php-src/ext/json/tests \
     modules/php-src/ext/date/tests modules/php-src/ext/mbstring/tests > "$work/train-phpt.log" 2>&1
 echo "pgo-build: tests run for training: $(grep -c '' "$work/train-phpt.log") lines of output in $work/train-phpt.log"
+scripts/train/app.sh "$gen/php"
 if [ -n "${PGO_TRAIN:-}" ]; then
     echo "pgo-build: PGO_TRAIN"
     PGO_PHP=$gen/php PGO_PHP_CGI=$gen/php-cgi PGO_PHP_FPM=$gen/php-fpm sh -c "$PGO_TRAIN"
@@ -121,8 +130,8 @@ RUSTFLAGS="-Cprofile-use=$work/php.profdata$extra$relocs" \
 RUSTFLAGS="${extra# }" cargo build --release -p php-shims --target-dir "$out_dir" "${tgt[@]}" || exit 2
 if [ -n "${PGO_BOLT:-}" ]; then
     echo "pgo-build: 4/4 BOLT"
-    # php is also php-cgi, php-fpm and php-server (multicall): one rewrite, trained on the
-    # benchmarks (bolt-build's default training).
+    # php is also php-cgi, php-fpm and php-server (multicall): one rewrite, with
+    # bolt-build's default training (the benchmarks and the application).
     mv "$out/php" "$out/php.nobolt" || exit 2
     if ! scripts/bolt-build.sh "$out/php.nobolt" "$out/php"; then
         mv "$out/php.nobolt" "$out/php" || exit 2

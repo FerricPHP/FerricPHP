@@ -214,6 +214,9 @@ impl Registry {
 
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
+    /// Whether an extension is being registered (`Registry::current`): what
+    /// every class a page declares asks.
+    static REGISTERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Opens (`Some(name)`) or closes (`None`) the window in which every *new*
@@ -224,6 +227,7 @@ thread_local! {
 /// after each extension, which was O(extensions × symbols) and 70 % of
 /// debug-build startup.
 pub(crate) fn set_current_module(name: Option<&'static str>) {
+    REGISTERING.with(|g| g.set(name.is_some()));
     REGISTRY.with(|r| {
         let mut r = r.borrow_mut();
         r.reserve();
@@ -308,7 +312,16 @@ pub(crate) fn note_new_constant(name: &ZStr) {
 
 /// Records a class inserted as a new key (lower-case name): Reflection
 /// attributes it to the extension being registered, if any.
+#[inline]
 pub(crate) fn note_new_class(lc_name: &ZStr) {
+    if REGISTERING.with(std::cell::Cell::get) {
+        note_registered_class(lc_name);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn note_registered_class(lc_name: &ZStr) {
     REGISTRY.with(|r| {
         let r = &mut *r.borrow_mut();
         if let Some(current) = r.current {

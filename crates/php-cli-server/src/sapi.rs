@@ -114,6 +114,9 @@ pub struct RequestCtx {
     pub startup_failed: Cell<bool>,
 }
 
+/// The variables of a `FastCGI` request: name and value.
+pub type Variables = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// What the CGI SAPI (`sapi/cgi/cgi_main.c`, used by `php-cgi`) changes in
 /// a request: standard output instead of a socket, `Status:` headers, the
 /// environment as `$_SERVER`, and the command-line switches.
@@ -139,7 +142,7 @@ pub struct CgiInfo {
     /// after `init_request_info()`), in the order the names were first
     /// set; `fcgi_loadenv()` visits them newest first. `None` for a plain
     /// CGI request, whose environment is the process environment.
-    pub fcgi_env: Option<Vec<(Vec<u8>, Vec<u8>)>>,
+    pub fcgi_env: Option<Rc<Variables>>,
     /// A response the SAPI gives instead of running the script (FPM's
     /// status and ping pages, "File not found.", "Access denied.").
     pub reply: Option<CgiReply>,
@@ -160,6 +163,11 @@ pub struct CgiReply {
 }
 
 impl CgiInfo {
+    /// Whether php-fpm serves the request, not php-cgi.
+    pub fn is_fpm(&self) -> bool {
+        self.fpm_log.is_some()
+    }
+
     /// `fcgi_getenv(request, name)`: `name` in the `FastCGI` environment.
     pub fn fcgi_getenv(&self, name: &[u8]) -> Option<&[u8]> {
         self.fcgi_env
@@ -395,13 +403,37 @@ impl RequestCtx {
 
     /// Re-reads the INI values cached by the SAPI.
     pub fn refresh_facts(&self, vm: &Vm) {
-        let mut f = self.facts.borrow_mut();
-        f.default_mimetype = vm.ini_string("default_mimetype").unwrap_or_default();
-        f.default_charset = vm.ini_string("default_charset").unwrap_or_default();
-        if let Some(cgi) = &self.cgi {
-            cgi.rfc2616_headers.set(vm.ini_bool("cgi.rfc2616_headers"));
-            cgi.nph.set(vm.ini_bool("cgi.nph"));
+        /// The values, as of an INI generation (`IniRegistry::generation`).
+        #[derive(Default)]
+        struct Read {
+            generation: u64,
+            mimetype: Vec<u8>,
+            charset: Vec<u8>,
+            rfc2616_headers: bool,
+            nph: bool,
         }
+        thread_local! {
+            static READ: RefCell<Read> = RefCell::default();
+        }
+        READ.with(|r| {
+            let mut r = r.borrow_mut();
+            if r.generation != vm.ini.generation() {
+                *r = php_memlimit::persistent(|| Read {
+                    generation: vm.ini.generation(),
+                    mimetype: vm.ini_string("default_mimetype").unwrap_or_default(),
+                    charset: vm.ini_string("default_charset").unwrap_or_default(),
+                    rfc2616_headers: vm.ini_bool("cgi.rfc2616_headers"),
+                    nph: vm.ini_bool("cgi.nph"),
+                });
+            }
+            let mut f = self.facts.borrow_mut();
+            f.default_mimetype.clone_from(&r.mimetype);
+            f.default_charset.clone_from(&r.charset);
+            if let Some(cgi) = &self.cgi {
+                cgi.rfc2616_headers.set(r.rfc2616_headers);
+                cgi.nph.set(r.nph);
+            }
+        });
     }
 }
 
@@ -905,11 +937,7 @@ fn getenv_cgi(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return orig.map_or(Ok(Value::Bool(false)), |f| f(vm, a));
     };
     if !a.has(0) || a.at(0).is_null() {
-        let mut all = ZArray::new();
-        for (k, v) in php_stdmisc::system::environment() {
-            all.make_mut()
-                .insert(ArrayKey::from_bytes(&k), str_value(&v));
-        }
+        let mut all = php_stdmisc::system::getenv_all();
         for (k, v) in fcgi_env.iter().rev() {
             crate::vars::register_server_var(vm, k, str_value(v), &mut all);
         }
@@ -954,6 +982,16 @@ fn apache_request_headers(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
         let t = arr.make_mut();
         for (k, v) in &c.request.headers_original_case {
             t.insert(ArrayKey::from_bytes(k), str_value(v));
+        }
+        // A `FastCGI` request's are in its environment, walked as
+        // `fcgi_loadenv()` does: newest name first (the hash prepends).
+        if c.request.headers_original_case.is_empty() {
+            let env = c.cgi.as_ref().and_then(|g| g.fcgi_env.as_ref());
+            for (k, v) in env.into_iter().flat_map(|e| e.iter().rev()) {
+                if let Some(name) = crate::request::request_header_name(k) {
+                    t.insert(ArrayKey::from_bytes(&name), str_value(v));
+                }
+            }
         }
     });
     Ok(Value::Array(arr))
@@ -1237,12 +1275,7 @@ fn execute_script_ex(vm: &mut Vm, src: &[u8], path: &[u8], named: bool) -> Resul
         None
     };
     let p = ZStr::from(path);
-    let r = vm.run_main(src, &p).and_then(|()| {
-        if let Some(p) = ini_path(vm, "auto_append_file") {
-            vm.include_file(&String::from_utf8_lossy(&p))?;
-        }
-        Ok(())
-    });
+    let r = vm.run_main(src, &p).and_then(|()| append_file(vm));
     if let Some(h) = handle {
         close_script_handle(&h);
     }
@@ -1333,8 +1366,9 @@ fn cleanup_uploads(vm: &mut Vm) {
 /// A VM created ahead of its request (module startup is the expensive
 /// part of a request, so the server prepares the next VM while idle).
 pub struct PreparedVm {
-    /// The VM.
-    pub vm: Vm,
+    /// The VM, in a place of its own: a worker hands it from step to step
+    /// of every request, and the struct is some 12 KB.
+    pub vm: Box<Vm>,
     /// The request its [`ServerOutput`] writes to.
     pub slot: Rc<RefCell<Option<Rc<RequestCtx>>>>,
 }
@@ -1355,7 +1389,11 @@ pub fn prepare_vm(cfg: &ServerConfig) -> PreparedVm {
     exts.push(Box::new(CliServerModule::default()));
     let refs: Vec<&dyn Extension> = exts.iter().map(AsRef::as_ref).collect();
     let slot = Rc::new(RefCell::new(None));
-    let mut vm = Vm::with_extensions(&opts, Box::new(ServerOutput(slot.clone())), &refs);
+    let mut vm = Box::new(Vm::with_extensions(
+        &opts,
+        Box::new(ServerOutput(slot.clone())),
+        &refs,
+    ));
     install_preload(&mut vm);
     PreparedVm { vm, slot }
 }
@@ -1450,7 +1488,7 @@ pub fn run_request(
     ctx: &Rc<RequestCtx>,
     cfg: &ServerConfig,
     is_static: bool,
-) -> (Outcome, Vm) {
+) -> (Outcome, Box<Vm>) {
     CURRENT.with(|c| *c.borrow_mut() = Some(ctx.clone()));
     *vm.slot.borrow_mut() = Some(ctx.clone());
     // The CGI SAPI logs to its own stderr (`sapi_cgi_log_message`).
@@ -1842,6 +1880,35 @@ fn run_cgi_script(vm: &mut Vm, ctx: &RequestCtx, cgi: &CgiInfo) {
     // script is done: shutdown functions and destructors run there, and
     // `-T`'s next run finds a relative script again.
     let old_cwd = php_support::vcwd::current_dir().ok();
+    // A script the script cache holds runs without being read, as opcache
+    // runs it (`persistent_stream_open_function()`); with a file to
+    // prepend it is asked for once that ran.
+    let cached = if cgi.source.is_none()
+        && cgi.preread.is_none()
+        && path.starts_with(b"/")
+        && vm
+            .ini_string("auto_prepend_file")
+            .is_none_or(|v| v.is_empty())
+    {
+        php_streams::paths::expand_filepath(&path)
+            .and_then(|p| Some((vm.cached_main(&ZStr::from(p.as_slice()))?, p)))
+    } else {
+        None
+    };
+    if let Some((unit, shown)) = cached {
+        if !cgi.no_chdir {
+            change_to_script_dir(&path);
+        }
+        vm.script_timer();
+        let shown = ZStr::from(shown);
+        let r = match unit {
+            Ok(unit) => vm.run_cached_main(&unit, &shown),
+            Err(t) => vm.end_main(t),
+        };
+        let r = r.and_then(|()| append_file(vm));
+        end_cgi_script(vm, ctx, cgi, old_cwd, r);
+        return;
+    }
     let (src, shown): (std::borrow::Cow<'_, [u8]>, Vec<u8>) = if let Some(src) = &cgi.source {
         (
             std::borrow::Cow::Borrowed(src.as_slice()),
@@ -1860,6 +1927,13 @@ fn run_cgi_script(vm: &mut Vm, ctx: &RequestCtx, cgi: &CgiInfo) {
                     .map(std::borrow::Cow::Owned)
             })
         else {
+            if vm.cached_main_discarded() {
+                // The script cache had it when the script was opened, so
+                // that went well; compiling it finds the file gone.
+                let r = fail_missing_script(vm, &path);
+                end_cgi_script(vm, ctx, cgi, old_cwd, r);
+                return;
+            }
             let denied = std::fs::File::open(p)
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
                 && !path.is_empty();
@@ -1900,15 +1974,63 @@ fn run_cgi_script(vm: &mut Vm, ctx: &RequestCtx, cgi: &CgiInfo) {
         // change of directory below.
         let opened = php_streams::paths::expand_filepath(&path).unwrap_or_else(|| path.clone());
         if !cgi.no_chdir {
-            if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
-                let _ = php_support::vcwd::set_current_dir(dir);
-            }
+            change_to_script_dir(&path);
         }
         (src, opened)
     };
     // php_execute_script(): max_execution_time after max_input_time.
     vm.script_timer();
     let r = execute_script(vm, &src, &shown);
+    end_cgi_script(vm, ctx, cgi, old_cwd, r);
+}
+
+/// `php_execute_script()`'s `VCWD_CHDIR_FILE()`.
+fn change_to_script_dir(path: &[u8]) {
+    let p = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
+    if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        let _ = php_support::vcwd::set_current_dir(dir);
+    }
+}
+
+/// `zend_stream_open()` failing while the primary script `path` is compiled.
+fn fail_missing_script(vm: &mut Vm, path: &[u8]) -> Result<(), Throw> {
+    let p = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
+    let why = std::fs::File::open(p).err().map(|e| e.to_string());
+    let why = why.as_deref().and_then(|e| e.split(" (os error").next());
+    let _ = vm.raise(
+        2,
+        &format!(
+            "Unknown: Failed to open stream: {}",
+            why.unwrap_or("operation failed")
+        ),
+    );
+    let msg = format!(
+        "Failed opening required '{}' (include_path='{}')",
+        String::from_utf8_lossy(path),
+        String::from_utf8_lossy(&vm.ini_string("include_path").unwrap_or_default())
+    );
+    // `zend_throw_error()` with nothing executing: an `E_ERROR`.
+    let _ = vm.raise(1, &msg);
+    Err(Throw::Fatal)
+}
+
+/// `auto_append_file`, after a script that ended well.
+fn append_file(vm: &mut Vm) -> Result<(), Throw> {
+    match vm.ini_string("auto_append_file").filter(|v| !v.is_empty()) {
+        Some(p) => vm.include_file(&String::from_utf8_lossy(&p)),
+        None => Ok(()),
+    }
+}
+
+/// The end of [`run_cgi_script`], `r` being how the script ended: back to
+/// the directory it was started in, then request shutdown.
+fn end_cgi_script(
+    vm: &mut Vm,
+    ctx: &RequestCtx,
+    cgi: &CgiInfo,
+    old_cwd: Option<std::path::PathBuf>,
+    r: Result<(), Throw>,
+) {
     if let Some(dir) = old_cwd {
         let _ = php_support::vcwd::set_current_dir(&dir);
     }

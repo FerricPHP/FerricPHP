@@ -49,6 +49,26 @@ pub(crate) fn attributes_array_decl(
     hook: bool,
     a: &Args,
 ) -> VmResult<Value> {
+    // Nothing declared and no filter flag to check or class to look up (a
+    // name alone filters by comparison only): the shared empty array.
+    if attrs.is_empty() && a.get(1).is_none_or(|f| f.as_int().is_none_or(|i| i == 0)) {
+        return Ok(Value::empty_array());
+    }
+    attributes_array_filtered(vm, attrs, tgt, scope, file, hook, a)
+}
+
+/// [`attributes_array_decl`] when there is something to filter, or a flag
+/// that may be invalid or ask for a class that must exist.
+#[inline(never)]
+fn attributes_array_filtered(
+    vm: &mut Vm,
+    attrs: &[AttributeInfo],
+    tgt: i64,
+    scope: Option<&Rc<Class>>,
+    file: Option<ZStr>,
+    hook: bool,
+    a: &Args,
+) -> VmResult<Value> {
     let name = match a.get(0).map(Value::into_owned) {
         Some(Owned::Str(s)) => Some(s),
         _ => None,
@@ -529,20 +549,26 @@ fn ra_new_instance(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             &format!("Attribute \"{}\" must not be repeated", r.info.name),
         ));
     }
-    // `zend_get_attribute_object()` evaluates the arguments, as it calls
-    // the constructor below, from a dummy frame at the attribute.
-    let site = r
-        .file
-        .clone()
-        .map(|f| (vm.frames.len().saturating_sub(1), f, r.info.line));
+    // `zend_get_attribute_object()` does the rest from a dummy frame at the
+    // attribute's location.
+    let site = r.file.clone().map(|f| {
+        let at = vm.frames.len().saturating_sub(1);
+        (at, f, r.info.line, vm.current_execute_data)
+    });
     let pushed = site.is_some();
     vm.attribute_call_sites.extend(site);
-    let args = attr_args(vm, &r.info, r.scope.as_ref());
+    let object = attribute_object(vm, &r, &c);
     if pushed {
         vm.attribute_call_sites.pop();
     }
-    let (pos, named) = args?;
-    let o = vm.instantiate(&c)?;
+    object
+}
+
+/// `zend_get_attribute_object`: an instance of `c`, the class of the
+/// attribute `r`, constructed with the attribute's arguments.
+fn attribute_object(vm: &mut Vm, r: &AttrRef, c: &Rc<Class>) -> VmResult<Value> {
+    let (pos, named) = attr_args(vm, &r.info, r.scope.as_ref())?;
+    let o = vm.instantiate(c)?;
     match c.magic.construct.clone() {
         Some(m) => {
             if m.visibility() != flags::PUBLIC {
@@ -572,19 +598,7 @@ fn ra_new_instance(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 mark_ctor_failed(&o);
                 return Err(e);
             }
-            // `zend_get_attribute_object()` calls the constructor from a
-            // dummy frame at the attribute's location.
-            let site = r
-                .file
-                .clone()
-                .map(|f| (vm.frames.len().saturating_sub(1), f, r.info.line));
-            let pushed = site.is_some();
-            vm.attribute_call_sites.extend(site);
-            let result = vm.call_pending(call);
-            if pushed {
-                vm.attribute_call_sites.pop();
-            }
-            if let Err(e) = result {
+            if let Err(e) = vm.call_pending(call) {
                 mark_ctor_failed(&o);
                 return Err(e);
             }
@@ -616,7 +630,7 @@ fn clone_error(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 pub(crate) fn register(vm: &mut Vm) {
     ClassBuilder::new("ReflectionAttribute")
         .implements(vm, &["Reflector"])
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .hooks(super::constant::hooks())
         .constant("IS_INSTANCEOF", Value::Int(2))
         .prop("name", super::RO, Some("string"), None)

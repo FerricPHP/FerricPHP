@@ -528,3 +528,25 @@ fn a_failed_preload_script_exits_with_status_1() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `valid_environment_name()`: a variable whose name has a space, a dot or a
+/// bracket is in none of the arrays; `getenv($name)` finds it.
+#[test]
+fn odd_environment_names_are_not_imported() {
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-d", "variables_order=EGPCS", "-r"])
+        .arg(
+            "foreach (['A.B', 'A B', 'A[x]', 'A', 'A_B', 7, 'OK_'] as $k) \
+             echo $k, isset($_ENV[$k]) ? ' env' : '', isset($_SERVER[$k]) ? ' server' : '', \
+             isset(getenv()[$k]) ? ' all' : '', getenv((string) $k) === false ? '' : ' get', \"\\n\";",
+        )
+        .env_clear()
+        .envs([("A.B", "1"), ("A B", "2"), ("A[x]", "3"), ("7", "4"), ("OK_", "5")])
+        .output()
+        .unwrap();
+    // php8.5's output.
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "A.B get\nA B get\nA[x] get\nA\nA_B\n7 env server all get\nOK_ env server all get\n"
+    );
+}

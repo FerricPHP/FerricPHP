@@ -3,9 +3,10 @@
 //! Request reset restoring clean VM state across request boundaries
 //! without rebuilding the VM (for persistent worker SAPIs such as `mod_php`).
 
-use crate::class::cflags;
-use crate::func::Func;
+use crate::class::{cflags, Class, ClassConst, ClassUpdate, ConstExpr, StaticProp, StaticState};
+use crate::func::{Func, UserFunction};
 use crate::vm::{Throw, Vm};
+use php_runtime::array::DeepRelease;
 use php_runtime::{Value, ZStr};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -36,41 +37,141 @@ pub fn release_dropped_vm_objects() {
     crate::object::reset_store();
 }
 
-/// A user class at the end of its request: what its static variables,
-/// static properties, constants, defaults and enum cases hold is dropped.
-fn clear_user_class(c: &crate::class::Class) {
-    for m in c.methods.values() {
-        // Unrun methods' static variables are empty (`clear_function`).
-        if let Func::User(u) = &m.func {
-            if u.code.was_used() {
-                u.statics.borrow_mut().clear();
-            }
-        }
-    }
-    for p in &c.static_props {
-        *p.cell.borrow_mut() = Value::Null;
-    }
-    // Only what the request wrote: an untouched class keeps its pages
-    // shared with the php-fpm master (see `ResetCell`).
-    for k in &c.consts {
-        k.value.clear_with(|| None);
-    }
-    if !c.defaults_last.get() {
-        c.defaults.clear_with(|| None);
-        c.clear_defaults_raw();
-    }
-    c.enum_cases.clear_with(Default::default);
+/// A static property's storage slot and what is known of it.
+type StaticSlot = (Rc<RefCell<Value>>, Rc<StaticState>);
+
+/// What the request under way wrote into its functions and classes and its
+/// end drops: the static variables of the functions that bound one, the
+/// static properties that were fetched, the constants that were evaluated
+/// and the classes whose property defaults were.
+///
+/// Each write site lists what it wrote (once, or again for a value set
+/// again), so the end of a request goes through these lists and nothing
+/// else. It used to look at every constant of every internal class (some
+/// 2,700, each a cold cache line) and at every static property, constant
+/// and method of every declared class to find the few that were written.
+///
+/// The lists hold what they name, all of which stays declared until the
+/// request ends anyway, and keep their room for the next request; the room
+/// is no request's memory (`memory_get_usage()`).
+#[derive(Debug, Default)]
+pub(crate) struct Written {
+    functions: RefCell<Vec<Rc<UserFunction>>>,
+    statics: RefCell<Vec<StaticSlot>>,
+    consts: RefCell<Vec<Rc<ClassConst>>>,
+    classes: RefCell<Vec<Rc<Class>>>,
+    /// The internal classes with static properties (few have any), and the
+    /// class table's length and the generation of the internal classes
+    /// (`Vm::internal_class_gen`) they were collected at.
+    with_statics: Vec<Rc<Class>>,
+    collected_at: Option<(usize, u64)>,
 }
 
-/// An internal class at the end of a request: its static properties go
-/// back to their initial values and its constants, defaults and enum cases
-/// are evaluated again when next used. `Closure`'s first-class-callable
-/// cache (`f(...)`, see `closure.rs`) lives in its enum cases: its closures
-/// are the request's objects, and a function of the next request may have
-/// the same name.
-fn reset_internal_class(c: &crate::class::Class) {
+impl Written {
+    fn add<T>(list: &RefCell<Vec<T>>, entry: T) {
+        let mut list = list.borrow_mut();
+        let len = list.len();
+        if len == list.capacity() {
+            php_memlimit::persistent(|| list.reserve(len.max(32)));
+        }
+        list.push(entry);
+    }
+
+    /// Goes through `list` from its last entry back (as
+    /// `zend_shutdown_executor_values()` goes through the tables) and
+    /// empties it.
+    fn take_each<T>(list: &RefCell<Vec<T>>, mut each: impl FnMut(&T)) {
+        // (Not borrowed while a value is dropped.)
+        let mut entries = list.take();
+        for entry in entries.drain(..).rev() {
+            each(&entry);
+        }
+        *list.borrow_mut() = entries;
+    }
+
+    /// `f` was given a static variable to hold (`Code::mark_used` says once
+    /// a request).
+    pub(crate) fn note_function(&self, f: Rc<UserFunction>) {
+        Self::add(&self.functions, f);
+    }
+
+    /// The storage slot of `sp` is handed out in request `request`, to be
+    /// written perhaps.
+    #[inline]
+    pub(crate) fn note_static(&self, sp: &StaticProp, request: u64) {
+        if sp.initialized.list(request) {
+            Self::add(&self.statics, (sp.cell.clone(), sp.initialized.clone()));
+        }
+    }
+
+    /// `k` was evaluated.
+    pub(crate) fn note_const(&self, k: &Rc<ClassConst>) {
+        Self::add(&self.consts, k.clone());
+    }
+
+    /// The property defaults of `c` were evaluated for this request, or a
+    /// first entry was put in its case map.
+    pub(crate) fn note_class(&self, c: &Rc<Class>) {
+        Self::add(&self.classes, c.clone());
+    }
+
+    /// Drops the static variables of the request's functions, methods and
+    /// property hooks.
+    fn clear_functions(&self) {
+        let mut old = DeepRelease::new();
+        Self::take_each(&self.functions, |f| {
+            f.code.clear_mark();
+            let held = std::mem::take(&mut *f.statics.borrow_mut());
+            for r in held.into_iter().flatten() {
+                old.push(Value::Reference(r));
+            }
+        });
+        old.finish();
+    }
+
+    /// Drops the static properties, constants, property defaults and enum
+    /// cases of the request's classes. `Closure`'s first-class-callable
+    /// cache (`f(...)`, see `closure.rs`) lives in its enum cases: its
+    /// closures are the request's objects, and a function of the next
+    /// request may have the same name.
+    fn clear_classes(&self) {
+        let mut old = DeepRelease::new();
+        // (As linking leaves them: a class kept for the next request needs
+        // nothing put back for them, `LinkedEntry::refresh`.)
+        Self::take_each(&self.statics, |(cell, state)| {
+            old.push(cell.replace(Value::Null));
+            state.set(false);
+        });
+        old.finish();
+        // (A constant or default evaluated while its class was linked is
+        // the class's fresh state since: it is kept, see `ResetCell`.)
+        Self::take_each(&self.consts, |k| k.value.clear_with(|| None));
+        Self::take_each(&self.classes, |c| {
+            if !c.defaults_last.get() {
+                if c.defaults.borrow().is_some() {
+                    ClassUpdate::keep(c);
+                }
+                c.defaults.clear_with(|| None);
+                c.clear_defaults_raw();
+            }
+            c.enum_cases.clear_with(Default::default);
+        });
+    }
+}
+
+/// A VM dropped without a reset (a host that makes one for each request):
+/// the functions of a kept script hold nothing of its request either.
+impl Drop for Written {
+    fn drop(&mut self) {
+        self.clear_functions();
+    }
+}
+
+/// The static properties of an internal class go back to their initial
+/// values at the end of a request.
+fn reset_static_props(c: &Class) {
     for p in &c.static_props {
-        if let Some(crate::class::ConstExpr::Value(init)) = &p.default {
+        if let Some(ConstExpr::Value(init)) = &p.default {
             *p.cell.borrow_mut() = init.clone();
         } else {
             *p.cell.borrow_mut() = Value::Null;
@@ -79,12 +180,6 @@ fn reset_internal_class(c: &crate::class::Class) {
             p.initialized.set(true);
         }
     }
-    for k in &c.consts {
-        k.value.clear_with(|| None);
-    }
-    c.defaults.clear_with(|| None);
-    c.clear_defaults_raw();
-    c.enum_cases.clear_with(Default::default);
 }
 
 impl Vm {
@@ -301,13 +396,17 @@ impl Vm {
         self.executor_active = true;
         self.zend_direct_icall_ex = std::ptr::null_mut();
         crate::zend_execute::clear_method_recs();
-        *self.callable_cache =
-            std::array::from_fn(|_| crate::zend_execute::CallableByName::default());
+        for c in &mut *self.callable_cache {
+            c.forget();
+        }
 
-        // 1. User functions: their static variables are cleared and they
-        // leave the table, internal functions stay; one pass over the
-        // table. Nothing a drop runs here can reach the table: destructors
-        // are off since the request's shutdown. php-src stops at the first
+        // What the objects hold, before the tables that hold the objects.
+        crate::object::empty_objects();
+
+        // 1. User functions: the static variables that were bound (methods'
+        // too) are cleared and the functions leave the table, internal
+        // functions stay. Nothing a drop runs here can reach the table:
+        // destructors are off since the request's shutdown. php-src stops at the first
         // persistent function (`zend_hash_discard()` past
         // `EG(persistent_functions_count)`); here the pass goes back to
         // the length the previous reset of this VM left the table with.
@@ -320,33 +419,30 @@ impl Vm {
             .values()
             .take(clean)
             .all(|f| matches!(f, Func::Builtin(_))));
+        self.written.clear_functions();
         if clean != self.functions.len() {
-            self.functions.retain_from(clean, |_, f| match f {
-                Func::User(u) => {
-                    if u.code.was_used() {
-                        u.statics.borrow_mut().clear();
-                    }
-                    false
-                }
-                Func::Builtin(_) => true,
-            });
+            self.functions
+                .retain_from(clean, |_, f| matches!(f, Func::Builtin(_)));
             crate::func::bump_func_table_version();
             let stamp = (Rc::downgrade(&self.empty_code), self.functions.len());
             CLEAN_FUNCTIONS.with(|c| *c.borrow_mut() = Some(stamp));
         }
         crate::builtins::info::forget_user_functions();
 
-        // 2. Classes: a user class's static properties, constants,
-        // defaults and enum cases are cleared and it leaves the table. An
+        // 2. Classes: the static properties, constants, defaults and enum
+        // cases the request set are cleared and user classes leave the
+        // table (without a look at them when it added no other). An
         // internal class stays under its own name only: an alias of one
         // (`class_alias('stdClass', 'foo')`) is the request's, like every
         // entry php-src's `shutdown_executor()` discards past the startup
         // classes. Kept, it would make the next request's `class foo {}`
         // "Cannot redeclare class stdClass".
+        self.written.clear_classes();
         let mut dropped = false;
         let clean_lens = self.clean_class_lens();
         if !self.classes_clean() {
             let mut internal_alias_dropped = false;
+            let look = clean_lens.is_none() || self.classes.internal_added();
             // (Internal classes leave the table only as they are registered:
             // the hidden ones.)
             let clean = clean_lens.map_or(0, |(len, _)| len);
@@ -356,7 +452,7 @@ impl Vm {
                 .take(clean)
                 .all(|c| c.flags & cflags::INTERNAL != 0));
             self.classes.retain_from(clean, |key, c| {
-                if c.flags & cflags::INTERNAL != 0 {
+                if look && c.flags & cflags::INTERNAL != 0 {
                     // The lowercase name is usually the very key (one
                     // pointer compare); the case-insensitive compare is
                     // left for the rest.
@@ -364,12 +460,11 @@ impl Vm {
                         return true;
                     }
                     internal_alias_dropped = true;
-                } else {
-                    clear_user_class(c);
                 }
                 dropped = true;
                 false
             });
+            self.classes.settle();
             if internal_alias_dropped {
                 self.internal_class_gen += 1;
             }
@@ -379,8 +474,18 @@ impl Vm {
         // Then the internal classes' static properties go back to their
         // initial values: after the user classes, as a subclass that does
         // not redeclare a static property shares its parent's cell.
-        for c in self.classes.values() {
-            reset_internal_class(c);
+        let table = (self.classes.len(), self.internal_class_gen);
+        if self.written.collected_at != Some(table) {
+            self.written.collected_at = Some(table);
+            self.written.with_statics = self
+                .classes
+                .values()
+                .filter(|c| !c.static_props.is_empty())
+                .cloned()
+                .collect();
+        }
+        for c in &self.written.with_statics {
+            reset_static_props(c);
         }
         // The declaration order lists the table's names: with nothing
         // dropped (a request that declared no class) it still does.
@@ -415,6 +520,7 @@ impl Vm {
 
         // Clear bound class declarations, units, parsed sources, anonymous counter.
         self.bound_decls.clear();
+        self.quick_decl = (std::ptr::null(), std::ptr::null());
         self.units.clear();
         crate::include::clear_reused_units();
         // `EG(partial_function_application_cache)`.
@@ -433,17 +539,24 @@ impl Vm {
             self.const_names.remove(&name);
         }
         self.const_deprecation_guard.clear();
-        self.ct_constants = None;
+        // The constants the compiler substitutes are listed again by the
+        // next request (no count of them is this one's); the table stays
+        // to be compared with (`Vm::ct_constants`).
+        if let Some((key, _)) = &mut self.ct_constants {
+            *key = (usize::MAX, usize::MAX);
+        }
         *self.const_deprecation_filter.borrow_mut() = (0, Vec::new());
 
         // 4. Superglobals: fresh symbol table.
-        self.globals = php_runtime::HashTable::with_capacity_mixed(64);
+        let globals = php_runtime::HashTable::with_capacity_mixed(64);
+        let mut old = DeepRelease::new();
+        old.push_table(std::mem::replace(&mut self.globals, globals));
+        old.finish();
         self.request_id = crate::vm::next_request_id();
 
         // 5. Autoloaders.
         self.autoloaders.clear();
         self.autoloading.clear();
-        self.autoload_depths.clear();
 
         // 6. Error & exception handlers.
         self.error_handlers.clear();
@@ -491,7 +604,7 @@ impl Vm {
 
         // 12. Execution state.
         self.frames.clear();
-        crate::include::forget_seen_units();
+        crate::zend_execute::drop_spare_symbol_table();
         self.included.clear();
         self.included_set.clear();
         self.attribute_call_sites.clear();
@@ -518,12 +631,11 @@ impl Vm {
         self.request_info = php_sapi::RequestInfo::default();
         self.magic_call_name = None;
         self.main_return = Value::Null;
-        self.call_bufs = crate::vm::CallBufs::prewarmed(&self.empty_code);
+        self.call_bufs.renew(&self.empty_code);
         self.prop_guards.clear();
-        self.observer.release_table();
-        self.observer = crate::observer::ObserverState::default();
-        self.user_opcode_handlers.clear();
-        crate::observer::clear_user_opcodes();
+        // The hooks and the opcode handlers are the process's: an extension
+        // installs them once, at module startup.
+        self.observer.renew();
         self.ext = crate::builtins::ExtState::default();
         // What a request in progress holds, as a fresh VM starts it: a
         // throw the tape left for its caller (an out-of-memory error in a
@@ -598,6 +710,25 @@ echo g(), "\n";
         assert_eq!(out, "1,1,1,1,7,null,8,8,9,10\n".repeat(2));
     }
 
+    /// `function_exists()` of a script's name in mixed case, before and
+    /// after the request declares the function, in two requests. Output from
+    /// PHP 8.5.
+    #[test]
+    fn a_function_exists_once_its_request_declares_it() {
+        let src = br"<?php
+echo (int) function_exists('App\Made_In_This_Request');
+eval('namespace App; function made_in_this_request() {}');
+echo (int) function_exists('App\Made_In_This_Request');
+echo (int) function_exists('\App\MADE_in_this_request');";
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        vm.run_script(src, "req1.php");
+        vm.request_reset();
+        vm.run_script(src, "req2.php");
+        drop(vm);
+        assert_eq!(sink.0.borrow().as_slice(), b"011011");
+    }
+
     /// An alias of an internal class is the request's: kept, the next
     /// request's `class foo {}` failed with "Cannot redeclare class
     /// stdClass" (a long-running php -S, after
@@ -617,6 +748,56 @@ echo g(), "\n";
         sink.0.borrow_mut().clear();
         vm.run_script(b"<?php class foo {} echo get_class(new foo);", "req2.php");
         assert_eq!(sink.0.borrow().as_slice(), b"foo");
+    }
+
+    /// The constants the compiler substitutes are listed again by each
+    /// request, and the table stays the one it was while nothing in it
+    /// changed: its fingerprint (a sort and a hash of some 2 700 names,
+    /// asked for by every request that stores or loads a cached script)
+    /// is then the one already taken. A table that did change is not the
+    /// kept one: code compiled after it has the new value.
+    #[test]
+    fn request_reset_keeps_an_unchanged_table_of_substituted_constants() {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        let first = vm.ct_constants();
+        let fingerprint = vm.compile_fingerprint();
+        assert!(fingerprint.is_some());
+        // A user constant is not in the table and leaves with its request.
+        vm.run_script(b"<?php define('MINE', 1); const OTHER = 'x';", "req1.php");
+        vm.request_reset();
+        let second = vm.ct_constants();
+        assert!(
+            first.shares_table(&second),
+            "an equal table was listed anew"
+        );
+        assert_eq!(vm.compile_fingerprint(), fingerprint);
+
+        // One more internal constant: another table and fingerprint.
+        vm.request_reset();
+        vm.constants
+            .insert(ZStr::from("BUZZS_CT_TEST"), php_runtime::Value::from(7_i64));
+        let third = vm.ct_constants();
+        assert!(!first.shares_table(&third), "a stale table was kept");
+        let with_one_more = vm.compile_fingerprint();
+        assert_ne!(with_one_more, fingerprint);
+        sink.0.borrow_mut().clear();
+        vm.run_script(b"<?php echo BUZZS_CT_TEST;", "req3.php");
+        assert_eq!(sink.0.borrow().as_slice(), b"7");
+
+        // The same names, one with another value.
+        vm.request_reset();
+        vm.constants
+            .insert(ZStr::from("BUZZS_CT_TEST"), php_runtime::Value::from(8_i64));
+        assert_ne!(vm.compile_fingerprint(), with_one_more);
+        sink.0.borrow_mut().clear();
+        vm.run_script(b"<?php echo BUZZS_CT_TEST;", "req4.php");
+        assert_eq!(sink.0.borrow().as_slice(), b"8");
+
+        // Back to the first request's constants: its fingerprint again.
+        vm.request_reset();
+        vm.constants.remove(&ZStr::from("BUZZS_CT_TEST"));
+        assert_eq!(vm.compile_fingerprint(), fingerprint);
     }
 
     /// `f(...)` of the next request's `func` is not the closure the cache
@@ -827,6 +1008,205 @@ echo g(), "\n";
         let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(out, "2\nClass \"A\" not found\n");
+    }
+
+    /// The end of a request drops what the request set in its classes and
+    /// functions, a property hook's static variables too, and has nothing
+    /// to do with a class nothing was asked of.
+    #[test]
+    fn request_reset_goes_through_what_the_request_wrote() {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        let script: &[u8] = b"<?php
+            const N = 2;
+            enum E: string { case A = 'a'; }
+            class Idle {
+                const C = N; public $p = N; static $s = [1];
+                function f() { static $n = 0; return ++$n; }
+            }
+            class Used {
+                const C = N + 1; public $p = N; static $s = N; static $o;
+                public int $h { get { static $n = 5; return ++$n; } }
+            }
+            Used::$o = new Used; Used::$s++; Used::$s++; Used::$o->h;
+            echo Used::C, Used::$s, Used::$o->p, Used::$o->h, E::from('a')->name, \"\\n\";";
+        for i in 0..3 {
+            vm.run_script(script, &format!("req{i}.php"));
+            let w = &vm.written;
+            assert!(!w.functions.borrow().is_empty() && !w.consts.borrow().is_empty());
+            assert!(!w.statics.borrow().is_empty() && !w.classes.borrow().is_empty());
+            assert!(w
+                .functions
+                .borrow()
+                .iter()
+                .all(|f| f.name.as_bytes() != b"f"));
+            assert!(w
+                .consts
+                .borrow()
+                .iter()
+                .all(|k| k.class.as_bytes() != b"Idle"));
+            assert!(w
+                .classes
+                .borrow()
+                .iter()
+                .all(|c| c.name.as_bytes() != b"Idle"));
+            vm.request_reset();
+            let w = &vm.written;
+            assert!(w.functions.borrow().is_empty() && w.consts.borrow().is_empty());
+            assert!(w.statics.borrow().is_empty() && w.classes.borrow().is_empty());
+        }
+        // (`/usr/bin/php8.5` prints this line.)
+        assert_eq!(sink.0.borrow().as_slice(), b"3427A\n".repeat(3));
+    }
+
+    /// A VM dropped without a reset leaves the functions of a script that
+    /// is kept (here by the test) without static variables too.
+    #[test]
+    fn a_dropped_vm_leaves_no_static_variables() {
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(Sink::default()));
+        vm.run_script(
+            b"<?php function f() { static $o; $o ??= new stdClass; return $o; } f();",
+            "req.php",
+        );
+        let Some(crate::func::Func::User(f)) = vm.functions.get(&ZStr::from("f")).cloned() else {
+            panic!("f is declared");
+        };
+        assert!(!f.statics.borrow().is_empty());
+        drop(vm);
+        assert!(f.statics.borrow().is_empty() && !f.code.was_used());
+    }
+
+    /// The static variables of a method start over with each request, and
+    /// what they hold goes with the request that set it: in a class the
+    /// script cache keeps, for an inherited method and one of a trait. A
+    /// function is listed for the reset once however often it binds one;
+    /// the closure cached for a method without any still goes with the
+    /// request.
+    #[test]
+    fn request_reset_clears_the_static_variables_of_methods() {
+        let dir = std::env::temp_dir().join(format!("phprust-mstat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("c.php"),
+            "<?php
+            class P {
+                function n() { static $n = 0, $o; $o ??= new stdClass; return ++$n; }
+                static function s() { static $a = []; $a[] = new stdClass; return count($a); }
+            }
+            class K extends P { function plain() { return 1; } }
+            trait T { function t() { static $t = 0, $o; $o ??= new stdClass; return ++$t; } }
+            class U { use T; }
+            class Q { function f() { return 7; } function g() { return $this->f(...); } }",
+        )
+        .unwrap();
+        let req = format!(
+            "<?php require '{}/c.php';
+            $p = new P; $k = new K; $u = new U; $q = new Q;
+            $p->n(); $k->n(); $u->t(); P::s(); K::s();
+            echo $p->n(), $k->n(), $u->t(), P::s(), K::s(), ' ', $k->plain(), ($q->g())(), \"\\n\";",
+            dir.display()
+        );
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        for name in ["req1.php", "req2.php", "req3.php"] {
+            vm.run_script(req.as_bytes(), name);
+            // `P::n`, `U::t` and `P::s`.
+            assert_eq!(vm.written.functions.borrow().len(), 3);
+            // (Debug builds: the reset asserts that no object is left.)
+            vm.request_reset();
+        }
+        let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out, "34234 17\n".repeat(3));
+    }
+
+    /// A file's functions declared when their `if` runs are bound under the
+    /// compiler's own lower-case name, the same string in every request:
+    /// each request of the compiled file still starts without them, finds
+    /// them in any case once declared, and runs the namespace's function
+    /// or the global one at each call site anew.
+    #[test]
+    fn request_reset_forgets_the_functions_a_file_declares_on_the_way() {
+        let dir = std::env::temp_dir().join(format!("phprust-cfn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("h.php"),
+            "<?php
+            namespace App;
+            echo function_exists('App\\Helper') ? 'stale ' : '';
+            echo function_exists('app\\lower') ? 'stale ' : '';
+            if (!function_exists('App\\Helper')) {
+                function Helper($s) { return strlen($s) . count([$s]); }
+            }
+            if (!function_exists('app\\lower')) {
+                function lower() { static $n = 0; return ++$n; }
+            }
+            echo Helper('abc'), ' ', helper('de'), ' ', lower(), LOWER(), ' ',
+                \\function_exists('app\\helper') ? 'y' : 'n',
+                function_exists('app\\lower') ? 'y' : 'n',
+                function_exists('App\\strlen') ? 'y' : 'n', \"\\n\";",
+        )
+        .unwrap();
+        let req = format!("<?php require '{}/h.php';", dir.display());
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        let builtins = vm.functions.len();
+        for name in ["req1.php", "req2.php", "req3.php"] {
+            vm.run_script(req.as_bytes(), name);
+            for lc in ["app\\helper", "app\\lower"] {
+                assert!(
+                    matches!(
+                        vm.functions.get(&ZStr::from(lc)),
+                        Some(crate::func::Func::User(_))
+                    ),
+                    "{lc} in {name}"
+                );
+            }
+            assert_eq!(vm.functions.len(), builtins + 2);
+            vm.request_reset();
+            assert_eq!(vm.functions.len(), builtins);
+        }
+        let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        // (`/usr/bin/php8.5` prints this line for the file.)
+        assert_eq!(out, "31 21 12 yyn\n".repeat(3));
+    }
+
+    /// The defaults of a class are told to be the same in every request
+    /// (`Class::defaults_last`) when they are literals and nothing is
+    /// computed with them: static properties with literal defaults, or
+    /// without one, do not change that (its own, a parent's, a trait's);
+    /// a static property, a constant or a default with an expression does.
+    #[test]
+    fn literal_static_properties_leave_a_class_its_lasting_defaults() {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        vm.run_script(
+            b"<?php
+            const N = 2;
+            trait Macros { protected static $macros = []; }
+            class Lit { use Macros; public $p = [1]; public int $n = 3; static $s = 1; static ?int $t; }
+            class Sub extends Lit { public $q = 'q'; }
+            class StatExpr { public $p = 1; static $s = N + 1; }
+            class SubExpr extends StatExpr { public $q = 'q'; }
+            class ConstExpr_ { const C = N * 2; public $p = 1; static $s = 1; }
+            class PropExpr { public $p = N; static $s = 1; }
+            foreach (['Lit', 'Sub', 'StatExpr', 'SubExpr', 'ConstExpr_', 'PropExpr'] as $c) { new $c; }
+            echo Lit::$s, StatExpr::$s, SubExpr::$s, ConstExpr_::C, (new PropExpr)->p;",
+            "defaults.php",
+        );
+        let last = |vm: &Vm, name: &str| {
+            let cls = vm.find_class(name.as_bytes()).expect("the class");
+            cls.defaults_last.get()
+        };
+        assert!(last(&vm, "lit"));
+        assert!(last(&vm, "sub"));
+        assert!(!last(&vm, "statexpr"));
+        assert!(!last(&vm, "subexpr"));
+        assert!(!last(&vm, "constexpr_"));
+        assert!(!last(&vm, "propexpr"));
+        // (`/usr/bin/php8.5` prints this for the script.)
+        assert_eq!(String::from_utf8_lossy(&sink.0.borrow()), "13342");
     }
 
     /// A reset after a request that declared no function skips its pass

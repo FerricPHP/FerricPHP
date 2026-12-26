@@ -441,6 +441,37 @@ pub struct Lconv {
     pub mon_grouping: Vec<i8>,
 }
 
+/// `localeconv()->decimal_point[0]` of the current locale (0 when it is
+/// empty).
+#[must_use]
+pub fn decimal_point() -> Option<u8> {
+    let _g = LOCALE_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: localeconv returns NULL or a pointer to a static structure,
+    // valid (as the strings it points to) until the next
+    // localeconv/setlocale call, which LOCALE_MUTEX holds off.
+    let point = unsafe { libc::localeconv().as_ref()?.decimal_point };
+    // SAFETY: a NUL-terminated string, or NULL.
+    Some(unsafe { point.as_ref() }.map_or(0, |&b| b.to_ne_bytes()[0]))
+}
+
+/// Calls `f` with the name of the current locale for `category`
+/// (`setlocale(category, NULL)`), `None` when there is no such category.
+pub fn with_locale_name<R>(category: i32, f: impl FnOnce(Option<&[u8]>) -> R) -> R {
+    let _g = LOCALE_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: a query; the string stays valid until the next setlocale
+    // call, which LOCALE_MUTEX holds off.
+    let name = unsafe { libc::setlocale(category, std::ptr::null()) };
+    if name.is_null() {
+        return f(None);
+    }
+    // SAFETY: a NUL-terminated string (see above).
+    f(Some(unsafe { CStr::from_ptr(name) }.to_bytes()))
+}
+
 /// `localeconv()` of the current locale.
 #[must_use]
 pub fn localeconv() -> Lconv {

@@ -1,0 +1,82 @@
+#0 /main.php(3): K->m(Object(class@anonymous), 1.0, 2.5, -0.0, 1.0E+100, NAN, true, false, NULL, Array, 'short', 'longlonglonglon...', 'q'\\\n\x01', Suit::Hearts, Object(ArrayObject), Resource id #1, n: 5)
+#1 /main.php(4): K::s(Object(class@anonymous))
+#2 /main.php(4): {closure:f():4}(Object(class@anonymous))
+#3 /main.php(5): f(Object(class@anonymous))
+#4 /main.php(6): class@anonymous->go()
+#5 {main}
+Exception: x in /main.php:3
+Stack trace:
+#0 /main.php(3): K->m(Object(class@anonymous), 1.0, 2.5, -0.0, 1.0E+100, NAN, true, false, NULL, Array, 'short', 'longlonglonglon...', 'q'\\\n\x01', Suit::Hearts, Object(ArrayObject), Resource id #1, n: 5)
+#1 /main.php(4): K::s(Object(class@anonymous))
+#2 /main.php(4): {closure:f():4}(Object(class@anonymous))
+#3 /main.php(5): f(Object(class@anonymous))
+#4 /main.php(6): class@anonymous->go()
+#5 {main}
+-- 0
+#0 {main}
+-- 1
+#0 [internal function]: ()
+#1 {main}
+-- 2
+#0 [internal function]: only()
+#1 {main}
+-- 3
+#0 a.php(0): noLine()
+#1 {main}
+-- 4
+
+Warning: File name is not a string in main.php on line 30
+#0 [unknown file]: badFile()
+#1 {main}
+-- 5
+
+Warning: Line is not an int in main.php on line 30
+#0 a.php(0): badLine()
+#1 {main}
+-- 6
+
+Warning: Value for class is not a string in main.php on line 30
+
+Warning: Value for type is not a string in main.php on line 30
+
+Warning: Value for function is not a string in main.php on line 30
+#0 [internal function]: [unknown][unknown][unknown]()
+#1 {main}
+-- 7
+
+Warning: args element is not an array in main.php on line 30
+#0 a.php(1): C::f()
+#1 {main}
+-- 8
+
+Warning: Expected array for frame 0 in main.php on line 30
+
+Warning: Expected array for frame 5 in main.php on line 30
+
+Warning: Expected array for frame 9223372037048272782 in main.php on line 30
+#0 [internal function]: afterBad()
+#1 {main}
+-- 9
+
+Warning: File name is not a string in main.php on line 30
+
+Warning: Value for class is not a string in main.php on line 30
+
+Warning: Value for function is not a string in main.php on line 30
+
+Warning: args element is not an array in main.php on line 30
+#0 [unknown file]: [unknown]->[unknown]()
+#1 {main}
+-- 10
+
+Warning: Expected array for frame 0 in main.php on line 30
+#0 x.php(3): g('refarg', k: Array)
+#1 {main}
+-- 11
+#0 z.php(9): reordered(1)
+#1 {main}
+#0 /main.php(3): K->m('abc...', 1.0, 2.5, -0.0, 1.0E+100, NAN, true, false, NULL, Array, 'sho...', 'lon...', 'q'\\...', Suit::Hearts, Object(ArrayObject), Resource id #1, n: 5)
+#1 /main.php(33): K::s('abc...')
+#2 {main}
+#0 /main.php(35): thrower('nam...', 1, 2)
+#1 {main}

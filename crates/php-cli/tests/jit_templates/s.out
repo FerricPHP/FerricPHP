@@ -1,0 +1,177 @@
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(3) "lit"
+  [2]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+}
+array(3) {
+  [0]=>
+  string(1) "u"
+  [1]=>
+  int(1)
+  [2]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    array(1) {
+      [0]=>
+      int(2)
+    }
+  }
+}
+array(3) {
+  [0]=>
+  string(1) "u"
+  [1]=>
+  int(1)
+  [2]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    array(1) {
+      [0]=>
+      int(2)
+    }
+  }
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "x"
+  [2]=>
+  NULL
+}
+array(3) {
+  [0]=>
+  int(3)
+  [1]=>
+  string(2) "ux"
+  [2]=>
+  int(2)
+}
+int(1)
+string(2) "u!"
+int(2)
+string(3) "u!!"
+int(1)
+int(1)
+string(3) "u!!"
+byr(): Argument #1 ($a) could not be passed by reference
+array(3) {
+  [0]=>
+  NULL
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+}
+string(5) "u!!12"
+string(5) "u!!50"
+NULL
+int(2)
+int(7)
+int(5)
+array(3) {
+  [0]=>
+  string(3) "u!!"
+  [1]=>
+  array(1) {
+    [0]=>
+    &int(2)
+  }
+  [2]=>
+  int(2)
+}
+array(3) {
+  [0]=>
+  string(3) "u!!"
+  [1]=>
+  array(1) {
+    [0]=>
+    &int(2)
+  }
+  [2]=>
+  int(1)
+}
+int(2)
+int(0)
+array(2) {
+  [0]=>
+  string(5) "kkkkk"
+  [1]=>
+  string(5) "kkkkk"
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(1)
+}
+bool(true)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+array(3) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+  [2]=>
+  int(1)
+}
+string(3) "210"
+array(1) {
+  [0]=>
+  array(3) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+    [2]=>
+    int(3)
+  }
+}
+string(5) "u!!20"
+string(7) "kkkkk10"
+int(5)
+string(5) "kkkkk"
+string(5) "kkkkk"
+bool(true)
+bool(true)
+string(5) "kkkkk"
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}

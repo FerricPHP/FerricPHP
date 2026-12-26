@@ -1,0 +1,115 @@
+interval parts: [1,2,3,4,5,6,0,0,false] | [1,2,3,4,5,6,0,0,false] | [1,2,3,4,5,6,0,0,false]
+subclass parts: [1,2,3,4,5,6,0,0,false] | [1,2,3,4,5,6,0,0,false] | [1,2,3,4,5,6,0,0,false]
+subclass parts, inside: "1-2-3 4:5:6 0 0" | "1-2-3 4:5:6 0 0" | "1-2-3 4:5:6 0 0"
+declared: ["declared",null,"once"] | ["declared",null,"once"] | ["declared",null,"once"]
+declared, written: ["t0",0] | ["t1",1] | ["t2",2]
+typed, coerced: 10 | 11 | 12
+typed, refused: TypeError: Cannot assign string to property Span::$typed of type ?int | TypeError: Cannot assign string to property Span::$typed of type ?int | TypeError: Cannot assign string to property Span::$typed of type ?int
+readonly, outside: Error: Cannot modify readonly property Span::$ro | Error: Cannot modify readonly property Span::$ro | Error: Cannot modify readonly property Span::$ro
+readonly, inside: Error: Cannot modify readonly property Span::$ro | Error: Cannot modify readonly property Span::$ro | Error: Cannot modify readonly property Span::$ro
+protected, outside: Error: Cannot access protected property Span::$u | Error: Cannot access protected property Span::$u | Error: Cannot access protected property Span::$u
+private, outside: Error: Cannot access private property Span::$w | Error: Cannot access private property Span::$w | Error: Cannot access private property Span::$w
+protected, inside: ["prot"] | ["prot"] | ["prot"]
+protected, appended: 2 | 3 | 4
+private, counted: 1 | 2 | 3
+native, written: [10,0,0,"10 0 +"] | [11,0.25,1,"11 250000 -"] | [12,0.5,0,"12 500000 +"]
+native, compound: [6,6] | [8,7] | [10,8]
+
+Deprecated: Creation of dynamic property Span::$days is deprecated in main.php on line 54
+days: [false,false] | [false,false] | [false,false]
+isset: [true,true,true,true,true,false,false,false,false] | [true,true,true,true,true,false,false,false,false] | [true,true,true,true,true,false,false,false,false]
+coalesce: ["t2","no",1,false,2] | ["t2","no",1,false,2] | ["t2","no",1,false,2]
+compound on declared: "t2." | "t2.." | "t2..."
+
+Deprecated: Creation of dynamic property Span::$list is deprecated in main.php on line 58
+array in declared: [0] | [0,1] | [0,1,2]
+reference: "by ref 0" | "by ref 1" | "by ref 2"
+reference to native: 1 | 1 | 1
+unset declared: [false,true] | [false,true] | [false,true]
+
+Warning: Undefined property: Span::$t in main.php on line 62
+
+Warning: Undefined property: Span::$t in main.php on line 62
+
+Warning: Undefined property: Span::$t in main.php on line 62
+unset then read: null | null | null
+
+Deprecated: Creation of dynamic property Span::$dyn is deprecated in main.php on line 63
+dynamic: ["dyn0",true] | ["dyn1",true] | ["dyn2",true]
+undefined: null | null | null
+magic get: ["own",2,"__get(nope)",0] | ["own",2,"__get(nope)",0] | ["own",2,"__get(nope)",0]
+__set(nope)
+__set(nope)
+__set(nope)
+magic set: ["o0",0] | ["o1",1] | ["o2",2]
+__isset(nope) __isset(nope) __isset(yes) __isset(nope) __isset(nope) __isset(yes) __isset(nope) __isset(nope) __isset(yes) magic isset: [true,true,false,true] | [true,true,false,true] | [true,true,false,true]
+not constructed: ["own",null,null,false] | ["own",null,null,false] | ["own",null,null,false]
+
+Deprecated: Creation of dynamic property Late::$d is deprecated in main.php on line 71
+not constructed, written: [0,0] | [1,1] | [2,2]
+DateInterval: [3,6,null]
+Span: [12,6,"by ref 2"]
+Magic: __isset(t) [2,0,null]
+DateInterval: [3,6,null]
+Span: [12,6,"by ref 2"]
+Magic: __isset(t) [2,0,null]
+Span: [9,0,"declared"]
+DateInterval: [0,1,null]
+["by ref 2","clone",1,99]
+
+Deprecated: Creation of dynamic property Span::$list is deprecated in main.php on line 78
+
+Deprecated: Creation of dynamic property Span::$dyn is deprecated in main.php on line 78
+Span ["by ref 2",12,1,12,["prot",0,1,2]]
+object(Span)#2 (17) {
+  ["t"]=>
+  string(8) "by ref 2"
+  ["u":protected]=>
+  array(4) {
+    [0]=>
+    string(4) "prot"
+    [1]=>
+    int(0)
+    [2]=>
+    int(1)
+    [3]=>
+    int(2)
+  }
+  ["w":"Span":private]=>
+  int(4)
+  ["typed"]=>
+  int(12)
+  ["ro"]=>
+  string(4) "once"
+  ["d"]=>
+  int(12)
+  ["days"]=>
+  bool(false)
+  ["list"]=>
+  array(3) {
+    [0]=>
+    int(0)
+    [1]=>
+    int(1)
+    [2]=>
+    int(2)
+  }
+  ["dyn"]=>
+  string(4) "dyn2"
+  ["y"]=>
+  int(1)
+  ["m"]=>
+  int(2)
+  ["h"]=>
+  int(10)
+  ["i"]=>
+  int(8)
+  ["s"]=>
+  int(6)
+  ["f"]=>
+  float(0.5)
+  ["invert"]=>
+  int(0)
+  ["from_string"]=>
+  bool(false)
+}

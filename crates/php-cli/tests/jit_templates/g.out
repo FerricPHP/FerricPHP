@@ -1,0 +1,220 @@
+get(a)
+int(1)
+get(missing)
+NULL
+get(hidden)
+NULL
+string(1) "p"
+get(boom)
+RuntimeException: boom
+get(self)
+
+Warning: Undefined property: G::$self in Standard input code on line 7
+NULL
+set(b)
+int(5)
+get(b)
+int(5)
+set(again)
+
+Deprecated: Creation of dynamic property G::$again is deprecated in Standard input code on line 8
+int(7)
+int(7)
+isset(a)
+bool(true)
+isset(zz)
+bool(false)
+isset(a)
+get(a)
+bool(false)
+isset(zz)
+string(4) "dflt"
+unset(a)
+isset(a)
+bool(false)
+get(arr)
+
+Notice: Indirect modification of overloaded property G::$arr has no effect in Standard input code on line 45
+get(arr)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+get(a)
+set(a)
+get(a)
+int(2)
+get(n)
+set(n)
+NULL
+array(2) {
+  [0]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  [1]=>
+  array(1) {
+    ["k"]=>
+    int(1)
+  }
+}
+int(9)
+int(3)
+TypeError: GT::__get(): Return value must be of type int, string returned
+GT set q
+int(1)
+string(13) "released prop"
+GS gone
+destruct
+get(a)
+int(1)
+get(missing)
+NULL
+get(hidden)
+NULL
+string(1) "p"
+get(boom)
+RuntimeException: boom
+get(self)
+
+Warning: Undefined property: G::$self in Standard input code on line 7
+NULL
+set(b)
+int(5)
+get(b)
+int(5)
+set(again)
+
+Deprecated: Creation of dynamic property G::$again is deprecated in Standard input code on line 8
+int(7)
+int(7)
+isset(a)
+bool(true)
+isset(zz)
+bool(false)
+isset(a)
+get(a)
+bool(false)
+isset(zz)
+string(4) "dflt"
+unset(a)
+isset(a)
+bool(false)
+get(arr)
+
+Notice: Indirect modification of overloaded property G::$arr has no effect in Standard input code on line 45
+get(arr)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+get(a)
+set(a)
+get(a)
+int(2)
+get(n)
+set(n)
+NULL
+array(2) {
+  [0]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  [1]=>
+  array(1) {
+    ["k"]=>
+    int(1)
+  }
+}
+int(9)
+int(3)
+TypeError: GT::__get(): Return value must be of type int, string returned
+GT set q
+int(1)
+string(13) "released prop"
+GS gone
+destruct
+get(a)
+int(1)
+get(missing)
+NULL
+get(hidden)
+NULL
+string(1) "p"
+get(boom)
+RuntimeException: boom
+get(self)
+
+Warning: Undefined property: G::$self in Standard input code on line 7
+NULL
+set(b)
+int(5)
+get(b)
+int(5)
+set(again)
+
+Deprecated: Creation of dynamic property G::$again is deprecated in Standard input code on line 8
+int(7)
+int(7)
+isset(a)
+bool(true)
+isset(zz)
+bool(false)
+isset(a)
+get(a)
+bool(false)
+isset(zz)
+string(4) "dflt"
+unset(a)
+isset(a)
+bool(false)
+get(arr)
+
+Notice: Indirect modification of overloaded property G::$arr has no effect in Standard input code on line 45
+get(arr)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+get(a)
+set(a)
+get(a)
+int(2)
+get(n)
+set(n)
+NULL
+array(2) {
+  [0]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  [1]=>
+  array(1) {
+    ["k"]=>
+    int(1)
+  }
+}
+int(9)
+int(3)
+TypeError: GT::__get(): Return value must be of type int, string returned
+GT set q
+int(1)
+string(13) "released prop"
+GS gone
+destruct
+done

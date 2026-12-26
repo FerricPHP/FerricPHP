@@ -64,6 +64,16 @@ pub mod cflags {
     /// needs to probe an ancestor scope's map for hidden parent-private
     /// properties.
     pub const HAS_ANCESTOR_PRIVATE: u32 = 1 << 16;
+    /// Instances carry boxed internal state (`object::set_internal`): an
+    /// internal class that says so, and every class extending it (as
+    /// `create_object` is inherited). Their blocks have room for the
+    /// state's cell (`oflags::TAIL_ROOM`).
+    pub const NATIVE_STATE: u32 = 1 << 17;
+    /// A constant or the default of a property, of the class's own or an
+    /// inherited one, is code and not a literal: the class's first instance
+    /// and its first static access evaluate them all (what is left of
+    /// `ZEND_ACC_CONSTANTS_UPDATED` when a class is linked).
+    pub const HAS_CODE_DEFAULTS: u32 = 1 << 18;
 }
 
 /// An attribute applied to a declaration (for Reflection).
@@ -320,9 +330,41 @@ pub struct ClassDecl {
     pub line_start: u32,
     /// Last line.
     pub line_end: u32,
+    /// The class a request before linked from this declaration, kept for
+    /// the next ones.
+    pub(crate) kept: crate::classlink::KeptSlot,
 }
 
 impl ClassDecl {
+    /// The declaration of an extension's trait with these properties (what
+    /// linking copies into the classes that use it).
+    #[must_use]
+    pub fn of_trait(name: &str, props: Vec<PropDecl>) -> Self {
+        ClassDecl {
+            name: ZStr::from(name),
+            lc_name: ZStr::from(name).to_ascii_lowercase(),
+            kind: ClassKind::Trait,
+            flags: cflags::TRAIT,
+            parent: None,
+            interfaces: Vec::new(),
+            traits: Vec::new(),
+            trait_rules: Vec::new(),
+            consts: Vec::new(),
+            props,
+            methods: Vec::new(),
+            cases: Vec::new(),
+            case_attributes: Vec::new(),
+            case_doc_comments: Vec::new(),
+            backing: None,
+            attributes: Vec::new(),
+            doc_comment: None,
+            filename: ZStr::from(""),
+            line_start: 0,
+            line_end: 0,
+            kept: crate::classlink::KeptSlot::default(),
+        }
+    }
+
     /// The class's own constants and enum cases in declaration order: the
     /// order `zend_compile_class_decl` adds them to `constants_table`
     /// (`zend_compile_class_const_decl`, `zend_compile_enum_case`), which
@@ -397,10 +439,56 @@ pub struct StaticProp {
     pub cell: Rc<RefCell<Value>>,
     /// Default expression (evaluated on first use).
     pub default: Option<ConstExpr>,
-    /// Whether the default has been evaluated.
-    pub initialized: Rc<Cell<bool>>,
+    /// Whether the default has been evaluated (shared as `cell` is).
+    pub initialized: Rc<StaticState>,
     /// Doc comment.
     pub doc_comment: Option<ZStr>,
+}
+
+/// What is known of a static property's storage slot, shared with it.
+#[derive(Debug, Default)]
+pub struct StaticState {
+    initialized: Cell<bool>,
+    /// The request (the low bits of `Vm::request_id`) that listed the slot
+    /// among what its end clears ([`crate::reset::Written`]).
+    listed: Cell<u32>,
+}
+
+impl StaticState {
+    /// The state of a slot whose default is evaluated (`initialized`) or
+    /// not yet.
+    #[must_use]
+    pub const fn new(initialized: bool) -> Self {
+        Self {
+            initialized: Cell::new(initialized),
+            listed: Cell::new(0),
+        }
+    }
+
+    /// Whether the default has been evaluated.
+    #[inline]
+    #[must_use]
+    pub fn get(&self) -> bool {
+        self.initialized.get()
+    }
+
+    /// Says whether the default has been evaluated.
+    #[inline]
+    pub fn set(&self, initialized: bool) {
+        self.initialized.set(initialized);
+    }
+
+    /// Notes that request `request` lists the slot; whether it had not yet.
+    #[inline]
+    pub(crate) fn list(&self, request: u64) -> bool {
+        #[allow(clippy::cast_possible_truncation)] // told apart from the last few
+        let request = request as u32;
+        if self.listed.get() == request {
+            return false;
+        }
+        self.listed.set(request);
+        true
+    }
 }
 
 /// A class constant (lazily evaluated).
@@ -441,8 +529,10 @@ impl ClassConst {
     }
 }
 
-/// Cached magic methods.
+/// Cached magic methods, in the order of their use ([`Class`] places the
+/// first eight in one cache line).
 #[derive(Clone, Debug, Default)]
+#[repr(C)]
 pub struct Magic {
     /// `__construct`
     pub construct: Option<Rc<Method>>,
@@ -482,6 +572,32 @@ pub struct Magic {
     /// The methods extensions call by name over and over (SPL's
     /// iterators), worked out on first use ([`Class::named_method`]).
     pub named: NamedMethodCache,
+    /// Which of the traversal interfaces the class is an instance of,
+    /// worked out on first use ([`Class::traversal`]).
+    pub traversal: TraversalCache,
+}
+
+/// [`Magic::traversal`]: bits of [`traversal`], 0 until asked. A copy
+/// starts empty, like [`ArrayAccessCache`].
+#[derive(Debug, Default)]
+pub struct TraversalCache(Cell<u8>);
+
+impl Clone for TraversalCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// The bits of [`Class::traversal`].
+pub mod traversal {
+    /// The class was asked (set with the answer).
+    pub const KNOWN: u8 = 1;
+    /// An instance of `Traversable` (`ce->get_iterator` is set).
+    pub const TRAVERSABLE: u8 = 1 << 1;
+    /// An instance of `Iterator`.
+    pub const ITERATOR: u8 = 1 << 2;
+    /// An instance of `IteratorAggregate`.
+    pub const AGGREGATE: u8 = 1 << 3;
 }
 
 /// [`Magic::array_access`]: filled on first use. A copy starts empty (a
@@ -570,16 +686,127 @@ pub enum InternalKind {
     Generator,
 }
 
+/// What is left to do of `zend_update_class_constants()` for a class the
+/// script cache keeps: most of its constants and defaults are literals, but
+/// one look at each is a cache line, in every request.
+#[derive(Debug)]
+pub struct ClassUpdate {
+    /// The places of the constants that may have to be evaluated.
+    pub(crate) consts: Box<[u32]>,
+    /// The properties' defaults, `Undef` for one that is none or is
+    /// evaluated.
+    pub(crate) values: Box<[Value]>,
+    /// The places of the properties whose default is evaluated.
+    pub(crate) props: Box<[u32]>,
+    /// The places of the static properties whose default is evaluated. (One
+    /// with a literal gets it at its first use, as in a class whose
+    /// defaults last.)
+    pub(crate) statics: Box<[u32]>,
+}
+
+impl ClassUpdate {
+    /// Works out [`Class::update`] of `cls`, unless its link is not kept: at
+    /// the end of a request that evaluated its defaults.
+    pub(crate) fn keep(cls: &Class) {
+        let kept = |d: &Rc<ClassDecl>| d.kept.is_some();
+        if cls.update.get().is_none() && cls.decl.as_ref().is_some_and(kept) {
+            let made = php_memlimit::persistent(|| Self::of(cls).map(Box::new));
+            let _ = cls.update.set(made);
+        }
+    }
+
+    fn of(cls: &Class) -> Option<Self> {
+        fn places<T>(of: &[T], is: impl Fn(&T) -> bool) -> Box<[u32]> {
+            (0u32..)
+                .zip(of)
+                .filter(|(_, x)| is(x))
+                .map(|(i, _)| i)
+                .collect()
+        }
+        let literal = |pi: &Rc<PropInfo>| match &pi.default {
+            Some(ConstExpr::Value(v)) if pi.ty.as_ref().is_none_or(|t| t.keeps_default(v)) => {
+                Some(v.clone())
+            }
+            _ => None,
+        };
+        let values: Box<[Value]> = cls
+            .props
+            .iter()
+            .map(|pi| Value::from_opt(literal(pi)))
+            .collect();
+        // (A counted literal would show its new holder.)
+        if values.iter().any(Value::is_refcounted) {
+            return None;
+        }
+        Some(Self {
+            // (A literal without a type is the constant's value since the
+            // class was linked.)
+            consts: places(&cls.consts, |k| {
+                !k.is_case && (k.ty.is_some() || matches!(k.expr, ConstExpr::Code(_)))
+            }),
+            props: places(&cls.props, |pi| {
+                pi.default.is_some() && literal(pi).is_none()
+            }),
+            statics: places(&cls.static_props, |sp| {
+                matches!(sp.default, Some(ConstExpr::Code(_)))
+            }),
+            values,
+        })
+    }
+}
+
 /// A linked class.
+#[repr(C)]
 pub struct Class {
+    // What an allocation holds from its start on (after the counts of the
+    // `Rc`, 16 bytes) is read together, a cache line at a time: a class
+    // found by its name and instantiated;
     /// Name (case preserved).
     pub name: ZStr,
     /// Lower-case name.
     pub lc_name: ZStr,
     /// Flags (`cflags`).
     pub flags: u32,
+    /// Internal class kind.
+    pub internal: InternalKind,
+    /// Whether [`Self::defaults`] are the same in every request, and stay
+    /// (`ZEND_ACC_CONSTANTS_UPDATED` of a class the script cache keeps):
+    /// see [`Vm::class_defaults`](crate::Vm).
+    pub defaults_last: Cell<bool>,
+    /// Whether the class has been fully linked (constants checked).
+    pub linked: Cell<bool>,
+    /// Whether an abstract method or abstract property hook makes the
+    /// class abstract (`ZEND_ACC_IMPLICIT_ABSTRACT_CLASS`), worked out on
+    /// first use: php-src keeps it as a flag set while linking, and
+    /// `ReflectionClass::isAbstract()` scanned every method of the class
+    /// (its parents' included) on each call.
+    pub implicit_abstract: std::cell::OnceCell<bool>,
+    /// Borrow-free snapshot of `defaults` ([`Self::defaults_raw`]).
+    pub defaults_at: Cell<DefaultsAt>,
+    /// What `new` does with the constructor ([`Self::new_ctor`]), once
+    /// worked out; `NEW_UNKNOWN` before. On the class's first line, so a
+    /// `new` reads the class and the constructor's op array, and not the
+    /// three blocks between them.
+    pub new_with: Cell<usize>,
+    // a method looked up;
     /// Parent class.
     pub parent: Option<Rc<Class>>,
+    /// Native object handlers (inherited).
+    pub hooks: Option<Rc<crate::ext::ClassHooks>>,
+    /// Methods by lower-case name.
+    pub methods: NameMap<Rc<Method>>,
+    /// The compiled declaration (user classes).
+    pub decl: Option<Rc<ClassDecl>>,
+    // a property looked up;
+    /// Properties accessible by name from this class's scope.
+    pub prop_map: NameMap<Rc<PropInfo>>,
+    /// Instance property infos in slot order (inherited private ones
+    /// included).
+    pub props: Vec<Rc<PropInfo>>,
+    // the methods the engine calls (the constructor, the destructor);
+    /// Magic methods.
+    pub magic: Magic,
+    // and what fewer ask for.
     /// All interfaces implemented (direct and inherited), each once.
     pub interfaces: Vec<Rc<Class>>,
     /// Names of directly used traits.
@@ -588,17 +815,10 @@ pub struct Class {
     pub consts: Vec<Rc<ClassConst>>,
     /// Constant lookup: index into `consts`.
     pub const_map: NameMap<usize>,
-    /// Instance property infos in slot order (inherited private ones
-    /// included).
-    pub props: Vec<Rc<PropInfo>>,
-    /// Properties accessible by name from this class's scope.
-    pub prop_map: NameMap<Rc<PropInfo>>,
     /// Static properties.
     pub static_props: Vec<StaticProp>,
     /// Static property lookup: index into `static_props`.
     pub static_map: NameMap<usize>,
-    /// Methods by lower-case name.
-    pub methods: NameMap<Rc<Method>>,
     /// Method order (lower-case names) for `get_class_methods`.
     pub method_order: Vec<ZStr>,
     /// The methods in php-src's `function_table` order, for reflection
@@ -607,33 +827,15 @@ pub struct Class {
     /// was otherwise worked out again, the parents' included, for each
     /// `ReflectionClass::getMethods()`.
     pub reflection_methods: std::cell::OnceCell<Rc<[Rc<Method>]>>,
-    /// Whether an abstract method or abstract property hook makes the
-    /// class abstract (`ZEND_ACC_IMPLICIT_ABSTRACT_CLASS`), worked out on
-    /// first use: php-src keeps it as a flag set while linking, and
-    /// `ReflectionClass::isAbstract()` scanned every method of the class
-    /// (its parents' included) on each call.
-    pub implicit_abstract: std::cell::OnceCell<bool>,
-    /// Magic methods.
-    pub magic: Magic,
     /// Default slot values, resolved on first instantiation.
     pub defaults: ResetCell<Option<Vec<Value>>>,
-    /// Borrow-free snapshot of `defaults` (`(ptr, len, all_plain)`): `ptr` is
-    /// null until `defaults` is populated (non-null dangling for 0 properties),
-    /// and `all_plain` is true when every default is non-refcounted so
-    /// `new_defaults_plain` can copy slots with a single `memcpy`.
-    pub defaults_raw: Cell<(*const Value, usize, bool)>,
-    /// Whether [`Self::defaults`] are the same in every request, and stay
-    /// (`ZEND_ACC_CONSTANTS_UPDATED` of a class the script cache keeps):
-    /// see [`Vm::class_defaults`](crate::Vm).
-    pub defaults_last: Cell<bool>,
     /// Enum backing type mask.
     pub backing: Option<u32>,
     /// Enum case objects by name.
     pub enum_cases: ResetCell<NameMap<Value>>,
-    /// The compiled declaration (user classes).
-    pub decl: Option<Rc<ClassDecl>>,
-    /// Internal class kind.
-    pub internal: InternalKind,
+    /// What each request has to evaluate of a class whose defaults do not
+    /// last, worked out once ([`ClassUpdate::keep`]).
+    pub update: std::cell::OnceCell<Option<Box<ClassUpdate>>>,
     /// Attributes.
     pub attributes: Vec<AttributeInfo>,
     /// File (user classes).
@@ -644,11 +846,17 @@ pub struct Class {
     pub line_end: u32,
     /// Doc comment.
     pub doc_comment: Option<ZStr>,
-    /// Whether the class has been fully linked (constants checked).
-    pub linked: Cell<bool>,
-    /// Native object handlers (inherited).
-    pub hooks: Option<Rc<crate::ext::ClassHooks>>,
 }
+
+/// The cache lines [`Class`]'s fields are declared for.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::offset_of!(Class, defaults_at) == 24);
+    assert!(std::mem::offset_of!(Class, parent) == 64 - 16);
+    assert!(std::mem::offset_of!(Class, prop_map) == 128 - 16);
+    assert!(std::mem::offset_of!(Class, props) == 168 - 16);
+    assert!(std::mem::offset_of!(Class, magic) == 192 - 16);
+};
 
 impl fmt::Debug for Class {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -656,7 +864,90 @@ impl fmt::Debug for Class {
     }
 }
 
+/// [`Class::defaults_raw`]'s answer as the class keeps it, in two words.
+#[derive(Clone, Copy, Debug)]
+pub struct DefaultsAt {
+    first: *const Value,
+    len: u32,
+    all_plain: bool,
+    /// [`Class::has_destructor`], once asked.
+    destructor: Option<bool>,
+}
+
+impl Default for DefaultsAt {
+    fn default() -> Self {
+        DefaultsAt {
+            first: std::ptr::null(),
+            len: 0,
+            all_plain: false,
+            destructor: None,
+        }
+    }
+}
+
+/// [`Class::new_with`]: not worked out yet.
+const NEW_UNKNOWN: usize = 0;
+/// `new` is the general handler's: the class cannot be instantiated, is
+/// built in or has handlers, or its constructor is not a public method of
+/// a user's.
+pub(crate) const NEW_GENERAL: usize = 1;
+/// The class has no constructor.
+pub(crate) const NEW_BARE: usize = 2;
+
 impl Class {
+    /// Borrow-free snapshot of [`Self::defaults`]: the first value, null
+    /// until they are evaluated (dangling when there are none), how many,
+    /// and whether every one is non-refcounted, so that the slots of a new
+    /// object are a plain copy.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // three loads of one line
+    pub(crate) fn defaults_raw(&self) -> (*const Value, usize, bool) {
+        let d = self.defaults_at.get();
+        (d.first, d.len as usize, d.all_plain)
+    }
+
+    /// What `ZEND_NEW` does after making the object of a class whose
+    /// defaults are evaluated: [`NEW_BARE`], [`NEW_GENERAL`], or call the
+    /// constructor whose op array is at the address (it lives as long as
+    /// the class, which holds the method).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a load and a test
+    pub(crate) fn new_ctor(&self) -> usize {
+        match self.new_with.get() {
+            NEW_UNKNOWN => self.find_new_ctor(),
+            with => with,
+        }
+    }
+
+    /// [`Self::new_ctor`] the first time.
+    #[cold]
+    #[inline(never)]
+    fn find_new_ctor(&self) -> usize {
+        let with = if self.flags & crate::props::NOT_INSTANTIABLE != 0
+            || self.internal != InternalKind::None
+            || self.hooks.is_some()
+        {
+            NEW_GENERAL
+        } else {
+            match &self.magic.construct {
+                None => NEW_BARE,
+                Some(m) if m.visibility() == crate::func::flags::PUBLIC && !m.is_static() => {
+                    match &m.func {
+                        Func::User(u) => match u.zend_op_array() {
+                            Some(oa) => std::ptr::from_ref(oa) as usize,
+                            // (Not on C's ops yet: asked again.)
+                            None => return NEW_GENERAL,
+                        },
+                        Func::Builtin(_) => NEW_GENERAL,
+                    }
+                }
+                Some(_) => NEW_GENERAL,
+            }
+        };
+        self.new_with.set(with);
+        with
+    }
+
     /// Refreshes [`Self::defaults_raw`] from [`Self::defaults`].
     #[inline]
     pub(crate) fn sync_defaults_raw(&self) {
@@ -667,24 +958,45 @@ impl Class {
             } else {
                 v.as_ptr()
             };
-            let all_plain = v.iter().all(|x| !x.is_refcounted());
-            self.defaults_raw.set((ptr, v.len(), all_plain));
+            // (Never of a class with `NATIVE_STATE`: see
+            // `object::new_object_from_defaults_fast`.)
+            let all_plain =
+                self.flags & cflags::NATIVE_STATE == 0 && v.iter().all(|x| !x.is_refcounted());
+            // (No class has 2^32 properties.)
+            let len = u32::try_from(v.len()).unwrap_or(u32::MAX);
+            self.set_defaults_at(ptr, len, all_plain);
         } else {
-            self.defaults_raw.set((std::ptr::null(), 0, false));
+            self.set_defaults_at(std::ptr::null(), 0, false);
         }
     }
 
     /// Clears [`Self::defaults_raw`] when [`Self::defaults`] is cleared.
     #[inline]
     pub(crate) fn clear_defaults_raw(&self) {
-        if !self.defaults_raw.get().0.is_null() {
-            self.defaults_raw.set((std::ptr::null(), 0, false));
+        if !self.defaults_raw().0.is_null() {
+            self.set_defaults_at(std::ptr::null(), 0, false);
         }
+    }
+
+    fn set_defaults_at(&self, first: *const Value, len: u32, all_plain: bool) {
+        self.defaults_at.set(DefaultsAt {
+            first,
+            len,
+            all_plain,
+            ..self.defaults_at.get()
+        });
     }
 
     /// Whether this is an interface.
     pub fn is_interface(&self) -> bool {
         self.flags & cflags::INTERFACE != 0
+    }
+    /// Whether the constants and defaults of the class are still to be
+    /// evaluated before a static property is accessed (no
+    /// `ZEND_ACC_CONSTANTS_UPDATED`; a class of literals never asks).
+    #[inline]
+    pub(crate) fn awaits_update(&self) -> bool {
+        self.flags & cflags::HAS_CODE_DEFAULTS != 0 && self.defaults.borrow().is_none()
     }
     /// Whether this is a trait.
     pub fn is_trait(&self) -> bool {
@@ -773,6 +1085,42 @@ impl Class {
             .as_ref()
     }
 
+    /// Which of `Traversable`, `Iterator` and `IteratorAggregate` the
+    /// class is an instance of ([`traversal`] bits), asked of its names
+    /// once: `foreach` asks at every loop over an object
+    /// (`zend_class_entry.get_iterator` and `iterator_funcs_ptr` answer
+    /// it in C).
+    #[inline]
+    pub fn traversal(self: &Rc<Class>) -> u8 {
+        let known = self.magic.traversal.0.get();
+        if known != 0 {
+            return known;
+        }
+        self.traversal_asked()
+    }
+
+    #[cold]
+    fn traversal_asked(self: &Rc<Class>) -> u8 {
+        let mut bits = traversal::KNOWN;
+        for (lc, bit) in [
+            (&b"traversable"[..], traversal::TRAVERSABLE),
+            (b"iterator", traversal::ITERATOR),
+            (b"iteratoraggregate", traversal::AGGREGATE),
+        ] {
+            if self.instance_of_name(lc) {
+                bits |= bit;
+            }
+        }
+        self.magic.traversal.0.set(bits);
+        bits
+    }
+
+    /// Whether the class is an instance of `Traversable`.
+    #[inline]
+    pub fn is_traversable(self: &Rc<Class>) -> bool {
+        self.traversal() & traversal::TRAVERSABLE != 0
+    }
+
     pub fn instance_of_name(self: &Rc<Class>, lc: &[u8]) -> bool {
         if self.lc_name.as_bytes() == lc {
             return true;
@@ -814,33 +1162,41 @@ impl Class {
 
     /// Finds a method by (any case) name.
     pub fn find_method(&self, name: &[u8]) -> Option<&Rc<Method>> {
-        // The table is keyed by lower-case names: a name without capitals
-        // is one lookup. One with capitals (`getName`, most method names
-        // as written) was looked up as it is, missed, and was lower-cased
-        // into a new allocation for a second lookup: it is lower-cased on
-        // the stack and looked up once (the name as written only after a
-        // miss).
-        if !name.iter().any(u8::is_ascii_uppercase) {
-            return self.methods.get(name);
-        }
-        let mut buf = [0u8; 64];
-        let found = match buf.get_mut(..name.len()) {
-            Some(dst) => {
-                for (d, s) in dst.iter_mut().zip(name) {
-                    *d = s.to_ascii_lowercase();
-                }
-                self.methods.get(&*dst)
+        // The table is keyed by lower-case names: one lookup, of the name
+        // lower-cased on the stack (the name as written only after a miss).
+        crate::classlink::with_lc(name, |lc| self.methods.get(lc)).or_else(|| {
+            if name.iter().any(u8::is_ascii_uppercase) {
+                self.methods.get(name)
+            } else {
+                None
             }
-            None => self.methods.get(name.to_ascii_lowercase().as_slice()),
-        };
-        found.or_else(|| self.methods.get(name))
+        })
     }
 
     /// Finds a constant.
     /// Whether objects of the class run a destructor (`__destruct` or a
     /// native destruct hook).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a byte of the class's first line, at every object's release
     pub fn has_destructor(&self) -> bool {
-        self.magic.destruct.is_some() || self.hooks.as_ref().is_some_and(|h| h.destruct.is_some())
+        match self.defaults_at.get().destructor {
+            Some(has) => has,
+            None => self.find_destructor(),
+        }
+    }
+
+    /// [`Self::has_destructor`] the first time: a class's methods and
+    /// handlers are what they are once it has instances.
+    #[cold]
+    #[inline(never)]
+    fn find_destructor(&self) -> bool {
+        let has = self.magic.destruct.is_some()
+            || self.hooks.as_ref().is_some_and(|h| h.destruct.is_some());
+        self.defaults_at.set(DefaultsAt {
+            destructor: Some(has),
+            ..self.defaults_at.get()
+        });
+        has
     }
 
     pub fn find_const<Q: NameQuery + ?Sized>(&self, name: &Q) -> Option<&Rc<ClassConst>> {
@@ -939,6 +1295,7 @@ mod tests {
             filename: ZStr::from("t.php"),
             line_start: 1,
             line_end: 1,
+            kept: crate::classlink::KeptSlot::default(),
         }
     }
 

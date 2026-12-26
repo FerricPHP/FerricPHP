@@ -29,7 +29,9 @@ fn walk_fetch(target: &PhpRef, iter: IterId) -> RtResult<Option<(ArrayKey, PhpRe
             "Iterated value is no longer an array or object".to_string(),
         ));
     };
-    let ht = a.make_mut();
+    // SAFETY: the walk's step, between two calls of the callback: nothing
+    // else borrows the table.
+    let ht = unsafe { a.walk_table_mut(iter) };
     let pos = ht.iterator_pos(iter);
     let p = ht.valid_pos(pos);
     let Some((key, _)) = ht.at(p) else {

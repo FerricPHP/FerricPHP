@@ -1,0 +1,26 @@
+int(11)
+int(16)
+int(510)
+int(110)
+string(9) "call:nope"
+string(12) "call:missing"
+string(1) "s"
+int(11)
+int(10)
+int(12)
+int(4)
+Call to a member function a() on null
+Call to a member function a() on string
+LogicException thrower ex
+Too few arguments to function B::b(), 0 passed in Standard input code on line 11 and exactly 1 expected
+int(4)
+int(40402493333)
+int(10000)
+int(2000000)
+bool(true)
+NULL
+dd
+after
+dd
+end
+mem ok

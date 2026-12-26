@@ -505,7 +505,7 @@ impl ClassBuilder {
                     // worker's `request_reset` puts back (`$staticIntProp`
                     // of `_ZendTestClass` read as uninitialized after it).
                     default: Some(ConstExpr::Value(v.clone())),
-                    initialized: Rc::new(Cell::new(true)),
+                    initialized: Rc::new(crate::class::StaticState::new(true)),
                     doc_comment: None,
                 };
                 static_map.insert(sp.name.clone(), static_props.len());
@@ -559,6 +559,7 @@ impl ClassBuilder {
                 {
                     cflag |= cflags::HAS_ANCESTOR_PRIVATE;
                 }
+                cflag |= p.flags & (cflags::NATIVE_STATE | cflags::NO_CLONE);
             }
             Class {
                 lc_name: name.to_ascii_lowercase(),
@@ -579,8 +580,10 @@ impl ClassBuilder {
                 implicit_abstract: std::cell::OnceCell::new(),
                 magic,
                 defaults: crate::class::ResetCell::new(None),
-                defaults_raw: Cell::new((std::ptr::null(), 0, false)),
+                defaults_at: Cell::default(),
+                new_with: Cell::new(0),
                 defaults_last: Cell::new(false),
+                update: std::cell::OnceCell::new(),
                 backing: self.enum_backing.mask(),
                 enum_cases: crate::class::ResetCell::new(NameMap::default()),
                 decl: None,
@@ -597,6 +600,7 @@ impl ClassBuilder {
                     .or_else(|| parent.as_ref().and_then(|p| p.hooks.clone())),
             }
         });
+        vm.class_made(&cls);
         vm.register_class(cls.clone());
         cls
     }
