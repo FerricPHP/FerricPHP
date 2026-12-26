@@ -9017,58 +9017,115 @@ unsafe fn zend_do_mcall_lean(
         let o = &*ptr::addr_of!((*call).this.word).cast::<php_runtime::Obj>();
         // (Written over `None`s, which hold nothing to drop; the frame's
         // `This` is an object of this VM.)
+        // Its class lent too: an object keeps the class it was made of.
+        // Neither is taken back below: `args` is never dropped.
         ptr::write(&raw mut args.this, Some(ptr::read(o)));
-        let class = std::rc::Rc::clone(&crate::object::data_unchecked(o).class);
-        ptr::write(&raw mut args.called, Some(class));
+        let class = &raw const crate::object::data_unchecked(o).class;
+        ptr::write(&raw mut args.called, Some(ptr::read(class)));
         let saved = std::mem::replace(&mut vm.zend_direct_icall_ex, call);
         let mut r = (b.handler)(vm, &mut args);
         vm.zend_direct_icall_ex = saved;
-        std::mem::forget(args.this.take());
-        drop(args.called.take());
         crate::func::Args::finish_borrowed(&mut args);
         if total > n {
             // The defaults released, the stack's top put back.
             (*vm.vm_stack).set_top(slots.add(n).cast());
             Vm::free_icall_slots(slots.add(n), total - n);
         }
-        // (A violation raises the safe point's flag.)
-        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due())
-            && php_memlimit::is_pending()
-        {
-            // (From `ZEND_DO_FCALL`: the VM's interrupt check.)
-            r = vm.oom_after_builtin(r, true);
-        }
-        if r.is_ok() {
-            if let Err(e) = vm.check_interrupt() {
-                r = Err(e);
-            }
-        }
-        if php_runtime::hint::unexpected(vm.checked_callable.is_some()) {
-            vm.forget_checked_callable();
+        // One test for all that is seldom due before the arguments go: a
+        // `memory_limit` violation and an interrupt raise the safe point's
+        // flag.
+        if php_runtime::hint::unexpected(
+            crate::interrupt::safe_point_due() | r.is_err() | vm.checked_callable.is_some(),
+        ) {
+            r = mcall_returned_due(vm, call, r);
         }
         vm.current_execute_data = ex;
-        if php_runtime::hint::unexpected(r.is_err())
-            && (*call).call_info() & crate::vm_stack::call_info::NEW_CTOR != 0
-        {
-            mark_ctor_failed(call);
-        }
         for i in 0..n {
             ptr::drop_in_place(slots.add(i));
         }
         release_this(call);
         (*vm.vm_stack).free_call_frame(call);
-        // (So does a queued destructor.)
-        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due())
-            && crate::object::has_pending_destructors()
-        {
-            r = icall_run_pending_destructors(vm, r);
+        // And one for all that the releases can leave to do; what a
+        // discarded result's release leaves has its own.
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+            return mcall_released_due(vm, ex, opline, r);
         }
-        let mut v = r?;
+        let v = match r {
+            Ok(v) => v,
+            Err(t) => return Err(t),
+        };
+        if (*opline).result_type == IS_UNUSED {
+            if v.is_refcounted() {
+                drop(v);
+                poll_oom(vm)?;
+            }
+        } else if (*opline).result_type == IS_TMP_VAR && v.is_reference() {
+            return mcall_released_due(vm, ex, opline, Ok(v));
+        } else {
+            ptr::write(ex_var(ex, (*opline).result), v);
+        }
+        next(opline)
+    }
+}
+
+/// What [`zend_do_mcall_lean`] has to do before it releases the arguments
+/// when the handler threw or left something due: the `memory_limit`
+/// violation, the interrupt (`ZEND_DO_FCALL`'s check), a resolved callable
+/// the handler had no use for, and a failed constructor's mark.
+///
+/// # Safety
+/// `call` is the frame of the call that returned `r`.
+#[cold]
+#[inline(never)]
+unsafe fn mcall_returned_due(
+    vm: &mut Vm,
+    call: *mut ExecuteData,
+    mut r: VmResult<Value>,
+) -> VmResult<Value> {
+    if php_memlimit::is_pending() {
+        r = vm.oom_after_builtin(r, true);
+    }
+    if r.is_ok() {
+        if let Err(e) = vm.check_interrupt() {
+            r = Err(e);
+        }
+    }
+    if vm.checked_callable.is_some() {
+        vm.forget_checked_callable();
+    }
+    // SAFETY: the caller's.
+    unsafe {
+        if r.is_err() && (*call).call_info() & crate::vm_stack::call_info::NEW_CTOR != 0 {
+            mark_ctor_failed(call);
+        }
+    }
+    r
+}
+
+/// The end of [`zend_do_mcall_lean`] with its frame freed and something
+/// due: the queued destructors, then the result `r` stored (dereferenced
+/// for a temporary) or discarded, then [`poll_oom`].
+///
+/// # Safety
+/// As [`zend_do_mcall_lean`]'s, of `ex` and `opline`.
+#[cold]
+#[inline(never)]
+unsafe fn mcall_released_due(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    mut r: VmResult<Value>,
+) -> Body {
+    if crate::object::has_pending_destructors() {
+        r = icall_run_pending_destructors(vm, r);
+    }
+    let mut v = r?;
+    // SAFETY: the caller's; the op's result slot holds nothing.
+    unsafe {
         if (*opline).result_type == IS_UNUSED {
             drop(v);
         } else {
             if (*opline).result_type == IS_TMP_VAR && v.is_reference() {
-                std::hint::cold_path();
                 v = v.deref();
             }
             ptr::write(ex_var(ex, (*opline).result), v);
