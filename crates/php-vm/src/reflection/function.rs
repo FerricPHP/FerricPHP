@@ -755,22 +755,26 @@ fn rf_get_closure(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
 }
 
+/// The extension (`internal_function.module`) a builtin belongs to; none for
+/// `Closure::__invoke`, made for the closure it is asked of.
+pub(crate) fn module_of(vm: &Vm, f: &FnRef) -> Option<String> {
+    if f.func().is_user() || f.is_closure_invoke() {
+        return None;
+    }
+    super::misc::function_module(vm, f.func(), f.scope(vm).as_ref(), &f.name())
+}
+
 fn rf_get_extension(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
-    let scope = f.scope(vm);
-    match super::misc::function_module(vm, f.func(), scope.as_ref(), &f.name()) {
-        Some(m) if !f.func().is_user() => super::misc::extension_value(vm, &m),
-        _ => Ok(Value::Null),
+    match module_of(vm, &f) {
+        Some(m) => super::misc::extension_value(vm, &m),
+        None => Ok(Value::Null),
     }
 }
 
 fn rf_get_extension_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
-    let scope = f.scope(vm);
-    match super::misc::function_module(vm, f.func(), scope.as_ref(), &f.name()) {
-        Some(m) if !f.func().is_user() => Ok(zs(&m)),
-        _ => Ok(Value::Bool(false)),
-    }
+    Ok(module_of(vm, &f).map_or(Value::Bool(false), |m| zs(&m)))
 }
 
 fn rf_is_disabled(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
@@ -821,21 +825,8 @@ fn instantiate_method(vm: &mut Vm, a: &Args, is_ctor: bool) -> VmResult<(Rc<Clas
     if cls.lc_name.as_bytes() == b"closure" && mname.eq_ignore_ascii_case(b"__invoke") {
         if let Some(o) = &orig {
             if let Some(d) = vm.closure_data(o) {
-                let m = Rc::new(Method {
-                    name: ZStr::from("__invoke"),
-                    func: d.func,
-                    flags: flags::PUBLIC,
-                    scope: Rc::downgrade(&cls),
-                    proto_scope: Rc::downgrade(&cls),
-                });
-                return Ok((
-                    cls.clone(),
-                    FnRef {
-                        what: Reflected::Method(m),
-                        class: Some(cls.clone()),
-                        closure: Some(o.clone()),
-                    },
-                ));
+                let f = FnRef::invoke_of_closure(&cls, &d, Some(o));
+                return Ok((cls, f));
             }
         }
     }
@@ -1021,7 +1012,9 @@ fn invoke_method(
                 if let Some(orig) = &f.closure {
                     if !php_runtime::Obj::ptr_eq(orig, &o) {
                         let same = match (vm.closure_data(orig), vm.closure_data(&o)) {
-                            (Some(x), Some(y)) => Func::ptr_eq(&x.func, &y.func),
+                            (Some(x), Some(y)) => {
+                                Func::ptr_eq(&x.func, &y.func) && x.magic_name == y.magic_name
+                            }
                             _ => false,
                         };
                         if !same {
@@ -1031,11 +1024,13 @@ fn invoke_method(
                             ));
                         }
                     }
+                }
+                if f.is_closure_invoke() {
+                    // `ZEND_MN(Closure___invoke)`: the closure given is
+                    // called, bound as it is, with its variables.
                     let mut call = vm
                         .closure_call(&o)
                         .unwrap_or_else(|| PendingCall::new(f.func().clone()));
-                    // The method reflected is `Closure::__invoke`, which
-                    // calls the closure.
                     call.set_invoked(&o);
                     bind_args(vm, &mut call, args, named)?;
                     return Ok(vm.call_pending(call)?.deref());
@@ -1168,7 +1163,7 @@ fn rm_get_closure(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             ));
         }
     }
-    if f.closure.is_some() && object::class_of(&o).lc_name.as_bytes() == b"closure" {
+    if f.is_closure_invoke() {
         return Ok(Value::Object(o));
     }
     let called = object::class_of(&o).clone();

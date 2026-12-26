@@ -530,10 +530,8 @@ pub(crate) fn function_string(
     if fl & flags::DEPRECATED != 0 {
         b.s(", deprecated");
     }
-    if let Func::Builtin(bf) = f.func() {
-        if let Some(m) = super::misc::function_module(vm, f.func(), fscope.as_ref(), &bf.name) {
-            b.s(":").s(&m);
-        }
+    if let Some(m) = super::function::module_of(vm, f) {
+        b.s(":").s(&m);
     }
     if let (Some(scope), Some(fs)) = (scope, &fscope) {
         if !Rc::ptr_eq(fs, scope) {
@@ -611,8 +609,12 @@ pub(crate) fn function_string(
     // `_function_parameter_string()` prints nothing without arginfo: user
     // code (including the `Closure::__invoke` trampoline, which borrows the
     // closure's arginfo) has none when it declares no parameters and no
-    // return type; internal functions always have it.
-    if !params.is_empty() || !f.func().is_user() || f.func().return_type().is_some() {
+    // return type; internal functions always have it, but for those made for
+    // a closure (`Closure::__invoke` that no closure is asked of,
+    // `Closure::fromCallable()` of a `__call` target).
+    let no_arginfo = matches!(f.func(), Func::Builtin(b) if b.flags & flags::NO_MODULE != 0);
+    if !params.is_empty() || !(f.func().is_user() || no_arginfo) || f.func().return_type().is_some()
+    {
         b.c(b'\n');
         b.s(&pind)
             .s(&format!("- Parameters [{}] {{\n", params.len()));

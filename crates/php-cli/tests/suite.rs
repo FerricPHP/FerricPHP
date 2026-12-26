@@ -54,6 +54,7 @@ mod php_cli_tests {
     mod closure_binds;
     mod closure_call_kept;
     mod closure_constructor;
+    mod closure_invoke_reflected;
     mod closure_lives;
     mod closure_static_variables;
     mod concat_empty_literal;

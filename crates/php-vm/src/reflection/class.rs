@@ -398,18 +398,17 @@ fn invoke_closure(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 /// The `Closure::__invoke` handler method (`zend_get_closure_invoke_method`
-/// of an object-less closure).
+/// of an object-less closure, whose function has no parameters).
 pub(crate) fn closure_invoke_method(c: &Rc<Class>) -> Rc<Method> {
-    let s = crate::builtins::sig::parse_sig_borrowed("__invoke(mixed ...$args): mixed");
     let b = crate::func::Builtin::new(
         ZStr::from("__invoke"),
         crate::func::Signature {
-            params: s.params,
-            defaults: s.defaults,
+            params: Vec::new(),
+            defaults: Vec::new(),
             required: 0,
             return_type: None,
         },
-        flags::PUBLIC | flags::VARIADIC,
+        flags::PUBLIC | flags::NO_MODULE,
         invoke_closure,
     );
     Rc::new(Method {
@@ -424,18 +423,7 @@ pub(crate) fn closure_invoke_method(c: &Rc<Class>) -> Rc<Method> {
 /// The `__invoke` method of a closure object as a `FnRef`.
 fn closure_invoke(vm: &Vm, c: &Rc<Class>, o: &Obj) -> Option<FnRef> {
     let d = vm.closure_data(o)?;
-    let m = Rc::new(Method {
-        name: ZStr::from("__invoke"),
-        func: d.func,
-        flags: flags::PUBLIC,
-        scope: Rc::downgrade(c),
-        proto_scope: Rc::downgrade(c),
-    });
-    Some(FnRef {
-        what: Reflected::Method(m),
-        class: Some(c.clone()),
-        closure: None,
-    })
+    Some(FnRef::invoke_of_closure(c, &d, None))
 }
 
 fn rc_get_methods(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -748,12 +736,15 @@ pub(crate) fn bind_args(
     named: Vec<(ZStr, Value)>,
 ) -> VmResult<()> {
     call.args = args.into_iter().collect();
+    // (`__call`'s own `$name` and `$arguments` are no parameters of the call
+    // it stands for, which takes any name.)
+    let trampoline = call.is_magic_trampoline();
     for (k, v) in named {
         let pos = call
             .func
             .params()
             .iter()
-            .position(|p| p.name == k && !p.variadic);
+            .position(|p| p.name == k && !p.variadic && !trampoline);
         match pos {
             Some(p) => {
                 if call.args.len() <= p {
@@ -770,7 +761,7 @@ pub(crate) fn bind_args(
                 call.args[p] = v;
             }
             None => {
-                if !call.func.is_variadic() {
+                if !call.func.is_variadic() && !trampoline {
                     let msg =
                         crate::call::unknown_named_param_message(&k, call.func.params(), |i| {
                             call.args.get(i).is_some_and(Value::is_def)

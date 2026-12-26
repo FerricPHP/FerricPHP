@@ -1,0 +1,77 @@
+method itself: ["undefined",0,false,false,false,false,0,false,false]
+method bound: ["undefined",0,false,false,false,false,0,false,false]
+method clone: ["undefined",0,false,false,false,false,0,false,false]
+Closure [ <internal> public method undefined ] {
+}
+Method [ <internal> public method __invoke ] {
+}
+["undefined[1,2]","undefined[1]","undefined[]","undefined[3]"]
+static itself: ["undefined",0,false,false,true,false,0,false,false]
+static bound: ["undefined",0,false,false,true,false,0,false,false]
+static clone: ["undefined",0,false,false,true,false,0,false,false]
+Closure [ <internal> static public method undefined ] {
+}
+Method [ <internal> public method __invoke ] {
+}
+["static undefined[1,2]","static undefined[1]","static undefined[]","static undefined[3]"]
+class itself: ["other",0,false,false,true,false,0,false,false]
+class bound: ["other",0,false,false,true,false,0,false,false]
+class clone: ["other",0,false,false,true,false,0,false,false]
+Closure [ <internal> static public method other ] {
+}
+Method [ <internal> public method __invoke ] {
+}
+["static other[1,2]","static other[1]","static other[]","static other[3]"]
+syntax itself: ["undefined",1,true,true,false,false,1,true,true]
+syntax bound: ["undefined",1,true,true,false,false,1,true,true]
+syntax clone: ["undefined",1,true,true,false,false,1,true,true]
+Closure [ <internal> public method &undefined ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> mixed ...$arguments ]
+  }
+}
+Method [ <internal> public method &__invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> mixed ...$arguments ]
+  }
+}
+["undefined[1,2]","undefined[1]","undefined[]","undefined[3]"]
+declared itself: ["real",2,true,false,false,false,2,true,false]
+declared bound: ["real",2,true,false,false,false,2,true,false]
+declared clone: ["real",2,true,false,false,false,2,true,false]
+Closure [ <user> public method real ] {
+  @@ from_callable.php 2 - 2
+
+  - Parameters [2] {
+    Parameter #0 [ <required> int $a ]
+    Parameter #1 [ <optional> &...$b ]
+  }
+  - Return [ int ]
+}
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [2] {
+    Parameter #0 [ <required> int $a ]
+    Parameter #1 [ <optional> &...$b ]
+  }
+  - Return [ int ]
+}
+function itself: ["strlen",1,false,false,false,"Core",1,false,false]
+function bound: ["strlen",1,false,false,false,"Core",1,false,false]
+function clone: ["strlen",1,false,false,false,"Core",1,false,false]
+Closure [ <internal:Core> function strlen ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <required> string $string ]
+  }
+  - Return [ int ]
+}
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <required> string $string ]
+  }
+  - Return [ int ]
+}

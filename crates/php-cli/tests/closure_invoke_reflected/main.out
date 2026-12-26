@@ -1,0 +1,387 @@
+call by constructor: Closure::__invoke(Parameter #0 [ <optional> mixed ...$arguments ]) 10 [true,false,true,false,false,false,false,false,false,1,false,0]
+  invoke "nothing(a)"
+  invokeArgs "nothing(b,3)"
+  no argument "nothing()"
+  named "nothing(x=5)"
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,"nothing(c)"]
+call by getMethod: Closure::__invoke(Parameter #0 [ <optional> mixed ...$arguments ]) 10 [true,false,true,false,false,false,false,false,false,1,false,0]
+  invoke "nothing(a)"
+  invokeArgs "nothing(b,3)"
+  no argument "nothing()"
+  named "nothing(x=5)"
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,"nothing(c)"]
+  another closure "other 7"
+call by parameter: Closure::__invoke(Parameter #0 [ <optional> mixed ...$arguments ]) 10 [true,false,true,false,false,false,false,false,false,1,false,0]
+  invoke "nothing(a)"
+  invokeArgs "nothing(b,3)"
+  no argument "nothing()"
+  named "nothing(x=5)"
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,"nothing(c)"]
+  another closure "other 7"
+call by getMethods: Closure::__invoke(Parameter #0 [ <optional> mixed ...$arguments ]) 10 [true,false,true,false,false,false,false,false,false,1,false,0]
+  invoke "nothing(a)"
+  invokeArgs "nothing(b,3)"
+  no argument "nothing()"
+  named "nothing(x=5)"
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,"nothing(c)"]
+  another closure "other 7"
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> mixed ...$arguments ]
+  }
+}
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> mixed ...$arguments ]
+  }
+}
+callstatic by constructor: Closure::__invoke(Parameter #0 [ <optional> mixed ...$arguments ]) 10 [true,false,true,false,false,false,false,false,false,1,false,0]
+  invoke "static other(a)"
+  invokeArgs "static other(b,3)"
+  no argument "static other()"
+  named "static other(5)"
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,"static other(c)"]
+callstatic by getMethod: Closure::__invoke(Parameter #0 [ <optional> mixed ...$arguments ]) 10 [true,false,true,false,false,false,false,false,false,1,false,0]
+  invoke "static other(a)"
+  invokeArgs "static other(b,3)"
+  no argument "static other()"
+  named "static other(5)"
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,"static other(c)"]
+  another closure "other 7"
+callstatic by parameter: Closure::__invoke(Parameter #0 [ <optional> mixed ...$arguments ]) 10 [true,false,true,false,false,false,false,false,false,1,false,0]
+  invoke "static other(a)"
+  invokeArgs "static other(b,3)"
+  no argument "static other()"
+  named "static other(5)"
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,"static other(c)"]
+  another closure "other 7"
+callstatic by getMethods: Closure::__invoke(Parameter #0 [ <optional> mixed ...$arguments ]) 10 [true,false,true,false,false,false,false,false,false,1,false,0]
+  invoke "static other(a)"
+  invokeArgs "static other(b,3)"
+  no argument "static other()"
+  named "static other(5)"
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,"static other(c)"]
+  another closure "other 7"
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> mixed ...$arguments ]
+  }
+}
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> mixed ...$arguments ]
+  }
+}
+bound by constructor: Closure::__invoke(Parameter #0 [ <required> $x ]; Parameter #1 [ <optional> $y = <default> ]) 21 [false,false,true,false,false,false,false,false,false,1,false,0]
+  invoke "Pka21"
+  invokeArgs "Pkb32"
+  no argument ArgumentCountError: Too few arguments to function P::{closure:P::bound():5}(), 0 passed and at least 1 expected
+  named "Pk523"
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,"Pkc24"]
+bound by getMethod: Closure::__invoke(Parameter #0 [ <required> $x ]; Parameter #1 [ <optional> $y = <default> ]) 21 [false,false,true,false,false,false,false,false,false,1,false,0]
+  invoke "Pka25"
+  invokeArgs "Pkb36"
+  no argument ArgumentCountError: Too few arguments to function P::{closure:P::bound():5}(), 0 passed and at least 1 expected
+  named "Pk527"
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,"Pkc28"]
+  another closure "other 7"
+bound by parameter: Closure::__invoke(Parameter #0 [ <required> $x ]; Parameter #1 [ <optional> $y = <default> ]) 21 [false,false,true,false,false,false,false,false,false,1,false,0]
+  invoke "Pka29"
+  invokeArgs "Pkb310"
+  no argument ArgumentCountError: Too few arguments to function P::{closure:P::bound():5}(), 0 passed and at least 1 expected
+  named "Pk5211"
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,"Pkc212"]
+  another closure "other 7"
+bound by getMethods: Closure::__invoke(Parameter #0 [ <required> $x ]; Parameter #1 [ <optional> $y = <default> ]) 21 [false,false,true,false,false,false,false,false,false,1,false,0]
+  invoke "Pka213"
+  invokeArgs "Pkb314"
+  no argument ArgumentCountError: Too few arguments to function P::{closure:P::bound():5}(), 0 passed and at least 1 expected
+  named "Pk5215"
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,"Pkc216"]
+  another closure "other 7"
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [2] {
+    Parameter #0 [ <required> $x ]
+    Parameter #1 [ <optional> $y = <default> ]
+  }
+}
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [2] {
+    Parameter #0 [ <required> $x ]
+    Parameter #1 [ <optional> $y = <default> ]
+  }
+}
+use by constructor: Closure::__invoke(Parameter #0 [ <required> $a ]; Parameter #1 [ <optional> $b = <default> ]) 21 [false,false,true,false,false,false,false,false,false,1,false,0]
+  invoke TypeError: Unsupported operand types: string + int
+  invokeArgs TypeError: Unsupported operand types: string + int
+  no argument ArgumentCountError: Too few arguments to function {closure:main.php:14}(), 0 passed and at least 1 expected
+  named Error: Unknown named parameter $x
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure TypeError: Unsupported operand types: string + int
+use by getMethod: Closure::__invoke(Parameter #0 [ <required> $a ]; Parameter #1 [ <optional> $b = <default> ]) 21 [false,false,true,false,false,false,false,false,false,1,false,0]
+  invoke TypeError: Unsupported operand types: string + int
+  invokeArgs TypeError: Unsupported operand types: string + int
+  no argument ArgumentCountError: Too few arguments to function {closure:main.php:14}(), 0 passed and at least 1 expected
+  named Error: Unknown named parameter $x
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure TypeError: Unsupported operand types: string + int
+  another closure "other 7"
+use by parameter: Closure::__invoke(Parameter #0 [ <required> $a ]; Parameter #1 [ <optional> $b = <default> ]) 21 [false,false,true,false,false,false,false,false,false,1,false,0]
+  invoke TypeError: Unsupported operand types: string + int
+  invokeArgs TypeError: Unsupported operand types: string + int
+  no argument ArgumentCountError: Too few arguments to function {closure:main.php:14}(), 0 passed and at least 1 expected
+  named Error: Unknown named parameter $x
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure TypeError: Unsupported operand types: string + int
+  another closure "other 7"
+use by getMethods: Closure::__invoke(Parameter #0 [ <required> $a ]; Parameter #1 [ <optional> $b = <default> ]) 21 [false,false,true,false,false,false,false,false,false,1,false,0]
+  invoke TypeError: Unsupported operand types: string + int
+  invokeArgs TypeError: Unsupported operand types: string + int
+  no argument ArgumentCountError: Too few arguments to function {closure:main.php:14}(), 0 passed and at least 1 expected
+  named Error: Unknown named parameter $x
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure TypeError: Unsupported operand types: string + int
+  another closure "other 7"
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [2] {
+    Parameter #0 [ <required> $a ]
+    Parameter #1 [ <optional> $b = <default> ]
+  }
+}
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [2] {
+    Parameter #0 [ <required> $a ]
+    Parameter #1 [ <optional> $b = <default> ]
+  }
+}
+private by constructor: Closure::__invoke(Parameter #0 [ <required> int $i ]) 11 [false,false,true,false,false,false,false,false,false,1,false,0]
+  invoke TypeError: P::hidden(): Argument #1 ($i) must be of type int, string given
+  invokeArgs TypeError: P::hidden(): Argument #1 ($i) must be of type int, string given
+  no argument ArgumentCountError: Too few arguments to function P::hidden(), 0 passed and exactly 1 expected
+  named Error: Unknown named parameter $x
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure TypeError: P::hidden(): Argument #1 ($i) must be of type int, string given, called in main.php on line 32
+private by getMethod: Closure::__invoke(Parameter #0 [ <required> int $i ]) 11 [false,false,true,false,false,false,false,false,false,1,false,0]
+  invoke TypeError: P::hidden(): Argument #1 ($i) must be of type int, string given
+  invokeArgs TypeError: P::hidden(): Argument #1 ($i) must be of type int, string given
+  no argument ArgumentCountError: Too few arguments to function P::hidden(), 0 passed and exactly 1 expected
+  named Error: Unknown named parameter $x
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure TypeError: P::hidden(): Argument #1 ($i) must be of type int, string given, called in main.php on line 32
+  another closure "other 7"
+private by parameter: Closure::__invoke(Parameter #0 [ <required> int $i ]) 11 [false,false,true,false,false,false,false,false,false,1,false,0]
+  invoke TypeError: P::hidden(): Argument #1 ($i) must be of type int, string given
+  invokeArgs TypeError: P::hidden(): Argument #1 ($i) must be of type int, string given
+  no argument ArgumentCountError: Too few arguments to function P::hidden(), 0 passed and exactly 1 expected
+  named Error: Unknown named parameter $x
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure TypeError: P::hidden(): Argument #1 ($i) must be of type int, string given, called in main.php on line 32
+  another closure "other 7"
+private by getMethods: Closure::__invoke(Parameter #0 [ <required> int $i ]) 11 [false,false,true,false,false,false,false,false,false,1,false,0]
+  invoke TypeError: P::hidden(): Argument #1 ($i) must be of type int, string given
+  invokeArgs TypeError: P::hidden(): Argument #1 ($i) must be of type int, string given
+  no argument ArgumentCountError: Too few arguments to function P::hidden(), 0 passed and exactly 1 expected
+  named Error: Unknown named parameter $x
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure TypeError: P::hidden(): Argument #1 ($i) must be of type int, string given, called in main.php on line 32
+  another closure "other 7"
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <required> int $i ]
+  }
+}
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <required> int $i ]
+  }
+}
+builtin by constructor: Closure::__invoke(Parameter #0 [ <required> string $string ]) 11 [false,false,true,false,false,false,false,true,false,1,false,0]
+  invoke 1
+  invokeArgs ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+  no argument ArgumentCountError: strlen() expects exactly 1 argument, 0 given
+  named Error: Unknown named parameter $x
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,1]
+builtin by getMethod: Closure::__invoke(Parameter #0 [ <required> string $string ]) 11 [false,false,true,false,false,false,false,true,false,1,false,0]
+  invoke 1
+  invokeArgs ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+  no argument ArgumentCountError: strlen() expects exactly 1 argument, 0 given
+  named Error: Unknown named parameter $x
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,1]
+  another closure "other 7"
+builtin by parameter: Closure::__invoke(Parameter #0 [ <required> string $string ]) 11 [false,false,true,false,false,false,false,true,false,1,false,0]
+  invoke 1
+  invokeArgs ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+  no argument ArgumentCountError: strlen() expects exactly 1 argument, 0 given
+  named Error: Unknown named parameter $x
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,1]
+  another closure "other 7"
+builtin by getMethods: Closure::__invoke(Parameter #0 [ <required> string $string ]) 11 [false,false,true,false,false,false,false,true,false,1,false,0]
+  invoke 1
+  invokeArgs ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+  no argument ArgumentCountError: strlen() expects exactly 1 argument, 0 given
+  named Error: Unknown named parameter $x
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,1]
+  another closure "other 7"
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <required> string $string ]
+  }
+  - Return [ int ]
+}
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <required> string $string ]
+  }
+  - Return [ int ]
+}
+variadic by constructor: Closure::__invoke(Parameter #0 [ <optional> ...$v ]) 10 [true,false,true,false,false,false,false,false,false,1,false,0]
+  invoke 1
+  invokeArgs 2
+  no argument 0
+  named 1
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,1]
+variadic by getMethod: Closure::__invoke(Parameter #0 [ <optional> ...$v ]) 10 [true,false,true,false,false,false,false,false,false,1,false,0]
+  invoke 1
+  invokeArgs 2
+  no argument 0
+  named 1
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,1]
+  another closure "other 7"
+variadic by parameter: Closure::__invoke(Parameter #0 [ <optional> ...$v ]) 10 [true,false,true,false,false,false,false,false,false,1,false,0]
+  invoke 1
+  invokeArgs 2
+  no argument 0
+  named 1
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,1]
+  another closure "other 7"
+variadic by getMethods: Closure::__invoke(Parameter #0 [ <optional> ...$v ]) 10 [true,false,true,false,false,false,false,false,false,1,false,0]
+  invoke 1
+  invokeArgs 2
+  no argument 0
+  named 1
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,1]
+  another closure "other 7"
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> ...$v ]
+  }
+}
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> ...$v ]
+  }
+}
+ref by constructor: Closure::__invoke(Parameter #0 [ <optional> mixed ...$arguments ]) 10 [true,false,true,false,false,true,false,false,false,1,false,0]
+  invoke 5
+  invokeArgs 5
+  no argument 5
+  named 5
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,5]
+ref by getMethod: Closure::__invoke(Parameter #0 [ <optional> mixed ...$arguments ]) 10 [true,false,true,false,false,true,false,false,false,1,false,0]
+  invoke 5
+  invokeArgs 5
+  no argument 5
+  named 5
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,5]
+  another closure "other 7"
+ref by parameter: Closure::__invoke(Parameter #0 [ <optional> mixed ...$arguments ]) 10 [true,false,true,false,false,true,false,false,false,1,false,0]
+  invoke 5
+  invokeArgs 5
+  no argument 5
+  named 5
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,5]
+  another closure "other 7"
+ref by getMethods: Closure::__invoke(Parameter #0 [ <optional> mixed ...$arguments ]) 10 [true,false,true,false,false,true,false,false,false,1,false,0]
+  invoke 5
+  invokeArgs 5
+  no argument 5
+  named 5
+  no closure ReflectionException: Given object is not an instance of the class this method was declared in
+  null ReflectionException: Trying to invoke non static method Closure::__invoke() without an object
+  getClosure [true,5]
+  another closure "other 7"
+Method [ <internal> public method &__invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> mixed ...$arguments ]
+  }
+}
+Method [ <internal> public method &__invoke ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> mixed ...$arguments ]
+  }
+}
+  trace ["P->{closure:P::trace()}","Closure->__invoke","ReflectionMethod->invoke","{closure:main.php}","attempt"]
+Method [ <internal> public method __invoke ] {
+}
+  of the class "Pkz217"
+  of the class "nothing(z)"

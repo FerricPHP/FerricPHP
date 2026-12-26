@@ -1,0 +1,8 @@
+foo{"name":5,"x":6}
+foo{"0":1,"name":5,"x":6}
+foo{"name":5,"args":6}
+foo{"0":1,"name":5,"args":6}
+bar{"name":5,"x":6}
+bar{"0":1,"name":5,"x":6}
+bar{"name":5,"args":6}
+bar{"0":1,"name":5,"args":6}

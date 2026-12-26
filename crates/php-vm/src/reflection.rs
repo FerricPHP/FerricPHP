@@ -159,56 +159,92 @@ impl FnRef {
         }
     }
 
-    /// The function of closure object `c` (with data `d`). A fake closure
-    /// of a `__call`/`__callStatic` trampoline reflects as the internal
-    /// function of `zend_closure_from_frame`: named after the called
-    /// method, with `zend_call_trampoline_arginfo` (`mixed ...$arguments`).
+    /// The function of closure object `c` (with data `d`).
     pub fn of_closure(c: &Obj, d: &ClosureData) -> Self {
-        let func = match &d.magic_name {
-            Some(name) => Func::Builtin(Rc::new(Builtin::new(
-                name.clone(),
-                crate::func::Signature {
-                    params: vec![ParamInfo {
-                        name: ZStr::from("arguments"),
-                        by_ref: false,
-                        variadic: true,
-                        ty: Some(TypeDecl::mixed()),
-                        has_default: false,
-                        default_text: None,
-                        promote: 0,
-                        sensitive: false,
-                        default_expr: None,
-                        doc_comment: None,
-                        attributes: crate::few::Few::new(),
-                    }],
-                    defaults: Vec::new(),
-                    required: 0,
-                    return_type: None,
-                },
-                flags::PUBLIC
-                    | flags::VARIADIC
-                    | (d.func.flags() & (flags::STATIC | flags::RETURN_REF | flags::DEPRECATED)),
-                reflected_trampoline,
-            ))),
-            None => d.func.clone(),
-        };
         FnRef {
-            what: Reflected::Function(func),
+            what: Reflected::Function(Self::closure_func(d)),
             class: None,
             closure: Some(c.clone()),
         }
     }
 
+    /// `zend_get_closure_invoke_method`: the method `__invoke` of `Closure`
+    /// (`class`) for a closure with data `d`, whose parameters it shows.
+    /// `closure`: the object, where the reflection object keeps it.
+    pub fn invoke_of_closure(class: &Rc<Class>, d: &ClosureData, closure: Option<&Obj>) -> Self {
+        FnRef {
+            what: Reflected::Method(Rc::new(Method {
+                name: ZStr::from("__invoke"),
+                func: Self::closure_func(d),
+                flags: flags::PUBLIC,
+                scope: Rc::downgrade(class),
+                proto_scope: Rc::downgrade(class),
+            })),
+            class: Some(class.clone()),
+            closure: closure.cloned(),
+        }
+    }
+
+    /// What a closure with data `d` reflects as: its function. A fake
+    /// closure of a `__call`/`__callStatic` trampoline reflects as the
+    /// internal function of `zend_closure_from_frame`: named after the
+    /// called method, with `zend_call_trampoline_arginfo`
+    /// (`mixed ...$arguments`), or none by `Closure::fromCallable()`.
+    fn closure_func(d: &ClosureData) -> Func {
+        match &d.magic_name {
+            Some(name) => {
+                let arguments = ParamInfo {
+                    name: ZStr::from("arguments"),
+                    by_ref: false,
+                    variadic: true,
+                    ty: Some(TypeDecl::mixed()),
+                    has_default: false,
+                    default_text: None,
+                    promote: 0,
+                    sensitive: false,
+                    default_expr: None,
+                    doc_comment: None,
+                    attributes: crate::few::Few::new(),
+                };
+                let (params, shown) = if d.from_callable {
+                    (Vec::new(), 0)
+                } else {
+                    (vec![arguments], flags::VARIADIC | flags::RETURN_REF)
+                };
+                Func::Builtin(Rc::new(Builtin::new(
+                    name.clone(),
+                    crate::func::Signature {
+                        params,
+                        defaults: Vec::new(),
+                        required: 0,
+                        return_type: None,
+                    },
+                    flags::PUBLIC
+                        | flags::NO_MODULE
+                        | (flags::VARIADIC & shown)
+                        | (d.func.flags() & (flags::STATIC | flags::DEPRECATED | shown)),
+                    reflected_trampoline,
+                )))
+            }
+            None => d.func.clone(),
+        }
+    }
+
+    /// `Closure::__invoke`, which calls the closure it is called on
+    /// (`ZEND_ACC_CALL_VIA_HANDLER`).
+    pub fn is_closure_invoke(&self) -> bool {
+        self.entry().is_some_and(|m| {
+            m.name.as_bytes() == b"__invoke"
+                && m.scope
+                    .upgrade()
+                    .is_some_and(|c| c.lc_name.as_bytes() == b"closure")
+        })
+    }
+
     /// `Closure::__invoke` of a closure object: an internal trampoline
     /// with the closure's (userland) arginfo (`ZEND_ACC_USER_ARG_INFO`).
     pub fn is_trampoline(&self) -> bool {
-        self.func().is_user()
-            && self.entry().is_some_and(|m| {
-                m.name.as_bytes() == b"__invoke"
-                    && m.scope
-                        .upgrade()
-                        .is_some_and(|c| c.lc_name.as_bytes() == b"closure")
-            })
+        self.func().is_user() && self.is_closure_invoke()
     }
 
     /// Whether this is user code (`ZEND_USER_FUNCTION`).

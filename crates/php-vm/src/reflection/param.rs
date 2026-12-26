@@ -140,20 +140,7 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                         c.lc_name.as_bytes() == b"closure" && mn.eq_ignore_ascii_case(b"__invoke"),
                     ) {
                         match vm.closure_data(ob) {
-                            Some(d) => {
-                                let m = Rc::new(crate::func::Method {
-                                    name: ZStr::from("__invoke"),
-                                    func: d.func,
-                                    flags: crate::func::flags::PUBLIC,
-                                    scope: Rc::downgrade(&c),
-                                    proto_scope: Rc::downgrade(&c),
-                                });
-                                FnRef {
-                                    what: Reflected::Method(m),
-                                    class: Some(c.clone()),
-                                    closure: None,
-                                }
-                            }
+                            Some(d) => FnRef::invoke_of_closure(&c, &d, None),
                             None => {
                                 return Err(rexc(
                                     vm,

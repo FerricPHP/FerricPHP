@@ -108,6 +108,9 @@ pub struct ClosureData {
     pub func: Func,
     /// Created by `Closure::fromCallable` / first-class callable syntax.
     pub fake: bool,
+    /// Made by `Closure::fromCallable()`, whose closure of a `__call` target
+    /// has no parameters to show (`zend_create_closure_from_callable`).
+    pub from_callable: bool,
     /// `__call` target name for fake closures of magic methods.
     pub magic_name: Option<ZStr>,
     /// `ZEND_PARTIAL_OF_CLOSURE`: the partial application of a closure, the
@@ -484,6 +487,7 @@ pub(crate) unsafe fn free_closure_data(d: &mut ClosureData) {
         called,
         func,
         fake: _,
+        from_callable: _,
         magic_name,
         partial_inner: _,
         zend,
@@ -662,6 +666,7 @@ impl Vm {
                 called: std::mem::transmute::<*mut (), Option<Rc<Class>>>(called),
                 func: Func::User(Rc::from_raw(f)),
                 fake: false,
+                from_callable: false,
                 magic_name: None,
                 partial_inner: None,
                 zend: ZendClosureFunc::default(),
@@ -760,6 +765,7 @@ impl Vm {
             called,
             vars: Vec::new(),
             fake: false,
+            from_callable: false,
             magic_name: None,
             partial_inner: if partial_of_closure {
                 f.uses.first().map(|u| u.cv)
@@ -863,6 +869,7 @@ impl Vm {
             called: call.called,
             vars: Vec::new(),
             fake: true,
+            from_callable: false,
             magic_name: call.extra.and_then(|e| e.magic_name),
             partial_inner: None,
             zend: ZendClosureFunc::default(),
@@ -917,7 +924,13 @@ impl Vm {
             }
         }
         match self.zend_is_callable(v, false)? {
-            Ok(call) => Ok(self.fake_closure(call)),
+            Ok(call) => {
+                let made = self.fake_closure(call);
+                if let Kind::Object(o) = made.kind() {
+                    object::internal::<ClosureData, _>(o, |d| d.from_callable = true);
+                }
+                Ok(made)
+            }
             Err(err) => Err(self.make_throw(
                 "TypeError",
                 &format!("Failed to create closure from callable: {err}"),
@@ -1147,6 +1160,7 @@ impl Vm {
             called: Some(cls.clone()),
             func: d.func.clone(),
             fake: false,
+            from_callable: false,
             magic_name: None,
             partial_inner: None,
             zend: ZendClosureFunc::default(),
@@ -1398,6 +1412,7 @@ impl Vm {
             called,
             vars,
             fake: d.fake,
+            from_callable: d.from_callable,
             magic_name: d.magic_name.clone(),
             partial_inner: d.partial_inner,
             zend: ZendClosureFunc::default(),
