@@ -1,0 +1,182 @@
+round 0
+any: "any"
+string: "text"
+list: [1,2]
+next: Child
+chain: "child"
+chain of temporaries: "Box"
+union: 5
+union as int: 5
+uninitialised: Error: Typed property Box::$unset must not be accessed before initialization at 35
+    Box->getUnset 108
+    {closure:reads.php:108} 7
+    show 108
+readonly: Error: Typed property Box::$ro must not be accessed before initialization at 36
+    Box->getRo 109
+    {closure:reads.php:109} 7
+    show 109
+coerced: 12
+wrong class: TypeError: Box::getHintedSelf(): Return value must be of type Box, string returned at 39
+    Box->getHintedSelf 111
+    {closure:reads.php:111} 7
+    show 111
+
+Warning: Undefined property: Box::$none in reads.php on line 41
+undeclared: null
+literal: "box"
+bool: true
+empty array: []
+void: null
+this: ["any","text","Box","box"]
+child this: ["child","text","Box","child"]
+child own: ["Box","Child"]
+extra arguments: "any"
+unpacked none: "any"
+named: Error: Unknown named parameter $x at 122
+    {closure:reads.php:122} 7
+    show 122
+default parameter: "any"
+first class: "text"
+to string: "texttext"
+round 1
+any: "any"
+string: "text"
+list: [1,2]
+next: Child
+chain: "child"
+chain of temporaries: "Box"
+union: 5
+union as int: 5
+uninitialised: Error: Typed property Box::$unset must not be accessed before initialization at 35
+    Box->getUnset 108
+    {closure:reads.php:108} 7
+    show 108
+readonly: Error: Typed property Box::$ro must not be accessed before initialization at 36
+    Box->getRo 109
+    {closure:reads.php:109} 7
+    show 109
+coerced: 12
+wrong class: TypeError: Box::getHintedSelf(): Return value must be of type Box, string returned at 39
+    Box->getHintedSelf 111
+    {closure:reads.php:111} 7
+    show 111
+
+Warning: Undefined property: Box::$none in reads.php on line 41
+undeclared: null
+literal: "box"
+bool: true
+empty array: []
+void: null
+this: ["any","text","Box","box"]
+child this: ["child","text","Box","child"]
+child own: ["Box","Child"]
+extra arguments: "any"
+unpacked none: "any"
+named: Error: Unknown named parameter $x at 122
+    {closure:reads.php:122} 7
+    show 122
+default parameter: "any"
+first class: "text"
+to string: "texttext"
+round 2
+any: "any"
+string: "text"
+list: [1,2]
+next: Child
+chain: "child"
+chain of temporaries: "Box"
+union: "five"
+union as int: TypeError: Box::getUInt(): Return value must be of type int, string returned at 34
+    Box->getUInt 107
+    {closure:reads.php:107} 7
+    show 107
+uninitialised: 3
+readonly: 7
+coerced: 13
+wrong class: TypeError: Box::getHintedSelf(): Return value must be of type Box, string returned at 39
+    Box->getHintedSelf 111
+    {closure:reads.php:111} 7
+    show 111
+
+Warning: Undefined property: Box::$none in reads.php on line 41
+undeclared: null
+literal: "box"
+bool: true
+empty array: []
+void: null
+this: ["any","text","Box","box"]
+child this: ["child","text","Box","child"]
+child own: ["Box","Child"]
+extra arguments: "any"
+unpacked none: "any"
+named: Error: Unknown named parameter $x at 122
+    {closure:reads.php:122} 7
+    show 122
+default parameter: "any"
+first class: "text"
+to string: "texttext"
+== several classes at one site
+Box Box
+Child Box
+UseT trait
+UseT2 own
+Child Box
+Box Box
+UseT
+aA1
+aA1
+== magic, unset and hooks
+p [get missing]magic missing
+p [get missing]magic missing
+[get plain]magic plain [get missing]magic missing
+[hook]from hook B
+[hook]from hook B
+== references
+ref 0 ref 0!
+ref 1 ref 1!
+ref 2 ref 2!
+ref 2
+[[1,2,3],[1,2]]
+== a changed value at the same site
+integer same
+double same
+NULL same
+boolean same
+string same
+array same
+object same
+resource same
+== destructors
+[~a __destruct:197 ][~a held __destruct:197 ]a
+[~b __destruct:198 ][~b held __destruct:198 ]b held
+[~c __destruct:199 ][~c held __destruct:199 ]lit
+[~d __destruct:200 ][~d held __destruct:200 ]
+[~e __destruct:202 ][~e held __destruct:202 ]
+[~f __destruct:206 ]
+f held
+[~f held __destruct:208 ]
+[~a __destruct:197 ][~a held __destruct:197 ]a
+[~b __destruct:198 ][~b held __destruct:198 ]b held
+[~c __destruct:199 ][~c held __destruct:199 ]lit
+[~d __destruct:200 ][~d held __destruct:200 ]
+[~e __destruct:202 ][~e held __destruct:202 ]
+[~f __destruct:206 ]
+f held
+[~f held __destruct:208 ]
+== possible roots
+1 1, 1 1, 1 1
+== lazy objects
+box [init]made made
+[real]real real real 
+== attributes, statics, by reference
+[Method Marked::old() is deprecated, use q at 250]p [The return value of method Marked::keep() should either be used or intentionally ignored by casting it as (void) at 251][The return value of method Marked::keepLit() should either be used or intentionally ignored by casting it as (void) at 252]static p0 Generator n
+[Method Marked::old() is deprecated, use q at 250]p0 [The return value of method Marked::keep() should either be used or intentionally ignored by casting it as (void) at 251][The return value of method Marked::keepLit() should either be used or intentionally ignored by casting it as (void) at 252]static p01 Generator n
+== handed over as arguments and nested
+A-B-A B
+A-B-A B
+A-B-A B
+Call to a member function a() on null at 274
+== the result as a statement's condition
+no Tnull
+yes Tnull
+yes Tnull

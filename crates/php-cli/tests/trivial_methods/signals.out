@@ -1,0 +1,32 @@
+[{closure:19}:- posix_kill:30]start 1 signal 1
+[{closure:19}:- posix_kill:12 S->raise:31]1 signal 2 lit lit
+[{closure:19}:- posix_kill:12 S->raise:32]lit signal 3 lit signal 3
+[{closure:19}:- posix_kill:30]signal 3 1 signal 4
+[{closure:19}:- posix_kill:12 S->raise:31]1 signal 5 lit lit
+[{closure:19}:- posix_kill:12 S->raise:32]lit signal 6 lit signal 6
+[{closure:19}:- posix_kill:30]signal 6 1 signal 7
+[{closure:19}:- posix_kill:12 S->raise:31]1 signal 8 lit lit
+[{closure:19}:- posix_kill:12 S->raise:32]lit signal 9 lit signal 9
+signal 9 1 signal 9
+1 signal 9 lit lit
+lit signal 9 lit signal 9
+[{closure:19}:- pcntl_signal_dispatch:33][{closure:19}:- pcntl_signal_dispatch:33][{closure:19}:- pcntl_signal_dispatch:33]signal 12 signal 12 lit
+signal 12 1 signal 12
+1 signal 12 lit lit
+lit signal 12 lit signal 12
+[{closure:19}:- pcntl_signal_dispatch:33][{closure:19}:- pcntl_signal_dispatch:33][{closure:19}:- pcntl_signal_dispatch:33]signal 15 signal 15 lit
+signal 15 1 signal 15
+1 signal 15 lit lit
+lit signal 15 lit signal 15
+[{closure:19}:- pcntl_signal_dispatch:33][{closure:19}:- pcntl_signal_dispatch:33][{closure:19}:- pcntl_signal_dispatch:33]signal 18 signal 18 lit
+[{closure:19}:- posix_kill:30]signal 18 1 signal 19
+[{closure:19}:- posix_kill:12 S->raise:31]1 signal 20 lit lit
+[{closure:19}:- posix_kill:12 S->raise:32]lit signal 21 lit signal 21
+[{closure:19}:- posix_kill:30]signal 21 1 signal 22
+[{closure:19}:- posix_kill:12 S->raise:31]1 signal 23 lit lit
+[{closure:19}:- posix_kill:12 S->raise:32]lit signal 24 lit signal 24
+[{closure:19}:- posix_kill:30]signal 24 1 signal 25
+[{closure:19}:- posix_kill:12 S->raise:31]1 signal 26 lit lit
+[{closure:19}:- posix_kill:12 S->raise:32]lit signal 27 lit signal 27
+from the handler at 38, 2 frames
+from the handler at 38, 2 frames
