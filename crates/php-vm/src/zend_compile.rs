@@ -7708,6 +7708,8 @@ impl ZendCompile {
         self.add_literal(Value::Str(lc));
         if let Some(short) = ns_short {
             self.add_literal(Value::Str(ZStr::from(short)));
+            // (The global function found last, for the next request.)
+            self.ops[init].op1 = self.alloc_kept_slots(2);
         }
         let slot = self.alloc_cache_slot();
         {
@@ -14521,6 +14523,7 @@ const KEPT_SLOT: u32 = 1 << 31;
 fn kept_slot_of(o: &mut ZendOp) -> Option<&mut u32> {
     match o.opcode {
         op::INIT_METHOD_CALL | op::INIT_FCALL => Some(&mut o.result),
+        op::INIT_NS_FCALL_BY_NAME => Some(&mut o.op1),
         op::FETCH_OBJ_R
         | op::FETCH_OBJ_W
         | op::FETCH_OBJ_RW

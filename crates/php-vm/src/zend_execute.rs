@@ -18130,6 +18130,23 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
             .add((*opline).result as usize)
             .cast::<usize>();
         let mut fbc = *slot as *const OpArray;
+        // The site's kept slots (`op1`): the internal function an earlier
+        // request found by the global name, and the namespaced name's tag.
+        // It is this request's too, unless that one has declared a function
+        // of the namespaced name by now, which the tag tells.
+        let global_before = (*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add(if NS { (*opline).op1 as usize } else { 0 })
+            .cast::<usize>();
+        if NS && fbc.is_null() && *global_before != 0 {
+            #[allow(clippy::cast_possible_truncation)] // a tag was put there
+            let tag = *global_before.add(1) as u32;
+            if vm.functions.lacks(tag) {
+                *slot = *global_before;
+                fbc = *slot as *const OpArray;
+            }
+        }
         // An internal function found before (`CACHED_PTR`): its record.
         if !fbc.is_null() && *fbc.cast::<u8>() == ZEND_INTERNAL_FUNCTION {
             let num_args = (*opline).extended_value;
@@ -18173,6 +18190,11 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
                         // record lives as long as the function.)
                         Callee::Internal(f) => {
                             *slot = f as usize;
+                            if NS {
+                                *global_before = f as usize;
+                                *global_before.add(1) =
+                                    crate::name_map::tag_of(name.hash_value()) as usize;
+                            }
                             f.cast()
                         }
                         Callee::Plain(f) => {
