@@ -9564,10 +9564,13 @@ unsafe fn callable_by_name_slow(
 ) -> Option<(bool, *const u8)> {
     let raw = s.as_bytes();
     let name = raw.strip_prefix(b"\\").unwrap_or(raw);
-    let found: Option<*const crate::func::Func> = if s.is_known_ascii_lowercase() {
-        vm.functions.get(name).map(ptr::from_ref)
-    } else {
-        crate::classlink::with_lc(name, |lc| vm.functions.get(lc).map(ptr::from_ref))
+    // The name as it is spelled first, by the hash its string keeps
+    // (`zend_is_callable_check_func`): lower-cased and hashed again only
+    // when no function has that very name.
+    let found: Option<*const crate::func::Func> = match vm.functions.get(s) {
+        Some(f) => Some(ptr::from_ref(f)),
+        None if name.len() == raw.len() && s.is_known_ascii_lowercase() => None,
+        None => crate::classlink::with_lc(name, |lc| vm.functions.get(lc).map(ptr::from_ref)),
     };
     // SAFETY: a function of the table; an internal record is boxed in
     // `zend_internal_by_ptr`, which never drops one.
@@ -21308,10 +21311,12 @@ pub(crate) fn resolve_fast_callable(
         php_runtime::Kind::Str(s) => {
             let raw = s.as_bytes();
             let name = raw.strip_prefix(b"\\").unwrap_or(raw);
-            let f = if s.is_known_ascii_lowercase() {
-                vm.functions.get(name)
-            } else {
-                crate::classlink::with_lc(name, |lc| vm.functions.get(lc))
+            // (As it is spelled first: see `callable_by_name_slow`.)
+            let f = match vm.functions.get(s) {
+                None if name.len() < raw.len() || !s.is_known_ascii_lowercase() => {
+                    crate::classlink::with_lc(name, |lc| vm.functions.get(lc))
+                }
+                found => found,
             };
             let Some(f) = f else {
                 // `'Class::method'`.

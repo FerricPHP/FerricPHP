@@ -41,6 +41,7 @@ mod php_cli_tests {
     mod builtin_new;
     mod call_plans;
     mod call_shapes;
+    mod callback_names;
     mod casts_and_static_calls;
     mod cgi_requests;
     mod cgi_script_dir_and_preload;
@@ -139,6 +140,7 @@ mod php_cli_tests {
     mod property_table_sharing;
     mod quick_includes;
     mod quick_iterators;
+    mod reflection_handles;
     mod reflection_objects;
     mod reflection_state;
     mod reflection_types;
