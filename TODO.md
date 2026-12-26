@@ -187,21 +187,6 @@ liblzma has no row: only libxml2 and libxslt load it.
     has. `mysqli_connect('localhost', ...)` therefore fails here ("No such file or
     directory") on a host where it connects under C. The job sets both sockets, as
     upstream's install action does.
-  - Ours only (C passes them under the job's ini), open:
-    - Mailer's `SocketStreamTest::testOverlappingHandshakesReportTheirOwnErrors` (1),
-      php-ext-streams (another agent's crate): `stream_socket_enable_crypto()` runs the TLS
-      hook inside `bridge::deferring_flush`, so every stream warning raised meanwhile is
-      queued and raised after the hook, named `stream_socket_enable_crypto()` on its call's
-      line. That includes the warnings of user code the hook calls (a `cafile` option's
-      `__toString()` running `fopen()`: C reports `fopen()` on its own line) and, with
-      fibers, those of another fiber that runs while this one is suspended in the hook.
-      Repro: `ssl6.php` in the item's report (no fibers). About 1 h.
-    - Translation's `FileDumperTest::testDumpWhenTheDirectoryIsCreatedConcurrently` (1),
-      php-streams (another agent's crate): a recursive `mkdir()` expands its path with
-      `paths::expand_filepath` (`CWD_FILEPATH`, symbolic links resolved), where C's
-      `php_plain_files_mkdir` uses `expand_filepath_with_mode(..., CWD_EXPAND)`. So
-      `mkdir("dir/dangling-link", 0777, true)` creates the link's target and returns true;
-      C fails with "File exists". About 30 min.
   - Not ours, opcache (C fails the same tests under the job's ini and passes them all with
     `-d opcache.enable_cli=0`): Laravel's `RouteCachingTest` (2), `ConfigCacheCommandTest`
     (3) and `ProviderMakeCommandTest` (0 or 1, by timing); Symfony Routing's
