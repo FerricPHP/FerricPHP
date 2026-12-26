@@ -375,6 +375,115 @@ fn changed_scripts_and_links() {
     assert_eq!(fpm.get(&script, &[]), "third");
 }
 
+/// `$_SERVER` and `$_ENV` import the environment once: the one a script names
+/// first is what the other starts from, as it was made. Neither has the
+/// client's `Proxy:` header as `HTTP_PROXY` (CVE-2016-5385).
+#[test]
+fn server_and_env_start_from_each_other() {
+    // Named in files of their own: each is made when its file is compiled.
+    let show = "<?php $seen = []; foreach (['HTTP_PROXY', 'REQUEST_METHOD', 'PHP_SELF', \
+                'REQUEST_TIME', 'argc', 'LATE', 'MINE'] as $k) if (isset($a[$k])) $seen[] = $k; \
+                echo $name, ': ', implode(' ', $seen), \"\\n\";";
+    let scripts = [
+        ("server_env", "include 'server'; include 'env';"),
+        ("env_server", "include 'env'; include 'server';"),
+        (
+            "server_changed",
+            "putenv('LATE=1'); include 'server'; include 'change'; include 'env';",
+        ),
+        (
+            "env_changed",
+            "include 'env'; putenv('LATE=1'); include 'server'; putenv('LATE');",
+        ),
+    ];
+    let both = "S: REQUEST_METHOD PHP_SELF REQUEST_TIME\nE: REQUEST_METHOD PHP_SELF REQUEST_TIME\n";
+    let env_first = "E: REQUEST_METHOD\nS: REQUEST_METHOD PHP_SELF REQUEST_TIME\n";
+    let with_argc = both.replace("REQUEST_TIME", "REQUEST_TIME argc");
+    let swapped = |s: &str| {
+        let (server, env) = s.split_once('\n').unwrap();
+        format!("{env}{server}\n")
+    };
+    let runs: [(&str, &[&str], [String; 4]); 5] = [
+        (
+            "lazy",
+            &["variables_order=EGPCS"],
+            [
+                both.to_string(),
+                env_first.to_string(),
+                both.replace("REQUEST_TIME", "REQUEST_TIME LATE"),
+                env_first.to_string(),
+            ],
+        ),
+        (
+            "argc",
+            &[
+                "variables_order=EGPCS",
+                "register_argc_argv=1",
+                "error_reporting=0",
+            ],
+            [
+                with_argc.clone(),
+                swapped(&with_argc),
+                with_argc.clone(),
+                swapped(&with_argc),
+            ],
+        ),
+        (
+            "eager",
+            &["variables_order=EGPCS", "auto_globals_jit=0"],
+            [
+                both.to_string(),
+                swapped(both),
+                both.to_string(),
+                swapped(both),
+            ],
+        ),
+        (
+            "no_env",
+            &["variables_order=GPCS"],
+            [
+                "S: REQUEST_METHOD PHP_SELF REQUEST_TIME\nE: \n".to_string(),
+                "E: \nS: REQUEST_METHOD PHP_SELF REQUEST_TIME\n".to_string(),
+                "S: REQUEST_METHOD PHP_SELF REQUEST_TIME LATE\nE: \n".to_string(),
+                "E: \nS: REQUEST_METHOD PHP_SELF REQUEST_TIME LATE\n".to_string(),
+            ],
+        ),
+        (
+            "no_server",
+            &["variables_order=EGPC"],
+            [
+                "S: \nE: REQUEST_METHOD\n".to_string(),
+                "E: REQUEST_METHOD\nS: \n".to_string(),
+                "S: \nE: REQUEST_METHOD LATE\n".to_string(),
+                "E: REQUEST_METHOD\nS: \n".to_string(),
+            ],
+        ),
+    ];
+    for (tag, ini, expected) in runs {
+        let fpm = Fpm::start(tag, ini);
+        for (name, code) in scripts {
+            // Files of its own: opcache keeps with a script which of the
+            // arrays existed when it was compiled, and makes those again.
+            let file = |f: &str, code: &str| fpm.write(&format!("{name}/{f}"), code);
+            file("show", show);
+            file(
+                "server",
+                "<?php $a = $_SERVER; $name = 'S'; include 'show';",
+            );
+            file("env", "<?php $a = $_ENV; $name = 'E'; include 'show';");
+            file("change", "<?php $_SERVER['MINE'] = 1;");
+            file("x.php", &format!("<?php {code}"));
+        }
+        for _ in 0..3 {
+            for ((name, _), want) in scripts.iter().zip(&expected) {
+                let script = fpm.dir.join(name).join("x.php");
+                let got = fpm.get(&script, &[("HTTP_PROXY", "http://client/")]);
+                assert_eq!(&got, want, "{tag} {name}");
+            }
+        }
+    }
+}
+
 /// The realpath cache holds the script, looked up for the request's
 /// information, and nothing is looked up again by later requests.
 #[test]

@@ -170,13 +170,15 @@ impl Drop for EnvState {
 #[derive(Debug, Default)]
 pub struct EnvSnapshot(Vec<(Vec<u8>, Option<Vec<u8>>)>);
 
-/// `getenv()` without arguments (`php_load_environment_variables`):
-/// well-formed entries whose names contain no ` `, `.`, `[`.
+/// `getenv()` without arguments, and the environment's part of `$_ENV` and
+/// `$_SERVER` (`php_import_environment_variables()`): well-formed entries
+/// whose names contain no ` `, `.`, `[`.
 #[must_use]
 pub fn getenv_all() -> ZArray {
-    let mut out = ZArray::new();
+    let vars = environment();
+    let mut out = ZArray::with_capacity(vars.len());
     let t = out.make_mut();
-    for (k, v) in environment() {
+    for (k, v) in vars {
         if k.iter().any(|c| matches!(c, b'=' | b' ' | b'.' | b'[')) {
             continue;
         }

@@ -67,6 +67,7 @@ php-support = { path = "../php-support", default-features = false }
 php-sapi = { path = "../php-sapi" }
 php-streams = { path = "../php-streams", default-features = false }
 php-ext-stdmisc = { path = "../php-ext-stdmisc", default-features = false }
+php-stdmisc = { path = "../php-stdmisc", default-features = false }
 php-ext-stdstr = { path = "../php-ext-stdstr" }
 php-ext-streams = { path = "../php-ext-streams", default-features = false }
 php-ext-stdarr = { path = "../php-ext-stdarr" }
@@ -159,7 +160,6 @@ php-sodium = { path = "../php-sodium" }
 php-spl = { path = "../php-spl" }
 php-sqlite = { path = "../php-sqlite" }
 php-stdarr = { path = "../php-stdarr" }
-php-stdmisc = { path = "../php-stdmisc", default-features = false }
 php-uri = { path = "../php-uri" }
 php-xmlreader = { path = "../php-xmlreader" }
 php-xsl = { path = "../php-xsl" }

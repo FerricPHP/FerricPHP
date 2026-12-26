@@ -163,6 +163,11 @@ pub struct CgiReply {
 }
 
 impl CgiInfo {
+    /// Whether php-fpm serves the request, not php-cgi.
+    pub fn is_fpm(&self) -> bool {
+        self.fpm_log.is_some()
+    }
+
     /// `fcgi_getenv(request, name)`: `name` in the `FastCGI` environment.
     pub fn fcgi_getenv(&self, name: &[u8]) -> Option<&[u8]> {
         self.fcgi_env
@@ -932,11 +937,7 @@ fn getenv_cgi(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return orig.map_or(Ok(Value::Bool(false)), |f| f(vm, a));
     };
     if !a.has(0) || a.at(0).is_null() {
-        let mut all = ZArray::new();
-        for (k, v) in php_stdmisc::system::environment() {
-            all.make_mut()
-                .insert(ArrayKey::from_bytes(&k), str_value(&v));
-        }
+        let mut all = php_stdmisc::system::getenv_all();
         for (k, v) in fcgi_env.iter().rev() {
             crate::vars::register_server_var(vm, k, str_value(v), &mut all);
         }
