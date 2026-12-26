@@ -7524,6 +7524,20 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
         );
         if literal && *cache == ce {
             let w1 = *cache.add(1);
+            if w1 & 4 != 0 {
+                // A static method on C's ops resolved at this site last
+                // time (the op array tagged with bit 2).
+                let called = called_scope_word(crate::object::class_of(&o));
+                drop(o);
+                return static_method_frame_of_object(
+                    vm,
+                    ex,
+                    opline,
+                    (w1 & !7) as *const OpArray,
+                    argc,
+                    called,
+                );
+            }
             if w1 & 2 != 0 {
                 // A public builtin method resolved at this site last time:
                 // the word is its call record (tagged with bit 1; a record
@@ -7637,6 +7651,31 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
                     *cache.add(1) = oa as usize;
                     drop(pending);
                     return method_frame_of::<T1>(vm, ex, opline, o, oa, argc);
+                }
+                // A static method (`$o->m()` of `static function m()`): its
+                // frame pushed with the object's class as the called scope
+                // and no `$this` (`obj = (zend_object*)called_scope`,
+                // `ZEND_CALL_NESTED_FUNCTION`), the object released; the
+                // site remembers it (tagged with bit 2).
+                if pending.magic_name().is_none()
+                    && pending.extra.is_none()
+                    && pending.closure.is_none()
+                    && pending.this.is_none()
+                    && u.flags & crate::func::flags::STATIC != 0
+                    && pending
+                        .called
+                        .as_ref()
+                        .is_some_and(|c| std::rc::Rc::ptr_eq(c, crate::object::class_of(&o)))
+                {
+                    let oa = std::ptr::from_ref::<OpArray>(oa);
+                    if literal {
+                        *cache = ce;
+                        *cache.add(1) = oa as usize | 4;
+                    }
+                    let called = called_scope_word(crate::object::class_of(&o));
+                    drop(pending);
+                    drop(o);
+                    return static_method_frame_of_object(vm, ex, opline, oa, argc, called);
                 }
             }
         }
@@ -8748,6 +8787,31 @@ unsafe fn zend_init_parent_property_hook_call_handler(
             argc,
             0,
         );
+        (*frame).prev_execute_data = (*ex).call;
+        (*ex).call = frame;
+        next(opline)
+    }
+}
+
+/// `ZEND_INIT_METHOD_CALL`'s call of a static method on C's ops: its block
+/// pushed (`zend_vm_calc_used_stack`), `EX(This)` the called scope, the
+/// object's class (`ZEND_CALL_NESTED_FUNCTION`, nothing held).
+#[inline(always)]
+unsafe fn static_method_frame_of_object(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    oa: *const OpArray,
+    argc: u32,
+    called: u64,
+) -> Body {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // SAFETY: a method's op array, live as long as its class.
+    unsafe {
+        let used =
+            CALL_FRAME_SLOT + (argc + (*oa).t + (*oa).last_var - (*oa).num_args.min(argc)) as usize;
+        let frame =
+            (*vm.vm_stack).push_call_frame(used, call_info::NESTED, oa.cast(), argc, called);
         (*frame).prev_execute_data = (*ex).call;
         (*ex).call = frame;
         next(opline)
@@ -23443,7 +23507,9 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                         // An untagged word: a plain method, its op array the
                         // call's block pushed with the object held. A tagged
                         // one (bit 0 — a `__call` trampoline; bit 1 — a
-                        // builtin method): the full handler pushes it.
+                        // builtin method; bit 2 — a static method, pushed
+                        // here when the object is borrowed): the full
+                        // handler pushes it.
                         if w1 & 3 == 2 {
                             // A read the method's module answers from the
                             // object (`count()`, `top()`, `getMessage()`),
@@ -23476,7 +23542,18 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                             );
                             return next(opline);
                         }
-                        if w1 & 3 == 0 {
+                        if w1 & 7 == 4 && (T1 == IS_CV || T1 == IS_UNUSED) {
+                            let called = called_scope_word(&crate::object::data_unchecked(o).class);
+                            return static_method_frame_of_object(
+                                vm,
+                                ex,
+                                opline,
+                                (w1 & !7) as *const OpArray,
+                                (*opline).extended_value,
+                                called,
+                            );
+                        }
+                        if w1.trailing_zeros() >= 3 {
                             let oa = w1 as *const OpArray;
                             if T1 == IS_UNUSED {
                                 // `$this->m()`: the frame borrows `$this`

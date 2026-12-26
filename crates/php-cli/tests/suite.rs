@@ -133,6 +133,7 @@ mod php_cli_tests {
     mod spl_constant_defaults;
     mod spl_many_files;
     mod static_defaults;
+    mod static_method_through_object;
     mod static_property_writes;
     mod std_stream_descriptors;
     mod stream_read_all_stats;
