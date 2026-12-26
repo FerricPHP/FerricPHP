@@ -2119,9 +2119,25 @@ impl Vm {
         v: Value,
         scope: &Rc<Class>,
     ) -> VmResult<()> {
+        self.update_property(o, &ZStr::from(name), v, Some(scope))
+    }
+
+    /// `zend_update_property_ex(scope, ...)`: writes a property whose name
+    /// is a string already as code in class `scope` would; without one, as
+    /// the running code.
+    pub fn update_property(
+        &mut self,
+        o: &Obj,
+        name: &ZStr,
+        v: Value,
+        scope: Option<&Rc<Class>>,
+    ) -> VmResult<()> {
+        // (The value the write leaves is nobody's: it is not asked for.)
+        let write = |vm: &mut Vm| vm.write_property_assign(o, name, v, false).map(|_| ());
+        let Some(scope) = scope else {
+            return write(self);
+        };
         // `EG(fake_scope)` while code on C's ops runs.
-        let name = ZStr::from(name);
-        let write = |vm: &mut Vm| vm.write_property(o, &name, v).map(|_| ());
         let write = match self.with_zend_fake_scope(Some(scope.clone()), write) {
             Ok(r) => return r,
             Err(w) => w,
