@@ -22306,6 +22306,7 @@ unsafe fn icall_frame_weak_strings(
                 b,
                 ExecuteData::var_num(call, 0),
                 (*call).num_args() as usize,
+                true,
             )
     }
 }
@@ -22314,9 +22315,11 @@ unsafe fn icall_frame_weak_strings(
 /// `strict_types`: when all that keeps a call of `b` from the usual path is
 /// integers and booleans at `string` parameters (`htmlspecialchars($id)`),
 /// they become strings in the call's slots, where C converts them too.
-/// `false`, with nothing changed, for any other call: a `null` is
-/// deprecated, a float has its precision and other types their errors, in
-/// the order of the parameters.
+/// `false` for any other call: a `null` is deprecated, a float has its
+/// precision and other types their errors, in the order of the parameters.
+/// Nothing is changed then, but for a call with a frame (`framed`) the
+/// arguments before the first of those: C has converted them when it comes
+/// to that one, and a backtrace shows it.
 ///
 /// # Safety
 /// `slots` are the `n` arguments of the call, owned by it.
@@ -22325,6 +22328,7 @@ unsafe fn icall_weak_strings(
     b: &crate::func::Builtin,
     slots: *mut Value,
     n: usize,
+    framed: bool,
 ) -> bool {
     use crate::types::mask;
     // SAFETY: the caller's.
@@ -22334,6 +22338,7 @@ unsafe fn icall_weak_strings(
             return false;
         }
         let mut weak = 0u32;
+        let mut all = true;
         for i in 0..n {
             let v = &*slots.add(i);
             let takes = if i < 4 {
@@ -22341,10 +22346,7 @@ unsafe fn icall_weak_strings(
             } else {
                 meta.accepts_last
             };
-            if v.is_undef() {
-                return false;
-            }
-            if crate::func::accept_bit(v) & takes != 0 {
+            if !v.is_undef() && crate::func::accept_bit(v) & takes != 0 {
                 continue;
             }
             // (`string`, `?string` or `array|string`: with another scalar
@@ -22354,11 +22356,12 @@ unsafe fn icall_weak_strings(
                 || takes & mask::STRING == 0
                 || takes & other != 0
             {
-                return false;
+                all = false;
+                break;
             }
             weak |= 1 << i;
         }
-        if weak == 0 {
+        if weak == 0 || !(all || framed) {
             return false;
         }
         for i in (0..n).filter(|i| weak & (1 << i) != 0) {
@@ -22369,7 +22372,7 @@ unsafe fn icall_weak_strings(
             // (An integer or a boolean: nothing to release.)
             ptr::write(p, Value::Str(s));
         }
-        true
+        all
     }
 }
 
@@ -32341,7 +32344,7 @@ unsafe fn flf_copy_path<const N: u8>(
                     let mut done = vm.zend_icall_direct_ex::<true>(&*b, slots, n, out.as_mut_ptr());
                     if matches!(done, IcallRet::Declined)
                         && !frame_strict(ex)
-                        && icall_weak_strings(vm, &*b, slots, n)
+                        && icall_weak_strings(vm, &*b, slots, n, false)
                     {
                         done = vm.zend_icall_direct_ex::<true>(&*b, slots, n, out.as_mut_ptr());
                     }
