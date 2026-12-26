@@ -99,6 +99,7 @@ mod php_cli_tests {
     mod pack_conversions;
     mod partial_application;
     mod pfa_const_args_opt;
+    mod preload_as_another_user;
     mod preload_declared_classes;
     mod prop_refs;
     mod property_table_sharing;
