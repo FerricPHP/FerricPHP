@@ -42,6 +42,29 @@ pub(crate) fn note_native(name: &[u8]) {
     }
 }
 
+/// Set once the statistics are known to be off.
+static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`note_native`] of a call of `b`: one byte tested in line, neither the
+/// name read nor [`ON`]'s first-use test made there.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a load and a test per builtin call
+pub(crate) fn note_builtin(b: &crate::func::Builtin) {
+    if php_runtime::hint::unexpected(!OFF.load(std::sync::atomic::Ordering::Relaxed)) {
+        note_builtin_slow(b);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn note_builtin_slow(b: &crate::func::Builtin) {
+    if *ON {
+        note_native_slow(b.name.as_bytes());
+    } else {
+        OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[cold]
 #[inline(never)]
 fn note_native_slow(name: &[u8]) {

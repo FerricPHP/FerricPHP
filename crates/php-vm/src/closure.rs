@@ -16,7 +16,7 @@ use std::rc::{Rc, Weak};
 
 thread_local! {
     /// The functions whose statics hold the closure
-    /// [`Vm::zend_make_closure`] made for them in this request.
+    /// [`Vm::zend_make_cached_closure`] made for them in this request.
     static CACHED_CLOSURES: RefCell<Vec<Weak<UserFunction>>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -494,10 +494,7 @@ impl Vm {
     }
 
     fn new_closure_object(&mut self, data: ClosureData) -> Obj {
-        if self.closure_cls.is_none() {
-            self.closure_cls = self.classes.get(&b"closure"[..]).cloned();
-        }
-        let cls = self.closure_class().expect("Closure class");
+        let cls = self.kept_closure_class();
         object::new_native_object(cls, data, true)
     }
 
@@ -517,62 +514,94 @@ impl Vm {
 
     /// `zend_create_closure` for `ZEND_DECLARE_LAMBDA_FUNCTION` on C's ops:
     /// the closure of declaration `f` with the declaring frame's `$this`
-    /// (unless static), scope and called scope, its bound variables to come
-    /// (`ZEND_BIND_LEXICAL`). With `cache` (a static closure with nothing
-    /// bound, in a function), the one made for the same called scope is
-    /// reused, as the cache slot pair keeps it.
-    pub(crate) fn zend_make_closure(
+    /// (`None` for a static closure), scope and called scope, its bound
+    /// variables to come (`ZEND_BIND_LEXICAL`).
+    #[inline(never)]
+    pub(crate) fn zend_new_closure(
         &mut self,
-        f: &Rc<UserFunction>,
+        f: Rc<UserFunction>,
         this: Option<Obj>,
         scope: Option<Rc<Class>>,
         called: Option<Rc<Class>>,
-        cache: bool,
     ) -> Obj {
-        let is_static = f.flags & flags::STATIC != 0;
-        let this = if is_static { None } else { this };
-        let cacheable = cache && !f.has_statics();
-        if cacheable {
-            let cached = f.statics.borrow().first().cloned().flatten();
-            if let Some(r) = cached {
-                if let Owned::Object(o) = r.get().into_owned() {
-                    let same = object::internal::<ClosureData, _>(&o, |d| {
-                        same_class(d.called.as_ref(), called.as_ref())
-                    });
-                    if same == Some(true) {
-                        return o;
-                    }
-                }
-            }
-        }
-        let func = Func::User(f.clone());
+        debug_assert!(this.is_none() || f.flags & flags::STATIC == 0);
+        let cls = self.kept_closure_class();
+        // (Room for every variable `ZEND_BIND_LEXICAL` binds next; a
+        // closure that uses none asks for nothing.)
+        let vars = if f.uses.is_empty() {
+            Vec::new()
+        } else {
+            Vec::with_capacity(f.uses.len())
+        };
+        let func = Func::User(f);
         let data = ClosureData {
             statics: closure_statics(&func, false, Vec::new()),
             func,
             this,
             scope,
             called,
-            // (Room for every variable `ZEND_BIND_LEXICAL` binds next; a
-            // closure that uses none asks for nothing.)
-            vars: if f.uses.is_empty() {
-                Vec::new()
-            } else {
-                Vec::with_capacity(f.uses.len())
-            },
+            vars,
             fake: false,
             magic_name: None,
             partial_inner: None,
             zend: ZendClosureFunc::default(),
         };
-        let o = self.new_closure_object(data);
-        if cacheable {
-            f.code.mark_used(self.request_id);
-            let mut st = f.statics.borrow_mut();
-            if st.is_empty() {
-                st.push(Some(PhpRef::new(Value::Object(o.clone()))));
-                CACHED_CLOSURES.with(|c| c.borrow_mut().push(Rc::downgrade(f)));
+        object::new_native_object(cls, data, true)
+    }
+
+    /// The class every closure object is made of, looked up once.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one test and a count
+    fn kept_closure_class(&mut self) -> Rc<Class> {
+        match &self.closure_cls {
+            Some(c) => Rc::clone(c),
+            None => self.find_closure_class(),
+        }
+    }
+
+    /// [`Vm::closure_class`] the first time it is needed, then kept.
+    #[cold]
+    #[inline(never)]
+    fn find_closure_class(&mut self) -> Rc<Class> {
+        if self.closure_cls.is_none() {
+            self.closure_cls = self.classes.get(&b"closure"[..]).cloned();
+        }
+        self.closure_class().expect("Closure class")
+    }
+
+    /// [`Vm::zend_new_closure`] of a static closure with nothing bound, in
+    /// a function: the one made for the same called scope is reused, as
+    /// `ZEND_DECLARE_LAMBDA_FUNCTION`'s cache slot pair keeps it.
+    #[inline(never)]
+    pub(crate) fn zend_make_cached_closure(
+        &mut self,
+        f: Rc<UserFunction>,
+        this: Option<Obj>,
+        scope: Option<Rc<Class>>,
+        called: Option<Rc<Class>>,
+    ) -> Obj {
+        if f.has_statics() {
+            return self.zend_new_closure(f, this, scope, called);
+        }
+        let cached = f.statics.borrow().first().cloned().flatten();
+        if let Some(r) = cached {
+            if let Owned::Object(o) = r.get().into_owned() {
+                let same = object::internal::<ClosureData, _>(&o, |d| {
+                    same_class(d.called.as_ref(), called.as_ref())
+                });
+                if same == Some(true) {
+                    return o;
+                }
             }
         }
+        let o = self.zend_new_closure(Rc::clone(&f), this, scope, called);
+        f.code.mark_used(self.request_id);
+        let mut st = f.statics.borrow_mut();
+        if st.is_empty() {
+            st.push(Some(PhpRef::new(Value::Object(o.clone()))));
+            CACHED_CLOSURES.with(|c| c.borrow_mut().push(Rc::downgrade(&f)));
+        }
+        drop(st);
         o
     }
 

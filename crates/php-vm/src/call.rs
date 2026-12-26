@@ -9,7 +9,7 @@
 
 use crate::class::Class;
 use crate::exec::scope_display;
-use crate::func::{flags, Args, Builtin, Func, Method, UserFunction};
+use crate::func::{flags, Args, Builtin, Func, IcallRet, Method, UserFunction};
 use crate::object;
 use crate::typecheck::{given_type, TypeCtx};
 use crate::vm::{Frame, FrameKind, PendingCall, PlainClosure, RetTarget, Throw, Vm, VmResult};
@@ -1455,21 +1455,31 @@ impl Vm {
                     let c = *rc;
                     if php_runtime::hint::expected(c > 1) {
                         *rc = c - 1;
+                    } else if ti as u8 == php_runtime::value::ty::STRING {
+                        php_runtime::string::free_block(rc.cast());
                     } else {
-                        let t = ti as u8;
-                        if t == php_runtime::value::ty::STRING {
-                            php_runtime::string::free_block(rc.cast());
-                        } else if t == php_runtime::value::ty::ARRAY {
-                            crate::gc::release_array(std::ptr::read(
-                                p.cast::<php_runtime::ZArray>(),
-                            ));
-                        } else {
-                            crate::gc::possible_root(&*p);
-                            std::ptr::drop_in_place(p);
-                        }
+                        Self::free_icall_slot_last(p);
                     }
                 }
                 p = p.add(1);
+            }
+        }
+    }
+
+    /// [`Self::free_icall_slots`] of the last handle of an array, an object,
+    /// a reference or a resource: one copy for all the builtins' entries.
+    ///
+    /// # Safety
+    /// `p` is an owned, counted `Value` not read afterwards.
+    #[inline(never)]
+    unsafe fn free_icall_slot_last(p: *mut Value) {
+        // SAFETY: the caller's.
+        unsafe {
+            if (*p).ty() == php_runtime::value::ty::ARRAY {
+                crate::gc::release_array(std::ptr::read(p.cast::<php_runtime::ZArray>()));
+            } else {
+                crate::gc::possible_root(&*p);
+                std::ptr::drop_in_place(p);
             }
         }
     }
@@ -1568,7 +1578,7 @@ impl Vm {
             self.magic_call_name = None;
         }
         self.pending_call_dst = None;
-        crate::callstats::note_native(b.name.as_bytes());
+        crate::callstats::note_builtin(b);
         // SAFETY: `slots[0..total]` and `b` stay live for the call; `total <= 16`.
         let mut args =
             unsafe { crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, b) };
@@ -1651,47 +1661,92 @@ impl Vm {
     }
 
     /// Direct `ExecuteData`-native internal call (`ZEND_DO_ICALL` generic
-    /// fallback and `ZEND_FRAMELESS_ICALL_*` `bare` calls): borrows `slots[0..n]`
+    /// fallback and `ZEND_FRAMELESS_ICALL_*` `BARE` calls): borrows `slots[0..n]`
     /// directly without pushing an old `Frame`, and releases them with C's
     /// `zend_vm_stack_free_args` after the call.
     ///
+    /// Here only the tests of the usual call: a count the function takes,
+    /// every argument of a type its parameter takes as it is, none by
+    /// reference. It calls nothing but in its last act, so it keeps no
+    /// frame; the call is [`Self::zend_icall_run`]'s, or
+    /// [`Self::zend_icall_defaults`]'s when parameters were omitted.
+    ///
+    /// `Declined`: nothing changed, the framed protocol runs.
+    ///
     /// # Safety
-    /// `slots` are the call frame's `n` argument slots.
+    /// `slots` are the call frame's `n` argument slots, owned by the call
+    /// unless it declines; `ret` is writable and holds nothing to release.
     #[inline(never)]
-    pub(crate) unsafe fn zend_icall_direct_ex(
+    pub(crate) unsafe fn zend_icall_direct_ex<const BARE: bool>(
         &mut self,
         b: &Rc<Builtin>,
         slots: *mut Value,
         n: usize,
-        bare: bool,
-    ) -> Option<VmResult<Value>> {
-        // SAFETY: the caller's.
-        let sent = unsafe { std::slice::from_raw_parts(slots.cast_const(), n) };
-        if bare && (self.observer.enabled || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0)
+        ret: *mut Value,
+    ) -> IcallRet {
+        if BARE && (self.observer.enabled || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0)
         {
             std::hint::cold_path();
-            return None;
+            return IcallRet::Declined;
         }
-        let meta = b.direct_meta_ref();
-        if meta.state != 1 {
-            std::hint::cold_path();
-            return None;
-        }
-        if n < meta.required as usize || n > meta.max_args as usize {
-            std::hint::cold_path();
-            return None;
-        }
-        let first_ref = meta.first_ref as usize;
-        if self.checked_callable.is_some() {
-            self.checked_callable = None;
-        }
-        let taken = if php_runtime::hint::expected(n <= first_ref && meta.accepts_len != u8::MAX) {
-            let mut ok = true;
+        let meta = b.direct_meta_now();
+        // SAFETY: the caller's.
+        unsafe {
+            if php_runtime::hint::unexpected(
+                n < meta.quick_min as usize || n > meta.quick_max as usize,
+            ) {
+                return self.zend_icall_direct_rare(b, slots, n, ret, BARE);
+            }
+            if php_runtime::hint::unexpected(self.checked_callable.is_some()) {
+                return self.zend_icall_params::<BARE>(b, slots, n, ret);
+            }
             let mut i = 0;
-            let alen = meta.accepts_len as usize;
             while i < n {
-                let v = &sent[i];
-                let mask = if i < alen {
+                let v = &*slots.add(i);
+                let mask = if i < 4 {
+                    meta.accepts_inline[i]
+                } else {
+                    meta.accepts_last
+                };
+                // (No mask has a reference's bit; an undefined slot reads
+                // as `null` there.)
+                if v.is_undef() || crate::func::accept_bit(v) & mask == 0 {
+                    return self.zend_icall_params::<BARE>(b, slots, n, ret);
+                }
+                i += 1;
+            }
+            if n < meta.upto as usize {
+                return self.zend_icall_defaults::<BARE>(b, slots, n, ret);
+            }
+            self.zend_icall_run::<BARE>(b, slots, n, n, ret)
+        }
+    }
+
+    /// [`Self::zend_icall_direct_ex`] of a count it takes, with an argument
+    /// the type masks alone do not let through: a closure or the name of a
+    /// function for a `callable` parameter, an object for a class; what is
+    /// none of these goes to [`Self::zend_icall_direct_rare`].
+    ///
+    /// # Safety
+    /// As [`Self::zend_icall_direct_ex`]; `n` is within the record's
+    /// `quick_min..=quick_max`.
+    #[inline(never)]
+    unsafe fn zend_icall_params<const BARE: bool>(
+        &mut self,
+        b: &Rc<Builtin>,
+        slots: *mut Value,
+        n: usize,
+        ret: *mut Value,
+    ) -> IcallRet {
+        if self.checked_callable.is_some() {
+            self.forget_checked_callable();
+        }
+        let meta = b.direct_meta_now();
+        // SAFETY: the caller's.
+        unsafe {
+            for i in 0..n {
+                let v = &*slots.add(i);
+                let mask = if i < 4 {
                     meta.accepts_inline[i]
                 } else {
                     meta.accepts_last
@@ -1700,230 +1755,205 @@ impl Vm {
                     || !(crate::func::accepted_param(v, mask, b, i)
                         || self.function_name_callable(v, mask))
                 {
-                    ok = false;
-                    break;
+                    return self.zend_icall_direct_rare(b, slots, n, ret, BARE);
                 }
-                i += 1;
             }
-            ok
-        } else {
-            let table = b.accepts();
-            let tlen = table.len();
-            let last = meta.accepts_last;
-            if n <= first_ref {
-                let mut ok = true;
-                let mut i = 0;
-                while i < n {
-                    let v = &sent[i];
-                    let mask = if i < tlen { table[i] } else { last };
-                    if v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
-                        || !(crate::func::accepted_param(v, mask, b, i)
-                            || self.function_name_callable(v, mask))
-                    {
-                        ok = false;
-                        break;
-                    }
-                    i += 1;
-                }
-                ok
-            } else {
-                // Calls with already-referenced by-ref arguments (`preg_match`,
-                // `preg_match_all`, `ksort`, `usort`, `str_replace(..., &$count)`):
-                // accept directly on `ExecuteData` when every by-ref slot holds an
-                // untyped `PhpRef` whose inner value satisfies the parameter mask.
-                let mut ok = true;
-                let mut i = 0;
-                while i < n {
-                    let v = &sent[i];
-                    let mask = if i < tlen { table[i] } else { last };
-                    let (by_ref, prefer_ref) = if i < first_ref {
-                        (false, false)
-                    } else {
-                        b.param_ref_at(i)
-                    };
-                    let pass = if by_ref {
-                        if let Kind::Reference(r) = v.kind() {
-                            r.is_untyped()
-                                && r.with(|inner| crate::func::accepted_param(inner, mask, b, i))
-                        } else if prefer_ref {
-                            !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
-                                && crate::func::accepted_param(v, mask, b, i)
-                        } else {
-                            false
-                        }
-                    } else {
-                        !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
-                            && (crate::func::accepted_param(v, mask, b, i)
-                                || self.function_name_callable(v, mask))
-                    };
-                    if !pass {
-                        ok = false;
-                        break;
-                    }
-                    i += 1;
-                }
-                ok
+            if n < meta.upto as usize {
+                return self.zend_icall_defaults::<BARE>(b, slots, n, ret);
             }
-        };
-        if !taken {
-            std::hint::cold_path();
-            self.checked_callable = None;
-            return None;
+            self.zend_icall_run::<BARE>(b, slots, n, n, ret)
         }
-        if self.magic_call_name.is_some() {
-            self.magic_call_name = None;
+    }
+
+    /// The handler of `b` run on `slots[0..total]`, the first `n` of them
+    /// sent and the rest defaults (`ZEND_CALL_ARG`): no `call_bufs`, no
+    /// `Frame`, no `Rc::clone(b)`, no `drop_glue::<Args>`. Then what is due,
+    /// the result to `ret` and the slots released
+    /// (`zend_vm_stack_free_args`).
+    ///
+    /// # Safety
+    /// As [`Self::zend_icall_direct_ex`], of `slots[0..total]`; the
+    /// arguments are what the parameters take; `n <= total <= 16`.
+    #[inline(never)]
+    pub(crate) unsafe fn zend_icall_run<const BARE: bool>(
+        &mut self,
+        b: &Rc<Builtin>,
+        slots: *mut Value,
+        n: usize,
+        total: usize,
+        ret: *mut Value,
+    ) -> IcallRet {
+        if php_runtime::hint::unexpected(self.magic_call_name.is_some()) {
+            self.forget_magic_call_name();
         }
-        let upto = meta.upto as usize;
-        crate::callstats::note_native(b.name.as_bytes());
-        let first_default = if n < upto && n >= meta.required as usize {
-            self.builtin_default(b, n)
+        crate::callstats::note_builtin(b);
+        // SAFETY: `slots[0..total]` and `b` stay live for the call and
+        // `total <= 16`.
+        let mut args =
+            unsafe { crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, b) };
+        let mut r = if BARE {
+            let saved = std::mem::replace(
+                &mut self.zend_bare_icall,
+                (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
+            );
+            let r = (b.handler)(self, &mut args);
+            self.zend_bare_icall = saved;
+            r
         } else {
-            None
+            let saved =
+                std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
+            let r = (b.handler)(self, &mut args);
+            self.zend_direct_icall_ex = saved;
+            r
         };
-        let mut r = if php_runtime::hint::expected(first_default.is_none() && n <= 16) {
-            // Zero-allocation, zero-drop stack `Args` borrowing `slots[0..n]`
-            // directly from `ExecuteData` (`ZEND_CALL_ARG`): no `call_bufs`,
-            // no `Frame`, no `Rc::clone(b)`, no `drop_glue::<Args>`.
-            // SAFETY: `slots[0..n]` and `b` stay live for the call and `n <= 16`.
-            let mut args =
-                unsafe { crate::func::Args::borrowed_on_stack(slots.cast_const(), n, n, b) };
-            let res = if bare {
-                let saved = std::mem::replace(
-                    &mut self.zend_bare_icall,
-                    (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
-                );
-                let res = (b.handler)(self, &mut args);
-                self.zend_bare_icall = saved;
-                res
-            } else {
-                let saved_direct =
-                    std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
-                let res = (b.handler)(self, &mut args);
-                self.zend_direct_icall_ex = saved_direct;
-                res
+        // SAFETY: `args` came from `borrowed_on_stack`.
+        unsafe { crate::func::Args::finish_borrowed(&mut args) };
+        // One test for all of it: a `memory_limit` violation, an interrupt
+        // and a queued destructor each raise the safe point's flag, and
+        // `resync_safe_point` keeps it up while one is left.
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+            r = self.icall_due(r, BARE);
+        }
+        // A resolved callable the handler had no use for.
+        if php_runtime::hint::unexpected(self.checked_callable.is_some()) {
+            self.forget_checked_callable();
+        }
+        // SAFETY: `slots[0..total]` are owned by this call and not read
+        // again; `ret` is the caller's to write.
+        unsafe {
+            match r {
+                Ok(v) => {
+                    ret.write(v);
+                    Self::free_icall_slots(slots, total);
+                    IcallRet::Done
+                }
+                Err(t) => self.icall_failed(slots, total, t),
+            }
+        }
+    }
+
+    /// [`Self::zend_icall_run`] with the trailing parameters' defaults, put
+    /// on the VM stack right after the arguments sent (the call's frame is
+    /// its top), so that nothing is copied; elsewhere (a `BARE` call has no
+    /// frame, a nested one's is not the top)
+    /// [`Self::zend_icall_defaults_copied`].
+    ///
+    /// # Safety
+    /// As [`Self::zend_icall_run`], of `slots[0..n]`; `n < upto <= 16`.
+    #[inline(never)]
+    unsafe fn zend_icall_defaults<const BARE: bool>(
+        &mut self,
+        b: &Rc<Builtin>,
+        slots: *mut Value,
+        n: usize,
+        ret: *mut Value,
+    ) -> IcallRet {
+        let upto = b.direct_meta_now().upto as usize;
+        // SAFETY: the caller's.
+        unsafe {
+            let Some(d0) = self.builtin_default(b, n) else {
+                return self.zend_icall_run::<BARE>(b, slots, n, n, ret);
             };
-            // SAFETY: `args` came from `borrowed_on_stack`.
-            unsafe { crate::func::Args::finish_borrowed(&mut args) };
-            res
-        } else if first_default.is_some() && upto <= 16 {
-            let d0 = first_default.unwrap();
-            if !bare
-                && unsafe {
-                    (*self.vm_stack).top() == slots.add(n)
-                        && (*self.vm_stack).has_room((upto - n) * std::mem::size_of::<Value>())
-                }
+            if BARE
+                || (*self.vm_stack).top() != slots.add(n)
+                || !(*self.vm_stack).has_room((upto - n) * std::mem::size_of::<Value>())
             {
-                // Zero-copy trailing defaults directly in `vm_stack` right after
-                // `slots[0..n]`: eliminates `call_bufs.take_args()`, `push_sent_args`
-                // (cloning every sent argument), and `args.release_in_place()`.
-                let mut total = n;
-                // SAFETY: `top == slots.add(n)` and `has_room((upto - n) * sizeof(Value))`.
-                unsafe {
-                    slots.add(total).write(d0);
-                    total += 1;
-                    while total < upto {
-                        match self.builtin_default(b, total) {
-                            Some(d) => {
-                                slots.add(total).write(d);
-                                total += 1;
-                            }
-                            None => break,
-                        }
-                    }
-                    (*self.vm_stack).set_top(slots.add(total).cast());
-                }
-                let mut args = unsafe {
-                    crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, b)
-                };
-                let saved_direct =
-                    std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
-                let res = (b.handler)(self, &mut args);
-                self.zend_direct_icall_ex = saved_direct;
-                // SAFETY: `args` came from `borrowed_on_stack`; restore `vm_stack.top`
-                // and release the trailing default slots (`slots[0..n]` are released below).
-                unsafe {
-                    crate::func::Args::finish_borrowed(&mut args);
-                    (*self.vm_stack).set_top(slots.add(n).cast());
-                    Self::free_icall_slots(slots.add(n), total - n);
-                }
-                res
-            } else {
-                // Zero-clone stack buffer for `bare` (frameless) calls with
-                // defaults or nested `!bare` calls where `vm_stack.top` has
-                // moved past `slots + n`: bitwise-borrows `slots[0..n]` (still
-                // owned and freed by `slots` below) and appends defaults in
-                // `buf[n..total]`.
-                let mut buf: [std::mem::MaybeUninit<Value>; 16] =
-                    [const { std::mem::MaybeUninit::uninit() }; 16];
-                let buf_ptr = buf.as_mut_ptr().cast::<Value>();
-                let mut total = n;
-                // SAFETY: `n <= total <= upto <= 16`; `slots[0..n]` stay live
-                // for the duration of `(b.handler)` and are released below.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(slots.cast_const(), buf_ptr, n);
-                    buf_ptr.add(total).write(d0);
-                    total += 1;
-                    while total < upto {
-                        match self.builtin_default(b, total) {
-                            Some(d) => {
-                                buf_ptr.add(total).write(d);
-                                total += 1;
-                            }
-                            None => break,
-                        }
-                    }
-                }
-                let mut args = unsafe {
-                    crate::func::Args::borrowed_on_stack(buf_ptr.cast_const(), n, total, b)
-                };
-                let res = if bare {
-                    let saved = std::mem::replace(
-                        &mut self.zend_bare_icall,
-                        (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
-                    );
-                    let res = (b.handler)(self, &mut args);
-                    self.zend_bare_icall = saved;
-                    res
-                } else {
-                    let saved_direct = std::mem::replace(
-                        &mut self.zend_direct_icall_ex,
-                        self.current_execute_data,
-                    );
-                    let res = (b.handler)(self, &mut args);
-                    self.zend_direct_icall_ex = saved_direct;
-                    res
-                };
-                // SAFETY: `args` came from `borrowed_on_stack`; release only
-                // the default values written into `buf[n..total]`.
-                unsafe {
-                    crate::func::Args::finish_borrowed(&mut args);
-                    Self::free_icall_slots(buf_ptr.add(n), total - n);
-                }
-                res
+                return self.zend_icall_defaults_copied(b, slots, n, d0, ret, BARE);
             }
-        } else {
-            self.zend_icall_direct_pooled(
-                b,
-                slots,
-                sent,
-                n,
-                upto,
-                meta.required as usize,
-                bare,
-                first_default,
-            )
-        };
-        if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
+            // SAFETY: `top == slots + n`, with room for `upto - n` values.
+            let total = self.icall_write_defaults(b, slots, n, upto, d0);
+            (*self.vm_stack).set_top(slots.add(total).cast());
+            let r = self.zend_icall_run::<false>(b, slots, n, total, ret);
+            (*self.vm_stack).set_top(slots.add(n).cast());
+            r
+        }
+    }
+
+    /// Writes `d0`, the default of parameter `n`, and those of the
+    /// parameters after it to `slots[n..]`, up to the first that has none:
+    /// the number of slots then filled.
+    ///
+    /// # Safety
+    /// `slots[n..upto]` are writable and hold nothing to release;
+    /// `n < upto`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // two callers, one of them rare
+    unsafe fn icall_write_defaults(
+        &mut self,
+        b: &Builtin,
+        slots: *mut Value,
+        n: usize,
+        upto: usize,
+        d0: Value,
+    ) -> usize {
+        // SAFETY: the caller's.
+        unsafe {
+            slots.add(n).write(d0);
+            let mut total = n + 1;
+            while total < upto {
+                match self.builtin_default(b, total) {
+                    Some(d) => {
+                        slots.add(total).write(d);
+                        total += 1;
+                    }
+                    None => break,
+                }
+            }
+            total
+        }
+    }
+
+    /// [`Self::zend_icall_defaults`] where nothing can go after the slots:
+    /// the arguments moved to a buffer, the defaults after them there.
+    ///
+    /// # Safety
+    /// As [`Self::zend_icall_defaults`]; `d0` is parameter `n`'s default.
+    #[inline(never)]
+    unsafe fn zend_icall_defaults_copied(
+        &mut self,
+        b: &Rc<Builtin>,
+        slots: *mut Value,
+        n: usize,
+        d0: Value,
+        ret: *mut Value,
+        bare: bool,
+    ) -> IcallRet {
+        let upto = b.direct_meta_now().upto as usize;
+        let mut buf: [std::mem::MaybeUninit<Value>; 16] =
+            [const { std::mem::MaybeUninit::uninit() }; 16];
+        let buf = buf.as_mut_ptr().cast::<Value>();
+        // SAFETY: `n < upto <= 16`. The buffer's first `n` values are the
+        // slots', bit for bit: the call releases them there, and nobody
+        // reads the slots after it (a backtrace during the call may: they
+        // are live as long as the buffer's).
+        unsafe {
+            std::ptr::copy_nonoverlapping(slots.cast_const(), buf, n);
+            let total = self.icall_write_defaults(b, buf, n, upto, d0);
+            if bare {
+                self.zend_icall_run::<true>(b, buf, n, total, ret)
+            } else {
+                self.zend_icall_run::<false>(b, buf, n, total, ret)
+            }
+        }
+    }
+
+    /// What was due after a direct builtin call returned `r`, in the order
+    /// of `ZEND_VM_FCALL_INTERRUPT_CHECK`: the `memory_limit` fatal, the
+    /// interrupt, then the destructors the handler queued, run while the
+    /// call is still current (as `run_pooled_builtin` and C's
+    /// `ZEND_DO_ICALL`; a `bare` call has no frame, and its op runs them).
+    #[cold]
+    #[inline(never)]
+    fn icall_due(&mut self, mut r: VmResult<Value>, bare: bool) -> VmResult<Value> {
+        if php_memlimit::is_pending() {
             r = self.oom_after_builtin(r, true);
         }
-        if r.is_ok() && php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        if r.is_ok() && crate::interrupt::safe_point_due() {
             if let Err(e) = self.check_interrupt() {
                 r = Err(e);
             }
         }
-        // Destructors queued by the handler run while `call` is still current
-        // (matching `run_pooled_builtin` and C's `ZEND_DO_ICALL`).
-        if php_runtime::hint::unexpected(!bare && object::has_pending_destructors()) {
+        if !bare && object::has_pending_destructors() {
             if let Err(e) = self.run_pending_destructors() {
                 r = match (r, e) {
                     (Ok(_), e) => Err(e),
@@ -1935,20 +1965,144 @@ impl Vm {
                 };
             }
         }
-        // A resolved callable the handler had no use for.
-        if self.checked_callable.is_some() {
-            self.checked_callable = None;
-        }
-        // `zend_vm_stack_free_args`: release the `n` argument slots directly on
-        // `ExecuteData` without pushing or popping an old `Frame`.
-        // SAFETY: `slots[0..n]` are owned by this call and not read after `Some`.
-        unsafe { Self::free_icall_slots(slots, n) };
-        Some(r)
+        r
     }
 
-    /// Cold pooled-`Args` fallback for [`zend_icall_direct_ex`] (calls with
-    /// `> 16` arguments, `bare` calls with defaults, or when `vm_stack` cannot
-    /// append defaults in place).
+    /// The end of a direct builtin call that threw `t`: the slots released
+    /// first (a destructor's own calls use the same slot for their throws),
+    /// then the throw kept for the caller.
+    ///
+    /// # Safety
+    /// `slots[0..n]` are owned by the call and not read again.
+    #[cold]
+    #[inline(never)]
+    unsafe fn icall_failed(&mut self, slots: *mut Value, n: usize, t: Throw) -> IcallRet {
+        // SAFETY: the caller's.
+        unsafe { Self::free_icall_slots(slots, n) };
+        self.icall_thrown = Some(t);
+        IcallRet::Threw
+    }
+
+    /// `checked_callable` emptied (a callable resolved for a handler that
+    /// did not take it).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn forget_checked_callable(&mut self) {
+        self.checked_callable = None;
+    }
+
+    /// `magic_call_name` emptied.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn forget_magic_call_name(&mut self) {
+        self.magic_call_name = None;
+    }
+
+    /// [`Self::zend_icall_direct_ex`] of every call but the usual one: a
+    /// function whose record is still to be made or that takes the framed
+    /// protocol only, a wrong count, arguments by reference, a fifth
+    /// argument to a function of more than four parameters, more than 16
+    /// arguments or parameters, an argument its parameter does not take as
+    /// it is.
+    ///
+    /// # Safety
+    /// As [`Self::zend_icall_direct_ex`].
+    #[cold]
+    #[inline(never)]
+    unsafe fn zend_icall_direct_rare(
+        &mut self,
+        b: &Rc<Builtin>,
+        slots: *mut Value,
+        n: usize,
+        ret: *mut Value,
+        bare: bool,
+    ) -> IcallRet {
+        let meta = b.direct_meta_ref();
+        if meta.state != 1 || n < meta.required as usize || n > meta.max_args as usize {
+            return IcallRet::Declined;
+        }
+        // SAFETY: the caller's.
+        let sent = unsafe { std::slice::from_raw_parts(slots.cast_const(), n) };
+        let first_ref = meta.first_ref as usize;
+        self.checked_callable = None;
+        let table = b.accepts();
+        for (i, v) in sent.iter().enumerate() {
+            let mask = table.get(i).copied().unwrap_or(meta.accepts_last);
+            let (by_ref, prefer_ref) = if i < first_ref {
+                (false, false)
+            } else {
+                b.param_ref_at(i)
+            };
+            let plain = !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE);
+            // Already-referenced by-ref arguments (`preg_match`, `ksort`,
+            // `usort`, `str_replace(..., &$count)`) are taken directly when
+            // the slot holds an untyped `PhpRef` whose inner value satisfies
+            // the parameter's mask.
+            let pass = if by_ref {
+                if let Kind::Reference(r) = v.kind() {
+                    r.is_untyped() && r.with(|inner| crate::func::accepted_param(inner, mask, b, i))
+                } else {
+                    prefer_ref && plain && crate::func::accepted_param(v, mask, b, i)
+                }
+            } else {
+                plain
+                    && (crate::func::accepted_param(v, mask, b, i)
+                        || self.function_name_callable(v, mask))
+            };
+            if !pass {
+                self.checked_callable = None;
+                return IcallRet::Declined;
+            }
+        }
+        let upto = meta.upto as usize;
+        // SAFETY: the caller's; the arguments were just tested.
+        unsafe {
+            if n <= 16 && (n >= upto || upto <= 16) {
+                return match (n < upto, bare) {
+                    (true, true) => self.zend_icall_defaults::<true>(b, slots, n, ret),
+                    (true, false) => self.zend_icall_defaults::<false>(b, slots, n, ret),
+                    (false, true) => self.zend_icall_run::<true>(b, slots, n, n, ret),
+                    (false, false) => self.zend_icall_run::<false>(b, slots, n, n, ret),
+                };
+            }
+        }
+        self.magic_call_name = None;
+        crate::callstats::note_builtin(b);
+        let first_default = if n < upto {
+            self.builtin_default(b, n)
+        } else {
+            None
+        };
+        let mut r = self.zend_icall_direct_pooled(
+            b,
+            slots,
+            sent,
+            n,
+            upto,
+            meta.required as usize,
+            bare,
+            first_default,
+        );
+        if crate::interrupt::safe_point_due() {
+            r = self.icall_due(r, bare);
+        }
+        self.checked_callable = None;
+        // SAFETY: as in [`Self::zend_icall_run`].
+        unsafe {
+            match r {
+                Ok(v) => {
+                    ret.write(v);
+                    Self::free_icall_slots(slots, n);
+                    IcallRet::Done
+                }
+                Err(t) => self.icall_failed(slots, n, t),
+            }
+        }
+    }
+
+    /// The handler run on pooled `Args` for [`Self::zend_icall_direct_rare`]:
+    /// a call with more than 16 arguments, or with an omitted parameter of a
+    /// function that has more than 16.
     #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
