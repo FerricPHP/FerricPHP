@@ -5668,10 +5668,7 @@ impl ZendCompile {
             false,
         );
         self.line = line;
-        let slot = self.alloc_cache_slot();
-        self.alloc_cache_slot();
-        self.alloc_cache_slot();
-        self.ops[at].extended_value = slot;
+        self.ops[at].extended_value = self.alloc_kept_slots(3);
         match d.class {
             ClassNode::Name(n) => {
                 let lit = self.add_literal(Value::Str(ZStr::from(&n[..])));
@@ -14577,7 +14574,21 @@ fn kept_slot_of(o: &mut ZendOp) -> Option<&mut u32> {
         | op::POST_DEC_OBJ
         | op::OP_DATA
         | op::RECV
-        | op::RECV_VARIADIC => Some(&mut o.extended_value),
+        | op::RECV_VARIADIC
+        | op::FETCH_STATIC_PROP_R
+        | op::FETCH_STATIC_PROP_W
+        | op::FETCH_STATIC_PROP_RW
+        | op::FETCH_STATIC_PROP_IS
+        | op::FETCH_STATIC_PROP_FUNC_ARG
+        | op::FETCH_STATIC_PROP_UNSET
+        | op::ASSIGN_STATIC_PROP
+        | op::ASSIGN_STATIC_PROP_REF
+        | op::UNSET_STATIC_PROP
+        | op::ISSET_ISEMPTY_STATIC_PROP
+        | op::PRE_INC_STATIC_PROP
+        | op::PRE_DEC_STATIC_PROP
+        | op::POST_INC_STATIC_PROP
+        | op::POST_DEC_STATIC_PROP => Some(&mut o.extended_value),
         _ => None,
     }
 }

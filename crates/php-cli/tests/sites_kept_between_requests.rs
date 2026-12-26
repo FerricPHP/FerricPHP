@@ -20,6 +20,10 @@
 //! alias or nothing in the next request (`Class::declared_in`).
 //! And parameters whose type names a class, which a class is by its name,
 //! an ancestor's or, in one request, an alias; and hooked properties.
+//! And sites that read and write static properties, whose values are the
+//! request's, that read class constants, some of them evaluated in every
+//! request, and that ask whether an object is of a class by its name
+//! (`instanceof`, `catch`), declared there, an alias or missing.
 //! And requests that end with hundreds of objects alive, held in every
 //! way there is (`object::empty_objects`): the next one starts afresh.
 //! Expected: `/usr/bin/php8.5 -n -d memory_limit=1G -S` with the same
@@ -163,5 +167,13 @@ fn typed_parameters_ask_again_what_a_type_takes() {
 fn properties_with_a_set_hook_alone_are_read_as_others() {
     for env in WAYS {
         requests_answer_as_in_php("kept_hooked", &[1, 1, 2, 2, 1, 3, 4, 3, 1], env);
+    }
+}
+
+#[test]
+fn kept_static_properties_have_the_request_s_values() {
+    let versions = [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 1, 3, 2, 5, 4, 1, 1];
+    for env in WAYS {
+        requests_answer_as_in_php("kept_statics", &versions, env);
     }
 }

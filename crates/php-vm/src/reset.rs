@@ -139,7 +139,8 @@ impl Written {
         // (As linking leaves them: a class kept for the next request needs
         // nothing put back for them, `LinkedEntry::refresh`.)
         Self::take_each(&self.statics, |(cell, state)| {
-            old.push(cell.replace(Value::Null));
+            // (None: a site that kept the cell sees that by it.)
+            old.push(cell.replace(Value::UNDEF));
             state.set(false);
         });
         old.finish();
