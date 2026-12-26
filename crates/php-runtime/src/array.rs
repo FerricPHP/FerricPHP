@@ -8501,6 +8501,24 @@ unsafe fn release_slot_last_other<H: ElementRelease>(slot: *mut u8, rc: *mut u32
     }
 }
 
+/// Asks for the block of the element three after the one at `at`, which
+/// [`free_array_with`] is about to release: it reads each block's count,
+/// and most blocks left the caches since they were written.
+///
+/// # Safety
+/// `at` is an element of a table whose elements end at `end`, `step` bytes
+/// each.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a few instructions of the release loop
+unsafe fn ask_ahead(at: *mut u8, end: *mut u8, step: usize) {
+    let next = at.wrapping_add(3 * step);
+    if next < end {
+        // SAFETY: an initialised element. (Its first word is an address or
+        // a number: asking for a line that isn't there does nothing.)
+        unsafe { crate::hint::prefetch(next.cast::<*const u8>().read()) };
+    }
+}
+
 /// `zend_array_destroy` of the block `p`, whose last handle is gone: out
 /// of the root buffer only if it is in it (`GC_REMOVE_FROM_BUFFER`; no
 /// root bookkeeping otherwise), the elements released in place by
@@ -8551,11 +8569,13 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
                     // `arPacked` (zvals only), or
                     // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
                     while at != end {
+                        ask_ahead(at, end, step);
                         release_slot::<H>(at);
                         at = at.add(step);
                     }
                 } else {
                     while at != end {
+                        ask_ahead(at, end, step);
                         release_slot::<H>(at);
                         let kw = *b_key(at.cast());
                         if kw != 0 && (kw & 3) == 0 {
