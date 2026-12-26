@@ -12,6 +12,8 @@
 
 use crate::pk::err;
 
+pub mod startup;
+
 /// `ERR_LIB_CONF`.
 const LIB_CONF: u32 = 14;
 

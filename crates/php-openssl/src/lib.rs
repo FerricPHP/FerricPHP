@@ -130,8 +130,11 @@ impl Default for OpenSsl {
 }
 
 impl OpenSsl {
-    /// Initialises the library (`OPENSSL_init_ssl(LOAD_CONFIG)`).
+    /// Initialises the library (`OPENSSL_init_ssl(LOAD_CONFIG)`). Bound
+    /// lazily (`build.rs`), libcrypto is initialised when it is loaded
+    /// instead, so that the functions on Rust alone never load it.
     pub fn new() -> Self {
+        #[cfg(not(lazy_crypto))]
         ffi::init();
         OpenSsl {
             errors: None,

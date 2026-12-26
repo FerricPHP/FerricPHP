@@ -5935,7 +5935,10 @@ type Obj = (Option<&'static str>, Option<&'static str>, &'static [u8]);
 /// as libcrypto's do.
 static ADDED: std::sync::RwLock<(i32, Vec<(i32, Obj)>)> = std::sync::RwLock::new((0, Vec::new()));
 
+/// The added object `f` picks. libcrypto's start-up configuration may add
+/// objects: they are copied in first ([`crate::ffi::settle_objects`]).
 fn added_find(f: impl Fn(&(i32, Obj)) -> bool) -> Option<(i32, Obj)> {
+    crate::ffi::settle_objects();
     let t = ADDED
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5981,6 +5984,7 @@ pub fn nid2obj(nid: i32) -> Option<Vec<u8>> {
         return Some(d.to_vec());
     }
     let in_table = usize::try_from(nid).is_ok_and(|n| n < OBJS.len());
+    crate::ffi::settle_objects();
     let added = !ADDED
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

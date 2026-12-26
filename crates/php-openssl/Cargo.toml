@@ -32,6 +32,9 @@ ripemd = "0.1"
 sm3 = "0.4"
 # openssl_random_pseudo_bytes().
 getrandom = "0.3"
+# dl_iterate_phdr, for `ffi::libcrypto_present` while libcrypto is bound
+# lazily (`build.rs`).
+libc = "0.2"
 # Keys (`src/pk/`): the arithmetic is crypto-bigint's and the primes
 # crypto-primes'; Ed25519 and X25519 are dalek's. The encodings, paddings
 # and DSA/DH/EC algorithms are ported from OpenSSL.

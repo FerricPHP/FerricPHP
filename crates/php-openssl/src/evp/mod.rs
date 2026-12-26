@@ -182,11 +182,21 @@ pub(crate) fn raise(lib: u32, reason: u32) {
 /// Queues an already packed error code (`ERR_PACK`, or a system error
 /// with `ERR_SYSTEM_FLAG`).
 pub(crate) fn raise_packed(packed: u64) {
+    with_errors(|q| q.push_back(packed));
+}
+
+/// Runs `f` on the queue with libcrypto's errors moved in first. Whether
+/// libcrypto's queue can hold any is asked before the queue is borrowed:
+/// the first answer reads a configuration file, which may raise errors.
+fn with_errors<R>(f: impl FnOnce(&mut VecDeque<u64>) -> R) -> R {
+    let pull = crate::ffi::libcrypto_in_play();
     ERRORS.with(|q| {
         let mut q = q.borrow_mut();
-        move_libcrypto_errors(&mut q);
-        q.push_back(packed);
-    });
+        if pull {
+            move_libcrypto_errors(&mut q);
+        }
+        f(&mut q)
+    })
 }
 
 fn move_libcrypto_errors(q: &mut VecDeque<u64>) {
@@ -201,77 +211,53 @@ fn move_libcrypto_errors(q: &mut VecDeque<u64>) {
 
 /// `ERR_set_mark()` over both queues: the position to pop back to.
 pub(crate) fn err_set_mark() -> usize {
-    ERRORS.with(|q| {
-        let mut q = q.borrow_mut();
-        move_libcrypto_errors(&mut q);
-        q.len()
-    })
+    with_errors(|q| q.len())
 }
 
 /// `ERR_pop_to_mark()`: drops what was raised after `mark`.
 pub(crate) fn err_pop_to_mark(mark: usize) {
-    ERRORS.with(|q| {
-        let mut q = q.borrow_mut();
-        move_libcrypto_errors(&mut q);
-        q.truncate(mark);
-    });
+    with_errors(|q| q.truncate(mark));
 }
 
 /// `ERR_clear_error()` over both queues.
 pub(crate) fn err_clear() {
-    ERRORS.with(|q| {
-        let mut q = q.borrow_mut();
-        move_libcrypto_errors(&mut q);
-        q.clear();
-    });
+    with_errors(VecDeque::clear);
 }
 
 /// The whole queue, libcrypto's errors moved in first: what
 /// [`err_restore`] puts back.
 pub(crate) fn err_snapshot() -> Vec<u64> {
-    ERRORS.with(|q| {
-        let mut q = q.borrow_mut();
-        move_libcrypto_errors(&mut q);
-        q.iter().copied().collect()
-    })
+    with_errors(|q| q.iter().copied().collect())
 }
 
 /// Makes the queue what [`err_snapshot`] took, dropping whatever was
 /// raised or taken since.
 pub(crate) fn err_restore(saved: Vec<u64>) {
-    ERRORS.with(|q| {
-        let mut q = q.borrow_mut();
-        move_libcrypto_errors(&mut q);
-        *q = saved.into();
-    });
+    with_errors(|q| *q = saved.into());
 }
 
 /// `ERR_peek_last_error()`: the newest error, or 0.
 pub(crate) fn err_peek_last_error() -> u64 {
-    ERRORS.with(|q| {
-        let mut q = q.borrow_mut();
-        move_libcrypto_errors(&mut q);
-        q.back().copied().unwrap_or(0)
-    })
+    with_errors(|q| q.back().copied().unwrap_or(0))
 }
 
 /// The error at position `i` of the queue, if any.
 pub(crate) fn err_at(i: usize) -> Option<u64> {
-    ERRORS.with(|q| {
-        let mut q = q.borrow_mut();
-        move_libcrypto_errors(&mut q);
-        q.get(i).copied()
-    })
+    with_errors(|q| q.get(i).copied())
 }
 
 /// `ERR_get_error()` over both queues: the oldest error, or 0.
 pub(crate) fn err_get_error() -> u64 {
+    let pull = crate::ffi::libcrypto_in_play();
     ERRORS.with(|q| {
-        let mut q = q.borrow_mut();
-        if let Some(code) = q.pop_front() {
+        if let Some(code) = q.borrow_mut().pop_front() {
             return code;
         }
-        crate::ffi::err_get_error()
+        if pull {
+            crate::ffi::err_get_error()
+        } else {
+            0
+        }
     })
 }
 

@@ -12,9 +12,12 @@
 //! OpenSSL's thread-local error queue so callers can drain them exactly
 //! where PHP calls `php_openssl_store_errors()`.
 //!
-//! All opaque C types are declared locally; `build.rs` links the system
-//! libcrypto. What little of libssl the crate needs without TLS on libssl
-//! (the `libssl-tls` feature off) is in [`ssl`], loaded on first use.
+//! All opaque C types are declared locally. Without TLS on libssl (the
+//! `libssl-tls` feature off) libcrypto is not linked: `build.rs` makes the
+//! functions declared here stubs that load it on the first call of one,
+//! so a PHP process loads it only when a script reaches a fallback that
+//! runs on it; what little of libssl the crate needs is in [`ssl`], bound
+//! the same way. With `libssl-tls` on, `openssl-sys` links both.
 
 // C interop: integer widths follow the C prototypes, mirroring PHP's own
 // casts (`(int) len`, …); lengths handled here are bounded by PHP strings.
@@ -48,6 +51,101 @@ macro_rules! opaque {
 }
 
 pub mod ssl;
+
+// The stubs of `build.rs`, which open libcrypto on the first call of one
+// of its functions and then call [`lazy_crypto_loaded`].
+#[cfg(lazy_crypto)]
+include!(concat!(env!("OUT_DIR"), "/lazy_crypto_hooked.rs"));
+
+/// Called once libcrypto is open, before the function a stub stands for
+/// runs: the start-up PHP's MINIT gives it ([`init`]), so that the library
+/// is configured before it is first used, wherever that is.
+#[cfg(lazy_crypto)]
+fn lazy_crypto_loaded() {
+    init();
+}
+
+/// Whether libcrypto is in the process: always when it is linked. Bound
+/// lazily (`build.rs`), it is there once a stub has loaded it, or once
+/// something else has (libssl, libzip, libcurl), which `RTLD_NOLOAD` finds
+/// without loading it. That look-up costs microseconds when it finds
+/// nothing, so it is redone only when the dynamic linker has loaded
+/// something since (`dl_iterate_phdr`'s `dlpi_adds`, nanoseconds to read).
+#[cfg(lazy_crypto)]
+fn libcrypto_present() -> bool {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    // RTLD_LAZY | RTLD_NOLOAD: only looks the library up.
+    const LOOK: c_int = 0x1 | 0x4;
+    static PRESENT: AtomicBool = AtomicBool::new(false);
+    static ABSENT_AT: AtomicU64 = AtomicU64::new(u64::MAX);
+    if PRESENT.load(Ordering::Acquire) || LAZY_CRYPTO_HANDLE.get().is_some() {
+        return true;
+    }
+    let adds = loaded_objects();
+    if adds == ABSENT_AT.load(Ordering::Acquire) {
+        return false;
+    }
+    let so = concat!(env!("PHPRS_LIBCRYPTO_SONAME"), "\0");
+    // SAFETY: a NUL-terminated soname. The reference taken when the
+    // library is there is kept, once: the library stays.
+    let found = !unsafe { lazy_crypto_dl::dlopen(so.as_ptr().cast(), LOOK) }.is_null();
+    if found {
+        PRESENT.store(true, Ordering::Release);
+    } else {
+        ABSENT_AT.store(adds, Ordering::Release);
+    }
+    found
+}
+
+/// How many objects the dynamic linker has loaded so far
+/// (`dlpi_adds`), or `u64::MAX` when it does not say.
+#[cfg(lazy_crypto)]
+fn loaded_objects() -> u64 {
+    unsafe extern "C" fn first(
+        info: *mut libc::dl_phdr_info,
+        size: usize,
+        data: *mut c_void,
+    ) -> c_int {
+        let end = std::mem::offset_of!(libc::dl_phdr_info, dlpi_adds) + std::mem::size_of::<u64>();
+        if size >= end {
+            // SAFETY: `info` is valid for the callback and `size` bytes
+            // long, which covers `dlpi_adds`; `data` is the u64 below.
+            unsafe { *data.cast::<u64>() = (*info).dlpi_adds };
+        }
+        1
+    }
+    let mut adds = u64::MAX;
+    // SAFETY: the callback only reads its arguments and writes `adds`,
+    // which outlives the call; it stops after the first object.
+    unsafe { libc::dl_iterate_phdr(Some(first), ptr::from_mut(&mut adds).cast()) };
+    adds
+}
+
+#[cfg(not(lazy_crypto))]
+fn libcrypto_present() -> bool {
+    true
+}
+
+/// Whether libcrypto's error queue may hold something: when it is in the
+/// process, or when the start-up PHP's MINIT gives it would queue errors
+/// or add objects ([`crate::nconf::startup`]). Then the wrappers below
+/// read it, loading and starting it if it is not loaded yet, as it is in
+/// C PHP from MINIT on; otherwise reading or clearing the queue never
+/// loads the library. The Rust queue (`evp`) asks before it borrows
+/// itself: working the answer out may raise errors of its own.
+pub(crate) fn libcrypto_in_play() -> bool {
+    libcrypto_present() || !crate::nconf::startup::config_is_inert()
+}
+
+/// Before the Rust object table is searched beyond its built-in objects:
+/// when libcrypto's start-up configuration may add objects, runs that
+/// start-up ([`init`], which copies them into the table), so the table
+/// holds them as libcrypto's does from PHP's MINIT on.
+pub(crate) fn settle_objects() {
+    if !crate::nconf::startup::config_is_inert() {
+        init();
+    }
+}
 
 #[cfg(test)]
 opaque!(EVP_CIPHER_CTX);
@@ -175,6 +273,13 @@ type FreeFn = unsafe extern "C" fn(*mut c_void);
 extern "C" {
     // init / errors / memory
     fn OPENSSL_init_crypto(opts: u64, settings: *const c_void) -> c_int;
+    fn OSSL_LIB_CTX_new() -> *mut OSSL_LIB_CTX;
+    fn CONF_modules_load_file_ex(
+        ctx: *mut OSSL_LIB_CTX,
+        file: *const c_char,
+        appname: *const c_char,
+        flags: c_ulong,
+    ) -> c_int;
     fn ERR_get_error() -> c_ulong;
     fn ERR_error_string_n(e: c_ulong, buf: *mut c_char, len: usize);
     fn ERR_set_mark() -> c_int;
@@ -365,6 +470,9 @@ extern "C" {
 }
 
 const OPENSSL_INIT_LOAD_CONFIG: u64 = 0x0000_0040;
+/// `PHP_OPENSSL_DEFAULT_CONF_MFLAGS`: `CONF_MFLAGS_DEFAULT_SECTION |
+/// CONF_MFLAGS_IGNORE_MISSING_FILE | CONF_MFLAGS_IGNORE_RETURN_CODES`.
+const PHP_OPENSSL_DEFAULT_CONF_MFLAGS: c_ulong = 0x20 | 0x10 | 0x2;
 /// `OPENSSL_INIT_ADD_ALL_CIPHERS`.
 const OPENSSL_INIT_ADD_ALL_CIPHERS: u64 = 0x0000_0004;
 /// `OPENSSL_INIT_ADD_ALL_DIGESTS`.
@@ -486,15 +594,37 @@ macro_rules! handle {
 // Library init, errors, version
 // ---------------------------------------------------------------------------
 
-/// The libcrypto half of `OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG,
-/// NULL)`, PHP's MINIT call: `OPENSSL_init_crypto` with the options
-/// `OPENSSL_init_ssl` adds (libssl loads its own part when it is first
-/// used). Idempotent.
+/// PHP's start-up of libcrypto: GINIT's `php_openssl_backend_init_libctx`,
+/// which loads the configuration into a library context of its own, then
+/// the libcrypto half of MINIT's `OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG,
+/// NULL)`: `OPENSSL_init_crypto` with the options `OPENSSL_init_ssl` adds
+/// (libssl loads its own part when it is first used). The configuration is
+/// loaded twice, so an error it raises is queued twice. Idempotent. Bound lazily, libcrypto gets it when it is loaded
+/// ([`lazy_crypto_loaded`]); the calls made here load it, and return to
+/// this function through that hook, which then does nothing.
 pub fn init() {
     static ONCE: std::sync::Once = std::sync::Once::new();
+    thread_local! {
+        static STARTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if ONCE.is_completed() || STARTING.get() {
+        return;
+    }
     ONCE.call_once(|| {
-        // SAFETY: plain library initialisation call.
+        STARTING.set(true);
+        // SAFETY: plain library initialisation calls. The context lives as
+        // long as the process, as PHP's does until GSHUTDOWN; nothing here
+        // uses it.
         unsafe {
+            let ctx = OSSL_LIB_CTX_new();
+            if !ctx.is_null() {
+                CONF_modules_load_file_ex(
+                    ctx,
+                    ptr::null(),
+                    ptr::null(),
+                    PHP_OPENSSL_DEFAULT_CONF_MFLAGS,
+                );
+            }
             OPENSSL_init_crypto(
                 OPENSSL_INIT_LOAD_CONFIG
                     | OPENSSL_INIT_ADD_ALL_CIPHERS
@@ -504,11 +634,15 @@ pub fn init() {
         }
         // The configuration may add objects (its oid_section module).
         sync_added_objects();
+        STARTING.set(false);
     });
 }
 
 /// Pops the oldest error code from OpenSSL's thread-local queue (0 = none).
 pub fn err_get_error() -> u64 {
+    if !libcrypto_in_play() {
+        return 0;
+    }
     // SAFETY: no preconditions.
     unsafe { ERR_get_error() }
 }
@@ -526,18 +660,27 @@ pub fn err_error_string(code: u64) -> String {
 
 /// `ERR_set_mark()`.
 pub fn err_set_mark() {
+    if !libcrypto_in_play() {
+        return;
+    }
     // SAFETY: no preconditions.
     unsafe { ERR_set_mark() };
 }
 
 /// `ERR_pop_to_mark()`.
 pub fn err_pop_to_mark() {
+    if !libcrypto_in_play() {
+        return;
+    }
     // SAFETY: no preconditions.
     unsafe { ERR_pop_to_mark() };
 }
 
 /// `ERR_clear_error()`.
 pub fn err_clear() {
+    if !libcrypto_in_play() {
+        return;
+    }
     // SAFETY: no preconditions.
     unsafe { ERR_clear_error() }
 }

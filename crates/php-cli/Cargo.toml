@@ -45,8 +45,8 @@ zts = [
 fast = ["zts", "dep:php-server"]
 # TLS on libssl instead of rustls (TODO.md row 15), in every crate that
 # makes TLS connections: `cargo build -p php-cli --features libssl-tls`.
-# The default build does not link libssl: TLS runs on rustls, and libssl
-# loads only for the fallbacks that need it.
+# The default build links neither libssl nor libcrypto: TLS runs on
+# rustls, and each library loads only for the fallbacks that need it.
 libssl-tls = ["php-ext-openssl/libssl-tls", "php-ftp/libssl-tls", "php-mysqlnd/libssl-tls"]
 
 
