@@ -63,6 +63,7 @@ mod lookup_memo;
 pub mod name_map;
 pub mod object;
 mod observer;
+mod op_pairs;
 pub mod opcode;
 mod persistence;
 mod pfa;
