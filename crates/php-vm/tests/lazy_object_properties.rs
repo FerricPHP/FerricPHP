@@ -219,3 +219,52 @@ var_dump($proxy->withFoo1($proxy->foo));
         "bool(true)\nlazy proxy object(Wither)#2 (1) {\n  [\"instance\"]=>\n  object(Wither)#4 (1) {\n    [\"foo\"]=>\n    object(Foo)#5 (0) {\n    }\n  }\n}\n"
     );
 }
+
+/// A hook that reads or writes past the parent's hooks
+/// (`parent::$prop::get()`, `zend_std_read_property` of the slot) and
+/// `getRawValue()` initialize a lazy object, or go to a proxy's instance;
+/// but not when the property was set without it. (Expected:
+/// `/usr/bin/php8.5 -n`.)
+#[test]
+fn hooks_of_a_lazy_object_reach_the_initialized_property() {
+    let source = r#"<?php
+class Box { public $any = 'first'; public $typed { get => $this->typed ?? 'none'; set => $value; } public int $n = 3 { set => $value + 1; } private $p = 'priv'; function p() { return $this->p; } }
+class Got extends Box {
+    public $any { get => 'child ' . parent::$any::get(); set { parent::$any::set($value . '!'); } }
+    public int $n { get => parent::$n::get() * 2; set { parent::$n::set($value); } }
+}
+$r = new ReflectionClass('Got');
+function said($f) { try { return var_export($f(), true); } catch (Error $e) { return get_class($e) . ': ' . $e->getMessage(); } }
+foreach (['newLazyGhost', 'newLazyProxy'] as $m) {
+    $mk = fn () => $r->$m($m === 'newLazyGhost' ? function ($o) { echo "[init]"; } : function ($o) { echo "[proxy]"; return new Got; });
+    $o = $mk(); echo "$m read: ", said(fn () => $o->any), ' ', said(fn () => $o->any), "\n";
+    $o = $mk(); echo "$m write: ", said(fn () => $o->any = 'w'), ' ', said(fn () => $o->any), "\n";
+    $o = $mk(); echo "$m n: ", said(fn () => $o->n), ' ', said(fn () => $o->n = 5), ' ', said(fn () => $o->n), "\n";
+    $o = $mk(); echo "$m n write: ", said(fn () => $o->n = 5), ' ', said(fn () => $o->n), "\n";
+    $o = $mk(); echo "$m isset: ", said(fn () => isset($o->any)), ' ', said(fn () => $o->any ?? 'null'), "\n";
+    $o = $mk(); echo "$m reflect: ", said(fn () => (new ReflectionProperty('Got', 'any'))->getValue($o)), ' ', said(fn () => (new ReflectionProperty('Box', 'n'))->getRawValue($o)), "\n";
+    $o = $mk(); echo "$m raw value: ", said(fn () => (new ReflectionProperty('Got', 'any'))->getRawValue($o)), ' ', said(fn () => $r->isUninitializedLazyObject($o)), "\n";
+    $o = $mk(); (new ReflectionProperty('Got', 'any'))->setRawValueWithoutLazyInitialization($o, 'raw'); echo "$m raw: ", said(fn () => $o->any), ' ', said(fn () => $r->isUninitializedLazyObject($o)), ' ', said(fn () => $o->n), "\n";
+}
+$bad = $r->newLazyGhost(function ($o) { throw new Error('no init'); }); echo said(fn () => $bad->any), ' ', said(fn () => $bad->any = 1), ' ', var_export($r->isUninitializedLazyObject($bad), true), "\n";
+"#;
+    let expected = r"newLazyGhost read: [init]'child ' 'child '
+newLazyGhost write: [init]'w' 'child w!'
+newLazyGhost n: [init]Error: Typed property Got::$n must not be accessed before initialization 5 12
+newLazyGhost n write: [init]5 12
+newLazyGhost isset: [init]true 'child '
+newLazyGhost reflect: [init]'child ' Error: Typed property Got::$n must not be accessed before initialization
+newLazyGhost raw value: [init]NULL false
+newLazyGhost raw: 'child raw' true [init]Error: Typed property Got::$n must not be accessed before initialization
+newLazyProxy read: [proxy]'child ' 'child '
+newLazyProxy write: [proxy]'w' 'child w!'
+newLazyProxy n: [proxy]Error: Typed property Got::$n must not be accessed before initialization 5 12
+newLazyProxy n write: [proxy]5 12
+newLazyProxy isset: [proxy]true 'child '
+newLazyProxy reflect: [proxy]'child ' Error: Typed property Got::$n must not be accessed before initialization
+newLazyProxy raw value: [proxy]NULL false
+newLazyProxy raw: 'child raw' true [proxy]Error: Typed property Got::$n must not be accessed before initialization
+Error: no init Error: no init true
+";
+    assert_eq!(run(source), expected);
+}

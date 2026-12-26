@@ -395,6 +395,7 @@ fn rp_get_raw_value(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             let Some(pi) = &m.info else {
                 return Ok(Value::Null);
             };
+            let o = vm.lazy_object_for_slot(&o, pi.slot as usize)?;
             let v = object::data(&o)
                 .slots
                 .borrow()

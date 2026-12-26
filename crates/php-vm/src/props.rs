@@ -3601,6 +3601,7 @@ fn parent_backing_get(vm: &mut Vm, a: &mut crate::func::Args) -> VmResult<Value>
             std::hint::cold_path();
             return Err(vm.virtual_error(&o, &pi, "Must not read from virtual property"));
         }
+        let o = vm.lazy_object_for_slot(&o, pi.slot as usize)?;
         let v = object::data(&o).slots.borrow()[pi.slot as usize].clone();
         return match v.into_opt() {
             Some(v) => Ok(v.deref()),
@@ -3635,6 +3636,7 @@ fn parent_backing_set(vm: &mut Vm, a: &mut crate::func::Args) -> VmResult<Value>
             std::hint::cold_path();
             return Err(vm.virtual_error(&o, &pi, "Must not write to virtual property"));
         }
+        let o = vm.lazy_object_for_slot(&o, pi.slot as usize)?;
         let v = vm.coerce_prop(Some(&o), &pi, v)?;
         let old = {
             let d = object::data(&o);
