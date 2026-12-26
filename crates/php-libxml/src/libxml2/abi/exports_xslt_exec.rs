@@ -102,13 +102,13 @@ use crate::libxml2::abi::exports_xml2::{
     xmlDocGetRootElement, xmlNewDoc, xmlStrEqual, xmlStrdup, xmlStrndup,
     xmlXPathCastStringToNumber, xmlXPathCastToString, xmlXPathCmpNodes, xmlXPathFreeObject,
 };
-use crate::libxml2::abi::exports_xslt_apply::_xsltCompMatch;
 use crate::libxml2::abi::exports_xslt_avt::{xsltEvalAttrValueTemplate, xsltGetQNameURI};
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlElementType::*;
 use crate::libxml2::abi::types::*;
 use crate::libxml2::xml::uri::xmlURIEscapeStr;
 use crate::libxml2::xml::xpath::exports::{xmlXPathIsInf, xmlXPathIsNaN};
+use crate::libxml2::xslt::patterns::_xsltCompMatch;
 
 /// The XSLT namespace URI (NUL-terminated; upstream `XSLT_NAMESPACE`).
 const XSLT_NAMESPACE_URI: &[u8] = b"http://www.w3.org/1999/XSL/Transform\0";
@@ -257,21 +257,14 @@ unsafe fn xslt_is_letter_digit(val: c_int) -> bool {
     crate::libxml2::xml::chvalid::xmlIsDigit(val as c_uint) != 0
 }
 
-/// Test a node against a compiled `xsltCompMatch` (upstream
-/// `xsltTestCompMatchList`), delegating to the engine's pattern matcher.
+/// Test a node against a compiled `xsltCompMatch` (pattern.c
+/// `xsltTestCompMatchList`).
 unsafe fn test_comp_match(
     context: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     pat: *mut _xsltCompMatch,
 ) -> c_int {
-    if pat.is_null() {
-        return 0;
-    }
-    crate::libxml2::xslt::patterns::xsltTestPattern(
-        context,
-        (*pat).pattern as *mut crate::libxml2::xslt::patterns::_xsltPattern,
-        node,
-    )
+    crate::libxml2::xslt::patterns::xsltTestCompMatchList(context, node, pat)
 }
 
 /// `xsltTestCompMatchCount` (numbers.c): does `node` match the `count`
@@ -1448,7 +1441,7 @@ pub unsafe extern "C" fn xsltMessage(
 /// computed either from `data->value` (evaluated as `number(...)`) or from
 /// the `level`/`count`/`from` patterns (`single`/`multiple`/`any`), and the
 /// resulting text node is appended at `ctxt->insert`.  Pattern matching
-/// (`countPat`/`fromPat`) delegates to the engine's `xsltTestPattern`.
+/// (`countPat`/`fromPat`) goes through pattern.c `xsltTestCompMatchList`.
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -1562,13 +1555,10 @@ pub unsafe extern "C" fn xsltNumberFormat(
          * "direct" matching algorithm was used (no-op in the candidate).
          */
         if !(*data).countPat.is_null() {
-            crate::libxml2::abi::exports_xslt_apply::xsltCompMatchClearCache(
-                ctxt,
-                (*data).countPat,
-            );
+            crate::libxml2::xslt::patterns::xsltCompMatchClearCache(ctxt, (*data).countPat);
         }
         if !(*data).fromPat.is_null() {
-            crate::libxml2::abi::exports_xslt_apply::xsltCompMatchClearCache(ctxt, (*data).fromPat);
+            crate::libxml2::xslt::patterns::xsltCompMatchClearCache(ctxt, (*data).fromPat);
         }
     }
 

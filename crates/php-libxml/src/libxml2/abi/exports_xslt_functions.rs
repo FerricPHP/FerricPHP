@@ -142,6 +142,9 @@ const XSLT_STATE_STOPPED: c_int = 2;
 /// `XSLT_SOURCE_NODE_MASK` (xsltutils.h).
 const XSLT_SOURCE_NODE_MASK: c_int = 15;
 
+/// `XSLT_SOURCE_NODE_HAS_KEY` (xsltutils.h): a key has the node.
+pub(crate) const XSLT_SOURCE_NODE_HAS_KEY: c_int = 1;
+
 /// `XSLT_SOURCE_NODE_HAS_ID` (xsltutils.h).
 const XSLT_SOURCE_NODE_HAS_ID: c_int = 2;
 
@@ -305,6 +308,28 @@ unsafe fn get_source_node_flags(node: *mut _xmlNode) -> c_int {
     }
 }
 
+/// `xsltGetSourceNodeFlags` (xsltutils.c), for the other modules.
+///
+/// # Safety
+///
+/// `node` is NULL or a valid node.
+pub(crate) unsafe fn source_node_flags(node: *mut _xmlNode) -> c_int {
+    get_source_node_flags(node)
+}
+
+/// `xsltSetSourceNodeFlags` (xsltutils.c), for the other modules.
+///
+/// # Safety
+///
+/// `ctxt` is NULL or valid, `node` a valid node.
+pub(crate) unsafe fn add_source_node_flags(
+    ctxt: *mut _xsltTransformContext,
+    node: *mut _xmlNode,
+    flags: c_int,
+) -> c_int {
+    set_source_node_flags(ctxt, node, flags)
+}
+
 /// `xsltSetSourceNodeFlags` (xsltutils.c).
 unsafe fn set_source_node_flags(
     ctxt: *mut _xsltTransformContext,
@@ -369,8 +394,13 @@ unsafe fn clear_source_node_flags(node: *mut _xmlNode, flags: c_int) -> c_int {
 }
 
 /// `xsltCleanupSourceDoc` (transform.c): remove psvi fields and source-node
-/// flags from a document tree (used on stylesheet-doc copies).
-unsafe fn cleanup_source_doc(doc: *mut _xmlDoc) {
+/// flags from a document tree (stylesheet-doc copies, and a source document
+/// a transformation has marked).
+///
+/// # Safety
+///
+/// `doc` is NULL or a valid document.
+pub(crate) unsafe fn cleanup_source_doc(doc: *mut _xmlDoc) {
     if doc.is_null() {
         return;
     }

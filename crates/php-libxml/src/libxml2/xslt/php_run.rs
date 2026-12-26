@@ -26,26 +26,37 @@ pub(crate) enum Want {
 ///
 /// Every pointer comes from the call before it and is freed before return.
 pub(crate) unsafe fn run(xsl: &str, src: &str) -> Want {
+    run_at(xsl, src, None)
+}
+
+/// [`run`] with the stylesheet document at `url`, which its imports and
+/// includes resolve against (PHP's `documentURI`).
+///
+/// # Safety
+///
+/// As for [`run`].
+pub(crate) unsafe fn run_at(xsl: &str, src: &str, url: Option<&str>) -> Want {
     use crate::libxml2::abi::exports_xml2::xmlReadMemory;
     use crate::libxml2::xml::tree::free_doc;
     use crate::libxml2::xslt::{serialization, stylesheet, transform};
-    let read = |s: &str| {
+    let read = |s: &str, url: *const c_char| {
         xmlReadMemory(
             s.as_ptr().cast::<c_char>(),
             c_int::try_from(s.len()).unwrap_or(c_int::MAX),
-            ptr::null(),
+            url,
             ptr::null(),
             0,
         )
     };
-    let sdoc = read(xsl);
+    let url = url.map(|u| std::ffi::CString::new(u).unwrap_or_default());
+    let sdoc = read(xsl, url.as_ref().map_or(ptr::null(), |u| u.as_ptr()));
     assert!(!sdoc.is_null(), "the stylesheet is well-formed");
     let style = stylesheet::xsltParseStylesheetDoc(sdoc);
     if style.is_null() {
         free_doc(sdoc);
         return Want::Import;
     }
-    let doc = read(src);
+    let doc = read(src, ptr::null());
     assert!(!doc.is_null(), "the source is well-formed");
     let result = transform::xsltApplyStylesheet(style, doc, ptr::null_mut());
     let want = if result.is_null() {

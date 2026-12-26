@@ -217,6 +217,21 @@ unsafe fn validate_content_selects(style: *mut _xsltStylesheet, node: *mut _xmlN
     let mut cur = node;
     while !cur.is_null() {
         unsafe {
+            // A template's content is precomputed when it is compiled.
+            if is_xslt_element(cur, "template")
+                && (is_xslt_element((*cur).parent, "stylesheet")
+                    || is_xslt_element((*cur).parent, "transform"))
+            {
+                cur = (*cur).next;
+                continue;
+            }
+            // xsltCallTemplateComp and xsltApplyTemplatesComp take the
+            // QName attribute before anything else.
+            if is_xslt_element(cur, "call-template") {
+                let _ = qname_property(style, cur, c"name", true);
+            } else if is_xslt_element(cur, "apply-templates") {
+                let _ = qname_property(style, cur, c"mode", false);
+            }
             validate_one_select(style, cur);
             if is_xslt_element(cur, "attribute") {
                 crate::libxml2::xslt::attributes::xslt_attribute_comp(style, cur);
@@ -230,6 +245,75 @@ unsafe fn validate_content_selects(style: *mut _xsltStylesheet, node: *mut _xmlN
         }
         cur = unsafe { (*cur).next };
     }
+}
+
+/// A QName attribute of an instruction as preproc.c xsltGetQNameProperty
+/// reads it: its local name and namespace URI (both NUL-terminated), or
+/// None when it is absent or wrong, which is a compilation error when the
+/// attribute is mandatory, the value is no QName, or its prefix is unbound
+/// (xsltGetQNameURI2's error).
+///
+/// # SAFETY
+///
+/// - `style` and `inst` must be valid pointers.
+pub(crate) unsafe fn qname_property(
+    style: *mut _xsltStylesheet,
+    inst: *mut _xmlNode,
+    prop_name: &std::ffi::CStr,
+    mandatory: bool,
+) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    use crate::libxml2::xslt::errors::transform_error_msg;
+    let prop = get_prop(inst, prop_name.as_ptr().cast());
+    let name = prop_name.to_bytes();
+    if prop.is_null() {
+        if mandatory {
+            let mut m = b"The attribute '".to_vec();
+            m.extend_from_slice(name);
+            m.extend_from_slice(b"' is missing.\n");
+            transform_error_msg(ptr::null_mut(), style, inst, &m);
+            (*style).errors += 1;
+        }
+        return None;
+    }
+    let invalid = crate::libxml2::abi::exports_xml2::xmlValidateQName(prop, 0) != 0;
+    let value = std::ffi::CStr::from_ptr(prop.cast()).to_bytes().to_vec();
+    libc::free(prop.cast());
+    if invalid {
+        let mut m = b"The value '".to_vec();
+        m.extend_from_slice(&value);
+        m.extend_from_slice(b"' of the attribute '");
+        m.extend_from_slice(name);
+        m.extend_from_slice(b"' is not a valid QName.\n");
+        transform_error_msg(ptr::null_mut(), style, inst, &m);
+        (*style).errors += 1;
+        return None;
+    }
+    let nul = |b: &[u8]| {
+        let mut v = b.to_vec();
+        v.push(0);
+        v
+    };
+    let Some(colon) = value.iter().position(|&c| c == b':') else {
+        return Some((nul(&value), None));
+    };
+    let (prefix, local) = (&value[..colon], &value[colon + 1..]);
+    if prefix == b"xml" {
+        let xml_ns = crate::libxml2::abi::constants::XML_XML_NAMESPACE.to_vec();
+        return Some((nul(local), Some(xml_ns)));
+    }
+    let prefix_z = nul(prefix);
+    let ns = search_ns((*inst).doc, inst, prefix_z.as_ptr());
+    if ns.is_null() || (*ns).href.is_null() {
+        let mut m = b"No namespace bound to prefix '".to_vec();
+        m.extend_from_slice(prefix);
+        m.extend_from_slice(b"'.\n");
+        transform_error_msg(ptr::null_mut(), style, inst, &m);
+        // xsltGetQNameURI2 counts the error, then its caller does again.
+        (*style).errors += 2;
+        return None;
+    }
+    let href = std::ffi::CStr::from_ptr((*ns).href.cast()).to_bytes();
+    Some((nul(local), Some(nul(href))))
 }
 
 /// [`validate_content_selects`] for the content of an instruction that is
@@ -386,6 +470,10 @@ unsafe fn report_invalid_expression() {
 /// [`report_invalid_expression`] for any of xpath.c's compile error
 /// messages ("Forbidden variable" under `XML_XPATH_NOVAR`, say).
 pub(crate) unsafe fn report_xpath_compile_error(message: &str) {
+    #[cfg(test)]
+    if crate::libxml2::xslt::errors::captured(format!("{message}\n").as_bytes()) {
+        return;
+    }
     let installed = crate::libxml2::abi::data_globals::xsltGenericError;
     let default = crate::libxml2::abi::data_globals::xslt_default_generic_error_func()
         .map_or(ptr::null(), |d| d as *const ());
@@ -937,11 +1025,16 @@ pub(crate) unsafe fn compile_top_level(
                             // its root's prefix lists stay on it (reported
                             // once, by the include's own parse).
                             register_root_prefixes(style, inc_root, true, true);
-                            compile_top_level(style, inc_root, depth);
+                            // xslt.c xsltParseStylesheetProcess: a literal
+                            // result element is a template matching "/".
+                            if is_xslt_element(inc_root, "stylesheet")
+                                || is_xslt_element(inc_root, "transform")
+                            {
+                                compile_top_level(style, inc_root, depth);
+                            } else {
+                                compile_simplified(style, inc_root);
+                            }
                         }
-                        // The included doc's templates were added to the
-                        // included style; move them to this style.
-                        move_templates(included, style);
                         // Merge strip/preserve spaces.
                         merge_strip_spaces(included, style);
                         // The included doc's nodes point at their
@@ -1334,57 +1427,35 @@ unsafe fn preprocess_stylesheet_tree(root: *mut _xmlNode, is_stylesheet: bool) {
 }
 
 /// Compile a simplified stylesheet: a literal result element with an
-/// implicit `<xsl:template match="/">`.
+/// implicit `<xsl:template match="/">` (xslt.c xsltParseStylesheetProcess),
+/// whose element is the document.
 ///
 /// # SAFETY
 ///
 /// - All pointers must be valid.
 unsafe fn compile_simplified(style: *mut _xsltStylesheet, root: *mut _xmlNode) {
-    // Create an implicit template matching "/" (the document node).
+    // An include's shell: the including stylesheet compiles it.
+    if crate::libxml2::xslt::stylesheet::draws_nothing(style as *const c_void) {
+        return;
+    }
     let templ = libc::calloc(1, core::mem::size_of::<_xsltTemplate>()) as *mut _xsltTemplate;
     if templ.is_null() {
         return;
     }
-    (*templ).style = style;
-    (*templ).priority = 0.5; // match="/" has implicit priority 0.5 (f32)
-    (*templ).content = root;
-    // Compile the "/" pattern so the template matches the document node.
-    // UPSTREAM-PARITY: templ->match holds the match STRING; the compiled
-    // pattern is carried in templ->params (void*, unused upstream for the
-    // candidate's internal pattern pointer — documented safe divergence).
-    // The match string is heap-copied: xsltFreeTemplate owns r#match.
-    (*templ).r#match = libc::malloc(2) as *mut xmlChar;
-    if (*templ).r#match.is_null() {
-        libc::free(templ as *mut libc::c_void);
-        return;
-    }
-    *(*templ).r#match = b'/';
-    *(*templ).r#match.add(1) = 0;
-    let compiled = crate::libxml2::xslt::patterns::xsltCompilePattern(
-        c"/".as_ptr() as *const xmlChar,
-        (*style).doc,
-    );
-    (*templ).params = compiled as *mut c_void;
-    // The root element becomes the template content.
-    add_template_to_style(style, templ);
-}
-
-/// Add a compiled template to the stylesheet's ordered list.
-///
-/// The list is maintained in descending priority order.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid.
-pub(crate) unsafe fn add_template_to_style(style: *mut _xsltStylesheet, templ: *mut _xsltTemplate) {
-    if style.is_null() || templ.is_null() {
-        return;
-    }
+    (*templ).priority = crate::libxml2::xslt::patterns::XSLT_PAT_NO_PRIORITY;
     (*templ).next = (*style).templates;
     (*style).templates = templ;
+    (*templ).r#match = crate::libxml2::xml::string::xml_strdup(c"/".as_ptr() as *const xmlChar);
+    (*templ).style = style;
+    (*templ).elem = (*style).doc as *mut _xmlNode;
+    (*templ).content = root;
+    crate::libxml2::xslt::patterns::xsltAddTemplate(style, templ, ptr::null(), ptr::null());
 }
 
-/// Compile an `xsl:template` element.
+/// Compile an `xsl:template` element (xslt.c xsltParseStylesheetTemplate):
+/// the template is linked first, its attributes read, its content
+/// precomputed, then it goes in the template tables (pattern.c
+/// xsltAddTemplate), which compile its pattern.
 ///
 /// # SAFETY
 ///
@@ -1394,66 +1465,75 @@ pub(crate) unsafe fn compile_template(
     inst: *mut _xmlNode,
     _depth: c_int,
 ) {
+    // The shell of an included stylesheet has no templates: C parses the
+    // include into the including stylesheet, which compiles them.
+    if crate::libxml2::xslt::stylesheet::draws_nothing(style as *const c_void) {
+        return;
+    }
     let templ = libc::calloc(1, core::mem::size_of::<_xsltTemplate>()) as *mut _xsltTemplate;
     if templ.is_null() {
         return;
     }
+    (*templ).priority = crate::libxml2::xslt::patterns::XSLT_PAT_NO_PRIORITY;
+    (*templ).next = (*style).templates;
+    (*style).templates = templ;
     (*templ).style = style;
-    (*templ).content = (*inst).children;
-    (*templ).elem = inst;
     set_inherited_ns(style, templ, inst);
+
+    // The mode, a QName.
+    let mut mode = get_prop(inst, c"mode".as_ptr() as *const xmlChar);
+    if !mode.is_null() {
+        let uri = crate::libxml2::abi::exports_xslt_avt::xsltGetQNameURI(inst, &mut mode);
+        if mode.is_null() {
+            (*style).errors += 1;
+            return;
+        }
+        (*templ).mode = mode;
+        if !uri.is_null() {
+            (*templ).modeURI = crate::libxml2::xml::string::xml_strdup(uri);
+        }
+    }
+    (*templ).r#match = get_prop(inst, c"match".as_ptr() as *const xmlChar);
+    let priority = get_prop(inst, c"priority".as_ptr() as *const xmlChar);
+    if !priority.is_null() {
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            (*templ).priority =
+                crate::libxml2::abi::exports_xml2::xmlXPathCastStringToNumber(priority) as f32;
+        }
+        libc::free(priority as *mut libc::c_void);
+    }
+    // The name, a QName whose local part is an NCName.
+    let mut name = get_prop(inst, c"name".as_ptr() as *const xmlChar);
+    if !name.is_null() {
+        let uri = crate::libxml2::abi::exports_xslt_avt::xsltGetQNameURI(inst, &mut name);
+        if name.is_null() {
+            (*style).errors += 1;
+            return;
+        }
+        if crate::libxml2::abi::exports_xml2::xmlValidateNCName(name, 0) != 0 {
+            let mut m = b"xsl:template : error invalid name '".to_vec();
+            m.extend_from_slice(std::ffi::CStr::from_ptr(name.cast()).to_bytes());
+            m.extend_from_slice(b"'\n");
+            crate::libxml2::xslt::errors::transform_error_msg(ptr::null_mut(), style, inst, &m);
+            (*style).errors += 1;
+            libc::free(name.cast());
+            return;
+        }
+        (*templ).name = name;
+        if !uri.is_null() {
+            (*templ).nameURI = crate::libxml2::xml::string::xml_strdup(uri);
+        }
+    }
+
+    // xsltParseTemplateContent, then the pattern.
     if !(*style).defaultAlias.is_null() {
         apply_default_alias(style, (*inst).children);
     }
-
-    // match attribute.
-    let match_str = get_prop(inst, c"match".as_ptr() as *const xmlChar);
-    if !match_str.is_null() {
-        // UPSTREAM-PARITY: templ->match holds the match STRING; the compiled
-        // pattern is carried in templ->params (candidate-internal pointer).
-        let compiled = crate::libxml2::xslt::patterns::xsltCompilePattern(match_str, (*style).doc);
-        (*templ).r#match = match_str; // ownership of the string transfers
-        (*templ).params = compiled as *mut c_void;
-        // libxslt 1.1.39 xsltAddTemplate: a branch whose last step names an
-        // element, attribute or PI target goes in style->templatesHash.
-        if crate::libxml2::xslt::patterns::pattern_has_named_branch(compiled) {
-            draw_for_table(style as *const c_void, CTable::TemplatesHash);
-        }
-        // Compute the default priority from the pattern string.
-        (*templ).priority = crate::libxml2::xslt::patterns::xsltDefaultPriority(match_str) as f32;
-    } else {
-        (*templ).priority = 0.0;
-    }
-
-    // name attribute.
-    let name_str = get_prop(inst, c"name".as_ptr() as *const xmlChar);
-    if !name_str.is_null() {
-        (*templ).name = name_str;
-        // libxslt 1.1.39 xsltAddTemplate: style->namedTemplates.
-        draw_for_table(style as *const c_void, CTable::NamedTemplates);
-    }
-
-    // mode attribute.
-    let mode_str = get_prop(inst, c"mode".as_ptr() as *const xmlChar);
-    if !mode_str.is_null() {
-        (*templ).mode = mode_str;
-    }
-
-    // priority attribute.
-    let priority_str = get_prop(inst, c"priority".as_ptr() as *const xmlChar);
-    if !priority_str.is_null() {
-        let p = crate::libxml2::abi::exports_xml2::xmlXPathCastStringToNumber(priority_str);
-        if !p.is_nan() {
-            (*templ).priority = p as f32;
-            crate::libxml2::xslt::patterns::set_explicit_priority(
-                (*templ).params.cast(),
-                f64::from((*templ).priority),
-            );
-        }
-        libc::free(priority_str as *mut libc::c_void);
-    }
-
-    add_template_to_style(style, templ);
+    validate_content_selects(style, (*inst).children);
+    (*templ).elem = inst;
+    (*templ).content = (*inst).children;
+    crate::libxml2::xslt::patterns::xsltAddTemplate(style, templ, (*templ).mode, (*templ).modeURI);
 }
 
 /// Compile an `xsl:variable` or `xsl:param` element.
@@ -1930,22 +2010,6 @@ unsafe fn cstr_eq(s: *const xmlChar, expected: &[u8]) -> bool {
     }
     let bytes = core::slice::from_raw_parts(s, len);
     bytes == expected
-}
-
-/// Move templates from an included stylesheet to the including one.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid.
-unsafe fn move_templates(src: *mut _xsltStylesheet, dst: *mut _xsltStylesheet) {
-    let mut cur = (*src).templates;
-    while !cur.is_null() {
-        let next = (*cur).next;
-        (*cur).style = dst;
-        add_template_to_style(dst, cur);
-        cur = next;
-    }
-    (*src).templates = ptr::null_mut();
 }
 
 /// Move the precomputed instructions (`style->preComps`) of an included

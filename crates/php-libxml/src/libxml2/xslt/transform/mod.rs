@@ -281,6 +281,8 @@ pub unsafe extern "C" fn xsltFreeTransformContext(ctxt: *mut _xsltTransformConte
             return;
         }
         crate::libxml2::xslt::stylesheet::forget_tables(ctxt as *const c_void);
+        // The node-sets of direct-mode patterns (pattern.c runtime extras).
+        crate::libxml2::xslt::patterns::free_direct_lists(ctxt);
         // Free the XPath context.
         if !(*ctxt).xpathCtxt.is_null() {
             xmlXPathFreeContext((*ctxt).xpathCtxt);
@@ -461,7 +463,7 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
             (*(*ctxt).xpathCtxt).contextSize = 1;
             (*(*ctxt).xpathCtxt).proximityPosition = 1;
         }
-        let result_code = apply_templates_to_node(ctxt, doc as *mut _xmlNode, ptr::null());
+        let result_code = apply_templates_to_node(ctxt, doc as *mut _xmlNode);
         let _ = result_code;
 
         // UPSTREAM-PARITY: a transformation whose context is no longer in the
@@ -473,6 +475,12 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
             free_doc(result);
             ptr::null_mut()
         };
+
+        // transform.c xsltApplyStylesheetInternal: the flags and psvi
+        // fields the transformation put on the source tree go.
+        if (*ctxt).sourceDocDirty != 0 {
+            crate::libxml2::abi::exports_xslt_functions::cleanup_source_doc(doc);
+        }
 
         if own_ctxt {
             // Detach the result document from the context before freeing.
@@ -600,43 +608,6 @@ pub unsafe extern "C" fn xsltRunStylesheet(
     })
 }
 
-/// Apply the root template (match="/") for empty documents.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid.
-#[allow(dead_code)]
-pub(crate) unsafe fn apply_root_template(
-    ctxt: *mut _xsltTransformContext,
-    doc: *mut _xmlDoc,
-) -> c_int {
-    // Find the template matching "/".
-    let style = (*ctxt).style;
-    if style.is_null() {
-        return -1;
-    }
-    // Use the document node itself as the context node.
-    let doc_node = doc as *mut _xmlNode;
-    (*ctxt).node = doc_node;
-    if !(*ctxt).xpathCtxt.is_null() {
-        (*(*ctxt).xpathCtxt).contextSize = 1;
-        (*(*ctxt).xpathCtxt).proximityPosition = 1;
-    }
-    let templ =
-        crate::libxml2::xslt::templates::xsltFindTemplateInCtxt(style, doc_node, ptr::null(), ctxt);
-    if templ.is_null() {
-        // No match: copy nothing (empty result).
-        return 0;
-    }
-    // Execute the template body.
-    let mut vars_base = (*ctxt).varsNr;
-    let _ = &mut vars_base;
-    (*ctxt).templ = templ;
-    execute_content(ctxt, (*templ).content);
-    (*ctxt).templ = ptr::null_mut();
-    0
-}
-
 /// Push a template onto the transform context's template stack (upstream
 /// xsltApplyXSLTTemplate pushes the template into `ctxt->templTab` before
 /// instantiating it; extra.c `xsltDebug` dumps the last 15 entries).
@@ -733,7 +704,38 @@ unsafe fn report_template_recursion(
     }
 }
 
-/// Apply templates to a single node in the given mode.
+/// The built-in template rules (XSLT 1.0 §5.8, transform.c
+/// xsltDefaultProcessOneNode): the children of a document or element are
+/// processed in the current mode, the text of a text or attribute node is
+/// copied, and nothing is done for the rest.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+pub(crate) unsafe fn default_process_one_node(
+    ctxt: *mut _xsltTransformContext,
+    node: *mut _xmlNode,
+) {
+    let typ = (*node).type_;
+    if typ == XML_TEXT_NODE as c_int
+        || typ == XML_CDATA_SECTION_NODE as c_int
+        || typ == XML_ATTRIBUTE_NODE as c_int
+    {
+        let content = node_get_content(node);
+        if !content.is_null() {
+            append_text_node(ctxt, content);
+            libc::free(content as *mut libc::c_void);
+        }
+    } else if typ == XML_ELEMENT_NODE as c_int
+        || typ == XML_DOCUMENT_NODE as c_int
+        || typ == XML_HTML_DOCUMENT_NODE as c_int
+    {
+        apply_templates_to_children(ctxt, node);
+    }
+}
+
+/// Apply templates to a single node in the current mode, `ctxt->mode` and
+/// `ctxt->modeURI` (transform.c xsltProcessOneNode).
 ///
 /// # SAFETY
 ///
@@ -741,38 +743,34 @@ unsafe fn report_template_recursion(
 pub(crate) unsafe fn apply_templates_to_node(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
-    mode: *const xmlChar,
 ) -> c_int {
     let style = (*ctxt).style;
     if style.is_null() {
         return -1;
     }
-    let templ = crate::libxml2::xslt::templates::xsltFindTemplateInCtxt(style, node, mode, ctxt);
+    let templ = crate::libxml2::xslt::patterns::xsltGetTemplate(ctxt, node, ptr::null_mut());
     if templ.is_null() {
-        // Built-in template rules (XSLT 1.0 §5.8):
-        // - For root/document: apply templates to children.
-        // - For elements: apply templates to children.
-        // - For text/attribute: copy the text.
-        // - For comments/PIs: do nothing.
-        let typ = (*node).type_;
-        if typ == XML_TEXT_NODE as c_int
-            || typ == XML_CDATA_SECTION_NODE as c_int
-            || typ == XML_ATTRIBUTE_NODE as c_int
-        {
-            let content = node_get_content(node);
-            if !content.is_null() {
-                append_text_node(ctxt, content);
-                libc::free(content as *mut libc::c_void);
-            }
-        } else if typ == XML_ELEMENT_NODE as c_int
-            || typ == XML_DOCUMENT_NODE as c_int
-            || typ == XML_HTML_DOCUMENT_NODE as c_int
-        {
-            // Apply templates to children.
-            apply_templates_to_children(ctxt, node, mode);
-        }
+        default_process_one_node(ctxt, node);
         return 0;
     }
+    // The template is the current template rule while it runs.
+    let old_rule = (*ctxt).currentTemplateRule;
+    (*ctxt).currentTemplateRule = templ;
+    apply_xslt_template(ctxt, node, templ);
+    (*ctxt).currentTemplateRule = old_rule;
+    0
+}
+
+/// Instantiate `templ` for `node` (transform.c xsltApplyXSLTTemplate).
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn apply_xslt_template(
+    ctxt: *mut _xsltTransformContext,
+    node: *mut _xmlNode,
+    templ: *mut _xsltTemplate,
+) {
     // UPSTREAM-PARITY (transform.c xsltApplyXSLTTemplate): the template is
     // pushed onto the template stack (the recursion dump lists it) before
     // the recursion guards run.
@@ -784,7 +782,7 @@ pub(crate) unsafe fn apply_templates_to_node(
         report_template_recursion(ctxt, node, true);
         (*ctxt).depth -= 1;
         template_stack_pop(ctxt);
-        return 0;
+        return;
     }
     if (*ctxt).varsNr >= (*ctxt).maxTemplateVars {
         let err_node = if (*templ).content.is_null() {
@@ -795,7 +793,7 @@ pub(crate) unsafe fn apply_templates_to_node(
         report_template_recursion(ctxt, err_node, false);
         (*ctxt).depth -= 1;
         template_stack_pop(ctxt);
-        return 0;
+        return;
     }
     (*ctxt).templ = templ;
     (*ctxt).node = node;
@@ -806,7 +804,6 @@ pub(crate) unsafe fn apply_templates_to_node(
     (*ctxt).depth -= 1;
     template_stack_pop(ctxt);
     (*ctxt).templ = ptr::null_mut();
-    0
 }
 
 /// Apply templates to all children of a node.
@@ -817,7 +814,6 @@ pub(crate) unsafe fn apply_templates_to_node(
 pub(crate) unsafe fn apply_templates_to_children(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
-    mode: *const xmlChar,
 ) -> c_int {
     // Collect the children in document order.
     let mut children: Vec<*mut _xmlNode> = Vec::new();
@@ -837,7 +833,7 @@ pub(crate) unsafe fn apply_templates_to_children(
         if !(*ctxt).xpathCtxt.is_null() {
             (*(*ctxt).xpathCtxt).proximityPosition = (i + 1) as c_int;
         }
-        apply_templates_to_node(ctxt, *node, mode);
+        apply_templates_to_node(ctxt, *node);
     }
     0
 }
@@ -1379,8 +1375,77 @@ pub(crate) unsafe fn process_apply_templates(
     ctxt: *mut _xsltTransformContext,
     inst: *mut _xmlNode,
 ) {
-    // mode attribute.
-    let mode = get_prop(inst, c"mode".as_ptr() as *const xmlChar);
+    // transform.c xsltApplyTemplates: the nodes are processed in the mode
+    // of the instruction, its QName split as preproc.c
+    // xsltApplyTemplatesComp splits it (a prefix bound to nothing leaves
+    // the mode without a URI).
+    let (mode, mode_uri) = split_mode_qname(inst);
+    let old_mode = (*ctxt).mode;
+    let old_mode_uri = (*ctxt).modeURI;
+    (*ctxt).mode = mode.as_ref().map_or(ptr::null(), |m| m.as_ptr());
+    (*ctxt).modeURI = mode_uri.as_ref().map_or(ptr::null(), |m| m.as_ptr());
+    apply_templates_in_mode(ctxt, inst);
+    (*ctxt).mode = old_mode;
+    (*ctxt).modeURI = old_mode_uri;
+}
+
+/// The `mode` of an `xsl:apply-templates`, as its local part and the URI
+/// its prefix is bound to, each NUL-terminated.
+///
+/// # SAFETY
+///
+/// - `inst` must be a valid element.
+unsafe fn split_mode_qname(inst: *mut _xmlNode) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    split_qname_prop(inst, c"mode")
+}
+
+/// A QName attribute of `inst` as its local part and the URI its prefix
+/// is bound to, each NUL-terminated (the compiler has reported a value
+/// that is no QName or has an unbound prefix: qname_property).
+///
+/// # SAFETY
+///
+/// - `inst` must be a valid element.
+unsafe fn split_qname_prop(
+    inst: *mut _xmlNode,
+    attr: &std::ffi::CStr,
+) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    let mode = get_prop(inst, attr.as_ptr() as *const xmlChar);
+    if mode.is_null() {
+        return (None, None);
+    }
+    let bytes = std::ffi::CStr::from_ptr(mode as *const c_char)
+        .to_bytes()
+        .to_vec();
+    libc::free(mode as *mut libc::c_void);
+    let nul = |b: &[u8]| {
+        let mut v = b.to_vec();
+        v.push(0);
+        v
+    };
+    match bytes.iter().position(|&c| c == b':') {
+        None => (Some(nul(&bytes)), None),
+        Some(pos) => {
+            let prefix = nul(&bytes[..pos]);
+            let ns = xmlSearchNs((*inst).doc, inst, prefix.as_ptr());
+            let uri = if ns.is_null() || (*ns).href.is_null() {
+                None
+            } else {
+                Some(nul(
+                    std::ffi::CStr::from_ptr((*ns).href as *const c_char).to_bytes()
+                ))
+            };
+            (Some(nul(&bytes[pos + 1..])), uri)
+        }
+    }
+}
+
+/// [`process_apply_templates`] once the mode is set.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn apply_templates_in_mode(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
     // select attribute (default: all children).
     let select = get_prop(inst, c"select".as_ptr() as *const xmlChar);
     // with-param children.
@@ -1397,9 +1462,6 @@ pub(crate) unsafe fn process_apply_templates(
         libc::free(select as *mut libc::c_void);
     }
     if obj.is_null() {
-        if !mode.is_null() {
-            libc::free(mode as *mut libc::c_void);
-        }
         report_xpath_eval_failure(ctxt, inst, "apply-templates");
         return;
     }
@@ -1482,7 +1544,7 @@ pub(crate) unsafe fn process_apply_templates(
                                 (*(*ctxt).xpathCtxt).doc = (*n).doc;
                             }
                         }
-                        apply_templates_with_params(ctxt, n, mode, params);
+                        apply_templates_with_params(ctxt, n, params);
                     }
                     k += 1;
                 }
@@ -1508,7 +1570,7 @@ pub(crate) unsafe fn process_apply_templates(
                             (*(*ctxt).xpathCtxt).doc = (**n).doc;
                         }
                     }
-                    apply_templates_with_params(ctxt, *n, mode, params);
+                    apply_templates_with_params(ctxt, *n, params);
                 }
             }
         }
@@ -1520,9 +1582,6 @@ pub(crate) unsafe fn process_apply_templates(
         }
     }
 
-    if !mode.is_null() {
-        libc::free(mode as *mut libc::c_void);
-    }
     xmlXPathFreeObject(obj);
 }
 
@@ -1534,7 +1593,6 @@ pub(crate) unsafe fn process_apply_templates(
 pub(crate) unsafe fn apply_templates_with_params(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
-    mode: *const xmlChar,
     params: *mut _xsltStackElem,
 ) {
     // Push the params onto the parameter stack.
@@ -1555,7 +1613,7 @@ pub(crate) unsafe fn apply_templates_with_params(
     for param in to_push {
         crate::libxml2::xslt::parameters::xsltPushParam(ctxt, param);
     }
-    apply_templates_to_node(ctxt, node, mode);
+    apply_templates_to_node(ctxt, node);
     // Pop the params.
     for _ in 0..nparams {
         crate::libxml2::xslt::parameters::xsltPopParam(ctxt);
@@ -1757,14 +1815,27 @@ pub(crate) unsafe fn eval_content_fragment(
 /// - All pointers must be valid.
 #[allow(clippy::while_immutable_condition)]
 pub(crate) unsafe fn process_call_template(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let name = get_prop(inst, c"name".as_ptr() as *const xmlChar);
-    if name.is_null() {
+    // xsltCallTemplate: the template named by the QName, in import
+    // precedence.
+    let (Some(name), uri) = split_qname_prop(inst, c"name") else {
         return;
-    }
-    let style = (*ctxt).style;
-    let templ = crate::libxml2::xslt::templates::xsltLookupTemplate(style, name);
-    libc::free(name as *mut libc::c_void);
+    };
+    let templ = crate::libxml2::abi::exports_xslt_apply::xsltFindTemplate(
+        ctxt,
+        name.as_ptr(),
+        uri.as_ref().map_or(ptr::null(), |u| u.as_ptr()),
+    );
     if templ.is_null() {
+        let local = &name[..name.len() - 1];
+        let mut m = b"The called template '".to_vec();
+        if let Some(uri) = &uri {
+            m.push(b'{');
+            m.extend_from_slice(&uri[..uri.len() - 1]);
+            m.push(b'}');
+        }
+        m.extend_from_slice(local);
+        m.extend_from_slice(b"' was not found.\n");
+        crate::libxml2::xslt::errors::transform_error_msg(ctxt, ptr::null_mut(), inst, &m);
         return;
     }
     // UPSTREAM-PARITY (transform.c xsltApplyXSLTTemplate): push the
@@ -1826,109 +1897,38 @@ pub(crate) unsafe fn process_call_template(ctxt: *mut _xsltTransformContext, ins
     template_stack_pop(ctxt);
 }
 
-/// Process `xsl:apply-imports`.
-///
-/// XSLT 1.0 §5.6: applies the next template in import precedence order
-/// that matches the current node, skipping templates at the same or
-/// higher import precedence as the current template.
+/// Process `xsl:apply-imports` (transform.c xsltApplyImports): the node
+/// is processed with the templates of the stylesheets that the current
+/// template rule's stylesheet imports, or the built-in rules.
 ///
 /// # SAFETY
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_apply_imports(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let _ = inst;
-    let style = (*ctxt).style;
     let node = (*ctxt).node;
-    let current_templ = (*ctxt).templ;
-    if style.is_null() || node.is_null() || current_templ.is_null() {
+    if node.is_null() || inst.is_null() {
         return;
     }
-    // The current template's import depth; imported templates have HIGHER
-    // depth values. apply-imports considers templates with depth strictly
-    // greater than the current template's depth. (Depth is carried in
-    // `position`, candidate-internal; upstream tracks it via the stylesheet
-    // import chain.)
-    let current_depth = (*current_templ).position;
-    let mode = (*current_templ).mode;
-
-    let mut best: *mut _xsltTemplate = ptr::null_mut();
-    let mut best_priority: f32 = f32::NEG_INFINITY;
-    let mut best_depth: c_int = -1;
-
-    let mut templ = (*style).templates;
-    while !templ.is_null() {
-        // Only templates imported more deeply than the current one.
-        if (*templ).position <= current_depth {
-            templ = (*templ).next;
-            continue;
-        }
-        // Mode must match.
-        if !(*templ).mode.is_null() {
-            if mode.is_null()
-                || libc::strcmp(
-                    (*templ).mode as *const libc::c_char,
-                    mode as *const libc::c_char,
-                ) != 0
-            {
-                templ = (*templ).next;
-                continue;
-            }
-        } else if !mode.is_null() {
-            templ = (*templ).next;
-            continue;
-        }
-        // Pattern must match. The compiled pattern is carried in `params`
-        // (candidate-internal; see xsltAddTemplate).
-        let pattern_ptr = (*templ).params as *mut crate::libxml2::xslt::patterns::_xsltPattern;
-        if pattern_ptr.is_null() {
-            templ = (*templ).next;
-            continue;
-        }
-        // Priority: the template's attribute, or the matching branch's.
-        let Some(priority) =
-            crate::libxml2::xslt::patterns::pattern_match_priority(ctxt, pattern_ptr, node)
-        else {
-            templ = (*templ).next;
-            continue;
-        };
-        #[allow(clippy::cast_possible_truncation)]
-        let priority = priority as f32;
-        if priority > best_priority || (priority == best_priority && (*templ).position > best_depth)
-        {
-            best = templ;
-            best_priority = priority;
-            best_depth = (*templ).position;
-        }
-        templ = (*templ).next;
+    let rule = (*ctxt).currentTemplateRule;
+    if rule.is_null() {
+        crate::libxml2::xslt::errors::transform_error_msg(
+            ctxt,
+            ptr::null_mut(),
+            inst,
+            b"It is an error to call 'apply-imports' when there's no current template rule.\n",
+        );
+        return;
     }
-
-    if !best.is_null() {
-        template_stack_push(ctxt, best);
-        (*ctxt).depth += 1;
-        if (*ctxt).depth > (*ctxt).maxTemplateDepth {
-            report_template_recursion(ctxt, inst, true);
-            (*ctxt).depth -= 1;
-            template_stack_pop(ctxt);
-            return;
-        }
-        if (*ctxt).varsNr >= (*ctxt).maxTemplateVars {
-            let err_node = if (*best).content.is_null() {
-                inst
-            } else {
-                (*best).content
-            };
-            report_template_recursion(ctxt, err_node, false);
-            (*ctxt).depth -= 1;
-            template_stack_pop(ctxt);
-            return;
-        }
-        let saved_templ = (*ctxt).templ;
-        (*ctxt).templ = best;
-        execute_content(ctxt, (*best).content);
-        (*ctxt).templ = saved_templ;
-        (*ctxt).depth -= 1;
-        template_stack_pop(ctxt);
+    let templ = crate::libxml2::xslt::patterns::xsltGetTemplate(ctxt, node, (*rule).style);
+    if templ.is_null() {
+        default_process_one_node(ctxt, node);
+        return;
     }
+    (*ctxt).currentTemplateRule = templ;
+    let saved_templ = (*ctxt).templ;
+    apply_xslt_template(ctxt, node, templ);
+    (*ctxt).templ = saved_templ;
+    (*ctxt).currentTemplateRule = rule;
 }
 
 /// Process `xsl:for-each`.
@@ -1956,6 +1956,10 @@ pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *m
         xmlXPathFreeObject(obj);
         return;
     }
+    // transform.c xsltForEach: there is no current template rule in the
+    // body (xsl:apply-imports there is an error).
+    let saved_rule = (*ctxt).currentTemplateRule;
+    (*ctxt).currentTemplateRule = ptr::null_mut();
     // Check for xsl:sort children.
     let sort = find_sort_children(ctxt, inst);
     // Save the current node list state (contextSize/proximityPosition live
@@ -2051,6 +2055,7 @@ pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *m
     }
 
     // Restore the current node state.
+    (*ctxt).currentTemplateRule = saved_rule;
     (*ctxt).node = saved_node;
     if !xpath_ctxt.is_null() {
         (*xpath_ctxt).contextSize = saved_size;

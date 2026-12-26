@@ -326,16 +326,7 @@ fn key_match_expression(m: &[u8]) -> Result<Vec<u8>, bool> {
 /// the principal stylesheet's XPath context, which has no error handler,
 /// does, and gives NULL.
 unsafe fn compile_novar(expr: *const xmlChar) -> *mut c_void {
-    let text = String::from_utf8_lossy(cbytes(expr));
-    match crate::libxml2::abi::exports_xml2::xpath_compile_store_flags(&text, true) {
-        Ok(comp) => comp,
-        Err(e) => {
-            let (_, msg) =
-                crate::libxml2::xml::xpath::exports::compile_error_code_message(e.error_code);
-            crate::libxml2::xslt::compiler::report_xpath_compile_error(msg);
-            ptr::null_mut()
-        }
-    }
+    crate::libxml2::xslt::patterns::xpath_compile_flags(expr, true)
 }
 
 /// Add a key definition to a stylesheet (keys.c xsltAddKey). The definition
@@ -832,6 +823,11 @@ pub unsafe fn xsltInitCtxtKey(
                 } else {
                     xmlXPathNodeSetAdd(keylist, cur);
                 }
+                crate::libxml2::abi::exports_xslt_functions::add_source_node_flags(
+                    ctxt,
+                    cur,
+                    crate::libxml2::abi::exports_xslt_functions::XSLT_SOURCE_NODE_HAS_KEY,
+                );
                 xmlFreeImpl(s.cast::<c_void>());
             }
         }

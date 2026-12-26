@@ -2046,6 +2046,10 @@ pub unsafe extern "C" fn xsltGetQNameURI(
         return ptr::null();
     }
     if node.is_null() {
+        let mut m = b"QName: no element for namespace lookup ".to_vec();
+        m.extend_from_slice(std::ffi::CStr::from_ptr(qname as *const c_char).to_bytes());
+        m.push(b'\n');
+        crate::libxml2::xslt::errors::generic_error_msg(&m);
         xmlFreeImpl(qname as *mut c_void);
         *name = ptr::null_mut();
         return ptr::null();
@@ -2127,6 +2131,10 @@ pub unsafe extern "C" fn xsltGetQNameURI2(
         return ptr::null();
     }
     if node.is_null() {
+        let mut m = b"QName: no element for namespace lookup ".to_vec();
+        m.extend_from_slice(std::ffi::CStr::from_ptr(qname as *const c_char).to_bytes());
+        m.push(b'\n');
+        crate::libxml2::xslt::errors::generic_error_msg(&m);
         *name = ptr::null();
         return ptr::null();
     }
@@ -2153,13 +2161,19 @@ pub unsafe extern "C" fn xsltGetQNameURI2(
     let qname_prefix = xmlStrndup(qname, len as c_int);
     let ns = xmlSearchNs((*node).doc, node, qname_prefix);
     if ns.is_null() {
-        if !style.is_null() {
-            crate::libxml2::xslt::errors::xsltTransformError(
-                ptr::null_mut(),
-                style,
-                node,
-                c"No namespace bound to prefix.\n".as_ptr() as *const c_char,
-            );
+        let prefix = core::slice::from_raw_parts(qname, len);
+        if style.is_null() {
+            // "%s : no namespace bound to prefix %s\n", *name and the prefix.
+            let mut m = core::slice::from_raw_parts(qname, qlen).to_vec();
+            m.extend_from_slice(b" : no namespace bound to prefix ");
+            m.extend_from_slice(prefix);
+            m.push(b'\n');
+            crate::libxml2::xslt::errors::generic_error_msg(&m);
+        } else {
+            let mut m = b"No namespace bound to prefix '".to_vec();
+            m.extend_from_slice(prefix);
+            m.extend_from_slice(b"'.\n");
+            crate::libxml2::xslt::errors::transform_error_msg(ptr::null_mut(), style, node, &m);
             (*style).errors += 1;
         }
         *name = ptr::null();

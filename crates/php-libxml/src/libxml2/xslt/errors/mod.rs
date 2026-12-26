@@ -202,6 +202,37 @@ use std::sync::Mutex;
 
 static LAST_XSLT_ERROR: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
+#[cfg(test)]
+thread_local! {
+    /// The messages this thread reports while [`capture_messages`] runs.
+    static CAPTURED: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test support: runs `f` with the messages of xsltTransformError and of
+/// the generic error channel that this thread reports kept, in order,
+/// instead of emitted (the context lines of xsltPrintErrorContext are left
+/// out).
+#[cfg(test)]
+pub(crate) fn capture_messages<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
+    CAPTURED.with(|c| *c.borrow_mut() = Some(Vec::new()));
+    let r = f();
+    let got = CAPTURED.with(|c| c.borrow_mut().take()).unwrap_or_default();
+    (r, got)
+}
+
+/// Keeps `msg` when [`capture_messages`] runs on this thread.
+#[cfg(test)]
+pub(crate) fn captured(msg: &[u8]) -> bool {
+    CAPTURED.with(|c| match c.borrow_mut().as_mut() {
+        Some(v) => {
+            v.push(String::from_utf8_lossy(msg).into_owned());
+            true
+        }
+        None => false,
+    })
+}
+
 /// Global debug handler: the exported `xsltGenericDebug` data global in
 /// `crate::libxml2::abi::data_globals` (upstream `xsltGenericDebug`, a function
 /// pointer variable defaulting to `xsltGenericDebugDefaultFunc` — R-000174).
@@ -295,6 +326,10 @@ pub(crate) fn transform_error_msg(
 /// no context line, through the handler PHP installs, or to stderr when
 /// none is set.
 pub(crate) fn generic_error_msg(msg: &[u8]) {
+    #[cfg(test)]
+    if captured(msg) {
+        return;
+    }
     let mut m = Vec::with_capacity(msg.len() + 1);
     m.extend_from_slice(msg);
     m.push(0);
@@ -422,6 +457,10 @@ pub fn xsltTransformError(
     let handler = eff_handler;
     let errctx = eff_ctx;
 
+    #[cfg(test)]
+    if captured(text.as_bytes()) {
+        return;
+    }
     // UPSTREAM-PARITY (xsltutils.c xsltTransformError): the error context
     // line (xsltPrintErrorContext) and the message are emitted as TWO
     // separate calls with the printf FORMAT intact — consumers like lxml's

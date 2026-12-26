@@ -133,10 +133,6 @@ pub unsafe extern "C" fn xsltStylesheetCreate() -> *mut _xsltStylesheet {
 #[derive(Clone, Copy)]
 #[repr(u32)]
 pub(crate) enum CTable {
-    /// `style->templatesHash` (pattern.c xsltAddTemplate).
-    TemplatesHash = 1,
-    /// `style->namedTemplates` (pattern.c xsltAddTemplate).
-    NamedTemplates = 1 << 1,
     /// `style->cdataSection` (xslt.c xsltParseStylesheetOutput).
     CdataSection = 1 << 2,
     /// `style->stripSpaces` (xslt.c xsltParseStylesheetStripSpace and
@@ -531,7 +527,8 @@ pub unsafe extern "C" fn xsltFreeStylesheet(style: *mut _xsltStylesheet) {
     }
     // Free imported stylesheets first (they depend on this one).
     crate::libxml2::xslt::imports::xsltFreeImports(style);
-    // Free templates.
+    // Free the template tables, then the templates.
+    crate::libxml2::xslt::patterns::xsltFreeTemplateHashes(style);
     crate::libxml2::xslt::templates::xsltFreeTemplates(style);
     // Free key definitions.
     crate::libxml2::xslt::keys::xsltFreeKeys(style);

@@ -12,13 +12,11 @@
 //!   `xsltApplyOneTemplate`, `xsltApplyImports`, `xsltCallTemplate`
 //! - Attribute sets: `xsltApplyAttributeSet`,
 //!   `xsltResolveStylesheetAttributeSet`, `xsltFreeAttributeSetsHashes`
-//! - Template lookup/cleanup: `xsltGetTemplate`, `xsltTemplateProcess`,
-//!   `xsltNextImport`, `xsltCleanupTemplates`, `xsltFreeTemplateHashes`
+//! - Template lookup/cleanup: `xsltTemplateProcess`, `xsltNextImport`,
+//!   `xsltCleanupTemplates` (`xsltGetTemplate`, `xsltFreeTemplateHashes`
+//!   and the `xsltCompMatch` API are pattern.c's, in `xslt/patterns`)
 //! - Whitespace stripping: `xsltApplyStripSpaces`,
 //!   `xsltNeedElemSpaceHandling`, `xsltFindElemSpaceHandling`
-//! - Compiled-pattern (`xsltCompMatch`) API: `xsltCompilePattern`,
-//!   `xsltCompMatchClearCache`, `xsltFreeCompMatchList`,
-//!   `xsltTestCompMatchList`
 //!
 //! Where the native-Rust XSLT engine in `src/xslt/*` already implements the
 //! upstream behaviour (the engine is oracle-tested through the xsltproc
@@ -36,8 +34,7 @@
 //!
 //! This module implements the template-application ABI: `xsltApplyTemplates`
 //! and the process/apply entry points, attribute-set application, template
-//! lookup and cleanup, whitespace stripping and the compiled-pattern
-//! (`xsltCompMatch`) API. Engine-backed where the native-Rust engine already
+//! lookup and cleanup and whitespace stripping. Engine-backed where the native-Rust engine already
 //! implements the behavior; faithful ports otherwise.
 //!
 //! # Ownership & safety invariants
@@ -151,74 +148,6 @@ unsafe fn space_name_matches(pattern: *const xmlChar, name: *const xmlChar) -> b
     libc::strcmp(pattern as *const libc::c_char, name as *const libc::c_char) == 0
 }
 
-/// Find the highest-priority template in one stylesheet's template list
-/// that matches `node` in the given mode.
-///
-/// This is the per-stylesheet search upstream performs inside
-/// `xsltGetTemplate` (pattern.c 1.1.45): only templates carrying a
-/// compiled match pattern are considered (the candidate carries it in
-/// `templ->params`, see `compile_template`), mode compatibility follows
-/// XSLT 1.0 §5.2, and the pattern is tested with `xsltTestPattern`, which
-/// evaluates predicates against `ctxt` (upstream tests with the runtime
-/// context as well). Priority ties are broken by import depth (`position`).
-unsafe fn best_template_in_style(
-    ctxt: *mut _xsltTransformContext,
-    style: *mut _xsltStylesheet,
-    node: *mut _xmlNode,
-    mode: *const xmlChar,
-) -> *mut _xsltTemplate {
-    let mut best: *mut _xsltTemplate = ptr::null_mut();
-    let mut best_priority: f64 = f64::NEG_INFINITY;
-    let mut best_depth: c_int = -1;
-    let mut templ = (*style).templates;
-    while !templ.is_null() {
-        // Named-only templates (no match attribute) carry no compiled
-        // pattern and never match a node.
-        if (*templ).params.is_null() {
-            templ = (*templ).next;
-            continue;
-        }
-        // ── Mode compatibility (XSLT 1.0 §5.2) ────────────────────────
-        let has_mode = !(*templ).mode.is_null();
-        if has_mode {
-            if mode.is_null() || !xml_chars_equal((*templ).mode, mode) {
-                templ = (*templ).next;
-                continue;
-            }
-        } else if !mode.is_null() {
-            templ = (*templ).next;
-            continue;
-        }
-        // ── Pattern test ──────────────────────────────────────────────
-        let pattern_ptr = (*templ).params as *mut crate::libxml2::xslt::patterns::_xsltPattern;
-        if crate::libxml2::xslt::patterns::xsltTestPattern(ctxt, pattern_ptr, node) == 0 {
-            templ = (*templ).next;
-            continue;
-        }
-        // ── Priority ──────────────────────────────────────────────────
-        // The compiler stores the (possibly default) priority on the
-        // template; XSLT_PAT_NO_PRIORITY falls back to 0.5, mirroring the
-        // engine's xsltFindTemplate.
-        let raw = (*templ).priority as f64;
-        let priority = if raw != crate::libxml2::xslt::patterns::XSLT_PAT_NO_PRIORITY {
-            raw
-        } else {
-            0.5
-        };
-        let depth = (*templ).position;
-        if best.is_null()
-            || priority > best_priority
-            || ((priority - best_priority).abs() < f64::EPSILON && depth > best_depth)
-        {
-            best = templ;
-            best_priority = priority;
-            best_depth = depth;
-        }
-        templ = (*templ).next;
-    }
-    best
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Template application (transform.c)
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -288,15 +217,8 @@ pub unsafe extern "C" fn xsltProcessOneNode(
     if ctxt.is_null() || contextNode.is_null() {
         return;
     }
-    // Upstream resolves the template with `ctxt->mode`/`ctxt->modeURI`;
-    // the candidate's mode matching lives on the engine side, so pass the
-    // current mode through.
-    crate::libxml2::xslt::transform::apply_templates_with_params(
-        ctxt,
-        contextNode,
-        (*ctxt).mode,
-        withParams,
-    );
+    // The template is looked up in `ctxt->mode`/`ctxt->modeURI`.
+    crate::libxml2::xslt::transform::apply_templates_with_params(ctxt, contextNode, withParams);
 }
 
 /// Process a sequence constructor (`list`) on the current node, pushing
@@ -359,12 +281,11 @@ pub unsafe extern "C" fn xsltApplyOneTemplate(
 
 /// Process an `xsl:apply-imports` instruction.
 ///
-/// Wired to the engine's `process_apply_imports`, which applies the next
-/// template in import precedence order that matches the current node
-/// (skipping templates at the same or higher import precedence as the
-/// current template rule). The engine reads the current node and current
-/// template rule from `ctxt->node` / `ctxt->templ`, so the context node is
-/// set first. `comp` is ignored (no precompiled instruction data in the
+/// Wired to the engine's `process_apply_imports`, which applies the
+/// template xsltGetTemplate finds for the current node in the stylesheets
+/// the current template rule's stylesheet imports. The engine reads the
+/// current node and rule from `ctxt->node` and `ctxt->currentTemplateRule`,
+/// so the context node is set first. `comp` is ignored (no precompiled instruction data in the
 /// candidate).
 ///
 /// # UPSTREAM-PARITY
@@ -580,52 +501,36 @@ pub unsafe extern "C" fn xsltNextImport(cur: *mut _xsltStylesheet) -> *mut _xslt
     ptr::null_mut()
 }
 
-/// Find the template applying to `node`, walking the import chain in
-/// import-precedence order.
-///
-/// If `style` is NULL the search starts at `ctxt->style` (the ordinary
-/// template resolution path). If `style` is non-NULL the search starts at
-/// `xsltNextImport(style)` and excludes `style` itself — the
-/// `xsl:apply-imports` path, which looks only at stylesheets with lower
-/// import precedence than the current template rule's stylesheet.
-///
-/// Import precedence dominates priority: the first stylesheet in the walk
-/// that contains a matching template wins (upstream returns immediately on
-/// matches per stylesheet). Within a stylesheet the highest-priority
-/// matching template is selected (see `best_template_in_style`).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xsltTemplatePtr
-/// xsltGetTemplate(xsltTransformContextPtr ctxt, xmlNodePtr node,
-///                 xsltStylesheetPtr style);
-/// ```
+/// The template named `{nameURI}name` in import precedence (imports.c
+/// xsltFindTemplate): each stylesheet's `namedTemplates`, from the
+/// context's own along xsltNextImport.
 ///
 /// # SAFETY
 ///
-/// - `ctxt` and `node` must be valid pointers; `style` may be NULL.
+/// - `ctxt` must be a valid transform context, or NULL.
+/// - `name` and `nameURI` must be NUL-terminated strings, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn xsltGetTemplate(
+pub unsafe extern "C" fn xsltFindTemplate(
     ctxt: *mut _xsltTransformContext,
-    node: *mut _xmlNode,
-    style: *mut _xsltStylesheet,
+    name: *const xmlChar,
+    nameURI: *const xmlChar,
 ) -> *mut _xsltTemplate {
-    if ctxt.is_null() || node.is_null() {
+    if ctxt.is_null() || name.is_null() {
         return ptr::null_mut();
     }
-    let stop = style;
-    let mut curstyle = if style.is_null() {
-        (*ctxt).style
-    } else {
-        xsltNextImport(style)
-    };
-    while !curstyle.is_null() && curstyle != stop {
-        let best = best_template_in_style(ctxt, curstyle, node, (*ctxt).mode);
-        if !best.is_null() {
-            return best;
+    let mut style = (*ctxt).style;
+    while !style.is_null() {
+        if !(*style).namedTemplates.is_null() {
+            let cur = crate::libxml2::abi::exports_xml2::xmlHashLookup2(
+                (*style).namedTemplates,
+                name,
+                nameURI,
+            );
+            if !cur.is_null() {
+                return cur.cast();
+            }
         }
-        curstyle = xsltNextImport(curstyle);
+        style = xsltNextImport(style);
     }
     ptr::null_mut()
 }
@@ -648,66 +553,6 @@ pub unsafe extern "C" fn xsltGetTemplate(
 #[no_mangle]
 pub const unsafe extern "C" fn xsltCleanupTemplates(style: *mut _xsltStylesheet) {
     let _ = style;
-}
-
-/// Free the memory used by the `xsltAddTemplate`/`xsltGetTemplate`
-/// mechanism (the template lookup hashes and generic match lists).
-///
-/// Upstream frees `templatesHash`, the `*Match` lists and `namedTemplates`;
-/// the template list itself is freed separately by `xsltFreeTemplates`
-/// (called by `xsltFreeStylesheet`), so this function must not touch
-/// `style->templates`. The candidate's compiler registers templates on the
-/// `templates` linked list and never populates the hash/match fields, so in
-/// the candidate these fields are NULL and the frees below are defensive;
-/// they mirror upstream's structure exactly.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void
-/// xsltFreeTemplateHashes(xsltStylesheetPtr style);
-/// ```
-///
-/// # SAFETY
-///
-/// - `style` must be a valid `_xsltStylesheet`, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltFreeTemplateHashes(style: *mut _xsltStylesheet) {
-    if style.is_null() {
-        return;
-    }
-    if !(*style).templatesHash.is_null() {
-        crate::libxml2::xml::hash::hash_free(
-            (*style).templatesHash as *mut crate::libxml2::xml::hash::HashTable,
-            None,
-        );
-        (*style).templatesHash = ptr::null_mut();
-    }
-    // Generic (non name-keyed) match lists: rootMatch, keyMatch, elemMatch,
-    // attrMatch, parentMatch, textMatch, piMatch, commentMatch.
-    let mut match_fields = [
-        (*style).rootMatch,
-        (*style).keyMatch,
-        (*style).elemMatch,
-        (*style).attrMatch,
-        (*style).parentMatch,
-        (*style).textMatch,
-        (*style).piMatch,
-        (*style).commentMatch,
-    ];
-    for f in match_fields.iter_mut() {
-        if !f.is_null() {
-            xsltFreeCompMatchList(*f as xsltCompMatchPtr);
-            *f = ptr::null_mut();
-        }
-    }
-    if !(*style).namedTemplates.is_null() {
-        crate::libxml2::xml::hash::hash_free(
-            (*style).namedTemplates as *mut crate::libxml2::xml::hash::HashTable,
-            None,
-        );
-        (*style).namedTemplates = ptr::null_mut();
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -892,161 +737,4 @@ pub unsafe extern "C" fn xsltFindElemSpaceHandling(
         style = xsltNextImport(style);
     }
     0
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Compiled patterns — xsltCompMatch API (pattern.c)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Opaque compiled-pattern handle (`xsltCompMatch`).
-///
-/// Upstream `struct _xsltCompMatch` holds a compiled step list plus the
-/// associated template and priority; callers only ever hold an opaque
-/// pointer. The candidate wraps the engine's compiled `_xsltPattern`
-/// (which already handles union patterns internally) behind this handle;
-/// the layout is opaque to callers.
-#[derive(Debug)]
-#[repr(C)]
-pub struct _xsltCompMatch {
-    /// The candidate's compiled pattern (opaque to callers).
-    pub pattern: *mut c_void,
-}
-
-/// Pointer to a compiled XSLT pattern (`xsltCompMatchPtr`).
-pub type xsltCompMatchPtr = *mut _xsltCompMatch;
-
-/// Compile an XSLT pattern into a list of precompiled form suitable for
-/// fast matching.
-///
-/// Delegates to the engine's two-argument `xsltCompilePattern` (the extra
-/// `node`/`style`/`runtime` parameters are unused by the candidate's
-/// compiler) and wraps the result in an opaque `xsltCompMatch`. Returns
-/// NULL on failure, like upstream. Upstream returns one list element per
-/// union alternative; the engine's compiled pattern is a single object
-/// that internally holds all alternatives, so the wrapper is always a
-/// single element.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xsltCompMatchPtr
-/// xsltCompilePattern(const xmlChar *pattern, xmlDocPtr doc,
-///                    xmlNodePtr node, xsltStylesheetPtr style,
-///                    xsltTransformContextPtr runtime);
-/// ```
-///
-/// # SAFETY
-///
-/// - `pattern` must be a valid NUL-terminated string, or NULL; `doc` may
-///   be NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltCompilePattern(
-    pattern: *const xmlChar,
-    doc: *mut _xmlDoc,
-    node: *mut _xmlNode,
-    style: *mut _xsltStylesheet,
-    runtime: *mut _xsltTransformContext,
-) -> xsltCompMatchPtr {
-    let _ = (node, style, runtime);
-    let compiled = crate::libxml2::xslt::patterns::xsltCompilePattern(pattern, doc);
-    if compiled.is_null() {
-        return ptr::null_mut();
-    }
-    let wrapper =
-        crate::libxml2::abi::allocator::xmlMallocZero(core::mem::size_of::<_xsltCompMatch>())
-            as *mut _xsltCompMatch;
-    if wrapper.is_null() {
-        crate::libxml2::xslt::patterns::xsltFreePattern(compiled);
-        return ptr::null_mut();
-    }
-    (*wrapper).pattern = compiled as *mut c_void;
-    wrapper
-}
-
-/// Clear the pattern match cache.
-///
-/// Upstream clears a per-context cache slot referenced from the compiled
-/// match's first step (`comp->steps[0]` runtime-extras indices). The
-/// candidate's compiled patterns are self-contained and keep no per-context
-/// cache, so there is nothing to clear; the null checks are kept for
-/// upstream parity.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void
-/// xsltCompMatchClearCache(xsltTransformContextPtr ctxt, xsltCompMatchPtr comp);
-/// ```
-///
-/// # SAFETY
-///
-/// - `ctxt` and `comp` may be any pointers; both are only null-checked.
-#[no_mangle]
-pub const unsafe extern "C" fn xsltCompMatchClearCache(
-    ctxt: *mut _xsltTransformContext,
-    comp: xsltCompMatchPtr,
-) {
-    if ctxt.is_null() || comp.is_null() {}
-    // No per-context match cache in the candidate (see above).
-}
-
-/// Free up the memory allocated for a compiled pattern.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void
-/// xsltFreeCompMatchList(xsltCompMatchPtr comp);
-/// ```
-///
-/// # SAFETY
-///
-/// - `comp` must have been returned by `xsltCompilePattern` and not already
-///   freed, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltFreeCompMatchList(comp: xsltCompMatchPtr) {
-    if comp.is_null() {
-        return;
-    }
-    if !(*comp).pattern.is_null() {
-        crate::libxml2::xslt::patterns::xsltFreePattern(
-            (*comp).pattern as *mut crate::libxml2::xslt::patterns::_xsltPattern,
-        );
-    }
-    crate::libxml2::abi::allocator::xmlFreeImpl(comp as *mut c_void);
-}
-
-/// Test whether a node matches a compiled pattern list.
-///
-/// Delegates to the engine's `xsltTestPattern`. Upstream returns -1 when
-/// `ctxt` or `node` is NULL, 1 on the first matching pattern, 0 otherwise.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int
-/// xsltTestCompMatchList(xsltTransformContextPtr ctxt, xmlNodePtr node,
-///                       xsltCompMatchPtr comp);
-/// ```
-///
-/// # SAFETY
-///
-/// - `ctxt` and `node` must be valid pointers; `comp` may be NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltTestCompMatchList(
-    ctxt: *mut _xsltTransformContext,
-    node: *mut _xmlNode,
-    comp: xsltCompMatchPtr,
-) -> c_int {
-    if ctxt.is_null() || node.is_null() {
-        return -1;
-    }
-    if comp.is_null() {
-        return 0;
-    }
-    crate::libxml2::xslt::patterns::xsltTestPattern(
-        ctxt,
-        (*comp).pattern as *mut crate::libxml2::xslt::patterns::_xsltPattern,
-        node,
-    )
 }
