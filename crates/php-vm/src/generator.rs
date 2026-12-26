@@ -319,33 +319,37 @@ pub(crate) fn zend_yielded(
     key: Option<Value>,
     send_target: Option<u32>,
 ) -> bool {
-    let old = with(g, |d| {
+    let (mut value, mut key) = (Some(value), key);
+    let stored = with(g, |d| {
         if d.forced_close {
-            return (Some(value), key, false);
+            return false;
         }
-        let ok = match key {
-            Some(k) => {
-                if let Some(i) = k.as_int() {
-                    if i > d.largest_key {
-                        d.largest_key = i;
-                    }
-                }
-                d.key.replace(k)
-            }
+        match key.as_ref().map(Value::as_int) {
+            Some(Some(i)) => d.largest_key = d.largest_key.max(i),
+            Some(None) => {}
             None => {
                 d.largest_key += 1;
-                d.key.replace(Value::Int(d.largest_key))
+                key = Some(Value::Int(d.largest_key));
             }
-        };
-        let ov = d.value.replace(value);
+        }
+        std::mem::swap(&mut d.key, &mut key);
+        std::mem::swap(&mut d.value, &mut value);
         d.send_target = send_target;
         d.yield_from = None;
         d.state = GenState::Suspended;
-        (ok, ov, true)
-    });
-    // (What the yield replaced, or its operands when it throws, released
-    // outside the state access.)
-    old.is_none_or(|(_, _, stored)| stored)
+        true
+    })
+    .unwrap_or(true);
+    // What the yield replaced (the key first), or its operands when it
+    // throws (the value first), released outside the state access.
+    if stored {
+        drop(key);
+        drop(value);
+    } else {
+        drop(value);
+        drop(key);
+    }
+    stored
 }
 
 /// Marks a generator as finished (its frame was unwound by an exception).
