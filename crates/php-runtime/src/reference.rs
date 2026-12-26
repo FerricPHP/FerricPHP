@@ -463,6 +463,7 @@ impl Drop for PhpRef {
 /// # Safety
 ///
 /// `block` is a live reference's; with `Some` the caller's handle is gone.
+#[allow(clippy::cast_ptr_alignment)] // counted blocks and values are 8-aligned
 pub(crate) unsafe fn into_inner(block: *mut u32) -> Option<Value> {
     let p = block.cast::<RefBox>();
     // SAFETY: the caller's; nobody else can reach the reference.

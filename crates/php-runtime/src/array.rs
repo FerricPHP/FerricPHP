@@ -8511,6 +8511,7 @@ unsafe fn release_slot_last_other<H: ElementRelease>(slot: *mut u8, rc: *mut u32
 /// each.
 #[inline(always)]
 #[allow(clippy::inline_always)] // a few instructions of the release loop
+#[allow(clippy::cast_ptr_alignment)] // counted blocks and values are 8-aligned
 unsafe fn ask_ahead(at: *mut u8, end: *mut u8, step: usize) {
     let next = at.wrapping_add(3 * step);
     if next < end {
@@ -8667,6 +8668,7 @@ impl DeepRelease {
     /// [`push`](Self::push) without going on to the arrays found (inside a
     /// release).
     #[inline]
+    #[allow(clippy::cast_ptr_alignment)] // counted blocks and values are 8-aligned
     fn take(&mut self, v: Value) {
         if v.is_refcounted() {
             let v = std::mem::ManuallyDrop::new(v);
@@ -8787,6 +8789,7 @@ impl DeepRelease {
     /// # Safety
     ///
     /// As [`counted`](Self::counted).
+    #[allow(clippy::cast_ptr_alignment)] // counted blocks and values are 8-aligned
     unsafe fn release(&mut self, block: *mut u32, info: u32) {
         // SAFETY: a counted block starts with its count; the type word says
         // what it is.
@@ -8827,6 +8830,7 @@ impl DeepRelease {
     /// # Safety
     ///
     /// The table's last holder is gone: it is not read again.
+    #[allow(clippy::cast_ptr_alignment, clippy::verbose_bit_mask)] // counted blocks and values are 8-aligned
     unsafe fn elements(&mut self, t: &HashTable) {
         if unexpected(t.flags & ITER_MASK != 0) {
             iterators_remove(t.ident());
