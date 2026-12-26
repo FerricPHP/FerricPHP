@@ -457,9 +457,8 @@ impl Drop for PhpRef {
 }
 
 /// The value of the reference at `block` when this is its last handle and
-/// nothing else is to be done with it (it is in no root buffer, bound to no
-/// typed property): moved out, the block freed. `None` leaves everything as
-/// it is.
+/// it is bound to no typed property: moved out, the block freed ([`free_ref`]).
+/// `None` leaves everything as it is.
 ///
 /// # Safety
 ///
@@ -468,9 +467,10 @@ pub(crate) unsafe fn into_inner(block: *mut u32) -> Option<Value> {
     let p = block.cast::<RefBox>();
     // SAFETY: the caller's; nobody else can reach the reference.
     unsafe {
-        if (*p).count.get() != 1 || (*p).gc.get() != 0 || (*(*p).sources.get()).is_some() {
+        if (*p).count.get() != 1 || (*(*p).sources.get()).is_some() {
             return None;
         }
+        leave_buffer(p);
         let v = (*p).value.get().read();
         alloc::dealloc(p.cast(), Layout::new::<RefBox>());
         Some(v)
@@ -485,19 +485,33 @@ fn free_ref(p: NonNull<RefBox>) {
     // SAFETY: the last handle is gone; a buffered reference leaves the
     // buffer first, then the value is dropped, then the block.
     unsafe {
-        let mark = (*p.as_ptr()).gc.get();
+        leave_buffer(p.as_ptr());
+        std::ptr::drop_in_place(p.as_ptr());
+        alloc::dealloc(p.as_ptr().cast(), Layout::new::<RefBox>());
+    }
+}
+
+/// `GC_REMOVE_FROM_BUFFER` of the reference at `p`, which is about to be
+/// freed.
+///
+/// # Safety
+///
+/// `p` is a live reference's block.
+#[inline]
+unsafe fn leave_buffer(p: *mut RefBox) {
+    // SAFETY: the caller's; nothing here drops a value.
+    unsafe {
+        let mark = (*p).gc.get();
         if mark != 0 {
             // php-src buffers the value of a reference, not the reference
             // (`gc_check_possible_root` dereferences): an array buffered
             // since takes the reference's place in the buffer.
-            let inner = match (*(*p.as_ptr()).value.get()).as_array() {
+            let inner = match (*(*p).value.get()).as_array() {
                 Some(a) if a.gc_root_mark() != 0 => Some((a.block(), a.gc_root_mark())),
                 _ => None,
             };
-            crate::ref_roots::ref_freed(p.as_ptr(), mark, inner);
+            crate::ref_roots::ref_freed(p, mark, inner);
         }
-        std::ptr::drop_in_place(p.as_ptr());
-        alloc::dealloc(p.as_ptr().cast(), Layout::new::<RefBox>());
     }
 }
 

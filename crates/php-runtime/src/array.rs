@@ -8604,6 +8604,9 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
 /// How many counted blocks are asked for ahead of their release.
 const AHEAD: usize = 16;
 
+/// How many arrays found after it an array's elements wait for.
+const ARRAYS_AHEAD: usize = 8;
+
 /// Releases values as dropping them does ([`PlainRelease`]), but in no
 /// particular order: for what a request leaves behind when nothing can
 /// watch any more (its destructors have run, its output is gone). php-src
@@ -8613,8 +8616,8 @@ const AHEAD: usize = 16;
 /// the one before, and most of them left the caches long ago: the thread
 /// waits for one line after the other. Here a counted block is asked for
 /// ([`prefetch`](crate::hint::prefetch)) when its handle is found and
-/// looked at [`AHEAD`] handles later, an array's elements likewise after a
-/// few other arrays, so that many lines are under way at a time.
+/// looked at [`AHEAD`] handles later, an array's elements likewise after
+/// [`ARRAYS_AHEAD`] other arrays, so that many lines are under way at a time.
 ///
 /// What was pushed is released by [`finish`](Self::finish) at the latest.
 #[derive(Debug)]
@@ -8646,6 +8649,14 @@ impl DeepRelease {
     /// Takes over a value.
     #[inline]
     pub fn push(&mut self, v: Value) {
+        self.take(v);
+        self.free_arrays();
+    }
+
+    /// [`push`](Self::push) without going on to the arrays found (inside a
+    /// release).
+    #[inline]
+    fn take(&mut self, v: Value) {
         if v.is_refcounted() {
             let v = std::mem::ManuallyDrop::new(v);
             let p = ptr::from_ref(&*v).cast::<u8>();
@@ -8665,44 +8676,77 @@ impl DeepRelease {
         let t = std::mem::ManuallyDrop::new(t);
         // SAFETY: the table is not dropped again.
         unsafe { self.elements(&t) };
+        self.free_arrays();
     }
 
     /// Releases everything pushed.
     pub fn finish(&mut self) {
         loop {
-            // (Not the array found last: its data was only just asked for.)
-            while let Some(last) = self.arrays.len().checked_sub(1) {
-                let b = self.arrays.swap_remove(last.saturating_sub(4));
-                // SAFETY: the array's last handle went; it was pushed once.
-                unsafe {
-                    let gc = (*b).gc.get();
-                    if gc != 0 {
-                        if unexpected(gc & WATCHED != 0) {
-                            array_unwatch(b);
-                        }
-                        let mark = gc & !WATCHED;
-                        if mark != 0 {
-                            crate::ref_roots::array_freed(b, mark);
-                        }
-                        (*b).gc.set(0);
-                    }
-                    self.elements(&(*b).table);
-                    alloc::dealloc(b.cast::<u8>(), Layout::new::<ArrBox>());
-                }
-            }
-            let mut any = false;
-            for i in 0..AHEAD {
-                let (block, info) = std::mem::replace(&mut self.ring[i], (ptr::null_mut(), 0));
+            self.free_arrays();
+            // The handle taken over first; what it held comes after it.
+            let mut left = AHEAD;
+            while left != 0 {
+                left -= 1;
+                let (block, info) = self.next_in_ring((ptr::null_mut(), 0));
                 if !block.is_null() {
-                    any = true;
                     // SAFETY: a handle taken over, released once.
                     unsafe { self.release(block, info) };
+                    break;
+                }
+                if left == 0 {
+                    // No handle in the ring: one of the last arrays.
+                    if self.arrays.is_empty() {
+                        return;
+                    }
+                    let b = self.arrays.remove(0);
+                    // SAFETY: as in `free_arrays`.
+                    unsafe { self.free_array(b) };
                 }
             }
-            if !any && self.arrays.is_empty() {
-                return;
-            }
         }
+    }
+
+    /// Releases the elements of the arrays found, but for the last few:
+    /// their data was only just asked for.
+    fn free_arrays(&mut self) {
+        while let Some(at) = self.arrays.len().checked_sub(ARRAYS_AHEAD + 1) {
+            let b = self.arrays.remove(at);
+            // SAFETY: the array's last handle went; it was pushed once.
+            unsafe { self.free_array(b) };
+        }
+    }
+
+    /// [`free_array_with`], the elements taken over.
+    ///
+    /// # Safety
+    ///
+    /// The last handle of the array at `b` is gone.
+    unsafe fn free_array(&mut self, b: *mut ArrBox) {
+        // SAFETY: the caller's.
+        unsafe {
+            let gc = (*b).gc.get();
+            if gc != 0 {
+                if unexpected(gc & WATCHED != 0) {
+                    array_unwatch(b);
+                }
+                let mark = gc & !WATCHED;
+                if mark != 0 {
+                    crate::ref_roots::array_freed(b, mark);
+                }
+                (*b).gc.set(0);
+            }
+            self.elements(&(*b).table);
+            alloc::dealloc(b.cast::<u8>(), Layout::new::<ArrBox>());
+        }
+    }
+
+    /// Puts `new` in the ring for the handle taken over [`AHEAD`] ago.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // in the walk over the elements
+    fn next_in_ring(&mut self, new: (*mut u32, u32)) -> (*mut u32, u32) {
+        let old = std::mem::replace(&mut self.ring[self.at % AHEAD], new);
+        self.at = self.at.wrapping_add(1);
+        old
     }
 
     /// Takes over the handle of `block` (a value with the type word `info`)
@@ -8716,8 +8760,7 @@ impl DeepRelease {
     #[allow(clippy::inline_always)] // in the walk over the elements
     unsafe fn counted(&mut self, block: *mut u32, info: u32) {
         crate::hint::prefetch(block);
-        let old = std::mem::replace(&mut self.ring[self.at % AHEAD], (block, info));
-        self.at = self.at.wrapping_add(1);
+        let old = self.next_in_ring((block, info));
         if !old.0.is_null() {
             // SAFETY: a handle taken over, released once.
             unsafe { self.release(old.0, old.1) };
@@ -8751,7 +8794,7 @@ impl DeepRelease {
                 }
                 ty::REFERENCE => {
                     if let Some(v) = crate::reference::into_inner(block) {
-                        self.push(v);
+                        self.take(v);
                         return;
                     }
                 }
@@ -9213,6 +9256,41 @@ mod tests {
             drop(deep);
             assert_eq!((s.refcount(), shared.refcount(), held.refcount()), before);
         }
+    }
+
+    /// [`DeepRelease`] takes a reference and an array the collector buffered
+    /// out of its buffer, and goes on with what the reference holds; arrays
+    /// nested deeper than the stack could follow are released too.
+    #[test]
+    fn deep_release_of_buffered_roots_and_deep_nesting() {
+        use crate::ref_roots;
+        ref_roots::set_recording(true);
+        drop(ref_roots::take());
+        let s = ZStr::from(String::from("a string that needs a block"));
+        let list = || ZArray::from_values([Value::Str(s.clone())]);
+        let r = crate::PhpRef::new(Value::Array(list()));
+        drop(r.clone());
+        let other = crate::PhpRef::new(Value::Array(list()));
+        drop(other.clone());
+        assert_eq!((ref_roots::len(), s.refcount()), (2, 3));
+        let mut deep = DeepRelease::new();
+        deep.push(Value::Reference(r));
+        deep.finish();
+        assert_eq!((ref_roots::len(), s.refcount()), (1, 2));
+        drop(ref_roots::take());
+        ref_roots::set_recording(false);
+        drop(other);
+
+        let mut nested = Value::Str(s.clone());
+        for i in 0..200_000 {
+            nested = Value::Array(ZArray::from_values([nested]));
+            if i % 3 == 0 {
+                nested = Value::Reference(crate::PhpRef::new(nested));
+            }
+        }
+        deep.push(nested);
+        deep.finish();
+        assert_eq!(s.refcount(), 1);
     }
 
     /// An element array held elsewhere too: its count goes down, it is not

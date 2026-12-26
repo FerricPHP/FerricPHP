@@ -1463,7 +1463,6 @@ const OBJECTS_AHEAD: usize = 8;
 /// owns, and go before it as they always did.
 pub(crate) fn empty_objects() {
     let mut old = php_runtime::array::DeepRelease::new();
-    let mut held: Vec<Value> = Vec::new();
     let mut i = store_len();
     while i != 0 {
         i -= 1;
@@ -1489,17 +1488,15 @@ pub(crate) fn empty_objects() {
         };
         let d = data(&o);
         d.flags.set(d.flags.get() | oflags::DESTRUCTED);
-        if let Ok(mut s) = d.slots.try_borrow_mut() {
-            held.extend(
-                s.iter_mut()
-                    .filter(|v| v.is_refcounted())
-                    .map(Value::take_undef),
-            );
-        }
-        let dynamic = d.dynamic.try_borrow_mut().ok().and_then(|mut t| t.take());
-        for v in held.drain(..) {
+        for i in 0..d.slots.len() {
+            // (Not borrowed while a value is released.)
+            let v = match d.slots.try_borrow_mut() {
+                Ok(mut s) if s[i].is_refcounted() => s[i].take_undef(),
+                _ => continue,
+            };
             old.push(v);
         }
+        let dynamic = d.dynamic.try_borrow_mut().ok().and_then(|mut t| t.take());
         if let Some(t) = dynamic {
             old.push(Value::Array(t));
         }
