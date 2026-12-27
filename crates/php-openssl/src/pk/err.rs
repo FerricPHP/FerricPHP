@@ -82,7 +82,7 @@ pub fn pop_to_mark(mark: usize) {
 /// The oldest error raised since `mark`, if any (`ERR_peek_error` within
 /// one operation).
 pub fn first_since(mark: usize) -> Option<u64> {
-    crate::evp::err_at(mark)
+    crate::evp::err_since(mark).first().copied()
 }
 
 /// `ERR_peek_last_error()`.
@@ -206,8 +206,7 @@ pub fn read_all(f: &mut std::fs::File) -> Option<Vec<u8>> {
 
 /// The errors raised since `mark`, taken off the queue.
 pub fn take_since(mark: usize) -> Vec<u64> {
-    let all = crate::evp::err_snapshot();
-    let taken = all.get(mark..).map(<[u64]>::to_vec).unwrap_or_default();
+    let taken = crate::evp::err_since(mark);
     pop_to_mark(mark);
     taken
 }

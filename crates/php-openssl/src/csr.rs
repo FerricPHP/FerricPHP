@@ -36,7 +36,7 @@ fn cstr(b: &[u8]) -> &[u8] {
 struct Attempt {
     diagnostics: usize,
     errors: Option<crate::error::ErrorQueue>,
-    queue: Vec<u64>,
+    queue: crate::evp::Errors,
 }
 
 impl OpenSsl {
@@ -48,7 +48,7 @@ impl OpenSsl {
         }
     }
 
-    fn undo(&mut self, a: Attempt) {
+    fn undo(&mut self, a: &Attempt) {
         self.diagnostics.truncate(a.diagnostics);
         self.errors = a.errors;
         crate::evp::err_restore(a.queue);
@@ -553,7 +553,7 @@ impl OpenSsl {
             result.ret = ret;
             return Ok(result);
         }
-        self.undo(attempt);
+        self.undo(&attempt);
         let Some(key) = rkey.to_ffi() else {
             self.store_errors();
             return Ok(result);
@@ -776,7 +776,7 @@ impl OpenSsl {
             Some(Signing::False) => return Ok(None),
             None => {}
         }
-        self.undo(attempt);
+        self.undo(&attempt);
         let Some(priv_key) = rkey.to_ffi() else {
             self.warn("Cannot get private key from parameter 3");
             return Ok(None);
