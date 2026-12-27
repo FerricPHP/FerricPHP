@@ -769,52 +769,6 @@ impl Vm {
         r
     }
 
-    /// Adds the `start()` arguments to the resolved call (the named
-    /// argument rules of `zend_call_function`).
-    fn fiber_bind_args(
-        &mut self,
-        mut call: PendingCall,
-        args: Vec<Value>,
-        named: Vec<(ZStr, Value)>,
-    ) -> VmResult<PendingCall> {
-        call.args = args.into_iter().collect();
-        for (k, v) in named {
-            let pos = if call.magic_name().is_some() {
-                None
-            } else {
-                call.func
-                    .params()
-                    .iter()
-                    .position(|p| p.name == k && !p.variadic)
-            };
-            if let Some(p) = pos {
-                if call.args.len() <= p {
-                    call.args.resize(p + 1, Value::UNDEF);
-                } else if call.args[p].is_def() {
-                    return Err(self.make_throw(
-                        "Error",
-                        &format!(
-                            "Named parameter ${} overwrites previous argument",
-                            k.to_string_lossy()
-                        ),
-                    ));
-                }
-                call.args[p] = v;
-            } else {
-                if !call.func.is_variadic() && call.magic_name().is_none() {
-                    let msg =
-                        crate::call::unknown_named_param_message(&k, call.func.params(), |i| {
-                            call.args.get(i).is_some_and(Value::is_def)
-                        });
-                    return Err(self.make_throw("Error", &msg));
-                }
-                call.named_mut().push((k, v));
-            }
-            call.has_named = true;
-        }
-        Ok(call)
-    }
-
     /// Creates the native stack of a fiber about to start.
     fn fiber_create_context(
         &mut self,
@@ -836,7 +790,7 @@ impl Vm {
             ));
         }
         let size = requested.saturating_mul(STACK_SCALE).max(1 << 20);
-        let Some(call) = with(fiber, |d| {
+        let Some(mut call) = with(fiber, |d| {
             let call = d.call.take();
             d.held.clone_from(&call);
             call
@@ -844,7 +798,8 @@ impl Vm {
         .flatten() else {
             return Err(self.fiber_error("Cannot start a fiber that has already been started"));
         };
-        let call = self.fiber_bind_args(call, args, named)?;
+        call.args = args.into_iter().collect();
+        self.bind_named_args(&mut call, named)?;
         let vm_ptr: *mut Vm = self;
         let body = Box::new(move |s: &Suspender| {
             // SAFETY: the body only runs inside `Coroutine::resume`, called

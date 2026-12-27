@@ -5084,15 +5084,20 @@ impl Vm {
         call_args.reserve(args.len());
         call_args.extend(args);
         call.args = crate::vm::CallArgs::from(call_args);
+        self.bind_named_args(&mut call, named)?;
+        self.call_pending(call)
+    }
+
+    /// Adds named arguments to `call`, whose positional ones are set
+    /// (`zend_handle_named_arg`, as `zend_call_function` uses it).
+    pub(crate) fn bind_named_args(
+        &mut self,
+        call: &mut PendingCall,
+        named: Vec<(ZStr, Value)>,
+    ) -> VmResult<()> {
         for (k, v) in named {
-            let pos = if call.is_magic_trampoline() {
-                None
-            } else {
-                call.func
-                    .params()
-                    .iter()
-                    .position(|p| p.name == k && !p.variadic)
-            };
+            let (params, collects) = call.named_params();
+            let pos = params.iter().position(|p| p.name == k && !p.variadic);
             if let Some(p) = pos {
                 if call.args.len() <= p {
                     call.args.resize(p + 1, Value::UNDEF);
@@ -5107,19 +5112,18 @@ impl Vm {
                     ));
                 }
                 call.args[p] = v;
-            } else {
-                if !call.func.is_variadic() && !call.is_magic_trampoline() {
-                    std::hint::cold_path();
-                    let msg = unknown_named_param_message(&k, call.func.params(), |i| {
-                        call.args.get(i).is_some_and(Value::is_def)
-                    });
-                    return Err(self.make_throw("Error", &msg));
-                }
+            } else if collects {
                 call.named_mut().push((k, v));
+            } else {
+                std::hint::cold_path();
+                let msg = unknown_named_param_message(&k, params, |i| {
+                    call.args.get(i).is_some_and(Value::is_def)
+                });
+                return Err(self.make_throw("Error", &msg));
             }
             call.has_named = true;
         }
-        self.call_pending(call)
+        Ok(())
     }
 
     /// `zend_unexpected_extra_named_error`.
