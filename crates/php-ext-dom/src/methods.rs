@@ -152,8 +152,12 @@ fn convert_args(vm: &mut Vm, a: &Args, meta: &MethodMeta) -> VmResult<Vec<DomVal
             .get(i)
             .or_else(|| params.last().filter(|p| p.variadic));
         let is_callable = p.is_some_and(|p| p.ty == Some("callable"));
+        // `Dom\Node|string ...$nodes` (the only other variadic is `string ...$tokens`).
+        let is_nodes = p.is_some_and(|p| p.variadic && p.ty != Some("string"));
         let dv = if is_callable && !v.is_null() {
             DomValue::Callable(Rc::new(v.clone()))
+        } else if let (true, Kind::Str(s)) = (is_nodes, v.kind()) {
+            DomValue::Shared(s.clone())
         } else if reg_fns {
             match v.kind() {
                 Kind::Array(arr) => {

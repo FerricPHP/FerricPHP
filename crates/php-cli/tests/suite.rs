@@ -78,6 +78,7 @@ mod php_cli_tests {
     mod debug_zval_dump_references;
     mod declared_values;
     mod dimension_exceptions;
+    mod dom_node_arguments_memory;
     mod dom_read_only_nodes;
     mod dom_register_node_class;
     mod element_writes_keep_chains;
