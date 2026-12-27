@@ -7748,7 +7748,7 @@ unsafe fn prop_name_any(
 /// uninitialized typed one an error for a read; a missing class or
 /// property `null` for `IS`).
 #[inline(always)]
-unsafe fn zend_fetch_static_prop_handler<const IS: bool>(
+unsafe fn zend_fetch_static_prop_handler<const IS: bool, const CLS: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -7762,10 +7762,12 @@ unsafe fn zend_fetch_static_prop_handler<const IS: bool>(
             .cast::<u8>()
             .add((*opline).extended_value as usize)
             .cast::<usize>();
-        let cell = static_prop_kept(vm, ex, opline, cache);
-        if !cell.is_null() {
-            if let Ok(b) = (*cell).try_borrow() {
-                if !b.is_reference() {
+        let class = *cache;
+        if static_prop_class_fast::<CLS>(vm, ex, opline, class) && *cache.add(2) & SP_ASK == 0 {
+            let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
+            if let Ok(b) = cell.try_borrow() {
+                let t = b.ty();
+                if t > ty::UNDEF && t != ty::REFERENCE {
                     zval_copy(ex_var(ex, (*opline).result), &raw const *b);
                     return next(opline);
                 }
@@ -8013,7 +8015,7 @@ unsafe fn zend_fetch_static_prop_addr_handler<const TYPE: u8>(
 /// `ZEND_ISSET_ISEMPTY_STATIC_PROP`: whether the property is set (not
 /// null), or empty (`ZEND_ISEMPTY`: missing or not true).
 #[inline(always)]
-unsafe fn zend_isset_isempty_static_prop_handler<const SB: u8>(
+unsafe fn zend_isset_isempty_static_prop_handler<const SB: u8, const CLS: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -8027,9 +8029,10 @@ unsafe fn zend_isset_isempty_static_prop_handler<const SB: u8>(
             .cast::<u8>()
             .add(((*opline).extended_value & !1) as usize)
             .cast::<usize>();
-        let cell = static_prop_kept(vm, ex, opline, cache);
-        if !cell.is_null() {
-            if let Ok(b) = (*cell).try_borrow() {
+        let class = *cache;
+        if static_prop_class_fast::<CLS>(vm, ex, opline, class) && *cache.add(2) & SP_ASK == 0 {
+            let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
+            if let Ok(b) = cell.try_borrow() {
                 let empty = (*opline).extended_value & 1 != 0;
                 let r = match b.kind() {
                     php_runtime::Kind::Null => Some(empty),
@@ -8097,7 +8100,7 @@ unsafe fn zend_isset_isempty_static_prop_slow<const SB: u8>(
 /// property found for writing, then `OP_DATA`'s value assigned (or the
 /// operation with it).
 #[inline(always)]
-unsafe fn zend_assign_static_prop_handler<const T3: u8, const OP: bool>(
+unsafe fn zend_assign_static_prop_handler<const T3: u8, const OP: bool, const CLS: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -8114,16 +8117,16 @@ unsafe fn zend_assign_static_prop_handler<const T3: u8, const OP: bool>(
                 .cast::<u8>()
                 .add((*opline).extended_value as usize)
                 .cast::<usize>();
+            let class = *cache;
             let data = opline.add(1);
             let vp = operand::<T3>(ex, data, (*data).op1);
-            let cell = static_prop_kept(vm, ex, opline, cache);
-            if !cell.is_null()
-                && *cache.add(2) & SP_KIND == SP_PLAIN
-                && (*vp).ty() > ty::UNDEF
-                && (*vp).ty() != ty::REFERENCE
+            if static_prop_class_fast::<CLS>(vm, ex, opline, class)
+                && *cache.add(2) & (SP_ASK | SP_KIND) == SP_PLAIN
+                && (T3 == IS_CONST || ((*vp).ty() > ty::UNDEF && (*vp).ty() != ty::REFERENCE))
             {
-                if let Ok(mut b) = (*cell).try_borrow_mut() {
-                    if !b.is_refcounted() {
+                let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if b.ty() > ty::UNDEF && !b.is_refcounted() {
                         let p: *mut Value = &raw mut *b;
                         if T3 == IS_TMP_VAR {
                             zval_move(p, vp);
@@ -8140,17 +8143,21 @@ unsafe fn zend_assign_static_prop_handler<const T3: u8, const OP: bool>(
         // longs without overflow in place (`fast_long_add_function` & co.,
         // as `zend_binary_op` gets to at once); anything else the general
         // path.
-        if OP && (*opline).op1_type == IS_CONST {
+        if OP {
             let data = opline.add(1);
             let cache = (*ex)
                 .run_time_cache
                 .cast::<u8>()
                 .add((*data).extended_value as usize)
                 .cast::<usize>();
+            let class = *cache;
             let vp = operand::<T3>(ex, data, (*data).op1);
-            let cell = static_prop_kept(vm, ex, opline, cache);
-            if !cell.is_null() && *cache.add(2) & SP_KIND == SP_PLAIN && (*vp).ty() == ty::LONG {
-                if let Ok(mut b) = (*cell).try_borrow_mut() {
+            if static_prop_class_fast::<CLS>(vm, ex, opline, class)
+                && *cache.add(2) & (SP_ASK | SP_KIND) == SP_PLAIN
+                && (*vp).ty() == ty::LONG
+            {
+                let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
+                if let Ok(mut b) = cell.try_borrow_mut() {
                     if b.ty() == ty::LONG {
                         let (x, y) = (b.as_int().unwrap_or(0), (*vp).as_int().unwrap_or(0));
                         #[allow(clippy::cast_possible_truncation)] // an opcode
@@ -29183,28 +29190,28 @@ impl OpBody for CopyTmp {
         }
     }
 }
-struct FetchStaticProp<const IS: bool>;
-impl<const IS: bool> OpBody for FetchStaticProp<IS> {
+struct FetchStaticProp<const IS: bool, const CLS: u8>;
+impl<const IS: bool, const CLS: u8> OpBody for FetchStaticProp<IS, CLS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_fetch_static_prop_handler::<IS>(vm, ex, opline) }
+        unsafe { zend_fetch_static_prop_handler::<IS, CLS>(vm, ex, opline) }
     }
 }
-struct IssetIsemptyStaticProp<const SB: u8>;
-impl<const SB: u8> OpBody for IssetIsemptyStaticProp<SB> {
+struct IssetIsemptyStaticProp<const SB: u8, const CLS: u8>;
+impl<const SB: u8, const CLS: u8> OpBody for IssetIsemptyStaticProp<SB, CLS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_isset_isempty_static_prop_handler::<SB>(vm, ex, opline) }
+        unsafe { zend_isset_isempty_static_prop_handler::<SB, CLS>(vm, ex, opline) }
     }
 }
-struct AssignStaticProp<const T3: u8, const OP: bool>;
-impl<const T3: u8, const OP: bool> OpBody for AssignStaticProp<T3, OP> {
+struct AssignStaticProp<const T3: u8, const OP: bool, const CLS: u8>;
+impl<const T3: u8, const OP: bool, const CLS: u8> OpBody for AssignStaticProp<T3, OP, CLS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_assign_static_prop_handler::<T3, OP>(vm, ex, opline) }
+        unsafe { zend_assign_static_prop_handler::<T3, OP, CLS>(vm, ex, opline) }
     }
 }
 struct GeneratorCreate;
@@ -30419,13 +30426,32 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::FE_FREE => Some(h!(FeFree)),
         op::TYPE_ASSERT if opline.op1_type == IS_CONST => Some(h!(TypeAssert)),
         op::NEW if matches!(opline.op1_type, IS_CONST | IS_UNUSED | IS_VAR) => Some(h!(New)),
-        op::FETCH_STATIC_PROP_R => Some(h!(FetchStaticProp<false>)),
-        op::FETCH_STATIC_PROP_IS => Some(h!(FetchStaticProp<true>)),
+        op::FETCH_STATIC_PROP_R => Some(match static_prop_cls(opline) {
+            SP_CLS_CONST => h!(FetchStaticProp<false, SP_CLS_CONST>),
+            SP_CLS_SELF => h!(FetchStaticProp<false, SP_CLS_SELF>),
+            _ => h!(FetchStaticProp<false, SP_CLS_OTHER>),
+        }),
+        op::FETCH_STATIC_PROP_IS => Some(match static_prop_cls(opline) {
+            SP_CLS_CONST => h!(FetchStaticProp<true, SP_CLS_CONST>),
+            SP_CLS_SELF => h!(FetchStaticProp<true, SP_CLS_SELF>),
+            _ => h!(FetchStaticProp<true, SP_CLS_OTHER>),
+        }),
         op::ISSET_ISEMPTY_STATIC_PROP => Some(
-            match opline.result_type & (IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ) {
-                IS_SMART_BRANCH_JMPZ => h!(IssetIsemptyStaticProp<1>),
-                IS_SMART_BRANCH_JMPNZ => h!(IssetIsemptyStaticProp<2>),
-                _ => h!(IssetIsemptyStaticProp<0>),
+            match (
+                opline.result_type & (IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ),
+                static_prop_cls(opline),
+            ) {
+                (IS_SMART_BRANCH_JMPZ, SP_CLS_CONST) => h!(IssetIsemptyStaticProp<1, SP_CLS_CONST>),
+                (IS_SMART_BRANCH_JMPZ, SP_CLS_SELF) => h!(IssetIsemptyStaticProp<1, SP_CLS_SELF>),
+                (IS_SMART_BRANCH_JMPZ, _) => h!(IssetIsemptyStaticProp<1, SP_CLS_OTHER>),
+                (IS_SMART_BRANCH_JMPNZ, SP_CLS_CONST) => {
+                    h!(IssetIsemptyStaticProp<2, SP_CLS_CONST>)
+                }
+                (IS_SMART_BRANCH_JMPNZ, SP_CLS_SELF) => h!(IssetIsemptyStaticProp<2, SP_CLS_SELF>),
+                (IS_SMART_BRANCH_JMPNZ, _) => h!(IssetIsemptyStaticProp<2, SP_CLS_OTHER>),
+                (_, SP_CLS_CONST) => h!(IssetIsemptyStaticProp<0, SP_CLS_CONST>),
+                (_, SP_CLS_SELF) => h!(IssetIsemptyStaticProp<0, SP_CLS_SELF>),
+                (_, _) => h!(IssetIsemptyStaticProp<0, SP_CLS_OTHER>),
             },
         ),
         op::ASSIGN_STATIC_PROP_REF => Some(h!(AssignStaticPropRef)),
@@ -30433,13 +30459,44 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             // SAFETY: the op is followed by its `OP_DATA`.
             let data = unsafe { &*std::ptr::from_ref(opline).add(1) };
             let is_op = opline.opcode == op::ASSIGN_STATIC_PROP_OP;
-            Some(match (data.op1_type, is_op) {
-                (IS_CONST, false) => h!(AssignStaticProp<IS_CONST, false>),
-                (IS_TMP_VAR | IS_VAR, false) => h!(AssignStaticProp<IS_TMP_VAR, false>),
-                (IS_CV, false) => h!(AssignStaticProp<IS_CV, false>),
-                (IS_CONST, true) => h!(AssignStaticProp<IS_CONST, true>),
-                (IS_TMP_VAR | IS_VAR, true) => h!(AssignStaticProp<IS_TMP_VAR, true>),
-                (IS_CV, true) => h!(AssignStaticProp<IS_CV, true>),
+            let cls = static_prop_cls(opline);
+            Some(match (data.op1_type, is_op, cls) {
+                (IS_CONST, false, SP_CLS_CONST) => {
+                    h!(AssignStaticProp<IS_CONST, false, SP_CLS_CONST>)
+                }
+                (IS_CONST, false, SP_CLS_SELF) => {
+                    h!(AssignStaticProp<IS_CONST, false, SP_CLS_SELF>)
+                }
+                (IS_CONST, false, _) => h!(AssignStaticProp<IS_CONST, false, SP_CLS_OTHER>),
+                (IS_TMP_VAR | IS_VAR, false, SP_CLS_CONST) => {
+                    h!(AssignStaticProp<IS_TMP_VAR, false, SP_CLS_CONST>)
+                }
+                (IS_TMP_VAR | IS_VAR, false, SP_CLS_SELF) => {
+                    h!(AssignStaticProp<IS_TMP_VAR, false, SP_CLS_SELF>)
+                }
+                (IS_TMP_VAR | IS_VAR, false, _) => {
+                    h!(AssignStaticProp<IS_TMP_VAR, false, SP_CLS_OTHER>)
+                }
+                (IS_CV, false, SP_CLS_CONST) => h!(AssignStaticProp<IS_CV, false, SP_CLS_CONST>),
+                (IS_CV, false, SP_CLS_SELF) => h!(AssignStaticProp<IS_CV, false, SP_CLS_SELF>),
+                (IS_CV, false, _) => h!(AssignStaticProp<IS_CV, false, SP_CLS_OTHER>),
+                (IS_CONST, true, SP_CLS_CONST) => {
+                    h!(AssignStaticProp<IS_CONST, true, SP_CLS_CONST>)
+                }
+                (IS_CONST, true, SP_CLS_SELF) => h!(AssignStaticProp<IS_CONST, true, SP_CLS_SELF>),
+                (IS_CONST, true, _) => h!(AssignStaticProp<IS_CONST, true, SP_CLS_OTHER>),
+                (IS_TMP_VAR | IS_VAR, true, SP_CLS_CONST) => {
+                    h!(AssignStaticProp<IS_TMP_VAR, true, SP_CLS_CONST>)
+                }
+                (IS_TMP_VAR | IS_VAR, true, SP_CLS_SELF) => {
+                    h!(AssignStaticProp<IS_TMP_VAR, true, SP_CLS_SELF>)
+                }
+                (IS_TMP_VAR | IS_VAR, true, _) => {
+                    h!(AssignStaticProp<IS_TMP_VAR, true, SP_CLS_OTHER>)
+                }
+                (IS_CV, true, SP_CLS_CONST) => h!(AssignStaticProp<IS_CV, true, SP_CLS_CONST>),
+                (IS_CV, true, SP_CLS_SELF) => h!(AssignStaticProp<IS_CV, true, SP_CLS_SELF>),
+                (IS_CV, true, _) => h!(AssignStaticProp<IS_CV, true, SP_CLS_OTHER>),
                 _ => return None,
             })
         }
@@ -37880,6 +37937,70 @@ unsafe fn names_class_now(vm: &Vm, ex: *mut ExecuteData, t: u8, op: u32, word: u
                     }
             }
             _ => word != 0 && ptr::read(ex_var(ex, op).cast::<usize>()) == word,
+        }
+    }
+}
+
+/// Static property handler specialization by class operand kind:
+/// `Foo::$x` (`SP_CLS_CONST`), `self::$x` (`SP_CLS_SELF`), or anything else.
+const SP_CLS_CONST: u8 = 0;
+/// See [`SP_CLS_CONST`].
+const SP_CLS_SELF: u8 = 1;
+/// See [`SP_CLS_CONST`].
+const SP_CLS_OTHER: u8 = 2;
+
+/// Classifies a static property op for handler specialization.
+const fn static_prop_cls(opline: &ZendOp) -> u8 {
+    if opline.op1_type == IS_CONST {
+        match opline.op2_type {
+            IS_CONST => SP_CLS_CONST,
+            IS_UNUSED if opline.op2 & 0x0f == ZEND_FETCH_CLASS_SELF_RT => SP_CLS_SELF,
+            _ => SP_CLS_OTHER,
+        }
+    } else {
+        SP_CLS_OTHER
+    }
+}
+
+/// Zero-call leaf fast check of whether a static property cache slot's kept
+/// class `class` matches `opline` in the current request. Returns `false`
+/// when uncached, stale, or needing out-of-line setup (`frame_scope_ptr`).
+///
+/// # Safety
+/// `ex` is the running frame of a user function, `class` from its run-time
+/// cache, and `CLS` matches `static_prop_cls(opline)`.
+#[inline(always)]
+unsafe fn static_prop_class_fast<const CLS: u8>(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    class: usize,
+) -> bool {
+    // SAFETY: the caller's; `ex` is a live user frame and `class` is 0 or a
+    // kept `Class` address from the run-time cache.
+    unsafe {
+        match CLS {
+            SP_CLS_CONST => declared_now(vm, class),
+            SP_CLS_SELF => {
+                class != 0
+                    && vm.fake_scope.is_none()
+                    && (*(*ex).func.cast::<OpArray>()).scope_ptr.get() == class
+            }
+            _ => {
+                (*opline).op1_type == IS_CONST
+                    && match (*opline).op2_type {
+                        IS_CONST => declared_now(vm, class),
+                        IS_UNUSED => {
+                            class != 0
+                                && vm.fake_scope.is_none()
+                                && fetched_class_ptr(ex, (*opline).op2 & 0x0f) == class
+                        }
+                        _ => {
+                            class != 0
+                                && ptr::read(ex_var(ex, (*opline).op2).cast::<usize>()) == class
+                        }
+                    }
+            }
         }
     }
 }
