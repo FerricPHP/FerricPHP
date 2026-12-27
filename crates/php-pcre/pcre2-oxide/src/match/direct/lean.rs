@@ -30,7 +30,7 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
     let mut words = [Word::UNSET; CAPTURES];
     let captures = words.get_mut(..plan.ovec_len)?;
     let (from, end) = (search.start_offset, search.bytes.len());
-    let mut call = Call::new(search.bytes, from, search.re.tables, captures);
+    let mut call = Call::new(search.bytes, from, search.tables, captures);
     let (rc, start) = if !search.at_once() {
         rest(search, &mut call, from)
     } else if let Some(last) = search.last_start() {
@@ -153,7 +153,7 @@ pub(super) fn run_with_stack<U: CodeUnit, D: Frames + Results<U>>(
         if let Some(captures) = words.get_mut(..plan.ovec_len) {
             unset_captures(captures);
         }
-        let (bytes, tables) = (search.bytes, search.re.tables);
+        let (bytes, tables) = (search.bytes, search.tables);
         let call = Call::with_stack(bytes, from, tables, words, plan.ovec_len, cap.min(most));
         let Some(mut call) = call.filter(|_| cap >= need) else {
             break (GROW, start, (start, start, start));

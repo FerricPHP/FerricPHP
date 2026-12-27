@@ -511,6 +511,7 @@ pub struct MatchSettings<'a, U: CodeUnit = u8> {
 
 impl<U: CodeUnit> Default for MatchSettings<'_, U> {
     /// The settings of a default context.
+    #[inline]
     fn default() -> Self {
         MatchSettings {
             offset_limit: PCRE2_UNSET,

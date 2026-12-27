@@ -141,31 +141,33 @@ impl Code {
 }
 
 /// The match limits PHP's `pcre.backtrack_limit` and `pcre.recursion_limit`
-/// set (`pcre2_set_match_limit()`, `pcre2_set_depth_limit()`), kept as the
-/// settings that a match of pcre2-oxide reads from a match context. They
-/// own no memory, so one is made for each call of PHP instead of keeping
-/// php-src's `mctx`, and its matches read the same one.
-#[derive(Clone, Copy)]
-pub(crate) struct MatchContext(raw::MatchSettings<'static>);
-
-impl std::fmt::Debug for MatchContext {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MatchContext")
-            .field("match_limit", &self.0.match_limit)
-            .field("depth_limit", &self.0.depth_limit)
-            .finish()
-    }
+/// set (`pcre2_set_match_limit()`, `pcre2_set_depth_limit()`). A call of PHP
+/// keeps the two in place of php-src's `mctx`, and only a match that takes
+/// the full way makes all the settings of a match context from them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MatchContext {
+    match_limit: u32,
+    depth_limit: u32,
 }
 
 impl MatchContext {
     /// A default match context with PHP's limits.
     #[inline]
     pub(crate) fn new(match_limit: u32, depth_limit: u32) -> Self {
-        Self(raw::MatchSettings {
+        Self {
             match_limit,
             depth_limit,
+        }
+    }
+
+    /// The settings that a match of pcre2-oxide reads from a match context.
+    #[inline]
+    fn settings(self) -> raw::MatchSettings<'static> {
+        raw::MatchSettings {
+            match_limit: self.match_limit,
+            depth_limit: self.depth_limit,
             ..raw::MatchSettings::default()
-        })
+        }
     }
 }
 
@@ -250,10 +252,11 @@ impl MatchData {
         // memory, so it runs without the scopes of `uncharged`, which
         // cost a short match more than its code.
         let (code, md) = (&code.0, &mut self.md);
-        if let Some(rc) = raw::match_direct_in(code, subject, start, options, &ctx.0, md) {
+        let settings = ctx.settings();
+        if let Some(rc) = raw::match_direct_in(code, subject, start, options, &settings, md) {
             return rc;
         }
-        uncharged(|| raw::match_in(code, subject, start, options, &ctx.0, md))
+        uncharged(|| raw::match_in(code, subject, start, options, &settings, md))
     }
 
     /// `run()` of a search that worked out the direct way of its matches
@@ -273,7 +276,8 @@ impl MatchData {
         if let Some(rc) = search.0.run(start, options, md) {
             return rc;
         }
-        uncharged(|| raw::match_in(&code.0, subject, start, options, &ctx.0, md))
+        let settings = ctx.settings();
+        uncharged(|| raw::match_in(&code.0, subject, start, options, &settings, md))
     }
 
     /// The `2 * pairs` offsets of the last match.
@@ -308,7 +312,7 @@ pub(crate) fn direct_search<'a>(
     subject: &'a [u8],
     ctx: &MatchContext,
 ) -> Option<DirectSearch<'a>> {
-    raw::DirectSearch::new(&code.0, subject, &ctx.0).map(DirectSearch)
+    raw::DirectSearch::new(&code.0, subject, &ctx.settings()).map(DirectSearch)
 }
 
 /// A [`MatchData`] that goes back to the pool when it drops: the larger
