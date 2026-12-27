@@ -9148,8 +9148,8 @@ unsafe fn zend_send_placeholder_handler<const T2: u8>(
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> Body {
-    // SAFETY: the pending call's argument slot (or the one
-    // `zend_handle_named_arg` gives), written whole.
+    // SAFETY: the pending call's argument slot, written whole, or the one
+    // `zend_handle_named_arg` gives, which holds a value.
     unsafe {
         let arg = if T2 == IS_CONST {
             (*ex).opline = opline.cast();
@@ -9157,13 +9157,17 @@ unsafe fn zend_send_placeholder_handler<const T2: u8>(
                 .as_str()
                 .cloned()
                 .unwrap_or_else(ZStr::empty);
-            zend_handle_named_arg(vm, ex, &name)?.0
+            let arg = zend_handle_named_arg(vm, ex, &name)?.0;
+            // (A variadic's extra named argument starts as `null`, an
+            // element whose `u2` links the hash chain.)
+            php_runtime::Slot::from_mut(&mut *arg).set(Value::UNDEF);
+            arg
         } else {
-            ex_var((*ex).call, (*opline).result)
+            let arg = ex_var((*ex).call, (*opline).result);
+            ptr::write(arg, Value::UNDEF);
+            arg
         };
-        // `Z_TYPE_INFO_P(arg) = _IS_PLACEHOLDER` over a clean slot (a
-        // variadic's extra named argument starts as `null`).
-        ptr::write(arg, Value::UNDEF);
+        // `Z_TYPE_INFO_P(arg) = _IS_PLACEHOLDER` over a clean slot.
         php_runtime::set_placeholder_raw(arg.cast());
         next(opline)
     }
@@ -29779,7 +29783,9 @@ unsafe fn call_named_args(
                 Some(_) => v,
                 None => v.deref(),
             };
-            ptr::write(slot, v);
+            // (An element of `extra_named_params` for a variadic: its `u2`
+            // links the hash chain.)
+            php_runtime::Slot::from_mut(&mut *slot).set(v);
         }
         if (**ex).call_info() & crate::vm_stack::call_info::MAY_HAVE_UNDEF != 0 {
             zend_handle_undef_args_user(vm, *ex)?;
@@ -32386,7 +32392,8 @@ unsafe fn zend_send_named_handler(
                 if v.is_reference() {
                     v
                 } else {
-                    ptr::write(arg, Value::Reference(php_runtime::PhpRef::new(v)));
+                    let r = Value::Reference(php_runtime::PhpRef::new(v));
+                    php_runtime::Slot::from_mut(&mut *arg).set(r);
                     vm.error(
                         crate::errors::level::NOTICE,
                         "Only variables should be passed by reference",
@@ -32404,7 +32411,8 @@ unsafe fn zend_send_named_handler(
                 } else if v.is_reference() {
                     v
                 } else {
-                    ptr::write(arg, Value::Reference(php_runtime::PhpRef::new(v)));
+                    let r = Value::Reference(php_runtime::PhpRef::new(v));
+                    php_runtime::Slot::from_mut(&mut *arg).set(r);
                     vm.error(
                         crate::errors::level::NOTICE,
                         "Only variables should be passed by reference",
