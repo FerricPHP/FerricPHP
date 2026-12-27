@@ -1,0 +1,104 @@
+n=0: []
+copy: {"new":1}
+walked: []
+after: []
+int(1)
+n=0: []
+copy: {"new":1}
+walked: []
+after: []
+int(1)
+n=1: ["aaaaaaaaaaaaaaaaaaaa"]
+copy: {"0":"aaaaaaaaaaaaaaaaaaaa","new":1}
+walked: [0,"aaaaaaaaaaaaaaaaaaaa"]
+after: [null]
+int(1)
+n=1: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa"}
+copy: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","new":1}
+walked: ["aaaaaaaaaaaaaaaaaaaa0","aaaaaaaaaaaaaaaaaaaa"]
+after: {"aaaaaaaaaaaaaaaaaaaa0":null}
+int(1)
+n=2: ["aaaaaaaaaaaaaaaaaaaa",1]
+copy: {"0":"aaaaaaaaaaaaaaaaaaaa","1":1,"new":1}
+walked: [0,"aaaaaaaaaaaaaaaaaaaa",1,1]
+after: [null,null]
+int(1)
+n=2: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1":1}
+copy: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1":1,"new":1}
+walked: ["aaaaaaaaaaaaaaaaaaaa0","aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1",1]
+after: {"aaaaaaaaaaaaaaaaaaaa0":null,"bbbbbbbbbbbbbbbbbbbbb1":null}
+int(1)
+n=3: ["aaaaaaaaaaaaaaaaaaaa",1,["cccccccccccccccccccccc",2]]
+copy: {"0":"aaaaaaaaaaaaaaaaaaaa","1":1,"2":["cccccccccccccccccccccc",2],"new":1}
+walked: [0,"aaaaaaaaaaaaaaaaaaaa",1,1,2,["cccccccccccccccccccccc",2]]
+after: [null,null,null]
+int(1)
+n=3: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1":1,"cccccccccccccccccccccc2":["cccccccccccccccccccccc",2]}
+copy: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1":1,"cccccccccccccccccccccc2":["cccccccccccccccccccccc",2],"new":1}
+walked: ["aaaaaaaaaaaaaaaaaaaa0","aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1",1,"cccccccccccccccccccccc2",["cccccccccccccccccccccc",2]]
+after: {"aaaaaaaaaaaaaaaaaaaa0":null,"bbbbbbbbbbbbbbbbbbbbb1":null,"cccccccccccccccccccccc2":null}
+int(1)
+n=4: ["aaaaaaaaaaaaaaaaaaaa",1,["cccccccccccccccccccccc",2],1.5]
+copy: {"0":"aaaaaaaaaaaaaaaaaaaa","1":1,"2":["cccccccccccccccccccccc",2],"3":1.5,"new":1}
+walked: [0,"aaaaaaaaaaaaaaaaaaaa",1,1,2,["cccccccccccccccccccccc",2],3,1.5]
+after: [null,null,null,null]
+int(1)
+n=4: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1":1,"cccccccccccccccccccccc2":["cccccccccccccccccccccc",2],"dddddddddddddddddddd3":1.5}
+copy: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1":1,"cccccccccccccccccccccc2":["cccccccccccccccccccccc",2],"dddddddddddddddddddd3":1.5,"new":1}
+walked: ["aaaaaaaaaaaaaaaaaaaa0","aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1",1,"cccccccccccccccccccccc2",["cccccccccccccccccccccc",2],"dddddddddddddddddddd3",1.5]
+after: {"aaaaaaaaaaaaaaaaaaaa0":null,"bbbbbbbbbbbbbbbbbbbbb1":null,"cccccccccccccccccccccc2":null,"dddddddddddddddddddd3":null}
+int(1)
+n=5: ["aaaaaaaaaaaaaaaaaaaa",1,["cccccccccccccccccccccc",2],1.5,"eeeeeeeeeeeeeeeeeeeee"]
+copy: {"0":"aaaaaaaaaaaaaaaaaaaa","1":1,"2":["cccccccccccccccccccccc",2],"3":1.5,"4":"eeeeeeeeeeeeeeeeeeeee","new":1}
+walked: [0,"aaaaaaaaaaaaaaaaaaaa",1,1,2,["cccccccccccccccccccccc",2],3,1.5,4,"eeeeeeeeeeeeeeeeeeeee"]
+after: [null,null,null,null,null]
+int(1)
+n=5: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1":1,"cccccccccccccccccccccc2":["cccccccccccccccccccccc",2],"dddddddddddddddddddd3":1.5,"eeeeeeeeeeeeeeeeeeeee4":"eeeeeeeeeeeeeeeeeeeee"}
+copy: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1":1,"cccccccccccccccccccccc2":["cccccccccccccccccccccc",2],"dddddddddddddddddddd3":1.5,"eeeeeeeeeeeeeeeeeeeee4":"eeeeeeeeeeeeeeeeeeeee","new":1}
+walked: ["aaaaaaaaaaaaaaaaaaaa0","aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1",1,"cccccccccccccccccccccc2",["cccccccccccccccccccccc",2],"dddddddddddddddddddd3",1.5,"eeeeeeeeeeeeeeeeeeeee4","eeeeeeeeeeeeeeeeeeeee"]
+after: {"aaaaaaaaaaaaaaaaaaaa0":null,"bbbbbbbbbbbbbbbbbbbbb1":null,"cccccccccccccccccccccc2":null,"dddddddddddddddddddd3":null,"eeeeeeeeeeeeeeeeeeeee4":null}
+int(1)
+n=8: ["aaaaaaaaaaaaaaaaaaaa",1,["cccccccccccccccccccccc",2],1.5,"eeeeeeeeeeeeeeeeeeeee",5,["gggggggggggggggggggg",6],3.5]
+copy: {"0":"aaaaaaaaaaaaaaaaaaaa","1":1,"2":["cccccccccccccccccccccc",2],"3":1.5,"4":"eeeeeeeeeeeeeeeeeeeee","5":5,"6":["gggggggggggggggggggg",6],"7":3.5,"new":1}
+walked: [0,"aaaaaaaaaaaaaaaaaaaa",1,1,2,["cccccccccccccccccccccc",2],3,1.5,4,"eeeeeeeeeeeeeeeeeeeee",5,5,6,["gggggggggggggggggggg",6],7,3.5]
+after: [null,null,null,null,null,null,null,null]
+int(1)
+n=8: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1":1,"cccccccccccccccccccccc2":["cccccccccccccccccccccc",2],"dddddddddddddddddddd3":1.5,"eeeeeeeeeeeeeeeeeeeee4":"eeeeeeeeeeeeeeeeeeeee","ffffffffffffffffffffff5":5,"gggggggggggggggggggg6":["gggggggggggggggggggg",6],"hhhhhhhhhhhhhhhhhhhhh7":3.5}
+copy: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1":1,"cccccccccccccccccccccc2":["cccccccccccccccccccccc",2],"dddddddddddddddddddd3":1.5,"eeeeeeeeeeeeeeeeeeeee4":"eeeeeeeeeeeeeeeeeeeee","ffffffffffffffffffffff5":5,"gggggggggggggggggggg6":["gggggggggggggggggggg",6],"hhhhhhhhhhhhhhhhhhhhh7":3.5,"new":1}
+walked: ["aaaaaaaaaaaaaaaaaaaa0","aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1",1,"cccccccccccccccccccccc2",["cccccccccccccccccccccc",2],"dddddddddddddddddddd3",1.5,"eeeeeeeeeeeeeeeeeeeee4","eeeeeeeeeeeeeeeeeeeee","ffffffffffffffffffffff5",5,"gggggggggggggggggggg6",["gggggggggggggggggggg",6],"hhhhhhhhhhhhhhhhhhhhh7",3.5]
+after: {"aaaaaaaaaaaaaaaaaaaa0":null,"bbbbbbbbbbbbbbbbbbbbb1":null,"cccccccccccccccccccccc2":null,"dddddddddddddddddddd3":null,"eeeeeeeeeeeeeeeeeeeee4":null,"ffffffffffffffffffffff5":null,"gggggggggggggggggggg6":null,"hhhhhhhhhhhhhhhhhhhhh7":null}
+int(1)
+n=9: ["aaaaaaaaaaaaaaaaaaaa",1,["cccccccccccccccccccccc",2],1.5,"eeeeeeeeeeeeeeeeeeeee",5,["gggggggggggggggggggg",6],3.5,"iiiiiiiiiiiiiiiiiiiiii"]
+copy: {"0":"aaaaaaaaaaaaaaaaaaaa","1":1,"2":["cccccccccccccccccccccc",2],"3":1.5,"4":"eeeeeeeeeeeeeeeeeeeee","5":5,"6":["gggggggggggggggggggg",6],"7":3.5,"8":"iiiiiiiiiiiiiiiiiiiiii","new":1}
+walked: [0,"aaaaaaaaaaaaaaaaaaaa",1,1,2,["cccccccccccccccccccccc",2],3,1.5,4,"eeeeeeeeeeeeeeeeeeeee",5,5,6,["gggggggggggggggggggg",6],7,3.5,8,"iiiiiiiiiiiiiiiiiiiiii"]
+after: [null,null,null,null,null,null,null,null,null]
+int(1)
+n=9: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1":1,"cccccccccccccccccccccc2":["cccccccccccccccccccccc",2],"dddddddddddddddddddd3":1.5,"eeeeeeeeeeeeeeeeeeeee4":"eeeeeeeeeeeeeeeeeeeee","ffffffffffffffffffffff5":5,"gggggggggggggggggggg6":["gggggggggggggggggggg",6],"hhhhhhhhhhhhhhhhhhhhh7":3.5,"iiiiiiiiiiiiiiiiiiiiii8":"iiiiiiiiiiiiiiiiiiiiii"}
+copy: {"aaaaaaaaaaaaaaaaaaaa0":"aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1":1,"cccccccccccccccccccccc2":["cccccccccccccccccccccc",2],"dddddddddddddddddddd3":1.5,"eeeeeeeeeeeeeeeeeeeee4":"eeeeeeeeeeeeeeeeeeeee","ffffffffffffffffffffff5":5,"gggggggggggggggggggg6":["gggggggggggggggggggg",6],"hhhhhhhhhhhhhhhhhhhhh7":3.5,"iiiiiiiiiiiiiiiiiiiiii8":"iiiiiiiiiiiiiiiiiiiiii","new":1}
+walked: ["aaaaaaaaaaaaaaaaaaaa0","aaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbb1",1,"cccccccccccccccccccccc2",["cccccccccccccccccccccc",2],"dddddddddddddddddddd3",1.5,"eeeeeeeeeeeeeeeeeeeee4","eeeeeeeeeeeeeeeeeeeee","ffffffffffffffffffffff5",5,"gggggggggggggggggggg6",["gggggggggggggggggggg",6],"hhhhhhhhhhhhhhhhhhhhh7",3.5,"iiiiiiiiiiiiiiiiiiiiii8","iiiiiiiiiiiiiiiiiiiiii"]
+after: {"aaaaaaaaaaaaaaaaaaaa0":null,"bbbbbbbbbbbbbbbbbbbbb1":null,"cccccccccccccccccccccc2":null,"dddddddddddddddddddd3":null,"eeeeeeeeeeeeeeeeeeeee4":null,"ffffffffffffffffffffff5":null,"gggggggggggggggggggg6":null,"hhhhhhhhhhhhhhhhhhhhh7":null,"iiiiiiiiiiiiiiiiiiiiii8":null}
+int(1)
+holes: {"1":21,"2":22,"3":20,"4":21,"5":22,"6":20,"7":21,"8":1}
+1=bbbbbbbbbbbbbbbbbbbbb 2=cccccccccccccccccccccc 3=dddddddddddddddddddd 4=eeeeeeeeeeeeeeeeeeeee 5=ffffffffffffffffffffff 6=gggggggggggggggggggg 7=hhhhhhhhhhhhhhhhhhhhh 
+holes: {"k1":21,"k2":22,"k3":20,"k4":21,"k5":22,"k6":20,"k7":21,"0":1}
+k1=bbbbbbbbbbbbbbbbbbbbb k2=cccccccccccccccccccccc k3=dddddddddddddddddddd k4=eeeeeeeeeeeeeeeeeeeee k5=ffffffffffffffffffffff k6=gggggggggggggggggggg k7=hhhhhhhhhhhhhhhhhhhhh 
+holes: {"0":20,"1":21,"2":22,"3":20,"4":21,"5":22,"6":20,"8":1}
+0=aaaaaaaaaaaaaaaaaaaa 1=bbbbbbbbbbbbbbbbbbbbb 2=cccccccccccccccccccccc 3=dddddddddddddddddddd 4=eeeeeeeeeeeeeeeeeeeee 5=ffffffffffffffffffffff 6=gggggggggggggggggggg 
+holes: {"k0":20,"k1":21,"k2":22,"k3":20,"k4":21,"k5":22,"k6":20,"0":1}
+k0=aaaaaaaaaaaaaaaaaaaa k1=bbbbbbbbbbbbbbbbbbbbb k2=cccccccccccccccccccccc k3=dddddddddddddddddddd k4=eeeeeeeeeeeeeeeeeeeee k5=ffffffffffffffffffffff k6=gggggggggggggggggggg 
+holes: {"0":20,"1":21,"2":22,"5":22,"6":20,"7":21,"8":1}
+0=aaaaaaaaaaaaaaaaaaaa 1=bbbbbbbbbbbbbbbbbbbbb 2=cccccccccccccccccccccc 5=ffffffffffffffffffffff 6=gggggggggggggggggggg 7=hhhhhhhhhhhhhhhhhhhhh 
+holes: {"k0":20,"k1":21,"k2":22,"k5":22,"k6":20,"k7":21,"0":1}
+k0=aaaaaaaaaaaaaaaaaaaa k1=bbbbbbbbbbbbbbbbbbbbb k2=cccccccccccccccccccccc k5=ffffffffffffffffffffff k6=gggggggggggggggggggg k7=hhhhhhhhhhhhhhhhhhhhh 
+holes: {"7":21,"8":1}
+7=hhhhhhhhhhhhhhhhhhhhh 
+holes: {"k7":21,"0":1}
+k7=hhhhhhhhhhhhhhhhhhhhh 
+holes: {"8":1}
+
+holes: [1]
+
+a: {"p":"bbbbbbbbbbbbbbbbbbbbb","q":"through","r":5,"s":"eeeeeeeeeeeeeeeeeeeee","t":"cccccccccccccccccccccc"}
+b: {"p":"bbbbbbbbbbbbbbbbbbbbb","q":"through","r":5,"s":"apart","t":"cccccccccccccccccccccc","z":0}
+through
+43
