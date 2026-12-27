@@ -1,0 +1,554 @@
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! The table-valued functions of `PRAGMA` whose answers the engine words
+//! otherwise, or hasn't: `pragma_table_info` and those like it, which take
+//! the name of a database as in `SQLite`, `pragma_database_list` and the
+//! lists of options, pragmas and modules.
+
+use crate::dialect::{self, find_all, COMPILE_OPTIONS};
+use crate::ffi::step_blocking;
+use crate::{compat, texts};
+use std::sync::{Arc, OnceLock};
+use turso_core as tc;
+use turso_core::ast::{Expr, Name, OneSelect, ResultColumn, SelectTable};
+use turso_core::native_ext::{ConstraintInfo, ConstraintUsage, IndexInfo, OrderByInfo, VTabKind};
+use turso_core::schema::ident::SqliteIdentRules;
+use turso_core::schema::{Table, View};
+use turso_core::sync::RwLock;
+use turso_core::vtab::column_definition;
+use turso_core::{InternalVirtualTable, InternalVirtualTableCursor, LimboError, Numeric, Value};
+use turso_ext::{ConstraintOp, ResultCode};
+
+type Row = Vec<Value>;
+
+/// A pragma, its columns, and whether it takes an object and a database.
+#[derive(Debug)]
+struct Pragma {
+    name: &'static str,
+    columns: &'static [&'static str],
+    of_object: bool,
+}
+
+const fn of_object(name: &'static str, columns: &'static [&'static str]) -> Pragma {
+    Pragma {
+        name,
+        columns,
+        of_object: true,
+    }
+}
+
+const fn list(name: &'static str, columns: &'static [&'static str]) -> Pragma {
+    Pragma {
+        name,
+        columns,
+        of_object: false,
+    }
+}
+
+/// The columns of `aPragmaName` in `pragma.h`.
+static PRAGMAS: [Pragma; 10] = [
+    of_object(
+        "table_info",
+        &["cid", "name", "type", "notnull", "dflt_value", "pk"],
+    ),
+    of_object(
+        "table_xinfo",
+        &[
+            "cid",
+            "name",
+            "type",
+            "notnull",
+            "dflt_value",
+            "pk",
+            "hidden",
+        ],
+    ),
+    of_object("index_info", &["seqno", "cid", "name"]),
+    of_object(
+        "index_xinfo",
+        &["seqno", "cid", "name", "desc", "coll", "key"],
+    ),
+    of_object(
+        "index_list",
+        &["seq", "name", "unique", "origin", "partial"],
+    ),
+    of_object(
+        "foreign_key_list",
+        &[
+            "id",
+            "seq",
+            "table",
+            "from",
+            "to",
+            "on_update",
+            "on_delete",
+            "match",
+        ],
+    ),
+    list("database_list", &["seq", "name", "file"]),
+    list("compile_options", &["compile_options"]),
+    list("pragma_list", &["name"]),
+    list("module_list", &["name"]),
+];
+
+/// The pragmas that have an answer or an effect here.
+const NAMES: [&str; 31] = [
+    "application_id",
+    "auto_vacuum",
+    "busy_timeout",
+    "cache_size",
+    "case_sensitive_like",
+    "compile_options",
+    "database_list",
+    "encoding",
+    "foreign_key_check",
+    "foreign_key_list",
+    "foreign_keys",
+    "freelist_count",
+    "index_info",
+    "index_list",
+    "index_xinfo",
+    "integrity_check",
+    "journal_mode",
+    "max_page_count",
+    "module_list",
+    "page_count",
+    "page_size",
+    "pragma_list",
+    "query_only",
+    "quick_check",
+    "schema_version",
+    "synchronous",
+    "table_info",
+    "table_list",
+    "table_xinfo",
+    "user_version",
+    "writable_schema",
+];
+
+const MODULES: [&str; 2] = ["json_each", "json_tree"];
+
+/// The columns of `pragma_NAME` (none if it isn't of this module).
+pub(crate) fn columns(name: &str) -> &'static [&'static str] {
+    PRAGMAS
+        .iter()
+        .find(|p| p.name == name)
+        .map_or(&[], |p| p.columns)
+}
+
+/// Whether `pragma_NAME` is of this module and is of one object.
+pub(crate) fn takes_object(name: &str) -> bool {
+    PRAGMAS.iter().any(|p| p.name == name && p.of_object)
+}
+
+type Named = (Arc<str>, Arc<Table>);
+
+/// The tables of this module, for the schema of every database.
+pub(crate) fn tables() -> tc::Result<&'static [Named]> {
+    static TABLES: OnceLock<Vec<Named>> = OnceLock::new();
+    if let Some(made) = TABLES.get() {
+        return Ok(made);
+    }
+    let mut made = Vec::new();
+    for p in &PRAGMAS {
+        let name = format!("pragma_{}", p.name);
+        let table: Arc<RwLock<dyn InternalVirtualTable>> = Arc::new(RwLock::new(PragmaTable(p)));
+        let table = tc::VirtualTable::new_internal(
+            name.clone(),
+            &definitions(p),
+            VTabKind::TableValuedFunction,
+            table,
+            SqliteIdentRules::get(),
+        )?;
+        made.push((
+            Arc::from(name.as_str()),
+            Arc::new(Table::Virtual(Arc::new(table))),
+        ));
+    }
+    Ok(TABLES.get_or_init(|| made))
+}
+
+fn definitions(p: &Pragma) -> Vec<tc::ast::ColumnDefinition> {
+    let hidden = if p.of_object {
+        &["arg", "schema"][..]
+    } else {
+        &[]
+    };
+    let shown = p.columns.iter().map(|c| column_definition(c, ""));
+    shown
+        .chain(hidden.iter().map(|c| column_definition(c, "HIDDEN")))
+        .collect()
+}
+
+#[derive(Debug)]
+struct PragmaTable(&'static Pragma);
+
+impl InternalVirtualTable for PragmaTable {
+    fn name(&self) -> String {
+        format!("pragma_{}", self.0.name)
+    }
+
+    fn open(
+        &self,
+        conn: Arc<tc::Connection>,
+    ) -> tc::Result<Arc<RwLock<dyn InternalVirtualTableCursor>>> {
+        Ok(Arc::new(RwLock::new(Cursor {
+            conn,
+            pragma: self.0,
+            args: [None, None],
+            rows: Vec::new(),
+            at: 0,
+        })))
+    }
+
+    /// The two hidden columns are the arguments: bit 0 of the plan's number
+    /// says that there is an object, bit 1 a database.
+    fn best_index(
+        &self,
+        constraints: &[ConstraintInfo],
+        _order_by: &[OrderByInfo],
+    ) -> Result<IndexInfo, ResultCode> {
+        let mut args = [None, None];
+        for (i, c) in constraints.iter().enumerate() {
+            let column = usize::try_from(c.column_index).unwrap_or(0);
+            let arg = column.checked_sub(self.0.columns.len());
+            let Some(arg) = arg.and_then(|a| args.get_mut(a)) else {
+                continue;
+            };
+            if c.op != ConstraintOp::Eq {
+                continue;
+            }
+            if !c.usable {
+                return Err(ResultCode::ConstraintViolation);
+            }
+            *arg = Some(i);
+        }
+        let mut next = 0;
+        let mut order = [None, None];
+        let mut idx_num = 0;
+        for (bit, arg) in args.iter().enumerate() {
+            if arg.is_some() {
+                next += 1;
+                order[bit] = Some(next);
+                idx_num |= 1 << bit;
+            }
+        }
+        let usage = |i: usize| {
+            let argv_index = args
+                .iter()
+                .position(|a| *a == Some(i))
+                .and_then(|bit| order[bit]);
+            ConstraintUsage {
+                argv_index,
+                omit: argv_index.is_some(),
+            }
+        };
+        Ok(IndexInfo {
+            idx_num,
+            constraint_usages: (0..constraints.len()).map(usage).collect(),
+            ..IndexInfo::default()
+        })
+    }
+
+    fn columns(&self) -> Vec<tc::ast::ColumnDefinition> {
+        definitions(self.0)
+    }
+
+    fn superuser_only(&self) -> bool {
+        false
+    }
+}
+
+struct Cursor {
+    conn: Arc<tc::Connection>,
+    pragma: &'static Pragma,
+    args: [Option<String>; 2],
+    rows: Vec<Row>,
+    at: usize,
+}
+
+impl InternalVirtualTableCursor for Cursor {
+    fn next(&mut self) -> Result<bool, LimboError> {
+        self.at += 1;
+        Ok(self.at < self.rows.len())
+    }
+
+    fn rowid(&self) -> i64 {
+        i64::try_from(self.at).map_or(i64::MAX, |n| n + 1)
+    }
+
+    fn column(&self, column: usize) -> Result<Value, LimboError> {
+        let shown = self.pragma.columns.len();
+        Ok(match column.checked_sub(shown) {
+            None => {
+                let row = self.rows.get(self.at);
+                row.and_then(|r| r.get(column))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            }
+            Some(arg) => self
+                .args
+                .get(arg)
+                .cloned()
+                .flatten()
+                .map_or(Value::Null, Value::build_text),
+        })
+    }
+
+    fn filter(
+        &mut self,
+        args: &[Value],
+        _idx_str: Option<String>,
+        idx_num: i32,
+    ) -> Result<bool, LimboError> {
+        let mut given = args.iter();
+        for (bit, arg) in self.args.iter_mut().enumerate() {
+            *arg = match (idx_num >> bit) & 1 {
+                1 => given
+                    .next()
+                    .filter(|v| !matches!(v, Value::Null))
+                    .map(ToString::to_string),
+                _ => None,
+            };
+        }
+        self.at = 0;
+        let [arg, schema] = &self.args;
+        self.rows = rows(&self.conn, self.pragma, arg.as_deref(), schema.as_deref())?;
+        Ok(!self.rows.is_empty())
+    }
+}
+
+/// The rows of a statement of ours, inside the one that runs.
+fn query(conn: &Arc<tc::Connection>, sql: &str) -> tc::Result<Vec<Row>> {
+    let mut stmt = conn.prepare_internal(sql)?;
+    let mut rows = Vec::new();
+    while step_blocking(&mut stmt)? {
+        if let Some(row) = stmt.row() {
+            rows.push((0..row.len()).map(|i| row.get_value(i).clone()).collect());
+        }
+    }
+    Ok(rows)
+}
+
+fn text(value: Option<&Value>) -> &str {
+    match value {
+        Some(Value::Text(t)) => t.as_str(),
+        _ => "",
+    }
+}
+
+fn rows(
+    conn: &Arc<tc::Connection>,
+    pragma: &Pragma,
+    arg: Option<&str>,
+    schema: Option<&str>,
+) -> tc::Result<Vec<Row>> {
+    let names = |all: &[&str]| -> Vec<Row> {
+        all.iter()
+            .map(|n| vec![Value::build_text((*n).to_string())])
+            .collect()
+    };
+    match pragma.name {
+        "compile_options" => return Ok(names(&COMPILE_OPTIONS)),
+        "pragma_list" => return Ok(names(&NAMES)),
+        "module_list" => return Ok(names(&MODULES)),
+        "database_list" => return databases(conn),
+        _ => {}
+    }
+    let Some(arg) = arg else {
+        return Ok(Vec::new());
+    };
+    let rules = dialect::rules(conn);
+    let schema = schema.map(|s| {
+        let plain = rules.as_ref().and_then(|r| r.attached_as(s));
+        (s, plain.unwrap_or_else(|| s.to_string()))
+    });
+    if let Some((given, plain)) = &schema {
+        let known = |(_, name, _): &(usize, String, String)| name.eq_ignore_ascii_case(plain);
+        if !plain.eq_ignore_ascii_case("temp") && !conn.list_all_databases().iter().any(known) {
+            let given = given.replace('\'', "''");
+            return Err(LimboError::ParseError(format!(
+                "unknown database '{given}'"
+            )));
+        }
+    }
+    let of_index = matches!(pragma.name, "index_info" | "index_xinfo");
+    let database = schema.as_ref().map(|(_, plain)| plain.as_str());
+    let found = find_all(conn, database, |id, name| {
+        conn.with_schema(id, |s| {
+            let root = tc::NamespaceId::ROOT;
+            let table = if of_index {
+                s.get_index_by_name(root, arg)?.table_name.clone()
+            } else {
+                arg.to_string()
+            };
+            let view = s.get_view(root, &table);
+            let columns = match (&view, s.get_table(root, &table)) {
+                (Some(view), _) => dialect::column_names(&view.columns),
+                (None, Some(t)) => t
+                    .columns()
+                    .iter()
+                    .map(|c| c.name.clone().unwrap_or_default())
+                    .collect(),
+                (None, None) => return None,
+            };
+            Some((name.to_string(), table, view, columns))
+        })
+    });
+    let Some((database, table, view, columns)) = found else {
+        return Ok(Vec::new());
+    };
+    let literal = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let database = compat::quoted(&database);
+    let mut rows = query(
+        conn,
+        &format!("PRAGMA {database}.{}({})", pragma.name, literal(arg)),
+    )?;
+    match pragma.name {
+        "index_info" | "index_xinfo" => {
+            for row in &mut rows {
+                let cid = match row.get(1) {
+                    Some(Value::Numeric(Numeric::Integer(i))) => usize::try_from(*i).ok(),
+                    _ => None,
+                };
+                if let (Some(name), Some(cell)) = (cid.and_then(|c| columns.get(c)), row.get_mut(2))
+                {
+                    *cell = Value::build_text(name.clone());
+                }
+            }
+        }
+        "foreign_key_list" => {
+            for cell in rows.iter_mut().filter_map(|r| r.get_mut(3)) {
+                let own = columns
+                    .iter()
+                    .find(|c| c.eq_ignore_ascii_case(text(Some(cell))));
+                if let Some(name) = own.cloned() {
+                    *cell = Value::build_text(name);
+                }
+            }
+        }
+        "table_info" | "table_xinfo" => {
+            if let Some(view) = view {
+                for (i, undeclared) in undeclared(conn, &view).into_iter().enumerate() {
+                    if let Some(cell) = rows.get_mut(i).and_then(|r| r.get_mut(2)) {
+                        if undeclared && text(Some(cell)).is_empty() {
+                            *cell = Value::build_text("BLOB".to_string());
+                        }
+                    }
+                }
+            } else if rows.iter().any(|r| !matches!(r.get(4), Some(Value::Null))) {
+                let sql = query(
+                    conn,
+                    &format!(
+                        "SELECT sql FROM {database}.sqlite_schema \
+                         WHERE type = 'table' AND name = {} COLLATE NOCASE",
+                        literal(&table)
+                    ),
+                )?;
+                let defaults = texts::defaults(text(sql.first().and_then(|r| r.first())));
+                for row in &mut rows {
+                    let default = defaults
+                        .iter()
+                        .find(|(n, _)| n.eq_ignore_ascii_case(text(row.get(1))));
+                    if let (Some((_, value)), Some(cell)) = (default, row.get_mut(4)) {
+                        *cell = Value::build_text(value.clone());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(rows)
+}
+
+/// Which columns of a view are columns of a table that have no type: the view
+/// shows them as `BLOB` (`sqlite3SubqueryColumnTypes()`), and an expression
+/// without a type. Empty where the columns aren't certain.
+fn undeclared(conn: &Arc<tc::Connection>, view: &View) -> Vec<bool> {
+    let OneSelect::Select {
+        columns,
+        from: Some(from),
+        ..
+    } = &view.select_stmt.body.select
+    else {
+        return Vec::new();
+    };
+    let mut sources: Vec<(String, Vec<(String, bool)>)> = Vec::new();
+    for t in std::iter::once(&from.select).chain(from.joins.iter().map(|j| &j.table)) {
+        let SelectTable::Table(q, alias, _) = &**t else {
+            return Vec::new();
+        };
+        let database = q.namespace.as_ref().map(Name::as_str);
+        let of = find_all(conn, database, |id, _| {
+            conn.with_schema(id, |s| {
+                let t = s.get_table(tc::NamespaceId::ROOT, q.name.as_str())?;
+                let of = t.columns().iter().filter(|c| !c.hidden());
+                Some(
+                    of.map(|c| (c.name.clone().unwrap_or_default(), c.ty_str.is_empty()))
+                        .collect::<Vec<_>>(),
+                )
+            })
+        });
+        let Some(of) = of else {
+            return Vec::new();
+        };
+        let name = alias
+            .as_ref()
+            .map_or(q.name.as_str(), |a| a.name().as_str());
+        sources.push((name.to_string(), of));
+    }
+    let mut out = Vec::new();
+    for c in columns {
+        let (table, column) = match c {
+            ResultColumn::Star => {
+                out.extend(sources.iter().flat_map(|(_, of)| of.iter().map(|c| c.1)));
+                continue;
+            }
+            ResultColumn::TableStar(n) => {
+                let of = sources
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case(n.as_str()));
+                out.extend(of.flat_map(|(_, of)| of.iter().map(|c| c.1)));
+                continue;
+            }
+            ResultColumn::Expr(e, _) => match &**e {
+                Expr::Id(n) => (None, n.as_str()),
+                Expr::Qualified(t, n) | Expr::DoublyQualified(_, t, n) => {
+                    (Some(t.as_str()), n.as_str())
+                }
+                _ => {
+                    out.push(false);
+                    continue;
+                }
+            },
+        };
+        let mut of = sources
+            .iter()
+            .filter(|(name, _)| table.is_none_or(|t| t.eq_ignore_ascii_case(name)))
+            .flat_map(|(_, of)| of)
+            .filter(|(name, _)| name.eq_ignore_ascii_case(column));
+        out.push(of.next().is_some_and(|c| c.1));
+    }
+    out
+}
+
+/// `PRAGMA database_list`, with `temp` as soon as there is one, and the
+/// databases under the names they were attached with.
+fn databases(conn: &Arc<tc::Connection>) -> tc::Result<Vec<Row>> {
+    let mut rows = query(conn, "PRAGMA database_list")?;
+    if let Some(rules) = dialect::rules(conn) {
+        for cell in rows.iter_mut().filter_map(|r| r.get_mut(1)) {
+            let given = rules.given_names(text(Some(cell)));
+            *cell = Value::build_text(given);
+        }
+    }
+    if conn.has_temp_database() && !rows.iter().any(|r| text(r.get(1)) == "temp") {
+        let row = vec![
+            Value::from_i64(1),
+            Value::build_text("temp".to_string()),
+            Value::build_text(String::new()),
+        ];
+        rows.insert(rows.len().min(1), row);
+    }
+    Ok(rows)
+}
