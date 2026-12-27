@@ -285,13 +285,6 @@ pub type externalSubsetSAXFunc = unsafe extern "C" fn(
     SystemID: *const crate::libxml2::abi::types::xmlChar,
 );
 
-/// Callback for initializing the SAX handler.
-///
-/// # UPSTREAM-PARITY
-///
-/// This is a libxml2-internal callback used to set SAX2 callbacks when SAX1 callbacks
-/// are not provided. Not typically set by downstream users.
-pub type initSAXFunc = unsafe extern "C" fn(ctx: *mut c_void, handler: *mut _xmlSAXHandler);
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // SAX2 Callbacks
@@ -366,8 +359,6 @@ pub struct _xmlSAXLocator {
     pub getColumnNumber: Option<unsafe extern "C" fn(ctx: *mut c_void) -> c_int>,
 }
 
-/// Pointer to a SAX locator.
-pub type xmlSAXLocatorPtr = *mut _xmlSAXLocator;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Error Callbacks
@@ -425,24 +416,6 @@ pub type xmlOutputWriteCallback =
 /// Returns 0 on success, -1 on error.
 pub type xmlOutputCloseCallback = unsafe extern "C" fn(context: *mut c_void) -> c_int;
 
-/// Progress callback for incremental regex execution (upstream xmlregexp.h).
-///
-/// ```c
-/// typedef void (*xmlRegExecCallbacks)(xmlRegExecCtxtPtr exec,
-///                                     const xmlChar *token,
-///                                     void *transdata, void *inputdata);
-/// ```
-///
-/// Invoked by the automata when a transition with attached data fires; the
-/// candidate's NFA engine retains the callback for ABI parity but does not
-/// currently invoke it (no transition-data concept — documented divergence,
-/// residual R-000176).
-pub type xmlRegExecCallbacks = unsafe extern "C" fn(
-    exec: *mut c_void,
-    token: *const crate::libxml2::abi::types::xmlChar,
-    transdata: *mut c_void,
-    inputdata: *mut c_void,
-);
 
 /// Visibility callback for `xmlC14NExecute` (upstream c14n.h).
 ///
@@ -589,10 +562,6 @@ pub type xmlCharEncConvImpl = unsafe extern "C" fn(
 // Catalog Callbacks
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Catalog preference callback.
-///
-/// Returns 1 if the system prefers XML catalogs, 0 otherwise.
-pub type xmlCatalogPreferFunc = unsafe extern "C" fn() -> c_int;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Allocator Callback Types
@@ -614,15 +583,11 @@ pub type xmlStrdupFunc = unsafe extern "C" fn(str: *const c_char) -> *mut c_void
 // Module Callbacks
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Module register/unregister callback.
-pub type xmlModuleRegisterFunc = unsafe extern "C" fn(module: *mut c_void) -> c_int;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Pattern Callbacks
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Stream callback for pattern matching.
-pub type xmlStreamCtxtPtr = *mut c_void;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Hash Table Callbacks

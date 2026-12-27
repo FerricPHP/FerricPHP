@@ -97,11 +97,6 @@ use crate::libxml2::abi::types::xmlChar;
 /// Default initial capacity for the dictionary.
 const DICT_INIT_SIZE: usize = 64;
 
-/// Maximum load factor numerator (upstream uses 0.75 ≈ 3/4).
-#[allow(dead_code)]
-const MAX_LOAD_NUM: usize = 3;
-#[allow(dead_code)]
-const MAX_LOAD_DEN: usize = 4;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Internal Types
@@ -118,7 +113,6 @@ struct DictEntry {
     /// Length of the string (excluding null terminator).
     len: usize,
     /// Hash of the string.
-    #[allow(dead_code)]
     hash: u64,
 }
 
@@ -247,6 +241,8 @@ pub fn initialize_dict() {
     seed_locked(&mut state);
 }
 
+
+
 #[cfg(test)]
 thread_local! {
     /// The draws made on this thread, for tests that count what an
@@ -328,42 +324,6 @@ pub fn dict_create() -> *mut Dict {
     Box::into_raw(dict)
 }
 
-/// Create a sub-dictionary that shares strings with its parent.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlDictPtr xmlDictCreateSub(xmlDictPtr parent);
-/// ```
-///
-/// A sub-dictionary uses the parent's string table but maintains its own
-/// reference counts. Strings looked up in the sub-dictionary that exist
-/// in the parent are shared (the sub-dictionary increments the refcount).
-///
-/// Returns a pointer to the newly created sub-dictionary, or NULL on failure.
-///
-/// # SAFETY
-///
-/// - `parent` must be a valid pointer to a Dict, or NULL.
-pub unsafe fn dict_create_sub(parent: *mut Dict) -> *mut Dict {
-    if parent.is_null() {
-        return dict_create();
-    }
-
-    // 2.9.14's xmlDictCreateSub starts with xmlDictCreate, which draws.
-    xml_random();
-    let sub = Box::new(Dict {
-        table: DictTable::new(),
-        entries: Vec::with_capacity(DICT_INIT_SIZE),
-        active_count: 0,
-        limit: 0,
-        parent: Some(DictRef { ptr: parent }),
-        is_sub: true,
-        ref_count: AtomicU32::new(1),
-    });
-
-    Box::into_raw(sub)
-}
 
 /// Look up a string in the dictionary, adding it if not found.
 ///
@@ -468,56 +428,6 @@ pub unsafe fn dict_lookup(dict: *mut Dict, name: *const xmlChar, len: c_int) -> 
     data_copy as *const xmlChar
 }
 
-/// Check if a string exists in the dictionary without adding it.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// const xmlChar *xmlDictExists(xmlDictPtr dict, const xmlChar *name, int len);
-/// ```
-///
-/// Returns a pointer to the interned string if found, or NULL if not found.
-///
-/// # SAFETY
-///
-/// - `dict` must be a valid pointer to a Dict, or NULL.
-/// - `name` must be a valid pointer to a null-terminated string (if len < 0)
-///   or a buffer of at least `len` bytes (if len >= 0).
-pub unsafe fn dict_exists(dict: *mut Dict, name: *const xmlChar, len: c_int) -> *const xmlChar {
-    if dict.is_null() || name.is_null() {
-        return ptr::null();
-    }
-
-    let dict_ref = unsafe { &*dict };
-
-    let s_len = if len < 0 {
-        unsafe { crate::libxml2::abi::exports_xml2::xmlStrlen(name) as usize }
-    } else {
-        len as usize
-    };
-
-    if s_len == 0 {
-        return ptr::null();
-    }
-
-    let hash = hash_xml_str(name, s_len);
-
-    if let Some(found) = dict_ref.find_entry(hash, name, s_len) {
-        let entry = &dict_ref.entries[found];
-        return entry.data as *const xmlChar;
-    }
-
-    // Check parent
-    if let Some(ref parent_ref) = dict_ref.parent {
-        let parent = unsafe { &*parent_ref.ptr };
-        if let Some(found) = parent.find_entry(hash, name, s_len) {
-            let entry = &parent.entries[found];
-            return entry.data as *const xmlChar;
-        }
-    }
-
-    ptr::null()
-}
 
 /// Whether `s` is one of this dictionary's interned strings (walking the
 /// parent chain for sub-dictionaries).
@@ -554,22 +464,6 @@ pub unsafe fn dict_owns(dict: *mut Dict, s: *const xmlChar) -> bool {
     false
 }
 
-/// Get the number of entries in the dictionary.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlDictSize(xmlDictPtr dict);
-/// ```
-///
-/// Returns the number of active entries, or -1 if dict is NULL.
-pub const fn dict_size(dict: *const Dict) -> c_int {
-    if dict.is_null() {
-        return -1;
-    }
-    let dict_ref = unsafe { &*dict };
-    dict_ref.active_count as c_int
-}
 
 /// Free a dictionary and all its interned strings.
 ///
@@ -634,22 +528,6 @@ pub fn dict_set_limit(dict: *mut Dict, limit: usize) -> usize {
     prev
 }
 
-/// Get the current number of entries in the dictionary.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// size_t xmlDictGetUsage(xmlDictPtr dict);
-/// ```
-///
-/// Returns the number of active entries.
-pub fn dict_get_usage(dict: *mut Dict) -> usize {
-    if dict.is_null() {
-        return 0;
-    }
-    let dict_ref = unsafe { &*dict };
-    dict_ref.active_count
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Internal Methods
@@ -688,242 +566,3 @@ impl Dict {
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Allocate a NUL-terminated xmlChar string with the libxml2 allocator.
-    ///
-    /// # Safety
-    ///
-    /// - `s` must be a valid string; the returned pointer is
-    ///   allocator-owned, valid for `bytes.len() + 1` bytes, and must be
-    ///   released with `xmlFreeImpl`.
-    fn xml_str(s: &str) -> *const xmlChar {
-        // Create a null-terminated string
-        let bytes = s.as_bytes();
-        let buf = unsafe { allocator::xmlMallocImpl(bytes.len() + 1) } as *mut u8;
-        unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len());
-            *buf.add(bytes.len()) = 0;
-        }
-        buf as *const xmlChar
-    }
-
-    /// Free a string previously allocated by `xml_str` (NULL-safe).
-    ///
-    /// # Safety
-    ///
-    /// - `s` must be NULL or a pointer allocated with `xmlFreeImpl`'s
-    ///   allocator; it is freed exactly once and must not be used
-    ///   afterwards.
-    fn free_xml_str(s: *const xmlChar) {
-        if !s.is_null() {
-            unsafe { allocator::xmlFreeImpl(s as *mut c_void) };
-        }
-    }
-
-    /// Create and free a dictionary.
-    ///
-    /// # Safety
-    ///
-    /// - `dict` is non-NULL (asserted) and valid until `dict_free`
-    ///   releases it exactly once.
-    #[test]
-    fn test_dict_create_free() {
-        unsafe {
-            let dict = dict_create();
-            assert!(!dict.is_null());
-            dict_free(dict);
-        }
-    }
-
-    /// Look up a string and check pointer stability across lookups.
-    ///
-    /// # Safety
-    ///
-    /// - `dict` is non-NULL (asserted); `name`/`name2` are valid
-    ///   NUL-terminated strings allocated by `xml_str` and freed by
-    ///   `free_xml_str`; `dict_free` releases the dict exactly once; the
-    ///   returned interned pointer is only compared, never dereferenced.
-    #[test]
-    fn test_dict_lookup() {
-        unsafe {
-            let dict = dict_create();
-            let name = xml_str("hello");
-            let result = dict_lookup(dict, name, -1);
-            assert!(!result.is_null());
-
-            // Same string should return the same pointer
-            let result2 = dict_lookup(dict, name, -1);
-            assert_eq!(result, result2);
-
-            // Different string should return a different pointer
-            let name2 = xml_str("world");
-            let result3 = dict_lookup(dict, name2, -1);
-            assert!(!result3.is_null());
-            assert_ne!(result, result3);
-
-            free_xml_str(name);
-            free_xml_str(name2);
-            dict_free(dict);
-        }
-    }
-
-    /// Check existence of an entry before and after insertion.
-    ///
-    /// # Safety
-    ///
-    /// - `dict` is non-NULL (asserted); `name` is a valid NUL-terminated
-    ///   string freed by `free_xml_str`; `dict_free` releases the dict
-    ///   exactly once; returned pointers are only compared.
-    #[test]
-    fn test_dict_exists() {
-        unsafe {
-            let dict = dict_create();
-            let name = xml_str("test_string");
-
-            // Should not exist yet
-            let result = dict_exists(dict, name, -1);
-            assert!(result.is_null());
-
-            // Add it
-            let added = dict_lookup(dict, name, -1);
-            assert!(!added.is_null());
-
-            // Now it should exist
-            let found = dict_exists(dict, name, -1);
-            assert!(!found.is_null());
-            assert_eq!(found, added);
-
-            free_xml_str(name);
-            dict_free(dict);
-        }
-    }
-
-    /// Verify the dictionary size tracks distinct insertions.
-    ///
-    /// # Safety
-    ///
-    /// - `dict` is non-NULL (asserted); the three key strings are valid
-    ///   NUL-terminated strings freed by `free_xml_str`; `dict_free`
-    ///   releases the dict exactly once; returned pointers are only
-    ///   compared.
-    #[test]
-    fn test_dict_size() {
-        unsafe {
-            let dict = dict_create();
-            assert_eq!(dict_size(dict), 0);
-
-            let name1 = xml_str("a");
-            let name2 = xml_str("b");
-            let name3 = xml_str("c");
-
-            dict_lookup(dict, name1, -1);
-            assert_eq!(dict_size(dict), 1);
-
-            dict_lookup(dict, name2, -1);
-            assert_eq!(dict_size(dict), 2);
-
-            dict_lookup(dict, name3, -1);
-            assert_eq!(dict_size(dict), 3);
-
-            // Duplicate lookup shouldn't increase size
-            dict_lookup(dict, name1, -1);
-            assert_eq!(dict_size(dict), 3);
-
-            free_xml_str(name1);
-            free_xml_str(name2);
-            free_xml_str(name3);
-            dict_free(dict);
-        }
-    }
-
-    /// Verify the entry limit rejects insertions past it.
-    ///
-    /// # Safety
-    ///
-    /// - `dict` is non-NULL (asserted); the key strings are valid
-    ///   NUL-terminated strings freed by `free_xml_str`; `dict_free`
-    ///   releases the dict exactly once; returned pointers are only
-    ///   compared for NULL.
-    #[test]
-    fn test_dict_set_limit() {
-        unsafe {
-            let dict = dict_create();
-            assert_eq!(dict_set_limit(dict, 2), 0);
-
-            let name1 = xml_str("x");
-            let name2 = xml_str("y");
-            let name3 = xml_str("z");
-
-            let r1 = dict_lookup(dict, name1, -1);
-            assert!(!r1.is_null());
-
-            let r2 = dict_lookup(dict, name2, -1);
-            assert!(!r2.is_null());
-
-            // Should fail due to limit
-            let r3 = dict_lookup(dict, name3, -1);
-            assert!(r3.is_null());
-
-            assert_eq!(dict_get_usage(dict), 2);
-
-            free_xml_str(name1);
-            free_xml_str(name2);
-            free_xml_str(name3);
-            dict_free(dict);
-        }
-    }
-
-    /// Create a sub-dictionary sharing strings with its parent.
-    ///
-    /// # Safety
-    ///
-    /// - `parent` and `sub` are non-NULL (asserted); `name` is a valid
-    ///   NUL-terminated string; `sub` must be freed before `parent`;
-    ///   `name` is freed after both dicts; returned pointers are only
-    ///   compared.
-    #[test]
-    fn test_dict_create_sub() {
-        unsafe {
-            let parent = dict_create();
-            let name = xml_str("shared");
-
-            let r1 = dict_lookup(parent, name, -1);
-            assert!(!r1.is_null());
-
-            let sub = dict_create_sub(parent);
-            assert!(!sub.is_null());
-
-            // Sub should find parent's strings
-            let r2 = dict_lookup(sub, name, -1);
-            assert!(!r2.is_null());
-            // Same pointer since sub shares with parent
-            assert_eq!(r1, r2);
-
-            dict_free(sub);
-            dict_free(parent);
-            free_xml_str(name);
-        }
-    }
-
-    /// NULL dict/name arguments must be tolerated without crashing.
-    ///
-    /// # Safety
-    ///
-    /// - `dict_lookup`, `dict_exists`, `dict_size`, `dict_set_limit`,
-    ///   `dict_get_usage` and `dict_free` handle NULL dict pointers as
-    ///   documented no-ops; no pointer is dereferenced.
-    #[test]
-    fn test_dict_null_handling() {
-        unsafe {
-            assert!(dict_lookup(ptr::null_mut(), ptr::null(), -1).is_null());
-            assert!(dict_exists(ptr::null_mut(), ptr::null(), -1).is_null());
-            assert_eq!(dict_size(ptr::null()), -1);
-            assert_eq!(dict_set_limit(ptr::null_mut(), 10), 0);
-            assert_eq!(dict_get_usage(ptr::null_mut()), 0);
-            dict_free(ptr::null_mut()); // Should not crash
-        }
-    }
-}

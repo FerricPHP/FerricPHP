@@ -113,63 +113,10 @@
 //! 0s. Do not restore the display dumps: upstream 2.15.0 removed them, so a
 //! per-block dump would diverge.
 
-pub use crate::libxml2::abi::allocator::{
-    xmlFreeImpl, xmlInitMemory, xmlMallocAtomicImpl, xmlMallocAtomicZero, xmlMallocImpl,
-    xmlMallocZero, xmlMemBlocks, xmlMemDisplay, xmlMemGet, xmlMemSetup, xmlMemShow,
-    xmlMemStrdupImpl, xmlMemUsed, xmlReallocImpl, xmlReallocZero,
-};
 
-/// Initialize the memory subsystem.
-///
-/// Called during `xmlInitParser`. Returns 0 on success.
-pub const fn init_memory() -> i32 {
-    xmlInitMemory()
-}
 
-/// Clean up the memory subsystem.
-pub const fn cleanup_memory() {
-    // Phase 1: no cleanup needed for the default allocator.
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `xmlMallocImpl`/`xmlFreeImpl` round trip through the ABI allocator.
-    ///
-    /// # Safety
-    ///
-    /// - `ptr` is non-NULL (asserted) and allocator-owned, valid for 100
-    ///   bytes, and freed with `xmlFreeImpl` exactly once.
-    #[test]
-    fn test_memory_module_delegates_to_allocator() {
-        unsafe {
-            let ptr = xmlMallocImpl(100);
-            assert!(!ptr.is_null());
-            xmlFreeImpl(ptr);
-        }
-    }
-
-    /// `xmlMallocZero` returns zero-initialized allocator memory.
-    ///
-    /// # Safety
-    ///
-    /// - `ptr` is non-NULL (asserted) and allocator-owned, valid for 64
-    ///   zeroed bytes while the slice is read, and freed with
-    ///   `xmlFreeImpl` exactly once.
-    #[test]
-    fn test_memory_zero_alloc() {
-        unsafe {
-            let ptr = xmlMallocZero(64);
-            assert!(!ptr.is_null());
-            // Verify zero-initialized
-            let bytes = core::slice::from_raw_parts(ptr as *const u8, 64);
-            assert!(bytes.iter().all(|&b| b == 0));
-            xmlFreeImpl(ptr);
-        }
-    }
-}

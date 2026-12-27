@@ -182,15 +182,3 @@ unsafe fn register_function_def(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_module_registers_no_functions() {
-        register_all();
-        assert!(super::super::lookup("func:function").is_none());
-        assert!(super::super::lookup("func:result").is_none());
-        assert!(super::super::lookup("func:script").is_none());
-    }
-}

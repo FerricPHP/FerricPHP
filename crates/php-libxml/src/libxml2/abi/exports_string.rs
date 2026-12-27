@@ -100,18 +100,15 @@
 
 use core::ffi::c_void;
 use core::ptr;
-use std::mem::size_of;
-use std::os::raw::{c_char, c_int, c_uint};
+use std::os::raw::{c_char, c_int};
 use std::slice;
 
-use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocImpl, xmlMallocZero};
-use crate::libxml2::abi::structs::{_xmlDoc, _xmlEntity, _xmlNode, _xmlParserCtxt};
+use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocImpl};
+use crate::libxml2::abi::structs::{_xmlDoc, _xmlEntity, _xmlParserCtxt};
 use crate::libxml2::abi::types::xmlChar;
-use crate::libxml2::abi::types::xmlElementType::*;
 use crate::libxml2::abi::types::xmlEntityType::*;
 use crate::libxml2::xml::entities::get_entity;
-use crate::libxml2::xml::string::{utf8_size, xml_strdup, xml_strlen, xml_strndup};
-use crate::libxml2::xml::tree::{free_node_list, get_doc_entity, new_text};
+use crate::libxml2::xml::string::{xml_strlen, xml_strndup};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Shared internal helpers
@@ -141,80 +138,6 @@ unsafe fn xml_strncmp(str1: *const xmlChar, str2: *const xmlChar, len: c_int) ->
     unsafe { libc::strncmp(str1 as *const c_char, str2 as *const c_char, len as usize) as c_int }
 }
 
-/// Upstream `xmlGetUTF8Char` (xmlstring.c): decode the UTF-8 character
-/// starting at `utf`; sets `*len` to the number of bytes consumed and
-/// returns the code point, or -1 (with `*len = 0`) on error.
-///
-/// # SAFETY
-///
-/// - `utf` must point to at least `*len` readable bytes (NUL-terminated
-///   buffers pass `*len = 4`).
-/// - `len` must be a valid `int*`.
-unsafe fn get_utf8_char(utf: *const xmlChar, len: *mut c_int) -> c_int {
-    if utf.is_null() || len.is_null() {
-        if !len.is_null() {
-            *len = 0;
-        }
-        return -1;
-    }
-    unsafe {
-        let mut c: u32 = *utf as u32;
-        if c < 0x80 {
-            if *len < 1 {
-                *len = 0;
-                return -1;
-            }
-            *len = 1;
-        } else {
-            if (*len < 2) || ((*utf.add(1) & 0xc0) != 0x80) {
-                *len = 0;
-                return -1;
-            }
-            if c < 0xe0 {
-                if c < 0xc2 {
-                    *len = 0;
-                    return -1;
-                }
-                /* 2-byte code */
-                *len = 2;
-                c = (c & 0x1f) << 6;
-                c |= (*utf.add(1) & 0x3f) as u32;
-            } else {
-                if (*len < 3) || ((*utf.add(2) & 0xc0) != 0x80) {
-                    *len = 0;
-                    return -1;
-                }
-                if c < 0xf0 {
-                    /* 3-byte code */
-                    *len = 3;
-                    c = (c & 0xf) << 12;
-                    c |= ((*utf.add(1) & 0x3f) as u32) << 6;
-                    c |= (*utf.add(2) & 0x3f) as u32;
-                    if (c < 0x800) || (0xd800..0xe000).contains(&c) {
-                        *len = 0;
-                        return -1;
-                    }
-                } else {
-                    if (*len < 4) || ((*utf.add(3) & 0xc0) != 0x80) {
-                        *len = 0;
-                        return -1;
-                    }
-                    /* 4-byte code */
-                    *len = 4;
-                    c = (c & 0x7) << 18;
-                    c |= ((*utf.add(1) & 0x3f) as u32) << 12;
-                    c |= ((*utf.add(2) & 0x3f) as u32) << 6;
-                    c |= (*utf.add(3) & 0x3f) as u32;
-                    if !(0x10000..0x110000).contains(&c) {
-                        *len = 0;
-                        return -1;
-                    }
-                }
-            }
-        }
-        c as c_int
-    }
-}
 
 /// Upstream `xmlUTF8Strsize` (xmlstring.c): byte size of the first `len`
 /// UTF-8 characters of `utf`; returns 0 for NULL/`len <= 0` and stops at
@@ -388,128 +311,6 @@ unsafe fn parse_string_char_ref(str: &mut *const xmlChar) -> u32 {
 // xmlStrPrintf / xmlStrVPrintf (xmlstring.h)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// The System V AMD64 `__va_list_tag` (24 bytes): gp_offset, fp_offset,
-/// overflow_arg_area, reg_save_area. A C `va_list` parameter decays to a
-/// pointer to this structure, which is exactly what the VFormat exports and
-/// the Format shims exchange (same layout as src/xml/writer/mod.rs).
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct VaListTag {
-    gp_offset: c_uint,
-    fp_offset: c_uint,
-    overflow_arg_area: *mut c_void,
-    reg_save_area: *mut c_void,
-}
-
-// The platform `vsnprintf` (system libc — not an oracle dependency).
-unsafe extern "C" {
-    fn vsnprintf(s: *mut c_char, n: usize, format: *const c_char, ap: *mut VaListTag) -> c_int;
-}
-
-/// Format `msg` and place the result into `buf` (upstream xmlstring.c
-/// `xmlStrVPrintf`).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlStrVPrintf(xmlChar *buf, int len, const char *msg, va_list ap);
-/// ```
-///
-/// The C `va_list` (SysV AMD64 `__va_list_tag[1]`) decays to a pointer to
-/// the tag struct, hence the `*mut VaListTag` parameter. Returns the number
-/// of characters that would have been written had `buf` been large enough,
-/// or -1 when `buf`/`msg` is NULL or `len <= 0`. As upstream, `buf[len-1]`
-/// is always zeroed ("be safe !").
-///
-/// # SAFETY
-///
-/// - `buf` must point to a writable buffer of at least `len` bytes.
-/// - `msg` must be a valid printf format string.
-/// - `ap` must point to a valid `va_list` matching `msg`'s specifiers.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStrVPrintf(
-    buf: *mut xmlChar,
-    len: c_int,
-    msg: *const c_char,
-    ap: *mut VaListTag,
-) -> c_int {
-    if buf.is_null() || msg.is_null() || len <= 0 {
-        return -1;
-    }
-    let ret = unsafe { vsnprintf(buf as *mut c_char, len as usize, msg, ap) };
-    unsafe {
-        *buf.add(len as usize - 1) = 0; /* be safe ! */
-    }
-    ret
-}
-
-/// Assembly shim for the variadic `xmlStrPrintf` export.
-///
-/// Stable Rust cannot define variadic `extern "C"` functions (c_variadic is
-/// unstable), so this `#[no_mangle]` export is a `noreturn` inline-asm block
-/// that captures the SysV x86-64 register save area exactly like `va_start`,
-/// builds a `va_list` and forwards it to `xmlStrVPrintf`, then restores the
-/// stack and returns directly. Same technique as the writer module's
-/// `vfmt_shim!` (see `src/xml/writer/mod.rs`).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlStrPrintf(xmlChar *buf, int len, const char *msg, ...);
-/// ```
-///
-/// Three fixed arguments (buf, len, msg) precede the varargs, so the
-/// `va_list` is built with `gp_offset = 24` and passed as the fourth
-/// argument (register `rcx`).
-///
-/// Layout: reg_save_area = rsp+0 (6 GP + 8 SSE slots, 176 bytes); the
-/// va_list struct lives at rsp+176 (gp_offset, fp_offset,
-/// overflow_arg_area, reg_save_area); overflow varargs are above the
-/// return address. LLVM emits an 8-byte alignment `push` before the block,
-/// so a 240-byte frame (≡ 0 mod 16) keeps the `call` 16-aligned, the
-/// overflow area points at rsp+256 (= entry_rsp + 8) and the alignment
-/// push is popped before `ret`.
-///
-/// # SAFETY
-///
-/// - Must only be called from C with `(xmlChar*, int, const char*, ...)`
-///   arguments matching the format string.
-#[cfg(target_arch = "x86_64")]
-#[no_mangle]
-pub unsafe extern "C" fn xmlStrPrintf() -> c_int {
-    unsafe {
-        core::arch::asm!(
-            "sub rsp, 240",
-            "mov [rsp+0], rdi",
-            "mov [rsp+8], rsi",
-            "mov [rsp+16], rdx",
-            "mov [rsp+24], rcx",
-            "mov [rsp+32], r8",
-            "mov [rsp+40], r9",
-            "movaps [rsp+48], xmm0",
-            "movaps [rsp+64], xmm1",
-            "movaps [rsp+80], xmm2",
-            "movaps [rsp+96], xmm3",
-            "movaps [rsp+112], xmm4",
-            "movaps [rsp+128], xmm5",
-            "movaps [rsp+144], xmm6",
-            "movaps [rsp+160], xmm7",
-            "mov dword ptr [rsp+176], 24",
-            "mov dword ptr [rsp+180], 48",
-            "lea rax, [rsp+256]",
-            "mov [rsp+184], rax",
-            "lea rax, [rsp]",
-            "mov [rsp+192], rax",
-            "lea rcx, [rsp+176]",
-            "call xmlStrVPrintf",
-            "add rsp, 240",
-            "add rsp, 8",
-            "ret",
-            options(noreturn),
-        );
-    }
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlStrstr / xmlStrcasestr (xmlstring.h)
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -529,7 +330,6 @@ pub unsafe extern "C" fn xmlStrPrintf() -> c_int {
 /// # SAFETY
 ///
 /// - `str` and `val` must be valid null-terminated byte strings or NULL.
-#[no_mangle]
 pub unsafe extern "C" fn xmlStrstr(str: *const xmlChar, val: *const xmlChar) -> *const xmlChar {
     if str.is_null() || val.is_null() {
         return ptr::null();
@@ -567,8 +367,7 @@ pub unsafe extern "C" fn xmlStrstr(str: *const xmlChar, val: *const xmlChar) -> 
 /// # SAFETY
 ///
 /// - `str` and `val` must be valid null-terminated byte strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStrcasestr(str: *const xmlChar, val: *const xmlChar) -> *const xmlChar {
+pub unsafe fn xmlStrcasestr(str: *const xmlChar, val: *const xmlChar) -> *const xmlChar {
     if str.is_null() || val.is_null() {
         return ptr::null();
     }
@@ -594,47 +393,6 @@ pub unsafe extern "C" fn xmlStrcasestr(str: *const xmlChar, val: *const xmlChar)
 // xmlStringCurrentChar (parserInternals.h)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Decode the current character starting at `cur` (upstream
-/// parserInternals.c `xmlStringCurrentChar`).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlStringCurrentChar(xmlParserCtxt *ctxt, const xmlChar *cur, int *len);
-/// ```
-///
-/// Returns the character value (as a UCS-4 code point) and sets `*len` to
-/// the number of bytes consumed. Returns 0 (with `*len = 0`) on error or
-/// NULL arguments. The upstream implementation ignores `ctxt` (it only
-/// influences encoding detection, and the candidate is UTF-8 only), so it
-/// is unused here as well.
-///
-/// # SAFETY
-///
-/// - `cur` must be a valid pointer into a NUL-terminated byte string (a
-///   single NUL-terminated buffer suffices; the byte length is probed
-///   through `*len`, initialized to 4 as upstream).
-/// - `len` must be a valid `int*`.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStringCurrentChar(
-    ctxt: *mut _xmlParserCtxt,
-    cur: *const xmlChar,
-    len: *mut c_int,
-) -> c_int {
-    if cur.is_null() || len.is_null() {
-        return 0;
-    }
-    unsafe {
-        /* cur is zero-terminated, so we can lie about its length. */
-        *len = 4;
-        let c = get_utf8_char(cur, len);
-        if c < 0 {
-            0
-        } else {
-            c
-        }
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlStringDecodeEntities / xmlStringLenDecodeEntities (parserInternals.h)
@@ -833,8 +591,7 @@ unsafe fn expand_entities_in_att_value(doc: *mut _xmlDoc, str: *const xmlChar) -
 /// - `ctxt` must be a valid `xmlParserCtxt*` or NULL.
 /// - `str` must point to a buffer of at least `len + 1` readable bytes
 ///   with `str[len] == 0` (upstream reads `str[len]` unconditionally).
-#[no_mangle]
-pub unsafe extern "C" fn xmlStringLenDecodeEntities(
+pub unsafe fn xmlStringLenDecodeEntities(
     ctxt: *mut _xmlParserCtxt,
     str: *const xmlChar,
     len: c_int,
@@ -852,464 +609,21 @@ pub unsafe extern "C" fn xmlStringLenDecodeEntities(
     unsafe { expand_entities_in_att_value((*ctxt).myDoc, str) }
 }
 
-/// Expand general entity references in a NUL-terminated string (upstream
-/// parser.c `xmlStringDecodeEntities`, the macro-less variant).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlStringDecodeEntities(xmlParserCtxt *ctxt,
-///                                  const xmlChar *str, int what,
-///                                  xmlChar end, xmlChar end2,
-///                                  xmlChar end3);
-/// ```
-///
-/// Returns NULL when `ctxt`/`str` is NULL or any end marker is non-zero
-/// (the git-version contract). `what` is ignored, matching upstream where
-/// it is marked `ATTRIBUTE_UNUSED`.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid `xmlParserCtxt*` or NULL.
-/// - `str` must be a valid NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStringDecodeEntities(
-    ctxt: *mut _xmlParserCtxt,
-    str: *const xmlChar,
-    what: c_int,
-    end: xmlChar,
-    end2: xmlChar,
-    end3: xmlChar,
-) -> *mut xmlChar {
-    // SECURITY_HISTORY 5.3 fidelity note: this port keeps the depth-20 /
-    // XML_ENT_EXPANDING guards but raises errors silently — deliberate; the
-    // main parser path carries the full error semantics.
-    if ctxt.is_null() || str.is_null() {
-        return ptr::null_mut();
-    }
-    if end != 0 || end2 != 0 || end3 != 0 {
-        return ptr::null_mut();
-    }
-    unsafe { expand_entities_in_att_value((*ctxt).myDoc, str) }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlStringLenGetNodeList (tree.h)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Entity flags (include/private/entities.h).
-const XML_ENT_PARSED: c_int = 1 << 0;
 const XML_ENT_EXPANDING: c_int = 1 << 3;
 
-/// Upstream `xmlNewDocText` (tree.c): a text node associated with `doc`
-/// (NULL allowed). The dictionary lookup of the name is skipped — names
-/// are heap-allocated copies throughout this crate.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid `xmlDoc*` or NULL.
-/// - `content` must be a valid NUL-terminated string or NULL.
-unsafe fn new_doc_text(doc: *const _xmlDoc, content: *const xmlChar) -> *mut _xmlNode {
-    if !doc.is_null() {
-        let t = (*doc).type_;
-        if t != XML_DOCUMENT_NODE as c_int && t != XML_HTML_DOCUMENT_NODE as c_int {
-            return ptr::null_mut();
-        }
-    }
-    let node = new_text(content);
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-    if !doc.is_null() {
-        (*node).doc = doc as *mut _xmlDoc;
-    }
-    node
-}
 
-/// Upstream `xmlNewEntityReference` (tree.c): an `XML_ENTITY_REF_NODE`
-/// carrying the entity's name.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid `xmlDoc*` or NULL.
-/// - `name` must be a valid NUL-terminated string.
-unsafe fn new_entity_ref(doc: *const _xmlDoc, name: *const xmlChar) -> *mut _xmlNode {
-    if name.is_null() {
-        return ptr::null_mut();
-    }
-    if !doc.is_null() {
-        let t = (*doc).type_;
-        if t != XML_DOCUMENT_NODE as c_int && t != XML_HTML_DOCUMENT_NODE as c_int {
-            return ptr::null_mut();
-        }
-    }
-    let node = xmlMallocZero(size_of::<_xmlNode>()) as *mut _xmlNode;
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-    let name_copy = xml_strdup(name);
-    if name_copy.is_null() {
-        xmlFreeImpl(node as *mut c_void);
-        return ptr::null_mut();
-    }
-    unsafe {
-        (*node).type_ = XML_ENTITY_REF_NODE as c_int;
-        (*node).name = name_copy;
-        if !doc.is_null() {
-            (*node).doc = doc as *mut _xmlDoc;
-        }
-    }
-    node
-}
 
-/// Port of upstream `xmlNodeParseAttValue` (tree.c) for the
-/// `xmlStringLenGetNodeList` path: parse an attribute value into a list of
-/// text nodes and entity reference nodes. `attr` is the entity whose
-/// `children`/`last` receive the parsed list during recursive entity
-/// content parsing (NULL for the top-level call). The node list is
-/// returned through `list_ptr` (may be NULL); returns 0 on success, -1 on
-/// allocation failure.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid `xmlDoc*` or NULL.
-/// - `value` must be a valid NUL-terminated string of at least `len` bytes
-///   or NULL.
-/// - `list_ptr` must be a valid `xmlNode**` or NULL.
-unsafe fn node_parse_att_value(
-    doc: *const _xmlDoc,
-    attr: *mut _xmlNode,
-    value: *const xmlChar,
-    len: usize,
-    list_ptr: *mut *mut _xmlNode,
-) -> c_int {
-    let mut head: *mut _xmlNode = ptr::null_mut();
-    let mut last: *mut _xmlNode = ptr::null_mut();
 
-    if !list_ptr.is_null() {
-        *list_ptr = ptr::null_mut();
-    }
-
-    if value.is_null() || unsafe { *value } == 0 {
-        return 0;
-    }
-
-    let mut buf: Vec<u8> = Vec::new();
-    let mut cur = value;
-    let mut q = cur;
-    let mut remaining = len;
-
-    'scan: loop {
-        if remaining == 0 || unsafe { *cur } == 0 {
-            break 'scan;
-        }
-        if unsafe { *cur } == b'&' {
-            let mut charval: u32 = 0;
-
-            /* Save the current text. */
-            if cur != q {
-                unsafe {
-                    buf.extend_from_slice(slice::from_raw_parts(q, cur.offset_from(q) as usize));
-                }
-                // `q` is re-established by each reference branch below.
-            }
-
-            if remaining > 2 && unsafe { *cur.add(1) } == b'#' && unsafe { *cur.add(2) } == b'x' {
-                /* hex character reference */
-                let mut tmp: u8 = 0;
-                unsafe {
-                    cur = cur.add(3);
-                }
-                remaining -= 3;
-                loop {
-                    if remaining == 0 {
-                        break;
-                    }
-                    tmp = unsafe { *cur };
-                    if tmp == b';' {
-                        break;
-                    }
-                    let digit: u32 = match tmp {
-                        b'0'..=b'9' => (tmp - b'0') as u32,
-                        b'a'..=b'f' => (tmp - b'a' + 10) as u32,
-                        b'A'..=b'F' => (tmp - b'A' + 10) as u32,
-                        _ => {
-                            charval = 0;
-                            break;
-                        }
-                    };
-                    charval = charval.wrapping_mul(16).wrapping_add(digit);
-                    if charval > 0x110000 {
-                        charval = 0x110000;
-                    }
-                    unsafe {
-                        cur = cur.add(1);
-                    }
-                    remaining -= 1;
-                }
-                if tmp == b';' {
-                    unsafe {
-                        cur = cur.add(1);
-                    }
-                    remaining -= 1;
-                }
-                q = cur;
-            } else if remaining > 1 && unsafe { *cur.add(1) } == b'#' {
-                /* decimal character reference */
-                let mut tmp: u8 = 0;
-                unsafe {
-                    cur = cur.add(2);
-                }
-                remaining -= 2;
-                loop {
-                    if remaining == 0 {
-                        break;
-                    }
-                    tmp = unsafe { *cur };
-                    if tmp == b';' {
-                        break;
-                    }
-                    if !tmp.is_ascii_digit() {
-                        charval = 0;
-                        break;
-                    }
-                    charval = charval.wrapping_mul(10).wrapping_add((tmp - b'0') as u32);
-                    if charval > 0x110000 {
-                        charval = 0x110000;
-                    }
-                    unsafe {
-                        cur = cur.add(1);
-                    }
-                    remaining -= 1;
-                }
-                if tmp == b';' {
-                    unsafe {
-                        cur = cur.add(1);
-                    }
-                    remaining -= 1;
-                }
-                q = cur;
-            } else {
-                /* read the entity name */
-                unsafe {
-                    cur = cur.add(1);
-                }
-                remaining -= 1;
-                q = cur;
-                while remaining > 0 && unsafe { *cur } != 0 && unsafe { *cur } != b';' {
-                    unsafe {
-                        cur = cur.add(1);
-                    }
-                    remaining -= 1;
-                }
-                if remaining == 0 || unsafe { *cur } == 0 {
-                    break 'scan;
-                }
-                if cur != q {
-                    let name = unsafe { xml_strndup(q, cur.offset_from(q) as usize) };
-                    if name.is_null() {
-                        free_node_list(head);
-                        return -1;
-                    }
-                    let ent = get_doc_entity(doc, name);
-                    if !ent.is_null() && (*ent).etype == XML_INTERNAL_PREDEFINED_ENTITY as c_int {
-                        /* predefined entities don't generate nodes */
-                        let content = (*ent).content;
-                        let clen = xml_strlen(content);
-                        unsafe {
-                            buf.extend_from_slice(slice::from_raw_parts(content, clen));
-                        }
-                    } else if ent.is_null() || ((*ent).flags & XML_ENT_EXPANDING) == 0 {
-                        /* flush the buffer so far */
-                        if !buf.is_empty() {
-                            buf.push(0); /* NUL-terminate for the text-node dup */
-                            let node = new_doc_text(doc, buf.as_ptr() as *const xmlChar);
-                            buf.pop();
-                            if node.is_null() {
-                                xmlFreeImpl(name as *mut c_void);
-                                free_node_list(head);
-                                return -1;
-                            }
-                            (*node).parent = attr;
-                            if last.is_null() {
-                                head = node;
-                            } else {
-                                (*last).next = node;
-                                (*node).prev = last;
-                            }
-                            last = node;
-                            buf.clear();
-                        }
-
-                        /* parse the entity content if not parsed yet */
-                        if !ent.is_null()
-                            && ((*ent).flags & XML_ENT_PARSED) == 0
-                            && !(*ent).content.is_null()
-                        {
-                            (*ent).flags |= XML_ENT_EXPANDING;
-                            let res = node_parse_att_value(
-                                doc,
-                                ent as *mut _xmlNode,
-                                (*ent).content,
-                                usize::MAX,
-                                ptr::null_mut(),
-                            );
-                            (*ent).flags &= !XML_ENT_EXPANDING;
-                            if res < 0 {
-                                xmlFreeImpl(name as *mut c_void);
-                                free_node_list(head);
-                                return -1;
-                            }
-                            (*ent).flags |= XML_ENT_PARSED;
-                        }
-
-                        /* create a new REFERENCE_REF node */
-                        let node = new_entity_ref(doc, name);
-                        if node.is_null() {
-                            xmlFreeImpl(name as *mut c_void);
-                            free_node_list(head);
-                            return -1;
-                        }
-                        (*node).parent = attr;
-                        (*node).last = ent as *mut _xmlNode;
-                        if !ent.is_null() {
-                            (*node).children = ent as *mut _xmlNode;
-                            (*node).content = (*ent).content;
-                        }
-                        if last.is_null() {
-                            head = node;
-                        } else {
-                            (*last).next = node;
-                            (*node).prev = last;
-                        }
-                        last = node;
-                    }
-                    xmlFreeImpl(name as *mut c_void);
-                }
-                unsafe {
-                    cur = cur.add(1);
-                }
-                remaining -= 1;
-                q = cur;
-            }
-            if charval != 0 {
-                let charval = if charval >= 0x110000 { 0xFFFD } else { charval };
-                utf8_encode_char(&mut buf, charval);
-            }
-        } else {
-            unsafe {
-                cur = cur.add(1);
-            }
-            remaining -= 1;
-        }
-    }
-
-    /* handle the last piece of text */
-    if cur != q {
-        unsafe {
-            buf.extend_from_slice(slice::from_raw_parts(q, cur.offset_from(q) as usize));
-        }
-    }
-
-    if !buf.is_empty() {
-        buf.push(0); /* NUL-terminate for the text-node dup */
-        let node = new_doc_text(doc, buf.as_ptr() as *const xmlChar);
-        buf.pop();
-        if node.is_null() {
-            free_node_list(head);
-            return -1;
-        }
-        (*node).parent = attr;
-        if last.is_null() {
-            head = node;
-        } else {
-            (*last).next = node;
-            (*node).prev = last;
-        }
-        last = node;
-    } else if head.is_null() {
-        head = new_doc_text(doc, c"".as_ptr() as *const xmlChar);
-        if head.is_null() {
-            return -1;
-        }
-        (*head).parent = attr;
-        last = head;
-    }
-
-    if !attr.is_null() {
-        (*attr).children = head;
-        (*attr).last = last;
-    }
-    if !list_ptr.is_null() {
-        *list_ptr = head;
-    }
-    0
-}
-
-/// Build a node list (text and entity reference nodes) from an attribute
-/// value (upstream tree.c `xmlStringLenGetNodeList`).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlNode *xmlStringLenGetNodeList(const xmlDoc *doc,
-///                                  const xmlChar *value, int len);
-/// ```
-///
-/// Returns the head of a linked list of `XML_TEXT_NODE` /
-/// `XML_ENTITY_REF_NODE` nodes, or NULL for a NULL/empty `value` or on
-/// allocation failure. A negative `len` means the value is NUL-terminated.
-/// Predefined entity references are expanded into text; other declared
-/// entities produce entity reference nodes (whose content is parsed into
-/// the entity declaration's children); undeclared references produce
-/// entity reference nodes without content, as upstream.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid `xmlDoc*` or NULL.
-/// - `value` must be a valid NUL-terminated string of at least `len` bytes
-///   or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStringLenGetNodeList(
-    doc: *const _xmlDoc,
-    value: *const xmlChar,
-    len: c_int,
-) -> *mut _xmlNode {
-    let max_size: usize = if len < 0 { usize::MAX } else { len as usize };
-    let mut ret: *mut _xmlNode = ptr::null_mut();
-    unsafe {
-        node_parse_att_value(doc, ptr::null_mut(), value, max_size, &mut ret);
-    }
-    ret
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlUTF8* family (xmlstring.h)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Compare two UTF-8 characters (upstream xmlstring.c `xmlUTF8Charcmp`).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlUTF8Charcmp(const xmlChar *utf1, const xmlChar *utf2);
-/// ```
-///
-/// Returns the result of comparing the first `xmlUTF8Size(utf1)` bytes
-/// (like `xmlStrncmp`); NULL `utf1` sorts before non-NULL, both NULL are
-/// equal.
-///
-/// # SAFETY
-///
-/// - `utf1` must be a valid pointer into a UTF-8 string or NULL.
-/// - `utf2` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlUTF8Charcmp(utf1: *const xmlChar, utf2: *const xmlChar) -> c_int {
-    if utf1.is_null() {
-        return if utf2.is_null() { 0 } else { -1 };
-    }
-    unsafe { xml_strncmp(utf1, utf2, utf8_size(utf1)) }
-}
 
 /// Byte size of the first `len` UTF-8 characters (upstream xmlstring.c
 /// `xmlUTF8Strsize`).
@@ -1390,8 +704,7 @@ pub unsafe extern "C" fn xmlUTF8Strpos(utf: *const xmlChar, pos: c_int) -> *cons
 /// # SAFETY
 ///
 /// - `utf` and `utfchar` must be valid NUL-terminated byte strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlUTF8Strloc(utf: *const xmlChar, utfchar: *const xmlChar) -> c_int {
+pub unsafe fn xmlUTF8Strloc(utf: *const xmlChar, utfchar: *const xmlChar) -> c_int {
     if utf.is_null() || utfchar.is_null() {
         return -1;
     }

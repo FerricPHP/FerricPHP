@@ -25,6 +25,8 @@
 //! assert_eq!((r.value().as_str(), r.scale()), ("0.375", 3));
 //! ```
 
+#![forbid(unsafe_code)]
+
 mod bigint;
 mod error;
 mod fast;

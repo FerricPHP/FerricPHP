@@ -105,22 +105,6 @@ pub enum Axis {
 }
 
 impl Axis {
-    /// All 13 XPath 1.0 axes.
-    pub const ALL: &'static [Axis] = &[
-        Axis::Ancestor,
-        Axis::AncestorOrSelf,
-        Axis::Attribute,
-        Axis::Child,
-        Axis::Descendant,
-        Axis::DescendantOrSelf,
-        Axis::Following,
-        Axis::FollowingSibling,
-        Axis::Namespace,
-        Axis::Parent,
-        Axis::Preceding,
-        Axis::PrecedingSibling,
-        Axis::Self_,
-    ];
 
     /// Return the axis name as written in an XPath expression
     /// (e.g. `"ancestor-or-self"`).
@@ -320,21 +304,7 @@ pub enum Expr {
 }
 
 impl Expr {
-    /// Check if this expression is a location path (returns nodeset).
-    pub const fn is_location_path(&self) -> bool {
-        matches!(
-            self,
-            Expr::AbsolutePath(_) | Expr::RelativePath(_, _) | Expr::Step(_) | Expr::Filter(_, _)
-        )
-    }
 
-    /// Check if this is a constant value (no evaluation needed).
-    pub const fn is_constant(&self) -> bool {
-        matches!(
-            self,
-            Expr::StringLiteral(_) | Expr::NumberLiteral(_) | Expr::BooleanLiteral(_)
-        )
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

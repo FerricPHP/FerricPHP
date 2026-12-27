@@ -242,11 +242,11 @@ impl std::fmt::Debug for Archive {
 /// `zip_close()` runs.
 fn erase_host<'a>(host: &'a mut (dyn ZipHost + 'a)) -> NonNull<dyn ZipHost> {
     let p: *mut (dyn ZipHost + 'a) = host;
+    #[allow(clippy::transmute_ptr_to_ptr)] // `as` cannot change a trait object's lifetime bound
     // SAFETY: only the trait object's lifetime bound changes (identical
     // layout). The pointer is stored in `Archive::host` exclusively for the
     // duration of a `zip_close()` call made while the borrow is live (see
     // `Archive::zip_close_with`), and is cleared before that borrow ends.
-    #[allow(clippy::transmute_ptr_to_ptr)] // `as` cannot change a trait object's lifetime bound
     let p: *mut (dyn ZipHost + 'static) = unsafe { std::mem::transmute(p) };
     // SAFETY: derived from a reference, hence non-null.
     unsafe { NonNull::new_unchecked(p) }

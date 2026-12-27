@@ -14,6 +14,7 @@
 //!   output-handler alias instead);
 //! * the `convert.iconv.*` stream filter ([`filter`]).
 
+#![forbid(unsafe_code)]
 // Native handlers share one signature (`fn(&mut Vm, &mut Args) ->
 // VmResult<Value>`), so infallible ones still return `VmResult`.
 #![allow(clippy::unnecessary_wraps)]
