@@ -1149,6 +1149,8 @@ pub(crate) struct Connection {
     unsettled: Cell<bool>,
     /// What the files of the database are to the engine.
     state: Arc<FileState>,
+    /// The level a `synchronous` pragma set: the engine has no `EXTRA`.
+    synchronous: Cell<Option<u8>>,
     /// Whether `PRAGMA writable_schema` is on.
     writable_schema: Cell<bool>,
     /// `sqlite3_changes()` after [`Connection::delete_schema`].
@@ -1158,6 +1160,14 @@ pub(crate) struct Connection {
 impl compat::Settings for Connection {
     fn auto_vacuum(&self) -> u8 {
         self.state.auto_vacuum()
+    }
+
+    fn synchronous(&self) -> Option<u8> {
+        self.synchronous.get()
+    }
+
+    fn set_synchronous(&self, level: u8) {
+        self.synchronous.set(Some(level));
     }
 
     fn set_writable_schema(&self, on: bool) {
@@ -1783,6 +1793,7 @@ impl Connection {
             functions: RefCell::default(),
             unsettled: Cell::new(false),
             state,
+            synchronous: Cell::new(None),
             writable_schema: Cell::new(false),
             changed: Cell::new(None),
         });
@@ -3112,7 +3123,11 @@ impl RawStatement {
     /// `sqlite3_column_name()`.
     pub fn column_name(&self, col: i32) -> Option<Vec<u8>> {
         let col = self.column_index(col)?;
-        self.with(|s| s.get_column_name(col).as_bytes().to_vec())
+        let name = self.with(|s| s.get_column_name(col).as_bytes().to_vec())?;
+        if name == b"busy_timeout" && starts_with_keyword(&self.sql, b"pragma") {
+            return Some(b"timeout".to_vec());
+        }
+        Some(name)
     }
 
     /// `sqlite3_column_decltype()`.
