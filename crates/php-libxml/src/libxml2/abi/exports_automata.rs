@@ -183,13 +183,6 @@ pub struct _xmlPattern {
     _opaque: [u8; 0],
 }
 
-/// Opaque stream-context handle type (`pattern.h`: `_xmlStreamCtxt`).
-#[derive(Debug)]
-#[repr(C)]
-pub struct _xmlStreamCtxt {
-    _opaque: [u8; 0],
-}
-
 pub type xmlPatternPtr = *mut _xmlPattern;
 
 // ── Pattern flags (pattern.h + private pattern.c bits) ────────────────────
@@ -271,11 +264,9 @@ struct PatternState {
     branches: Vec<CompiledPattern>,
 }
 
-/// Registry entry for one stream context of one branch (pattern.c
-/// `_xmlStreamCtxt`); `next` chains the branch contexts.
+/// Registry entry for one stream context of one branch (pattern.c `_xmlStreamCtxt`).
 struct StreamCtxtState {
     comp: StreamComp,
-    next: Option<usize>,
     nb_state: usize,
     states: Vec<(i32, i32)>,
     level: c_int,
@@ -287,39 +278,20 @@ static PATTERNS: Lazy<Mutex<HashMap<usize, PatternState>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static NEXT_PATTERN_KEY: Lazy<Mutex<usize>> = Lazy::new(|| Mutex::new(1));
 
-
 // ── Small string helpers ───────────────────────────────────────────────────
 
-/// Length of a null-terminated xmlChar string.
-const unsafe fn cstr_len(s: *const xmlChar) -> usize {
+/// Borrow a NUL-terminated `xmlChar` pointer as a byte slice (None for NULL).
+unsafe fn cstr_bytes_opt<'a>(s: *const xmlChar) -> Option<&'a [u8]> {
     if s.is_null() {
-        return 0;
+        None
+    } else {
+        Some(std::ffi::CStr::from_ptr(s.cast()).to_bytes())
     }
-    let mut len = 0usize;
-    while unsafe { *s.add(len) } != 0 {
-        len += 1;
-    }
-    len
 }
 
 /// Compare an owned byte slice with a null-terminated C string.
-const unsafe fn cstr_eq_opt(s: Option<&[u8]>, cstr: *const xmlChar) -> bool {
-    match s {
-        None => cstr.is_null(),
-        Some(bytes) => {
-            if cstr.is_null() {
-                return false;
-            }
-            let mut i = 0usize;
-            while i < bytes.len() {
-                if unsafe { *cstr.add(i) } != bytes[i] {
-                    return false;
-                }
-                i += 1;
-            }
-            unsafe { *cstr.add(i) == 0 }
-        }
-    }
+unsafe fn cstr_eq_opt(s: Option<&[u8]>, cstr: *const xmlChar) -> bool {
+    cstr_bytes_opt(cstr) == s
 }
 
 // ── The interpreter (pattern.c xmlPatMatch) ────────────────────────────────
@@ -1380,18 +1352,14 @@ unsafe fn pattern_compile_safe_impl(
                 break;
             }
             let prefix = unsafe { *namespaces.add(2 * i + 1) };
-            let uri = unsafe { core::slice::from_raw_parts(uri, cstr_len(uri)) }.to_vec();
-            let prefix = if prefix.is_null() {
-                Vec::new()
-            } else {
-                unsafe { core::slice::from_raw_parts(prefix, cstr_len(prefix)) }.to_vec()
-            };
+            let uri = unsafe { cstr_bytes_opt(uri) }.unwrap_or(&[]).to_vec();
+            let prefix = unsafe { cstr_bytes_opt(prefix) }.unwrap_or(&[]).to_vec();
             ns_pairs.push((uri, prefix));
             i += 1;
         }
     }
 
-    let pat_bytes = unsafe { core::slice::from_raw_parts(pattern, cstr_len(pattern)) };
+    let pat_bytes = unsafe { cstr_bytes_opt(pattern) }.unwrap_or(&[]);
     // Upstream loops over `|`-separated alternatives with `while (*or != 0)`;
     // an empty pattern never enters the loop and yields a NULL pattern with
     // a success status.
@@ -1567,27 +1535,12 @@ pub unsafe fn xmlPatternMatch(comp: xmlPatternPtr, node: *mut _xmlNode) -> c_int
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe fn xmlFreePattern(comp: xmlPatternPtr) {
+pub fn xmlFreePattern(comp: xmlPatternPtr) {
     xmlFreePatternList(comp);
 }
 
 /// Upstream `void xmlFreePatternList(xmlPattern *comp)`.
-///
-/// # SAFETY
-///
-/// - `comp` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe fn xmlFreePatternList(comp: xmlPatternPtr) {
+pub fn xmlFreePatternList(comp: xmlPatternPtr) {
     if comp.is_null() {
         return;
     }
@@ -1595,22 +1548,7 @@ pub unsafe fn xmlFreePatternList(comp: xmlPatternPtr) {
 }
 
 /// Upstream `int xmlPatternStreamable(xmlPattern *comp)`.
-///
-/// # SAFETY
-///
-/// - `comp` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe fn xmlPatternStreamable(comp: xmlPatternPtr) -> c_int {
+pub fn xmlPatternStreamable(comp: xmlPatternPtr) -> c_int {
     if comp.is_null() {
         return -1;
     }
@@ -1626,22 +1564,7 @@ pub unsafe fn xmlPatternStreamable(comp: xmlPatternPtr) -> c_int {
 
 /// Upstream `int xmlPatternMaxDepth(xmlPattern *comp)` — -2 if unlimited
 /// (uses `//`), else the maximum step count, -1 on error.
-///
-/// # SAFETY
-///
-/// - `comp` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe fn xmlPatternMaxDepth(comp: xmlPatternPtr) -> c_int {
+pub fn xmlPatternMaxDepth(comp: xmlPatternPtr) -> c_int {
     if comp.is_null() {
         return -1;
     }
@@ -1668,22 +1591,7 @@ pub unsafe fn xmlPatternMaxDepth(comp: xmlPatternPtr) -> c_int {
 
 /// Upstream `int xmlPatternMinDepth(xmlPattern *comp)` — the minimum depth
 /// reachable by the pattern (0 means `/` or `.` are part of the set).
-///
-/// # SAFETY
-///
-/// - `comp` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe fn xmlPatternMinDepth(comp: xmlPatternPtr) -> c_int {
+pub fn xmlPatternMinDepth(comp: xmlPatternPtr) -> c_int {
     if comp.is_null() {
         return -1;
     }
@@ -1707,22 +1615,7 @@ pub unsafe fn xmlPatternMinDepth(comp: xmlPatternPtr) -> c_int {
 }
 
 /// Upstream `int xmlPatternFromRoot(xmlPattern *comp)`.
-///
-/// # SAFETY
-///
-/// - `comp` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe fn xmlPatternFromRoot(comp: xmlPatternPtr) -> c_int {
+pub fn xmlPatternFromRoot(comp: xmlPatternPtr) -> c_int {
     if comp.is_null() {
         return -1;
     }
@@ -1766,17 +1659,28 @@ fn stream_ctxt_add_state(st: &mut StreamCtxtState, idx: i32, level: i32) -> c_in
 }
 
 
+/// Match a single stream step against optional `(name, ns)` byte slices.
+fn stream_step_matches(step: &StreamStep, name: Option<&[u8]>, ns: Option<&[u8]>) -> bool {
+    if step.node_type == XML_STREAM_ANY_NODE {
+        true
+    } else if step.name.is_none() {
+        step.ns.is_none() || step.ns.as_deref() == ns
+    } else {
+        step.name.as_deref() == name && step.ns.as_deref() == ns
+    }
+}
+
 /// One stream context's part of `xmlStreamPushInternal`: 1 if the node
 /// matches its branch, -1 on error, else 0.
-unsafe fn stream_push_one(
+fn stream_push_one(
     st: &mut StreamCtxtState,
-    name: *const xmlChar,
-    ns: *const xmlChar,
+    name: Option<&[u8]>,
+    ns: Option<&[u8]>,
     node_type: c_int,
 ) -> c_int {
     let mut ret = 0;
     // Document node (or reset): both name and ns NULL.
-    if node_type == XML_ELEMENT_NODE && name.is_null() && ns.is_null() {
+    if node_type == XML_ELEMENT_NODE && name.is_none() && ns.is_none() {
         st.nb_state = 0;
         st.level = 0;
         st.block_level = -1;
@@ -1868,23 +1772,7 @@ unsafe fn stream_push_one(
                 continue;
             }
         }
-        let mut match_ = false;
-        if step.node_type == XML_STREAM_ANY_NODE {
-            match_ = true;
-        } else if step.name.is_none() {
-            if step.ns.is_none() {
-                match_ = true;
-            } else if !ns.is_null() {
-                match_ = cstr_eq_opt(step.ns.as_deref(), ns);
-            }
-        } else if (step.ns.is_some() == !ns.is_null())
-            && !name.is_null()
-            && step.name.as_ref().unwrap()[0] == *name
-            && cstr_eq_opt(step.name.as_deref(), name)
-            && (step.ns.is_none() || cstr_eq_opt(step.ns.as_deref(), ns))
-        {
-            match_ = true;
-        }
+        let match_ = stream_step_matches(&step, name, ns);
         if match_ {
             final_ = step.flags & XML_STREAM_STEP_FINAL;
             if final_ != 0 {
@@ -1913,8 +1801,6 @@ unsafe fn stream_push_one(
     let do_compare = if st.flags & XML_PATTERN_NOTPATTERN != 0 {
         if st.level == 1 {
             if st.flags & (XML_PATTERN_XSSEL | XML_PATTERN_XSFIELD) != 0 {
-                // XS-IDC: the missing self::node() always matches the
-                // first given node.
                 return ret;
             }
             true
@@ -1935,23 +1821,7 @@ unsafe fn stream_push_one(
         {
             return ret;
         }
-        let mut match_ = false;
-        if step0.node_type == XML_STREAM_ANY_NODE {
-            match_ = true;
-        } else if step0.name.is_none() {
-            if step0.ns.is_none() {
-                match_ = true;
-            } else if !ns.is_null() {
-                match_ = cstr_eq_opt(step0.ns.as_deref(), ns);
-            }
-        } else if (step0.ns.is_some() == !ns.is_null())
-            && !name.is_null()
-            && step0.name.as_ref().unwrap()[0] == *name
-            && cstr_eq_opt(step0.name.as_deref(), name)
-            && (step0.ns.is_none() || cstr_eq_opt(step0.ns.as_deref(), ns))
-        {
-            match_ = true;
-        }
+        let match_ = stream_step_matches(&step0, name, ns);
         final_ = step0.flags & XML_STREAM_STEP_FINAL;
         if match_ {
             if final_ != 0 {
@@ -2021,7 +1891,6 @@ impl PatternStream {
         for branch in &ps.branches {
             ctxts.push(StreamCtxtState {
                 comp: branch.stream.clone()?,
-                next: None,
                 nb_state: 0,
                 states: Vec::new(),
                 level: 0,
@@ -2044,6 +1913,8 @@ impl PatternStream {
         ns: *const xmlChar,
         node_type: c_int,
     ) -> c_int {
+        let name = unsafe { cstr_bytes_opt(name) };
+        let ns = unsafe { cstr_bytes_opt(ns) };
         let mut ret = 0;
         for st in &mut self.ctxts {
             match stream_push_one(st, name, ns, node_type) {

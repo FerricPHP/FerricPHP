@@ -415,42 +415,29 @@ impl Default for RelaxNgValidCtxt {
 // Internal helpers for RELAX NG parsing
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/// Borrow a non-NULL NUL-terminated pointer as a byte slice.
+unsafe fn cstr_bytes<'a>(p: *const u8) -> Option<&'a [u8]> {
+    if p.is_null() {
+        None
+    } else {
+        Some(std::ffi::CStr::from_ptr(p.cast()).to_bytes())
+    }
+}
+
 /// Get the local name of an element node (strip namespace prefix).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_local_name(node: *mut _xmlNode) -> String {
     if node.is_null() {
         return String::new();
     }
     unsafe {
-        let name = (*node).name;
-        if name.is_null() {
-            return String::new();
-        }
-        let mut len = 0;
-        while *name.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(name, len);
-        if let Ok(s) = std::str::from_utf8(slice) {
-            if let Some(pos) = s.find(':') {
-                s[pos + 1..].to_string()
-            } else {
-                s.to_string()
-            }
-        } else {
-            String::new()
-        }
+        cstr_bytes((*node).name)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .map(|s| s.find(':').map_or(s, |pos| &s[pos + 1..]).to_string())
+            .unwrap_or_default()
     }
 }
 
 /// Get the text content of an xmlNode (recursively collects text children).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_node_text(node: *mut _xmlNode) -> String {
     if node.is_null() {
         return String::new();
@@ -459,17 +446,12 @@ unsafe fn get_node_text(node: *mut _xmlNode) -> String {
     unsafe {
         let mut child = (*node).children;
         while !child.is_null() {
-            if ((*child).type_ == XML_TEXT_NODE as c_int
-                || (*child).type_ == XML_CDATA_SECTION_NODE as c_int)
-                && !(*child).content.is_null()
+            if (*child).type_ == XML_TEXT_NODE as c_int
+                || (*child).type_ == XML_CDATA_SECTION_NODE as c_int
             {
-                let content = (*child).content;
-                let mut len = 0;
-                while *content.add(len) != 0 {
-                    len += 1;
+                if let Some(slice) = cstr_bytes((*child).content) {
+                    result.push_str(&String::from_utf8_lossy(slice));
                 }
-                let slice = std::slice::from_raw_parts(content, len);
-                result.push_str(&String::from_utf8_lossy(slice));
             }
             child = (*child).next;
         }
@@ -478,81 +460,44 @@ unsafe fn get_node_text(node: *mut _xmlNode) -> String {
 }
 
 /// Get the qualified name of a node (with namespace prefix if available).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_node_qname(node: *mut _xmlNode) -> String {
     if node.is_null() {
         return String::new();
     }
     unsafe {
         let ns = (*node).ns;
-        let prefix = if !ns.is_null() && !(*ns).prefix.is_null() {
-            let mut len = 0;
-            while *(*ns).prefix.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts((*ns).prefix, len);
-            if let Ok(s) = std::str::from_utf8(slice) {
-                format!("{}:", s)
-            } else {
-                String::new()
-            }
+        let prefix = if !ns.is_null() {
+            cstr_bytes((*ns).prefix)
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .map(|s| format!("{s}:"))
+                .unwrap_or_default()
         } else {
             String::new()
         };
-
-        let name = (*node).name;
-        if name.is_null() {
-            return String::new();
-        }
-        let mut len = 0;
-        while *name.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(name, len);
-        if let Ok(s) = std::str::from_utf8(slice) {
-            format!("{}{}", prefix, s)
-        } else {
-            String::new()
-        }
+        cstr_bytes((*node).name)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .map(|s| format!("{prefix}{s}"))
+            .unwrap_or_default()
     }
 }
 
 /// Get the namespace URI of a node.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_node_ns_uri(node: *mut _xmlNode) -> Option<String> {
     if node.is_null() {
         return None;
     }
     unsafe {
         let ns = (*node).ns;
-        if ns.is_null() || (*ns).href.is_null() {
+        if ns.is_null() {
             return None;
         }
-        let href = (*ns).href;
-        let mut len = 0;
-        while *href.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(href, len);
-        if let Ok(s) = std::str::from_utf8(slice) {
-            Some(s.to_string())
-        } else {
-            None
-        }
+        cstr_bytes((*ns).href)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .map(str::to_string)
     }
 }
 
 /// Get an attribute value from an xmlNode.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_attr(node: *mut _xmlNode, name: &str) -> Option<String> {
     if node.is_null() {
         return None;
@@ -560,18 +505,8 @@ unsafe fn get_attr(node: *mut _xmlNode, name: &str) -> Option<String> {
     unsafe {
         let mut prop = (*node).properties;
         while !prop.is_null() {
-            let prop_name = (*prop).name;
-            if !prop_name.is_null() {
-                let mut len = 0;
-                while *prop_name.add(len) != 0 {
-                    len += 1;
-                }
-                let slice = std::slice::from_raw_parts(prop_name, len);
-                if let Ok(s) = std::str::from_utf8(slice) {
-                    if s == name {
-                        return Some(get_node_text(prop as *mut _xmlNode));
-                    }
-                }
+            if cstr_bytes((*prop).name).and_then(|s| std::str::from_utf8(s).ok()) == Some(name) {
+                return Some(get_node_text(prop as *mut _xmlNode));
             }
             prop = (*prop).next;
         }
@@ -631,18 +566,7 @@ unsafe fn doc_url(doc: *mut _xmlDoc) -> Option<String> {
     if doc.is_null() {
         return None;
     }
-    unsafe {
-        let url = (*doc).URL;
-        if url.is_null() {
-            return None;
-        }
-        let mut len = 0;
-        while *url.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(url, len);
-        Some(String::from_utf8_lossy(slice).to_string())
-    }
+    unsafe { cstr_bytes((*doc).URL).map(|s| String::from_utf8_lossy(s).into_owned()) }
 }
 
 
@@ -1831,17 +1755,10 @@ unsafe fn rng_element_text(node: *mut _xmlNode) -> String {
     let mut child = (*node).children;
     while !child.is_null() {
         let t = (*child).type_;
-        if (t == XML_TEXT_NODE as c_int || t == XML_CDATA_SECTION_NODE as c_int)
-            && !(*child).content.is_null()
-        {
-            let content = (*child).content;
-            let mut len = 0;
-            while *content.add(len) != 0 {
-                len += 1;
+        if t == XML_TEXT_NODE as c_int || t == XML_CDATA_SECTION_NODE as c_int {
+            if let Some(slice) = cstr_bytes((*child).content) {
+                out.push_str(&String::from_utf8_lossy(slice));
             }
-            out.push_str(&String::from_utf8_lossy(core::slice::from_raw_parts(
-                content, len,
-            )));
         }
         child = (*child).next;
     }
@@ -3127,12 +3044,9 @@ pub unsafe extern "C" fn xmlRelaxNGNewParserCtxt(url: *const c_char) -> *mut c_v
     }
 
     let url_str = unsafe {
-        let mut len = 0;
-        while *url.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(url as *const u8, len);
-        String::from_utf8_lossy(slice).to_string()
+        cstr_bytes(url.cast())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .unwrap_or_default()
     };
 
     // Parse the schema from the URL eagerly and keep it in the context. The

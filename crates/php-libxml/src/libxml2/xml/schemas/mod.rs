@@ -490,11 +490,28 @@ impl Default for XsdValidCtxt {
 // Internal helpers for schema parsing
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/// Borrow a non-NULL NUL-terminated xmlChar/c_char pointer as a byte slice.
+unsafe fn cstr_bytes<'a>(p: *const u8) -> Option<&'a [u8]> {
+    if p.is_null() {
+        None
+    } else {
+        Some(std::ffi::CStr::from_ptr(p.cast()).to_bytes())
+    }
+}
+
+/// Read a NUL-terminated pointer as a lossy UTF-8 `String` (empty for NULL).
+unsafe fn cstr_lossy(p: *const u8) -> String {
+    cstr_bytes(p)
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .unwrap_or_default()
+}
+
+/// Strip any namespace prefix (`prefix:local` -> `local`).
+fn local_part(s: &str) -> &str {
+    s.find(':').map_or(s, |pos| &s[pos + 1..])
+}
+
 /// Get the text content of an xmlNode (recursively collects text children).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_node_text(node: *mut _xmlNode) -> String {
     if node.is_null() {
         return String::new();
@@ -503,17 +520,12 @@ unsafe fn get_node_text(node: *mut _xmlNode) -> String {
     unsafe {
         let mut child = (*node).children;
         while !child.is_null() {
-            if ((*child).type_ == XML_TEXT_NODE as c_int
-                || (*child).type_ == XML_CDATA_SECTION_NODE as c_int)
-                && !(*child).content.is_null()
+            if (*child).type_ == XML_TEXT_NODE as c_int
+                || (*child).type_ == XML_CDATA_SECTION_NODE as c_int
             {
-                let content = (*child).content;
-                let mut len = 0;
-                while *content.add(len) != 0 {
-                    len += 1;
+                if let Some(slice) = cstr_bytes((*child).content) {
+                    result.push_str(&String::from_utf8_lossy(slice));
                 }
-                let slice = std::slice::from_raw_parts(content, len);
-                result.push_str(&String::from_utf8_lossy(slice));
             }
             child = (*child).next;
         }
@@ -522,10 +534,6 @@ unsafe fn get_node_text(node: *mut _xmlNode) -> String {
 }
 
 /// Get an attribute value from an xmlNode.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_attr(node: *mut _xmlNode, name: &str) -> Option<String> {
     if node.is_null() {
         return None;
@@ -533,18 +541,8 @@ unsafe fn get_attr(node: *mut _xmlNode, name: &str) -> Option<String> {
     unsafe {
         let mut prop = (*node).properties;
         while !prop.is_null() {
-            let prop_name = (*prop).name;
-            if !prop_name.is_null() {
-                let mut len = 0;
-                while *prop_name.add(len) != 0 {
-                    len += 1;
-                }
-                let slice = std::slice::from_raw_parts(prop_name, len);
-                if let Ok(s) = std::str::from_utf8(slice) {
-                    if s == name {
-                        return Some(get_node_text(prop as *mut _xmlNode));
-                    }
-                }
+            if cstr_bytes((*prop).name).and_then(|s| std::str::from_utf8(s).ok()) == Some(name) {
+                return Some(get_node_text(prop as *mut _xmlNode));
             }
             prop = (*prop).next;
         }
@@ -553,10 +551,6 @@ unsafe fn get_attr(node: *mut _xmlNode, name: &str) -> Option<String> {
 }
 
 /// Get an attribute value as a boolean.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_attr_bool(node: *mut _xmlNode, name: &str) -> bool {
     unsafe {
         match get_attr(node, name) {
@@ -566,12 +560,7 @@ unsafe fn get_attr_bool(node: *mut _xmlNode, name: &str) -> bool {
     }
 }
 
-
 /// Get an attribute value as an unbounded integer (-1 for "unbounded").
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_attr_occurs(node: *mut _xmlNode, name: &str, default: i32) -> i32 {
     unsafe {
         match get_attr(node, name) {
@@ -588,35 +577,15 @@ unsafe fn get_attr_occurs(node: *mut _xmlNode, name: &str, default: i32) -> i32 
 }
 
 /// Check if an xmlNode is an element with a given local name.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn node_is(node: *mut _xmlNode, local_name: &str) -> bool {
     if node.is_null() {
         return false;
     }
     unsafe {
-        let name = (*node).name;
-        if name.is_null() {
-            return false;
-        }
-        let mut len = 0;
-        while *name.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(name, len);
-        if let Ok(s) = std::str::from_utf8(slice) {
-            // Strip namespace prefix if present
-            let local = if let Some(pos) = s.find(':') {
-                &s[pos + 1..]
-            } else {
-                s
-            };
-            return local == local_name;
-        }
+        cstr_bytes((*node).name)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .is_some_and(|s| local_part(s) == local_name)
     }
-    false
 }
 
 /// Parse a datatype kind from a QName string (e.g., "xs:string", "string").
@@ -869,27 +838,10 @@ unsafe fn xsd_parse_schema_node(node: *mut _xmlNode) -> XsdSchema {
 /// - `node` must be a valid pointer to an XML element node.
 unsafe fn xsd_parse_component(node: *mut _xmlNode, schema: &XsdSchema) -> XsdComponent {
     unsafe {
-        // Determine the component type from the element name
-        let name_str = if !(*node).name.is_null() {
-            let mut len = 0;
-            while *(*node).name.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts((*node).name, len);
-            if let Ok(s) = std::str::from_utf8(slice) {
-                if let Some(pos) = s.find(':') {
-                    s[pos + 1..].to_string()
-                } else {
-                    s.to_string()
-                }
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
+        let raw_name = cstr_bytes((*node).name).and_then(|s| std::str::from_utf8(s).ok());
+        let name_str = raw_name.map(local_part).unwrap_or("");
 
-        match name_str.as_str() {
+        match name_str {
             "element" => xsd_parse_element(node, schema),
             "attribute" => xsd_parse_attribute_node(node, schema),
             "complexType" => xsd_parse_complex_type(node, schema),
@@ -917,17 +869,8 @@ unsafe fn xsd_parse_component(node: *mut _xmlNode, schema: &XsdSchema) -> XsdCom
             "simpleContent" => xsd_parse_simple_content(node, schema),
             "complexContent" => xsd_parse_complex_content(node, schema),
             _ => {
-                // Unknown element — create a generic component
                 let mut comp = XsdComponent::new(XsdComponentType::Schema);
-                if let Ok(s) = std::str::from_utf8(std::slice::from_raw_parts((*node).name, {
-                    let mut len = 0;
-                    while *(*node).name.add(len) != 0 {
-                        len += 1;
-                    }
-                    len
-                })) {
-                    comp.name = Some(s.to_string());
-                }
+                comp.name = raw_name.map(str::to_string);
                 comp
             }
         }
@@ -1216,25 +1159,10 @@ unsafe fn xsd_parse_restriction(node: *mut _xmlNode, schema: &XsdSchema) -> XsdC
                             }
                         }
                         // Also try by element name
-                        let name_str = if !(*child).name.is_null() {
-                            let mut len = 0;
-                            while *(*child).name.add(len) != 0 {
-                                len += 1;
-                            }
-                            let slice = std::slice::from_raw_parts((*child).name, len);
-                            std::str::from_utf8(slice)
-                                .ok()
-                                .map(|s| {
-                                    if let Some(pos) = s.find(':') {
-                                        s[pos + 1..].to_string()
-                                    } else {
-                                        s.to_string()
-                                    }
-                                })
-                                .unwrap_or_default()
-                        } else {
-                            String::new()
-                        };
+                        let name_str = cstr_bytes((*child).name)
+                            .and_then(|s| std::str::from_utf8(s).ok())
+                            .map(|s| local_part(s).to_string())
+                            .unwrap_or_default();
                         if !name_str.is_empty() {
                             if let Some(facet_kind) = parse_facet_kind(&name_str) {
                                 if let Some(val) = get_attr(child, "value") {
@@ -1468,25 +1396,10 @@ unsafe fn xsd_parse_attribute_group(node: *mut _xmlNode, schema: &XsdSchema) -> 
 /// - `node` must be a valid pointer to a facet element node.
 unsafe fn xsd_parse_facet(node: *mut _xmlNode) -> XsdComponent {
     unsafe {
-        let name_str = if !(*node).name.is_null() {
-            let mut len = 0;
-            while *(*node).name.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts((*node).name, len);
-            std::str::from_utf8(slice)
-                .ok()
-                .map(|s| {
-                    if let Some(pos) = s.find(':') {
-                        s[pos + 1..].to_string()
-                    } else {
-                        s.to_string()
-                    }
-                })
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let name_str = cstr_bytes((*node).name)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .map(|s| local_part(s).to_string())
+            .unwrap_or_default();
 
         let facet_kind = parse_facet_kind(&name_str).unwrap_or(XsdDatatypeKind::String);
         let mut comp = XsdComponent::new(XsdComponentType::Schema);
@@ -3059,18 +2972,7 @@ unsafe fn get_node_local_name(node: *mut _xmlNode) -> String {
     if node.is_null() {
         return String::new();
     }
-    unsafe {
-        let name = (*node).name;
-        if name.is_null() {
-            return String::new();
-        }
-        let mut len = 0;
-        while *name.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(name, len);
-        String::from_utf8_lossy(slice).to_string()
-    }
+    unsafe { cstr_lossy((*node).name) }
 }
 
 /// Get the namespace URI (href) an element is in, as a string, or None when
@@ -3088,16 +2990,7 @@ unsafe fn get_node_ns_href(node: *mut _xmlNode) -> Option<String> {
         if ns.is_null() {
             return None;
         }
-        let href = (*ns).href;
-        if href.is_null() {
-            return None;
-        }
-        let mut len = 0;
-        while *href.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(href, len);
-        Some(String::from_utf8_lossy(slice).to_string())
+        cstr_bytes((*ns).href).map(|s| String::from_utf8_lossy(s).into_owned())
     }
 }
 
@@ -3123,37 +3016,19 @@ unsafe fn get_node_qname(node: *mut _xmlNode) -> String {
         return String::new();
     }
     unsafe {
-        // Check for namespace prefix
         let ns = (*node).ns;
-        let prefix = if !ns.is_null() && !(*ns).prefix.is_null() {
-            let mut len = 0;
-            while *(*ns).prefix.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts((*ns).prefix, len);
-            if let Ok(s) = std::str::from_utf8(slice) {
-                format!("{}:", s)
-            } else {
-                String::new()
-            }
+        let prefix = if !ns.is_null() {
+            cstr_bytes((*ns).prefix)
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .map(|s| format!("{s}:"))
+                .unwrap_or_default()
         } else {
             String::new()
         };
-
-        let name = (*node).name;
-        if name.is_null() {
-            return String::new();
-        }
-        let mut len = 0;
-        while *name.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(name, len);
-        if let Ok(s) = std::str::from_utf8(slice) {
-            format!("{}{}", prefix, s)
-        } else {
-            String::new()
-        }
+        cstr_bytes((*node).name)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .map(|s| format!("{prefix}{s}"))
+            .unwrap_or_default()
     }
 }
 
@@ -3228,14 +3103,7 @@ pub unsafe extern "C" fn xmlSchemaNewParserCtxt(url: *const c_char) -> *mut c_vo
         return Box::into_raw(Box::new(XsdParserCtxt::empty())) as *mut c_void;
     }
 
-    let url_str = unsafe {
-        let mut len = 0;
-        while *url.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(url as *const u8, len);
-        String::from_utf8_lossy(slice).to_string()
-    };
+    let url_str = unsafe { cstr_lossy(url.cast()) };
 
     // UPSTREAM-PARITY (schemas.c xmlSchemaNewParserCtxt + xmlSchemaParse):
     // the schema document is opened through the standard input machinery, so

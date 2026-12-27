@@ -2494,9 +2494,7 @@ impl Drop for XmlTextReader {
         // Free compiled preserve-patterns (xmlTextReaderPreservePattern;
         // upstream xmlTextReaderFree frees patternTab).
         for p in self.pattern_tab.drain(..) {
-            // SAFETY: each pattern was compiled by xmlPatterncompile and is
-            // owned by the reader.
-            unsafe { crate::libxml2::abi::exports_automata::xmlFreePattern(p) };
+            crate::libxml2::abi::exports_automata::xmlFreePattern(p);
         }
 
         // Free the cached last-error message (owned, xmlMalloc'd).
@@ -4126,15 +4124,7 @@ pub unsafe extern "C" fn xmlTextReaderConstXmlLang(reader: *mut XmlTextReader) -
             while !prop.is_null() {
                 let p = unsafe { &*prop };
                 if !p.name.is_null()
-                    && unsafe { *p.name } == b'x'
-                    && unsafe { *p.name.add(1) } == b'm'
-                    && unsafe { *p.name.add(2) } == b'l'
-                    && unsafe { *p.name.add(3) } == b':'
-                    && unsafe { *p.name.add(4) } == b'l'
-                    && unsafe { *p.name.add(5) } == b'a'
-                    && unsafe { *p.name.add(6) } == b'n'
-                    && unsafe { *p.name.add(7) } == b'g'
-                    && unsafe { *p.name.add(8) } == 0
+                    && unsafe { std::ffi::CStr::from_ptr(p.name.cast()).to_bytes() } == b"xml:lang"
                 {
                     if !p.children.is_null() {
                         let txt = p.children;
@@ -4215,18 +4205,12 @@ pub unsafe extern "C" fn xmlTextReaderMoveToAttributeNs(
             return 0;
         }
 
-        const XMLNS_URI: &[u8] = b"http://www.w3.org/2000/xmlns/\0";
-        if libc::strcmp(
-            namespaceURI as *const libc::c_char,
-            XMLNS_URI.as_ptr() as *const libc::c_char,
-        ) == 0
-        {
+        let ns_uri_bytes = unsafe { std::ffi::CStr::from_ptr(namespaceURI.cast()).to_bytes() };
+        let local_bytes = unsafe { std::ffi::CStr::from_ptr(localName.cast()).to_bytes() };
+        if ns_uri_bytes == b"http://www.w3.org/2000/xmlns/" {
             // Namespace-declaration search: localName "xmlns" addresses the
             // default declaration, any other localName is a prefix.
-            let is_default = libc::strcmp(
-                localName as *const libc::c_char,
-                c"xmlns".as_ptr() as *const libc::c_char,
-            ) == 0;
+            let is_default = local_bytes == b"xmlns";
             let mut ns = unsafe { (*node).nsDef };
             let mut index = 0;
             while !ns.is_null() {
@@ -4235,10 +4219,8 @@ pub unsafe extern "C" fn xmlTextReaderMoveToAttributeNs(
                     n.prefix.is_null()
                 } else {
                     !n.prefix.is_null()
-                        && libc::strcmp(
-                            n.prefix as *const libc::c_char,
-                            localName as *const libc::c_char,
-                        ) == 0
+                        && unsafe { std::ffi::CStr::from_ptr(n.prefix.cast()).to_bytes() }
+                            == local_bytes
                 };
                 if prefix_match {
                     r.cur_attribute = index;
@@ -4247,7 +4229,7 @@ pub unsafe extern "C" fn xmlTextReaderMoveToAttributeNs(
                     return 1;
                 }
                 index += 1;
-                ns = unsafe { (*ns).next };
+                ns = n.next;
             }
             return 0;
         }
@@ -4265,15 +4247,10 @@ pub unsafe extern "C" fn xmlTextReaderMoveToAttributeNs(
             let p = unsafe { &*prop };
             if !p.name.is_null()
                 && !p.ns.is_null()
-                && !(*p.ns).href.is_null()
-                && libc::strcmp(
-                    p.name as *const libc::c_char,
-                    localName as *const libc::c_char,
-                ) == 0
-                && libc::strcmp(
-                    (*p.ns).href as *const libc::c_char,
-                    namespaceURI as *const libc::c_char,
-                ) == 0
+                && !unsafe { (*p.ns).href }.is_null()
+                && unsafe { std::ffi::CStr::from_ptr(p.name.cast()).to_bytes() } == local_bytes
+                && unsafe { std::ffi::CStr::from_ptr((*p.ns).href.cast()).to_bytes() }
+                    == ns_uri_bytes
             {
                 r.cur_attribute = ns_count + index;
                 r.node_type = ReaderNodeType::ATTRIBUTE;
@@ -4281,7 +4258,7 @@ pub unsafe extern "C" fn xmlTextReaderMoveToAttributeNs(
                 return 1;
             }
             index += 1;
-            prop = unsafe { (*prop).next };
+            prop = p.next;
         }
         0
     })

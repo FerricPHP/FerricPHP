@@ -47,7 +47,7 @@ unsafe impl Send for StreamExpr {}
 impl Drop for StreamExpr {
     fn drop(&mut self) {
         // SAFETY: the pattern came from xmlPatterncompile and is freed once.
-        unsafe { xmlFreePattern(self.pattern) };
+        xmlFreePattern(self.pattern);
     }
 }
 
