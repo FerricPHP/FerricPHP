@@ -337,11 +337,16 @@ pub(crate) fn step_blocking(stmt: &mut tc::Statement) -> Result<bool, LimboError
     }
 }
 
-/// `sql` from its first token on, past whitespace and comments.
+/// `sql` from its first statement on: without the whitespace, the comments and
+/// the empty statements before it. The engine skips a leading `;` too, so
+/// what is asked about a statement must not stop there.
 fn skip_space(sql: &[u8]) -> &[u8] {
     let mut i = 0;
     loop {
-        while sql.get(i).is_some_and(u8::is_ascii_whitespace) {
+        while sql
+            .get(i)
+            .is_some_and(|b| b.is_ascii_whitespace() || *b == b';')
+        {
             i += 1;
         }
         if sql[i..].starts_with(b"--") {
