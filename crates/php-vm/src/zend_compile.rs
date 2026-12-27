@@ -15356,12 +15356,6 @@ mod tests {
     /// Compiles `src` to C's ops and runs them, returning the script's
     /// return value.
     fn run(src: &str) -> Value {
-        run_counted(src).0
-    }
-
-    /// [`run`], and whether the script's ops have machine-code templates
-    /// after it.
-    fn run_counted(src: &str) -> (Value, bool) {
         let c = compile(src).expect("compiles to C's ops");
         let last_var = u32::try_from(c.vars.len()).expect("vars");
         let block = pass_two(
@@ -15394,8 +15388,6 @@ mod tests {
             ref_args: 0,
             arg_info: std::rc::Rc::default(),
             has_type_hints: false,
-            templated: std::cell::Cell::new(false),
-            strikes: std::cell::Cell::new(0),
             return_type: None,
             strict_types: false,
             returns_ref: false,
@@ -15438,27 +15430,7 @@ mod tests {
             }
             stack.free_call_frame(ex);
         }
-        (ret, oa.templated.get())
-    }
-
-    /// A loop of some thousand rounds gets its templates while it runs, and
-    /// ends as it would without; one of a hundred stays on the handlers.
-    #[test]
-    fn a_hot_loop_gets_its_templates_while_it_runs() {
-        let sum = |n: i64| {
-            run_counted(&format!(
-                "<?php $s = 0; for ($i = 0; $i < {n}; ++$i) {{ $s += $i; }} return $s;"
-            ))
-        };
-        let (s, templated) = sum(2000);
-        assert_eq!(s.as_int(), Some(1_999_000));
-        assert_eq!(
-            templated,
-            cfg!(all(target_arch = "x86_64", target_os = "linux"))
-        );
-        let (s, templated) = sum(100);
-        assert_eq!(s.as_int(), Some(4950));
-        assert!(!templated);
+        ret
     }
 
     #[test]
