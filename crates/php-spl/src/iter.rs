@@ -9,7 +9,7 @@ use crate::host::{MethodIterator, ObjectIterator, SplHost};
 use crate::object::SplObject;
 use php_runtime::convert::dval_to_lval_safe;
 use php_runtime::Owned;
-use php_runtime::{ArrayKey, ErrorLevel, HashTable, Obj, RtResult, Value, ZArray, ZStr};
+use php_runtime::{ArrayKey, ErrorLevel, HashTable, KeyRef, Obj, RtResult, Value, ZArray, ZStr};
 use std::any::Any;
 
 /// `ce->get_iterator(ce, obj, by_ref)` for any object: the VM's foreign
@@ -326,15 +326,25 @@ pub fn iterator_apply(host: &mut dyn SplHost, args: &[Value]) -> RtResult<Value>
     )?;
     let obj = a.object_of(host, 0, "Traversable")?;
     let callback = a.callable(host, 1)?;
-    let params: Vec<Value> = match a.raw(2).into_owned() {
-        Owned::Undef | Owned::Null => Vec::new(),
-        Owned::Array(p) => p.values().cloned().collect(),
+    let params = match a.raw(2).into_owned() {
+        Owned::Undef | Owned::Null => ZArray::new(),
+        Owned::Array(p) => p,
         _ => return Err(a.type_error(2, "?array")),
     };
+    // String keys name parameters: `zend_call_function` looks at them at each
+    // call (none is made for an empty iterator).
+    let named = params
+        .iter()
+        .any(|(k, _)| matches!(k.kind(), KeyRef::Str(_)));
+    let args: Vec<Value> = params.values().cloned().collect();
     let mut count: i64 = 0;
     apply(host, &obj, &mut |host, _| {
         count += 1;
-        let r = host.call_callable(&callback, &params)?;
+        let r = if named {
+            host.call_callable_named(&callback, &params)?
+        } else {
+            host.call_callable(&callback, &args)?
+        };
         r.to_bool(host)
     })?;
     Ok(Value::Int(count))

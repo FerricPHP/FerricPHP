@@ -581,6 +581,15 @@ impl<'a> VmHost<'a> {
         host
     }
 
+    /// The call [`SplHost::check_callable`] resolved `callable` to, if it is
+    /// the one it resolved last.
+    fn resolved_call(&self, callable: &Value) -> Option<PendingCall> {
+        self.resolved
+            .as_ref()
+            .filter(|(v, _)| same_callable(v, callable))
+            .map(|(_, call)| call.clone())
+    }
+
     fn vm_rt<T>(&mut self, r: Result<T, Throw>) -> RtResult<T> {
         r.map_err(|t| to_rt(self.vm, t))
     }
@@ -770,16 +779,17 @@ impl SplHost for VmHost<'_> {
     }
 
     fn call_callable(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value> {
-        let cached = self
-            .resolved
-            .as_ref()
-            .filter(|(v, _)| same_callable(v, callable))
-            .map(|(_, call)| call.clone());
-        let r = match cached {
+        let r = match self.resolved_call(callable) {
             // `zend_call_known_fcc()` with the cache `Z_PARAM_FUNC` filled.
             Some(call) => self.vm.call_resolved(call, args.to_vec()),
             None => self.vm.call_value(callable, args.to_vec()),
         };
+        self.vm_rt(r)
+    }
+
+    fn call_callable_named(&mut self, callable: &Value, params: &ZArray) -> RtResult<Value> {
+        let call = self.resolved_call(callable);
+        let r = self.vm.call_with_params(callable, call, params);
         self.vm_rt(r)
     }
 
@@ -1162,6 +1172,9 @@ impl SplHost for BridgedHost {
     }
     fn call_callable(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value> {
         lent_rt(|h| h.call_callable(callable, args))
+    }
+    fn call_callable_named(&mut self, callable: &Value, params: &ZArray) -> RtResult<Value> {
+        lent_rt(|h| h.call_callable_named(callable, params))
     }
     fn enter_function(&mut self, name: &str, args: Vec<Value>) {
         let _ = lent(|h| h.enter_function(name, args));

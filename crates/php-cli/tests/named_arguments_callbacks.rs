@@ -64,6 +64,11 @@ fn names_are_bound_alike() {
     assert_eq!(run(BINDING), BINDING_EXPECTED);
 }
 
+#[test]
+fn iterator_apply_passes_string_keys_by_name() {
+    assert_eq!(run(APPLY), APPLY_EXPECTED);
+}
+
 const CLOSURE: &str = r#"<?php
 class C {
     public function __call($n, $a) { echo $n, ' ', json_encode($a), "\n"; }
@@ -468,4 +473,66 @@ Unknown named parameter $b; Unknown named parameter $b; Unknown named parameter 
 Unknown named parameter $a; Unknown named parameter $a; Unknown named parameter $a; 
 Unknown named parameter $A; Unknown named parameter $A; Unknown named parameter $A; 
 xx; xx; xx; 
+"#;
+
+const APPLY: &str = r#"<?php
+$t = function (string $n, callable $f) { echo $n, ': '; try { var_dump($f()); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } };
+function show(...$a) { echo json_encode($a), "\n"; return true; } function named($a, $b = 5) { echo "$a $b\n"; return true; } function ref(&$a) { $a++; echo $a, "\n"; return true; }
+$it = new ArrayIterator([1, 2]);
+$t('keys', fn() => iterator_apply($it, 'show', ['a' => 1, 'j' => 2, 's' => 3]));
+$t('named', fn() => iterator_apply($it, 'named', ['b' => 1, 'a' => 2]));
+$t('mixed', fn() => iterator_apply($it, 'show', [1, 'x' => 2]));
+$t('positional after', fn() => iterator_apply($it, 'show', ['x' => 2, 1]));
+$t('unknown', fn() => iterator_apply($it, 'named', ['a' => 2, 'zz' => 1]));
+$t('internal', fn() => iterator_apply($it, 'printf', ['format' => "%s\n", 'x' => 1]));
+$t('internal named', fn() => iterator_apply($it, 'str_repeat', ['times' => 2, 'string' => 'a']));
+$t('int keys', fn() => iterator_apply($it, 'show', [5 => 1, 3 => 2]));
+$t('numeric', fn() => iterator_apply($it, 'show', ['5' => 1]));
+$t('null', fn() => iterator_apply($it, 'show', null)); $t('empty', fn() => iterator_apply($it, 'show', []));
+$v = 1; $t('ref', fn() => iterator_apply($it, 'ref', [&$v])); $t('ref named', fn() => iterator_apply($it, 'ref', ['a' => &$v])); echo $v, "\n"; $t('no ref', fn() => iterator_apply($it, 'ref', ['a' => 1]));
+$t('call', fn() => iterator_apply($it, [new class { function __call($n, $a) { echo json_encode($a), "\n"; return true; } }, 'x'], ['a' => 1]));
+"#;
+
+const APPLY_EXPECTED: &str = r#"keys: {"a":1,"j":2,"s":3}
+{"a":1,"j":2,"s":3}
+int(2)
+named: 2 1
+2 1
+int(2)
+mixed: {"0":1,"x":2}
+{"0":1,"x":2}
+int(2)
+positional after: Error: Cannot use positional argument after named argument
+unknown: Error: Unknown named parameter $zz
+internal: ArgumentCountError: Internal function printf() does not accept named variadic arguments
+internal named: int(2)
+int keys: [1,2]
+[1,2]
+int(2)
+numeric: [1]
+[1]
+int(2)
+null: []
+[]
+int(2)
+empty: []
+[]
+int(2)
+ref: 2
+3
+int(2)
+ref named: 2
+3
+int(2)
+1
+no ref: 
+Warning: ref(): Argument #1 ($a) must be passed by reference, value given in Command line code on line 15
+2
+
+Warning: ref(): Argument #1 ($a) must be passed by reference, value given in Command line code on line 15
+2
+int(2)
+call: {"a":1}
+{"a":1}
+int(2)
 "#;

@@ -1914,6 +1914,24 @@ fn cufa_args(vm: &mut Vm, arr: &ZArray) -> VmResult<(Vec<Value>, Vec<(ZStr, Valu
     Ok((args, named))
 }
 
+impl Vm {
+    /// Calls `callable` (resolved as `call` before, if at all) with an array
+    /// of arguments, its string keys the names of parameters
+    /// (`zend_call_function()` with `fci.named_params`).
+    pub fn call_with_params(
+        &mut self,
+        callable: &Value,
+        call: Option<crate::vm::PendingCall>,
+        params: &ZArray,
+    ) -> VmResult<Value> {
+        let (args, named) = cufa_args(self, params)?;
+        match call {
+            Some(call) => self.call_resolved_named(call, args, named),
+            None => self.call_value_named(callable, args, named),
+        }
+    }
+}
+
 /// `PHP_FUNCTION(forward_static_call)` (`ext/standard/basic_functions.c`):
 /// like `call_user_func()`, but only from a class scope, and the callee
 /// keeps the caller's called scope (`static::`) when it derives from the
