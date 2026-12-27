@@ -4527,6 +4527,90 @@ mod tests {
         }
     }
 
+    /// The rows of a query, their columns joined with commas.
+    fn rows_of(db: &Rc<Connection>, sql: &str) -> String {
+        let s = db.prepare(sql.as_bytes()).expect(sql);
+        let mut rows = Vec::new();
+        while s.step() == SQLITE_ROW {
+            let columns = (0..s.column_count()).map(|i| s.column_text(i));
+            let texts: Vec<String> = columns
+                .map(|c| c.map_or("-".into(), |c| c.escape_ascii().to_string()))
+                .collect();
+            rows.push(texts.join(","));
+        }
+        assert_eq!(db.errcode(), SQLITE_DONE, "{sql}");
+        rows.join(" ")
+    }
+
+    #[test]
+    fn joins_without_an_index_keep_the_order_of_the_first_table() {
+        let db = open();
+        db.exec(
+            b"create table a(id integer primary key, k); create table b(id integer primary key, k);
+              insert into a(k) values(3), (1), (2), (9), (null), (1);
+              insert into b(k) values(1), (2), (null), (1), (3);",
+        )
+        .expect("tables");
+        for (from, want) in [
+            (
+                "a left join b on a.k = b.k",
+                "1,5 2,1 2,4 3,2 4,- 5,- 6,1 6,4",
+            ),
+            (
+                "a left join b on (b.k = a.k)",
+                "1,5 2,1 2,4 3,2 4,- 5,- 6,1 6,4",
+            ),
+            ("a join b on a.k = b.k and b.id > 1", "3,2 2,4 6,4 1,5"),
+            (
+                "a, b where a.k = b.k -- no index",
+                "1,5 2,1 2,4 3,2 6,1 6,4",
+            ),
+        ] {
+            let sql = format!("select a.id, b.id from {from}");
+            assert_eq!(rows_of(&db, &sql), want, "{sql}");
+            let s = db.prepare(sql.as_bytes()).expect("prepare");
+            assert_eq!(s.sql(), sql.as_bytes());
+            assert_eq!(s.expanded_sql(), sql.as_bytes());
+        }
+        let others = "select id from a where not exists (select 1 from b where b.k = a.k)";
+        assert_eq!(rows_of(&db, others), "4 5");
+        assert_eq!(
+            rows_of(&db, "select count(*) from a full join b on a.k = b.k"),
+            "9"
+        );
+    }
+
+    #[test]
+    fn casts_to_text_keep_bytes_where_no_sql_reads_them() {
+        let db = open();
+        db.exec(b"create table t(id integer primary key, b, c integer)")
+            .expect("table");
+        db.exec(b"insert into t(b, c) values(cast(x'61ff' as text), cast('12' as text))")
+            .expect("row");
+        for (sql, want) in [
+            (
+                "select cast(x'ff62' as text), hex(cast(x'e9' as varchar(3)))",
+                "\\xffb,E9",
+            ),
+            ("select b, c, typeof(c) from t", "a\\xff,12,integer"),
+            (
+                "select typeof(cast(12 as text)), length(cast(x'c3a9ff' as text))",
+                "text,2",
+            ),
+            ("select cast(id as text) as t from t where t = 1", "1"),
+            (
+                "select cast(id as text) from t where cast(id as text) = 1",
+                "1",
+            ),
+            (
+                "select cast(b as text) from t union select 'a' order by 1",
+                "a a\\xef\\xbf\\xbd",
+            ),
+        ] {
+            assert_eq!(rows_of(&db, sql), want, "{sql}");
+        }
+    }
+
     #[test]
     fn journal_pragmas_are_recognised_as_sqlite_parses_them() {
         let p = |m: Option<&str>| JournalPragma {
