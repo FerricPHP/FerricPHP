@@ -63,3 +63,40 @@ fn templates_answer_as_the_handlers_do() {
         }
     }
 }
+
+/// The templates' code area (4 MB) is there, read-execute, and no memory of
+/// the process is writable and executable at once: the area is writable
+/// only while templates are being written into it (as the C JIT's buffer:
+/// `zend_jit_protect()`), and the trace JIT's pages never are.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn no_memory_is_writable_and_executable() {
+    let script = r#"
+function add(int $a, int $b = 2): int { return $a + $b; }
+class C { function m(string ...$s) { return count($s); } }
+$n = 0;
+for ($i = 0; $i < 5000; $i++) { $n += add($i) + (new C)->m("a", "b"); }
+$f = function ($x) use (&$n) { return $x < $n; };
+echo $f(1) ? "ran\n" : "";
+foreach (file("/proc/self/maps") as $line) {
+    [$range, $perms] = explode(" ", $line);
+    if (str_starts_with($range, "ffff")) {
+        continue; // [vsyscall]: above what an int holds
+    }
+    [$from, $to] = array_map("hexdec", explode("-", $range));
+    if (str_contains($perms, "w") && str_contains($perms, "x")) {
+        echo "writable and executable: $line";
+    }
+    // (Anonymous: no path. The kernel may have merged it with a neighbour.)
+    if ($to - $from >= 4 << 20 && $perms === "r-xp" && count(preg_split("/\\s+/", trim($line))) === 5) {
+        echo "area\n";
+    }
+}
+"#;
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-r", script])
+        .env("BUZZS_JIT_TEMPLATES", "always")
+        .output()
+        .expect("run php");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\narea\n");
+}
