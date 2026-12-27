@@ -3291,22 +3291,17 @@ pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mu
     // instead of `<body>`). The local name is the already-NUL-terminated tail;
     // the prefix gets its own buffer, freed once the binding no longer needs it.
     let mut elem_name: *const xmlChar = name_str;
+    let mut qname_prefix_buf: Option<Vec<u8>> = None;
     let mut qname_prefix: *const xmlChar = ptr::null();
-    let mut qname_prefix_owned: *mut xmlChar = ptr::null_mut();
     {
-        let mut i = 0usize;
-        while *name_str.add(i) != 0 && *name_str.add(i) != b':' as xmlChar {
-            i += 1;
-        }
-        if *name_str.add(i) == b':' as xmlChar {
-            let buf = libc::malloc(i + 1) as *mut xmlChar;
-            if !buf.is_null() {
-                ptr::copy_nonoverlapping(name_str, buf, i);
-                *buf.add(i) = 0;
-                qname_prefix = buf;
-                qname_prefix_owned = buf;
-                elem_name = name_str.add(i + 1);
-            }
+        let bytes = core::ffi::CStr::from_ptr(name_str as *const c_char).to_bytes();
+        if let Some(colon) = bytes.iter().position(|&b| b == b':') {
+            let mut buf = Vec::with_capacity(colon + 1);
+            buf.extend_from_slice(&bytes[..colon]);
+            buf.push(0);
+            qname_prefix = buf.as_ptr();
+            qname_prefix_buf = Some(buf);
+            elem_name = name_str.add(colon + 1);
         }
     }
     let mut borrowed_href: *const xmlChar = ptr::null();
@@ -3333,12 +3328,10 @@ pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mu
     }
     let elem = crate::libxml2::xml::tree::new_node(ptr::null_mut(), elem_name);
     if elem.is_null() {
+        drop(qname_prefix_buf);
         libc::free(name_str as *mut libc::c_void);
         if !ns_str.is_null() {
             libc::free(ns_str as *mut libc::c_void);
-        }
-        if !qname_prefix_owned.is_null() {
-            libc::free(qname_prefix_owned as *mut libc::c_void);
         }
         return;
     }
@@ -3378,12 +3371,10 @@ pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mu
             elem,
         );
     }
+    drop(qname_prefix_buf);
     libc::free(name_str as *mut libc::c_void);
     if !ns_str.is_null() {
         libc::free(ns_str as *mut libc::c_void);
-    }
-    if !qname_prefix_owned.is_null() {
-        libc::free(qname_prefix_owned as *mut libc::c_void);
     }
     let saved_insert = (*ctxt).insert;
     (*ctxt).insert = elem;

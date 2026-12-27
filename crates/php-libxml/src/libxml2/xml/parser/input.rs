@@ -631,7 +631,7 @@ impl InputBuffer {
     ///   never outlive the call). Multi-phase APIs (`xmlCreateDocParserCtxt`,
     ///   `xmlCtxtReadMemory` on a caller-owned context, push parsing, the
     ///   reader) MUST use [`InputBuffer::from_memory`], which copies.
-    pub fn from_memory_borrowed(buf: &[u8], uri: Option<&str>) -> Self {
+    pub unsafe fn from_memory_borrowed(buf: &[u8], uri: Option<&str>) -> Self {
         // SAFETY: see fn contract — the region outlives this buffer's use.
         let static_buf: &'static [u8] =
             unsafe { core::mem::transmute::<&[u8], &'static [u8]>(buf) };

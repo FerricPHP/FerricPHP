@@ -421,22 +421,18 @@ impl XPathContext {
                         // if the caller is asking for the default namespace.
                         prefix.is_empty()
                     } else {
-                        // Read the prefix as a C string and compare.
-                        let mut len = 0;
-                        while *ns_prefix.add(len) != 0 {
-                            len += 1;
-                        }
-                        let slice = std::slice::from_raw_parts(ns_prefix, len);
-                        slice == prefix.as_bytes()
+                        core::ffi::CStr::from_ptr(ns_prefix as *const std::os::raw::c_char)
+                            .to_bytes()
+                            == prefix.as_bytes()
                     };
 
                     if prefix_matches {
-                        // Read the href as a Rust String.
-                        let mut len = 0;
-                        while *ns_href.add(len) != 0 {
-                            len += 1;
+                        if ns_href.is_null() {
+                            return Some(String::new());
                         }
-                        let slice = std::slice::from_raw_parts(ns_href, len);
+                        let slice =
+                            core::ffi::CStr::from_ptr(ns_href as *const std::os::raw::c_char)
+                                .to_bytes();
                         return Some(String::from_utf8_lossy(slice).into_owned());
                     }
 

@@ -241,22 +241,16 @@ unsafe fn is_real_node(node: *mut _xmlNode) -> bool {
 /// Returns `(prefix, local)`: `prefix` is NULL when `name` has no prefix
 /// (or starts with ':'), otherwise it points at the prefix inside `name`;
 /// `local` points at the local part.
-const unsafe fn split_qname_ref(name: *const xmlChar) -> (*const xmlChar, *const xmlChar) {
+unsafe fn split_qname_ref(name: *const xmlChar) -> (*const xmlChar, *const xmlChar) {
     if name.is_null() {
         return (ptr::null(), ptr::null());
     }
     unsafe {
-        if *name == b':' {
-            return (ptr::null(), name);
+        let bytes = core::ffi::CStr::from_ptr(name as *const std::os::raw::c_char).to_bytes();
+        match bytes.iter().position(|&b| b == b':') {
+            None | Some(0) => (ptr::null(), name),
+            Some(pos) => (name, name.add(pos + 1)),
         }
-        let mut len: usize = 0;
-        while *name.add(len) != 0 && *name.add(len) != b':' {
-            len += 1;
-        }
-        if *name.add(len) == 0 {
-            return (ptr::null(), name);
-        }
-        (name, name.add(len + 1))
     }
 }
 

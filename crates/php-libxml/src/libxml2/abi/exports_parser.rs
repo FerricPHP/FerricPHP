@@ -356,7 +356,9 @@ pub(crate) unsafe fn apply_options(ctxt: *mut _xmlParserCtxt, options: c_int) {
 
 /// Find the registered encoding handler for an `xmlCharEncoding` value, or NULL.
 unsafe fn encoding_handler_for(enc: c_int) -> *mut _xmlCharEncodingHandler {
-    let e: xmlCharEncoding = unsafe { core::mem::transmute(enc) };
+    let Some(e) = xmlCharEncoding::from_c_int(enc) else {
+        return ptr::null_mut();
+    };
     match encoding::encoding_name(e) {
         Some(name) => {
             let mut nul = name.to_vec();

@@ -135,17 +135,6 @@ pub(crate) unsafe fn xsltRegisterRVT(ctxt: *mut _xsltTransformContext, doc: *mut
     (*ctxt).cache = entry as *mut c_void;
 }
 
-
-/// Global loader function (set via xsltSetLoaderFunc).
-static mut XSLT_LOADER: Option<crate::libxml2::abi::exports_xslt_compile::xsltDocLoaderFunc> = None;
-
-
-/// Get the current global loader function.
-pub fn xsltGetLoaderFunc() -> Option<crate::libxml2::abi::exports_xslt_compile::xsltDocLoaderFunc> {
-    // SAFETY: only mutated by xsltSetLoaderFunc; safe to read here.
-    unsafe { XSLT_LOADER }
-}
-
 /// Load a document by URI, using the cache.
 ///
 /// Returns the loaded document (owned by the cache) or NULL on error.
@@ -251,31 +240,11 @@ pub unsafe fn xsltLoadDocument(
 ///
 /// - All pointers must be valid.
 unsafe fn load_via_loader(ctxt: *mut _xsltTransformContext, uri: *mut xmlChar) -> *mut _xmlDoc {
-    // If a custom loader is configured, invoke it with the upstream
-    // xsltDocLoaderFunc contract.
-    let loader = xsltGetLoaderFunc();
     let options = if ctxt.is_null() {
         0
     } else {
         (*ctxt).parserOptions
     };
-    if let Some(loader_fn) = loader {
-        let dict = if ctxt.is_null() {
-            ptr::null_mut()
-        } else {
-            (*ctxt).dict
-        };
-        let doc = loader_fn(
-            uri as *const xmlChar,
-            dict,
-            options,
-            ctxt as *mut c_void,
-            2, // XSLT_LOAD_DOCUMENT
-        );
-        if !doc.is_null() {
-            return doc;
-        }
-    }
     // UPSTREAM-PARITY (documents.c xsltDocDefaultLoaderFunc): the default
     // loader parses the URI with the context's parser options (the transform
     // default is XSLT_PARSE_OPTIONS = NOENT|DTDLOAD|DTDATTR|NOCDATA) through

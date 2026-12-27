@@ -145,6 +145,49 @@ pub enum xmlCharEncoding {
     XML_CHAR_ENCODING_WINDOWS_1252 = 31,
 }
 
+impl xmlCharEncoding {
+    /// Convert a raw C `xmlCharEncoding` integer safely without transmuting
+    /// invalid discriminants.
+    pub const fn from_c_int(v: c_int) -> Option<Self> {
+        match v {
+            -1 => Some(Self::XML_CHAR_ENCODING_ERROR),
+            0 => Some(Self::XML_CHAR_ENCODING_NONE),
+            1 => Some(Self::XML_CHAR_ENCODING_UTF8),
+            2 => Some(Self::XML_CHAR_ENCODING_UTF16LE),
+            3 => Some(Self::XML_CHAR_ENCODING_UTF16BE),
+            4 => Some(Self::XML_CHAR_ENCODING_UCS4LE),
+            5 => Some(Self::XML_CHAR_ENCODING_UCS4BE),
+            6 => Some(Self::XML_CHAR_ENCODING_EBCDIC),
+            7 => Some(Self::XML_CHAR_ENCODING_UCS4_2143),
+            8 => Some(Self::XML_CHAR_ENCODING_UCS4_3412),
+            9 => Some(Self::XML_CHAR_ENCODING_UCS2),
+            10 => Some(Self::XML_CHAR_ENCODING_8859_1),
+            11 => Some(Self::XML_CHAR_ENCODING_8859_2),
+            12 => Some(Self::XML_CHAR_ENCODING_8859_3),
+            13 => Some(Self::XML_CHAR_ENCODING_8859_4),
+            14 => Some(Self::XML_CHAR_ENCODING_8859_5),
+            15 => Some(Self::XML_CHAR_ENCODING_8859_6),
+            16 => Some(Self::XML_CHAR_ENCODING_8859_7),
+            17 => Some(Self::XML_CHAR_ENCODING_8859_8),
+            18 => Some(Self::XML_CHAR_ENCODING_8859_9),
+            19 => Some(Self::XML_CHAR_ENCODING_2022_JP),
+            20 => Some(Self::XML_CHAR_ENCODING_SHIFT_JIS),
+            21 => Some(Self::XML_CHAR_ENCODING_EUC_JP),
+            22 => Some(Self::XML_CHAR_ENCODING_ASCII),
+            23 => Some(Self::XML_CHAR_ENCODING_UTF16),
+            24 => Some(Self::XML_CHAR_ENCODING_HTML),
+            25 => Some(Self::XML_CHAR_ENCODING_8859_10),
+            26 => Some(Self::XML_CHAR_ENCODING_8859_11),
+            27 => Some(Self::XML_CHAR_ENCODING_8859_13),
+            28 => Some(Self::XML_CHAR_ENCODING_8859_14),
+            29 => Some(Self::XML_CHAR_ENCODING_8859_15),
+            30 => Some(Self::XML_CHAR_ENCODING_8859_16),
+            31 => Some(Self::XML_CHAR_ENCODING_WINDOWS_1252),
+            _ => None,
+        }
+    }
+}
+
 // ── Node types (xmlElementType) ─────────────────────────────────────────
 //
 // Source: tree.h lines 162-184

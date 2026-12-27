@@ -2644,11 +2644,8 @@ mod tests {
         if p.is_null() {
             return "-".to_string();
         }
-        let mut len = 0usize;
-        while *p.add(len) != 0 {
-            len += 1;
-        }
-        String::from_utf8_lossy(std::slice::from_raw_parts(p, len)).into_owned()
+        let bytes = core::ffi::CStr::from_ptr(p as *const std::os::raw::c_char).to_bytes();
+        String::from_utf8_lossy(bytes).into_owned()
     }
 
     /// Shared per-plan equivalence assertions.

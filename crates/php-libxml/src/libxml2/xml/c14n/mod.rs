@@ -973,11 +973,7 @@ unsafe fn fixup_base_attr(ctx: &C14nContext, base_attr: *mut _xmlAttr) -> Option
     if !ba.children.is_null() {
         let child = unsafe { &*ba.children };
         if !child.content.is_null() {
-            let mut l = 0usize;
-            while *child.content.add(l) != 0 {
-                l += 1;
-            }
-            res = core::slice::from_raw_parts(child.content, l).to_vec();
+            res = unsafe { cstr_bytes(child.content) }.to_vec();
         }
     }
 
@@ -999,11 +995,7 @@ unsafe fn fixup_base_attr(ctx: &C14nContext, base_attr: *mut _xmlAttr) -> Option
             if !a.children.is_null() {
                 let child = unsafe { &*a.children };
                 if !child.content.is_null() {
-                    let mut l = 0usize;
-                    while *child.content.add(l) != 0 {
-                        l += 1;
-                    }
-                    tmp_str = core::slice::from_raw_parts(child.content, l).to_vec();
+                    tmp_str = unsafe { cstr_bytes(child.content) }.to_vec();
                 }
             }
             // Force going "up" when the base ends in '.' or '..' (upstream
@@ -1022,11 +1014,7 @@ unsafe fn fixup_base_attr(ctx: &C14nContext, base_attr: *mut _xmlAttr) -> Option
             if built.is_null() {
                 return None;
             }
-            let mut l = 0usize;
-            while *built.add(l) != 0 {
-                l += 1;
-            }
-            res = core::slice::from_raw_parts(built, l).to_vec();
+            res = unsafe { cstr_bytes(built) }.to_vec();
             crate::libxml2::abi::allocator::xmlFreeImpl(built as *mut c_void);
         }
         cur = unsafe { (*cur).parent };
@@ -1442,25 +1430,16 @@ unsafe fn doc_has_relative_ns(doc: *mut _xmlDoc) -> bool {
 ///
 /// - `uri` must be a valid pointer to a NUL-terminated `xmlChar` buffer; the
 ///   scan reads one byte at a time until the terminating NUL and never past it.
-const unsafe fn has_uri_scheme_bytes(uri: *const xmlChar) -> bool {
-    unsafe {
-        let mut i: usize = 0;
-        while *uri.add(i) != 0 {
-            let c = *uri.add(i);
-            if c == b':' {
-                return i > 0;
-            }
-            if i == 0 {
-                if !c.is_ascii_alphabetic() {
-                    return false;
-                }
-            } else if !(c.is_ascii_alphanumeric() || c == b'+' || c == b'-' || c == b'.') {
-                return false;
-            }
-            i += 1;
-        }
-        false
-    }
+unsafe fn has_uri_scheme_bytes(uri: *const xmlChar) -> bool {
+    let bytes = unsafe { cstr_bytes(uri) };
+    let Some(colon) = bytes.iter().position(|&b| b == b':') else {
+        return false;
+    };
+    colon > 0
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1..colon]
+            .iter()
+            .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
 }
 
 /// Serialize an element node in canonical form.

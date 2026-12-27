@@ -245,34 +245,6 @@ struct _xsltStylePreComp {
 
 /// Extension-element registry entry (upstream `xsltElementsHash` payload
 /// `_xsltExtElement { precomp, transform }`, extended with the lookup key).
-#[repr(C)]
-struct _xsltExtElementEntry {
-    pub next: *mut _xsltExtElementEntry,
-    pub name: *mut xmlChar,
-    pub URI: *mut xmlChar,
-    pub precomp: Option<xsltPreComputeFunction>,
-    pub transform: Option<xsltTransformFunction>,
-}
-
-/// Global registry of registered extension elements, keyed by
-/// `(name, namespace-URI)` — the candidate mirror of upstream's global
-/// `xsltElementsHash`. Upstream guards it with `xsltExtMutex`; the
-/// candidate build is single-threaded for the compile phase, matching the
-/// rest of the crate's registry handling.
-static mut XSLT_ELEMENTS_REGISTRY: *mut _xsltExtElementEntry = ptr::null_mut();
-
-/// Global registry of registered extension *modules* — the candidate
-/// mirror of upstream's `xsltExtensionsHash` (used by
-/// `xsltDebugDumpExtensions` and `xsltShutdownExts`).
-#[repr(C)]
-struct _xsltExtModuleEntry {
-    pub next: *mut _xsltExtModuleEntry,
-    pub URI: *mut xmlChar,
-    pub shutdownFunc: Option<unsafe extern "C" fn(*mut c_void, *const xmlChar, *mut c_void)>,
-}
-
-
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Helpers
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -317,48 +289,15 @@ unsafe fn report_error(style: *mut _xsltStylesheet, inst: *mut _xmlNode, msg: &[
 }
 
 
-/// Look up a registered extension element by (name, namespace-URI).
-unsafe fn ext_element_lookup(
-    name: *const xmlChar,
-    uri: *const xmlChar,
-) -> *mut _xsltExtElementEntry {
-    if name.is_null() || uri.is_null() {
-        return ptr::null_mut();
-    }
-    let mut cur = XSLT_ELEMENTS_REGISTRY;
-    while !cur.is_null() {
-        if !(*cur).name.is_null()
-            && !(*cur).URI.is_null()
-            && xmlStrEqual((*cur).name, name) != 0
-            && xmlStrEqual((*cur).URI, uri) != 0
-        {
-            return cur;
-        }
-        cur = (*cur).next;
-    }
-    ptr::null_mut()
-}
-
-
-
-/// `xsltDocDefaultLoader` (documents.c) for the candidate engine: if a
-/// global loader function is registered it is invoked with the upstream
-/// `xsltDocLoaderFunc` contract and its document is returned; otherwise the
-/// URI is parsed as a file. Returns a parsed document or NULL.
+/// `xsltDocDefaultLoader` (documents.c) for the candidate engine: parses the
+/// URI as a file. Returns a parsed document or NULL.
 pub(crate) unsafe fn xslt_doc_default_loader(
     uri: *const xmlChar,
-    dict: *mut c_void,
+    _dict: *mut c_void,
     options: c_int,
-    ctxt: *mut c_void,
-    kind: c_int,
+    _ctxt: *mut c_void,
+    _kind: c_int,
 ) -> *mut _xmlDoc {
-    let loader = crate::libxml2::xslt::documents::xsltGetLoaderFunc();
-    if let Some(loader_fn) = loader {
-        let doc = loader_fn(uri, dict, options, ctxt, kind);
-        if !doc.is_null() {
-            return doc;
-        }
-    }
     xmlReadFile(uri as *const c_char, ptr::null(), options)
 }
 
@@ -727,23 +666,6 @@ pub unsafe fn xsltParseStylesheetOutput(
 // ═══════════════════════════════════════════════════════════════════════════════
 
 
-/// Whether a namespace URI is registered as an extension namespace (used
-/// to distinguish extension elements from literal result elements).
-unsafe fn ext_ns_registered(uri: *const xmlChar) -> bool {
-    if uri.is_null() {
-        return false;
-    }
-    let mut cur = XSLT_ELEMENTS_REGISTRY;
-    while !cur.is_null() {
-        if !(*cur).URI.is_null() && xmlStrEqual((*cur).URI, uri) != 0 {
-            return true;
-        }
-        cur = (*cur).next;
-    }
-    false
-}
-
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 5. Precomputed instructions (preproc.c, extensions.c)
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -771,11 +693,6 @@ unsafe fn xslt_free_style_pre_comp(comp: *mut c_void) {
         crate::libxml2::xslt::sorting::free_sort_comp(comp.cast());
         return;
     }
-    xmlFreeImpl(comp);
-}
-
-/// `xsltFreeElemPreComp` (extensions.c).
-unsafe extern "C" fn xslt_free_elem_pre_comp(comp: *mut c_void) {
     xmlFreeImpl(comp);
 }
 
@@ -903,117 +820,6 @@ pub(crate) unsafe extern "C" fn xslt_document_comp_fn(
     function: Option<xsltTransformFunction>,
 ) -> *mut c_void {
     xsltDocumentComp(style, inst, function).cast()
-}
-
-/// `xsltInitElemPreComp` (extensions.c): initialize an existing precomp
-/// and chain it onto the stylesheet's precomp list.
-///
-/// This helper is intentionally not exported (the ext-family ABI exports
-/// own the public symbol); it is used by the compile family to initialize
-/// extension-element precomps.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid.
-unsafe fn xslt_init_elem_pre_comp(
-    comp: *mut _xsltElemPreComp,
-    style: *mut _xsltStylesheet,
-    inst: *mut _xmlNode,
-    function: Option<xsltTransformFunction>,
-    free_func: Option<xsltElemPreCompDeallocator>,
-) {
-    (*comp).type_ = XSLT_FUNC_EXTENSION;
-    (*comp).func = function;
-    (*comp).inst = inst;
-    (*comp).free = free_func;
-
-    (*comp).next = (*style).preComps as *mut _xsltElemPreComp;
-    (*style).preComps = comp as *mut c_void;
-}
-
-/// `xsltNewElemPreComp` (extensions.c): allocate and initialize an
-/// `_xsltElemPreComp`.
-///
-/// # SAFETY
-///
-/// - `style` must be a valid `_xsltStylesheet`.
-/// - `inst` must be a valid element node.
-unsafe fn xslt_new_elem_pre_comp(
-    style: *mut _xsltStylesheet,
-    inst: *mut _xmlNode,
-    function: Option<xsltTransformFunction>,
-) -> *mut _xsltElemPreComp {
-    let cur = xmlMallocImpl(core::mem::size_of::<_xsltElemPreComp>()) as *mut _xsltElemPreComp;
-    if cur.is_null() {
-        report_error(
-            style,
-            ptr::null_mut(),
-            b"xsltNewExtElement : malloc failed\n",
-        );
-        return ptr::null_mut();
-    }
-    ptr::write_bytes(cur as *mut u8, 0, core::mem::size_of::<_xsltElemPreComp>());
-
-    xslt_init_elem_pre_comp(cur, style, inst, function, Some(xslt_free_elem_pre_comp));
-
-    cur
-}
-
-/// Precompute an extension module element.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xsltElemPreCompPtr
-/// xsltPreComputeExtModuleElement(xsltStylesheetPtr style, xmlNodePtr inst);
-/// ```
-///
-/// Looks the element up in the extension-element registry by
-/// `(inst->name, inst->ns->href)`; if the registered module provides a
-/// precomputation callback it is used, otherwise a default
-/// `_xsltElemPreComp` is created with the registered transform function.
-///
-/// # ENGINE-WIRING
-///
-/// The candidate mirror of upstream's global `xsltElementsHash` is the
-/// private registry in this module (`XSLT_ELEMENTS_REGISTRY`). The
-/// ext-family ABI (exports_xslt_ext.rs) owns the public registration
-/// functions; this module's registry is populated through them by
-/// whichever agent wires the module-level registration (documented
-/// cross-family wire-up point). With an empty registry the function
-/// returns NULL exactly like upstream with no registered elements.
-///
-/// # SAFETY
-///
-/// - `style` must be a valid `_xsltStylesheet`, or NULL.
-/// - `inst` must be a valid element node, or NULL.
-pub unsafe fn xsltPreComputeExtModuleElement(
-    style: *mut _xsltStylesheet,
-    inst: *mut _xmlNode,
-) -> *mut _xsltElemPreComp {
-    if style.is_null()
-        || inst.is_null()
-        || (*inst).type_ != XML_ELEMENT_NODE as c_int
-        || (*inst).ns.is_null()
-    {
-        return ptr::null_mut();
-    }
-
-    let ext = ext_element_lookup((*inst).name, (*(*inst).ns).href);
-    if ext.is_null() {
-        return ptr::null_mut();
-    }
-
-    let mut comp: *mut _xsltElemPreComp = ptr::null_mut();
-    if let Some(precomp) = (*ext).precomp {
-        comp = precomp(style, inst, (*ext).transform) as *mut _xsltElemPreComp;
-    }
-    if comp.is_null() {
-        // Default creation of an _xsltElemPreComp.
-        comp = xslt_new_elem_pre_comp(style, inst, (*ext).transform);
-    }
-
-    comp
 }
 
 /// Free all precomputed blocks of a stylesheet.
@@ -1189,12 +995,7 @@ pub unsafe fn xsltStylePreCompute(style: *mut _xsltStylesheet, inst: *mut _xmlNo
             }
         }
     } else {
-        // Unknown element: maybe an extension element registered at the
-        // module level.
-        (*inst).psvi = xsltPreComputeExtModuleElement(style, inst) as *mut c_void;
-        if (*inst).psvi.is_null() {
-            (*inst).psvi = XSLT_EXT_MARKER.as_ptr() as *mut c_void;
-        }
+        (*inst).psvi = XSLT_EXT_MARKER.as_ptr() as *mut c_void;
     }
 }
 
@@ -1244,8 +1045,6 @@ unsafe fn xslt_check_instruction_element(style: *mut _xsltStylesheet, inst: *mut
         return;
     }
 
-    let has_ext = !(*style).extInfos.is_null() || !ext_ns_registered(ptr::null());
-
     let mut parent = (*inst).parent;
     if parent.is_null() {
         report_error(style, inst, b"internal problem: element has no parent\n");
@@ -1261,12 +1060,6 @@ unsafe fn xslt_check_instruction_element(style: *mut _xsltStylesheet, inst: *mut
                 || is_xslt_name(parent, b"attribute")
                 || is_xslt_name(parent, b"variable"))
         {
-            return;
-        }
-
-        // If we are within an extension element all bets are off about the
-        // semantics there (e.g. xsl:param within func:function).
-        if has_ext && !(*parent).ns.is_null() && ext_ns_registered((*(*parent).ns).href) {
             return;
         }
 
@@ -1311,15 +1104,6 @@ unsafe fn xslt_check_parent_element(
         return;
     }
 
-    if !ext_ns_registered(ptr::null()) {
-        let mut p = parent;
-        while !p.is_null() && (*p).type_ != XML_DOCUMENT_NODE as c_int {
-            if !(*p).ns.is_null() && ext_ns_registered((*(*p).ns).href) {
-                return;
-            }
-            p = (*p).parent;
-        }
-    }
     report_error(style, inst, b"element is not allowed within that context\n");
     (*style).errors += 1;
 }

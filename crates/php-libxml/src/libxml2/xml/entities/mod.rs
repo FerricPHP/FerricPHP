@@ -773,173 +773,69 @@ const unsafe fn decode_numeric_ref(
     }
 }
 
-/// A wrapper for static data that implements Sync for raw pointer types.
-struct SyncPtr<T>(pub T);
-unsafe impl<T> Sync for SyncPtr<T> {}
+const fn predefined_entity(name: &'static [u8], content: &'static [u8]) -> _xmlEntity {
+    _xmlEntity {
+        _private: ptr::null_mut(),
+        type_: XML_ENTITY_DECL as c_int,
+        name: name.as_ptr() as *const xmlChar,
+        children: ptr::null_mut(),
+        last: ptr::null_mut(),
+        parent: ptr::null_mut(),
+        next: ptr::null_mut(),
+        prev: ptr::null_mut(),
+        doc: ptr::null_mut(),
+        orig: ptr::null_mut(),
+        content: content.as_ptr() as *mut xmlChar,
+        length: 1,
+        etype: XML_INTERNAL_PREDEFINED_ENTITY as c_int,
+        ExternalID: ptr::null(),
+        SystemID: ptr::null(),
+        nexte: ptr::null_mut(),
+        URI: ptr::null(),
+        owner: 0,
+        flags: 0,
+        expandedSize: 0,
+    }
+}
 
-/// Look up a predefined XML entity by name.
+/// Look up a predefined XML entity by name (`lt`, `gt`, `amp`, `quot`, `apos`).
 ///
-/// Returns the entity pointer (to a static entity) or NULL.
+/// Stored thread-locally in writable memory (`UnsafeCell`) because PHP's DOM
+/// wrapper writes its `php_libxml_node_ptr` into `entity._private` (e.g. for
+/// `new DOMEntityReference("amp")`). Putting these in a plain `static` faults
+/// under full RELRO, and a process-global `static mut` races across worker
+/// threads in `php-server`.
 ///
 /// # Safety
 ///
-/// - `name` must be NULL or a pointer to a NUL-terminated `xmlChar` string
-///   that stays readable for the duration of the call: the first byte is read
-///   via `name.add(0)` and the full string is compared with
-///   `string::xml_strcmp`. The returned pointer aliases the immutable static
-///   `PREDEFINED_ENTITIES` array, lives for the whole program, and must not be
-///   freed or mutated by the caller.
-unsafe fn lookup_predefined_entity(name: *const xmlChar) -> *mut _xmlEntity {
+/// - `name` must be NULL or a valid NUL-terminated `xmlChar` string.
+/// - The returned pointer lives for the lifetime of the current thread and
+///   must not be freed.
+pub(crate) unsafe fn lookup_predefined_entity(name: *const xmlChar) -> *mut _xmlEntity {
     if name.is_null() {
         return ptr::null_mut();
     }
-
-    // UPSTREAM-PARITY: Predefined entities are: lt, gt, amp, quot, apos
-    static PREDEFINED_ENTITIES: SyncPtr<[_xmlEntity; 5]> = SyncPtr([
-        _xmlEntity {
-            _private: ptr::null_mut(),
-            type_: XML_ENTITY_DECL as c_int,
-            name: b"lt\0" as *const u8 as *const xmlChar,
-            children: ptr::null_mut(),
-            last: ptr::null_mut(),
-            parent: ptr::null_mut(),
-            next: ptr::null_mut(),
-            prev: ptr::null_mut(),
-            doc: ptr::null_mut(),
-            orig: ptr::null_mut(),
-            content: b"<\0" as *const u8 as *mut xmlChar,
-            length: 1,
-            etype: XML_INTERNAL_PREDEFINED_ENTITY as c_int,
-            ExternalID: ptr::null(),
-            SystemID: ptr::null(),
-            nexte: ptr::null_mut(),
-            URI: ptr::null(),
-            owner: 0,
-            flags: 0,
-            expandedSize: 0,
-        },
-        _xmlEntity {
-            _private: ptr::null_mut(),
-            type_: XML_ENTITY_DECL as c_int,
-            name: b"gt\0" as *const u8 as *const xmlChar,
-            children: ptr::null_mut(),
-            last: ptr::null_mut(),
-            parent: ptr::null_mut(),
-            next: ptr::null_mut(),
-            prev: ptr::null_mut(),
-            doc: ptr::null_mut(),
-            orig: ptr::null_mut(),
-            content: b">\0" as *const u8 as *mut xmlChar,
-            length: 1,
-            etype: XML_INTERNAL_PREDEFINED_ENTITY as c_int,
-            ExternalID: ptr::null(),
-            SystemID: ptr::null(),
-            nexte: ptr::null_mut(),
-            URI: ptr::null(),
-            owner: 0,
-            flags: 0,
-            expandedSize: 0,
-        },
-        _xmlEntity {
-            _private: ptr::null_mut(),
-            type_: XML_ENTITY_DECL as c_int,
-            name: b"amp\0" as *const u8 as *const xmlChar,
-            children: ptr::null_mut(),
-            last: ptr::null_mut(),
-            parent: ptr::null_mut(),
-            next: ptr::null_mut(),
-            prev: ptr::null_mut(),
-            doc: ptr::null_mut(),
-            orig: ptr::null_mut(),
-            content: b"&\0" as *const u8 as *mut xmlChar,
-            length: 1,
-            etype: XML_INTERNAL_PREDEFINED_ENTITY as c_int,
-            ExternalID: ptr::null(),
-            SystemID: ptr::null(),
-            nexte: ptr::null_mut(),
-            URI: ptr::null(),
-            owner: 0,
-            flags: 0,
-            expandedSize: 0,
-        },
-        _xmlEntity {
-            _private: ptr::null_mut(),
-            type_: XML_ENTITY_DECL as c_int,
-            name: b"quot\0" as *const u8 as *const xmlChar,
-            children: ptr::null_mut(),
-            last: ptr::null_mut(),
-            parent: ptr::null_mut(),
-            next: ptr::null_mut(),
-            prev: ptr::null_mut(),
-            doc: ptr::null_mut(),
-            orig: ptr::null_mut(),
-            content: b"\"\0" as *const u8 as *mut xmlChar,
-            length: 1,
-            etype: XML_INTERNAL_PREDEFINED_ENTITY as c_int,
-            ExternalID: ptr::null(),
-            SystemID: ptr::null(),
-            nexte: ptr::null_mut(),
-            URI: ptr::null(),
-            owner: 0,
-            flags: 0,
-            expandedSize: 0,
-        },
-        _xmlEntity {
-            _private: ptr::null_mut(),
-            type_: XML_ENTITY_DECL as c_int,
-            name: b"apos\0" as *const u8 as *const xmlChar,
-            children: ptr::null_mut(),
-            last: ptr::null_mut(),
-            parent: ptr::null_mut(),
-            next: ptr::null_mut(),
-            prev: ptr::null_mut(),
-            doc: ptr::null_mut(),
-            orig: ptr::null_mut(),
-            content: b"'\0" as *const u8 as *mut xmlChar,
-            length: 1,
-            etype: XML_INTERNAL_PREDEFINED_ENTITY as c_int,
-            ExternalID: ptr::null(),
-            SystemID: ptr::null(),
-            nexte: ptr::null_mut(),
-            URI: ptr::null(),
-            owner: 0,
-            flags: 0,
-            expandedSize: 0,
-        },
-    ]);
-
-    unsafe {
-        // Match which entity
-        let idx = match *name.add(0) as char {
-            'l' => {
-                if string::xml_strcmp(name, b"lt\0" as *const u8 as *const xmlChar) == 0 {
-                    0
-                } else {
-                    return ptr::null_mut();
-                }
-            }
-            'g' => {
-                if string::xml_strcmp(name, b"gt\0" as *const u8 as *const xmlChar) == 0 {
-                    1
-                } else {
-                    return ptr::null_mut();
-                }
-            }
-            'a' => {
-                if string::xml_strcmp(name, b"amp\0" as *const u8 as *const xmlChar) == 0 {
-                    2
-                } else if string::xml_strcmp(name, b"apos\0" as *const u8 as *const xmlChar) == 0 {
-                    4
-                } else {
-                    return ptr::null_mut();
-                }
-            }
-            'q' if string::xml_strcmp(name, b"quot\0" as *const u8 as *const xmlChar) == 0 => 3,
-            _ => return ptr::null_mut(),
-        };
-
-        &PREDEFINED_ENTITIES.0[idx] as *const _xmlEntity as *mut _xmlEntity
+    let idx = match unsafe { core::ffi::CStr::from_ptr(name as *const std::os::raw::c_char) }.to_bytes() {
+        b"lt" => 0,
+        b"gt" => 1,
+        b"amp" => 2,
+        b"quot" => 3,
+        b"apos" => 4,
+        _ => return ptr::null_mut(),
+    };
+    thread_local! {
+        static PREDEFINED_ENTITIES: core::cell::UnsafeCell<[_xmlEntity; 5]> =
+            const {
+                core::cell::UnsafeCell::new([
+                    predefined_entity(b"lt\0", b"<\0"),
+                    predefined_entity(b"gt\0", b">\0"),
+                    predefined_entity(b"amp\0", b"&\0"),
+                    predefined_entity(b"quot\0", b"\"\0"),
+                    predefined_entity(b"apos\0", b"'\0"),
+                ])
+            };
     }
+    PREDEFINED_ENTITIES.with(|cell| unsafe { (*cell.get()).as_mut_ptr().add(idx) })
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

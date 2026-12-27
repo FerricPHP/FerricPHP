@@ -79,11 +79,7 @@ pub(crate) const unsafe fn xml_strlen(str: *const xmlChar) -> usize {
     if str.is_null() {
         return 0;
     }
-    let mut len: usize = 0;
-    while *str.add(len) != 0 {
-        len += 1;
-    }
-    len
+    unsafe { core::ffi::CStr::from_ptr(str as *const std::os::raw::c_char).to_bytes().len() }
 }
 
 /// Duplicate a null-terminated `xmlChar` string using `xmlMalloc`.
@@ -291,15 +287,12 @@ pub unsafe fn split_qname2(name: *const xmlChar, prefix: *mut *mut xmlChar) -> *
         return ptr::null_mut();
     }
     unsafe {
-        // "nasty but valid" (upstream): leading ':' has no prefix
-        if *name == b':' as xmlChar {
+        let bytes = core::ffi::CStr::from_ptr(name as *const std::os::raw::c_char).to_bytes();
+        // "nasty but valid" (upstream): leading ':' or trailing ':' has no split
+        let Some(len) = bytes.iter().position(|&b| b == b':') else {
             return ptr::null_mut();
-        }
-        let mut len: usize = 0;
-        while *name.add(len) != 0 && *name.add(len) != b':' as xmlChar {
-            len += 1;
-        }
-        if *name.add(len) == 0 || *name.add(len + 1) == 0 {
+        };
+        if len == 0 || len + 1 >= bytes.len() {
             return ptr::null_mut();
         }
         let p = xml_strndup(name, len);
@@ -331,14 +324,11 @@ pub unsafe fn split_qname3(name: *const xmlChar, len: *mut c_int) -> *mut xmlCha
         return ptr::null_mut();
     }
     unsafe {
-        if *name == b':' as xmlChar {
+        let bytes = core::ffi::CStr::from_ptr(name as *const std::os::raw::c_char).to_bytes();
+        let Some(l) = bytes.iter().position(|&b| b == b':') else {
             return ptr::null_mut();
-        }
-        let mut l: usize = 0;
-        while *name.add(l) != 0 && *name.add(l) != b':' as xmlChar {
-            l += 1;
-        }
-        if *name.add(l) == 0 {
+        };
+        if l == 0 {
             return ptr::null_mut();
         }
         *len = l as c_int;

@@ -103,7 +103,6 @@ use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlElementContentOccur::*;
 use crate::libxml2::abi::types::xmlElementContentType::*;
 use crate::libxml2::abi::types::xmlElementType::*;
-use crate::libxml2::abi::types::xmlEntityType::*;
 use crate::libxml2::abi::types::*;
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -237,173 +236,16 @@ pub unsafe extern "C" fn xmlGetNodePath(node: *const _xmlNode) -> *mut xmlChar {
 /// `xmlEntityLt`/`xmlEntityGt`/`xmlEntityAmp`/`xmlEntityQuot`/`xmlEntityApos`.
 ///
 /// These are WRITABLE (upstream declares them as non-const globals): PHP's
-/// libxml wrapper stores its `php_libxml_node_ptr` in `node->_private` when a
-/// DOM wrapper is created around an entity declaration (a doc-less
-/// `new DOMEntityReference("amp")` binds the predefined declaration as its
-/// child, and property reads wrap it). A plain `static` here would land in
-/// `.data.rel.ro`, which full RELRO mprotects read-only — PHP's `_private`
-/// store then faults. `static mut` keeps them in the writable `.data`.
-static mut PREDEFINED_LT_DATA: _xmlEntity = _xmlEntity {
-    _private: ptr::null_mut(),
-    type_: XML_ENTITY_DECL as c_int,
-    name: b"lt\0" as *const u8 as *const xmlChar,
-    children: ptr::null_mut(),
-    last: ptr::null_mut(),
-    parent: ptr::null_mut(),
-    next: ptr::null_mut(),
-    prev: ptr::null_mut(),
-    doc: ptr::null_mut(),
-    orig: ptr::null_mut(),
-    content: b"<\0" as *const u8 as *mut xmlChar,
-    length: 1,
-    etype: XML_INTERNAL_PREDEFINED_ENTITY as c_int,
-    ExternalID: ptr::null(),
-    SystemID: ptr::null(),
-    nexte: ptr::null_mut(),
-    URI: ptr::null(),
-    owner: 0,
-    flags: 0,
-    expandedSize: 0,
-};
-static mut PREDEFINED_GT_DATA: _xmlEntity = _xmlEntity {
-    _private: ptr::null_mut(),
-    type_: XML_ENTITY_DECL as c_int,
-    name: b"gt\0" as *const u8 as *const xmlChar,
-    children: ptr::null_mut(),
-    last: ptr::null_mut(),
-    parent: ptr::null_mut(),
-    next: ptr::null_mut(),
-    prev: ptr::null_mut(),
-    doc: ptr::null_mut(),
-    orig: ptr::null_mut(),
-    content: b">\0" as *const u8 as *mut xmlChar,
-    length: 1,
-    etype: XML_INTERNAL_PREDEFINED_ENTITY as c_int,
-    ExternalID: ptr::null(),
-    SystemID: ptr::null(),
-    nexte: ptr::null_mut(),
-    URI: ptr::null(),
-    owner: 0,
-    flags: 0,
-    expandedSize: 0,
-};
-static mut PREDEFINED_AMP_DATA: _xmlEntity = _xmlEntity {
-    _private: ptr::null_mut(),
-    type_: XML_ENTITY_DECL as c_int,
-    name: b"amp\0" as *const u8 as *const xmlChar,
-    children: ptr::null_mut(),
-    last: ptr::null_mut(),
-    parent: ptr::null_mut(),
-    next: ptr::null_mut(),
-    prev: ptr::null_mut(),
-    doc: ptr::null_mut(),
-    orig: ptr::null_mut(),
-    content: b"&\0" as *const u8 as *mut xmlChar,
-    length: 1,
-    etype: XML_INTERNAL_PREDEFINED_ENTITY as c_int,
-    ExternalID: ptr::null(),
-    SystemID: ptr::null(),
-    nexte: ptr::null_mut(),
-    URI: ptr::null(),
-    owner: 0,
-    flags: 0,
-    expandedSize: 0,
-};
-static mut PREDEFINED_QUOT_DATA: _xmlEntity = _xmlEntity {
-    _private: ptr::null_mut(),
-    type_: XML_ENTITY_DECL as c_int,
-    name: b"quot\0" as *const u8 as *const xmlChar,
-    children: ptr::null_mut(),
-    last: ptr::null_mut(),
-    parent: ptr::null_mut(),
-    next: ptr::null_mut(),
-    prev: ptr::null_mut(),
-    doc: ptr::null_mut(),
-    orig: ptr::null_mut(),
-    content: b"\"\0" as *const u8 as *mut xmlChar,
-    length: 1,
-    etype: XML_INTERNAL_PREDEFINED_ENTITY as c_int,
-    ExternalID: ptr::null(),
-    SystemID: ptr::null(),
-    nexte: ptr::null_mut(),
-    URI: ptr::null(),
-    owner: 0,
-    flags: 0,
-    expandedSize: 0,
-};
-static mut PREDEFINED_APOS_DATA: _xmlEntity = _xmlEntity {
-    _private: ptr::null_mut(),
-    type_: XML_ENTITY_DECL as c_int,
-    name: b"apos\0" as *const u8 as *const xmlChar,
-    children: ptr::null_mut(),
-    last: ptr::null_mut(),
-    parent: ptr::null_mut(),
-    next: ptr::null_mut(),
-    prev: ptr::null_mut(),
-    doc: ptr::null_mut(),
-    orig: ptr::null_mut(),
-    content: b"'\0" as *const u8 as *mut xmlChar,
-    length: 1,
-    etype: XML_INTERNAL_PREDEFINED_ENTITY as c_int,
-    ExternalID: ptr::null(),
-    SystemID: ptr::null(),
-    nexte: ptr::null_mut(),
-    URI: ptr::null(),
-    owner: 0,
-    flags: 0,
-    expandedSize: 0,
-};
-
 /// # UPSTREAM-PARITY
 ///
 /// ```c
 /// xmlEntityPtr xmlGetPredefinedEntity(const xmlChar *name);
 /// ```
 ///
-/// Returns a pointer to the static predefined entity, or NULL.
+/// Returns a pointer to the thread-local predefined entity, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xmlGetPredefinedEntity(name: *const xmlChar) -> *mut _xmlEntity {
-    if name.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe {
-        if crate::libxml2::abi::exports_xml2::xmlStrEqual(
-            name,
-            b"lt\0" as *const u8 as *const xmlChar,
-        ) != 0
-        {
-            return std::ptr::addr_of_mut!(PREDEFINED_LT_DATA);
-        }
-        if crate::libxml2::abi::exports_xml2::xmlStrEqual(
-            name,
-            b"gt\0" as *const u8 as *const xmlChar,
-        ) != 0
-        {
-            return std::ptr::addr_of_mut!(PREDEFINED_GT_DATA);
-        }
-        if crate::libxml2::abi::exports_xml2::xmlStrEqual(
-            name,
-            b"amp\0" as *const u8 as *const xmlChar,
-        ) != 0
-        {
-            return std::ptr::addr_of_mut!(PREDEFINED_AMP_DATA);
-        }
-        if crate::libxml2::abi::exports_xml2::xmlStrEqual(
-            name,
-            b"quot\0" as *const u8 as *const xmlChar,
-        ) != 0
-        {
-            return std::ptr::addr_of_mut!(PREDEFINED_QUOT_DATA);
-        }
-        if crate::libxml2::abi::exports_xml2::xmlStrEqual(
-            name,
-            b"apos\0" as *const u8 as *const xmlChar,
-        ) != 0
-        {
-            return std::ptr::addr_of_mut!(PREDEFINED_APOS_DATA);
-        }
-    }
-    ptr::null_mut()
+    unsafe { crate::libxml2::xml::entities::lookup_predefined_entity(name) }
 }
 
 

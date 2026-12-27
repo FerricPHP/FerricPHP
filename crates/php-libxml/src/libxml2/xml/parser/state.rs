@@ -1321,11 +1321,9 @@ impl XmlParser {
             return Vec::new();
         }
         unsafe {
-            let mut n = 0usize;
-            while *p.add(n) != 0 {
-                n += 1;
-            }
-            std::slice::from_raw_parts(p, n).to_vec()
+            core::ffi::CStr::from_ptr(p as *const c_char)
+                .to_bytes()
+                .to_vec()
         }
     }
 
@@ -7692,11 +7690,11 @@ impl XmlParser {
                         crate::libxml2::xml::tree::search_ns(my_doc, parent_node, ptr::null())
                     };
                     if !ns.is_null() && !(*ns).href.is_null() {
-                        let mut l = 0usize;
-                        while *(*ns).href.add(l) != 0 {
-                            l += 1;
-                        }
-                        return Some(core::slice::from_raw_parts((*ns).href, l).to_vec());
+                        return Some(
+                            core::ffi::CStr::from_ptr((*ns).href as *const c_char)
+                                .to_bytes()
+                                .to_vec(),
+                        );
                     }
                 }
             }

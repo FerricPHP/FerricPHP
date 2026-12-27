@@ -2999,8 +2999,10 @@ pub extern "C" fn xmlGetCharEncodingName(enc: c_int) -> *const c_char {
                 _ => ptr::null(),
             };
         }
-        let e: crate::libxml2::abi::types::xmlCharEncoding = unsafe { core::mem::transmute(enc) };
-        crate::libxml2::xml::encoding::xmlGetCharEncodingName(e)
+        match crate::libxml2::abi::types::xmlCharEncoding::from_c_int(enc) {
+            Some(e) => crate::libxml2::xml::encoding::xmlGetCharEncodingName(e),
+            None => ptr::null(),
+        }
     })
 }
 
