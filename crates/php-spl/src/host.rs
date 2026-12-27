@@ -128,6 +128,13 @@ pub trait SplHost: ArrayContext {
     /// Calls a PHP callable value.
     fn call_callable(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value>;
 
+    /// Calls a PHP callable value with an array of arguments, its string
+    /// keys the names of parameters (`fci.named_params`).
+    fn call_callable_named(&mut self, callable: &Value, params: &ZArray) -> RtResult<Value> {
+        let args: Vec<Value> = params.values().cloned().collect();
+        self.call_callable(callable, &args)
+    }
+
     /// What runs until [`SplHost::leave_function`] is the global function
     /// `name` called with `args` (`call_user_function`): backtraces show it.
     fn enter_function(&mut self, name: &str, args: Vec<Value>) {
