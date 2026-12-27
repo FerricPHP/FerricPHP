@@ -277,6 +277,13 @@ same results, in less code:
   (`Advance::direct()`, `next_start_in()` in `src/match/leads.rs`).
   `the_direct_way_alone_answers_as_the_whole_match` in pcre2-oxide-jit has
   seven patterns of UTF mode and one that skips runs.
+- `DirectSearch::run()` has a short way for the most common match, one of
+  code without a stack that takes all its starts in one call, or has one
+  start (an anchored pattern, or the search after an empty match), and no
+  option but those of the start (`Prepared::run_plain()` in
+  `src/match/direct.rs`, `plain()` in `src/match/direct/lean.rs`). It writes
+  the same results without the loop of the starts. The other matches run in
+  `DirectSearch::run_other()`.
 
 ## Tests
 

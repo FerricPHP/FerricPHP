@@ -70,6 +70,11 @@ pub(crate) struct Direct {
     /// The code runs by `Native::quick()` without a stack, in every
     /// buffer.
     stackless: bool,
+    /// php-pcre: a match without options runs by `lean::plain()`: code
+    /// without a stack, whose starts one call takes, or which has one.
+    plain: bool,
+    /// php-pcre: the pattern has one start.
+    anchored: bool,
     /// php-pcre: a match may start at the end of the subject,
     /// `takes_end()`.
     takes_end: bool,
@@ -130,7 +135,12 @@ impl Direct {
         const SET: u32 = PCRE2_NOTEMPTY_SET | PCRE2_NE_ATST_SET;
         const NOTEMPTY: u32 = PCRE2_NOTEMPTY | PCRE2_NOTEMPTY_ATSTART;
         let set_options = (re.flags & SET) >> (SET.trailing_zeros() - NOTEMPTY.trailing_zeros());
+        let stackless =
+            stackless.is_some_and(|most| most < grow_depth) && ovec_len <= lean::CAPTURES;
+        let one_call = !units.startline && leads.is_none();
         Some(Direct {
+            plain: stackless && one_call && !utf && set_options == 0,
+            anchored: re.overall_options & PCRE2_ANCHORED != 0,
             id: re.id(),
             overall_options: re.overall_options,
             limit_match: re.limit_match,
@@ -140,11 +150,8 @@ impl Direct {
             takes_end: re.minlength == 0 && units.first.is_none() && units.start_bits.is_none(),
             set_options,
             least: usize::from(re.minlength),
-            at_once: !units.startline
-                && re.overall_options & PCRE2_ANCHORED == 0
-                && leads.is_none(),
-            stackless: stackless.is_some_and(|most| most < grow_depth)
-                && ovec_len <= lean::CAPTURES,
+            at_once: one_call && re.overall_options & PCRE2_ANCHORED == 0,
+            stackless,
             stack,
             first_most: stack.and_then(|needs| lean::most_words(needs, ovec_len, grow_depth)),
             prefix: prefix(re, utf),
@@ -347,6 +354,33 @@ impl<'p, U: CodeUnit> Prepared<'p, U> {
     #[inline]
     pub(crate) fn size(&self) -> usize {
         self.plan.size
+    }
+
+    /// php-pcre: `run()` for the most common match, one whose code has no
+    /// stack and whose options only say where it starts, or `None` for
+    /// another one. The block has a buffer of `size()` and no copy of a
+    /// subject.
+    #[inline(always)]
+    pub(crate) fn run_plain<D: Frames + Results<U>>(
+        &self,
+        start_offset: usize,
+        options: u32,
+        data: &mut D,
+    ) -> Option<Option<i32>> {
+        const KNOWN: u32 = PCRE2_ANCHORED | PCRE2_NOTEMPTY_ATSTART | PCRE2_NO_UTF_CHECK;
+        let (plan, end) = (self.plan, self.bytes.len());
+        if !plan.plain || options & !KNOWN != 0 || start_offset > end {
+            return None;
+        }
+        let single = plan.anchored || options & PCRE2_ANCHORED != 0;
+        // As in `Search::at_once()`.
+        if !single
+            && (options & PCRE2_NOTEMPTY_ATSTART != 0
+                || plan.required.is_some() && end - start_offset >= REQ_CU_MAX * 1000)
+        {
+            return None;
+        }
+        Some(lean::plain(self, start_offset, options, single, data))
     }
 
     /// A match at `start_offset` with `options`, or nothing for one that

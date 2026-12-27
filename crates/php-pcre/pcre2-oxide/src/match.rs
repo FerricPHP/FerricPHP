@@ -174,6 +174,21 @@ impl<'p, U: CodeUnit> DirectSearch<'p, U> {
         if data.size() < self.0.size() || data.keeps_copy() {
             return None;
         }
+        match self.0.run_plain(start_offset, options, data) {
+            Some(rc) => rc,
+            None => self.run_other(start_offset, options, data),
+        }
+    }
+
+    /// php-pcre: `run()` for the matches that are not plain, in a frame of
+    /// its own.
+    #[inline(never)]
+    fn run_other<D: Frames + Results<U>>(
+        &self,
+        start_offset: usize,
+        options: u32,
+        data: &mut D,
+    ) -> Option<i32> {
         self.0.run(start_offset, options, data)
     }
 }

@@ -5,7 +5,7 @@
 //! code unit and for the one that a match must have by itself. A start
 //! that `StartUnits::skip()` would pass fails in it at once.
 
-use super::{grow_depth, Search, GROW};
+use super::{grow_depth, Prepared, Search, GROW};
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::find::find_unit;
@@ -59,6 +59,84 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
     let outcome = search.finish(data, rc, start, ends, captures);
     data.set(&outcome);
     Some(outcome.rc)
+}
+
+/// php-pcre: a match that `Prepared::run_plain()` takes, from the start offset
+/// `from` on, or at it alone when it is the `single` start. It gives what
+/// `run()` gives, without the loop of the starts and the parts of a result
+/// that such a match has none of. A single start needs no look for the code
+/// unit that a match must have: the code fails without it, and a limit that
+/// it meets before turns back to the full way, which looks first.
+#[inline(always)]
+pub(super) fn plain<U: CodeUnit, D: Frames + Results<U>>(
+    p: &Prepared<'_, U>,
+    from: usize,
+    options: u32,
+    single: bool,
+    data: &mut D,
+) -> Option<i32> {
+    let (plan, end) = (p.plan, p.bytes.len());
+    let mut words = [Word::UNSET; CAPTURES];
+    let captures = words.get_mut(..plan.ovec_len)?;
+    let mut call = Call::new(p.bytes, from, p.tables, captures);
+    let both = (options, plan.overall_options);
+    let least = plan.least.max(1);
+    let room = end - from >= least;
+    let mut rc = MATCH_NOMATCH;
+    // Without the room for a match with text, `from` is the end of the
+    // subject when an empty one is left.
+    if room || plan.takes_end() {
+        let last = if room && !single { end - least } else { from };
+        call.begin(from, last, both, p.limit);
+        if !single && plan.required.is_some() {
+            call.seek_required();
+        }
+        rc = p.native.quick(&mut call);
+        if rc == MATCH_NOMATCH && !single && plan.takes_end() && call.start() < end && last < end {
+            call.begin(end, end, both, p.limit);
+            rc = p.native.quick(&mut call);
+        }
+    }
+    let start = call.start();
+    let (eptr, start_used, last_used) = call.ends();
+    if rc == MATCH_MATCH && (start < from || eptr < start || eptr > end) {
+        rc = PCRE2_ERROR_INTERNAL;
+    }
+    if rc == MATCH_NOMATCH {
+        rc = PCRE2_ERROR_NOMATCH;
+        data.set_startchar(0);
+    } else if rc == MATCH_MATCH {
+        let captures = words.get(..plan.ovec_len).unwrap_or_default();
+        let top = top_of(captures);
+        let [first, second, pairs @ ..] = data.offsets() else {
+            return None;
+        };
+        first.set(start);
+        second.set(eptr);
+        rc = match top <= pairs.len() {
+            true => (top / 2 + 1) as i32,
+            false => 0,
+        };
+        for (k, (to, word)) in pairs.iter().zip(captures).enumerate() {
+            to.set(if k < top { word.whole() } else { PCRE2_UNSET });
+        }
+        data.set_startchar(start);
+        data.set_used(start_used, last_used.max(eptr));
+    } else if rc == GROW {
+        return None;
+    } else {
+        // An error of the native code, which leaves no result.
+        data.release_subject();
+        data.set_startchar(0);
+        data.set_rc(rc);
+        data.set_pattern(plan.id, None, options, false);
+        return Some(rc);
+    }
+    data.set_rc(rc);
+    data.set_pattern(plan.id, None, options, false);
+    data.set_lengths(end, from);
+    data.set_subject(Some(p.subject));
+    Some(rc)
 }
 
 /// The loop of the starts from `from` on. php-pcre: it takes the search
