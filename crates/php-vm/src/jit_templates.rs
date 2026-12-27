@@ -9,6 +9,12 @@
 //! take is a jump to the op's own handler with the registers untouched.
 //! A template reads only what cannot change after the handlers are set and
 //! addresses the op through r14, so a copied op array runs it as well.
+//!
+//! The code area is mapped read-execute. Only while templates are written
+//! into it, under its lock, are the pages being filled writable as well
+//! (they stay executable: other threads may be running templates), as
+//! `zend_jit_unprotect()` and `zend_jit_protect()` do for the C JIT's buffer
+//! in a thread-safe build (ref: ext/opcache/jit/zend_jit.c).
 
 use crate::zend_op::ZendOp;
 
@@ -251,10 +257,14 @@ mod imp {
     }
 
     /// The code area: one mapping, filled from the start, never freed.
+    /// Read-execute, but for the pages from `writable_from` on while
+    /// templates are being written (see [`Area::protect`]).
     struct Area {
         base: *mut u8,
         len: usize,
         used: usize,
+        /// The offset (of a page) from which the area is writable now.
+        writable_from: Option<usize>,
         /// Templates by (opcode, operand kind, baked operands, fallback).
         made: HashMap<(u8, u8, [u32; 3], usize), usize>,
         /// The safe-point flag, when generated code can test it.
@@ -310,6 +320,9 @@ mod imp {
     // SAFETY: the mapping is only written under the mutex.
     unsafe impl Send for Area {}
 
+    /// The size of a page of memory (x86-64 Linux).
+    const PAGE: usize = 4096;
+
     static AREA: OnceLock<Option<Mutex<Area>>> = OnceLock::new();
     /// The code area's start and length, to tell a template's address
     /// without taking the lock.
@@ -326,7 +339,7 @@ mod imp {
                 libc::mmap(
                     std::ptr::null_mut(),
                     len,
-                    libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                    libc::PROT_READ | libc::PROT_EXEC,
                     libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
                     -1,
                     0,
@@ -340,6 +353,7 @@ mod imp {
                 base: base.cast(),
                 len,
                 used: 0,
+                writable_from: None,
                 made: HashMap::default(),
                 asm: Asm::default(),
                 due: if boxed_slice_starts_with_ptr() {
@@ -1432,18 +1446,62 @@ mod imp {
 
     impl Area {
         /// Copies `code` (no longer than what is left) into the area; its
-        /// address there.
-        fn place(&mut self, code: &[u8]) -> usize {
+        /// address there. `None` when the area cannot be made writable (a
+        /// system that allows no memory both writable and executable).
+        fn place(&mut self, code: &[u8]) -> Option<usize> {
             debug_assert!(self.used + code.len() <= self.len);
+            self.unprotect()?;
             // SAFETY: `used + len <= self.len` (the callers' check): inside
-            // the mapping, which nothing else writes while the lock is held.
+            // the mapping, writable from `used`'s page on, which nothing
+            // else writes while the lock is held.
             let at = unsafe {
                 let p = self.base.add(self.used);
                 std::ptr::copy_nonoverlapping(code.as_ptr(), p, code.len());
                 p as usize
             };
             self.used += code.len().next_multiple_of(16);
-            at
+            Some(at)
+        }
+
+        /// Makes the area writable from the page of the next template on
+        /// (the code before it stays read-execute), until
+        /// [`Area::protect`]. Execute stays: another thread may be
+        /// running a template of these pages.
+        fn unprotect(&mut self) -> Option<()> {
+            if self.writable_from.is_some() {
+                return Some(());
+            }
+            let from = self.used & !(PAGE - 1);
+            // SAFETY: `from .. len` is whole pages of the area's own
+            // mapping; only their protection changes.
+            let r = unsafe {
+                libc::mprotect(
+                    self.base.add(from).cast(),
+                    self.len - from,
+                    libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                )
+            };
+            (r == 0).then(|| self.writable_from = Some(from))
+        }
+
+        /// Read-execute again, once the templates of an op array are
+        /// written. (Should the change fail the pages are tried again
+        /// after the next op array's.)
+        fn protect(&mut self) {
+            let Some(from) = self.writable_from else {
+                return;
+            };
+            // SAFETY: as in `unprotect`.
+            let r = unsafe {
+                libc::mprotect(
+                    self.base.add(from).cast(),
+                    self.len - from,
+                    libc::PROT_READ | libc::PROT_EXEC,
+                )
+            };
+            if r == 0 {
+                self.writable_from = None;
+            }
         }
     }
 
@@ -1470,7 +1528,7 @@ mod imp {
         if a.used + asm.c.len() > a.len {
             return None;
         }
-        let at = a.place(&asm.c);
+        let at = a.place(&asm.c)?;
         a.made.insert(key, at);
         Some(at)
     }
@@ -1718,9 +1776,11 @@ mod imp {
             }
             let at = a.place(&asm.c);
             a.asm = asm;
+            let Some(at) = at else { continue };
             a.made.insert(key, at);
             o.handler = at;
         }
+        a.protect();
     }
 }
 
