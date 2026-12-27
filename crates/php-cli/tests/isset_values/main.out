@@ -1,0 +1,40 @@
+null          f T f T T f f f T f not set empty --
+false         T T T T f f T f T f set empty +-
+true          T f T f f T T f T f set filled filled++
+zero          T T T T f f T f T f set empty +-
+minus         T f T f f T T f T f set filled filled++
+float         T T T T f f T f T f set empty +-
+negative zero T T T T f f T f T f set empty +-
+nan           
+Warning: unexpected NAN value was coerced to bool in main.php on line 8
+
+Warning: unexpected NAN value was coerced to bool in main.php on line 8
+
+Warning: unexpected NAN value was coerced to bool in main.php on line 8
+T f T f f T T f T f set 
+Warning: unexpected NAN value was coerced to bool in main.php on line 14
+filled 
+Warning: unexpected NAN value was coerced to bool in main.php on line 15
+filled+
+Warning: unexpected NAN value was coerced to bool in main.php on line 16
++
+half          T f T f f T T f T f set filled filled++
+empty         T T T T f f T f T f set empty +-
+"0"           T T T T f f T f T f set empty +-
+"00"          T f T f f T T f T f set filled filled++
+"0.0"         T f T f f T T f T f set filled filled++
+space         T f T f f T T f T f set filled filled++
+long          T f T f f T T f T f set filled filled++
+array         T T T T f f T f T f set empty +-
+list          T f T f f T T f T f set filled filled++
+emptied       T T T T f f T f T f set empty +-
+object        T f T f f T T f T f set filled filled++
+closure       T f T f f T T f T f set filled filled++
+resource      T f T f f T T f T f set filled filled++
+closed        T f T f f T T f T f set filled filled++
+bool(false)
+bool(true)
+5 one left ~D none left
+43
+--a-ar-r
+~D end
