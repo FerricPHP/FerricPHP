@@ -47,7 +47,6 @@ applications! {
     emptied_file_used_on,
     #[ignore = "the engine lets one process open a file (turso#1853)"]
     two_processes,
-    #[ignore = "the engine's pragma functions take no schema"]
     schema_argument,
     #[ignore = "the engine writes the text of a CREATE statement anew"]
     schema_text,

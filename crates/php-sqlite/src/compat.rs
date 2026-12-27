@@ -428,7 +428,36 @@ fn create(sql: &[u8], tokens: &[Token]) -> Option<Instead> {
     None
 }
 
-/// A query with `pragma_table_list` without the engine's own tables.
+/// The functions whose second argument names the database. The engine takes
+/// none; without one it finds the object in `main` too.
+const WITH_SCHEMA: [&str; 6] = [
+    "pragma_table_info",
+    "pragma_table_xinfo",
+    "pragma_index_list",
+    "pragma_index_info",
+    "pragma_index_xinfo",
+    "pragma_foreign_key_list",
+];
+
+/// The `, 'main'` in front of the parenthesis that closes the one at `open`:
+/// the indices of the comma and of the parenthesis.
+fn main_argument(sql: &[u8], tokens: &[Token], open: usize) -> Option<(usize, usize)> {
+    let mut depth = 0;
+    let close = (open..tokens.len()).find(|i| {
+        match tokens[*i].bytes(sql) {
+            b"(" => depth += 1,
+            b")" => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    })?;
+    let comma = close.checked_sub(2).filter(|i| *i > open + 1)?;
+    let main = tokens[comma + 1].name(sql).eq_ignore_ascii_case("main");
+    (main && tokens[comma].is(sql, ",")).then_some((comma, close))
+}
+
+/// A query with `pragma_table_list` without the engine's own tables, and with
+/// the functions of [`WITH_SCHEMA`] without the argument `'main'`.
 fn pragma_functions(sql: &[u8], tokens: &[Token]) -> Option<Instead> {
     /// The words that can follow a table and are not its other name.
     const AFTER: [&str; 17] = [
@@ -454,6 +483,13 @@ fn pragma_functions(sql: &[u8], tokens: &[Token]) -> Option<Instead> {
     let mut copied = 0;
     for (i, t) in tokens.iter().enumerate() {
         let next = tokens.get(i + 1);
+        if next.is_some_and(|n| n.is(sql, "(")) && WITH_SCHEMA.iter().any(|f| t.is(sql, f)) {
+            if let Some((comma, close)) = main_argument(sql, tokens, i + 1) {
+                out.push_str(std::str::from_utf8(&sql[copied..tokens[comma].start]).ok()?);
+                copied = tokens[close].start;
+            }
+            continue;
+        }
         if !t.name(sql).eq_ignore_ascii_case("pragma_table_list")
             || next.is_some_and(|n| n.is(sql, "(") || n.is(sql, "."))
             || i == 0
@@ -552,5 +588,25 @@ mod tests {
             assert_eq!(made, want.replace('X', LIST));
         }
         assert_eq!(run(&c, "select * from pragma_table_list('t')"), None);
+    }
+
+    #[test]
+    fn functions_with_main() {
+        let c = Conn;
+        for (given, want) in [
+            (
+                "select * from pragma_table_xinfo('t', 'main') order by cid",
+                "select * from pragma_table_xinfo('t') order by cid",
+            ),
+            (
+                "select 1 from pragma_index_list('a,b', main) il, PRAGMA_index_info(il.name, \"main\") ii",
+                "select 1 from pragma_index_list('a,b') il, PRAGMA_index_info(il.name) ii",
+            ),
+        ] {
+            assert_eq!(sql(&c, given), want);
+        }
+        assert_eq!(run(&c, "select * from pragma_table_info('main')"), None);
+        assert_eq!(run(&c, "select * from pragma_table_info('t', 'aux')"), None);
+        assert_eq!(run(&c, "select 'pragma_table_info(1, main)'"), None);
     }
 }
