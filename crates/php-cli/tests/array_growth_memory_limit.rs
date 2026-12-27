@@ -74,13 +74,28 @@ fn a_huge_block_moved_names_the_whole_new_block() {
 
 /// The moved block is checked whole against the hard limit, which counts
 /// the heap's chunks: `zend_mm_hard_limit_error()` prints to stderr and
-/// leaves with `_exit(137)`, before the shutdown function.
+/// leaves with `_exit(137)`, before the shutdown function. Whether the block
+/// has to move is up to the kernel: now and then the pages after it are free,
+/// it grows where it is, and the growth is over the limit (PHP 8.5: 209 of
+/// 1,000 runs, this one: 14).
 #[test]
 fn a_huge_block_moved_past_the_hard_limit_ends_the_process() {
-    for (limit, hard) in [("11M", 23_068_672), ("13M", 27_262_976)] {
+    for (limit, bytes, hard) in [
+        ("11M", 11_534_336, 23_068_672),
+        ("13M", 13_631_488, 27_262_976),
+    ] {
         let out = output(limit);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if out.status.code() == Some(255) {
+            assert_eq!(
+                stdout,
+                fatal(bytes, 8_392_704, 3) + "262145 10489856\n",
+                "{limit}"
+            );
+            continue;
+        }
         assert_eq!(out.status.code(), Some(137), "{limit}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{limit}");
+        assert_eq!(stdout, "", "{limit}");
         assert_eq!(
             String::from_utf8_lossy(&out.stderr),
             format!(
