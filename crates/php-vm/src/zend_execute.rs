@@ -21144,10 +21144,15 @@ unsafe fn zend_icall_method_exists(
                 (v0.kind(), v1.kind())
             {
                 let cls = &crate::object::data_unchecked(o).class;
-                if cls.internal == crate::class::InternalKind::None
-                    && crate::ext::hooks_of(o).is_none()
+                // A method of the class's table exists for any object; what
+                // else a builtin class answers to is the function's to ask.
+                let found = cls
+                    .find_method(m.as_bytes())
+                    .is_some_and(|f| !crate::builtins::core::is_forwarder(cls, f));
+                if found
+                    || (cls.internal == crate::class::InternalKind::None
+                        && crate::ext::hooks_of(o).is_none())
                 {
-                    let found = cls.find_method(m.as_bytes()).is_some();
                     Vm::free_icall_slots(slots, 2);
                     return icall_done(vm, Value::Bool(found), ret);
                 }
@@ -32390,13 +32395,18 @@ unsafe fn flf_property_exists_2(
             if crate::classlink::logging_enabled() {
                 return None;
             }
-            let raw = s.as_bytes();
-            let bytes = raw.strip_prefix(b"\\").unwrap_or(raw);
-            let cls = if s.is_known_ascii_lowercase() {
-                vm.classes.get(bytes)
+            let known = vm.known_class(s);
+            let cls = if let Some(c) = &known {
+                c
             } else {
-                crate::classlink::with_lc(bytes, |lc| vm.classes.get(lc))
-            }?;
+                let raw = s.as_bytes();
+                let bytes = raw.strip_prefix(b"\\").unwrap_or(raw);
+                if s.is_known_ascii_lowercase() {
+                    vm.classes.get(bytes)
+                } else {
+                    crate::classlink::with_lc(bytes, |lc| vm.classes.get(lc))
+                }?
+            };
             let found = cls.prop_map.contains_key(prop)
                 || cls.static_map.contains_key(prop)
                 || cls.props.iter().any(|x| {

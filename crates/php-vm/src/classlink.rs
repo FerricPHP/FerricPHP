@@ -218,7 +218,7 @@ impl Vm {
     ///
     /// [`ClassTable::known`]: crate::class_table::ClassTable::known
     #[inline]
-    fn known_class(&self, name: &ZStr) -> Option<Rc<Class>> {
+    pub(crate) fn known_class(&self, name: &ZStr) -> Option<Rc<Class>> {
         let c = self.classes.known(name)?;
         note_lookup(c.lc_name.as_bytes(), Some(c));
         Some(c.clone())
