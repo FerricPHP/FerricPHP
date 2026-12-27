@@ -293,6 +293,7 @@ impl Vm {
             callable_cache: Box::new(std::array::from_fn(|_| {
                 zend_execute::CallableByName::default()
             })),
+            callable_cache_used: [0; zend_execute::CALLABLE_CACHE / 64],
             zend_bridges: Vec::new(),
             zend_include_ctx: None,
             zend_include_code: None,
