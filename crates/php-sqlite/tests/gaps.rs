@@ -64,7 +64,6 @@ gaps! {
     attach_read_only,
     #[ignore = "auto_vacuum is off from the first write on"]
     auto_vacuum_kept,
-    #[ignore = "the process aborts at its end"]
     persistent_beside_another,
     #[ignore = "SQLite3::IGNORE shows the column instead of hiding it"]
     authorizer_ignore,
