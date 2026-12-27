@@ -2,17 +2,17 @@
 
 **FerricPHP** (formerly `buzzs-rust-php-project`) is an independent, from-scratch re-implementation of PHP 8.5+ in Rust whose goal is 100% `php-src` `.phpt` conformance and runtime performance matching or beating the classic C implementation.
 
-- **Conformance:** **22,491 / 22,492** in-scope `php-src` `.phpt` tests passing (**1 failure**, `Zend/tests/bug43128.phpt` over its memory limit; **0 warnings**), plus **5,767 of 5,835** Rust workspace unit/integration tests passing (68 failing, across 219 binaries) — recorded in [20-DEC-2026.full-test-run.log](20-DEC-2026.full-test-run.log).
-- **Script speed (no JIT):** **0.999× C PHP 8.5.13** total wall time (1.000× CPU time) across 281 benchmarks (`perf/bench/timing.py`, 222/281 within `1.10×` C) using a pure C-layout bytecode interpreter with zero JIT.
-- **Real applications (25 WordPress & MediaWiki pages):** **1.29× C** first request (**1.58×** vs C without JIT) and **1.58× C** cached repeat against C PHP 8.5.13 with JIT enabled (`apps/wordpress/home` at **0.36× / 1.09× C**).
-- **WebAssembly:** compiles to `site/wasm/ferricphp.wasm` (with bundled SQLite3, PCRE2, libxml2/DOM/HTML5, Oniguruma, zlib, and OPcache) powering live client-side WordPress, MediaWiki, `phpinfo()`, and a PHP Playground in `site/try.html`.
+- **Conformance:** **22,468+ / 22,547** in-scope `php-src` `.phpt` tests passing (**65** known baseline failures across Turso SQLite, `rustls` TLS cuts, and remaining `php-intl` gaps; **0 warnings**, **0 unexpected passes**), with nine C libraries replaced by Rust engines — latest full-run archive in [27-DEC-2026.full-test-run.log](27-DEC-2026.full-test-run.log) (earlier logs archived under `logs/`).
+- **Script speed (no JIT):** **0.949× C PHP 8.5** total wall time (**0.950×** CPU time) across the `perf/bench/timing.py` suite using a pure C-layout bytecode interpreter with zero JIT (`lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`).
+- **Real applications (25 WordPress & MediaWiki pages):** **1.11× C** first request (**1.46×** vs C without JIT) and **1.30× C** cached repeat against C PHP 8.5 with JIT enabled (`apps/wordpress/home` at **0.32× / 0.92× C**, `apps/mediawiki/main-page` at **0.87× / 1.10× C**).
+- **WebAssembly:** compiles to `site/wasm/ferricphp.wasm` powering live client-side WordPress, MediaWiki, `phpinfo()`, and a PHP Playground in `site/try.html`.
 
-| Benchmark suite (20 Dec 2026, `e61829e3b`) | C PHP 8.5.13 (`/usr/bin/php8.5`) | FerricPHP (release, no JIT) | Ratio |
+| Benchmark suite (27 Dec 2026, `fat` LTO release) | C PHP 8.5 (`/usr/bin/php8.5`) | FerricPHP (release, no JIT) | Ratio |
 | --- | --- | --- | --- |
-| 281 scripts wall-clock (`perf/bench/timing.py`) | 15.66 s | 15.65 s | **0.999×** |
-| 281 scripts CPU (user + system) | 15.59 s | 15.58 s | **1.000×** |
-| 25 WP + MW pages, 1st request (C JIT on / off) | 2,036 ms / 1,658 ms | 2,622 ms | **1.29× / 1.58×** |
-| 25 WP + MW pages, repeat request (C JIT on) | 1,131 ms | 1,789 ms | **1.58×** |
+| Scripts wall-clock (`perf/bench/timing.py`) | 13.15 s | 12.48 s | **0.949×** |
+| Scripts CPU (user + system) | 13.07 s | 12.42 s | **0.950×** |
+| 25 WP + MW pages, 1st request (C JIT on / off) | 2,138 ms / 1,665 ms | 2,381 ms | **1.11× / 1.46×** |
+| 25 WP + MW pages, repeat request (C JIT on) | 1,151 ms | 1,499 ms | **1.30×** |
 
 The original PHP is written in C. This project ports it to idiomatic, best-practice Rust
 (clippy-pedantic clean, `unsafe` only in audited FFI modules), matching PHP's observable
@@ -78,11 +78,9 @@ full in-scope PHPT suite on the release `php` (every PASS/FAIL line, a diff for 
 checked against `phpt-baseline.txt`) and `perf/bench/timing.py` against `/usr/bin/php8.5`. All of
 the output goes to `<DD-MON-YYYY>.full-test-run.log` in the repository root, ending in a summary
 of the four phases, and the script commits that file locally (it never pushes).
-The latest is `20-DEC-2026.full-test-run.log`.
+The latest is `27-DEC-2026.full-test-run.log` (older historical runs live in `logs/`).
 
-Use these incremental dev-profile builds for correctness checks and scoped PHPT
-runs. Reserve `--release` for performance measurements: the release profile uses
-thin LTO and one codegen unit, which makes rebuilding test executables expensive.
+Use incremental dev-profile builds (`cargo build`) or `--profile release-fast` (thin LTO, 50 codegen units) for correctness checks and scoped PHPT runs. Reserve `--release` for production builds and performance measurements: `[profile.release]` uses `lto = "fat"`, `codegen-units = 1`, and `strip = "symbols"`, which produces the fastest and smallest binary (~101 MB) at the cost of a longer final link.
 Keep build directories consistent and avoid `cargo clean` during edit/test loops.
 For multiple affected crates, combine their `-p` selectors in one command.
 
