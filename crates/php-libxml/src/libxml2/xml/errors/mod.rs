@@ -1651,15 +1651,15 @@ mod legacy_plain {
         let _ = ctx;
         unsafe { emit_legacy_message("error", msg) };
     }
-    unsafe fn warning(ctx: *mut c_void, msg: *const c_char) {
+    unsafe extern "C" fn warning(ctx: *mut c_void, msg: *const c_char) {
         let _ = ctx;
         unsafe { emit_legacy_message("warning", msg) };
     }
-    unsafe fn validity_error(ctx: *mut c_void, msg: *const c_char) {
+    unsafe extern "C" fn validity_error(ctx: *mut c_void, msg: *const c_char) {
         let _ = ctx;
         unsafe { emit_legacy_message("validity error", msg) };
     }
-    unsafe fn validity_warning(ctx: *mut c_void, msg: *const c_char) {
+    unsafe extern "C" fn validity_warning(ctx: *mut c_void, msg: *const c_char) {
         let _ = ctx;
         unsafe { emit_legacy_message("validity warning", msg) };
     }
