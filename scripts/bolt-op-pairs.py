@@ -12,7 +12,8 @@ files it wrote with BUZZS_OP_PAIRS=<file> (crates/php-vm/src/op_pairs.rs): which
 ran after which, how often. Written is a branch profile in BOLT's fdata format: a jump from
 the end of the one handler to the start of the other, for each pair.
 
---weigh: the training's processes made to count for what they say about an application. A
+--weigh: the branches of the counting itself taken out of the training's profiles, and its
+processes made to count for what they say about an application. A
 benchmark runs a few loops billions of times and would decide the order of the functions by
 itself. PROFILE.<pid>.fdata of a process with less than half the distinct branches of the
 broadest one, and its PAIRS.<pid>, are divided by LOOPS in place (what ran stays at least 1).
@@ -34,6 +35,8 @@ HOT = [
     "3Jmp", "8FetchDimKh8_Kh1_Kh0_", "8FeFetchRKb0_", "9AssignObjKh0_Kh8_",
 ]
 LOOPS = 1000
+# The counting itself (crates/php-vm/src/op_pairs.rs), which no other run does: not in the profile.
+COUNTING = re.compile(r"op_pairs|zend_count_pair|zend_vm_get_opcode_handler")
 TC = re.compile(r"zend_execute2tcI?NtB2_(.*)")
 
 
@@ -91,7 +94,9 @@ def weigh(profiles, pairs):
     lines = {}
     for f in glob.glob(glob.escape(profiles) + ".*.fdata"):
         with open(f) as branches:
-            lines[f] = branches.readlines()
+            lines[f] = [line for line in branches if not COUNTING.search(line)]
+        with open(f, "w") as branches:
+            branches.writelines(lines[f])
     broadest = max(map(len, lines.values()), default=0)
     loops = [f for f, l in lines.items() if len(l) * 2 < broadest]
     for f in loops:
