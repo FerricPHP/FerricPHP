@@ -1,0 +1,384 @@
+== "\u0000" var_dump, 0
+object(stdClass)#3 (2) {
+[8] Illegal member variable name
+  ["\000"]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+== "\u0000" var_dump, 1
+object(stdClass)#3 (2) {
+[8] Illegal member variable name
+  ["\000"]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+
+Exception: from the handler: Illegal member variable name
+== "\u0000" print_r, 0
+[8] Illegal member variable name
+stdClass Object
+(
+    [\000] => 1
+    [x] => 2
+)
+true
+== "\u0000" print_r, 1
+[8] Illegal member variable name
+stdClass Object
+(
+    [\000] => 1
+    [x] => 2
+)
+
+Exception: from the handler: Illegal member variable name
+== "\u0000" print_r, a string, 0
+[8] Illegal member variable name
+"stdClass Object\n(\n    [\u0000] => 1\n    [x] => 2\n)\n"
+== "\u0000" print_r, a string, 1
+[8] Illegal member variable name
+
+Exception: from the handler: Illegal member variable name
+== "\u0000" var_export, 0
+[8] Illegal member variable name
+(object) array(
+   '\000' => 1,
+   'x' => 2,
+)== "\u0000" var_export, 1
+[8] Illegal member variable name
+(object) array(
+   '\000' => 1,
+   'x' => 2,
+)
+Exception: from the handler: Illegal member variable name
+== "\u0000" var_export, a string, 0
+[8] Illegal member variable name
+"(object) array(\n   '\u0000' => 1,\n   'x' => 2,\n)"
+== "\u0000" var_export, a string, 1
+[8] Illegal member variable name
+
+Exception: from the handler: Illegal member variable name
+== "\u0000" debug_zval_refcount, 0
+
+Error: Call to undefined function debug_zval_refcount()
+== "\u0000" debug_zval_refcount, 1
+
+Error: Call to undefined function debug_zval_refcount()
+== "\u0000" get_object_vars, 0
+["\u0000","x"]
+== "\u0000" get_object_vars, 1
+["\u0000","x"]
+== "\u0000" json_encode, 0
+"{\"x\":2}"
+== "\u0000" json_encode, 1
+"{\"x\":2}"
+== "\u0000" array, 0
+["\u0000","x"]
+== "\u0000" array, 1
+["\u0000","x"]
+== "\u0000" serialize, 0
+"O:8:\"stdClass\":2:{s:1:\"\u0000\";i:1;s:1:\"x\";i:2;}"
+== "\u0000" serialize, 1
+"O:8:\"stdClass\":2:{s:1:\"\u0000\";i:1;s:1:\"x\";i:2;}"
+== "\u0000" get_mangled_object_vars, 0
+["\u0000","x"]
+== "\u0000" get_mangled_object_vars, 1
+["\u0000","x"]
+== "\u0000" var_dump of two, 0
+array(2) {
+  [0]=>
+  object(stdClass)#3 (2) {
+[8] Illegal member variable name
+    ["\000"]=>
+    int(1)
+    ["x"]=>
+    int(2)
+  }
+  [1]=>
+  int(1)
+}
+object(stdClass)#3 (2) {
+[8] Illegal member variable name
+  ["\000"]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+== "\u0000" var_dump of two, 1
+array(2) {
+  [0]=>
+  object(stdClass)#3 (2) {
+[8] Illegal member variable name
+    ["\000"]=>
+    int(1)
+    ["x"]=>
+    int(2)
+  }
+  [1]=>
+  int(1)
+}
+object(stdClass)#3 (2) {
+  ["\000"]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+
+Exception: from the handler: Illegal member variable name
+== "\u0000\u0000a" var_dump, 0
+object(stdClass)#14 (2) {
+[8] Illegal member variable name
+  ["\000\000a"]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+== "\u0000\u0000a" var_dump, 1
+object(stdClass)#14 (2) {
+[8] Illegal member variable name
+  ["\000\000a"]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+
+Exception: from the handler: Illegal member variable name
+== "\u0000\u0000a" print_r, 0
+[8] Illegal member variable name
+stdClass Object
+(
+    [\000\000a] => 1
+    [x] => 2
+)
+true
+== "\u0000\u0000a" print_r, 1
+[8] Illegal member variable name
+stdClass Object
+(
+    [\000\000a] => 1
+    [x] => 2
+)
+
+Exception: from the handler: Illegal member variable name
+== "\u0000\u0000a" print_r, a string, 0
+[8] Illegal member variable name
+"stdClass Object\n(\n    [\u0000\u0000a] => 1\n    [x] => 2\n)\n"
+== "\u0000\u0000a" print_r, a string, 1
+[8] Illegal member variable name
+
+Exception: from the handler: Illegal member variable name
+== "\u0000\u0000a" var_export, 0
+[8] Illegal member variable name
+(object) array(
+   '\000\000a' => 1,
+   'x' => 2,
+)== "\u0000\u0000a" var_export, 1
+[8] Illegal member variable name
+(object) array(
+   '\000\000a' => 1,
+   'x' => 2,
+)
+Exception: from the handler: Illegal member variable name
+== "\u0000\u0000a" var_export, a string, 0
+[8] Illegal member variable name
+"(object) array(\n   '\u0000\u0000a' => 1,\n   'x' => 2,\n)"
+== "\u0000\u0000a" var_export, a string, 1
+[8] Illegal member variable name
+
+Exception: from the handler: Illegal member variable name
+== "\u0000\u0000a" debug_zval_refcount, 0
+
+Error: Call to undefined function debug_zval_refcount()
+== "\u0000\u0000a" debug_zval_refcount, 1
+
+Error: Call to undefined function debug_zval_refcount()
+== "\u0000\u0000a" get_object_vars, 0
+["\u0000\u0000a","x"]
+== "\u0000\u0000a" get_object_vars, 1
+["\u0000\u0000a","x"]
+== "\u0000\u0000a" json_encode, 0
+"{\"x\":2}"
+== "\u0000\u0000a" json_encode, 1
+"{\"x\":2}"
+== "\u0000\u0000a" array, 0
+["\u0000\u0000a","x"]
+== "\u0000\u0000a" array, 1
+["\u0000\u0000a","x"]
+== "\u0000\u0000a" serialize, 0
+"O:8:\"stdClass\":2:{s:3:\"\u0000\u0000a\";i:1;s:1:\"x\";i:2;}"
+== "\u0000\u0000a" serialize, 1
+"O:8:\"stdClass\":2:{s:3:\"\u0000\u0000a\";i:1;s:1:\"x\";i:2;}"
+== "\u0000\u0000a" get_mangled_object_vars, 0
+["\u0000\u0000a","x"]
+== "\u0000\u0000a" get_mangled_object_vars, 1
+["\u0000\u0000a","x"]
+== "\u0000\u0000a" var_dump of two, 0
+array(2) {
+  [0]=>
+  object(stdClass)#14 (2) {
+[8] Illegal member variable name
+    ["\000\000a"]=>
+    int(1)
+    ["x"]=>
+    int(2)
+  }
+  [1]=>
+  int(1)
+}
+object(stdClass)#14 (2) {
+[8] Illegal member variable name
+  ["\000\000a"]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+== "\u0000\u0000a" var_dump of two, 1
+array(2) {
+  [0]=>
+  object(stdClass)#14 (2) {
+[8] Illegal member variable name
+    ["\000\000a"]=>
+    int(1)
+    ["x"]=>
+    int(2)
+  }
+  [1]=>
+  int(1)
+}
+object(stdClass)#14 (2) {
+  ["\000\000a"]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+
+Exception: from the handler: Illegal member variable name
+== "\u0000ab" var_dump, 0
+object(stdClass)#16 (2) {
+[8] Corrupt member variable name
+  ["\000ab"]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+== "\u0000ab" var_dump, 1
+object(stdClass)#16 (2) {
+[8] Corrupt member variable name
+  ["\000ab"]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+
+Exception: from the handler: Corrupt member variable name
+== "\u0000ab" print_r, 0
+[8] Corrupt member variable name
+stdClass Object
+(
+    [\000ab] => 1
+    [x] => 2
+)
+true
+== "\u0000ab" print_r, 1
+[8] Corrupt member variable name
+stdClass Object
+(
+    [\000ab] => 1
+    [x] => 2
+)
+
+Exception: from the handler: Corrupt member variable name
+== "\u0000ab" print_r, a string, 0
+[8] Corrupt member variable name
+"stdClass Object\n(\n    [\u0000ab] => 1\n    [x] => 2\n)\n"
+== "\u0000ab" print_r, a string, 1
+[8] Corrupt member variable name
+
+Exception: from the handler: Corrupt member variable name
+== "\u0000ab" var_export, 0
+[8] Corrupt member variable name
+(object) array(
+   '\000ab' => 1,
+   'x' => 2,
+)== "\u0000ab" var_export, 1
+[8] Corrupt member variable name
+(object) array(
+   '\000ab' => 1,
+   'x' => 2,
+)
+Exception: from the handler: Corrupt member variable name
+== "\u0000ab" var_export, a string, 0
+[8] Corrupt member variable name
+"(object) array(\n   '\u0000ab' => 1,\n   'x' => 2,\n)"
+== "\u0000ab" var_export, a string, 1
+[8] Corrupt member variable name
+
+Exception: from the handler: Corrupt member variable name
+== "\u0000ab" debug_zval_refcount, 0
+
+Error: Call to undefined function debug_zval_refcount()
+== "\u0000ab" debug_zval_refcount, 1
+
+Error: Call to undefined function debug_zval_refcount()
+== "\u0000ab" get_object_vars, 0
+["\u0000ab","x"]
+== "\u0000ab" get_object_vars, 1
+["\u0000ab","x"]
+== "\u0000ab" json_encode, 0
+"{\"x\":2}"
+== "\u0000ab" json_encode, 1
+"{\"x\":2}"
+== "\u0000ab" array, 0
+["\u0000ab","x"]
+== "\u0000ab" array, 1
+["\u0000ab","x"]
+== "\u0000ab" serialize, 0
+"O:8:\"stdClass\":2:{s:3:\"\u0000ab\";i:1;s:1:\"x\";i:2;}"
+== "\u0000ab" serialize, 1
+"O:8:\"stdClass\":2:{s:3:\"\u0000ab\";i:1;s:1:\"x\";i:2;}"
+== "\u0000ab" get_mangled_object_vars, 0
+["\u0000ab","x"]
+== "\u0000ab" get_mangled_object_vars, 1
+["\u0000ab","x"]
+== "\u0000ab" var_dump of two, 0
+array(2) {
+  [0]=>
+  object(stdClass)#16 (2) {
+[8] Corrupt member variable name
+    ["\000ab"]=>
+    int(1)
+    ["x"]=>
+    int(2)
+  }
+  [1]=>
+  int(1)
+}
+object(stdClass)#16 (2) {
+[8] Corrupt member variable name
+  ["\000ab"]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+== "\u0000ab" var_dump of two, 1
+array(2) {
+  [0]=>
+  object(stdClass)#16 (2) {
+[8] Corrupt member variable name
+    ["\000ab"]=>
+    int(1)
+    ["x"]=>
+    int(2)
+  }
+  [1]=>
+  int(1)
+}
+object(stdClass)#16 (2) {
+  ["\000ab"]=>
+  int(1)
+  ["x"]=>
+  int(2)
+}
+
+Exception: from the handler: Corrupt member variable name

@@ -569,6 +569,8 @@ impl RuntimeContext for Vm {
                 // reference only the property holds is not shown as `&`.
                 Some(Owned::Reference(r)) if r.refcount() <= 2 => {
                     props.push((k, PropertySlot::Value(r.get())));
+                    // (php-src reads the slot: nothing becomes a possible root.)
+                    Value::Reference(r).drop_nogc();
                 }
                 Some(v) => props.push((k, PropertySlot::Value(Value::from(v)))),
                 None => {

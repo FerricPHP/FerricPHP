@@ -1,0 +1,8 @@
+p, var_dump: 2
+p, print_r: 0
+p, var_export: 0
+
+Fatal error: Uncaught Error: Call to undefined function debug_zval_refcount() in dumproots.php:13
+Stack trace:
+#0 {main}
+  thrown in dumproots.php on line 13

@@ -78,11 +78,14 @@ fn print_r(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn var_export(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let _scope = dump::begin_dump();
     let v = a.at(0);
     if b(a, 1) {
         let mut out = Out::collect();
         dump::var_export(vm, &mut out, &v, 1)?;
-        return Ok(sv(out.finish(vm)));
+        let s = out.finish(vm);
+        raise_after_dump(vm)?;
+        return Ok(sv(s));
     }
     // `php_var_export_ex` builds the whole export in a buffer: warnings
     // (circular references) and output of user code run meanwhile come
@@ -95,6 +98,7 @@ fn var_export(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if !bytes.is_empty() {
         vm.echo(&bytes);
     }
+    raise_after_dump(vm)?;
     Ok(Value::Null)
 }
 

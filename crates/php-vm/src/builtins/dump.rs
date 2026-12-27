@@ -12,7 +12,7 @@
 
 use crate::class::ConstExpr;
 use crate::vm::{Vm, VmResult};
-use php_runtime::dump::{export_string, unmangle_property_name};
+use php_runtime::dump::{broken_property_name, export_string, unmangle_property_name};
 use php_runtime::float::{format_double, format_double_h};
 use php_runtime::ops::{GuardKind, RecursionGuard};
 use php_runtime::{
@@ -202,6 +202,20 @@ fn cstr(b: &[u8]) -> &[u8] {
     b.iter().position(|&c| c == 0).map_or(b, |p| &b[..p])
 }
 
+/// The properties or elements a dump walks. php-src reads them in their table:
+/// that these handles go makes no value a possible root of a cycle.
+struct Walked(Vec<(ArrayKey, PropertySlot)>);
+
+impl Drop for Walked {
+    fn drop(&mut self) {
+        for (_, slot) in self.0.drain(..) {
+            if let PropertySlot::Value(v) = slot {
+                v.drop_nogc();
+            }
+        }
+    }
+}
+
 fn object_dump(
     vm: &mut Vm,
     out: &mut Out,
@@ -389,6 +403,32 @@ fn put_key(out: &mut Out, k: &ArrayKey, level: usize) {
             out.put(s.as_bytes());
             out.put(b"\"]=>\n");
         }
+    }
+}
+
+/// The notice of `zend_unmangle_property_name_ex()` about a property whose
+/// name starts like a mangled one and is none. The dump goes on: what a
+/// handler throws comes out at its end, and nothing more is said until then.
+fn check_name(vm: &mut Vm, out: &mut Out, k: &ArrayKey) -> VmResult<()> {
+    let KeyRef::Str(s) = k.kind() else {
+        return Ok(());
+    };
+    let Some(what) = broken_property_name(s.as_bytes()) else {
+        return Ok(());
+    };
+    if has_deferred_throw() || vm.pending_throw.is_some() {
+        return Ok(());
+    }
+    out.flush(vm);
+    match vm.diagnostic(ErrorLevel::Notice, what) {
+        Ok(()) => Ok(()),
+        Err(e) => match vm.rt_throw(e) {
+            t @ crate::vm::Throw::Exception(_) => {
+                defer_throw(t);
+                Ok(())
+            }
+            t => Err(t),
+        },
     }
 }
 
@@ -765,6 +805,11 @@ pub(crate) fn var_dump(
         _ => value,
     };
     match value.kind() {
+        // A reference to a place `unserialize()` has yet to write.
+        Kind::Undef if !common.is_empty() => {
+            out.put(common);
+            out.put(b"UNKNOWN:0\n");
+        }
         Kind::Undef | Kind::Null => {
             out.put(common);
             out.put(b"NULL\n");
@@ -1031,12 +1076,14 @@ fn var_dump_object(
             }
         }
     }
-    for (k, slot) in properties.iter().flatten() {
+    let properties = Walked(properties.unwrap_or_default());
+    for (k, slot) in &properties.0 {
         let Some(_depth) = Depth::enter(vm) else {
             out.spaces(level + 1);
             out.put(b"nesting level too deep");
             continue;
         };
+        check_name(vm, out, k)?;
         put_property_key(out, k, level);
         match slot {
             PropertySlot::Value(v) => {
@@ -1107,11 +1154,12 @@ pub(crate) fn print_r(vm: &mut Vm, out: &mut Out, value: &Value, indent: usize) 
                 out.put(b" *RECURSION*");
                 return Ok(());
             };
-            let entries: Vec<(ArrayKey, PropertySlot)> = a
-                .iter()
-                .map(|(k, v)| (k.clone(), PropertySlot::Value(v.clone())))
-                .collect();
-            print_hash(vm, out, &entries, indent, false)
+            let entries = Walked(
+                a.iter()
+                    .map(|(k, v)| (k.clone(), PropertySlot::Value(v.clone())))
+                    .collect(),
+            );
+            print_hash(vm, out, &entries.0, indent, false)
         }
         Kind::Object(o) => {
             let cls = crate::object::class_of(o).clone();
@@ -1138,10 +1186,11 @@ pub(crate) fn print_r(vm: &mut Vm, out: &mut Out, value: &Value, indent: usize) 
                 (ObjectKind::Enum { .. }, None) => enum_props(vm, o)?,
                 (_, p) => p.unwrap_or_default(),
             };
+            let entries = Walked(entries);
             // `Z_PROTECT_RECURSION_P()` once `zend_get_properties_for()` is
             // back: a `__debugInfo()` may print the object itself.
             let _guard = RecursionGuard::try_enter(GuardKind::Debug, o.addr());
-            print_hash(vm, out, &entries, indent, true)
+            print_hash(vm, out, &entries.0, indent, true)
         }
         Kind::Float(f) => {
             out.put(format_double(*f, vm.precision(), false).as_bytes());
@@ -1181,6 +1230,9 @@ fn print_hash(
         let PropertySlot::Value(v) = slot else {
             continue;
         };
+        if is_object {
+            check_name(vm, out, k)?;
+        }
         out.spaces(inner);
         out.put(b"[");
         match k.kind() {
@@ -1268,7 +1320,9 @@ pub(crate) fn var_export(vm: &mut Vm, out: &mut Out, value: &Value, level: usize
         Kind::Object(o) => return var_export_object(vm, out, o, level),
         Kind::Reference(r) => {
             let v = r.get();
-            return var_export(vm, out, &v, level);
+            let done = var_export(vm, out, &v, level);
+            v.drop_nogc();
+            return done;
         }
     }
     Ok(())
@@ -1299,7 +1353,8 @@ fn var_export_object(vm: &mut Vm, out: &mut Out, o: &Obj, level: usize) -> VmRes
             out.put(b"::__set_state(array(\n");
         }
     }
-    for (k, slot) in info.properties.iter().flatten() {
+    let properties = Walked(info.properties.unwrap_or_default());
+    for (k, slot) in &properties.0 {
         let PropertySlot::Value(v) = slot else {
             continue;
         };
@@ -1307,8 +1362,17 @@ fn var_export_object(vm: &mut Vm, out: &mut Out, o: &Obj, level: usize) -> VmRes
         match k.kind() {
             KeyRef::Int(i) => out.put(i.to_string().as_bytes()),
             KeyRef::Str(s) => {
+                check_name(vm, out, k)?;
                 let (_, prop) = unmangle_property_name(s.as_bytes());
-                out.put(&export_string(prop));
+                // (Escaped as `addcslashes()` does it: a NUL stays one.)
+                out.put(b"'");
+                for &c in prop {
+                    if matches!(c, b'\'' | b'\\') {
+                        out.put(b"\\");
+                    }
+                    out.put(&[c]);
+                }
+                out.put(b"'");
             }
         }
         out.put(b" => ");
