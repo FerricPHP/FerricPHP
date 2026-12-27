@@ -24,6 +24,10 @@ use crate::call::{off, Needs, BAIL, CALL_BYTES, F_EMPTY_FAILS, F_END_ANCHORED, R
 
 /// The longest program that the second scheme takes.
 const MOST_INSTS: usize = 80;
+/// php-pcre: the longest one that has no code in the first scheme, which is
+/// on the interpreter otherwise. A search makes code later the longer the
+/// program is.
+const MOST_ALONE: usize = 400;
 
 /// The variables of the state of constructs that stay in registers. The
 /// state of the others lives in slots of the frame, which keeps the work
@@ -37,6 +41,24 @@ type Set = [bool; 256];
 pub(crate) struct Second {
     pub func: Function,
     pub needs: Needs,
+}
+
+/// php-pcre: what a group has to put back that nothing goes back into once
+/// it matched.
+struct Cut {
+    /// The height of the stack before the group, when the group pushes.
+    level: Option<Variable>,
+    /// The places of the captures inside, with their values from before the
+    /// group, or `None` for those that are not set there.
+    olds: Vec<(i32, Option<[Variable; 2]>)>,
+}
+
+/// php-pcre: the capture that an instruction sets.
+fn sets(inst: &Inst) -> Option<u16> {
+    match *inst {
+        Inst::Ket { cap, .. } | Inst::CutKet { cap } if cap != 0 => Some(cap),
+        _ => None,
+    }
 }
 
 struct Two<'p, 'f> {
@@ -64,8 +86,15 @@ struct Two<'p, 'f> {
     matched: Block,
     /// Inside a repeated group, where the state goes to the stack.
     nested: bool,
+    /// php-pcre: inside a repeated group, where a capture may be set
+    /// already. Inside a group that nothing goes back into, the state stays
+    /// in variables there too.
+    looped: bool,
     /// Every match passes here, so a capture needs no undoing.
     sure: bool,
+    /// php-pcre: the pattern reads its captures, so a try must not see
+    /// those of the one before it.
+    reads: bool,
     leads: Vec<usize>,
     /// The first and the last unit that a word boundary looked at, when
     /// the pattern has one, as the text that a match used.
@@ -92,7 +121,11 @@ pub(crate) fn second(
     tables: &[u8],
 ) -> Option<Second> {
     let insts = prog.insts();
-    if insts.len() > MOST_INSTS || insts.len() < 3 || isa.pointer_type() != I64 {
+    let most = match insts.iter().any(Inst::is_alone) {
+        true => MOST_ALONE,
+        false => MOST_INSTS,
+    };
+    if insts.len() > most || insts.len() < 3 || isa.pointer_type() != I64 {
         return None;
     }
     // php-pcre: UTF mode and the word boundaries of a class have the code
@@ -207,7 +240,9 @@ pub(crate) fn second(
         pushed: false,
         matched,
         nested: false,
+        looped: false,
         sure: false,
+        reads: insts.iter().any(|inst| matches!(inst, Inst::Cref(_))),
         leads: Vec::new(),
         used,
         one_branch: false,
@@ -415,7 +450,9 @@ impl<'p> Two<'p, '_> {
         let (Inst::OuterBra { next }
         | Inst::Bra { next }
         | Inst::Group { next }
-        | Inst::Assert { next, .. }) = *insts.get(bra)?
+        | Inst::Assert { next, .. }
+        | Inst::Once { next, .. }
+        | Inst::Possessive { next, .. }) = *insts.get(bra)?
         else {
             return None;
         };
@@ -439,6 +476,8 @@ impl<'p> Two<'p, '_> {
             Inst::Rep { mode, min, max, .. } => min != max && mode != RepMode::Possessive,
             Inst::Alt { .. } | Inst::BraZero { .. } | Inst::BraMinZero { .. } => true,
             Inst::Ket { kind, .. } => kind != OP_KET,
+            // php-pcre: the number of its branch.
+            Inst::Cond { .. } => true,
             _ => false,
         })
     }
@@ -446,7 +485,7 @@ impl<'p> Two<'p, '_> {
     fn has_capture(&self, from: usize, to: usize) -> bool {
         self.insts()[from..to]
             .iter()
-            .any(|inst| matches!(*inst, Inst::Ket { cap, .. } if cap != 0))
+            .any(|inst| sets(inst).is_some())
     }
 
     /// php-pcre: whether the instructions have a group that repeats.
@@ -481,7 +520,7 @@ impl<'p> Two<'p, '_> {
             self.set(self.eptr, s);
             self.live = 0;
             self.count();
-            self.sure = last == 0;
+            self.sure = last == 0 && !self.reads;
             let fail = self.seq(from, to, next)?;
             self.end(fail);
             if k != last {
@@ -835,11 +874,42 @@ impl<'p> Two<'p, '_> {
                 Inst::Bra { .. } | Inst::Group { .. } => {
                     (fail, i) = self.group(i, false, fail)?;
                 }
+                // php-pcre: an atomic or a conditional group is the one
+                // branch of a group of its own here.
+                Inst::BraZero { after }
+                    if matches!(
+                        self.insts().get(i + 1),
+                        Some(Inst::Once { .. } | Inst::Cond { .. })
+                    ) =>
+                {
+                    self.count();
+                    let after = after as usize;
+                    fail = self.optional(&[(i + 1, after)], false, 0, fail)?;
+                    i = after;
+                }
                 Inst::BraZero { .. } => (fail, i) = self.group(i + 1, true, fail)?,
                 Inst::SkipZero { after } => i = after as usize,
                 // php-pcre: assertions, `OP_REVERSE` and `OP_FAIL`.
                 Inst::Assert { ket, not, .. } => {
-                    self.assertion(i, ket as usize, not, fail)?;
+                    let ket = ket as usize;
+                    if not {
+                        self.refused(i, ket, fail)?;
+                    } else {
+                        fail = self.once(i, ket, true, fail)?;
+                    }
+                    i = ket + 1;
+                }
+                // php-pcre: atomic, possessive and conditional groups.
+                Inst::Once { ket, .. } => {
+                    fail = self.once(i, ket as usize, false, fail)?;
+                    i = ket as usize + 1;
+                }
+                Inst::Possessive { ket, zero, .. } => {
+                    fail = self.possessive(i, ket as usize, zero, fail)?;
+                    i = ket as usize + 1;
+                }
+                Inst::Cond { next, ket } => {
+                    fail = self.cond(i, next, ket as usize, fail)?;
                     i = ket as usize + 1;
                 }
                 Inst::Reverse(count) => {
@@ -864,43 +934,108 @@ impl<'p> Two<'p, '_> {
         Some(fail)
     }
 
-    /// php-pcre: an assertion, whose ket is at `ket`. Each branch that is
-    /// tried counts as a frame. Nothing goes back into it once it is over, so
-    /// what its places to go back to need stays in variables inside a repeated
-    /// group too, and the words of its own groups go away with it.
-    fn assertion(&mut self, i: usize, ket: usize, not: bool, fail: Block) -> Option<()> {
-        let repeats = self.has_repeated(i + 1, ket);
-        // The interpreter keeps the frames of a positive assertion that
-        // matched, whose number the words on the stack would no longer bound.
-        if repeats && !not {
-            return None;
+    /// php-pcre: notes what the group from `from` to `to`, that nothing goes
+    /// back into once it matched, has to put back.
+    fn enter(&mut self, from: usize, to: usize) -> Cut {
+        let mut level = None;
+        if self.has_repeated(from, to) {
+            let (var, sp) = (self.var(), self.get(self.sp));
+            self.set(var, sp);
+            level = Some(var);
         }
-        let branches = self.branches(i, ket)?;
-        let start = self.var();
-        let e = self.get(self.eptr);
-        self.set(start, e);
-        let level = if repeats {
-            let level = self.var();
-            let sp = self.get(self.sp);
-            self.set(level, sp);
-            Some(level)
-        } else {
-            None
-        };
+        let insts = self.insts();
+        let mut caps: Vec<u16> = insts[from..to].iter().filter_map(sets).collect();
+        caps.sort_unstable();
+        caps.dedup();
+        let mut olds = Vec::new();
+        for cap in caps {
+            let outside = [&insts[..from], &insts[to..]].concat();
+            let set = self.looped || outside.iter().any(|inst| sets(inst) == Some(cap));
+            let at = 16 * (i32::from(cap) - 1);
+            let old = set.then(|| {
+                let vars = [self.var(), self.var()];
+                for (var, at) in vars.into_iter().zip([at, at + 8]) {
+                    let word = self.load(self.buf, at);
+                    self.set(var, word);
+                }
+                vars
+            });
+            olds.push((at, old));
+        }
+        Cut { level, olds }
+    }
+
+    /// php-pcre: drops the words that a group left on the stack.
+    fn drop_words(&mut self, cut: &Cut) {
+        if let Some(level) = cut.level {
+            let sp = self.get(level);
+            self.set(self.sp, sp);
+        }
+    }
+
+    /// php-pcre: puts the captures and the stack back to those before a
+    /// group.
+    fn put_back(&mut self, cut: &Cut) {
+        for &(at, old) in &cut.olds {
+            let [s, e] = match old {
+                Some(vars) => vars.map(|var| self.get(var)),
+                None => [self.em.int(-1); 2],
+            };
+            self.store(s, self.buf, at);
+            self.store(e, self.buf, at + 8);
+        }
+        self.drop_words(cut);
+    }
+
+    /// php-pcre: goes on after a group that matched. Returns the block for a
+    /// failure behind it, which puts back what the group did.
+    fn leave(&mut self, cut: &Cut, fail: Block) -> Block {
+        if cut.level.is_none() && cut.olds.is_empty() {
+            return fail;
+        }
+        let olds = cut.olds.iter().filter_map(|&(_, old)| old).flatten();
+        let vars: Vec<Variable> = cut.level.into_iter().chain(olds).collect();
+        let nested = self.nested && !vars.is_empty();
+        if nested {
+            let words: Vec<Value> = vars.iter().map(|&var| self.get(var)).collect();
+            self.push(&words);
+        }
+        let back = self.block();
+        self.aside(back, |two| {
+            if nested {
+                let sp = two.get(two.sp);
+                let sp = two.add(sp, -8 * vars.len() as i64);
+                two.set(two.sp, sp);
+                for (k, &var) in vars.iter().enumerate() {
+                    let word = two.load(sp, 8 * k as i32);
+                    two.set(var, word);
+                }
+            }
+            two.put_back(cut);
+            two.jump(fail);
+        });
+        back
+    }
+
+    /// php-pcre: the branches of a group that nothing goes back into once
+    /// one of them matched, so their state stays in variables. Each branch
+    /// that is tried counts as a frame. `then` writes the way on after a
+    /// branch, and `none` is the one after the last branch failed. Returns
+    /// the most frames and the least words at the end of a branch.
+    fn cut_branches(
+        &mut self,
+        branches: &[(usize, usize)],
+        start: Variable,
+        none: Block,
+        mut then: impl FnMut(&mut Self),
+    ) -> Option<(usize, usize)> {
         let nested = std::mem::replace(&mut self.nested, false);
         let sure = std::mem::replace(&mut self.sure, false);
         let (live, low) = (self.live, self.low);
-        let mut most = live;
+        let (mut most, mut least) = (live, usize::MAX);
         let last = branches.len() - 1;
-        let after = self.block();
         for (k, &(from, to)) in branches.iter().enumerate() {
-            let next = if k != last {
-                self.block()
-            } else if not {
-                after
-            } else {
-                fail
-            };
+            let next = if k == last { none } else { self.block() };
             (self.live, self.low) = (live, low);
             if k > 0 {
                 let e = self.get(start);
@@ -908,24 +1043,169 @@ impl<'p> Two<'p, '_> {
             }
             self.count();
             self.seq(from, to, next)?;
-            most = most.max(self.live);
-            if let Some(level) = level {
-                let sp = self.get(level);
-                self.set(self.sp, sp);
-            }
-            self.jump(if not { fail } else { after });
+            (most, least) = (most.max(self.live), least.min(self.low));
+            then(self);
             if k != last {
                 self.at(next);
             }
         }
+        (self.nested, self.sure) = (nested, sure);
+        (self.live, self.low) = (live, low);
+        Some((most, least))
+    }
+
+    /// php-pcre: an atomic group, whose ket is at `ket`, or a positive
+    /// assertion, which goes on where it started. The interpreter keeps the
+    /// frames of the branch that matched, so the words of its repeated
+    /// groups, whose number bounds that of the frames, stay as well.
+    fn once(&mut self, i: usize, ket: usize, looks: bool, fail: Block) -> Option<Block> {
+        let branches = self.branches(i, ket)?;
+        let cut = self.enter(i + 1, ket);
+        let (start, after) = (self.var(), self.block());
+        let e = self.get(self.eptr);
+        self.set(start, e);
+        let ends = self.cut_branches(&branches, start, fail, |two| two.jump(after))?;
+        (self.live, self.low) = ends;
+        self.at(after);
+        if looks {
+            let e = self.get(start);
+            self.set(self.eptr, e);
+        }
+        Some(self.leave(&cut, fail))
+    }
+
+    /// php-pcre: a negative assertion, whose ket is at `ket`.
+    fn refused(&mut self, i: usize, ket: usize, fail: Block) -> Option<()> {
+        let branches = self.branches(i, ket)?;
+        let cut = self.enter(i + 1, ket);
+        let (start, after) = (self.var(), self.block());
+        let e = self.get(self.eptr);
+        self.set(start, e);
+        self.cut_branches(&branches, start, after, |two| {
+            two.put_back(&cut);
+            two.jump(fail);
+        })?;
         self.at(after);
         let e = self.get(start);
         self.set(self.eptr, e);
-        self.live = if not { live } else { most };
-        self.low = low;
-        self.nested = nested;
-        self.sure = sure;
         Some(())
+    }
+
+    /// php-pcre: a group with a possessive repeat, whose ket is at `ket`. An
+    /// iteration gives its frames back, and an empty one is the last.
+    fn possessive(&mut self, i: usize, ket: usize, zero: bool, fail: Block) -> Option<Block> {
+        let branches = self.branches(i, ket)?;
+        let cap = self.insts().get(ket).and_then(sets);
+        let mut cut = self.enter(i + 1, ket + 1);
+        let (start, once) = (self.var(), self.var());
+        if !zero {
+            let none = self.em.int(0);
+            self.set(once, none);
+        }
+        let (head, none, after) = (self.block(), self.block(), self.block());
+        self.jump(head);
+        self.at(head);
+        let e = self.get(self.eptr);
+        self.set(start, e);
+        let looped = std::mem::replace(&mut self.looped, true);
+        self.cut_branches(&branches, start, none, |two| {
+            two.drop_words(&cut);
+            let (s, e) = (two.get(start), two.get(two.eptr));
+            if let Some(cap) = cap {
+                let at = 16 * (i32::from(cap) - 1);
+                two.store(s, two.buf, at);
+                two.store(e, two.buf, at + 8);
+            }
+            if !zero {
+                let one = two.em.int(1);
+                two.set(once, one);
+            }
+            let empty = two.cmp(IntCC::Equal, e, s);
+            two.br(empty, after, head);
+        })?;
+        self.looped = looped;
+        self.at(none);
+        let e = self.get(start);
+        self.set(self.eptr, e);
+        if zero {
+            self.jump(after);
+        } else {
+            let once = self.get(once);
+            self.br(once, after, fail);
+        }
+        self.at(after);
+        cut.level = None;
+        Some(self.leave(&cut, fail))
+    }
+
+    /// php-pcre: a conditional group, whose ket is at `ket` and whose second
+    /// branch is at `next`. Without one a false condition goes on after the
+    /// group. The branch runs in place, and the frames of an assertion that
+    /// is the condition are gone after it.
+    fn cond(&mut self, i: usize, next: u32, ket: usize, fail: Block) -> Option<Block> {
+        let (yes, no) = (self.block(), self.block());
+        let (live, low) = (self.live, self.low);
+        let mut start = None;
+        let from = match *self.insts().get(i + 1)? {
+            Inst::Cref(group) => {
+                let s = self.load(self.buf, 16 * (i32::from(group) - 1));
+                let unset = self.em.int(-1);
+                let set = self.cmp(IntCC::NotEqual, s, unset);
+                self.br(set, yes, no);
+                i + 2
+            }
+            Inst::Assert { ket: end, not, .. } => {
+                let end = end as usize;
+                let branches = self.branches(i + 1, end)?;
+                let cut = self.enter(i + 2, end);
+                let (var, e) = (self.var(), self.get(self.eptr));
+                self.set(var, e);
+                let (hit, miss) = if not { (no, yes) } else { (yes, no) };
+                self.cut_branches(&branches, var, miss, |two| {
+                    two.drop_words(&cut);
+                    two.jump(hit);
+                })?;
+                start = Some(var);
+                end + 1
+            }
+            _ => return None,
+        };
+        let ends = match next {
+            NONE => [(from, ket), (ket, ket)],
+            alt => [(from, alt as usize), (alt as usize + 1, ket)],
+        };
+        let sure = std::mem::replace(&mut self.sure, false);
+        let (joined, which) = (self.block(), self.var());
+        let mut fails = [fail; 2];
+        let (mut most, mut least) = (live, usize::MAX);
+        for (k, (block, (from, to))) in [yes, no].into_iter().zip(ends).enumerate() {
+            self.at(block);
+            (self.live, self.low) = (live, low);
+            if let Some(start) = start {
+                let e = self.get(start);
+                self.set(self.eptr, e);
+            }
+            fails[k] = self.seq(from, to, fail)?;
+            self.mark(which, k as i64);
+            (most, least) = (most.max(self.live), least.min(self.low));
+            self.jump(joined);
+        }
+        self.sure = sure;
+        (self.live, self.low) = (most, least);
+        if !self.nested && fails == [fail; 2] {
+            self.at(joined);
+            return Some(fail);
+        }
+        let back = self.block();
+        self.at(back);
+        let n = if self.nested {
+            self.pop::<1>()[0]
+        } else {
+            self.get(which)
+        };
+        self.br(n, fails[1], fails[0]);
+        self.at(joined);
+        Some(back)
     }
 
     /// php-pcre: a character as a code unit and a mask: a unit matches when
@@ -1537,16 +1817,21 @@ impl<'p> Two<'p, '_> {
             return fail;
         }
         let (at, buf) = (16 * (i32::from(cap) - 1), self.buf);
-        let twice = self
-            .insts()
-            .iter()
-            .filter(|inst| matches!(inst, Inst::Ket { cap: c, .. } if *c == cap))
-            .count()
-            > 1;
-        let keep = !self.sure && (self.nested || twice);
+        let all = self.insts().iter().filter_map(sets);
+        let twice = all.filter(|&c| c == cap).count() > 1;
+        // php-pcre: the old value stays in variables outside a repeated group
+        // and inside one that nothing goes back into.
+        let keep = !self.sure && (self.looped || twice);
+        let (nested, mut vars) = (self.nested, None);
         if keep {
             let old = [self.load(buf, at), self.load(buf, at + 8)];
-            self.push(&old);
+            if nested {
+                self.push(&old);
+            } else {
+                let [s, e] = *vars.insert([self.var(), self.var()]);
+                self.set(s, old[0]);
+                self.set(e, old[1]);
+            }
         }
         let (s, e) = (self.get(gstart), self.get(self.eptr));
         self.store(s, buf, at);
@@ -1557,7 +1842,9 @@ impl<'p> Two<'p, '_> {
         }
         let back = self.block();
         self.aside(back, |two| {
-            let [s, e] = if keep {
+            let [s, e] = if let Some(vars) = vars {
+                vars.map(|var| two.get(var))
+            } else if keep {
                 two.pop::<2>()
             } else {
                 let none = two.em.int(-1);
@@ -1698,6 +1985,7 @@ impl<'p> Two<'p, '_> {
         self.room_used = true;
         let (live, low) = (self.live, self.low);
         let outer = std::mem::replace(&mut self.nested, true);
+        let looped = std::mem::replace(&mut self.looped, true);
         let sure = std::mem::replace(&mut self.sure, false);
         if needs {
             let e = self.get(self.eptr);
@@ -1738,6 +2026,7 @@ impl<'p> Two<'p, '_> {
         self.push(&[word]);
         self.jump(iter);
         self.nested = outer;
+        self.looped = looped;
         self.sure = sure;
 
         self.at(iter_fail);

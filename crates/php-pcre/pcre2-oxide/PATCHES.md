@@ -190,7 +190,7 @@ same results, in less code:
   never sets. The test `other_opcodes_and_options_leave_no_program`
   expects a program for them.
 - The program also takes the assertions (`OP_ASSERT`, `OP_ASSERT_NOT`,
-  `OP_ASSERTBACK`, `OP_ASSERTBACK_NOT`) with no capture inside them, the
+  `OP_ASSERTBACK`, `OP_ASSERTBACK_NOT`), the
   fixed moves back at the start of the branches of a lookbehind
   (`OP_REVERSE`) and `OP_FAIL`, as `Inst::Assert`, `Inst::AssertKet`,
   `Inst::Reverse` and `Inst::Fail`; the original leaves them to the engine
@@ -200,6 +200,20 @@ same results, in less code:
   `other_opcodes_and_options_leave_no_program`, assertions that keep no
   program take the place of `(?=a)`, and
   `assertions_decode_with_their_branches_and_moves_back` is new.
+- The program also takes atomic groups (`OP_ONCE`), groups with a
+  possessive repeat without an upper limit (`OP_BRAPOS`, `OP_CBRAPOS`,
+  `OP_SBRAPOS`, `OP_SCBRAPOS`, with `OP_BRAPOSZERO`) and conditional groups
+  (`OP_COND`) whose condition is a capture that is set (`OP_CREF`) or an
+  assertion, as `Inst::Once`, `Inst::Possessive`, `Inst::CutKet`,
+  `Inst::Cond`, `Inst::Cref` and `Inst::CondKet`; the original leaves them
+  to the engine of the frames. The other conditions stay there, a capture
+  inside an assertion that is a condition (the interpreter keeps it after
+  a negative one that matched as well), and an atomic or a conditional
+  group that repeats without a limit and not possessively. A pattern of UTF
+  mode with one of these groups has no program, as native code has none for
+  it. `(?>a)` left
+  `other_opcodes_and_options_leave_no_program` for patterns of these, and
+  `groups_without_a_way_back_decode_with_their_branches` is new.
 - The program takes patterns of UTF mode (`PCRE2_UTF`) and of
   `PCRE2_UCP`, which the original leaves to the engine of the frames
   (`Program::utf()`). A class (`OP_CLASS`, `OP_NCLASS`, `OP_XCLASS`), a
