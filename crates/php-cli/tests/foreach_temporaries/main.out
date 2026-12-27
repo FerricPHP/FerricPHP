@@ -1,0 +1,19 @@
+a b ~a after
+~b 
+~d broken off
+~c 
+~e ~g returned f
+~f 
+~i ~h in the loop at h
+
+step
+step
+~j thrown by j on line 3
+6
+12 34 6
+1 2 NULL
+2 4 k ~k 
+l ~m finally ~l generator gone
+l ~m finally ~l 
+array object ~n end
+bool(true)
