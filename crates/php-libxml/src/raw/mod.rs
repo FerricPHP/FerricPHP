@@ -22,11 +22,27 @@
 //! behaviour), stashed, and resumed once control is back in Rust (see
 //! [`guard`]).
 
+#[cfg(test)]
+pub(crate) mod chvalid_oracle;
+#[cfg(test)]
+pub(crate) mod encoding_oracle;
+#[cfg(test)]
+pub(crate) mod entities_oracle;
 pub mod errors;
+#[cfg(test)]
+pub(crate) mod htmltree_oracle;
 pub mod io;
+#[cfg(test)]
+pub(crate) mod oracle_lib;
 pub mod sax;
 pub mod tree;
+#[cfg(test)]
+pub(crate) mod tree_oracle;
+#[cfg(test)]
+pub(crate) mod uri_oracle;
 pub mod writer;
+#[cfg(test)]
+pub(crate) mod xmlstring_oracle;
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -50,6 +66,36 @@ thread_local! {
     static PENDING_PANIC: RefCell<Option<Box<dyn Any + Send>>> = const { RefCell::new(None) };
 }
 
+/// The address-space cap of this crate's test builds, 20 GiB (the owner's
+/// limit, 25 Dec 2026): an oracle test that runs away then fails to
+/// allocate instead of filling the machine's memory and swap, however
+/// the tests are run. Every oracle calls [`ensure_init`] first.
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+fn cap_test_memory() {
+    use std::ffi::c_int;
+    /// `struct rlimit`.
+    #[repr(C)]
+    struct RLimit {
+        cur: u64,
+        max: u64,
+    }
+    extern "C" {
+        fn getrlimit(resource: c_int, rlim: *mut RLimit) -> c_int;
+        fn setrlimit(resource: c_int, rlim: *const RLimit) -> c_int;
+    }
+    /// `RLIMIT_AS` on Linux.
+    const RLIMIT_AS: c_int = 9;
+    const CAP: u64 = 20 << 30;
+    let mut lim = RLimit { cur: 0, max: 0 };
+    // SAFETY: libc calls on a valid `struct rlimit`.
+    unsafe {
+        if getrlimit(RLIMIT_AS, &raw mut lim) == 0 && lim.cur > CAP {
+            lim.cur = CAP.min(lim.max);
+            setrlimit(RLIMIT_AS, &raw const lim);
+        }
+    }
+}
+
 /// Initialises libxml2 once per process and installs this crate's hooks
 /// for the calling thread (structured error handler, I/O factories).
 ///
@@ -57,11 +103,16 @@ thread_local! {
 /// call on a thread.
 pub fn ensure_init() {
     GLOBAL_INIT.call_once(|| {
+        #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+        cap_test_memory();
         // SAFETY: xmlInitParser is idempotent and thread-safe; the entity
         // loader we install is a valid `extern "C"` function for the whole
         // process lifetime. The default loader is read before ours is set.
         unsafe {
             ffi::xmlInitParser();
+            // ext/xsl's startup draws, next after the seed as in C, where
+            // PHP's module startup runs libxml's, then xsl's.
+            crate::libxml2::abi::exports_xslt_ext::startup_registry_draws();
             let previous = ffi::xmlGetExternalEntityLoader();
             let _ = DEFAULT_ENTITY_LOADER.set(DefaultLoader(previous));
             ffi::xmlSetExternalEntityLoader(Some(io::entity_loader_trampoline));
@@ -116,7 +167,7 @@ pub(crate) mod guard {
         if pending() {
             return fallback;
         }
-        match catch_unwind(AssertUnwindSafe(f)) {
+        match catch_unwind(AssertUnwindSafe(|| crate::php_heap(f))) {
             Ok(r) => r,
             Err(payload) => {
                 PENDING_PANIC.with(|p| *p.borrow_mut() = Some(payload));
@@ -172,25 +223,6 @@ pub(crate) unsafe fn opt_slice<'a>(p: *const u8) -> Option<&'a [u8]> {
     }
 }
 
-/// Takes ownership of a libxml2-allocated string, copying it and releasing
-/// it with `xmlFree`.
-///
-/// # Safety
-/// `p` must be NULL or a NUL-terminated string allocated by libxml2's
-/// allocator and not used afterwards.
-pub(crate) unsafe fn take_xml_string(p: *mut u8) -> Option<Vec<u8>> {
-    if p.is_null() {
-        return None;
-    }
-    // SAFETY: p is a valid C string per the caller's contract.
-    let bytes = unsafe { CStr::from_ptr(p.cast::<c_char>()) }
-        .to_bytes()
-        .to_vec();
-    // SAFETY: p was allocated by libxml2 and is released exactly once.
-    unsafe { xml_free(p.cast::<c_void>()) };
-    Some(bytes)
-}
-
 /// Releases memory allocated by libxml2.
 ///
 /// # Safety
@@ -209,27 +241,25 @@ pub(crate) unsafe fn xml_free(p: *mut c_void) {
     }
 }
 
-/// `xmlValidateName(name, 0) == 0`: whether `name` is a valid XML Name.
-pub fn validate_name(name: &[u8]) -> bool {
-    ensure_init();
-    let c = c_string(name);
-    // SAFETY: c is a valid NUL-terminated string for the call's duration.
-    unsafe { ffi::xmlValidateName(c.as_ptr().cast(), 0) == 0 }
-}
-
 /// `xmlParseCharEncoding(name)` mapped to PHP's sniffing rule
 /// (`<= XML_CHAR_ENCODING_NONE` collapses to `NONE`).
 pub(crate) fn parse_char_encoding(name: &[u8]) -> i32 {
-    let c = c_string(name);
-    // SAFETY: c is a valid C string.
-    let enc = unsafe { ffi::xmlParseCharEncoding(c.as_ptr()) };
-    enc.max(ffi::XML_CHAR_ENCODING_NONE)
+    crate::port::encoding::parse_char_encoding(name, c_toupper).max(ffi::XML_CHAR_ENCODING_NONE)
 }
 
-/// Thin RFC 3986 helpers backed by libxml2's URI module.
+/// The C library's `toupper` of a `char`, as libxml2 calls it: the byte
+/// goes in sign-extended and comes back truncated to a byte.
+pub(crate) fn c_toupper(b: u8) -> u8 {
+    #[allow(clippy::cast_possible_wrap)]
+    let c = std::ffi::c_int::from(b as i8);
+    // SAFETY: toupper accepts any `char` value and EOF.
+    let u = unsafe { ffi::toupper(c) };
+    u.to_le_bytes()[0]
+}
+
+/// RFC 3986 helpers, on the Rust port of libxml2's URI module.
 pub mod uri {
-    use super::{c_string, ensure_init, take_xml_string};
-    use crate::ffi;
+    use crate::port::uri as port;
 
     /// Result of `xmlParseURI`: whether it parsed and the scheme, if any.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,52 +269,47 @@ pub mod uri {
     }
 
     /// `xmlParseURI(s)`; `None` when libxml2 rejects the string.
+    #[must_use]
     pub fn parse(s: &[u8]) -> Option<ParsedUri> {
-        ensure_init();
-        let c = c_string(s);
-        // SAFETY: c is a valid C string; the returned URI is freed below.
-        unsafe {
-            let uri = ffi::xmlParseURI(c.as_ptr());
-            if uri.is_null() {
-                return None;
-            }
-            let scheme = super::opt_bytes((*uri).scheme);
-            ffi::xmlFreeURI(uri);
-            Some(ParsedUri { scheme })
-        }
+        port::parse_uri(s).map(|u| ParsedUri { scheme: u.scheme })
     }
 
-    /// Scheme detection used by `XMLWriter`'s path resolution: escapes the
-    /// source with `xmlURIEscapeStr(source, ":")` and parses it as a URI
-    /// reference.
+    /// Scheme detection used by `XMLWriter`'s and DOM's path resolution:
+    /// escapes the source with `xmlURIEscapeStr(source, ":")` and parses it
+    /// as a URI reference.
+    #[must_use]
     pub fn reference_scheme(s: &[u8]) -> Option<Vec<u8>> {
-        ensure_init();
-        let c = c_string(s);
-        // SAFETY: all pointers are checked for NULL; the escaped string
-        // and the URI are released before returning.
-        unsafe {
-            let uri = ffi::xmlCreateURI();
-            if uri.is_null() {
-                return None;
-            }
-            let esc = ffi::xmlURIEscapeStr(c.as_ptr().cast(), c":".as_ptr().cast());
-            if !esc.is_null() {
-                ffi::xmlParseURIReference(uri, esc.cast());
-                super::xml_free(esc.cast());
-            }
-            let scheme = super::opt_bytes((*uri).scheme);
-            ffi::xmlFreeURI(uri);
-            scheme
+        let mut uri = port::Uri::default();
+        if let Some(esc) = port::uri_escape_str(s, b":") {
+            port::parse_uri_reference(&mut uri, &esc);
         }
+        uri.scheme
     }
 
     /// `xmlURIUnescapeString(s, 0, NULL)`.
+    #[must_use]
     pub fn unescape(s: &[u8]) -> Option<Vec<u8>> {
-        ensure_init();
-        let c = c_string(s);
-        // SAFETY: the result is a fresh libxml2 allocation (or NULL).
-        unsafe {
-            take_xml_string(ffi::xmlURIUnescapeString(c.as_ptr(), 0, std::ptr::null_mut()).cast())
-        }
+        Some(port::uri_unescape_string(s, 0))
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod tests {
+    /// Once libxml2 is initialised, a test build's address space is capped
+    /// at 20 GiB.
+    #[test]
+    fn test_builds_cap_their_address_space() {
+        super::ensure_init();
+        let limits = std::fs::read_to_string("/proc/self/limits").unwrap_or_default();
+        let line = limits
+            .lines()
+            .find(|l| l.starts_with("Max address space"))
+            .unwrap_or_default();
+        let soft: u64 = line
+            .split_whitespace()
+            .nth(3)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(u64::MAX);
+        assert!(soft <= 20 << 30, "{line}");
     }
 }

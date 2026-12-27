@@ -5,8 +5,8 @@
 //! the exception hierarchy, over the library's [`PollCtx`].
 
 use php_runtime::{Kind, Owned};
+use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::os::fd::RawFd;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -90,8 +90,8 @@ struct HandleData(Option<Resource>);
 
 thread_local! {
     /// Watchers registered per stream id (`stream->poll_watchers`).
-    static STREAM_WATCHERS: RefCell<HashMap<u64, Vec<Weak<RefCell<WatcherState>>>>> =
-        RefCell::new(HashMap::new());
+    static STREAM_WATCHERS: RefCell<FxHashMap<u64, Vec<Weak<RefCell<WatcherState>>>>> =
+        const { RefCell::new(FxHashMap::with_hasher(rustc_hash::FxBuildHasher)) };
     static WATCHER_CLASS: RefCell<Option<Rc<Class>>> = const { RefCell::new(None) };
 }
 
@@ -255,7 +255,7 @@ fn handle_is_valid(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(cell) = res::cell_of(&r).filter(|c| !r.is_closed() && !c.is_closed()) else {
         return Ok(Value::Bool(false));
     };
-    let eof = res::with_stream(vm, &cell, php_streams::stream::Stream::eof)?.unwrap_or(true);
+    let eof = res::with_stream(vm, &cell, |s| s.eof())?.unwrap_or(true);
     Ok(Value::Bool(!eof))
 }
 
@@ -281,6 +281,7 @@ fn stream_unwatch(w: &Rc<RefCell<WatcherState>>) {
                 m.remove(&id);
             }
         }
+        php_streams::stream::set_closes_watched(!m.is_empty());
     });
 }
 
@@ -308,8 +309,14 @@ fn retire(ctx: &CtxRef, w: &Rc<RefCell<WatcherState>>) {
 
 /// `php_io_poll_stream_notify_close()`: the stream `id` is being closed.
 fn notify_close(id: u64) {
+    // Closes come here while some stream has watchers.
     let Some(list) = STREAM_WATCHERS
-        .try_with(|m| m.try_borrow_mut().ok().and_then(|mut m| m.remove(&id)))
+        .try_with(|m| {
+            let mut m = m.try_borrow_mut().ok()?;
+            let list = m.remove(&id);
+            php_streams::stream::set_closes_watched(!m.is_empty());
+            list
+        })
         .ok()
         .flatten()
     else {
@@ -608,6 +615,7 @@ fn context_add(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             .or_default()
             .push(Rc::downgrade(&state));
     });
+    php_streams::stream::set_closes_watched(true);
     Ok(Value::Object(obj))
 }
 
@@ -778,7 +786,7 @@ fn context_gc(c: &ContextData, v: &mut php_vm::gc::GcVisitor<'_>) {
 /// Registers the classes and the stream close hook.
 #[allow(clippy::too_many_lines)] // the class table of io_poll.stub.php
 pub fn register(m: &mut ModuleBuilder<'_>) {
-    php_streams::stream::set_close_hook(Some(Rc::new(notify_close)));
+    php_streams::stream::set_close_hook(Some(notify_close));
     php_vm::gc::register_traverse_with::<Rc<RefCell<WatcherState>>>(watcher_gc);
     php_vm::gc::register_traverse_with::<ContextData>(context_gc);
     let vm = m.vm();

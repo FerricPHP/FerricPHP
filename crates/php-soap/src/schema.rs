@@ -129,8 +129,9 @@ fn anonymous_name(sdl: &Sdl) -> String {
     format!("anonymous{}", sdl.types.as_ref().map_or(0, Vec::len))
 }
 
-/// `schema_location_construct_uri`.
-pub fn location_uri(doc: &Doc, node: NodeId, location: &[u8]) -> String {
+/// `schema_location_construct_uri`: `None` when the location does not
+/// resolve (C's NULL, which loads nothing).
+pub fn location_uri(doc: &Doc, node: NodeId, location: &[u8]) -> Option<String> {
     let loc = lossy(location);
     match node_base(doc, node) {
         Some(base) => build_uri(&loc, Some(&base)),
@@ -138,7 +139,7 @@ pub fn location_uri(doc: &Doc, node: NodeId, location: &[u8]) -> String {
     }
 }
 
-/// `xmlNodeGetBase` without the document URL fallback merged in.
+/// `xmlNodeGetBase`: `None` also when a step of the resolution fails.
 fn node_base(doc: &Doc, node: NodeId) -> Option<String> {
     let mut oldbase: Option<String> = None;
     let mut cur = Some(node);
@@ -147,7 +148,7 @@ fn node_base(doc: &Doc, node: NodeId) -> Option<String> {
             if let Some(b) = doc.attr_value(c, "base", Some(XML_NAMESPACE)) {
                 let b = lossy(b);
                 let nb = match &oldbase {
-                    Some(old) => build_uri(old, Some(&b)),
+                    Some(old) => build_uri(old, Some(&b))?,
                     None => b,
                 };
                 if nb.starts_with("http://") || nb.starts_with("ftp://") || nb.starts_with("urn:") {
@@ -160,109 +161,17 @@ fn node_base(doc: &Doc, node: NodeId) -> Option<String> {
     }
     match (&doc.url, oldbase) {
         (Some(url), None) => Some(url.clone()),
-        (Some(url), Some(old)) => Some(build_uri(&old, Some(url))),
+        (Some(url), Some(old)) => build_uri(&old, Some(url)),
         (None, old) => old,
     }
 }
 
-fn has_scheme(s: &str) -> bool {
-    let b = s.as_bytes();
-    if b.is_empty() || !b[0].is_ascii_alphabetic() {
-        return false;
-    }
-    for &c in &b[1..] {
-        if c == b':' {
-            return true;
-        }
-        if !(c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.')) {
-            return false;
-        }
-    }
-    false
-}
-
-fn remove_dot_segments(path: &str) -> String {
-    let absolute = path.starts_with('/');
-    let mut out: Vec<&str> = Vec::new();
-    let segs: Vec<&str> = path.split('/').collect();
-    let last = segs.len().saturating_sub(1);
-    for (i, seg) in segs.iter().enumerate() {
-        match *seg {
-            "." => {
-                if i == last {
-                    out.push("");
-                }
-            }
-            ".." => {
-                if out.len() > usize::from(absolute) {
-                    out.pop();
-                }
-                if i == last {
-                    out.push("");
-                }
-            }
-            s => out.push(s),
-        }
-    }
-    let mut r = out.join("/");
-    if absolute && !r.starts_with('/') {
-        r.insert(0, '/');
-    }
-    r
-}
-
-/// `xmlBuildURI` (RFC 3986 reference resolution, also for plain paths).
+/// `xmlBuildURI` (RFC 3986 reference resolution), on the Rust port of
+/// libxml2's URI module. `None` where C returns NULL: `uri` does not parse.
 #[must_use]
-pub fn build_uri(uri: &str, base: Option<&str>) -> String {
-    let Some(base) = base else {
-        return uri.to_owned();
-    };
-    if has_scheme(uri) || base.is_empty() {
-        return uri.to_owned();
-    }
-    if uri.is_empty() {
-        return base.to_owned();
-    }
-    let (prefix, base_path) = if has_scheme(base) {
-        let colon = base.find(':').unwrap_or(0);
-        let after = &base[colon + 1..];
-        if let Some(rest) = after.strip_prefix("//") {
-            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-            (
-                format!("{}//{}", &base[..=colon], &rest[..end]),
-                rest[end..].to_owned(),
-            )
-        } else {
-            (base[..=colon].to_owned(), after.to_owned())
-        }
-    } else {
-        (String::new(), base.to_owned())
-    };
-    if uri.starts_with("//") {
-        let scheme_end = prefix.find(':').map_or(0, |p| p + 1);
-        return format!("{}{uri}", &prefix[..scheme_end]);
-    }
-    let base_path = base_path.split(['?', '#']).next().unwrap_or("").to_owned();
-    let merged = if uri.starts_with('/') {
-        uri.to_owned()
-    } else {
-        let dir = match base_path.rfind('/') {
-            Some(p) => &base_path[..=p],
-            None => {
-                if prefix.contains("//") {
-                    "/"
-                } else {
-                    ""
-                }
-            }
-        };
-        format!("{dir}{uri}")
-    };
-    let (path, tail) = match merged.find(['?', '#']) {
-        Some(p) => (merged[..p].to_owned(), merged[p..].to_owned()),
-        None => (merged, String::new()),
-    };
-    format!("{prefix}{}{tail}", remove_dot_segments(&path))
+pub fn build_uri(uri: &str, base: Option<&str>) -> Option<String> {
+    php_libxml::port::uri::build_uri(uri.as_bytes(), base.map(str::as_bytes))
+        .map(|v| String::from_utf8_lossy(&v).into_owned())
 }
 
 impl LoadCtx<'_> {
@@ -292,7 +201,7 @@ impl LoadCtx<'_> {
                     bail!("Parsing Schema: {what} has no 'schemaLocation' attribute");
                 };
                 let uri = location_uri(doc, t, location);
-                self.schema_load_file(None, Some(uri), &tns, false)?;
+                self.schema_load_file(None, uri, &tns, false)?;
             } else if is_xsd(doc, t, "import") {
                 let ns = attr(doc, t, "namespace");
                 let location = doc.attr_value(t, "schemaLocation", None);
@@ -305,7 +214,7 @@ impl LoadCtx<'_> {
                     }
                     bail!("Parsing Schema: can't import schema. Namespace must not match the enclosing schema 'targetNamespace'");
                 }
-                let uri = location.map(|l| location_uri(doc, t, l));
+                let uri = location.and_then(|l| location_uri(doc, t, l));
                 self.schema_load_file(ns, uri, &tns, true)?;
             } else if !is_xsd(doc, t, "annotation") {
                 break;
@@ -1967,19 +1876,39 @@ mod tests {
 
     #[test]
     fn uri_building() {
-        assert_eq!(build_uri("b.xsd", Some("/tmp/x/a.wsdl")), "/tmp/x/b.xsd");
-        assert_eq!(build_uri("../b.xsd", Some("/tmp/x/a.wsdl")), "/tmp/b.xsd");
+        let b = |u, base| build_uri(u, base);
         assert_eq!(
-            build_uri("b.xsd", Some("http://h/p/a.wsdl")),
-            "http://h/p/b.xsd"
+            b("b.xsd", Some("/tmp/x/a.wsdl")).as_deref(),
+            Some("/tmp/x/b.xsd")
         );
         assert_eq!(
-            build_uri("/b.xsd", Some("http://h/p/a.wsdl")),
-            "http://h/b.xsd"
+            b("../b.xsd", Some("/tmp/x/a.wsdl")).as_deref(),
+            Some("/tmp/b.xsd")
         );
-        assert_eq!(build_uri("http://o/x", Some("/tmp/a")), "http://o/x");
-        assert_eq!(build_uri("b.xsd", Some("a.wsdl")), "b.xsd");
-        assert_eq!(build_uri("b.xsd", None), "b.xsd");
+        assert_eq!(
+            b("b.xsd", Some("http://h/p/a.wsdl")).as_deref(),
+            Some("http://h/p/b.xsd")
+        );
+        assert_eq!(
+            b("/b.xsd", Some("http://h/p/a.wsdl")).as_deref(),
+            Some("http://h/b.xsd")
+        );
+        assert_eq!(
+            b("http://o/x", Some("/tmp/a")).as_deref(),
+            Some("http://o/x")
+        );
+        assert_eq!(b("b.xsd", Some("a.wsdl")).as_deref(), Some("b.xsd"));
+        assert_eq!(b("b.xsd", None).as_deref(), Some("b.xsd"));
+        // libxml2 escapes what it resolves, and rejects what does not parse.
+        assert_eq!(
+            b("b%20c.xsd", Some("/tmp/x/a.wsdl")).as_deref(),
+            Some("/tmp/x/b%20c.xsd")
+        );
+        assert_eq!(
+            b("b%20c.xsd", Some("/tmp/a b/x.wsdl")).as_deref(),
+            Some("b%20c.xsd")
+        );
+        assert_eq!(b("b c.xsd", Some("/tmp/x/a.wsdl")), None);
     }
 
     #[test]

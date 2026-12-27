@@ -89,7 +89,7 @@ fn ini_get_all_core_lists_every_extensions_directives() {
     let output = php(&[
         "-r",
         "$c = ini_get_all('core', false); $a = ini_get_all(null, false); \
-         var_dump(isset($c['pcre.jit'], $c['session.name'], $c['precision']), \
+         var_dump(isset($c['pcre.backtrack_limit'], $c['session.name'], $c['precision']), \
          count($c) === count($a), isset(ini_get_all('pcre')['precision']));",
     ]);
     assert!(output.status.success());
@@ -249,4 +249,35 @@ fn opcaches_directives_belong_to_the_module_of_its_name() {
     ]);
     assert!(output.status.success());
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "54 54 54 false");
+}
+
+/// `mysqli.default_socket` and `pdo_mysql.default_socket` default to
+/// `PHP_MYSQL_UNIX_SOCK_ADDR`, Debian's socket, and an empty value keeps
+/// it (`OnUpdateStringUnempty`), so `mysqli_connect('localhost', ...)`
+/// finds the server as under `/usr/bin/php8.5`.
+#[test]
+fn mysql_default_sockets_are_debians() {
+    let code = "var_dump(ini_get('mysqli.default_socket'), ini_get('pdo_mysql.default_socket'));
+        var_dump(ini_set('mysqli.default_socket', ''), ini_get('mysqli.default_socket'));
+        var_dump(ini_set('mysqli.default_socket', '/tmp/x.sock'), ini_get('mysqli.default_socket'));
+        ini_restore('mysqli.default_socket');
+        var_dump(ini_get('mysqli.default_socket'), ini_set('pdo_mysql.default_socket', 'x'));";
+    let sock = "string(27) \"/var/run/mysqld/mysqld.sock\"\n";
+    let expected = format!(
+        "{sock}{sock}bool(false)\n{sock}{sock}string(11) \"/tmp/x.sock\"\n{sock}bool(false)\n"
+    );
+    let out = php(&["-r", code]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    let out = php(&[
+        "-d",
+        "mysqli.default_socket=",
+        "-d",
+        "pdo_mysql.default_socket=",
+        "-r",
+        "var_dump(ini_get('mysqli.default_socket'), ini_get('pdo_mysql.default_socket'));",
+    ]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("{sock}{sock}")
+    );
 }

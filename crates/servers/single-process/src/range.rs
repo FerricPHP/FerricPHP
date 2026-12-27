@@ -541,6 +541,32 @@ mod tests {
     #[test]
     fn preconditions_follow_rfc_9110_order() {
         use Precondition::{Failed, NotModified, Proceed};
+        // `If-Match`, `If-Unmodified-Since`, `If-None-Match`,
+        // `If-Modified-Since` alone.
+        fn m(v: &str) -> Conditions<'_> {
+            Conditions {
+                if_match: Some(v),
+                ..Conditions::default()
+            }
+        }
+        fn u(v: &str) -> Conditions<'_> {
+            Conditions {
+                if_unmodified_since: Some(v),
+                ..Conditions::default()
+            }
+        }
+        fn n(v: &str) -> Conditions<'_> {
+            Conditions {
+                if_none_match: Some(v),
+                ..Conditions::default()
+            }
+        }
+        fn s(v: &str) -> Conditions<'_> {
+            Conditions {
+                if_modified_since: Some(v),
+                ..Conditions::default()
+            }
+        }
         let t = 784_111_777;
         let date = php_cli_server::status::http_date;
         let (old, new) = (date(t - 10), date(t + 10));
@@ -549,12 +575,6 @@ mod tests {
         assert_eq!(run(Conditions::default(), true), Proceed);
 
         // If-Match: strong, `*`, 412 on a miss, for every method.
-        fn m(v: &str) -> Conditions<'_> {
-            Conditions {
-                if_match: Some(v),
-                ..Conditions::default()
-            }
-        }
         assert_eq!(run(m("\"a\""), true), Proceed);
         assert_eq!(run(m("\"b\", \"a\""), false), Proceed);
         assert_eq!(run(m("*"), false), Proceed);
@@ -563,12 +583,6 @@ mod tests {
         assert_eq!(run(m("W/\"a\""), true), Failed);
 
         // If-Unmodified-Since: 412 when the file is newer.
-        fn u(v: &str) -> Conditions<'_> {
-            Conditions {
-                if_unmodified_since: Some(v),
-                ..Conditions::default()
-            }
-        }
         assert_eq!(run(u(&new), false), Proceed);
         assert_eq!(run(u(&date(t)), true), Proceed);
         assert_eq!(run(u(&old), true), Failed);
@@ -589,12 +603,6 @@ mod tests {
         assert_eq!(run(both, true), Failed);
 
         // If-None-Match: 304 for GET and HEAD, 412 for the rest; weak.
-        fn n(v: &str) -> Conditions<'_> {
-            Conditions {
-                if_none_match: Some(v),
-                ..Conditions::default()
-            }
-        }
         assert_eq!(run(n("W/\"a\""), true), NotModified);
         assert_eq!(run(n("\"b\", \"a\""), true), NotModified);
         assert_eq!(run(n("*"), true), NotModified);
@@ -605,12 +613,6 @@ mod tests {
 
         // If-Modified-Since: 304 for GET and HEAD only, and not with
         // If-None-Match.
-        fn s(v: &str) -> Conditions<'_> {
-            Conditions {
-                if_modified_since: Some(v),
-                ..Conditions::default()
-            }
-        }
         assert_eq!(run(s(&new), true), NotModified);
         assert_eq!(run(s(&date(t)), true), NotModified);
         assert_eq!(run(s(&old), true), Proceed);

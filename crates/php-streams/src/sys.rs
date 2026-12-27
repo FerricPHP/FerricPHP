@@ -25,12 +25,12 @@ pub fn ftp_mdtm_mktime(fields: [i32; 6]) -> Option<i64> {
     // SAFETY: `libc::tm` is plain old data; all-zero is a valid value.
     let mut gmt: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: both pointers reference live, properly aligned locals.
-    if unsafe { libc::gmtime_r(&stamp, &mut gmt) }.is_null() {
+    if unsafe { libc::gmtime_r(&raw const stamp, &raw mut gmt) }.is_null() {
         return None;
     }
     gmt.tm_isdst = -1;
     // SAFETY: `gmt` is a valid, initialised `tm` that mktime may normalise.
-    let local = unsafe { libc::mktime(&mut gmt) };
+    let local = unsafe { libc::mktime(&raw mut gmt) };
     // SAFETY: `libc::tm` is plain old data; all-zero is a valid value.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     tm.tm_year = fields[0].wrapping_sub(1900);
@@ -44,7 +44,7 @@ pub fn ftp_mdtm_mktime(fields: [i32; 6]) -> Option<i64> {
     tm.tm_sec = fields[5].wrapping_add(offset);
     tm.tm_isdst = gmt.tm_isdst;
     // SAFETY: `tm` is a valid, initialised `tm` that mktime may normalise.
-    Some(unsafe { libc::mktime(&mut tm) })
+    Some(unsafe { libc::mktime(&raw mut tm) })
 }
 
 /// Returns `strerror(errno)` (the text PHP prints after "Failed to open
@@ -130,6 +130,18 @@ pub trait ByteBuf {
 /// violation is recorded for the VM to raise.
 pub fn memory_allows(n: usize) -> bool {
     php_memlimit::try_reserve(n).is_ok()
+}
+
+/// Runs `f` with what it allocates and frees, net, left out of
+/// `memory_get_usage()` when `persistent`: a persistent stream's filters
+/// (`php_stream_filter_alloc(.., persistent)`), their data and buckets are
+/// `pemalloc(.., 1)`ed in C, outside the Zend heap.
+pub fn persistent_if<R>(persistent: bool, f: impl FnOnce() -> R) -> R {
+    if persistent {
+        php_memlimit::persistent(f)
+    } else {
+        f()
+    }
 }
 
 impl ByteBuf for Vec<u8> {
@@ -308,7 +320,7 @@ fn with_short_path(
     if path.len() >= ROOM || (cfg!(feature = "zts") && path.first() != Some(&b'/')) {
         return None;
     }
-    if path.contains(&0) {
+    if crate::util::has_nul(path) {
         return Some(Err(io::Error::from_raw_os_error(libc::EINVAL)));
     }
     let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); ROOM];
@@ -664,6 +676,117 @@ pub fn poll_fds(fds: &[(RawFd, i16)], timeout_ms: i32) -> Result<Vec<i16>, i32> 
         return Err(last_errno());
     }
     Ok(p.iter().map(|e| e.revents).collect())
+}
+
+/// `php_pollfd_for_ms(fd, POLLIN, timeout_ms)`: the `revents` once `fd`
+/// is readable, 0 when the wait timed out, -1 (with `errno`) on error.
+pub fn poll_in(fd: RawFd, timeout_ms: i32) -> i32 {
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `p` is one valid pollfd entry.
+    let n = unsafe { libc::poll(&raw mut p, 1, timeout_ms) };
+    if n > 0 {
+        i32::from(p.revents)
+    } else {
+        n
+    }
+}
+
+/// `read(2)` from `fd` into `buf`: the bytes read, or -1 with `errno`.
+pub fn fd_read(fd: RawFd, buf: &mut [u8]) -> isize {
+    // SAFETY: `buf` is valid for `buf.len()` bytes of writes.
+    unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) }
+}
+
+/// `write(2)` of `buf` to `fd`: the bytes written, or -1 with `errno`.
+pub fn fd_write(fd: RawFd, buf: &[u8]) -> isize {
+    // SAFETY: `buf` is valid for `buf.len()` bytes of reads.
+    unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) }
+}
+
+/// `copy_file_range(2)` of up to `len` bytes from `src` to `dest`, at
+/// and advancing their own offsets: the bytes copied, or -1 with `errno`.
+#[cfg(target_os = "linux")]
+pub fn copy_file_range(src: RawFd, dest: RawFd, len: usize) -> isize {
+    // SAFETY: null offsets: the call reads and writes no memory of ours.
+    unsafe {
+        libc::copy_file_range(
+            src,
+            std::ptr::null_mut(),
+            dest,
+            std::ptr::null_mut(),
+            len,
+            0,
+        )
+    }
+}
+
+/// `sendfile(2)` of up to `len` bytes from `src`, at and advancing its
+/// own offset, to `dest`: the bytes sent, or -1 with `errno`.
+#[cfg(target_os = "linux")]
+pub fn sendfile(dest: RawFd, src: RawFd, len: usize) -> isize {
+    // SAFETY: a null offset: the call reads and writes no memory of ours.
+    unsafe { libc::sendfile(dest, src, std::ptr::null_mut(), len) }
+}
+
+/// `splice(2)` of up to `len` bytes from `src` to `dest`, one of them a
+/// pipe: the bytes moved, or -1 with `errno`.
+#[cfg(target_os = "linux")]
+pub fn splice(src: RawFd, dest: RawFd, len: usize, flags: u32) -> isize {
+    // SAFETY: null offsets: the call reads and writes no memory of ours.
+    unsafe {
+        libc::splice(
+            src,
+            std::ptr::null_mut(),
+            dest,
+            std::ptr::null_mut(),
+            len,
+            flags,
+        )
+    }
+}
+
+/// `pipe(2)`: the read and write ends, closed when dropped.
+pub fn pipe() -> Option<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::OwnedFd;
+    let mut fds: [RawFd; 2] = [-1; 2];
+    // SAFETY: `fds` has room for the two descriptors.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } == -1 {
+        return None;
+    }
+    // SAFETY: `pipe` opened both descriptors, which nothing else owns.
+    Some(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+/// `fcntl(fd, F_SETPIPE_SZ, size)`; a failure leaves the pipe's size.
+#[cfg(target_os = "linux")]
+pub fn set_pipe_size(fd: RawFd, size: i32) {
+    // SAFETY: `F_SETPIPE_SZ` takes an int and touches no memory of ours.
+    unsafe {
+        libc::fcntl(fd, libc::F_SETPIPE_SZ, size);
+    }
+}
+
+/// `setsockopt(fd, IPPROTO_TCP, TCP_CORK, 0)`: sends the segment a
+/// corked socket holds; harmlessly fails on a socket that is not TCP.
+#[cfg(target_os = "linux")]
+pub fn tcp_uncork(fd: RawFd) {
+    let off: libc::c_int = 0;
+    #[allow(clippy::cast_possible_truncation)] // sizeof(int)
+    let len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `off` is a live int of `len` bytes.
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_CORK,
+            (&raw const off).cast(),
+            len,
+        );
+    }
 }
 
 /// The `send` of a socket stream's write (`php_sockop_write()` in

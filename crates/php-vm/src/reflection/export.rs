@@ -418,6 +418,7 @@ pub(crate) fn fn_namespace(vm: &Vm, f: &FnRef) -> Vec<u8> {
 pub(crate) fn param_default_repr(vm: &Vm, f: &FnRef, p: &ParamInfo) -> Option<Vec<u8>> {
     match p.default_expr.as_deref() {
         Some(ConstExpr::Value(v)) => Some(format_default_value(vm, v)),
+        Some(ConstExpr::Native(f)) => Some(format_default_value(vm, &f())),
         Some(ConstExpr::Code(_)) => {
             let text = p.default_text.clone().unwrap_or_default();
             let declared_in_trait = match f.func() {
@@ -685,6 +686,7 @@ pub(crate) fn const_expr_repr(
 ) -> Vec<u8> {
     match e {
         ConstExpr::Value(v) => format_default_value(vm, v),
+        ConstExpr::Native(f) => format_default_value(vm, &f()),
         ConstExpr::Code(_) => {
             let found = vm.find_class(class.as_bytes()).and_then(|c| {
                 let file = c.filename.clone()?;

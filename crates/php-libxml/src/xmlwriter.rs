@@ -18,8 +18,9 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
+use crate::port::tree::validate_name;
+use crate::raw::uri;
 use crate::raw::writer::{DtdEntity, Op0, Op1, Op2, TextWriter};
-use crate::raw::{uri, validate_name};
 
 /// `MAXPATHLEN` on Linux.
 const MAXPATHLEN: usize = 4096;
@@ -69,7 +70,7 @@ fn check(
     subject: &'static str,
     name: &[u8],
 ) -> Result<(), NameError> {
-    if validate_name(name) {
+    if validate_name(name, false) {
         Ok(())
     } else {
         let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());

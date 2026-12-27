@@ -1,9 +1,11 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/idn/idn.cpp. Similarity metric to original: 21%
+//   Copyright © The PHP Group and Contributors. Authors: Pierre A. Joye <pierre@php.net>, Gustavo Lopes  <cataphract@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `idn_to_ascii()` / `idn_to_utf8()` (php-src `ext/intl/idn`).
 
 use crate::error::{Error, Result};
-use crate::sys::unorm::Idna;
+use crate::idna;
 
 /// `INTL_IDNA_VARIANT_UTS46`.
 pub const VARIANT_UTS46: i64 = 1;
@@ -42,22 +44,27 @@ fn convert(domain: &[u8], options: i64, variant: i64, to_ascii: bool) -> Result<
     if variant != VARIANT_UTS46 {
         return Err(Error::arg_value(3, "must be INTL_IDNA_VARIANT_UTS46"));
     }
+    // php-src passes the flags to ICU as a uint32_t.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let idna = Idna::open(options as u32)
-        .map_err(|c| Error::global(c, "failed to open UIDNA instance"))?;
+    let options = options as u32;
+    let r = if to_ascii {
+        idna::name_to_ascii(options, domain)
+    } else {
+        idna::name_to_unicode(options, domain)
+    };
     let cap = if to_ascii { 255 } else { 252 * 4 };
-    let (len, buf, info, st) = idna.convert(to_ascii, domain, cap);
-    if usize::try_from(len).is_ok_and(|l| l >= cap) {
+    if r.bytes.len() >= cap {
         // php-src returns false without recording an error here.
         return Err(Error::code(crate::UErrorCode::ZERO));
     }
-    if st.is_failure() {
-        return Err(Error::global(st, "failed to convert name"));
+    if r.status.is_failure() {
+        return Err(Error::global(r.status, "failed to convert name"));
     }
+    let buf = r.bytes;
     let info = IdnaInfo {
         result: buf.clone(),
-        is_transitional_different: info.isTransitionalDifferent != 0,
-        errors: info.errors,
+        is_transitional_different: r.is_transitional_different,
+        errors: r.errors,
     };
     let value = (info.errors == 0).then_some(buf);
     Ok(IdnOutcome {

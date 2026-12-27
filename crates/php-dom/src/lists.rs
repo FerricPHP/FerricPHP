@@ -300,11 +300,7 @@ impl ObjMap {
         if !n.is_element() {
             return false;
         }
-        let name = cs(b"class");
-        // SAFETY: live element.
-        let attr = N::from_attr(unsafe {
-            ffi::xmlHasNsProp(n.p(), name.as_ptr().cast(), std::ptr::null())
-        });
+        let attr = crate::element::has_ns_prop(n, b"class", None);
         let Some(attr) = attr else { return false };
         let value = crate::tree::attr_value(attr);
         let quirks = self
@@ -608,22 +604,16 @@ impl ObjMap {
     }
 
     fn prop_named(&self, nodep: N, named: &[u8], ns: Option<&[u8]>) -> Option<N> {
-        let c = cs(named);
         match ns {
             Some(ns) => {
-                let u = cs(ns);
-                // SAFETY: live element.
-                let item = N::from_attr(unsafe {
-                    ffi::xmlHasNsProp(nodep.p(), c.as_ptr().cast(), u.as_ptr().cast())
-                });
+                let item = crate::element::has_ns_prop(nodep, named, Some(ns));
                 item.filter(|i| i.t() != ffi::XML_ATTRIBUTE_DECL)
             }
             None => {
                 if self.base.as_ref().is_some_and(Node::is_modern) {
                     crate::tree::get_attribute_node(nodep, named)
                 } else {
-                    // SAFETY: live element.
-                    N::from_attr(unsafe { ffi::xmlHasProp(nodep.p(), c.as_ptr().cast()) })
+                    crate::element::has_prop(nodep, named)
                 }
             }
         }

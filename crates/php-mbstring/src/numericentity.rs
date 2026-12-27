@@ -33,12 +33,14 @@ pub fn make_conversion_map(values: &[Option<i64>]) -> MbResult<Vec<u32>> {
 
 fn entity_convert(w: u32, convmap: &[u32]) -> Option<u32> {
     convmap
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .find_map(|m| (w >= m[0] && w <= m[1]).then(|| w.wrapping_add(m[2]) & m[3]))
 }
 
 fn entity_deconvert(number: u32, convmap: &[u32]) -> Option<u32> {
-    convmap.chunks_exact(4).find_map(|m| {
+    convmap.as_chunks::<4>().0.iter().find_map(|m| {
         let cp = number.wrapping_sub(m[2]);
         (cp >= m[0] && cp <= m[1]).then_some(cp)
     })

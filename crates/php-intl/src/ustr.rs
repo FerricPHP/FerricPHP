@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/intl_convert.c. Similarity metric to original: 0%
+//   Copyright © The PHP Group and Contributors. Authors: Vadim Savchuk <vsavchuk@productengine.com>, Dmitry Lakhtyuk <dlakhtyuk@productengine.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! UTF-8 ⇄ UTF-16 conversions with php-src's `intl_convert_*` semantics.
 
 use crate::error::UErrorCode;

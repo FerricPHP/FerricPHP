@@ -675,9 +675,15 @@ fn build_fn_host_inner(
     if has(b"NoDiscard") {
         fl |= flags::NODISCARD;
     }
+    // (`__FUNCTION__` and `__METHOD__` are the function's name, a
+    // closure's too.)
+    let own_name = || {
+        let n = ZStr::from(host_name(record));
+        (n.clone(), n)
+    };
     let static_vars = match node {
-        FnAst::Func(f) => collect_static_vars(&f.body, compiler),
-        FnAst::Closure(c) => collect_static_vars(&c.body, compiler),
+        FnAst::Func(f) => collect_static_vars(&f.body, compiler, own_name()),
+        FnAst::Closure(c) => collect_static_vars(&c.body, compiler, own_name()),
         FnAst::Arrow(_) => Vec::new(),
     };
     let num_statics = u32::try_from(static_vars.len()).unwrap_or(u32::MAX);
@@ -716,7 +722,14 @@ fn build_fn_host_inner(
 /// Collects `static $x = init;` declarations directly inside `stmts` (stopping
 /// at nested functions, closures, arrows, and class bodies), mirroring
 /// `compiler/stmt.rs::compile_static` for reflection and `Closure::bindTo`.
-fn collect_static_vars(stmts: &[ast::Stmt], compiler: &DeclMeta) -> Vec<StaticVarDecl> {
+/// An initializer is folded (`zend_compile_static_var`'s
+/// `zend_eval_const_expr`) with `magic` the op array's `__FUNCTION__` and
+/// `__METHOD__`.
+fn collect_static_vars(
+    stmts: &[ast::Stmt],
+    compiler: &mut DeclMeta,
+    magic: (ZStr, ZStr),
+) -> Vec<StaticVarDecl> {
     struct StaticCollector<'a> {
         compiler: &'a DeclMeta,
         out: Vec<StaticVarDecl>,
@@ -743,6 +756,7 @@ fn collect_static_vars(stmts: &[ast::Stmt], compiler: &DeclMeta) -> Vec<StaticVa
             }
         }
     }
+    let saved = compiler.static_magic.replace(magic);
     let mut v = StaticCollector {
         compiler,
         out: Vec::new(),
@@ -750,7 +764,9 @@ fn collect_static_vars(stmts: &[ast::Stmt], compiler: &DeclMeta) -> Vec<StaticVa
     for st in stmts {
         v.visit_stmt(st);
     }
-    v.out
+    let out = v.out;
+    compiler.static_magic = saved;
+    out
 }
 
 /// Overwrites a freshly built method or property-hook host's own declaration
@@ -969,6 +985,7 @@ impl<'a, 'c> DeclWalker<'a, 'c> {
 
         self.walk_attrs(&cd.attributes);
         let mut used_methods = vec![false; decl.methods.len()];
+        let mut next_const = 0;
         for m in &cd.members {
             if self.error.is_some() {
                 break;
@@ -989,6 +1006,17 @@ impl<'a, 'c> DeclWalker<'a, 'c> {
                     self.walk_attrs(&cg.attributes);
                     for c in &cg.consts {
                         self.visit_expr(&c.value);
+                        // Declared now: the methods below substitute it
+                        // (`CG(active_class_entry)->constants_table`).
+                        let value = decl
+                            .consts
+                            .get(next_const)
+                            .and_then(crate::compiler::ct_eval::declared_const_value);
+                        if let (Some(v), Some(cls)) = (value, self.compiler.classes.last_mut()) {
+                            cls.ct_consts
+                                .push((decl.consts[next_const].name.clone(), v));
+                        }
+                        next_const += 1;
                     }
                 }
                 ast::ClassMemberKind::EnumCase(ec) => {
@@ -998,6 +1026,9 @@ impl<'a, 'c> DeclWalker<'a, 'c> {
                     }
                 }
                 ast::ClassMemberKind::Method(md) => {
+                    // (A method's op array is no closure.)
+                    let saved_closure =
+                        std::mem::replace(&mut self.compiler.in_closure_op_array, false);
                     self.walk_attrs(&md.attributes);
                     for p in &md.params {
                         self.walk_attrs(&p.attributes);
@@ -1033,11 +1064,16 @@ impl<'a, 'c> DeclWalker<'a, 'c> {
                                 })
                             {
                                 used_methods[idx] = true;
-                                let sv = collect_static_vars(body, self.compiler);
+                                let method = ZStr::from(&md.name.name[..]);
+                                let full = ZStr::from(
+                                    [decl.name.as_bytes(), b"::", method.as_bytes()].concat(),
+                                );
+                                let sv = collect_static_vars(body, self.compiler, (method, full));
                                 set_host_own_decls(&mut decl.methods[idx].func, own, Some(sv));
                             }
                         }
                     }
+                    self.compiler.in_closure_op_array = saved_closure;
                 }
                 ast::ClassMemberKind::TraitUse(_) => {}
             }
@@ -1049,6 +1085,9 @@ impl<'a, 'c> DeclWalker<'a, 'c> {
         if self.error.is_some() {
             return;
         }
+        // Compiled: a top-level class C links now is in `CG(class_table)`
+        // for the rest of the file.
+        self.compiler.note_early_bound(&decl, rec_idx, top_level);
 
         let decl_rc = Rc::new(decl);
         if let Some(parent_own) = self.scopes.last() {
@@ -1158,6 +1197,8 @@ impl Visitor for DeclWalker<'_, '_> {
 
                 let saved_top = std::mem::replace(&mut self.at_top_level, false);
                 let saved_classes = std::mem::take(&mut self.compiler.classes);
+                let saved_closure =
+                    std::mem::replace(&mut self.compiler.in_closure_op_array, false);
 
                 self.walk_attrs(&fd.attributes);
                 for p in &fd.params {
@@ -1181,6 +1222,7 @@ impl Visitor for DeclWalker<'_, '_> {
                 if self.error.is_none() {
                     self.finish_fn_host(rec_idx, &FnAst::Func(fd), own, None);
                 }
+                self.compiler.in_closure_op_array = saved_closure;
                 self.compiler.classes = saved_classes;
             }
             ast::StmtKind::Class(cd) => {
@@ -1269,6 +1311,7 @@ impl Visitor for DeclWalker<'_, '_> {
                     return;
                 };
                 let saved_top = std::mem::replace(&mut self.at_top_level, false);
+                let saved_closure = std::mem::replace(&mut self.compiler.in_closure_op_array, true);
                 self.walk_attrs(&c.attributes);
                 for p in &c.params {
                     self.walk_attrs(&p.attributes);
@@ -1291,12 +1334,14 @@ impl Visitor for DeclWalker<'_, '_> {
                     let class_name = self.compiler.current_class().map(|cls| cls.name.clone());
                     self.finish_fn_host(rec_idx, &FnAst::Closure(c), own, class_name.as_ref());
                 }
+                self.compiler.in_closure_op_array = saved_closure;
             }
             ast::ExprKind::ArrowFn(a) => {
                 let Some(rec_idx) = self.take_fn_record(a.span.start) else {
                     return;
                 };
                 let saved_top = std::mem::replace(&mut self.at_top_level, false);
+                let saved_closure = std::mem::replace(&mut self.compiler.in_closure_op_array, true);
                 self.walk_attrs(&a.attributes);
                 for p in &a.params {
                     self.walk_attrs(&p.attributes);
@@ -1314,6 +1359,7 @@ impl Visitor for DeclWalker<'_, '_> {
                     let class_name = self.compiler.current_class().map(|cls| cls.name.clone());
                     self.finish_fn_host(rec_idx, &FnAst::Arrow(a), own, class_name.as_ref());
                 }
+                self.compiler.in_closure_op_array = saved_closure;
             }
             _ => visit::walk_expr(self, e),
         }
@@ -1333,10 +1379,17 @@ impl Visitor for DeclWalker<'_, '_> {
 pub(crate) fn build_decls(
     program: &ast::Program,
     source: Rc<[u8]>,
-    opts: CompileOptions,
+    mut opts: CompileOptions,
     recorder: &DeclRecorder,
+    class_table: Option<crate::compiler::ct_eval::CtClassTable>,
 ) -> CResult<BuiltDecls> {
     let mut compiler = DeclMeta::new(program, source, &opts);
+    compiler.class_table = class_table;
+    // (Taken: no holder of the values is left once the file is compiled.)
+    compiler.body_class_consts = std::mem::take(&mut opts.body_class_consts)
+        .into_iter()
+        .map(|(class, name, v)| ((class, name), v))
+        .collect();
     for w in &program.warnings {
         let level = match w.level {
             ast::DiagnosticLevel::CompileWarning => 128,
@@ -1404,7 +1457,11 @@ pub(crate) fn build_decls(
     let mut rec_warnings = recorder.warnings.clone();
     rec_warnings.sort_by_key(|w| w.2);
     warnings.extend(rec_warnings);
-    let main_statics = collect_static_vars(&program.statements, &compiler);
+    let main_statics = collect_static_vars(
+        &program.statements,
+        &mut compiler,
+        (ZStr::empty(), ZStr::empty()),
+    );
     let main_num_statics = u32::try_from(main_statics.len()).unwrap_or(u32::MAX);
 
     Ok(BuiltDecls {
@@ -1528,6 +1585,7 @@ pub(crate) fn build_unit_from_decls(
         meta: UnitMeta::default(),
         in_script_cache: Cell::new(false),
         brief: std::cell::OnceCell::new(),
+        ct_asked: Vec::new(),
     }
 }
 

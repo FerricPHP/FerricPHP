@@ -96,7 +96,7 @@ pub fn arg_error(vm: &mut Vm, a: &Args, class: &str, n: usize, msg: &str) -> Thr
 pub fn check_paths(vm: &mut Vm, a: &Args, idx: &[usize]) -> VmResult<()> {
     for &n in idx {
         if let Owned::Str(s) = a.at(n).into_owned() {
-            if s.as_bytes().contains(&0) {
+            if php_streams::util::has_nul(s.as_bytes()) {
                 return Err(arg_error(
                     vm,
                     a,
@@ -146,7 +146,7 @@ pub fn string_arg(vm: &mut Vm, a: &Args, n: usize, path: bool) -> VmResult<Vec<u
             ));
         }
     };
-    if path && s.contains(&0) {
+    if path && php_streams::util::has_nul(&s) {
         return Err(arg_error(
             vm,
             a,

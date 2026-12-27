@@ -1624,7 +1624,7 @@ impl ZipArchive {
         let ops = ZipStreamOps::for_archive(zf, archive);
         let mut stream = Stream::new(Box::new(ops), "rb");
         // SAFETY: libzip's stat name is a valid C string (or NULL).
-        stream.orig_path = unsafe { copy_cstr(sb.name) };
+        stream.orig_path = unsafe { copy_cstr(sb.name) }.map(Into::into);
         Some(stream)
     }
 

@@ -1,0 +1,17 @@
+[package]
+name = "pcre2-oxide"
+version = "0.1.5"
+description = "A port of the PCRE2 regular expression library to pure Rust"
+edition.workspace = true
+# Lower than the rest of the workspace, whose crate with native code needs more.
+rust-version = "1.88"
+license = "BSD-3-Clause WITH PCRE2-exception AND Unicode-3.0"
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["regex", "pcre", "pcre2", "perl", "regexp"]
+categories = ["text-processing"]
+exclude = ["examples/bench.rs"]
+
+# The proofs of the Kani model checker are compiled with cfg(kani).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

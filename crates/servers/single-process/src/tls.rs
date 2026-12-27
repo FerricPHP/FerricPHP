@@ -16,11 +16,11 @@
 //! asked for.
 
 use http::request::Parts;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What `--help` says about these options.
-pub const USAGE: &str = "\
-      --tls-cert FILE       serve TLS (HTTP/1.1 and HTTP/2 by ALPN) with this
+pub const USAGE: &str =
+    "      --tls-cert FILE       serve TLS (HTTP/1.1 and HTTP/2 by ALPN) with this
                             PEM certificate chain (needs the tls feature)
       --tls-key FILE        the PEM private key (default: the --tls-cert file)
       --tls-no-h2           offer only http/1.1 by ALPN
@@ -109,9 +109,17 @@ impl TlsConfig {
 /// a self-signed certificate via `openssl` (after printing the exact command)
 /// when either file is missing.
 ///
+/// The pair is generated in a directory of its own (mode 0700) beside the
+/// key, then renamed into place: whatever was planted where a file goes is
+/// replaced, never written through. A symbolic link there is refused, as
+/// root writing through one to its target (`--secure` picks port 443 as
+/// root, in the working directory) is the pattern of nginx's
+/// CVE-2016-1247.
+///
 /// # Errors
-/// Returns an error if `openssl` cannot be executed or exits with a non-zero
-/// status.
+/// Returns an error if a destination is a symbolic link, the staging
+/// directory cannot be made, `openssl` cannot be executed or exits with a
+/// non-zero status, or the files cannot be moved into place.
 pub fn ensure_self_signed(cfg: &TlsConfig) -> Result<(), String> {
     let Some(cert) = cfg.cert.as_deref() else {
         return Ok(());
@@ -120,14 +128,60 @@ pub fn ensure_self_signed(cfg: &TlsConfig) -> Result<(), String> {
     if cert.is_file() && key.is_file() {
         return Ok(());
     }
-    if let Some(parent) = cert.parent().filter(|p| !p.as_os_str().is_empty()) {
-        let _ = std::fs::create_dir_all(parent);
+    for p in [cert, key] {
+        if p.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(format!(
+                "refusing to generate {}: it is a symbolic link",
+                p.display()
+            ));
+        }
     }
-    if let Some(parent) = key.parent().filter(|p| !p.as_os_str().is_empty()) {
-        let _ = std::fs::create_dir_all(parent);
+    let dir_of = |p: &Path| {
+        p.parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    };
+    for p in [cert, key] {
+        let _ = std::fs::create_dir_all(dir_of(p));
     }
-    let cert_s = cert.to_string_lossy();
-    let key_s = key.to_string_lossy();
+    let staging = staging_dir(&dir_of(key))?;
+    let result = generate_into(&staging, cert, key);
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+/// A new directory under `parent` that only this user can enter.
+fn staging_dir(parent: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut last = None;
+    for attempt in 0..16u32 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir = parent.join(format!(
+            ".php-server-tls-{}-{nanos}-{attempt}",
+            std::process::id()
+        ));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(format!(
+        "cannot make a directory in {} for the new key: {}",
+        parent.display(),
+        last.map_or_else(String::new, |e| e.to_string())
+    ))
+}
+
+/// Runs `openssl` to make the pair in `staging`, then moves it to `cert`
+/// and `key` (one file holding both when they are the same path).
+fn generate_into(staging: &Path, cert: &Path, key: &Path) -> Result<(), String> {
+    let (new_key, new_cert) = (staging.join("key.pem"), staging.join("cert.pem"));
+    let cert_s = new_cert.to_string_lossy();
+    let key_s = new_key.to_string_lossy();
     let args = [
         "req",
         "-x509",
@@ -148,7 +202,10 @@ pub fn ensure_self_signed(cfg: &TlsConfig) -> Result<(), String> {
         cert_s.as_ref(),
     ];
     eprintln!(
-        "php-server: default TLS cert/key not found; generating self-signed certificate:\n  openssl {}",
+        "php-server: default TLS cert/key not found; generating self-signed certificate \
+         for {} and {}:\n  openssl {}",
+        cert.display(),
+        key.display(),
         args.join(" ")
     );
     let output = std::process::Command::new("openssl")
@@ -163,7 +220,17 @@ pub fn ensure_self_signed(cfg: &TlsConfig) -> Result<(), String> {
             err.trim()
         ));
     }
-    Ok(())
+    let place = |from: &Path, to: &Path| {
+        std::fs::rename(from, to).map_err(|e| format!("cannot move into {}: {e}", to.display()))
+    };
+    if cert == key {
+        let mut both = std::fs::read(&new_key).map_err(|e| e.to_string())?;
+        both.extend(std::fs::read(&new_cert).map_err(|e| e.to_string())?);
+        std::fs::write(&new_key, both).map_err(|e| e.to_string())?;
+        return place(&new_key, key);
+    }
+    place(&new_key, key)?;
+    place(&new_cert, cert)
 }
 
 /// A request extension marking a request that came in over TLS.
@@ -477,7 +544,34 @@ mod tests {
             // Second call sees the existing files and leaves them untouched.
             ensure_self_signed(&c).unwrap();
             assert_eq!(std::fs::read(&cert).unwrap(), first);
+            let mode = std::os::unix::fs::PermissionsExt::mode(
+                &std::fs::metadata(&key).unwrap().permissions(),
+            );
+            assert_eq!(mode & 0o077, 0, "the key is for its owner only");
+            let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+            assert_eq!(left.len(), 2, "no staging directory is left behind");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_planted_link_is_not_written_through() {
+        let dir = std::env::temp_dir().join(format!("php-server-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"precious").unwrap();
+        let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+        std::os::unix::fs::symlink(&victim, &key).unwrap();
+        let c = TlsConfig {
+            cert: Some(cert.clone()),
+            key: Some(key.clone()),
+            ..TlsConfig::default()
+        };
+        let e = ensure_self_signed(&c).unwrap_err();
+        assert!(e.contains("symbolic link"), "{e}");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+        assert!(!cert.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

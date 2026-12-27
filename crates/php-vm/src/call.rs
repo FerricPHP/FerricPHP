@@ -117,7 +117,7 @@ impl Vm {
     #[must_use]
     pub fn sent_string_refcount(&self, s: &ZStr, own: usize) -> usize {
         let protocol_copy = usize::from(
-            self.zend_bare_icall.0.is_null()
+            self.running_bare_icall().is_none()
                 && (self.current_execute_data.is_null()
                     || self.zend_direct_icall_ex != self.current_execute_data),
         );
@@ -130,13 +130,26 @@ impl Vm {
     /// two on ties.
     #[must_use]
     pub fn in_frameless_icall(&self, args: &crate::func::Args) -> bool {
-        let (b, depth, _, _) = self.zend_bare_icall;
-        !b.is_null()
-            && depth == self.frames.len()
-            && args
-                .func
+        self.running_bare_icall().is_some_and(|b| {
+            args.func
                 .as_ref()
-                .is_some_and(|f| std::ptr::eq(Rc::as_ptr(f), b))
+                .is_some_and(|f| std::ptr::eq(Rc::as_ptr(f), b.func))
+        })
+    }
+
+    /// [`Vm::zend_bare_icall`] while it is the running function
+    /// (`zend_active_function_ex`: the current frame's op is the frameless
+    /// call): no old frame pushed since it began, and the frame that made
+    /// it current. A callback it makes, a builtin called with a frame
+    /// from there, or another fiber has another frame current.
+    #[inline]
+    #[must_use]
+    pub(crate) fn running_bare_icall(&self) -> Option<crate::vm::BareIcall> {
+        let b = self.zend_bare_icall;
+        (!b.func.is_null()
+            && b.depth == self.frames.len()
+            && std::ptr::eq(b.caller, self.current_execute_data))
+        .then_some(b)
     }
 
     pub(crate) fn zend_init_dynamic_call(&mut self, callee: &Value) -> VmResult<PendingCall> {
@@ -1794,7 +1807,13 @@ impl Vm {
         let mut r = if BARE {
             let saved = std::mem::replace(
                 &mut self.zend_bare_icall,
-                (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
+                crate::vm::BareIcall {
+                    func: Rc::as_ptr(b),
+                    depth: self.frames.len(),
+                    caller: self.current_execute_data,
+                    args: slots.cast_const(),
+                    n,
+                },
             );
             let r = (b.handler)(self, &mut args);
             self.zend_bare_icall = saved;
@@ -2139,7 +2158,13 @@ impl Vm {
         let res = if bare {
             let saved = std::mem::replace(
                 &mut self.zend_bare_icall,
-                (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
+                crate::vm::BareIcall {
+                    func: Rc::as_ptr(b),
+                    depth: self.frames.len(),
+                    caller: self.current_execute_data,
+                    args: slots.cast_const(),
+                    n,
+                },
             );
             let res = (b.handler)(self, &mut args);
             self.zend_bare_icall = saved;
@@ -3260,11 +3285,13 @@ impl Vm {
             |vm: &Self| vm.func_display(&Func::Builtin(b.clone()), vm.frames[depth - 1].scope());
         // Arity.
         if npassed < b.required as usize && (!call.has_named || !call.named().is_empty()) {
+            self.builtin_before_args(b);
             let name = fname(self);
             let e = self.arg_count_error_builtin(&name, b, npassed);
             return self.builtin_arg_error(depth, e);
         }
         if !variadic && npassed > nparams {
+            self.builtin_before_args(b);
             let name = fname(self);
             let e = self.arg_count_error_builtin(&name, b, npassed);
             return self.builtin_arg_error(depth, e);
@@ -3291,6 +3318,7 @@ impl Vm {
                     }
                 };
                 if !accepted {
+                    self.builtin_before_args(b);
                     if let Some(e) = self.earlier_arg_error(b, &call, i, &values) {
                         return self.builtin_arg_error(depth, e);
                     }
@@ -3442,6 +3470,7 @@ impl Vm {
                 if ty.is_mixed() || accepts_without_coercion(ty.mask, v) {
                     continue;
                 }
+                self.builtin_before_args(b);
                 if let Some(e) = self.earlier_arg_error(b, &call, i, &values[..i]) {
                     return self.builtin_arg_error(depth, e);
                 }
@@ -3936,6 +3965,15 @@ impl Vm {
                 &format!("Cannot call {}() dynamically", b.name.to_string_lossy()),
             )
         })
+    }
+
+    /// Runs the builtin's [`crate::func::BeforeArgsFn`] ahead of an error
+    /// or deprecation its argument parsing raises.
+    #[cold]
+    fn builtin_before_args(&mut self, b: &Builtin) {
+        if let Some(f) = b.before_args() {
+            f(self);
+        }
     }
 
     /// An argument error raised before a builtin's handler ran: the

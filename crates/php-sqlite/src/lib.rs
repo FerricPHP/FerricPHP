@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! PHP's `ext/sqlite3` and `ext/pdo_sqlite` for phprust, bound to the
-//! system `libsqlite3`.
+//! PHP's `ext/sqlite3` and `ext/pdo_sqlite` for phprust, over Turso
+//! (`turso_core`), an in-process reimplementation of `SQLite` in Rust.
 //!
 //! References: `ext/sqlite3/sqlite3.c`, `ext/pdo_sqlite/sqlite_driver.c`,
 //! `ext/pdo_sqlite/sqlite_statement.c`, `ext/pdo_sqlite/pdo_sqlite.c`,
@@ -45,6 +45,7 @@ pub mod sqlite3;
 
 pub use blob::BlobStream;
 pub use error::{Exception, ExceptionClass, PhpError};
+pub use ffi::checkpoint_open_files;
 pub use host::{Cx, Host};
 pub use sqlite3::{ParamKey, Sqlite3, Sqlite3Result, Sqlite3Stmt};
 

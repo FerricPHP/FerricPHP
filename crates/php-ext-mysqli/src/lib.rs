@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/mysqli` for the FerricPHP VM, on top of the pure-Rust `php-mysqlnd`
+//! `ext/mysqli` for the `FerricPHP` VM, on top of the pure-Rust `php-mysqlnd`
 //! client (ref: `ext/mysqli`).
 //!
 //! * the classes `mysqli`, `mysqli_result` (`IteratorAggregate`),
@@ -581,9 +581,12 @@ fn register_ini(m: &mut ModuleBuilder<'_>) {
             all,
             ModifyHandler::Long,
         ),
+        // `MYSQL_UNIX_ADDR` where configure was given a socket, as
+        // `/usr/bin/php8.5` (Debian's build) was: so a connection to
+        // `localhost` finds the server's socket.
         (
             "mysqli.default_socket",
-            None,
+            Some(php_mysqlnd::UNIX_SOCK_ADDR),
             all,
             ModifyHandler::StringUnempty,
         ),
@@ -688,6 +691,9 @@ impl Extension for Mysqli {
     }
 
     fn register(&self, m: &mut ModuleBuilder<'_>) {
+        // `le_pmysqli = zend_register_list_destructors_ex(..., "MySqli
+        // persistent connection", ...)`: a type `get_resources()` accepts.
+        php_runtime::Resource::register_type("MySqli persistent connection");
         for &(name, v) in MYSQLI_CONSTANTS {
             if let Some((_, since, msg)) = DEPRECATED_CONSTANTS.iter().find(|d| d.0 == name) {
                 m.constant_deprecated(name, Value::Int(v), since, msg);

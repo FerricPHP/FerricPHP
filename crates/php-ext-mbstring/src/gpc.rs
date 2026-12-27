@@ -230,20 +230,19 @@ fn register_all(
             s.strict_detection,
         )
     });
-    let from_enc = match single_from {
-        Some(e) => e,
-        None => {
-            let strs: Vec<&[u8]> = list.iter().map(|c| &**c).collect();
-            if let Some(e) =
-                php_mbstring::detect::guess_encoding_for_strings(&strs, &from_vec, strict, false)
-            {
-                e
-            } else {
-                if h.report_errors {
-                    vm.php_warning("Unable to detect encoding")?;
-                }
-                pass
+    let from_enc = if let Some(e) = single_from {
+        e
+    } else {
+        let strs: Vec<&[u8]> = list.iter().map(|c| &**c).collect();
+        if let Some(e) =
+            php_mbstring::detect::guess_encoding_for_strings(&strs, &from_vec, strict, false)
+        {
+            e
+        } else {
+            if h.report_errors {
+                vm.php_warning("Unable to detect encoding")?;
             }
+            pass
         }
     };
     let opts = RegisterOptions {
@@ -364,7 +363,7 @@ impl Rfc1867Translation for MultipartTranslation {
         // once, which is what pushes a part past memory_limit. Once a
         // violation is pending the request fails anyway, and the copy
         // could only reach the hard limit.
-        let copy = converted.as_slice().to_vec();
+        let copy = converted.clone();
         drop(converted);
         Some(copy)
     }
@@ -418,7 +417,7 @@ mod tests {
         }
     }
 
-    /// tests/basic/029.phpt: a Shift_JIS field name whose characters all
+    /// tests/basic/029.phpt: a `Shift_JIS` field name whose characters all
     /// end in 0x5C converts to UTF-8.
     #[test]
     fn shift_jis_input_converts_to_the_internal_encoding() {

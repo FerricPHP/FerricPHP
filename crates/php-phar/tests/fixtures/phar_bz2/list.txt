@@ -1,0 +1,10 @@
+version: 1.1.0
+alias: '%DIR%/bz2.phar'
+count: 2
+signature: SHA-256 F01774C4B5C064A6B0DECD2220701ED944847E7AB7780E2D180AC8992F4D9799
+compressed: false
+format: phar
+metadata: NONE
+stub: f51304254cb98cd97c5a4de9dff96034 6641
+entry one.txt dir=0 size=540 perms=100444 mtime=0 csize=69 gz=0 bz2=1 flags=0 crc=800438637 meta=NONE md5=9f2c385303402f8975a0e8480f3ef961
+entry two.txt dir=0 size=5 perms=100444 mtime=0 csize=42 gz=0 bz2=1 flags=0 crc=2401800354 meta=NONE md5=4f09daa9d95bcb166a302407a0e0babe

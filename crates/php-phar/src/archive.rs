@@ -572,7 +572,7 @@ impl Archive {
         } else {
             match method {
                 ENT_COMPRESSED_GZ => crate::compress::inflate_raw(raw).unwrap_or_default(),
-                ENT_COMPRESSED_BZ2 => crate::bz2::decompress(raw).0,
+                ENT_COMPRESSED_BZ2 => crate::compress::bunzip2(raw).unwrap_or_default(),
                 _ => {
                     return Err(format!(
                         "phar error: unable to read phar \"{fname}\" (file \"{name}\" is compressed with an unknown compression algorithm)"

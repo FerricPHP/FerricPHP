@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::archive::{Archive, ArchiveRef, Entry, FpType};
+use crate::compress::Codec;
 use crate::consts::{
     ENT_PERM_DEF_DIR, ENT_PERM_DEF_FILE, FILE_COMPRESSED_BZ2, FILE_COMPRESSED_GZ,
     FILE_COMPRESSION_MASK, TAR_DIR, TAR_FILE,
@@ -48,7 +49,6 @@ struct State {
     cwd: Option<Vec<u8>>,
     cwd_init: bool,
     mung_list: u32,
-    intercepted: bool,
     openssl_privatekey: Vec<u8>,
     has_zlib: bool,
     has_bz2: bool,
@@ -71,7 +71,6 @@ impl Default for State {
             cwd: None,
             cwd_init: false,
             mung_list: 0,
-            intercepted: false,
             openssl_privatekey: Vec::new(),
             has_zlib: true,
             has_bz2: true,
@@ -82,6 +81,9 @@ impl Default for State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+    /// `PHAR_G(intercepted)`, apart from [`STATE`]: every `fopen()`,
+    /// `file_get_contents()` and stat call reads it.
+    static INTERCEPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -165,12 +167,12 @@ fn openssl_privatekey() -> Vec<u8> {
 
 /// `Phar::interceptFileFuncs()`.
 pub fn intercept_functions() {
-    with(|s| s.intercepted = true);
+    INTERCEPTED.set(true);
 }
 
 /// Whether file functions are intercepted.
 pub fn intercepted() -> bool {
-    with(|s| s.intercepted)
+    INTERCEPTED.get()
 }
 
 /// The `Phar::mungServer()` list.
@@ -212,12 +214,12 @@ pub fn reset_request() {
         s.cwd = None;
         s.cwd_init = false;
         s.mung_list = 0;
-        s.intercepted = false;
         s.openssl_privatekey.clear();
         s.readonly = s.readonly_orig;
         s.require_hash = s.require_hash_orig;
         s.request_done = false;
     });
+    INTERCEPTED.set(false);
 }
 
 /// The open archive registered under `fname` (`phar_fname_map`).
@@ -922,12 +924,27 @@ pub fn open_from_bytes(
                 if !has_zlib() {
                     return Err(format!("unable to decompress gzipped phar archive \"{f}\" to temporary file, enable zlib extension in php.ini"));
                 }
-                let Some(out) = crate::compress::gunzip(&data) else {
-                    return Err(format!(
-                        "unable to decompress gzipped phar archive \"{f}\" to temporary file"
-                    ));
+                let buggy = || {
+                    format!("unable to decompress gzipped phar archive \"{f}\", ext/zlib is buggy in PHP versions older than 5.2.6")
                 };
-                data = out;
+                let filter = Codec::Gunzip
+                    .create()
+                    .map(|z| (z, false))
+                    .or_else(|| Codec::GunzipFallback.create().map(|z| (z, true)));
+                let Some((filter, fallback)) = filter else {
+                    return Err(buggy());
+                };
+                let r = crate::compress::run_filter(filter, data);
+                if !r.ok {
+                    return Err(if fallback {
+                        buggy()
+                    } else {
+                        format!(
+                            "unable to decompress gzipped phar archive \"{f}\" to temporary file"
+                        )
+                    });
+                }
+                data = r.out;
                 compression = FILE_COMPRESSED_GZ;
                 recursion -= 1;
                 if recursion == 0 {
@@ -938,8 +955,17 @@ pub fn open_from_bytes(
                 if !has_bz2() {
                     return Err(format!("unable to decompress bzipped phar archive \"{f}\" to temporary file, enable bz2 extension in php.ini"));
                 }
-                let (out, _) = crate::bz2::decompress(&data);
-                data = out;
+                let Some(r) = crate::compress::run(Codec::Bunzip2, data) else {
+                    return Err(format!(
+                        "unable to decompress bzipped phar archive \"{f}\", filter creation failed"
+                    ));
+                };
+                if !r.ok {
+                    return Err(format!(
+                        "unable to decompress bzipped phar archive \"{f}\" to temporary file"
+                    ));
+                }
+                data = r.out;
                 compression = FILE_COMPRESSED_BZ2;
                 recursion -= 1;
                 if recursion == 0 {
@@ -1315,32 +1341,31 @@ fn write_out(fname: &[u8], image: &[u8], flags: u32) -> Result<(), String> {
             s(fname)
         ));
     };
-    // A compression failure fails the flush (it used to write an empty
-    // archive): `phar_flush_ex()`'s "unable to compress all contents".
-    let compressed = |r: Option<Vec<u8>>, lib: &str| {
-        r.ok_or_else(|| {
-            format!(
-                "unable to compress all contents of phar \"{}\" using {lib}, PHP versions older than 5.2.6 have a buggy {lib}",
-                s(fname)
-            )
-        })
-    };
-    let data = if flags & FILE_COMPRESSED_GZ != 0 {
-        compressed(crate::compress::gzip(image), "zlib")
+    // The data goes through a filter on the file's write chain, as in
+    // `phar_flush_ex()`. A filter that cannot be created fails the flush:
+    // "unable to compress all contents". The copy's result is not checked
+    // in C either.
+    let codec = if flags & FILE_COMPRESSED_GZ != 0 {
+        Some((Codec::Gzip, "zlib"))
     } else if flags & FILE_COMPRESSED_BZ2 != 0 {
-        compressed(crate::compress::bzip2(image), "bz2")
+        Some((Codec::Bzip2, "bz2"))
     } else {
-        Ok(image.to_vec())
+        None
     };
-    let data = match data {
-        Ok(d) => d,
-        Err(e) => {
-            out.close();
-            return Err(e);
+    match codec {
+        Some((codec, lib)) => {
+            if !crate::compress::write_through(codec, &mut out, image) {
+                out.close();
+                return Err(format!(
+                    "unable to compress all contents of phar \"{}\" using {lib}, PHP versions older than 5.2.6 have a buggy {lib}",
+                    s(fname)
+                ));
+            }
         }
-    };
-    // `php_stream_copy_to_stream_ex()`'s result is not checked in C either.
-    let _ = out.write(&data);
+        None => {
+            let _ = out.write(image);
+        }
+    }
     out.close();
     php_streams::state::clear_stat_cache();
     Ok(())

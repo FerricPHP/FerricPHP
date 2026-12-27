@@ -14,29 +14,20 @@ use crate::lists::{new_list, MapKind, NodeList};
 use crate::node::set_document_ref_pointers_attr;
 use crate::ns::{self, ns_is_fast, ns_is_fast_ex, HTML_TOKEN, XMLNS_TOKEN};
 use crate::object::{node_list_unlink, remove_all_children, set_old_ns, DocRef, Node};
-use crate::raw::{c_len, cs, str_eq, take, Ns, N};
+use crate::raw::{c_len, cs, str_eq, Ns, N};
 use crate::tree::{self, NodeOrString};
 use crate::value::{DomValue, NamespaceInfo};
 
 /// `xmlHasNsProp(node, name, ns)`.
 pub(crate) fn has_ns_prop(node: N, name: &[u8], ns: Option<&[u8]>) -> Option<N> {
-    let n = cs(name);
-    let u = ns.map(cs);
-    // SAFETY: live node; strings valid.
-    N::from_attr(unsafe {
-        ffi::xmlHasNsProp(
-            node.p(),
-            n.as_ptr().cast(),
-            u.as_ref().map_or(ptr::null(), |u| u.as_ptr().cast()),
-        )
-    })
+    // SAFETY: live node.
+    N::from_attr(unsafe { php_libxml::raw::tree::has_ns_prop(node.p(), name, ns) })
 }
 
 /// `xmlHasProp(node, name)`.
 pub(crate) fn has_prop(node: N, name: &[u8]) -> Option<N> {
-    let n = cs(name);
     // SAFETY: live node.
-    N::from_attr(unsafe { ffi::xmlHasProp(node.p(), n.as_ptr().cast()) })
+    N::from_attr(unsafe { php_libxml::raw::tree::has_prop(node.p(), name) })
 }
 
 /// The position argument of `insertAdjacent*()`.
@@ -287,17 +278,11 @@ impl Node {
         if self.is_modern() {
             return tree::get_attribute_node(elem, name).map(AttrOrNs::Attr);
         }
-        let c = cs(name);
-        let mut len: i32 = 0;
-        // SAFETY: valid C string; result points into it.
-        let nqname = unsafe { ffi::xmlSplitQName3(c.as_ptr().cast(), &raw mut len) };
-        if let Some(nq) = crate::raw::opt_cstr(nqname) {
-            let len = usize::try_from(len).unwrap_or(0);
-            let nq = nq.to_vec();
+        if let Some((len, nq)) = php_libxml::port::tree::split_qname3(name) {
             if len == 5 && name.starts_with(b"xmlns:") {
                 let mut ns = elem.ns_def();
                 while let Some(x) = ns {
-                    if x.prefix() == Some(&nq[..]) {
+                    if x.prefix() == Some(nq) {
                         return Some(AttrOrNs::Ns(x));
                     }
                     ns = x.next();
@@ -307,10 +292,10 @@ impl Node {
             let prefix = cs(&name[..len]);
             // SAFETY: live element.
             let ns = Ns::new(unsafe {
-                ffi::xmlSearchNs(elem.doc_ptr(), elem.p(), prefix.as_ptr().cast())
+                crate::raw::search_ns(elem.doc_ptr(), elem.p(), prefix.as_ptr().cast())
             });
             if let Some(ns) = ns {
-                return has_ns_prop(elem, &nq, Some(ns.href())).map(AttrOrNs::Attr);
+                return has_ns_prop(elem, nq, Some(ns.href())).map(AttrOrNs::Attr);
             }
         } else if name == b"xmlns" {
             let mut ns = elem.ns_def();
@@ -392,9 +377,8 @@ impl Node {
 
     fn reflected_read(&self, name: &[u8]) -> DomResult<Vec<u8>> {
         let n = self.prop_node()?;
-        let c = cs(name);
         // SAFETY: live node.
-        Ok(take(unsafe { ffi::xmlGetNoNsProp(n.p(), c.as_ptr().cast()) }).unwrap_or_default())
+        Ok(unsafe { php_libxml::raw::tree::get_no_ns_prop(n.p(), name) }.unwrap_or_default())
     }
 
     fn reflected_write(&self, name: &[u8], value: &[u8]) -> DomResult<Option<N>> {
@@ -489,13 +473,12 @@ impl Node {
         let value = match self.get_attribute_or_nsdecl(n, name) {
             Some(AttrOrNs::Attr(a)) if a.t() == ffi::XML_ATTRIBUTE_NODE => {
                 // SAFETY: live attribute.
-                take(unsafe {
-                    ffi::xmlNodeListGetString(
-                        a.doc_ptr(),
-                        a.children().map_or(ptr::null(), |c| c.p().cast_const()),
-                        1,
+                unsafe {
+                    php_libxml::raw::tree::node_list_get_string(
+                        a.children()
+                            .map_or(ptr::null(), |c| c.p().cast_const().cast()),
                     )
-                })
+                }
             }
             Some(AttrOrNs::Ns(ns)) => Some(ns.href().to_vec()),
             Some(AttrOrNs::Attr(decl)) => {
@@ -778,16 +761,8 @@ impl Node {
         } else {
             uri
         };
-        let n = cs(name);
-        let u = uri.map(cs);
         // SAFETY: live element.
-        let strattr = take(unsafe {
-            ffi::xmlGetNsProp(
-                elemp.p(),
-                n.as_ptr().cast(),
-                u.as_ref().map_or(ptr::null(), |u| u.as_ptr().cast()),
-            )
-        });
+        let strattr = unsafe { php_libxml::raw::tree::get_ns_prop(elemp.p(), name, uri) };
         if strattr.is_some() {
             return strattr;
         }
@@ -885,7 +860,11 @@ impl Node {
                         let u = cs(uri);
                         // SAFETY: live element.
                         nsptr = unsafe {
-                            ffi::xmlSearchNsByHref(elemp.doc_ptr(), elemp.p(), u.as_ptr().cast())
+                            crate::raw::search_ns_by_href(
+                                elemp.doc_ptr(),
+                                elemp.p(),
+                                u.as_ptr().cast(),
+                            )
                         };
                         if let Some(found) = Ns::new(nsptr) {
                             if found.prefix_ptr().is_null() {
@@ -1323,17 +1302,18 @@ impl Node {
                         )
                     };
                 } else {
-                    let c = cs(&q);
-                    let mut len: i32 = 0;
-                    // SAFETY: valid C string.
-                    let split = unsafe { ffi::xmlSplitQName3(c.as_ptr().cast(), &raw mut len) };
-                    let len = usize::try_from(len).unwrap_or(0);
-                    if split.is_null() || !(len == 5 && q.starts_with(b"xmlns:")) {
-                        create_attribute(thisp, &q, b"");
-                    } else {
-                        let p = cs(&q[len + 1..]);
-                        // SAFETY: live element.
-                        unsafe { ffi::xmlNewNs(thisp.p(), c"".as_ptr().cast(), p.as_ptr().cast()) };
+                    let split = php_libxml::port::tree::split_qname3(&q);
+                    match split {
+                        Some((5, local)) if q.starts_with(b"xmlns:") => {
+                            let p = cs(local);
+                            // SAFETY: live element.
+                            unsafe {
+                                ffi::xmlNewNs(thisp.p(), c"".as_ptr().cast(), p.as_ptr().cast())
+                            };
+                        }
+                        _ => {
+                            create_attribute(thisp, &q, b"");
+                        }
                     }
                 }
                 return Ok(true);

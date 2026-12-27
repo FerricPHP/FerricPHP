@@ -227,8 +227,13 @@ impl<'a> LoadCtx<'a> {
                     }
                 }
             } else if doc.node_is(t, Some("import"), None) {
-                if let Some(location) = doc.attr_value(t, "location", None) {
-                    let uri = location_uri(&doc, t, location);
+                // C passes a NULL location on to `load_wsdl_ex`, which
+                // dereferences it; an import that does not resolve is
+                // skipped here instead.
+                if let Some(uri) = doc
+                    .attr_value(t, "location", None)
+                    .and_then(|l| location_uri(&doc, t, l))
+                {
                     self.load_wsdl_ex(&uri, true)?;
                 }
             } else {

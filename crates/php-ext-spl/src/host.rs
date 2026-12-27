@@ -127,9 +127,6 @@ fn sync_pcre_ini(vm: &Vm, p: &mut php_pcre::Pcre) {
     if vm.ini_string("pcre.recursion_limit").is_some() {
         p.set_recursion_limit(vm.ini_long("pcre.recursion_limit"));
     }
-    if vm.ini_string("pcre.jit").is_some() {
-        p.set_jit(vm.ini_bool("pcre.jit"));
-    }
 }
 
 /// The SPL state attached to an object by the `create` hook.

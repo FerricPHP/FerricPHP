@@ -29,7 +29,7 @@ DEFINITION (version 2)
   Everything the figure depends on is in the repository or in the pinned php-src tree.
 
 THE RULE FOR HEADERS
-  A Rust file is labelled `Derived from php-src <C>` with the ONE php-src source file (.c .y .l
+  A Rust file is labelled `Derived from php-src <C>` with the ONE php-src source file (.c .cpp .y .l
   .re; a header only declares what its source file defines) it is most similar to, when that
   figure is at least the threshold: `similarity.py label --min 30`. Nothing else enters.
   The threshold was set on 26 Nov 2026 against the 1,290 Rust files whose origin was known
@@ -74,7 +74,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-VERSION = 2
+VERSION = 3
 SYSTEM_NAMES = Path(__file__).resolve().parent / "data" / "similarity-system-names.txt.gz"
 REPO = Path(__file__).resolve().parent.parent
 C_KEYWORDS = set(
@@ -92,7 +92,7 @@ RUST_KEYWORDS = set(
 PREFIX = re.compile(r"^(?:_?zend_|_?php_|zif_|zim_|z_|zstr_|zval_)")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 NUMBER = re.compile(r"(?<![A-Za-z_0-9])\d[A-Za-z0-9_.]*")
-C_SUFFIXES = (".c", ".h", ".y", ".l", ".re")
+C_SUFFIXES = (".c", ".cpp", ".h", ".y", ".l", ".re")
 # Third-party code bundled with php-src (THIRD_PARTY.md): a source under one of these keeps its
 # own licence, which the `scan` rows flag.
 BUNDLED = (
@@ -242,9 +242,17 @@ class Corpus:
         self.php_src = php_src
         self.min_shared = min_shared
         system = load_system_names() if system is None else system
-        commit = git(["rev-parse", "HEAD"], php_src).strip() or "unknown"
+        root = Path(php_src).resolve()
+        # A git checkout is keyed by its commit; any other source tree (an
+        # unpacked libxslt, say) by the size and mtime of each of its C files.
+        # The path is in the key too, so two trees never share a cache.
+        top = git(["rev-parse", "--show-toplevel"], php_src).strip()
+        commit = git(["rev-parse", "HEAD"], php_src).strip() if top and Path(top).resolve() == root else ""
+        if not commit:
+            stats = [(c, (root / c).stat().st_size, (root / c).stat().st_mtime_ns) for c in c_files(root)]
+            commit = "files-" + hashlib.sha1(repr(stats).encode()).hexdigest()
         digest = hashlib.sha1("\n".join(sorted(system)).encode()).hexdigest()
-        key = hashlib.sha1(f"{VERSION}|{commit}|{digest}".encode()).hexdigest()[:16]
+        key = hashlib.sha1(f"{VERSION}|{root}|{commit}|{digest}".encode()).hexdigest()[:16]
         cache = REPO / "target" / f"similarity-{key}.pickle"
         if cache.is_file():
             with cache.open("rb") as f:

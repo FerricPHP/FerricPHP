@@ -1520,7 +1520,7 @@ mod imp {
         a.mem(true, &[0x3B], RDX, RAX, cache); // cmp rdx, [rax + cache]
         a.jcc(cc::NE, l_slow);
         a.load64(RAX, RAX, cache + 8);
-        a.raw(&[0xA8, 0x03]); // test al, 3 (a trampoline or a builtin method)
+        a.raw(&[0xA8, 0x07]); // test al, 7 (a trampoline, a builtin or a static method)
         a.jcc(cc::NE, l_slow);
         // The frame's size: the header, the arguments, the temporaries and
         // the variables that are no passed parameter.

@@ -1,21 +1,25 @@
 [package]
 name = "php-zlib"
 autotests = false
-description = "PHP's ext/zlib: gzcompress/gzencode/zlib_encode family, incremental deflate/inflate contexts, gzFile streams, zlib.* stream filters and ob_gzhandler, bound to the system zlib"
+description = "PHP's ext/zlib: gzcompress/gzencode/zlib_encode family, incremental deflate/inflate contexts, gzFile streams, zlib.* stream filters and ob_gzhandler, on a safe Rust port of zlib 1.3"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [features]
-static = ["libz-sys/static"]
+# Kept for php-wasm's `bundled-deps`: no C library is left to link statically.
+static = []
 
 [dependencies]
 php-runtime = { path = "../php-runtime" }
-libz-sys = { version = "1.1", default-features = false, features = ["libc"] }
 libc = "0.2"
 php-memlimit = { path = "../php-memlimit", default-features = false }
 php-streams = { path = "../php-streams", default-features = false }
+
+[dev-dependencies]
+# The oracle the Rust zlib is tested against; not linked into the product.
+libz-sys = { version = "1.1", default-features = false, features = ["libc"] }
 
 [lints]
 workspace = true
