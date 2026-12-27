@@ -42,6 +42,7 @@ compat! {
     change_counter,
     drop_all_tables,
     hot_journal,
+    integrity_check_of_a_table,
     killed_while_writing,
     missing_modules,
     pragma_values,
