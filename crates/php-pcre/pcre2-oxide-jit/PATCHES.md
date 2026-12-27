@@ -194,7 +194,9 @@ Changes:
   2.5% fewer instructions, and the searches take as many as before.
 - `plain_searches_answer_as_the_interpreter` in `src/lib.rs` compares the
   short way of plain matches in pcre2-oxide (`run_plain()` there) with the
-  interpreter, at each offset and under limits.
+  interpreter, at each offset, under limits and with too few offsets for the
+  captures. `JitCode::run_plain()` in `src/call.rs` runs them: it checks that
+  the starts are in the subject and that the code has no stack, and calls it.
 - `examples/jit_race.rs` is left out.
 - The tests of hotness in `src/lib.rs` count each search for 64 code units
   besides its text, as pcre2-oxide's matcher does in php-pcre

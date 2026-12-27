@@ -6,8 +6,8 @@ pub use crate::match_data::{Word, WORD_BYTES};
 pub use crate::name_table::NameTable;
 pub use crate::opcodes::*;
 pub use crate::r#match::native::{
-    Attempt, Call, FrameStack, Native, NativeCode, StackNeeds, CALL_FIELDS, CALL_TEXT, HOT_TEXT,
-    NATIVE_BAIL, NATIVE_MATCH, NATIVE_NOMATCH, NATIVE_ROOM,
+    Attempt, Call, FrameStack, Native, NativeCode, PlainCode, StackNeeds, CALL_FIELDS, CALL_TEXT,
+    HOT_TEXT, NATIVE_BAIL, NATIVE_MATCH, NATIVE_NOMATCH, NATIVE_ROOM,
 };
 pub use crate::r#match::program::{
     FirstUnits, Inst, Item, Program, RepMode, Wide, WideTest, MAX_INSTS, NONE, UNLIMITED,

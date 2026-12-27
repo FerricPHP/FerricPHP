@@ -9,7 +9,7 @@ use std::mem::offset_of;
 use std::ptr;
 
 use pcre2_oxide::raw::internal::{
-    Attempt, Call, Native, StackNeeds, WideTest, CALL_FIELDS, NATIVE_BAIL, NATIVE_MATCH,
+    Attempt, Call, Native, PlainCode, StackNeeds, WideTest, CALL_FIELDS, NATIVE_BAIL, NATIVE_MATCH,
     NATIVE_ROOM,
 };
 use pcre2_oxide::raw::{
@@ -225,6 +225,9 @@ pub(crate) struct Needs {
 /// `quick()` reads comes first.
 #[repr(C)]
 pub(crate) struct JitCode {
+    /// php-pcre: the code runs by `run_plain()`: that of the second scheme
+    /// without a stack.
+    plain: bool,
     /// What the code of the second scheme needs, or `None` for the code
     /// of the first one.
     second: Option<Needs>,
@@ -251,6 +254,9 @@ impl JitCode {
         second: Option<Needs>,
     ) -> JitCode {
         JitCode {
+            plain: second
+                .as_ref()
+                .is_some_and(|needs| needs.call_only && needs.stackless),
             mem,
             classes,
             tests,
@@ -447,6 +453,34 @@ impl Native for JitCode {
         // which are a part of the slice of the captures that the `Call`
         // borrows. It has the words of a try there, as checked above, and
         // compares with the end before it takes more.
+        unsafe { entry(call.as_mut_ptr().cast()) }
+    }
+
+    fn plain(&self, poptions: u32) -> Option<PlainCode> {
+        let needs = self.second.as_ref().filter(|_| self.plain)?;
+        Some(PlainCode {
+            frames: needs.spare.checked_add(1)?,
+            flags: bits(0, poptions, true),
+            flags_not_empty: bits(PCRE2_NOTEMPTY_ATSTART, poptions, true),
+        })
+    }
+
+    fn run_plain(&self, call: &mut Call<'_>) -> i32 {
+        // As in `quick()`, whose other checks `plain()` has made.
+        if !self.plain || !call.starts_fit() {
+            return PCRE2_ERROR_INTERNAL;
+        }
+        #[cfg(test)]
+        probe::ENTRIES.with(|n| n.set(n.get() + 1));
+        call.set_classes(self.classes.as_ptr().cast());
+        // SAFETY: the memory has the code of such a function, as `new`
+        // requires.
+        let entry: unsafe extern "C" fn(*mut Ctx) -> i32 =
+            unsafe { std::mem::transmute(self.mem.addr()) };
+        // SAFETY: as in `quick()`: the code reads and writes only the fields
+        // of a `Call`, whose pointers are those of the slices that made it
+        // and of the classes of this code. The starts are checked above, and
+        // the code has no stack.
         unsafe { entry(call.as_mut_ptr().cast()) }
     }
 

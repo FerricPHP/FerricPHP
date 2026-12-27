@@ -13,7 +13,7 @@ use crate::match_data::Word;
 use crate::memory::Block;
 use crate::r#match::engine::{Frames, Results, MATCH_MATCH, MATCH_NOMATCH, READY_STEP};
 use crate::r#match::frame::unset_captures;
-use crate::r#match::native::{Call, StackNeeds, NATIVE_ROOM};
+use crate::r#match::native::{Call, PlainCode, StackNeeds, NATIVE_ROOM};
 
 /// The words of captures that a match of code without a stack has room for.
 pub(super) const CAPTURES: usize = 16;
@@ -70,72 +70,113 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
 #[inline(always)]
 pub(super) fn plain<U: CodeUnit, D: Frames + Results<U>>(
     p: &Prepared<'_, U>,
+    code: &PlainCode,
     from: usize,
     options: u32,
     single: bool,
     data: &mut D,
 ) -> Option<i32> {
-    let (plan, end) = (p.plan, p.bytes.len());
+    // The matches of a pattern without captures have a copy of the code of
+    // their own, which makes no room for any and sets none.
+    if p.plan.ovec_len == 0 {
+        return plain_with(p, code, from, options, single, &mut [], data);
+    }
     let mut words = [Word::UNSET; CAPTURES];
-    let captures = words.get_mut(..plan.ovec_len)?;
-    let mut call = Call::new(p.bytes, from, p.tables, captures);
-    let both = (options, plan.overall_options);
+    let captures = words.get_mut(..p.plan.ovec_len)?;
+    plain_with(p, code, from, options, single, captures, data)
+}
+
+/// `plain()` with the words of the captures.
+#[inline(always)]
+fn plain_with<U: CodeUnit, D: Frames + Results<U>>(
+    p: &Prepared<'_, U>,
+    code: &PlainCode,
+    from: usize,
+    options: u32,
+    single: bool,
+    captures: &mut [Word],
+    data: &mut D,
+) -> Option<i32> {
+    let (plan, end) = (p.plan, p.bytes.len());
+    // Any limit turns back, as in `Native::quick()`.
+    let limit = p.limit.checked_sub(code.frames)?;
+    let flags = match options & PCRE2_NOTEMPTY_ATSTART {
+        0 => code.flags,
+        _ => code.flags_not_empty,
+    };
     let least = plan.least.max(1);
     let room = end - from >= least;
-    let mut rc = MATCH_NOMATCH;
     // Without the room for a match with text, `from` is the end of the
     // subject when an empty one is left.
-    if room || plan.takes_end() {
+    let found = if room || plan.takes_end() {
         let last = if room && !single { end - least } else { from };
-        call.begin(from, last, both, p.limit);
-        if !single && plan.required.is_some() {
-            call.seek_required();
+        let req = match single || plan.required.is_none() {
+            true => usize::MAX,
+            false => 0,
+        };
+        let starts = (from, last);
+        let mut call = Call::plain(p.bytes, starts, p.tables, captures, flags, limit, req);
+        let mut rc = p.native.run_plain(&mut call);
+        if rc == MATCH_NOMATCH && plan.takes_end() && !single && last < end && call.start() < end {
+            call.plain_at_end(limit);
+            rc = p.native.run_plain(&mut call);
         }
-        rc = p.native.quick(&mut call);
-        if rc == MATCH_NOMATCH && !single && plan.takes_end() && call.start() < end && last < end {
-            call.begin(end, end, both, p.limit);
-            rc = p.native.quick(&mut call);
-        }
-    }
-    let start = call.start();
-    let (eptr, start_used, last_used) = call.ends();
-    if rc == MATCH_MATCH && (start < from || eptr < start || eptr > end) {
-        rc = PCRE2_ERROR_INTERNAL;
-    }
-    if rc == MATCH_NOMATCH {
-        rc = PCRE2_ERROR_NOMATCH;
+        (rc, call.start(), call.ends())
+    } else {
+        (MATCH_NOMATCH, from, (from, from, from))
+    };
+    let (rc, start, (eptr, start_used, last_used)) = found;
+    let rc = if rc == MATCH_NOMATCH {
         data.set_startchar(0);
-    } else if rc == MATCH_MATCH {
-        let captures = words.get(..plan.ovec_len).unwrap_or_default();
+        PCRE2_ERROR_NOMATCH
+    } else if rc == MATCH_MATCH && start >= from && eptr >= start && eptr <= end {
         let top = top_of(captures);
         let [first, second, pairs @ ..] = data.offsets() else {
             return None;
         };
         first.set(start);
         second.set(eptr);
-        rc = match top <= pairs.len() {
+        let rc = match top <= pairs.len() {
             true => (top / 2 + 1) as i32,
             false => 0,
         };
-        for (k, (to, word)) in pairs.iter().zip(captures).enumerate() {
+        for (k, (to, word)) in pairs.iter().zip(&*captures).enumerate() {
             to.set(if k < top { word.whole() } else { PCRE2_UNSET });
         }
         data.set_startchar(start);
         data.set_used(start_used, last_used.max(eptr));
-    } else if rc == GROW {
-        return None;
+        rc
     } else {
-        // An error of the native code, which leaves no result.
-        data.release_subject();
-        data.set_startchar(0);
-        data.set_rc(rc);
-        data.set_pattern(plan.id, None, options, false);
-        return Some(rc);
-    }
+        return plain_error(p, rc, options, data);
+    };
     data.set_rc(rc);
     data.set_pattern(plan.id, None, options, false);
     data.set_lengths(end, from);
     data.set_subject(Some(p.subject));
+    Some(rc)
+}
+
+/// The end of a match of `plain()` that turns back or has an error of the
+/// native code, which leaves no result.
+#[cold]
+#[inline(never)]
+fn plain_error<U: CodeUnit, D: Frames + Results<U>>(
+    p: &Prepared<'_, U>,
+    rc: i32,
+    options: u32,
+    data: &mut D,
+) -> Option<i32> {
+    if rc == GROW {
+        return None;
+    }
+    let rc = match rc {
+        MATCH_MATCH => PCRE2_ERROR_INTERNAL,
+        rc => rc,
+    };
+    data.release_subject();
+    data.set_startchar(0);
+    data.set_rc(rc);
+    data.set_pattern(p.plan.id, None, options, false);
     Some(rc)
 }
 
