@@ -278,7 +278,7 @@ impl DateFormat {
 
     /// `udat_getLocaleByType()`.
     pub fn locale_by_type(&self, ty: i32) -> Result<String, UErrorCode> {
-        self.cal.locale_by_type(ty)
+        self.cal.locale_by_type_unexpanded(ty)
     }
 
     /// `udat_setContext()`.

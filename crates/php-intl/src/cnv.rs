@@ -35,6 +35,7 @@ use encoding_rs::{
     WINDOWS_1258, WINDOWS_874, X_MAC_CYRILLIC, X_USER_DEFINED,
 };
 
+use crate::cnv_sbcs::{SbcsInfo, SBCS};
 use crate::error::UErrorCode;
 
 /// `UConverterCallbackReason`: `UCNV_UNASSIGNED`.
@@ -70,10 +71,16 @@ pub mod conv_type {
     pub const ISO_2022: i32 = 10;
     /// `UCNV_US_ASCII`.
     pub const US_ASCII: i32 = 26;
+    /// `UCNV_UTF7`.
+    pub const UTF7: i32 = 27;
     /// `UCNV_UTF16`.
     pub const UTF16: i32 = 29;
     /// `UCNV_UTF32`.
     pub const UTF32: i32 = 30;
+    /// `UCNV_CESU8`.
+    pub const CESU8: i32 = 31;
+    /// `UCNV_IMAP_MAILBOX`.
+    pub const IMAP_MAILBOX: i32 = 32;
 }
 
 /// The byte order of a UTF-16 or UTF-32 converter: `Mark` reads a byte
@@ -86,22 +93,49 @@ enum Order {
     Mark,
 }
 
-/// An algorithmic converter (ICU's `ucnvlat1.cpp`, `ucnv_u16.cpp` and
-/// `ucnv_u32.cpp`): one `encoding_rs` lacks.
+/// An algorithmic converter (ICU's `ucnvlat1.cpp`, `ucnv_u16.cpp`,
+/// `ucnv_u32.cpp`, `ucnv_u7.cpp` and `ucnv_u8.cpp`): one `encoding_rs` lacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Algo {
     Ascii,
     Latin1,
     Utf16(Order),
     Utf32(Order),
+    Utf7,
+    ImapMailbox,
+    Cesu8,
 }
 
 /// What a converter converts with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Codec {
     Rs(&'static Encoding),
     Algo(Algo),
+    Sbcs(&'static SbcsInfo),
 }
+
+impl std::fmt::Debug for Codec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rs(e) => f.debug_tuple("Rs").field(&e.name()).finish(),
+            Self::Algo(a) => f.debug_tuple("Algo").field(a).finish(),
+            Self::Sbcs(s) => f.debug_tuple("Sbcs").field(&s.name).finish(),
+        }
+    }
+}
+
+impl PartialEq for Codec {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Rs(a), Self::Rs(b)) => a == b,
+            (Self::Algo(a), Self::Algo(b)) => a == b,
+            (Self::Sbcs(a), Self::Sbcs(b)) => a.name == b.name,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Codec {}
 
 /// An algorithmic converter's ICU name, type and aliases (ICU 74's
 /// convrtrs.txt, in its order).
@@ -114,7 +148,7 @@ struct AlgoInfo {
 
 /// The algorithmic converters, in the order `ucnv_getAvailableName()`
 /// lists the ones it starts with.
-static ALGOS: [AlgoInfo; 8] = [
+static ALGOS: [AlgoInfo; 11] = [
     AlgoInfo {
         algo: Algo::Utf16(Order::Mark),
         name: "UTF-16",
@@ -213,6 +247,30 @@ static ALGOS: [AlgoInfo; 8] = [
         aliases: &["UTF-32LE", "UTF32_LittleEndian", "ibm-1234", "ibm-1235"],
     },
     AlgoInfo {
+        algo: Algo::Utf7,
+        name: "UTF-7",
+        ty: conv_type::UTF7,
+        aliases: &[
+            "UTF-7",
+            "windows-65000",
+            "unicode-1-1-utf-7",
+            "unicode-2-0-utf-7",
+            "csUnicode11UTF7",
+        ],
+    },
+    AlgoInfo {
+        algo: Algo::ImapMailbox,
+        name: "IMAP-mailbox-name",
+        ty: conv_type::IMAP_MAILBOX,
+        aliases: &["IMAP-mailbox-name", "UTF7-IMAP", "UTF-7-IMAP"],
+    },
+    AlgoInfo {
+        algo: Algo::Cesu8,
+        name: "CESU-8",
+        ty: conv_type::CESU8,
+        aliases: &["CESU-8", "ibm-9400", "csCESU-8"],
+    },
+    AlgoInfo {
         algo: Algo::Latin1,
         name: "ISO-8859-1",
         ty: conv_type::LATIN_1,
@@ -287,6 +345,13 @@ fn algo_info(name: &str) -> Option<&'static AlgoInfo> {
     ALGOS
         .iter()
         .find(|a| a.aliases.iter().any(|n| name_key(n) == key))
+}
+
+/// The single-byte table converter `name` is an ICU alias of.
+fn sbcs_info(name: &str) -> Option<&'static SbcsInfo> {
+    let key = name_key(name);
+    SBCS.iter()
+        .find(|s| s.aliases.iter().any(|n| name_key(n) == key))
 }
 
 fn info_of(algo: Algo) -> &'static AlgoInfo {
@@ -428,9 +493,11 @@ impl std::fmt::Debug for Converter {
 fn subst_len_range(codec: Codec) -> (usize, usize) {
     let enc = match codec {
         Codec::Rs(e) => e,
-        Codec::Algo(Algo::Ascii | Algo::Latin1) => return (1, 1),
+        Codec::Algo(Algo::Ascii | Algo::Latin1) | Codec::Sbcs(_) => return (1, 1),
         Codec::Algo(Algo::Utf16(_)) => return (2, 2),
         Codec::Algo(Algo::Utf32(_)) => return (4, 4),
+        Codec::Algo(Algo::Utf7 | Algo::ImapMailbox) => return (1, 4),
+        Codec::Algo(Algo::Cesu8) => return (1, 3),
     };
     if enc == UTF_8 {
         (1, 3)
@@ -453,7 +520,10 @@ fn default_subst(codec: Codec) -> Vec<u8> {
     let little = |o: Order| o == Order::Little || o == Order::Mark && LITTLE_ENDIAN;
     let enc = match codec {
         Codec::Rs(e) => e,
-        Codec::Algo(Algo::Ascii | Algo::Latin1) => return vec![0x1a],
+        Codec::Algo(Algo::Ascii | Algo::Latin1) | Codec::Sbcs(_) => return vec![0x1a],
+        Codec::Algo(Algo::Utf7 | Algo::ImapMailbox | Algo::Cesu8) => {
+            return "\u{fffd}".as_bytes().to_vec();
+        }
         Codec::Algo(Algo::Utf16(o)) => {
             return if little(o) {
                 vec![0xfd, 0xff]
@@ -489,12 +559,14 @@ impl Converter {
     /// `U_FILE_ACCESS_ERROR`, ICU's error for an unknown converter, when
     /// the name is neither.
     pub fn open(name: &str) -> Result<(Self, UErrorCode), UErrorCode> {
-        let codec = match algo_info(name) {
-            Some(a) => Codec::Algo(a.algo),
-            None => Codec::Rs(
-                Encoding::for_label_no_replacement(name.as_bytes())
-                    .ok_or(UErrorCode::FILE_ACCESS_ERROR)?,
-            ),
+        let codec = if let Some(a) = algo_info(name) {
+            Codec::Algo(a.algo)
+        } else if let Some(e) = Encoding::for_label_no_replacement(name.as_bytes()) {
+            Codec::Rs(e)
+        } else if let Some(s) = sbcs_info(name) {
+            Codec::Sbcs(s)
+        } else {
+            return Err(UErrorCode::FILE_ACCESS_ERROR);
         };
         Ok((
             Self {
@@ -554,6 +626,7 @@ impl Converter {
         Ok(match self.codec {
             Codec::Rs(e) => e.name(),
             Codec::Algo(a) => info_of(a).name,
+            Codec::Sbcs(s) => s.name,
         }
         .to_owned())
     }
@@ -563,6 +636,7 @@ impl Converter {
         let e = match self.codec {
             Codec::Rs(e) => e,
             Codec::Algo(a) => return info_of(a).ty,
+            Codec::Sbcs(_) => return conv_type::SBCS,
         };
         if e == UTF_8 {
             conv_type::UTF8
@@ -618,6 +692,7 @@ impl Converter {
         let enc = match self.codec {
             Codec::Rs(e) => e,
             Codec::Algo(a) => return decode_algo(a, src, self.callbacks.get_mut()),
+            Codec::Sbcs(s) => return decode_sbcs(s, src, self.callbacks.get_mut()),
         };
         let cb = self.callbacks.get_mut();
         let mut dec = enc.new_decoder_without_bom_handling();
@@ -688,6 +763,7 @@ impl Converter {
         let enc = match self.codec {
             Codec::Rs(e) => e,
             Codec::Algo(a) => return encode_algo(a, src, &self.subst, self.callbacks.get_mut()),
+            Codec::Sbcs(s) => return encode_sbcs(s, src, &self.subst, self.callbacks.get_mut()),
         };
         let cb = self.callbacks.get_mut();
         let mut encoder = enc.new_encoder();
@@ -893,6 +969,310 @@ fn decode_algo(
                 i += 4;
             }
         }
+        Algo::Utf7 => decode_utf7(src, false, cb, &mut out)?,
+        Algo::ImapMailbox => decode_utf7(src, true, cb, &mut out)?,
+        Algo::Cesu8 => decode_cesu8(src, cb, &mut out)?,
+    }
+    Ok(out)
+}
+
+const B64_STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_IMAP: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
+
+fn b64_val(b: u8, imap: bool) -> Option<u32> {
+    match b {
+        b'A'..=b'Z' => Some(u32::from(b - b'A')),
+        b'a'..=b'z' => Some(u32::from(b - b'a') + 26),
+        b'0'..=b'9' => Some(u32::from(b - b'0') + 52),
+        b'+' => Some(62),
+        b'/' if !imap => Some(63),
+        b',' if imap => Some(63),
+        _ => None,
+    }
+}
+
+fn is_utf7_direct(u: u16, imap: bool) -> bool {
+    if imap {
+        (0x20..=0x7e).contains(&u) && u != u16::from(b'&')
+    } else {
+        matches!(u, 9 | 10 | 13) || ((0x20..=0x7d).contains(&u) && u != u16::from(b'+') && u != u16::from(b'\\'))
+    }
+}
+
+fn decode_utf7(
+    src: &[u8],
+    imap: bool,
+    cb: &mut Option<CallbackCell>,
+    out: &mut Vec<u16>,
+) -> Result<(), UErrorCode> {
+    let shift = if imap { b'&' } else { b'+' };
+    let mut i = 0;
+    while i < src.len() {
+        let b = src[i];
+        if b == shift {
+            if src.get(i + 1) == Some(&b'-') {
+                out.push(u16::from(shift));
+                i += 2;
+                continue;
+            }
+            let start = i;
+            i += 1;
+            let mut bits: u32 = 0;
+            let mut nbits: u32 = 0;
+            let mut saw_digit = false;
+            while i < src.len() {
+                let c = src[i];
+                if let Some(v) = b64_val(c, imap) {
+                    saw_digit = true;
+                    bits = (bits << 6) | v;
+                    nbits += 6;
+                    if nbits >= 16 {
+                        nbits -= 16;
+                        out.push(((bits >> nbits) & 0xffff) as u16);
+                        bits &= (1u32 << nbits) - 1;
+                    }
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let valid_pad = bits == 0 && nbits < 6;
+            if i < src.len() && src[i] == b'-' {
+                i += 1;
+                if !saw_digit || !valid_pad {
+                    to_u_error(cb, out, UErrorCode::ILLEGAL_CHAR_FOUND, &src[i..], &src[start..i])?;
+                }
+            } else if imap || !saw_digit || !valid_pad {
+                let code = if i == src.len() {
+                    UErrorCode::TRUNCATED_CHAR_FOUND
+                } else {
+                    UErrorCode::ILLEGAL_CHAR_FOUND
+                };
+                to_u_error(cb, out, code, &src[i..], &src[start..i])?;
+            }
+        } else if b < 0x80 && (!imap || (0x20..=0x7e).contains(&b)) {
+            out.push(u16::from(b));
+            i += 1;
+        } else {
+            to_u_error(cb, out, UErrorCode::ILLEGAL_CHAR_FOUND, &src[i + 1..], &src[i..=i])?;
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+fn encode_utf7(src: &[u16], imap: bool, out: &mut Vec<u8>) {
+    let shift = if imap { b'&' } else { b'+' };
+    let alpha = if imap { B64_IMAP } else { B64_STD };
+    let mut i = 0;
+    while i < src.len() {
+        let u = src[i];
+        if u == u16::from(shift) {
+            out.push(shift);
+            out.push(b'-');
+            i += 1;
+        } else if is_utf7_direct(u, imap) {
+            #[allow(clippy::cast_possible_truncation)]
+            out.push(u as u8);
+            i += 1;
+        } else {
+            out.push(shift);
+            let mut bits: u32 = 0;
+            let mut nbits: u32 = 0;
+            while i < src.len() && !is_utf7_direct(src[i], imap) && src[i] != u16::from(shift) {
+                bits = (bits << 16) | u32::from(src[i]);
+                nbits += 16;
+                while nbits >= 6 {
+                    nbits -= 6;
+                    out.push(alpha[((bits >> nbits) & 0x3f) as usize]);
+                }
+                bits &= (1u32 << nbits) - 1;
+                i += 1;
+            }
+            if nbits > 0 {
+                out.push(alpha[((bits << (6 - nbits)) & 0x3f) as usize]);
+            }
+            let need_dash = imap
+                || i == src.len()
+                || src[i] == u16::from(b'-')
+                || (src[i] < 0x80 && b64_val(src[i] as u8, imap).is_some());
+            if need_dash {
+                out.push(b'-');
+            }
+        }
+    }
+}
+
+fn decode_cesu8(
+    src: &[u8],
+    cb: &mut Option<CallbackCell>,
+    out: &mut Vec<u16>,
+) -> Result<(), UErrorCode> {
+    let mut i = 0;
+    while i < src.len() {
+        let b0 = src[i];
+        if b0 < 0x80 {
+            out.push(u16::from(b0));
+            i += 1;
+        } else if (0xc2..=0xdf).contains(&b0) {
+            if i + 1 >= src.len() {
+                to_u_error(cb, out, UErrorCode::TRUNCATED_CHAR_FOUND, &[], &src[i..])?;
+                break;
+            }
+            let b1 = src[i + 1];
+            if (b1 & 0xc0) != 0x80 {
+                to_u_error(cb, out, UErrorCode::ILLEGAL_CHAR_FOUND, &src[i + 1..], &src[i..=i])?;
+                i += 1;
+            } else {
+                out.push((u16::from(b0 & 0x1f) << 6) | u16::from(b1 & 0x3f));
+                i += 2;
+            }
+        } else if (0xe0..=0xef).contains(&b0) {
+            if i + 1 >= src.len() {
+                to_u_error(cb, out, UErrorCode::TRUNCATED_CHAR_FOUND, &[], &src[i..])?;
+                break;
+            }
+            let b1 = src[i + 1];
+            let valid_b1 = if b0 == 0xe0 {
+                (0xa0..=0xbf).contains(&b1)
+            } else {
+                (0x80..=0xbf).contains(&b1)
+            };
+            if !valid_b1 {
+                to_u_error(cb, out, UErrorCode::ILLEGAL_CHAR_FOUND, &src[i + 1..], &src[i..=i])?;
+                i += 1;
+                continue;
+            }
+            if i + 2 >= src.len() {
+                to_u_error(cb, out, UErrorCode::TRUNCATED_CHAR_FOUND, &[], &src[i..])?;
+                break;
+            }
+            let b2 = src[i + 2];
+            if (b2 & 0xc0) != 0x80 {
+                to_u_error(cb, out, UErrorCode::ILLEGAL_CHAR_FOUND, &src[i + 2..], &src[i..i + 2])?;
+                i += 2;
+            } else {
+                let u = (u16::from(b0 & 0x0f) << 12)
+                    | (u16::from(b1 & 0x3f) << 6)
+                    | u16::from(b2 & 0x3f);
+                out.push(u);
+                i += 3;
+            }
+        } else {
+            to_u_error(cb, out, UErrorCode::ILLEGAL_CHAR_FOUND, &src[i + 1..], &src[i..=i])?;
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+fn encode_cesu8(src: &[u16], out: &mut Vec<u8>) {
+    for &u in src {
+        if u < 0x80 {
+            #[allow(clippy::cast_possible_truncation)]
+            out.push(u as u8);
+        } else if u < 0x800 {
+            #[allow(clippy::cast_possible_truncation)]
+            out.push(0xc0 | ((u >> 6) as u8));
+            #[allow(clippy::cast_possible_truncation)]
+            out.push(0x80 | ((u & 0x3f) as u8));
+        } else {
+            #[allow(clippy::cast_possible_truncation)]
+            out.push(0xe0 | ((u >> 12) as u8));
+            #[allow(clippy::cast_possible_truncation)]
+            out.push(0x80 | (((u >> 6) & 0x3f) as u8));
+            #[allow(clippy::cast_possible_truncation)]
+            out.push(0x80 | ((u & 0x3f) as u8));
+        }
+    }
+}
+
+fn decode_sbcs(
+    info: &SbcsInfo,
+    src: &[u8],
+    cb: &mut Option<CallbackCell>,
+) -> Result<Vec<u16>, UErrorCode> {
+    let mut out = Vec::with_capacity(src.len());
+    for (i, &b) in src.iter().enumerate() {
+        let u = info.to_u16[usize::from(b)];
+        if u != 0xffff {
+            out.push(u);
+        } else {
+            let Some(cb) = cb.as_mut() else {
+                out.push(0xfffd);
+                continue;
+            };
+            let mut err = UErrorCode::INVALID_CHAR_FOUND.0;
+            cb.to_u(
+                REASON_UNASSIGNED,
+                &src[i + 1..],
+                &src[i..=i],
+                &mut err,
+                &mut U16Sink { out: &mut out },
+            );
+            if UErrorCode(err).is_failure() {
+                return Err(UErrorCode(err));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn encode_sbcs(
+    info: &SbcsInfo,
+    src: &[u16],
+    subst: &[u8],
+    cb: &mut Option<CallbackCell>,
+) -> Result<Vec<u8>, UErrorCode> {
+    let mut out = Vec::with_capacity(src.len());
+    let mut i = 0;
+    while i < src.len() {
+        let u = src[i];
+        let (c, n) = if (0xd800..0xdc00).contains(&u)
+            && src.get(i + 1).is_some_and(|t| (0xdc00..0xe000).contains(t))
+        {
+            let t = src[i + 1];
+            (
+                0x10000 + ((u32::from(u) - 0xd800) << 10) + (u32::from(t) - 0xdc00),
+                2,
+            )
+        } else {
+            (u32::from(u), 1)
+        };
+        let units = &src[i..i + n];
+        i += n;
+        let lone = (0xd800..0xe000).contains(&c);
+        if !lone && c < 0xffff {
+            #[allow(clippy::cast_possible_truncation)]
+            let target = c as u16;
+            if let Some(byte) = info.to_u16.iter().position(|&v| v == target) {
+                #[allow(clippy::cast_possible_truncation)]
+                out.push(byte as u8);
+                continue;
+            }
+        }
+        let Some(cb) = cb.as_mut() else {
+            out.extend_from_slice(subst);
+            continue;
+        };
+        let (reason, code) = if lone {
+            (REASON_ILLEGAL, UErrorCode::ILLEGAL_CHAR_FOUND)
+        } else {
+            (REASON_UNASSIGNED, UErrorCode::INVALID_CHAR_FOUND)
+        };
+        let mut err = code.0;
+        #[allow(clippy::cast_possible_wrap)]
+        let code_point = c as i32;
+        cb.from_u(
+            reason,
+            units,
+            code_point,
+            &mut err,
+            &mut ByteSink { out: &mut out },
+        );
+        if UErrorCode(err).is_failure() {
+            return Err(UErrorCode(err));
+        }
     }
     Ok(out)
 }
@@ -908,6 +1288,21 @@ fn encode_algo(
     cb: &mut Option<CallbackCell>,
 ) -> Result<Vec<u8>, UErrorCode> {
     let mut out: Vec<u8> = Vec::with_capacity(src.len() * 2);
+    match algo {
+        Algo::Utf7 => {
+            encode_utf7(src, false, &mut out);
+            return Ok(out);
+        }
+        Algo::ImapMailbox => {
+            encode_utf7(src, true, &mut out);
+            return Ok(out);
+        }
+        Algo::Cesu8 => {
+            encode_cesu8(src, &mut out);
+            return Ok(out);
+        }
+        _ => {}
+    }
     let little = |o: Order| o == Order::Little || o == Order::Mark && LITTLE_ENDIAN;
     match algo {
         Algo::Utf16(Order::Mark) if !src.is_empty() => {
@@ -948,6 +1343,7 @@ fn encode_algo(
                 Algo::Ascii => c < 0x80,
                 Algo::Latin1 => c < 0x100,
                 Algo::Utf16(_) | Algo::Utf32(_) => true,
+                Algo::Utf7 | Algo::ImapMailbox | Algo::Cesu8 => unreachable!(),
             };
         if fits {
             match algo {
@@ -969,6 +1365,7 @@ fn encode_algo(
                         c.to_be_bytes()
                     });
                 }
+                Algo::Utf7 | Algo::ImapMailbox | Algo::Cesu8 => unreachable!(),
             }
             continue;
         }
@@ -1006,7 +1403,8 @@ impl Drop for Converter {
 }
 
 /// The name of every encoding a converter can open: UTF-8, the
-/// algorithmic converters, then the rest of `encoding_rs`'s.
+/// algorithmic converters, `encoding_rs`'s encodings, and the single-byte
+/// codepage tables.
 pub fn available() -> Vec<String> {
     let mut v = vec![UTF_8.name().to_owned()];
     v.extend(ALGOS.iter().map(|a| a.name.to_owned()));
@@ -1016,11 +1414,16 @@ pub fn available() -> Vec<String> {
             .filter(|&&e| e != UTF_8 && e != UTF_16BE && e != UTF_16LE)
             .map(|e| e.name().to_owned()),
     );
+    for s in &SBCS {
+        if !v.iter().any(|n| n.eq_ignore_ascii_case(s.name)) {
+            v.push(s.name.to_owned());
+        }
+    }
     v
 }
 
 /// The names of the encoding `name` opens: ICU's aliases of an
-/// algorithmic converter, else the encoding's own name; none when it
+/// algorithmic or SBCS converter, else the encoding's own name; none when it
 /// opens none.
 ///
 /// # Errors
@@ -1028,6 +1431,9 @@ pub fn available() -> Vec<String> {
 pub fn aliases(name: &str) -> Result<Vec<String>, UErrorCode> {
     if let Some(a) = algo_info(name) {
         return Ok(a.aliases.iter().map(|&n| n.to_owned()).collect());
+    }
+    if let Some(s) = sbcs_info(name) {
+        return Ok(s.aliases.iter().map(|&n| n.to_owned()).collect());
     }
     Ok(Encoding::for_label_no_replacement(name.as_bytes())
         .map(|e| vec![e.name().to_owned()])
@@ -1080,7 +1486,9 @@ mod tests {
         // The Standard's "replacement" encoding is refused.
         assert!(Converter::open("iso-2022-kr").is_err());
         let all = available();
-        assert_eq!(all.len(), 45);
+        assert!(all.len() > 100);
+        assert!(all.iter().any(|s| s == "UTF-7"));
+        assert!(all.iter().any(|s| s == "CESU-8"));
         assert_eq!(all[..4], ["UTF-8", "UTF-16", "UTF-16BE", "UTF-16LE"]);
         assert_eq!(
             aliases("latin1").unwrap()[..5],

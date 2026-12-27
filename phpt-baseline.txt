@@ -44,26 +44,18 @@ ext/openssl/tests/tls_wrapper.phpt
 ext/openssl/tests/tls_wrapper_with_tls_v1.3.phpt
 ext/openssl/tests/tlsv1.0_wrapper.phpt
 ext/openssl/tests/tlsv1.1_wrapper.phpt
-# UConverter on the encoding_rs crate (owner, 26 Dec 2026): the WHATWG encodings and labels,
-# not ICU's converters. These tests need an encoding encoding_rs lacks (UTF-7, UTF-32,
-# CESU-8, more than 100 converters) or ICU's ascii/latin1 (WHATWG reads both as windows-1252).
-ext/intl/tests/uconverter_enum.phpt
-ext/intl/tests/uconverter_getDestinationEncoding.phpt
-ext/intl/tests/uconverter_setSourceEncoding.phpt
-# ICU is deleted (owner, 26 Dec 2026; TODO.md §F row 14): remaining 20 ext/intl gaps
+# ICU is deleted (owner, 26 Dec 2026; TODO.md §F row 14): remaining 17 ext/intl gaps
 # (rule-source IntlRuleBasedBreakIterator compiler, legacy formatObject/setCalendar/timezone
 # edge cases, and Transliterator::createFromRules error line/offset reporting).
 ext/intl/tests/breakiter___construct_error.phpt
 ext/intl/tests/breakiter_clone_basic.phpt
 ext/intl/tests/bug69398-icu74.1.phpt
-ext/intl/tests/calendar_getLocale_basic.phpt
 ext/intl/tests/dateformat_create_cal_arg_variant5.phpt
 ext/intl/tests/dateformat_formatObject_calendar_variant_icu72-1.phpt
 ext/intl/tests/dateformat_formatObject_datetime_variant_icu72-1.phpt
 ext/intl/tests/dateformat_get_set_calendar_variant_icu70.phpt
 ext/intl/tests/dateformat_get_set_timezone_variant5.phpt
 ext/intl/tests/dateformat_timezone_arg_variations4.phpt
-ext/intl/tests/gregoriancalendar___construct_basic.phpt
 ext/intl/tests/msgfmt_format_intlcalendar_variant4.phpt
 ext/intl/tests/rbbiter___construct_basic.phpt
 ext/intl/tests/rbbiter_compiled_rules_lifetime.phpt
@@ -71,5 +63,4 @@ ext/intl/tests/rbbiter_getBinaryRules_basic3.phpt
 ext/intl/tests/rbbiter_getRuleStatusVec_basic.phpt
 ext/intl/tests/rbbiter_getRuleStatus_basic.phpt
 ext/intl/tests/rbbiter_getRules_basic3.phpt
-ext/intl/tests/timezone_createTimeZoneIDEnumeration_variant2.phpt
 ext/intl/tests/transliterator_create_from_rule_error.phpt

@@ -1244,8 +1244,17 @@ impl Calendar {
             && self.skipped_wall_time == other.skipped_wall_time
     }
 
+    /// Locale resolution without region expansion (used by `udat_getLocaleByType()`).
+    pub fn locale_by_type_unexpanded(&self, ty: i32) -> Result<String, UErrorCode> {
+        self.resolve_locale_by_type(ty, false)
+    }
+
     /// `ucal_getLocaleByType()`.
     pub fn locale_by_type(&self, ty: i32) -> Result<String, UErrorCode> {
+        self.resolve_locale_by_type(ty, true)
+    }
+
+    fn resolve_locale_by_type(&self, ty: i32, expand_region: bool) -> Result<String, UErrorCode> {
         // ULOC_ACTUAL_LOCALE = 0, ULOC_VALID_LOCALE = 1
         if ty != 0 && ty != 1 {
             return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
@@ -1268,19 +1277,65 @@ impl Calendar {
         if valid.is_empty() {
             valid = "root".to_owned();
         }
+        // ICU Calendar resolves regionless locales (e.g. `nl`, `fr`, `pt`, `zh_Hant`) to their
+        // likely-subtags region (`nl_NL`, `fr_FR`, `pt_BR`, `zh_Hant_TW`) for VALID_LOCALE, while
+        // ACTUAL_LOCALE reflects the bundle holding the calendar data (`nl`, `fr`, `pt`, `zh_Hant`).
+        if expand_region
+            && valid != "root"
+            && super::loc::country(&valid).map_or(true, |c| c.is_empty())
+        {
+            if let Ok(full) = super::loc::add_likely_subtags(&valid) {
+                let lang = super::loc::language(&full).unwrap_or_default();
+                let script = super::loc::script(&full).unwrap_or_default();
+                let region = super::loc::country(&full).unwrap_or_default();
+                let had_script = super::loc::script(&valid).is_ok_and(|s| !s.is_empty());
+                if !lang.is_empty() && !region.is_empty() {
+                    let with_script = if !script.is_empty() {
+                        Some(format!("{lang}_{script}_{region}"))
+                    } else {
+                        None
+                    };
+                    let lang_region = format!("{lang}_{region}");
+                    if had_script {
+                        if let Some(ws) = with_script.as_deref() {
+                            if installed.contains(&ws) {
+                                valid = ws.to_owned();
+                            } else if installed.contains(&lang_region.as_str()) {
+                                valid = lang_region;
+                            }
+                        }
+                    } else if installed.contains(&lang_region.as_str()) {
+                        valid = lang_region;
+                    } else if let Some(ws) = with_script.as_deref() {
+                        if installed.contains(&ws) {
+                            valid = ws.to_owned();
+                        }
+                    }
+                }
+            }
+        }
         if ty == 1 {
             return Ok(valid);
         }
         // ULOC_ACTUAL_LOCALE (0): ICU's calendar/date data usually resides at the base
-        // language bundle (`ru`, `nl`, `fr`, `es`, `en`) unless the region has its own
-        // distinct date patterns (`pt_PT`, `en_GB`, `de_DE`, `en_US`, `zh_Hant`, `zh_TW`, `fr_CA`, `es_MX`).
+        // language bundle (`ru`, `nl`, `fr`, `es`, `en`, `pt`, `de`) unless the region has its
+        // own distinct bundle (`pt_PT`, `en_GB`, `en_AU`, `en_CA`, `fr_CA`, `es_MX`, `zh_Hant`, ...).
         if let Some((lang, _rest)) = valid.split_once('_') {
-            let keep_region = matches!(
-                valid.as_str(),
-                "en_US" | "en_GB" | "en_AU" | "en_CA" | "de_DE" | "de_AT" | "de_CH"
-                    | "pt_PT" | "pt_BR" | "fr_CA" | "fr_CH" | "es_MX" | "es_419"
-                    | "zh_Hant" | "zh_Hans" | "zh_TW" | "zh_HK" | "sr_Latn" | "sr_Cyrl"
-            );
+            let keep_region = if expand_region {
+                matches!(
+                    valid.as_str(),
+                    "en_GB" | "en_AU" | "en_CA" | "de_AT" | "de_CH"
+                        | "pt_PT" | "fr_CA" | "fr_CH" | "es_MX" | "es_419"
+                        | "zh_Hant" | "zh_Hans" | "zh_TW" | "zh_HK" | "sr_Latn" | "sr_Cyrl"
+                )
+            } else {
+                matches!(
+                    valid.as_str(),
+                    "en_US" | "en_GB" | "en_AU" | "en_CA" | "de_DE" | "de_AT" | "de_CH"
+                        | "pt_PT" | "pt_BR" | "fr_CA" | "fr_CH" | "es_MX" | "es_419"
+                        | "zh_Hant" | "zh_Hans" | "zh_TW" | "zh_HK" | "sr_Latn" | "sr_Cyrl"
+                )
+            };
             if !keep_region && installed.contains(&lang) {
                 return Ok(lang.to_owned());
             }
@@ -1701,7 +1756,7 @@ pub fn country_time_zones(country: &str) -> Result<Vec<String>, UErrorCode> {
 
 /// `ucal_openTimeZoneIDEnumeration()`.
 pub fn time_zone_id_enumeration(
-    _zone_type: i32,
+    zone_type: i32,
     region: Option<&str>,
     raw_offset: Option<i32>,
 ) -> Result<Vec<String>, UErrorCode> {
@@ -1709,6 +1764,35 @@ pub fn time_zone_id_enumeration(
         Some(r) if !r.is_empty() => country_time_zones(r)?,
         _ => all_time_zones()?,
     };
+    if zone_type == 1 || zone_type == 2 {
+        let parser = IanaParserExtended::new();
+        ids.retain(|id| {
+            let parsed = parser.parse(id);
+            if parsed.time_zone.is_unknown() {
+                return false;
+            }
+            let canon = match parsed.canonical {
+                "Etc/UTC" if id.eq_ignore_ascii_case("GMT") => "Etc/GMT",
+                other => other,
+            };
+            if canon != id {
+                return false;
+            }
+            if zone_type == 2 {
+                let bcp = parsed.time_zone.0.as_str();
+                if matches!(bcp, "utc" | "gmt" | "unk")
+                    || bcp.starts_with("utc")
+                    || bcp.starts_with("etc")
+                {
+                    return false;
+                }
+                return bcp.len() >= 5
+                    && bcp.as_bytes()[0].is_ascii_alphabetic()
+                    && bcp.as_bytes()[1].is_ascii_alphabetic();
+            }
+            true
+        });
+    }
     if let Some(target_off) = raw_offset {
         let now_ms = now();
         ids.retain(|id| resolve_zone(Some(id)).offset_at_ms(now_ms).0 == target_off);
