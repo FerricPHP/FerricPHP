@@ -404,15 +404,80 @@ pub(crate) enum Instead {
     Error(String),
 }
 
+/// Gives `done` the stretches of `sql` that are in neither quotes nor a
+/// comment, until it answers `true`. One that begins with `;` is the first of
+/// another statement. Values are often most of a statement, so they are
+/// passed over at the speed the standard library looks for a byte.
+pub(crate) fn unquoted(sql: &[u8], mut done: impl FnMut(&[u8]) -> bool) {
+    /// Where `end` is from `at` on, or the end of `sql`.
+    fn find(sql: &[u8], mut at: usize, end: u8) -> usize {
+        const PART: usize = 64;
+        while sql.get(at..at + PART).is_some_and(|p| !p.contains(&end)) {
+            at += PART;
+        }
+        let rest = sql.get(at..).unwrap_or_default();
+        let found = rest.iter().position(|b| *b == end);
+        found.map_or(sql.len(), |i| at + i)
+    }
+    let (mut from, mut at) = (0, 0);
+    while let Some(&b) = sql.get(at) {
+        if b == b';' && from < at {
+            if done(&sql[from..at]) {
+                return;
+            }
+            from = at;
+        }
+        let next = sql.get(at + 1);
+        let end = match b {
+            b'\'' | b'"' | b'`' => find(sql, at + 1, b),
+            b'[' => find(sql, at + 1, b']'),
+            b'-' if next == Some(&b'-') => find(sql, at + 2, b'\n'),
+            b'/' if next == Some(&b'*') => {
+                let mut star = find(sql, at + 2, b'*');
+                while sql.get(star + 1).is_some_and(|b| *b != b'/') {
+                    star = find(sql, star + 1, b'*');
+                }
+                star + 1
+            }
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        if done(&sql[from..at]) {
+            return;
+        }
+        at = end + 1;
+        from = at;
+    }
+    done(sql.get(from..).unwrap_or_default());
+}
+
+/// Whether the first statement of `sql` names a `pragma_` function. What
+/// follows its `;` isn't read: `exec()` asks for each of its statements.
+fn names_pragma(sql: &[u8]) -> bool {
+    const FUNCTION: &[u8] = b"pragma";
+    let mut found = false;
+    unquoted(sql, |part| {
+        let named = |at: usize| {
+            let from = at.checked_sub(FUNCTION.len());
+            let before = from.and_then(|from| part.get(from..at));
+            before.is_some_and(|w| w.eq_ignore_ascii_case(FUNCTION))
+        };
+        let mut bytes = part.iter().enumerate();
+        let ended = part.first() == Some(&b';');
+        found = !ended && bytes.any(|(at, b)| *b == b'_' && named(at));
+        ended || found
+    });
+    found
+}
+
 /// What to run in place of the first statement of `sql`, and that
 /// statement's length.
 pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize)> {
-    const FUNCTION: &[u8] = b"pragma_";
-    let functions = sql
-        .windows(FUNCTION.len())
-        .any(|w| w.eq_ignore_ascii_case(FUNCTION));
     let first = sql.iter().find(|b| !b.is_ascii_whitespace())?;
-    if !functions && !matches!(first.to_ascii_lowercase(), b'p' | b'c' | b'v' | b'-' | b'/') {
+    let other = !matches!(first.to_ascii_lowercase(), b'p' | b'c' | b'v' | b'-' | b'/');
+    if other && !names_pragma(sql) {
         return None;
     }
     let tokens = tokens(sql);
@@ -433,7 +498,7 @@ pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize
             _ => false,
         };
         (main && conn.idle_in_memory()).then(|| Instead::Sql("PRAGMA auto_vacuum=NONE".to_string()))
-    } else if functions {
+    } else if other || names_pragma(sql) {
         pragma_functions(sql, body)
     } else {
         None
@@ -825,6 +890,22 @@ mod tests {
         fn set_synchronous(&self, level: u8) {
             self.synchronous.set(Some(level));
         }
+    #[test]
+    fn pragma_functions_are_found_in_the_first_statement() {
+        for (sql, want) in [
+            ("select * from pragma_table_info('t')", true),
+            ("select * from PRAGMA_table_info('t')", true),
+            ("select 'a''b', \"c\", [d] from pragma_user_version", true),
+            ("select 1 /*/ ; */ from pragma_user_version", true),
+            ("select 1 -- ;\n from pragma_user_version", true),
+            ("select 1; select * from pragma_user_version", false),
+            ("select a - b, 'x' from t", false),
+            ("select ';' ; select * from pragma_user_version", false),
+        ] {
+            assert_eq!(names_pragma(sql.as_bytes()), want, "{sql}");
+        }
+    }
+
         fn set_writable_schema(&self, on: bool) {
             self.writable.set(on);
         }

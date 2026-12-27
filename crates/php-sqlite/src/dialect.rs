@@ -424,10 +424,12 @@ impl Dialect for PhpDialect {
         tbl_name: &QualifiedName,
         body: &CreateTableBody,
     ) -> tc::Result<String> {
+        let text = texts::created_table(input);
+        if let Some(text) = text.as_ref().filter(|text| texts::makes(text, body)) {
+            return Ok(text.clone());
+        }
         let own = self.0.format_table_sql(input, tbl_name, body)?;
-        Ok(texts::created_table(input)
-            .filter(|text| texts::same(text, &own))
-            .unwrap_or(own))
+        Ok(text.filter(|text| texts::same(text, &own)).unwrap_or(own))
     }
 
     fn schema_builder(&self, enable_custom_types: bool) -> tc::Result<SchemaBuilder> {

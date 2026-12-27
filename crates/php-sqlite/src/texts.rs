@@ -137,6 +137,15 @@ fn columns<'a>(sql: &[u8], tokens: &'a [Token]) -> Option<(Vec<&'a [Token]>, &'a
     let head = head(sql, tokens).filter(|h| h.kind == "table")?;
     let open = head.name + 1;
     if !tokens.get(open)?.is(sql, "(") {
+/// Whether the `CREATE TABLE` `text` is read as this very `body`: quicker
+/// than [`same`], and what an ordinary statement needs.
+pub(crate) fn makes(text: &str, body: &CreateTableBody) -> bool {
+    matches!(
+        rewrite::parse_stored(text),
+        Ok((Some(Cmd::Stmt(Stmt::CreateTable { body: own, .. })), _)) if own == *body
+    )
+}
+
         return None;
     }
     let mut parts = Vec::new();
