@@ -4,8 +4,6 @@
 //! runs with: the program does what it does without, and the file has a
 //! line `<handler before> <handler> <times>` per pair of ops that ran.
 
-#![cfg(all(target_arch = "x86_64", target_os = "linux"))]
-
 use std::process::Command;
 
 #[test]
@@ -19,7 +17,6 @@ fn counts_the_pairs_of_ops() {
         .args(["-n", "-r", CODE])
         .env("BUZZS_OP_PAIRS", &file)
         .env("BUZZS_JIT", "0")
-        .env("BUZZS_JIT_TEMPLATES", "0")
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("run php");

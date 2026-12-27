@@ -94,7 +94,7 @@ pub struct OpBlock {
 }
 
 impl OpBlock {
-    /// Byte offset of the pointer to the ops, for generated code.
+    /// Byte offset of the pointer to the ops.
     pub(crate) const BASE_OFFSET: usize = std::mem::offset_of!(OpBlock, base);
 
     /// The block's layout: the ops, padded to 16 bytes, then the literals.

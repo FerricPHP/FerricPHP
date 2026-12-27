@@ -35,11 +35,7 @@ fn run(env: &[(&str, &str)], opcache: bool) -> String {
 #[test]
 fn an_inherited_method_finds_each_subclass_s_properties() {
     let expected = include_str!("inherited_method_sites/main.out");
-    for env in [
-        &[("BUZZS_JIT", "1")][..],
-        &[("BUZZS_JIT", "0")],
-        &[("BUZZS_JIT_TEMPLATES", "always")],
-    ] {
+    for env in [&[("BUZZS_JIT", "1")][..], &[("BUZZS_JIT", "0")]] {
         for opcache in [false, true] {
             let got = run(env, opcache);
             for (i, (g, e)) in got.lines().zip(expected.lines()).enumerate() {
