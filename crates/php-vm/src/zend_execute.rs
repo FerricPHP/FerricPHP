@@ -1774,7 +1774,11 @@ unsafe fn op_string<const T: u8>(
         (*ex).opline = opline.cast();
         if T == IS_CV && (*var).is_undef() {
             zval_undefined_cv(vm, ex, opline, node)?;
-            return Ok(ZStr::empty());
+            // (`zval_get_string_func(var)`: what a handler of the warning
+            // gave the variable, if it did.)
+            if (*var).is_undef() {
+                return Ok(ZStr::empty());
+            }
         }
         let r = vm.to_zstr(&*var);
         if T & (IS_TMP_VAR | IS_VAR) != 0 {
@@ -18297,28 +18301,29 @@ unsafe fn zend_is_identical_slow_handler<const NOT: bool, const SB: u8>(
         let t2 = (*opline).op2_type;
         let op1 = operand_dyn(ex, opline, t1, (*opline).op1);
         let op2 = operand_dyn(ex, opline, t2, (*opline).op2);
-        if (t1 == IS_CV && (*op1).is_undef()) || (t2 == IS_CV && (*op2).is_undef()) {
-            (*ex).opline = opline.cast();
-            if t1 == IS_CV && (*op1).is_undef() {
-                if let Err(t) = zval_undefined_cv(vm, ex, opline, (*opline).op1) {
-                    free_op_dyn(t2, op2);
-                    return Err(t);
-                }
+        // `ZVAL_UNDEFINED_OP1()`, `ZVAL_UNDEFINED_OP2()`: `null` from here
+        // on, whatever a handler of the warning gives the variable.
+        let undef1 = t1 == IS_CV && (*op1).is_undef();
+        if undef1 {
+            if let Err(t) = zval_undefined_cv(vm, ex, opline, (*opline).op1) {
+                free_op_dyn(t2, op2);
+                return Err(t);
             }
-            if t2 == IS_CV && (*op2).is_undef() {
-                if let Err(t) = zval_undefined_cv(vm, ex, opline, (*opline).op2) {
-                    free_op_dyn(t1, op1);
-                    return Err(t);
-                }
+        }
+        let undef2 = t2 == IS_CV && (*op2).is_undef();
+        if undef2 {
+            if let Err(t) = zval_undefined_cv(vm, ex, opline, (*opline).op2) {
+                free_op_dyn(t1, op1);
+                return Err(t);
             }
         }
         let null = Value::Null;
-        let a = if t1 == IS_CV && (*op1).is_undef() {
+        let a = if undef1 {
             ptr::from_ref(&null)
         } else {
             zval_deref(op1).cast_const()
         };
-        let b = if t2 == IS_CV && (*op2).is_undef() {
+        let b = if undef2 {
             ptr::from_ref(&null)
         } else {
             zval_deref(op2).cast_const()
