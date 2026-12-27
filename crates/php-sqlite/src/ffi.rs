@@ -1866,6 +1866,36 @@ impl Connection {
         }
     }
 
+    /// Has the engine read the database again when its file was emptied (as
+    /// Laravel's `migrate:fresh` does) or replaced while it was open.
+    fn read_again(&self, conn: &Arc<tc::Connection>) -> Result<(), LimboError> {
+        if self.kind != DbKind::File || !conn.get_auto_commit() {
+            return Ok(());
+        }
+        let pager = conn.get_pager();
+        // Frames that are not in the file yet would go into the new one.
+        if pager.wal_max_frame() != pager.wal_backfill_frame() || !self.state.replaced()? {
+            return Ok(());
+        }
+        checkpoint_truncate(conn);
+        let open = LIVE_FILES.with(|l| {
+            l.borrow()
+                .iter()
+                .filter_map(std::rc::Weak::upgrade)
+                .collect()
+        });
+        let open: Vec<Rc<Connection>> = open;
+        for conn in open
+            .iter()
+            .filter(|c| c.file == self.file)
+            .filter_map(|c| c.engine())
+        {
+            conn.get_pager().clear_page_cache(false);
+            conn.get_pager().set_schema_cookie(None);
+        }
+        conn.maybe_reparse_schema()
+    }
+
     /// Notes that `stmt` has run, for [`Self::settle`].
     fn ran(&self, stmt: &tc::Statement) {
         if !stmt.get_program().is_readonly() {
@@ -2079,6 +2109,7 @@ impl Connection {
             return Err(SQLITE_MISUSE);
         };
         self.authorize(sql)?;
+        self.read_again(&conn).map_err(|e| self.fail(e))?;
         if let Some((instead, used)) = compat::instead(self, sql) {
             self.set_error(SQLITE_OK, None);
             return match instead {
