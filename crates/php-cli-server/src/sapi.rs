@@ -11,6 +11,7 @@
 
 use crate::headers::{HeaderFacts, HeaderOp, SapiHeaders};
 use crate::request::Request;
+use php_ext_opcache::preload::Preload;
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
 use php_runtime::{KeyRef, Kind, Owned};
 use php_vm::ext::{Args, Extension, ModuleBuilder, NativeFn, WorkerPhase};
@@ -1401,19 +1402,64 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-/// `accel_preload()` at module startup, on the thread that runs the
-/// requests, before the banner (with `PHP_CLI_SERVER_WORKERS` each worker
-/// preloads for itself; php-src preloads once before it forks): opcache optimizes the `cli-server` SAPI whatever
-/// `opcache.enable_cli` says, so `opcache.preload` runs under
-/// `opcache.enable` alone. Not done: opcache's own log lines (a
-/// `file_cache_only` server preloads nothing, `opcache.preload_user`
-/// as root). The exit status when the preload script fails.
-pub fn preload_startup(cfg: &ServerConfig) -> Result<(), i32> {
-    let mut vm = prepare_vm(cfg).vm;
-    let path = vm.ini_string("opcache.preload").unwrap_or_default();
-    if path.is_empty() || !vm.ini_bool("opcache.enable") || vm.ini_bool("opcache.file_cache_only") {
+/// The VM `php -S` runs the script of `opcache.preload` on: the script's
+/// output goes to standard output (`preload_ub_write()`), and `open_basedir`
+/// does not hold for it (`accel_preload()`).
+fn preload_vm(ini: &[(String, String)], extensions: ExtensionFactory) -> Vm {
+    let mut ini = ini.to_vec();
+    ini.push(("open_basedir".to_string(), String::new()));
+    let mut exts = extensions();
+    exts.push(Box::new(CliServerModule::default()));
+    let refs: Vec<&dyn Extension> = exts.iter().map(AsRef::as_ref).collect();
+    Vm::with_extensions(&VmOptions { ini }, Box::new(std::io::stdout()), &refs)
+}
+
+/// What `php -S` does about `opcache.preload` before it forks its workers
+/// and starts the thread for its requests: a server that is root has a child
+/// preload as `opcache.preload_user`, or does not start; one that forks
+/// workers preloads now, once, and they find it in the segment. The exit
+/// status when it does not start.
+pub(crate) fn preload_subprocess(
+    ini: &[(String, String)],
+    extensions: ExtensionFactory,
+) -> Result<(), i32> {
+    let script = ini.iter().rev().find(|(k, _)| k == "opcache.preload");
+    if script.is_none_or(|(_, path)| path.is_empty()) {
         return Ok(());
     }
+    let vm = preload_vm(ini, extensions);
+    if let Preload::Here(mut vm) = php_ext_opcache::preload::subprocess(vm, &run_preload_script)? {
+        if std::env::var_os("PHP_CLI_SERVER_WORKERS").is_some() {
+            let fingerprint = vm.compile_fingerprint();
+            let declarations = run_preload_script(*vm)?;
+            php_vm::publish_shared_preload(fingerprint, &declarations);
+        }
+    }
+    Ok(())
+}
+
+/// [`preload_startup`] for `php -S`, on the thread that runs the requests:
+/// what [`preload_subprocess`] left in the segment, else (one process, or
+/// declarations the segment could not take) it runs the script.
+pub(crate) fn preload_request_thread(cfg: &ServerConfig) -> Result<(), i32> {
+    preload_startup(preload_vm(&cfg.ini, cfg.extensions))
+}
+
+/// `accel_finish_startup()`: `opcache.preload`, whose script runs on `vm`,
+/// for the requests this thread runs or forks workers for
+/// ([`install_preload`]). The web SAPIs are opcache's whatever
+/// `opcache.enable_cli` says, so `opcache.enable` alone switches it. The
+/// status 1 when the script fails.
+pub fn preload_startup(vm: Vm) -> Result<(), i32> {
+    let preloaded = php_ext_opcache::preload::finish_startup(vm, &run_preload_script)?;
+    PRELOADED.with(|p| *p.borrow_mut() = preloaded.map(Rc::new));
+    Ok(())
+}
+
+/// `accel_finish_startup_preload()`: runs the script of `opcache.preload` on
+/// `vm`; what it declared.
+fn run_preload_script(mut vm: Vm) -> Result<php_vm::PersistentDeclarations, i32> {
+    let path = vm.ini_string("opcache.preload").unwrap_or_default();
     let path_str = String::from_utf8_lossy(&path).into_owned();
     let source = match std::fs::read(std::ffi::OsStr::from_bytes(&path)) {
         Ok(source) => source,
@@ -1444,9 +1490,7 @@ pub fn preload_startup(cfg: &ServerConfig) -> Result<(), i32> {
         .map_or_else(|_| path.clone(), |p| p.as_os_str().as_bytes().to_vec());
     vm.request_startup();
     let result = vm.run_preload(&source, &ZStr::from(real));
-    let persistent = vm.finish_preload(result).map_err(|_| 1)?;
-    PRELOADED.with(|p| *p.borrow_mut() = Some(Rc::new(persistent)));
-    Ok(())
+    vm.finish_preload(result).map_err(|_| 1)
 }
 
 /// Runs the PHP part of a request (`php_cli_server_dispatch` from request
@@ -1511,9 +1555,11 @@ fn output_startup(vm: &mut Vm) {
 pub type OutputSlot = Rc<RefCell<Option<Rc<RequestCtx>>>>;
 
 /// To be called on each PHP thread of a server before its VM is made: what
-/// the system lets a thread have for itself becomes its own.
+/// the system lets a thread have for itself (umask, working directory, C
+/// library locale) becomes its own.
 pub fn thread_start() {
     php_streams::sys::own_umask();
+    php_stdmisc::sys::own_locale();
 }
 
 /// Worker mode, the request half of `frankenphp_handle_request()`: the

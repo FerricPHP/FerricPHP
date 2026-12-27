@@ -279,6 +279,7 @@ fn cgi_env(vm: &mut Vm, cgi: Option<&crate::sapi::CgiInfo>, settings: &InputSett
     });
     if let Some(cgi) = cgi {
         register_fcgi_env(vm, cgi, settings, &mut env);
+        check_http_proxy(&mut env);
     }
     env
 }
@@ -1153,14 +1154,14 @@ pub fn parse_body(vm: &mut Vm, options: &ParseBodyOptions) -> VmResult<(ZArray, 
 
 /// `check_http_proxy()` (bug #72573, "httpoxy", CVE-2016-5385): a
 /// client's `Proxy:` header must not pass for the `HTTP_PROXY`
-/// environment variable, so `$_SERVER['HTTP_PROXY']` is the process
-/// environment's value, or absent.
-fn check_http_proxy(server: &mut ZArray) {
+/// environment variable, so `HTTP_PROXY` in `$_SERVER` and `$_ENV`
+/// (`array`) is the process environment's value, or absent.
+fn check_http_proxy(array: &mut ZArray) {
     let key = ArrayKey::from_bytes(b"HTTP_PROXY");
-    if server.get(&key).is_none() {
+    if array.get(&key).is_none() {
         return;
     }
-    let t = server.make_mut();
+    let t = array.make_mut();
     match std::env::var_os("HTTP_PROXY") {
         Some(v) => {
             use std::os::unix::ffi::OsStrExt;

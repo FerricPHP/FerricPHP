@@ -24,10 +24,10 @@ fn php_cgi() -> Command {
 }
 
 /// A scratch directory, removed on drop.
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl TempDir {
-    fn new(tag: &str) -> TempDir {
+    pub(super) fn new(tag: &str) -> TempDir {
         let p = std::env::temp_dir().join(format!("phprust-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
@@ -42,7 +42,7 @@ impl Drop for TempDir {
 }
 
 /// A child process, killed on drop.
-struct Proc(Child);
+pub(super) struct Proc(pub(super) Child);
 
 impl Drop for Proc {
     fn drop(&mut self) {
@@ -68,7 +68,11 @@ fn free_port() -> u16 {
 }
 
 /// Waits until `ready()` or `child` exits; the failure says why.
-fn wait_for(child: &mut Child, what: &str, ready: impl Fn() -> bool) -> Result<(), String> {
+pub(super) fn wait_for(
+    child: &mut Child,
+    what: &str,
+    ready: impl Fn() -> bool,
+) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         if ready() {
@@ -147,14 +151,14 @@ fn read_record(s: &mut impl Read) -> Option<(u8, u16, Vec<u8>)> {
 
 /// The response of one request: `FCGI_STDOUT` and `FCGI_STDERR` data.
 #[derive(Debug, Default)]
-struct FcgiResponse {
+pub(super) struct FcgiResponse {
     stdout: String,
     stderr: String,
     ended: bool,
 }
 
 impl FcgiResponse {
-    fn body(&self) -> &str {
+    pub(super) fn body(&self) -> &str {
         self.stdout.split_once("\r\n\r\n").map_or("", |(_, b)| b)
     }
 
@@ -165,7 +169,7 @@ impl FcgiResponse {
 
 /// Sends a request (`params`, then `body` as `STDIN`) and reads records
 /// until `END_REQUEST`.
-fn fcgi(
+pub(super) fn fcgi(
     s: &mut (impl Read + Write),
     id: u16,
     keep: bool,
@@ -644,6 +648,53 @@ fn request_state_does_not_reach_the_next_request() {
         before,
         "the second request saw the first one's state"
     );
+}
+
+/// A client's `Proxy:` header reaches a script as `HTTP_PROXY` in none of
+/// the arrays (CVE-2016-5385); the server's own variable stays.
+#[test]
+fn the_proxy_header_is_no_environment_variable() {
+    let dir = TempDir::new("fcgi-proxy");
+    let script = dir.0.join("proxy.php");
+    let code = "<?php foreach ([$_SERVER, $_ENV] as $a) echo $a['HTTP_PROXY'] ?? 'none', ' ', $a['HTTP_X'], ' ';";
+    std::fs::write(&script, code).unwrap();
+    for (own, expected) in [
+        (None, "none x none x "),
+        (Some("http://own/"), "http://own/ x http://own/ x "),
+    ] {
+        let socket = dir.0.join(if own.is_some() {
+            "own.sock"
+        } else {
+            "cgi.sock"
+        });
+        let mut server = php_cgi();
+        server
+            .args(["-n", "-d", "variables_order=EGPCS", "-b"])
+            .arg(&socket)
+            .env_remove("PHP_FCGI_CHILDREN")
+            .env_remove("HTTP_PROXY")
+            .envs(own.map(|v| ("HTTP_PROXY", v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = server.spawn().unwrap();
+        let ready = wait_for(&mut child, "php-cgi -b", || {
+            UnixStream::connect(&socket).is_ok()
+        });
+        let _proc = Proc(child);
+        ready.unwrap();
+        let params = [
+            ("SCRIPT_FILENAME", script.to_str().unwrap()),
+            ("REQUEST_METHOD", "GET"),
+            ("HTTP_PROXY", "http://client/"),
+            ("HTTP_X", "x"),
+        ];
+        let mut s = UnixStream::connect(&socket).unwrap();
+        let r = fcgi(&mut s, 1, false, &params, b"");
+        assert!(r.ended, "{r:?}");
+        let body = r.stdout.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        assert_eq!(body, expected);
+    }
 }
 
 /// A page that keeps writing after the client left: the log shows how far
