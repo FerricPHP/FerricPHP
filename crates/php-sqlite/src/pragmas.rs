@@ -46,7 +46,7 @@ const fn list(name: &'static str, columns: &'static [&'static str]) -> Pragma {
 }
 
 /// The columns of `aPragmaName` in `pragma.h`.
-static PRAGMAS: [Pragma; 10] = [
+static PRAGMAS: [Pragma; 12] = [
     of_object(
         "table_info",
         &["cid", "name", "type", "notnull", "dflt_value", "pk"],
@@ -85,6 +85,8 @@ static PRAGMAS: [Pragma; 10] = [
             "match",
         ],
     ),
+    of_object("integrity_check", &["integrity_check"]),
+    of_object("quick_check", &["quick_check"]),
     list("database_list", &["seq", "name", "file"]),
     list("compile_options", &["compile_options"]),
     list("pragma_list", &["name"]),
@@ -136,9 +138,16 @@ pub(crate) fn columns(name: &str) -> &'static [&'static str] {
         .map_or(&[], |p| p.columns)
 }
 
-/// Whether `pragma_NAME` is of this module and is of one object.
+/// Whether `PRAGMA NAME` is answered by `pragma_NAME` of this module, for
+/// one object. The checks are only where the constraints are ignored.
 pub(crate) fn takes_object(name: &str) -> bool {
-    PRAGMAS.iter().any(|p| p.name == name && p.of_object)
+    PRAGMAS
+        .iter()
+        .any(|p| p.name == name && p.of_object && !is_check(name))
+}
+
+pub(crate) fn is_check(name: &str) -> bool {
+    matches!(name, "integrity_check" | "quick_check")
 }
 
 type Named = (Arc<str>, Arc<Table>);
@@ -337,6 +346,7 @@ fn text(value: Option<&Value>) -> &str {
     }
 }
 
+#[allow(clippy::too_many_lines)] // one pragma after the other
 fn rows(
     conn: &Arc<tc::Connection>,
     pragma: &Pragma,
@@ -353,6 +363,7 @@ fn rows(
         "pragma_list" => return Ok(names(&NAMES)),
         "module_list" => return Ok(names(&MODULES)),
         "database_list" => return databases(conn),
+        name if is_check(name) => return checks(conn, name, arg, schema),
         _ => {}
     }
     let Some(arg) = arg else {
@@ -530,6 +541,40 @@ fn undeclared(conn: &Arc<tc::Connection>, view: &View) -> Vec<bool> {
         out.push(of.next().is_some_and(|c| c.1));
     }
     out
+}
+
+/// `PRAGMA integrity_check` and `quick_check`: without the constraints while
+/// `PRAGMA ignore_check_constraints` is on.
+fn checks(
+    conn: &Arc<tc::Connection>,
+    name: &str,
+    arg: Option<&str>,
+    schema: Option<&str>,
+) -> tc::Result<Vec<Row>> {
+    /// `SQLITE_INTEGRITY_CHECK_ERROR_MAX`
+    const MOST: usize = 100;
+    let most = arg.and_then(|a| a.parse().ok());
+    let most = most.filter(|n| *n > 0).unwrap_or(MOST);
+    let database = schema.map_or(String::new(), |s| {
+        let plain = dialect::rules(conn).and_then(|r| r.attached_as(s));
+        compat::quoted(plain.as_deref().unwrap_or(s)) + "."
+    });
+    let ignored = conn.check_constraints_ignored();
+    // Those left out don't count.
+    let asked = if ignored {
+        i32::MAX.to_string()
+    } else {
+        most.to_string()
+    };
+    let mut rows = query(conn, &format!("PRAGMA {database}{name}({asked})"))?;
+    if ignored {
+        rows.retain(|r| !text(r.first()).starts_with("CHECK constraint failed in "));
+        rows.truncate(most);
+        if rows.is_empty() {
+            rows.push(vec![Value::build_text("ok".to_string())]);
+        }
+    }
+    Ok(rows)
 }
 
 /// `PRAGMA database_list`, with `temp` as soon as there is one, and the

@@ -66,6 +66,7 @@ fn wrong_term(sql: &[u8], tokens: &[Token], count: usize) -> Option<usize> {
 
 /// What `SQLite` says where the engine says `message` about `sql`; none
 /// where it says the same.
+#[allow(clippy::too_many_lines)] // one message after the other
 pub(crate) fn of_sqlite(
     message: &str,
     sql: &str,

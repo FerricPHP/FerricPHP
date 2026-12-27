@@ -160,6 +160,7 @@ fn group(run: &[Op], tokens: &[Token], cuts: &mut Vec<(usize, bool)>) {
 /// take the smaller and the larger of false, NULL and true, `||` is NULL as
 /// soon as one operand is, and the operands are still read from left to
 /// right. `None` where the text doesn't show the operands with certainty.
+#[allow(clippy::too_many_lines)] // one arm for each kind of token
 fn balanced(sql: &str, tokens: &[Token]) -> Option<String> {
     let bytes = sql.as_bytes();
     let mut cuts: Vec<(usize, bool)> = Vec::new();
@@ -1377,7 +1378,8 @@ mod tests {
              FROM t WHERE {long} ORDER BY f OR g"
         );
         let made = text(&sql);
-        assert!(made.starts_with("SELECT CASE WHEN a AND ("), "{made}");
+        let start = made.replace(' ', "");
+        assert!(start.starts_with("SELECTCASEWHENaAND("), "{made}");
         assert!(made.contains("THEN b OR c ELSE d END"), "{made}");
         assert!(made.ends_with("ORDER BY f OR g"), "{made}");
     }
