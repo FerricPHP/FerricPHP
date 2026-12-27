@@ -7661,8 +7661,12 @@ impl HashTable {
                     while i != INVALID {
                         assert!(i < self.used, "keyed chain: a link to {i} of {}", self.used);
                         let b = self.bucket(i);
-                        let own: *const u32 = self.keyed_head_of(b);
-                        assert!(own == head, "keyed chain: element {i} on another's chain");
+                        // (`IntoIter` takes the key with the value: there is
+                        // nothing left to hash.)
+                        if (*b).val.is_def() {
+                            let own: *const u32 = self.keyed_head_of(b);
+                            assert!(own == head, "keyed chain: element {i} on another's chain");
+                        }
                         steps += 1;
                         assert!(steps <= self.used, "keyed chain: it never ends");
                         found += u32::from((*b).val.is_def());
@@ -10736,6 +10740,23 @@ mod tests {
                 assert_eq!((copy.len(), leaf.table().len()), (300, 300));
             }
         }
+    }
+
+    /// What `array_splice()`, `array_unshift()` and `shuffle()` do: the
+    /// elements move out, all of them or some, and the table is freed.
+    #[test]
+    fn elements_move_out_of_a_keyed_table() {
+        let mut t = HashTable::new();
+        for (i, s) in (0_i64..).zip(same_hash_strings(300)) {
+            t.insert(ArrayKey::Str(s), Value::Int(i));
+        }
+        assert!(t.flags & KEYED != 0);
+        assert_eq!(t.clone().into_iter().take(7).count(), 7);
+        let mut moved = HashTable::new();
+        for (key, value) in t.clone() {
+            moved.insert(key, value);
+        }
+        assert_eq!(moved, t);
     }
 
     #[test]
