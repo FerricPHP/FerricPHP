@@ -11,6 +11,7 @@ default = ["zts"]
 zts = ["php-vm/zts", "php-opcache/zts", "php-streams/zts"]
 
 [dependencies]
+libc = "0.2"
 php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-opcache = { path = "../php-opcache", default-features = false }

@@ -1,0 +1,61 @@
+# The WebAssembly build on pull requests: the build and smoke test of pages.yml without
+# the deployment. Any crate ferricphp.wasm links can break it (pointers are 4 bytes on
+# wasm32), while pages.yml runs only once a day and for pushes to the website's own files.
+name: WebAssembly
+on:
+  pull_request:
+    paths-ignore:
+      - .github/CODEOWNERS
+      - .github/ISSUE_TEMPLATE/**
+      - '**/*.md'
+      - '**/*.rst'
+      - docs/**
+      - LICENSE
+  workflow_dispatch: ~
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.url || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  WASM32_EMSCRIPTEN:
+    name: WASM32_EMSCRIPTEN
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: git checkout
+        uses: actions/checkout@v4
+      - name: Install build dependencies (cmake, ninja, binaryen, php-sqlite3)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build binaryen unzip curl xz-utils \
+            php-cli php-sqlite3 php-xml php-mbstring php-intl
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+      - name: Setup Rust toolchain (from rust-toolchain.toml) + wasm32-unknown-emscripten
+        run: rustup target add wasm32-unknown-emscripten
+      # Restored only: pages.yml saves it on master, where every pull request finds it.
+      # The paths must be exactly those of pages.yml, they are part of the cache's identity.
+      - name: Restore the Cargo and WASM native deps cache of pages.yml
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/wasm32-unknown-emscripten
+            target/wasm-deps/libxml2
+            target/wasm-deps/onig
+            target/wasm-deps/apps-cache
+          key: wasm-pages-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'scripts/build-wasm-libxml2.sh', 'scripts/build-wasm-onig.sh') }}
+          restore-keys: |
+            wasm-pages-${{ runner.os }}-
+      - name: Build stripped ferricphp.wasm
+        run: bash scripts/build-wasm.sh site/wasm
+      - name: Build trimmed SQLite WordPress & MediaWiki bundles
+        run: bash scripts/build-wasm-apps.sh site/bundles
+      - name: Smoke test ferricphp.wasm in Node.js
+        run: |
+          "${EMSDK_NODE:-node}" scripts/test-wasm.mjs
