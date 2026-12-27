@@ -1045,6 +1045,17 @@ impl PendingCall {
         extra.invoked = Some(o.clone());
     }
 
+    /// What named arguments can go to: the function's parameters, and whether
+    /// it collects the names none of them has (`ZEND_ACC_VARIADIC`). A
+    /// `__call` trampoline has no parameters.
+    pub(crate) fn named_params(&self) -> (&[crate::opcode::ParamInfo], bool) {
+        if self.is_magic_trampoline() {
+            (&[], true)
+        } else {
+            (self.func.params(), self.func.is_variadic())
+        }
+    }
+
     /// Whether this is a magic `__call` or `__callStatic` trampoline.
     #[inline(always)]
     pub fn is_magic_trampoline(&self) -> bool {

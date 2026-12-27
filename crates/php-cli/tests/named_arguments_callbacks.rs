@@ -39,6 +39,12 @@ fn counts_names_and_types_in_order() {
     assert_eq!(run(TABLE), TABLE_EXPECTED);
 }
 
+/// Reflection and a fiber bind names as a call does.
+#[test]
+fn names_are_bound_alike() {
+    assert_eq!(run(BINDING), BINDING_EXPECTED);
+}
+
 const SHUTDOWN: &str = r#"<?php
 function f(...$a) { echo json_encode($a), "\n"; }
 $t = function (callable $f) { try { $f(); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } };
@@ -203,4 +209,37 @@ sprintf: count, names, names, type 1, type 1, names
 printf: count, names, names, type 1, type 1, names
 fprintf: count, count, type 1, type 1, type 1, count
 array_map: count, count, type 1, type 1, type 1, count
+"#;
+
+const BINDING: &str = r#"<?php
+class C {
+    public function __call($n, $a) { return $n . json_encode($a); }
+    public static function __callStatic($n, $a) { return $n . json_encode($a); }
+}
+$o = new C;
+foreach ([$o->x(...), C::y(...)] as $c) {
+    $r = new ReflectionFunction($c);
+    echo $r->invoke(a: 1), ' ', $r->invoke(1, b: 2), ' ', $r->invokeArgs(['a' => 1]), "\n";
+}
+foreach ([fn($a, $b = 5) => "$a $b", 'str_repeat'] as $c) {
+    $r = new ReflectionFunction($c);
+    foreach ([['b' => 2, 'a' => 1], [1, 'a' => 2], ['A' => 1], ['times' => 2, 'string' => 'x']] as $args) {
+        foreach ([fn() => $r->invoke(...$args), fn() => $c(...$args), function () use ($c, $args) { $f = new Fiber($c); $f->start(...$args); return $f->getReturn(); }] as $call) {
+            try { echo $call(), '; '; } catch (Error $e) { echo $e->getMessage(), '; '; }
+        }
+        echo "\n";
+    }
+}
+"#;
+
+const BINDING_EXPECTED: &str = r#"x{"a":1} x{"0":1,"b":2} x{"a":1}
+y{"a":1} y{"0":1,"b":2} y{"a":1}
+1 2; 1 2; 1 2; 
+Named parameter $a overwrites previous argument; Named parameter $a overwrites previous argument; Named parameter $a overwrites previous argument; 
+Unknown named parameter $A, the parameter $a differs only in case; Unknown named parameter $A, the parameter $a differs only in case; Unknown named parameter $A, the parameter $a differs only in case; 
+Unknown named parameter $times; Unknown named parameter $times; Unknown named parameter $times; 
+Unknown named parameter $b; Unknown named parameter $b; Unknown named parameter $b; 
+Unknown named parameter $a; Unknown named parameter $a; Unknown named parameter $a; 
+Unknown named parameter $A; Unknown named parameter $A; Unknown named parameter $A; 
+xx; xx; xx; 
 "#;

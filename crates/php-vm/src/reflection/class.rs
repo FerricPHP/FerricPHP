@@ -736,44 +736,7 @@ pub(crate) fn bind_args(
     named: Vec<(ZStr, Value)>,
 ) -> VmResult<()> {
     call.args = args.into_iter().collect();
-    // (`__call`'s own `$name` and `$arguments` are no parameters of the call
-    // it stands for, which takes any name.)
-    let trampoline = call.is_magic_trampoline();
-    for (k, v) in named {
-        let pos = call
-            .func
-            .params()
-            .iter()
-            .position(|p| p.name == k && !p.variadic && !trampoline);
-        match pos {
-            Some(p) => {
-                if call.args.len() <= p {
-                    call.args.resize(p + 1, Value::UNDEF);
-                } else if call.args[p].is_def() {
-                    return Err(vm.make_throw(
-                        "Error",
-                        &format!(
-                            "Named parameter ${} overwrites previous argument",
-                            k.to_string_lossy()
-                        ),
-                    ));
-                }
-                call.args[p] = v;
-            }
-            None => {
-                if !call.func.is_variadic() && !trampoline {
-                    let msg =
-                        crate::call::unknown_named_param_message(&k, call.func.params(), |i| {
-                            call.args.get(i).is_some_and(Value::is_def)
-                        });
-                    return Err(vm.make_throw("Error", &msg));
-                }
-                call.named_mut().push((k, v));
-            }
-        }
-        call.has_named = true;
-    }
-    Ok(())
+    vm.bind_named_args(call, named)
 }
 
 /// Splits an argument array into positional and named arguments.
