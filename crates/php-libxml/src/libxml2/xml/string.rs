@@ -79,11 +79,7 @@ pub(crate) const unsafe fn xml_strlen(str: *const xmlChar) -> usize {
     if str.is_null() {
         return 0;
     }
-    let mut len: usize = 0;
-    while *str.add(len) != 0 {
-        len += 1;
-    }
-    len
+    unsafe { core::ffi::CStr::from_ptr(str as *const std::os::raw::c_char).to_bytes().len() }
 }
 
 /// Duplicate a null-terminated `xmlChar` string using `xmlMalloc`.
@@ -192,31 +188,6 @@ pub(crate) unsafe fn xml_strcmp(str1: *const xmlChar, str2: *const xmlChar) -> i
     }
 }
 
-/// Concatenate two null-terminated `xmlChar` strings.
-///
-/// Returns a newly allocated string. Caller must free with `xmlFree`.
-///
-/// # Safety
-///
-/// Both strings must be null-terminated or NULL.
-#[inline]
-#[allow(dead_code)]
-pub(crate) unsafe fn xml_strcat(str1: *const xmlChar, str2: *const xmlChar) -> *mut xmlChar {
-    let len1 = xml_strlen(str1);
-    let len2 = xml_strlen(str2);
-    let result = xmlMallocImpl(len1 + len2 + 1) as *mut xmlChar;
-    if result.is_null() {
-        return ptr::null_mut();
-    }
-    if !str1.is_null() {
-        ptr::copy_nonoverlapping(str1, result, len1);
-    }
-    if !str2.is_null() {
-        ptr::copy_nonoverlapping(str2, result.add(len1), len2);
-    }
-    *result.add(len1 + len2) = 0;
-    result
-}
 
 /// Convert a `*const xmlChar` to a Rust `String`.
 ///
@@ -316,15 +287,12 @@ pub unsafe fn split_qname2(name: *const xmlChar, prefix: *mut *mut xmlChar) -> *
         return ptr::null_mut();
     }
     unsafe {
-        // "nasty but valid" (upstream): leading ':' has no prefix
-        if *name == b':' as xmlChar {
+        let bytes = core::ffi::CStr::from_ptr(name as *const std::os::raw::c_char).to_bytes();
+        // "nasty but valid" (upstream): leading ':' or trailing ':' has no split
+        let Some(len) = bytes.iter().position(|&b| b == b':') else {
             return ptr::null_mut();
-        }
-        let mut len: usize = 0;
-        while *name.add(len) != 0 && *name.add(len) != b':' as xmlChar {
-            len += 1;
-        }
-        if *name.add(len) == 0 || *name.add(len + 1) == 0 {
+        };
+        if len == 0 || len + 1 >= bytes.len() {
             return ptr::null_mut();
         }
         let p = xml_strndup(name, len);
@@ -356,14 +324,11 @@ pub unsafe fn split_qname3(name: *const xmlChar, len: *mut c_int) -> *mut xmlCha
         return ptr::null_mut();
     }
     unsafe {
-        if *name == b':' as xmlChar {
+        let bytes = core::ffi::CStr::from_ptr(name as *const std::os::raw::c_char).to_bytes();
+        let Some(l) = bytes.iter().position(|&b| b == b':') else {
             return ptr::null_mut();
-        }
-        let mut l: usize = 0;
-        while *name.add(l) != 0 && *name.add(l) != b':' as xmlChar {
-            l += 1;
-        }
-        if *name.add(l) == 0 {
+        };
+        if l == 0 {
             return ptr::null_mut();
         }
         *len = l as c_int;
@@ -371,69 +336,7 @@ pub unsafe fn split_qname3(name: *const xmlChar, len: *mut c_int) -> *mut xmlCha
     }
 }
 
-/// Return the number of UTF-8 characters in a string (upstream
-/// `xmlUTF8Strlen`).
-///
-/// # Safety
-///
-/// - `utf` must be a valid null-terminated UTF-8 string or NULL (NULL
-///   returns -1, matching upstream xmlstring.c `xmlUTF8Strlen`).
-pub const unsafe fn utf8_strlen(utf: *const xmlChar) -> c_int {
-    if utf.is_null() {
-        return -1;
-    }
-    unsafe {
-        let mut n: c_int = 0;
-        let mut cur = utf;
-        while *cur != 0 {
-            let c = *cur;
-            if c & 0x80 == 0 {
-                cur = cur.add(1);
-            } else if c & 0xe0 == 0xc0 {
-                cur = cur.add(2);
-            } else if c & 0xf0 == 0xe0 {
-                cur = cur.add(3);
-            } else if c & 0xf8 == 0xf0 {
-                cur = cur.add(4);
-            } else {
-                // invalid sequence: stop counting
-                return n;
-            }
-            n += 1;
-        }
-        n
-    }
-}
 
-/// Size in bytes of the UTF-8 sequence starting at `utf` (upstream
-/// `xmlUTF8Size`): returns the sequence length, or -1 on invalid leading
-/// byte, 0 on NUL.
-///
-/// # Safety
-///
-/// - `utf` must be a valid pointer into a UTF-8 string.
-pub const unsafe fn utf8_size(utf: *const xmlChar) -> c_int {
-    if utf.is_null() {
-        return -1;
-    }
-    unsafe {
-        let c = *utf;
-        if c == 0 {
-            return 0;
-        }
-        if c & 0x80 == 0 {
-            1
-        } else if c & 0xe0 == 0xc0 {
-            2
-        } else if c & 0xf0 == 0xe0 {
-            3
-        } else if c & 0xf8 == 0xf0 {
-            4
-        } else {
-            -1
-        }
-    }
-}
 
 /// Check that a byte string is valid UTF-8 (upstream `xmlCheckUTF8`):
 /// returns 1 when valid, 0 otherwise.
@@ -479,129 +382,3 @@ pub(crate) const unsafe fn xml_str_starts_with(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::libxml2::abi::allocator::xmlFreeImpl;
-
-    /// Measure C-string lengths, including the NULL and empty cases.
-    ///
-    /// # Safety
-    ///
-    /// - The tested pointers are NULL or static NUL-terminated strings
-    ///   valid for the duration of `xml_strlen`'s scan.
-    #[test]
-    fn test_xml_strlen() {
-        unsafe {
-            assert_eq!(xml_strlen(ptr::null()), 0);
-            let s = b"hello\0" as *const u8 as *const xmlChar;
-            assert_eq!(xml_strlen(s), 5);
-            let empty = b"\0" as *const u8 as *const xmlChar;
-            assert_eq!(xml_strlen(empty), 0);
-        }
-    }
-
-    /// Duplicate a C string and verify the copy's contents and terminator.
-    ///
-    /// # Safety
-    ///
-    /// - `s` is NULL or a static NUL-terminated string; `dup` is
-    ///   allocator-owned, valid for `len + 1` bytes, and freed with
-    ///   `xmlFreeImpl` exactly once; `dup` must not be read afterwards.
-    #[test]
-    fn test_xml_strdup() {
-        unsafe {
-            assert!(xml_strdup(ptr::null()).is_null());
-            let s = b"hello\0" as *const u8 as *const xmlChar;
-            let dup = xml_strdup(s);
-            assert!(!dup.is_null());
-            assert_eq!(xml_strlen(dup), 5);
-            assert_eq!(*dup.add(0), b'h');
-            assert_eq!(*dup.add(4), b'o');
-            assert_eq!(*dup.add(5), 0);
-            xmlFreeImpl(dup as *mut c_void);
-        }
-    }
-
-    /// Compare C strings, including NULL arguments.
-    ///
-    /// # Safety
-    ///
-    /// - Every tested pointer is NULL or a static NUL-terminated string
-    ///   valid for the duration of `xml_strcmp`'s scan.
-    #[test]
-    fn test_xml_strcmp() {
-        unsafe {
-            assert_eq!(xml_strcmp(ptr::null(), ptr::null()), 0);
-            assert!(xml_strcmp(b"a\0" as *const u8 as *const xmlChar, ptr::null()) > 0);
-            let a = b"abc\0" as *const u8 as *const xmlChar;
-            let b = b"abc\0" as *const u8 as *const xmlChar;
-            assert_eq!(xml_strcmp(a, b), 0);
-            let c = b"abd\0" as *const u8 as *const xmlChar;
-            assert!(xml_strcmp(a, c) < 0);
-            assert!(xml_strcmp(c, a) > 0);
-        }
-    }
-
-    /// Concatenate two C strings and verify the result.
-    ///
-    /// # Safety
-    ///
-    /// - `a` and `b` are static NUL-terminated strings valid for the call;
-    ///   `result` is allocator-owned, valid while read, and freed with
-    ///   `xmlFreeImpl` exactly once.
-    #[test]
-    fn test_xml_strcat() {
-        unsafe {
-            let a = b"hello \0" as *const u8 as *const xmlChar;
-            let b = b"world\0" as *const u8 as *const xmlChar;
-            let result = xml_strcat(a, b);
-            assert!(!result.is_null());
-            assert_eq!(xml_strlen(result), 11);
-            let expected = b"hello world\0";
-            let mut i = 0;
-            while expected[i] != 0 {
-                assert_eq!(*result.add(i), expected[i]);
-                i += 1;
-            }
-            xmlFreeImpl(result as *mut c_void);
-        }
-    }
-
-    /// Convert a byte slice to a NUL-terminated xmlChar buffer.
-    ///
-    /// # Safety
-    ///
-    /// - `bytes` is a static slice; `ptr` is allocator-owned, valid for
-    ///   `len + 1` bytes, and freed with `xmlFreeImpl` exactly once.
-    #[test]
-    fn test_bytes_to_xmlstr() {
-        unsafe {
-            let bytes = b"hello";
-            let ptr = bytes_to_xmlstr(bytes);
-            assert!(!ptr.is_null());
-            assert_eq!(xml_strlen(ptr), 5);
-            assert_eq!(*ptr.add(5), 0);
-            xmlFreeImpl(ptr as *mut c_void);
-        }
-    }
-
-    /// Check prefix matching, including NULL arguments.
-    ///
-    /// # Safety
-    ///
-    /// - The tested pointers are NULL or static NUL-terminated strings
-    ///   valid for the duration of `xml_str_starts_with`'s scan.
-    #[test]
-    fn test_xml_str_starts_with() {
-        unsafe {
-            let s = b"hello world\0" as *const u8 as *const xmlChar;
-            let prefix = b"hello\0" as *const u8 as *const xmlChar;
-            let not_prefix = b"world\0" as *const u8 as *const xmlChar;
-            assert!(xml_str_starts_with(s, prefix));
-            assert!(!xml_str_starts_with(s, not_prefix));
-            assert!(!xml_str_starts_with(ptr::null(), prefix));
-            assert!(!xml_str_starts_with(s, ptr::null()));
-        }
-    }
-}

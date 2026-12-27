@@ -49,6 +49,7 @@
 //! * Arithmetic wraps like the C code does for absurd inputs instead of
 //!   panicking.
 
+#![forbid(unsafe_code)]
 // The port keeps timelib's field names (y, m, d, h, i, s, ...) and its
 // long switch-style functions so it can be checked line-by-line against the
 // C sources; these lints would force obscuring that correspondence.

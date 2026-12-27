@@ -114,11 +114,8 @@ fn builtin_display(vm: &Vm, a: &Args) -> String {
     let Some(b) = &a.func else {
         return String::new();
     };
-    if let Some(ex) = vm.zend_internal_on_top() {
+    if let Some(fbc) = vm.zend_internal_function() {
         // A builtin method running on its record frame (no old `Frame`).
-        // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
-        #[allow(clippy::cast_ptr_alignment)] // a function record starts with its type
-        let fbc = unsafe { &*(*ex).func.cast::<crate::zend_execute::InternalFunction>() };
         if fbc.scope.is_some() && std::rc::Rc::ptr_eq(&fbc.builtin, b) {
             return vm.func_display(&crate::func::Func::Builtin(b.clone()), fbc.scope.as_ref());
         }

@@ -636,40 +636,6 @@ unsafe fn traverse_subtree(node: *mut _xmlNode, node_test: &NodeTest, result: &m
     }
 }
 
-/// Traverse a subtree in reverse document order.
-unsafe fn traverse_subtree_reverse(
-    node: *mut _xmlNode,
-    node_test: &NodeTest,
-    result: &mut NodeSet,
-) {
-    if node.is_null() {
-        return;
-    }
-
-    // First traverse children in reverse (never into an entity reference's
-    // declaration, see descendant_axis).
-    let child = (*node).children;
-    if !child.is_null() && (*child).type_ != xmlElementType::XML_ENTITY_DECL as c_int {
-        // Find last child
-        let mut last = child;
-        while !(*last).next.is_null() {
-            last = (*last).next;
-        }
-        // Traverse from last to first
-        let mut n = last;
-        loop {
-            traverse_subtree_reverse(n, node_test, result);
-            if n == child {
-                break;
-            }
-            n = (*n).prev;
-        }
-    }
-
-    if matches_node_test(node, node_test) {
-        result.push(node);
-    }
-}
 
 /// Check if a node matches a node test.
 ///

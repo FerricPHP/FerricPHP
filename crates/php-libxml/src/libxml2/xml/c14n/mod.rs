@@ -54,16 +54,10 @@ use crate::libxml2::xml::tree;
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// The XML namespace prefix string "xml".
-const XML_XML_PREFIX: &[xmlChar] = b"xml\0";
+const XML_XML_PREFIX: &[u8] = b"xml";
 
 /// The XML namespace URI string.
-const XML_XML_NS_URI: &[xmlChar] = b"http://www.w3.org/XML/1998/namespace\0";
-
-/// The xmlns namespace URI.
-const _XMLNS_NS_URI: &[xmlChar] = b"http://www.w3.org/2000/xmlns/\0";
-
-/// The xmlns prefix string.
-const _XMLNS_PREFIX: &[xmlChar] = b"xmlns\0";
+const XML_XML_NS_URI: &[u8] = b"http://www.w3.org/XML/1998/namespace";
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // C14N Mode
@@ -126,18 +120,6 @@ impl C14nMode {
 // C14N Context
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Namespace entry for the context stack.
-#[allow(dead_code)]
-#[derive(Debug, Clone)]
-struct NsEntry {
-    /// The prefix (NULL for default namespace).
-    prefix: *const xmlChar,
-    /// The namespace URI (NULL for undeclaration).
-    href: *const xmlChar,
-    /// Whether this namespace was rendered in the output.
-    rendered: bool,
-}
-
 /// C14N serialization context.
 ///
 /// Tracks namespace propagation state, visited prefixes, and
@@ -146,14 +128,8 @@ struct NsEntry {
 pub struct C14nContext {
     /// The canonicalization mode.
     pub mode: C14nMode,
-    /// Stack of in-scope namespace declarations per depth.
-    ns_stack: Vec<Vec<NsEntry>>,
     /// Set of inclusive namespace prefixes (for exclusive C14N).
-    #[allow(dead_code)]
     inclusive_ns_prefixes: Option<HashSet<String>>,
-    /// The document being canonicalized.
-    #[allow(dead_code)]
-    doc: *mut _xmlDoc,
     /// Per-subtree stack of already-rendered (prefix, href) namespace pairs
     /// (upstream c14n.c `ns_rendered` visible-ns stack). A namespace
     /// binding is rendered at the topmost element where it is in effect;
@@ -187,36 +163,19 @@ pub struct C14nContext {
 
 impl C14nContext {
     /// Create a new C14N context.
-    ///
-    /// # SAFETY
-    ///
-    /// - `doc` must be a valid pointer to an `_xmlDoc` or NULL.
-    pub unsafe fn new(
-        doc: *mut _xmlDoc,
-        mode: C14nMode,
-        inclusive_ns_prefixes: Option<HashSet<String>>,
-    ) -> Self {
-        Self::with_visible_set(doc, mode, inclusive_ns_prefixes, None)
+    pub fn new(mode: C14nMode, inclusive_ns_prefixes: Option<HashSet<String>>) -> Self {
+        Self::with_visible_set(mode, inclusive_ns_prefixes, None)
     }
 
     /// Create a new C14N context with an explicit visibility set.
-    ///
-    /// # SAFETY
-    ///
-    /// - `doc` must be a valid pointer to an `_xmlDoc` or NULL.
-    /// - `visible_set` holds node pointers; None means the whole document is
-    ///   visible (upstream `is_visible_callback == NULL`).
-    pub unsafe fn with_visible_set(
-        doc: *mut _xmlDoc,
+    pub fn with_visible_set(
         mode: C14nMode,
         inclusive_ns_prefixes: Option<HashSet<String>>,
         visible_set: Option<HashSet<*mut c_void>>,
     ) -> Self {
-        let mut ctx = C14nContext {
+        C14nContext {
             mode,
-            ns_stack: Vec::new(),
             inclusive_ns_prefixes,
-            doc,
             rendered_stack: Vec::new(),
             // Upstream xmlC14NNewCtx initialises the walk at the document
             // level, before the document element (c14n.c lines 1773-1774).
@@ -225,35 +184,18 @@ impl C14nContext {
             visible_set,
             visibility_callback: None,
             invalid_node: false,
-        };
-        // Push the initial (document-level) namespace scope, which contains
-        // the implicit `xml` namespace.
-        let xml_prefix = XML_XML_PREFIX.as_ptr() as *const xmlChar;
-        let xml_href = XML_XML_NS_URI.as_ptr() as *const xmlChar;
-        ctx.ns_stack.push(vec![NsEntry {
-            prefix: xml_prefix,
-            href: xml_href,
-            rendered: false,
-        }]);
-        ctx
+        }
     }
 
     /// Create a C14N context driven by an `xmlC14NExecute` visibility
     /// callback (upstream `ctx->isVisibleCallback` / `ctx->userData`).
-    ///
-    /// # SAFETY
-    ///
-    /// - `doc` must be a valid pointer to an `_xmlDoc` or NULL.
-    /// - `callback`/`user_data` come from the C caller and must stay valid
-    ///   for the walk.
-    pub unsafe fn with_visibility_callback(
-        doc: *mut _xmlDoc,
+    pub fn with_visibility_callback(
         mode: C14nMode,
         inclusive_ns_prefixes: Option<HashSet<String>>,
         callback: xmlC14NIsVisibleCallback,
         user_data: *mut c_void,
     ) -> Self {
-        let mut ctx = C14nContext::with_visible_set(doc, mode, inclusive_ns_prefixes, None);
+        let mut ctx = C14nContext::with_visible_set(mode, inclusive_ns_prefixes, None);
         ctx.visibility_callback = Some((callback, user_data));
         ctx
     }
@@ -370,166 +312,6 @@ impl C14nContext {
             top.push((prefix.to_vec(), href.to_vec()));
         }
     }
-
-    /// Enter a new namespace scope (depth + 1).
-    #[allow(dead_code)]
-    fn push_scope(&mut self) {
-        // Clone the current top scope as the base for the new scope
-        let base = if let Some(top) = self.ns_stack.last() {
-            top.clone()
-        } else {
-            Vec::new()
-        };
-        self.ns_stack.push(base);
-    }
-
-    /// Exit the current namespace scope (depth - 1).
-    #[allow(dead_code)]
-    fn pop_scope(&mut self) {
-        self.ns_stack.pop();
-    }
-
-    /// Add a namespace declaration to the current scope.
-    ///
-    /// # Safety
-    ///
-    /// - `prefix` must be NULL or a valid pointer to a NUL-terminated `xmlChar`
-    ///   string; it is compared against existing entries with `xmlStrEqual`,
-    ///   which reads it as a C string.
-    /// - `href` is stored in the scope entry without being dereferenced here;
-    ///   it must remain valid (or NULL, for an undeclaration) for as long as
-    ///   the context keeps the entry.
-    #[allow(dead_code)]
-    fn add_namespace(&mut self, prefix: *const xmlChar, href: *const xmlChar) {
-        if let Some(top) = self.ns_stack.last_mut() {
-            // Check if this prefix already exists in the current scope
-            if !top.iter().any(|e| unsafe {
-                crate::libxml2::abi::exports_xml2::xmlStrEqual(e.prefix, prefix) != 0
-            }) {
-                top.push(NsEntry {
-                    prefix,
-                    href,
-                    rendered: false,
-                });
-            } else {
-                // Update the existing entry
-                if let Some(existing) = top.iter_mut().find(|e| unsafe {
-                    crate::libxml2::abi::exports_xml2::xmlStrEqual(e.prefix, prefix) != 0
-                }) {
-                    existing.href = href;
-                    existing.rendered = false;
-                }
-            }
-        }
-    }
-
-    /// Check if a prefix is in scope.
-    ///
-    /// # Safety
-    ///
-    /// - `prefix` must be NULL or a valid pointer to a NUL-terminated `xmlChar`
-    ///   string; it is compared with `xmlStrEqual`, which reads it as a C
-    ///   string.
-    #[allow(dead_code)]
-    fn is_prefix_in_scope(&self, prefix: *const xmlChar) -> bool {
-        self.ns_stack.iter().rev().any(|scope| {
-            scope.iter().any(|e| unsafe {
-                crate::libxml2::abi::exports_xml2::xmlStrEqual(e.prefix, prefix) != 0
-            })
-        })
-    }
-
-    /// Get the href for a prefix from the current scope.
-    ///
-    /// # Safety
-    ///
-    /// - `prefix` must be NULL or a valid pointer to a NUL-terminated `xmlChar`
-    ///   string; it is compared with `xmlStrEqual`, which reads it as a C
-    ///   string.
-    /// - The returned pointer is the matching scope entry's stored `href`; it
-    ///   is valid only while that entry (and the string it points to) remains
-    ///   alive in the context.
-    #[allow(dead_code)]
-    fn get_href_for_prefix(&self, prefix: *const xmlChar) -> *const xmlChar {
-        for scope in self.ns_stack.iter().rev() {
-            for entry in scope.iter() {
-                if unsafe {
-                    crate::libxml2::abi::exports_xml2::xmlStrEqual(entry.prefix, prefix) != 0
-                } {
-                    return entry.href;
-                }
-            }
-        }
-        ptr::null()
-    }
-
-    /// Check if a prefix is in the inclusive namespace prefixes list.
-    ///
-    /// # Safety
-    ///
-    /// - A non-NULL `prefix` must be a valid pointer to a NUL-terminated
-    ///   `xmlChar` string; it is converted with `CStr::from_ptr`. A NULL
-    ///   `prefix` matches the empty-string entry in the set.
-    #[allow(dead_code)]
-    fn is_inclusive_prefix(&self, prefix: *const xmlChar) -> bool {
-        if let Some(ref set) = self.inclusive_ns_prefixes {
-            if prefix.is_null() {
-                return set.contains("");
-            }
-            let prefix_str = unsafe {
-                let c_str = core::ffi::CStr::from_ptr(prefix as *const c_char);
-                match c_str.to_str() {
-                    Ok(s) => s.to_string(),
-                    Err(_) => return false,
-                }
-            };
-            set.contains(&prefix_str)
-        } else {
-            false
-        }
-    }
-
-    /// Mark a namespace as rendered.
-    ///
-    /// # Safety
-    ///
-    /// - `prefix` must be NULL or a valid pointer to a NUL-terminated `xmlChar`
-    ///   string; it is compared with `xmlStrEqual`, which reads it as a C
-    ///   string.
-    #[allow(dead_code)]
-    fn mark_rendered(&mut self, prefix: *const xmlChar) {
-        for scope in self.ns_stack.iter_mut().rev() {
-            for entry in scope.iter_mut() {
-                if unsafe {
-                    crate::libxml2::abi::exports_xml2::xmlStrEqual(entry.prefix, prefix) != 0
-                } {
-                    entry.rendered = true;
-                    return;
-                }
-            }
-        }
-    }
-
-    /// Check if a namespace is already rendered.
-    ///
-    /// # Safety
-    ///
-    /// - `prefix` must be NULL or a valid pointer to a NUL-terminated `xmlChar`
-    ///   string; it is compared with `xmlStrEqual`, which reads it as a C
-    ///   string.
-    #[allow(dead_code)]
-    fn is_rendered(&self, prefix: *const xmlChar) -> bool {
-        for scope in self.ns_stack.iter().rev() {
-            for entry in scope.iter() {
-                if unsafe {
-                    crate::libxml2::abi::exports_xml2::xmlStrEqual(entry.prefix, prefix) != 0
-                } {
-                    return entry.rendered;
-                }
-            }
-        }
-        false
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -553,42 +335,22 @@ unsafe fn c14n_escape_text(buf: *mut _xmlBuffer, text: *const xmlChar, len: c_in
     if buf.is_null() || text.is_null() || len <= 0 {
         return;
     }
-
-    let mut i: c_int = 0;
-    while i < len {
-        let ch = unsafe { *text.add(i as usize) };
-
-        // Check for `]]>` sequence
-        if ch == b']'
-            && i + 2 < len
-            && unsafe { *text.add(i as usize + 1) == b']' }
-            && unsafe { *text.add(i as usize + 2) == b'>' }
-        {
-            // Write `]]&gt;` — escape the `>` that ends `]]>`
-            io::buf_add(buf, b"]]" as *const u8, 2); // write `]]`
-            io::buf_add(buf, b"&gt;" as *const u8, 4);
+    let bytes = unsafe { core::slice::from_raw_parts(text, len as usize) };
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"]]>") {
+            { io::buf_add(buf, b"]]&gt;".as_ptr(), 6) };
             i += 3;
             continue;
         }
-
-        match ch {
-            b'<' => {
-                io::buf_add(buf, b"&lt;" as *const u8, 4);
-            }
-            b'>' => {
-                io::buf_add(buf, b"&gt;" as *const u8, 4);
-            }
-            b'&' => {
-                io::buf_add(buf, b"&amp;" as *const u8, 5);
-            }
-            0x0D => {
-                // Carriage return: &#xD;
-                io::buf_add(buf, b"&#xD;" as *const u8, 5);
-            }
-            _ => {
-                io::buf_add(buf, &ch as *const u8, 1);
-            }
-        }
+        let out: &[u8] = match bytes[i] {
+            b'<' => b"&lt;",
+            b'>' => b"&gt;",
+            b'&' => b"&amp;",
+            0x0D => b"&#xD;",
+            _ => &bytes[i..i + 1],
+        };
+        { io::buf_add(buf, out.as_ptr(), out.len() as c_int) };
         i += 1;
     }
 }
@@ -612,51 +374,24 @@ unsafe fn c14n_escape_attr(buf: *mut _xmlBuffer, text: *const xmlChar) {
     if buf.is_null() || text.is_null() {
         return;
     }
-
-    let len = tree::xml_strlen(text);
-    let mut i: c_int = 0;
-    while i < len {
-        let ch = unsafe { *text.add(i as usize) };
-
-        // Check for `]]>` sequence
-        if ch == b']'
-            && i + 2 < len
-            && unsafe { *text.add(i as usize + 1) == b']' }
-            && unsafe { *text.add(i as usize + 2) == b'>' }
-        {
-            // Write `]]&gt;`
-            io::buf_add(buf, b"]]" as *const u8, 2); // write `]]`
-            io::buf_add(buf, b"&gt;" as *const u8, 4);
+    let bytes = unsafe { std::ffi::CStr::from_ptr(text as *const c_char).to_bytes() };
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"]]>") {
+            { io::buf_add(buf, b"]]&gt;".as_ptr(), 6) };
             i += 3;
             continue;
         }
-
-        match ch {
-            b'<' => {
-                io::buf_add(buf, b"&lt;" as *const u8, 4);
-            }
-            b'&' => {
-                io::buf_add(buf, b"&amp;" as *const u8, 5);
-            }
-            b'"' => {
-                io::buf_add(buf, b"&quot;" as *const u8, 6);
-            }
-            0x09 => {
-                // Tab
-                io::buf_add(buf, b"&#x9;" as *const u8, 5);
-            }
-            0x0A => {
-                // Newline
-                io::buf_add(buf, b"&#xA;" as *const u8, 5);
-            }
-            0x0D => {
-                // Carriage return
-                io::buf_add(buf, b"&#xD;" as *const u8, 5);
-            }
-            _ => {
-                io::buf_add(buf, &ch as *const u8, 1);
-            }
-        }
+        let out: &[u8] = match bytes[i] {
+            b'<' => b"&lt;",
+            b'&' => b"&amp;",
+            b'"' => b"&quot;",
+            0x09 => b"&#x9;",
+            0x0A => b"&#xA;",
+            0x0D => b"&#xD;",
+            _ => &bytes[i..i + 1],
+        };
+        { io::buf_add(buf, out.as_ptr(), out.len() as c_int) };
         i += 1;
     }
 }
@@ -672,16 +407,10 @@ unsafe fn c14n_escape_comment(buf: *mut _xmlBuffer, text: *const xmlChar) {
     if buf.is_null() || text.is_null() {
         return;
     }
-    let len = tree::xml_strlen(text);
-    let mut i: c_int = 0;
-    while i < len {
-        let ch = unsafe { *text.add(i as usize) };
-        if ch == 0x0D {
-            io::buf_add(buf, b"&#xD;" as *const u8, 5);
-        } else {
-            io::buf_add(buf, &ch as *const u8, 1);
-        }
-        i += 1;
+    let bytes = unsafe { std::ffi::CStr::from_ptr(text as *const c_char).to_bytes() };
+    for (i, &ch) in bytes.iter().enumerate() {
+        let out: &[u8] = if ch == 0x0D { b"&#xD;" } else { &bytes[i..i + 1] };
+        { io::buf_add(buf, out.as_ptr(), out.len() as c_int) };
     }
 }
 
@@ -693,20 +422,7 @@ unsafe fn c14n_escape_comment(buf: *mut _xmlBuffer, text: *const xmlChar) {
 /// - `buf` must be a valid pointer to a mutable `_xmlBuffer`.
 /// - `text` must be a valid pointer to a null-terminated xmlChar string.
 unsafe fn c14n_escape_pi(buf: *mut _xmlBuffer, text: *const xmlChar) {
-    if buf.is_null() || text.is_null() {
-        return;
-    }
-    let len = tree::xml_strlen(text);
-    let mut i: c_int = 0;
-    while i < len {
-        let ch = unsafe { *text.add(i as usize) };
-        if ch == 0x0D {
-            io::buf_add(buf, b"&#xD;" as *const u8, 5);
-        } else {
-            io::buf_add(buf, &ch as *const u8, 1);
-        }
-        i += 1;
-    }
+    c14n_escape_comment(buf, text);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -722,24 +438,31 @@ struct CollectedNs {
     href: *const xmlChar,
 }
 
+/// Borrow a NUL-terminated `xmlChar` C string as a byte slice (empty for NULL).
+///
+/// # SAFETY
+///
+/// - `p` must be NULL or a valid NUL-terminated `xmlChar` string.
+unsafe fn cstr_slice<'a>(p: *const xmlChar) -> &'a [u8] {
+    if p.is_null() {
+        b""
+    } else {
+        std::ffi::CStr::from_ptr(p as *const c_char).to_bytes()
+    }
+}
+
 /// Whether a namespace is the implicit xml namespace (prefix `xml`, href
 /// `http://www.w3.org/XML/1998/namespace`) — upstream c14n.c
 /// `xmlC14NIsXmlNs`. Such namespaces are never rendered.
 ///
 /// # SAFETY
 ///
-/// - `ns` must be a valid reference to an `_xmlNs`.
+/// - `ns.prefix` and `ns.href` must be NULL or valid NUL-terminated strings.
 unsafe fn is_xml_ns_ref(ns: &_xmlNs) -> bool {
     !ns.prefix.is_null()
         && !ns.href.is_null()
-        && crate::libxml2::abi::exports_xml2::xmlStrEqual(
-            ns.prefix,
-            XML_XML_PREFIX.as_ptr() as *const xmlChar,
-        ) != 0
-        && crate::libxml2::abi::exports_xml2::xmlStrEqual(
-            ns.href,
-            XML_XML_NS_URI.as_ptr() as *const xmlChar,
-        ) != 0
+        && cstr_slice(ns.prefix) == XML_XML_PREFIX
+        && cstr_slice(ns.href) == XML_XML_NS_URI
 }
 
 /// Upstream c14n.c `xmlC14NStrEqual`: NULL and the empty string are
@@ -752,11 +475,7 @@ unsafe fn c14n_prefix_eq(a: *const xmlChar, b: *const xmlChar) -> bool {
     if a == b {
         return true;
     }
-    let empty = |p: *const xmlChar| p.is_null() || unsafe { *p == 0 };
-    if empty(a) || empty(b) {
-        return empty(a) && empty(b);
-    }
-    unsafe { crate::libxml2::abi::exports_xml2::xmlStrEqual(a, b) != 0 }
+    cstr_slice(a) == cstr_slice(b)
 }
 
 /// Copy a NUL-terminated xmlChar string into a Vec (empty for NULL).
@@ -765,14 +484,7 @@ unsafe fn c14n_prefix_eq(a: *const xmlChar, b: *const xmlChar) -> bool {
 ///
 /// - `p` must be NULL or a valid NUL-terminated xmlChar string.
 unsafe fn cstr_bytes(p: *const xmlChar) -> Vec<u8> {
-    if p.is_null() {
-        return Vec::new();
-    }
-    let mut l = 0usize;
-    while *p.add(l) != 0 {
-        l += 1;
-    }
-    core::slice::from_raw_parts(p, l).to_vec()
+    cstr_slice(p).to_vec()
 }
 
 /// Upstream `xmlExcC14NProcessNamespacesAxis` per-namespace handling: skip
@@ -1216,7 +928,7 @@ unsafe fn compare_attrs(a: *const _xmlAttr, b: *const _xmlAttr) -> std::cmp::Ord
 /// # SAFETY
 ///
 /// - `attr` must be a valid reference to an `_xmlAttr`.
-unsafe fn is_xml_attr_ref(attr: &_xmlAttr) -> bool {
+fn is_xml_attr_ref(attr: &_xmlAttr) -> bool {
     !attr.ns.is_null() && unsafe { is_xml_ns_ref(&*attr.ns) }
 }
 
@@ -1261,11 +973,7 @@ unsafe fn fixup_base_attr(ctx: &C14nContext, base_attr: *mut _xmlAttr) -> Option
     if !ba.children.is_null() {
         let child = unsafe { &*ba.children };
         if !child.content.is_null() {
-            let mut l = 0usize;
-            while *child.content.add(l) != 0 {
-                l += 1;
-            }
-            res = core::slice::from_raw_parts(child.content, l).to_vec();
+            res = unsafe { cstr_bytes(child.content) }.to_vec();
         }
     }
 
@@ -1287,11 +995,7 @@ unsafe fn fixup_base_attr(ctx: &C14nContext, base_attr: *mut _xmlAttr) -> Option
             if !a.children.is_null() {
                 let child = unsafe { &*a.children };
                 if !child.content.is_null() {
-                    let mut l = 0usize;
-                    while *child.content.add(l) != 0 {
-                        l += 1;
-                    }
-                    tmp_str = core::slice::from_raw_parts(child.content, l).to_vec();
+                    tmp_str = unsafe { cstr_bytes(child.content) }.to_vec();
                 }
             }
             // Force going "up" when the base ends in '.' or '..' (upstream
@@ -1310,11 +1014,7 @@ unsafe fn fixup_base_attr(ctx: &C14nContext, base_attr: *mut _xmlAttr) -> Option
             if built.is_null() {
                 return None;
             }
-            let mut l = 0usize;
-            while *built.add(l) != 0 {
-                l += 1;
-            }
-            res = core::slice::from_raw_parts(built, l).to_vec();
+            res = unsafe { cstr_bytes(built) }.to_vec();
             crate::libxml2::abi::allocator::xmlFreeImpl(built as *mut c_void);
         }
         cur = unsafe { (*cur).parent };
@@ -1390,7 +1090,7 @@ unsafe fn c14n_serialize_attributes(
                 let mut attr = unsafe { (*tmp).properties };
                 while !attr.is_null() {
                     let a = unsafe { &*attr };
-                    if unsafe { is_xml_attr_ref(a) } {
+                    if is_xml_attr_ref(a) {
                         let dup = list.iter().any(|o| unsafe {
                             compare_attrs(o.attr, attr) == std::cmp::Ordering::Equal
                         });
@@ -1427,7 +1127,7 @@ unsafe fn c14n_serialize_attributes(
 
         while !cur_attr.is_null() {
             let a = unsafe { &*cur_attr };
-            if !element_visible || !unsafe { is_xml_attr_ref(a) } {
+            if !element_visible || !{ is_xml_attr_ref(a) } {
                 if ctx.is_visible_node(cur_attr) {
                     list.push(AttrOut {
                         attr: cur_attr,
@@ -1730,25 +1430,16 @@ unsafe fn doc_has_relative_ns(doc: *mut _xmlDoc) -> bool {
 ///
 /// - `uri` must be a valid pointer to a NUL-terminated `xmlChar` buffer; the
 ///   scan reads one byte at a time until the terminating NUL and never past it.
-const unsafe fn has_uri_scheme_bytes(uri: *const xmlChar) -> bool {
-    unsafe {
-        let mut i: usize = 0;
-        while *uri.add(i) != 0 {
-            let c = *uri.add(i);
-            if c == b':' {
-                return i > 0;
-            }
-            if i == 0 {
-                if !c.is_ascii_alphabetic() {
-                    return false;
-                }
-            } else if !(c.is_ascii_alphanumeric() || c == b'+' || c == b'-' || c == b'.') {
-                return false;
-            }
-            i += 1;
-        }
-        false
-    }
+unsafe fn has_uri_scheme_bytes(uri: *const xmlChar) -> bool {
+    let bytes = unsafe { cstr_bytes(uri) };
+    let Some(colon) = bytes.iter().position(|&b| b == b':') else {
+        return false;
+    };
+    colon > 0
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1..colon]
+            .iter()
+            .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
 }
 
 /// Serialize an element node in canonical form.
@@ -1780,8 +1471,6 @@ unsafe fn c14n_serialize_element(node: *mut _xmlNode, ctx: &mut C14nContext, buf
         ctx.pos = 1; // XMLC14N_INSIDE_DOCUMENT_ELEMENT
     }
 
-    // Push a new namespace scope for this element
-    ctx.push_scope();
     // Push a rendered-namespace scope (upstream ns_rendered stack).
     ctx.push_rendered_scope();
 
@@ -1871,7 +1560,6 @@ unsafe fn c14n_serialize_element(node: *mut _xmlNode, ctx: &mut C14nContext, buf
 
     // Pop namespace scope
     ctx.pop_rendered_scope();
-    ctx.pop_scope();
 
     // UPSTREAM-PARITY: after the document element closes, following root
     // children are in the AFTER_DOCUMENT_ELEMENT position.
@@ -1885,184 +1573,7 @@ unsafe fn c14n_serialize_element(node: *mut _xmlNode, ctx: &mut C14nContext, buf
 // Public API — Document-level canonicalization
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Canonicalize a document (or a subset of nodes) to an xmlBuffer.
-///
-/// If `nodes` is non-NULL, it is a NULL-terminated array of node pointers
-/// that form the subset to canonicalize. If NULL, the entire document is
-/// canonicalized.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an `_xmlDoc` or NULL.
-/// - `nodes` may be NULL (meaning the entire document) or a NULL-terminated
-///   array of `_xmlNode` pointers.
-/// - `buf` must be a valid pointer to a mutable `_xmlBuffer`.
-/// - `inclusive_ns_prefixes` is a comma-separated list of prefixes or NULL.
-pub unsafe fn c14n_doc_dump_memory(
-    doc: *mut _xmlDoc,
-    nodes: *mut *mut _xmlNode,
-    mode: C14nMode,
-    inclusive_ns_prefixes: *const xmlChar,
-    with_comments: c_int,
-    result: *mut *mut xmlChar,
-) -> c_int {
-    if doc.is_null() || result.is_null() {
-        return -1;
-    }
 
-    // Determine the effective mode, considering with_comments flag
-    let effective_mode = if with_comments != 0 {
-        match mode {
-            C14nMode::XML_C14N_1_0 => C14nMode::XML_C14N_1_0_WITH_COMMENTS,
-            C14nMode::XML_C14N_EXCLUSIVE_1_0 => C14nMode::XML_C14N_EXCLUSIVE_1_0_WITH_COMMENTS,
-            C14nMode::XML_C14N_1_1 => C14nMode::XML_C14N_1_1_WITH_COMMENTS,
-            _ => mode,
-        }
-    } else {
-        mode
-    };
-
-    // Parse inclusive namespace prefixes
-    let inclusive_set = parse_inclusive_prefixes(inclusive_ns_prefixes);
-
-    // Upstream xmlC14NDocDumpMemory passes an xmlNodeSet as the visibility
-    // callback data: nodes in the set are visible, everything else is
-    // processed but not rendered (c14n.c xmlC14NIsNodeInNodeset).
-    let visible_set = build_visible_set(nodes);
-
-    let mut ctx = C14nContext::with_visible_set(doc, effective_mode, inclusive_set, visible_set);
-
-    // UPSTREAM-PARITY (c14n.c xmlC14NCheckForRelativeNamespaces, called from
-    // xmlC14NProcessElementNode in BOTH inclusive and exclusive modes):
-    // canonicalization refuses documents that declare relative
-    // (scheme-less) namespace URIs — "Failed to canonicalize" and a
-    // negative return (R-000166).
-    if doc_has_relative_ns(doc) {
-        return -1;
-    }
-
-    // Create output buffer
-    let buf = io::buf_create(-1);
-    if buf.is_null() {
-        return -1;
-    }
-
-    // Walk the document; visibility decides what is rendered (upstream
-    // xmlC14NProcessNodeList over doc->children).
-    c14n_walk_document(doc, &mut ctx, buf);
-
-    // UPSTREAM-PARITY (c14n.c xmlC14NProcessNode): an unexpanded entity
-    // reference (or an entity/namespace-decl node) fails the whole
-    // canonicalization with -1 (R-000175).
-    if ctx.invalid_node {
-        io::buf_free(buf);
-        return -1;
-    }
-
-    // Extract result string
-    let content = io::buf_content(buf);
-    let len = io::buf_length(buf);
-    if content.is_null() || len < 0 {
-        io::buf_free(buf);
-        return -1;
-    }
-
-    // Duplicate the content for the caller
-    let result_str = crate::libxml2::abi::exports_xml2::xmlStrdup(content);
-    io::buf_free(buf);
-
-    if result_str.is_null() {
-        return -1;
-    }
-
-    unsafe {
-        *result = result_str;
-    }
-
-    len
-}
-
-/// Canonicalize a document to an output buffer via callback.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an `_xmlDoc` or NULL.
-/// - `callback` must be a valid function pointer.
-/// - `inclusive_ns_prefixes` is a comma-separated list of prefixes or NULL.
-pub unsafe fn c14n_execute(
-    doc: *mut _xmlDoc,
-    mode: C14nMode,
-    inclusive_ns_prefixes: *const xmlChar,
-    with_comments: c_int,
-    callback: Option<
-        unsafe extern "C" fn(ctx: *mut c_void, data: *const c_char, len: c_int) -> c_int,
-    >,
-    callback_data: *mut c_void,
-) -> c_int {
-    if doc.is_null() {
-        return -1;
-    }
-
-    let Some(callback) = callback else {
-        return -1;
-    };
-
-    // Determine effective mode
-    let effective_mode = if with_comments != 0 {
-        match mode {
-            C14nMode::XML_C14N_1_0 => C14nMode::XML_C14N_1_0_WITH_COMMENTS,
-            C14nMode::XML_C14N_EXCLUSIVE_1_0 => C14nMode::XML_C14N_EXCLUSIVE_1_0_WITH_COMMENTS,
-            C14nMode::XML_C14N_1_1 => C14nMode::XML_C14N_1_1_WITH_COMMENTS,
-            _ => mode,
-        }
-    } else {
-        mode
-    };
-
-    // Parse inclusive namespace prefixes
-    let inclusive_set = parse_inclusive_prefixes(inclusive_ns_prefixes);
-
-    // UPSTREAM-PARITY: xmlC14NExecute carries the visibility callback
-    // provided by the caller; the candidate's built-in wrappers always
-    // canonicalize the whole document (visible_set = None).
-    let mut ctx = C14nContext::new(doc, effective_mode, inclusive_set);
-
-    // UPSTREAM-PARITY (c14n.c xmlC14NCheckForRelativeNamespaces): the
-    // relative-namespace-URI check applies in every mode, inclusive and
-    // exclusive (R-000166).
-    if doc_has_relative_ns(doc) {
-        return -1;
-    }
-
-    // Create output buffer
-    let buf = io::buf_create(-1);
-    if buf.is_null() {
-        return -1;
-    }
-
-    // Walk the document (upstream xmlC14NProcessNodeList).
-    c14n_walk_document(doc, &mut ctx, buf);
-
-    // UPSTREAM-PARITY (c14n.c xmlC14NProcessNode): an unexpanded entity
-    // reference fails the canonicalization with -1 (R-000175).
-    if ctx.invalid_node {
-        io::buf_free(buf);
-        return -1;
-    }
-
-    // Call the callback with the result
-    let content = io::buf_content(buf);
-    let len = io::buf_length(buf);
-    if content.is_null() || len < 0 {
-        io::buf_free(buf);
-        return -1;
-    }
-
-    let ret = unsafe { callback(callback_data, content as *const c_char, len) };
-
-    io::buf_free(buf);
-    ret
-}
 
 /// Canonicalize a document to an `xmlOutputBuffer` with an optional
 /// `xmlC14NExecute` visibility callback (upstream c14n.c `xmlC14NExecute`:
@@ -2106,9 +1617,9 @@ pub unsafe fn c14n_execute_visibility(
 
     let mut ctx = match is_visible_callback {
         Some(cb) => {
-            C14nContext::with_visibility_callback(doc, effective_mode, inclusive_set, cb, user_data)
+            C14nContext::with_visibility_callback(effective_mode, inclusive_set, cb, user_data)
         }
-        None => C14nContext::new(doc, effective_mode, inclusive_set),
+        None => C14nContext::new(effective_mode, inclusive_set),
     };
 
     // UPSTREAM-PARITY (c14n.c xmlC14NCheckForRelativeNamespaces): the
@@ -2191,7 +1702,7 @@ pub unsafe fn c14n_doc_save_to(
     // callback data (c14n.c xmlC14NIsNodeInNodeset).
     let visible_set = build_visible_set(nodes);
 
-    let mut ctx = C14nContext::with_visible_set(doc, effective_mode, inclusive_set, visible_set);
+    let mut ctx = C14nContext::with_visible_set(effective_mode, inclusive_set, visible_set);
 
     // UPSTREAM-PARITY (c14n.c xmlC14NCheckForRelativeNamespaces): the
     // relative-namespace-URI check applies in every mode, inclusive and
@@ -2350,111 +1861,6 @@ unsafe fn cmp_document_order(a: *mut _xmlNode, b: *mut _xmlNode) -> std::cmp::Or
 // C ABI Exports
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Serialize canonical XML to a memory buffer.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlC14NDocDumpMemory(
-///     xmlDocPtr doc,
-///     xmlNodeSetPtr nodes,
-///     int mode,
-///     xmlChar **inclusive_ns_prefixes,
-///     int with_comments,
-///     xmlChar **result
-/// );
-/// ```
-///
-/// Serializes `doc` (or a subset of `nodes`) to canonical XML.
-/// The result is allocated with `xmlMalloc` and must be freed by the caller
-/// with `xmlFree`.
-///
-/// Returns the length of the result string in bytes, or -1 on error.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an `_xmlDoc` or NULL.
-/// - `nodes` may be NULL (entire document) or a valid `xmlNodeSet*` whose
-///   nodes form the subset to canonicalize (upstream signature).
-/// - `result` must be a valid pointer to a `xmlChar*` that will receive the result.
-#[no_mangle]
-pub unsafe extern "C" fn xmlC14NDocDumpMemory(
-    doc: *mut _xmlDoc,
-    nodes: *mut _xmlNodeSet,
-    mode: c_int,
-    inclusive_ns_prefixes: *mut *mut xmlChar,
-    with_comments: c_int,
-    result: *mut *mut xmlChar,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        // SAFETY: Delegates to the safe internal implementation.
-        // The caller must provide valid pointers or NULL as documented.
-
-        let c14n_mode = match mode {
-            0 => C14nMode::XML_C14N_1_0,
-            1 => C14nMode::XML_C14N_EXCLUSIVE_1_0,
-            2 => C14nMode::XML_C14N_1_1,
-            3 => C14nMode::XML_C14N_1_0_WITH_COMMENTS,
-            4 => C14nMode::XML_C14N_EXCLUSIVE_1_0_WITH_COMMENTS,
-            5 => C14nMode::XML_C14N_1_1_WITH_COMMENTS,
-            _ => return -1,
-        };
-
-        // The inclusive_ns_prefixes parameter in the upstream API is a
-        // NULL-terminated array of xmlChar* strings. We join them with commas
-        // for our internal parser.
-        let joined_prefixes: Option<Vec<u8>> = if !inclusive_ns_prefixes.is_null() {
-            let mut parts: Vec<*mut xmlChar> = Vec::new();
-            let mut i = 0;
-            loop {
-                let p = unsafe { *inclusive_ns_prefixes.add(i) };
-                if p.is_null() {
-                    break;
-                }
-                parts.push(p);
-                i += 1;
-            }
-
-            if parts.is_empty() {
-                None
-            } else {
-                // Build comma-separated string (upstream passes a NULL-terminated
-                // array; keep the Vec alive across the delegated call).
-                let mut result_str = Vec::<u8>::new();
-                for (idx, &part) in parts.iter().enumerate() {
-                    if idx > 0 {
-                        result_str.push(b',');
-                    }
-                    let len = tree::xml_strlen(part);
-                    let part_slice = unsafe { core::slice::from_raw_parts(part, len as usize) };
-                    result_str.extend_from_slice(part_slice);
-                }
-                result_str.push(0); // null-terminate
-                Some(result_str)
-            }
-        } else {
-            None
-        };
-        let joined_ptr = joined_prefixes
-            .as_ref()
-            .map(|v| v.as_ptr() as *const xmlChar)
-            .unwrap_or(ptr::null());
-
-        // The node-set conversion is kept alive for the duration of the call
-        // and dropped afterwards (no leak).
-        let nodes_array = node_set_to_array(nodes);
-        let nodes_ptr = if nodes_array.is_empty() {
-            ptr::null_mut()
-        } else {
-            nodes_array.as_ptr() as *mut *mut _xmlNode
-        };
-        let ret = unsafe {
-            c14n_doc_dump_memory(doc, nodes_ptr, c14n_mode, joined_ptr, with_comments, result)
-        };
-        drop(nodes_array);
-        ret
-    })
-}
 
 /// Build the visibility set from a NULL-terminated node array (subset
 /// argument of `xmlC14NDocDumpMemory` / `xmlC14NDocSaveTo`). None means the
@@ -2766,11 +2172,55 @@ pub unsafe extern "C" fn xmlC14NDocSaveTo(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::libxml2::abi::allocator::xmlFreeImpl;
+    use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocImpl};
     use crate::libxml2::xml::io;
     use crate::libxml2::xml::tree;
     use core::ptr;
     use std::os::raw::c_int;
+
+    unsafe fn c14n_doc_dump_memory(
+        doc: *mut _xmlDoc,
+        nodes: *mut *mut _xmlNode,
+        mode: C14nMode,
+        inclusive_ns_prefixes: *const xmlChar,
+        with_comments: c_int,
+        result: *mut *mut xmlChar,
+    ) -> c_int {
+        if doc.is_null() || result.is_null() {
+            return -1;
+        }
+        let buf = io::buf_create(-1);
+        if buf.is_null() {
+            return -1;
+        }
+        let output = io::output_buffer_create_buffer(buf, ptr::null_mut());
+        if output.is_null() {
+            io::buf_free(buf);
+            return -1;
+        }
+        let ret = c14n_doc_save_to(doc, nodes, mode, inclusive_ns_prefixes, with_comments, output);
+        if ret < 0 {
+            io::output_buffer_close(output);
+            io::buf_free(buf);
+            return -1;
+        }
+        let len = io::buf_length(buf);
+        let content = io::buf_content(buf);
+        let out = xmlMallocImpl((len as usize) + 1) as *mut xmlChar;
+        if out.is_null() {
+            io::output_buffer_close(output);
+            io::buf_free(buf);
+            return -1;
+        }
+        if len > 0 && !content.is_null() {
+            ptr::copy_nonoverlapping(content, out, len as usize);
+        }
+        *out.add(len as usize) = 0;
+        *result = out;
+        io::output_buffer_close(output);
+        io::buf_free(buf);
+        len
+    }
 
     /// Helper: create a simple document for testing.
     ///
@@ -3796,58 +3246,6 @@ mod tests {
     /// - `doc` must be a valid `_xmlDoc` pointer, alive for the call.
     /// - `output_vec` must be the `Box::into_raw` pointer of a byte vector
     ///   and stay exclusively owned until it is reclaimed with `Box::from_raw`.
-    #[test]
-    fn test_c14n_execute_callback() {
-        unsafe {
-            let doc = create_simple_doc();
-
-            // Use a heap-allocated Vec passed through the callback context
-            let output_vec = Box::into_raw(Box::new(Vec::<u8>::new()));
-
-            /// C callback that appends canonicalized output to a byte vector.
-            ///
-            /// # Safety
-            ///
-            /// - `ctx` must be the `Box::into_raw` pointer of a byte vector
-            ///   that is exclusively owned for the duration of the call.
-            /// - `data` must point to `len` readable bytes of output; `len` is
-            ///   cast to `usize` for the slice.
-            unsafe extern "C" fn test_callback(
-                ctx: *mut c_void,
-                data: *const c_char,
-                len: c_int,
-            ) -> c_int {
-                let slice = unsafe { core::slice::from_raw_parts(data as *const u8, len as usize) };
-                let output = unsafe { &mut *(ctx as *mut Vec<u8>) };
-                output.extend_from_slice(slice);
-                len
-            }
-
-            let ret = c14n_execute(
-                doc,
-                C14nMode::XML_C14N_1_0,
-                ptr::null(),
-                0,
-                Some(
-                    test_callback
-                        as unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_int,
-                ),
-                output_vec as *mut c_void,
-            );
-
-            assert!(ret >= 0, "c14n_execute should succeed");
-            let output = Box::from_raw(output_vec);
-            let output_str = String::from_utf8_lossy(&output);
-            assert!(
-                output_str.contains("<root>"),
-                "Callback output should contain <root>, got: {}",
-                output_str
-            );
-
-            tree::free_doc(doc);
-        }
-    }
-
     /// Verify that `c14n_doc_save_to` writes into an output buffer.
     ///
     /// # Safety
@@ -3893,47 +3291,6 @@ mod tests {
 
             io::output_buffer_close(output);
             io::buf_free(buf);
-            tree::free_doc(doc);
-        }
-    }
-
-    /// Verify the `xmlC14NDocDumpMemory` C ABI export.
-    ///
-    /// # Safety
-    ///
-    /// - `doc` must be a valid `_xmlDoc` pointer, alive for the call.
-    /// - `result` receives a callee-owned buffer, asserted non-NULL, read as
-    ///   `len` bytes, and freed with `xmlFreeImpl`; the doc is freed with
-    ///   `tree::free_doc`.
-    #[test]
-    fn test_c14n_c_abi_doc_dump_memory() {
-        unsafe {
-            let doc = create_simple_doc();
-
-            let mut result: *mut xmlChar = ptr::null_mut();
-            let len = xmlC14NDocDumpMemory(
-                doc,
-                ptr::null_mut(),
-                0, // XML_C14N_1_0
-                ptr::null_mut(),
-                0, // no comments
-                &mut result as *mut *mut xmlChar,
-            );
-
-            assert!(len >= 0, "xmlC14NDocDumpMemory should succeed");
-            assert!(!result.is_null());
-
-            let s = {
-                let slice = core::slice::from_raw_parts(result, len as usize);
-                String::from_utf8_lossy(slice).to_string()
-            };
-            assert!(
-                s.contains("<root>"),
-                "C ABI export should produce canonical output, got: {}",
-                s
-            );
-
-            xmlFreeImpl(result as *mut c_void);
             tree::free_doc(doc);
         }
     }

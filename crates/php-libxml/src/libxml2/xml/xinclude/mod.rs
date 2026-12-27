@@ -110,18 +110,6 @@ const XML_XML_NAMESPACE: &[u8] = b"http://www.w3.org/XML/1998/namespace\0";
 // Public API — Process XInclude nodes in a document
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Upstream `xmlXIncludeProcess`: process every `<xi:include>` of a
-/// document.
-///
-/// Returns the number of substitutions, 0 when there were none, or -1 when
-/// any processing failed.
-///
-/// # SAFETY
-///
-/// `doc` must be a valid pointer to a parsed `_xmlDoc`, or NULL.
-pub unsafe fn xinclude_process(doc: *mut _xmlDoc) -> c_int {
-    unsafe { xinclude_process_flags(doc, 0, ptr::null_mut()) }
-}
 
 /// Upstream `xmlXIncludeProcessFlagsData`: process the tree under the
 /// document element, with `flags` as the parser options of every included
@@ -695,7 +683,7 @@ unsafe fn add_node(ctxt: &mut XIncludeCtxt, urls: &[Vec<u8>], cur: *mut _xmlNode
 
 /// Upstream `xmlXIncludeLoadNode`: load what include `nr` refers to, or its
 /// fallback.
-unsafe fn load_node(ctxt: &mut XIncludeCtxt, urls: &mut Vec<Vec<u8>>, nr: usize) -> c_int {
+fn load_node(ctxt: &mut XIncludeCtxt, urls: &mut Vec<Vec<u8>>, nr: usize) -> c_int {
     unsafe {
         let cur = ctxt.refs[nr].node;
         if cur.is_null() {
@@ -751,7 +739,7 @@ unsafe fn load_node(ctxt: &mut XIncludeCtxt, urls: &mut Vec<Vec<u8>>, nr: usize)
 
 /// Upstream `xmlXIncludeLoadDoc`: load the document at `url` (or use the
 /// current one) and make the replacement list of include `nr` from it.
-unsafe fn load_doc(
+fn load_doc(
     ctxt: &mut XIncludeCtxt,
     urls: &mut Vec<Vec<u8>>,
     url: &[u8],
@@ -909,7 +897,7 @@ unsafe fn load_doc(
 
 /// The `xml:base` fixup of upstream `xmlXIncludeLoadDoc`: the top elements of
 /// include `nr`'s replacement get a base relative to the including node's.
-unsafe fn base_fixup(ctxt: &mut XIncludeCtxt, nr: usize, url: &[u8]) {
+fn base_fixup(ctxt: &mut XIncludeCtxt, nr: usize, url: &[u8]) {
     unsafe {
         let node = ctxt.refs[nr].node;
         let mut base =
@@ -1004,7 +992,7 @@ unsafe fn recurse_doc(ctxt: &mut XIncludeCtxt, urls: &mut Vec<Vec<u8>>, doc: *mu
 
 /// Upstream `xmlXIncludeLoadTxt`: read the text resource at `url` into a text
 /// node for include `nr`.
-unsafe fn load_txt(ctxt: &mut XIncludeCtxt, url: &[u8], nr: usize) -> c_int {
+fn load_txt(ctxt: &mut XIncludeCtxt, url: &[u8], nr: usize) -> c_int {
     unsafe {
         let node = ctxt.refs[nr].node;
         // Don't read from stdin.
@@ -1241,7 +1229,7 @@ unsafe fn load_fallback(ctxt: &mut XIncludeCtxt, fallback: *mut _xmlNode, nr: us
 
 /// Upstream `xmlXIncludeIncludeNode`: put include `nr`'s replacement where
 /// the include element is.
-unsafe fn include_node(ctxt: &mut XIncludeCtxt, nr: usize) -> c_int {
+fn include_node(ctxt: &mut XIncludeCtxt, nr: usize) -> c_int {
     unsafe {
         let mut cur = ctxt.refs[nr].node;
         if cur.is_null() || (*cur).type_ == XML_NAMESPACE_DECL as c_int {
@@ -1523,40 +1511,6 @@ unsafe fn find_root_element(doc: *mut _xmlDoc) -> *mut _xmlNode {
     ptr::null_mut()
 }
 
-/// Set the document pointer on a node and all its descendants.
-///
-/// # SAFETY
-///
-/// `node` must be a valid pointer or NULL.
-/// `doc` must be a valid pointer to an _xmlDoc or NULL.
-unsafe fn set_doc_recursive(node: *mut _xmlNode, doc: *mut _xmlDoc) {
-    if node.is_null() {
-        return;
-    }
-
-    unsafe {
-        (*node).doc = doc;
-    }
-
-    // Set doc on all children.
-    let mut child = unsafe { (*node).children };
-    while !child.is_null() {
-        unsafe { set_doc_recursive(child, doc) };
-        child = unsafe { (*child).next };
-    }
-
-    // Set doc on properties.
-    let mut prop = unsafe { (*node).properties };
-    while !prop.is_null() {
-        unsafe {
-            (*prop).doc = doc;
-            if !(*prop).children.is_null() {
-                set_doc_recursive((*prop).children, doc);
-            }
-        }
-        prop = unsafe { (*prop).next };
-    }
-}
 
 /// Compare two null-terminated xmlChar strings for equality.
 ///
@@ -1623,7 +1577,10 @@ mod tests {
     // Test helpers
     // ═══════════════════════════════════════════════════════════════════════════
 
-    #[allow(dead_code)]
+    unsafe fn xinclude_process(doc: *mut _xmlDoc) -> c_int {
+        xinclude_process_flags(doc, 0, ptr::null_mut())
+    }
+
     /// Create a simple XML document from a string.
     ///
     /// # Safety
@@ -1734,7 +1691,6 @@ mod tests {
         );
         tree::new_child(parent, ns, c"fallback".as_ptr() as *const xmlChar)
     }
-    #[allow(dead_code)]
     /// Find the first element by name in the document.
     ///
     /// # Safety
@@ -1758,7 +1714,6 @@ mod tests {
         ptr::null_mut()
     }
 
-    #[allow(dead_code)]
     /// Find the first element by name, searching a node subtree.
     ///
     /// # Safety
@@ -2122,36 +2077,6 @@ mod tests {
     }
 
     #[test]
-    /// Tests that `set_doc_recursive` assigns the document pointer to detached
-    /// nodes.
-    ///
-    /// # Safety
-    ///
-    /// - `doc`, `parent`, and `detached` are `tree` module allocations
-    ///   asserted non-NULL; `set_doc_recursive` only writes the `(*node).doc`
-    ///   field of valid nodes, and the nodes are released with `tree::free_node`
-    ///   and `tree::free_doc` before the test ends.
-    fn test_set_doc_recursive() {
-        unsafe {
-            let doc = tree::new_doc(ptr::null());
-            assert!(!doc.is_null());
-            let parent = tree::new_child(
-                doc as *mut _xmlNode,
-                ptr::null_mut(),
-                c"parent".as_ptr() as *const xmlChar,
-            );
-            assert!(!parent.is_null());
-            let detached = tree::new_node(ptr::null_mut(), c"detached".as_ptr() as *const xmlChar);
-            assert!(!detached.is_null());
-            assert!((*detached).doc.is_null());
-            set_doc_recursive(detached, doc);
-            assert_eq!((*detached).doc, doc);
-            tree::free_node(detached);
-            tree::free_doc(doc);
-        }
-    }
-
-    #[test]
     /// Tests that `find_root_element` returns the document root element.
     ///
     /// # Safety
@@ -2419,7 +2344,7 @@ mod tests {
     /// The result of processing `<r xmlns:xi="{ns}">{body}</r>` (its URL
     /// `{dir}/main.xml`), what the document element then holds, and the last
     /// error's message.
-    unsafe fn run_case(dir: &std::path::Path, ns: &str, body: &str) -> (c_int, String, String) {
+    fn run_case(dir: &std::path::Path, ns: &str, body: &str) -> (c_int, String, String) {
         let xml = format!("<r xmlns:xi=\"{ns}\">{body}</r>");
         let url = format!("{}/main.xml\0", dir.display());
         unsafe {
@@ -2568,7 +2493,7 @@ mod tests {
             ),
         ];
         for &(ns, body, ret, out, msg) in cases {
-            let (got_ret, got_out, got_msg) = unsafe { run_case(&dir, ns, body) };
+            let (got_ret, got_out, got_msg) = run_case(&dir, ns, body);
             assert_eq!(got_ret, ret, "{body}");
             assert_eq!(got_out, out, "{body}");
             if !msg.is_empty() {

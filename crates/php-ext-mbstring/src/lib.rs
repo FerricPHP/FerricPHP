@@ -11,6 +11,8 @@
 //! handlers, `mb_parse_str`, `mb_send_mail`, `mb_output_handler`, and the
 //! `mb_ereg*` family, which runs on the system Oniguruma (see [`regex`]).
 
+#![forbid(unsafe_code)]
+
 mod arrays;
 mod funcs;
 mod gpc;

@@ -52,6 +52,8 @@
 //! Reference: `ext/session/{session.c,mod_files.c,mod_user.c,
 //! mod_user_class.c,session.stub.php}`.
 
+#![forbid(unsafe_code)]
+
 pub mod api;
 pub mod class;
 pub mod files;

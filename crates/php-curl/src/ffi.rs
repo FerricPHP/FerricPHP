@@ -191,7 +191,8 @@ extern "C" {
 // libldap, ...) on the first call, keeping them out of every start-up.
 include!(concat!(env!("OUT_DIR"), "/lazy_curl.rs"));
 
-extern "C" {
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
     pub fn curl_global_init(flags: c_long) -> CURLcode;
     pub fn curl_version_info(age: c_int) -> *const curl_version_info_data;
 
@@ -202,7 +203,7 @@ extern "C" {
     pub fn curl_easy_perform(h: *mut CURL) -> CURLcode;
     pub fn curl_easy_reset(h: *mut CURL);
     pub fn curl_easy_duphandle(h: *mut CURL) -> *mut CURL;
-    pub fn curl_easy_strerror(code: CURLcode) -> *const c_char;
+    pub safe fn curl_easy_strerror(code: CURLcode) -> *const c_char;
     pub fn curl_easy_escape(h: *mut CURL, s: *const c_char, len: c_int) -> *mut c_char;
     pub fn curl_easy_unescape(
         h: *mut CURL,
@@ -248,11 +249,11 @@ extern "C" {
     ) -> CURLMcode;
     pub fn curl_multi_info_read(m: *mut CURLM, queued: *mut c_int) -> *mut CURLMsg;
     pub fn curl_multi_setopt(m: *mut CURLM, option: c_int, ...) -> CURLMcode;
-    pub fn curl_multi_strerror(code: CURLMcode) -> *const c_char;
+    pub safe fn curl_multi_strerror(code: CURLMcode) -> *const c_char;
     pub fn curl_pushheader_bynum(h: *mut curl_pushheaders, num: usize) -> *mut c_char;
 
     pub fn curl_share_init() -> *mut CURLSH;
     pub fn curl_share_cleanup(s: *mut CURLSH) -> CURLSHcode;
     pub fn curl_share_setopt(s: *mut CURLSH, option: c_int, ...) -> CURLSHcode;
-    pub fn curl_share_strerror(code: CURLSHcode) -> *const c_char;
+    pub safe fn curl_share_strerror(code: CURLSHcode) -> *const c_char;
 }

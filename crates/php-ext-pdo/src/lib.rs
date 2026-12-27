@@ -12,6 +12,7 @@
 //! * [`sqlite3`] — `SQLite3`, `SQLite3Stmt`, `SQLite3Result`,
 //!   `SQLite3Exception`.
 
+#![forbid(unsafe_code)]
 // "SQLite" is a proper noun, not an identifier.
 #![allow(clippy::doc_markdown)]
 // Native handlers and object hooks must match the VM's fn-pointer types.

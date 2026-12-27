@@ -105,7 +105,7 @@ pub(crate) mod default_sax_handler {
     /// # Safety
     ///
     /// `c.myDoc` is NULL or a live document.
-    unsafe fn validating(c: &_xmlParserCtxt) -> bool {
+    fn validating(c: &_xmlParserCtxt) -> bool {
         c.html == 0
             && c.validate != 0
             && c.wellFormed != 0
@@ -1889,24 +1889,6 @@ pub(crate) mod default_sax_handler {
         }
     }
 
-    /// `ignorableWhitespace` handler that behaves like `characters`.
-    ///
-    /// # UPSTREAM-PARITY (SAX2.c xmlSAXVersion)
-    ///
-    /// Upstream does not define a separate function for this slot: the default
-    /// SAX2 handler stores the SAME pointer as `characters`. This helper is kept
-    /// as the explicit, name-bearing equivalent; the handler table
-    /// ([`super::xmlSAX2InitDefaultSAXHandler`]) installs `characters` directly
-    /// so the identity test in `xmlCharacters` behaves exactly like upstream.
-    ///
-    /// # SAFETY
-    ///
-    /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
-    /// - `ch` must be a valid pointer to a buffer of at least `len` bytes.
-    pub unsafe extern "C" fn ignorableWhitespace(ctx: *mut c_void, ch: *const xmlChar, len: c_int) {
-        // SAFETY: Same safety requirements as `characters`.
-        unsafe { characters(ctx, ch, len) };
-    }
 
     // ═══════════════════════════════════════════════════════════════════════
     // Comment and PI handlers
@@ -2549,30 +2531,6 @@ pub(crate) mod default_sax_handler {
     // Error handlers
     // ═══════════════════════════════════════════════════════════════════════
 
-    /// Default `warning` handler.
-    ///
-    /// Logs a warning message via the error reporting infrastructure.
-    ///
-    /// # SAFETY
-    ///
-    /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
-    /// - `msg` must be a valid null-terminated C string.
-    #[allow(dead_code)]
-    pub unsafe extern "C" fn warning(ctx: *mut c_void, msg: *const c_char) {
-        // SAFETY: The context is guaranteed valid by the caller.
-        let ctxt = unsafe { ctxt_from_ctx(ctx) };
-        if ctxt.is_null() || msg.is_null() {
-            return;
-        }
-
-        // SAFETY: The message string is guaranteed valid by the caller.
-        unsafe {
-            let c = &mut *ctxt;
-            c.nbWarnings += 1;
-            // In Phase 3, this will route through the structured error system.
-            // For now, the parser context tracks the error count.
-        }
-    }
 
     /// Default `error` handler.
     ///
@@ -2598,28 +2556,4 @@ pub(crate) mod default_sax_handler {
         }
     }
 
-    /// Default `fatalError` handler.
-    ///
-    /// Logs a fatal error message and marks the document as not well-formed.
-    ///
-    /// # SAFETY
-    ///
-    /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
-    /// - `msg` must be a valid null-terminated C string.
-    #[allow(dead_code)]
-    pub unsafe extern "C" fn fatalError(ctx: *mut c_void, msg: *const c_char) {
-        // SAFETY: The context is guaranteed valid by the caller.
-        let ctxt = unsafe { ctxt_from_ctx(ctx) };
-        if ctxt.is_null() || msg.is_null() {
-            return;
-        }
-
-        // SAFETY: The message string is guaranteed valid by the caller.
-        unsafe {
-            let c = &mut *ctxt;
-            c.nbErrors += 1;
-            c.wellFormed = 0;
-            // In Phase 3, this will route through the structured error system.
-        }
-    }
 }

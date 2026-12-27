@@ -123,8 +123,9 @@ pub type zip_state_free = unsafe extern "C" fn(*mut c_void);
 // start-up.
 include!(concat!(env!("OUT_DIR"), "/lazy_zip.rs"));
 
-extern "C" {
-    pub fn zip_libzip_version() -> *const c_char;
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
+    pub safe fn zip_libzip_version() -> *const c_char;
 
     pub fn zip_open(path: *const c_char, flags: c_int, errorp: *mut c_int) -> *mut zip_t;
     pub fn zip_open_from_source(
@@ -279,8 +280,8 @@ extern "C" {
         ud: *mut c_void,
     ) -> c_int;
 
-    pub fn zip_compression_method_supported(method: zip_int32_t, compress: c_int) -> c_int;
-    pub fn zip_encryption_method_supported(method: zip_uint16_t, encode: c_int) -> c_int;
+    pub safe fn zip_compression_method_supported(method: zip_int32_t, compress: c_int) -> c_int;
+    pub safe fn zip_encryption_method_supported(method: zip_uint16_t, encode: c_int) -> c_int;
 
     pub fn zip_source_file(
         za: *mut zip_t,

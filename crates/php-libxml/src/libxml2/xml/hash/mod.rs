@@ -35,7 +35,6 @@ use core::ffi::c_void;
 use core::ptr;
 use std::os::raw::{c_char, c_int};
 
-use crate::libxml2::abi::allocator;
 use crate::libxml2::abi::callbacks::xmlHashCopier;
 use crate::libxml2::abi::callbacks::xmlHashDeallocator;
 use crate::libxml2::abi::callbacks::xmlHashScanner;
@@ -62,14 +61,23 @@ const HASH_MAX_SIZE: usize = 8 * 2048;
 
 /// A hash table entry (upstream `struct _xmlHashEntry`, less `next` and
 /// `valid`, which the bucket vectors stand for).
+/// Keys are owned NUL-terminated `Box<[u8]>` buffers so pointers remain stable
+/// across bucket reallocations and drop automatically without manual `xmlFree`.
 #[derive(Debug)]
 struct HashEntry {
-    /// The key string(s), owned copies.
-    key1: *const xmlChar,
-    key2: *const xmlChar,
-    key3: *const xmlChar,
-    /// The value.
+    key1: Option<Box<[u8]>>,
+    key2: Option<Box<[u8]>>,
+    key3: Option<Box<[u8]>>,
     payload: *mut c_void,
+}
+
+impl HashEntry {
+    fn key_ptr(k: &Option<Box<[u8]>>) -> *const xmlChar {
+        k.as_ref().map_or(ptr::null(), |b| b.as_ptr())
+    }
+    fn key_bytes(k: &Option<Box<[u8]>>) -> Option<&[u8]> {
+        k.as_deref().map(|b| &b[..b.len().saturating_sub(1)])
+    }
 }
 
 /// The hash table (upstream `struct _xmlHashTable`).
@@ -91,106 +99,79 @@ pub struct HashTable {
 // String Hashing
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// One step of upstream's string hash over the bytes of `s` (NULL adds
-/// nothing).
-///
-/// # Safety
-///
-/// `s` must be NULL or a NUL-terminated string.
-unsafe fn hash_mix(mut value: u64, s: *const xmlChar) -> u64 {
-    if s.is_null() {
+/// One step of upstream's string hash over the bytes of `s` (None adds nothing).
+fn hash_mix(mut value: u64, s: Option<&[u8]>) -> u64 {
+    let Some(bytes) = s else {
         return value;
-    }
-    let mut p = s;
-    loop {
-        // SAFETY: the caller guarantees a NUL-terminated string.
-        let ch = unsafe { *p };
-        if ch == 0 {
-            return value;
-        }
+    };
+    for &ch in bytes {
         value ^= (value << 5)
             .wrapping_add(value >> 3)
             .wrapping_add(u64::from(ch));
-        // SAFETY: still inside the string (ch was not the terminator).
-        p = unsafe { p.add(1) };
     }
+    value
 }
 
 /// Upstream `xmlHashComputeKey`: the bucket of `(name, name2, name3)`.
-///
-/// # Safety
-///
-/// Each name must be NULL or a NUL-terminated string.
-unsafe fn compute_key(
+fn compute_key(
     t: &HashTable,
-    name: *const xmlChar,
-    name2: *const xmlChar,
-    name3: *const xmlChar,
+    name: Option<&[u8]>,
+    name2: Option<&[u8]>,
+    name3: Option<&[u8]>,
 ) -> usize {
-    // `unsigned long value = table->random_seed`: the seed is a rand_r
-    // value, never negative.
     let mut value = t.random_seed as u64;
-    if !name.is_null() {
-        // SAFETY: a non-NULL name has at least its terminator.
-        value = value.wrapping_add(30 * u64::from(unsafe { *name }));
-        value = unsafe { hash_mix(value, name) };
+    if let Some(n1) = name {
+        let first = n1.first().copied().unwrap_or(0);
+        value = value.wrapping_add(30 * u64::from(first));
+        value = hash_mix(value, Some(n1));
     }
     value ^= (value << 5).wrapping_add(value >> 3);
-    value = unsafe { hash_mix(value, name2) };
+    value = hash_mix(value, name2);
     value ^= (value << 5).wrapping_add(value >> 3);
-    value = unsafe { hash_mix(value, name3) };
+    value = hash_mix(value, name3);
     (value % t.buckets.len() as u64) as usize
 }
 
-/// Copy a key into the table (upstream `xmlStrdup`; NULL stays NULL).
+/// Read an optional NUL-terminated C string into a byte slice (without NUL).
 ///
 /// # Safety
-///
-/// `s` must be NULL or a NUL-terminated string.
-unsafe fn dup_key(s: *const xmlChar) -> *const xmlChar {
+/// `s` must be NULL or point to a valid NUL-terminated string.
+unsafe fn opt_c_bytes<'a>(s: *const xmlChar) -> Option<&'a [u8]> {
     if s.is_null() {
-        ptr::null()
+        None
     } else {
-        #[cfg(test)]
-        tests::KEYS_LIVE.with(|n| n.set(n.get() + 1));
-        unsafe { allocator::xmlMemStrdupImpl(s as *const c_char) as *const xmlChar }
+        Some(unsafe { std::ffi::CStr::from_ptr(s as *const c_char).to_bytes() })
     }
 }
 
-/// Free an entry's keys.
-///
-/// # Safety
-///
-/// The keys must be the table's own copies, not used afterwards.
-unsafe fn free_keys(entry: &HashEntry) {
-    for k in [entry.key1, entry.key2, entry.key3] {
-        if !k.is_null() {
-            #[cfg(test)]
-            tests::KEYS_LIVE.with(|n| n.set(n.get() - 1));
-            unsafe { allocator::xmlFreeImpl(k as *mut c_void) };
-        }
-    }
+/// Copy an optional byte slice into an owned NUL-terminated `Box<[u8]>`.
+fn own_key(s: Option<&[u8]>) -> Option<Box<[u8]>> {
+    s.map(|bytes| {
+        let mut v = Vec::with_capacity(bytes.len() + 1);
+        v.extend_from_slice(bytes);
+        v.push(0);
+        v.into_boxed_slice()
+    })
 }
 
-/// Whether `entry` has the keys `(name, name2, name3)` (upstream
-/// `xmlStrEqual` on each).
-///
-/// # Safety
-///
-/// Each name must be NULL or a NUL-terminated string.
-unsafe fn entry_matches(
+/// Whether `entry` has the keys `(name, name2, name3)`.
+fn entry_matches(
     entry: &HashEntry,
-    name: *const xmlChar,
-    name2: *const xmlChar,
-    name3: *const xmlChar,
+    name: Option<&[u8]>,
+    name2: Option<&[u8]>,
+    name3: Option<&[u8]>,
 ) -> bool {
-    keys_equal(entry.key1, name) && keys_equal(entry.key2, name2) && keys_equal(entry.key3, name3)
+    HashEntry::key_bytes(&entry.key1) == name
+        && HashEntry::key_bytes(&entry.key2) == name2
+        && HashEntry::key_bytes(&entry.key3) == name3
 }
 
 /// Whether two entries are the same entry: their keys are the table's own
-/// copies, so the pointers identify it.
+/// boxed slices, so their pointers identify it.
 fn same_entry(a: &HashEntry, b: (*const xmlChar, *const xmlChar, *const xmlChar)) -> bool {
-    ptr::eq(a.key1, b.0) && ptr::eq(a.key2, b.1) && ptr::eq(a.key3, b.2)
+    ptr::eq(HashEntry::key_ptr(&a.key1), b.0)
+        && ptr::eq(HashEntry::key_ptr(&a.key2), b.1)
+        && ptr::eq(HashEntry::key_ptr(&a.key3), b.2)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -218,13 +199,6 @@ fn hash_create_seeded(size: c_int, random_seed: c_int) -> *mut HashTable {
     Box::into_raw(table)
 }
 
-/// Create a hash table for a dictionary (upstream `xmlHashCreateDict`).
-///
-/// The keys are still the table's own copies (see the module notes), so the
-/// dictionary is not referenced.
-pub fn hash_create_dict(size: c_int, _dict: *mut c_void) -> *mut HashTable {
-    hash_create(size)
-}
 
 /// Free a hash table (upstream `xmlHashFree`), calling `f` on each non-NULL
 /// payload in scan order.
@@ -238,14 +212,13 @@ pub unsafe fn hash_free(table: *mut HashTable, f: Option<xmlHashDeallocator>) {
     }
     // SAFETY: the caller hands the table over; nothing else uses it now.
     let t = unsafe { Box::from_raw(table) };
-    for bucket in &t.buckets {
-        for entry in bucket {
-            if let Some(dealloc) = f {
+    if let Some(dealloc) = f {
+        for bucket in &t.buckets {
+            for entry in bucket {
                 if !entry.payload.is_null() {
-                    unsafe { dealloc(entry.payload, entry.key1 as *mut xmlChar) };
+                    unsafe { dealloc(entry.payload, HashEntry::key_ptr(&entry.key1) as *mut xmlChar) };
                 }
             }
-            unsafe { free_keys(entry) };
         }
     }
 }
@@ -297,28 +270,26 @@ pub unsafe fn hash_add_entry3(
     if table.is_null() || name.is_null() {
         return -1;
     }
-    // SAFETY: valid table, per the contract.
+    // SAFETY: valid table and optional C strings, per the contract.
     let t = unsafe { &mut *table };
-    let key = unsafe { compute_key(t, name, name2, name3) };
+    let (n1, n2, n3) = unsafe { (opt_c_bytes(name), opt_c_bytes(name2), opt_c_bytes(name3)) };
+    let key = compute_key(t, n1, n2, n3);
     let bucket = &t.buckets[key];
-    if bucket
-        .iter()
-        .any(|e| unsafe { entry_matches(e, name, name2, name3) })
-    {
+    if bucket.iter().any(|e| entry_matches(e, n1, n2, n3)) {
         return -1;
     }
     // Upstream counts the links it walks to reach the chain's end.
     let len = bucket.len().saturating_sub(1);
     let entry = HashEntry {
-        key1: unsafe { dup_key(name) },
-        key2: unsafe { dup_key(name2) },
-        key3: unsafe { dup_key(name3) },
+        key1: own_key(n1),
+        key2: own_key(n2),
+        key3: own_key(n3),
         payload: userdata,
     };
     t.buckets[key].push(entry);
     t.count += 1;
     if len > MAX_HASH_LEN {
-        unsafe { hash_grow(t, MAX_HASH_LEN * t.buckets.len()) };
+        hash_grow(t, MAX_HASH_LEN * t.buckets.len());
     }
     0
 }
@@ -328,11 +299,7 @@ pub unsafe fn hash_add_entry3(
 /// The bucket heads move first, each to its own new bucket; then each
 /// chain's tail is reinserted in order, an entry landing in an occupied
 /// bucket going right after its head.
-///
-/// # Safety
-///
-/// The table's keys must be valid strings.
-unsafe fn hash_grow(t: &mut HashTable, size: usize) {
+fn hash_grow(t: &mut HashTable, size: usize) {
     if !(8..=HASH_MAX_SIZE).contains(&size) {
         return;
     }
@@ -346,14 +313,24 @@ unsafe fn hash_grow(t: &mut HashTable, size: usize) {
         let tail = bucket.split_off(1);
         let head = bucket.pop();
         if let Some(head) = head {
-            let key = unsafe { compute_key(t, head.key1, head.key2, head.key3) };
+            let key = compute_key(
+                t,
+                HashEntry::key_bytes(&head.key1),
+                HashEntry::key_bytes(&head.key2),
+                HashEntry::key_bytes(&head.key3),
+            );
             t.buckets[key].push(head);
         }
         tails.push(tail);
     }
     for tail in tails {
         for entry in tail {
-            let key = unsafe { compute_key(t, entry.key1, entry.key2, entry.key3) };
+            let key = compute_key(
+                t,
+                HashEntry::key_bytes(&entry.key1),
+                HashEntry::key_bytes(&entry.key2),
+                HashEntry::key_bytes(&entry.key3),
+            );
             let bucket = &mut t.buckets[key];
             if bucket.is_empty() {
                 bucket.push(entry);
@@ -362,35 +339,6 @@ unsafe fn hash_grow(t: &mut HashTable, size: usize) {
             }
         }
     }
-}
-
-/// Update or add an entry with a single key (upstream `xmlHashUpdateEntry`).
-///
-/// # Safety
-///
-/// As [`hash_update_entry3`].
-pub unsafe fn hash_update_entry(
-    table: *mut HashTable,
-    name: *const xmlChar,
-    userdata: *mut c_void,
-    f: Option<xmlHashDeallocator>,
-) -> c_int {
-    unsafe { hash_update_entry3(table, name, ptr::null(), ptr::null(), userdata, f) }
-}
-
-/// Update or add an entry with two keys (upstream `xmlHashUpdateEntry2`).
-///
-/// # Safety
-///
-/// As [`hash_update_entry3`].
-pub unsafe fn hash_update_entry2(
-    table: *mut HashTable,
-    name: *const xmlChar,
-    name2: *const xmlChar,
-    userdata: *mut c_void,
-    f: Option<xmlHashDeallocator>,
-) -> c_int {
-    unsafe { hash_update_entry3(table, name, name2, ptr::null(), userdata, f) }
 }
 
 /// Update or add an entry with three keys (upstream `xmlHashUpdateEntry3`).
@@ -413,23 +361,24 @@ pub unsafe fn hash_update_entry3(
     if table.is_null() || name.is_null() {
         return -1;
     }
-    // SAFETY: valid table, per the contract.
+    // SAFETY: valid table and optional C strings, per the contract.
     let t = unsafe { &mut *table };
-    let key = unsafe { compute_key(t, name, name2, name3) };
+    let (n1, n2, n3) = unsafe { (opt_c_bytes(name), opt_c_bytes(name2), opt_c_bytes(name3)) };
+    let key = compute_key(t, n1, n2, n3);
     if let Some(entry) = t.buckets[key]
         .iter_mut()
-        .find(|e| unsafe { entry_matches(e, name, name2, name3) })
+        .find(|e| entry_matches(e, n1, n2, n3))
     {
         if let Some(dealloc) = f {
-            unsafe { dealloc(entry.payload, entry.key1 as *mut xmlChar) };
+            unsafe { dealloc(entry.payload, HashEntry::key_ptr(&entry.key1) as *mut xmlChar) };
         }
         entry.payload = userdata;
         return 0;
     }
     let entry = HashEntry {
-        key1: unsafe { dup_key(name) },
-        key2: unsafe { dup_key(name2) },
-        key3: unsafe { dup_key(name3) },
+        key1: own_key(n1),
+        key2: own_key(n2),
+        key3: own_key(n3),
         payload: userdata,
     };
     t.buckets[key].push(entry);
@@ -474,12 +423,13 @@ pub unsafe fn hash_lookup3(
     if table.is_null() || name.is_null() {
         return ptr::null_mut();
     }
-    // SAFETY: valid table, per the contract.
+    // SAFETY: valid table and optional C strings, per the contract.
     let t = unsafe { &*table };
-    let key = unsafe { compute_key(t, name, name2, name3) };
+    let (n1, n2, n3) = unsafe { (opt_c_bytes(name), opt_c_bytes(name2), opt_c_bytes(name3)) };
+    let key = compute_key(t, n1, n2, n3);
     t.buckets[key]
         .iter()
-        .find(|e| unsafe { entry_matches(e, name, name2, name3) })
+        .find(|e| entry_matches(e, n1, n2, n3))
         .map_or(ptr::null_mut(), |e| e.payload)
 }
 
@@ -538,12 +488,13 @@ pub unsafe fn hash_remove_entry3(
     if table.is_null() || name.is_null() {
         return -1;
     }
-    // SAFETY: valid table, per the contract.
+    // SAFETY: valid table and optional C strings, per the contract.
     let t = unsafe { &mut *table };
-    let key = unsafe { compute_key(t, name, name2, name3) };
+    let (n1, n2, n3) = unsafe { (opt_c_bytes(name), opt_c_bytes(name2), opt_c_bytes(name3)) };
+    let key = compute_key(t, n1, n2, n3);
     let Some(idx) = t.buckets[key]
         .iter()
-        .position(|e| unsafe { entry_matches(e, name, name2, name3) })
+        .position(|e| entry_matches(e, n1, n2, n3))
     else {
         return -1;
     };
@@ -551,10 +502,9 @@ pub unsafe fn hash_remove_entry3(
     t.count -= 1;
     if let Some(dealloc) = f {
         if !entry.payload.is_null() {
-            unsafe { dealloc(entry.payload, entry.key1 as *mut xmlChar) };
+            unsafe { dealloc(entry.payload, HashEntry::key_ptr(&entry.key1) as *mut xmlChar) };
         }
     }
-    unsafe { free_keys(&entry) };
     0
 }
 
@@ -623,8 +573,19 @@ pub unsafe fn hash_scan_full(
             let (payload, keys, next, nb) = {
                 let t = unsafe { &*table };
                 let Some(e) = t.buckets[i].get(j) else { break };
-                let next = t.buckets[i].get(j + 1).map(|n| (n.key1, n.key2, n.key3));
-                (e.payload, (e.key1, e.key2, e.key3), next, t.count)
+                let next = t.buckets[i].get(j + 1).map(|n| {
+                    (
+                        HashEntry::key_ptr(&n.key1),
+                        HashEntry::key_ptr(&n.key2),
+                        HashEntry::key_ptr(&n.key3),
+                    )
+                });
+                let keys = (
+                    HashEntry::key_ptr(&e.key1),
+                    HashEntry::key_ptr(&e.key2),
+                    HashEntry::key_ptr(&e.key3),
+                );
+                (e.payload, keys, next, t.count)
             };
             if !payload.is_null() {
                 unsafe { f(payload, data, keys.0, keys.1, keys.2) };
@@ -675,44 +636,16 @@ pub unsafe fn hash_copy(table: *mut HashTable, f: Option<xmlHashCopier>) -> *mut
     let ret = hash_create(t.buckets.len() as c_int);
     for bucket in &t.buckets {
         for e in bucket {
-            let payload = unsafe { f(e.payload, e.key1) };
-            unsafe { hash_add_entry3(ret, e.key1, e.key2, e.key3, payload) };
+            let k1 = HashEntry::key_ptr(&e.key1);
+            let k2 = HashEntry::key_ptr(&e.key2);
+            let k3 = HashEntry::key_ptr(&e.key3);
+            let payload = unsafe { f(e.payload, k1) };
+            unsafe { hash_add_entry3(ret, k1, k2, k3, payload) };
         }
     }
     // `ret->nbElems = table->nbElems`.
     unsafe { (*ret).count = t.count };
     ret
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Helper Functions
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Upstream `xmlStrEqual`: byte equality of two strings, NULL equal only to
-/// NULL.
-fn keys_equal(a: *const xmlChar, b: *const xmlChar) -> bool {
-    if a.is_null() && b.is_null() {
-        return true;
-    }
-    if a.is_null() || b.is_null() {
-        return false;
-    }
-    if a == b {
-        return true;
-    }
-    let mut i = 0;
-    loop {
-        // SAFETY: Both are null-terminated strings.
-        let ca = unsafe { *a.add(i) };
-        let cb = unsafe { *b.add(i) };
-        if ca != cb {
-            return false;
-        }
-        if ca == 0 {
-            return true;
-        }
-        i += 1;
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -722,11 +655,19 @@ fn keys_equal(a: *const xmlChar, b: *const xmlChar) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use crate::libxml2::abi::allocator;
 
-    thread_local! {
-        /// Key copies made by this thread's tables and not yet freed.
-        pub(super) static KEYS_LIVE: Cell<isize> = const { Cell::new(0) };
+    unsafe fn hash_update_entry(
+        table: *mut HashTable,
+        name: *const xmlChar,
+        userdata: *mut c_void,
+        f: Option<xmlHashDeallocator>,
+    ) -> c_int {
+        hash_update_entry3(table, name, ptr::null(), ptr::null(), userdata, f)
+    }
+
+    fn hash_create_dict(size: c_int, _dict: *mut c_void) -> *mut HashTable {
+        hash_create(size)
     }
 
     /// Allocate a NUL-terminated xmlChar key buffer with the libxml2 allocator.
@@ -1152,13 +1093,22 @@ mod tests {
         }
     }
 
-    /// A dictionary table owns copies of its keys and frees them: on
-    /// removal and with the table. (The copies used to be made and never
-    /// freed.)
+    /// Hash table owns copies of its keys (`Option<Box<[u8]>>`) and frees them
+    /// automatically on removal and when the table is dropped.
     #[test]
     fn test_dict_tables_free_their_keys() {
         unsafe {
-            let live = KEYS_LIVE.with(Cell::get);
+            let count_keys = |t: *mut HashTable| -> usize {
+                (*t).buckets
+                    .iter()
+                    .flatten()
+                    .map(|e| {
+                        usize::from(e.key1.is_some())
+                            + usize::from(e.key2.is_some())
+                            + usize::from(e.key3.is_some())
+                    })
+                    .sum()
+            };
             let t = hash_create_dict(0, ptr::null_mut());
             for (a, b) in [(c"x", c"1"), (c"y", c"2"), (c"z", c"3")] {
                 assert_eq!(
@@ -1167,14 +1117,13 @@ mod tests {
                 );
             }
             assert_eq!(hash_update_entry(t, c"w".as_ptr().cast(), PAYLOAD, None), 0);
-            assert_eq!(KEYS_LIVE.with(Cell::get) - live, 7);
+            assert_eq!(count_keys(t), 7);
             assert_eq!(
                 hash_remove_entry2(t, c"y".as_ptr().cast(), c"2".as_ptr().cast(), None),
                 0
             );
-            assert_eq!(KEYS_LIVE.with(Cell::get) - live, 5);
+            assert_eq!(count_keys(t), 5);
             hash_free(t, None);
-            assert_eq!(KEYS_LIVE.with(Cell::get), live);
         }
     }
 

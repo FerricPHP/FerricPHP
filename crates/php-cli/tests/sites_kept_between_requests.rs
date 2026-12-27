@@ -123,6 +123,18 @@ fn requests_answer_as_in_php(fixture: &str, versions: &[u32], env: (&str, &str))
 
 const WAYS: [(&str, &str); 2] = [("BUZZS_JIT", "1"), ("BUZZS_JIT", "0")];
 
+/// Array tables whose keys all share one hash chain (integers equal in their
+/// low 32 bits, strings of one CRC-32C), which `php_runtime` lays out in
+/// another way from some 64 of them on, and ordinary ones, at the same sites:
+/// elements read, written and removed, literals, builtins, sorts, walks,
+/// named arguments, dynamic properties, static ones and symbol tables.
+#[test]
+fn tables_of_colliding_keys_behave_as_any() {
+    for env in WAYS {
+        requests_answer_as_in_php("colliding_keys", &[1, 2, 1, 3, 1, 1, 2], env);
+    }
+}
+
 #[test]
 fn kept_sites_answer_for_the_request_s_classes_and_scopes() {
     for env in WAYS {
