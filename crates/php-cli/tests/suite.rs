@@ -82,6 +82,7 @@ mod php_cli_tests {
     mod fastcgi;
     mod fiber_callable_cycles;
     mod file_contents_memory;
+    mod file_static_variables;
     mod fuzz_findings;
     mod filter_default_jit_globals;
     mod first_call_lookups;

@@ -32452,6 +32452,44 @@ pub(crate) fn attach_closure_body(
     let _ = u.code.zend.set(f);
 }
 
+/// The static variables of a file's own code (or of `eval()`'d code) while it
+/// runs. They are released after the run (`zend_destroy_static_vars()`): its
+/// unit may be kept for the next include, and they would be with it. A file
+/// that includes itself has other ones in each run.
+struct FileStatics {
+    main: std::rc::Rc<crate::func::UserFunction>,
+    /// Those of a run further out.
+    outer: Vec<Option<php_runtime::PhpRef>>,
+}
+
+impl FileStatics {
+    /// `None` for code without static variables.
+    ///
+    /// # Safety
+    /// `oa`'s function (`statics_of`) lives.
+    unsafe fn begin(oa: &OpArray) -> Option<Self> {
+        if oa.static_variables.is_empty() || oa.statics_of.is_null() {
+            return None;
+        }
+        // SAFETY: the caller's; held from here on, as the file may take its
+        // own unit out of the script cache.
+        let main = unsafe {
+            std::rc::Rc::increment_strong_count(oa.statics_of);
+            std::rc::Rc::from_raw(oa.statics_of)
+        };
+        let outer = main.statics.take();
+        Some(Self { main, outer })
+    }
+}
+
+impl Drop for FileStatics {
+    fn drop(&mut self) {
+        let own = self.main.statics.replace(std::mem::take(&mut self.outer));
+        // (With nothing borrowed: a destructor may include the file.)
+        drop(own);
+    }
+}
+
 /// Runs a file's op array on C's ops (`zend_execute` of the main script,
 /// or `ZEND_INCLUDE_OR_EVAL`'s of a file included from it): its frame
 /// attached to the global symbol table while it runs
@@ -32459,6 +32497,8 @@ pub(crate) fn attach_closure_body(
 /// that holds the table's variables; its return value.
 pub(crate) fn run_code(vm: &mut Vm, oa: &OpArray, include: bool) -> VmResult<Value> {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // SAFETY: the unit of the file holds its function while it starts.
+    let _statics = unsafe { FileStatics::begin(oa) };
     let n = (oa.last_var + oa.t) as usize;
     let stack = crate::vm_stack::current();
     let mut ret = Value::Null;
@@ -32580,6 +32620,8 @@ unsafe fn run_code_in_table_of(
     includer: *mut ExecuteData,
 ) -> VmResult<Value> {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // SAFETY: the unit of the file holds its function while it starts.
+    let _statics = unsafe { FileStatics::begin(oa) };
     let n = (oa.last_var + oa.t) as usize;
     let stack = crate::vm_stack::current();
     let mut ret = Value::Null;

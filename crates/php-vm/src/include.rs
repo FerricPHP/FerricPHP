@@ -4907,6 +4907,11 @@ impl CompiledUnit {
         let main = &self.main;
         let own = main.code.was_used().then(|| {
             main.code.clear_mark(false);
+            // (A run on C's ops drops its own, `zend_execute::FileStatics`:
+            // these are a run's that is still going.)
+            if main.code.has_zend_op_array() {
+                return Vec::new();
+            }
             std::mem::take(&mut *main.statics.borrow_mut())
         });
         let left: Vec<_> = {
