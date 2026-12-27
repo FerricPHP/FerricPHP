@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// What the library answers in the place of libc: root until `setuid()`.
-const AS_ROOT: &str = r#"
+pub(super) const AS_ROOT: &str = r#"
 #include <pwd.h>
 #include <stdio.h>
 #include <sys/types.h>
@@ -21,7 +21,8 @@ int initgroups(const char *user, gid_t gid) { fprintf(stderr, "initgroups %s\n",
 int setuid(uid_t to) { fprintf(stderr, "setuid %d\n", (int) to); uid = to; return 0; }
 struct passwd *getpwnam(const char *name) {
     static struct passwd entry = {.pw_name = "somebody", .pw_uid = 4711, .pw_gid = 4712};
-    return name[0] == 's' ? &entry : NULL;
+    static struct passwd root = {.pw_name = "root"};
+    return name[0] == 's' ? &entry : name[0] == 'r' ? &root : NULL;
 }
 "#;
 

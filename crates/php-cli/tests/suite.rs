@@ -44,6 +44,7 @@ mod php_cli_tests {
     mod call_shapes;
     mod callback_names;
     mod casts_and_static_calls;
+    mod catch_alias;
     mod cgi_requests;
     mod cgi_script_dir_and_preload;
     mod cgi_startup_errors;
@@ -138,6 +139,7 @@ mod php_cli_tests {
     mod preg_in_place;
     mod preload_as_another_user;
     mod preload_declared_classes;
+    mod preload_user;
     mod prop_redeclare_order;
     mod prop_refs;
     mod property_table_sharing;
