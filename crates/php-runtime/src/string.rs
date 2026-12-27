@@ -811,6 +811,32 @@ unsafe fn new_block(len: usize, flags: u32) -> *mut u8 {
 const MAX_SMALL_SIZE: usize = 3072;
 const _: () = assert!(class_size(26) == MAX_SMALL_SIZE);
 
+/// The longest string whose block a bin serves.
+const BIN_MAX_LEN: usize = MAX_SMALL_SIZE - HDR - 1;
+const _: () = assert!(
+    exact_size(BIN_MAX_LEN) == MAX_SMALL_SIZE && exact_size(BIN_MAX_LEN + 1) > MAX_SMALL_SIZE
+);
+
+/// The bin of a request of `32 + 8 * i` bytes (`ZEND_MM_SMALL_SIZE_TO_BIN`
+/// and `bin_data_size[]` in one load): its size in the low 16 bits, its
+/// size class ([`class_size`]; 0 for the 32 bytes no class has) where a
+/// block's flags hold it.
+static BINS: [u32; (MAX_SMALL_SIZE - 32) / 8 + 1] = {
+    let mut t = [32; (MAX_SMALL_SIZE - 32) / 8 + 1];
+    let (mut i, mut k) = (1, 1);
+    while i < t.len() {
+        if class_size(k) < 32 + 8 * i {
+            k += 1;
+        }
+        // (Both parts are far below 2^16.)
+        #[allow(clippy::cast_possible_truncation)]
+        let size = class_size(k) as u32;
+        t[i] = size | (k << CAP_SHIFT);
+        i += 1;
+    }
+    t
+};
+
 /// What `zend_mm` charges for a block of `size` (> 32) bytes: its bin up to
 /// [`MAX_SMALL_SIZE`], whole pages above.
 fn zend_charge(size: usize) -> usize {
@@ -834,30 +860,38 @@ fn zend_charge(size: usize) -> usize {
 #[inline(always)]
 unsafe fn new_block_bin(len: usize, flags: u32) -> *mut u8 {
     debug_assert!(len <= MAX_LEN);
-    let exact = exact_size(len);
-    if exact <= 32 || exact > MAX_SMALL_SIZE {
+    if crate::hint::unexpected(len > BIN_MAX_LEN) {
         // SAFETY: forwarded.
         return unsafe { new_block(len, flags) };
     }
-    let k = class_for(exact);
-    let size = class_size(k);
-    let k = if size == exact { 0 } else { k };
-    // SAFETY: `size` >= `exact` >= 40; the stores lie inside the block.
+    let exact = exact_size(len);
+    let bin = BINS[len >> 3];
+    let size = (bin & 0xffff) as usize;
+    let k = if size == exact { 0 } else { bin & !0xffff };
+    // SAFETY: a bin's size is a multiple of 8 from 32 to `MAX_SMALL_SIZE`,
+    // and at least `exact`; the stores lie inside the block.
     unsafe {
+        std::hint::assert_unchecked(size >= exact && size <= MAX_SMALL_SIZE);
         let p = raw_alloc(size);
-        wr64(p, 1 | u64::from(flags | (k << CAP_SHIFT)) << 32);
+        wr64(p, 1 | u64::from(flags | k) << 32);
         // No hash yet: the field holds the capacity, for a later `.=`.
-        wr64(p.add(OFF_HASH), extend_capacity(size) as u64);
+        wr64(p.add(OFF_HASH), (size - EXTEND_OVERHEAD) as u64);
         wr64(p.add(OFF_LEN), len as u64);
-        // The word holding the NUL, then the rest of the bin.
-        let mut i = exact - 8;
-        if size - i <= 64 {
-            while i < size {
-                wr64(p.add(i), 0);
-                i += 8;
-            }
+        // The word holding the NUL, then the rest of the bin: one more word
+        // at most where the bins are 16 bytes apart or less.
+        wr64(p.add(exact - 8), 0);
+        if size <= 128 {
+            wr64(p.add(size - 8), 0);
         } else {
-            ptr::write_bytes(p.add(i), 0, size - i);
+            let mut i = exact;
+            if size - i <= 64 {
+                while i < size {
+                    wr64(p.add(i), 0);
+                    i += 8;
+                }
+            } else {
+                ptr::write_bytes(p.add(i), 0, size - i);
+            }
         }
         p
     }
@@ -1043,6 +1077,21 @@ impl ZStr {
         ZStr(unsafe { NonNull::new_unchecked(p) })
     }
 
+    /// [`from_block`](Self::from_block) of a block just allocated: counted,
+    /// which whoever stores the string as a `Value` need not test again.
+    ///
+    /// # Safety
+    /// `p` is what [`raw_alloc`] gave (not an uncounted block, whose handle
+    /// is odd).
+    #[inline(always)]
+    unsafe fn from_new_block(p: *mut u8) -> ZStr {
+        // SAFETY: an allocation aligned to 8 has neither tag bit set.
+        unsafe {
+            std::hint::assert_unchecked(p.addr() & TAG_MASK == 0);
+            ZStr::from_block(p)
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn bits(&self) -> usize {
         self.0.as_ptr().addr()
@@ -1068,7 +1117,7 @@ impl ZStr {
             if INLINE_SHORT && len <= INLINE_MAX {
                 return ZStr::from_bits(inline_from(b.as_ptr(), len, 0));
             }
-            ZStr::from_block(block_of(b.as_ptr(), len, 0))
+            ZStr::from_new_block(block_of(b.as_ptr(), len, 0))
         }
     }
 
@@ -1084,7 +1133,7 @@ impl ZStr {
             if INLINE_SHORT && len <= INLINE_MAX {
                 return ZStr::from_bits(inline_from(bytes.as_ptr(), len, 0));
             }
-            ZStr::from_block(block_of(bytes.as_ptr(), len, F_VALID_UTF8))
+            ZStr::from_new_block(block_of(bytes.as_ptr(), len, F_VALID_UTF8))
         }
     }
 
@@ -1693,7 +1742,7 @@ impl ZStr {
             if INLINE_SHORT && a.len() + b.len() <= INLINE_MAX {
                 return ZStr::from_bits(concat_inline(a, b));
             }
-            ZStr::from_block(block_of2(a.as_ptr(), a.len(), b.as_ptr(), b.len(), 0))
+            ZStr::from_new_block(block_of2(a.as_ptr(), a.len(), b.as_ptr(), b.len(), 0))
         }
     }
 
@@ -1708,7 +1757,7 @@ impl ZStr {
                 return ZStr::from_bits(concat_inline(a, b));
             }
             let flags = if valid_utf8 { F_VALID_UTF8 } else { 0 };
-            ZStr::from_block(block_of2(a.as_ptr(), a.len(), b.as_ptr(), b.len(), flags))
+            ZStr::from_new_block(block_of2(a.as_ptr(), a.len(), b.as_ptr(), b.len(), flags))
         }
     }
 
@@ -1736,7 +1785,7 @@ impl ZStr {
                 let p = new_block_bin(la + lb, flags);
                 wr64(p.add(HDR), wa);
                 wr64(p.add(HDR + la), wb);
-                return ZStr::from_block(p);
+                return ZStr::from_new_block(p);
             }
         }
         let flags = a.content_flags() & b.content_flags() & F_VALID_UTF8;
@@ -1744,7 +1793,7 @@ impl ZStr {
         // SAFETY: both slices are readable for their lengths; one of them is
         // a block's, so together they are more than fit in the word.
         unsafe {
-            ZStr::from_block(block_of2(
+            ZStr::from_new_block(block_of2(
                 ab.as_ptr(),
                 ab.len(),
                 bb.as_ptr(),
@@ -1775,7 +1824,7 @@ impl ZStr {
             copy_bytes(a.as_ptr(), p.add(HDR), la);
             copy_bytes(b.as_ptr(), p.add(HDR + la), lb);
             copy_bytes(c.as_ptr(), p.add(HDR + la + lb), lc);
-            ZStr::from_block(p)
+            ZStr::from_new_block(p)
         }
     }
 
@@ -1831,7 +1880,7 @@ impl ZStr {
         // leaves unwritten are zeroed before anyone reads them.
         unsafe {
             let p = new_block_bin(len, flags);
-            let s = ZStr::from_block(p);
+            let s = ZStr::from_new_block(p);
             let mut w = ZStrFill {
                 at: p.add(HDR),
                 left: len,
@@ -1862,7 +1911,7 @@ impl ZStr {
         // is freed if `fill` unwinds.
         unsafe {
             let p = new_block(len, 0);
-            let s = ZStr::from_block(p);
+            let s = ZStr::from_new_block(p);
             ptr::write_bytes(p.add(HDR), 0, len);
             fill(slice::from_raw_parts_mut(p.add(HDR), len));
             s
@@ -1906,7 +1955,7 @@ impl ZStr {
                     done += n;
                 }
             }
-            ZStr::from_block(p)
+            ZStr::from_new_block(p)
         }
     }
 
@@ -2435,7 +2484,7 @@ impl ZStr {
             }
             if !self.is_counted() || rd32(self.0.as_ptr()) != 1 {
                 let b = self.as_bytes();
-                let copy = ZStr::from_block(block_of(b.as_ptr(), b.len(), 0));
+                let copy = ZStr::from_new_block(block_of(b.as_ptr(), b.len(), 0));
                 *self = copy;
             }
             let p = self.0.as_ptr();
@@ -2708,9 +2757,14 @@ unsafe fn extend_block(p: *mut u8, size: usize, new_len: usize) -> (*mut u8, usi
 fn extend_target(len: usize) -> (usize, u32) {
     let want = len + EXTEND_OVERHEAD;
     if want <= MAX_SMALL_SIZE {
-        let k = class_for(want);
-        let bin = class_size(k);
-        (bin, if bin == exact_size(len) { 0 } else { k })
+        let entry = BINS[(len + 7) >> 3];
+        let bin = (entry & 0xffff) as usize;
+        let k = if bin == exact_size(len) {
+            0
+        } else {
+            entry >> CAP_SHIFT
+        };
+        (bin, k)
     } else {
         (pages_size(len), K_PAGES)
     }
@@ -2894,7 +2948,7 @@ fn lower_block_slow(s: &ZStr) -> ZStr {
         }
         let q = new_block(len, F_LOWER | (flags_of(p) & F_VALID_UTF8));
         area_lower(p.add(HDR), q.add(HDR), ar);
-        let out = ZStr::from_block(q);
+        let out = ZStr::from_new_block(q);
         if !s.is_counted() {
             lower_cache_put(p, &out);
         }
@@ -5220,6 +5274,25 @@ mod tests {
             ZStr::concat_all(&[b"a", b"", b"bcdefgh", b"ij"]).as_bytes(),
             b"abcdefghij"
         );
+    }
+
+    #[test]
+    fn bins_table() {
+        for len in 0..=BIN_MAX_LEN {
+            let (size, k) = (BINS[len >> 3] & 0xffff, BINS[len >> 3] >> CAP_SHIFT);
+            let exact = exact_size(len);
+            if exact == 32 {
+                assert_eq!((size, k), (32, 0), "{len}");
+            } else {
+                assert_eq!(k, class_for(exact), "{len}");
+                assert_eq!(size as usize, class_size(k), "{len}");
+            }
+        }
+        // `extend_target`'s request is `len + 32`.
+        for len in 1..=MAX_SMALL_SIZE - EXTEND_OVERHEAD {
+            let bin = class_size(class_for(len + EXTEND_OVERHEAD));
+            assert_eq!(extend_target(len).0, bin, "{len}");
+        }
     }
 
     /// The bin a counted block of `len` bytes from `new_block_bin` has.
