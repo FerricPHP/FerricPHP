@@ -413,13 +413,15 @@ fn schema_db(q: &turso_core::ast::QualifiedName) -> (String, bool) {
     (db, temp)
 }
 
-/// The first authorizer calls of `DROP TABLE` / `DROP VIEW` (`sqlite3DropTable`).
+/// The authorizer calls of `DROP TABLE` / `DROP VIEW` (`sqlite3DropTable`).
 fn drop_calls(q: &turso_core::ast::QualifiedName, view: bool) -> Vec<AuthCall> {
     const DELETE: i32 = 9;
     const DROP_TABLE: i32 = 11;
     const DROP_TEMP_TABLE: i32 = 13;
     const DROP_TEMP_VIEW: i32 = 15;
     const DROP_VIEW: i32 = 17;
+    const READ: i32 = 20;
+    const UPDATE: i32 = 23;
     let (db, temp) = schema_db(q);
     let code = match (view, temp) {
         (false, false) => DROP_TABLE,
@@ -436,20 +438,181 @@ fn drop_calls(q: &turso_core::ast::QualifiedName, view: bool) -> Vec<AuthCall> {
         }
         .to_string(),
     );
-    vec![
-        (DELETE, [schema, None, Some(db.clone()), None]),
+    let mut calls = vec![
+        (DELETE, [schema.clone(), None, Some(db.clone()), None]),
         (code, [name.clone(), None, Some(db.clone()), None]),
-        (DELETE, [name, None, Some(db), None]),
-    ]
+        (DELETE, [name, None, Some(db.clone()), None]),
+    ];
+    if !view {
+        calls.extend([
+            (DELETE, [schema.clone(), None, Some(db.clone()), None]),
+            (
+                READ,
+                [
+                    schema.clone(),
+                    Some("tbl_name".to_string()),
+                    Some(db.clone()),
+                    None,
+                ],
+            ),
+            (
+                READ,
+                [
+                    schema.clone(),
+                    Some("type".to_string()),
+                    Some(db.clone()),
+                    None,
+                ],
+            ),
+            (
+                UPDATE,
+                [
+                    schema.clone(),
+                    Some("rootpage".to_string()),
+                    Some(db.clone()),
+                    None,
+                ],
+            ),
+            (
+                READ,
+                [schema, Some("rootpage".to_string()), Some(db), None],
+            ),
+        ]);
+    }
+    calls
 }
 
-/// The authorizer calls `SQLite` makes first while compiling the statement
-/// at the start of `sql`, before any that depend on name resolution (the
-/// `SQLITE_READ` of each column, for one): the statement's own action and,
-/// for schema changes, the write to the schema table. With `all` false,
-/// only an `ATTACH` is reported.
+fn collect_expr_columns(expr: &turso_core::ast::Expr, out: &mut Vec<String>) {
+    use turso_core::ast::Expr;
+    match expr {
+        Expr::Id(n) | Expr::Name(n) => out.push(n.as_str().to_string()),
+        Expr::Qualified(_, c) | Expr::DoublyQualified(_, _, c) => {
+            out.push(c.as_str().to_string());
+        }
+        Expr::Binary(l, _, r)
+        | Expr::Like {
+            lhs: l, rhs: r, ..
+        } => {
+            collect_expr_columns(l, out);
+            collect_expr_columns(r, out);
+        }
+        Expr::Parenthesized(list) => {
+            for e in list {
+                collect_expr_columns(e, out);
+            }
+        }
+        Expr::Unary(_, e)
+        | Expr::IsNull(e)
+        | Expr::NotNull(e)
+        | Expr::Collate(e, _)
+        | Expr::Cast { expr: e, .. } => collect_expr_columns(e, out),
+        Expr::Between {
+            lhs, start, end, ..
+        } => {
+            collect_expr_columns(lhs, out);
+            collect_expr_columns(start, out);
+            collect_expr_columns(end, out);
+        }
+        Expr::InList { lhs, rhs, .. } => {
+            collect_expr_columns(lhs, out);
+            for e in rhs {
+                collect_expr_columns(e, out);
+            }
+        }
+        Expr::FunctionCall { args, .. } => {
+            for e in args {
+                collect_expr_columns(e, out);
+            }
+        }
+        Expr::Case {
+            base,
+            when_then_pairs,
+            else_expr,
+        } => {
+            if let Some(b) = base {
+                collect_expr_columns(b, out);
+            }
+            for (w, t) in when_then_pairs {
+                collect_expr_columns(w, out);
+                collect_expr_columns(t, out);
+            }
+            if let Some(el) = else_expr {
+                collect_expr_columns(el, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn select_read_calls(
+    sel: &turso_core::ast::Select,
+    conn: Option<&std::sync::Arc<tc::Connection>>,
+) -> Vec<AuthCall> {
+    use turso_core::ast::{OneSelect, ResultColumn, SelectTable};
+    const READ: i32 = 20;
+    let mut out = Vec::new();
+    let OneSelect::Select {
+        columns,
+        from,
+        where_clause,
+        ..
+    } = &sel.body.select
+    else {
+        return out;
+    };
+    let Some(from_clause) = from else {
+        return out;
+    };
+    let SelectTable::Table(tbl, _, _) = from_clause.select.as_ref() else {
+        return out;
+    };
+    let (db, _) = schema_db(tbl);
+    let tname = tbl.name.as_str().to_string();
+    let table_cols: Vec<String> = conn
+        .map(|c| {
+            let schema = c.current_schema();
+            for ns in schema.namespace_ids() {
+                if let Some(t) = schema.get_table(ns, &tname) {
+                    return t
+                        .columns()
+                        .iter()
+                        .filter_map(|col| col.name.clone())
+                        .collect();
+                }
+            }
+            Vec::new()
+        })
+        .unwrap_or_default();
+
+    let mut cols = Vec::new();
+    for rc in columns {
+        match rc {
+            ResultColumn::Star | ResultColumn::TableStar(_) => cols.extend(table_cols.iter().cloned()),
+            ResultColumn::Expr(e, _) => collect_expr_columns(e, &mut cols),
+        }
+    }
+    if let Some(w) = where_clause {
+        collect_expr_columns(w, &mut cols);
+    }
+    for col in cols {
+        out.push((
+            READ,
+            [Some(tname.clone()), Some(col), Some(db.clone()), None],
+        ));
+    }
+    out
+}
+
+/// The authorizer calls `SQLite` makes while compiling the statement
+/// at the start of `sql`: the statement's own action, column `SQLITE_READ`
+/// calls, and for schema changes, the write to the schema table. With `all`
+/// false, only an `ATTACH` is reported.
 #[allow(clippy::too_many_lines)] // one arm per statement kind
-fn authorizer_calls(sql: &[u8], all: bool) -> Vec<AuthCall> {
+fn authorizer_calls(
+    sql: &[u8],
+    all: bool,
+    conn: Option<&std::sync::Arc<tc::Connection>>,
+) -> Vec<AuthCall> {
     use turso_core::ast::{Cmd, PragmaBody, Stmt};
     const CREATE_INDEX: i32 = 1;
     const CREATE_TABLE: i32 = 2;
@@ -486,7 +649,11 @@ fn authorizer_calls(sql: &[u8], all: bool) -> Vec<AuthCall> {
     match stmt {
         Stmt::Attach { expr, .. } => vec![call(SQLITE_ATTACH, name_argument(&expr), None, None)],
         _ if !all => Vec::new(),
-        Stmt::Select(_) => vec![call(SELECT, None, None, None)],
+        Stmt::Select(sel) => {
+            let mut calls = vec![call(SELECT, None, None, None)];
+            calls.extend(select_read_calls(&sel, conn));
+            calls
+        }
         Stmt::Insert { tbl_name, .. } => {
             let (db, _) = schema_db(&tbl_name);
             vec![call(INSERT, s(tbl_name.name.as_str()), None, Some(db))]
@@ -1878,7 +2045,8 @@ impl Connection {
         let Some(auth) = self.authorizer.borrow().clone() else {
             return Ok(());
         };
-        for (code, args) in authorizer_calls(sql, auth.wants_all()) {
+        let engine = self.engine();
+        for (code, args) in authorizer_calls(sql, auth.wants_all(), engine.as_ref()) {
             let argv = args.each_ref().map(|v| v.as_deref().map(str::as_bytes));
             if auth.authorize(code, argv) == SQLITE_DENY {
                 self.set_error(SQLITE_AUTH, Some(b"not authorized".to_vec()));
@@ -2224,7 +2392,15 @@ impl RawStatement {
         if col >= row.len() {
             return None;
         }
-        Some(f(row.get_value(col)))
+        let v = row.get_value(col);
+        if self.isexplain() == 1 && col == 5 {
+            if let tc::Value::Text(t) = v {
+                if t.as_str().is_empty() {
+                    return Some(f(&tc::Value::Null));
+                }
+            }
+        }
+        Some(f(v))
     }
 
     /// Whether the statement pointer is NULL (never prepared or finalized).
