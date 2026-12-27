@@ -66,6 +66,7 @@ gaps! {
     persistent_beside_another,
     authorizer_ignore,
     authorizer_calls,
+    authorizer_schema,
 
     // Several connections and processes.
     #[ignore = "transactions of one connection don't lock out the other"]

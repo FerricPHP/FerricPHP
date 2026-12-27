@@ -449,7 +449,9 @@ fn drop_calls(q: &turso_core::ast::QualifiedName, view: bool) -> Vec<AuthCall> {
         (code, [name.clone(), None, Some(db.clone()), None]),
         (DELETE, [name, None, Some(db.clone()), None]),
     ];
-    if !view {
+    if view {
+        calls.extend(gone_calls(schema.as_ref(), &db, ["tbl_name", "type"]));
+    } else {
         calls.extend([
             (DELETE, [schema.clone(), None, Some(db.clone()), None]),
             (
@@ -485,6 +487,39 @@ fn drop_calls(q: &turso_core::ast::QualifiedName, view: bool) -> Vec<AuthCall> {
     calls
 }
 
+/// The calls about the row of `sqlite_schema` a `CREATE TABLE` or `VIEW` fills
+/// in (`sqlite3EndTable()`), for the schema table `schema` of `db`.
+fn row_calls(schema: Option<&String>, db: &str) -> Vec<AuthCall> {
+    const READ: i32 = 20;
+    const UPDATE: i32 = 23;
+    let call = |code: i32, column: &str| {
+        let column = Some(column.to_string());
+        (code, [schema.cloned(), column, Some(db.to_string()), None])
+    };
+    let mut calls: Vec<AuthCall> = ["type", "name", "tbl_name", "rootpage", "sql"]
+        .iter()
+        .map(|c| call(UPDATE, c))
+        .collect();
+    calls.push(call(READ, "ROWID"));
+    calls
+}
+
+/// The calls about the row of `sqlite_schema` a `DROP` deletes, found by the
+/// columns `by`.
+fn gone_calls(schema: Option<&String>, db: &str, by: [&str; 2]) -> Vec<AuthCall> {
+    const DELETE: i32 = 9;
+    const READ: i32 = 20;
+    let call = |code: i32, column: Option<&str>| {
+        let column = column.map(str::to_string);
+        (code, [schema.cloned(), column, Some(db.to_string()), None])
+    };
+    vec![
+        call(DELETE, None),
+        call(READ, Some(by[0])),
+        call(READ, Some(by[1])),
+    ]
+}
+
 /// The authorizer calls `SQLite` makes while compiling the statement
 /// at the start of `sql`: the statement's own action, column `SQLITE_READ`
 /// calls, and for schema changes, the write to the schema table. With `all`
@@ -505,8 +540,11 @@ fn authorizer_calls(
     const DELETE: i32 = 9;
     const INSERT: i32 = 18;
     const PRAGMA: i32 = 19;
+    const READ: i32 = 20;
     const TRANSACTION: i32 = 22;
+    const UPDATE: i32 = 23;
     const DETACH: i32 = 25;
+    const REINDEX: i32 = 27;
     const SAVEPOINT: i32 = 32;
     if !all && !starts_with_keyword(sql, b"attach") {
         return Vec::new();
@@ -535,6 +573,8 @@ fn authorizer_calls(
     let call = |code: i32, a: Option<String>, b: Option<String>, db: Option<String>| {
         (code, [a, b, db, None])
     };
+    let there =
+        |db: &str, name: &str| conn.is_some_and(|c| dialect::find(c, Some(db), name).is_some());
     match stmt {
         Stmt::Attach { expr, .. } => vec![call(SQLITE_ATTACH, name_argument(&expr), None, None)],
         _ if !all => Vec::new(),
@@ -546,7 +586,7 @@ fn authorizer_calls(
             let (db, temp) = schema_db(&tbl_name);
             let temp = temp || temporary;
             let db = if temporary { "temp".to_string() } else { db };
-            vec![
+            let mut calls = vec![
                 call(INSERT, schema_table(temp), None, Some(db.clone())),
                 call(
                     if temp {
@@ -556,9 +596,13 @@ fn authorizer_calls(
                     },
                     s(tbl_name.name.as_str()),
                     None,
-                    Some(db),
+                    Some(db.clone()),
                 ),
-            ]
+            ];
+            if !there(&db, tbl_name.name.as_str()) {
+                calls.extend(row_calls(schema_table(temp).as_ref(), &db));
+            }
+            calls
         }
         Stmt::CreateView {
             temporary,
@@ -568,21 +612,41 @@ fn authorizer_calls(
             let (db, temp) = schema_db(&view_name);
             let temp = temp || temporary;
             let db = if temporary { "temp".to_string() } else { db };
-            vec![
+            let mut calls = vec![
                 call(INSERT, schema_table(temp), None, Some(db.clone())),
                 call(
                     if temp { CREATE_TEMP_VIEW } else { CREATE_VIEW },
                     s(view_name.name.as_str()),
                     None,
-                    Some(db),
+                    Some(db.clone()),
                 ),
-            ]
+            ];
+            if !there(&db, view_name.name.as_str()) {
+                calls.extend(row_calls(schema_table(temp).as_ref(), &db));
+            }
+            calls
         }
         Stmt::CreateIndex {
-            idx_name, tbl_name, ..
+            idx_name,
+            tbl_name,
+            columns,
+            if_not_exists,
+            ..
         } => {
             let (db, temp) = schema_db(&idx_name);
-            vec![
+            let known = conn.is_some_and(|c| {
+                dialect::find_all(c, Some(&db), |id, _| {
+                    c.with_schema(id, |s| {
+                        s.get_index_by_name(tc::NamespaceId::ROOT, idx_name.name.as_str())
+                            .map(|_| ())
+                    })
+                })
+                .is_some()
+            });
+            if if_not_exists && known {
+                return Vec::new();
+            }
+            let mut calls = vec![
                 call(INSERT, schema_table(temp), None, Some(db.clone())),
                 call(
                     if temp {
@@ -592,9 +656,21 @@ fn authorizer_calls(
                     },
                     s(idx_name.name.as_str()),
                     s(tbl_name.as_str()),
-                    Some(db),
+                    Some(db.clone()),
                 ),
-            ]
+            ];
+            calls.extend(columns.iter().filter_map(|c| match &*c.expr {
+                tc::ast::Expr::Id(n) | tc::ast::Expr::Name(n) => Some(call(
+                    READ,
+                    s(tbl_name.as_str()),
+                    s(n.as_str()),
+                    Some(db.clone()),
+                )),
+                _ => None,
+            }));
+            calls.push(call(INSERT, schema_table(temp), None, Some(db.clone())));
+            calls.push(call(REINDEX, s(idx_name.name.as_str()), None, Some(db)));
+            calls
         }
         Stmt::DropTable { tbl_name: q, .. } => drop_calls(&q, false),
         Stmt::DropView { view_name: q, .. } => drop_calls(&q, true),
@@ -635,6 +711,7 @@ fn authorizer_calls(
                     s(tbl_name.name.as_str()),
                     Some(db.clone()),
                 ),
+                call(INSERT, schema_table(temp), None, Some(db.clone())),
                 call(INSERT, schema_table(temp), None, Some(db)),
             ]
         }
@@ -648,10 +725,13 @@ fn authorizer_calls(
                     .map(|t| t.table_name.clone())
             });
             let code = if temp { 14 } else { 16 };
-            vec![
+            let mut calls = vec![
                 call(code, s(q.name.as_str()), table, Some(db.clone())),
-                call(DELETE, schema_table(temp), None, Some(db)),
-            ]
+                call(DELETE, schema_table(temp), None, Some(db.clone())),
+            ];
+            let schema = schema_table(temp);
+            calls.extend(gone_calls(schema.as_ref(), &db, ["name", "type"]));
+            calls
         }
         Stmt::DropIndex { idx_name: q, .. } => {
             let (db, temp) = schema_db(&q);
@@ -661,19 +741,34 @@ fn authorizer_calls(
                     .map(|i| i.table_name.clone())
             });
             let code = if temp { 12 } else { 10 };
-            vec![
+            let mut calls = vec![
                 call(DELETE, schema_table(temp), None, Some(db.clone())),
-                call(code, s(q.name.as_str()), table, Some(db)),
-            ]
+                call(code, s(q.name.as_str()), table, Some(db.clone())),
+            ];
+            let schema = schema_table(temp);
+            calls.extend(gone_calls(schema.as_ref(), &db, ["name", "type"]));
+            calls.extend(
+                [UPDATE, READ].map(|code| call(code, schema.clone(), s("rootpage"), s(&db))),
+            );
+            calls
         }
         Stmt::AlterTable(a) => {
-            let (db, _) = schema_db(&a.name);
-            vec![call(26, Some(db), s(a.name.name.as_str()), None)]
+            let (db, temp) = schema_db(&a.name);
+            let column = match &a.body {
+                tc::ast::AlterTableBody::DropColumn(name) => s(name.as_str()),
+                _ => None,
+            };
+            vec![
+                call(26, s(&db), s(a.name.name.as_str()), column),
+                // Its own functions, which find what to change, aren't asked
+                // about.
+                call(UPDATE, schema_table(temp), s("sql"), Some(db)),
+            ]
         }
         Stmt::Reindex { name } => {
             let db = name.as_ref().map(|q| schema_db(q).0);
             let name = name.map(|q| q.name.as_str().to_string());
-            vec![call(27, name, None, db.or_else(|| s("main")))]
+            vec![call(REINDEX, name, None, db.or_else(|| s("main")))]
         }
         Stmt::Analyze { name } => {
             let db = name.as_ref().map(|q| schema_db(q).0);

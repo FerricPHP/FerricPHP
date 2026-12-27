@@ -1,0 +1,78 @@
+create table u(a, b)
+  [18,"sqlite_master",null,"main",null]
+  [2,"u",null,"main",null]
+  [23,"sqlite_master","type","main",null]
+  [23,"sqlite_master","name","main",null]
+  [23,"sqlite_master","tbl_name","main",null]
+  [23,"sqlite_master","rootpage","main",null]
+  [23,"sqlite_master","sql","main",null]
+  [20,"sqlite_master","ROWID","main",null]
+create table if not exists u(a)
+  [18,"sqlite_master",null,"main",null]
+  [2,"u",null,"main",null]
+create temp table tt(a)
+  [18,"sqlite_temp_master",null,"temp",null]
+  [4,"tt",null,"temp",null]
+  [23,"sqlite_temp_master","type","temp",null]
+  [23,"sqlite_temp_master","name","temp",null]
+  [23,"sqlite_temp_master","tbl_name","temp",null]
+  [23,"sqlite_temp_master","rootpage","temp",null]
+  [23,"sqlite_temp_master","sql","temp",null]
+  [20,"sqlite_temp_master","ROWID","temp",null]
+create index i on u(a, b)
+  [18,"sqlite_master",null,"main",null]
+  [1,"i","u","main",null]
+  [20,"u","a","main",null]
+  [20,"u","b","main",null]
+  [18,"sqlite_master",null,"main",null]
+  [27,"i",null,"main",null]
+create index if not exists i on u(b)
+  
+create view v as select 1
+  [18,"sqlite_master",null,"main",null]
+  [8,"v",null,"main",null]
+  [23,"sqlite_master","type","main",null]
+  [23,"sqlite_master","name","main",null]
+  [23,"sqlite_master","tbl_name","main",null]
+  [23,"sqlite_master","rootpage","main",null]
+  [23,"sqlite_master","sql","main",null]
+  [20,"sqlite_master","ROWID","main",null]
+create trigger tr after insert on u begin select 1; end
+  [7,"tr","u","main",null]
+  [18,"sqlite_master",null,"main",null]
+  [18,"sqlite_master",null,"main",null]
+drop trigger tr
+  [16,"tr","u","main",null]
+  [9,"sqlite_master",null,"main",null]
+  [9,"sqlite_master",null,"main",null]
+  [20,"sqlite_master","name","main",null]
+  [20,"sqlite_master","type","main",null]
+drop index i
+  [9,"sqlite_master",null,"main",null]
+  [10,"i","u","main",null]
+  [9,"sqlite_master",null,"main",null]
+  [20,"sqlite_master","name","main",null]
+  [20,"sqlite_master","type","main",null]
+  [23,"sqlite_master","rootpage","main",null]
+  [20,"sqlite_master","rootpage","main",null]
+drop view v
+  [9,"sqlite_master",null,"main",null]
+  [17,"v",null,"main",null]
+  [9,"v",null,"main",null]
+  [9,"sqlite_master",null,"main",null]
+  [20,"sqlite_master","tbl_name","main",null]
+  [20,"sqlite_master","type","main",null]
+explain create table zz(a)
+  [18,"sqlite_master",null,"main",null]
+  [2,"zz",null,"main",null]
+  [23,"sqlite_master","type","main",null]
+  [23,"sqlite_master","name","main",null]
+  [23,"sqlite_master","tbl_name","main",null]
+  [23,"sqlite_master","rootpage","main",null]
+  [23,"sqlite_master","sql","main",null]
+  [20,"sqlite_master","ROWID","main",null]
+create table no(a): not authorized
+create view no as select 1: not authorized
+alter table u add c: not authorized
+create index yes on u(a): ok
+drop table p: ok
