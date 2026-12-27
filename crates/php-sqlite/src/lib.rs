@@ -37,6 +37,7 @@
 pub mod blob;
 pub mod constants;
 mod conv;
+mod disk;
 pub mod error;
 mod ffi;
 pub mod host;
