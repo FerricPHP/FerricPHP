@@ -149,7 +149,28 @@ pub(crate) fn of_sqlite(
         return Some(format!("no such column: {column}"));
     }
     if let Some(name) = after("no such database: ") {
-        return Some(format!("unknown database {name}"));
+        return (!first("detach")).then(|| format!("unknown database {name}"));
+    }
+    if let Some(name) = between("reserved name ", " is already in use") {
+        return Some(format!("database {name} is already in use"));
+    }
+    if after("output file already exists: ").is_some() {
+        return Some("output file already exists".to_string());
+    }
+    if let Some((_, table)) = message
+        .split_once("view cannot reference table in attached database: ")
+        .filter(|(start, _)| start.is_empty() && first("create"))
+    {
+        let at = all.iter().position(|t| t.is(bytes, "view"))? + 1;
+        let given = all.get(at..)?;
+        let skip = if given.first()?.is(bytes, "if") { 3 } else { 0 };
+        let dot = given.get(skip + 1).is_some_and(|t| t.is(bytes, "."));
+        let view = given.get(if dot { skip + 2 } else { skip })?;
+        let view = String::from_utf8_lossy(view.bytes(bytes));
+        let (database, _) = table.split_once('.')?;
+        return Some(format!(
+            "view {view} cannot reference objects in database {database}"
+        ));
     }
     if message.starts_with("unknown database '") && first("pragma") {
         // Asked for by a table-valued function, but written as a name.
@@ -186,6 +207,9 @@ pub(crate) fn of_sqlite(
     }
 
     // The schema.
+    if let Some(name) = between("PRIMARY KEY missing on table \"", "\"") {
+        return Some(format!("PRIMARY KEY missing on table {name}"));
+    }
     if let Some(name) = after("Object name reserved for internal use: ") {
         return Some(format!("object name reserved for internal use: {name}"));
     }
@@ -251,6 +275,11 @@ pub(crate) fn of_sqlite(
     }
     if message == "DISTINCT aggregate functions must have exactly one argument" {
         return Some("DISTINCT aggregates must have exactly one argument".to_string());
+    }
+    if let Some(name) =
+        message.strip_suffix(" is an extension aggregate and cannot be used as a window function")
+    {
+        return Some(format!("{name} may not be used as a window function"));
     }
     if message == "runtime extension loading is disabled" {
         return Some("not authorized".to_string());
