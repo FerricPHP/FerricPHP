@@ -1263,10 +1263,7 @@ pub(crate) fn xmlFindCharEncodingHandler_owned(
     if name.is_null() {
         return ptr::null_mut();
     }
-    let name_bytes = unsafe {
-        let len = libc::strlen(name as *const c_char);
-        core::slice::from_raw_parts(name as *const u8, len)
-    };
+    let name_bytes = unsafe { CStr::from_ptr(name as *const c_char).to_bytes() };
 
     // UTF-8 / UTF8 special case (upstream returns the static handler).
     if encoding_from_name(name_bytes) == xmlCharEncoding::XML_CHAR_ENCODING_UTF8 {
@@ -1616,31 +1613,56 @@ fn append_to_xml_buffer(buf: &mut _xmlBuffer, data: &[u8]) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 7. Built-in encoding handler callbacks (extern "C")
+// 7. Built-in encoding handler callbacks (extern "C" shims over safe codecs)
 // ═══════════════════════════════════════════════════════════════════════════════
+
+/// Bridge a libxml2 C-ABI encoding callback (`out, outlen, in_, inlen`) into a
+/// safe slice-to-slice codec `f(in_data, out_slice) -> (consumed, written, ret)`.
+///
+/// Validates non-NULL pointers and non-negative lengths once at the FFI
+/// boundary so all codec implementations operate purely on safe Rust slices
+/// with bounds checks and zero raw pointer aliasing.
+unsafe fn call_c_codec(
+    out: *mut c_uchar,
+    outlen: *mut c_int,
+    in_: *const c_uchar,
+    inlen: *mut c_int,
+    f: impl FnOnce(&[u8], &mut [u8]) -> (usize, usize, c_int),
+) -> c_int {
+    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
+        return -1;
+    }
+    let avail_in = (*inlen).max(0) as usize;
+    let avail_out = (*outlen).max(0) as usize;
+    if avail_in == 0 || avail_out == 0 {
+        *outlen = 0;
+        *inlen = 0;
+        return 0;
+    }
+    let in_data = core::slice::from_raw_parts(in_, avail_in);
+    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
+    let (consumed, written, ret) = f(in_data, out_slice);
+    *inlen = consumed as c_int;
+    *outlen = written as c_int;
+    ret
+}
 
 // ── UTF-8 (identity) ──────────────────────────────────────────────────────
 
+fn utf8_identity_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let to_copy = in_data.len().min(out_slice.len());
+    out_slice[..to_copy].copy_from_slice(&in_data[..to_copy]);
+    (to_copy, to_copy, to_copy as c_int)
+}
+
 /// UTF-8 input function: identity (input is already UTF-8).
-///
-/// Simply copies bytes from input to output, up to the available space.
 unsafe extern "C" fn utf8_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    let avail_out = *outlen as usize;
-    let avail_in = *inlen as usize;
-    let to_copy = avail_out.min(avail_in);
-
-    if to_copy > 0 {
-        ptr::copy_nonoverlapping(in_, out, to_copy);
-    }
-
-    *outlen = to_copy as c_int;
-    *inlen = to_copy as c_int;
-    to_copy as c_int
+    call_c_codec(out, outlen, in_, inlen, utf8_identity_slice)
 }
 
 /// UTF-8 output function: identity (output is already UTF-8).
@@ -1650,10 +1672,23 @@ unsafe extern "C" fn utf8_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    utf8_input_func(out, outlen, in_, inlen)
+    call_c_codec(out, outlen, in_, inlen, utf8_identity_slice)
 }
 
-// ── UTF-16LE ──────────────────────────────────────────────────────────────
+// ── UTF-16LE / UTF-16BE ───────────────────────────────────────────────────
+
+fn copy_vec_result(
+    res: Result<Vec<u8>, ()>,
+    in_len: usize,
+    out_slice: &mut [u8],
+) -> (usize, usize, c_int) {
+    let Ok(result) = res else {
+        return (0, 0, -1);
+    };
+    let written = result.len().min(out_slice.len());
+    out_slice[..written].copy_from_slice(&result[..written]);
+    (in_len, written, written as c_int)
+}
 
 /// UTF-16LE input function: convert UTF-16LE to UTF-8.
 unsafe extern "C" fn utf16le_input_func(
@@ -1662,36 +1697,9 @@ unsafe extern "C" fn utf16le_input_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let _out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    // Use the safe wrapper
-    let result = match utf16le_to_utf8(in_data) {
-        Ok(v) => v,
-        Err(()) => return -1,
-    };
-
-    let written = result.len().min(avail_out);
-    if written > 0 {
-        ptr::copy_nonoverlapping(result.as_ptr(), out, written);
-    }
-
-    *outlen = written as c_int;
-    *inlen = avail_in as c_int; // All input consumed
-    written as c_int
+    call_c_codec(out, outlen, in_, inlen, |in_data, out_slice| {
+        copy_vec_result(utf16le_to_utf8(in_data), in_data.len(), out_slice)
+    })
 }
 
 /// UTF-16LE output function: convert UTF-8 to UTF-16LE.
@@ -1701,38 +1709,10 @@ unsafe extern "C" fn utf16le_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let _out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let result = match utf8_to_utf16le(in_data) {
-        Ok(v) => v,
-        Err(()) => return -1,
-    };
-
-    let written = result.len().min(avail_out);
-    if written > 0 {
-        ptr::copy_nonoverlapping(result.as_ptr(), out, written);
-    }
-
-    *outlen = written as c_int;
-    *inlen = avail_in as c_int;
-    written as c_int
+    call_c_codec(out, outlen, in_, inlen, |in_data, out_slice| {
+        copy_vec_result(utf8_to_utf16le(in_data), in_data.len(), out_slice)
+    })
 }
-
-// ── UTF-16BE ──────────────────────────────────────────────────────────────
 
 /// UTF-16BE input function: convert UTF-16BE to UTF-8.
 unsafe extern "C" fn utf16be_input_func(
@@ -1741,35 +1721,9 @@ unsafe extern "C" fn utf16be_input_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let _out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let result = match utf16be_to_utf8(in_data) {
-        Ok(v) => v,
-        Err(()) => return -1,
-    };
-
-    let written = result.len().min(avail_out);
-    if written > 0 {
-        ptr::copy_nonoverlapping(result.as_ptr(), out, written);
-    }
-
-    *outlen = written as c_int;
-    *inlen = avail_in as c_int;
-    written as c_int
+    call_c_codec(out, outlen, in_, inlen, |in_data, out_slice| {
+        copy_vec_result(utf16be_to_utf8(in_data), in_data.len(), out_slice)
+    })
 }
 
 /// UTF-16BE output function: convert UTF-8 to UTF-16BE.
@@ -1779,44 +1733,73 @@ unsafe extern "C" fn utf16be_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-
-    // First convert to UTF-16LE, then swap bytes
-    let le_result = match utf8_to_utf16le(in_data) {
-        Ok(v) => v,
-        Err(()) => return -1,
-    };
-
-    // Swap byte pairs to get UTF-16BE
-    let mut result = le_result;
-    for chunk in result.as_chunks_mut::<2>().0 {
-        chunk.swap(0, 1);
-    }
-
-    let written = result.len().min(avail_out);
-    if written > 0 {
-        ptr::copy_nonoverlapping(result.as_ptr(), out, written);
-    }
-
-    *outlen = written as c_int;
-    *inlen = avail_in as c_int;
-    written as c_int
+    call_c_codec(out, outlen, in_, inlen, |in_data, out_slice| {
+        let swapped = utf8_to_utf16le(in_data).map(|mut buf| {
+            for chunk in buf.as_chunks_mut::<2>().0 {
+                chunk.swap(0, 1);
+            }
+            buf
+        });
+        copy_vec_result(swapped, in_data.len(), out_slice)
+    })
 }
 
 // ── ISO-8859-1 (Latin-1) ─────────────────────────────────────────────────
+
+fn latin1_input_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let mut in_pos = 0;
+    let mut out_pos = 0;
+    while in_pos < in_data.len() && out_pos < out_slice.len() {
+        let byte = in_data[in_pos];
+        if byte < 0x80 {
+            out_slice[out_pos] = byte;
+            out_pos += 1;
+            in_pos += 1;
+        } else if out_pos + 1 < out_slice.len() {
+            out_slice[out_pos] = 0xC2 | (byte >> 6);
+            out_slice[out_pos + 1] = 0x80 | (byte & 0x3F);
+            out_pos += 2;
+            in_pos += 1;
+        } else {
+            break;
+        }
+    }
+    (in_pos, out_pos, out_pos as c_int)
+}
+
+fn latin1_output_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let mut in_pos = 0;
+    let mut out_pos = 0;
+    while in_pos < in_data.len() && out_pos < out_slice.len() {
+        let byte = in_data[in_pos];
+        in_pos += 1;
+        if byte < 0x80 {
+            out_slice[out_pos] = byte;
+            out_pos += 1;
+        } else if (0xC2..=0xC3).contains(&byte) {
+            if in_pos < in_data.len() {
+                let second = in_data[in_pos];
+                in_pos += 1;
+                if second & 0xC0 != 0x80 {
+                    return (in_pos, out_pos, -1);
+                }
+                let cp = ((byte as u32 & 0x1F) << 6) | (second as u32 & 0x3F);
+                if cp > 0xFF {
+                    return (in_pos - 2, out_pos, ENC_INPUT_ERROR);
+                }
+                out_slice[out_pos] = cp as u8;
+                out_pos += 1;
+            } else {
+                return (in_pos, out_pos, -1);
+            }
+        } else if (0x80..=0xBF).contains(&byte) {
+            return (in_pos, out_pos, -1);
+        } else {
+            return (in_pos - 1, out_pos, ENC_INPUT_ERROR);
+        }
+    }
+    (in_pos, out_pos, out_pos as c_int)
+}
 
 /// Latin-1 input function: convert ISO-8859-1 to UTF-8.
 unsafe extern "C" fn latin1_input_func(
@@ -1825,53 +1808,7 @@ unsafe extern "C" fn latin1_input_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let mut in_pos = 0;
-    let mut out_pos = 0;
-
-    while in_pos < avail_in && out_pos < avail_out {
-        let byte = in_data[in_pos];
-        in_pos += 1;
-
-        if byte < 0x80 {
-            // Single byte UTF-8
-            if out_pos < avail_out {
-                out_slice[out_pos] = byte;
-                out_pos += 1;
-            } else {
-                break;
-            }
-        } else {
-            // Two byte UTF-8: 0xC0 | (byte >> 6), 0x80 | (byte & 0x3F)
-            // For byte 0x80-0xFF, the encoding is 0xC2-0xC3 followed by continuation
-            if out_pos + 1 < avail_out {
-                out_slice[out_pos] = 0xC2 | (byte >> 6);
-                out_slice[out_pos + 1] = 0x80 | (byte & 0x3F);
-                out_pos += 2;
-            } else {
-                break;
-            }
-        }
-    }
-
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    call_c_codec(out, outlen, in_, inlen, latin1_input_slice)
 }
 
 /// Latin-1 output function: convert UTF-8 to ISO-8859-1.
@@ -1881,72 +1818,7 @@ unsafe extern "C" fn latin1_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let mut in_pos = 0;
-    let mut out_pos = 0;
-
-    while in_pos < avail_in && out_pos < avail_out {
-        let byte = in_data[in_pos];
-        in_pos += 1;
-
-        if byte < 0x80 {
-            // ASCII — direct mapping
-            out_slice[out_pos] = byte;
-            out_pos += 1;
-        } else if (0xC2..=0xC3).contains(&byte) {
-            // Two-byte UTF-8 for codepoints U+0080–U+00FF
-            if in_pos < avail_in {
-                let second = in_data[in_pos];
-                in_pos += 1;
-                if second & 0xC0 != 0x80 {
-                    return -1; // Invalid continuation byte
-                }
-                let cp = ((byte as u32 & 0x1F) << 6) | (second as u32 & 0x3F);
-                if cp > 0xFF {
-                    // Not representable in Latin-1: report an INPUT error so
-                    // xmlCharEncOutput substitutes a decimal character
-                    // reference (upstream's iconv-backed handler raises EILSEQ;
-                    // returning -1 here made the whole serialize fail).
-                    *outlen = out_pos as c_int;
-                    *inlen = (in_pos - 2) as c_int;
-                    return -2;
-                }
-                out_slice[out_pos] = cp as u8;
-                out_pos += 1;
-            } else {
-                return -1; // Truncated
-            }
-        } else if (0x80..=0xBF).contains(&byte) {
-            // Unexpected continuation byte
-            return -1;
-        } else {
-            // A multi-byte sequence for a codepoint > U+00FF: not
-            // representable in Latin-1. Report an INPUT error at the lead
-            // byte so the caller emits &#NNN; and resumes (see above).
-            *outlen = out_pos as c_int;
-            *inlen = (in_pos - 1) as c_int;
-            return -2;
-        }
-    }
-
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    call_c_codec(out, outlen, in_, inlen, latin1_output_slice)
 }
 
 // ── Windows-1252 (CP1252) ────────────────────────────────────────────────
@@ -2050,6 +1922,42 @@ pub(crate) fn cp1252_to_utf8(data: &[u8]) -> Result<Vec<u8>, ()> {
 }
 
 
+fn cp1252_input_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let mut in_pos = 0;
+    let mut out_pos = 0;
+    while in_pos < in_data.len() && out_pos < out_slice.len() {
+        let Some(cp) = cp1252_byte_to_cp(in_data[in_pos]) else {
+            return (in_pos, out_pos, -1);
+        };
+        let mut buf = [0u8; 4];
+        let n = encode_codepoint_to_utf8(cp, &mut buf);
+        if out_pos + n > out_slice.len() {
+            break;
+        }
+        out_slice[out_pos..out_pos + n].copy_from_slice(&buf[..n]);
+        out_pos += n;
+        in_pos += 1;
+    }
+    (in_pos, out_pos, out_pos as c_int)
+}
+
+fn cp1252_output_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let mut in_pos = 0;
+    let mut out_pos = 0;
+    while in_pos < in_data.len() && out_pos < out_slice.len() {
+        let Some((cp, consumed)) = decode_utf8_char(in_data, in_pos) else {
+            return (in_pos, out_pos, -1);
+        };
+        let Some(byte) = cp_to_cp1252_byte(cp) else {
+            return (in_pos, out_pos, -1);
+        };
+        out_slice[out_pos] = byte;
+        out_pos += 1;
+        in_pos += consumed;
+    }
+    (in_pos, out_pos, out_pos as c_int)
+}
+
 /// Windows-1252 input function: convert CP1252 bytes to UTF-8.
 unsafe extern "C" fn cp1252_input_func(
     out: *mut c_uchar,
@@ -2057,49 +1965,7 @@ unsafe extern "C" fn cp1252_input_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let mut in_pos = 0;
-    let mut out_pos = 0;
-
-    while in_pos < avail_in && out_pos < avail_out {
-        let byte = in_data[in_pos];
-        let cp = match cp1252_byte_to_cp(byte) {
-            // Undefined byte (0x81/0x8D/0x8F/0x90/0x9D): EILSEQ like iconv.
-            None => {
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return -1;
-            }
-            Some(cp) => cp,
-        };
-        let mut buf = [0u8; 4];
-        let n = encode_codepoint_to_utf8(cp, &mut buf);
-        if out_pos + n > avail_out {
-            break;
-        }
-        out_slice[out_pos..out_pos + n].copy_from_slice(&buf[..n]);
-        out_pos += n;
-        in_pos += 1;
-    }
-
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    call_c_codec(out, outlen, in_, inlen, cp1252_input_slice)
 }
 
 /// Windows-1252 output function: convert UTF-8 to CP1252 bytes.
@@ -2109,102 +1975,31 @@ unsafe extern "C" fn cp1252_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let mut in_pos = 0;
-    let mut out_pos = 0;
-
-    while in_pos < avail_in && out_pos < avail_out {
-        let (cp, consumed) = match decode_utf8_char(in_data, in_pos) {
-            None => {
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return -1;
-            }
-            Some(v) => v,
-        };
-        let byte = match cp_to_cp1252_byte(cp) {
-            None => {
-                // Not representable in windows-1252: EILSEQ like iconv.
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return -1;
-            }
-            Some(b) => b,
-        };
-        out_slice[out_pos] = byte;
-        out_pos += 1;
-        in_pos += consumed;
-    }
-
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    call_c_codec(out, outlen, in_, inlen, cp1252_output_slice)
 }
 
 // ── ASCII ─────────────────────────────────────────────────────────────────
 
+fn ascii_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let limit = in_data.len().min(out_slice.len());
+    for pos in 0..limit {
+        let byte = in_data[pos];
+        if byte > 0x7F {
+            return (pos, pos, ENC_INPUT_ERROR);
+        }
+        out_slice[pos] = byte;
+    }
+    (limit, limit, limit as c_int)
+}
+
 /// ASCII input function: verify and pass through ASCII data to UTF-8.
-///
-/// Returns the number of bytes written, `-1` on invalid arguments, or
-/// `-2` (the candidate's input-error code) when a byte >= 0x80 is reached
-/// — in that case `*inlen`/`*outlen` hold the bytes consumed/written before
-/// the offending character, so the output converter (`char_enc_out`) can
-/// decode the UTF-8 character and replace it with a decimal character
-/// reference (upstream `asciiToAscii` returns XML_ENC_ERR_INPUT).
 unsafe extern "C" fn ascii_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let mut pos = 0;
-    while pos < avail_in && pos < avail_out {
-        let byte = in_data[pos];
-        if byte > 0x7F {
-            // Not valid ASCII: report how much was consumed so the caller
-            // can substitute a character reference and retry.
-            *outlen = pos as c_int;
-            *inlen = pos as c_int;
-            return -2;
-        }
-        out_slice[pos] = byte;
-        pos += 1;
-    }
-
-    *outlen = pos as c_int;
-    *inlen = pos as c_int;
-    pos as c_int
+    call_c_codec(out, outlen, in_, inlen, ascii_slice)
 }
 
 /// ASCII output function: verify and pass through UTF-8 data that is ASCII.
@@ -2214,8 +2009,7 @@ unsafe extern "C" fn ascii_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    // For output, ASCII handler requires that input is already ASCII
-    ascii_input_func(out, outlen, in_, inlen)
+    call_c_codec(out, outlen, in_, inlen, ascii_slice)
 }
 
 // ── Shift_JIS / EUC-JP (encoding_rs-backed; R-000157 closure slice) ────────
@@ -2226,136 +2020,63 @@ unsafe extern "C" fn ascii_output_func(
 /// xmlCharEncOutput XML_ENC_ERR_INPUT path).
 const ENC_INPUT_ERROR: c_int = -2;
 
-/// Shared output conversion for the encoding_rs-backed East-Asian handlers
-/// (UTF-8 → `target`). House func contract (see cp1252): complete UTF-8
-/// characters are converted while output space lasts; the first character
-/// `target` cannot represent stops the conversion and is reported with the
-/// -2 input-error convention (so `char_enc_out` emits the decimal character
-/// reference and retries); invalid UTF-8 (or an incomplete trailing
-/// sequence) reports -1 with the bytes before the error in `*inlen`. No
-/// charref expansion happens inside the func, and Shift_JIS/EUC-JP output is
-/// at most 1:1 with the UTF-8 input on the representable repertoire, so the
-/// caller's >= 3x scratch can never overflow.
-unsafe fn enc_rs_output(
+fn enc_rs_output_slice(
     target: &'static encoding_rs::Encoding,
-    out: *mut c_uchar,
-    outlen: *mut c_int,
-    in_: *const c_uchar,
-    inlen: *mut c_int,
-) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    // Convert only complete UTF-8 characters. On invalid bytes (or an
-    // incomplete trailing sequence) the valid prefix is converted and the
-    // error is reported at the first offending byte (upstream iconv EILSEQ;
-    // the xmlCharEncOutput error path decodes the UTF-8 character there).
+    in_data: &[u8],
+    out_slice: &mut [u8],
+) -> (usize, usize, c_int) {
     let (s, error_at) = match core::str::from_utf8(in_data) {
         Ok(s) => (s, None),
         Err(e) => {
             let valid = e.valid_up_to();
             if valid == 0 {
-                *outlen = 0;
-                *inlen = 0;
-                return -1;
+                return (0, 0, -1);
             }
-            // SAFETY: `valid` is a UTF-8 boundary (from_utf8 guarantees the
-            // valid prefix ends on a character boundary).
-            (
-                unsafe { core::str::from_utf8_unchecked(&in_data[..valid]) },
-                Some(valid),
-            )
+            let Ok(prefix) = core::str::from_utf8(&in_data[..valid]) else {
+                return (0, 0, -1);
+            };
+            (prefix, Some(valid))
         }
     };
 
     let mut encoder = target.new_encoder();
     let mut in_pos: usize = 0;
     let mut out_pos: usize = 0;
-    while in_pos < s.len() && out_pos < avail_out {
-        let dst = &mut out_slice[out_pos..];
-        let (res, read, written) =
-            encoder.encode_from_utf8_without_replacement(&s[in_pos..], dst, true);
+    while in_pos < s.len() && out_pos < out_slice.len() {
+        let (res, read, written) = encoder.encode_from_utf8_without_replacement(
+            &s[in_pos..],
+            &mut out_slice[out_pos..],
+            true,
+        );
         out_pos += written;
         in_pos += read;
         match res {
-            encoding_rs::EncoderResult::InputEmpty => break,
-            encoding_rs::EncoderResult::OutputFull => {
-                // Output exhausted: report the partial conversion (with the
-                // caller's >= 3x scratch this is unreachable for these
-                // encodings on complete input).
+            encoding_rs::EncoderResult::InputEmpty | encoding_rs::EncoderResult::OutputFull => {
                 break;
             }
             encoding_rs::EncoderResult::Unmappable(c) => {
-                // The encoder consumed the unrepresentable character `c`
-                // (its UTF-8 bytes are the last len_utf8() bytes of the
-                // consumed prefix), so rewind *inlen to point AT it:
-                // char_enc_out substitutes the decimal character reference
-                // for the character there and retries the remainder.
-                *outlen = out_pos as c_int;
-                *inlen = (in_pos - c.len_utf8()) as c_int;
-                return ENC_INPUT_ERROR;
+                return (in_pos - c.len_utf8(), out_pos, ENC_INPUT_ERROR);
             }
         }
     }
 
     if let Some(err) = error_at {
         if in_pos == s.len() {
-            // The whole convertible prefix was converted; report the UTF-8
-            // error at the offending byte (the trailing partial is not
-            // converted).
-            *outlen = out_pos as c_int;
-            *inlen = err as c_int;
-            return -1;
+            return (err, out_pos, -1);
         }
     }
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    (in_pos, out_pos, out_pos as c_int)
 }
 
-/// Shared input conversion for the encoding_rs-backed East-Asian handlers
-/// (`source` → UTF-8). Converts complete characters while output space
-/// lasts; an undefined byte or an incomplete trailing sequence reports -1
-/// with the bytes before the error in `*inlen` (iconv EILSEQ semantics —
-/// deterministic and loop-free for the caller).
-unsafe fn enc_rs_input(
+fn enc_rs_input_slice(
     source: &'static encoding_rs::Encoding,
-    out: *mut c_uchar,
-    outlen: *mut c_int,
-    in_: *const c_uchar,
-    inlen: *mut c_int,
-) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
+    in_data: &[u8],
+    out_slice: &mut [u8],
+) -> (usize, usize, c_int) {
     let mut decoder = source.new_decoder_without_bom_handling();
     let mut in_pos: usize = 0;
     let mut out_pos: usize = 0;
-    while in_pos < avail_in && out_pos < avail_out {
+    while in_pos < in_data.len() && out_pos < out_slice.len() {
         let (res, read, written) = decoder.decode_to_utf8_without_replacement(
             &in_data[in_pos..],
             &mut out_slice[out_pos..],
@@ -2364,21 +2085,37 @@ unsafe fn enc_rs_input(
         out_pos += written;
         in_pos += read;
         match res {
-            encoding_rs::DecoderResult::InputEmpty => break,
-            encoding_rs::DecoderResult::OutputFull => break,
+            encoding_rs::DecoderResult::InputEmpty | encoding_rs::DecoderResult::OutputFull => {
+                break;
+            }
             encoding_rs::DecoderResult::Malformed(..) => {
-                // Undefined byte or incomplete tail: hard error after the
-                // complete prefix (iconv EILSEQ).
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return -1;
+                return (in_pos, out_pos, -1);
             }
         }
     }
+    (in_pos, out_pos, out_pos as c_int)
+}
 
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+/// Shared output conversion for the encoding_rs-backed handlers (UTF-8 → `target`).
+unsafe fn enc_rs_output(
+    target: &'static encoding_rs::Encoding,
+    out: *mut c_uchar,
+    outlen: *mut c_int,
+    in_: *const c_uchar,
+    inlen: *mut c_int,
+) -> c_int {
+    call_c_codec(out, outlen, in_, inlen, |i, o| enc_rs_output_slice(target, i, o))
+}
+
+/// Shared input conversion for the encoding_rs-backed handlers (`source` → UTF-8).
+unsafe fn enc_rs_input(
+    source: &'static encoding_rs::Encoding,
+    out: *mut c_uchar,
+    outlen: *mut c_int,
+    in_: *const c_uchar,
+    inlen: *mut c_int,
+) -> c_int {
+    call_c_codec(out, outlen, in_, inlen, |i, o| enc_rs_input_slice(source, i, o))
 }
 
 /// Shift_JIS input function (CP932-compatible WHATWG Shift_JIS → UTF-8).
@@ -2524,130 +2261,62 @@ define_enc_rs_codec!(
 
 // ── UCS-2 / UCS-4 / EBCDIC (native codecs; R-000157 remainder) ────────────
 
-/// Shared fixed-width-input converter: 2/4-byte big/little-endian code
-/// units → UTF-8. `width` is 2 (UCS-2) or 4 (UCS-4). Undefined code units
-/// (surrogates for UCS-2, > U+10FFFF for UCS-4) report -1 after the complete
-/// prefix (iconv EILSEQ); an incomplete trailing unit stops cleanly with the
-/// complete prefix consumed (iconv EINVAL semantics — the caller owns the
-/// tail).
-unsafe fn fixed_width_input(
+fn fixed_width_input_slice(
     le: bool,
     width: usize,
-    out: *mut c_uchar,
-    outlen: *mut c_int,
-    in_: *const c_uchar,
-    inlen: *mut c_int,
-) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
+    in_data: &[u8],
+    out_slice: &mut [u8],
+) -> (usize, usize, c_int) {
     let mut in_pos = 0usize;
     let mut out_pos = 0usize;
-    // A leading U+FEFF code unit (the UTF-32 LE/BE BOM, which as a unit is
-    // 0x0000FEFF in both byte orders) is a byte-order marker, not content:
-    // upstream consumes it in the encoding switch, so the parser must never
-    // see it (mirrors the UTF-16 converters' BOM skip).
-    if avail_in >= width {
+    if in_data.len() >= width {
         let mut first: u32 = 0;
-        for k in 0..width {
-            let b = in_data[k] as u32;
-            first = if le {
-                first | (b << (8 * k))
-            } else {
-                (first << 8) | b
-            };
+        for (k, &byte) in in_data[..width].iter().enumerate() {
+            let b = byte as u32;
+            first = if le { first | (b << (8 * k)) } else { (first << 8) | b };
         }
         if first == 0x0000_FEFF {
             in_pos = width;
         }
     }
-    while in_pos + width <= avail_in {
+    while in_pos + width <= in_data.len() {
         let mut unit: u32 = 0;
-        for k in 0..width {
-            let b = in_data[in_pos + k] as u32;
-            unit = if le {
-                unit | (b << (8 * k))
-            } else {
-                (unit << 8) | b
-            };
+        for (k, &byte) in in_data[in_pos..in_pos + width].iter().enumerate() {
+            let b = byte as u32;
+            unit = if le { unit | (b << (8 * k)) } else { (unit << 8) | b };
         }
-        if unit > 0x10FFFF || (0xD800..=0xDFFF).contains(&unit) {
-            // Undefined code unit: hard error after the complete prefix.
-            *outlen = out_pos as c_int;
-            *inlen = in_pos as c_int;
-            return -1;
-        }
+        let Some(ch) = char::from_u32(unit) else {
+            return (in_pos, out_pos, -1);
+        };
         let mut buf = [0u8; 4];
-        // SAFETY: unit <= 0x10FFFF and not a surrogate, so char::from_u32
-        // succeeds.
-        let ch = unsafe { char::from_u32_unchecked(unit) };
         let n = ch.encode_utf8(&mut buf).len();
-        if out_pos + n > avail_out {
+        if out_pos + n > out_slice.len() {
             break;
         }
         out_slice[out_pos..out_pos + n].copy_from_slice(&buf[..n]);
         out_pos += n;
         in_pos += width;
     }
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    (in_pos, out_pos, out_pos as c_int)
 }
 
-/// Shared fixed-width OUTPUT converter: UTF-8 → 2/4-byte big/little-endian
-/// code units. A code point that does not fit the width (astral under UCS-2)
-/// stops with the -2 input-error convention (charref substitution).
-unsafe fn fixed_width_output(
+fn fixed_width_output_slice(
     le: bool,
     width: usize,
-    out: *mut c_uchar,
-    outlen: *mut c_int,
-    in_: *const c_uchar,
-    inlen: *mut c_int,
-) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
+    in_data: &[u8],
+    out_slice: &mut [u8],
+) -> (usize, usize, c_int) {
     let mut in_pos = 0usize;
     let mut out_pos = 0usize;
-    while in_pos < avail_in {
-        let (cp, consumed) = match decode_utf8_char(in_data, in_pos) {
-            None => {
-                // Invalid UTF-8 (or an incomplete trailing sequence): hard
-                // error after the complete prefix (iconv EILSEQ/EINVAL).
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return -1;
-            }
-            Some(v) => v,
+    let max_cp = if width == 2 { 0xFFFF } else { 0x10FFFF };
+    while in_pos < in_data.len() {
+        let Some((cp, consumed)) = decode_utf8_char(in_data, in_pos) else {
+            return (in_pos, out_pos, -1);
         };
-        let max_cp = if width == 2 { 0xFFFF } else { 0x10FFFF };
         if cp > max_cp {
-            // Not representable at this width (astral under UCS-2): stop
-            // BEFORE it — char_enc_out substitutes the decimal charref.
-            *outlen = out_pos as c_int;
-            *inlen = in_pos as c_int;
-            return ENC_INPUT_ERROR;
+            return (in_pos, out_pos, ENC_INPUT_ERROR);
         }
-        if out_pos + width > avail_out {
+        if out_pos + width > out_slice.len() {
             break;
         }
         for k in 0..width {
@@ -2657,9 +2326,33 @@ unsafe fn fixed_width_output(
         out_pos += width;
         in_pos += consumed;
     }
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    (in_pos, out_pos, out_pos as c_int)
+}
+
+unsafe fn fixed_width_input(
+    le: bool,
+    width: usize,
+    out: *mut c_uchar,
+    outlen: *mut c_int,
+    in_: *const c_uchar,
+    inlen: *mut c_int,
+) -> c_int {
+    call_c_codec(out, outlen, in_, inlen, |i, o| {
+        fixed_width_input_slice(le, width, i, o)
+    })
+}
+
+unsafe fn fixed_width_output(
+    le: bool,
+    width: usize,
+    out: *mut c_uchar,
+    outlen: *mut c_int,
+    in_: *const c_uchar,
+    inlen: *mut c_int,
+) -> c_int {
+    call_c_codec(out, outlen, in_, inlen, |i, o| {
+        fixed_width_output_slice(le, width, i, o)
+    })
 }
 
 /// UCS-2 input (2-byte units → UTF-8). glibc iconv "UCS-2" uses the host
@@ -2768,6 +2461,46 @@ const fn ebcdic037_cp_to_byte(cp: u32) -> Option<u8> {
     None
 }
 
+fn ebcdic_input_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let mut in_pos = 0usize;
+    let mut out_pos = 0usize;
+    while in_pos < in_data.len() {
+        let cp = u32::from(EBCDIC037_TO_UNICODE[in_data[in_pos] as usize]);
+        let Some(ch) = char::from_u32(cp) else {
+            return (in_pos, out_pos, -1);
+        };
+        let mut buf = [0u8; 2];
+        let n = ch.encode_utf8(&mut buf).len();
+        if out_pos + n > out_slice.len() {
+            break;
+        }
+        out_slice[out_pos..out_pos + n].copy_from_slice(&buf[..n]);
+        out_pos += n;
+        in_pos += 1;
+    }
+    (in_pos, out_pos, out_pos as c_int)
+}
+
+fn ebcdic_output_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let mut in_pos = 0usize;
+    let mut out_pos = 0usize;
+    while in_pos < in_data.len() {
+        let Some((cp, consumed)) = decode_utf8_char(in_data, in_pos) else {
+            return (in_pos, out_pos, -1);
+        };
+        let Some(byte) = ebcdic037_cp_to_byte(cp) else {
+            return (in_pos, out_pos, ENC_INPUT_ERROR);
+        };
+        if out_pos + 1 > out_slice.len() {
+            break;
+        }
+        out_slice[out_pos] = byte;
+        out_pos += 1;
+        in_pos += consumed;
+    }
+    (in_pos, out_pos, out_pos as c_int)
+}
+
 /// EBCDIC (IBM037) input: bytes → UTF-8 via the 037 table.
 unsafe extern "C" fn ebcdic_input_func(
     out: *mut c_uchar,
@@ -2775,35 +2508,7 @@ unsafe extern "C" fn ebcdic_input_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-    let mut in_pos = 0usize;
-    let mut out_pos = 0usize;
-    while in_pos < avail_in {
-        let cp = u32::from(EBCDIC037_TO_UNICODE[in_data[in_pos] as usize]);
-        let mut buf = [0u8; 2];
-        let ch = unsafe { char::from_u32_unchecked(cp) };
-        let n = ch.encode_utf8(&mut buf).len();
-        if out_pos + n > avail_out {
-            break;
-        }
-        out_slice[out_pos..out_pos + n].copy_from_slice(&buf[..n]);
-        out_pos += n;
-        in_pos += 1;
-    }
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    call_c_codec(out, outlen, in_, inlen, ebcdic_input_slice)
 }
 
 /// EBCDIC (IBM037) output: UTF-8 → 037 bytes. Unmappable code points
@@ -2814,48 +2519,7 @@ unsafe extern "C" fn ebcdic_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-    let mut in_pos = 0usize;
-    let mut out_pos = 0usize;
-    while in_pos < avail_in {
-        let (cp, consumed) = match decode_utf8_char(in_data, in_pos) {
-            None => {
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return -1;
-            }
-            Some(v) => v,
-        };
-        match ebcdic037_cp_to_byte(cp) {
-            None => {
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return ENC_INPUT_ERROR;
-            }
-            Some(byte) => {
-                if out_pos + 1 > avail_out {
-                    break;
-                }
-                out_slice[out_pos] = byte;
-                out_pos += 1;
-            }
-        }
-        in_pos += consumed;
-    }
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    call_c_codec(out, outlen, in_, inlen, ebcdic_output_slice)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2880,10 +2544,7 @@ pub(crate) fn xmlFindCharEncodingHandler(name: *const c_char) -> *mut _xmlCharEn
     if !direct.is_null() {
         return direct;
     }
-    let bytes = unsafe {
-        let len = libc::strlen(name);
-        core::slice::from_raw_parts(name as *const u8, len)
-    };
+    let bytes = unsafe { CStr::from_ptr(name).to_bytes() };
     if let Some(canon) = encoding_name(encoding_from_name(bytes)) {
         return find_encoding_handler(canon.as_ptr() as *const xmlChar);
     }

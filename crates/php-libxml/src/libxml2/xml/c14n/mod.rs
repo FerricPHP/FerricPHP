@@ -54,16 +54,10 @@ use crate::libxml2::xml::tree;
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// The XML namespace prefix string "xml".
-const XML_XML_PREFIX: &[xmlChar] = b"xml\0";
+const XML_XML_PREFIX: &[u8] = b"xml";
 
 /// The XML namespace URI string.
-const XML_XML_NS_URI: &[xmlChar] = b"http://www.w3.org/XML/1998/namespace\0";
-
-/// The xmlns namespace URI.
-const _XMLNS_NS_URI: &[xmlChar] = b"http://www.w3.org/2000/xmlns/\0";
-
-/// The xmlns prefix string.
-const _XMLNS_PREFIX: &[xmlChar] = b"xmlns\0";
+const XML_XML_NS_URI: &[u8] = b"http://www.w3.org/XML/1998/namespace";
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // C14N Mode
@@ -126,17 +120,6 @@ impl C14nMode {
 // C14N Context
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Namespace entry for the context stack.
-#[derive(Debug, Clone)]
-struct NsEntry {
-    /// The prefix (NULL for default namespace).
-    prefix: *const xmlChar,
-    /// The namespace URI (NULL for undeclaration).
-    href: *const xmlChar,
-    /// Whether this namespace was rendered in the output.
-    rendered: bool,
-}
-
 /// C14N serialization context.
 ///
 /// Tracks namespace propagation state, visited prefixes, and
@@ -145,12 +128,8 @@ struct NsEntry {
 pub struct C14nContext {
     /// The canonicalization mode.
     pub mode: C14nMode,
-    /// Stack of in-scope namespace declarations per depth.
-    ns_stack: Vec<Vec<NsEntry>>,
     /// Set of inclusive namespace prefixes (for exclusive C14N).
     inclusive_ns_prefixes: Option<HashSet<String>>,
-    /// The document being canonicalized.
-    doc: *mut _xmlDoc,
     /// Per-subtree stack of already-rendered (prefix, href) namespace pairs
     /// (upstream c14n.c `ns_rendered` visible-ns stack). A namespace
     /// binding is rendered at the topmost element where it is in effect;
@@ -184,36 +163,19 @@ pub struct C14nContext {
 
 impl C14nContext {
     /// Create a new C14N context.
-    ///
-    /// # SAFETY
-    ///
-    /// - `doc` must be a valid pointer to an `_xmlDoc` or NULL.
-    pub unsafe fn new(
-        doc: *mut _xmlDoc,
-        mode: C14nMode,
-        inclusive_ns_prefixes: Option<HashSet<String>>,
-    ) -> Self {
-        Self::with_visible_set(doc, mode, inclusive_ns_prefixes, None)
+    pub fn new(mode: C14nMode, inclusive_ns_prefixes: Option<HashSet<String>>) -> Self {
+        Self::with_visible_set(mode, inclusive_ns_prefixes, None)
     }
 
     /// Create a new C14N context with an explicit visibility set.
-    ///
-    /// # SAFETY
-    ///
-    /// - `doc` must be a valid pointer to an `_xmlDoc` or NULL.
-    /// - `visible_set` holds node pointers; None means the whole document is
-    ///   visible (upstream `is_visible_callback == NULL`).
-    pub unsafe fn with_visible_set(
-        doc: *mut _xmlDoc,
+    pub fn with_visible_set(
         mode: C14nMode,
         inclusive_ns_prefixes: Option<HashSet<String>>,
         visible_set: Option<HashSet<*mut c_void>>,
     ) -> Self {
-        let mut ctx = C14nContext {
+        C14nContext {
             mode,
-            ns_stack: Vec::new(),
             inclusive_ns_prefixes,
-            doc,
             rendered_stack: Vec::new(),
             // Upstream xmlC14NNewCtx initialises the walk at the document
             // level, before the document element (c14n.c lines 1773-1774).
@@ -222,35 +184,18 @@ impl C14nContext {
             visible_set,
             visibility_callback: None,
             invalid_node: false,
-        };
-        // Push the initial (document-level) namespace scope, which contains
-        // the implicit `xml` namespace.
-        let xml_prefix = XML_XML_PREFIX.as_ptr() as *const xmlChar;
-        let xml_href = XML_XML_NS_URI.as_ptr() as *const xmlChar;
-        ctx.ns_stack.push(vec![NsEntry {
-            prefix: xml_prefix,
-            href: xml_href,
-            rendered: false,
-        }]);
-        ctx
+        }
     }
 
     /// Create a C14N context driven by an `xmlC14NExecute` visibility
     /// callback (upstream `ctx->isVisibleCallback` / `ctx->userData`).
-    ///
-    /// # SAFETY
-    ///
-    /// - `doc` must be a valid pointer to an `_xmlDoc` or NULL.
-    /// - `callback`/`user_data` come from the C caller and must stay valid
-    ///   for the walk.
-    pub unsafe fn with_visibility_callback(
-        doc: *mut _xmlDoc,
+    pub fn with_visibility_callback(
         mode: C14nMode,
         inclusive_ns_prefixes: Option<HashSet<String>>,
         callback: xmlC14NIsVisibleCallback,
         user_data: *mut c_void,
     ) -> Self {
-        let mut ctx = C14nContext::with_visible_set(doc, mode, inclusive_ns_prefixes, None);
+        let mut ctx = C14nContext::with_visible_set(mode, inclusive_ns_prefixes, None);
         ctx.visibility_callback = Some((callback, user_data));
         ctx
     }
@@ -367,28 +312,6 @@ impl C14nContext {
             top.push((prefix.to_vec(), href.to_vec()));
         }
     }
-
-    /// Enter a new namespace scope (depth + 1).
-    fn push_scope(&mut self) {
-        // Clone the current top scope as the base for the new scope
-        let base = if let Some(top) = self.ns_stack.last() {
-            top.clone()
-        } else {
-            Vec::new()
-        };
-        self.ns_stack.push(base);
-    }
-
-    /// Exit the current namespace scope (depth - 1).
-    fn pop_scope(&mut self) {
-        self.ns_stack.pop();
-    }
-
-
-
-
-
-
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -515,24 +438,31 @@ struct CollectedNs {
     href: *const xmlChar,
 }
 
+/// Borrow a NUL-terminated `xmlChar` C string as a byte slice (empty for NULL).
+///
+/// # SAFETY
+///
+/// - `p` must be NULL or a valid NUL-terminated `xmlChar` string.
+unsafe fn cstr_slice<'a>(p: *const xmlChar) -> &'a [u8] {
+    if p.is_null() {
+        b""
+    } else {
+        std::ffi::CStr::from_ptr(p as *const c_char).to_bytes()
+    }
+}
+
 /// Whether a namespace is the implicit xml namespace (prefix `xml`, href
 /// `http://www.w3.org/XML/1998/namespace`) — upstream c14n.c
 /// `xmlC14NIsXmlNs`. Such namespaces are never rendered.
 ///
 /// # SAFETY
 ///
-/// - `ns` must be a valid reference to an `_xmlNs`.
+/// - `ns.prefix` and `ns.href` must be NULL or valid NUL-terminated strings.
 unsafe fn is_xml_ns_ref(ns: &_xmlNs) -> bool {
     !ns.prefix.is_null()
         && !ns.href.is_null()
-        && crate::libxml2::abi::exports_xml2::xmlStrEqual(
-            ns.prefix,
-            XML_XML_PREFIX.as_ptr() as *const xmlChar,
-        ) != 0
-        && crate::libxml2::abi::exports_xml2::xmlStrEqual(
-            ns.href,
-            XML_XML_NS_URI.as_ptr() as *const xmlChar,
-        ) != 0
+        && cstr_slice(ns.prefix) == XML_XML_PREFIX
+        && cstr_slice(ns.href) == XML_XML_NS_URI
 }
 
 /// Upstream c14n.c `xmlC14NStrEqual`: NULL and the empty string are
@@ -545,11 +475,7 @@ unsafe fn c14n_prefix_eq(a: *const xmlChar, b: *const xmlChar) -> bool {
     if a == b {
         return true;
     }
-    let empty = |p: *const xmlChar| p.is_null() || unsafe { *p == 0 };
-    if empty(a) || empty(b) {
-        return empty(a) && empty(b);
-    }
-    unsafe { crate::libxml2::abi::exports_xml2::xmlStrEqual(a, b) != 0 }
+    cstr_slice(a) == cstr_slice(b)
 }
 
 /// Copy a NUL-terminated xmlChar string into a Vec (empty for NULL).
@@ -558,14 +484,7 @@ unsafe fn c14n_prefix_eq(a: *const xmlChar, b: *const xmlChar) -> bool {
 ///
 /// - `p` must be NULL or a valid NUL-terminated xmlChar string.
 unsafe fn cstr_bytes(p: *const xmlChar) -> Vec<u8> {
-    if p.is_null() {
-        return Vec::new();
-    }
-    let mut l = 0usize;
-    while *p.add(l) != 0 {
-        l += 1;
-    }
-    core::slice::from_raw_parts(p, l).to_vec()
+    cstr_slice(p).to_vec()
 }
 
 /// Upstream `xmlExcC14NProcessNamespacesAxis` per-namespace handling: skip
@@ -1573,8 +1492,6 @@ unsafe fn c14n_serialize_element(node: *mut _xmlNode, ctx: &mut C14nContext, buf
         ctx.pos = 1; // XMLC14N_INSIDE_DOCUMENT_ELEMENT
     }
 
-    // Push a new namespace scope for this element
-    ctx.push_scope();
     // Push a rendered-namespace scope (upstream ns_rendered stack).
     ctx.push_rendered_scope();
 
@@ -1664,7 +1581,6 @@ unsafe fn c14n_serialize_element(node: *mut _xmlNode, ctx: &mut C14nContext, buf
 
     // Pop namespace scope
     ctx.pop_rendered_scope();
-    ctx.pop_scope();
 
     // UPSTREAM-PARITY: after the document element closes, following root
     // children are in the AFTER_DOCUMENT_ELEMENT position.
@@ -1722,9 +1638,9 @@ pub unsafe fn c14n_execute_visibility(
 
     let mut ctx = match is_visible_callback {
         Some(cb) => {
-            C14nContext::with_visibility_callback(doc, effective_mode, inclusive_set, cb, user_data)
+            C14nContext::with_visibility_callback(effective_mode, inclusive_set, cb, user_data)
         }
-        None => C14nContext::new(doc, effective_mode, inclusive_set),
+        None => C14nContext::new(effective_mode, inclusive_set),
     };
 
     // UPSTREAM-PARITY (c14n.c xmlC14NCheckForRelativeNamespaces): the
@@ -1807,7 +1723,7 @@ pub unsafe fn c14n_doc_save_to(
     // callback data (c14n.c xmlC14NIsNodeInNodeset).
     let visible_set = build_visible_set(nodes);
 
-    let mut ctx = C14nContext::with_visible_set(doc, effective_mode, inclusive_set, visible_set);
+    let mut ctx = C14nContext::with_visible_set(effective_mode, inclusive_set, visible_set);
 
     // UPSTREAM-PARITY (c14n.c xmlC14NCheckForRelativeNamespaces): the
     // relative-namespace-URI check applies in every mode, inclusive and
