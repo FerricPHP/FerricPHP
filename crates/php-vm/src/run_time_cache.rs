@@ -49,6 +49,26 @@ impl RunTimeCache {
     }
 }
 
+impl RunTimeCache {
+    /// Clears the first `n` slots, for the function's first call in a
+    /// request. Their number is not read: where `n` is 0, as mostly, the
+    /// slots, long out of the cache, are only asked for, and the call goes
+    /// on to its first op while they come.
+    ///
+    /// # Safety
+    /// The cache has `n` slots at least.
+    #[inline]
+    pub(crate) unsafe fn clear_first(&self, n: usize) {
+        let first = self.0.as_ptr();
+        php_runtime::hint::prefetch(first);
+        php_runtime::hint::prefetch(first.wrapping_add(n));
+        for i in 0..n {
+            // SAFETY: the caller's.
+            unsafe { (*first.add(i)).set(0) };
+        }
+    }
+}
+
 impl Default for RunTimeCache {
     fn default() -> Self {
         // (No slot of it is ever written: it has none.)
