@@ -1,0 +1,67 @@
+1 "ababab" 2.5 ["ababab",[1]] ["ababab",[1]] true | true
+"ababab" D:in null "ababab" | "ababab"
+| null
+0=>1 1=>"ababab" 2=>2.5 4=>["ababab",[1]] 5=>["ababab",[1]] 6=>true | 6 true
+"kababab"=>"ababab" "z"=>D:in -3=>null "k2ababab"=>"ababab" | "k2ababab" "ababab"
+| 1 null
+1 "ababab" 2.5 ["ababab",[1]] ["ababab",[1]] true | true
+"ababab" D:in null "ababab" | "ababab"
+| 5
+0=>1 1=>"ababab" 2=>2.5 4=>["ababab",[1]] 5=>["ababab",[1]] 6=>true | 6 true
+"kababab"=>"ababab" "z"=>D:in -3=>null "k2ababab"=>"ababab" | "k2ababab" "ababab"
+| 1 5
+1 "ababab" 2.5 ["ababab",[1]] ["ababab",[1]] true | true
+"ababab" D:in null "ababab" | "ababab"
+| "ababab"
+0=>1 1=>"ababab" 2=>2.5 4=>["ababab",[1]] 5=>["ababab",[1]] 6=>true | 6 true
+"kababab"=>"ababab" "z"=>D:in -3=>null "k2ababab"=>"ababab" | "k2ababab" "ababab"
+| 1 "ababab"
+1 "ababab" 2.5 ["ababab",[1]] ["ababab",[1]] true | true
+"ababab" D:in null "ababab" | "ababab"
+| ["ababab",[1]]
+0=>1 1=>"ababab" 2=>2.5 4=>["ababab",[1]] 5=>["ababab",[1]] 6=>true | 6 true
+"kababab"=>"ababab" "z"=>D:in -3=>null "k2ababab"=>"ababab" | "k2ababab" "ababab"
+| 1 ["ababab",[1]]
+1 "ababab" 2.5 ["ababab",[1]] ["ababab",[1]] true | true
+"ababab" D:in null "ababab" | "ababab"
+| []
+0=>1 1=>"ababab" 2=>2.5 4=>["ababab",[1]] 5=>["ababab",[1]] 6=>true | 6 true
+"kababab"=>"ababab" "z"=>D:in -3=>null "k2ababab"=>"ababab" | "k2ababab" "ababab"
+| 1 []
+1 "ababab" 2.5 ["ababab",[1]] ["ababab",[1]] true | true
+"ababab" D:in null "ababab" | "ababab"
+| "xx"
+0=>1 1=>"ababab" 2=>2.5 4=>["ababab",[1]] 5=>["ababab",[1]] 6=>true | 6 true
+"kababab"=>"ababab" "z"=>D:in -3=>null "k2ababab"=>"ababab" | "k2ababab" "ababab"
+| 1 "xx"
+1 "ababab" 2.5 ["ababab",[1]] ["ababab",[1]] true | true
+"ababab" D:in null "ababab" | "ababab"
+| ["yy"]
+0=>1 1=>"ababab" 2=>2.5 4=>["ababab",[1]] 5=>["ababab",[1]] 6=>true | 6 true
+"kababab"=>"ababab" "z"=>D:in -3=>null "k2ababab"=>"ababab" | "k2ababab" "ababab"
+| 1 ["yy"]
+1 "ababab" 2.5 ["ababab",[1]] ["ababab",[1]] true | true
+"ababab" D:in null "ababab" | "ababab"
+| D:old
+0=>1 1=>"ababab" 2=>2.5 4=>["ababab",[1]] 5=>["ababab",[1]] 6=>true | 6 true
+"kababab"=>"ababab" "z"=>D:in -3=>null "k2ababab"=>"ababab" | "k2ababab" "ababab"
+| 1 D:old
+1 "ababab" 2.5 ["ababab",[1]] ["ababab",[1]] true | true
+"ababab" D:in null "ababab" | "ababab"
+| D:in
+0=>1 1=>"ababab" 2=>2.5 4=>["ababab",[1]] 5=>["ababab",[1]] 6=>true | 6 true
+"kababab"=>"ababab" "z"=>D:in -3=>null "k2ababab"=>"ababab" | "k2ababab" "ababab"
+| 1 D:in
+~old -- last handles
+~v ~k a1 b2 ~w 3 4 ~x "c""c" 
+-- the same value in both
+a3=1 b=qqq 0=qqq 1=qqq 0=b 1=qqq 
+-- the array itself, references, a cycle
+1 ["ababab",[1]] "ababab" "ababab"
+2 2 [2,2]
+1 ababab 
+11
+a1 b2 c3 {"a":1,"c":3,"d":4}
+12ababab 34l 
+bool(true)
+~in 

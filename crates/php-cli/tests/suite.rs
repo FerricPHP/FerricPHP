@@ -100,6 +100,7 @@ mod php_cli_tests {
     mod foreach_by_ref;
     mod foreach_in_a_generator_body;
     mod foreach_object_props;
+    mod foreach_steps;
     mod foreach_user_iterator;
     mod fork_threads;
     mod fpm_e2e;
