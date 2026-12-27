@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 use super::*;
 use std::io::Cursor;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 
 /// Runs `f` with a warning sink and returns the warnings it produced.
@@ -181,14 +182,15 @@ fn file_contents() {
     assert_eq!(r.unwrap(), b"text/x-php; charset=us-ascii");
     let (r, _) = warnings(|warn| f.file(bytes(&php), FILEINFO_CONTINUE, warn));
     assert_eq!(r.unwrap(), b"PHP script, ASCII text");
-    // The descriptor is examined from its offset, which is left alone.
+    // The descriptor is read from the start (it is freshly opened in PHP),
+    // and its offset is left alone.
     let mut file = File::open(&php).unwrap();
     let (r, _) = warnings(|warn| f.file_handle(&file, 0, warn));
     assert_eq!(r.unwrap(), b"text/x-php");
     let mut two = [0u8; 2];
     file.read_exact(&mut two).unwrap();
     let (r, _) = warnings(|warn| f.file_handle(&file, 0, warn));
-    assert_eq!(r.unwrap(), b"text/plain");
+    assert_eq!(r.unwrap(), b"text/x-php");
     assert_eq!(file.stream_position().unwrap(), 2);
 }
 
@@ -283,9 +285,14 @@ fn open_directory_database() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(&magic, dir.join("magic.copy")).unwrap();
     std::fs::copy(&magic, dir.join("magic.copy2")).unwrap();
+    // apprentice_map() opens the directory itself and fails to read it,
+    // which PHP's plain-files wrapper reports (as C does).
     let (r, w) = warnings(|warn| Finfo::open(0, Some(bytes(&dir)), warn));
     assert!(r.is_some(), "{w:?}");
-    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(
+        messages(&w),
+        ["Read of 8192 bytes failed with errno=21 Is a directory"]
+    );
     std::fs::write(dir.join("test1.txt"), "string\n> Core\n> Me").unwrap();
     std::fs::write(dir.join("test2.txt"), "a\nb\n").unwrap();
     std::fs::create_dir_all(dir.join("test-inner-folder")).unwrap();
@@ -294,6 +301,7 @@ fn open_directory_database() {
     assert_eq!(
         messages(&w),
         [
+            "Read of 8192 bytes failed with errno=21 Is a directory".to_owned(),
             "offset `string' invalid".to_owned(),
             "offset ` Core' invalid".to_owned(),
             "offset ` Me' invalid".to_owned(),
@@ -542,5 +550,74 @@ fn hwpx_and_nuget_are_not_ooxml() {
     assert_eq!(
         String::from_utf8(r.unwrap()).unwrap(),
         "Hancom HWP (Hangul Word Processor) file, HWPX"
+    );
+}
+
+#[test]
+fn directory_is_a_mode_bit() {
+    // php_fileinfo_from_path() tests `st_mode & S_IFDIR`.
+    assert!(crate::is_directory(0o040_755));
+    assert!(crate::is_directory(0o060_660)); // block device
+    assert!(crate::is_directory(0o140_777)); // socket
+    assert!(!crate::is_directory(0o100_644));
+    assert!(!crate::is_directory(0o020_666)); // character device
+    assert!(!crate::is_directory(0o010_644)); // FIFO
+}
+
+/// A stream with a given stat and content, and no descriptor.
+struct Fake {
+    stat: Option<(u32, u64)>,
+    data: Option<&'static [u8]>,
+}
+
+impl crate::StreamIo for Fake {
+    fn stat(&mut self) -> Option<(u32, u64)> {
+        self.stat
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let d = self
+            .data
+            .ok_or_else(|| std::io::Error::from_raw_os_error(0))?;
+        buf[..d.len()].copy_from_slice(d);
+        Ok(d.len())
+    }
+
+    fn cast_fd(&mut self) -> Option<File> {
+        None
+    }
+}
+
+#[test]
+fn stream_whose_stat_failed() {
+    // Master's php_fileinfo_from_path() calls magic_stream() even when the
+    // stream's stat failed; file_or_stream() then fails only under
+    // MAGIC_ERROR (errno was cleared before), and otherwise goes on with a
+    // zeroed stat.
+    let (r, _) = warnings(|warn| Finfo::open(0, None, warn));
+    let mut f = r.unwrap();
+    let mut s = Fake {
+        stat: None,
+        data: Some(b"hello"),
+    };
+    let (r, w) = warnings(|warn| f.stream(&mut s, 0, warn));
+    assert_eq!(r.unwrap(), b"ASCII text, with no line terminators");
+    assert_eq!(messages(&w), Vec::<String>::new());
+    let (r, w) = warnings(|warn| f.stream(&mut s, 0x200, warn));
+    assert!(r.is_none());
+    assert_eq!(
+        messages(&w),
+        ["Failed identify data 0:cannot stat `(null)'"]
+    );
+    // A failed read.
+    let mut s = Fake {
+        stat: Some((0o100_644, 5)),
+        data: None,
+    };
+    let (r, w) = warnings(|warn| f.stream(&mut s, 0, warn));
+    assert!(r.is_none());
+    assert_eq!(
+        messages(&w),
+        ["Failed identify data 0:cannot read `(null)'"]
     );
 }

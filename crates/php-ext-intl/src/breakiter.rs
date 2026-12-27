@@ -18,10 +18,9 @@ fn object(vm: &mut Vm, bi: IntlBreakIterator) -> VmResult<Value> {
     let class = match bi.class() {
         Class::RuleBased => "IntlRuleBasedBreakIterator",
         Class::CodePoint => "IntlCodePointBreakIterator",
+        Class::Filtered => "IntlBreakIterator",
     };
-    let o = core::instantiate(vm, class)?;
-    core::set_data(&o, bi);
-    Ok(Value::Object(o))
+    Ok(Value::Object(core::new_native(vm, class, bi)?))
 }
 
 fn construct(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
@@ -86,11 +85,13 @@ fn run<T>(
     f: impl FnOnce(&mut IntlBreakIterator) -> php_intl::Result<T>,
     ok: impl FnOnce(T) -> Value,
 ) -> VmResult<Value> {
-    let o = fetch(vm, a)?;
-    match core::with::<IntlBreakIterator, _>(&o, f) {
+    // `fetch()` and the call on the payload, with one look-up of it.
+    let o = a.this_obj();
+    core::reset_global();
+    match core::reset_and_with::<IntlBreakIterator, _>(&o, f) {
         Some(Ok(v)) => Ok(ok(v)),
         Some(Err(e)) => core::fail_with(vm, a, Some(&o), e, 0, Value::Bool(false)),
-        None => Ok(Value::Bool(false)),
+        None => Err(core::unconstructed(vm, "BreakIterator")),
     }
 }
 
@@ -105,7 +106,7 @@ fn get_text(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn set_text(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let t = a.str(0);
-    run(vm, a, |b| b.set_text(t.as_bytes()), |()| Value::Bool(true))
+    run(vm, a, |b| b.set_text_source(&t), |()| Value::Bool(true))
 }
 
 fn first(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -379,6 +380,7 @@ pub(crate) fn debug_info(_vm: &mut Vm, o: &Obj, p: PropertyPurpose) -> VmResult<
             let ty = match class {
                 Class::RuleBased => "N6icu_7422RuleBasedBreakIteratorE",
                 Class::CodePoint => "N3PHP22CodePointBreakIteratorE",
+                Class::Filtered => "N6icu_7435SimpleFilteredSentenceBreakIteratorE",
             };
             h.insert("type", s(ty));
         }
@@ -397,7 +399,8 @@ pub(crate) fn clone(vm: &mut Vm, old: &Obj, new: &Obj) -> VmResult<()> {
     Ok(())
 }
 
-/// `compare`: equal when both wrap equal ICU iterators (same text).
+/// `compare`: equal when both wrap equal ICU iterators
+/// ([`IntlBreakIterator::equals`]).
 pub(crate) fn compare(_vm: &mut Vm, x: &Value, y: &Value) -> VmResult<Option<i32>> {
     let (php_runtime::Kind::Object(a), php_runtime::Kind::Object(b)) = (x.kind(), y.kind()) else {
         return Ok(None);
@@ -405,13 +408,12 @@ pub(crate) fn compare(_vm: &mut Vm, x: &Value, y: &Value) -> VmResult<Option<i32
     if a == b {
         return Ok(Some(0));
     }
-    let ta =
-        core::with::<IntlBreakIterator, _>(a, |bi| (bi.class(), bi.text().map(<[u8]>::to_vec)));
-    let tb =
-        core::with::<IntlBreakIterator, _>(b, |bi| (bi.class(), bi.text().map(<[u8]>::to_vec)));
-    match (ta, tb) {
-        (Some(x), Some(y)) if x == y => Ok(Some(0)),
-        (Some(_), Some(_)) => Ok(Some(1)),
+    let eq = core::with::<IntlBreakIterator, _>(a, |x| {
+        core::with::<IntlBreakIterator, _>(b, |y| x.equals(y))
+    });
+    match eq {
+        Some(Some(true)) => Ok(Some(0)),
+        Some(Some(false)) => Ok(Some(1)),
         _ => Ok(None),
     }
 }

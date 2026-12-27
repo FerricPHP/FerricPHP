@@ -1,0 +1,38 @@
+string({L}) "{V}"
+string({L}) "{V}"
+bool(true)
+string({L}) "{V}"
+string({L}) "{V}"
+string({L}) "{V}"
+string({L}) "{V}"
+string({L}) "{V}"
+string({L1}) "{V}!"
+string({L}) "{V}"
+string({L}) "{V}"
+string({L}) "{V}"
+string({L}) "{V}"
+string({L}) "{V}"
+string({L}) "{V}"
+string({L}) "{V}" interned
+string({L}) "{V}"
+bool(true)
+string({L}) "{V}"
+bool(true)
+string({L}) "{V}"
+int(1)
+bool(false)
+string(10) "ZipArchive"
+bool(false)
+array(0) {
+}
+bool(false)
+Constant [ public string LIBZIP_VERSION ] { {V} }
+Constant [ public string LIBZIP_VERSION ] { {V} }
+Constant [ public string MINE ] { {V}! }
+Constant [ public string V ] { {V} }
+Parameter #0 [ <optional> $v = ZipArchive::LIBZIP_VERSION ]
+string({L}) "{V}"
+string({L1}) "{V}!"
+    Constant [ public string LIBZIP_VERSION ] { {V} }
+["{V}"]
+'{V}'

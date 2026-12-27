@@ -12,22 +12,20 @@ use std::ptr;
 use crate::error::{throw, DomError, DomExceptionCode as C, DomResult};
 use crate::ffi;
 use crate::object::{remove_all_children, Node};
-use crate::raw::{c_len, cs, take, N};
+use crate::raw::{c_len, cs, N};
 use crate::tree;
+use php_libxml::port::xmlstring;
 
 fn utf8_strlen(s: &std::ffi::CStr) -> i32 {
-    // SAFETY: valid C string.
-    unsafe { ffi::xmlUTF8Strlen(s.as_ptr().cast()) }
+    xmlstring::utf8_strlen(s.to_bytes())
 }
 
 fn utf8_strsub(s: &std::ffi::CStr, start: i32, len: i32) -> Option<Vec<u8>> {
-    // SAFETY: valid C string; result freshly allocated or NULL.
-    take(unsafe { ffi::xmlUTF8Strsub(s.as_ptr().cast(), start, len) })
+    xmlstring::utf8_strsub(s.to_bytes(), start, len)
 }
 
 fn utf8_strndup(s: &std::ffi::CStr, len: i32) -> Option<Vec<u8>> {
-    // SAFETY: valid C string; result freshly allocated or NULL.
-    take(unsafe { ffi::xmlUTF8Strndup(s.as_ptr().cast(), len) })
+    xmlstring::utf8_strndup(s.to_bytes(), len)
 }
 
 fn set_content(n: N, s: Option<&[u8]>) {
@@ -102,8 +100,7 @@ impl Node {
         if n.content_ptr().is_null() {
             return Ok(0);
         }
-        // SAFETY: live node content.
-        Ok(i64::from(unsafe { ffi::xmlUTF8Strlen(n.content_ptr()) }))
+        Ok(i64::from(xmlstring::utf8_strlen(n.content())))
     }
 
     /// `substringData($offset, $count)`.
@@ -393,7 +390,7 @@ impl Node {
     pub fn is_whitespace_in_element_content(&self) -> DomResult<bool> {
         let n = self.node()?;
         // SAFETY: live node.
-        Ok(unsafe { ffi::xmlIsBlankNode(n.p()) } != 0)
+        Ok(unsafe { crate::raw::is_blank_node(n.p()) })
     }
 
     /// `$target` of a processing instruction.
@@ -570,7 +567,7 @@ impl Node {
             return Ok(None);
         }
         // SAFETY: live document.
-        let Some(intsubset) = N::from_dtd(unsafe { ffi::xmlGetIntSubset(doc) }) else {
+        let Some(intsubset) = N::from_dtd(unsafe { crate::raw::int_subset(doc) }) else {
             return Ok(None);
         };
         let mut out: Option<Vec<u8>> = None;

@@ -25,6 +25,7 @@ use crate::filter::{
 };
 use crate::stat::StatBuf;
 use crate::sys::ByteBuf;
+use crate::util::find_byte;
 use crate::value::Value;
 
 /// Converts a byte count to a stream offset (saturating).
@@ -142,6 +143,7 @@ impl std::error::Error for OpFailed {}
 
 /// The per-stream state an ops implementation may read or change.
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // mirrors php_stream's flag bits
 pub struct StreamState {
     /// Unique stream id.
     pub id: u64,
@@ -151,8 +153,15 @@ pub struct StreamState {
     pub fatal_error: bool,
     /// `PHP_STREAM_FLAG_*`.
     pub flags: u32,
-    /// The wrapper label used in error reports (`"stream"` when none).
-    pub wrapper_label: &'static str,
+    /// The wrapper label used in error reports (`"stream"` when none), as
+    /// its index in [`LABELS`].
+    label: u8,
+    /// The stream was opened through a wrapper (`stream->wrapper`).
+    has_wrapper: bool,
+    /// The wrapper's `is_url`.
+    is_url: bool,
+    /// The wrapper is the plain files wrapper (enables greedy reads).
+    is_plain_files: bool,
     /// `stream->has_buffered_data`: data was already returned by the
     /// running `read()` before this low-level read (socket ops then avoid
     /// blocking).
@@ -162,7 +171,85 @@ pub struct StreamState {
     pub last_errno: i32,
 }
 
+/// The wrapper labels streams were opened with, by index (a stream keeps
+/// one byte for its `wrapper->wops->label`); index 0 is `"stream"`.
+static LABELS: [std::sync::OnceLock<&'static str>; 256] =
+    [const { std::sync::OnceLock::new() }; 256];
+/// How many of [`LABELS`] are taken.
+static LABELS_LEN: std::sync::Mutex<usize> = std::sync::Mutex::new(1);
+
+/// The index of wrapper label `label` in [`LABELS`].
+fn label_index(label: &'static str) -> u8 {
+    if label == "stream" {
+        return 0;
+    }
+    // Labels are taken in order and never change: read them unlocked,
+    // first by the literal's address (a wrapper passes the same literal on
+    // every open), then by their bytes.
+    for (i, l) in LABELS.iter().enumerate().skip(1) {
+        match l.get() {
+            Some(l) if std::ptr::eq(*l, label) => return u8::try_from(i).unwrap_or(0),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    for (i, l) in LABELS.iter().enumerate().skip(1) {
+        match l.get() {
+            Some(l) if std::ptr::eq(*l, label) || *l == label => {
+                return u8::try_from(i).unwrap_or(0);
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    let mut len = LABELS_LEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let found = LABELS[1..*len]
+        .iter()
+        .position(|l| l.get().is_some_and(|l| *l == label));
+    let i = found.map_or_else(
+        || {
+            if *len == LABELS.len() {
+                return 0;
+            }
+            let _ = LABELS[*len].set(label);
+            *len += 1;
+            *len - 1
+        },
+        |i| i + 1,
+    );
+    u8::try_from(i).unwrap_or(0)
+}
+
 impl StreamState {
+    /// The state of a new stream: no wrapper, the given flags.
+    pub fn new(id: u64, flags: u32) -> Self {
+        StreamState {
+            id,
+            eof: false,
+            fatal_error: false,
+            flags,
+            label: 0,
+            has_wrapper: false,
+            is_url: false,
+            is_plain_files: false,
+            has_buffered_data: false,
+            last_errno: 0,
+        }
+    }
+
+    /// The wrapper label used in error reports (`"stream"` when none).
+    pub fn wrapper_label(&self) -> &'static str {
+        if self.label == 0 {
+            return "stream";
+        }
+        LABELS[usize::from(self.label)]
+            .get()
+            .copied()
+            .unwrap_or("stream")
+    }
+
     /// Reports a stream error (`php_stream_error`).
     pub fn error(
         &self,
@@ -171,7 +258,7 @@ impl StreamState {
         terminating: bool,
         msg: impl Into<Vec<u8>>,
     ) {
-        diag::stream_error(severity, self.wrapper_label, code, terminating, msg);
+        diag::stream_error(severity, self.wrapper_label(), code, terminating, msg);
     }
 
     /// `php_stream_warn`.
@@ -190,7 +277,7 @@ impl StreamState {
     }
 
     /// A socket write's failure (`php_sockop_write()` in
-    /// main/streams/xp_socket.c): "Send of %zu bytes failed with errno=%d
+    /// `main/streams/xp_socket.c)`: "Send of %zu bytes failed with errno=%d
     /// %s", unless the stream suppresses errors.
     pub fn send_failed(&self, count: usize, errno: i32) {
         if self.flags & flags::SUPPRESS_ERRORS == 0 {
@@ -209,6 +296,20 @@ impl StreamState {
 pub trait StreamOps: fmt::Debug + Any {
     /// The ops label shown as `stream_type` (`"STDIO"`, `"MEMORY"`, …).
     fn label(&self) -> &'static str;
+
+    /// Whether the ops run no PHP code and no other stream's operation:
+    /// plain files, memory and temp streams (not a user wrapper's, not
+    /// `php://output`'s, whose writes go through the output layer).
+    fn runs_no_php(&self) -> bool {
+        false
+    }
+
+    /// Whether the ops write to file descriptor 1 or 2 (a plain stream on
+    /// the process' standard output or error), whose writes must follow
+    /// the output the VM has buffered.
+    fn writes_std_output(&self) -> bool {
+        false
+    }
 
     /// Reads into `buf`. `Ok(0)` means no data (EOF or would block); set
     /// `st.eof` at end of file.
@@ -289,6 +390,13 @@ pub trait StreamOps: fmt::Debug + Any {
         None
     }
 
+    /// `PHP_STREAM_AS_FD_FOR_COPY`: the descriptor a kernel copy may read
+    /// or write in the stream's place, with its kind, or `None` (the copy
+    /// goes through the stream).
+    fn cast_for_copy(&self) -> Option<crate::io::IoFd> {
+        None
+    }
+
     /// Reads the next directory entry (directory streams only).
     fn readdir(&mut self, _st: &mut StreamState) -> Option<Vec<u8>> {
         None
@@ -314,7 +422,7 @@ pub trait StreamOps: fmt::Debug + Any {
 }
 
 /// Describes the wrapper a stream was opened through.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WrapperInfo {
     /// The wrapper ops label (`wrapper_type` in the meta data).
     pub label: &'static str,
@@ -325,15 +433,19 @@ pub struct WrapperInfo {
 }
 
 /// Called with the stream id when a stream is closed, before its handle is
-/// released (`php_io_poll_stream_notify_close()`).
-pub type CloseHook = std::rc::Rc<dyn Fn(u64)>;
+/// released (`php_io_poll_stream_notify_close()`), while some stream has
+/// poll watchers ([`set_closes_watched`]).
+pub type CloseHook = fn(u64);
 
 /// Takes the next resource number for a new stream.
 pub type ResourceNumberHook = fn() -> i64;
 
 thread_local! {
     static NEXT_STREAM_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
-    static CLOSE_HOOK: std::cell::RefCell<Option<CloseHook>> = const { std::cell::RefCell::new(None) };
+    static CLOSE_HOOK: std::cell::Cell<Option<CloseHook>> = const { std::cell::Cell::new(None) };
+    /// Whether some stream has poll watchers: `_php_stream_free()` calls
+    /// the close hook only for a stream with `poll_watchers`.
+    static CLOSES_WATCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RESOURCE_NUMBER_HOOK: std::cell::Cell<Option<ResourceNumberHook>> = const { std::cell::Cell::new(None) };
     /// The buffer [`Stream::copy_to_mem`] reads a bounded length into
     /// (taken while in use: a nested read makes its own).
@@ -350,7 +462,25 @@ pub fn set_resource_number_hook(hook: Option<ResourceNumberHook>) {
 
 /// Installs the stream close hook.
 pub fn set_close_hook(hook: Option<CloseHook>) {
-    CLOSE_HOOK.with(|h| *h.borrow_mut() = hook);
+    CLOSE_HOOK.with(|h| h.set(hook));
+}
+
+/// Records whether some stream has poll watchers (`stream->poll_watchers`
+/// of any stream): only then do closes call the close hook.
+pub fn set_closes_watched(on: bool) {
+    CLOSES_WATCHED.with(|w| w.set(on));
+}
+
+/// The close hook, while some stream has poll watchers. Both slots are
+/// `Cell`s without destructors: they stay readable while thread-locals
+/// that own streams are destroyed.
+#[inline]
+fn watched_close_hook() -> Option<CloseHook> {
+    if CLOSES_WATCHED.with(std::cell::Cell::get) {
+        CLOSE_HOOK.with(std::cell::Cell::get)
+    } else {
+        None
+    }
 }
 
 fn fresh_id() -> u64 {
@@ -361,24 +491,44 @@ fn fresh_id() -> u64 {
     })
 }
 
-/// A PHP stream.
-pub struct Stream {
+/// A PHP stream: its data lives in one heap block, as `php_stream_alloc()`
+/// emallocs a `php_stream` that every layer then passes by pointer, so
+/// moving a stream from its wrapper's opener to its resource copies a
+/// pointer, not the whole stream. It dereferences to its [`StreamData`].
+pub struct Stream(Box<StreamData>);
+
+impl std::ops::Deref for Stream {
+    type Target = StreamData;
+
+    #[inline]
+    fn deref(&self) -> &StreamData {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Stream {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut StreamData {
+        &mut self.0
+    }
+}
+
+/// The data of a [`Stream`] (`php_stream`).
+pub struct StreamData {
     ops: Box<dyn StreamOps>,
     /// Ops-visible state (eof, flags, …).
     pub state: StreamState,
     /// The open mode string.
-    pub mode: String,
+    pub mode: StreamMode,
     /// The path the stream was opened with (`uri`).
-    pub orig_path: Option<Vec<u8>>,
-    /// The wrapper, if opened through one.
-    pub wrapper: Option<WrapperInfo>,
+    pub orig_path: Option<OrigPath>,
     /// The attached context.
     pub context: Option<ContextRef>,
     /// Logical position (`stream->position`).
     pub position: i64,
     /// Read chunk size.
     pub chunk_size: usize,
-    readbuf: Vec<u8>,
+    readbuf: Box<[u8]>,
     readpos: usize,
     writepos: usize,
     /// The read filter chain.
@@ -390,19 +540,188 @@ pub struct Stream {
     pub lock_flag: i32,
     /// Whether the stream was opened for `include` (`fclose()` refuses it).
     pub is_include: bool,
+    /// The ops live outside the Zend heap, as the `DIR` of a plain
+    /// directory stream (`stream->abstract`, which libc allocates) does.
+    ops_outside_heap: bool,
     /// `stream->wrapperdata` set by a built-in wrapper (the `http://`
-    /// response headers); user-space wrapper objects are VM-side.
-    pub wrapper_data: Option<Value>,
+    /// response headers).
+    pub wrapper_data: Option<Box<Value>>,
+    /// `stream->wrapperdata` of a user-space wrapper's stream: its wrapper
+    /// object, which the binding keeps here, inline, as C keeps the zval in
+    /// the `php_stream`.
+    pub wrapper_object: Option<php_runtime::Value>,
     /// The resource number taken when the stream was allocated (0 when no
     /// numbering hook is installed).
     resource_number: i64,
     /// `wrapper->wops->stream_closer`, run once after the stream's own
     /// close (the `ftp://` wrapper reads the transfer result from its
     /// control connection and sends `QUIT`).
-    closer: Option<Box<dyn FnOnce()>>,
+    closer: Option<Box<Box<dyn FnOnce()>>>,
+}
+
+/// `stream->mode`: the open mode, kept in the stream as C's `char
+/// mode[16]` is (at most 15 bytes, as `strlcpy` leaves them).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct StreamMode {
+    bytes: [u8; 15],
+    len: u8,
+}
+
+impl StreamMode {
+    /// The mode `mode`, cut to 15 bytes at a character boundary.
+    pub fn new(mode: &str) -> Self {
+        let mut end = mode.len().min(15);
+        while !mode.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut bytes = [0; 15];
+        bytes[..end].copy_from_slice(&mode.as_bytes()[..end]);
+        StreamMode {
+            bytes,
+            len: u8::try_from(end).unwrap_or(15),
+        }
+    }
+
+    /// The mode as a string.
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl std::ops::Deref for StreamMode {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl From<&str> for StreamMode {
+    fn from(mode: &str) -> Self {
+        StreamMode::new(mode)
+    }
+}
+
+impl PartialEq<str> for StreamMode {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for StreamMode {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl fmt::Debug for StreamMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl fmt::Display for StreamMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A stream another stream owns (`enclosing_stream`, the memory or file
+/// stream inside a `php://temp`). C allocates every `php_stream` whole, in
+/// its 256 bin; a stream's [`StreamData`] takes bin 192, and the block
+/// beside it takes the other 64, as the cell of a stream with a resource
+/// of its own does (php-ext-streams keeps `res` and `ctx` there).
+pub struct InnerStream(Box<InnerBlock>);
+
+/// C's `sizeof(php_stream)` (240) in its `zend_mm` bin.
+const PHP_STREAM_BIN: usize = 256;
+
+/// The `zend_mm` bin of a [`StreamData`] block.
+pub const STREAM_DATA_BIN: usize = 192;
+
+#[repr(C)]
+struct InnerBlock {
+    stream: Stream,
+    beside: [u64; (PHP_STREAM_BIN - STREAM_DATA_BIN - std::mem::size_of::<Stream>()) / 8],
+}
+
+impl InnerStream {
+    /// Encloses `stream`.
+    pub fn new(stream: Stream) -> Self {
+        InnerStream(Box::new(InnerBlock {
+            stream,
+            beside: [0; (PHP_STREAM_BIN - STREAM_DATA_BIN - std::mem::size_of::<Stream>()) / 8],
+        }))
+    }
+}
+
+impl std::ops::Deref for InnerStream {
+    type Target = Stream;
+
+    fn deref(&self) -> &Stream {
+        &self.0.stream
+    }
+}
+
+impl std::ops::DerefMut for InnerStream {
+    fn deref_mut(&mut self) -> &mut Stream {
+        &mut self.0.stream
+    }
+}
+
+impl fmt::Debug for InnerStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.0.stream, f)
+    }
+}
+
+/// `stream->orig_path`: the path as `estrndup` copies it, with its NUL.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OrigPath(Box<[u8]>);
+
+impl OrigPath {
+    /// A copy of `path`.
+    pub fn new(path: &[u8]) -> Self {
+        let mut v = Vec::with_capacity(path.len() + 1);
+        v.extend_from_slice(path);
+        v.push(0);
+        OrigPath(v.into_boxed_slice())
+    }
+}
+
+impl std::ops::Deref for OrigPath {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0[..self.0.len() - 1]
+    }
+}
+
+impl From<&[u8]> for OrigPath {
+    fn from(path: &[u8]) -> Self {
+        OrigPath::new(path)
+    }
+}
+
+impl From<Vec<u8>> for OrigPath {
+    fn from(path: Vec<u8>) -> Self {
+        OrigPath::new(&path)
+    }
+}
+
+impl fmt::Debug for OrigPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", String::from_utf8_lossy(self))
+    }
 }
 
 impl fmt::Debug for Stream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Debug for StreamData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Stream")
             .field("id", &self.state.id)
@@ -448,24 +767,15 @@ impl Stream {
 
     fn alloc(ops: Box<dyn StreamOps>, mode: &str, resource_number: i64) -> Self {
         let detect = crate::state::with_settings(|s| s.auto_detect_line_endings);
-        Stream {
+        Stream(Box::new(StreamData {
             ops,
-            state: StreamState {
-                id: fresh_id(),
-                eof: false,
-                fatal_error: false,
-                flags: if detect { flags::DETECT_EOL } else { 0 },
-                wrapper_label: "stream",
-                has_buffered_data: false,
-                last_errno: 0,
-            },
-            mode: mode.to_string(),
+            state: StreamState::new(fresh_id(), if detect { flags::DETECT_EOL } else { 0 }),
+            mode: StreamMode::new(mode),
             orig_path: None,
-            wrapper: None,
             context: None,
             position: 0,
             chunk_size: CHUNK_SIZE,
-            readbuf: Vec::new(),
+            readbuf: Box::default(),
             readpos: 0,
             writepos: 0,
             read_filters: FilterChain::default(),
@@ -473,12 +783,25 @@ impl Stream {
             closed: false,
             lock_flag: 0,
             is_include: false,
+            ops_outside_heap: false,
             wrapper_data: None,
+            wrapper_object: None,
             resource_number,
             closer: None,
-        }
+        }))
     }
 
+    /// A stream whose `ops` were allocated outside the Zend heap
+    /// ([`crate::sys::persistent_if`]), as libc allocates a directory
+    /// stream's `DIR`: they are freed there too.
+    pub(crate) fn new_outside_heap(ops: Box<dyn StreamOps>, mode: &str) -> Self {
+        let mut s = Stream::new(ops, mode);
+        s.ops_outside_heap = true;
+        s
+    }
+}
+
+impl StreamData {
     /// The stream id (used for `Value::Stream`, user filter `$this->stream`).
     pub fn id(&self) -> u64 {
         self.state.id
@@ -492,7 +815,7 @@ impl Stream {
 
     /// Gives this stream the number an inner stream allocated before it
     /// took, for a stream C allocates before its inner one.
-    pub(crate) fn take_number_of(&mut self, inner: &Stream) {
+    pub(crate) fn take_number_of(&mut self, inner: &StreamData) {
         if inner.resource_number > 0 {
             self.resource_number = inner.resource_number;
         }
@@ -501,18 +824,39 @@ impl Stream {
     /// Installs the wrapper's `stream_closer`, run after the stream's own
     /// close (`php_stream_free()` calls it once the ops are closed).
     pub fn set_wrapper_closer(&mut self, closer: Box<dyn FnOnce()>) {
-        self.closer = Some(closer);
+        self.closer = Some(Box::new(closer));
     }
 
     /// Sets the wrapper the stream was opened with.
     pub fn set_wrapper(&mut self, wrapper: WrapperInfo) {
-        self.state.wrapper_label = wrapper.label;
-        self.wrapper = Some(wrapper);
+        self.state.label = label_index(wrapper.label);
+        self.state.has_wrapper = true;
+        self.state.is_url = wrapper.is_url;
+        self.state.is_plain_files = wrapper.is_plain_files;
+    }
+
+    /// The wrapper the stream was opened with.
+    pub fn wrapper(&self) -> Option<WrapperInfo> {
+        self.state.has_wrapper.then(|| WrapperInfo {
+            label: self.state.wrapper_label(),
+            is_url: self.state.is_url,
+            is_plain_files: self.state.is_plain_files,
+        })
     }
 
     /// The ops label (`stream_type`).
     pub fn ops_label(&self) -> &'static str {
         self.ops.label()
+    }
+
+    /// [`StreamOps::runs_no_php`] of the stream's ops.
+    pub fn ops_run_no_php(&self) -> bool {
+        self.ops.runs_no_php()
+    }
+
+    /// [`StreamOps::writes_std_output`] of the stream's ops.
+    pub fn ops_write_std_output(&self) -> bool {
+        self.ops.writes_std_output()
     }
 
     /// Access to the ops implementation.
@@ -572,8 +916,7 @@ impl Stream {
 
     /// Whether the read loop may be greedy (plain files, memory, temp).
     fn greedy(&self) -> bool {
-        self.wrapper.as_ref().is_some_and(|w| w.is_plain_files)
-            || matches!(self.ops.label(), "MEMORY" | "TEMP")
+        self.state.is_plain_files || matches!(self.ops.label(), "MEMORY" | "TEMP")
     }
 
     fn filter_env(&self, chain: ChainKind) -> FilterEnv {
@@ -600,16 +943,42 @@ impl Stream {
         self.readpos = 0;
     }
 
-    fn append_to_readbuf(&mut self, data: &[u8]) {
+    /// Copies a filtered bucket into the read buffer, which grows by the
+    /// bucket's length exactly (`fperealloc(readbuf, readbuflen + buflen)`,
+    /// fallible): `false`, nothing copied, when that does not fit.
+    fn append_to_readbuf(&mut self, data: &[u8]) -> bool {
         if !self.readbuf.is_empty() && self.readbuf.len() - self.writepos < data.len() {
             self.compact();
         }
-        if self.readbuf.len() - self.writepos < data.len() {
-            let newlen = self.readbuf.len() + data.len();
-            self.readbuf.resize(newlen, 0);
+        if self.readbuf.len() - self.writepos < data.len() && !self.grow_readbuf(data.len()) {
+            return false;
         }
         self.readbuf[self.writepos..self.writepos + data.len()].copy_from_slice(data);
         self.writepos += data.len();
+        true
+    }
+
+    /// `perealloc(readbuf, readbuflen + by)`, fallible: `false`, the buffer
+    /// unchanged, when that does not fit.
+    fn grow_readbuf(&mut self, by: usize) -> bool {
+        let mut v = std::mem::take(&mut self.readbuf).into_vec();
+        let ok = crate::util::reserve_more_exact(&mut v, by);
+        if ok {
+            let newlen = v.len() + by;
+            v.resize(newlen, 0);
+        }
+        self.readbuf = v.into_boxed_slice();
+        ok
+    }
+
+    /// Passes a read chain's output into the read buffer; when it stops
+    /// fitting, the buckets left are dropped (`php_stream_bucket_delref()`).
+    fn append_buckets(&mut self, out: Brigade) {
+        for b in out {
+            if !self.append_to_readbuf(&b.data) {
+                break;
+            }
+        }
     }
 
     /// `php_stream_fill_read_buffer()`.
@@ -651,11 +1020,7 @@ impl Stream {
                 let mut env = self.filter_env(ChainKind::Read);
                 let (status, out) = self.read_filters.run(0, &mut env, input, None, flags);
                 match status {
-                    FilterStatus::PassOn => {
-                        for b in out {
-                            self.append_to_readbuf(&b.data);
-                        }
-                    }
+                    FilterStatus::PassOn => self.append_buckets(out),
                     FilterStatus::FeedMe => {}
                     FilterStatus::ErrFatal => {
                         self.state.eof = true;
@@ -675,14 +1040,12 @@ impl Stream {
             if !self.readbuf.is_empty() && self.readbuf.len() - self.writepos < self.chunk_size {
                 self.compact();
             }
-            if self.readbuf.len() - self.writepos < self.chunk_size {
-                // The buffer grows by a whole chunk (a huge chunk size can
-                // exceed memory_limit).
-                if !crate::util::reserve_more(&mut self.readbuf, self.chunk_size) {
-                    return Err(OpFailed);
-                }
-                let newlen = self.readbuf.len() + self.chunk_size;
-                self.readbuf.resize(newlen, 0);
+            // The buffer grows by a whole chunk, exactly (a huge chunk size
+            // can exceed memory_limit).
+            if self.readbuf.len() - self.writepos < self.chunk_size
+                && !self.grow_readbuf(self.chunk_size)
+            {
+                return Err(OpFailed);
             }
             let wp = self.writepos;
             let old_eof = self.state.eof;
@@ -817,8 +1180,8 @@ impl Stream {
     fn locate_eol(&mut self) -> Option<usize> {
         let avail = &self.readbuf[self.readpos..self.writepos];
         if self.has_flag(flags::DETECT_EOL) {
-            let cr = avail.iter().position(|&c| c == b'\r');
-            let lf = avail.iter().position(|&c| c == b'\n');
+            let cr = find_byte(avail, b'\r');
+            let lf = find_byte(avail, b'\n');
             if let Some(cr) = cr {
                 if lf != Some(cr + 1) && lf.is_none_or(|lf| lf >= cr) {
                     self.state.flags ^= flags::DETECT_EOL;
@@ -832,9 +1195,9 @@ impl Stream {
             }
             None
         } else if self.has_flag(flags::EOL_MAC) {
-            avail.iter().position(|&c| c == b'\r')
+            find_byte(avail, b'\r')
         } else {
-            avail.iter().position(|&c| c == b'\n')
+            find_byte(avail, b'\n')
         }
     }
 
@@ -1089,7 +1452,7 @@ impl Stream {
     }
 
     fn filters_seekable(chain: &FilterChain, start: bool, kind: ChainKind) -> bool {
-        for f in &chain.filters {
+        for f in chain.iter() {
             let s = match kind {
                 ChainKind::Read => f.filter.read_seekable(),
                 ChainKind::Write => f.filter.write_seekable(),
@@ -1119,7 +1482,7 @@ impl Stream {
                 ChainKind::Read => &mut self.read_filters,
                 ChainKind::Write => &mut self.write_filters,
             };
-            for f in &mut chain.filters {
+            for f in chain.iter_mut() {
                 let s = match kind {
                     ChainKind::Read => f.filter.read_seekable(),
                     ChainKind::Write => f.filter.write_seekable(),
@@ -1313,6 +1676,19 @@ impl Stream {
     /// Casts to a file descriptor (`php_stream_cast`). With
     /// `report_errors` false this is a capability check.
     pub fn cast(&mut self, kind: CastAs, report_errors: bool) -> Option<RawFd> {
+        self.cast_ex(kind, report_errors, report_errors)
+    }
+
+    /// `php_stream_cast(stream, kind, &fd, 0)`: a real cast (a user
+    /// stream's `stream_cast()` is called, and reports its absence;
+    /// `php://temp` moves to a file) whose own failure is not reported.
+    pub fn cast_unreported(&mut self, kind: CastAs) -> Option<RawFd> {
+        self.cast_ex(kind, false, true)
+    }
+
+    /// `_php_stream_cast()`: `show_err` is its last argument, `real` says
+    /// whether it was given somewhere to put the result (`ret != NULL`).
+    fn cast_ex(&mut self, kind: CastAs, show_err: bool, real: bool) -> Option<RawFd> {
         // `_php_stream_cast()`: "synchronize our buffer (if possible)", so
         // the descriptor is at the stream's position with nothing buffered.
         if kind != CastAs::FdForSelect {
@@ -1333,23 +1709,23 @@ impl Stream {
             return None;
         }
         if self.is_filtered() && kind != CastAs::FdForSelect {
-            if report_errors {
+            if show_err {
                 diag::warning("Cannot cast a filtered stream on this system");
             }
             return None;
         }
-        let r = self.ops.cast(&mut self.state, kind, report_errors);
+        let r = self.ops.cast(&mut self.state, kind, real);
         match r {
             Some(_) => {
                 let unread = self.writepos - self.readpos;
-                if report_errors && unread > 0 && kind != CastAs::FdForSelect {
+                if real && unread > 0 && kind != CastAs::FdForSelect {
                     self.state.warn_nt(
                         StreamErrorCode::BufferedDataLost,
                         format!("{unread} bytes of buffered data lost during stream conversion!"),
                     );
                 }
             }
-            None if report_errors => {
+            None if show_err => {
                 let name = match kind {
                     CastAs::Stdio => "STDIO FILE*",
                     CastAs::Fd => "File Descriptor",
@@ -1582,13 +1958,15 @@ impl Stream {
             ChainKind::Read => {
                 let id = self.read_filters.push_back(filter);
                 if self.writepos > self.readpos {
-                    let idx = self.read_filters.len() - 1;
                     let data = self.readbuf[self.readpos..self.writepos].to_vec();
                     let mut env = self.filter_env(ChainKind::Read);
                     let mut consumed = 0usize;
                     let mut input = Brigade::from(vec![Bucket::new(data.clone())]);
                     let mut out = Brigade::new();
-                    let f = &mut self.read_filters.filters[idx].filter;
+                    let f = self
+                        .read_filters
+                        .last_mut()
+                        .expect("the filter just appended");
                     let sid = env.stream_id;
                     let mut status = crate::diag::applying_chain(sid, || {
                         f.filter(
@@ -1620,9 +1998,7 @@ impl Stream {
                         FilterStatus::PassOn => {
                             self.readpos = 0;
                             self.writepos = 0;
-                            for b in out {
-                                self.append_to_readbuf(&b.data);
-                            }
+                            self.append_buckets(out);
                         }
                     }
                 }
@@ -1670,7 +2046,7 @@ impl Stream {
         };
         let mut inp = Brigade::new();
         let mut fl = flags;
-        for f in chain.filters.iter_mut().skip(start) {
+        for f in chain.iter_mut().skip(start) {
             let mut out = Brigade::new();
             match f.filter.filter(&mut env, &mut inp, &mut out, None, fl) {
                 FilterStatus::FeedMe => return true,
@@ -1689,9 +2065,7 @@ impl Stream {
                 if self.readpos > 0 {
                     self.compact();
                 }
-                for b in inp {
-                    self.append_to_readbuf(&b.data);
-                }
+                self.append_buckets(inp);
             }
             ChainKind::Write => {
                 for b in inp {
@@ -1725,6 +2099,24 @@ impl Stream {
         }
     }
 
+    /// `php_stream_filter_remove(filter, 1)`: detaches the filter and calls
+    /// its destructor, without flushing it first (C callers flush with
+    /// [`Stream::flush_filter`] beforehand when they need to). False when
+    /// the filter is unknown.
+    pub fn free_filter(&mut self, id: FilterId) -> bool {
+        let removed = self
+            .read_filters
+            .remove(id)
+            .or_else(|| self.write_filters.remove(id));
+        match removed {
+            Some(mut f) => {
+                f.close();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Builds `stream_get_meta_data()`. `wrapper_data` is VM-side (the
     /// user-space wrapper object, see [`crate::user::UserStreamOps::object`]);
     /// when present the VM inserts it immediately before `wrapper_type`.
@@ -1738,9 +2130,9 @@ impl Stream {
             out.push(("eof".into(), Value::Bool(eof)));
         }
         if let Some(d) = &self.wrapper_data {
-            out.push(("wrapper_data".into(), d.clone()));
+            out.push(("wrapper_data".into(), Value::clone(d)));
         }
-        if let Some(w) = &self.wrapper {
+        if let Some(w) = &self.wrapper() {
             out.push(("wrapper_type".into(), Value::str(w.label)));
         }
         out.push(("stream_type".into(), Value::str(self.ops.label())));
@@ -1751,7 +2143,7 @@ impl Stream {
         ));
         out.push(("seekable".into(), Value::Bool(self.is_seekable())));
         if let Some(p) = &self.orig_path {
-            out.push(("uri".into(), Value::Str(p.clone())));
+            out.push(("uri".into(), Value::Str(p.to_vec())));
         }
         out
     }
@@ -1784,26 +2176,24 @@ impl Stream {
             0
         };
         after_flush();
-        // `try_with`: streams owned by thread-locals close during their
-        // destruction, after the hook slot may be gone.
-        let hook = CLOSE_HOOK
-            .try_with(|h| h.try_borrow().ok().and_then(|h| h.clone()))
-            .ok()
-            .flatten();
-        if let Some(hook) = hook {
+        if let Some(hook) = watched_close_hook() {
             hook(self.state.id);
         }
         let mut ret = self.ops.close(&mut self.state, preserve);
         if ret == 0 {
             ret = flush_result;
         }
-        for mut f in self.read_filters.filters.drain(..) {
-            f.filter.close();
+        if !self.read_filters.is_empty() {
+            for mut f in self.read_filters.take_all() {
+                f.filter.close();
+            }
         }
-        for mut f in self.write_filters.filters.drain(..) {
-            f.filter.close();
+        if !self.write_filters.is_empty() {
+            for mut f in self.write_filters.take_all() {
+                f.filter.close();
+            }
         }
-        self.readbuf = Vec::new();
+        self.readbuf = Box::default();
         self.readpos = 0;
         self.writepos = 0;
         if let Some(closer) = self.closer.take() {
@@ -1813,19 +2203,92 @@ impl Stream {
     }
 }
 
-impl Drop for Stream {
+impl Drop for StreamData {
     fn drop(&mut self) {
-        self.close();
+        // Most streams were closed before they go (`fclose()`).
+        if !self.closed {
+            self.close();
+        }
+        if self.ops_outside_heap {
+            let ops = std::mem::replace(&mut self.ops, Box::new(FreedOps));
+            crate::sys::persistent_if(true, || drop(ops));
+        }
+    }
+}
+
+/// The ops of a stream whose own ops were freed outside the Zend heap.
+#[derive(Debug)]
+struct FreedOps;
+
+impl StreamOps for FreedOps {
+    fn label(&self) -> &'static str {
+        "freed"
+    }
+
+    fn read(&mut self, _st: &mut StreamState, _buf: &mut [u8]) -> Result<usize, OpFailed> {
+        Err(OpFailed)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
     }
 }
 
 /// `_php_stream_copy_to_stream_ex()`: copies up to `maxlen` bytes (`None`
 /// for all). Returns `(success, bytes_copied)`.
+///
+/// Between two streams whose descriptors a kernel copy may use
+/// ([`StreamOps::cast_for_copy`]), the descriptors are copied directly
+/// ([`crate::io::copy`]) and the positions moved by what that copied: the
+/// source is not read through the stream, so it is not at EOF afterwards.
 pub fn copy_to_stream(src: &mut Stream, dest: &mut Stream, maxlen: Option<usize>) -> (bool, usize) {
     if maxlen == Some(0) {
         return (true, 0);
     }
-    let mut buf = vec![0u8; CHUNK_SIZE];
+    if let Some((from, to)) = copy_fds(src, dest) {
+        let (ok, copied) = crate::io::copy(&from, &to, maxlen.unwrap_or(crate::io::COPY_ALL));
+        src.position += to_i64(copied);
+        dest.position += to_i64(copied);
+        return (ok, copied);
+    }
+    copy_fallback(src, dest, maxlen)
+}
+
+/// The descriptors `_php_stream_copy_to_stream_ex()` copies in place of
+/// `src` and `dest`: neither is user-space, filtered or notified (the
+/// descriptors know nothing of those), and both have their read buffers
+/// empty, so that their descriptors' offsets are their positions.
+fn copy_fds(src: &Stream, dest: &Stream) -> Option<(crate::io::IoFd, crate::io::IoFd)> {
+    use crate::io::FdType;
+    let direct = |s: &Stream| {
+        !s.ops.is_userspace()
+            && s.readpos == s.writepos
+            && !s.is_filtered()
+            && !s.context.as_ref().is_some_and(|c| c.has_notifier())
+    };
+    if !direct(src) || !direct(dest) {
+        return None;
+    }
+    let from = src.ops.cast_for_copy()?;
+    let to = dest.ops.cast_for_copy()?;
+    // `copy_file_range()` does not work with `O_APPEND`.
+    if from.fd_type == FdType::File
+        && to.fd_type == FdType::File
+        && crate::mode::parse_fopen_mode(dest.mode.as_str()).is_some_and(|f| f.append)
+    {
+        return None;
+    }
+    Some((from, to))
+}
+
+/// `php_stream_copy_fallback()`: the copy through the streams' read and
+/// write, a chunk at a time.
+fn copy_fallback(src: &mut Stream, dest: &mut Stream, maxlen: Option<usize>) -> (bool, usize) {
+    let mut buf = [0u8; CHUNK_SIZE];
     let mut haveread = 0usize;
     loop {
         let mut readchunk = buf.len();

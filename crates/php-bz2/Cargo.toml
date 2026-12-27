@@ -1,7 +1,7 @@
 [package]
 name = "php-bz2"
 autotests = false
-description = "PHP's ext/bz2: bzcompress/bzdecompress, BZFILE streams (bzopen/bzread/bzwrite/bzerror) and the bzip2.* stream filters, bound to libbz2"
+description = "PHP's ext/bz2: bzcompress/bzdecompress, BZFILE streams (bzopen/bzread/bzwrite/bzerror) and the bzip2.* stream filters, on a safe Rust port of bzip2 1.0.8"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,10 +9,13 @@ rust-version.workspace = true
 
 [dependencies]
 php-runtime = { path = "../php-runtime" }
-bzip2-sys = "0.1"
 libc = "0.2"
 php-memlimit = { path = "../php-memlimit", default-features = false }
 php-streams = { path = "../php-streams", default-features = false }
+
+[dev-dependencies]
+# The C libbz2, only as the oracle the port's tests compare against.
+bzip2-sys = "0.1"
 
 [lints]
 workspace = true

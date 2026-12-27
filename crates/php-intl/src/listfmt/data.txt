@@ -1,0 +1,2406 @@
+B	af
+L	af	or	2	s	{0} of {1}
+L	af	or	end	s	{0} of {1}
+L	af	standard	2	s	{0} en {1}
+L	af	standard	end	s	{0} en {1}
+L	af	standard-narrow	end	s	{0}, {1}
+B	af_NA
+B	af_ZA
+B	agq
+B	agq_CM
+B	ak
+B	ak_GH
+B	am
+L	am	or	2	s	{0} ወይም {1}
+L	am	or	end	s	{0}፣ ወይም {1}
+L	am	or	middle	s	{0}፣ {1}
+L	am	or	start	s	{0}፣ {1}
+L	am	standard	2	s	{0} እና {1}
+L	am	standard	end	s	{0}፣ እና {1}
+L	am	standard	middle	s	{0}፣ {1}
+L	am	standard	start	s	{0}፣ {1}
+L	am	standard-narrow	end	s	{0}, እና {1}
+L	am	unit-narrow	2	s	{0} {1}
+L	am	unit-narrow	end	s	{0} {1}
+L	am	unit-short	2	s	{0}፣ {1}
+L	am	unit-short	end	s	{0}፣ {1}
+B	am_ET
+B	ar
+L	ar	or	2	s	{0} أو {1}
+L	ar	or	end	s	{0} أو {1}
+L	ar	or	middle	s	{0} أو {1}
+L	ar	or	start	s	{0} أو {1}
+L	ar	standard	2	s	{0} و{1}
+L	ar	standard	end	s	{0} و{1}
+L	ar	standard	middle	s	{0} و{1}
+L	ar	standard	start	s	{0} و{1}
+L	ar	unit-narrow	end	s	{0} و{1}
+L	ar	unit-narrow	middle	s	{0} و{1}
+L	ar	unit-narrow	start	s	{0} و{1}
+L	ar	unit-short	end	s	{0}، و{1}
+L	ar	unit-short	middle	s	{0}، و{1}
+L	ar	unit-short	start	s	{0}، و{1}
+B	ar_001
+B	ar_AE
+B	ar_BH
+B	ar_DJ
+B	ar_DZ
+B	ar_EG
+B	ar_EH
+B	ar_ER
+B	ar_IL
+B	ar_IQ
+B	ar_JO
+B	ar_KM
+B	ar_KW
+B	ar_LB
+B	ar_LY
+B	ar_MA
+B	ar_MR
+B	ar_OM
+B	ar_PS
+B	ar_QA
+B	ar_SA
+B	ar_SD
+B	ar_SO
+B	ar_SS
+B	ar_SY
+B	ar_TD
+B	ar_TN
+B	ar_YE
+B	ars
+A	ars	ar_SA
+B	as
+L	as	or	2	s	{0} বা {1}
+L	as	or	end	s	{0} বা {1}
+L	as	standard	2	s	{0} আৰু {1}
+L	as	standard	end	s	{0} আৰু {1}
+L	as	standard-narrow	2	s	{0}, {1}
+L	as	standard-narrow	end	s	{0}, {1}
+L	as	unit-narrow	2	s	{0} {1}
+L	as	unit-narrow	end	s	{0} {1}
+L	as	unit-narrow	middle	s	{0} {1}
+L	as	unit-narrow	start	s	{0} {1}
+L	as	unit-short	2	s	{0}, {1}
+L	as	unit-short	end	s	{0}, {1}
+B	as_IN
+B	asa
+B	asa_TZ
+B	ast
+L	ast	or	2	s	{0} o {1}
+L	ast	or	end	s	{0} o {1}
+L	ast	standard	2	s	{0} y {1}
+L	ast	standard	end	s	{0} y {1}
+B	ast_ES
+B	az
+L	az	or	2	s	{0} yaxud {1}
+L	az	or	end	s	{0}, yaxud {1}
+L	az	or-short	2	s	{0}, yaxud {1}
+L	az	standard	2	s	{0} və {1}
+L	az	standard	end	s	{0} və {1}
+L	az	standard-narrow	2	s	{0}, {1}
+L	az	standard-narrow	end	s	{0}, {1}
+L	az	unit-short	2	s	{0}, {1}
+L	az	unit-short	end	s	{0}, {1}
+B	az_AZ
+A	az_AZ	az_Latn_AZ
+B	az_Cyrl
+P	az_Cyrl	root
+B	az_Cyrl_AZ
+B	az_Latn
+B	az_Latn_AZ
+B	bas
+B	bas_CM
+B	be
+L	be	or	2	s	{0} ці {1}
+L	be	or	end	s	{0} ці {1}
+L	be	standard	2	s	{0} і {1}
+L	be	standard	end	s	{0} і {1}
+L	be	unit-short	2	s	{0} {1}
+L	be	unit-short	end	s	{0} {1}
+L	be	unit-short	middle	s	{0} {1}
+L	be	unit-short	start	s	{0} {1}
+B	be_BY
+B	bem
+B	bem_ZM
+B	bez
+B	bez_TZ
+B	bg
+L	bg	or	2	s	{0} или {1}
+L	bg	or	end	s	{0} или {1}
+L	bg	standard	2	s	{0} и {1}
+L	bg	standard	end	s	{0} и {1}
+L	bg	standard-narrow	2	s	{0}, {1}
+L	bg	unit	end	s	{0} и {1}
+L	bg	unit-short	end	s	{0}, {1}
+B	bg_BG
+B	bgc
+B	bgc_IN
+B	bho
+B	bho_IN
+B	blo
+L	blo	or	2	s	{0} koo {1}
+L	blo	or	end	s	{0} koo {1}
+L	blo	standard	2	s	{0} na {1}
+L	blo	standard	end	s	{0} na {1}
+L	blo	standard-short	2	s	{0} & {1}
+L	blo	standard-short	end	s	{0} & {1}
+L	blo	unit-narrow	2	s	{0}, {1}
+L	blo	unit-narrow	end	s	{0}, {1}
+B	blo_BJ
+B	bm
+B	bm_ML
+B	bn
+L	bn	or	2	s	{0} বা {1}
+L	bn	or	end	s	{0}, বা {1}
+L	bn	standard	2	s	{0} এবং {1}
+L	bn	standard	end	s	{0} এবং {1}
+L	bn	standard-narrow	2	s	{0}, {1}
+L	bn	standard-narrow	end	s	{0}, {1}
+L	bn	unit-short	2	s	{0}, {1}
+L	bn	unit-short	end	s	{0}, {1}
+B	bn_BD
+B	bn_IN
+B	bo
+B	bo_CN
+B	bo_IN
+B	br
+L	br	or	2	s	{0} pe {1}
+L	br	or	end	s	{0} pe {1}
+L	br	standard	2	s	{0} ha {1}
+L	br	standard	end	s	{0} ha {1}
+L	br	standard-short	2	s	{0} & {1}
+L	br	standard-short	end	s	{0} & {1}
+L	br	unit-short	2	s	{0}, {1}
+L	br	unit-short	end	s	{0}, {1}
+B	br_FR
+B	brx
+L	brx	standard	2	s	{0} आरो {1}
+L	brx	standard	end	s	{0}, आरो {1}
+B	brx_IN
+B	bs
+L	bs	or	2	s	{0} ili {1}
+L	bs	or	end	s	{0} ili {1}
+L	bs	standard	2	s	{0} i {1}
+L	bs	standard	end	s	{0} i {1}
+B	bs_BA
+A	bs_BA	bs_Latn_BA
+B	bs_Cyrl
+P	bs_Cyrl	root
+L	bs_Cyrl	standard	2	s	{0} и {1}
+L	bs_Cyrl	standard	end	s	{0} и {1}
+B	bs_Cyrl_BA
+B	bs_Latn
+B	bs_Latn_BA
+B	ca
+L	ca	or	2	s	{0} o {1}
+L	ca	or	end	s	{0} o {1}
+L	ca	standard	2	s	{0} i {1}
+L	ca	standard	end	s	{0} i {1}
+B	ca_AD
+B	ca_ES
+B	ca_FR
+B	ca_IT
+B	ccp
+L	ccp	standard	2	s	{0} 𑄃𑄳𑄃 {1}
+L	ccp	standard	end	s	{0} 𑄃𑄳𑄃 {1}
+L	ccp	unit-short	2	s	{0}, {1}
+L	ccp	unit-short	end	s	{0}, {1}
+B	ccp_BD
+B	ccp_IN
+B	ce
+B	ce_RU
+B	ceb
+L	ceb	or	2	s	{0} o {1}
+L	ceb	or	end	s	{0}, o {1}
+L	ceb	standard	2	s	{0} ug {1}
+L	ceb	standard	end	s	{0}, ug {1}
+L	ceb	standard-narrow	2	s	{0}, {1}
+L	ceb	standard-narrow	end	s	{0}, {1}
+L	ceb	unit-narrow	2	s	{0} {1}
+L	ceb	unit-narrow	end	s	{0} {1}
+L	ceb	unit-narrow	middle	s	{0} {1}
+L	ceb	unit-narrow	start	s	{0} {1}
+L	ceb	unit-short	2	s	{0}, {1}
+L	ceb	unit-short	end	s	{0}, {1}
+B	ceb_PH
+B	cgg
+B	cgg_UG
+B	chr
+L	chr	or	2	s	{0} ᎠᎴᏱᎩ {1}
+L	chr	or	end	s	{0}, ᎠᎴᏱᎩ {1}
+L	chr	standard	2	s	{0} ᎠᎴ {1}
+L	chr	standard	end	s	{0}, ᎠᎴ {1}
+L	chr	standard-narrow	2	s	{0}, {1}
+L	chr	standard-short	2	s	{0} & {1}
+L	chr	standard-short	end	s	{0}, & {1}
+L	chr	unit-narrow	2	s	{0} {1}
+L	chr	unit-narrow	end	s	{0} {1}
+L	chr	unit-narrow	middle	s	{0} {1}
+L	chr	unit-narrow	start	s	{0} {1}
+L	chr	unit-short	2	s	{0}, {1}
+L	chr	unit-short	end	s	{0}, {1}
+B	chr_US
+B	ckb
+B	ckb_IQ
+B	ckb_IR
+B	cs
+L	cs	or	2	s	{0} nebo {1}
+L	cs	or	end	s	{0} nebo {1}
+L	cs	standard	2	s	{0} a {1}
+L	cs	standard	end	s	{0} a {1}
+L	cs	standard-narrow	2	s	{0}, {1}
+L	cs	standard-narrow	end	s	{0}, {1}
+L	cs	unit	2	s	{0} a {1}
+L	cs	unit-narrow	2	s	{0} {1}
+L	cs	unit-narrow	end	s	{0} {1}
+L	cs	unit-narrow	middle	s	{0} {1}
+L	cs	unit-narrow	start	s	{0} {1}
+L	cs	unit-short	2	s	{0}, {1}
+B	cs_CZ
+B	csw
+B	csw_CA
+B	cv
+L	cv	or	2	s	{0} е {1}
+L	cv	or	end	s	{0} е {1}
+L	cv	standard	2	s	{0} тата {1}
+L	cv	standard	end	s	{0} тата {1}
+L	cv	standard-narrow	2	s	{0}, {1}
+L	cv	standard-narrow	end	s	{0}, {1}
+L	cv	unit-short	2	s	{0} {1}
+L	cv	unit-short	end	s	{0} {1}
+L	cv	unit-short	middle	s	{0} {1}
+L	cv	unit-short	start	s	{0} {1}
+B	cv_RU
+B	cy
+L	cy	or	2	s	{0} neu {1}
+L	cy	or	end	s	{0} neu {1}
+L	cy	standard	2	s	{0} a(c) {1}
+L	cy	standard	end	s	{0}, a(c) {1}
+L	cy	standard-narrow	2	s	{0}, {1}
+L	cy	standard-narrow	end	s	{0}, {1}
+L	cy	unit-short	2	s	{0}, {1}
+L	cy	unit-short	end	s	{0}, {1}
+B	cy_GB
+B	da
+L	da	or	2	s	{0} eller {1}
+L	da	or	end	s	{0} eller {1}
+L	da	or-short	2	s	{0} el. {1}
+L	da	or-short	end	s	{0} el. {1}
+L	da	standard	2	s	{0} og {1}
+L	da	standard	end	s	{0} og {1}
+B	da_DK
+B	da_GL
+B	dav
+B	dav_KE
+B	de
+L	de	or	2	s	{0} oder {1}
+L	de	or	end	s	{0} oder {1}
+L	de	standard	2	s	{0} und {1}
+L	de	standard	end	s	{0} und {1}
+L	de	unit-short	2	s	{0}, {1}
+B	de_AT
+B	de_BE
+B	de_CH
+B	de_DE
+B	de_IT
+B	de_LI
+B	de_LU
+B	dje
+B	dje_NE
+B	doi
+L	doi	standard	2	s	{0} ते {1}
+L	doi	standard	end	s	{0}, ते {1}
+B	doi_IN
+B	dsb
+L	dsb	or	2	s	{0} abo {1}
+L	dsb	or	end	s	{0} abo {1}
+L	dsb	standard	2	s	{0} a {1}
+L	dsb	standard	end	s	{0} a {1}
+L	dsb	unit	2	s	{0} a {1}
+L	dsb	unit-narrow	end	s	{0}, {1}
+L	dsb	unit-short	2	s	{0}, {1}
+B	dsb_DE
+B	dua
+B	dua_CM
+B	dyo
+B	dyo_SN
+B	dz
+L	dz	standard	2	s	{0} དང་ {1}
+L	dz	standard	end	s	{0} དང་ {1}
+L	dz	standard	middle	s	{0} དང་ {1}
+L	dz	standard	start	s	{0} དང་ {1}
+B	dz_BT
+B	ebu
+B	ebu_KE
+B	ee
+L	ee	standard	2	s	{0} kple {1}
+L	ee	standard	end	s	{0}, kple {1}
+B	ee_GH
+B	ee_TG
+B	el
+L	el	or	2	s	{0} ή {1}
+L	el	or	end	s	{0} ή {1}
+L	el	standard	2	s	{0} και {1}
+L	el	standard	end	s	{0} και {1}
+L	el	standard-narrow	2	s	{0}, {1}
+L	el	standard-narrow	end	s	{0}, {1}
+L	el	unit-narrow	2	s	{0} {1}
+L	el	unit-narrow	end	s	{0} {1}
+L	el	unit-narrow	middle	s	{0} {1}
+L	el	unit-narrow	start	s	{0} {1}
+L	el	unit-short	2	s	{0}, {1}
+L	el	unit-short	end	s	{0}, {1}
+B	el_CY
+B	el_GR
+B	en
+L	en	or	2	s	{0} or {1}
+L	en	or	end	s	{0}, or {1}
+L	en	or	middle	s	{0}, {1}
+L	en	or	start	s	{0}, {1}
+L	en	or-narrow	2	s	{0} or {1}
+L	en	or-narrow	end	s	{0}, or {1}
+L	en	or-narrow	middle	s	{0}, {1}
+L	en	or-narrow	start	s	{0}, {1}
+L	en	or-short	2	s	{0} or {1}
+L	en	or-short	end	s	{0}, or {1}
+L	en	or-short	middle	s	{0}, {1}
+L	en	or-short	start	s	{0}, {1}
+L	en	standard	2	s	{0} and {1}
+L	en	standard	end	s	{0}, and {1}
+L	en	standard	middle	s	{0}, {1}
+L	en	standard	start	s	{0}, {1}
+L	en	standard-narrow	2	s	{0}, {1}
+L	en	standard-narrow	end	s	{0}, {1}
+L	en	standard-narrow	middle	s	{0}, {1}
+L	en	standard-narrow	start	s	{0}, {1}
+L	en	standard-short	2	s	{0} & {1}
+L	en	standard-short	end	s	{0}, & {1}
+L	en	standard-short	middle	s	{0}, {1}
+L	en	standard-short	start	s	{0}, {1}
+L	en	unit	2	s	{0}, {1}
+L	en	unit	end	s	{0}, {1}
+L	en	unit	middle	s	{0}, {1}
+L	en	unit	start	s	{0}, {1}
+L	en	unit-narrow	2	s	{0} {1}
+L	en	unit-narrow	end	s	{0} {1}
+L	en	unit-narrow	middle	s	{0} {1}
+L	en	unit-narrow	start	s	{0} {1}
+L	en	unit-short	2	s	{0}, {1}
+L	en	unit-short	end	s	{0}, {1}
+L	en	unit-short	middle	s	{0}, {1}
+L	en	unit-short	start	s	{0}, {1}
+B	en_001
+L	en_001	or	end	s	{0} or {1}
+L	en_001	or-narrow	end	s	{0} or {1}
+L	en_001	or-short	end	s	{0} or {1}
+L	en_001	standard	end	s	{0} and {1}
+L	en_001	standard-short	2	s	{0} and {1}
+L	en_001	standard-short	end	s	{0} and {1}
+B	en_150
+P	en_150	en_001
+B	en_AE
+B	en_AG
+P	en_AG	en_001
+B	en_AI
+P	en_AI	en_001
+B	en_AS
+B	en_AT
+P	en_AT	en_150
+B	en_AU
+P	en_AU	en_001
+B	en_BB
+P	en_BB	en_001
+B	en_BE
+P	en_BE	en_150
+B	en_BI
+B	en_BM
+P	en_BM	en_001
+B	en_BS
+P	en_BS	en_001
+B	en_BW
+P	en_BW	en_001
+B	en_BZ
+P	en_BZ	en_001
+B	en_CA
+L	en_CA	or	end	s	{0} or {1}
+L	en_CA	or-narrow	end	s	{0} or {1}
+L	en_CA	or-short	end	s	{0} or {1}
+L	en_CA	standard	end	s	{0} and {1}
+L	en_CA	standard-short	2	s	{0} and {1}
+L	en_CA	standard-short	end	s	{0} and {1}
+B	en_CC
+P	en_CC	en_001
+B	en_CH
+P	en_CH	en_150
+B	en_CK
+P	en_CK	en_001
+B	en_CM
+P	en_CM	en_001
+B	en_CX
+P	en_CX	en_001
+B	en_CY
+P	en_CY	en_001
+B	en_DE
+P	en_DE	en_150
+B	en_DG
+P	en_DG	en_001
+B	en_DK
+P	en_DK	en_150
+B	en_DM
+P	en_DM	en_001
+B	en_ER
+P	en_ER	en_001
+B	en_FI
+P	en_FI	en_150
+B	en_FJ
+P	en_FJ	en_001
+B	en_FK
+P	en_FK	en_001
+B	en_FM
+P	en_FM	en_001
+B	en_GB
+P	en_GB	en_001
+B	en_GD
+P	en_GD	en_001
+B	en_GG
+P	en_GG	en_001
+B	en_GH
+P	en_GH	en_001
+B	en_GI
+P	en_GI	en_001
+B	en_GM
+P	en_GM	en_001
+B	en_GU
+B	en_GY
+P	en_GY	en_001
+B	en_HK
+P	en_HK	en_001
+B	en_ID
+P	en_ID	en_001
+B	en_IE
+P	en_IE	en_001
+B	en_IL
+P	en_IL	en_001
+B	en_IM
+P	en_IM	en_001
+B	en_IN
+P	en_IN	en_001
+L	en_IN	standard-narrow	end	s	{0}, and {1}
+B	en_IO
+P	en_IO	en_001
+B	en_JE
+P	en_JE	en_001
+B	en_JM
+P	en_JM	en_001
+B	en_KE
+P	en_KE	en_001
+B	en_KI
+P	en_KI	en_001
+B	en_KN
+P	en_KN	en_001
+B	en_KY
+P	en_KY	en_001
+B	en_LC
+P	en_LC	en_001
+B	en_LR
+P	en_LR	en_001
+B	en_LS
+P	en_LS	en_001
+B	en_MG
+P	en_MG	en_001
+B	en_MH
+B	en_MO
+P	en_MO	en_001
+B	en_MP
+B	en_MS
+P	en_MS	en_001
+B	en_MT
+P	en_MT	en_001
+B	en_MU
+P	en_MU	en_001
+B	en_MV
+P	en_MV	en_001
+B	en_MW
+P	en_MW	en_001
+B	en_MY
+P	en_MY	en_001
+B	en_NA
+P	en_NA	en_001
+B	en_NF
+P	en_NF	en_001
+B	en_NG
+P	en_NG	en_001
+B	en_NH
+A	en_NH	en_VU
+B	en_NL
+P	en_NL	en_150
+B	en_NR
+P	en_NR	en_001
+B	en_NU
+P	en_NU	en_001
+B	en_NZ
+P	en_NZ	en_001
+B	en_PG
+P	en_PG	en_001
+B	en_PH
+B	en_PK
+P	en_PK	en_001
+B	en_PN
+P	en_PN	en_001
+B	en_PR
+B	en_PW
+P	en_PW	en_001
+B	en_RH
+A	en_RH	en_ZW
+B	en_RW
+P	en_RW	en_001
+B	en_SB
+P	en_SB	en_001
+B	en_SC
+P	en_SC	en_001
+B	en_SD
+P	en_SD	en_001
+B	en_SE
+P	en_SE	en_150
+B	en_SG
+P	en_SG	en_001
+B	en_SH
+P	en_SH	en_001
+B	en_SI
+P	en_SI	en_150
+B	en_SL
+P	en_SL	en_001
+B	en_SS
+P	en_SS	en_001
+B	en_SX
+P	en_SX	en_001
+B	en_SZ
+P	en_SZ	en_001
+B	en_TC
+P	en_TC	en_001
+B	en_TK
+P	en_TK	en_001
+B	en_TO
+P	en_TO	en_001
+B	en_TT
+P	en_TT	en_001
+B	en_TV
+P	en_TV	en_001
+B	en_TZ
+P	en_TZ	en_001
+B	en_UG
+P	en_UG	en_001
+B	en_UM
+B	en_US
+B	en_US_POSIX
+B	en_VC
+P	en_VC	en_001
+B	en_VG
+P	en_VG	en_001
+B	en_VI
+B	en_VU
+P	en_VU	en_001
+B	en_WS
+P	en_WS	en_001
+B	en_ZA
+P	en_ZA	en_001
+B	en_ZM
+P	en_ZM	en_001
+B	en_ZW
+P	en_ZW	en_001
+B	eo
+B	eo_001
+B	es
+L	es	or	2	s	{0} o {1}
+L	es	or	end	s	{0} o {1}
+L	es	standard	2	s	{0} y {1}
+L	es	standard	end	s	{0} y {1}
+L	es	unit	end	s	{0} y {1}
+L	es	unit-narrow	2	s	{0} {1}
+L	es	unit-narrow	end	s	{0} {1}
+L	es	unit-narrow	middle	s	{0} {1}
+L	es	unit-narrow	start	s	{0} {1}
+L	es	unit-short	end	s	{0}, {1}
+B	es_419
+B	es_AR
+P	es_AR	es_419
+B	es_BO
+P	es_BO	es_419
+B	es_BR
+P	es_BR	es_419
+B	es_BZ
+P	es_BZ	es_419
+B	es_CL
+P	es_CL	es_419
+B	es_CO
+P	es_CO	es_419
+B	es_CR
+P	es_CR	es_419
+B	es_CU
+P	es_CU	es_419
+B	es_DO
+P	es_DO	es_419
+L	es_DO	unit-narrow	end	s	{0} y {1}
+L	es_DO	unit-short	end	s	{0} y {1}
+B	es_EA
+B	es_EC
+P	es_EC	es_419
+B	es_ES
+B	es_GQ
+B	es_GT
+P	es_GT	es_419
+B	es_HN
+P	es_HN	es_419
+B	es_IC
+B	es_MX
+P	es_MX	es_419
+B	es_NI
+P	es_NI	es_419
+B	es_PA
+P	es_PA	es_419
+B	es_PE
+P	es_PE	es_419
+B	es_PH
+B	es_PR
+P	es_PR	es_419
+B	es_PY
+P	es_PY	es_419
+L	es_PY	unit-short	end	s	{0} y {1}
+B	es_SV
+P	es_SV	es_419
+B	es_US
+P	es_US	es_419
+L	es_US	unit-short	end	s	{0} y {1}
+B	es_UY
+P	es_UY	es_419
+B	es_VE
+P	es_VE	es_419
+B	et
+L	et	or	2	s	{0} või {1}
+L	et	or	end	s	{0} või {1}
+L	et	standard	2	s	{0} ja {1}
+L	et	standard	end	s	{0} ja {1}
+L	et	standard-narrow	2	s	{0}, {1}
+L	et	standard-narrow	end	s	{0}, {1}
+L	et	unit-narrow	2	s	{0} {1}
+L	et	unit-narrow	end	s	{0} {1}
+L	et	unit-narrow	middle	s	{0} {1}
+L	et	unit-narrow	start	s	{0} {1}
+L	et	unit-short	2	s	{0}, {1}
+L	et	unit-short	end	s	{0}, {1}
+B	et_EE
+B	eu
+L	eu	or	2	s	{0} edo {1}
+L	eu	or	end	s	{0} edo {1}
+L	eu	standard	2	s	{0} eta {1}
+L	eu	standard	end	s	{0} eta {1}
+L	eu	standard-narrow	2	s	{0}, {1}
+L	eu	standard-narrow	end	s	{0}, {1}
+B	eu_ES
+B	ewo
+B	ewo_CM
+B	fa
+L	fa	or	2	s	{0} یا {1}
+L	fa	or	end	s	{0}، یا {1}
+L	fa	or	middle	s	{0}،‏ {1}
+L	fa	or	start	s	{0}،‏ {1}
+L	fa	standard	2	s	{0} و {1}
+L	fa	standard	end	s	{0}، و {1}
+L	fa	standard	middle	s	{0}،‏ {1}
+L	fa	standard	start	s	{0}،‏ {1}
+L	fa	standard-narrow	2	s	{0}،‏ {1}
+L	fa	standard-narrow	end	s	{0}،‏ {1}
+L	fa	unit	2	s	{0} و {1}
+L	fa	unit-narrow	2	s	{0} {1}
+L	fa	unit-narrow	end	s	{0} {1}
+L	fa	unit-narrow	middle	s	{0} {1}
+L	fa	unit-narrow	start	s	{0} {1}
+L	fa	unit-short	2	s	{0}،‏ {1}
+B	fa_AF
+B	fa_IR
+B	ff
+B	ff_Adlm
+P	ff_Adlm	root
+L	ff_Adlm	or	2	s	{0} 𞤥𞤢𞥄𞤯𞤵𞤲 {1}
+L	ff_Adlm	or	end	s	{0}⹁ 𞤥𞤢𞥄𞤯𞤵𞤲 {1}
+L	ff_Adlm	or	middle	s	{0}⹁ {1}
+L	ff_Adlm	or	start	s	{0}⹁ {1}
+L	ff_Adlm	standard	2	s	{0} 𞤫 {1}
+L	ff_Adlm	standard	end	s	{0}⹁ 𞤫 {1}
+L	ff_Adlm	standard	middle	s	{0}⹁ {1}
+L	ff_Adlm	standard	start	s	{0}⹁ {1}
+L	ff_Adlm	standard-narrow	2	s	{0}⹁ {1}
+L	ff_Adlm	standard-narrow	end	s	{0}⹁ {1}
+L	ff_Adlm	standard-short	2	s	{0} & {1}
+L	ff_Adlm	standard-short	end	s	{0}⹁ & {1}
+L	ff_Adlm	unit	end	s	{0} 𞤫 {1}
+L	ff_Adlm	unit-narrow	2	s	{0} {1}
+L	ff_Adlm	unit-narrow	end	s	{0} {1}
+L	ff_Adlm	unit-narrow	middle	s	{0} {1}
+L	ff_Adlm	unit-narrow	start	s	{0} {1}
+L	ff_Adlm	unit-short	end	s	{0}, {1}
+L	ff_Adlm	unit-short	middle	s	{0}, {1}
+B	ff_Adlm_BF
+B	ff_Adlm_CM
+B	ff_Adlm_GH
+B	ff_Adlm_GM
+B	ff_Adlm_GN
+B	ff_Adlm_GW
+B	ff_Adlm_LR
+B	ff_Adlm_MR
+B	ff_Adlm_NE
+B	ff_Adlm_NG
+B	ff_Adlm_SL
+B	ff_Adlm_SN
+B	ff_CM
+A	ff_CM	ff_Latn_CM
+B	ff_GN
+A	ff_GN	ff_Latn_GN
+B	ff_Latn
+B	ff_Latn_BF
+B	ff_Latn_CM
+B	ff_Latn_GH
+B	ff_Latn_GM
+B	ff_Latn_GN
+B	ff_Latn_GW
+B	ff_Latn_LR
+B	ff_Latn_MR
+B	ff_Latn_NE
+B	ff_Latn_NG
+B	ff_Latn_SL
+B	ff_Latn_SN
+B	ff_MR
+A	ff_MR	ff_Latn_MR
+B	ff_SN
+A	ff_SN	ff_Latn_SN
+B	fi
+L	fi	or	2	s	{0} tai {1}
+L	fi	or	end	s	{0} tai {1}
+L	fi	standard	2	s	{0} ja {1}
+L	fi	standard	end	s	{0} ja {1}
+L	fi	unit	2	s	{0} ja {1}
+L	fi	unit	end	s	{0} ja {1}
+L	fi	unit-narrow	2	s	{0} {1}
+L	fi	unit-narrow	end	s	{0} {1}
+L	fi	unit-narrow	middle	s	{0} {1}
+L	fi	unit-narrow	start	s	{0} {1}
+L	fi	unit-short	2	s	{0}, {1}
+L	fi	unit-short	end	s	{0}, {1}
+B	fi_FI
+B	fil
+L	fil	or	2	s	{0} o {1}
+L	fil	or	end	s	{0}, o {1}
+L	fil	standard	2	s	{0} at {1}
+L	fil	standard	end	s	{0}, at {1}
+L	fil	standard-narrow	2	s	{0}, {1}
+L	fil	standard-narrow	end	s	{0}, {1}
+L	fil	unit-narrow	2	s	{0} {1}
+L	fil	unit-narrow	end	s	{0} {1}
+L	fil	unit-narrow	middle	s	{0} {1}
+L	fil	unit-narrow	start	s	{0} {1}
+L	fil	unit-short	2	s	{0}, {1}
+L	fil	unit-short	end	s	{0}, {1}
+B	fil_PH
+B	fo
+L	fo	or	2	s	{0} ella {1}
+L	fo	or	end	s	{0}, ella {1}
+L	fo	standard	2	s	{0} og {1}
+L	fo	standard	end	s	{0}, og {1}
+L	fo	standard-narrow	2	s	{0}, {1}
+L	fo	standard-narrow	end	s	{0}, {1}
+L	fo	standard-short	2	s	{0} & {1}
+L	fo	standard-short	end	s	{0}, & {1}
+L	fo	unit	end	s	{0} og {1}
+L	fo	unit-narrow	2	s	{0} {1}
+L	fo	unit-narrow	end	s	{0} {1}
+L	fo	unit-narrow	middle	s	{0} {1}
+L	fo	unit-narrow	start	s	{0} {1}
+L	fo	unit-short	2	s	{0}, {1}
+L	fo	unit-short	end	s	{0}, {1}
+B	fo_DK
+B	fo_FO
+B	fr
+L	fr	or	2	s	{0} ou {1}
+L	fr	or	end	s	{0} ou {1}
+L	fr	standard	2	s	{0} et {1}
+L	fr	standard	end	s	{0} et {1}
+L	fr	standard-narrow	2	s	{0}, {1}
+L	fr	standard-narrow	end	s	{0}, {1}
+L	fr	unit-narrow	2	s	{0} {1}
+L	fr	unit-narrow	end	s	{0} {1}
+L	fr	unit-narrow	middle	s	{0} {1}
+L	fr	unit-narrow	start	s	{0} {1}
+B	fr_BE
+B	fr_BF
+B	fr_BI
+B	fr_BJ
+B	fr_BL
+B	fr_CA
+B	fr_CD
+B	fr_CF
+B	fr_CG
+B	fr_CH
+B	fr_CI
+B	fr_CM
+B	fr_DJ
+B	fr_DZ
+B	fr_FR
+B	fr_GA
+B	fr_GF
+B	fr_GN
+B	fr_GP
+B	fr_GQ
+B	fr_HT
+B	fr_KM
+B	fr_LU
+B	fr_MA
+B	fr_MC
+B	fr_MF
+B	fr_MG
+B	fr_ML
+B	fr_MQ
+B	fr_MR
+B	fr_MU
+B	fr_NC
+B	fr_NE
+B	fr_PF
+B	fr_PM
+B	fr_RE
+B	fr_RW
+B	fr_SC
+B	fr_SN
+B	fr_SY
+B	fr_TD
+B	fr_TG
+B	fr_TN
+B	fr_VU
+B	fr_WF
+B	fr_YT
+B	fur
+L	fur	standard	2	s	{0} e {1}
+L	fur	standard	end	s	{0} e {1}
+B	fur_IT
+B	fy
+L	fy	standard	2	s	{0} en {1}
+L	fy	standard	end	s	{0} en {1}
+L	fy	unit	2	s	{0} en {1}
+L	fy	unit-short	2	s	{0}, {1}
+L	fy	unit-short	end	s	{0}, {1}
+B	fy_NL
+B	ga
+L	ga	or	2	s	{0} nó {1}
+L	ga	or	end	s	{0} nó {1}
+L	ga	standard	2	s	{0} agus {1}
+L	ga	standard	end	s	{0} agus {1}
+L	ga	standard-narrow	2	s	{0}, {1}
+L	ga	standard-narrow	end	s	{0}, {1}
+L	ga	unit	2	s	{0} agus {1}
+L	ga	unit	end	s	{0} agus {1}
+L	ga	unit-narrow	2	s	{0} {1}
+L	ga	unit-narrow	end	s	{0} {1}
+L	ga	unit-narrow	middle	s	{0} {1}
+L	ga	unit-narrow	start	s	{0} {1}
+L	ga	unit-short	2	s	{0}, {1}
+L	ga	unit-short	end	s	{0}, {1}
+B	ga_GB
+B	ga_IE
+B	gd
+L	gd	or	2	s	{0} no {1}
+L	gd	or	end	s	{0} no {1}
+L	gd	standard	2	s	{0} agus {1}
+L	gd	standard	end	s	{0} agus {1}
+L	gd	standard-narrow	2	s	{0}, {1}
+L	gd	standard-narrow	end	s	{0}, {1}
+L	gd	standard-short	2	s	{0} ⁊ {1}
+L	gd	standard-short	end	s	{0} ⁊ {1}
+L	gd	unit	2	s	{0} agus {1}
+L	gd	unit	end	s	{0} agus {1}
+L	gd	unit-narrow	2	s	{0} {1}
+L	gd	unit-narrow	end	s	{0} {1}
+L	gd	unit-narrow	middle	s	{0} {1}
+L	gd	unit-narrow	start	s	{0} {1}
+L	gd	unit-short	2	s	{0} ’s {1}
+L	gd	unit-short	end	s	{0} ’s {1}
+B	gd_GB
+B	gl
+L	gl	or	2	s	{0} ou {1}
+L	gl	or	end	s	{0} ou {1}
+L	gl	standard	2	s	{0} e {1}
+L	gl	standard	end	s	{0} e {1}
+L	gl	unit	2	s	{0} e {1}
+L	gl	unit	end	s	{0} e {1}
+L	gl	unit-short	2	s	{0}, {1}
+L	gl	unit-short	end	s	{0}, {1}
+B	gl_ES
+B	gsw
+L	gsw	standard	2	s	{0} und {1}
+L	gsw	standard	end	s	{0} und {1}
+B	gsw_CH
+B	gsw_FR
+B	gsw_LI
+B	gu
+L	gu	or	2	s	{0} અથવા {1}
+L	gu	or	end	s	{0}, અથવા {1}
+L	gu	or-short	end	s	{0} અથવા {1}
+L	gu	standard	2	s	{0} અને {1}
+L	gu	standard	end	s	{0} અને {1}
+L	gu	standard-narrow	2	s	{0}, {1}
+L	gu	standard-narrow	end	s	{0}, {1}
+L	gu	unit	2	s	{0} અને {1}
+L	gu	unit-short	2	s	{0}, {1}
+L	gu	unit-short	end	s	{0}, {1}
+B	gu_IN
+B	guz
+B	guz_KE
+B	gv
+B	gv_IM
+B	ha
+L	ha	or	2	s	{0} ko {1}
+L	ha	or	end	s	{0} ko {1}
+L	ha	standard	2	s	{0} da {1}
+L	ha	standard	end	s	{0}, da {1}
+L	ha	unit-short	2	s	{0}, {1}
+L	ha	unit-short	end	s	{0}, {1}
+B	ha_GH
+B	ha_NE
+B	ha_NG
+B	haw
+B	haw_US
+B	he
+L	he	or	2	s	{0} או {1}
+L	he	or	end	s	{0} או {1}
+L	he	standard	2	s	{0} ו{1}
+L	he	standard	end	s	{0} ו{1}
+L	he	unit	end	s	{0} ו-{1}
+L	he	unit-narrow	2	s	{0} {1}
+L	he	unit-narrow	end	s	{0} {1}
+L	he	unit-narrow	middle	s	{0} {1}
+L	he	unit-narrow	start	s	{0} {1}
+L	he	unit-short	2	s	{0}, {1}
+L	he	unit-short	end	s	{0}, {1}
+B	he_IL
+B	hi
+L	hi	or	2	s	{0} या {1}
+L	hi	or	end	s	{0} या {1}
+L	hi	standard	2	s	{0} और {1}
+L	hi	standard	end	s	{0}, और {1}
+L	hi	standard-short	end	s	{0} और {1}
+L	hi	unit	2	s	{0} और {1}
+L	hi	unit	end	s	{0}, और {1}
+L	hi	unit-narrow	2	s	{0} {1}
+L	hi	unit-narrow	end	s	{0} {1}
+L	hi	unit-short	2	s	{0}, {1}
+L	hi	unit-short	end	s	{0}, {1}
+B	hi_IN
+B	hi_Latn
+P	hi_Latn	en_IN
+L	hi_Latn	or	2	s	{0} yaa {1}
+L	hi_Latn	or	end	s	{0} yaa {1}
+L	hi_Latn	or-narrow	2	s	{0} yaa {1}
+L	hi_Latn	or-narrow	end	s	{0} yaa {1}
+L	hi_Latn	or-short	2	s	{0} yaa {1}
+L	hi_Latn	or-short	end	s	{0} yaa {1}
+L	hi_Latn	standard	2	s	{0} aur {1}
+L	hi_Latn	standard	end	s	{0}, aur {1}
+L	hi_Latn	standard-narrow	2	s	{0} aur {1}
+L	hi_Latn	standard-narrow	end	s	{0}, {1}
+L	hi_Latn	standard-short	2	s	{0} aur {1}
+L	hi_Latn	standard-short	end	s	{0}, aur {1}
+L	hi_Latn	unit	2	s	{0} aur {1}
+L	hi_Latn	unit	end	s	{0}, aur {1}
+L	hi_Latn	unit-narrow	2	s	{0}, {1}
+L	hi_Latn	unit-narrow	end	s	{0}, {1}
+L	hi_Latn	unit-narrow	middle	s	{0}, {1}
+L	hi_Latn	unit-narrow	start	s	{0}, {1}
+B	hi_Latn_IN
+B	hr
+L	hr	or	2	s	{0} ili {1}
+L	hr	or	end	s	{0} ili {1}
+L	hr	standard	2	s	{0} i {1}
+L	hr	standard	end	s	{0} i {1}
+L	hr	unit-narrow	2	s	{0} {1}
+L	hr	unit-narrow	end	s	{0} {1}
+L	hr	unit-narrow	middle	s	{0} {1}
+L	hr	unit-narrow	start	s	{0} {1}
+B	hr_BA
+B	hr_HR
+B	hsb
+L	hsb	or	2	s	{0} abo {1}
+L	hsb	or	end	s	{0} abo {1}
+L	hsb	standard	2	s	{0} a {1}
+L	hsb	standard	end	s	{0} a {1}
+L	hsb	unit	2	s	{0} a {1}
+L	hsb	unit-narrow	end	s	{0}, {1}
+L	hsb	unit-short	2	s	{0}, {1}
+B	hsb_DE
+B	hu
+L	hu	or	2	s	{0} vagy {1}
+L	hu	or	end	s	{0} vagy {1}
+L	hu	standard	2	s	{0} és {1}
+L	hu	standard	end	s	{0} és {1}
+B	hu_HU
+B	hy
+L	hy	or	2	s	{0} կամ {1}
+L	hy	or	end	s	{0} կամ {1}
+L	hy	standard	2	s	{0} և {1}
+L	hy	standard	end	s	{0} և {1}
+L	hy	standard-narrow	2	s	{0}, {1}
+L	hy	standard-narrow	end	s	{0}, {1}
+L	hy	unit	middle	s	{0}, {1}
+L	hy	unit	start	s	{0}, {1}
+L	hy	unit-narrow	2	s	{0} {1}
+L	hy	unit-narrow	end	s	{0} {1}
+L	hy	unit-short	middle	s	{0} {1}
+L	hy	unit-short	start	s	{0} {1}
+B	hy_AM
+B	ia
+L	ia	or	2	s	{0} o {1}
+L	ia	or	end	s	{0} o {1}
+L	ia	standard	2	s	{0} e {1}
+L	ia	standard	end	s	{0} e {1}
+L	ia	standard-narrow	2	s	{0}, {1}
+L	ia	standard-narrow	end	s	{0}, {1}
+L	ia	unit-narrow	2	s	{0} {1}
+L	ia	unit-narrow	end	s	{0} {1}
+L	ia	unit-narrow	middle	s	{0} {1}
+L	ia	unit-narrow	start	s	{0} {1}
+L	ia	unit-short	2	s	{0}, {1}
+L	ia	unit-short	end	s	{0}, {1}
+B	ia_001
+B	id
+L	id	or	2	s	{0} atau {1}
+L	id	or	end	s	{0}, atau {1}
+L	id	standard	2	s	{0} dan {1}
+L	id	standard	end	s	{0}, dan {1}
+L	id	standard-narrow	2	s	{0}, {1}
+L	id	standard-narrow	end	s	{0}, {1}
+L	id	unit-short	2	s	{0}, {1}
+L	id	unit-short	end	s	{0}, {1}
+B	id_ID
+B	ie
+B	ie_EE
+B	ig
+L	ig	standard	2	s	{0} na {1}
+L	ig	standard	end	s	{0}, na {1}
+L	ig	standard-narrow	2	s	{0}, {1}
+B	ig_NG
+B	ii
+B	ii_CN
+B	in
+A	in	id
+B	in_ID
+A	in_ID	id_ID
+B	is
+L	is	or	2	s	{0} eða {1}
+L	is	or	end	s	{0} eða {1}
+L	is	standard	2	s	{0} og {1}
+L	is	standard	end	s	{0} og {1}
+L	is	standard-narrow	2	s	{0}, {1}
+L	is	standard-narrow	end	s	{0}, {1}
+L	is	unit-narrow	middle	s	{0} {1}
+L	is	unit-narrow	start	s	{0} {1}
+B	is_IS
+B	it
+L	it	or	2	s	{0} o {1}
+L	it	or	end	s	{0} o {1}
+L	it	standard	2	s	{0} e {1}
+L	it	standard	end	s	{0} e {1}
+L	it	unit-narrow	2	s	{0} {1}
+L	it	unit-narrow	end	s	{0} {1}
+L	it	unit-narrow	middle	s	{0} {1}
+L	it	unit-narrow	start	s	{0} {1}
+B	it_CH
+B	it_IT
+B	it_SM
+B	it_VA
+B	iw
+A	iw	he
+B	iw_IL
+A	iw_IL	he_IL
+B	ja
+L	ja	or	2	s	{0}または{1}
+L	ja	or	end	s	{0}、または{1}
+L	ja	or	middle	s	{0}、{1}
+L	ja	or	start	s	{0}、{1}
+L	ja	standard	2	s	{0}、{1}
+L	ja	standard	end	s	{0}、{1}
+L	ja	standard	middle	s	{0}、{1}
+L	ja	standard	start	s	{0}、{1}
+L	ja	unit-narrow	2	s	{0}{1}
+L	ja	unit-narrow	end	s	{0}{1}
+L	ja	unit-narrow	middle	s	{0}{1}
+L	ja	unit-narrow	start	s	{0}{1}
+L	ja	unit-short	2	s	{0} {1}
+L	ja	unit-short	end	s	{0} {1}
+L	ja	unit-short	middle	s	{0} {1}
+L	ja	unit-short	start	s	{0} {1}
+B	ja_JP
+B	ja_JP_TRADITIONAL
+B	jgo
+L	jgo	standard	2	s	{0} pɔp {1}
+L	jgo	standard	end	s	{0}, ḿbɛn ŋ́gɛ {1}
+L	jgo	standard	middle	s	{0}, ŋ́gɛ {1}
+L	jgo	standard	start	s	{0}, ŋ́gɛ {1}
+B	jgo_CM
+B	jmc
+B	jmc_TZ
+B	jv
+L	jv	or	2	s	{0} utowo {1}
+L	jv	or	end	s	{0}, utowo {1}
+L	jv	standard	2	s	{0} lan {1}
+L	jv	standard	end	s	{0}, lan {1}
+L	jv	standard-narrow	2	s	{0}, {1}
+L	jv	standard-narrow	end	s	{0}, {1}
+L	jv	unit-narrow	2	s	{0} {1}
+L	jv	unit-narrow	end	s	{0} {1}
+L	jv	unit-narrow	middle	s	{0} {1}
+L	jv	unit-narrow	start	s	{0} {1}
+L	jv	unit-short	2	s	{0}, {1}
+L	jv	unit-short	end	s	{0}, {1}
+B	jv_ID
+B	ka
+L	ka	or	2	s	{0} ან {1}
+L	ka	or	end	s	{0} ან {1}
+L	ka	standard	2	s	{0} და {1}
+L	ka	standard	end	s	{0} და {1}
+L	ka	unit-short	2	s	{0}, {1}
+L	ka	unit-short	end	s	{0}, {1}
+B	ka_GE
+B	kab
+B	kab_DZ
+B	kam
+B	kam_KE
+B	kde
+B	kde_TZ
+B	kea
+L	kea	or	2	s	{0} o {1}
+L	kea	or	end	s	{0} o {1}
+L	kea	standard	2	s	{0} i {1}
+L	kea	standard	end	s	{0} i {1}
+L	kea	unit	2	s	{0} i {1}
+L	kea	unit	end	s	{0} i {1}
+L	kea	unit-short	2	s	{0}, {1}
+L	kea	unit-short	end	s	{0}, {1}
+B	kea_CV
+B	kgp
+L	kgp	or	2	s	{0} ketũmỹr {1}
+L	kgp	or	end	s	{0} ketũmỹr {1}
+L	kgp	standard	2	s	{0} kar {1}
+L	kgp	standard	end	s	{0} kar {1}
+L	kgp	standard-narrow	2	s	{0}, {1}
+L	kgp	standard-narrow	end	s	{0}, {1}
+L	kgp	unit-narrow	2	s	{0} {1}
+L	kgp	unit-narrow	end	s	{0} {1}
+L	kgp	unit-narrow	middle	s	{0} {1}
+L	kgp	unit-narrow	start	s	{0} {1}
+B	kgp_BR
+B	khq
+B	khq_ML
+B	ki
+B	ki_KE
+B	kk
+L	kk	or	2	s	{0} не {1}
+L	kk	or	end	s	{0}, не болмаса {1}
+L	kk	standard	2	s	{0} және {1}
+L	kk	unit-short	2	s	{0} {1}
+L	kk	unit-short	end	s	{0} {1}
+L	kk	unit-short	middle	s	{0} {1}
+L	kk	unit-short	start	s	{0} {1}
+B	kk_KZ
+B	kkj
+B	kkj_CM
+B	kl
+B	kl_GL
+B	kln
+B	kln_KE
+B	km
+L	km	or	2	s	{0} ឬ {1}
+L	km	or	end	s	{0} ឬ {1}
+L	km	standard	2	s	{0} និង​{1}
+L	km	standard	end	s	{0} និង {1}
+L	km	standard-narrow	2	s	{0}, {1}
+L	km	standard-narrow	end	s	{0}, {1}
+L	km	standard-short	2	s	{0} និង {1}
+L	km	unit-short	2	s	{0} {1}
+L	km	unit-short	end	s	{0} {1}
+L	km	unit-short	middle	s	{0} {1}
+L	km	unit-short	start	s	{0} {1}
+B	km_KH
+B	kn
+L	kn	or	2	s	{0} ಅಥವಾ {1}
+L	kn	or	end	s	{0}, ಅಥವಾ {1}
+L	kn	standard	2	s	{0} ಮತ್ತು {1}
+L	kn	standard	end	s	{0}, ಮತ್ತು {1}
+L	kn	standard-narrow	2	s	{0}, {1}
+L	kn	standard-narrow	end	s	{0}, {1}
+L	kn	unit-narrow	2	s	{0} {1}
+L	kn	unit-short	2	s	{0}, {1}
+L	kn	unit-short	end	s	{0}, {1}
+B	kn_IN
+B	ko
+L	ko	or	2	s	{0} 또는 {1}
+L	ko	or	end	s	{0} 또는 {1}
+L	ko	standard	2	s	{0} 및 {1}
+L	ko	standard	end	s	{0} 및 {1}
+L	ko	unit-short	2	s	{0} {1}
+L	ko	unit-short	end	s	{0} {1}
+L	ko	unit-short	middle	s	{0} {1}
+L	ko	unit-short	start	s	{0} {1}
+B	ko_CN
+B	ko_KP
+B	ko_KR
+B	kok
+L	kok	or	2	s	{0} वा {1}
+L	kok	or	end	s	{0}, वा {1}
+L	kok	standard-narrow	2	s	{0}, {1}
+L	kok	standard-narrow	end	s	{0}, {1}
+L	kok	standard-short	2	s	{0} & {1}
+L	kok	standard-short	end	s	{0}, & {1}
+L	kok	unit-narrow	2	s	{0} {1}
+L	kok	unit-narrow	end	s	{0} {1}
+L	kok	unit-narrow	middle	s	{0} {1}
+L	kok	unit-narrow	start	s	{0} {1}
+B	kok_IN
+B	ks
+L	ks	standard	2	s	{0} تٕہ {1}
+L	ks	standard	end	s	{0}، تٕہ {1}
+L	ks	standard	middle	s	{0}، {1}
+L	ks	standard	start	s	{0}، {1}
+B	ks_Arab
+B	ks_Arab_IN
+B	ks_Deva
+P	ks_Deva	root
+L	ks_Deva	standard	2	s	{0} ति {1}
+L	ks_Deva	standard	end	s	{0}, ति {1}
+B	ks_Deva_IN
+B	ks_IN
+A	ks_IN	ks_Arab_IN
+B	ksb
+B	ksb_TZ
+B	ksf
+B	ksf_CM
+B	ksh
+L	ksh	standard	2	s	{0} un {1}
+L	ksh	standard	end	s	{0} un {1}
+L	ksh	unit-narrow	2	s	{0} {1}
+L	ksh	unit-narrow	end	s	{0} {1}
+L	ksh	unit-narrow	middle	s	{0} {1}
+L	ksh	unit-narrow	start	s	{0} {1}
+L	ksh	unit-short	2	s	{0}, {1}
+L	ksh	unit-short	end	s	{0}, {1}
+B	ksh_DE
+B	ku
+L	ku	or	2	s	{0} an {1}
+L	ku	or	end	s	{0} an {1}
+L	ku	standard	2	s	{0} û {1}
+L	ku	standard	end	s	{0} û {1}
+L	ku	unit-narrow	2	s	{0} {1}
+L	ku	unit-narrow	end	s	{0} {1}
+L	ku	unit-narrow	middle	s	{0} {1}
+L	ku	unit-narrow	start	s	{0} {1}
+B	ku_TR
+B	kw
+B	kw_GB
+B	kxv
+L	kxv	or	2	s	{0} aaḍẽ {1}
+L	kxv	or	end	s	{0}, aadtẽ {1}
+L	kxv	standard	2	s	{0} aḍe {1}
+L	kxv	standard	end	s	{0}, aḍe {1}
+L	kxv	unit	2	s	{0}, {1}
+L	kxv	unit	end	s	{0}, {1}
+L	kxv	unit-narrow	2	s	{0} {1}
+L	kxv	unit-narrow	end	s	{0} {1}
+L	kxv	unit-narrow	middle	s	{0} {1}
+L	kxv	unit-narrow	start	s	{0} {1}
+L	kxv	unit-short	2	s	{0}, {1}
+L	kxv	unit-short	end	s	{0}, {1}
+B	kxv_Deva
+P	kxv_Deva	root
+B	kxv_Deva_IN
+B	kxv_Latn
+B	kxv_Latn_IN
+B	kxv_Orya
+P	kxv_Orya	root
+B	kxv_Orya_IN
+B	kxv_Telu
+P	kxv_Telu	root
+B	kxv_Telu_IN
+B	ky
+L	ky	or	2	s	{0} же {1}
+L	ky	or	end	s	{0} же {1}
+L	ky	standard	2	s	{0} жана {1}
+L	ky	standard	end	s	{0} жана {1}
+L	ky	unit-narrow	2	s	{0} {1}
+L	ky	unit-narrow	end	s	{0} {1}
+L	ky	unit-narrow	middle	s	{0} {1}
+L	ky	unit-narrow	start	s	{0} {1}
+L	ky	unit-short	2	s	{0}, {1}
+L	ky	unit-short	end	s	{0}, {1}
+B	ky_KG
+B	lag
+B	lag_TZ
+B	lb
+L	lb	standard	2	s	{0} a(n) {1}
+L	lb	standard	end	s	{0} a(n) {1}
+L	lb	unit-narrow	2	s	{0} {1}
+L	lb	unit-narrow	end	s	{0} {1}
+L	lb	unit-narrow	middle	s	{0} {1}
+L	lb	unit-narrow	start	s	{0} {1}
+L	lb	unit-short	2	s	{0}, {1}
+L	lb	unit-short	end	s	{0}, {1}
+B	lb_LU
+B	lg
+B	lg_UG
+B	lij
+B	lij_IT
+B	lkt
+B	lkt_US
+B	lmo
+B	lmo_IT
+B	ln
+B	ln_AO
+B	ln_CD
+B	ln_CF
+B	ln_CG
+B	lo
+L	lo	or	2	s	{0} ຫຼື {1}
+L	lo	or	end	s	{0} ຫຼື {1}
+L	lo	standard	2	s	{0} ແລະ {1}
+L	lo	standard-narrow	end	s	{0}, {1}
+L	lo	standard-short	end	s	{0} ແລະ {1}
+L	lo	unit-narrow	2	s	{0} {1}
+L	lo	unit-narrow	end	s	{0} {1}
+L	lo	unit-narrow	middle	s	{0} {1}
+L	lo	unit-narrow	start	s	{0} {1}
+L	lo	unit-short	2	s	{0}, {1}
+B	lo_LA
+B	lrc
+B	lrc_IQ
+B	lrc_IR
+B	lt
+L	lt	or	2	s	{0} ar {1}
+L	lt	or	end	s	{0} ar {1}
+L	lt	standard	2	s	{0} ir {1}
+L	lt	standard	end	s	{0} ir {1}
+L	lt	unit	2	s	{0} ir {1}
+L	lt	unit	end	s	{0} ir {1}
+L	lt	unit-short	2	s	{0} {1}
+L	lt	unit-short	end	s	{0} {1}
+L	lt	unit-short	middle	s	{0} {1}
+L	lt	unit-short	start	s	{0} {1}
+B	lt_LT
+B	lu
+B	lu_CD
+B	luo
+B	luo_KE
+B	luy
+B	luy_KE
+B	lv
+L	lv	or	2	s	{0} vai {1}
+L	lv	or	end	s	{0} vai {1}
+L	lv	standard	2	s	{0} un {1}
+L	lv	standard	end	s	{0} un {1}
+L	lv	unit-narrow	2	s	{0} {1}
+L	lv	unit-narrow	end	s	{0} {1}
+L	lv	unit-narrow	middle	s	{0} {1}
+L	lv	unit-narrow	start	s	{0} {1}
+B	lv_LV
+B	mai
+L	mai	standard	2	s	{0} और {1}
+L	mai	standard	end	s	{0}, और {1}
+B	mai_IN
+B	mas
+B	mas_KE
+B	mas_TZ
+B	mer
+B	mer_KE
+B	mfe
+B	mfe_MU
+B	mg
+B	mg_MG
+B	mgh
+B	mgh_MZ
+B	mgo
+B	mgo_CM
+B	mi
+L	mi	or	2	s	{0} {1} rānei
+L	mi	or	end	s	{0}, {1} rānei
+L	mi	standard-narrow	2	s	{0}, {1}
+L	mi	standard-narrow	end	s	{0}, {1}
+L	mi	standard-short	2	s	{0} & {1}
+L	mi	standard-short	end	s	{0}, & {1}
+L	mi	unit-narrow	2	s	{0} {1}
+L	mi	unit-narrow	end	s	{0} {1}
+L	mi	unit-narrow	middle	s	{0} {1}
+L	mi	unit-narrow	start	s	{0} {1}
+B	mi_NZ
+B	mk
+L	mk	or	2	s	{0} или {1}
+L	mk	or	end	s	{0} или {1}
+L	mk	standard	2	s	{0} и {1}
+L	mk	standard	end	s	{0} и {1}
+B	mk_MK
+B	ml
+L	ml	or	2	s	{0} അല്ലെങ്കിൽ {1}
+L	ml	or	end	s	{0}, അല്ലെങ്കിൽ {1}
+L	ml	standard	2	s	{0} കൂടാതെ {1}
+L	ml	standard	end	s	{0}, {1} എന്നിവ
+L	ml	standard-narrow	2	s	{0}, {1}
+L	ml	unit-narrow	end	s	{0} {1}
+L	ml	unit-narrow	middle	s	{0} {1}
+L	ml	unit-narrow	start	s	{0} {1}
+L	ml	unit-short	2	s	{0}, {1}
+L	ml	unit-short	end	s	{0}, {1}
+B	ml_IN
+B	mn
+L	mn	or	2	s	{0} эсвэл {1}
+L	mn	or	end	s	{0}, {1} зэргийн аль нэг
+L	mn	unit-short	2	s	{0} {1}
+L	mn	unit-short	end	s	{0} {1}
+L	mn	unit-short	middle	s	{0} {1}
+L	mn	unit-short	start	s	{0} {1}
+B	mn_MN
+B	mni
+L	mni	standard	2	s	{0} অমসুং {1}
+L	mni	standard	end	s	{0} অমসুং {1}
+B	mni_Beng
+B	mni_Beng_IN
+B	mni_IN
+A	mni_IN	mni_Beng_IN
+B	mo
+A	mo	ro
+B	mr
+L	mr	or	2	s	{0} किंवा {1}
+L	mr	or	end	s	{0}, किंवा {1}
+L	mr	or-short	end	s	{0} किंवा {1}
+L	mr	standard	2	s	{0} आणि {1}
+L	mr	standard	end	s	{0} आणि {1}
+L	mr	unit-narrow	2	s	{0} {1}
+L	mr	unit-narrow	end	s	{0} {1}
+L	mr	unit-narrow	middle	s	{0} {1}
+L	mr	unit-narrow	start	s	{0} {1}
+L	mr	unit-short	2	s	{0}, {1}
+L	mr	unit-short	end	s	{0}, {1}
+B	mr_IN
+B	ms
+L	ms	or	2	s	{0} atau {1}
+L	ms	or	end	s	{0}, atau {1}
+L	ms	standard	2	s	{0} dan {1}
+L	ms	standard	end	s	{0} dan {1}
+L	ms	standard-narrow	2	s	{0}, {1}
+L	ms	standard-narrow	end	s	{0}, {1}
+L	ms	unit	2	s	{0}, {1}
+L	ms	unit	end	s	{0}, {1}
+L	ms	unit-narrow	2	s	{0} {1}
+L	ms	unit-narrow	end	s	{0} {1}
+L	ms	unit-narrow	middle	s	{0} {1}
+L	ms	unit-narrow	start	s	{0} {1}
+B	ms_BN
+B	ms_ID
+B	ms_MY
+B	ms_SG
+B	mt
+L	mt	standard	2	s	{0} u {1}
+L	mt	standard	end	s	{0}, u {1}
+L	mt	unit-narrow	2	s	{0}, {1}
+L	mt	unit-narrow	end	s	{0}, {1}
+B	mt_MT
+B	mua
+B	mua_CM
+B	my
+L	my	or	2	s	{0} သို့မဟုတ် {1}
+L	my	or	end	s	{0} သို့မဟုတ် {1}
+L	my	or	middle	s	{0} - {1}
+L	my	or	start	s	{0} - {1}
+L	my	standard	2	s	{0}နှင့် {1}
+L	my	standard	end	s	{0}နှင့် {1}
+L	my	standard	middle	s	{0} - {1}
+L	my	standard	start	s	{0} - {1}
+L	my	unit	middle	s	{0}- {1}
+L	my	unit	start	s	{0}- {1}
+L	my	unit-narrow	middle	s	{0} {1}
+L	my	unit-narrow	start	s	{0} {1}
+B	my_MM
+B	mzn
+B	mzn_IR
+B	naq
+B	naq_NA
+B	nb
+P	nb	no
+B	nb_NO
+B	nb_SJ
+B	nd
+B	nd_ZW
+B	nds
+B	nds_DE
+B	nds_NL
+B	ne
+L	ne	or	2	s	{0} वा {1}
+L	ne	or	end	s	{0}, वा {1}
+L	ne	standard	2	s	{0} र {1}
+L	ne	standard	end	s	{0} र {1}
+L	ne	standard	start	s	{0},{1}
+L	ne	standard-narrow	2	s	{0}, {1}
+L	ne	standard-narrow	end	s	{0}, {1}
+L	ne	unit	2	s	{0},{1}
+L	ne	unit-narrow	end	s	{0} {1}
+L	ne	unit-narrow	middle	s	{0}{1}
+L	ne	unit-narrow	start	s	{0} {1}
+L	ne	unit-short	2	s	{0} {1}
+L	ne	unit-short	end	s	{0},{1}
+B	ne_IN
+B	ne_NP
+B	nl
+L	nl	or	2	s	{0} of {1}
+L	nl	or	end	s	{0} of {1}
+L	nl	standard	2	s	{0} en {1}
+L	nl	standard	end	s	{0} en {1}
+L	nl	standard-narrow	2	s	{0}, {1}
+L	nl	standard-narrow	end	s	{0}, {1}
+L	nl	standard-short	2	s	{0} & {1}
+L	nl	standard-short	end	s	{0} & {1}
+L	nl	unit	2	s	{0} en {1}
+L	nl	unit	end	s	{0} en {1}
+L	nl	unit-short	2	s	{0}, {1}
+L	nl	unit-short	end	s	{0}, {1}
+B	nl_AW
+B	nl_BE
+B	nl_BQ
+B	nl_CW
+B	nl_NL
+B	nl_SR
+B	nl_SX
+B	nmg
+B	nmg_CM
+B	nn
+P	nn	no
+L	nn	unit	2	s	{0}, {1}
+L	nn	unit	end	s	{0}, {1}
+L	nn	unit-narrow	2	s	{0} {1}
+L	nn	unit-narrow	end	s	{0} {1}
+L	nn	unit-narrow	middle	s	{0} {1}
+L	nn	unit-narrow	start	s	{0} {1}
+B	nn_NO
+B	nnh
+B	nnh_CM
+B	no
+L	no	or	2	s	{0} eller {1}
+L	no	or	end	s	{0} eller {1}
+L	no	standard	2	s	{0} og {1}
+L	no	standard	end	s	{0} og {1}
+L	no	unit	2	s	{0} og {1}
+L	no	unit	end	s	{0} og {1}
+L	no	unit-short	2	s	{0}, {1}
+L	no	unit-short	end	s	{0}, {1}
+B	no_NO
+A	no_NO	no
+B	no_NO_NY
+A	no_NO_NY	nn_NO
+B	nqo
+B	nqo_GN
+B	nus
+B	nus_SS
+B	nyn
+B	nyn_UG
+B	oc
+B	oc_ES
+B	oc_FR
+B	om
+B	om_ET
+B	om_KE
+B	or
+L	or	or	2	s	{0} କିମ୍ବା {1}
+L	or	or	end	s	{0} କିମ୍ବା {1}
+L	or	standard	2	s	{0} ଓ {1}
+L	or	standard	end	s	{0}, ଓ {1}
+L	or	unit-narrow	2	s	{0} {1}
+L	or	unit-narrow	end	s	{0} {1}
+L	or	unit-narrow	middle	s	{0} {1}
+L	or	unit-narrow	start	s	{0} {1}
+L	or	unit-short	2	s	{0}, {1}
+L	or	unit-short	end	s	{0}, {1}
+B	or_IN
+B	os
+L	os	standard	2	s	{0} ӕмӕ {1}
+L	os	standard	end	s	{0} ӕмӕ {1}
+B	os_GE
+B	os_RU
+B	pa
+L	pa	or	2	s	{0} ਜਾਂ {1}
+L	pa	or	end	s	{0} ਜਾਂ {1}
+L	pa	or-short	end	s	{0}, ਜਾਂ {1}
+L	pa	standard	2	s	{0} ਅਤੇ {1}
+L	pa	standard	end	s	{0} ਅਤੇ {1}
+L	pa	standard-narrow	2	s	{0}, {1}
+L	pa	standard-narrow	end	s	{0}, {1}
+L	pa	unit-narrow	2	s	{0} {1}
+L	pa	unit-narrow	end	s	{0} {1}
+L	pa	unit-narrow	middle	s	{0} {1}
+L	pa	unit-narrow	start	s	{0} {1}
+L	pa	unit-short	2	s	{0}, {1}
+L	pa	unit-short	end	s	{0}, {1}
+B	pa_Arab
+P	pa_Arab	root
+B	pa_Arab_PK
+B	pa_Guru
+B	pa_Guru_IN
+B	pa_IN
+A	pa_IN	pa_Guru_IN
+B	pa_PK
+A	pa_PK	pa_Arab_PK
+B	pcm
+L	pcm	or	2	s	{0} ọ {1}
+L	pcm	or	end	s	{0} ọ {1}
+L	pcm	or-narrow	end	s	{0} ọ {1}
+L	pcm	or-short	end	s	{0}, ọ {1}
+L	pcm	standard	2	s	{0} an {1}
+L	pcm	standard	end	s	{0}, an {1}
+L	pcm	standard-narrow	2	s	{0}, {1}
+L	pcm	standard-narrow	end	s	{0}, ọ {1}
+L	pcm	standard-short	2	s	{0} & {1}
+L	pcm	standard-short	end	s	{0}, & {1}
+L	pcm	unit-narrow	2	s	{0} {1}
+L	pcm	unit-narrow	end	s	{0} {1}
+L	pcm	unit-narrow	middle	s	{0} {1}
+L	pcm	unit-narrow	start	s	{0} {1}
+L	pcm	unit-short	2	s	{0}, {1}
+L	pcm	unit-short	end	s	{0}, {1}
+B	pcm_NG
+B	pl
+L	pl	or	2	s	{0} lub {1}
+L	pl	or	end	s	{0} lub {1}
+L	pl	standard	2	s	{0} i {1}
+L	pl	standard	end	s	{0} i {1}
+B	pl_PL
+B	prg
+B	prg_PL
+B	ps
+L	ps	or	end	s	{0}, یا {1}
+L	ps	standard	2	s	{0} او {1}
+L	ps	standard	end	s	{0}، او {1}
+L	ps	standard	middle	s	{0}، {1}
+L	ps	standard	start	s	{0}، {1}
+L	ps	standard-narrow	2	s	{0}، {1}
+L	ps	unit	2	s	{0} او {1}
+L	ps	unit-narrow	2	s	{0} {1}
+L	ps	unit-narrow	end	s	{0} {1}
+L	ps	unit-narrow	middle	s	{0} {1}
+L	ps	unit-narrow	start	s	{0} {1}
+L	ps	unit-short	2	s	{0} و {1}
+L	ps	unit-short	end	s	{0}, {1}
+L	ps	unit-short	middle	s	{0}, {1}
+L	ps	unit-short	start	s	{0}, {1}
+B	ps_AF
+B	ps_PK
+B	pt
+L	pt	or	2	s	{0} ou {1}
+L	pt	or	end	s	{0} ou {1}
+L	pt	standard	2	s	{0} e {1}
+L	pt	standard	end	s	{0} e {1}
+L	pt	standard-narrow	2	s	{0}, {1}
+L	pt	standard-narrow	end	s	{0}, {1}
+L	pt	unit-narrow	2	s	{0} {1}
+L	pt	unit-narrow	end	s	{0} {1}
+L	pt	unit-narrow	middle	s	{0} {1}
+L	pt	unit-narrow	start	s	{0} {1}
+B	pt_AO
+P	pt_AO	pt_PT
+B	pt_BR
+B	pt_CH
+P	pt_CH	pt_PT
+B	pt_CV
+P	pt_CV	pt_PT
+B	pt_GQ
+P	pt_GQ	pt_PT
+B	pt_GW
+P	pt_GW	pt_PT
+B	pt_LU
+P	pt_LU	pt_PT
+B	pt_MO
+P	pt_MO	pt_PT
+B	pt_MZ
+P	pt_MZ	pt_PT
+B	pt_PT
+L	pt_PT	unit-narrow	2	s	{0} e {1}
+L	pt_PT	unit-narrow	end	s	{0} e {1}
+L	pt_PT	unit-narrow	middle	s	{0}, {1}
+L	pt_PT	unit-narrow	start	s	{0}, {1}
+B	pt_ST
+P	pt_ST	pt_PT
+B	pt_TL
+P	pt_TL	pt_PT
+B	qu
+L	qu	or	2	s	{0} utaq {1}
+L	qu	or	end	s	{0}, utaq {1}
+B	qu_BO
+B	qu_EC
+B	qu_PE
+B	raj
+B	raj_IN
+B	rm
+L	rm	or	2	s	{0} u {1}
+L	rm	or	end	s	{0} u {1}
+L	rm	standard	2	s	{0} e {1}
+L	rm	standard	end	s	{0} e {1}
+L	rm	unit-narrow	2	s	{0} {1}
+L	rm	unit-narrow	end	s	{0} {1}
+L	rm	unit-narrow	middle	s	{0} {1}
+L	rm	unit-narrow	start	s	{0} {1}
+B	rm_CH
+B	rn
+B	rn_BI
+B	ro
+L	ro	or	2	s	{0} sau {1}
+L	ro	or	end	s	{0} sau {1}
+L	ro	standard	2	s	{0} și {1}
+L	ro	standard	end	s	{0} și {1}
+L	ro	standard-narrow	2	s	{0}, {1}
+L	ro	standard-narrow	end	s	{0}, {1}
+L	ro	unit	2	s	{0} și {1}
+L	ro	unit-short	2	s	{0}, {1}
+L	ro	unit-short	end	s	{0}, {1}
+B	ro_MD
+B	ro_RO
+B	rof
+B	rof_TZ
+B	root
+L	root	or	2	s	{0} or {1}
+L	root	or	end	s	{0}, or {1}
+L	root	or	middle	s	{0}, {1}
+L	root	or	start	s	{0}, {1}
+L	root	or-narrow	2	a	/LOCALE/listPattern/or-short/2
+L	root	or-narrow	end	a	/LOCALE/listPattern/or-short/end
+L	root	or-narrow	middle	a	/LOCALE/listPattern/or-short/middle
+L	root	or-narrow	start	a	/LOCALE/listPattern/or-short/start
+L	root	or-short	2	a	/LOCALE/listPattern/or/2
+L	root	or-short	end	a	/LOCALE/listPattern/or/end
+L	root	or-short	middle	a	/LOCALE/listPattern/or/middle
+L	root	or-short	start	a	/LOCALE/listPattern/or/start
+L	root	standard	2	s	{0}, {1}
+L	root	standard	end	s	{0}, {1}
+L	root	standard	middle	s	{0}, {1}
+L	root	standard	start	s	{0}, {1}
+L	root	standard-narrow	2	a	/LOCALE/listPattern/standard-short/2
+L	root	standard-narrow	end	a	/LOCALE/listPattern/standard-short/end
+L	root	standard-narrow	middle	a	/LOCALE/listPattern/standard-short/middle
+L	root	standard-narrow	start	a	/LOCALE/listPattern/standard-short/start
+L	root	standard-short	2	a	/LOCALE/listPattern/standard/2
+L	root	standard-short	end	a	/LOCALE/listPattern/standard/end
+L	root	standard-short	middle	a	/LOCALE/listPattern/standard/middle
+L	root	standard-short	start	a	/LOCALE/listPattern/standard/start
+L	root	unit	2	a	/LOCALE/listPattern/unit-short/2
+L	root	unit	end	a	/LOCALE/listPattern/unit-short/end
+L	root	unit	middle	a	/LOCALE/listPattern/unit-short/middle
+L	root	unit	start	a	/LOCALE/listPattern/unit-short/start
+L	root	unit-narrow	2	a	/LOCALE/listPattern/unit-short/2
+L	root	unit-narrow	end	a	/LOCALE/listPattern/unit-short/end
+L	root	unit-narrow	middle	a	/LOCALE/listPattern/unit-short/middle
+L	root	unit-narrow	start	a	/LOCALE/listPattern/unit-short/start
+L	root	unit-short	2	a	/LOCALE/listPattern/standard/2
+L	root	unit-short	end	a	/LOCALE/listPattern/standard/end
+L	root	unit-short	middle	a	/LOCALE/listPattern/standard/middle
+L	root	unit-short	start	a	/LOCALE/listPattern/standard/start
+B	ru
+L	ru	or	2	s	{0} или {1}
+L	ru	or	end	s	{0} или {1}
+L	ru	standard	2	s	{0} и {1}
+L	ru	standard	end	s	{0} и {1}
+L	ru	standard-narrow	2	s	{0}, {1}
+L	ru	standard-narrow	end	s	{0}, {1}
+L	ru	unit-short	2	s	{0} {1}
+L	ru	unit-short	end	s	{0} {1}
+L	ru	unit-short	middle	s	{0} {1}
+L	ru	unit-short	start	s	{0} {1}
+B	ru_BY
+B	ru_KG
+B	ru_KZ
+B	ru_MD
+B	ru_RU
+B	ru_UA
+B	rw
+B	rw_RW
+B	rwk
+B	rwk_TZ
+B	sa
+L	sa	standard	2	s	{0} तथा {1}
+L	sa	standard	end	s	{0}, तथा {1}
+B	sa_IN
+B	sah
+L	sah	standard	2	s	{0} уонна {1}
+L	sah	standard	end	s	{0} уонна {1}
+L	sah	unit	2	s	{0} уонна {1}
+B	sah_RU
+B	saq
+B	saq_KE
+B	sat
+B	sat_IN
+A	sat_IN	sat_Olck_IN
+B	sat_Olck
+B	sat_Olck_IN
+B	sbp
+B	sbp_TZ
+B	sc
+L	sc	or	2	s	{0} o {1}
+L	sc	or	end	s	{0} o {1}
+L	sc	standard	2	s	{0} e {1}
+L	sc	standard	end	s	{0} e {1}
+L	sc	unit-narrow	2	s	{0} {1}
+L	sc	unit-narrow	end	s	{0} {1}
+L	sc	unit-narrow	middle	s	{0} {1}
+L	sc	unit-narrow	start	s	{0} {1}
+B	sc_IT
+B	sd
+L	sd	or	2	s	{0} يا {1}
+L	sd	or	end	s	{0}, يا {1}
+L	sd	standard	2	s	{0} ۽ {1}
+L	sd	standard	end	s	{0}، ۽ {1}
+L	sd	standard-narrow	2	s	{0}, {1}
+L	sd	standard-narrow	end	s	{0}, {1}
+L	sd	unit-short	2	s	{0}, {1}
+L	sd	unit-short	end	s	{0}, {1}
+B	sd_Arab
+B	sd_Arab_PK
+B	sd_Deva
+P	sd_Deva	root
+B	sd_Deva_IN
+B	sd_IN
+A	sd_IN	sd_Deva_IN
+B	sd_PK
+A	sd_PK	sd_Arab_PK
+B	se
+L	se	standard	2	s	{0} ja {1}
+L	se	standard	end	s	{0} ja {1}
+L	se	unit-narrow	2	s	{0} {1}
+L	se	unit-narrow	end	s	{0} {1}
+L	se	unit-narrow	middle	s	{0} {1}
+L	se	unit-narrow	start	s	{0} {1}
+L	se	unit-short	2	s	{0}, {1}
+L	se	unit-short	end	s	{0}, {1}
+B	se_FI
+B	se_NO
+B	se_SE
+B	seh
+B	seh_MZ
+B	ses
+B	ses_ML
+B	sg
+B	sg_CF
+B	sh
+A	sh	sr_Latn
+B	sh_BA
+A	sh_BA	sr_Latn_BA
+B	sh_CS
+A	sh_CS	sr_Latn_RS
+B	sh_YU
+A	sh_YU	sr_Latn_RS
+B	shi
+B	shi_Latn
+P	shi_Latn	root
+B	shi_Latn_MA
+B	shi_MA
+A	shi_MA	shi_Tfng_MA
+B	shi_Tfng
+B	shi_Tfng_MA
+B	si
+L	si	or	2	s	{0} හෝ {1}
+L	si	or	end	s	{0}, හෝ {1}
+L	si	standard	2	s	{0} සහ {1}
+L	si	standard	end	s	{0}, සහ {1}
+B	si_LK
+B	sk
+L	sk	or	2	s	{0} alebo {1}
+L	sk	or	end	s	{0} alebo {1}
+L	sk	standard	2	s	{0} a {1}
+L	sk	standard	end	s	{0} a {1}
+L	sk	unit-short	2	s	{0}, {1}
+L	sk	unit-short	end	s	{0}, {1}
+B	sk_SK
+B	sl
+L	sl	or	2	s	{0} ali {1}
+L	sl	or	end	s	{0} ali {1}
+L	sl	standard	2	s	{0} in {1}
+L	sl	standard	end	s	{0} in {1}
+B	sl_SI
+B	smn
+B	smn_FI
+B	sn
+B	sn_ZW
+B	so
+L	so	or	2	s	{0} ama {1}
+L	so	or	end	s	{0} ama {1}
+L	so	standard	2	s	{0} iyo {1}
+L	so	standard	end	s	{0} iyo {1}
+L	so	standard-narrow	2	s	{0}, {1}
+L	so	standard-narrow	end	s	{0}, {1}
+L	so	standard-short	2	s	{0} & {1}
+L	so	standard-short	end	s	{0} & {1}
+L	so	unit	2	s	{0} iyo {1}
+L	so	unit-short	2	s	{0}, {1}
+L	so	unit-short	end	s	{0}, {1}
+B	so_DJ
+B	so_ET
+B	so_KE
+B	so_SO
+B	sq
+L	sq	or	2	s	{0} ose {1}
+L	sq	or	end	s	{0} ose {1}
+L	sq	standard	2	s	{0} dhe {1}
+L	sq	standard	end	s	{0} dhe {1}
+L	sq	unit-short	2	s	{0} e {1}
+L	sq	unit-short	end	s	{0} e {1}
+B	sq_AL
+B	sq_MK
+B	sq_XK
+B	sr
+L	sr	or	2	s	{0} или {1}
+L	sr	or	end	s	{0} или {1}
+L	sr	standard	2	s	{0} и {1}
+L	sr	standard	end	s	{0} и {1}
+B	sr_BA
+A	sr_BA	sr_Cyrl_BA
+B	sr_CS
+A	sr_CS	sr_RS
+B	sr_Cyrl
+B	sr_Cyrl_BA
+B	sr_Cyrl_CS
+A	sr_Cyrl_CS	sr_Cyrl_RS
+B	sr_Cyrl_ME
+B	sr_Cyrl_RS
+B	sr_Cyrl_XK
+B	sr_Cyrl_YU
+A	sr_Cyrl_YU	sr_Cyrl_RS
+B	sr_Latn
+P	sr_Latn	root
+L	sr_Latn	or	2	s	{0} ili {1}
+L	sr_Latn	or	end	s	{0} ili {1}
+L	sr_Latn	standard	2	s	{0} i {1}
+L	sr_Latn	standard	end	s	{0} i {1}
+B	sr_Latn_BA
+B	sr_Latn_CS
+A	sr_Latn_CS	sr_Latn_RS
+B	sr_Latn_ME
+B	sr_Latn_RS
+B	sr_Latn_XK
+B	sr_Latn_YU
+A	sr_Latn_YU	sr_Latn_RS
+B	sr_ME
+A	sr_ME	sr_Latn_ME
+B	sr_RS
+A	sr_RS	sr_Cyrl_RS
+B	sr_XK
+A	sr_XK	sr_Cyrl_XK
+B	sr_YU
+A	sr_YU	sr_RS
+B	su
+L	su	standard	2	s	{0} sareng {1}
+L	su	standard	end	s	{0}, sareng {1}
+B	su_ID
+A	su_ID	su_Latn_ID
+B	su_Latn
+B	su_Latn_ID
+B	sv
+L	sv	or	2	s	{0} eller {1}
+L	sv	or	end	s	{0} eller {1}
+L	sv	standard	2	s	{0} och {1}
+L	sv	standard	end	s	{0} och {1}
+L	sv	standard-narrow	2	s	{0}, {1}
+L	sv	standard-narrow	end	s	{0}, {1}
+L	sv	unit-narrow	2	s	{0} {1}
+L	sv	unit-narrow	end	s	{0} {1}
+L	sv	unit-narrow	middle	s	{0} {1}
+L	sv	unit-narrow	start	s	{0} {1}
+L	sv	unit-short	2	s	{0}, {1}
+L	sv	unit-short	end	s	{0}, {1}
+B	sv_AX
+B	sv_FI
+B	sv_SE
+B	sw
+L	sw	or	2	s	{0} au {1}
+L	sw	or	end	s	{0} au {1}
+L	sw	or-short	end	s	{0}, au {1}
+L	sw	standard	2	s	{0} na {1}
+L	sw	standard	end	s	{0} na {1}
+L	sw	standard-narrow	2	s	{0}, {1}
+B	sw_CD
+B	sw_KE
+B	sw_TZ
+B	sw_UG
+B	syr
+L	syr	or	2	s	{0} ܐܘ {1}
+L	syr	or	end	s	{0} ܐܘ {1}
+L	syr	or	middle	s	{0} ܐܘ {1}
+L	syr	or	start	s	{0} ܐܘ {1}
+L	syr	standard	2	s	{0} ܘ{1}
+L	syr	standard	end	s	{0} ܘ{1}
+L	syr	standard	middle	s	{0} ܘ{1}
+L	syr	standard	start	s	{0} ܘ{1}
+B	syr_IQ
+B	syr_SY
+B	szl
+B	szl_PL
+B	ta
+L	ta	or	2	s	{0} அல்லது {1}
+L	ta	or	end	s	{0} அல்லது {1}
+L	ta	standard	2	s	{0} மற்றும் {1}
+L	ta	standard	end	s	{0} மற்றும் {1}
+L	ta	unit-narrow	2	s	{0} {1}
+L	ta	unit-narrow	end	s	{0} {1}
+L	ta	unit-narrow	middle	s	{0} {1}
+L	ta	unit-narrow	start	s	{0} {1}
+L	ta	unit-short	2	s	{0}, {1}
+L	ta	unit-short	end	s	{0}, {1}
+B	ta_IN
+B	ta_LK
+B	ta_MY
+B	ta_SG
+B	te
+L	te	or	2	s	{0} లేదా {1}
+L	te	or	end	s	{0} లేదా {1}
+L	te	standard	2	s	{0} మరియు {1}
+L	te	standard	end	s	{0} మరియు {1}
+L	te	standard-narrow	2	s	{0}, {1}
+L	te	standard-narrow	end	s	{0}, {1}
+L	te	unit-short	2	s	{0}, {1}
+L	te	unit-short	end	s	{0}, {1}
+B	te_IN
+B	teo
+B	teo_KE
+B	teo_UG
+B	tg
+B	tg_TJ
+B	th
+L	th	or	2	s	{0} หรือ {1}
+L	th	or	end	s	{0} หรือ {1}
+L	th	or-short	2	s	{0}หรือ{1}
+L	th	standard	2	s	{0}และ{1}
+L	th	standard	end	s	{0} และ{1}
+L	th	standard	middle	s	{0} {1}
+L	th	standard	start	s	{0} {1}
+L	th	unit	2	s	{0} และ {1}
+L	th	unit-narrow	end	s	{0} {1}
+L	th	unit-short	2	s	{0} {1}
+L	th	unit-short	end	s	{0} และ {1}
+B	th_TH
+B	th_TH_TRADITIONAL
+B	ti
+L	ti	or	2	s	{0} ወይ {1}
+L	ti	or	end	s	{0} ወይ {1}
+L	ti	or	middle	s	{0}፣ {1}
+L	ti	or	start	s	{0}፣ {1}
+L	ti	standard	2	s	{0}ን {1}ን
+L	ti	standard	end	s	{0}ን {1}ን
+L	ti	standard	middle	s	{0}፣ {1}
+L	ti	standard	start	s	{0}፣ {1}
+L	ti	unit	end	s	{0}ን {1}ን
+L	ti	unit-narrow	2	s	{0} {1}
+L	ti	unit-narrow	end	s	{0} {1}
+L	ti	unit-narrow	middle	s	{0} {1}
+L	ti	unit-narrow	start	s	{0} {1}
+L	ti	unit-short	end	s	{0}፣ {1}
+B	ti_ER
+B	ti_ET
+B	tk
+L	tk	or	2	s	{0} ýa-da {1}
+L	tk	or	end	s	{0} ýa-da {1}
+L	tk	standard	2	s	{0} we {1}
+L	tk	standard	end	s	{0} we {1}
+L	tk	standard-narrow	2	s	{0}, {1}
+L	tk	standard-narrow	end	s	{0}, {1}
+L	tk	unit-narrow	2	s	{0} {1}
+L	tk	unit-narrow	end	s	{0} {1}
+L	tk	unit-narrow	middle	s	{0} {1}
+L	tk	unit-narrow	start	s	{0} {1}
+L	tk	unit-short	2	s	{0}, {1}
+L	tk	unit-short	end	s	{0}, {1}
+B	tk_TM
+B	tl
+A	tl	fil
+B	tl_PH
+A	tl_PH	fil_PH
+B	to
+L	to	or	2	s	{0} pē {1}
+L	to	or	end	s	{0}, pē {1}
+L	to	standard	2	s	{0} mo {1}
+L	to	standard	end	s	{0} mo {1}
+L	to	standard	middle	s	{0} mo {1}
+L	to	standard	start	s	{0} mo {1}
+L	to	unit-narrow	middle	s	{0} {1}
+L	to	unit-narrow	start	s	{0} {1}
+L	to	unit-short	2	s	{0} mo e {1}
+L	to	unit-short	end	s	{0} mo e {1}
+L	to	unit-short	middle	s	{0}, {1}
+L	to	unit-short	start	s	{0}, {1}
+B	to_TO
+B	tok
+B	tok_001
+B	tr
+L	tr	or	2	s	{0} veya {1}
+L	tr	or	end	s	{0} veya {1}
+L	tr	standard	2	s	{0} ve {1}
+L	tr	standard	end	s	{0} ve {1}
+L	tr	standard-narrow	2	s	{0}, {1}
+L	tr	standard-narrow	end	s	{0}, {1}
+L	tr	unit-short	2	s	{0} {1}
+L	tr	unit-short	end	s	{0} {1}
+L	tr	unit-short	middle	s	{0} {1}
+L	tr	unit-short	start	s	{0} {1}
+B	tr_CY
+B	tr_TR
+B	tt
+L	tt	standard	2	s	{0} һәм {1}
+L	tt	standard	end	s	{0} һәм {1}
+B	tt_RU
+B	twq
+B	twq_NE
+B	tzm
+B	tzm_MA
+B	ug
+L	ug	standard	2	s	{0} and {1}
+L	ug	standard	end	s	{0}, and {1}
+B	ug_CN
+B	uk
+L	uk	or	2	s	{0} або {1}
+L	uk	or	end	s	{0} або {1}
+L	uk	standard	2	s	{0} і {1}
+L	uk	standard	end	s	{0} і {1}
+L	uk	standard-narrow	2	s	{0}, {1}
+L	uk	standard-narrow	end	s	{0}, {1}
+B	uk_UA
+B	ur
+L	ur	or	2	s	{0} یا {1}
+L	ur	or	end	s	{0}، یا {1}
+L	ur	or	middle	s	{0}، {1}
+L	ur	or	start	s	{0}، {1}
+L	ur	standard	2	s	{0} اور {1}
+L	ur	standard	end	s	{0}، اور {1}
+L	ur	standard	middle	s	{0}، {1}
+L	ur	standard	start	s	{0}، {1}
+L	ur	standard-narrow	2	s	{0}، {1}
+L	ur	standard-narrow	end	s	{0}، {1}
+L	ur	unit	2	s	{0}، {1}
+L	ur	unit	middle	s	{0}, {1}
+L	ur	unit	start	s	{0}, {1}
+B	ur_IN
+B	ur_PK
+B	uz
+L	uz	or	2	s	{0} yoki {1}
+L	uz	or	end	s	{0} yoki {1}
+L	uz	standard	2	s	{0} va {1}
+L	uz	standard	end	s	{0} va {1}
+L	uz	standard-narrow	2	s	{0}, {1}
+L	uz	standard-narrow	end	s	{0}, {1}
+L	uz	unit-short	2	s	{0} {1}
+L	uz	unit-short	end	s	{0} {1}
+L	uz	unit-short	middle	s	{0} {1}
+L	uz	unit-short	start	s	{0} {1}
+B	uz_AF
+A	uz_AF	uz_Arab_AF
+B	uz_Arab
+P	uz_Arab	root
+B	uz_Arab_AF
+B	uz_Cyrl
+P	uz_Cyrl	root
+B	uz_Cyrl_UZ
+B	uz_Latn
+B	uz_Latn_UZ
+B	uz_UZ
+A	uz_UZ	uz_Latn_UZ
+B	vai
+B	vai_LR
+A	vai_LR	vai_Vaii_LR
+B	vai_Latn
+P	vai_Latn	root
+B	vai_Latn_LR
+B	vai_Vaii
+B	vai_Vaii_LR
+B	vec
+L	vec	or	2	s	{0} o {1}
+L	vec	or	end	s	{0}, o {1}
+L	vec	standard	2	s	{0} e {1}
+L	vec	standard	end	s	{0} e {1}
+L	vec	standard-narrow	end	s	{0}, {1}
+L	vec	unit-narrow	2	s	{0} {1}
+L	vec	unit-narrow	end	s	{0} {1}
+L	vec	unit-narrow	middle	s	{0} {1}
+L	vec	unit-narrow	start	s	{0} {1}
+B	vec_IT
+B	vi
+L	vi	or	2	s	{0} hoặc {1}
+L	vi	or	end	s	{0} hoặc {1}
+L	vi	standard	2	s	{0} và {1}
+L	vi	standard	end	s	{0} và {1}
+L	vi	standard-narrow	2	s	{0}, {1}
+L	vi	standard-narrow	end	s	{0}, {1}
+L	vi	unit-narrow	2	s	{0} {1}
+L	vi	unit-narrow	end	s	{0} {1}
+L	vi	unit-narrow	middle	s	{0} {1}
+L	vi	unit-narrow	start	s	{0} {1}
+L	vi	unit-short	2	s	{0}, {1}
+L	vi	unit-short	end	s	{0}, {1}
+B	vi_VN
+B	vmw
+B	vmw_MZ
+B	vun
+B	vun_TZ
+B	wae
+L	wae	standard	2	s	{0} und {1}
+L	wae	standard	end	s	{0} und {1}
+B	wae_CH
+B	wo
+B	wo_SN
+B	xh
+L	xh	or-narrow	2	s	{0} okanye {1}
+L	xh	or-narrow	end	s	{0}, okanye {1}
+B	xh_ZA
+B	xnr
+L	xnr	or	2	s	{0} या {1}
+L	xnr	or	end	s	{0} या {1}
+L	xnr	standard	2	s	{0} कने {1}
+L	xnr	standard	end	s	{0}, कने {1}
+L	xnr	standard-short	end	s	{0} कने {1}
+L	xnr	unit-narrow	2	s	{0} {1}
+L	xnr	unit-narrow	end	s	{0} {1}
+L	xnr	unit-short	2	s	{0}, {1}
+L	xnr	unit-short	end	s	{0}, {1}
+B	xnr_IN
+B	xog
+B	xog_UG
+B	yav
+B	yav_CM
+B	yi
+L	yi	standard	2	s	{0} און {1}
+L	yi	standard	end	s	{0} און {1}
+B	yi_UA
+B	yo
+L	yo	or	2	s	{0} tàbí {1}
+L	yo	or	end	s	{0}, tabi {1}
+L	yo	or	start	s	{0} pẹ̀lú {1}
+B	yo_BJ
+L	yo_BJ	or	start	s	{0} pɛ̀lú {1}
+B	yo_NG
+B	yrl
+L	yrl	or	2	s	{0} u {1}
+L	yrl	or	end	s	{0} u {1}
+L	yrl	standard	2	s	{0} asuí {1}
+L	yrl	standard	end	s	{0} asuí {1}
+L	yrl	standard-narrow	2	s	{0}, {1}
+L	yrl	standard-narrow	end	s	{0}, {1}
+L	yrl	unit-narrow	2	s	{0} {1}
+L	yrl	unit-narrow	end	s	{0} {1}
+L	yrl	unit-narrow	middle	s	{0} {1}
+L	yrl	unit-narrow	start	s	{0} {1}
+B	yrl_BR
+B	yrl_CO
+B	yrl_VE
+B	yue
+L	yue	or	2	s	{0} 或 {1}
+L	yue	or	end	s	{0} 或 {1}
+L	yue	or	middle	s	{0}、{1}
+L	yue	or	start	s	{0}、{1}
+L	yue	standard	2	s	{0}同{1}
+L	yue	standard	end	s	{0}同{1}
+L	yue	standard	middle	s	{0}、{1}
+L	yue	standard	start	s	{0}、{1}
+L	yue	unit-narrow	2	s	{0}{1}
+L	yue	unit-narrow	end	s	{0}{1}
+L	yue	unit-narrow	middle	s	{0}{1}
+L	yue	unit-narrow	start	s	{0}{1}
+L	yue	unit-short	2	s	{0} {1}
+L	yue	unit-short	end	s	{0} {1}
+L	yue	unit-short	middle	s	{0} {1}
+L	yue	unit-short	start	s	{0} {1}
+B	yue_CN
+A	yue_CN	yue_Hans_CN
+B	yue_HK
+A	yue_HK	yue_Hant_HK
+B	yue_Hans
+P	yue_Hans	root
+L	yue_Hans	or	2	s	{0} 或 {1}
+L	yue_Hans	or	end	s	{0} 或 {1}
+L	yue_Hans	or	middle	s	{0}、{1}
+L	yue_Hans	or	start	s	{0}、{1}
+L	yue_Hans	standard	2	s	{0}同{1}
+L	yue_Hans	standard	end	s	{0}同{1}
+L	yue_Hans	standard	middle	s	{0}、{1}
+L	yue_Hans	standard	start	s	{0}、{1}
+L	yue_Hans	unit-narrow	2	s	{0}{1}
+L	yue_Hans	unit-narrow	end	s	{0}{1}
+L	yue_Hans	unit-narrow	middle	s	{0}{1}
+L	yue_Hans	unit-narrow	start	s	{0}{1}
+L	yue_Hans	unit-short	2	s	{0} {1}
+L	yue_Hans	unit-short	end	s	{0} {1}
+L	yue_Hans	unit-short	middle	s	{0} {1}
+L	yue_Hans	unit-short	start	s	{0} {1}
+B	yue_Hans_CN
+B	yue_Hant
+B	yue_Hant_HK
+B	za
+B	za_CN
+B	zgh
+B	zgh_MA
+B	zh
+L	zh	or	2	s	{0}或{1}
+L	zh	or	end	s	{0}或{1}
+L	zh	or	middle	s	{0}、{1}
+L	zh	or	start	s	{0}、{1}
+L	zh	standard	2	s	{0}和{1}
+L	zh	standard	end	s	{0}和{1}
+L	zh	standard	middle	s	{0}、{1}
+L	zh	standard	start	s	{0}、{1}
+L	zh	standard-narrow	2	s	{0}、{1}
+L	zh	standard-narrow	end	s	{0}、{1}
+L	zh	unit-short	2	s	{0}{1}
+L	zh	unit-short	end	s	{0}{1}
+L	zh	unit-short	middle	s	{0}{1}
+L	zh	unit-short	start	s	{0}{1}
+B	zh_CN
+A	zh_CN	zh_Hans_CN
+B	zh_HK
+A	zh_HK	zh_Hant_HK
+B	zh_Hans
+B	zh_Hans_CN
+B	zh_Hans_HK
+B	zh_Hans_MO
+B	zh_Hans_SG
+B	zh_Hant
+P	zh_Hant	root
+L	zh_Hant	or	2	s	{0}或{1}
+L	zh_Hant	or	end	s	{0}或{1}
+L	zh_Hant	or	middle	s	{0}、{1}
+L	zh_Hant	or	start	s	{0}、{1}
+L	zh_Hant	standard	2	s	{0}和{1}
+L	zh_Hant	standard	end	s	{0}和{1}
+L	zh_Hant	standard	middle	s	{0}、{1}
+L	zh_Hant	standard	start	s	{0}、{1}
+L	zh_Hant	standard-narrow	2	s	{0}、{1}
+L	zh_Hant	unit-narrow	2	s	{0}{1}
+L	zh_Hant	unit-narrow	end	s	{0}{1}
+L	zh_Hant	unit-narrow	middle	s	{0}{1}
+L	zh_Hant	unit-narrow	start	s	{0}{1}
+L	zh_Hant	unit-short	2	s	{0} {1}
+L	zh_Hant	unit-short	end	s	{0} {1}
+L	zh_Hant	unit-short	middle	s	{0} {1}
+L	zh_Hant	unit-short	start	s	{0} {1}
+B	zh_Hant_HK
+L	zh_Hant_HK	standard	2	s	{0}及{1}
+L	zh_Hant_HK	standard	end	s	{0}及{1}
+L	zh_Hant_HK	standard-narrow	2	s	{0}及{1}
+B	zh_Hant_MO
+P	zh_Hant_MO	zh_Hant_HK
+B	zh_Hant_TW
+B	zh_MO
+A	zh_MO	zh_Hant_MO
+B	zh_SG
+A	zh_SG	zh_Hans_SG
+B	zh_TW
+A	zh_TW	zh_Hant_TW
+B	zu
+L	zu	standard	2	s	{0} ne-{1}
+L	zu	standard	end	s	{0}, ne-{1}
+L	zu	standard-narrow	2	s	{0}, {1}
+L	zu	standard-narrow	end	s	{0}, {1}
+L	zu	unit-narrow	end	s	{0} {1}
+L	zu	unit-short	2	s	{0}, {1}
+L	zu	unit-short	end	s	{0}, {1}
+B	zu_ZA

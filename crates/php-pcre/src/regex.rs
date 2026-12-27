@@ -7,8 +7,9 @@
 
 use std::sync::{Arc, OnceLock};
 
+use crate::engine::{self, Code};
 use crate::error::CompileError;
-use crate::ffi::{self, Code, Tables};
+use crate::tables::Tables;
 
 /// Options PHP derives from a pattern string, before calling PCRE2.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,22 +100,23 @@ pub fn parse_pattern(regex: &[u8]) -> Result<ParsedPattern<'_>, CompileError> {
     let mut extra_options = 0u32;
     for &m in &regex[pp + 1..] {
         match m {
-            b'i' => compile_options |= ffi::PCRE2_CASELESS,
-            b'm' => compile_options |= ffi::PCRE2_MULTILINE,
-            b'n' => compile_options |= ffi::PCRE2_NO_AUTO_CAPTURE,
-            b's' => compile_options |= ffi::PCRE2_DOTALL,
-            b'x' => compile_options |= ffi::PCRE2_EXTENDED,
-            b'A' => compile_options |= ffi::PCRE2_ANCHORED,
-            b'D' => compile_options |= ffi::PCRE2_DOLLAR_ENDONLY,
+            b'i' => compile_options |= engine::PCRE2_CASELESS,
+            b'm' => compile_options |= engine::PCRE2_MULTILINE,
+            b'n' => compile_options |= engine::PCRE2_NO_AUTO_CAPTURE,
+            b's' => compile_options |= engine::PCRE2_DOTALL,
+            b'x' => compile_options |= engine::PCRE2_EXTENDED,
+            b'A' => compile_options |= engine::PCRE2_ANCHORED,
+            b'D' => compile_options |= engine::PCRE2_DOLLAR_ENDONLY,
             b'r' if supports_caseless_restrict() => {
-                extra_options |= ffi::PCRE2_EXTRA_CASELESS_RESTRICT;
+                extra_options |= engine::PCRE2_EXTRA_CASELESS_RESTRICT;
             }
             b'S' | b'X' | b' ' | b'\n' | b'\r' => {}
-            b'U' => compile_options |= ffi::PCRE2_UNGREEDY,
+            b'U' => compile_options |= engine::PCRE2_UNGREEDY,
             b'u' => {
-                compile_options |= ffi::PCRE2_UTF | ffi::PCRE2_UCP | ffi::PCRE2_NEVER_BACKSLASH_C;
+                compile_options |=
+                    engine::PCRE2_UTF | engine::PCRE2_UCP | engine::PCRE2_NEVER_BACKSLASH_C;
             }
-            b'J' => compile_options |= ffi::PCRE2_DUPNAMES,
+            b'J' => compile_options |= engine::PCRE2_DUPNAMES,
             0 => return Err(CompileError::NulModifier),
             other => return Err(CompileError::UnknownModifier(other)),
         }
@@ -126,26 +128,10 @@ pub fn parse_pattern(regex: &[u8]) -> Result<ParsedPattern<'_>, CompileError> {
     })
 }
 
-/// Outcome of the JIT compilation step PHP runs after a successful compile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum JitOutcome {
-    /// JIT not requested (`pcre.jit=0`).
-    Disabled,
-    /// JIT code is attached (or compilation succeeded with no code).
-    Ok,
-    /// `PCRE2_ERROR_NOMEMORY`: PHP warns and turns `pcre.jit` off.
-    NoMemory,
-    /// Any other JIT failure: PHP warns `JIT compilation failed: …`.
-    Failed(i32),
-}
-
 #[derive(Debug)]
 struct Inner {
-    // Field order matters: `code` must drop before `tables`, which it references.
     code: Code,
-    _tables: Option<Arc<Tables>>,
     compile_options: u32,
-    jit: bool,
     capture_count: u32,
     name_count: u32,
     /// Group number → name (length `capture_count + 1`).
@@ -166,32 +152,29 @@ pub struct Regex {
 
 impl Regex {
     /// Parses and compiles a full PHP pattern string (`"/body/flags"`) without
-    /// the cache, with JIT enabled.  Prefer [`crate::Pcre::compile`] in the VM.
+    /// the cache.  Prefer [`crate::Pcre::compile`] in the VM.
     pub fn compile(pattern: &[u8]) -> Result<Self, CompileError> {
-        Self::compile_with(pattern, true, None).map(|(re, _)| re)
+        Self::compile_with(pattern, None)
     }
 
-    /// Compiles with explicit JIT and character-table choices; also reports how
-    /// JIT compilation went so the caller can emit PHP's warnings.
+    /// Compiles with the character tables of a locale other than C.
     pub(crate) fn compile_with(
         pattern: &[u8],
-        jit: bool,
-        tables: Option<Arc<Tables>>,
-    ) -> Result<(Self, JitOutcome), CompileError> {
+        tables: Option<&Tables>,
+    ) -> Result<Self, CompileError> {
         let parsed = parse_pattern(pattern)?;
-        let mut code = Code::compile(
+        let code = Code::compile(
             parsed.body,
             parsed.compile_options,
             parsed.extra_options,
-            tables.as_deref(),
+            tables,
         )
         .map_err(|e| {
-            let message =
-                if u32::try_from(e.code) == Ok(ffi::PCRE2_ERROR_BACKSLASH_C_CALLER_DISABLED) {
-                    b"using \\C is incompatible with the 'u' modifier".to_vec()
-                } else {
-                    ffi::error_message(e.code)
-                };
+            let message = if e.code == engine::PCRE2_ERROR_BACKSLASH_C_CALLER_DISABLED {
+                b"using \\C is incompatible with the 'u' modifier".to_vec()
+            } else {
+                crate::error::error_message(e.code)
+            };
             CompileError::Compilation {
                 message,
                 offset: e.offset,
@@ -200,27 +183,12 @@ impl Regex {
 
         // "In-pattern verbs such as (*UTF) can enable PCRE2_UTF, in which \C
         // is unsafe": refused like `/u` refuses it.
-        if parsed.compile_options & ffi::PCRE2_NEVER_BACKSLASH_C == 0
+        if parsed.compile_options & engine::PCRE2_NEVER_BACKSLASH_C == 0
             && code.has_backslash_c() == Ok(true)
-            && code.all_options().is_ok_and(|o| o & ffi::PCRE2_UTF != 0)
+            && code.all_options().is_ok_and(|o| o & engine::PCRE2_UTF != 0)
         {
             return Err(CompileError::BackslashCInUtf);
         }
-
-        let mut has_jit = false;
-        let jit_outcome = if jit {
-            let rc = code.jit_compile();
-            if rc >= 0 {
-                has_jit = code.jit_size() > 0;
-                JitOutcome::Ok
-            } else if rc == ffi::PCRE2_ERROR_NOMEMORY {
-                JitOutcome::NoMemory
-            } else {
-                JitOutcome::Failed(rc)
-            }
-        } else {
-            JitOutcome::Disabled
-        };
 
         let capture_count = code.capture_count().map_err(CompileError::PatternInfo)?;
         let name_count = code.name_count().map_err(CompileError::PatternInfo)?;
@@ -235,21 +203,16 @@ impl Regex {
             name_table.push((number, name));
         }
 
-        Ok((
-            Self {
-                inner: Arc::new(Inner {
-                    code,
-                    _tables: tables,
-                    compile_options: parsed.compile_options,
-                    jit: has_jit,
-                    capture_count,
-                    name_count,
-                    group_names,
-                    name_table,
-                }),
-            },
-            jit_outcome,
-        ))
+        Ok(Self {
+            inner: Arc::new(Inner {
+                code,
+                compile_options: parsed.compile_options,
+                capture_count,
+                name_count,
+                group_names,
+                name_table,
+            }),
+        })
     }
 
     /// Number of capturing groups (`PCRE2_INFO_CAPTURECOUNT`).
@@ -281,12 +244,7 @@ impl Regex {
 
     /// Whether the `u` modifier (UTF-8 mode) is on.
     pub fn is_utf(&self) -> bool {
-        self.inner.compile_options & ffi::PCRE2_UTF != 0
-    }
-
-    /// Whether JIT code is attached (`PREG_JIT` in `preg_options`).
-    pub fn is_jit(&self) -> bool {
-        self.inner.jit
+        self.inner.compile_options & engine::PCRE2_UTF != 0
     }
 
     /// Whether two handles refer to the same compiled pattern (cache identity).
@@ -357,22 +315,22 @@ mod tests {
         assert_eq!(p.body, b"\\@\\@");
         let p = parse_pattern(b"{a{1,2}b}i").unwrap();
         assert_eq!(p.body, b"a{1,2}b");
-        assert_eq!(p.compile_options, ffi::PCRE2_CASELESS);
+        assert_eq!(p.compile_options, engine::PCRE2_CASELESS);
         let p = parse_pattern(b"<>").unwrap();
         assert_eq!(p.body, b"");
         let p = parse_pattern(b"/x/imsxADSUXJun \n\r").unwrap();
-        let expected = ffi::PCRE2_CASELESS
-            | ffi::PCRE2_MULTILINE
-            | ffi::PCRE2_DOTALL
-            | ffi::PCRE2_EXTENDED
-            | ffi::PCRE2_ANCHORED
-            | ffi::PCRE2_DOLLAR_ENDONLY
-            | ffi::PCRE2_UNGREEDY
-            | ffi::PCRE2_DUPNAMES
-            | ffi::PCRE2_UTF
-            | ffi::PCRE2_UCP
-            | ffi::PCRE2_NEVER_BACKSLASH_C
-            | ffi::PCRE2_NO_AUTO_CAPTURE;
+        let expected = engine::PCRE2_CASELESS
+            | engine::PCRE2_MULTILINE
+            | engine::PCRE2_DOTALL
+            | engine::PCRE2_EXTENDED
+            | engine::PCRE2_ANCHORED
+            | engine::PCRE2_DOLLAR_ENDONLY
+            | engine::PCRE2_UNGREEDY
+            | engine::PCRE2_DUPNAMES
+            | engine::PCRE2_UTF
+            | engine::PCRE2_UCP
+            | engine::PCRE2_NEVER_BACKSLASH_C
+            | engine::PCRE2_NO_AUTO_CAPTURE;
         assert_eq!(p.compile_options, expected);
         // A trailing backslash right before the end is not an escape.
         assert_eq!(

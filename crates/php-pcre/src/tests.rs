@@ -11,18 +11,18 @@ fn version_is_sane() {
     let (major, minor) = version_numbers();
     assert_eq!(major, 10);
     assert!(minor >= 30, "{}", pcre_version());
-    assert!(!unicode_version().is_empty());
+    assert_ne!(unicode_version(), "");
 }
 
+/// PHP sees a build without JIT support (pcre2-oxide-jit's native code
+/// keeps the interpreter's results and limits), and a compilation warns
+/// about none.
 #[test]
-fn jit_compiles_when_supported() {
+fn no_jit() {
+    assert!(!jit_support());
     let mut pcre = Pcre::new();
-    let re = pcre.compile(b"/a+b/").unwrap();
-    assert!(pcre.take_warnings().is_empty());
-    assert_eq!(re.is_jit(), jit_support());
-    pcre.set_jit(false);
-    let re = pcre.compile(b"/a+c/").unwrap();
-    assert!(!re.is_jit());
+    pcre.compile(b"/a+b/").unwrap();
+    assert_eq!(pcre.take_warnings(), Vec::<Vec<u8>>::new());
 }
 
 fn bytes(v: Option<&Value>) -> &[u8] {
@@ -66,22 +66,21 @@ fn too_large_pattern() {
     );
 }
 
-/// `errors05.phpt` / `preg_match_error3.phpt`: the 192K JIT stack overflows.
+/// `errors05.phpt` / `preg_match_error3.phpt` overflow the 192K JIT stack;
+/// without JIT the interpreter reaches `pcre.recursion_limit` instead, as
+/// `php -d pcre.jit=0` reports ("Recursion limit exhausted").
 #[test]
-fn jit_stack_limit() {
-    if !jit_support() {
-        return;
-    }
+fn interpreter_recursion_limit() {
     let mut pcre = Pcre::new();
     let re = pcre.compile(b"/^(foo)+$/").unwrap();
-    assert!(re.is_jit());
     let subject = b"foo".repeat(1024 * 8192);
     let o = match_one(&re, &pcre.config(), &subject, false, 0, 0);
     assert_eq!(o.result, Err(MatchFailure::Failed));
-    assert_eq!(o.last_error, Some(PregError::JitStackLimit));
+    assert_eq!(o.last_error, Some(PregError::RecursionLimit));
 }
 
-/// `bug76909.phpt` / `gh11374.phpt`: JIT and interpreter agree.
+/// `bug76909.phpt` / `gh11374.phpt`: `(*NO_JIT)` changes nothing, and
+/// GH-11374's interpreter bug (fixed in PCRE2 10.43) is gone.
 #[test]
 fn jit_and_interpreter_agree() {
     let mut pcre = Pcre::new();
@@ -110,11 +109,9 @@ fn jit_and_interpreter_agree() {
         (\\*?)
     )
 ";
-    pcre.set_jit(false);
     let p1 = format!("{{^{regex}$}}x");
     let re1 = pcre.compile(p1.as_bytes()).unwrap();
     let m1 = match_one(&re1, &pcre.config(), b"{a}", true, PREG_OFFSET_CAPTURE, 0);
-    pcre.set_jit(true);
     let p2 = format!("{{^{regex}$}}xx");
     let re2 = pcre.compile(p2.as_bytes()).unwrap();
     let m2 = match_one(&re2, &pcre.config(), b"{a}", true, PREG_OFFSET_CAPTURE, 0);
@@ -340,18 +337,27 @@ fn no_address_space_growth() {
     for _ in 0..1000 {
         round();
     }
-    let before = vm_size_kb();
-    for _ in 0..20_000 {
-        round();
-    }
-    // Fresh threads each get (and on exit free) their own JIT stack.
-    for _ in 0..200 {
+    let in_a_thread = || {
         let (re, s) = (re.clone(), s.clone());
         std::thread::spawn(move || {
             let _ = match_one(&re, &MatchConfig::default(), &s, true, 0, 0);
         })
         .join()
         .unwrap();
+    };
+    // The first thread that allocates while no malloc arena is free makes
+    // glibc reserve one (64 MiB), which the threads after it take over,
+    // and its stack stays in glibc's cache. Whether one is free depends on
+    // the test threads that ran before this one (there is none to spare
+    // under RUST_TEST_THREADS=1), so that thread runs before the count.
+    in_a_thread();
+    let before = vm_size_kb();
+    for _ in 0..20_000 {
+        round();
+    }
+    // Fresh threads each get (and on exit free) their own JIT stack.
+    for _ in 0..200 {
+        in_a_thread();
     }
     let after = vm_size_kb();
     // A per-match or per-thread JIT stack leak would add many megabytes;
@@ -369,33 +375,30 @@ fn no_address_space_growth() {
 /// `ZSTR_VAL` of the empty string, a real address).
 #[test]
 fn empty_subjects_and_patterns_are_matched_at_a_real_address() {
-    for jit in [true, false] {
-        let mut pcre = Pcre::new();
-        pcre.set_jit(jit);
-        for (pattern, want) in [
-            (&b"/\\0/i"[..], 0),
-            (b"/a/", 0),
-            (b"/x?/", 1),
-            (b"/^$/", 1),
-            (b"//", 1),
-        ] {
-            let re = pcre.compile(pattern).expect("compiles");
-            let o = match_one(&re, &pcre.config(), b"", false, 0, 0);
-            assert_eq!(
-                o.result.ok(),
-                Some(want),
-                "{} (jit: {jit})",
-                String::from_utf8_lossy(pattern)
-            );
-        }
+    let mut pcre = Pcre::new();
+    for (pattern, want) in [
+        (&b"/\\0/i"[..], 0),
+        (b"/a/", 0),
+        (b"/x?/", 1),
+        (b"/^$/", 1),
+        (b"//", 1),
+    ] {
+        let re = pcre.compile(pattern).expect("compiles");
+        let o = match_one(&re, &pcre.config(), b"", false, 0, 0);
+        assert_eq!(
+            o.result.ok(),
+            Some(want),
+            "{}",
+            String::from_utf8_lossy(pattern)
+        );
     }
 }
 
 /// A subject whose last byte is the last byte of a page, with nothing
 /// readable after it: PCRE2's vectorised scans (aarch64 NEON) read the
 /// aligned 16-byte block at the subject's end, which is on the next page
-/// (an intermittent crash of the Laravel app's feature tests). The match
-/// runs from a copy with a byte after it, and reports the same results.
+/// (an intermittent crash of the Laravel app's feature tests). The Rust
+/// engine reads within the slice.
 #[test]
 fn subjects_ending_before_an_unreadable_page_are_matched() {
     // SAFETY (test only): two fresh anonymous pages, the second made
@@ -421,68 +424,23 @@ fn subjects_ending_before_an_unreadable_page_are_matched() {
         let start = base.add(page - len);
         std::ptr::write_bytes(start, b'a', len);
         let subject = std::slice::from_raw_parts(start, len);
-        assert!(super::ffi::ends_on_page_boundary(subject));
-        for jit in [true, false] {
-            let mut pcre = Pcre::new();
-            pcre.set_jit(jit);
-            for (pattern, offset, want) in [
-                (&b"/z/"[..], 0, 0),
-                (b"/\\0/i", 0, 0),
-                (b"/a$/", 0, 1),
-                (b"/b|c/", 90, 0),
-                (b"/a/", 100, 0),
-            ] {
-                let re = pcre.compile(pattern).expect("compiles");
-                let o = match_one(&re, &pcre.config(), subject, false, 0, offset);
-                assert_eq!(
-                    o.result.ok(),
-                    Some(want),
-                    "{} at {offset} (jit: {jit})",
-                    String::from_utf8_lossy(pattern)
-                );
-            }
+        let mut pcre = Pcre::new();
+        for (pattern, offset, want) in [
+            (&b"/z/"[..], 0, 0),
+            (b"/\\0/i", 0, 0),
+            (b"/a$/", 0, 1),
+            (b"/b|c/", 90, 0),
+            (b"/a/", 100, 0),
+        ] {
+            let re = pcre.compile(pattern).expect("compiles");
+            let o = match_one(&re, &pcre.config(), subject, false, 0, offset);
+            assert_eq!(
+                o.result.ok(),
+                Some(want),
+                "{} at {offset}",
+                String::from_utf8_lossy(pattern)
+            );
         }
-        assert_eq!(libc::munmap(base.cast(), 2 * page), 0);
-    }
-}
-
-/// A `preg_match_all()` over a subject that ends on a page boundary copies
-/// it once, not once per match: with a copy per match, a 2 MiB subject of
-/// 2 Mi matches (`ext/pcre/tests/oom_preg_match_all.phpt`) copied 2 MiB two
-/// million times and never finished.
-#[test]
-fn a_subject_ending_on_a_page_boundary_is_copied_once_per_call() {
-    // SAFETY (test only): two fresh anonymous pages, the second made
-    // inaccessible; the subject is a slice of the first that ends where it
-    // ends. Both are unmapped at the end, after the last use of the slice.
-    unsafe {
-        let page = usize::try_from(libc::sysconf(libc::_SC_PAGESIZE)).expect("page size");
-        let base = libc::mmap(
-            std::ptr::null_mut(),
-            2 * page,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-            -1,
-            0,
-        );
-        assert_ne!(base, libc::MAP_FAILED);
-        let base = base.cast::<u8>();
-        assert_eq!(
-            libc::mprotect(base.add(page).cast(), page, libc::PROT_NONE),
-            0
-        );
-        let len = 1000;
-        let start = base.add(page - len);
-        std::ptr::write_bytes(start, b'a', len);
-        let subject = std::slice::from_raw_parts(start, len);
-        assert!(super::ffi::ends_on_page_boundary(subject));
-        let re = Regex::compile(b"/a/").expect("compiles");
-        let cfg = MatchConfig::default();
-        let before = super::ffi::PADDED_COPIES.with(std::cell::Cell::get);
-        let o = match_all(&re, &cfg, subject, false, PREG_PATTERN_ORDER, 0);
-        assert_eq!(o.result.ok(), Some(1000));
-        let copies = super::ffi::PADDED_COPIES.with(std::cell::Cell::get) - before;
-        assert_eq!(copies, 1, "one copy for the call, not one per match");
         assert_eq!(libc::munmap(base.cast(), 2 * page), 0);
     }
 }

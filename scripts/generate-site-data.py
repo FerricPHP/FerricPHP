@@ -19,6 +19,7 @@ MONTHS = {
 
 def parse_log(path):
     name = os.path.basename(path)
+    rel_path = os.path.relpath(path, ROOT).replace(os.sep, "/")
     m_date = re.match(r"(\d{2})-([A-Z]{3})-(\d{4})\.full-test-run\.log$", name)
     if not m_date:
         return None
@@ -138,7 +139,7 @@ def parse_log(path):
 
     return {
         "sort_key": list(sort_key),
-        "file": name,
+        "file": rel_path,
         "label": label,
         "commit": commit,
         "c_ref": c_ref,
@@ -178,7 +179,12 @@ def parse_log(path):
 
 
 def main():
-    paths = sorted(glob.glob(os.path.join(ROOT, "*-2026.full-test-run.log")))
+    paths = sorted(
+        set(
+            glob.glob(os.path.join(ROOT, "*.full-test-run.log"))
+            + glob.glob(os.path.join(ROOT, "logs", "*.full-test-run.log"))
+        )
+    )
     runs = []
     for p in paths:
         r = parse_log(p)

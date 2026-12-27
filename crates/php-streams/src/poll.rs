@@ -457,7 +457,7 @@ mod tests {
             let (a, mut b) = UnixStream::pair().expect("pair");
             ctx.add(a.as_raw_fd(), READ).expect("add");
             assert!(ctx.add(a.as_raw_fd(), READ).is_err());
-            assert!(ctx.wait(4, Some(Duration::ZERO)).expect("wait").is_empty());
+            assert_eq!(ctx.wait(4, Some(Duration::ZERO)).expect("wait"), Vec::new());
             b.write_all(b"x").expect("write");
             let evs = ctx.wait(4, Some(Duration::from_millis(100))).expect("wait");
             assert_eq!(

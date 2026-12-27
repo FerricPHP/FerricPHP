@@ -277,10 +277,8 @@ pub(crate) fn create_from(
     drop(parser);
     let url = match &stream.plain_file_path {
         Some(path) => {
-            let p = cs(path);
-            // SAFETY: valid C string; result owned by us.
-            let converted = crate::raw::take(unsafe { ffi::xmlPathToURI(p.as_ptr().cast()) })
-                .unwrap_or_else(|| path.clone());
+            let converted =
+                php_libxml::port::uri::path_to_uri(path).unwrap_or_else(|| path.clone());
             if converted.starts_with(b"file:/") {
                 converted
             } else {
@@ -376,7 +374,7 @@ pub(crate) fn template_count(n: &Node) -> i64 {
 
 fn document_element(doc: N) -> Option<N> {
     // SAFETY: live document.
-    N::new(unsafe { ffi::xmlDocGetRootElement(doc.as_doc()) })
+    N::new(unsafe { crate::raw::doc_root_element(doc.as_doc()) })
 }
 
 fn accept_body(name: &[u8]) -> bool {

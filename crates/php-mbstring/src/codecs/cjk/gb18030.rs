@@ -293,7 +293,7 @@ fn pua_to_gb(w: u32, pua_tbl: &[[u16; 3]]) -> u32 {
         /* U+E766-U+E864 */
         let (mut k1, mut k2) = (0usize, pua_tbl.len());
         while k1 < k2 {
-            let k = (k1 + k2) >> 1;
+            let k = usize::midpoint(k1, k2);
             if w < u32::from(pua_tbl[k][0]) {
                 k2 = k;
             } else if w > u32::from(pua_tbl[k][1]) {

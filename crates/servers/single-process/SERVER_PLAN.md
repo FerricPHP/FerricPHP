@@ -1,6 +1,6 @@
 # Plan: a single-process PHP application server on tokio
 
-Status: plan only, 24 Nov 2026. Nothing here is built yet.
+Status: steps 1 to 6 are built, each without what [todo.md](todo.md) lists as not done yet. How to use the server is in [high-performance-server.md](../../../high-performance-server.md) at the top of the repository.
 
 ## Goals
 
@@ -30,8 +30,8 @@ The yardsticks are nginx for static files, nginx with C's php-fpm for per-reques
 ```
 
 - Thread counts scale with the hardware unless the config says otherwise. "Available CPUs" means `std::thread::available_parallelism()`, which honours CPU affinity and cgroup CPU quotas, so containers get the right count.
-  - PHP threads: 8 by default (11 Dec 2026: a fixed count keeps the per-thread VM and heap memory predictable; measured on WordPress with the server pinned to 5 cores, 8 threads were within noise of the best). `--php-threads N` sets any count.
-  - Network threads: a tokio multi-thread runtime with max(1, available CPUs ÷ 8) threads.
+  - PHP threads: one per available CPU by default, at most `php_memlimit::MAX_THREADS`. `--php-threads N` sets any count.
+  - Network threads: one per available CPU by default, each with its own listener (`SO_REUSEPORT`). `--network-threads N` sets any count.
   - Both counts can be set explicitly in the config.
 - Each PHP thread owns a `PreparedVm` and stays bound to its own memory-limit heap.
 - A request crosses to a PHP thread as a struct: method, URI, headers, peer and TLS details, a body receiver (`php://input` reads block on the PHP thread, which is fine) and a response sender.
@@ -77,7 +77,7 @@ Today the VM is single-threaded per process. mod_php under a threaded MPM alread
 ### 2. The server skeleton: per-request PHP behind hyper
 
 - Listeners: TCP or a unix socket; TLS through rustls with ALPN (h2 and http/1.1); h2c (plain HTTP/2).
-- Routing: a docroot; a static file if one exists; otherwise a front controller (`index.php`) or the requested `.php` file; `PATH_INFO` split as nginx's `fastcgi_split_path_info` does.
+- Routing: a docroot; a static file if one exists; otherwise the index page (`index.php`) or the requested `.php` file; `PATH_INFO` split as nginx's `fastcgi_split_path_info` does.
 - `$_SERVER` and the other request globals: the same set and values that our php-fpm gets behind nginx with the stock `fastcgi_params`.
 - Body limits (`post_max_size`), uploads, streamed responses, keep-alive, graceful shutdown, and config reload on SIGHUP.
 
@@ -118,9 +118,14 @@ Today the VM is single-threaded per process. mod_php under a threaded MPM alread
 ### 6. WebSockets (and server-sent events)
 
 - The HTTP upgrade happens in the network threads (hyper upgrade plus tungstenite), which own every connection. Ping/pong and backpressure stay in Rust.
-- Open, message and close reach PHP as events, delivered to worker-mode handlers through the same queue.
-- PHP gets functions to send to a connection, broadcast to a channel and close a connection, through a channel back to the network side.
+- A request asking for a WebSocket runs the handler file its path maps to under the handler root (`--ws-root`, by default the document root's `ws` directory), as a page path maps to a script: `/chat` runs `ws/chat.php`, `/orders/42` runs `ws/orders.php` with `PATH_INFO` `/42`. Handler files are never served as pages (404).
+- The file returns its handlers (`open`, `message`, `close`). The opening handshake is the `open` event, run as the request it is: `header()` adds to the `101`, `return false` (or an error status) refuses it with the script's answer.
+- Two lifetimes, chosen by the file (`'persistent' => true`): per event (each event is a request on a clean VM, opcache keeping the file compiled) or persistent (the file runs once, on the one PHP thread its path picks, and its handlers' state stays for all its connections, as a worker script's does). Each lifetime has its own pool of PHP threads (`--ws-threads`), each started with its first event.
+- A connection is pinned to one PHP thread: its events run one at a time, in order. 64 waiting events stop the connection being read.
+- PHP gets functions to send to a connection, publish to a room (with exclusions), list a room, keep data per connection and close a connection, from any PHP thread, pages included, through a bounded queue to the network side (`ws/mod.rs` documents them).
 - Server-sent events come from the streamed responses of the server skeleton (step 2).
+- A demo, `site_demo_ws` at the top of the repository, has a chat (persistent, with rooms), an echo (per event) and an ordinary page that publishes to every chat; `tests/smoke.sh` checks it.
+- Not yet: permessage-deflate (tungstenite has none), WebSockets over HTTP/2 (RFC 8441), `drain` and `timer` events, Socket.IO (namespaces mapped to handler files).
 
 **Done when:**
 - 10,000 idle connections hold no PHP thread.
@@ -153,7 +158,7 @@ HTTP/3 (quinn and h3), automatic TLS certificates (ACME), a Prometheus metrics e
 | 6. WebSockets | medium | 5 |
 | 7. Later | as needed | — |
 
-Status of step 1: the engine now keeps its per-thread state (cwd, environment, locale, umask, interrupt flag, timers and allocator heaps; one shared opcache segment) and the server uses it: `--php-threads N` (default 8) runs N PHP threads, each with its own VM, on one bounded queue, with opcache preload per thread and a replacement thread after a panic. Build the binary with `cargo build -p php-cli --features fast` (`php-server`). This is written but not yet verified by a build or a stress harness (see `todo.md`).
+Status of step 1: the engine keeps its per-thread state (cwd, environment, locale, umask, interrupt flag, timers and allocator heaps; one shared opcache segment) and the server uses it: `--php-threads N` (default: one per available CPU) runs N PHP threads, each with its own VM, on one bounded queue, with opcache preload per thread and a replacement thread after a panic. Build the binary with `cargo build -p php-cli -p php-shims` (`php-server`). `tests/smoke.sh` runs it with two PHP threads; the stress harness is not written yet (see `todo.md`).
 
 ## Considered and not used
 

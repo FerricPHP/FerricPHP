@@ -487,6 +487,40 @@ fn to_date_time(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 // ------------------------------------------------------------------ Gregorian
 
+/// The date and time fields of `new IntlGregorianCalendar($year, ...)`:
+/// the first `variant` arguments as `int`s, with the coercions and
+/// `TypeError`s of the C arginfo.
+fn gregorian_fields(vm: &mut Vm, a: &Args, variant: usize) -> VmResult<Vec<i64>> {
+    let mut vals = Vec::with_capacity(variant);
+    for i in 0..variant {
+        let v = a.at(i);
+        let iv = match v.kind() {
+            Kind::Int(x) => *x,
+            Kind::Float(f) if f.fract() == 0.0 && f.is_finite() => {
+                #[allow(clippy::cast_possible_truncation)]
+                let x = *f as i64;
+                x
+            }
+            Kind::Bool(b) => i64::from(*b),
+            Kind::Str(z) if php_intl::common::numeric_string(z.as_bytes()).is_some() => {
+                vm.value_to_int(&v)?
+            }
+            Kind::Undef | Kind::Null if i >= 3 => 0,
+            _ => {
+                let given = crate::core::type_name(&v);
+                return Err(core::type_error(
+                    vm,
+                    a,
+                    i + 1,
+                    &format!("must be of type int, {given} given"),
+                ));
+            }
+        };
+        vals.push(iv);
+    }
+    Ok(vals)
+}
+
 /// The shared body of `new IntlGregorianCalendar(...)` and
 /// `intlgregcal_create_instance(...)`; returns the calendar or `None`
 /// (error recorded).
@@ -557,33 +591,7 @@ fn gregorian_body(
             }
         };
     }
-    let mut vals = Vec::with_capacity(variant);
-    for i in 0..variant {
-        let v = a.at(i);
-        let iv = match v.kind() {
-            Kind::Int(x) => *x,
-            Kind::Float(f) if f.fract() == 0.0 && f.is_finite() => {
-                #[allow(clippy::cast_possible_truncation)]
-                let x = *f as i64;
-                x
-            }
-            Kind::Bool(b) => i64::from(*b),
-            Kind::Str(z) if php_intl::common::numeric_string(z.as_bytes()).is_some() => {
-                vm.value_to_int(&v)?
-            }
-            Kind::Undef | Kind::Null if i >= 3 => 0,
-            _ => {
-                let given = crate::core::type_name(&v);
-                return Err(core::type_error(
-                    vm,
-                    a,
-                    i + 1,
-                    &format!("must be of type int, {given} given"),
-                ));
-            }
-        };
-        vals.push(iv);
-    }
+    let vals = gregorian_fields(vm, a, variant)?;
     if let Some(t) = target {
         if core::is_constructed::<IntlCalendar>(t) {
             return Err(vm.throw(

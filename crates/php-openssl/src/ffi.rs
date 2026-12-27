@@ -12,8 +12,12 @@
 //! OpenSSL's thread-local error queue so callers can drain them exactly
 //! where PHP calls `php_openssl_store_errors()`.
 //!
-//! All opaque C types are declared locally; `openssl-sys` is depended on
-//! for linking against the system libcrypto/libssl (via pkg-config).
+//! All opaque C types are declared locally. Without TLS on libssl (the
+//! `libssl-tls` feature off) libcrypto is not linked: `build.rs` makes the
+//! functions declared here stubs that load it on the first call of one,
+//! so a PHP process loads it only when a script reaches a fallback that
+//! runs on it; what little of libssl the crate needs is in [`ssl`], bound
+//! the same way. With `libssl-tls` on, `openssl-sys` links both.
 
 // C interop: integer widths follow the C prototypes, mirroring PHP's own
 // casts (`(int) len`, …); lengths handled here are bounded by PHP strings.
@@ -29,8 +33,6 @@
 use std::ffi::{c_char, c_int, c_long, c_uchar, c_uint, c_ulong, c_void, CStr, CString};
 use std::marker::PhantomData;
 use std::ptr::{self, NonNull};
-
-use openssl_sys as _; // links libcrypto/libssl
 
 // ---------------------------------------------------------------------------
 // Opaque C types
@@ -48,11 +50,110 @@ macro_rules! opaque {
     };
 }
 
+pub mod ssl;
+
+// The stubs of `build.rs`, which open libcrypto on the first call of one
+// of its functions and then call [`lazy_crypto_loaded`].
+#[cfg(lazy_crypto)]
+include!(concat!(env!("OUT_DIR"), "/lazy_crypto_hooked.rs"));
+
+/// Called once libcrypto is open, before the function a stub stands for
+/// runs: the start-up PHP's MINIT gives it ([`init`]), so that the library
+/// is configured before it is first used, wherever that is.
+#[cfg(lazy_crypto)]
+fn lazy_crypto_loaded() {
+    init();
+}
+
+/// Whether libcrypto is in the process: always when it is linked. Bound
+/// lazily (`build.rs`), it is there once a stub has loaded it, or once
+/// something else has (libssl, libzip, libcurl), which `RTLD_NOLOAD` finds
+/// without loading it. That look-up costs microseconds when it finds
+/// nothing, so it is redone only when the dynamic linker has loaded
+/// something since (`dl_iterate_phdr`'s `dlpi_adds`, nanoseconds to read).
+#[cfg(lazy_crypto)]
+fn libcrypto_present() -> bool {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    // RTLD_LAZY | RTLD_NOLOAD: only looks the library up.
+    const LOOK: c_int = 0x1 | 0x4;
+    static PRESENT: AtomicBool = AtomicBool::new(false);
+    static ABSENT_AT: AtomicU64 = AtomicU64::new(u64::MAX);
+    if PRESENT.load(Ordering::Acquire) || LAZY_CRYPTO_HANDLE.get().is_some() {
+        return true;
+    }
+    let adds = loaded_objects();
+    if adds == ABSENT_AT.load(Ordering::Acquire) {
+        return false;
+    }
+    let so = concat!(env!("PHPRS_LIBCRYPTO_SONAME"), "\0");
+    // SAFETY: a NUL-terminated soname. The reference taken when the
+    // library is there is kept, once: the library stays.
+    let found = !unsafe { lazy_crypto_dl::dlopen(so.as_ptr().cast(), LOOK) }.is_null();
+    if found {
+        PRESENT.store(true, Ordering::Release);
+    } else {
+        ABSENT_AT.store(adds, Ordering::Release);
+    }
+    found
+}
+
+/// How many objects the dynamic linker has loaded so far
+/// (`dlpi_adds`), or `u64::MAX` when it does not say.
+#[cfg(lazy_crypto)]
+fn loaded_objects() -> u64 {
+    unsafe extern "C" fn first(
+        info: *mut libc::dl_phdr_info,
+        size: usize,
+        data: *mut c_void,
+    ) -> c_int {
+        let end = std::mem::offset_of!(libc::dl_phdr_info, dlpi_adds) + std::mem::size_of::<u64>();
+        if size >= end {
+            // SAFETY: `info` is valid for the callback and `size` bytes
+            // long, which covers `dlpi_adds`; `data` is the u64 below.
+            unsafe { *data.cast::<u64>() = (*info).dlpi_adds };
+        }
+        1
+    }
+    let mut adds = u64::MAX;
+    // SAFETY: the callback only reads its arguments and writes `adds`,
+    // which outlives the call; it stops after the first object.
+    unsafe { libc::dl_iterate_phdr(Some(first), ptr::from_mut(&mut adds).cast()) };
+    adds
+}
+
+#[cfg(not(lazy_crypto))]
+fn libcrypto_present() -> bool {
+    true
+}
+
+/// Whether libcrypto's error queue may hold something: when it is in the
+/// process, or when the start-up PHP's MINIT gives it would queue errors
+/// or add objects ([`crate::nconf::startup`]). Then the wrappers below
+/// read it, loading and starting it if it is not loaded yet, as it is in
+/// C PHP from MINIT on; otherwise reading or clearing the queue never
+/// loads the library. The Rust queue (`evp`) asks before it borrows
+/// itself: working the answer out may raise errors of its own.
+pub(crate) fn libcrypto_in_play() -> bool {
+    libcrypto_present() || !crate::nconf::startup::config_is_inert()
+}
+
+/// Before the Rust object table is searched beyond its built-in objects:
+/// when libcrypto's start-up configuration may add objects, runs that
+/// start-up ([`init`], which copies them into the table), so the table
+/// holds them as libcrypto's does from PHP's MINIT on.
+pub(crate) fn settle_objects() {
+    if !crate::nconf::startup::config_is_inert() {
+        init();
+    }
+}
+
+#[cfg(test)]
+opaque!(EVP_CIPHER_CTX);
+
 opaque!(
     BIO,
     BIO_METHOD,
     EVP_CIPHER,
-    EVP_CIPHER_CTX,
     EVP_MD,
     EVP_MD_CTX,
     EVP_PKEY,
@@ -93,18 +194,13 @@ type ASN1_INTEGER = ASN1_STRING;
 /// See [`ASN1_INTEGER`].
 type ASN1_TIME = ASN1_STRING;
 
+#[cfg(test)]
 #[repr(C)]
 struct OBJ_NAME {
     type_: c_int,
     alias: c_int,
     name: *const c_char,
     data: *const c_char,
-}
-
-#[repr(C)]
-struct EC_builtin_curve {
-    nid: c_int,
-    comment: *const c_char,
 }
 
 #[repr(C)]
@@ -176,7 +272,14 @@ type FreeFn = unsafe extern "C" fn(*mut c_void);
 #[allow(clippy::upper_case_acronyms, clashing_extern_declarations)]
 extern "C" {
     // init / errors / memory
-    fn OPENSSL_init_ssl(opts: u64, settings: *const c_void) -> c_int;
+    fn OPENSSL_init_crypto(opts: u64, settings: *const c_void) -> c_int;
+    fn OSSL_LIB_CTX_new() -> *mut OSSL_LIB_CTX;
+    fn CONF_modules_load_file_ex(
+        ctx: *mut OSSL_LIB_CTX,
+        file: *const c_char,
+        appname: *const c_char,
+        flags: c_ulong,
+    ) -> c_int;
     fn ERR_get_error() -> c_ulong;
     fn ERR_error_string_n(e: c_ulong, buf: *mut c_char, len: usize);
     fn ERR_set_mark() -> c_int;
@@ -184,11 +287,11 @@ extern "C" {
     fn ERR_clear_error();
     fn CRYPTO_free(p: *mut c_void, file: *const c_char, line: c_int);
     fn OpenSSL_version(t: c_int) -> *const c_char;
-    fn OpenSSL_version_num() -> c_ulong;
 
     // BIO
     fn BIO_new(m: *const BIO_METHOD) -> *mut BIO;
     fn BIO_s_mem() -> *const BIO_METHOD;
+    fn BIO_s_file() -> *const BIO_METHOD;
     fn BIO_new_mem_buf(buf: *const c_void, len: c_int) -> *mut BIO;
     fn BIO_new_file(name: *const c_char, mode: *const c_char) -> *mut BIO;
     fn BIO_free(b: *mut BIO) -> c_int;
@@ -198,6 +301,7 @@ extern "C" {
 
     // objects
     fn OBJ_NAME_get(name: *const c_char, type_: c_int) -> *const c_char;
+    #[cfg(test)]
     fn OBJ_NAME_do_all_sorted(
         type_: c_int,
         f: unsafe extern "C" fn(*const OBJ_NAME, *mut c_void),
@@ -213,7 +317,9 @@ extern "C" {
     fn OBJ_obj2txt(buf: *mut c_char, len: c_int, a: *const ASN1_OBJECT, no_name: c_int) -> c_int;
     fn OBJ_create(oid: *const c_char, sn: *const c_char, ln: *const c_char) -> c_int;
     fn OBJ_create_objects(b: *mut BIO) -> c_int;
-    fn ASN1_OBJECT_free(o: *mut ASN1_OBJECT);
+    fn OBJ_new_nid(num: c_int) -> c_int;
+    fn OBJ_length(o: *const ASN1_OBJECT) -> usize;
+    fn OBJ_get0_data(o: *const ASN1_OBJECT) -> *const u8;
 
     // ciphers
     fn EVP_CIPHER_fetch(
@@ -227,23 +333,33 @@ extern "C" {
     fn EVP_CIPHER_get_block_size(c: *const EVP_CIPHER) -> c_int;
     fn EVP_CIPHER_get_mode(c: *const EVP_CIPHER) -> c_int;
     fn EVP_CIPHER_get_nid(c: *const EVP_CIPHER) -> c_int;
+    #[cfg(test)]
     fn EVP_CIPHER_get0_name(c: *const EVP_CIPHER) -> *const c_char;
+    #[cfg(test)]
     fn EVP_CIPHER_do_all_provided(
         ctx: *mut OSSL_LIB_CTX,
         f: unsafe extern "C" fn(*mut EVP_CIPHER, *mut c_void),
         arg: *mut c_void,
     );
+    #[cfg(test)]
     fn EVP_CIPHER_names_do_all(
         c: *const EVP_CIPHER,
         f: unsafe extern "C" fn(*const c_char, *mut c_void),
         arg: *mut c_void,
     ) -> c_int;
+    #[cfg(test)]
     fn EVP_CIPHER_CTX_new() -> *mut EVP_CIPHER_CTX;
+    #[cfg(test)]
     fn EVP_CIPHER_CTX_free(c: *mut EVP_CIPHER_CTX);
+    #[cfg(test)]
     fn EVP_CIPHER_CTX_reset(c: *mut EVP_CIPHER_CTX) -> c_int;
+    #[cfg(test)]
     fn EVP_CIPHER_CTX_ctrl(c: *mut EVP_CIPHER_CTX, t: c_int, arg: c_int, p: *mut c_void) -> c_int;
+    #[cfg(test)]
     fn EVP_CIPHER_CTX_set_key_length(c: *mut EVP_CIPHER_CTX, len: c_int) -> c_int;
+    #[cfg(test)]
     fn EVP_CIPHER_CTX_set_padding(c: *mut EVP_CIPHER_CTX, pad: c_int) -> c_int;
+    #[cfg(test)]
     fn EVP_CipherInit_ex(
         c: *mut EVP_CIPHER_CTX,
         t: *const EVP_CIPHER,
@@ -252,6 +368,7 @@ extern "C" {
         iv: *const c_uchar,
         enc: c_int,
     ) -> c_int;
+    #[cfg(test)]
     fn EVP_CipherUpdate(
         c: *mut EVP_CIPHER_CTX,
         out: *mut c_uchar,
@@ -259,33 +376,17 @@ extern "C" {
         inp: *const c_uchar,
         inl: c_int,
     ) -> c_int;
+    #[cfg(test)]
     fn EVP_EncryptFinal_ex(c: *mut EVP_CIPHER_CTX, out: *mut c_uchar, outl: *mut c_int) -> c_int;
+    #[cfg(test)]
     fn EVP_DecryptFinal_ex(c: *mut EVP_CIPHER_CTX, out: *mut c_uchar, outl: *mut c_int) -> c_int;
+    #[cfg(test)]
     fn EVP_EncryptInit(
         c: *mut EVP_CIPHER_CTX,
         t: *const EVP_CIPHER,
         key: *const c_uchar,
         iv: *const c_uchar,
     ) -> c_int;
-    fn EVP_SealInit(
-        c: *mut EVP_CIPHER_CTX,
-        t: *const EVP_CIPHER,
-        ek: *mut *mut c_uchar,
-        ekl: *mut c_int,
-        iv: *mut c_uchar,
-        pubk: *mut *mut EVP_PKEY,
-        npubk: c_int,
-    ) -> c_int;
-    fn EVP_SealFinal(c: *mut EVP_CIPHER_CTX, out: *mut c_uchar, outl: *mut c_int) -> c_int;
-    fn EVP_OpenInit(
-        c: *mut EVP_CIPHER_CTX,
-        t: *const EVP_CIPHER,
-        ek: *const c_uchar,
-        ekl: c_int,
-        iv: *const c_uchar,
-        priv_: *mut EVP_PKEY,
-    ) -> c_int;
-    fn EVP_OpenFinal(c: *mut EVP_CIPHER_CTX, out: *mut c_uchar, outl: *mut c_int) -> c_int;
 
     // digests
     fn EVP_MD_fetch(
@@ -298,8 +399,11 @@ extern "C" {
     fn EVP_md_null() -> *const EVP_MD;
     fn EVP_MD_CTX_new() -> *mut EVP_MD_CTX;
     fn EVP_MD_CTX_free(c: *mut EVP_MD_CTX);
+    #[cfg(test)]
     fn EVP_DigestInit(c: *mut EVP_MD_CTX, t: *const EVP_MD) -> c_int;
+    #[cfg(test)]
     fn EVP_DigestUpdate(c: *mut EVP_MD_CTX, d: *const c_void, n: usize) -> c_int;
+    #[cfg(test)]
     fn EVP_DigestFinal(c: *mut EVP_MD_CTX, md: *mut c_uchar, s: *mut c_uint) -> c_int;
     fn EVP_DigestSignInit(
         c: *mut EVP_MD_CTX,
@@ -331,11 +435,11 @@ extern "C" {
     ) -> c_int;
 
     // random / kdf
-    fn RAND_bytes(buf: *mut c_uchar, num: c_int) -> c_int;
     fn RAND_load_file(file: *const c_char, max: c_long) -> c_int;
     fn RAND_write_file(file: *const c_char) -> c_int;
     fn RAND_file_name(buf: *mut c_char, num: usize) -> *const c_char;
     fn RAND_status() -> c_int;
+    #[cfg(test)]
     fn PKCS5_PBKDF2_HMAC(
         pass: *const c_char,
         passlen: c_int,
@@ -346,9 +450,6 @@ extern "C" {
         keylen: c_int,
         out: *mut c_uchar,
     ) -> c_int;
-
-    // EC curves
-    fn EC_get_builtin_curves(r: *mut EC_builtin_curve, n: usize) -> usize;
 
     // default locations
     fn X509_get_default_cert_file() -> *const c_char;
@@ -369,6 +470,13 @@ extern "C" {
 }
 
 const OPENSSL_INIT_LOAD_CONFIG: u64 = 0x0000_0040;
+/// `PHP_OPENSSL_DEFAULT_CONF_MFLAGS`: `CONF_MFLAGS_DEFAULT_SECTION |
+/// CONF_MFLAGS_IGNORE_MISSING_FILE | CONF_MFLAGS_IGNORE_RETURN_CODES`.
+const PHP_OPENSSL_DEFAULT_CONF_MFLAGS: c_ulong = 0x20 | 0x10 | 0x2;
+/// `OPENSSL_INIT_ADD_ALL_CIPHERS`.
+const OPENSSL_INIT_ADD_ALL_CIPHERS: u64 = 0x0000_0004;
+/// `OPENSSL_INIT_ADD_ALL_DIGESTS`.
+const OPENSSL_INIT_ADD_ALL_DIGESTS: u64 = 0x0000_0008;
 const OBJ_NAME_TYPE_MD_METH: c_int = 1;
 const OBJ_NAME_TYPE_CIPHER_METH: c_int = 2;
 const BIO_CTRL_RESET: c_int = 1;
@@ -488,20 +596,55 @@ macro_rules! handle {
 // Library init, errors, version
 // ---------------------------------------------------------------------------
 
-/// `OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, NULL)` as done at PHP's
-/// MINIT. Idempotent.
+/// PHP's start-up of libcrypto: GINIT's `php_openssl_backend_init_libctx`,
+/// which loads the configuration into a library context of its own, then
+/// the libcrypto half of MINIT's `OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG,
+/// NULL)`: `OPENSSL_init_crypto` with the options `OPENSSL_init_ssl` adds
+/// (libssl loads its own part when it is first used). The configuration is
+/// loaded twice, so an error it raises is queued twice. Idempotent. Bound lazily, libcrypto gets it when it is loaded
+/// ([`lazy_crypto_loaded`]); the calls made here load it, and return to
+/// this function through that hook, which then does nothing.
 pub fn init() {
     static ONCE: std::sync::Once = std::sync::Once::new();
+    thread_local! {
+        static STARTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if ONCE.is_completed() || STARTING.get() {
+        return;
+    }
     ONCE.call_once(|| {
-        // SAFETY: plain library initialisation call.
+        STARTING.set(true);
+        // SAFETY: plain library initialisation calls. The context lives as
+        // long as the process, as PHP's does until GSHUTDOWN; nothing here
+        // uses it.
         unsafe {
-            OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, ptr::null());
+            let ctx = OSSL_LIB_CTX_new();
+            if !ctx.is_null() {
+                CONF_modules_load_file_ex(
+                    ctx,
+                    ptr::null(),
+                    ptr::null(),
+                    PHP_OPENSSL_DEFAULT_CONF_MFLAGS,
+                );
+            }
+            OPENSSL_init_crypto(
+                OPENSSL_INIT_LOAD_CONFIG
+                    | OPENSSL_INIT_ADD_ALL_CIPHERS
+                    | OPENSSL_INIT_ADD_ALL_DIGESTS,
+                ptr::null(),
+            );
         }
+        // The configuration may add objects (its oid_section module).
+        sync_added_objects();
+        STARTING.set(false);
     });
 }
 
 /// Pops the oldest error code from OpenSSL's thread-local queue (0 = none).
 pub fn err_get_error() -> u64 {
+    if !libcrypto_in_play() {
+        return 0;
+    }
     // SAFETY: no preconditions.
     unsafe { ERR_get_error() }
 }
@@ -519,18 +662,27 @@ pub fn err_error_string(code: u64) -> String {
 
 /// `ERR_set_mark()`.
 pub fn err_set_mark() {
+    if !libcrypto_in_play() {
+        return;
+    }
     // SAFETY: no preconditions.
     unsafe { ERR_set_mark() };
 }
 
 /// `ERR_pop_to_mark()`.
 pub fn err_pop_to_mark() {
+    if !libcrypto_in_play() {
+        return;
+    }
     // SAFETY: no preconditions.
     unsafe { ERR_pop_to_mark() };
 }
 
 /// `ERR_clear_error()`.
 pub fn err_clear() {
+    if !libcrypto_in_play() {
+        return;
+    }
     // SAFETY: no preconditions.
     unsafe { ERR_clear_error() }
 }
@@ -539,12 +691,6 @@ pub fn err_clear() {
 pub fn version_text() -> String {
     // SAFETY: returns a static string.
     cstr_opt(unsafe { OpenSSL_version(0) }).unwrap_or_default()
-}
-
-/// `OpenSSL_version_num()`.
-pub fn version_number() -> u64 {
-    // SAFETY: no preconditions.
-    unsafe { OpenSSL_version_num() }
 }
 
 // ---------------------------------------------------------------------------
@@ -583,6 +729,31 @@ impl Bio<'static> {
         let m = to_cstring(mode.as_bytes());
         // SAFETY: both strings are valid NUL-terminated C strings.
         Self::wrap(unsafe { BIO_new_file(p.as_ptr(), m.as_ptr()) })
+    }
+
+    /// `BIO_new(BIO_s_file())`, then `BIO_read_filename(bio, path)`, as
+    /// libssl opens a certificate chain file: `None` when either fails,
+    /// with `BIO_read_filename`'s errors (`calling fopen`, then
+    /// `ERR_R_SYS_LIB`) on the queue.
+    pub fn read_filename(path: &[u8]) -> Option<Self> {
+        /// `BIO_C_SET_FILENAME`.
+        const SET_FILENAME: c_int = 108;
+        /// `BIO_CLOSE | BIO_FP_READ`.
+        const CLOSE_READ: c_long = 0x01 | 0x02;
+        // SAFETY: plain constructor.
+        let b = Self::wrap(unsafe { BIO_new(BIO_s_file()) })?;
+        let p = to_cstring(path);
+        // SAFETY: valid BIO and NUL-terminated name, which `file_ctrl`
+        // only passes to `fopen`.
+        let r = unsafe {
+            BIO_ctrl(
+                b.as_ptr(),
+                SET_FILENAME,
+                CLOSE_READ,
+                p.as_ptr().cast_mut().cast(),
+            )
+        };
+        (r > 0).then_some(b)
     }
 
     /// A writable memory BIO pre-filled with `data` (`BIO_new` + `BIO_write`).
@@ -713,13 +884,16 @@ impl Cipher {
     }
 }
 
+#[cfg(test)]
 handle!(
-    /// `EVP_CIPHER_CTX`.
+    /// `EVP_CIPHER_CTX`: test-only, the oracle the Rust ciphers are
+    /// checked against.
     CipherCtx,
     EVP_CIPHER_CTX,
     EVP_CIPHER_CTX_free
 );
 
+#[cfg(test)]
 impl CipherCtx {
     /// `EVP_CIPHER_CTX_new`.
     pub fn new() -> Option<Self> {
@@ -727,6 +901,7 @@ impl CipherCtx {
         Self::from_raw(unsafe { EVP_CIPHER_CTX_new() })
     }
 
+    #[cfg(test)]
     /// `EVP_CipherInit_ex(ctx, cipher, NULL, key, iv, enc)`. `None` passes
     /// `NULL`. Key/IV buffers must be at least as long as the cipher
     /// expects; callers pad them as PHP does.
@@ -751,12 +926,14 @@ impl CipherCtx {
         }
     }
 
+    #[cfg(test)]
     /// `EVP_CIPHER_CTX_ctrl(ctx, type, arg, NULL)`.
     pub fn ctrl(&self, t: i32, arg: i32) -> i32 {
         // SAFETY: NULL data pointer is valid for length-setting ctrls.
         unsafe { EVP_CIPHER_CTX_ctrl(self.as_ptr(), t, arg, ptr::null_mut()) }
     }
 
+    #[cfg(test)]
     /// `EVP_CIPHER_CTX_ctrl(ctx, SET_TAG, len, tag)`.
     pub fn ctrl_set_tag(&self, t: i32, tag: &[u8]) -> i32 {
         let mut copy = tag.to_vec();
@@ -771,6 +948,7 @@ impl CipherCtx {
         }
     }
 
+    #[cfg(test)]
     /// `EVP_CIPHER_CTX_ctrl(ctx, GET_TAG, len, buf)`.
     pub fn ctrl_get_tag(&self, t: i32, len: i32) -> Option<Vec<u8>> {
         let size = usize::try_from(len).unwrap_or(0).min(1 << 16);
@@ -786,18 +964,21 @@ impl CipherCtx {
         }
     }
 
+    #[cfg(test)]
     /// `EVP_CIPHER_CTX_set_key_length`.
     pub fn set_key_length(&self, len: i32) -> bool {
         // SAFETY: valid ctx.
         unsafe { EVP_CIPHER_CTX_set_key_length(self.as_ptr(), len) == 1 }
     }
 
+    #[cfg(test)]
     /// `EVP_CIPHER_CTX_set_padding`.
     pub fn set_padding(&self, pad: bool) {
         // SAFETY: valid ctx.
         unsafe { EVP_CIPHER_CTX_set_padding(self.as_ptr(), c_int::from(pad)) };
     }
 
+    #[cfg(test)]
     /// `EVP_CipherUpdate(ctx, NULL, &i, NULL, len)` (CCM total length).
     pub fn update_len_only(&self, len: usize) -> bool {
         let mut i = 0;
@@ -813,6 +994,7 @@ impl CipherCtx {
         }
     }
 
+    #[cfg(test)]
     /// `EVP_CipherUpdate(ctx, NULL, &i, aad, len)`.
     pub fn update_aad(&self, aad: &[u8]) -> bool {
         let mut i = 0;
@@ -829,6 +1011,7 @@ impl CipherCtx {
         }
     }
 
+    #[cfg(test)]
     /// `EVP_CipherUpdate` into a fresh buffer of `out_cap` bytes.
     pub fn update(&self, input: &[u8], out_cap: usize) -> Option<Vec<u8>> {
         let mut out = vec![0u8; out_cap.max(1)];
@@ -852,6 +1035,7 @@ impl CipherCtx {
         }
     }
 
+    #[cfg(test)]
     /// `EVP_EncryptFinal` / `EVP_DecryptFinal`, appending to `out`.
     pub fn finalize(&self, enc: bool, out: &mut Vec<u8>) -> bool {
         let mut buf = vec![0u8; 64];
@@ -885,116 +1069,50 @@ impl CipherCtx {
     }
 }
 
-/// Result of [`seal`].
-#[derive(Debug)]
-pub struct Sealed {
-    /// Ciphertext.
-    pub data: Vec<u8>,
-    /// One encrypted key per public key.
-    pub keys: Vec<Vec<u8>>,
-    /// Generated IV (`EVP_MAX_IV_LENGTH` bytes; truncate to the cipher's).
-    pub iv: Vec<u8>,
-}
-
-/// `EVP_SealInit` + `EVP_SealUpdate` + `EVP_SealFinal` exactly as
-/// `openssl_seal` drives them.
-pub fn seal(ctx: &CipherCtx, cipher: &Cipher, keys: &[Pkey], data: &[u8]) -> Option<Sealed> {
-    let mut eks: Vec<Vec<u8>> = keys
-        .iter()
-        .map(|k| vec![0u8; k.size().max(0) as usize + 1])
-        .collect();
-    let mut ek_ptrs: Vec<*mut c_uchar> = eks.iter_mut().map(std::vec::Vec::as_mut_ptr).collect();
-    let mut ekl: Vec<c_int> = vec![0; keys.len()];
-    let mut pk_ptrs: Vec<*mut EVP_PKEY> = keys.iter().map(Pkey::as_ptr).collect();
-    let mut iv = vec![0u8; 17];
-    let mut out = vec![0u8; data.len() + cipher.block_size().max(0) as usize + 64];
-    let (mut l1, mut l2): (c_int, c_int) = (0, 0);
-    // SAFETY: every buffer is sized as PHP sizes it (EVP_PKEY_size per
-    // key, EVP_MAX_IV_LENGTH IV, input + block size output).
-    unsafe {
-        if EVP_SealInit(
-            ctx.as_ptr(),
-            cipher.as_ptr(),
-            ek_ptrs.as_mut_ptr(),
-            ekl.as_mut_ptr(),
-            iv.as_mut_ptr(),
-            pk_ptrs.as_mut_ptr(),
-            c_len(keys.len()),
-        ) <= 0
-        {
-            return None;
-        }
-        if EVP_CipherUpdate(
+/// `EVP_PKEY_CTX_new_from_pkey` + `EVP_PKEY_encrypt_init` +
+/// `EVP_PKEY_encrypt` as `EVP_SealInit` runs them for one public key:
+/// `key` encrypted under `pkey`, or `None` with libcrypto's errors queued.
+pub fn seal_key(pkey: &Pkey, key: &[u8]) -> Option<Vec<u8>> {
+    let ctx = PkeyCtx::from_pkey(pkey)?;
+    if !ctx.op_init(PkeyOp::Encrypt) {
+        return None;
+    }
+    let mut out = vec![0u8; usize::try_from(pkey.size()).unwrap_or(0) + 1];
+    // EVP_SealInit passes the key's length as the output size.
+    let mut n = key.len();
+    // SAFETY: `out` has the EVP_PKEY_size + 1 bytes PHP allocates for
+    // each encrypted key.
+    let r = unsafe {
+        EVP_PKEY_encrypt(
             ctx.as_ptr(),
             out.as_mut_ptr(),
-            &raw mut l1,
-            data.as_ptr(),
-            c_len(data.len()),
-        ) != 1
-        {
-            return None;
-        }
-        if EVP_SealFinal(ctx.as_ptr(), out.as_mut_ptr().add(l1 as usize), &raw mut l2) != 1 {
-            return None;
-        }
-    }
-    out.truncate((l1 + l2) as usize);
-    for (ek, len) in eks.iter_mut().zip(&ekl) {
-        ek.truncate(usize::try_from(*len).unwrap_or(0));
-    }
-    iv.truncate(16);
-    Some(Sealed {
-        data: out,
-        keys: eks,
-        iv,
+            &raw mut n,
+            key.as_ptr(),
+            key.len(),
+        )
+    };
+    (r > 0).then(|| {
+        out.truncate(n);
+        out
     })
 }
 
-/// `EVP_OpenInit` + `EVP_OpenUpdate` + `EVP_OpenFinal`; `None` on failure.
-pub fn open(
-    ctx: &CipherCtx,
-    cipher: &Cipher,
-    ekey: &[u8],
-    iv: Option<&[u8]>,
-    pkey: &Pkey,
-    data: &[u8],
-) -> Option<Vec<u8>> {
-    let mut out = vec![0u8; data.len() + 64];
-    let (mut l1, mut l2): (c_int, c_int) = (0, 0);
-    // SAFETY: IV (when given) has the cipher's IV length (checked by the
-    // caller); output sized input + slack as decryption never expands.
-    unsafe {
-        if EVP_OpenInit(
-            ctx.as_ptr(),
-            cipher.as_ptr(),
-            ekey.as_ptr(),
-            c_len(ekey.len()),
-            iv.map_or(ptr::null(), <[u8]>::as_ptr),
-            pkey.as_ptr(),
-        ) == 0
-        {
-            return None;
-        }
-        if EVP_CipherUpdate(
-            ctx.as_ptr(),
-            out.as_mut_ptr(),
-            &raw mut l1,
-            data.as_ptr(),
-            c_len(data.len()),
-        ) != 1
-        {
-            return None;
-        }
-        if EVP_OpenFinal(ctx.as_ptr(), out.as_mut_ptr().add(l1 as usize), &raw mut l2) == 0 {
-            return None;
-        }
+/// `EVP_PKEY_CTX_new` + `EVP_PKEY_decrypt_init` + `EVP_PKEY_decrypt` as
+/// `EVP_OpenInit` runs them: the key `ek` holds, or `None` with
+/// libcrypto's errors queued.
+pub fn open_key(pkey: &Pkey, ek: &[u8]) -> Option<Vec<u8>> {
+    let ctx = PkeyCtx::new(pkey)?;
+    if !ctx.op_init(PkeyOp::Decrypt) {
+        return None;
     }
-    out.truncate((l1 + l2) as usize);
-    Some(out)
+    let n = ctx.op_size(PkeyOp::Decrypt, ek)?;
+    ctx.op_run(PkeyOp::Decrypt, ek, n)
 }
 
+#[cfg(test)]
 /// Collects names for `openssl_get_cipher_methods` (provided ciphers,
 /// lower-cased; all aliases when requested). Unsorted.
+/// Test-only: the oracle `evp`'s cipher table is checked against.
 pub fn provided_cipher_names(aliases: bool) -> Vec<String> {
     unsafe extern "C" fn add_name(name: *const c_char, arg: *mut c_void) {
         // SAFETY: `arg` is the `Vec<String>` passed below; `name` is a
@@ -1024,6 +1142,8 @@ pub fn provided_cipher_names(aliases: bool) -> Vec<String> {
 
 /// `OBJ_NAME_do_all_sorted(OBJ_NAME_TYPE_MD_METH, …)` for
 /// `openssl_get_md_methods`.
+/// Test-only: the oracle `evp::digest` is checked against.
+#[cfg(test)]
 pub fn md_names(aliases: bool) -> Vec<String> {
     unsafe extern "C" fn each(name: *const OBJ_NAME, arg: *mut c_void) {
         // SAFETY: valid OBJ_NAME during the callback; `arg` is our state.
@@ -1088,6 +1208,8 @@ handle!(
 );
 
 /// `openssl_digest`'s create/init/update/final sequence.
+/// Test-only: the oracle `evp::digest` is checked against.
+#[cfg(test)]
 pub fn digest(md: &Md, data: &[u8]) -> Option<Vec<u8>> {
     // SAFETY: constructor.
     let ctx = MdCtx::from_raw(unsafe { EVP_MD_CTX_new() })?;
@@ -1215,13 +1337,6 @@ pub fn digest_verify(
 // Random, PBKDF2, curves, locations
 // ---------------------------------------------------------------------------
 
-/// `RAND_bytes`.
-pub fn rand_bytes(len: usize) -> Option<Vec<u8>> {
-    let mut buf = vec![0u8; len];
-    // SAFETY: buffer of `len` bytes.
-    (unsafe { RAND_bytes(buf.as_mut_ptr(), c_len(len)) } > 0).then_some(buf)
-}
-
 /// `RAND_file_name` (default seed file path).
 pub fn rand_file_name() -> Option<Vec<u8>> {
     let mut buf = [0 as c_char; 4096];
@@ -1252,6 +1367,8 @@ pub fn rand_status() -> i32 {
 }
 
 /// `PKCS5_PBKDF2_HMAC`.
+/// Test-only: the oracle `evp::digest` is checked against.
+#[cfg(test)]
 pub fn pbkdf2(pass: &[u8], salt: &[u8], iter: i32, md: &Md, keylen: usize) -> Option<Vec<u8>> {
     let mut out = vec![0u8; keylen];
     // SAFETY: valid buffers.
@@ -1268,22 +1385,6 @@ pub fn pbkdf2(pass: &[u8], salt: &[u8], iter: i32, md: &Md, keylen: usize) -> Op
         )
     };
     (ok == 1).then_some(out)
-}
-
-/// Short names of all built-in curves (`openssl_get_curve_names`).
-pub fn builtin_curve_names() -> Vec<String> {
-    // SAFETY: NULL/0 queries the count.
-    let n = unsafe { EC_get_builtin_curves(ptr::null_mut(), 0) };
-    let mut v: Vec<EC_builtin_curve> = (0..n)
-        .map(|_| EC_builtin_curve {
-            nid: 0,
-            comment: ptr::null(),
-        })
-        .collect();
-    // SAFETY: buffer has room for `n` entries.
-    let got = unsafe { EC_get_builtin_curves(v.as_mut_ptr(), n) };
-    v.truncate(got);
-    v.iter().filter_map(|c| nid2sn(c.nid)).collect()
 }
 
 /// `OBJ_nid2sn`.
@@ -1324,26 +1425,47 @@ pub fn obj_create(oid: &[u8], name: &[u8]) -> i32 {
     let o = to_cstring(oid);
     let n = to_cstring(name);
     // SAFETY: valid C strings.
-    unsafe { OBJ_create(o.as_ptr(), n.as_ptr(), n.as_ptr()) }
+    let nid = unsafe { OBJ_create(o.as_ptr(), n.as_ptr(), n.as_ptr()) };
+    sync_added_objects();
+    nid
 }
 
 /// `OBJ_create_objects(bio)`.
 pub fn obj_create_objects(bio: &Bio<'_>) -> i32 {
     // SAFETY: valid BIO.
-    unsafe { OBJ_create_objects(bio.as_ptr()) }
+    let n = unsafe { OBJ_create_objects(bio.as_ptr()) };
+    sync_added_objects();
+    n
 }
 
-/// Dotted OID of a NID (`OBJ_obj2txt(OBJ_nid2obj(nid), 1)`).
-pub fn nid2oid(nid: i32) -> Option<String> {
-    // SAFETY: OBJ_nid2obj returns a (possibly static) object we free.
-    unsafe {
-        let obj = OBJ_nid2obj(nid);
+/// Copies the objects libcrypto added since the last call into the Rust
+/// table ([`crate::obj::add_object`]), with the NIDs `OBJ_new_nid` gave
+/// them, so that the Rust lookups find them.
+pub fn sync_added_objects() {
+    // SAFETY: OBJ_new_nid(0) only reads the counter.
+    let next = unsafe { OBJ_new_nid(0) };
+    for nid in crate::obj::added_range(next) {
+        // A NID whose object was not added (an allocation failure) raises
+        // OBJ_R_UNKNOWN_NID here, which is not the caller's.
+        err_set_mark();
+        // SAFETY: the object, if any, is libcrypto's table entry, which
+        // lives as long as the process; it is only read, never freed.
+        let obj = unsafe { OBJ_nid2obj(nid) };
+        err_pop_to_mark();
         if obj.is_null() {
-            return None;
+            continue;
         }
-        let s = obj2txt(obj, true);
-        ASN1_OBJECT_free(obj);
-        Some(s)
+        // SAFETY: as above; OBJ_get0_data points at OBJ_length bytes.
+        let der = unsafe {
+            let p = OBJ_get0_data(obj);
+            let n = OBJ_length(obj);
+            if p.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(p, n).to_vec()
+            }
+        };
+        crate::obj::add_object(nid, nid2sn(nid), nid2ln(nid), der);
     }
 }
 
@@ -1366,6 +1488,21 @@ unsafe fn obj2txt(obj: *const ASN1_OBJECT, no_name: bool) -> String {
     unsafe { CStr::from_ptr(buf.as_ptr()) }
         .to_string_lossy()
         .into_owned()
+}
+
+/// `ossl_safe_getenv`: glibc's `secure_getenv`, which gives nothing to a
+/// set-user-ID or set-group-ID process.
+pub fn safe_getenv(name: impl AsRef<[u8]>) -> Option<Vec<u8>> {
+    extern "C" {
+        fn secure_getenv(name: *const c_char) -> *mut c_char;
+    }
+    let c = to_cstring(name.as_ref());
+    // SAFETY: a NUL-terminated name; the result, when not NULL, points
+    // into the environment and is copied before anything can change it.
+    unsafe {
+        let v = secure_getenv(c.as_ptr());
+        (!v.is_null()).then(|| CStr::from_ptr(v).to_bytes().to_vec())
+    }
 }
 
 /// The `X509_get_default_*` strings, in `openssl_get_cert_locations` order.
@@ -1411,6 +1548,8 @@ extern "C" {
     fn EVP_PKEY_free(k: *mut EVP_PKEY);
     fn EVP_PKEY_up_ref(k: *mut EVP_PKEY) -> c_int;
     fn EVP_PKEY_get_bits(k: *const EVP_PKEY) -> c_int;
+    fn EVP_PKEY_get_security_bits(k: *const EVP_PKEY) -> c_int;
+    fn PEM_read_bio_Parameters(b: *mut BIO, x: *mut *mut EVP_PKEY) -> *mut EVP_PKEY;
     fn EVP_PKEY_get_size(k: *const EVP_PKEY) -> c_int;
     fn EVP_PKEY_get_id(k: *const EVP_PKEY) -> c_int;
     fn EVP_PKEY_get_base_id(k: *const EVP_PKEY) -> c_int;
@@ -1454,6 +1593,13 @@ extern "C" {
         u: *mut c_void,
     ) -> *mut EVP_PKEY;
     fn PEM_write_bio_PUBKEY(b: *mut BIO, k: *const EVP_PKEY) -> c_int;
+    fn d2i_AutoPrivateKey(
+        a: *mut *mut EVP_PKEY,
+        pp: *mut *const c_uchar,
+        length: c_long,
+    ) -> *mut EVP_PKEY;
+    fn d2i_PUBKEY(a: *mut *mut EVP_PKEY, pp: *mut *const c_uchar, length: c_long) -> *mut EVP_PKEY;
+    fn i2d_PUBKEY(a: *const EVP_PKEY, pp: *mut *mut c_uchar) -> c_int;
     fn PEM_write_bio_PrivateKey(
         b: *mut BIO,
         k: *const EVP_PKEY,
@@ -1717,6 +1863,33 @@ impl Pkey {
                 ptr::addr_of_mut!(ctx).cast(),
             )
         })
+    }
+
+    /// `d2i_AutoPrivateKey` of a DER private key (PKCS#8 here).
+    pub fn from_der_private(der: &[u8]) -> Option<Pkey> {
+        let mut p = der.as_ptr();
+        let len = c_long::try_from(der.len()).ok()?;
+        // SAFETY: `p` points at `len` readable bytes.
+        Self::from_raw(unsafe { d2i_AutoPrivateKey(ptr::null_mut(), &raw mut p, len) })
+    }
+
+    /// `d2i_PUBKEY` of a `SubjectPublicKeyInfo`.
+    pub fn from_der_public(der: &[u8]) -> Option<Pkey> {
+        let mut p = der.as_ptr();
+        let len = c_long::try_from(der.len()).ok()?;
+        // SAFETY: `p` points at `len` readable bytes.
+        Self::from_raw(unsafe { d2i_PUBKEY(ptr::null_mut(), &raw mut p, len) })
+    }
+
+    /// `i2d_PUBKEY`: the key's `SubjectPublicKeyInfo`.
+    pub fn public_der(&self) -> Option<Vec<u8>> {
+        // SAFETY: a length query, then a write into a buffer of that size.
+        let n = unsafe { i2d_PUBKEY(self.as_ptr(), ptr::null_mut()) };
+        let mut buf = vec![0u8; usize::try_from(n).ok().filter(|&n| n > 0)?];
+        let mut p = buf.as_mut_ptr();
+        // SAFETY: `buf` holds the `n` bytes `i2d_PUBKEY` writes.
+        let m = unsafe { i2d_PUBKEY(self.as_ptr(), &raw mut p) };
+        (m == n).then_some(buf)
     }
 
     /// `PEM_write_bio_PUBKEY`.
@@ -2381,6 +2554,12 @@ extern "C" {
         cb: Option<PemPasswordCb>,
         u: *mut c_void,
     ) -> *mut X509;
+    fn PEM_read_bio_X509_AUX(
+        b: *mut BIO,
+        x: *mut *mut X509,
+        cb: Option<PemPasswordCb>,
+        u: *mut c_void,
+    ) -> *mut X509;
     fn PEM_write_bio_X509(b: *mut BIO, x: *const X509) -> c_int;
     fn X509_print(b: *mut BIO, x: *const X509) -> c_int;
     fn X509_get_subject_name(x: *const X509) -> *mut X509_NAME;
@@ -2447,11 +2626,25 @@ extern "C" {
         set: c_int,
     ) -> c_int;
     fn X509_NAME_get_index_by_NID(n: *const X509_NAME, nid: c_int, last: c_int) -> c_int;
-    fn X509_digest(x: *const X509, md: *const EVP_MD, out: *mut c_uchar, len: *mut c_uint)
-        -> c_int;
+    fn i2d_X509(x: *const X509, out: *mut *mut c_uchar) -> c_int;
+    fn d2i_X509(a: *mut *mut X509, pp: *mut *const c_uchar, length: c_long) -> *mut X509;
+    fn i2d_X509_REQ(x: *const X509_REQ, out: *mut *mut c_uchar) -> c_int;
+    fn d2i_X509_REQ(
+        a: *mut *mut X509_REQ,
+        pp: *mut *const c_uchar,
+        length: c_long,
+    ) -> *mut X509_REQ;
     fn X509_check_private_key(x: *const X509, k: *const EVP_PKEY) -> c_int;
     fn X509_verify(x: *mut X509, k: *mut EVP_PKEY) -> c_int;
     fn X509_get_pubkey(x: *mut X509) -> *mut EVP_PKEY;
+    fn X509_get_extension_flags(x: *mut X509) -> u32;
+    fn X509_get_signature_info(
+        x: *mut X509,
+        mdnid: *mut c_int,
+        pknid: *mut c_int,
+        secbits: *mut c_int,
+        flags: *mut u32,
+    ) -> c_int;
     fn X509_set_version(x: *mut X509, v: c_long) -> c_int;
     fn X509_set_subject_name(x: *mut X509, n: *const X509_NAME) -> c_int;
     fn X509_set_issuer_name(x: *mut X509, n: *const X509_NAME) -> c_int;
@@ -2483,6 +2676,7 @@ extern "C" {
     ) -> c_int;
     fn X509_STORE_CTX_set_purpose(c: *mut X509_STORE_CTX, p: c_int) -> c_int;
     fn X509_verify_cert(c: *mut X509_STORE_CTX) -> c_int;
+    fn X509_STORE_CTX_get_error(c: *const X509_STORE_CTX) -> c_int;
     fn PEM_X509_INFO_read_bio(
         b: *mut BIO,
         sk: *mut OPENSSL_STACK,
@@ -2635,6 +2829,79 @@ impl NameRef<'_> {
     }
 }
 
+/// What a `dh_param` file gave, read as `php_openssl_set_server_dh_param`
+/// reads it; libcrypto's errors are on the queue when it gave nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DhParams {
+    /// `BIO_new_file(path, "rb")` failed.
+    Unopenable,
+    /// `PEM_read_bio_Parameters` found no parameters.
+    Unreadable,
+    /// The parameters' `EVP_PKEY_get_security_bits`, which
+    /// `SSL_CTX_set0_tmp_dh_pkey` judges.
+    Bits(i32),
+}
+
+/// `BIO_new_file(path, "rb")`, `PEM_read_bio_Parameters` over it, then
+/// `EVP_PKEY_get_security_bits` of what it read.
+#[must_use]
+pub fn read_dh_params_file(path: &[u8]) -> DhParams {
+    let Some(bio) = Bio::file(path, "rb") else {
+        return DhParams::Unopenable;
+    };
+    // SAFETY: valid BIO; the key returned is owned by the `Pkey`.
+    let key = Pkey::from_raw(unsafe { PEM_read_bio_Parameters(bio.as_ptr(), ptr::null_mut()) });
+    // SAFETY: valid key.
+    key.map_or(DhParams::Unreadable, |k| {
+        DhParams::Bits(unsafe { EVP_PKEY_get_security_bits(k.as_ptr()) })
+    })
+}
+
+/// `EVP_PKEY_get_id(X509_get0_pubkey(x))` of the certificate `der`:
+/// `None` without a key libcrypto can read, or when it cannot read the
+/// certificate.
+#[must_use]
+pub fn cert_key_id(der: &[u8]) -> Option<i32> {
+    X509Cert::from_der(der)?.public_key().map(|k| k.id())
+}
+
+/// What `ssl_security_cert` judges of the certificate `der`: the security
+/// bits of its key (`EVP_PKEY_get_security_bits`, -1 without one) and of
+/// its signature (`X509_get_signature_info`, -1 when unknown), the latter
+/// `None` for a self-signed certificate (`EXFLAG_SS`), whose signature is
+/// not judged. `None` when libcrypto cannot read it.
+#[must_use]
+pub fn cert_security_bits(der: &[u8]) -> Option<(i32, Option<i32>)> {
+    /// `EXFLAG_SS`.
+    const SELF_SIGNED: u32 = 0x2000;
+    let x = X509Cert::from_der(der)?;
+    // SAFETY: valid key.
+    let key = x
+        .public_key()
+        .map_or(-1, |k| unsafe { EVP_PKEY_get_security_bits(k.as_ptr()) });
+    // SAFETY: valid certificate; the flags call caches its extensions.
+    let self_signed = unsafe { X509_get_extension_flags(x.as_ptr()) } & SELF_SIGNED != 0;
+    let sig = (!self_signed).then(|| {
+        let mut bits: c_int = -1;
+        // SAFETY: valid certificate; the outputs not wanted are NULL.
+        let ok = unsafe {
+            X509_get_signature_info(
+                x.as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &raw mut bits,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            -1
+        } else {
+            bits
+        }
+    });
+    Some((key, sig))
+}
+
 impl X509Cert {
     /// `PEM_read_bio_X509(bio, NULL, NULL, NULL)`.
     pub fn read_pem(bio: &Bio<'_>) -> Option<Self> {
@@ -2650,10 +2917,34 @@ impl X509Cert {
         })
     }
 
+    /// `PEM_read_bio_X509_AUX(bio, NULL, NULL, NULL)`: a `CERTIFICATE`
+    /// or a `TRUSTED CERTIFICATE`.
+    pub fn read_pem_aux(bio: &Bio<'_>) -> Option<Self> {
+        let mut ctx = PassCtx { pass: None };
+        // SAFETY: valid BIO.
+        Self::from_raw(unsafe {
+            PEM_read_bio_X509_AUX(
+                bio.as_ptr(),
+                ptr::null_mut(),
+                Some(pem_password_cb),
+                ptr::addr_of_mut!(ctx).cast(),
+            )
+        })
+    }
+
     /// `X509_new()`.
     pub fn new() -> Option<Self> {
         // SAFETY: constructor.
         Self::from_raw(unsafe { X509_new() })
+    }
+
+    /// `d2i_X509(NULL, &p, len)` over `der`.
+    pub fn from_der(der: &[u8]) -> Option<Self> {
+        let len = c_long::try_from(der.len()).ok()?;
+        let mut p = der.as_ptr();
+        // SAFETY: `p` points at `len` readable bytes, which d2i_X509 reads
+        // at most, advancing `p`.
+        Self::from_raw(unsafe { d2i_X509(ptr::null_mut(), &raw mut p, len) })
     }
 
     /// `X509_dup`.
@@ -2828,13 +3119,17 @@ impl X509Cert {
         }
     }
 
-    /// `X509_digest`.
-    pub fn digest(&self, md: &Md) -> Option<Vec<u8>> {
-        let mut buf = [0u8; 64];
-        let mut n: c_uint = 0;
-        // SAFETY: EVP_MAX_MD_SIZE buffer.
-        (unsafe { X509_digest(self.as_ptr(), md.as_ptr(), buf.as_mut_ptr(), &raw mut n) } == 1)
-            .then(|| buf[..n as usize].to_vec())
+    /// `i2d_X509`: the DER encoding (the one parsed, when the certificate
+    /// was read).
+    pub fn to_der(&self) -> Option<Vec<u8>> {
+        // SAFETY: a NULL output pointer only measures.
+        let n = unsafe { i2d_X509(self.as_ptr(), ptr::null_mut()) };
+        let mut buf = vec![0u8; usize::try_from(n).ok().filter(|&n| n > 0)?];
+        let mut p = buf.as_mut_ptr();
+        // SAFETY: `buf` holds the `n` bytes measured; i2d_X509 writes them
+        // and advances `p`.
+        let m = unsafe { i2d_X509(self.as_ptr(), &raw mut p) };
+        (m == n).then_some(buf)
     }
 
     /// `X509_check_private_key`.
@@ -2955,6 +3250,77 @@ pub fn purposes() -> Vec<Purpose> {
     v
 }
 
+/// `ASN1_STRING_TABLE`.
+#[repr(C)]
+struct Asn1StringTable {
+    nid: c_int,
+    minsize: c_long,
+    maxsize: c_long,
+    mask: c_ulong,
+    flags: c_ulong,
+}
+
+extern "C" {
+    fn ASN1_STRING_TABLE_get(nid: c_int) -> *const Asn1StringTable;
+    fn ASN1_STRING_free(s: *mut ASN1_STRING);
+    fn ASN1_mbstring_ncopy(
+        out: *mut *mut ASN1_STRING,
+        input: *const c_uchar,
+        len: c_int,
+        inform: c_int,
+        mask: c_ulong,
+        minsize: c_long,
+        maxsize: c_long,
+    ) -> c_int;
+}
+
+/// `ASN1_STRING_TABLE_get(nid)`: nid, minsize, maxsize, mask and whether
+/// `STABLE_NO_MASK` is set (tests compare the ported table with it).
+pub fn asn1_string_table(nid: i32) -> Option<(i32, i64, i64, u64, bool)> {
+    // SAFETY: returns a static table entry or NULL.
+    let t = unsafe { ASN1_STRING_TABLE_get(nid).as_ref() }?;
+    Some((t.nid, t.minsize, t.maxsize, t.mask, t.flags & 2 != 0))
+}
+
+/// `ASN1_mbstring_ncopy` of UTF-8 (`utf8`) or one-byte input: the string's
+/// type and contents.
+pub fn asn1_mbstring_ncopy(
+    input: &[u8],
+    utf8: bool,
+    mask: u64,
+    minsize: i64,
+    maxsize: i64,
+) -> Option<(u8, Vec<u8>)> {
+    let mut out: *mut ASN1_STRING = ptr::null_mut();
+    let inform = if utf8 { 0x1000 } else { 0x1001 };
+    let len = c_int::try_from(input.len()).ok()?;
+    // SAFETY: `input` is valid for `len` bytes; `out` receives a new string,
+    // freed below.
+    unsafe {
+        let t = ASN1_mbstring_ncopy(
+            &raw mut out,
+            input.as_ptr(),
+            len,
+            inform,
+            mask,
+            minsize,
+            maxsize,
+        );
+        if out.is_null() {
+            return None;
+        }
+        let d = ASN1_STRING_get0_data(out);
+        let n = usize::try_from(ASN1_STRING_length(out)).unwrap_or(0);
+        let data = if n == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(d, n).to_vec()
+        };
+        ASN1_STRING_free(out);
+        (t > 0).then(|| (u8::try_from(t).unwrap_or(0), data))
+    }
+}
+
 /// `ASN1_STRING_set_default_mask_asc`.
 pub fn set_default_string_mask(mask: &[u8]) -> bool {
     let c = to_cstring(mask);
@@ -3002,6 +3368,26 @@ impl X509Stack {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// `i2d_X509` of each certificate; `None` if one cannot be encoded.
+    pub fn ders(&self) -> Option<Vec<Vec<u8>>> {
+        let mut v = Vec::new();
+        // SAFETY: valid stack; each element is a borrowed X509, measured by
+        // a NULL output and then written into a buffer of that size.
+        unsafe {
+            for i in 0..OPENSSL_sk_num(self.0.as_ptr()) {
+                let x = OPENSSL_sk_value(self.0.as_ptr(), i).cast::<X509>();
+                let n = i2d_X509(x, ptr::null_mut());
+                let mut buf = vec![0u8; usize::try_from(n).ok().filter(|&n| n > 0)?];
+                let mut p = buf.as_mut_ptr();
+                if i2d_X509(x, &raw mut p) != n {
+                    return None;
+                }
+                v.push(buf);
+            }
+        }
+        Some(v)
+    }
+
     /// PEM of each certificate.
     pub fn pems(&self) -> Vec<Vec<u8>> {
         // SAFETY: borrowed raw stack valid for the call.
@@ -3151,6 +3537,8 @@ pub enum CheckCert {
         result: i32,
         /// `X509_STORE_CTX_set_purpose` returned 0.
         set_purpose_failed: bool,
+        /// `X509_STORE_CTX_get_error`.
+        error: i32,
     },
 }
 
@@ -3173,10 +3561,12 @@ pub fn check_cert(
         }
         let set_purpose_failed = purpose >= 0 && X509_STORE_CTX_set_purpose(csc, purpose) == 0;
         let result = X509_verify_cert(csc);
+        let error = X509_STORE_CTX_get_error(csc);
         X509_STORE_CTX_free(csc);
         CheckCert::Verified {
             result,
             set_purpose_failed,
+            error,
         }
     }
 }
@@ -3223,6 +3613,7 @@ extern "C" {
     fn NCONF_new(m: *mut CONF_METHOD) -> *mut CONF;
     fn NCONF_free(c: *mut CONF);
     fn NCONF_load(c: *mut CONF, file: *const c_char, eline: *mut c_long) -> c_int;
+    fn NCONF_load_bio(c: *mut CONF, bp: *mut BIO, eline: *mut c_long) -> c_int;
     fn NCONF_get_string(c: *const CONF, group: *const c_char, name: *const c_char) -> *mut c_char;
     fn NCONF_get_number_e(
         c: *const CONF,
@@ -3291,6 +3682,25 @@ impl X509Req {
     pub fn print(&self, bio: &Bio<'_>) -> bool {
         // SAFETY: valid objects.
         unsafe { X509_REQ_print(bio.as_ptr(), self.as_ptr()) == 1 }
+    }
+    /// `d2i_X509_REQ(NULL, &p, len)` over `der`.
+    pub fn from_der(der: &[u8]) -> Option<Self> {
+        let len = c_long::try_from(der.len()).ok()?;
+        let mut p = der.as_ptr();
+        // SAFETY: `p` points at `len` readable bytes, which d2i_X509_REQ
+        // reads at most, advancing `p`.
+        Self::from_raw(unsafe { d2i_X509_REQ(ptr::null_mut(), &raw mut p, len) })
+    }
+    /// `i2d_X509_REQ`: the DER encoding.
+    pub fn to_der(&self) -> Option<Vec<u8>> {
+        // SAFETY: a NULL output pointer only measures.
+        let n = unsafe { i2d_X509_REQ(self.as_ptr(), ptr::null_mut()) };
+        let mut buf = vec![0u8; usize::try_from(n).ok().filter(|&n| n > 0)?];
+        let mut p = buf.as_mut_ptr();
+        // SAFETY: `buf` holds the `n` bytes measured; i2d_X509_REQ writes
+        // them and advances `p`.
+        let m = unsafe { i2d_X509_REQ(self.as_ptr(), &raw mut p) };
+        (m == n).then_some(buf)
     }
     /// `X509_REQ_set_version`.
     pub fn set_version(&self, v: i64) -> bool {
@@ -3429,6 +3839,147 @@ impl X509Name {
     }
 }
 
+extern "C" {
+    fn i2d_X509_NAME(n: *const X509_NAME, out: *mut *mut c_uchar) -> c_int;
+    #[cfg(test)]
+    fn X509_NAME_delete_entry(n: *mut X509_NAME, loc: c_int) -> *mut c_void;
+    #[cfg(test)]
+    fn X509_NAME_ENTRY_free(e: *mut c_void);
+}
+
+impl X509Name {
+    /// `i2d_X509_NAME`.
+    pub fn to_der(&self) -> Option<Vec<u8>> {
+        // SAFETY: a NULL output pointer only measures.
+        let n = unsafe { i2d_X509_NAME(self.as_ptr(), ptr::null_mut()) };
+        let mut buf = vec![0u8; usize::try_from(n).ok().filter(|&n| n > 0)?];
+        let mut p = buf.as_mut_ptr();
+        // SAFETY: `buf` holds the `n` bytes measured.
+        let m = unsafe { i2d_X509_NAME(self.as_ptr(), &raw mut p) };
+        (m == n).then_some(buf)
+    }
+}
+
+extern "C" {
+    fn i2d_X509_EXTENSION(e: *const X509_EXTENSION, out: *mut *mut c_uchar) -> c_int;
+    fn X509_REQ_get_attr_count(r: *const X509_REQ) -> c_int;
+    fn X509_REQ_get_attr(r: *const X509_REQ, loc: c_int) -> *mut c_void;
+    fn i2d_X509_ATTRIBUTE(a: *const c_void, out: *mut *mut c_uchar) -> c_int;
+}
+
+/// The encoding `i2d` gives an object, measured first.
+///
+/// # Safety
+/// `p` must be valid for `i2d`.
+unsafe fn i2d_buf<T>(
+    p: *const T,
+    i2d: unsafe extern "C" fn(*const T, *mut *mut c_uchar) -> c_int,
+) -> Option<Vec<u8>> {
+    // SAFETY: a NULL output pointer only measures.
+    let n = unsafe { i2d(p, ptr::null_mut()) };
+    let mut buf = vec![0u8; usize::try_from(n).ok().filter(|&n| n > 0)?];
+    let mut o = buf.as_mut_ptr();
+    // SAFETY: `buf` holds the `n` bytes measured.
+    let m = unsafe { i2d(p, &raw mut o) };
+    (m == n).then_some(buf)
+}
+
+impl NameRef<'_> {
+    /// `i2d_X509_NAME`.
+    pub fn to_der(&self) -> Option<Vec<u8>> {
+        // SAFETY: valid name.
+        unsafe { i2d_buf(self.0, i2d_X509_NAME) }
+    }
+}
+
+impl X509Name {
+    /// The name as a [`NameRef`].
+    pub fn as_name_ref(&self) -> NameRef<'_> {
+        NameRef(self.as_ptr(), PhantomData)
+    }
+}
+
+impl X509Cert {
+    /// The encoding of each extension (`X509_get_ext`).
+    pub fn extensions_der(&self) -> Vec<Vec<u8>> {
+        // SAFETY: valid certificate; the extensions are owned by it.
+        unsafe {
+            (0..X509_get_ext_count(self.as_ptr()))
+                .filter_map(|i| {
+                    i2d_buf(
+                        X509_get_ext(self.as_ptr(), i).cast_const(),
+                        i2d_X509_EXTENSION,
+                    )
+                })
+                .collect()
+        }
+    }
+}
+
+impl X509Req {
+    /// The encoding of each attribute (`X509_REQ_get_attr`).
+    pub fn attributes_der(&self) -> Vec<Vec<u8>> {
+        // SAFETY: valid request; the attributes are owned by it.
+        unsafe {
+            (0..X509_REQ_get_attr_count(self.as_ptr()))
+                .filter_map(|i| {
+                    i2d_buf(
+                        X509_REQ_get_attr(self.as_ptr(), i).cast_const(),
+                        i2d_X509_ATTRIBUTE,
+                    )
+                })
+                .collect()
+        }
+    }
+}
+
+/// A name built by `X509_NAME_add_entry_by_txt` calls (field, value, loc,
+/// set) with `MBSTRING_UTF8` or `MBSTRING_ASC`: each call's result and the
+/// encoding (tests).
+#[cfg(test)]
+fn name_built(ops: &[(&[u8], &[u8], i32, i32)], utf8: bool) -> Option<(Vec<bool>, X509Name)> {
+    let n = X509Name::new()?;
+    let t = if utf8 {
+        MBSTRING_UTF8
+    } else {
+        MBSTRING_UTF8 + 1
+    };
+    let mut oks = Vec::new();
+    for &(f, v, loc, set) in ops {
+        let f = to_cstring(f);
+        let len = c_int::try_from(v.len()).ok()?;
+        // SAFETY: valid C string and buffer.
+        oks.push(unsafe {
+            X509_NAME_add_entry_by_txt(n.as_ptr(), f.as_ptr(), t, v.as_ptr(), len, loc, set) == 1
+        });
+    }
+    Some((oks, n))
+}
+
+/// [`name_built`]'s results and encoding (tests).
+#[cfg(test)]
+pub fn name_build(ops: &[(&[u8], &[u8], i32, i32)], utf8: bool) -> (Vec<bool>, Vec<u8>) {
+    name_built(ops, utf8).map_or_else(Default::default, |(o, n)| {
+        (o, n.to_der().unwrap_or_default())
+    })
+}
+
+/// [`name_built`]'s encoding after `X509_NAME_delete_entry(loc)` (tests).
+#[cfg(test)]
+pub fn name_build_delete(ops: &[(&[u8], &[u8], i32, i32)], utf8: bool, loc: usize) -> Vec<u8> {
+    let Some((_, n)) = name_built(ops, utf8) else {
+        return Vec::new();
+    };
+    // SAFETY: valid name; the removed entry is ours to free.
+    unsafe {
+        X509_NAME_ENTRY_free(X509_NAME_delete_entry(
+            n.as_ptr(),
+            c_int::try_from(loc).unwrap_or(-1),
+        ));
+    }
+    n.to_der().unwrap_or_default()
+}
+
 handle!(
     /// An NCONF configuration.
     Conf,
@@ -3436,14 +3987,7 @@ handle!(
     NCONF_free
 );
 
-/// One `name = value` line of a config section.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfValue {
-    /// Key.
-    pub name: Vec<u8>,
-    /// Value.
-    pub value: Vec<u8>,
-}
+pub use crate::nconf::ConfValue;
 
 /// Which certificate/request an extension section is applied to.
 #[derive(Debug)]
@@ -3468,6 +4012,15 @@ impl Conf {
     pub fn new() -> Option<Self> {
         // SAFETY: constructor.
         Self::from_raw(unsafe { NCONF_new(ptr::null_mut()) })
+    }
+    /// `NCONF_load_bio` of `text` (a configuration written by
+    /// [`crate::nconf::Conf::to_ffi`]); `None` if libcrypto refuses it.
+    pub fn from_text(text: &[u8]) -> Option<Self> {
+        let conf = Self::new()?;
+        let bio = Bio::mem_buf(text)?;
+        // SAFETY: valid configuration and BIO.
+        let ok = unsafe { NCONF_load_bio(conf.as_ptr(), bio.as_ptr(), ptr::null_mut()) == 1 };
+        ok.then_some(conf)
     }
     /// `NCONF_load(conf, file, NULL)`.
     pub fn load(&self, file: &[u8]) -> bool {
@@ -4185,8 +4738,203 @@ impl Cms {
     }
 }
 
+/// The verify callback of [`ssl_server_verify`]: `xp_ssl.c`'s
+/// `verify_callback` with the options it reads.
+#[derive(Debug, Clone, Copy)]
+pub struct PhpVerifyCb {
+    /// `allow_self_signed`.
+    pub allow_self_signed: bool,
+    /// `verify_depth`.
+    pub depth: i64,
+}
+
+thread_local! {
+    static PHP_VERIFY_CB: std::cell::Cell<Option<PhpVerifyCb>> = const { std::cell::Cell::new(None) };
+}
+
+#[allow(clippy::upper_case_acronyms)]
+extern "C" {
+    fn X509_STORE_CTX_set_default(c: *mut X509_STORE_CTX, name: *const c_char) -> c_int;
+    fn X509_STORE_CTX_get0_param(c: *mut X509_STORE_CTX) -> *mut c_void;
+    fn X509_VERIFY_PARAM_set_auth_level(p: *mut c_void, level: c_int);
+    fn X509_STORE_CTX_set_verify_cb(
+        c: *mut X509_STORE_CTX,
+        cb: Option<unsafe extern "C" fn(c_int, *mut X509_STORE_CTX) -> c_int>,
+    );
+    fn X509_STORE_CTX_get_error_depth(c: *const X509_STORE_CTX) -> c_int;
+    fn X509_STORE_CTX_set_error(c: *mut X509_STORE_CTX, e: c_int);
+}
+
+/// `verify_callback` of `xp_ssl.c`.
+unsafe extern "C" fn php_verify_cb(preverify_ok: c_int, ctx: *mut X509_STORE_CTX) -> c_int {
+    let Some(cb) = PHP_VERIFY_CB.with(std::cell::Cell::get) else {
+        return preverify_ok;
+    };
+    let mut ret = preverify_ok;
+    // SAFETY: libcrypto passes the context it is verifying with.
+    let (err, depth) = unsafe {
+        (
+            X509_STORE_CTX_get_error(ctx),
+            X509_STORE_CTX_get_error_depth(ctx),
+        )
+    };
+    if err == 18 && cb.allow_self_signed {
+        ret = 1;
+    }
+    // (zend_ulong)depth > allowed_depth.
+    if cb.depth >= 0 && i64::from(depth) > cb.depth {
+        ret = 0;
+        // SAFETY: as above.
+        unsafe { X509_STORE_CTX_set_error(ctx, 22) };
+    }
+    ret
+}
+
+/// `ssl_verify_cert_chain` of a client on libcrypto: `chain` (the peer's
+/// certificates, the leaf first) against a store of `files` and `dirs`
+/// (`None`: the default ones), with the `ssl_server` parameters,
+/// `auth_level` and PHP's verify callback (none with `cb` `None`): the
+/// result of `X509_verify_cert` and the context's error. The errors it
+/// raises are left in the queue.
+pub fn ssl_server_verify(
+    files: &[Option<Vec<u8>>],
+    dirs: &[Option<Vec<u8>>],
+    chain: &[&[u8]],
+    auth_level: i32,
+    cb: Option<PhpVerifyCb>,
+) -> Option<(i32, i32)> {
+    let store = X509Store::new()?;
+    for f in files {
+        store.load_file(f.as_deref());
+    }
+    for d in dirs {
+        store.add_dir(d.as_deref());
+    }
+    let certs = X509Stack::new()?;
+    for der in chain {
+        if !certs.push(X509Cert::from_der(der)?) {
+            return None;
+        }
+    }
+    let leaf = X509Cert::from_der(chain.first()?)?;
+    PHP_VERIFY_CB.with(|c| c.set(cb));
+    // SAFETY: valid objects; the context is freed before return, the
+    // store, leaf and stack outlive it.
+    let r = unsafe {
+        let csc = X509_STORE_CTX_new();
+        if csc.is_null() {
+            None
+        } else if X509_STORE_CTX_init(csc, store.as_ptr(), leaf.as_ptr(), certs.as_ptr()) == 0 {
+            X509_STORE_CTX_free(csc);
+            None
+        } else {
+            X509_VERIFY_PARAM_set_auth_level(X509_STORE_CTX_get0_param(csc), auth_level);
+            X509_STORE_CTX_set_default(csc, c"ssl_server".as_ptr());
+            if cb.is_some() {
+                X509_STORE_CTX_set_verify_cb(csc, Some(php_verify_cb));
+            }
+            let result = X509_verify_cert(csc).max(0);
+            let error = X509_STORE_CTX_get_error(csc);
+            X509_STORE_CTX_free(csc);
+            Some((result, error))
+        }
+    };
+    PHP_VERIFY_CB.with(|c| c.set(None));
+    r
+}
+
 /// `X509_V_ERR_CERT_CHAIN_TOO_LONG` as the `openssl` crate's verify result.
+#[cfg(feature = "libssl-tls")]
 pub fn verify_result_chain_too_long() -> openssl::x509::X509VerifyResult {
     // SAFETY: 22 is the documented X509_V_ERR_CERT_CHAIN_TOO_LONG code.
     unsafe { openssl::x509::X509VerifyResult::from_raw(22) }
+}
+
+#[cfg(test)]
+extern "C" {
+    fn X509_verify_cert_error_string(n: c_long) -> *const c_char;
+}
+
+/// libcrypto's `X509_verify_cert_error_string` (tests).
+#[cfg(test)]
+pub fn x509_verify_cert_error_string(n: i64) -> String {
+    // SAFETY: takes any value; returns a static NUL-terminated string.
+    unsafe { CStr::from_ptr(X509_verify_cert_error_string(n as c_long)) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(test)]
+extern "C" {
+    fn ASN1_INTEGER_new() -> *mut ASN1_INTEGER;
+    fn ASN1_INTEGER_free(a: *mut ASN1_INTEGER);
+    fn i2d_ASN1_INTEGER(a: *const ASN1_INTEGER, out: *mut *mut c_uchar) -> c_int;
+    fn ASN1_TIME_new() -> *mut ASN1_TIME;
+    fn ASN1_TIME_free(a: *mut ASN1_TIME);
+    fn X509_time_adj_ex(
+        s: *mut ASN1_TIME,
+        offset_day: c_int,
+        offset_sec: c_long,
+        in_tm: *mut i64,
+    ) -> *mut ASN1_TIME;
+}
+
+/// The contents octets of an `ASN1_INTEGER` (tests).
+#[cfg(test)]
+fn integer_contents(a: *mut ASN1_INTEGER) -> Option<Vec<u8>> {
+    // SAFETY: a valid integer, encoded into a buffer of the size measured.
+    let der = unsafe { i2d_buf(a.cast_const(), i2d_ASN1_INTEGER) }?;
+    let mut r = crate::pk::asn1::Reader::new(&der);
+    r.expect(0x02).ok().map(|t| t.value.to_vec())
+}
+
+/// `a2i_ASN1_INTEGER` over a memory BIO of `hex`, as `openssl_csr_sign`
+/// calls it: the INTEGER's contents octets (tests).
+#[cfg(test)]
+pub fn a2i_integer_contents(hex: &[u8]) -> Option<Vec<u8>> {
+    let bio = Bio::mem_buf(hex)?;
+    let mut buf = [0 as c_char; 256];
+    // SAFETY: a new integer, freed here; valid BIO and buffer.
+    unsafe {
+        let a = ASN1_INTEGER_new();
+        let ok = a2i_ASN1_INTEGER(bio.as_ptr(), a, buf.as_mut_ptr(), 256) == 1;
+        let r = if ok { integer_contents(a) } else { None };
+        ASN1_INTEGER_free(a);
+        r
+    }
+}
+
+/// The contents octets of `ASN1_INTEGER_set_int64(a, v)` (tests).
+#[cfg(test)]
+pub fn int64_contents(v: i64) -> Option<Vec<u8>> {
+    // SAFETY: a new integer, freed here.
+    unsafe {
+        let a = ASN1_INTEGER_new();
+        let r = if ASN1_INTEGER_set_int64(a, v) == 1 {
+            integer_contents(a)
+        } else {
+            None
+        };
+        ASN1_INTEGER_free(a);
+        r
+    }
+}
+
+/// `X509_time_adj_ex(ASN1_TIME_new(), 0, adj, &now)`: the time's type and
+/// text (tests).
+#[cfg(test)]
+pub fn time_adj(now: i64, adj: i64) -> Option<(u8, Vec<u8>)> {
+    let mut t = now;
+    // SAFETY: a new time, freed here; `t` outlives the call.
+    unsafe {
+        let s = ASN1_TIME_new();
+        let r = X509_time_adj_ex(s, 0, c_long::try_from(adj).ok()?, &raw mut t);
+        let out = (!r.is_null()).then(|| {
+            let len = usize::try_from(ASN1_STRING_length(s)).unwrap_or(0);
+            let data = std::slice::from_raw_parts(ASN1_STRING_get0_data(s), len).to_vec();
+            (u8::try_from(ASN1_STRING_type(s)).unwrap_or(0), data)
+        });
+        ASN1_TIME_free(s);
+        out
+    }
 }

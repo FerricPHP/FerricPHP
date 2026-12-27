@@ -3,11 +3,7 @@
 //! The constants ext/sodium registers (values of libsodium 1.0.18 on a
 //! 64-bit build), plus the library version.
 
-#![allow(unsafe_code)]
-
-use std::ffi::CStr;
-
-use crate::ffi;
+use crate::sodium;
 
 macro_rules! consts {
     ($($name:ident = $value:expr;)*) => {
@@ -143,23 +139,17 @@ pub const PASSWORD_ARGON2_PROVIDER: &str = "sodium";
 /// `SODIUM_LIBRARY_VERSION` (`sodium_version_string()`, e.g. `"1.0.18"`);
 /// also the "libsodium library version" `phpinfo()` row.
 pub fn library_version() -> String {
-    crate::init();
-    // SAFETY: returns a pointer to a static NUL-terminated string.
-    unsafe { CStr::from_ptr(ffi::sodium_version_string()) }
-        .to_string_lossy()
-        .into_owned()
+    sodium::VERSION_STRING.to_owned()
 }
 
 /// `SODIUM_LIBRARY_MAJOR_VERSION` (10 for 1.0.18).
 pub fn library_major_version() -> i64 {
-    // SAFETY: no preconditions.
-    i64::from(unsafe { ffi::sodium_library_version_major() })
+    sodium::LIBRARY_VERSION_MAJOR
 }
 
 /// `SODIUM_LIBRARY_MINOR_VERSION` (3 for 1.0.18).
 pub fn library_minor_version() -> i64 {
-    // SAFETY: no preconditions.
-    i64::from(unsafe { ffi::sodium_library_version_minor() })
+    sodium::LIBRARY_VERSION_MINOR
 }
 
 #[cfg(test)]
@@ -180,10 +170,7 @@ mod tests {
 
     #[test]
     fn match_the_library() {
-        // SAFETY: plain size queries.
-        unsafe {
-            assert_eq!(ffi::crypto_generichash_statebytes(), 384);
-            assert_eq!(ffi::crypto_secretstream_xchacha20poly1305_statebytes(), 52);
-        }
+        assert_eq!(sodium::blake2b::STATEBYTES, 384);
+        assert_eq!(sodium::secretstream::STATEBYTES, 52);
     }
 }

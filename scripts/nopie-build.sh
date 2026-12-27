@@ -45,12 +45,14 @@ if [ "$bolt" = auto ]; then
         bolt=0
     fi
 fi
-relocs=""
-# The relocations kept in the executable, for the rewrite (no code changes).
-[ "$bolt" = 0 ] || relocs=" -C link-arg=-Wl,--emit-relocs"
+relocs="" keep=()
+# The relocations kept in the executable, for the rewrite (no code changes), and its
+# symbols, by which BOLT finds the functions: the release profile strips them, which the
+# linker refuses together with the relocations. bolt-build.sh strips what it writes.
+[ "$bolt" = 0 ] || relocs=" -C link-arg=-Wl,--emit-relocs" keep=(CARGO_PROFILE_RELEASE_STRIP=debuginfo)
 dir=${CARGO_TARGET_DIR:-$root/target/nopie}
 RUSTFLAGS="${RUSTFLAGS:-} -C relocation-model=static$relocs" CARGO_TARGET_DIR="$dir" \
-    cargo build --release -p php-cli --target "$host" "$@"
+    env "${keep[@]}" cargo build --release -p php-cli --target "$host" "$@"
 RUSTFLAGS="-C relocation-model=static" CARGO_TARGET_DIR="$dir" \
     cargo build --release -p php-shims --target "$host" "$@"
 [ "$bolt" != 0 ] || exit 0
@@ -60,6 +62,8 @@ for a in "$@"; do case $a in --profile=*) prof=${a#--profile=} ;; esac; done
 prev=""
 for a in "$@"; do [ "$prev" = --profile ] && prof=$a; prev=$a; done
 out=$dir/$host/$prof
+# A profile of one's own (`profiling`) is there for its symbols.
+[ "$prof" = release ] || export BOLT_SYMBOLS=1
 mv "$out/php" "$out/php.nobolt"
 if ! scripts/bolt-build.sh "$out/php.nobolt" "$out/php"; then
     mv "$out/php.nobolt" "$out/php"

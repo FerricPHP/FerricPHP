@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<!-- buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+     Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Echo — php-server WebSocket demo</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a href="./">← demos</a>
+  <h1>Echo</h1>
+  <span id="status" class="status">not connected</span>
+</header>
+<main class="narrow">
+  <p><code>ws/echo.php</code> runs afresh for every event. The count it
+    reports is kept with <code>php_server_ws_set()</code>; its
+    <code>static $calls</code> starts at 0 every time.</p>
+  <div class="card">
+    <div class="row">
+      <button id="connect">Connect</button>
+      <button id="binary" disabled>Send 8 random bytes</button>
+      <button id="close" disabled>Close</button>
+    </div>
+    <form id="send" class="row">
+      <input id="text" autocomplete="off" placeholder="A message (try bye)" disabled>
+      <button disabled>Send</button>
+    </form>
+  </div>
+  <ol id="log" class="card"></ol>
+</main>
+<script src="echo.js"></script>
+</body>
+</html>

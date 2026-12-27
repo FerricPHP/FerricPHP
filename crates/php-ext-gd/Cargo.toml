@@ -11,6 +11,7 @@ rust-version.workspace = true
 php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-gd = { path = "../php-gd" }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 php-streams = { path = "../php-streams", default-features = false }
 php-ext-streams = { path = "../php-ext-streams", default-features = false }
 php-support = { path = "../php-support", default-features = false }

@@ -47,6 +47,11 @@ pub use stmt::{ExecuteError, ParamBind, Statement, StmtState};
 pub const CLIENT_INFO: &str = "mysqlnd 8.7.0-dev";
 /// `mysqli_get_client_version()` (`MYSQLND_VERSION_ID` = `PHP_VERSION_ID`).
 pub const CLIENT_VERSION: u64 = 80700;
+/// `PHP_MYSQL_UNIX_SOCK_ADDR`, configure's `--with-mysql-sock`: the
+/// compiled-in default of `mysqli.default_socket` and
+/// `pdo_mysql.default_socket` (`MYSQL_UNIX_ADDR`, `PDO_MYSQL_UNIX_ADDR`),
+/// Debian's and Ubuntu's, as `/usr/bin/php8.5` has it.
+pub const UNIX_SOCK_ADDR: &str = "/var/run/mysqld/mysqld.sock";
 
 /// Test helper: renders values compactly (`Value` has no `PartialEq`).
 #[cfg(test)]

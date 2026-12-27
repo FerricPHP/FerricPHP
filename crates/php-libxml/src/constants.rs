@@ -5,32 +5,20 @@
 
 use crate::ffi;
 
-/// `LIBXML_VERSION`: the version of the libxml2 headers the build found
-/// (`pkg-config`), else the one loaded (`xmlParserVersion`), as a number
-/// (`21502` for 2.15.2).
+/// `LIBXML_VERSION`: the libxml2 release whose behaviour PHP sees, as a
+/// number. `crate::libxml2` is derived from libxml2 2.15.3, and its
+/// observable behaviour is aligned with 2.9.14, the release C PHP links on
+/// the reference system, so the constant is 2.9.14's: `20914`.
 #[must_use]
-pub fn libxml_version() -> i64 {
-    match option_env!("PHP_LIBXML_DOTTED_VERSION") {
-        Some(dotted) => version_number(dotted),
-        None => crate::raw::loaded_version().trim().parse().unwrap_or(0),
-    }
+pub const fn libxml_version() -> i64 {
+    20914
 }
 
-/// `LIBXML_DOTTED_VERSION` (`"2.15.2"`).
+/// `LIBXML_DOTTED_VERSION` (`"2.9.14"`).
 #[must_use]
 pub fn libxml_dotted_version() -> String {
     let v = libxml_version();
     format!("{}.{}.{}", v / 10000, v / 100 % 100, v % 100)
-}
-
-/// `"2.15.2"` as `LIBXML_VERSION` writes it: `21502`.
-fn version_number(dotted: &str) -> i64 {
-    let mut parts = dotted
-        .split('.')
-        .map(|p| p.trim().parse::<i64>().unwrap_or(0));
-    let mut next = || parts.next().unwrap_or(0);
-    let (major, minor, patch) = (next(), next(), next());
-    major * 10000 + minor * 100 + patch
 }
 
 /// `LIBXML_RECOVER`.
@@ -170,12 +158,10 @@ mod tests {
     }
 
     #[test]
-    fn versions_are_written_as_php_writes_them() {
-        // `LIBXML_VERSION` / `LIBXML_DOTTED_VERSION` of PHP 8.5 built
-        // against libxml2 2.9.14 and 2.15.2.
-        assert_eq!(version_number("2.9.14"), 20914);
-        assert_eq!(version_number("2.15.2"), 21502);
-        let v = libxml_version();
-        assert_eq!(version_number(&libxml_dotted_version()), v);
+    fn versions_are_the_reference_systems() {
+        // `LIBXML_VERSION` / `LIBXML_DOTTED_VERSION` of /usr/bin/php8.5,
+        // built against libxml2 2.9.14.
+        assert_eq!(libxml_version(), 20914);
+        assert_eq!(libxml_dotted_version(), "2.9.14");
     }
 }

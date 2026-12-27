@@ -49,7 +49,8 @@ pub struct StringFilter {
 
 impl StringFilter {
     /// Creates the filter.
-    pub fn new(op: StringOp) -> Self {
+    #[must_use]
+    pub const fn new(op: StringOp) -> Self {
         StringFilter { op }
     }
 }
@@ -94,7 +95,46 @@ impl FilterFactory for StringFilterFactory {
         _params: Option<&Value>,
         _persistent: bool,
     ) -> Option<Box<dyn StreamFilter>> {
-        Some(Box::new(StringFilter::new(self.0)))
+        // Zero-sized boxes: C's string filters keep no data
+        // (`php_stream_filter_alloc(ops, NULL, persistent)`).
+        Some(match self.0 {
+            StringOp::Rot13 => Box::new(OpFilter::<0>),
+            StringOp::ToUpper => Box::new(OpFilter::<1>),
+            StringOp::ToLower => Box::new(OpFilter::<2>),
+        })
+    }
+}
+
+/// The filter of one [`StringOp`] (0 rot13, 1 toupper, 2 tolower) as a
+/// zero-sized type, so creating it allocates nothing.
+#[derive(Debug, Clone, Copy)]
+struct OpFilter<const OP: u8>;
+
+impl<const OP: u8> OpFilter<OP> {
+    const FILTER: StringFilter = StringFilter::new(match OP {
+        0 => StringOp::Rot13,
+        1 => StringOp::ToUpper,
+        _ => StringOp::ToLower,
+    });
+}
+
+const _: () = assert!(size_of::<OpFilter<0>>() == 0);
+
+impl<const OP: u8> StreamFilter for OpFilter<OP> {
+    fn label(&self) -> &str {
+        Self::FILTER.op.label()
+    }
+
+    fn filter(
+        &mut self,
+        env: &mut FilterEnv,
+        input: &mut Brigade,
+        output: &mut Brigade,
+        consumed: Option<&mut usize>,
+        flags: FilterFlags,
+    ) -> FilterStatus {
+        let mut f = Self::FILTER;
+        f.filter(env, input, output, consumed, flags)
     }
 }
 

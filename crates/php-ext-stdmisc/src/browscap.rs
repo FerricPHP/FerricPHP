@@ -37,7 +37,7 @@ impl IniParserCallback for Loader {
 
     fn entry(&mut self, key: &[u8], value: Option<IniScalar>) {
         if let Some(v) = value {
-            self.0.entry(key, &v.to_bytes());
+            self.0.entry_owned(key, v.into_bytes());
         }
     }
 

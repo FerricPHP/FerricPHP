@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use crate::cache::MatchConfig;
-use crate::ffi::{self, Acquired};
+use crate::engine::{self, DirectSearch, MatchContext, MatchData, Pooled};
 use crate::regex::Regex;
 use crate::value::{Key, MatchArray, Value};
 use crate::{PREG_OFFSET_CAPTURE, PREG_UNMATCHED_AS_NULL};
@@ -15,30 +15,28 @@ use crate::{PREG_OFFSET_CAPTURE, PREG_UNMATCHED_AS_NULL};
 pub(crate) struct Exec<'a> {
     pub(crate) re: &'a Regex,
     pub(crate) subject: &'a [u8],
-    /// The subject with a readable byte after it, when it ends on a page
-    /// boundary ([`ffi::ends_on_page_boundary`]): made once here, and
-    /// matched in place of the subject by every [`Exec::run`] of the call.
-    /// The offsets PCRE2 reports are the same, so the copy is invisible.
-    padded: Option<Vec<u8>>,
-    with: Acquired,
+    md: Pooled,
+    ctx: MatchContext,
     known_valid_utf8: bool,
+    /// php-pcre: the direct way of the matches, once the pattern has native
+    /// code that they may take, worked out once for all of them.
+    direct: Option<DirectSearch<'a>>,
 }
 
 impl<'a> Exec<'a> {
-    /// Takes match data and a match context from the pool or allocates
-    /// them (they go back to the pool when the match is done); `None` on
-    /// allocation failure (PHP reports `PREG_INTERNAL_ERROR`).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // once per `preg_*` call: no frame of its own
+    /// Takes match data from the pool or allocates it (it goes back to the
+    /// pool when the match is done); `None` on allocation failure (PHP
+    /// reports `PREG_INTERNAL_ERROR`).
+    #[inline]
     pub(crate) fn new(re: &'a Regex, cfg: &MatchConfig, subject: &'a [u8]) -> Option<Self> {
-        let pairs = re.capture_count() + 1;
-        let limits = (cfg.backtrack_limit, cfg.recursion_limit, cfg.jit);
-        let with = ffi::acquire(pairs, limits)?;
+        let md = MatchData::acquire(re.capture_count() + 1)?;
+        let ctx = MatchContext::new(cfg.backtrack_limit, cfg.recursion_limit);
         Some(Self {
             re,
             subject,
-            padded: ffi::ends_on_page_boundary(subject).then(|| ffi::padded_copy(subject)),
-            with,
+            md,
+            direct: engine::direct_search(re.code(), subject, &ctx),
+            ctx,
             known_valid_utf8: cfg.known_valid_utf8,
         })
     }
@@ -47,14 +45,16 @@ impl<'a> Exec<'a> {
     /// patterns get their subject validated unless the caller vouched for it
     /// and `start` is not inside a character (`is_known_valid_utf8`);
     /// everything else skips the check.
+    #[inline]
     pub(crate) fn first_options(&self, start: usize) -> u32 {
         if !self.re.is_utf() || self.skip_utf_check(start) {
-            ffi::PCRE2_NO_UTF_CHECK
+            engine::PCRE2_NO_UTF_CHECK
         } else {
             0
         }
     }
 
+    #[inline]
     fn skip_utf_check(&self, start: usize) -> bool {
         self.known_valid_utf8
             && (start == self.subject.len()
@@ -64,53 +64,53 @@ impl<'a> Exec<'a> {
     /// `pcre2_match()` at `start` with `options`.
     #[inline]
     pub(crate) fn run(&mut self, start: usize, options: u32) -> i32 {
-        let subject = match &self.padded {
-            Some(p) => &p[..self.subject.len()],
-            None => self.subject,
-        };
-        // `php_pcre_match_impl`: a pattern with JIT code is matched by
-        // `pcre2_jit_match()` when the only option is `PCRE2_NO_UTF_CHECK`.
-        if options == ffi::PCRE2_NO_UTF_CHECK && self.re.is_jit() && start <= subject.len() {
+        let (code, subject) = (self.re.code(), self.subject);
+        if let Some(direct) = &self.direct {
             return self
-                .with
                 .md
-                .run_jit(self.re.code(), subject, start, &self.with.ctx);
+                .run_direct(direct, code, subject, start, options, &self.ctx);
         }
-        self.with
-            .md
-            .run(self.re.code(), subject, start, options, &self.with.ctx)
+        let rc = self.md.run(code, subject, start, options, &self.ctx);
+        // php-pcre: the pattern may have got its native code in that match,
+        // which the next ones then take.
+        self.direct = engine::direct_search(code, subject, &self.ctx);
+        rc
     }
 
     /// Plain follow-up match (subject already validated).
+    #[inline]
     pub(crate) fn next(&mut self, start: usize) -> i32 {
-        self.run(start, ffi::PCRE2_NO_UTF_CHECK)
+        self.run(start, engine::PCRE2_NO_UTF_CHECK)
     }
 
     /// The retry PHP performs after an empty match.
     pub(crate) fn retry_not_empty(&mut self, start: usize) -> i32 {
         self.run(
             start,
-            ffi::PCRE2_NO_UTF_CHECK | ffi::PCRE2_NOTEMPTY_ATSTART | ffi::PCRE2_ANCHORED,
+            engine::PCRE2_NO_UTF_CHECK | engine::PCRE2_NOTEMPTY_ATSTART | engine::PCRE2_ANCHORED,
         )
     }
 
+    #[inline]
     pub(crate) fn ov(&self) -> &[usize] {
-        self.with.md.ovector()
+        self.md.ovector()
     }
 
     /// `(start, end)` of the whole match.
+    #[inline]
     pub(crate) fn span(&self) -> (usize, usize) {
         let ov = self.ov();
         (ov[0], ov[1])
     }
 
+    #[inline]
     pub(crate) fn mark(&self) -> Option<Vec<u8>> {
-        self.with.md.mark()
+        self.md.mark(self.re.code())
     }
 
     /// Whether the match has a `(*MARK)` name.
     pub(crate) fn has_mark(&self) -> bool {
-        self.with.md.has_mark()
+        self.md.has_mark(self.re.code())
     }
 
     /// Bytes of the character at `pos` (`calculate_unit_length`).
@@ -139,7 +139,7 @@ pub(crate) fn match_value(
     end: usize,
     unmatched_as_null: bool,
 ) -> Value {
-    if start == ffi::PCRE2_UNSET {
+    if start == engine::PCRE2_UNSET {
         if unmatched_as_null {
             Value::Null
         } else {
@@ -157,7 +157,7 @@ pub(crate) fn offset_pair(
     end: usize,
     unmatched_as_null: bool,
 ) -> Value {
-    if start == ffi::PCRE2_UNSET {
+    if start == engine::PCRE2_UNSET {
         let first = if unmatched_as_null {
             Value::Null
         } else {
@@ -203,7 +203,7 @@ pub(crate) fn populate_subpat_array(
 
     for i in 0..count {
         let (s, e) = (ov[2 * i], ov[2 * i + 1]);
-        let unset = s == ffi::PCRE2_UNSET;
+        let unset = s == engine::PCRE2_UNSET;
         let val = if offset_capture {
             offset_pair(subject, s, e, unmatched_as_null)
         } else {

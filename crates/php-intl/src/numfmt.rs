@@ -1,10 +1,12 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/formatter/formatter_main.cpp, ext/intl/formatter/formatter_class.cpp, ext/intl/formatter/formatter_parse.cpp, ext/intl/formatter/formatter_attr.cpp. Similarity metric to original: 14%
+//   Copyright © The PHP Group and Contributors. Authors: Stanislav Malyshev <stas@zend.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `NumberFormatter` / `numfmt_*` (php-src `ext/intl/formatter`).
 
 use crate::common;
 use crate::error::{Error, Result, StatusExt, UErrorCode};
-use crate::sys::unum::NumberFormat;
+use crate::icu4x::numfmt::NumberFormat;
 use crate::ustr;
 
 /// `UNumberFormatStyle` values used by php-src's constructor switch.
@@ -161,6 +163,11 @@ pub struct NumberFormatter {
 }
 
 impl NumberFormatter {
+    /// `format(double)` as UTF-16, the status unmapped.
+    pub(crate) fn format_f64_u16(&self, n: f64) -> std::result::Result<Vec<u16>, UErrorCode> {
+        self.fmt.format_f64(n)
+    }
+
     /// `new NumberFormatter($locale, $style, $pattern)` /
     /// `numfmt_create()`.  Errors: the locale-length intl error,
     /// `ValueError` for an unknown locale, and

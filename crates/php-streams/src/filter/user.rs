@@ -174,7 +174,7 @@ impl StreamFilter for UserFilter {
             if status == FilterStatus::FeedMe && !flags.is_closing() {
                 // Kept for the next call (the callers expect the input
                 // brigade empty when the filter returns).
-                self.kept.extend(input.drain(..));
+                self.kept.append(input);
             } else {
                 diag::warning("Unprocessed filter buckets remaining on input brigade");
                 input.clear();
