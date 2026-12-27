@@ -1340,23 +1340,29 @@ fn finish_file(path: &Path, wal: bool, state: &FileState) {
         return;
     }
     let len = f.metadata().map_or(0, |m| m.len());
-    if sqlite_header(&mut h, wal, len) {
+    if sqlite_header(&mut h, wal, len, state.written()) {
         let _ = f.write_all_at(&h, 0);
     }
 }
 
 /// Makes the header of a database file the engine wrote what `SQLite`
 /// writes; whether it changed. The read and write versions (bytes 18 and 19)
-/// are 2 in WAL mode and else 1. The suggested cache size (48) is 0, which
+/// are 2 in WAL mode and else 1. The change counter (24) of a file that was
+/// `written` goes up: another process that has the file open reads its pages
+/// again when it did. The suggested cache size (48) is 0, which
 /// `SQLite` reads as its default of -2000, where the engine writes -2000.
 /// The library version (96) is the one `sqlite3_libversion_number()`
 /// reports, valid for the change counter (24, copied to 92), as `SQLite`
 /// leaves them after a write: then the page count at 28 is trusted, so it
 /// is copied only when it is the file's size.
-fn sqlite_header(h: &mut [u8; 100], wal: bool, len: u64) -> bool {
+fn sqlite_header(h: &mut [u8; 100], wal: bool, len: u64, written: bool) -> bool {
     let before = *h;
     if matches!(h[18..20], [1 | 2, 1 | 2]) {
         h[18..20].fill(if wal { 2 } else { 1 });
+    }
+    if written {
+        let counter = u32::from_be_bytes([h[24], h[25], h[26], h[27]]);
+        h[24..28].copy_from_slice(&counter.wrapping_add(1).to_be_bytes());
     }
     if h[48..52] == (-2000i32).to_be_bytes() {
         h[48..52].copy_from_slice(&[0; 4]);
@@ -3359,14 +3365,18 @@ mod tests {
         h[92..96].copy_from_slice(&3_047_000u32.to_be_bytes());
         h[96..100].copy_from_slice(&3_047_000u32.to_be_bytes());
         let mut w = h;
-        assert!(sqlite_header(&mut h, false, 8192));
+        assert!(sqlite_header(&mut h, false, 8192, false));
         assert_eq!(&h[18..20], &[1, 1]);
         assert_eq!(&h[48..52], &[0; 4]);
         assert_eq!(&h[92..96], &1u32.to_be_bytes());
         assert_eq!(&h[96..100], &libversion_number().to_be_bytes());
-        assert!(!sqlite_header(&mut h, false, 8192));
+        assert!(!sqlite_header(&mut h, false, 8192, false));
+        // Another process reads a file that was written to again.
+        assert!(sqlite_header(&mut h, false, 8192, true));
+        assert_eq!(&h[24..28], &2u32.to_be_bytes());
+        assert_eq!(&h[92..96], &2u32.to_be_bytes());
         // WAL mode stays; a page count that is not the file's is not vouched for.
-        assert!(sqlite_header(&mut w, true, 4096));
+        assert!(sqlite_header(&mut w, true, 4096, false));
         assert_eq!(&w[18..20], &[2, 2]);
         assert_eq!(&w[92..96], &3_047_000u32.to_be_bytes());
     }

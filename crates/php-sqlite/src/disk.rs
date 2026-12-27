@@ -22,7 +22,7 @@
 use crate::ffi::{match_log_mode, sibling};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use turso_core as tc;
 use turso_core::io::clock::{MonotonicInstant, WallClockInstant};
 use turso_core::io::{
@@ -33,6 +33,10 @@ use turso_core::LimboError;
 
 /// The first 16 bytes of every database file.
 pub(crate) const DB_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The big-endian number at `at` (0 past the end).
 fn number(bytes: &[u8], at: usize) -> u32 {
@@ -51,6 +55,22 @@ fn finished(c: &Completion) -> tc::Result<()> {
     }
 }
 
+/// Up to `len` bytes of `file` from `pos` on.
+fn read_at(file: &dyn File, pos: u64, len: usize) -> tc::Result<Vec<u8>> {
+    let buffer = Arc::new(Buffer::new(vec![0; len]));
+    let got = Arc::new(Mutex::new(0));
+    let seen = Arc::clone(&got);
+    let c = Completion::new_read(Arc::clone(&buffer), move |r| {
+        if let Ok((_, n)) = r {
+            *lock(&seen) = usize::try_from(n).unwrap_or(0);
+        }
+        None
+    });
+    finished(&file.pread(pos, c)?)?;
+    let got = (*lock(&got)).min(len);
+    Ok(buffer.as_slice()[..got].to_vec())
+}
+
 fn write_at(file: &dyn File, pos: u64, bytes: Vec<u8>) -> tc::Result<()> {
     let c = Completion::new_write(|_| {});
     finished(&file.pwrite(pos, Arc::new(Buffer::new(bytes)), c)?)
@@ -65,8 +85,15 @@ fn sync_now(file: &dyn File) -> tc::Result<()> {
 pub(crate) struct FileState {
     /// Whether it is in WAL mode, for its header.
     wal: AtomicBool,
+    /// Whether the database file was written to since its change counter
+    /// went up.
+    written: AtomicBool,
+    /// The change counter [`Self::raise_counter`] wrote: the engine's first
+    /// page keeps the old one.
+    counter: Mutex<Option<u32>>,
     /// Whether there is something to tidy up when it is closed.
     touched: AtomicBool,
+    db: Mutex<Option<Weak<dyn File>>>,
 }
 
 impl std::fmt::Debug for FileState {
@@ -97,6 +124,40 @@ impl FileState {
         self.touched.load(Ordering::Relaxed)
     }
 
+    pub fn written(&self) -> bool {
+        self.written.load(Ordering::Relaxed)
+    }
+
+    /// Raises the change counter of the file (header offset 24) if it was
+    /// written to. A process that has the file open keeps the pages it read
+    /// unless the counter went up or there is a log: so it goes up before
+    /// the log is emptied.
+    fn raise_counter(&self) -> tc::Result<()> {
+        let (true, Some(db)) = (self.written(), self.file()) else {
+            return Ok(());
+        };
+        let header = read_at(&*db, 0, 100)?;
+        if header.len() < 100 || !header.starts_with(DB_MAGIC) {
+            return Ok(());
+        }
+        let counter = number(&header, 24).wrapping_add(1);
+        write_at(&*db, 24, counter.to_be_bytes().to_vec())?;
+        *lock(&self.counter) = Some(counter);
+        self.written.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn file(&self) -> Option<Arc<dyn File>> {
+        lock(&self.db).as_ref().and_then(Weak::upgrade)
+    }
+
+    /// Takes note of the database file the engine opened.
+    fn opened(&self, file: &Arc<dyn File>, path: &str) -> tc::Result<()> {
+        roll_back(&**file, Path::new(path))?;
+        *lock(&self.db) = Some(Arc::downgrade(file));
+        Ok(())
+    }
+
     /// Makes `bytes`, read from the database file at `pos`, what the engine
     /// is shown.
     fn shown(pos: u64, bytes: &mut [u8]) {
@@ -114,6 +175,9 @@ impl FileState {
         let mut bytes = bytes.to_vec();
         if !self.wal.load(Ordering::Relaxed) && bytes[18..20] == [2, 2] {
             bytes[18..20].copy_from_slice(&[1, 1]);
+        }
+        if let Some(counter) = *lock(&self.counter) {
+            bytes[24..28].copy_from_slice(&counter.to_be_bytes());
         }
         Arc::new(Buffer::new(bytes))
     }
@@ -254,7 +318,7 @@ impl IO for DiskIo {
                 None => Ok(inner),
             };
         }
-        roll_back(&*inner, Path::new(path))?;
+        self.state.opened(&inner, path)?;
         Ok(Arc::new(DbFile {
             inner,
             data: data_of(path),
@@ -325,6 +389,7 @@ struct DbFile {
 
 impl DbFile {
     fn writes(&self) {
+        self.state.written.store(true, Ordering::Relaxed);
         self.state.touch();
         self.changed.store(true, Ordering::Release);
     }
@@ -377,7 +442,11 @@ impl File for DbFile {
         self.inner.pwritev(pos, buffers, c)
     }
 
+    /// The engine syncs the file when what is committed is in it: another
+    /// process is to read it again then, also when this one does not live to
+    /// close it.
     fn sync(&self, c: Completion, kind: FileSyncType) -> tc::Result<Completion> {
+        self.state.raise_counter()?;
         sync_changed(&*self.inner, self.data.as_ref(), &self.changed, c, kind)
     }
 
@@ -552,6 +621,9 @@ impl File for LogFile {
 
     fn truncate(&self, len: u64, c: Completion) -> tc::Result<Completion> {
         if let Some(file) = self.file.get() {
+            if len == 0 {
+                self.state.raise_counter()?;
+            }
             self.changed.store(true, Ordering::Release);
             return file.truncate(len, c);
         }
