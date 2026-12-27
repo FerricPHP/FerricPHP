@@ -47,11 +47,18 @@ pub(crate) fn parse(sql: &str, rules: Option<&Rules>) -> tc::Result<(Option<Cmd>
 
 /// Parses the text of an object of the schema.
 pub(crate) fn parse_stored(sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
+    let (mut cmd, used) = parse_unnamed(sql)?;
+    if let Some(Stmt::CreateView { select, .. }) = cmd.as_mut().map(statement) {
+        visit_select(select, &mut ViewNames);
+    }
+    Ok((cmd, used))
+}
+
+/// [`parse_stored`] without the names a view's expressions have by their text.
+pub(crate) fn parse_unnamed(sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
     let (mut cmd, used) = read(sql, None)?;
-    match cmd.as_mut().map(statement) {
-        Some(Stmt::CreateTable { body, .. }) => names_in_quotes(body),
-        Some(Stmt::CreateView { select, .. }) => visit_select(select, &mut ViewNames),
-        _ => {}
+    if let Some(Stmt::CreateTable { body, .. }) = cmd.as_mut().map(statement) {
+        names_in_quotes(body);
     }
     Ok((cmd, used))
 }
