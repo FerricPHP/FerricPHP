@@ -42,10 +42,16 @@ export CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS="\
 -C link-arg=-sERROR_ON_UNDEFINED_SYMBOLS=0 \
 -C link-arg=-Oz"
 
+# turso_core (php-sqlite's engine) takes its Unix IO for Emscripten, which locks
+# files with fcntl() by constants and functions the libc and rustix crates don't
+# have there. `miri` is its switch for the portable IO instead (std::fs, no
+# locks: nothing else has the files of MEMFS open). For that crate only.
 echo "Building ferricphp.wasm (profile=$PROFILE)..."
 cargo build \
     --target wasm32-unknown-emscripten \
     --profile "$PROFILE" \
+    -Z profile-rustflags \
+    --config "profile.$PROFILE.package.turso_core.rustflags = ['--cfg', 'miri']" \
     -p php-wasm \
     --features bundled-deps
 
