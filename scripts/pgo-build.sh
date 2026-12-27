@@ -98,8 +98,6 @@ echo "pgo-build: 2/$steps training"
 # itself - left it truncated, and the whole training was lost: "truncated profile data",
 # "no profile can be merged". Now the merge below skips a damaged file and keeps the rest.)
 export LLVM_PROFILE_FILE="$raw/%8m.profraw"
-# As in scripts/bolt-build.sh: the handlers that templates stand for are counted.
-export BUZZS_JIT_TEMPLATES=${BUZZS_JIT_TEMPLATES-0}
 for script in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do
     "$gen/php" -d memory_limit=1G "$script" > /dev/null 2>&1
 done

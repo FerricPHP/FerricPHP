@@ -63,21 +63,8 @@ end
 
 #[test]
 fn static_methods_called_through_objects() {
-    check(None);
-}
-
-/// The same with a template for every op from a function's first call on:
-/// the one of `ZEND_INIT_METHOD_CALL` leaves a static method the site
-/// remembers to the handler.
-#[test]
-fn static_methods_called_through_objects_from_templates() {
-    check(Some("always"));
-}
-
-fn check(templates: Option<&str>) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_php"))
         .arg("-n")
-        .envs(templates.map(|t| ("BUZZS_JIT_TEMPLATES", t)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
