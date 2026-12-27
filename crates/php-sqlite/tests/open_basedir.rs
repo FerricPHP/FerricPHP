@@ -1,7 +1,8 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `open_basedir` holds for the file `VACUUM INTO` writes as for one that is
-//! attached. Expected output from php8.5 -n with `pdo_sqlite` and sqlite3.
+//! attached, also behind an empty statement, a comment or another statement.
+//! Expected output from php8.5 -n with `pdo_sqlite` and sqlite3.
 
 const SCRIPT: &str = r#"chdir($argv[1]);
 foreach ([new PDO("sqlite:$argv[1]/in/p.db"), new SQLite3("$argv[1]/in/s.db")] as $d) {
@@ -72,4 +73,36 @@ fn vacuum_into_stays_inside() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), WANT);
     assert!(!escaped);
     assert_eq!(copies, [true; 4]);
+}
+
+/// Every way to say it, in every way to run it. PHP refuses them all.
+const DISGUISED: &str = r##"$dir = $argv[1]; ini_set('open_basedir', "$dir/in"); $n = 0;
+foreach (['PDO' => 'sqlite:', 'SQLite3' => ''] as $class => $dsn)
+foreach (['exec', 'prepare', 'query'] as $how)
+foreach (['', '; ', ' ;; ;', "/* a */ ; -- b\n", "--\n", "\f", 'select 1; ', 'select 1;; '] as $before)
+foreach (["vacuum into '%s'", "VACUUM main INTO '%s' /* \xff */", "attach '%s' as z", "ATTACH DATABASE '%s' AS z /* \xff */", "attach 'file:%s' as z"] as $sql) {
+    $d = new $class("$dsn$dir/in/a.db"); $d->exec('create table if not exists t(a)');
+    foreach ([$before . sprintf($sql, "$dir/out" . ++$n), 'create table z.t(a)'] as $q) try {
+        if ($how === 'prepare') { $s = @$d->prepare($q); $s && @$s->execute(); } else @$d->$how($q);
+    } catch (PDOException) {
+    }
+    $s = $d = null;
+}
+echo $n;"##;
+
+#[test]
+fn nothing_before_a_statement_hides_it() {
+    let dir = std::env::temp_dir().join(format!("php_sqlite_disguised_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("in")).expect("mkdir");
+    let dir = dir.canonicalize().expect("canonicalize");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-d", "memory_limit=1G", "-r", DISGUISED, "--"])
+        .arg(&dir)
+        .output()
+        .expect("spawn php");
+    let outside = std::fs::read_dir(&dir).expect("read dir").count() - 1;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "240");
+    assert_eq!(outside, 0);
 }
