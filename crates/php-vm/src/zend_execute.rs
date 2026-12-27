@@ -26257,8 +26257,9 @@ impl<const T1: u8, const SB: u8> OpBody for TypeCheck<T1, SB> {
     #[inline(always)]
     unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // Zero-call leaf fast path for `ZEND_TYPE_CHECK` (`is_array`, `is_string`,
-        // `is_null`, `is_int`, etc.): defined, non-reference, non-closed-resource
-        // values require ~8 instructions and zero register spills.
+        // `is_null`, `is_int`, `=== null` etc.): defined, non-reference,
+        // non-closed-resource values require ~8 instructions and zero register
+        // spills.
         // SAFETY: the trait's contract.
         unsafe {
             let mask = (*opline).extended_value;
@@ -26271,11 +26272,18 @@ impl<const T1: u8, const SB: u8> OpBody for TypeCheck<T1, SB> {
             if php_runtime::hint::expected(
                 t != ty::UNDEF
                     && t != ty::REFERENCE
-                    && (t != ty::RESOURCE || mask != (1 << ty::RESOURCE))
-                    && (T1 & (IS_TMP_VAR | IS_VAR) == 0
-                        || ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) == 0),
+                    && (t != ty::RESOURCE || mask != (1 << ty::RESOURCE)),
             ) {
                 if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+                    if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                        // `zval_ptr_dtor_nogc` of a value held elsewhere
+                        // too; its last handle is the full handler's.
+                        let rc = *slot.cast::<*mut u32>();
+                        if *rc <= 1 {
+                            return Ok(Flow::Tail(tc_cold::<TypeCheckFull<T1, SB>> as Handler));
+                        }
+                        *rc -= 1;
+                    }
                     slot.cast::<u8>().add(8).cast::<u32>().write(0);
                 }
                 return smart_branch::<SB>(ex, opline, (mask >> t) & 1 != 0);

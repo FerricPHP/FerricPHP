@@ -1,0 +1,113 @@
+null          T T f f f f T f T
+ reference    T f f T
+ result       T f f T f
+ negated      f T T
+ 5 a 1 n
+false         f f T T T T f f T
+ reference    f T T T
+ result       f T T f f
+ negated      T f f
+ 2 b c f
+true          f f T T f f T T f
+ reference    f T f f
+ result       f T f T T
+ negated      T f T
+ 10 b 1 d
+zero          f f T T f f T f T
+ reference    f T f T
+ result       f T f T f
+ negated      T f T
+ 6 b 1 d
+one           f f T T f f T f T
+ reference    f T f T
+ result       f T f T f
+ negated      T f T
+ 6 b 1 d
+float         f f T T f f T f T
+ reference    f T f T
+ result       f T f T f
+ negated      T f T
+ 6 b 1 d
+empty         f f T T f f T f T
+ reference    f T f T
+ result       f T f T f
+ negated      T f T
+ 6 b 1 d
+string        f f T T f f T f T
+ reference    f T f T
+ result       f T f T f
+ negated      T f T
+ 6 b 1 d
+array         f f T T f f T f T
+ reference    f T f T
+ result       f T f T f
+ negated      T f T
+ 6 b 1 d
+list          f f T T f f T f T
+ reference    f T f T
+ result       f T f T f
+ negated      T f T
+ 6 b 1 d
+object        f f T T f f T f T
+ reference    f T f T
+ result       f T f T f
+ negated      T f T
+ 6 b 1 d
+resource      f f T T f f T f T
+ reference    f T f T
+ result       f T f T f
+ negated      T f T
+ 6 b 1 d
+closed        f f T T f f T f T
+ reference    f T f T
+ result       f T f T f
+ negated      T f T
+ 6 b 1 d
+constants
+              T f f T f f f f
+places
+              T T f T T T f
+Typed property P::$typed must not be accessed before initialization
+
+Warning: Undefined array key "none" in main.php on line 33
+bool(true)
+bool(false)
+undefined
+
+Warning: Undefined variable $u in main.php on line 36
+bool(true)
+
+Warning: Undefined variable $u in main.php on line 36
+bool(false)
+
+Warning: Undefined variable $u in main.php on line 36
+
+Warning: Undefined variable $u in main.php on line 36
+bool(false)
+bool(true)
+
+Warning: Undefined variable $u in main.php on line 37
+null
+
+Warning: Undefined variable $u in main.php on line 38
+not false
+string(5) "unset"
+bool(true)
+[Undefined variable $late] bool(true)
+bool(false)
+Undefined variable $gone
+~kept 
+released
+~one bool(false)
+~two then
+held
+~four else
+40
+~three 
+narrowed
+[true,false,true,"d"]
+[false,true,true,false]
+[false,true,true,true]
+[false,true,false,false]
+[false,true,false,false]
+5

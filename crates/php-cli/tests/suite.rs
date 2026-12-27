@@ -217,6 +217,7 @@ mod php_cli_tests {
     mod trace_text;
     mod trait_property_types;
     mod trivial_methods;
+    mod type_comparisons;
     mod typed_internal_constants;
     mod typed_param_plain_calls;
     mod typed_property_strictness;

@@ -2809,9 +2809,19 @@ fn pass5_blocks(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, dce_fallback: bool) -> b
                             changed = true;
                             continue;
                         }
-                        "IS_IDENTICAL" | "IS_NOT_IDENTICAL" => {
-                            let eq = lines[next].op == "IS_IDENTICAL";
-                            let bool_lit = if lines[next].op1.tmp() == Some(t) {
+                        // (`=== true` and `=== false` are compiled to the
+                        // question about the type; `!==` asks for all types
+                        // but one, which C leaves as it is.)
+                        "IS_IDENTICAL" | "IS_NOT_IDENTICAL" | "TYPE_CHECK" => {
+                            let eq = lines[next].op != "IS_NOT_IDENTICAL";
+                            let bool_lit = if lines[next].op == "TYPE_CHECK" {
+                                match parse_type_mask(&lines[next].ext) {
+                                    _ if lines[next].op1.tmp() != Some(t) => None,
+                                    m if m == 1 << php_runtime::value::ty::TRUE => Some(true),
+                                    m if m == 1 << php_runtime::value::ty::FALSE => Some(false),
+                                    _ => None,
+                                }
+                            } else if lines[next].op1.tmp() == Some(t) {
                                 match &lines[next].op2 {
                                     Z::Const(v) => v.as_bool(),
                                     _ => None,

@@ -1196,6 +1196,48 @@ fn block_pass_keeps_only_live_blocks() {
     assert!(!out.contains("RETURN"), "{out}");
 }
 
+/// The block pass makes `BOOL` or `BOOL_NOT` of one compared with `true` or
+/// `false` (`opt/block_pass_007`); `!==` asks for every type but one and stays
+/// (`php8.5 -d opcache.opt_debug_level=0x20000`).
+#[test]
+fn a_bool_identical_to_true_or_false_is_a_bool() {
+    let src = "<?php\nfunction a($x) { return !$x === true; }\nfunction b($x) { return !$x === false; }\n\
+               function c($x) { return !!$x === false; }\nfunction d($x) { return true === !$x; }\n\
+               function e($x) { return !$x !== true; }\nfunction f($x) { return !$x === null; }\n";
+    let program =
+        php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).expect("parse");
+    let level = crate::compiler::optimizer::PASS_5;
+    let opts = CompileOptions {
+        filename: "t.php".into(),
+        optimization_level: level,
+        ..CompileOptions::default()
+    };
+    let unit = compile(&program, Rc::from(src.as_bytes()), opts).expect("compile");
+    let table = |_: &[u8]| -> Option<FunctionInfo> { None };
+    let flags = |_: &[u8]| -> (u32, Option<crate::types::TypeDecl>) { (0, None) };
+    let end = main_line_end(src.as_bytes(), None);
+    let out = String::from_utf8(dump_unit(&unit, &table, &flags, level, end)).expect("utf-8");
+    let ops = |name: &str| -> Vec<String> {
+        section(&out, name)
+            .lines()
+            .filter(|l| l.contains(" = "))
+            .filter_map(|l| l.split(" = ").nth(1))
+            .filter_map(|l| l.split(' ').next())
+            .map(str::to_owned)
+            .collect()
+    };
+    for (function, expected) in [
+        ("a:", &["RECV", "BOOL_NOT"][..]),
+        ("b:", &["RECV", "BOOL"]),
+        ("c:", &["RECV", "BOOL_NOT"]),
+        ("d:", &["RECV", "BOOL_NOT"]),
+        ("e:", &["RECV", "BOOL_NOT", "TYPE_CHECK"]),
+        ("f:", &["RECV", "BOOL_NOT", "TYPE_CHECK"]),
+    ] {
+        assert_eq!(ops(function), expected, "{function}\n{out}");
+    }
+}
+
 /// The block pass sends an `||` / `&&` chain's jumps where their results
 /// lead, and SCCP knows a variable's type on the edges of a jump on its
 /// `TYPE_CHECK`: on the right side of `!is_string($v) || ...` `$v` is a
