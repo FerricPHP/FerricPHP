@@ -333,6 +333,9 @@ fn tokens(sql: &[u8]) -> Vec<Token> {
 pub(crate) trait Settings {
     /// What `PRAGMA auto_vacuum` answers.
     fn auto_vacuum(&self) -> u8;
+    /// The level `PRAGMA synchronous` set, if the engine has not the same.
+    fn synchronous(&self) -> Option<u8>;
+    fn set_synchronous(&self, level: u8);
     fn set_writable_schema(&self, on: bool);
     /// Whether rows of `sqlite_schema` can be deleted.
     fn writable_schema(&self) -> bool;
@@ -431,6 +434,16 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
         }
         // The engine does not keep such a file as `SQLite` does.
         ("auto_vacuum", Some(_)) => "PRAGMA auto_vacuum=NONE".to_string(),
+        ("synchronous", None) if main => {
+            format!("SELECT {} AS synchronous", conn.synchronous()?)
+        }
+        ("synchronous", Some(value)) if main => {
+            // `(getSafetyLevel(zRight,0,1)+1) & PAGER_SYNCHRONOUS_MASK`
+            let level = safety_level(&value, 1).wrapping_add(1) & 7;
+            let level = level.max(1) - 1;
+            conn.set_synchronous(level);
+            format!("PRAGMA synchronous={}", level.min(2))
+        }
         ("writable_schema", Some(value)) => {
             conn.set_writable_schema(safety_level(&value, 0) != 0);
             return None;
@@ -610,12 +623,19 @@ mod tests {
 
     #[derive(Default)]
     struct Conn {
+        synchronous: Cell<Option<u8>>,
         writable: Cell<bool>,
     }
 
     impl Settings for Conn {
         fn auto_vacuum(&self) -> u8 {
             2
+        }
+        fn synchronous(&self) -> Option<u8> {
+            self.synchronous.get()
+        }
+        fn set_synchronous(&self, level: u8) {
+            self.synchronous.set(Some(level));
         }
         fn set_writable_schema(&self, on: bool) {
             self.writable.set(on);
@@ -640,6 +660,36 @@ mod tests {
     }
 
     #[test]
+    fn synchronous_levels() {
+        let c = Conn::default();
+        assert_eq!(run(&c, "PRAGMA synchronous"), None);
+        // What php8.5 answers after each of them.
+        for (value, level) in [
+            ("off", 0),
+            ("normal", 1),
+            ("full", 2),
+            ("EXTRA", 3),
+            ("3", 3),
+            ("7", 0),
+            ("bogus", 1),
+            ("on", 1),
+        ] {
+            let set = sql(&c, &format!("PRAGMA synchronous = {value};"));
+            assert_eq!(
+                set,
+                format!("PRAGMA synchronous={}", level.min(2)),
+                "{value}"
+            );
+            assert_eq!(c.synchronous.get(), Some(level), "{value}");
+        }
+        assert_eq!(
+            sql(&c, "pragma main.synchronous"),
+            "SELECT 1 AS synchronous"
+        );
+        assert_eq!(run(&c, "pragma other.synchronous=1"), None);
+    }
+
+    #[test]
     fn other_pragmas() {
         let c = Conn::default();
         assert_eq!(sql(&c, "PRAGMA auto_vacuum"), "SELECT 2 AS auto_vacuum");
@@ -655,7 +705,7 @@ mod tests {
     #[test]
     fn the_length_is_the_statements() {
         let c = Conn::default();
-        let text = "/* ; */ PRAGMA auto_vacuum='1' ; SELECT 1";
+        let text = "/* ; */ PRAGMA synchronous='1' ; SELECT 1";
         assert_eq!(run(&c, text).map(|(_, n)| n), Some(text.len() - 9));
     }
 
