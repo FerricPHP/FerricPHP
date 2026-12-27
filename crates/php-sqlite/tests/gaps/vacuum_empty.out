@@ -1,0 +1,88 @@
+== main
+vacuum: []
+  a 4096
+vacuum: []
+VACUUM main;: []
+pragma page_count: [[1]]
+create table t(a): []
+insert into t values(1): []
+vacuum: []
+pragma integrity_check: [["ok"]]
+select * from t: [[1]]
+  a 8192
+pragma page_size=8192: []
+vacuum "main": []
+pragma page_size: [[8192]]
+pragma journal_mode: [["delete"]]
+pragma page_count: [[1]]
+pragma user_version: [[0]]
+  p0 8192
+pragma journal_mode=wal: [["wal"]]
+vacuum "main": []
+pragma page_size: [[4096]]
+pragma journal_mode: [["wal"]]
+pragma page_count: [[1]]
+pragma user_version: [[0]]
+  p1 4096
+pragma user_version=5: []
+vacuum "main": []
+pragma page_size: [[4096]]
+pragma journal_mode: [["delete"]]
+pragma page_count: [[1]]
+pragma user_version: [[5]]
+  p2 4096
+== refused
+begin: []
+vacuum: vacuum: 1 cannot VACUUM from within a transaction
+commit: []
+vacuum nosuch: vacuum nosuch: 1 unknown database nosuch
+pragma query_only=1: []
+vacuum: vacuum: 8 attempt to write a readonly database
+  b 0
+vacuum: vacuum: 8 attempt to write a readonly database
+  b 0
+vacuum: vacuum: 5 database is locked
+vacuum: []
+select count(*) from t: [[0]]
+vacuum: []
+begin: []
+vacuum: vacuum: 1 cannot VACUUM from within a transaction
+vacuum temp: []
+commit: []
+== attached
+vacuum o: []
+  o 4096
+  q 4096
+vacuum m: []
+create table m.t(a): []
+vacuum m: []
+vacuum temp: []
+begin: []
+vacuum o: vacuum o: 1 cannot VACUUM from within a transaction
+vacuum m: vacuum m: 1 cannot VACUUM from within a transaction
+vacuum temp: []
+commit: []
+vacuum: []
+create table o.t(a): []
+pragma o.integrity_check: [["ok"]]
+== into
+  d 0
+  i 4096
+pragma integrity_check: [["ok"]]
+select count(*) from sqlite_master: [[0]]
+create table t(a): []
+select * from t: []
+  j 4096
+== prepared
+int(0)
+bool(true)
+bool(true)
+bool(true)
+select * from t: [[1],[2]]
+pragma integrity_check: [["ok"]]
+bool(false)
+bool(true)
+int(0)
+bool(true)
+string(12) "not an error"
+  s3 4096

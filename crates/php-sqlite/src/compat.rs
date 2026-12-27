@@ -367,6 +367,10 @@ pub(crate) trait Settings {
     fn writable_schema(&self) -> bool;
     /// Whether the main database is in memory and no transaction is open.
     fn idle_in_memory(&self) -> bool;
+    /// Whether `name` is an attached database.
+    fn is_attached(&self, _name: &str) -> bool {
+        false
+    }
     /// Whether the table exists, in the named database or in any.
     fn has_table(&self, schema: Option<&str>, name: &str) -> bool;
     /// The value a pragma was given that the engine has no use for.
@@ -491,13 +495,15 @@ pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize
     } else if body[0].is(sql, "create") {
         create(sql, body)
     } else if body[0].is(sql, "vacuum") {
-        // The engine refuses a database in memory, where it has no effect.
-        let main = match body[1..] {
-            [] => true,
-            [name] => name.name(sql).eq_ignore_ascii_case("main"),
-            _ => false,
+        // The engine refuses a database in memory, where it has no effect,
+        // and all but main: `Connection::prepare_vacuum` looks at those when
+        // the statement runs.
+        let nothing = match vacuumed(sql, body) {
+            Some(name) if name.eq_ignore_ascii_case("main") => conn.idle_in_memory(),
+            Some(name) => name.eq_ignore_ascii_case("temp") || conn.is_attached(&name),
+            None => false,
         };
-        (main && conn.idle_in_memory()).then(|| Instead::Sql("PRAGMA auto_vacuum=NONE".to_string()))
+        nothing.then(|| Instead::Sql(NOTHING.to_string()))
     } else if other || names_pragma(sql) {
         pragma_functions(sql, body)
     } else {
@@ -515,6 +521,17 @@ pub(crate) fn statement_end(sql: &[u8], all: &[Token]) -> Option<usize> {
     } else {
         sql.len()
     })
+}
+
+/// The database a `VACUUM` without `INTO` names, `main` if none.
+pub(crate) fn vacuumed(sql: &[u8], tokens: &[Token]) -> Option<String> {
+    match tokens {
+        [_] => Some("main".to_string()),
+        [_, end] if end.is(sql, ";") => Some("main".to_string()),
+        [_, name] => Some(name.name(sql)),
+        [_, name, end] if end.is(sql, ";") => Some(name.name(sql)),
+        _ => None,
+    }
 }
 
 /// The number `getSafetyLevel()` reads (`dflt` for a word it does not know).
