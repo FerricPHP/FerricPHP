@@ -384,6 +384,13 @@ const ASSERTIONS: &[&str] = &[
     "(?<=^|a)b",
     "(?!)",
     "(?:(?=a)|b)c",
+    "(?!(?:a|b)*c)[ab]+",
+    "(?:(?!(?:ab)+$)[ab])+",
+    "(?=(?:ab?)+$)a.*",
+    "(?:(?<=a|b)b|(?=a+?b)a)+",
+    "a+(?<!aa)|b(?!$|a)",
+    "(?:(a)(?=b|$)|b(?!b))*c?",
+    "a|(?!)|b",
 ];
 
 #[test]
@@ -430,6 +437,9 @@ fn the_limits_stop_assertions_where_they_stop_the_interpreter() {
             "(?<=a|b)(?:a|b)*c",
             "(?=(?:a|b)*)a*c",
             "(?!(?:x|a)b)(?:a|b)+c",
+            "(?!(?:a|b)*c)[ab]+",
+            "(?:(?!(?:ab)+c)[abx])+c",
+            "(?:(?=ab|a)a|b)*c",
         ] {
             let options = PCRE2_NO_START_OPTIMIZE | PCRE2_NO_AUTO_POSSESS;
             let code = code(pattern.as_bytes(), options, 2);
@@ -526,6 +536,13 @@ fn code_without_a_stack_matches_as_in_the_interpreter() {
         ("a?", 0),
         ("x*", 0),
         ("(a)?$", 0),
+        // php-pcre: assertions, which leave nothing on the stack.
+        ("(?<=.)b+", 0),
+        ("(?<!a|b)[ac]", 0),
+        ("a(?=b)", 0),
+        ("a(?!b|c)", 0),
+        ("(a)(?=.*c)(b)?", 0),
+        ("(?=.*?b)(?!b)[^d]*", 0),
     ];
     for &(pattern, compiled) in SHORT {
         let code = code(pattern.as_bytes(), compiled, 2);
@@ -633,6 +650,11 @@ const DEEP: &[(&str, u32)] = &[
     ("(?:[xz][a-z]+)+Y", PCRE2_CASELESS),
     ("(?:a|ab)+$", 0),
     ("(?:a|ab)*?(?:b|$)", 0),
+    // php-pcre: assertions in a repeated group, and a repeated group in one.
+    ("(?:a(?=b)|(?<=a)b)+c", 0),
+    ("(?:(?!ba?c).)*c", 0),
+    ("(?:(?!(?:ab)+c)[ab])*c", 0),
+    ("(?!(?:a|b)+$)(?:(a)|b)*", 0),
 ];
 
 #[test]
@@ -1072,6 +1094,19 @@ fn substitutions_match_as_in_the_interpreter() {
     }
 }
 
+/// php-pcre: a search under no limit or under a small one of each kind.
+fn some_limit(rng: &mut Rng) -> MatchContext {
+    let mut mc = MatchContext::new();
+    let limit = (rng.next() % 24) as u32;
+    match rng.next() % 6 {
+        0 => mc.set_match_limit(limit),
+        1 => mc.set_depth_limit(limit),
+        2 => mc.set_heap_limit(limit),
+        _ => 0,
+    };
+    mc
+}
+
 /// A small generator of patterns from the covered constructs, with a
 /// fixed seed.
 struct Rng(u64);
@@ -1167,6 +1202,8 @@ fn random_assertions_match_as_in_the_interpreter() {
         "a", "b", ".", "[ab]", r"\w", "a*", "b+?", "[ab]*+", r"\b", "$",
     ];
     const UNITS: &[u8] = b"ab1 \n";
+    /// Where a group outside a lookbehind ends.
+    const ENDS: &[&str] = &[")", ")*", ")+", ")?", "){2}", ")*?"];
     /// A sequence of pieces with assertions, nested up to `depth`.
     fn sequence(rng: &mut Rng, depth: u32, fixed: bool) -> String {
         let mut pattern = String::new();
@@ -1181,6 +1218,14 @@ fn random_assertions_match_as_in_the_interpreter() {
                     pattern.push_str(&sequence(rng, depth - 1, behind));
                 }
                 pattern.push(')');
+            } else if depth > 0 && !fixed && rng.next().is_multiple_of(4) {
+                pattern.push_str("(?:");
+                pattern.push_str(&sequence(rng, depth - 1, false));
+                if rng.next().is_multiple_of(3) {
+                    pattern.push('|');
+                    pattern.push_str(&sequence(rng, depth - 1, false));
+                }
+                pattern.push_str(rng.pick(ENDS));
             } else if fixed {
                 pattern.push_str(rng.pick(FIXED));
             } else {
@@ -1191,7 +1236,6 @@ fn random_assertions_match_as_in_the_interpreter() {
     }
 
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
-    let mc = MatchContext::new();
     let mut jitted = 0;
     for _ in 0..2000 {
         let mut pattern = sequence(&mut rng, 3, false);
@@ -1207,6 +1251,7 @@ fn random_assertions_match_as_in_the_interpreter() {
             let subject: Vec<u8> = (0..rng.next() % 8).map(|_| *rng.pick(UNITS)).collect();
             let offset = (rng.next() % (subject.len() as u64 + 1)) as usize;
             let moptions = *rng.pick(&[0, PCRE2_NOTBOL, PCRE2_NOTEMPTY]);
+            let mc = some_limit(&mut rng);
             same(
                 &code,
                 &subject,

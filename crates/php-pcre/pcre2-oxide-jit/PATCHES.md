@@ -47,8 +47,13 @@ Changes:
   end, at its depth, and the points inside it give way to one that only
   fails back to the depth before the assertion (`Resume::Cut`), as
   `Fback_frame` in pcre2_match.c passes over those frames. A negative one
-  that matches fails at its start. The second scheme leaves these
-  patterns to the first (`second()` in `src/emit/two.rs`). Three tests
+  that matches fails at its start. The second scheme makes them too
+  (`assertion()` in `src/emit/two.rs`): the places inside an assertion are
+  gone once it is over, so what they need stays in variables inside a
+  repeated group as well, and `(?<=.)/+`, which `wp_normalize_path()` runs
+  thousands of times a page, takes the short call without a stack. A
+  positive assertion around a repeated group has the code of the first
+  scheme, as the interpreter keeps the frames of the group. Three tests
   compare them with the interpreter, under each limit
   (`assertions_match_as_in_the_interpreter`,
   `the_limits_stop_assertions_where_they_stop_the_interpreter`,
