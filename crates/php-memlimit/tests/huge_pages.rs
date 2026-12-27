@@ -1,8 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2026 Aleks <al-git001@none.at>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `set_huge_pages(false)` takes `MADV_HUGEPAGE` back from the mapping that
-//! holds the heap (mimalloc marks its arenas by default), as php-src uses
-//! no huge pages without `USE_ZEND_ALLOC_HUGE_PAGES`.
+//! `disable_huge_pages()` takes `MADV_HUGEPAGE` back from the mapping that
+//! holds the heap (mimalloc marks its arenas by default).
 #![cfg(target_os = "linux")]
 /// The `VmFlags` of the mapping in `/proc/self/smaps` that contains `addr`.
 fn vm_flags(addr: usize) -> String {
@@ -37,7 +36,7 @@ fn the_heap_mapping_loses_its_huge_page_advice() {
         eprintln!("SKIPPED: the heap mapping is not marked MADV_HUGEPAGE here ({before})");
         return;
     }
-    php_memlimit::set_huge_pages(false);
+    php_memlimit::disable_huge_pages();
     let after = vm_flags(addr);
     assert!(!after.split(' ').any(|f| f == "hg"), "{after}");
     assert!(after.split(' ').any(|f| f == "nh"), "{after}");

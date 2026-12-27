@@ -176,13 +176,6 @@ fn version_banner() -> String {
 
 pub(crate) fn main() {
     let argv: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
-    // php-src's huge pages: only with USE_ZEND_ALLOC_HUGE_PAGES set (first,
-    // before the heap grows).
-    php_memlimit::set_huge_pages(php_memlimit::huge_pages_from_env(
-        std::env::var_os("USE_ZEND_ALLOC_HUGE_PAGES")
-            .as_deref()
-            .map(std::os::unix::ffi::OsStrExt::as_bytes),
-    ));
     let on_main_thread = main_stack::ensure(&argv);
     // `memory_limit` accounting and the address-space cap, as in the
     // `php` and `php-cgi` binaries.

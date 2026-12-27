@@ -1,8 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2026 Aleks <al-git001@none.at>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Transparent huge pages, as php-src decides them: only with
-//! `USE_ZEND_ALLOC_HUGE_PAGES` set to a non-zero number
-//! (`alloc_globals_ctor`, `zend_mm_use_huge_pages`). mimalloc marks its
+//! Disabling transparent huge pages on mimalloc's arenas: mimalloc marks its
 //! arenas `MADV_HUGEPAGE` by default; a process that forks workers then
 //! copies a whole 2 MiB page into a worker that writes 8 bytes of it
 //! (measured with 10 php-fpm workers: 4.8 MB private per worker after a
@@ -24,23 +22,12 @@ extern "C" {
 #[cfg(not(target_arch = "wasm32"))]
 const MI_OPTION_ALLOW_THP: c_int = 43;
 
-/// `USE_ZEND_ALLOC_HUGE_PAGES` as php-src reads it: huge pages when the
-/// value parses (like `ZEND_ATOL`) to non-zero.
-#[must_use]
-pub fn huge_pages_from_env(value: Option<&[u8]>) -> bool {
-    value.is_some_and(|v| php_support::atol(v) != 0)
-}
-
-/// Lets the allocator use transparent huge pages (`on`), or not, as
-/// php-src without `USE_ZEND_ALLOC_HUGE_PAGES`. Call it first in `main`:
-/// it turns mimalloc's option off for the arenas still to come and takes
-/// `MADV_HUGEPAGE` back from the arena reserved before `main` (the mapping
-/// that holds the heap). Unlike `prctl(PR_SET_THP_DISABLE)` this does not
-/// reach the programs PHP starts with `exec`.
-pub fn set_huge_pages(on: bool) {
-    if on {
-        return;
-    }
+/// Prevents mimalloc from using transparent huge pages. Call it first in
+/// `main`: it turns mimalloc's option off for the arenas still to come and
+/// takes `MADV_HUGEPAGE` back from the arena reserved before `main` (the
+/// mapping that holds the heap). Unlike `prctl(PR_SET_THP_DISABLE)` this
+/// does not reach the programs PHP starts with `exec`.
+pub fn disable_huge_pages() {
     #[cfg(not(target_arch = "wasm32"))]
     {
         // SAFETY: mimalloc's option setter takes any option and value.
@@ -119,17 +106,6 @@ mod tests {
             v, 30302,
             "re-read mi_option_allow_thp from this mimalloc's mimalloc.h"
         );
-    }
-
-    #[test]
-    fn env_parses_like_zend_atol() {
-        assert!(!huge_pages_from_env(None));
-        assert!(!huge_pages_from_env(Some(b"")));
-        assert!(!huge_pages_from_env(Some(b"0")));
-        assert!(!huge_pages_from_env(Some(b"no")));
-        assert!(huge_pages_from_env(Some(b"1")));
-        assert!(huge_pages_from_env(Some(b" 2x")));
-        assert!(huge_pages_from_env(Some(b"-1")));
     }
 
     #[test]

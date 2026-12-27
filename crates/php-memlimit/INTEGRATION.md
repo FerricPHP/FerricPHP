@@ -117,13 +117,10 @@ fn hard_limit(e: php_memlimit::HardLimitExceeded) -> ! {
 php_memlimit::set_hard_limit_handler(hard_limit);
 ```
 
-First thing in `main()`, decide on transparent huge pages as php-src does
-(`USE_ZEND_ALLOC_HUGE_PAGES`, off unless it is a non-zero number):
+First thing in `main()`, disable transparent huge pages on mimalloc's arenas:
 
 ```rust
-php_memlimit::set_huge_pages(php_memlimit::huge_pages_from_env(
-    std::env::var_os("USE_ZEND_ALLOC_HUGE_PAGES").as_deref().map(OsStrExt::as_bytes),
-));
+php_memlimit::disable_huge_pages();
 ```
 
 mimalloc marks its arenas `MADV_HUGEPAGE` by default. In a process that

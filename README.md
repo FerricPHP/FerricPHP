@@ -177,11 +177,6 @@ benchmarks and php-src tests, without DBAL, it speeds up what it was trained on 
 -7.5% CPU) but made WordPress +3.7% simulated cycles (+4.4% instructions), with or without BOLT.
 WordPress and MediaWiki are measurement benchmarks, never training targets.
 
-The built-in servers (`php -S`, `php-server`) keep PHP's heap on transparent huge pages where
-Linux offers them (warm Laravel pages: -5.7% CPU time); `USE_ZEND_ALLOC_HUGE_PAGES=0` turns that
-off, and any other number turns huge pages on for every SAPI, as in C PHP. php-fpm and php-cgi
-do not use them unless asked: each worker then takes its memory in steps of 2 MiB.
-
 `scripts/pgo-build.sh` builds the release binaries twice. The first build is instrumented and
 runs the benchmarks above, eight php-src test folders (Zend, tests, ext/standard, spl, pcre,
 json, date, mbstring) and Doctrine DBAL when it is there; the second build is compiled with the

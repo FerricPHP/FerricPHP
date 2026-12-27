@@ -129,6 +129,9 @@ fn is_multicall_mode(base: &[u8], prefix: &[u8]) -> bool {
 }
 
 fn main() {
+    // Keep mimalloc transparent huge pages off before the heap grows so forked
+    // workers do not copy whole 2 MiB pages on write.
+    php_memlimit::disable_huge_pages();
     // Multicall dispatch on `argv[0]` basename (or `PHP_MULTICALL_MODE` from
     // `php-shims`, needed when Valgrind rewrites `argv[0]` on `execve`) so
     // `php-cgi`, `php-fpm`, and `php-server` share one compiled engine binary
@@ -161,13 +164,6 @@ fn main() {
         }
     }
     let argv: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
-    // php-src's huge pages: only with USE_ZEND_ALLOC_HUGE_PAGES set (first,
-    // before the heap grows).
-    php_memlimit::set_huge_pages(php_memlimit::huge_pages_from_env(
-        std::env::var_os("USE_ZEND_ALLOC_HUGE_PAGES")
-            .as_deref()
-            .map(std::os::unix::ffi::OsStrExt::as_bytes),
-    ));
     let on_main_thread = main_stack::ensure(&argv);
     memcap::limit_memory();
     // An allocation over the hard ceiling above `memory_limit`: PHP's
