@@ -170,6 +170,7 @@ mod php_cli_tests {
     mod statics_between_requests;
     mod std_stream_descriptors;
     mod stream_read_all_stats;
+    mod string_blocks;
     mod string_result_sharing;
     mod superglobals;
     mod svg_probe_libxml_errors;
