@@ -396,7 +396,9 @@ static ONIG_DEFAULT_SYNTAX: RwLock<&OnigSyntaxType> = RwLock::new(&OnigSyntaxOni
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) fn onig_get_default_syntax() -> &'static OnigSyntaxType {
     // Safety: the RwLock always holds a &'static ref
-    *ONIG_DEFAULT_SYNTAX.read().unwrap()
+    *ONIG_DEFAULT_SYNTAX
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// Sets the default syntax, or Oniguruma's syntax for `None`, and returns 0.
@@ -406,7 +408,9 @@ pub(crate) fn onig_get_default_syntax() -> &'static OnigSyntaxType {
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub fn onig_set_default_syntax(syntax: Option<&'static OnigSyntaxType>) -> i32 {
     let syntax = syntax.unwrap_or(&OnigSyntaxOniguruma);
-    *ONIG_DEFAULT_SYNTAX.write().unwrap() = syntax;
+    *ONIG_DEFAULT_SYNTAX
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = syntax;
     0
 }
 

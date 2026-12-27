@@ -590,7 +590,9 @@ pub unsafe fn compare_values_impl(
         return compare_node_set_value(ns, scalar, ns_is_left, inf, strict);
     }
 
-    let (l, r) = other.unwrap();
+    let Some((l, r)) = other else {
+        return 0;
+    };
     // Neither side is a node-set: convert both to numbers and compare.
     // NaN comparisons are always false (upstream).
     let a = l.as_number();

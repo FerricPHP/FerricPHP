@@ -9,8 +9,8 @@
 // LF, ZWJ, LVT, ...), so the acronym lint does not apply to them.
 #[allow(clippy::upper_case_acronyms)]
 mod egcb_data;
-mod fold_data;
-mod property_data;
+pub mod fold_data;
+pub mod property_data;
 #[allow(clippy::upper_case_acronyms)]
 mod wb_data;
 
@@ -28,7 +28,7 @@ use wb_data::{WB_RANGES, WbType};
 // From unicode.c: EncUNICODE_ISO_8859_1_CtypeTable[256]
 // Used by onigenc_unicode_is_code_ctype for code < 256.
 
-pub(crate) static ENC_UNICODE_ISO_8859_1_CTYPE_TABLE: [u16; 256] = [
+pub static ENC_UNICODE_ISO_8859_1_CTYPE_TABLE: [u16; 256] = [
     0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x428c, 0x4289, 0x4288,
     0x4288, 0x4288, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008,
     0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4008, 0x4284, 0x41a0, 0x41a0, 0x41a0,

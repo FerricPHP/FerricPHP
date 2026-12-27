@@ -364,10 +364,12 @@ pub unsafe fn link_get_data(link: *mut c_void) -> *mut c_void {
 /// - `l` must be a valid pointer to a List, or NULL.
 /// - `walker` must be a valid function pointer or NULL.
 pub unsafe fn list_walk(l: *mut List, walker: Option<xmlListWalker>, data: *mut c_void) {
-    if l.is_null() || walker.is_none() {
+    if l.is_null() {
         return;
     }
-    let walker = walker.unwrap();
+    let Some(walker) = walker else {
+        return;
+    };
 
     let list = unsafe { &*l };
     let mut cur = list.front;

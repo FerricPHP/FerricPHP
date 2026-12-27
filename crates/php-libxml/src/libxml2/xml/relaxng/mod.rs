@@ -2599,7 +2599,9 @@ fn rng_validate_choice_pattern(
 
             // Capture the last error for reporting
             if ctxt.errors.len() > saved_errors {
-                last_error = ctxt.errors.last().unwrap().clone();
+                if let Some(err) = ctxt.errors.last() {
+                    last_error = err.clone();
+                }
             }
 
             // Restore error state (choice means at least one alternative must pass)

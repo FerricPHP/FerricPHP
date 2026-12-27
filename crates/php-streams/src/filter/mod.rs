@@ -64,6 +64,7 @@ impl Bucket {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Brigade(LinkedList<Bucket>);
 
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Bucket>() + 2 * size_of::<usize>() == 48);
 
 impl Brigade {

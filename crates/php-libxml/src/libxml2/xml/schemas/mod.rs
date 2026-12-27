@@ -1704,10 +1704,9 @@ pub fn xsd_validate_facet(
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
                 r"[a-zA-Z_][a-zA-Z0-9_\-\.]*" => {
-                    if value.is_empty() {
+                    let Some(first) = value.chars().next() else {
                         return false;
-                    }
-                    let first = value.chars().next().unwrap();
+                    };
                     if !first.is_ascii_alphabetic() && first != '_' {
                         return false;
                     }
@@ -1716,10 +1715,9 @@ pub fn xsd_validate_facet(
                         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
                 }
                 r"[a-zA-Z_][\w\-\.]*" => {
-                    if value.is_empty() {
+                    let Some(first) = value.chars().next() else {
                         return false;
-                    }
-                    let first = value.chars().next().unwrap();
+                    };
                     if !first.is_ascii_alphabetic() && first != '_' {
                         return false;
                     }
@@ -1729,10 +1727,9 @@ pub fn xsd_validate_facet(
                 }
                 r"\i\c*" => {
                     // XML Name pattern: NameStartChar followed by NameChars
-                    if value.is_empty() {
+                    let Some(first) = value.chars().next() else {
                         return false;
-                    }
-                    let first = value.chars().next().unwrap();
+                    };
                     if !is_name_start_char(first) {
                         return false;
                     }
@@ -1953,11 +1950,10 @@ fn validate_base_type(kind: &XsdDatatypeKind, value: &str) -> bool {
             true
         }
         XsdDatatypeKind::Name => {
-            if value.is_empty() {
-                return false;
-            }
             let mut chars = value.chars();
-            let first = chars.next().unwrap();
+            let Some(first) = chars.next() else {
+                return false;
+            };
             if !is_name_start_char(first) {
                 return false;
             }
@@ -1968,11 +1964,13 @@ fn validate_base_type(kind: &XsdDatatypeKind, value: &str) -> bool {
         | XsdDatatypeKind::Idref
         | XsdDatatypeKind::Entity => {
             // NCName is a Name with no colon
-            if value.is_empty() || value.contains(':') {
+            if value.contains(':') {
                 return false;
             }
             let mut chars = value.chars();
-            let first = chars.next().unwrap();
+            let Some(first) = chars.next() else {
+                return false;
+            };
             if !is_name_start_char(first) {
                 return false;
             }
@@ -2095,14 +2093,9 @@ fn validate_base_type(kind: &XsdDatatypeKind, value: &str) -> bool {
             if rest.is_empty() {
                 return false;
             }
-            let has_t = rest.contains('T');
-            let _date_part = if has_t {
-                &rest[..rest.find('T').unwrap()]
-            } else {
-                rest
-            };
-            if has_t {
-                let time_part = &rest[rest.find('T').unwrap() + 1..];
+            if let Some(t_pos) = rest.find('T') {
+                let _date_part = &rest[..t_pos];
+                let time_part = &rest[t_pos + 1..];
                 if time_part.is_empty() {
                     return false;
                 }
@@ -2111,10 +2104,10 @@ fn validate_base_type(kind: &XsdDatatypeKind, value: &str) -> bool {
         }
         XsdDatatypeKind::DateTime => {
             // YYYY-MM-DDThh:mm:ss[.sss][Z|±hh:mm]
-            if value.len() < 19 {
+            let chars: Vec<char> = value.chars().collect();
+            if chars.len() < 19 {
                 return false;
             }
-            let chars: Vec<char> = value.chars().collect();
             chars[4] == '-'
                 && chars[7] == '-'
                 && chars[10] == 'T'
@@ -2123,41 +2116,44 @@ fn validate_base_type(kind: &XsdDatatypeKind, value: &str) -> bool {
         }
         XsdDatatypeKind::Date => {
             // YYYY-MM-DD[Z|±hh:mm]
-            if value.len() < 10 {
+            let chars: Vec<char> = value.chars().collect();
+            if chars.len() < 10 {
                 return false;
             }
-            let chars: Vec<char> = value.chars().collect();
             chars[4] == '-' && chars[7] == '-'
         }
         XsdDatatypeKind::Time => {
             // hh:mm:ss[.sss][Z|±hh:mm]
-            if value.len() < 8 {
+            let chars: Vec<char> = value.chars().collect();
+            if chars.len() < 8 {
                 return false;
             }
-            let chars: Vec<char> = value.chars().collect();
             chars[2] == ':' && chars[5] == ':'
         }
         XsdDatatypeKind::GYear => {
             // YYYY[Z|±hh:mm]
-            if value.len() < 4 {
+            if value.chars().count() < 4 {
                 return false;
             }
             value.chars().take(4).all(|c| c.is_ascii_digit())
         }
         XsdDatatypeKind::GYearMonth => {
             // YYYY-MM[Z|±hh:mm]
-            if value.len() < 7 {
+            let chars: Vec<char> = value.chars().collect();
+            if chars.len() < 7 {
                 return false;
             }
-            let chars: Vec<char> = value.chars().collect();
             chars[4] == '-'
         }
         XsdDatatypeKind::GMonthDay => {
             // --MM-DD[Z|±hh:mm]
-            if value.len() < 6 || !value.starts_with("--") {
+            if !value.starts_with("--") {
                 return false;
             }
             let chars: Vec<char> = value.chars().collect();
+            if chars.len() < 6 {
+                return false;
+            }
             chars[4] == '-'
         }
         XsdDatatypeKind::GDay => {
@@ -2229,14 +2225,14 @@ fn validate_base_type(kind: &XsdDatatypeKind, value: &str) -> bool {
 
 /// Check if a string is a valid NCName.
 fn is_ncname(value: &str) -> bool {
-    if value.is_empty() {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
         return false;
-    }
-    let first = value.chars().next().unwrap();
+    };
     if !is_name_start_char(first) || first == ':' {
         return false;
     }
-    value.chars().skip(1).all(|c| is_name_char(c) && c != ':')
+    chars.all(|c| is_name_char(c) && c != ':')
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

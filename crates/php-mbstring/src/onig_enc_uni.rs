@@ -36,10 +36,49 @@ use super::{
     INVALID_CHAR_PROPERTY_NAME, INVALID_CODE_POINT_VALUE,
 };
 
-#[rustfmt::skip]
-#[allow(clippy::unreadable_literal)]
-#[path = "onig_unicode_data.rs"]
-mod data;
+use std::sync::OnceLock;
+
+/// Reuses ferroni's Oniguruma 6.9.9 Unicode property tables rather than
+/// embedding a second ~430 KB copy in `php-mbstring`.
+mod data {
+    pub(super) use ferroni::unicode::property_data::CODE_RANGES;
+    pub(super) use ferroni::unicode::ENC_UNICODE_ISO_8859_1_CTYPE_TABLE as LATIN1_CTYPE;
+}
+
+/// Binary search over a ferroni `(start, end)` pair slice (without the C
+/// leading pair-count element).
+fn is_in_pair_range(pairs: &[u32], code: u32) -> bool {
+    let n = pairs.len() / 2;
+    let (mut lo, mut hi) = (0usize, n);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if code > pairs[mid * 2 + 1] {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo < n && code >= pairs[lo * 2]
+}
+
+/// Lazily materializes C-format `[pair_count, start0, end0, ...]` slices from
+/// ferroni's `CODE_RANGES` only if a UTF-16/UTF-32 encoding asks for a ctype
+/// code range pointer (UTF-8 uses ferroni's built-in encoding directly).
+fn c_format_code_ranges() -> &'static [Vec<u32>] {
+    static RANGES: OnceLock<Vec<Vec<u32>>> = OnceLock::new();
+    RANGES.get_or_init(|| {
+        data::CODE_RANGES
+            .iter()
+            .map(|pairs| {
+                let mut v = Vec::with_capacity(pairs.len() + 1);
+                #[allow(clippy::cast_possible_truncation)]
+                v.push((pairs.len() / 2) as u32);
+                v.extend_from_slice(pairs);
+                v
+            })
+            .collect()
+    })
+}
 
 #[rustfmt::skip]
 #[path = "onig_unicode_names.rs"]
@@ -78,7 +117,7 @@ unsafe extern "C" fn unicode_is_code_ctype(code: u32, ctype: c_uint) -> c_int {
         return c_int::from(data::LATIN1_CTYPE[c] & (1 << ctype) != 0);
     }
     match data::CODE_RANGES.get(ctype as usize) {
-        Some(ranges) => c_int::from(super::mb::is_in_code_range(ranges, code)),
+        Some(ranges) => c_int::from(is_in_pair_range(ranges, code)),
         None => TYPE_BUG,
     }
 }
@@ -88,9 +127,9 @@ unsafe extern "C" fn unicode_is_code_ctype(code: u32, ctype: c_uint) -> c_int {
 /// # Safety
 /// `ranges` must be writable.
 unsafe fn unicode_ctype_code_range(ctype: c_uint, ranges: *mut *const u32) -> c_int {
-    match data::CODE_RANGES.get(ctype as usize) {
+    match c_format_code_ranges().get(ctype as usize) {
         Some(list) => {
-            // SAFETY: the caller's guarantee; the lists are static.
+            // SAFETY: the caller's guarantee; the OnceLock backing lives for `'static`.
             unsafe { ranges.write(list.as_ptr()) };
             0
         }

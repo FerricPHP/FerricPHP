@@ -24,10 +24,17 @@ use super::super::{
     put, ApplyAllCaseFoldFunc, CaseFoldCodeItem, EncodingType, ASCII_ONLY, MULTI_CHAR,
 };
 
-#[rustfmt::skip]
-#[allow(clippy::unreadable_literal)]
-#[path = "onig_unicode_fold_data.rs"]
-mod data;
+/// Reuses ferroni's identical Oniguruma 6.9.9 Unicode case-fold tables rather
+/// than embedding a second copy in `php-mbstring`.
+mod data {
+    pub(super) use ferroni::unicode::fold_data::{
+        FOLD1_KEY as FOLD1, FOLD2_KEY as FOLD2, FOLD3_KEY as FOLD3,
+        FOLDS1_END_INDEX as FOLDS1_END, FOLDS1_NORMAL_END_INDEX as FOLDS1_NORMAL_END,
+        FOLDS2_END_INDEX as FOLDS2_END, FOLDS2_NORMAL_END_INDEX as FOLDS2_NORMAL_END,
+        FOLDS3_NORMAL_END_INDEX as FOLDS3_NORMAL_END, UNFOLD_KEY as UNFOLD,
+        UNICODE_FOLDS1 as FOLDS1, UNICODE_FOLDS2 as FOLDS2, UNICODE_FOLDS3 as FOLDS3,
+    };
+}
 
 use data::{FOLDS1, FOLDS2, FOLDS3};
 
@@ -39,7 +46,7 @@ fn unfold_key(code: u32) -> Option<(usize, usize)> {
         .ok()
         .map(|i| {
             (
-                usize::from(data::UNFOLD[i].1),
+                usize::try_from(data::UNFOLD[i].1).unwrap_or(0),
                 usize::from(data::UNFOLD[i].2),
             )
         })

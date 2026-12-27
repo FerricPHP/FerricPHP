@@ -1225,11 +1225,9 @@ pub unsafe extern "C" fn xmlXPathLeading(
         let mut a = unsafe { node_set_to_internal(nodes1) };
         a.sort();
         let b = unsafe { node_set_to_internal(nodes2) };
-        if b.is_empty() {
-            let raw = a.to_raw();
-            return raw;
-        }
-        let first = b.first().unwrap();
+        let Some(first) = b.first() else {
+            return a.to_raw();
+        };
         let out = unsafe { leading_nodes(&a, first) };
         out.to_raw()
     })
@@ -1265,10 +1263,9 @@ pub unsafe extern "C" fn xmlXPathTrailing(
         let mut a = unsafe { node_set_to_internal(nodes1) };
         a.sort();
         let b = unsafe { node_set_to_internal(nodes2) };
-        if b.is_empty() {
+        let Some(last) = b.last() else {
             return a.to_raw();
-        }
-        let last = b.last().unwrap();
+        };
         let out = unsafe { trailing_nodes(&a, last) };
         out.to_raw()
     })

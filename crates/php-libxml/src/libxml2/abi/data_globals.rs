@@ -831,8 +831,14 @@ pub static xmlDefaultSAXLocator: crate::libxml2::abi::callbacks::_xmlSAXLocator 
 // accessors keep routing through the per-thread cells.
 
 /// `xmlGenericErrorFunc xmlGenericError` (default `xmlGenericErrorDefaultFunc`).
+#[cfg(target_arch = "x86_64")]
 #[no_mangle]
 pub static mut xmlGenericError: Option<xmlGenericErrorFunc> = Some(XML_GENERIC_ERROR_DEFAULT);
+
+/// `xmlGenericErrorFunc xmlGenericError` (non-x86_64: no SysV variadic default).
+#[cfg(not(target_arch = "x86_64"))]
+#[no_mangle]
+pub static mut xmlGenericError: Option<xmlGenericErrorFunc> = None;
 
 /// `xmlStructuredErrorFunc xmlStructuredError` (default NULL).
 #[no_mangle]

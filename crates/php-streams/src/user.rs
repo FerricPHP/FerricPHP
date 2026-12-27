@@ -93,6 +93,7 @@ pub struct UserObject {
 
 // `php_userstream_data` is `{wrapper, object}`: the ops of a user stream
 // take the same 16 bytes.
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<UserObject>() == 16);
 
 impl UserObject {

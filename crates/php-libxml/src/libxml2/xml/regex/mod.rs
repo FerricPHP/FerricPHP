@@ -791,11 +791,16 @@ impl<'a> RegexParser<'a> {
 
     /// Parse a brace quantifier `{n}`, `{n,}`, or `{n,m}`.
     fn parse_brace_quantifier(&mut self, frag: NfaFragment) -> Result<NfaFragment, String> {
+        const MAX_QUANTIFIER: u32 = 10_000;
         // Parse minimum
         let mut min: u32 = 0;
         while let Some(b'0'..=b'9') = self.peek() {
-            let d = self.advance().unwrap() - b'0';
-            min = min * 10 + d as u32;
+            let Some(ch) = self.advance() else { break };
+            let d = (ch - b'0') as u32;
+            min = min.saturating_mul(10).saturating_add(d);
+            if min > MAX_QUANTIFIER {
+                return Err("Quantifier value too large".to_string());
+            }
         }
 
         let mut max: Option<u32> = None;
@@ -807,8 +812,12 @@ impl<'a> RegexParser<'a> {
                 let mut max_val: u32 = 0;
                 let mut has_max = false;
                 while let Some(b'0'..=b'9') = self.peek() {
-                    let d = self.advance().unwrap() - b'0';
-                    max_val = max_val * 10 + d as u32;
+                    let Some(ch) = self.advance() else { break };
+                    let d = (ch - b'0') as u32;
+                    max_val = max_val.saturating_mul(10).saturating_add(d);
+                    if max_val > MAX_QUANTIFIER {
+                        return Err("Quantifier value too large".to_string());
+                    }
                     has_max = true;
                 }
                 if has_max {
@@ -896,7 +905,7 @@ impl<'a> RegexParser<'a> {
                 Some(b'-') if prev.is_some() => {
                     // Range operator
                     self.advance();
-                    let lo = prev.take().unwrap();
+                    let Some(lo) = prev.take() else { continue };
                     match self.peek() {
                         Some(b']') => {
                             // '-' before ']' is literal

@@ -32,6 +32,7 @@ pub struct StreamContext {
 
 // C's three pointers' worth (notifier, options, res); the resource's `Rc`
 // makes it zend_mm's 40 bin.
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<StreamContext>() == 24);
 
 impl std::fmt::Debug for StreamContext {
@@ -98,6 +99,7 @@ pub struct Notifier {
     pub progress_max: u64,
 }
 
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Notifier>() == 48);
 
 impl std::fmt::Debug for Notifier {

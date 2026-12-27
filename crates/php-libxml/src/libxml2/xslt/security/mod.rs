@@ -243,7 +243,9 @@ pub unsafe extern "C" fn xsltGetSecurityPrefs(
 /// call to this function).
 #[no_mangle]
 pub unsafe extern "C" fn xsltSetDefaultSecurityPrefs(sec: *mut c_void) {
-    let mut guard = DEFAULT_SECURITY_PREFS.lock().unwrap();
+    let mut guard = DEFAULT_SECURITY_PREFS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     *guard = Some(SecurityPrefsPtr(sec));
 }
 
@@ -261,7 +263,9 @@ pub unsafe extern "C" fn xsltSetDefaultSecurityPrefs(sec: *mut c_void) {
 /// [`XsltSecurityPrefs`] has not been freed.
 #[no_mangle]
 pub unsafe extern "C" fn xsltGetDefaultSecurityPrefs() -> *mut c_void {
-    let guard = DEFAULT_SECURITY_PREFS.lock().unwrap();
+    let guard = DEFAULT_SECURITY_PREFS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     guard.as_ref().map_or(ptr::null_mut(), |p| p.0)
 }
 

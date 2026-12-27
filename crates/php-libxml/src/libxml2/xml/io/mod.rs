@@ -2610,6 +2610,9 @@ pub(crate) fn output_buffer_write_escape(
     if buf.is_null() {
         return -1;
     }
+    let Some(escaping_fn) = escaping else {
+        return -1;
+    };
     let inlen = unsafe { libc::strlen(str as *const libc::c_char) as c_int };
     let mut inpos = 0i32;
     let mut total = 0i32;
@@ -2620,7 +2623,7 @@ pub(crate) fn output_buffer_write_escape(
         let mut chunk_len = inlen - inpos;
         // SAFETY: escaping is a valid callback; buffers are valid for the call.
         let ret = unsafe {
-            escaping.unwrap()(outbuf.as_mut_ptr(), &mut outlen, chunk_in, &mut chunk_len)
+            escaping_fn(outbuf.as_mut_ptr(), &mut outlen, chunk_in, &mut chunk_len)
         };
         if ret < 0 || outlen < 0 {
             ob.error = 1;

@@ -1999,11 +1999,13 @@ pub unsafe fn c14n_execute(
     >,
     callback_data: *mut c_void,
 ) -> c_int {
-    if doc.is_null() || callback.is_none() {
+    if doc.is_null() {
         return -1;
     }
 
-    let callback = callback.unwrap();
+    let Some(callback) = callback else {
+        return -1;
+    };
 
     // Determine effective mode
     let effective_mode = if with_comments != 0 {

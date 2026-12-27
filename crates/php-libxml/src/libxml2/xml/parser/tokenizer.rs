@@ -3093,7 +3093,9 @@ impl XmlTokenizer {
                         break;
                     }
                     Some(c) if (hex && c.is_ascii_hexdigit()) || (!hex && c.is_ascii_digit()) => {
-                        let d = c.to_digit(if hex { 16 } else { 10 }).unwrap();
+                        let Some(d) = c.to_digit(if hex { 16 } else { 10 }) else {
+                            break;
+                        };
                         if !over {
                             val = val * (if hex { 16 } else { 10 }) + d;
                             if val > 0x110000 {
@@ -3191,7 +3193,9 @@ impl XmlTokenizer {
             if !ok {
                 break;
             }
-            let c = self.input.peek_char().unwrap();
+            let Some(c) = self.input.peek_char() else {
+                break;
+            };
             content.push(c as u8);
             name.push(c as u8);
             self.input.read_char();

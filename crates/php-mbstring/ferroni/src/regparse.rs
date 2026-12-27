@@ -168,7 +168,9 @@ pub fn onig_set_callout_of_name(
         }
     }
 
-    let mut registry = CALLOUT_NAME_REGISTRY.lock().unwrap();
+    let mut registry = CALLOUT_NAME_REGISTRY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let exact = registry
         .iter()
         .position(|existing| existing.encoding_name == enc.name() && existing.name == name);
@@ -238,7 +240,9 @@ pub fn onig_get_callout_name_by_name_id(name_id: i32) -> Option<Vec<u8>> {
     if (1..CUSTOM_CALLOUT_NAME_ID_BASE).contains(&name_id) {
         return Some(BUILTIN_CALLOUT_NAMES[(name_id - 1) as usize].to_vec());
     }
-    let registry = CALLOUT_NAME_REGISTRY.lock().unwrap();
+    let registry = CALLOUT_NAME_REGISTRY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     registry
         .iter()
         .find(|entry| entry.name_id == name_id)
@@ -248,7 +252,9 @@ pub fn onig_get_callout_name_by_name_id(name_id: i32) -> Option<Vec<u8>> {
 /// Look up and snapshot a registered single-callout entry by its byte name.
 /// The registry lock is released before callbacks are ever invoked.
 fn callout_name_by_name(enc: OnigEncoding, name: &[u8]) -> Option<(i32, CalloutNameListEntry)> {
-    let registry = CALLOUT_NAME_REGISTRY.lock().unwrap();
+    let registry = CALLOUT_NAME_REGISTRY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let exact = registry
         .iter()
         .position(|entry| entry.encoding_name == enc.name() && entry.name == name);
@@ -5673,7 +5679,7 @@ fn prs_callout_of_name(
                 None,
             )
         } else {
-            let (name_id, callout) = registered.as_ref().unwrap();
+            let (name_id, callout) = registered.as_ref().ok_or(ONIGERR_PARSER_BUG)?;
             (
                 -1,
                 callout.callout_in,
@@ -5733,7 +5739,12 @@ fn prs_callout_of_name(
 
     // Create callout list entry
     let num = reg_callout_list_entry(env)?;
-    let entry = &mut env.reg_state.extp.as_mut().unwrap().callout_list[(num - 1) as usize];
+    let entry = env
+        .reg_state
+        .extp
+        .as_mut()
+        .and_then(|e| e.callout_list.get_mut((num - 1) as usize))
+        .ok_or(ONIGERR_PARSER_BUG)?;
     entry.of = OnigCalloutOf::Name as i32;
     entry.callout_in = callout_in;
     entry.builtin_id = builtin_id;
@@ -6208,7 +6219,12 @@ fn prs_callout_of_contents(
 
     // Create entry
     let num = reg_callout_list_entry(env)?;
-    let entry = &mut env.reg_state.extp.as_mut().unwrap().callout_list[(num - 1) as usize];
+    let entry = env
+        .reg_state
+        .extp
+        .as_mut()
+        .and_then(|e| e.callout_list.get_mut((num - 1) as usize))
+        .ok_or(ONIGERR_PARSER_BUG)?;
     entry.of = OnigCalloutOf::Contents as i32;
     entry.callout_in = callout_in;
     entry.builtin_id = -1;

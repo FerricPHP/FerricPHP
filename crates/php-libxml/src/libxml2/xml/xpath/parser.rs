@@ -751,7 +751,9 @@ impl Parser {
                 Ok(NodeTest::NameTest(NameTest::Any))
             }
             _ if name_opt.is_some() => {
-                let name = name_opt.unwrap();
+                let Some(name) = name_opt else {
+                    return Err(self.error(format!("Expected node test, got {}", self.current())));
+                };
 
                 // Check for function-style node tests: node(), text(), comment(), processing-instruction()
                 if matches!(self.peek(), Token::LParen) {

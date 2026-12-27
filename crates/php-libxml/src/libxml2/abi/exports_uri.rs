@@ -822,8 +822,8 @@ pub unsafe extern "C" fn xmlBuildRelativeURISafe(
                         if ref_parts.path.is_none() {
                             ref_parts.path = Some(b"/".to_vec());
                         }
-                        let b = base_parts.path.as_deref().unwrap();
-                        let r = ref_parts.path.as_deref().unwrap();
+                        let b = base_parts.path.as_deref().unwrap_or(b"");
+                        let r = ref_parts.path.as_deref().unwrap_or(b"/");
 
                         // "Return URI if URI and base aren't both absolute
                         // or both relative."

@@ -32,6 +32,7 @@ pub struct Bz2StreamOps {
     inner: Option<InnerStream>,
 }
 
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Bz2StreamOps>() == 16);
 
 impl Bz2StreamOps {

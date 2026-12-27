@@ -1095,82 +1095,39 @@ pub struct _xmlModule {
     pub handle: *mut c_void,
 }
 
-extern "C" {
-    fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    fn dlclose(handle: *mut c_void) -> c_int;
-    fn dlerror() -> *mut c_char;
-}
-
-// RTLD_NOW | RTLD_GLOBAL (glibc; matches upstream xmlModulePlatformOpen).
-const RTLD_NOW: c_int = 2;
-const RTLD_GLOBAL: c_int = 0x100;
-
 /// # UPSTREAM-PARITY
 ///
-/// ```c
-/// xmlModulePtr xmlModuleOpen(const char *filename, int options);
-/// ```
+/// Disabled in FerricPHP for security and portability (no `dlopen` from XML/XSLT).
 #[no_mangle]
 pub unsafe extern "C" fn xmlModuleOpen(
-    filename: *const c_char,
+    _filename: *const c_char,
     _options: c_int,
 ) -> *mut _xmlModule {
-    let module = unsafe { xmlMallocZero(size_of::<_xmlModule>()) } as *mut _xmlModule;
-    if module.is_null() {
-        return ptr::null_mut();
-    }
-    let handle = unsafe { dlopen(filename, RTLD_GLOBAL | RTLD_NOW) };
-    if handle.is_null() {
-        unsafe { xmlFreeImpl(module as *mut c_void) };
-        return ptr::null_mut();
-    }
-    unsafe {
-        (*module).handle = handle;
-        if !filename.is_null() {
-            (*module).name =
-                crate::libxml2::abi::exports_xml2::xmlStrdup(filename as *const xmlChar);
-        }
-    }
-    module
+    ptr::null_mut()
 }
 
 /// # UPSTREAM-PARITY
 ///
-/// ```c
-/// int xmlModuleSymbol(xmlModule *module, const char *name, void **symbol);
-/// ```
+/// Disabled in FerricPHP (no dynamic module loading).
 #[no_mangle]
 pub unsafe extern "C" fn xmlModuleSymbol(
-    module: *mut _xmlModule,
-    name: *const c_char,
+    _module: *mut _xmlModule,
+    _name: *const c_char,
     symbol: *mut *mut c_void,
 ) -> c_int {
-    if module.is_null() || symbol.is_null() || name.is_null() {
-        return -1;
+    if !symbol.is_null() {
+        unsafe { *symbol = ptr::null_mut() };
     }
-    unsafe {
-        *symbol = dlsym((*module).handle, name);
-        if !dlerror().is_null() {
-            return -1;
-        }
-    }
-    0
+    -1
 }
 
 /// # UPSTREAM-PARITY
 ///
-/// ```c
-/// int xmlModuleClose(xmlModule *module);
-/// ```
+/// Disabled in FerricPHP (no dynamic module loading).
 #[no_mangle]
 pub unsafe extern "C" fn xmlModuleClose(module: *mut _xmlModule) -> c_int {
     if module.is_null() {
         return -1;
-    }
-    let rc = unsafe { dlclose((*module).handle) };
-    if rc != 0 {
-        return -2;
     }
     unsafe { xmlModuleFree(module) }
 }
