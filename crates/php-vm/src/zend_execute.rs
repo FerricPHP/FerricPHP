@@ -15,7 +15,7 @@
 
 use crate::call::ff;
 use crate::errors::level::WARNING as E_WARNING;
-use crate::held::Operand;
+use crate::held::{beside_object, beside_op1, Operand};
 use crate::vm::{Throw, Vm, VmResult};
 use crate::vm_stack::ExecuteData;
 use crate::zend_op::{
@@ -3133,7 +3133,7 @@ unsafe fn zend_fetch_unset_handler<const T1: u8, const T2: u8, const OBJ: bool>(
         }
         let r = (|| {
             if OBJ {
-                let name = prop_name_operand::<T2>(vm, ex, opline)?;
+                let name = prop_name_beside::<T1, T2>(vm, ex, opline)?;
                 let seg = vec![crate::place::RSeg::Prop(name), crate::place::RSeg::Here];
                 if T1 == IS_UNUSED {
                     return match frame_this(ex).cloned() {
@@ -3421,7 +3421,7 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
             // A property named by an expression (`DYN`): its name
             // (`GET_OP2_ZVAL_PTR`) before the value's.
             let dyn_name = if DYN {
-                match prop_name_any(vm, ex, opline) {
+                match prop_name_any::<T1>(vm, ex, opline) {
                     Ok(n) => Some(n),
                     Err(t) => {
                         if T3 == IS_TMP_VAR {
@@ -3436,7 +3436,10 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
             let rhs = if T3 == IS_TMP_VAR {
                 take_tmp(vp)
             } else if T3 == IS_CV && (*vp).is_undef() {
-                if let Err(first) = zval_undefined_cv(vm, ex, opline, (*data).op1) {
+                let r = beside_object::<T1, _>(vm, ex, opline, |vm| {
+                    zval_undefined_cv(vm, ex, opline, (*data).op1)
+                });
+                if let Err(first) = r {
                     // C goes on with null, the exception pending.
                     pending = Some((first, vm.diagnostics_lost_begin()));
                 }
@@ -3684,7 +3687,7 @@ unsafe fn zend_assign_obj_ref_handler<const T1: u8, const DYN: bool>(
         };
         // (`DYN`: the property is named by an expression.)
         let name = if DYN {
-            match prop_name_any(vm, ex, opline) {
+            match prop_name_any::<T1>(vm, ex, opline) {
                 Ok(n) => n,
                 Err(t) => {
                     drop(wop);
@@ -3889,7 +3892,7 @@ unsafe fn zend_incdec_obj_handler<const T1: u8, const DYN: bool>(
         std::hint::cold_path();
         (*ex).opline = opline.cast();
         let name = if DYN {
-            match prop_name_any(vm, ex, opline) {
+            match prop_name_any::<T1>(vm, ex, opline) {
                 Ok(n) => n,
                 Err(t) => {
                     if T1 == IS_VAR {
@@ -4101,7 +4104,7 @@ unsafe fn zend_fetch_obj_w_handler<const T1: u8, const T2: u8, const RW: bool>(
         } else {
             ex_var(ex, (*opline).op1)
         };
-        let name = match prop_name_operand::<T2>(vm, ex, opline) {
+        let name = match prop_name_beside::<T1, T2>(vm, ex, opline) {
             Ok(n) => n,
             Err(t) => {
                 ptr::write(result, Value::Null);
@@ -4226,6 +4229,33 @@ unsafe fn zend_fetch_obj_w_handler<const T1: u8, const T2: u8, const RW: bool>(
                 Err(t)
             }
         }
+    }
+}
+
+/// [`prop_name_operand`] of an op that reads its first operand afterwards,
+/// which is held while a name that is no string is converted.
+///
+/// # Safety
+/// As [`prop_name_operand`]'s; `op1` has type `T1`.
+#[inline(always)]
+unsafe fn prop_name_beside<const T1: u8, const T2: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> VmResult<ZStr> {
+    // SAFETY: the caller's.
+    unsafe {
+        if T1 == IS_VAR
+            && T2 != IS_CONST
+            && (*operand::<T2>(ex, opline, (*opline).op2))
+                .as_str()
+                .is_none()
+        {
+            return beside_object::<T1, _>(vm, ex, opline, |vm| {
+                prop_name_operand::<T2>(vm, ex, opline)
+            });
+        }
+        prop_name_operand::<T2>(vm, ex, opline)
     }
 }
 
@@ -6371,7 +6401,7 @@ unsafe fn unset_dim_in<const T1: u8, const T2: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
-    slot: *mut Value,
+    mut slot: *mut Value,
 ) -> Body {
     // SAFETY: the caller's.
     unsafe {
@@ -6456,12 +6486,16 @@ unsafe fn unset_dim_in<const T1: u8, const T2: u8>(
         let d = if T2 == IS_CV && (*dp).is_undef() {
             // (With an exception pending the warning reaches no handler.)
             if prev.is_none() {
-                if let Err(t) = zval_undefined_cv(vm, ex, opline, (*opline).op2) {
+                let r = beside_op1::<T1, _>(vm, ex, opline, |vm| {
+                    zval_undefined_cv(vm, ex, opline, (*opline).op2)
+                });
+                if let Err(t) = r {
                     let Throw::Exception(p) = t else {
                         return Err(t);
                     };
                     prev = Some(p);
                 }
+                slot = assign_target::<T1>(ex, opline);
             }
             Value::Null
         } else {
@@ -7613,7 +7647,7 @@ unsafe fn static_prop_name_slow(
 /// `opline` is a property op of frame `ex`.
 #[cold]
 #[inline(never)]
-unsafe fn prop_name_any(
+unsafe fn prop_name_any<const T1: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -7621,10 +7655,10 @@ unsafe fn prop_name_any(
     // SAFETY: the caller's.
     unsafe {
         match (*opline).op2_type {
-            IS_CONST => prop_name_operand::<IS_CONST>(vm, ex, opline),
-            IS_CV => prop_name_operand::<IS_CV>(vm, ex, opline),
-            IS_VAR => prop_name_operand::<IS_VAR>(vm, ex, opline),
-            _ => prop_name_operand::<IS_TMP_VAR>(vm, ex, opline),
+            IS_CONST => prop_name_beside::<T1, IS_CONST>(vm, ex, opline),
+            IS_CV => prop_name_beside::<T1, IS_CV>(vm, ex, opline),
+            IS_VAR => prop_name_beside::<T1, IS_VAR>(vm, ex, opline),
+            _ => prop_name_beside::<T1, IS_TMP_VAR>(vm, ex, opline),
         }
     }
 }
@@ -11442,24 +11476,6 @@ unsafe fn zend_assign_obj_handler<const T1: u8, const T2: u8, const T3: u8>(
 ) -> Body {
     // SAFETY: the op's operands.
     unsafe {
-        if T1 == IS_VAR {
-            // An undefined value or name warns, a name that is no string is
-            // converted, before the write: the object, which that may free,
-            // in the operand itself then.
-            let data = opline.add(1);
-            if (T3 == IS_CV && (*operand::<T3>(ex, data, (*data).op1)).is_undef())
-                || (T2 != IS_CONST && (*ex_var(ex, (*opline).op2)).ty() != ty::STRING)
-            {
-                std::hint::cold_path();
-                let op1 = ex_var(ex, (*opline).op1);
-                if let Some(o) = (*op1)
-                    .as_indirect()
-                    .and_then(|c| (*zval_deref(c)).as_object().cloned())
-                {
-                    ptr::write(op1, Value::Object(o));
-                }
-            }
-        }
         let r = zend_assign_obj_to::<T1, T2, T3>(vm, ex, opline);
         if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
             // `FREE_OP2()`.
@@ -11488,7 +11504,9 @@ unsafe fn zend_assign_obj_to<const T1: u8, const T2: u8, const T3: u8>(
         let value = if T3 == IS_TMP_VAR {
             take_tmp(vp)
         } else if T3 == IS_CV && (*vp).is_undef() {
-            zval_undefined_cv(vm, ex, opline, (*data).op1)?;
+            beside_object::<T1, _>(vm, ex, opline, |vm| {
+                zval_undefined_cv(vm, ex, opline, (*data).op1)
+            })?;
             Value::Null
         } else {
             (*vp).deref()
@@ -11555,15 +11573,21 @@ unsafe fn zend_assign_obj_to<const T1: u8, const T2: u8, const T3: u8>(
             // `zval_try_get_tmp_string` of the name (an undefined variable
             // warned about, the empty name).
             let np = ex_var(ex, (*opline).op2);
-            if T2 == IS_CV && (*np).is_undef() {
-                zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
-                ZStr::empty()
-            } else {
-                match (*np).kind() {
-                    php_runtime::Kind::Str(s) => s.clone(),
-                    _ => vm.to_zstr(&(*np).deref())?,
-                }
+            match (*np).kind() {
+                php_runtime::Kind::Str(s) => s.clone(),
+                _ => beside_object::<T1, _>(vm, ex, opline, |vm| {
+                    if T2 == IS_CV && (*np).is_undef() {
+                        zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
+                        return Ok(ZStr::empty());
+                    }
+                    vm.to_zstr(&(*np).deref())
+                })?,
             }
+        };
+        let c = if T1 == IS_VAR && T2 != IS_CONST {
+            var_ptr(ex_var(ex, (*opline).op1))
+        } else {
+            c
         };
         if T1 == IS_UNUSED {
             // `$this->name = ...`: `write_property_assign` (moves `value`
@@ -16469,7 +16493,9 @@ unsafe fn zend_assign_slow<const T1: u8, const T2: u8>(
         } else if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
             ptr::replace(src, Value::UNDEF)
         } else if (*src).is_undef() {
-            zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
+            beside_op1::<T1, _>(vm, ex, opline, |vm| {
+                zval_undefined_cv(vm, ex, opline, (*opline).op2)
+            })?;
             Value::Null
         } else {
             (*src).deref()
