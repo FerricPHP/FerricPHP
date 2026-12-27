@@ -44,6 +44,7 @@ mod disk;
 pub mod error;
 mod ffi;
 pub mod host;
+mod joins;
 mod messages;
 pub mod pdo;
 mod pragmas;
