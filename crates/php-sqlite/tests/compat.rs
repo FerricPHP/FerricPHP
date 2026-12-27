@@ -38,6 +38,7 @@ macro_rules! compat {
 }
 
 compat! {
+    auto_vacuum,
     change_counter,
     hot_journal,
     killed_while_writing,

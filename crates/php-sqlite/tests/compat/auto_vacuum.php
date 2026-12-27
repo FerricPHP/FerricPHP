@@ -1,0 +1,40 @@
+<?php // Files with auto_vacuum on: written to, they are still what C's SQLite takes for undamaged.
+require __DIR__ . '/sound.php';
+$files = require __DIR__ . '/files.php';
+foreach (['full', 'incremental'] as $kind) {
+    $f = "$argv[1]/$kind.db";
+    file_put_contents($f, gzuncompress(base64_decode($files[$kind])));
+    echo "$kind: ", sound($f), "\n";
+    $d = new PDO("sqlite:$f");
+    echo $d->query('pragma auto_vacuum')->fetchColumn(), ' ', $d->query('select count(*) from t')->fetchColumn(), "\n";
+    $s = $d->prepare('insert into t(a) values(?)');
+    $d->beginTransaction();
+    for ($i = 0; $i < 700; $i++) $s->execute([str_repeat('y', $i % 90 * ($i % 50 ? 1 : 40))]);
+    $d->commit();
+    $s = $d = null;
+    echo 'inserts: ', sound($f), "\n";
+    $d = new PDO("sqlite:$f");
+    $d->exec('delete from t where id % 3 = 0');
+    $d->exec("update t set a = a || 'zz' where id % 7 = 0");
+    $d = null;
+    echo 'deletes: ', sound($f), "\n";
+    $d = new PDO("sqlite:$f");
+    $d->exec('create table u(a unique, b)');
+    $d->exec("insert into u select id, a from t");
+    $d->exec('drop table t');
+    $d = null;
+    echo 'tables: ', sound($f), "\n";
+    $d = new PDO("sqlite:$f");
+    echo $d->query('pragma integrity_check')->fetchColumn(), ' ', implode(' ', $d->query('select count(*), sum(length(b)) from u')->fetch(PDO::FETCH_NUM)), "\n";
+    $d = null;
+}
+$f = "$argv[1]/new.db";
+$d = new PDO("sqlite:$f");
+var_dump($d->exec('pragma auto_vacuum = full'));
+$d->exec('create table t(id integer primary key, a text)');
+$s = $d->prepare('insert into t(a) values(?)');
+for ($i = 0; $i < 300; $i++) $s->execute([str_repeat('x', $i % 90 * 20)]);
+$d->exec('create index i on t(a)');
+$d->exec('delete from t where id < 100');
+$s = $d = null;
+echo 'new: ', sound($f), "\n";

@@ -1,0 +1,14 @@
+full: sound
+1 379
+inserts: sound
+deletes: sound
+tables: sound
+ok 720 47838
+incremental: sound
+2 379
+inserts: sound
+deletes: sound
+tables: sound
+ok 720 47838
+int(0)
+new: sound
