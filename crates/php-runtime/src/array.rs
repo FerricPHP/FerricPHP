@@ -7786,6 +7786,9 @@ impl HashTable {
                         next_free: self.next_free,
                     });
                     ptr::copy_nonoverlapping(src.sub(8), p, 8 + self.used as usize * 16);
+                } else if unexpected(self.flags & KEYED != 0) {
+                    // (its mask does not tell the size of the block)
+                    self.dup_keyed_into(t, flags);
                 } else {
                     let real_cap = self.mask.wrapping_neg();
                     let layout = hash_layout(real_cap);
@@ -10278,6 +10281,37 @@ mod tests {
         assert!(t.is_initialized());
         t.insert_int(42, Value::Int(99));
         assert_eq!(t.get_int(42).and_then(Value::as_int), Some(99));
+    }
+
+    /// A literal (`IMMUTABLE_LEAF`) whose keys collide is [`KEYED`] as well,
+    /// and so is the copy a write to it makes.
+    #[test]
+    fn a_literal_of_colliding_keys_is_copied_whole() {
+        let mut ints = HashTable::new();
+        let mut strings = HashTable::new();
+        for (i, s) in (0_i64..).zip(same_hash_strings(300)) {
+            ints.insert_int(i << 32, Value::Int(i));
+            strings.insert(ArrayKey::Str(s), Value::Int(i));
+        }
+        for t in [ints, strings] {
+            assert!(t.flags & KEYED != 0);
+            let built = ZArray::from_table(t);
+            let literal = built.to_immutable_persistent().expect("a constant");
+            assert!(literal.table().flags & IMMUTABLE_LEAF != 0);
+            // (Marks the one with integer keys; strings built here are counted.)
+            built.try_mark_immutable_leaf();
+            for leaf in [&built, &literal] {
+                let mut copy = leaf.table().clone();
+                assert_eq!(&copy, leaf.table());
+                assert_eq!(copy.flags & (KEYED | IMMUTABLE_LEAF), KEYED);
+                let third = copy.key_at(2).expect("the third key");
+                assert_eq!(copy.remove(&third).and_then(|v| v.as_int()), Some(2));
+                copy.insert(ArrayKey::Int(1), Value::Int(1000));
+                assert_eq!(copy.get(&third).and_then(Value::as_int), None);
+                assert_eq!(leaf.table().get(&third).and_then(Value::as_int), Some(2));
+                assert_eq!((copy.len(), leaf.table().len()), (300, 300));
+            }
+        }
     }
 
     #[test]
