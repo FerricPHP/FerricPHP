@@ -1,0 +1,101 @@
+select * from v
+  id | user | INTEGER
+  n | user | varchar(255)
+  upper(name) | - | -
+  count(*) | - | -
+  price*2 | - | -
+  price | user | DECIMAL(10, 2)
+  w | user | double  precision
+  name | user | varchar(255)
+  'x' | - | -
+  1.5 | - | -
+  id+1 | - | -
+  price||'' | - | -
+  max( name ) | - | -
+  [[1, "ann", "ANN", 1, 5.0, 2.5, 1.0, "ann", "x", 1.5, 2, "2.5", "ann"]]
+select * from nested
+  count(*) | - | -
+  max(id)+1 | - | -
+  [[1, 2]]
+select * from listed
+  p | - | -
+  q | user | INTEGER
+  [["ANN", 1]]
+select * from brackets
+  the id | user | INTEGER
+  one | - | -
+  [[1, 1]]
+select "upper(name)", [count(*)] from v
+  upper(name) | - | -
+  count(*) | - | -
+  [["ANN", 1]]
+pragma table_info(v)
+  cid | - | -
+  name | - | -
+  type | - | -
+  notnull | - | -
+  dflt_value | - | -
+  pk | - | -
+  [[0, "id", "INTEGER", 0, null, 0], [1, "n", "varchar(255)", 0, null, 0], [2, "upper(name)", "", 0, null, 0], [3, "count(*)", "", 0, null, 0], [4, "price*2", "", 0, null, 0], [5, "price", "DECIMAL(10, 2)", 0, null, 0], [6, "w", "double  precision", 0, null, 0], [7, "name", "varchar(255)", 0, null, 0], [8, "'x'", "", 0, null, 0], [9, "1.5", "", 0, null, 0], [10, "id+1", "", 0, null, 0], [11, "price||''", "", 0, null, 0], [12, "max( name )", "", 0, null, 0]]
+pragma table_info(user)
+  cid | - | -
+  name | - | -
+  type | - | -
+  notnull | - | -
+  dflt_value | - | -
+  pk | - | -
+  [[0, "id", "INTEGER", 0, null, 1], [1, "name", "varchar(255)", 0, null, 0], [2, "price", "DECIMAL(10, 2)", 0, null, 0], [3, "w", "double  precision", 0, null, 0]]
+pragma database_list
+  seq | - | -
+  name | - | -
+  file | - | -
+  [[0, "main", ""], [1, "temp", ""]]
+pragma user_version
+  user_version | - | -
+  [[0]]
+select name, sql from sqlite_master where name = 'brackets'
+  name | sqlite_master | TEXT
+  sql | sqlite_master | TEXT
+  [["brackets", "CREATE VIEW brackets as select id [the id], 1 [one] from user [u]"]]
+select name from sqlite_temp_master
+  name | sqlite_temp_master | TEXT
+  [["tt"]]
+select name from sqlite_schema limit 1
+  name | sqlite_master | TEXT
+  [["user"]]
+select name from pragma_table_info('user') limit 1
+  name | pragma_table_info | -
+  [["id"]]
+explain query plan select 1
+  id | - | -
+  parent | - | -
+  notused | - | -
+  detail | - | -
+  [[1, 0, 0, "SCAN CONSTANT ROW"]]
+select id [the id], name [nm] from user
+  the id | user | INTEGER
+  nm | user | varchar(255)
+  [[1, "ann"]]
+select id[1] from user
+  1 | user | INTEGER
+  [[1]]
+select count(*) [n] from user group by [name]
+  n | - | -
+  [[1]]
+select case when id=1 then [name] else 'x' end [c d], u.[id] from user [u] where [u].id in ([id], 2)
+  c d | - | -
+  id | user | INTEGER
+  [["ann", 1]]
+with [q] as (select 1 [z]) select * from [q]
+  z | - | -
+  [[1]]
+select 'a' [l], (select 1 [i]) [s], id+1 [t], null [n]
+  SQLSTATE[HY000]: General error: 1 no such column: id
+select id [a] from user [b] order by [a] desc
+  a | user | INTEGER
+  [[1]]
+select name collate nosuch, (name collate nosuch), name collate nosuch as z from user
+  name collate nosuch | - | -
+  (name collate nosuch) | - | -
+  z | - | -
+  [["ann", "ann", "ann"]]

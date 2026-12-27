@@ -607,7 +607,6 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
         "wal_checkpoint" if main && !conn.wal() => Some(Instead::Sql(
             "SELECT 0 AS busy, -1 AS log, -1 AS checkpointed".to_string(),
         )),
-        "locking_mode" if value.is_none() && conn.in_memory() => answer("'normal'"),
         // What the engine always does.
         "cell_size_check"
         | "empty_result_callbacks"
@@ -667,6 +666,23 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
     }
     if value.is_none() && !pragmas::columns(&name).is_empty() {
         return Some(Instead::Sql(dialect::pragma_query(&name, None, None)));
+    }
+    if name == "locking_mode" && main && conn.in_memory() {
+        // Such a database is always locked; what is set without its name is
+        // for the databases opened next (`db->dfltLockMode`).
+        let modes = ["normal", "exclusive"];
+        let set = value
+            .as_deref()
+            .and_then(|v| modes.iter().position(|m| v.eq_ignore_ascii_case(m)));
+        let mode = match (&schema, set) {
+            (None, None) if conn.kept("locking_mode") != Some(1) => modes[0],
+            (None, Some(set)) => {
+                conn.keep("locking_mode", i64::from(set == 1));
+                modes[1]
+            }
+            _ => modes[1],
+        };
+        return Some(Instead::Sql(format!("SELECT '{mode}' AS locking_mode")));
     }
     if let Some(made) = setting(conn, &name, value.as_deref(), main) {
         return Some(made);
@@ -874,22 +890,6 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    #[derive(Default)]
-    struct Conn {
-        synchronous: Cell<Option<u8>>,
-        writable: Cell<bool>,
-    }
-
-    impl Settings for Conn {
-        fn auto_vacuum(&self) -> u8 {
-            2
-        }
-        fn synchronous(&self) -> Option<u8> {
-            self.synchronous.get()
-        }
-        fn set_synchronous(&self, level: u8) {
-            self.synchronous.set(Some(level));
-        }
     #[test]
     fn pragma_functions_are_found_in_the_first_statement() {
         for (sql, want) in [
@@ -906,6 +906,22 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct Conn {
+        synchronous: Cell<Option<u8>>,
+        writable: Cell<bool>,
+    }
+
+    impl Settings for Conn {
+        fn auto_vacuum(&self) -> u8 {
+            2
+        }
+        fn synchronous(&self) -> Option<u8> {
+            self.synchronous.get()
+        }
+        fn set_synchronous(&self, level: u8) {
+            self.synchronous.set(Some(level));
+        }
         fn set_writable_schema(&self, on: bool) {
             self.writable.set(on);
         }

@@ -127,6 +127,8 @@ gaps! {
     default_values_text,
     index_column_names,
     view_column_types,
+    names_of_columns,
+    schema_words,
     writable_schema,
 
     // Pragmas.

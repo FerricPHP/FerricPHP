@@ -8,7 +8,7 @@
 //! again ([`parse_otherwise`]), and the tree is changed only for the few
 //! kinds of statements [`adapt`] names.
 
-use crate::compat::{quoted, tokens, Token};
+use crate::compat::{quoted, tokens, unquoted, Token};
 use crate::dialect::Rules;
 use turso_core as tc;
 use turso_core::ast::error::Error;
@@ -37,28 +37,176 @@ fn error(message: String) -> LimboError {
 /// Parses the first statement of `sql`: its tree, and the number of bytes
 /// read.
 pub(crate) fn parse(sql: &str, rules: Option<&Rules>) -> tc::Result<(Option<Cmd>, usize)> {
-    let mut parser = Parser::new(sql.as_bytes());
-    let (mut cmd, used) = match parser.next_cmd() {
-        Ok(cmd) => (cmd, parser.offset()),
-        Err(e) => parse_otherwise(sql, e, rules)?,
-    };
+    let (mut cmd, used) = read(sql, rules)?;
     if let Some(cmd) = &mut cmd {
-        adapt(cmd, sql, rules)?;
+        // Not what follows: `exec()` comes here for each of its statements.
+        adapt(cmd, sql.get(..used).unwrap_or(sql), rules)?;
     }
     Ok((cmd, used))
 }
 
 /// Parses the text of an object of the schema.
 pub(crate) fn parse_stored(sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
-    let mut parser = Parser::new(sql.as_bytes());
-    let (mut cmd, used) = match parser.next_cmd() {
-        Ok(cmd) => (cmd, parser.offset()),
-        Err(e) => parse_otherwise(sql, e, None)?,
-    };
-    if let Some(Cmd::Stmt(Stmt::CreateTable { body, .. })) = &mut cmd {
-        names_in_quotes(body);
+    let (mut cmd, used) = read(sql, None)?;
+    match cmd.as_mut().map(statement) {
+        Some(Stmt::CreateTable { body, .. }) => names_in_quotes(body),
+        Some(Stmt::CreateView { select, .. }) => visit_select(select, &mut ViewNames),
+        _ => {}
     }
     Ok((cmd, used))
+}
+
+fn read(sql: &str, rules: Option<&Rules>) -> tc::Result<(Option<Cmd>, usize)> {
+    let mut parser = Parser::new(sql.as_bytes());
+    let mut cmd = match parser.next_cmd() {
+        Ok(cmd) => cmd,
+        Err(e) => return parse_otherwise(sql, e, rules),
+    };
+    let used = parser.offset();
+    if let Some(cmd) = &mut cmd {
+        let read = sql.as_bytes().get(..used);
+        if read.is_some_and(|s| s.contains(&b'[')) {
+            let mut elements = Elements(false);
+            visit(statement(cmd), &mut elements);
+            if let Some(named) = with_as(sql).filter(|_| elements.0) {
+                *cmd = named;
+            }
+        }
+    }
+    Ok((cmd, used))
+}
+
+/// `x[1]`, an element of an array in the engine. For `SQLite` a name in
+/// brackets is another name of `x`.
+struct Elements(bool);
+
+impl Visit for Elements {
+    fn expr(&mut self, e: &mut Expr) {
+        if let Expr::FunctionCall { name, .. } = e {
+            self.0 |= matches!(name.as_str(), "array_element" | "array_slice");
+        }
+    }
+}
+
+/// The first statement of `sql` with the `AS` a name in brackets can go
+/// without, for the engine's parser takes it for an index.
+fn with_as(sql: &str) -> Option<Cmd> {
+    /// Words an operand doesn't end with.
+    const WORDS: [&str; 50] = [
+        "select",
+        "distinct",
+        "all",
+        "from",
+        "join",
+        "where",
+        "and",
+        "or",
+        "not",
+        "on",
+        "by",
+        "having",
+        "limit",
+        "offset",
+        "when",
+        "then",
+        "else",
+        "case",
+        "in",
+        "is",
+        "like",
+        "glob",
+        "match",
+        "regexp",
+        "escape",
+        "between",
+        "as",
+        "set",
+        "into",
+        "update",
+        "collate",
+        "union",
+        "except",
+        "intersect",
+        "exists",
+        "using",
+        "with",
+        "recursive",
+        "returning",
+        "over",
+        "window",
+        "view",
+        "trigger",
+        "of",
+        "table",
+        "replace",
+        "insert",
+        "delete",
+        "values",
+        "begin",
+    ];
+    let bytes = sql.as_bytes();
+    let all = tokens(bytes);
+    let makes = |w: &str| all.iter().take(4).any(|t| t.is(bytes, w));
+    if makes("create") && !makes("view") && !makes("trigger") || makes("alter") {
+        return None;
+    }
+    let mut out = String::with_capacity(sql.len() + 16);
+    let mut copied = 0;
+    for pair in all.windows(2) {
+        let [before, name] = pair else {
+            continue;
+        };
+        if bytes[name.start] != b'[' {
+            continue;
+        }
+        let last = bytes[before.end - 1];
+        let ends = matches!(
+            last,
+            b')' | b'"' | b'`' | b'\'' | b']' | b'_' | b'$' | 0x80..
+        ) || last.is_ascii_alphanumeric();
+        if ends && !WORDS.iter().any(|w| before.is(bytes, w)) {
+            out.push_str(sql.get(copied..name.start)?);
+            out.push_str(" AS ");
+            copied = name.start;
+        }
+    }
+    if copied == 0 {
+        return None;
+    }
+    out.push_str(sql.get(copied..all.last()?.end)?);
+    Parser::new(out.as_bytes()).next_cmd().ok()?
+}
+
+/// The columns of a view, and of the queries in it, that are neither columns
+/// nor named have the text of their expression as name. The engine writes the
+/// expression anew for that.
+struct ViewNames;
+
+impl Visit for ViewNames {
+    fn column(&mut self, c: &mut ResultColumn) {
+        let ResultColumn::Expr(e, name) = c else {
+            return;
+        };
+        let Some(As::ImplicitColumnName(text)) = &*name else {
+            return;
+        };
+        let whole: &Expr = e;
+        let mut inner = whole;
+        loop {
+            inner = match inner {
+                Expr::Parenthesized(one) if one.len() == 1 => &one[0],
+                Expr::Collate(one, _) => one,
+                _ => break,
+            };
+        }
+        let shown = match inner {
+            Expr::Id(n) | Expr::Qualified(_, n) | Expr::DoublyQualified(_, _, n) => n,
+            _ => text,
+        };
+        if !std::ptr::eq(inner, whole) || std::ptr::eq(shown, text) {
+            *name = Some(As::As(Name::exact(shown.as_str().to_string())));
+        }
+    }
 }
 
 /// A statement the engine's parser refused with `refusal`: read in another
@@ -78,7 +226,16 @@ fn parse_otherwise(
         Error::ParseUnexpectedToken { token_text, .. } if limit(token_text) => {
             limited(sql, &tokens(sql.as_bytes()), rules).transpose()?
         }
-        _ => None,
+        _ => {
+            let all = tokens(sql.as_bytes());
+            let end = all.last().map_or(sql.len(), |t| t.end);
+            if all.iter().any(|t| sql.as_bytes()[t.start] == b'[') {
+                if let Some(cmd) = with_as(sql) {
+                    return Ok((Some(cmd), end));
+                }
+            }
+            None
+        }
     };
     let Some(text) = text else {
         return Err(refusal.into());
@@ -526,7 +683,8 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
         Stmt::Update(u) if u.sets.iter().any(|s| is_default(&s.expr)) => {
             return Err(syntax_error_at(sql, "default"));
         }
-        Stmt::CreateView { .. } => {
+        Stmt::CreateView { select, .. } => {
+            visit_select(select, &mut ViewNames);
             let bytes = sql.as_bytes();
             let parameter = |t: &Token| matches!(bytes[t.start], b'?' | b':' | b'@' | b'$');
             if tokens(bytes).iter().any(parameter) {
@@ -582,10 +740,11 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
         rules.attached.set(true);
         return Ok(());
     }
-    if mentions(sql.as_bytes(), b"collate") {
+    let words = Words::of(sql.as_bytes());
+    if words.collate {
         collations(stmt, rules)?;
     }
-    if mentions(sql.as_bytes(), b"match") || mentions(sql.as_bytes(), b"regexp") {
+    if words.operator {
         let mut operators = Operators {
             regexp: rules.has_function("regexp"),
             missing: false,
@@ -609,7 +768,7 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
 }
 
 /// A collation nothing is compared with may be unknown: `SQLite` looks for it
-/// only when it needs it. The engine always does, so it goes.
+/// only when it needs it. The engine always does, so it gets another one.
 fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
     struct Unknown<'a>(&'a Rules, Option<String>);
     impl Visit for Unknown<'_> {
@@ -641,22 +800,21 @@ fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
             } = &mut select.body.select
             {
                 for c in columns {
-                    let ResultColumn::Expr(e, name) = c else {
+                    let ResultColumn::Expr(e, _) = c else {
                         continue;
                     };
-                    while let Expr::Collate(inner, collation) = &mut **e {
-                        if rules.has_collation(collation.as_str()) {
-                            break;
-                        }
-                        let inner = std::mem::take(&mut **inner);
-                        **e = inner;
-                        if let (
-                            Expr::Id(n) | Expr::Qualified(_, n),
-                            Some(As::ImplicitColumnName(shown)),
-                        ) = (&**e, &mut *name)
-                        {
-                            *shown = Name::exact(n.as_str().to_string());
-                        }
+                    let mut e = &mut **e;
+                    loop {
+                        e = match e {
+                            Expr::Parenthesized(one) if one.len() == 1 => &mut one[0],
+                            Expr::Collate(inner, collation) => {
+                                if !rules.has_collation(collation.as_str()) {
+                                    *collation = Name::exact("BINARY".to_string());
+                                }
+                                inner
+                            }
+                            _ => break,
+                        };
                     }
                 }
             }
@@ -669,15 +827,34 @@ fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
     })
 }
 
-/// Whether `word` (lower case) is anywhere in `sql`.
-pub(crate) fn mentions(sql: &[u8], word: &[u8]) -> bool {
-    let (first, rest) = (word[0], &word[1..]);
-    sql.iter().enumerate().any(|(i, b)| {
-        b.to_ascii_lowercase() == first
-            && sql
-                .get(i + 1..=i + rest.len())
-                .is_some_and(|s| s.eq_ignore_ascii_case(rest))
-    })
+/// The words in a statement that need a closer look, found in one pass.
+#[derive(Default)]
+struct Words {
+    collate: bool,
+    /// `MATCH` or `REGEXP`.
+    operator: bool,
+}
+
+impl Words {
+    fn of(sql: &[u8]) -> Self {
+        let mut found = Words::default();
+        unquoted(sql, |part| {
+            for (i, b) in part.iter().enumerate() {
+                let is = |word: &[u8]| {
+                    let there = part.get(i..i + word.len());
+                    there.is_some_and(|s| s.eq_ignore_ascii_case(word))
+                };
+                match b {
+                    b'c' | b'C' => found.collate |= is(b"collate"),
+                    b'm' | b'M' => found.operator |= is(b"match"),
+                    b'r' | b'R' => found.operator |= is(b"regexp"),
+                    _ => {}
+                }
+            }
+            false
+        });
+        found
+    }
 }
 
 /// `x MATCH y` is `match(y, x)`, which the engine only has for its own
@@ -1314,6 +1491,29 @@ mod tests {
 
     fn chain(word: &str, operand: &str, n: usize) -> String {
         vec![operand; n].join(word)
+    }
+
+    #[test]
+    fn names_in_brackets_without_as() {
+        for (sql, want) in [
+            (
+                "select a [b c] from t [u]",
+                "select a as [b c] from t as [u]",
+            ),
+            ("select [a] from [t]", "select [a] from [t]"),
+            ("select u.[a] from t u", "select u.[a] from t u"),
+            ("select id[1]", "select id as [1]"),
+            (
+                "select case when a then [b] else [c] end [d]",
+                "select case when a then [b] else [c] end as [d]",
+            ),
+            (
+                "select 1 from t where [a] in ([b], 2) order by [a]",
+                "select 1 from t where [a] in ([b], 2) order by [a]",
+            ),
+        ] {
+            assert_eq!(text(sql), text(want), "{sql}");
+        }
     }
 
     #[test]

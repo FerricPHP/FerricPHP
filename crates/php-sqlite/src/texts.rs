@@ -111,16 +111,39 @@ fn plain(sql: &str) -> Option<Stmt> {
         return None;
     };
     rewrite::visit(&mut stmt, &mut Plain);
+    if let Stmt::CreateTable { if_not_exists, .. }
+    | Stmt::CreateIndex { if_not_exists, .. }
+    | Stmt::CreateView { if_not_exists, .. }
+    | Stmt::CreateTrigger { if_not_exists, .. } = &mut stmt
+    {
+        // The engine keeps the words.
+        *if_not_exists = false;
+    }
     if let Stmt::CreateTable {
-        body: CreateTableBody::ColumnsAndConstraints { options, .. },
+        body: CreateTableBody::ColumnsAndConstraints {
+            columns, options, ..
+        },
         ..
     } = &mut stmt
     {
+        // The engine writes the constraints of a column in its own order.
+        for c in columns {
+            c.constraints.sort_by_cached_key(|c| format!("{c:?}"));
+        }
         for text in [&mut options.without_rowid_text, &mut options.strict_text] {
             *text = text.take().map(|_| String::new());
         }
     }
     Some(stmt)
+}
+
+/// Whether the `CREATE TABLE` `text` is read as this very `body`: quicker
+/// than [`same`], and what an ordinary statement needs.
+pub(crate) fn makes(text: &str, body: &CreateTableBody) -> bool {
+    matches!(
+        rewrite::parse_stored(text),
+        Ok((Some(Cmd::Stmt(Stmt::CreateTable { body: own, .. })), _)) if own == *body
+    )
 }
 
 /// Whether two texts of the schema say the same.
@@ -137,15 +160,6 @@ fn columns<'a>(sql: &[u8], tokens: &'a [Token]) -> Option<(Vec<&'a [Token]>, &'a
     let head = head(sql, tokens).filter(|h| h.kind == "table")?;
     let open = head.name + 1;
     if !tokens.get(open)?.is(sql, "(") {
-/// Whether the `CREATE TABLE` `text` is read as this very `body`: quicker
-/// than [`same`], and what an ordinary statement needs.
-pub(crate) fn makes(text: &str, body: &CreateTableBody) -> bool {
-    matches!(
-        rewrite::parse_stored(text),
-        Ok((Some(Cmd::Stmt(Stmt::CreateTable { body: own, .. })), _)) if own == *body
-    )
-}
-
         return None;
     }
     let mut parts = Vec::new();
@@ -205,6 +219,44 @@ pub(crate) fn defaults(sql: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The columns of a `CREATE TABLE` with their types as they were written.
+pub(crate) fn types(sql: &str) -> Vec<(String, String)> {
+    const CONSTRAINTS: [&str; 11] = [
+        "constraint",
+        "primary",
+        "not",
+        "null",
+        "unique",
+        "check",
+        "default",
+        "collate",
+        "references",
+        "generated",
+        "as",
+    ];
+    let bytes = sql.as_bytes();
+    let all = tokens(bytes);
+    let (parts, _) = columns(bytes, &all).unwrap_or((Vec::new(), &Token { start: 0, end: 0 }));
+    let of = |part: &[Token]| {
+        let (name, rest) = part.split_first()?;
+        let ends = |t: &Token| CONSTRAINTS.iter().any(|w| t.is(bytes, w));
+        let words = rest.get(..rest.iter().position(ends).unwrap_or(rest.len()))?;
+        let kind = match words {
+            [] => String::new(),
+            [one] => {
+                let kind = one.name(bytes);
+                // `sqlite3StdType`
+                let all = ["ANY", "BLOB", "INT", "INTEGER", "REAL", "TEXT"];
+                let known = all.iter().find(|k| kind.eq_ignore_ascii_case(k));
+                known.map_or(kind, |k| (*k).to_string())
+            }
+            [first, .., last] => sql.get(first.start..last.end)?.to_string(),
+        };
+        Some((name.name(bytes), kind))
+    };
+    parts.into_iter().filter_map(of).collect()
+}
+
 /// The text of a default value: what `tokens` starts with.
 fn default<'a>(sql: &'a str, tokens: &[Token]) -> Option<&'a str> {
     let bytes = sql.as_bytes();
@@ -237,6 +289,8 @@ enum Edit {
         kind: &'static str,
         name: String,
         text: String,
+        /// `IF NOT EXISTS`
+        unless: bool,
     },
     RenameTable {
         old: String,
@@ -326,6 +380,7 @@ pub(crate) fn change(sql: &[u8]) -> Option<Change> {
             kind,
             name: name.name(bytes),
             text: format!("CREATE {unique}{} {text}", kind.to_ascii_uppercase()),
+            unless: all.iter().take(head.name).any(|t| t.is(bytes, "exists")),
         },
     })
 }
@@ -396,11 +451,12 @@ fn replaced(sql: &str, tokens: &[Token], new: impl Fn(Token) -> String) -> Optio
 impl Change {
     /// Whether the objects as they are before the statement are needed.
     pub fn edits(&self) -> bool {
-        !matches!(self.edit, Edit::Created { .. })
+        !matches!(self.edit, Edit::Created { unless: false, .. })
     }
 
     /// The text `SQLite` has after the change for an object of the schema,
     /// from the texts `before` it. The caller compares it with the engine's.
+    #[allow(clippy::too_many_lines)] // one arm for each kind of change
     pub fn text(&self, kind: &str, name: &str, before: &[Object]) -> Option<String> {
         let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         let old = |name: &str| {
@@ -414,7 +470,9 @@ impl Change {
                 kind: made,
                 name: own,
                 text,
-            } => (kind == *made && eq(name, own)).then(|| text.clone()),
+                unless,
+            } => (kind == *made && eq(name, own) && !(*unless && old(name).is_some()))
+                .then(|| text.clone()),
             Edit::RenameTable { old: from, new } => {
                 let own = kind == "table" && eq(name, new);
                 let sql = old(if own { from } else { name })?;
@@ -528,6 +586,25 @@ mod tests {
     }
 
     #[test]
+    fn types_as_written() {
+        let sql = "CREATE TABLE t(id integer primary key, n varchar( 9 ) not null, \
+                   d NUMERIC(10, 2) default 1, w double  precision, x, y text check (y > 1), \
+                   unique (n))";
+        let want = [
+            ("id", "INTEGER"),
+            ("n", "varchar( 9 )"),
+            ("d", "NUMERIC(10, 2)"),
+            ("w", "double  precision"),
+            ("x", ""),
+            ("y", "TEXT"),
+        ];
+        let got = types(sql);
+        for ((name, kind), want) in got.iter().zip(want) {
+            assert_eq!((name.as_str(), kind.as_str()), want);
+        }
+    }
+
+    #[test]
     fn default_values() {
         let sql = "CREATE TABLE t(a float default -1.23, b default (0), c default ( 1+2 ), \
                    d default x'41' not null, e text, f default 'a,b', g default 1e-5, \
@@ -605,8 +682,8 @@ mod tests {
     #[test]
     fn texts_that_say_the_same() {
         assert!(same(
-            "CREATE TABLE t(a int, check (a>1)) without rowid",
-            "CREATE TABLE \"t\" (a int, CHECK (a > 1)) WITHOUT ROWID"
+            "CREATE TABLE t(a int primary key, check (a>1)) without rowid",
+            "CREATE TABLE \"t\" (a int PRIMARY KEY, CHECK (a > 1)) WITHOUT ROWID"
         ));
         assert!(!same("CREATE TABLE t(a int)", "CREATE TABLE t(a text)"));
         assert!(!same("CREATE TABLE t(a int", "CREATE TABLE t(a int"));
