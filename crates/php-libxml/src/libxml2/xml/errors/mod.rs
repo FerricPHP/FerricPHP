@@ -1273,6 +1273,7 @@ pub unsafe fn raise_error_streamed(
     // (atlas/PLATFORM_SURFACE_ATLAS.md, OBLIG-WORDSIZE-32 / compiler-ABI).
     #[cfg(not(target_arch = "x86_64"))]
     {
+        let _ = (source_window, enc_bytes, delivery, tail);
         raise_error(
             ctxt,
             ptr::null_mut(),
@@ -1673,6 +1674,7 @@ mod legacy_plain {
 }
 
 #[cfg(not(target_arch = "x86_64"))]
+#[allow(unused_imports)]
 pub use legacy_plain::{
     XML_PARSER_ERROR_SAX1, XML_PARSER_VALIDITY_ERROR_SAX1, XML_PARSER_VALIDITY_WARNING_SAX1,
     XML_PARSER_WARNING_SAX1,

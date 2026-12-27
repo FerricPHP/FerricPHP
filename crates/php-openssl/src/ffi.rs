@@ -1436,9 +1436,9 @@ pub fn sync_added_objects() {
         // A NID whose object was not added (an allocation failure) raises
         // OBJ_R_UNKNOWN_NID here, which is not the caller's.
         err_set_mark();
-        // SAFETY: the object, if any, is libcrypto's table entry, which
-        // lives as long as the process; it is only read, never freed.
-        let obj = unsafe { OBJ_nid2obj(nid) };
+        // The returned entry, if any, is libcrypto's static table entry; it
+        // lives as long as the process and is only read, never freed.
+        let obj = OBJ_nid2obj(nid);
         err_pop_to_mark();
         if obj.is_null() {
             continue;

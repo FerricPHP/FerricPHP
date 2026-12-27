@@ -33,6 +33,7 @@
 // context; the workspace denies that (`unsafe_op_in_unsafe_fn`), and the
 // tree's unsafe fns are the C ABI's pointer walkers, so it is allowed here.
 #![allow(
+    dead_code,
     unsafe_op_in_unsafe_fn,
     unused_assignments,
     clippy::all,

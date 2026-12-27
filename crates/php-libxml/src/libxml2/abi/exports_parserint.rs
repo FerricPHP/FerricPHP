@@ -136,7 +136,6 @@ use crate::libxml2::xml::validation::{is_xml_name_char, is_xml_name_start};
 // Enum-derived integer constants (the crate keeps these as `repr(C)` enums
 // in `crate::libxml2::abi::types`; define plain `c_int` aliases for the values used
 // by the parser primitives).
-const XML_ENTITY_DECL: c_int = xmlElementType::XML_ENTITY_DECL as c_int;
 const XML_INTERNAL_GENERAL_ENTITY: c_int = xmlEntityType::XML_INTERNAL_GENERAL_ENTITY as c_int;
 const XML_EXTERNAL_GENERAL_PARSED_ENTITY: c_int =
     xmlEntityType::XML_EXTERNAL_GENERAL_PARSED_ENTITY as c_int;

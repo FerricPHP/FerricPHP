@@ -1178,7 +1178,7 @@ mod tests {
     fn test_last_error_mirror_concurrent_sync_reset() {
         let sync = std::thread::spawn(|| {
             for i in 0..400 {
-                unsafe { globals::set_last_error(build_error(&format!("sync {i}"))) };
+                globals::set_last_error(build_error(&format!("sync {i}")));
             }
         });
         let reset = std::thread::spawn(|| {
@@ -1210,7 +1210,7 @@ mod tests {
         for t in 0..8 {
             handles.push(std::thread::spawn(move || {
                 for i in 0..150 {
-                    unsafe { globals::set_last_error(build_error(&format!("t{t} i{i}"))) };
+                    globals::set_last_error(build_error(&format!("t{t} i{i}")));
                     if i % 7 == 0 {
                         globals::reset_last_error();
                     }
