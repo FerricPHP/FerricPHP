@@ -519,7 +519,8 @@ impl<'a> Args<'a> {
             .iter()
             .map(|v| match v {
                 DomValue::Node(n) => NodeOrString::Node(n.clone()),
-                DomValue::Str(s) => NodeOrString::Str(s.clone()),
+                DomValue::Shared(s) => NodeOrString::Str(s.clone()),
+                DomValue::Str(s) => NodeOrString::Str(s.into()),
                 other => NodeOrString::Invalid(other.type_name()),
             })
             .collect()

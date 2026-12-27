@@ -147,6 +147,7 @@ pub(crate) fn to_value(vm: &mut Vm, v: DomValue) -> VmResult<Value> {
         DomValue::Int(i) => Value::Int(i),
         DomValue::Float(f) => Value::Float(f),
         DomValue::Str(s) => bytes(s),
+        DomValue::Shared(s) => Value::Str(s),
         DomValue::Node(n) => Value::Object(node_object(vm, &n)?),
         DomValue::NodeList(l) => {
             let id = l.identity();

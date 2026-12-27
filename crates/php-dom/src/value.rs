@@ -5,6 +5,7 @@
 
 use crate::lists::{NamedNodeMap, NodeList};
 use crate::object::Node;
+use php_runtime::ZStr;
 
 /// A PHP value produced or consumed by the DOM classes.
 #[derive(Debug, Clone)]
@@ -19,6 +20,10 @@ pub enum DomValue {
     Float(f64),
     /// `string`.
     Str(Vec<u8>),
+    /// A `string` argument of a variadic `Dom\Node|string $nodes`: the script's own string,
+    /// not a copy. C reads it where it is, and it may be longer than the methods accept
+    /// (`ext/dom/tests/parentnode_childnode_too_long_text.phpt` passes 2 GiB to six of them).
+    Shared(ZStr),
     /// A node object.
     Node(Node),
     /// A node list / HTML collection.
@@ -106,7 +111,7 @@ impl DomValue {
             Self::Bool(_) => "bool".into(),
             Self::Int(_) => "int".into(),
             Self::Float(_) => "float".into(),
-            Self::Str(_) => "string".into(),
+            Self::Str(_) | Self::Shared(_) => "string".into(),
             Self::Array(_) => "array".into(),
             Self::Node(n) => n.class_name(),
             Self::NodeList(l) => l.class_name().into(),
@@ -137,6 +142,7 @@ impl DomValue {
     pub fn as_bytes(&self) -> Option<&[u8]> {
         match self {
             Self::Str(s) => Some(s),
+            Self::Shared(s) => Some(s.as_bytes()),
             _ => None,
         }
     }

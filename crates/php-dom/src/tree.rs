@@ -10,6 +10,7 @@ use crate::ns;
 use crate::object::{node_list_unlink, set_old_ns, DocRef, Node};
 use crate::raw::{cs, str_eq, Ns, N};
 use php_libxml::port::tree as qname;
+use php_runtime::ZStr;
 
 /// `php_dom_next_in_tree_order`.
 pub(crate) fn next_in_tree_order(node: N, base: Option<N>) -> Option<N> {
@@ -690,7 +691,7 @@ pub enum NodeOrString {
     /// A node object.
     Node(Node),
     /// A string (becomes a text node).
-    Str(Vec<u8>),
+    Str(ZStr),
     /// Any other value; the payload is PHP's type name for the error
     /// message (`zend_zval_type_name`, e.g. `"int"` or a class name).
     Invalid(String),
@@ -724,7 +725,7 @@ pub(crate) fn zvals_to_single_node(
     if nodes.len() == 1 {
         return match &nodes[0] {
             NodeOrString::Node(n) => n.n().ok_or(DomError::dom(C::InvalidState)),
-            NodeOrString::Str(s) => new_text(document, s),
+            NodeOrString::Str(s) => new_text(document, s.as_bytes()),
             NodeOrString::Invalid(_) => Err(DomError::dom(C::InvalidState)),
         };
     }
@@ -755,7 +756,7 @@ pub(crate) fn zvals_to_single_node(
                     }
                 }
                 NodeOrString::Str(s) => {
-                    let t = new_text(document, s)?;
+                    let t = new_text(document, s.as_bytes())?;
                     add_child_without_merging(frag, t);
                 }
                 NodeOrString::Invalid(_) => return Err(DomError::dom(C::InvalidState)),

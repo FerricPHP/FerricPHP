@@ -3262,6 +3262,7 @@ impl Interp {
             DomValue::Int(i) => V::Int(i),
             DomValue::Float(f) => V::Float(f),
             DomValue::Str(s) => V::Str(s),
+            DomValue::Shared(s) => V::Str(s.as_bytes().to_vec()),
             DomValue::Node(n) => self.node_obj(n),
             DomValue::NodeList(l) => {
                 let keep: Vec<V> = l

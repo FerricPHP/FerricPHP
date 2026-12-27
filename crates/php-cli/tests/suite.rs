@@ -69,6 +69,7 @@ mod php_cli_tests {
     mod date_interval_props;
     mod debug_zval_dump_references;
     mod dimension_exceptions;
+    mod dom_node_arguments_memory;
     mod dom_read_only_nodes;
     mod dom_register_node_class;
     mod element_writes_keep_chains;
@@ -82,7 +83,6 @@ mod php_cli_tests {
     mod fastcgi;
     mod fiber_callable_cycles;
     mod file_contents_memory;
-    mod fuzz_findings;
     mod filter_default_jit_globals;
     mod first_call_lookups;
     mod first_output_memory;
@@ -95,6 +95,7 @@ mod php_cli_tests {
     mod frameless_call_context;
     mod frameless_calls;
     mod frameless_strtr;
+    mod fuzz_findings;
     mod gc_array_owners;
     mod gc_handle_order;
     mod gc_run_memory;
