@@ -3237,16 +3237,11 @@ unsafe fn zend_fetch_unset_handler<const T1: u8, const T2: u8, const OBJ: bool>(
                     if let Some(w) = w {
                         if !is_dyn_word(w) {
                             if let Some(slot) = data.slots.slot_for_write(w) {
-                                if (*slot).is_undef() {
-                                    if data.class.magic.get.is_none() {
-                                        ptr::write(result, Value::Null);
-                                        if T1 == IS_VAR {
-                                            free_var_ptr_extract(op1, result);
-                                        }
-                                        return Ok(Flow::Next(opline.add(1)));
-                                    }
-                                } else if *pair.add(2) as u32 == u32::MAX
-                                    || (*slot).ty() == ty::ARRAY
+                                // (An unset property goes on below: it is
+                                // null afterwards, if untyped.)
+                                if (*slot).is_def()
+                                    && (*pair.add(2) as u32 == u32::MAX
+                                        || (*slot).ty() == ty::ARRAY)
                                 {
                                     ptr::write(result, Value::indirect(slot));
                                     if T1 == IS_VAR {
@@ -3350,6 +3345,8 @@ unsafe fn zend_fetch_unset_handler<const T1: u8, const T2: u8, const OBJ: bool>(
                 }
                 let c = if T1 == IS_VAR { var_ptr(op1) } else { op1 };
                 if T1 == IS_CV && (*c).is_undef() {
+                    // `ZVAL_UNDEFINED_OP1()`, nothing to unset.
+                    zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
                     return Ok(Value::Null);
                 }
                 return vm.zend_walk_slot(
