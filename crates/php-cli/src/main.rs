@@ -161,6 +161,10 @@ fn main() {
         }
     }
     let argv: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
+    #[cfg(debug_assertions)]
+    if std::env::var_os("BUZZS_POISON_FREED").is_some() {
+        php_memlimit::poison_freed();
+    }
     // php-src's huge pages: only with USE_ZEND_ALLOC_HUGE_PAGES set (first,
     // before the heap grows).
     php_memlimit::set_huge_pages(php_memlimit::huge_pages_from_env(
