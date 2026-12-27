@@ -1219,12 +1219,12 @@ impl Heap {
                 };
                 // SAFETY: as in the counting pass.
                 if info_count(unsafe { (*chunk).map[page] }) != elements {
-                    // SAFETY: `tail_next` points to either `new_head` or the
-                    // `next` word of the previous retained free block.
                     #[expect(
                         clippy::cast_ptr_alignment,
                         reason = "heap blocks are 8-aligned, see above"
                     )]
+                    // SAFETY: `tail_next` points to either `new_head` or the
+                    // `next` word of the previous retained free block.
                     unsafe {
                         *tail_next = p;
                         tail_next = p.cast::<*mut u8>();

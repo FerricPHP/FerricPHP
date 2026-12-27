@@ -168,6 +168,7 @@ pub struct Coll74;
 #[allow(
     clippy::all,
     clippy::pedantic,
+    clippy::undocumented_unsafe_blocks,
     missing_docs,
     unreachable_pub,
     unused_qualifications
@@ -176,11 +177,22 @@ mod baked {
     include!("data/collator/mod.rs");
 }
 
-baked::make_provider!(Coll74);
-baked::impl_collation_root_v1!(Coll74);
-baked::impl_collation_tailoring_v1!(Coll74);
-baked::impl_collation_diacritics_v1!(Coll74);
-baked::impl_collation_jamo_v1!(Coll74);
-baked::impl_collation_metadata_v1!(Coll74);
-baked::impl_collation_reordering_v1!(Coll74);
-baked::impl_collation_special_primaries_v1!(Coll74);
+#[allow(clippy::undocumented_unsafe_blocks)]
+const _: () = {
+    // Generated ICU4X datagen macros expand `from_parts_unstable_unchecked_v1`
+    // and `ZeroVec::from_bytes_unchecked` on exporter-validated tables.
+};
+
+#[allow(clippy::undocumented_unsafe_blocks)]
+mod baked_impls {
+    use super::{Coll74, baked};
+
+    baked::make_provider!(Coll74);
+    baked::impl_collation_root_v1!(Coll74);
+    baked::impl_collation_tailoring_v1!(Coll74);
+    baked::impl_collation_diacritics_v1!(Coll74);
+    baked::impl_collation_jamo_v1!(Coll74);
+    baked::impl_collation_metadata_v1!(Coll74);
+    baked::impl_collation_reordering_v1!(Coll74);
+    baked::impl_collation_special_primaries_v1!(Coll74);
+}

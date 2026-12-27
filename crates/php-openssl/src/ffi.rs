@@ -2832,8 +2832,8 @@ pub fn read_dh_params_file(path: &[u8]) -> DhParams {
     };
     // SAFETY: valid BIO; the key returned is owned by the `Pkey`.
     let key = Pkey::from_raw(unsafe { PEM_read_bio_Parameters(bio.as_ptr(), ptr::null_mut()) });
-    // SAFETY: valid key.
     key.map_or(DhParams::Unreadable, |k| {
+        // SAFETY: `k` is a live `EVP_PKEY` owned by `Pkey`.
         DhParams::Bits(unsafe { EVP_PKEY_get_security_bits(k.as_ptr()) })
     })
 }
