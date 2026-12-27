@@ -566,6 +566,13 @@ impl Emitter<'_, '_> {
                 let eptr = self.get(self.v.eptr);
                 self.b.ins().jump(self.fail, &[BlockArg::Value(eptr)]);
             }
+            // php-pcre: only the second scheme has code for these.
+            Inst::Once { .. }
+            | Inst::Possessive { .. }
+            | Inst::CutKet { .. }
+            | Inst::Cond { .. }
+            | Inst::Cref(_)
+            | Inst::CondKet => return None,
         }
         Some(())
     }

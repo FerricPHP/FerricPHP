@@ -51,15 +51,35 @@ Changes:
   (`assertion()` in `src/emit/two.rs`): the places inside an assertion are
   gone once it is over, so what they need stays in variables inside a
   repeated group as well, and `(?<=.)/+`, which `wp_normalize_path()` runs
-  thousands of times a page, takes the short call without a stack. A
-  positive assertion around a repeated group has the code of the first
-  scheme, as the interpreter keeps the frames of the group. Three tests
+  thousands of times a page, takes the short call without a stack. Three
+  tests
   compare them with the interpreter, under each limit
   (`assertions_match_as_in_the_interpreter`,
   `the_limits_stop_assertions_where_they_stop_the_interpreter`,
   `random_assertions_match_as_in_the_interpreter`), and
   `a_pattern_without_a_program_stays_on_the_interpreter` in `src/lib.rs`
-  takes `(?=(a))b`, with a capture inside, in place of `(?=a)b`.
+  takes `(?(?=(a))a|b)c`, with a capture inside a condition, in place of
+  `(?=a)b`.
+- The second scheme makes the code of atomic, possessive and conditional
+  groups (`once()`, `possessive()` and `cond()` in `src/emit/two.rs`) and
+  of captures inside assertions, which the original leaves to the
+  interpreter. Nothing goes back into such a group once it matched, so its
+  state stays in variables, and a failure behind it puts the captures and
+  the stack back to those before it (`Cut`, `enter()`, `leave()`,
+  `put_back()`). The interpreter keeps the frames of the branch of an atomic
+  group or of a positive assertion that matched, so the words of the
+  repeated groups inside stay on the stack, where their number bounds that
+  of the frames; an iteration of a possessive group, a negative assertion
+  and a condition give their frames back. The first scheme has no code for
+  them (`assert()` in `src/emit/group.rs` looks for captures), so a program
+  with one may have up to 400 instructions in the second (`MOST_ALONE`), and
+  one whose searches never take the direct way stays on the interpreter.
+  WordPress's `wp_html_split()` and its block parser, and MediaWiki's
+  RemexHtml, have such patterns. Tests:
+  `groups_without_a_way_back_match_as_in_the_interpreter`,
+  `the_limits_stop_groups_without_a_way_back_where_they_stop_the_interpreter`
+  and `random_groups_match_as_in_the_interpreter`, and patterns of them in
+  the tests of code with and without a stack.
 - The code is smaller, so Cranelift takes less time to make it, which a
   pattern pays for inside the search that makes it hot (WordPress's
   plugins page makes the code of fourteen `get_file_data()` header

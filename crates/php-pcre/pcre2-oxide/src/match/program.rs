@@ -286,11 +286,10 @@ pub enum Inst {
         /// The instruction after the group.
         after: u32,
     },
-    // php-pcre: the assertions without captures inside, `OP_REVERSE` and
-    // `OP_FAIL`, which the original leaves to the engine of the frames.
+    // php-pcre: the assertions, `OP_REVERSE` and `OP_FAIL`, which the
+    // original leaves to the engine of the frames.
     /// `OP_ASSERT`, `OP_ASSERTBACK`, `OP_ASSERT_NOT` and
     /// `OP_ASSERTBACK_NOT`, which make a frame of a group for each branch.
-    /// No capture is inside.
     Assert {
         /// The `Alt` of the next branch, or `NONE`.
         next: u32,
@@ -309,6 +308,53 @@ pub enum Inst {
     Reverse(u32),
     /// `OP_FAIL`, as `(?!)` compiles.
     Fail,
+    /// php-pcre: `OP_ONCE`, an atomic group, which makes a frame of a group
+    /// for each branch and ends at a `CutKet`.
+    Once {
+        /// The `Alt` of the next branch, or `NONE`.
+        next: u32,
+        /// The `CutKet` of the group.
+        ket: u32,
+    },
+    /// php-pcre: `OP_BRAPOS` and its kin, a group with a possessive repeat
+    /// without an upper limit. An iteration makes a frame of a group for
+    /// each branch, which its end gives back.
+    Possessive {
+        /// The `Alt` of the next branch, or `NONE`.
+        next: u32,
+        /// The `CutKet` of the group.
+        ket: u32,
+        /// Whether no iteration will do, `OP_BRAPOSZERO`.
+        zero: bool,
+    },
+    /// php-pcre: the end of a `Once` or of a `Possessive`.
+    CutKet {
+        /// The number of the capture, or 0.
+        cap: u16,
+    },
+    /// php-pcre: `OP_COND`, a conditional group. The instruction after it is
+    /// the condition, a `Cref` or an assertion without captures.
+    Cond {
+        /// The `Alt` of the second branch, or `NONE`.
+        next: u32,
+        /// The `CondKet` of the group.
+        ket: u32,
+    },
+    /// php-pcre: `OP_CREF`, whether a capture is set.
+    Cref(u16),
+    /// php-pcre: the end of a `Cond`.
+    CondKet,
+}
+
+impl Inst {
+    /// php-pcre: whether only the code for the direct way of a match knows
+    /// the instruction, which makes no code for UTF mode.
+    pub fn is_alone(&self) -> bool {
+        matches!(
+            self,
+            Inst::Once { .. } | Inst::Possessive { .. } | Inst::Cond { .. }
+        )
+    }
 }
 
 /// The code units that can start a match, as the optimizations of the
@@ -408,6 +454,8 @@ impl Program {
             starts.push(pos);
             count += match reader::op(code, pos) {
                 OP_CHAR if utf => 1 + crate::utf::extra_units(*code.get(pos + 1)?),
+                // php-pcre: a part of the group after it.
+                OP_BRAPOSZERO => 0,
                 _ => 1,
             };
             if count > MAX_INSTS {
@@ -431,7 +479,10 @@ impl Program {
             })
         };
         let after_group = |pos: usize| {
-            if !matches!(reader::op(code, pos), OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA) {
+            if !matches!(
+                reader::op(code, pos),
+                OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA | OP_ONCE | OP_COND
+            ) {
                 return None;
             }
             target(reader::group_end(code, pos)? + 1 + U::LINK_SIZE)
@@ -460,9 +511,10 @@ impl Program {
         if let Ok((maps, single)) = runs {
             (prog.runs, prog.run_single) = (maps, single);
         }
-        // php-pcre: the assertions around the instruction, inside which a
-        // capture stays on the engine of the frames.
-        let mut asserts = 0u32;
+        // php-pcre: the end of the last assertion that is a condition. The
+        // interpreter keeps the captures inside a negative one that matched,
+        // so a capture inside stays on the engine of the frames.
+        let mut condition = 0;
         for &p in &starts {
             let op = reader::op(code, p);
             let inst = match op {
@@ -596,7 +648,7 @@ impl Program {
                     ket: target(reader::group_end(code, p)?)?,
                     next: next_alt(p)?,
                 },
-                OP_KET | OP_KETRMAX | OP_KETRMIN => {
+                OP_KET | OP_KETRMAX | OP_KETRMIN | OP_KETRPOS => {
                     let link = reader::link(code, p + 1);
                     let bra = p.checked_sub(link).filter(|_| link != 0)?;
                     let bra_op = reader::op(code, bra);
@@ -608,32 +660,42 @@ impl Program {
                         if op != OP_KET {
                             return None;
                         }
-                        asserts = asserts.checked_sub(1)?;
                         prog.insts.push(Inst::AssertKet {
                             not: matches!(bra_op, OP_ASSERT_NOT | OP_ASSERTBACK_NOT),
                         });
                         continue;
                     }
-                    if !matches!(bra_op, OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA)
-                        || (bra == 0 && op != OP_KET)
-                    {
+                    // php-pcre: the ends of atomic, possessive and
+                    // conditional groups. Another repeat of an atomic or a
+                    // conditional group stays on the engine of the frames.
+                    let (possessive, plain) = match bra_op {
+                        OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA => (false, false),
+                        OP_BRAPOS | OP_CBRAPOS | OP_SBRAPOS | OP_SCBRAPOS => (true, false),
+                        OP_ONCE | OP_COND => (false, true),
+                        _ => return None,
+                    };
+                    if possessive != (op == OP_KETRPOS) || (plain || bra == 0) && op != OP_KET {
                         return None;
                     }
                     let mut cap = 0;
-                    if matches!(bra_op, OP_CBRA | OP_SCBRA) {
+                    if matches!(bra_op, OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS) {
                         let number = reader::imm2(code, bra + 1 + U::LINK_SIZE);
-                        // php-pcre: a capture inside an assertion stays on
-                        // the engine of the frames.
-                        if number == 0 || number > u32::from(re.top_bracket) || asserts > 0 {
+                        if number == 0 || number > u32::from(re.top_bracket) || p < condition {
                             return None;
                         }
                         cap = u16::try_from(number).ok()?;
                     }
-                    Inst::Ket {
-                        kind: op,
-                        bra: target(bra)?,
-                        cap,
-                        pops: bra_op != OP_BRA,
+                    if bra_op == OP_COND {
+                        Inst::CondKet
+                    } else if possessive || bra_op == OP_ONCE {
+                        Inst::CutKet { cap }
+                    } else {
+                        Inst::Ket {
+                            kind: op,
+                            bra: target(bra)?,
+                            cap,
+                            pops: bra_op != OP_BRA,
+                        }
                     }
                 }
                 OP_BRA if p == 0 => Inst::OuterBra { next: next_alt(p)? },
@@ -650,19 +712,53 @@ impl Program {
                 },
                 // php-pcre: assertions and the fixed moves back of their
                 // branches.
-                OP_ASSERT..=OP_ASSERTBACK_NOT => {
-                    asserts += 1;
-                    Inst::Assert {
+                OP_ASSERT..=OP_ASSERTBACK_NOT => Inst::Assert {
+                    next: next_alt(p)?,
+                    ket: target(reader::group_end(code, p)?)?,
+                    not: matches!(op, OP_ASSERT_NOT | OP_ASSERTBACK_NOT),
+                },
+                // php-pcre: atomic, possessive and conditional groups.
+                OP_ONCE => Inst::Once {
+                    next: next_alt(p)?,
+                    ket: target(reader::group_end(code, p)?)?,
+                },
+                OP_BRAPOSZERO => continue,
+                OP_BRAPOS | OP_CBRAPOS | OP_SBRAPOS | OP_SCBRAPOS => Inst::Possessive {
+                    next: next_alt(p)?,
+                    ket: target(reader::group_end(code, p)?)?,
+                    zero: p > 0 && index[p - 1] == index[p],
+                },
+                OP_COND => {
+                    let test = p + 1 + U::LINK_SIZE;
+                    match reader::op(code, test) {
+                        OP_CREF => {}
+                        OP_ASSERT..=OP_ASSERTBACK_NOT => {
+                            condition = condition.max(reader::group_end(code, test)?);
+                        }
+                        _ => return None,
+                    }
+                    Inst::Cond {
                         next: next_alt(p)?,
                         ket: target(reader::group_end(code, p)?)?,
-                        not: matches!(op, OP_ASSERT_NOT | OP_ASSERTBACK_NOT),
                     }
+                }
+                OP_CREF => {
+                    let number = reader::imm2(code, p + 1);
+                    if number == 0 || number > u32::from(re.top_bracket) {
+                        return None;
+                    }
+                    Inst::Cref(u16::try_from(number).ok()?)
                 }
                 OP_REVERSE => Inst::Reverse(reader::imm2(code, p + 1)),
                 OP_FAIL => Inst::Fail,
                 _ => return None,
             };
             prog.insts.push(inst);
+        }
+        // php-pcre: with a program, the pattern would count its searches
+        // toward native code that it cannot get.
+        if utf && prog.insts.iter().any(Inst::is_alone) {
+            return None;
         }
         Some(prog)
     }
@@ -849,6 +945,10 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
         OP_ASSERT..=OP_ASSERTBACK_NOT => 3,
         OP_REVERSE => 3,
         OP_FAIL => 1,
+        // php-pcre: atomic, possessive and conditional groups.
+        OP_ONCE | OP_BRAPOS | OP_SBRAPOS | OP_KETRPOS | OP_COND | OP_CREF => 3,
+        OP_CBRAPOS | OP_SCBRAPOS => 5,
+        OP_BRAPOSZERO => 1,
         OP_CBRA | OP_SCBRA => 5,
         _ => return None,
     })
@@ -1005,14 +1105,24 @@ mod tests {
     fn other_opcodes_and_options_leave_no_program() {
         for pattern in [
             "(a)\\1",
-            // php-pcre: an assertion has a program unless a capture is
-            // inside it, it is not atomic, or a branch of a lookbehind has
-            // a length that varies; the original's test had "(?=a)" here.
-            "(?=a(b))",
-            "(?!(?:(a)|b))",
+            // php-pcre: an assertion has a program unless it is not
+            // atomic, or a branch of a lookbehind has a length that varies;
+            // the original's test had "(?=a)" here.
             "(*napla:a)",
             "(?<=a{1,3})b",
-            "(?>a)",
+            // php-pcre: an atomic or a conditional group has one unless it
+            // repeats without a limit, and so has a condition on a group
+            // or an assertion without captures; the original's test had
+            // "(?>a)" here.
+            "(?>a)*",
+            "(?>a|b)+?",
+            "(a)?(?(1)b|c)*",
+            "(?(?=(a))ab|b)",
+            "(?(?!(a))b|a)",
+            "(?(R)a|b)",
+            "(?(DEFINE)(a))b",
+            "(a(?1)?b)",
+            "a\\Kb",
             "a(*THEN)b",
             "a(*ACCEPT)",
             "(?C1)a",
@@ -1026,6 +1136,9 @@ mod tests {
         for (pattern, options) in [
             ("a\\C", PCRE2_UTF),
             ("\\C*", PCRE2_UTF),
+            ("(?>a)b", PCRE2_UTF),
+            ("(?:a|b)*+c", PCRE2_UTF),
+            ("(?(?=a)a|b)", PCRE2_UTF),
             ("(?i)\\xe9", PCRE2_UCP),
             ("(?i)[^\\xe9]", PCRE2_UCP),
         ] {
@@ -1047,8 +1160,6 @@ mod tests {
     // php-pcre: the decoding of assertions.
     #[test]
     fn assertions_decode_with_their_branches_and_moves_back() {
-        let prog = program("(?<=ab|c)x(?!y|(z))", 0);
-        assert!(prog.is_none(), "a capture inside a negative assertion");
         let prog = program("(?<=ab|c)x(?!y|z)", 0).unwrap();
         use Inst::*;
         assert_eq!(
@@ -1089,8 +1200,78 @@ mod tests {
                 End,
             ]
         );
-        // A capture outside the assertions keeps the program.
-        assert!(program("(a)(?=b)(?<!c)", 0).is_some());
+        // Captures outside and inside the assertions keep the program.
+        assert!(program("(a)(?=b)(?<!c)(?=(d))(?!(e))", 0).is_some());
+    }
+
+    // php-pcre: the decoding of atomic, possessive and conditional groups.
+    #[test]
+    fn groups_without_a_way_back_decode_with_their_branches() {
+        use Inst::*;
+        let prog = program("(?>a|b)(?:c)*+(d|e)++", 0).unwrap();
+        assert_eq!(
+            prog.insts()[1..14],
+            [
+                Once { next: 3, ket: 5 },
+                One(Item::Char(b'a')),
+                Alt { ket: 5, next: NONE },
+                One(Item::Char(b'b')),
+                CutKet { cap: 0 },
+                Possessive {
+                    next: NONE,
+                    ket: 8,
+                    zero: true
+                },
+                One(Item::Char(b'c')),
+                CutKet { cap: 0 },
+                Possessive {
+                    next: 11,
+                    ket: 13,
+                    zero: false
+                },
+                One(Item::Char(b'd')),
+                Alt {
+                    ket: 13,
+                    next: NONE
+                },
+                One(Item::Char(b'e')),
+                CutKet { cap: 1 },
+            ]
+        );
+        let prog = program("(a)?(?(1)b|c)(?(?!d).)", 0).unwrap();
+        assert_eq!(
+            prog.insts()[5..16],
+            [
+                Cond { next: 8, ket: 10 },
+                Cref(1),
+                One(Item::Char(b'b')),
+                Alt {
+                    ket: 10,
+                    next: NONE
+                },
+                One(Item::Char(b'c')),
+                CondKet,
+                Cond {
+                    next: NONE,
+                    ket: 16
+                },
+                Assert {
+                    next: NONE,
+                    ket: 14,
+                    not: true
+                },
+                One(Item::Char(b'd')),
+                AssertKet { not: true },
+                One(Item::Any),
+            ]
+        );
+        assert_eq!(prog.insts()[16], CondKet);
+        // One that may be left out has the instruction of any other group.
+        assert_eq!(
+            program("(?>a)?", 0).unwrap().insts()[1],
+            BraZero { after: 5 }
+        );
+        assert!(program("(a)(?(1)b)??", 0).is_some());
     }
 
     // php-pcre: the decoding of UTF mode and of properties.

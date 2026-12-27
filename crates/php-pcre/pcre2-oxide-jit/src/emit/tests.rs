@@ -423,8 +423,8 @@ b",
             });
         }
     }
-    // A capture inside an assertion stays on the interpreter.
-    assert!(try_code(b"(?=(a))", 0, 2).is_none());
+    // A capture inside a condition stays on the interpreter.
+    assert!(try_code(b"(?(?=(a))a|b)", 0, 2).is_none());
 }
 
 #[test]
@@ -458,6 +458,113 @@ fn the_limits_stop_assertions_where_they_stop_the_interpreter() {
                     same(&code, subject, 0, 0, &mc, pattern);
                 }
             });
+        }
+    }
+}
+
+// php-pcre: native code for atomic, possessive and conditional groups.
+/// Groups that nothing goes back into, and conditional ones, alone, nested,
+/// and in and around repeated groups, with captures to put back.
+const CUTS: &[&str] = &[
+    "(?>a|ab)c",
+    "(?>a+)b",
+    "(?>(?:a|b)*)c|ab",
+    "(?=(a))ab|(?=(b))(?!(b)a).",
+    "(?:(?=(a|b)(b)?)[ab])+c?",
+    "(?:(?>(a)|b))+c",
+    "(?:(?>(a)|(b))c?)+b",
+    "(?>(a+)(b)?)c|(a)",
+    "x?(?>a*b|a)?c",
+    "(?:a|b)*+c",
+    "(?:a|b)++$",
+    "(?:a|b)++b|a",
+    "(a|b)*+c?",
+    "(a(b)?)++(?:c|$)|ab",
+    "(?:(a)|(b)c)*+b",
+    "(?:(?:ab?)*+c|a)+",
+    "(?:a?)*+b",
+    "(a?)++b",
+    "(?:(?!c).)*+c",
+    "(?:[^bc]+|b+(?=b)|(?!bc).)*+",
+    "(?:(?:a|ab)*?b)*+c",
+    "(?:a|b){2,}+c",
+    "(?:ab)?+b",
+    "(?(?=a)ab|b)",
+    "(?(?!a)b|ab?)c",
+    "(?:(?(?<=a)b|a))+",
+    "(?(?<!a|b)[ab])c?",
+    "(a)?(?(1)b|c)",
+    "(?:(a)|b)*(?(1)c|b)",
+    "(?:(a)?(?(1)b|c))+",
+    "(?(1)a|b)(b)?",
+    "(?(1)a|(b))++c?",
+    "(?(?=(?:a|b)*c)a|b(?=a))(?:a|b)*",
+    "(<(?(?=!--)!(?:-(?!->)[^-]*+)*+(?:-->)?|[^>]*>?))",
+    "a(?(?=b)b|(?(?=c)c+|a))$",
+];
+
+#[test]
+fn groups_without_a_way_back_match_as_in_the_interpreter() {
+    let mc = MatchContext::new();
+    let subjects: &[&[u8]] = &[
+        b"",
+        b"a",
+        b"b",
+        b"ab",
+        b"ac",
+        b"ba",
+        b"aab",
+        b"abc",
+        b"abab",
+        b"ababc",
+        b"bbabc",
+        b"aabb",
+        b"acbcb",
+        b"cab",
+        b"abcabcab",
+        b"aaaa",
+        b"<!-- a - b --> <a b>",
+        b"<!-",
+        b"xabbbc",
+    ];
+    for options in [
+        0,
+        PCRE2_CASELESS,
+        PCRE2_NO_START_OPTIMIZE,
+        PCRE2_NO_AUTO_POSSESS,
+    ] {
+        for &pattern in CUTS {
+            // Without the optimizations of the start no search takes the
+            // direct way, the only one of the code of these groups.
+            let Some(code) = try_code(pattern.as_bytes(), options, 2) else {
+                assert_eq!(options, PCRE2_NO_START_OPTIMIZE, "{pattern}");
+                continue;
+            };
+            for subject in subjects {
+                for offset in 0..=subject.len() {
+                    for moptions in [0, PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_ANCHORED] {
+                        same(&code, subject, offset, moptions, &mc, pattern);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_limits_stop_groups_without_a_way_back_where_they_stop_the_interpreter() {
+    for &pattern in CUTS {
+        let code = code(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, 2);
+        for subject in [&b"aaaaaaaab"[..], b"abababacb", b"abbacb<!--a-b"] {
+            for limit in 0..40 {
+                let mut limits = [(); 3].map(|()| MatchContext::new());
+                limits[0].set_match_limit(limit);
+                limits[1].set_depth_limit(limit);
+                limits[2].set_heap_limit(limit);
+                for mc in &limits {
+                    same(&code, subject, 0, 0, mc, pattern);
+                }
+            }
         }
     }
 }
@@ -543,6 +650,11 @@ fn code_without_a_stack_matches_as_in_the_interpreter() {
         ("a(?!b|c)", 0),
         ("(a)(?=.*c)(b)?", 0),
         ("(?=.*?b)(?!b)[^d]*", 0),
+        // php-pcre: groups that nothing goes back into.
+        ("(?>a|b)c?", 0),
+        ("(?:a|b)*+c", 0),
+        ("(?:(a)|b)*+(?!d)", 0),
+        ("(?(?=a)a|c)[bd]", 0),
     ];
     for &(pattern, compiled) in SHORT {
         let code = code(pattern.as_bytes(), compiled, 2);
@@ -655,6 +767,12 @@ const DEEP: &[(&str, u32)] = &[
     ("(?:(?!ba?c).)*c", 0),
     ("(?:(?!(?:ab)+c)[ab])*c", 0),
     ("(?!(?:a|b)+$)(?:(a)|b)*", 0),
+    // php-pcre: groups that nothing goes back into, whose words stay.
+    ("(?>(?:a|b)*)c", 0),
+    ("(?=(?:a|b)*c)(?:(a)|b)+", 0),
+    ("(?:(?>(a)|b)(?=(?:ab)*))+c", 0),
+    ("(?:(?:x|a|b)*?b)*+c?", 0),
+    ("(?:(a)?(?(1)b|c))+$", 0),
 ];
 
 #[test]
@@ -1263,6 +1381,69 @@ fn random_assertions_match_as_in_the_interpreter() {
         }
     }
     assert!(jitted > 1500, "only {jitted} patterns have native code");
+}
+
+// php-pcre: native code for groups that nothing goes back into.
+#[test]
+fn random_groups_match_as_in_the_interpreter() {
+    const ATOMS: &[&str] = &[
+        "a", "b", ".", "[ab]", r"\w", "a*", "b+?", "a+", "[ab]*+", r"\b", "$", "ab",
+    ];
+    const OPENS: &[&str] = &[
+        "(", "(", "(?:", "(?:", "(?>", "(?=", "(?!", "(?(1)", "(?(?=a)", "(?(?!a.)", "(?(?<=b)",
+    ];
+    const ENDS: &[&str] = &[
+        "", "", "", "*", "+", "?", "*+", "*+", "++", "?+", "*?", "+?", "??", "{2}", "{1,3}+",
+    ];
+    const UNITS: &[u8] = b"abab1 ";
+    /// A sequence of atoms and groups, nested up to `depth`.
+    fn sequence(rng: &mut Rng, depth: u32) -> String {
+        let mut pattern = String::new();
+        for _ in 0..1 + rng.next() % 3 {
+            if depth == 0 || rng.next().is_multiple_of(2) {
+                pattern.push_str(rng.pick(ATOMS));
+                continue;
+            }
+            let open = *rng.pick(OPENS);
+            pattern.push_str(open);
+            pattern.push_str(&sequence(rng, depth - 1));
+            if rng.next().is_multiple_of(2) {
+                pattern.push('|');
+                pattern.push_str(&sequence(rng, depth - 1));
+            }
+            pattern.push(')');
+            if !matches!(open, "(?=" | "(?!") {
+                pattern.push_str(rng.pick(ENDS));
+            }
+        }
+        pattern
+    }
+
+    let mut rng = Rng(0x6a09_e667_f3bc_c908);
+    let mut jitted = 0;
+    for _ in 0..4000 {
+        // The conditions on a capture need one.
+        let pattern = sequence(&mut rng, 3) + "(b)?";
+        let options = *rng.pick(&[0, PCRE2_CASELESS, PCRE2_NO_AUTO_POSSESS]);
+        let Some(code) = try_code(pattern.as_bytes(), options, 2) else {
+            continue;
+        };
+        jitted += 1;
+        let mut data = [
+            MatchData::from_pattern(&code),
+            MatchData::from_pattern(&code),
+        ];
+        for _ in 0..12 {
+            let subject: Vec<u8> = (0..rng.next() % 12).map(|_| *rng.pick(UNITS)).collect();
+            let offset = (rng.next() % (subject.len() as u64 + 1)) as usize;
+            let moptions = *rng.pick(&[0, PCRE2_NOTBOL, PCRE2_NOTEMPTY]);
+            let mc = some_limit(&mut rng);
+            let what = format!("{pattern:?} opt {options:#x}");
+            same(&code, &subject, offset, moptions, &mc, &what);
+            same_data(&code, &subject, offset, moptions, &mc, &mut data, &what);
+        }
+    }
+    assert!(jitted > 2000, "only {jitted} patterns have native code");
 }
 
 /// The bytes of a hex string of the corpus, where `-` is the empty

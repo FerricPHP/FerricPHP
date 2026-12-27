@@ -293,6 +293,14 @@ impl Emitter<'_, '_> {
     /// An assertion at `i`, whose branches each make a frame of a group,
     /// `RMATCH` of `OP_ASSERT` and `OP_ASSERT_NOT`.
     pub(super) fn assert(&mut self, i: usize, next: u32, ket: u32, not: bool) -> Option<()> {
+        // Captures inside have the code of the second scheme alone.
+        let inside = self.prog.insts().get(i + 1..ket as usize)?;
+        if inside
+            .iter()
+            .any(|inst| matches!(*inst, Inst::Ket { cap, .. } if cap != 0))
+        {
+            return None;
+        }
         let to = self.next(i)?;
         let eptr = self.get(self.v.eptr);
         self.assert_branch(eptr, assert_point(next, ket, not));
