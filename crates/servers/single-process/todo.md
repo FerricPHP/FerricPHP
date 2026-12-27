@@ -210,8 +210,8 @@ output buffer is the second, as every row above that echoes is slow.
     files and autoloaders (`require_once` would not register them again).
   - A request sees its own `putenv()` only, and so do the commands it runs;
     C libraries read the process's environment, where the last one counts.
-    The umask is each thread's (where `unshare(CLONE_FS)` is allowed). The
-    C library's locale is the process's.
+    The umask is each thread's (where `unshare(CLONE_FS)` is allowed), and
+    so is the C library's locale (with glibc; elsewhere it is the process's).
   - With `--php-threads N` each thread boots its own worker script and
     takes jobs from the shared queue; all worker state is per thread
     (`WORKER`, the VM, the allocator), so nothing new is shared. Reviewed,

@@ -38,9 +38,11 @@ mod php_cli_tests {
     mod builtin_method_short_ways;
     mod builtin_named_skips;
     mod builtin_new;
+    mod cached_constant_expressions;
     mod call_plans;
     mod call_shapes;
     mod casts_and_static_calls;
+    mod catch_alias;
     mod cgi_requests;
     mod cgi_script_dir_and_preload;
     mod cgi_startup_errors;
@@ -116,12 +118,15 @@ mod php_cli_tests {
     mod oom_location;
     mod opcache_echo_merge;
     mod opcache_multiprocess;
+    mod opcache_right_script;
     mod own_callables_and_traces;
     mod pack_conversions;
     mod partial_application;
     mod pfa_const_args_opt;
     mod preg_in_place;
+    mod preload_as_another_user;
     mod preload_declared_classes;
+    mod preload_user;
     mod prop_redeclare_order;
     mod prop_refs;
     mod property_table_sharing;
@@ -133,6 +138,7 @@ mod php_cli_tests {
     mod release;
     mod release_roots;
     mod request_objects_end;
+    mod row_objects;
     mod server_client_abort;
     mod short_circuit_conditions;
     mod short_merges;
@@ -143,6 +149,7 @@ mod php_cli_tests {
     mod spl_many_files;
     mod spl_method_calls;
     mod static_builtin_sites;
+    mod static_defaults;
     mod static_prop_sites;
     mod static_property_writes;
     mod static_props;
@@ -155,6 +162,7 @@ mod php_cli_tests {
     mod temporary_releases;
     mod trace_strings;
     mod trace_text;
+    mod trait_property_types;
     mod typed_param_plain_calls;
     mod uconverter_callbacks;
     mod uncloneable_subclasses;

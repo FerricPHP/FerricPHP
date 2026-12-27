@@ -1,0 +1,84 @@
+int(2)
+float(1)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "x"
+}
+int(2)
+int(1)
+int(5)
+int(2)
+float(1)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "x"
+}
+int(3)
+int(1)
+int(5)
+int(2)
+int(3)
+int(2)
+int(3)
+TypeError: Cannot assign string to property Conf::$k of type int
+TypeError: Cannot assign string to property Conf::$k of type int
+TypeError: Cannot assign string to property Hidden::$k of type int
+TypeError: Cannot assign string to property Hidden::$k of type int
+TypeError: Cannot assign string to property Hidden::$k of type int
+TypeError: Cannot assign string to property Hidden::$k of type int
+int(6)
+float(3)
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  string(1) "x"
+}
+int(2)
+int(3)
+int(5)
+int(6)
+float(3)
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  string(1) "x"
+}
+int(3)
+int(3)
+int(5)
+int(2)
+int(3)
+int(2)
+int(3)
+int(6)
+float(3)
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  string(1) "x"
+}
+int(2)
+int(3)
+int(5)
+int(6)
+float(3)
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  string(1) "x"
+}
+int(3)
+int(3)
+int(5)
+int(2)
+int(3)
+int(2)
+int(3)

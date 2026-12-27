@@ -1,0 +1,40 @@
+load Dep, Error: Class "Dep" not found
+load Dep, Error: Class "Dep" not found
+load Dep, Error: Class "Dep" not found
+Error: Undefined constant "MISSING"
+[8192] Accessing static trait property Tr::$k is deprecated, it should only be accessed on a class using the trait
+int(3)
+[16384] Constant Dep1::OLD is deprecated
+Error: Undefined constant "NOTHERE"
+Error: Undefined constant "NOTHERE"
+Error: Undefined constant "NOTHERE"
+Error: Undefined constant "NUMBER"
+int(1)
+int(4)
+TypeError: Cannot assign string to property Weak::$p of type int
+float(7)
+float(7)
+array(2) {
+  ["f"]=>
+  float(7)
+  ["g"]=>
+  float(7)
+}
+Property [ public static float $g = 7.0 ]
+Property [ public float $f = 7.0 ]
+int(1)
+object(C2)#4 (0) {
+}
+C3 Error: Undefined constant "NOTHERE"
+C3 Error: Undefined constant "NOTHERE"
+C4 Error: Undefined constant "NOTHERE"
+C4 Error: Undefined constant "NOTHERE"
+int(4)
+object(C5)#4 (0) {
+}
+C6 Error: Undefined constant "NOTHERE"
+C6 Error: Undefined constant "NOTHERE"
+D6 Error: Undefined constant "NOTHERE"
+D6 Error: Undefined constant "NOTHERE"
+C7 Error: Undefined constant "NOTHERE"
+C7 Error: Undefined constant "NOTHERE"
