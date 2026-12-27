@@ -25,8 +25,16 @@ create  index q on u(a  ): ok, transactions: 1
 create table w(x): ok, transactions: 1
 object
 boolean index r already exists
+8
 begin: ok, transactions: 0
 commit: ok, transactions: 0
+1
+begin: ok, transactions: 0
+commit: ok, transactions: 0
+8
+begin: ok, transactions: 0
+commit: ok, transactions: 0
+create  index s on u(a  ): ok, transactions: 1
 i: CREATE INDEX i on "u"(a  desc)
 j: CREATE INDEX j on u(a  )
 k: CREATE INDEX k on u(id  )
@@ -36,6 +44,7 @@ o: CREATE INDEX o on u(a  )
 p: CREATE INDEX p on u(a  )
 q: CREATE INDEX q on u(a  )
 r: CREATE INDEX r on u(a  )
+s: CREATE INDEX s on u(a  )
 tr: CREATE TRIGGER tr after insert on "u" begin select  1; end
 u: CREATE TABLE "u"(id integer primary key, a)
 v: CREATE VIEW v as select a  from "u"

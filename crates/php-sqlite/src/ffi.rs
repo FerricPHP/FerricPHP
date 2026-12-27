@@ -2526,10 +2526,11 @@ impl Connection {
             return false;
         };
         // BEGIN takes no lock: the statement gets those it takes by itself.
-        // Beside a statement that still writes, the engine neither starts
-        // another one nor ends a transaction. BEGIN IMMEDIATE fails there.
+        // Beside a statement that still writes, the engine takes a BEGIN, but
+        // refuses all that could follow, ROLLBACK too. SAVEPOINT, which begins
+        // a transaction as well, it refuses there.
         let begin = if conn.has_active_root_statement() {
-            "BEGIN IMMEDIATE"
+            "SAVEPOINT one_statement"
         } else {
             "BEGIN"
         };
@@ -3491,13 +3492,7 @@ impl RawStatement {
             let sql = turso_sqlite::expanded_sql(stmt);
             if let Err((code, message)) = self.conn.authorize_vacuum(sql.as_bytes()) {
                 drop(guard);
-                self.state.set(StepState::Halted);
-                *self.result.borrow_mut() = LastError {
-                    code,
-                    message: Some(message.clone()),
-                };
-                self.conn.set_error(code, Some(message));
-                return code;
+                return self.failed(code, Some(message));
             }
         }
         // The engine may prepare it again now.
@@ -4322,6 +4317,33 @@ mod tests {
         let err = db.prepare(b"SELECT * FROM missing").expect_err("no table");
         assert_eq!(err, SQLITE_ERROR);
         assert_eq!(db.errmsg(), b"no such table: missing");
+    }
+
+    #[test]
+    fn a_create_beside_other_statements_leaves_no_transaction() {
+        let db = open();
+        db.exec(b"create table t(a); insert into t values (1), (2)")
+            .expect("exec");
+        let reads = db.prepare(b"select a from t").expect("prepare");
+        assert_eq!(reads.step(), SQLITE_ROW);
+        assert_eq!(db.exec(b"create  index i on t(a  )"), Ok(()));
+        assert!(db.get_autocommit());
+        assert_eq!(reads.step(), SQLITE_ROW);
+        reads.finalize();
+        let writes = db
+            .prepare(b"insert into t values (3), (4) returning a")
+            .expect("prepare");
+        assert_eq!(writes.step(), SQLITE_ROW);
+        // The engine refuses it; `SQLite` doesn't.
+        assert!(db.exec(b"create  index j on t(a  )").is_err());
+        assert!(db.get_autocommit());
+        let made = db.prepare(b"create  view v as select  1").expect("prepare");
+        assert_ne!(made.step(), SQLITE_DONE);
+        assert!(db.get_autocommit());
+        assert_eq!(writes.step(), SQLITE_ROW);
+        assert_eq!(writes.step(), SQLITE_DONE);
+        assert_eq!(db.exec(b"begin; commit; create  index j on t(a  )"), Ok(()));
+        assert!(db.get_autocommit());
     }
 
     #[test]
