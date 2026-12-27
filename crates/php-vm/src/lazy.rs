@@ -307,6 +307,15 @@ impl Vm {
         crate::reflection::lazy::object_for(self, o, name)
     }
 
+    /// [`Vm::lazy_object_for`] for an access to the slot `slot` of a hooked
+    /// property past its hooks.
+    pub(crate) fn lazy_object_for_slot(&mut self, o: &Obj, slot: usize) -> VmResult<Obj> {
+        if object::data(o).not_lazy() {
+            return Ok(o.clone());
+        }
+        crate::reflection::lazy::object_for_slot(self, o, slot)
+    }
+
     /// [`Vm::lazy_object_for`] for an operation that writes the property
     /// `name` (assignment, fetch for write, reference, unset): a dynamic
     /// property write during a ghost's initialization first separates the

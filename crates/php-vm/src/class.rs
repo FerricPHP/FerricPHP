@@ -459,7 +459,8 @@ pub struct StaticProp {
     /// Declaring class name.
     pub class: ZStr,
     /// The storage slot (shared with subclasses that do not redeclare
-    /// the property); may hold a `Value::Reference`.
+    /// the property); may hold a `Value::Reference`. `Value::UNDEF` until
+    /// the property's first access in the request gives it its default.
     pub cell: Rc<RefCell<Value>>,
     /// Default expression (evaluated on first use).
     pub default: Option<ConstExpr>,

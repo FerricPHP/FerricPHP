@@ -500,8 +500,13 @@ enum StubText {
 /// C's `zif_*(execute_data, return_value)`: the arguments (`slots`, `n`)
 /// and the slot the result goes to (`ret`); the answer one byte, in a
 /// register ([`IcallRet`]).
-pub(crate) type ZendIcallFn =
-    unsafe fn(&mut crate::vm::Vm, &Rc<Builtin>, *mut Value, usize, *mut Value) -> IcallRet;
+pub(crate) type ZendIcallFn = unsafe fn(
+    &mut crate::vm::Vm,
+    &crate::zend_execute::InternalFunction,
+    *mut Value,
+    usize,
+    *mut Value,
+) -> IcallRet;
 
 /// What a [`ZendIcallFn`] did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -579,13 +584,6 @@ pub struct Builtin {
     pub flags: u32,
     /// The handler.
     pub handler: BuiltinFn,
-    /// C's `zend_internal_function.handler` (`ZEND_DO_ICALL` direct entry
-    /// point): initialised to `zend_icall_resolve`, which patches itself on
-    /// first call to the exact specialised handler (or `Vm::zend_icall_direct_ex`).
-    pub(crate) zend_handler: Cell<ZendIcallFn>,
-    /// Cached `DirectFn` pointer for `zend_icall_direct_fn`, filled once by
-    /// `zend_icall_resolve` (eliminates `GROUPS[k/32][k%32]` table lookup).
-    pub(crate) direct_fn: Cell<Option<crate::direct::DirectFn>>,
     /// Packed inline metadata for `zend_icall_direct_ex` / `zend_icall_zero_arg`.
     pub(crate) direct_meta: Cell<DirectMeta>,
     /// The parsed signature, once parsed.
@@ -795,8 +793,6 @@ impl Builtin {
             name,
             flags,
             handler,
-            zend_handler: Cell::new(crate::zend_execute::zend_icall_resolve),
-            direct_fn: Cell::new(None),
             direct_meta: Cell::new(DirectMeta::UNINIT),
             sig: OnceCell::from(sig),
             text: StubText::None,
@@ -940,8 +936,6 @@ impl Builtin {
             name,
             flags,
             handler,
-            zend_handler: Cell::new(crate::zend_execute::zend_icall_resolve),
-            direct_fn: Cell::new(None),
             direct_meta: Cell::new(DirectMeta::UNINIT),
             sig: OnceCell::new(),
             text: StubText::Static(text),
@@ -965,8 +959,6 @@ impl Builtin {
             name,
             flags,
             handler,
-            zend_handler: Cell::new(crate::zend_execute::zend_icall_resolve),
-            direct_fn: Cell::new(None),
             direct_meta: Cell::new(DirectMeta::UNINIT),
             sig: OnceCell::new(),
             text: StubText::Owned(text.into()),
@@ -989,8 +981,6 @@ impl Builtin {
         Builtin {
             name,
             // Depend on the name.
-            zend_handler: Cell::new(crate::zend_execute::zend_icall_resolve),
-            direct_fn: Cell::new(None),
             direct_meta: Cell::new(DirectMeta::UNINIT),
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),

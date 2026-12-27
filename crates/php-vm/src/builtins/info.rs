@@ -560,81 +560,16 @@ pub(crate) fn internal_functions(vm: &Vm) -> Vec<ZStr> {
     keyed.into_iter().map(|(_, _, n)| n).collect()
 }
 
-/// User function names (lower case) in the order they were declared,
-/// possibly with stale or repeated entries: the last entry of a name is
-/// its current declaration.
-#[derive(Default)]
-struct DeclarationLog {
-    names: Vec<ZStr>,
-    /// Length at which the log is compacted next.
-    compact_at: usize,
-}
-
-impl DeclarationLog {
-    /// The smallest length that triggers a compaction.
-    const MIN_COMPACT: usize = 1024;
-
-    fn push(&mut self, name: &ZStr) {
-        self.names.push(name.clone());
-        if self.names.len() >= self.compact_at.max(Self::MIN_COMPACT) {
-            self.names = self.last_entries();
-            self.compact_at = self.names.len() * 2;
-        }
-    }
-
-    /// Each name once, at its last entry, in log order.
-    fn last_entries(&self) -> Vec<ZStr> {
-        let mut seen: FxHashSet<&ZStr> = FxHashSet::default();
-        let mut out: Vec<ZStr> = self
-            .names
-            .iter()
-            .rev()
-            .filter(|n| seen.insert(*n))
-            .cloned()
-            .collect();
-        out.reverse();
-        out
-    }
-}
-
-thread_local! {
-    static DECLARED: RefCell<DeclarationLog> = RefCell::new(DeclarationLog::default());
-}
-
-/// Records that the user function `lc_name` was just inserted into the
-/// function table (`do_bind_function()` / early binding), so
-/// `get_defined_functions()` lists it in declaration order. Stale entries
-/// (functions of an earlier request or VM) are filtered when listing, and
-/// the log is compacted as it grows, so nothing needs resetting.
-pub(crate) fn note_user_function(lc_name: &ZStr) {
-    DECLARED.with(|d| d.borrow_mut().push(lc_name));
-}
-
-/// Empties the declaration log once a request's user functions left the
-/// function table ([`Vm::request_reset`]): every entry is stale then, and a
-/// persistent VM would otherwise compact a log of the previous requests'
-/// names in every request that declares as many functions. The compaction
-/// length is kept, so a request declaring as many functions as the last
-/// one does not compact at all.
-pub(crate) fn forget_user_functions() {
-    DECLARED.with(|d| d.borrow_mut().names.clear());
-}
-
-/// The user functions in declaration order; any declared through a path
-/// that did not note it follow by name.
+/// The user functions in declaration order, which is the table's: a name
+/// goes in at its end (`do_bind_function()`, early binding), and the
+/// internal functions taken out leave before a user function comes
+/// (`disable_functions`) or from the end (the destructor fiber's).
 pub(crate) fn user_functions(vm: &Vm) -> Vec<ZStr> {
-    let mut out: Vec<ZStr> = DECLARED.with(|d| d.borrow().last_entries());
-    out.retain(|n| matches!(vm.functions.get(n), Some(Func::User(_))));
-    let listed: FxHashSet<&ZStr> = out.iter().collect();
-    let mut rest: Vec<ZStr> = vm
-        .functions
+    vm.functions
         .iter()
-        .filter(|(k, f)| matches!(f, Func::User(_)) && !listed.contains(k))
+        .filter(|(_, f)| f.is_user())
         .map(|(k, _)| k.clone())
-        .collect();
-    rest.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-    out.append(&mut rest);
-    out
+        .collect()
 }
 
 #[allow(clippy::unnecessary_wraps)] // native handler signature
@@ -794,7 +729,7 @@ pub(crate) fn register(vm: &mut Vm) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_core_constant, module_rank, Attributed, DeclarationLog, Slot};
+    use super::{is_core_constant, module_rank, Attributed, Slot};
     use crate::{Vm, VmOptions};
     use php_runtime::ZStr;
     use std::cell::RefCell;
@@ -879,53 +814,6 @@ echo $flat[0], ',', implode(',', array_slice($flat, -2)), "\n";
         assert_eq!(module_rank(&order, "core"), 0);
         assert_eq!(module_rank(&order, "standard"), 2);
         assert_eq!(module_rank(&order, "unknown"), 3);
-    }
-
-    #[test]
-    fn the_declaration_log_keeps_each_names_last_entry() {
-        let mut log = DeclarationLog::default();
-        for n in ["a", "b", "a", "c"] {
-            log.push(&ZStr::from(n));
-        }
-        let names: Vec<String> = log
-            .last_entries()
-            .iter()
-            .map(ZStr::to_string_lossy)
-            .collect();
-        assert_eq!(names, ["b", "a", "c"]);
-        // Compaction bounds the log by the distinct names.
-        for i in 0..5000 {
-            log.push(&ZStr::from(if i % 2 == 0 { "x" } else { "y" }));
-        }
-        assert!(log.names.len() < DeclarationLog::MIN_COMPACT);
-        let names: Vec<String> = log
-            .last_entries()
-            .iter()
-            .map(ZStr::to_string_lossy)
-            .collect();
-        assert_eq!(names, ["b", "a", "c", "x", "y"]);
-    }
-
-    /// After a request's reset the log starts empty, and a request that
-    /// declares as many names as the previous one does not compact it.
-    #[test]
-    fn the_declaration_log_is_emptied_between_requests() {
-        super::DECLARED.with(|d| *d.borrow_mut() = DeclarationLog::default());
-        for i in 0..3000 {
-            super::note_user_function(&ZStr::from(format!("f{i}").as_str()));
-        }
-        let compact_at = super::DECLARED.with(|d| d.borrow().compact_at);
-        assert!(compact_at >= 3000);
-        super::forget_user_functions();
-        assert!(super::DECLARED.with(|d| d.borrow().names.is_empty()));
-        for i in 0..3000 {
-            super::note_user_function(&ZStr::from(format!("f{i}").as_str()));
-        }
-        super::DECLARED.with(|d| {
-            let d = d.borrow();
-            assert_eq!(d.compact_at, compact_at, "compacted again");
-            assert_eq!(d.names.len(), 3000);
-        });
     }
 
     #[test]

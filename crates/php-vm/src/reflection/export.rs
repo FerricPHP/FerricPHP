@@ -7,7 +7,7 @@
 
 use super::order::{self, PropMeta};
 use super::types::ZType;
-use super::FnRef;
+use super::{FnRef, Reflected};
 use crate::class::{cflags, Class, ClassConst, ConstExpr};
 use crate::func::{flags, Func, Method};
 use crate::object;
@@ -396,7 +396,7 @@ pub(crate) fn fn_namespace(vm: &Vm, f: &FnRef) -> Vec<u8> {
     if let Some(s) = f.scope(vm) {
         return namespace_of(&s.name);
     }
-    if let Func::User(u) = &f.func {
+    if let Func::User(u) = f.func() {
         if u.is_closure() {
             if let Some(cn) = &u.class_name {
                 return namespace_of(cn);
@@ -411,7 +411,7 @@ pub(crate) fn fn_namespace(vm: &Vm, f: &FnRef) -> Vec<u8> {
             return Vec::new();
         }
     }
-    namespace_of(f.func.name())
+    namespace_of(f.func().name())
 }
 
 /// The default value of user parameter `p` rendered for `__toString`.
@@ -421,7 +421,7 @@ pub(crate) fn param_default_repr(vm: &Vm, f: &FnRef, p: &ParamInfo) -> Option<Ve
         Some(ConstExpr::Native(f)) => Some(format_default_value(vm, &f())),
         Some(ConstExpr::Code(_)) => {
             let text = p.default_text.clone().unwrap_or_default();
-            let declared_in_trait = match &f.func {
+            let declared_in_trait = match f.func() {
                 Func::User(u) => u
                     .class_name
                     .as_ref()
@@ -450,7 +450,7 @@ pub(crate) fn param_default_repr(vm: &Vm, f: &FnRef, p: &ParamInfo) -> Option<Ve
 /// `_parameter_string`.
 pub(crate) fn parameter_string(vm: &Vm, f: &FnRef, idx: usize, required: bool) -> Vec<u8> {
     let mut b = Buf::default();
-    let params = f.func.params();
+    let params = f.func().params();
     let Some(p) = params.get(idx) else { return b.0 };
     b.s(&format!("Parameter #{idx} [ "));
     b.s(if required {
@@ -470,7 +470,7 @@ pub(crate) fn parameter_string(vm: &Vm, f: &FnRef, idx: usize, required: bool) -
     }
     b.c(b'$').z(&p.name);
     if !required && !p.variadic {
-        match &f.func {
+        match f.func() {
             Func::User(_) if f.is_trampoline() => {
                 b.s(" = <default>");
             }
@@ -483,7 +483,7 @@ pub(crate) fn parameter_string(vm: &Vm, f: &FnRef, idx: usize, required: bool) -
             }
             Func::User(_) => {
                 if let Some(d) =
-                    param_default_repr(vm, f, p).filter(|_| idx >= f.func.required() as usize)
+                    param_default_repr(vm, f, p).filter(|_| idx >= f.func().required() as usize)
                 {
                     b.s(" = ").b(&d);
                 }
@@ -509,7 +509,7 @@ pub(crate) fn function_string(
     let mut b = Buf::default();
     let fl = f.flags();
     let fscope = f.scope(vm);
-    if let (Func::User(u), true) = (&f.func, f.is_user()) {
+    if let (Func::User(u), true) = (f.func(), f.is_user()) {
         if let Some(d) = &u.doc_comment {
             b.s(indent).z(d).c(b'\n');
         }
@@ -518,7 +518,7 @@ pub(crate) fn function_string(
     }
     // zend_create_fake_closure() adds ZEND_ACC_CLOSURE to the copied
     // function, so `f(...)` reflects as a closure too.
-    let is_closure = (fl & flags::CLOSURE != 0 || f.closure.is_some()) && f.method.is_none();
+    let is_closure = (fl & flags::CLOSURE != 0 || f.closure.is_some()) && f.entry().is_none();
     b.s(indent);
     b.s(if is_closure {
         "Closure [ "
@@ -531,10 +531,8 @@ pub(crate) fn function_string(
     if fl & flags::DEPRECATED != 0 {
         b.s(", deprecated");
     }
-    if let Func::Builtin(bf) = &f.func {
-        if let Some(m) = super::misc::function_module(vm, &f.func, fscope.as_ref(), &bf.name) {
-            b.s(":").s(&m);
-        }
+    if let Some(m) = super::function::module_of(vm, f) {
+        b.s(":").s(&m);
     }
     if let (Some(scope), Some(fs)) = (scope, &fscope) {
         if !Rc::ptr_eq(fs, scope) {
@@ -548,7 +546,7 @@ pub(crate) fn function_string(
             }
         }
     }
-    if let Some(m) = &f.method {
+    if let Some(m) = f.entry() {
         let proto = match scope {
             Some(sc) => order::prototype_in(m, sc),
             None => order::prototype(m),
@@ -585,7 +583,7 @@ pub(crate) fn function_string(
         b.c(b'&');
     }
     b.z(&f.name()).s(" ] {\n");
-    if let (Func::User(u), true) = (&f.func, f.is_user()) {
+    if let (Func::User(u), true) = (f.func(), f.is_user()) {
         b.s(indent)
             .s("  @@ ")
             .z(&u.code.filename)
@@ -607,13 +605,17 @@ pub(crate) fn function_string(
             b.s(&pind).s("}\n");
         }
     }
-    let params = f.func.params();
-    let required = f.func.reflected_required() as usize;
+    let params = f.func().params();
+    let required = f.func().reflected_required() as usize;
     // `_function_parameter_string()` prints nothing without arginfo: user
     // code (including the `Closure::__invoke` trampoline, which borrows the
     // closure's arginfo) has none when it declares no parameters and no
-    // return type; internal functions always have it.
-    if !params.is_empty() || !f.func.is_user() || f.func.return_type().is_some() {
+    // return type; internal functions always have it, but for those made for
+    // a closure (`Closure::__invoke` that no closure is asked of,
+    // `Closure::fromCallable()` of a `__call` target).
+    let no_arginfo = matches!(f.func(), Func::Builtin(b) if b.flags & flags::NO_MODULE != 0);
+    if !params.is_empty() || !(f.func().is_user() || no_arginfo) || f.func().return_type().is_some()
+    {
         b.c(b'\n');
         b.s(&pind)
             .s(&format!("- Parameters [{}] {{\n", params.len()));
@@ -1107,8 +1109,7 @@ pub(crate) fn class_string(
         ) {
             if let Some(d) = vm.closure_data(o) {
                 fr = FnRef {
-                    func: d.func.clone(),
-                    method: None,
+                    what: Reflected::Function(d.func.clone()),
                     class: None,
                     closure: Some(o.clone()),
                 };

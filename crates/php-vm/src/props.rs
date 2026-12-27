@@ -3055,10 +3055,32 @@ impl Vm {
             };
             self.written.note_static(sp, self.request_id);
             *sp.cell.borrow_mut() = v;
+        } else {
+            self.written.note_static(sp, self.request_id);
+            *sp.cell.borrow_mut() = Value::Null;
         }
-        // (One without a default is not listed: there is nothing to undo.)
         sp.initialized.set(true);
         Ok(())
+    }
+
+    /// The first access of a request to the static property `sp`, whose class
+    /// has nothing to evaluate before: [`Self::init_static_prop`] when the
+    /// default is a literal or none, which cannot fail; `false`, and nothing
+    /// done, for any other.
+    pub(crate) fn init_literal_static(&mut self, sp: &StaticProp) -> bool {
+        let v = match &sp.default {
+            None => Value::Null,
+            Some(ConstExpr::Value(lit)) => lit.clone(),
+            Some(ConstExpr::Code(_) | ConstExpr::Native(_)) => return false,
+        };
+        if sp.initialized.get() {
+            return false;
+        }
+        self.written.note_static(sp, self.request_id);
+        *sp.cell.borrow_mut() = v;
+        sp.initialized.set(true);
+        crate::typed_refs::note_static_prop(sp);
+        true
     }
 
     /// `object_init_ex`: creates an instance without calling the constructor.
@@ -3638,6 +3660,7 @@ fn parent_backing_get(vm: &mut Vm, a: &mut crate::func::Args) -> VmResult<Value>
             std::hint::cold_path();
             return Err(vm.virtual_error(&o, &pi, "Must not read from virtual property"));
         }
+        let o = vm.lazy_object_for_slot(&o, pi.slot as usize)?;
         let v = object::data(&o).slots.borrow()[pi.slot as usize].clone();
         return match v.into_opt() {
             Some(v) => Ok(v.deref()),
@@ -3672,6 +3695,7 @@ fn parent_backing_set(vm: &mut Vm, a: &mut crate::func::Args) -> VmResult<Value>
             std::hint::cold_path();
             return Err(vm.virtual_error(&o, &pi, "Must not write to virtual property"));
         }
+        let o = vm.lazy_object_for_slot(&o, pi.slot as usize)?;
         let v = vm.coerce_prop(Some(&o), &pi, v)?;
         let old = {
             let d = object::data(&o);

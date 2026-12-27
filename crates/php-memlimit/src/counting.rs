@@ -2362,6 +2362,25 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         outgrown
     }
 
+    /// Gives back what the thread's heap holds beyond what is in use, once
+    /// the thread has loaded what its requests need ([`crate::note_loading`]),
+    /// if that is much; whether it was.
+    pub(crate) fn settle(&self) -> bool {
+        if !self.is_owner() {
+            return false;
+        }
+        // SAFETY: the calling thread owns the heap, whose chunks all come
+        // from `inner`.
+        unsafe {
+            if !self.heap.has_grown() {
+                return false;
+            }
+            self.heap.gc(&self.inner);
+            self.heap.trim();
+        }
+        true
+    }
+
     /// Whether some request since the last time took over
     /// [`REQUEST_SLACK`] more than requests usually do. Asked once at each
     /// request's end. Where all are large, all of it is kept for the next;

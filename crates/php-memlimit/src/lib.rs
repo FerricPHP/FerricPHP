@@ -310,10 +310,36 @@ pub fn request_end() {
 /// mimalloc for a second and then until some later one is freed, so a worker
 /// that waits for requests, or gets small ones, held it for good. (Zend
 /// unmaps a huge block when it is freed.)
+///
+/// After requests that [loaded scripts](note_loading), the first that did not
+/// gives back what loading took.
 pub fn collect_at_request_end() {
-    if current().collect_at_request_end() {
+    let settled = LOADING.with(|l| {
+        let n = l.get();
+        if n > 0 {
+            l.set(n - 1);
+        }
+        n == 1
+    });
+    if settled && current().settle() || current().collect_at_request_end() {
         current().inner().collect();
     }
+}
+
+thread_local! {
+    /// 2 in a request that loaded scripts, 1 in the next.
+    static LOADING: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Notes that this request of the calling thread compiles a file or reads a
+/// script from opcache's segment. Doing so, and letting go of the scripts a
+/// restart of the cache made void, takes and frees much more than the
+/// requests that come after will: what those do not use goes back to the
+/// system once they come ([`collect_at_request_end`]). (`zend_mm_shutdown`
+/// empties the heap after every request; what C keeps of a script is not in
+/// it.)
+pub fn note_loading() {
+    LOADING.with(|l| l.set(2));
 }
 
 // ---- Hard-exit temporary file tracking (GHSA-626f-5vcj-8h2p / CVE-2024-8928) ----

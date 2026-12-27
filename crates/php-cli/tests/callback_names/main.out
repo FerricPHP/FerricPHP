@@ -1,0 +1,80 @@
+[Array to string conversion]
+[Array to string conversion]
+"plain" | yes | yes | yes | pa | pa | pa,pb | pa | pArray-pArray | a,
+[Array to string conversion]
+[Array to string conversion]
+"PLAIN" | yes | yes | yes | pa | pa | pa,pb | pa | pArray-pArray | a,
+[Array to string conversion]
+[Array to string conversion]
+"Plain" | yes | yes | yes | pa | pa | pa,pb | pa | pArray-pArray | a,
+[Array to string conversion]
+[Array to string conversion]
+"\\plain" | yes | yes | yes | pa | pa | pa,pb | pa | pArray-pArray | a,
+[Array to string conversion]
+[Array to string conversion]
+"\\PLAIN" | yes | yes | yes | pa | pa | pa,pb | pa | pArray-pArray | a,
+"\\\\plain" | no | yes | no | TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function "\\plain" not found or invalid function name | TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, function "\\plain" not found or invalid function name | TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, function "\\plain" not found or invalid function name | Error: Call to undefined function \\plain() | TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "\\plain" not found or invalid function name | TypeError: array_filter(): Argument #2 ($callback) must be a valid callback or null, function "\\plain" not found or invalid function name
+[Array to string conversion]
+[Array to string conversion]
+"mixedcase" | yes | yes | yes | Ma | Ma | Ma,Mb | Ma | MArray-MArray | a,
+[Array to string conversion]
+[Array to string conversion]
+"MixedCase" | yes | yes | yes | Ma | Ma | Ma,Mb | Ma | MArray-MArray | a,
+[Array to string conversion]
+[Array to string conversion]
+"MIXEDCASE" | yes | yes | yes | Ma | Ma | Ma,Mb | Ma | MArray-MArray | a,
+[Array to string conversion]
+[Array to string conversion]
+"\\MixedCase" | yes | yes | yes | Ma | Ma | Ma,Mb | Ma | MArray-MArray | a,
+[Array to string conversion]
+[Array to string conversion]
+[Array to string conversion]
+[Array to string conversion]
+"App\\twice" | yes | yes | yes | aa | aa | aa,bb | aa | ArrayArray-ArrayArray | a
+[Array to string conversion]
+[Array to string conversion]
+[Array to string conversion]
+[Array to string conversion]
+"app\\Twice" | yes | yes | yes | aa | aa | aa,bb | aa | ArrayArray-ArrayArray | a
+[Array to string conversion]
+[Array to string conversion]
+[Array to string conversion]
+[Array to string conversion]
+"\\App\\Twice" | yes | yes | yes | aa | aa | aa,bb | aa | ArrayArray-ArrayArray | a
+"strtoupper" | yes | yes | yes | A | A | A,B | A | TypeError: strtoupper(): Argument #1 ($string) must be of type string, array given | a
+"StrToUpper" | yes | yes | yes | A | A | A,B | A | TypeError: strtoupper(): Argument #1 ($string) must be of type string, array given | a
+"\\strtoupper" | yes | yes | yes | A | A | A,B | A | TypeError: strtoupper(): Argument #1 ($string) must be of type string, array given | a
+"K::up" | yes | yes | no | A | A | A,B | A | TypeError: strtoupper(): Argument #1 ($string) must be of type string, array given | a
+"k::UP" | yes | yes | no | A | A | A,B | A | TypeError: strtoupper(): Argument #1 ($string) must be of type string, array given | a
+"\\K::up" | yes | yes | no | A | A | A,B | A | TypeError: strtoupper(): Argument #1 ($string) must be of type string, array given | a
+[Array to string conversion]
+[Array to string conversion]
+"K::magic" | yes | yes | no | magic!a | magic!a | magic!a,magic!b | magic!a | magic!Array-magic!Array | a,
+"K::me" | no | yes | no | TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, non-static method K::me() cannot be called statically | TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, non-static method K::me() cannot be called statically | TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, non-static method K::me() cannot be called statically | Error: Non-static method K::me() cannot be called statically | TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, non-static method K::me() cannot be called statically | TypeError: array_filter(): Argument #2 ($callback) must be a valid callback or null, non-static method K::me() cannot be called statically
+"late" | no | yes | no | TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function "late" not found or invalid function name | TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, function "late" not found or invalid function name | TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, function "late" not found or invalid function name | Error: Call to undefined function late() | TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "late" not found or invalid function name | TypeError: array_filter(): Argument #2 ($callback) must be a valid callback or null, function "late" not found or invalid function name
+"LATE" | no | yes | no | TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function "LATE" not found or invalid function name | TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, function "LATE" not found or invalid function name | TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, function "LATE" not found or invalid function name | Error: Call to undefined function LATE() | TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "LATE" not found or invalid function name | TypeError: array_filter(): Argument #2 ($callback) must be a valid callback or null, function "LATE" not found or invalid function name
+"nope" | no | yes | no | TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function "nope" not found or invalid function name | TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, function "nope" not found or invalid function name | TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, function "nope" not found or invalid function name | Error: Call to undefined function nope() | TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "nope" not found or invalid function name | TypeError: array_filter(): Argument #2 ($callback) must be a valid callback or null, function "nope" not found or invalid function name
+"" | no | yes | no | TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function "" not found or invalid function name | TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, function "" not found or invalid function name | TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, function "" not found or invalid function name | Error: Call to undefined function () | TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "" not found or invalid function name | TypeError: array_filter(): Argument #2 ($callback) must be a valid callback or null, function "" not found or invalid function name
+"\\" | no | yes | no | TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function "\" not found or invalid function name | TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, function "\" not found or invalid function name | TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, function "\" not found or invalid function name | Error: Call to undefined function \() | TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "\" not found or invalid function name | TypeError: array_filter(): Argument #2 ($callback) must be a valid callback or null, function "\" not found or invalid function name
+":" | no | yes | no | TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function ":" not found or invalid function name | TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, function ":" not found or invalid function name | TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, function ":" not found or invalid function name | Error: Call to undefined function :() | TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function ":" not found or invalid function name | TypeError: array_filter(): Argument #2 ($callback) must be a valid callback or null, function ":" not found or invalid function name
+"::" | no | yes | no | TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, invalid function name | TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, invalid function name | TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, invalid function name | Error: Class "" not found | TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, invalid function name | TypeError: array_filter(): Argument #2 ($callback) must be a valid callback or null, invalid function name
+"plain " | no | yes | no | TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function "plain " not found or invalid function name | TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, function "plain " not found or invalid function name | TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, function "plain " not found or invalid function name | Error: Call to undefined function plain () | TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "plain " not found or invalid function name | TypeError: array_filter(): Argument #2 ($callback) must be a valid callback or null, function "plain " not found or invalid function name
+"a:b" | no | yes | no | TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function "a:b" not found or invalid function name | TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, function "a:b" not found or invalid function name | TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, function "a:b" not found or invalid function name | Error: Call to undefined function a:b() | TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "a:b" not found or invalid function name | TypeError: array_filter(): Argument #2 ($callback) must be a valid callback or null, function "a:b" not found or invalid function name
+-- declared since
+[Array to string conversion]
+[Array to string conversion]
+"late" | yes | yes | yes | latea | latea | latea,lateb | latea | lateArray-lateArray | a,
+[Array to string conversion]
+[Array to string conversion]
+"LATE" | yes | yes | yes | latea | latea | latea,lateb | latea | lateArray-lateArray | a,
+[Array to string conversion]
+[Array to string conversion]
+"\\Late" | yes | yes | yes | latea | latea | latea,lateb | latea | lateArray-lateArray | a,
+[Array to string conversion]
+[Array to string conversion]
+"plain" | yes | yes | yes | pa | pa | pa,pb | pa | pArray-pArray | a,
+123
+123
+123
+p1p2
+2

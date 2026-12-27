@@ -4883,13 +4883,11 @@ pub struct Vm {
     )>,
     /// The value of such an include that ran nothing.
     pub(crate) zend_include_value: Option<Value>,
-    /// The internal functions called on C's ops, their `zend_function`
-    /// records by lower-case name.
-    pub(crate) zend_internal_functions: NameMap<Box<crate::zend_execute::InternalFunction>>,
-    /// Pointer-keyed cache of [`InternalFunction`] records (`Rc::as_ptr(b)` ->
-    /// `Box<InternalFunction>`) for O(1), zero-allocation lookup from
-    /// `call_prepared_builtin`, `INIT_USER_CALL`, `INIT_DYNAMIC_CALL`, and
-    /// `push_internal_call_frame`.
+    /// The function a fiber's bottom frame runs
+    /// ([`crate::zend_execute::zend_fiber_function`]).
+    pub(crate) zend_fiber_function: Option<Box<crate::zend_execute::InternalFunction>>,
+    /// The internal functions called on C's ops: their one `zend_function`
+    /// record each, by the function's address.
     pub(crate) zend_internal_by_ptr:
         rustc_hash::FxHashMap<usize, Box<crate::zend_execute::InternalFunction>>,
     /// The methods the call sites' first calls found, by class and
@@ -4919,6 +4917,9 @@ pub struct Vm {
     /// `zend_inline_hash_func`; nothing depends on its iteration order
     /// (declaration order is kept where it is observable).
     pub functions: NameMap<Func>,
+    /// The files whose functions are in the table, for the request's end
+    /// ([`Vm::forget_functions`]).
+    pub(crate) declared: Vec<crate::include::Declared>,
     /// Classes by lower-case name (`EG(class_table)`, a [`NameMap`]).
     /// Every change to it is counted ([`Versioned`]).
     pub classes: Versioned<crate::class_table::ClassTable>,
@@ -5244,7 +5245,7 @@ pub struct Vm {
     pub(crate) method_name_cache_next: usize,
     /// Internal reflection classes by the name `reflection::refl_class`
     /// was asked for (internal classes live as long as the VM).
-    pub(crate) refl_classes: Vec<(Box<str>, Rc<Class>)>,
+    pub(crate) refl_classes: Vec<(&'static str, Rc<Class>)>,
     /// The class the last `getAttributes($name, IS_INSTANCEOF)` filtered
     /// by, with the request it was found in (valid for the rest of that
     /// request: see `class::AttrClassCache`).

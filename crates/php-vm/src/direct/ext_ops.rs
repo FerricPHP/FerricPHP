@@ -38,6 +38,11 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
             if syntax_only {
                 return Some(Value::Bool(true));
             }
+            // As it is spelled first, by the hash its string keeps
+            // (`zend_is_callable_check_func`).
+            if vm.functions.contains_key(s) {
+                return Some(Value::Bool(true));
+            }
             let b = s.as_bytes();
             if b.is_empty() || b[0] == b'\\' {
                 return None;

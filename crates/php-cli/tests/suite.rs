@@ -44,6 +44,7 @@ mod php_cli_tests {
     mod cached_constant_expressions;
     mod call_plans;
     mod call_shapes;
+    mod callback_names;
     mod calling_protocol;
     mod casts_and_static_calls;
     mod catch_alias;
@@ -61,6 +62,7 @@ mod php_cli_tests {
     mod closure_call_kept;
     mod closure_constructor;
     mod closure_frameless_branch;
+    mod closure_invoke_reflected;
     mod closure_lives;
     mod closure_static_variables;
     mod collator_composite_locale;
@@ -161,6 +163,7 @@ mod php_cli_tests {
     mod quick_includes;
     mod quick_iterators;
     mod reference_append_memory;
+    mod reflection_handles;
     mod reflection_objects;
     mod reflection_state;
     mod reflection_types;

@@ -1650,7 +1650,7 @@ impl Vm {
         // makes of it, kept for the handler too (it looked the name up
         // twice more otherwise).
         if let Kind::Str(s) = v.kind() {
-            if let Some(f) = self.functions.get(s.as_bytes()) {
+            if let Some(f) = self.functions.get(s) {
                 let call = PendingCall::new(f.clone());
                 self.checked_callable = Some((v.clone(), call));
                 return true;
@@ -1667,7 +1667,7 @@ impl Vm {
     #[inline]
     pub(crate) fn plainly_callable(&self, v: &Value) -> bool {
         match v.kind() {
-            Kind::Str(s) => self.functions.contains_key(s.as_bytes()),
+            Kind::Str(s) => self.functions.contains_key(s),
             Kind::Object(o) => crate::object::class_of(o).lc_name.as_bytes() == b"closure",
             _ => false,
         }
@@ -2317,7 +2317,7 @@ impl Vm {
         }
         // C's `zend_call_function` internal-function path: push a real
         // `ZEND_INTERNAL_FUNCTION` frame on `vm_stack`, move `args[0..n]`
-        // directly into `ZEND_CALL_ARG`, and dispatch via `b.zend_handler`
+        // directly into `ZEND_CALL_ARG`, and dispatch via the record's handler
         // (zero legacy `Frame`, zero `call_bufs`, zero argument clones, zero
         // `Args` drop glue).
         let f = crate::zend_execute::internal_function_for_builtin(self, b);
@@ -2340,9 +2340,10 @@ impl Vm {
             (*call).prev_execute_data = self.current_execute_data;
             self.current_execute_data = call;
             let saved_stack = std::mem::replace(&mut self.vm_stack, stack);
-            let handler = b.zend_handler.get();
+            let f = &*f;
+            let handler = f.handler.get();
             let mut out = std::mem::MaybeUninit::<Value>::uninit();
-            let res = match handler(self, b, slots, n, out.as_mut_ptr()) {
+            let res = match handler(self, f, slots, n, out.as_mut_ptr()) {
                 crate::func::IcallRet::Done => Some(Ok(out.assume_init())),
                 crate::func::IcallRet::Declined => None,
                 crate::func::IcallRet::Threw => {

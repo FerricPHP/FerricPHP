@@ -2338,14 +2338,31 @@ impl Vm {
         sw: StaticWrite,
         value: impl FnOnce(&mut Vm) -> VmResult<WOp>,
     ) -> VmResult<Value> {
+        let cell = self.zend_static_prop_place(cls, name, sw)?;
+        self.zend_static_write_at(cell, value)
+    }
+
+    /// The storage slot [`Vm::zend_static_prop_write`] writes; `None` when
+    /// the set visibility leaves nothing to write to.
+    pub(crate) fn zend_static_prop_place(
+        &mut self,
+        cls: &Rc<crate::class::Class>,
+        name: &ZStr,
+        sw: StaticWrite,
+    ) -> VmResult<Option<Rc<RefCell<Value>>>> {
         let (cell, fl) = self.static_prop_cell_flags(cls, name)?;
-        let base = if fl & crate::func::flags::SET_MASK != 0
-            && self.check_static_set_access(cls, name, &cell, sw)?
-        {
-            RBase::Undef
-        } else {
-            RBase::Cell(cell)
-        };
+        let kept_out = fl & crate::func::flags::SET_MASK != 0
+            && self.check_static_set_access(cls, name, &cell, sw)?;
+        Ok((!kept_out).then_some(cell))
+    }
+
+    /// The rest of [`Vm::zend_static_prop_write`], to the slot `cell`.
+    pub(crate) fn zend_static_write_at(
+        &mut self,
+        cell: Option<Rc<RefCell<Value>>>,
+        value: impl FnOnce(&mut Vm) -> VmResult<WOp>,
+    ) -> VmResult<Value> {
+        let base = cell.map_or(RBase::Undef, RBase::Cell);
         let wop = value(self)?;
         if let (WOp::AssignOp(op, rhs), RBase::Cell(cell)) = (&wop, &base) {
             // `.=` of a string or int on a string: `concat_function` with

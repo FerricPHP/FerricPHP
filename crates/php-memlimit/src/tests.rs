@@ -1520,6 +1520,24 @@ fn a_request_far_above_the_usual_is_collected() {
 }
 
 #[test]
+fn a_heap_that_grew_while_loading_settles_once() {
+    let a = CountingAlloc::new(System);
+    assert!(!a.settle(), "only the heap's owner settles it");
+    assert!(a.bind_to_current_thread());
+    let blocks: Vec<_> = (0..4096).map(|_| alloc(&a, 1024)).collect();
+    let mut kept = Vec::new();
+    for (i, b) in blocks.into_iter().enumerate() {
+        if i % 64 == 0 {
+            kept.push(b);
+        }
+    }
+    assert!(a.settle());
+    assert!(!a.settle(), "nothing came to it since");
+    drop(kept);
+    a.unbind_current_thread();
+}
+
+#[test]
 fn observing_takes_the_owner_off_the_heap_and_gives_it_back() {
     let a = CountingAlloc::new(System);
     assert!(a.bind_to_current_thread());

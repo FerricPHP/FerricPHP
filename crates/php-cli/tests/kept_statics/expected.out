@@ -1,0 +1,1312 @@
+== request 1: v=1
+read: "k1"
+read: "k1"
+read again: "k1k1"
+read again: "k1k1"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "2231"
+inc: "2231"
+op: 2.5
+op: 4
+bad: "x"
+bad: "x"
+isset: [true,false,false,"else",true,"gone"]
+isset: [true,false,false,"else",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: {"0":1,"x":{"y":2}}
+dim: {"0":1,"x":{"y":2},"1":1}
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: [false,true,"null"]
+null: [false,true,"null"]
+unset: Error: Access to undeclared static property K::$gone :38
+unset: Error: Access to undeclared static property K::$gone :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["10!",30,"10!",30]
+P expr: ["10!",30,"10!",30]
+P expr set: ["e","301","e"]
+P expr set: ["e","3011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 2: v=1
+read: "k1"
+read: "k1"
+read again: "k1k1"
+read again: "k1k1"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "2231"
+inc: "2231"
+op: 2.5
+op: 4
+bad: "x"
+bad: "x"
+isset: [true,false,false,"else",true,"gone"]
+isset: [true,false,false,"else",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: {"0":1,"x":{"y":2}}
+dim: {"0":1,"x":{"y":2},"1":1}
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: [false,true,"null"]
+null: [false,true,"null"]
+unset: Error: Access to undeclared static property K::$gone :38
+unset: Error: Access to undeclared static property K::$gone :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["10!",30,"10!",30]
+P expr: ["10!",30,"10!",30]
+P expr set: ["e","301","e"]
+P expr set: ["e","3011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 3: v=2
+read: "k2"
+read: "k2"
+read again: "k2k2"
+read again: "k2k2"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "3342"
+inc: "3342"
+op: <Implicit conversion from float 3.5 to int loses precision :30>3
+op: <Implicit conversion from float 4.5 to int loses precision :30>4
+bad: TypeError: Cannot assign string to property K::$n of type int :31
+bad: TypeError: Cannot assign string to property K::$n of type int :31
+isset: [true,false,false,"else",true,"gone"]
+isset: [true,false,false,"else",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: {"0":0,"1":1,"x":{"y":2}}
+dim: {"0":0,"1":1,"x":{"y":2},"2":1}
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: TypeError: Cannot assign null to property K::$s of type string :37
+null: TypeError: Cannot assign null to property K::$s of type string :37
+unset: Error: Access to undeclared static property K::$gone :38
+unset: Error: Access to undeclared static property K::$gone :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["20!",60,"20!",60]
+P expr: ["20!",60,"20!",60]
+P expr set: ["e","601","e"]
+P expr set: ["e","6011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 4: v=2
+read: "k2"
+read: "k2"
+read again: "k2k2"
+read again: "k2k2"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "3342"
+inc: "3342"
+op: <Implicit conversion from float 3.5 to int loses precision :30>3
+op: <Implicit conversion from float 4.5 to int loses precision :30>4
+bad: TypeError: Cannot assign string to property K::$n of type int :31
+bad: TypeError: Cannot assign string to property K::$n of type int :31
+isset: [true,false,false,"else",true,"gone"]
+isset: [true,false,false,"else",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: {"0":0,"1":1,"x":{"y":2}}
+dim: {"0":0,"1":1,"x":{"y":2},"2":1}
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: TypeError: Cannot assign null to property K::$s of type string :37
+null: TypeError: Cannot assign null to property K::$s of type string :37
+unset: Error: Access to undeclared static property K::$gone :38
+unset: Error: Access to undeclared static property K::$gone :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["20!",60,"20!",60]
+P expr: ["20!",60,"20!",60]
+P expr set: ["e","601","e"]
+P expr set: ["e","6011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 5: v=3
+read: "other"
+read: "other"
+read again: "otherother"
+read again: "otherother"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "4453"
+inc: "4453"
+op: 4.5
+op: 6
+bad: "x"
+bad: "x"
+isset: [true,false,true,"late",true,"gone"]
+isset: [true,false,true,"late",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: Error: Cannot access protected property Other::$list :34
+dim: Error: Cannot access protected property Other::$list :34
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: [false,true,"null"]
+null: [false,true,"null"]
+unset: Error: Access to undeclared static property Other::$gone :38
+unset: Error: Access to undeclared static property Other::$gone :38
+P: Error: Undefined constant "LIMIT" :6
+P: Error: Undefined constant "LIMIT" :6
+P bare: Error: Undefined constant "LIMIT" :6
+P bare: Error: Undefined constant "LIMIT" :6
+P bare isset: Error: Undefined constant "LIMIT" :6
+P bare isset: Error: Undefined constant "LIMIT" :6
+P bare set: Error: Undefined constant "LIMIT" :6
+P bare set: Error: Undefined constant "LIMIT" :6
+P typed: Error: Undefined constant "LIMIT" :6
+P typed: Error: Undefined constant "LIMIT" :6
+P wrong: Error: Undefined constant "LIMIT" :6
+P wrong: Error: Undefined constant "LIMIT" :6
+P expr: Error: Undefined constant "LIMIT" :6
+P expr: Error: Undefined constant "LIMIT" :6
+P expr set: Error: Undefined constant "LIMIT" :6
+P expr set: Error: Undefined constant "LIMIT" :6
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: Error: Undefined constant "LIMIT" :6
+P seen: Error: Undefined constant "LIMIT" :6
+P seen set: Error: Undefined constant "LIMIT" :6
+P seen set: Error: Undefined constant "LIMIT" :6
+mine: Error: Undefined constant "LIMIT" :6
+mine: Error: Undefined constant "LIMIT" :6
+late: Error: Undefined constant "LIMIT" :6
+late: Error: Undefined constant "LIMIT" :6
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: Error: Undefined constant "LIMIT" :6
+up: Error: Undefined constant "LIMIT" :6
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: Error: Undefined constant "LIMIT" :6
+count: Error: Undefined constant "LIMIT" :6
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees Error: Undefined constant "LIMIT" :6
+dies: [1 sees Error: Undefined constant "LIMIT" :6
+closure: Error: Undefined constant "LIMIT" :6
+closure: Error: Undefined constant "LIMIT" :6
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 6: v=3
+read: "other"
+read: "other"
+read again: "otherother"
+read again: "otherother"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "4453"
+inc: "4453"
+op: 4.5
+op: 6
+bad: "x"
+bad: "x"
+isset: [true,false,true,"late",true,"gone"]
+isset: [true,false,true,"late",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: Error: Cannot access protected property Other::$list :34
+dim: Error: Cannot access protected property Other::$list :34
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: [false,true,"null"]
+null: [false,true,"null"]
+unset: Error: Access to undeclared static property Other::$gone :38
+unset: Error: Access to undeclared static property Other::$gone :38
+P: Error: Undefined constant "LIMIT" :6
+P: Error: Undefined constant "LIMIT" :6
+P bare: Error: Undefined constant "LIMIT" :6
+P bare: Error: Undefined constant "LIMIT" :6
+P bare isset: Error: Undefined constant "LIMIT" :6
+P bare isset: Error: Undefined constant "LIMIT" :6
+P bare set: Error: Undefined constant "LIMIT" :6
+P bare set: Error: Undefined constant "LIMIT" :6
+P typed: Error: Undefined constant "LIMIT" :6
+P typed: Error: Undefined constant "LIMIT" :6
+P wrong: Error: Undefined constant "LIMIT" :6
+P wrong: Error: Undefined constant "LIMIT" :6
+P expr: Error: Undefined constant "LIMIT" :6
+P expr: Error: Undefined constant "LIMIT" :6
+P expr set: Error: Undefined constant "LIMIT" :6
+P expr set: Error: Undefined constant "LIMIT" :6
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: Error: Undefined constant "LIMIT" :6
+P seen: Error: Undefined constant "LIMIT" :6
+P seen set: Error: Undefined constant "LIMIT" :6
+P seen set: Error: Undefined constant "LIMIT" :6
+mine: Error: Undefined constant "LIMIT" :6
+mine: Error: Undefined constant "LIMIT" :6
+late: Error: Undefined constant "LIMIT" :6
+late: Error: Undefined constant "LIMIT" :6
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: Error: Undefined constant "LIMIT" :6
+up: Error: Undefined constant "LIMIT" :6
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: Error: Undefined constant "LIMIT" :6
+count: Error: Undefined constant "LIMIT" :6
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees Error: Undefined constant "LIMIT" :6
+dies: [1 sees Error: Undefined constant "LIMIT" :6
+closure: Error: Undefined constant "LIMIT" :6
+closure: Error: Undefined constant "LIMIT" :6
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 7: v=4
+read: <load K>Error: Class "K" not found :25
+read: <load K>Error: Class "K" not found :25
+read again: <load K>Error: Class "K" not found :26
+read again: <load K>Error: Class "K" not found :26
+write: <load K>Error: Class "K" not found :27
+write: <load K>Error: Class "K" not found :27
+append: <load K>Error: Class "K" not found :28
+append: <load K>Error: Class "K" not found :28
+inc: <load K>Error: Class "K" not found :29
+inc: <load K>Error: Class "K" not found :29
+op: <load K>Error: Class "K" not found :30
+op: <load K>Error: Class "K" not found :30
+bad: <load K>Error: Class "K" not found :31
+bad: <load K>Error: Class "K" not found :31
+isset: <load K>Error: Class "K" not found :32
+isset: <load K>Error: Class "K" not found :32
+arg: <load K>Error: Class "K" not found :33
+arg: <load K>Error: Class "K" not found :33
+dim: <load K>Error: Class "K" not found :34
+dim: <load K>Error: Class "K" not found :34
+dynamic: <load K>Error: Class "K" not found :35
+dynamic: <load K>Error: Class "K" not found :35
+bind: <load K>Error: Class "K" not found :36
+bind: <load K>Error: Class "K" not found :36
+null: <load K>Error: Class "K" not found :37
+null: <load K>Error: Class "K" not found :37
+unset: <load K>Error: Class "K" not found :38
+unset: <load K>Error: Class "K" not found :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["40!",120,"40!",120]
+P expr: ["40!",120,"40!",120]
+P expr set: ["e","1201","e"]
+P expr set: ["e","12011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 8: v=4
+read: <load K>Error: Class "K" not found :25
+read: <load K>Error: Class "K" not found :25
+read again: <load K>Error: Class "K" not found :26
+read again: <load K>Error: Class "K" not found :26
+write: <load K>Error: Class "K" not found :27
+write: <load K>Error: Class "K" not found :27
+append: <load K>Error: Class "K" not found :28
+append: <load K>Error: Class "K" not found :28
+inc: <load K>Error: Class "K" not found :29
+inc: <load K>Error: Class "K" not found :29
+op: <load K>Error: Class "K" not found :30
+op: <load K>Error: Class "K" not found :30
+bad: <load K>Error: Class "K" not found :31
+bad: <load K>Error: Class "K" not found :31
+isset: <load K>Error: Class "K" not found :32
+isset: <load K>Error: Class "K" not found :32
+arg: <load K>Error: Class "K" not found :33
+arg: <load K>Error: Class "K" not found :33
+dim: <load K>Error: Class "K" not found :34
+dim: <load K>Error: Class "K" not found :34
+dynamic: <load K>Error: Class "K" not found :35
+dynamic: <load K>Error: Class "K" not found :35
+bind: <load K>Error: Class "K" not found :36
+bind: <load K>Error: Class "K" not found :36
+null: <load K>Error: Class "K" not found :37
+null: <load K>Error: Class "K" not found :37
+unset: <load K>Error: Class "K" not found :38
+unset: <load K>Error: Class "K" not found :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["40!",120,"40!",120]
+P expr: ["40!",120,"40!",120]
+P expr set: ["e","1201","e"]
+P expr set: ["e","12011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 9: v=5
+read: "base"
+read: "base"
+read again: "basebase"
+read again: "basebase"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "6675"
+inc: "6675"
+op: 6.5
+op: 8
+bad: "x"
+bad: "x"
+isset: [true,false,false,"else",true,"gone"]
+isset: [true,false,false,"else",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: {"0":1,"x":{"y":2}}
+dim: {"0":1,"x":{"y":2},"1":1}
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: [false,true,"null"]
+null: [false,true,"null"]
+unset: Error: Access to undeclared static property K::$gone :38
+unset: Error: Access to undeclared static property K::$gone :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["50!",150,"50!",150]
+P expr: ["50!",150,"50!",150]
+P expr set: ["e","1501","e"]
+P expr set: ["e","15011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+ {"n":"x","s":null,"list":{"0":1,"x":{"y":2},"1":1}}
+== request 10: v=5
+read: "base"
+read: "base"
+read again: "basebase"
+read again: "basebase"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "6675"
+inc: "6675"
+op: 6.5
+op: 8
+bad: "x"
+bad: "x"
+isset: [true,false,false,"else",true,"gone"]
+isset: [true,false,false,"else",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: {"0":1,"x":{"y":2}}
+dim: {"0":1,"x":{"y":2},"1":1}
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: [false,true,"null"]
+null: [false,true,"null"]
+unset: Error: Access to undeclared static property K::$gone :38
+unset: Error: Access to undeclared static property K::$gone :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["50!",150,"50!",150]
+P expr: ["50!",150,"50!",150]
+P expr set: ["e","1501","e"]
+P expr set: ["e","15011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+ {"n":"x","s":null,"list":{"0":1,"x":{"y":2},"1":1}}
+== request 11: v=1
+read: "k1"
+read: "k1"
+read again: "k1k1"
+read again: "k1k1"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "2231"
+inc: "2231"
+op: 2.5
+op: 4
+bad: "x"
+bad: "x"
+isset: [true,false,false,"else",true,"gone"]
+isset: [true,false,false,"else",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: {"0":1,"x":{"y":2}}
+dim: {"0":1,"x":{"y":2},"1":1}
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: [false,true,"null"]
+null: [false,true,"null"]
+unset: Error: Access to undeclared static property K::$gone :38
+unset: Error: Access to undeclared static property K::$gone :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["10!",30,"10!",30]
+P expr: ["10!",30,"10!",30]
+P expr set: ["e","301","e"]
+P expr set: ["e","3011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 12: v=3
+read: "other"
+read: "other"
+read again: "otherother"
+read again: "otherother"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "4453"
+inc: "4453"
+op: 4.5
+op: 6
+bad: "x"
+bad: "x"
+isset: [true,false,true,"late",true,"gone"]
+isset: [true,false,true,"late",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: Error: Cannot access protected property Other::$list :34
+dim: Error: Cannot access protected property Other::$list :34
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: [false,true,"null"]
+null: [false,true,"null"]
+unset: Error: Access to undeclared static property Other::$gone :38
+unset: Error: Access to undeclared static property Other::$gone :38
+P: Error: Undefined constant "LIMIT" :6
+P: Error: Undefined constant "LIMIT" :6
+P bare: Error: Undefined constant "LIMIT" :6
+P bare: Error: Undefined constant "LIMIT" :6
+P bare isset: Error: Undefined constant "LIMIT" :6
+P bare isset: Error: Undefined constant "LIMIT" :6
+P bare set: Error: Undefined constant "LIMIT" :6
+P bare set: Error: Undefined constant "LIMIT" :6
+P typed: Error: Undefined constant "LIMIT" :6
+P typed: Error: Undefined constant "LIMIT" :6
+P wrong: Error: Undefined constant "LIMIT" :6
+P wrong: Error: Undefined constant "LIMIT" :6
+P expr: Error: Undefined constant "LIMIT" :6
+P expr: Error: Undefined constant "LIMIT" :6
+P expr set: Error: Undefined constant "LIMIT" :6
+P expr set: Error: Undefined constant "LIMIT" :6
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: Error: Undefined constant "LIMIT" :6
+P seen: Error: Undefined constant "LIMIT" :6
+P seen set: Error: Undefined constant "LIMIT" :6
+P seen set: Error: Undefined constant "LIMIT" :6
+mine: Error: Undefined constant "LIMIT" :6
+mine: Error: Undefined constant "LIMIT" :6
+late: Error: Undefined constant "LIMIT" :6
+late: Error: Undefined constant "LIMIT" :6
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: Error: Undefined constant "LIMIT" :6
+up: Error: Undefined constant "LIMIT" :6
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: Error: Undefined constant "LIMIT" :6
+count: Error: Undefined constant "LIMIT" :6
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees Error: Undefined constant "LIMIT" :6
+dies: [1 sees Error: Undefined constant "LIMIT" :6
+closure: Error: Undefined constant "LIMIT" :6
+closure: Error: Undefined constant "LIMIT" :6
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 13: v=2
+read: "k2"
+read: "k2"
+read again: "k2k2"
+read again: "k2k2"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "3342"
+inc: "3342"
+op: <Implicit conversion from float 3.5 to int loses precision :30>3
+op: <Implicit conversion from float 4.5 to int loses precision :30>4
+bad: TypeError: Cannot assign string to property K::$n of type int :31
+bad: TypeError: Cannot assign string to property K::$n of type int :31
+isset: [true,false,false,"else",true,"gone"]
+isset: [true,false,false,"else",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: {"0":0,"1":1,"x":{"y":2}}
+dim: {"0":0,"1":1,"x":{"y":2},"2":1}
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: TypeError: Cannot assign null to property K::$s of type string :37
+null: TypeError: Cannot assign null to property K::$s of type string :37
+unset: Error: Access to undeclared static property K::$gone :38
+unset: Error: Access to undeclared static property K::$gone :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["20!",60,"20!",60]
+P expr: ["20!",60,"20!",60]
+P expr set: ["e","601","e"]
+P expr set: ["e","6011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 14: v=5
+read: "base"
+read: "base"
+read again: "basebase"
+read again: "basebase"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "6675"
+inc: "6675"
+op: 6.5
+op: 8
+bad: "x"
+bad: "x"
+isset: [true,false,false,"else",true,"gone"]
+isset: [true,false,false,"else",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: {"0":1,"x":{"y":2}}
+dim: {"0":1,"x":{"y":2},"1":1}
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: [false,true,"null"]
+null: [false,true,"null"]
+unset: Error: Access to undeclared static property K::$gone :38
+unset: Error: Access to undeclared static property K::$gone :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["50!",150,"50!",150]
+P expr: ["50!",150,"50!",150]
+P expr set: ["e","1501","e"]
+P expr set: ["e","15011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+ {"n":"x","s":null,"list":{"0":1,"x":{"y":2},"1":1}}
+== request 15: v=4
+read: <load K>Error: Class "K" not found :25
+read: <load K>Error: Class "K" not found :25
+read again: <load K>Error: Class "K" not found :26
+read again: <load K>Error: Class "K" not found :26
+write: <load K>Error: Class "K" not found :27
+write: <load K>Error: Class "K" not found :27
+append: <load K>Error: Class "K" not found :28
+append: <load K>Error: Class "K" not found :28
+inc: <load K>Error: Class "K" not found :29
+inc: <load K>Error: Class "K" not found :29
+op: <load K>Error: Class "K" not found :30
+op: <load K>Error: Class "K" not found :30
+bad: <load K>Error: Class "K" not found :31
+bad: <load K>Error: Class "K" not found :31
+isset: <load K>Error: Class "K" not found :32
+isset: <load K>Error: Class "K" not found :32
+arg: <load K>Error: Class "K" not found :33
+arg: <load K>Error: Class "K" not found :33
+dim: <load K>Error: Class "K" not found :34
+dim: <load K>Error: Class "K" not found :34
+dynamic: <load K>Error: Class "K" not found :35
+dynamic: <load K>Error: Class "K" not found :35
+bind: <load K>Error: Class "K" not found :36
+bind: <load K>Error: Class "K" not found :36
+null: <load K>Error: Class "K" not found :37
+null: <load K>Error: Class "K" not found :37
+unset: <load K>Error: Class "K" not found :38
+unset: <load K>Error: Class "K" not found :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["40!",120,"40!",120]
+P expr: ["40!",120,"40!",120]
+P expr set: ["e","1201","e"]
+P expr set: ["e","12011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 16: v=1
+read: "k1"
+read: "k1"
+read again: "k1k1"
+read again: "k1k1"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "2231"
+inc: "2231"
+op: 2.5
+op: 4
+bad: "x"
+bad: "x"
+isset: [true,false,false,"else",true,"gone"]
+isset: [true,false,false,"else",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: {"0":1,"x":{"y":2}}
+dim: {"0":1,"x":{"y":2},"1":1}
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: [false,true,"null"]
+null: [false,true,"null"]
+unset: Error: Access to undeclared static property K::$gone :38
+unset: Error: Access to undeclared static property K::$gone :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["10!",30,"10!",30]
+P expr: ["10!",30,"10!",30]
+P expr set: ["e","301","e"]
+P expr set: ["e","3011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62
+== request 17: v=1
+read: "k1"
+read: "k1"
+read again: "k1k1"
+read again: "k1k1"
+write: "w"
+write: "w"
+append: "wa"
+append: "waa"
+inc: "2231"
+inc: "2231"
+op: 2.5
+op: 4
+bad: "x"
+bad: "x"
+isset: [true,false,false,"else",true,"gone"]
+isset: [true,false,false,"else",true,"gone"]
+arg: "waawaa&waa&"
+arg: "waa&waa&&waa&&"
+dim: {"0":1,"x":{"y":2}}
+dim: {"0":1,"x":{"y":2},"1":1}
+dynamic: "waa&&waa&&waa&&"
+dynamic: "waa&&waa&&waa&&"
+bind: ["waa&&=","through","bound!","through"]
+bind: ["through=","through","bound!","through"]
+null: [false,true,"null"]
+null: [false,true,"null"]
+unset: Error: Access to undeclared static property K::$gone :38
+unset: Error: Access to undeclared static property K::$gone :38
+P: ["plain",null,5,null,1,false,false]
+P: ["plain",null,5,null,1,false,false]
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare: Error: Typed static property P::$bare must not be accessed before initialization :40
+P bare isset: [false,"none",true]
+P bare isset: [false,"none",true]
+P bare set: [12,13,true]
+P bare set: [12,13,true]
+P typed: [9,10,4]
+P typed: [9,10,4]
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P wrong: TypeError: Cannot assign array to property P::$typed of type int :44
+P expr: ["10!",30,"10!",30]
+P expr: ["10!",30,"10!",30]
+P expr set: ["e","301","e"]
+P expr set: ["e","3011","e"]
+P prot: Error: Cannot access protected property P::$prot :47
+P prot: Error: Cannot access protected property P::$prot :47
+P priv: Error: Cannot access private property P::$priv :48
+P priv: Error: Cannot access private property P::$priv :48
+P seen: ["seen","s","r","r"]
+P seen: ["r","s","r","r"]
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+P seen set: Error: Cannot modify private(set) property P::$seen from global scope :50
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+mine: ["P priv plain plain prot","P priv Q plain plain prot","P priv plain plain prot","P priv plain plain prot"]
+late: ["P priv","P priv","P priv"]
+late: ["P priv","P priv","P priv"]
+late Q: Error: Cannot access private property Q::$priv :10
+late Q: Error: Cannot access private property Q::$priv :10
+up: ["prot+ plain^ prot+ Q plain","prot++ plain^^ prot++ Q plain"]
+up: ["prot+++ plain^^^ prot+++ Q plain","prot++++ plain^^^^ prot++++ Q plain"]
+hers: Error: Cannot access private property P::$priv :17
+hers: Error: Cannot access private property P::$priv :17
+count: ["5\/5","8\/11","12\/12","16\/16"]
+count: ["20\/20","23\/12","27\/27","31\/31"]
+T: ["trait.trait.","trait.trait.","trait.","trait."]
+T: ["trait..trait..","trait..trait..","trait..","trait.."]
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T read: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :58>"traittrait"
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+T write: <Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59><Increment on non-numeric string is deprecated, use str_increment() instead :59><Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait :59>true
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+dies: [1 sees string][2 sees null]["by the destructor","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+closure: ["P priv","Q priv","by the destructorstr"]
+nowhere: Error: Cannot access "self" when no class scope is active :62
+nowhere: Error: Cannot access "self" when no class scope is active :62

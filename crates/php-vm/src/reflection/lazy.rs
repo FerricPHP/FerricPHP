@@ -105,6 +105,27 @@ pub(crate) fn object_for(vm: &mut Vm, o: &Obj, name: Option<&ZStr>) -> VmResult<
     init(vm, o)
 }
 
+/// The object whose slot `slot` a hook of `o` reads or writes past the hooks
+/// (`parent::$prop::get()`, `getRawValue()`): [`object_for`] of a property
+/// without hooks.
+pub(crate) fn object_for_slot(vm: &mut Vm, o: &Obj, slot: usize) -> VmResult<Obj> {
+    let Some(i) = info(o) else {
+        return Ok(o.clone());
+    };
+    if i.initialized {
+        return match i.instance {
+            Some(inst) => object_for_slot(vm, &inst, slot),
+            None => Ok(o.clone()),
+        };
+    }
+    if i.initializing || !slot_is_lazy(o, slot) {
+        return Ok(o.clone());
+    }
+    // (`init` holds the initializer's last handle while it runs.)
+    drop(i);
+    init(vm, o)
+}
+
 /// Forces initialization (if lazy) and returns the real instance.
 pub(crate) fn force_init(vm: &mut Vm, o: &Obj) -> VmResult<Obj> {
     object_for(vm, o, None)

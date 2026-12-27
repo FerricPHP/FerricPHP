@@ -1,0 +1,39 @@
+bool(false)
+NULL
+bool(false)
+bool(false)
+NULL
+bool(false)
+bool(false)
+NULL
+bool(false)
+bool(false)
+int(0)
+Method [ <internal> public method __invoke ] {
+}
+string(4) "Core"
+__construct bind bindTo call fromCallable getCurrent __invoke bool(true)
+bool(true)
+bool(false)
+Closure [ <internal> public method x ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> mixed ...$arguments ]
+  }
+}
+string(4) "Core"
+Closure [ <internal:Core> function strlen ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <required> string $string ]
+  }
+  - Return [ int ]
+}
+Method [ <internal> public method __invoke ] {
+
+  - Parameters [0] {
+  }
+  - Return [ int ]
+}
+Method [ <internal> public method __invoke ] {
+}

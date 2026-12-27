@@ -51,6 +51,7 @@ mod source;
 mod types;
 
 use crate::class::{AttributeInfo, Class, ClassConst};
+use crate::closure::ClosureData;
 use crate::func::{flags, Args, Builtin, Func, Method};
 use crate::object;
 use crate::opcode::ParamInfo;
@@ -97,14 +98,24 @@ pub(crate) mod acc {
     pub const READONLY_CLASS: i64 = 65536;
 }
 
+/// What a [`FnRef`] reflects. A method is held by its entry alone, which
+/// holds the function: a handle on the function as well was one more count
+/// to write, up and down, in a function that is mostly never called
+/// (`getMethods()` reflects each method of a class).
+#[derive(Clone)]
+pub(crate) enum Reflected {
+    /// A function or closure.
+    Function(Func),
+    /// A method entry (its name may be a trait alias).
+    Method(Rc<Method>),
+}
+
 /// A reflected function or method (`zend_function` + `intern->ce` +
 /// `intern->obj`).
 #[derive(Clone)]
 pub(crate) struct FnRef {
-    /// The function body.
-    pub func: Func,
-    /// The method entry, for methods (its name may be a trait alias).
-    pub method: Option<Rc<Method>>,
+    /// The function or method ([`FnRef::func`], [`FnRef::entry`]).
+    pub what: Reflected,
     /// The reflected class (`intern->ce`) for methods.
     pub class: Option<Rc<Class>>,
     /// The closure object (`intern->obj`).
@@ -112,11 +123,28 @@ pub(crate) struct FnRef {
 }
 
 impl FnRef {
+    /// The function body.
+    #[inline]
+    pub fn func(&self) -> &Func {
+        match &self.what {
+            Reflected::Function(f) => f,
+            Reflected::Method(m) => &m.func,
+        }
+    }
+
+    /// The method entry, for methods.
+    #[inline]
+    pub fn entry(&self) -> Option<&Rc<Method>> {
+        match &self.what {
+            Reflected::Function(_) => None,
+            Reflected::Method(m) => Some(m),
+        }
+    }
+
     /// A plain function.
     pub fn function(func: Func) -> Self {
         FnRef {
-            func,
-            method: None,
+            what: Reflected::Function(func),
             class: None,
             closure: None,
         }
@@ -125,102 +153,137 @@ impl FnRef {
     /// A method of `class`.
     pub fn method(m: &Rc<Method>, class: &Rc<Class>) -> Self {
         FnRef {
-            func: m.func.clone(),
-            method: Some(m.clone()),
+            what: Reflected::Method(m.clone()),
             class: Some(class.clone()),
             closure: None,
         }
     }
 
-    /// The function of closure object `c` (with data `d`). A fake closure
-    /// of a `__call`/`__callStatic` trampoline reflects as the internal
-    /// function of `zend_closure_from_frame`: named after the called
-    /// method, with `zend_call_trampoline_arginfo` (`mixed ...$arguments`).
-    pub fn of_closure(c: &Obj, d: &crate::closure::ClosureData) -> Self {
-        let func = match &d.magic_name {
-            Some(name) => Func::Builtin(Rc::new(Builtin::new(
-                name.clone(),
-                crate::func::Signature {
-                    params: vec![ParamInfo {
-                        name: ZStr::from("arguments"),
-                        by_ref: false,
-                        variadic: true,
-                        ty: Some(TypeDecl::mixed()),
-                        has_default: false,
-                        default_text: None,
-                        promote: 0,
-                        sensitive: false,
-                        default_expr: None,
-                        doc_comment: None,
-                        attributes: crate::few::Few::new(),
-                    }],
-                    defaults: Vec::new(),
-                    required: 0,
-                    return_type: None,
-                },
-                flags::PUBLIC
-                    | flags::VARIADIC
-                    | (d.func.flags() & (flags::STATIC | flags::RETURN_REF | flags::DEPRECATED)),
-                reflected_trampoline,
-            ))),
-            None => d.func.clone(),
-        };
+    /// The function of closure object `c` (with data `d`).
+    pub fn of_closure(c: &Obj, d: &ClosureData) -> Self {
         FnRef {
-            func,
-            method: None,
+            what: Reflected::Function(Self::closure_func(d)),
             class: None,
             closure: Some(c.clone()),
         }
     }
 
+    /// `zend_get_closure_invoke_method`: the method `__invoke` of `Closure`
+    /// (`class`) for a closure with data `d`, whose parameters it shows.
+    /// `closure`: the object, where the reflection object keeps it.
+    pub fn invoke_of_closure(class: &Rc<Class>, d: &ClosureData, closure: Option<&Obj>) -> Self {
+        FnRef {
+            what: Reflected::Method(Rc::new(Method {
+                name: ZStr::from("__invoke"),
+                func: Self::closure_func(d),
+                flags: flags::PUBLIC,
+                scope: Rc::downgrade(class),
+                proto_scope: Rc::downgrade(class),
+            })),
+            class: Some(class.clone()),
+            closure: closure.cloned(),
+        }
+    }
+
+    /// What a closure with data `d` reflects as: its function. A fake
+    /// closure of a `__call`/`__callStatic` trampoline reflects as the
+    /// internal function of `zend_closure_from_frame`: named after the
+    /// called method, with `zend_call_trampoline_arginfo`
+    /// (`mixed ...$arguments`), or none by `Closure::fromCallable()`.
+    fn closure_func(d: &ClosureData) -> Func {
+        match &d.magic_name {
+            Some(name) => {
+                let arguments = ParamInfo {
+                    name: ZStr::from("arguments"),
+                    by_ref: false,
+                    variadic: true,
+                    ty: Some(TypeDecl::mixed()),
+                    has_default: false,
+                    default_text: None,
+                    promote: 0,
+                    sensitive: false,
+                    default_expr: None,
+                    doc_comment: None,
+                    attributes: crate::few::Few::new(),
+                };
+                let (params, shown) = if d.from_callable {
+                    (Vec::new(), 0)
+                } else {
+                    (vec![arguments], flags::VARIADIC | flags::RETURN_REF)
+                };
+                Func::Builtin(Rc::new(Builtin::new(
+                    name.clone(),
+                    crate::func::Signature {
+                        params,
+                        defaults: Vec::new(),
+                        required: 0,
+                        return_type: None,
+                    },
+                    flags::PUBLIC
+                        | flags::NO_MODULE
+                        | (flags::VARIADIC & shown)
+                        | (d.func.flags() & (flags::STATIC | flags::DEPRECATED | shown)),
+                    reflected_trampoline,
+                )))
+            }
+            None => d.func.clone(),
+        }
+    }
+
+    /// `Closure::__invoke`, which calls the closure it is called on
+    /// (`ZEND_ACC_CALL_VIA_HANDLER`).
+    pub fn is_closure_invoke(&self) -> bool {
+        self.entry().is_some_and(|m| {
+            m.name.as_bytes() == b"__invoke"
+                && m.scope
+                    .upgrade()
+                    .is_some_and(|c| c.lc_name.as_bytes() == b"closure")
+        })
+    }
+
     /// `Closure::__invoke` of a closure object: an internal trampoline
     /// with the closure's (userland) arginfo (`ZEND_ACC_USER_ARG_INFO`).
     pub fn is_trampoline(&self) -> bool {
-        self.func.is_user()
-            && self.method.as_ref().is_some_and(|m| {
-                m.name.as_bytes() == b"__invoke"
-                    && m.scope
-                        .upgrade()
-                        .is_some_and(|c| c.lc_name.as_bytes() == b"closure")
-            })
+        self.func().is_user() && self.is_closure_invoke()
     }
 
     /// Whether this is user code (`ZEND_USER_FUNCTION`).
     pub fn is_user(&self) -> bool {
-        self.func.is_user() && !self.is_trampoline()
+        self.func().is_user() && !self.is_trampoline()
     }
 
     /// The function name (`common.function_name`).
     pub fn name(&self) -> ZStr {
-        match &self.method {
+        match self.entry() {
             Some(m) => m.name.clone(),
-            None => self.func.name().clone(),
+            None => self.func().name().clone(),
         }
     }
 
     /// The function flags, with method modifiers.
     pub fn flags(&self) -> u32 {
-        match &self.method {
+        match self.entry() {
             Some(m) => {
                 m.flags
-                    | (self.func.flags()
+                    | (self.func().flags()
                         & !(flags::VISIBILITY | flags::STATIC | flags::FINAL | flags::ABSTRACT))
             }
-            None => self.func.flags(),
+            None => self.func().flags(),
         }
     }
 
     /// The declaring class (`common.scope`).
     pub fn scope(&self, vm: &Vm) -> Option<Rc<Class>> {
-        if let Some(m) = &self.method {
+        if let Some(m) = self.entry() {
             return Some(m.scope());
         }
         if let Some(c) = &self.closure {
-            if let Some(d) = vm.closure_data(c) {
-                return d.scope;
+            // (Read in place, as every one-field read of a closure here.)
+            if let Some(scope) = object::internal::<ClosureData, _>(c, |d| d.scope.clone()) {
+                return scope;
             }
         }
-        if let Func::User(u) = &self.func {
+        if let Func::User(u) = self.func() {
             if let Some(cn) = &u.class_name {
                 return vm.find_class(cn.as_bytes());
             }
@@ -292,7 +355,7 @@ pub(crate) enum Refl {
     Const { class: Rc<Class>, c: Rc<ClassConst> },
     /// `ReflectionType` subclasses.
     Type {
-        ty: TypeDecl,
+        ty: types::TypeState,
         scope: Option<Rc<Class>>,
         legacy: bool,
     },
@@ -515,7 +578,7 @@ pub(crate) fn rexc(vm: &mut Vm, msg: &str) -> Throw {
 /// Creates a reflection object of class `class` with state `r`.
 pub(crate) fn new_refl(
     vm: &mut Vm,
-    class: &str,
+    class: &'static str,
     r: Refl,
     name: Option<&ZStr>,
     cname: Option<&ZStr>,
@@ -538,19 +601,26 @@ pub(crate) fn set_getters(cls: &Rc<Class>, list: &[(&str, crate::func::GetterFn)
 }
 
 /// The reflection class named `class`, for [`new_refl_of`].
-pub(crate) fn refl_class(vm: &mut Vm, class: &str) -> VmResult<Rc<Class>> {
+pub(crate) fn refl_class(vm: &mut Vm, class: &'static str) -> VmResult<Rc<Class>> {
     // The internal reflection classes, looked up once per VM
     // (`Vm::refl_classes`: every reflection object a loop made looked its
     // class up by name, ~750,000 lookups in a framework application's unit
     // tests). A user class (a subclass of one) is looked up every time.
-    if let Some((_, c)) = vm.refl_classes.iter().find(|(n, _)| &**n == class) {
+    // Each caller's literal is found by its address, read from the list
+    // alone; one not seen before is looked up by name, then listed.
+    let at = class.as_ptr();
+    if let Some((_, c)) = vm
+        .refl_classes
+        .iter()
+        .find(|(n, _)| n.as_ptr() == at && n.len() == class.len())
+    {
         return Ok(Rc::clone(c));
     }
     let c = vm
         .find_class(class.as_bytes())
         .ok_or_else(|| vm.make_throw("Error", &format!("Class \"{class}\" not found")))?;
-    if c.decl.is_none() && vm.refl_classes.len() < 16 {
-        vm.refl_classes.push((Box::from(class), Rc::clone(&c)));
+    if c.decl.is_none() && vm.refl_classes.len() < 32 {
+        vm.refl_classes.push((class, Rc::clone(&c)));
     }
     Ok(c)
 }
