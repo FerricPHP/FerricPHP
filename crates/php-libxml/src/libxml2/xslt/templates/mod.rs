@@ -32,8 +32,7 @@ use std::ptr;
 /// After this call the pointer must not be dereferenced.
 /// Calling `xsltFreeTemplate` twice on the same pointer is undefined
 /// behaviour.
-#[no_mangle]
-pub unsafe extern "C" fn xsltFreeTemplate(templ: *mut _xsltTemplate) {
+pub unsafe fn xsltFreeTemplate(templ: *mut _xsltTemplate) {
     if templ.is_null() {
         return;
     }
@@ -110,8 +109,7 @@ pub unsafe extern "C" fn xsltFreeTemplate(templ: *mut _xsltTemplate) {
 /// # Safety
 ///
 /// After this call the stylesheet's template pointers are invalidated.
-#[no_mangle]
-pub unsafe extern "C" fn xsltFreeTemplates(style: *mut _xsltStylesheet) {
+pub unsafe fn xsltFreeTemplates(style: *mut _xsltStylesheet) {
     if style.is_null() {
         return;
     }

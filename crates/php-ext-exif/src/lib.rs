@@ -16,6 +16,8 @@
 //! | `IMAGETYPE_*`, `EXIF_USE_MBSTRING`, `exif.*` INI | [`Exif::register`] |
 //! | `php_image_register_handler()` (image types of other modules) | [`register_image_handler`] |
 
+#![forbid(unsafe_code)]
+
 mod convert;
 mod exif;
 mod image;

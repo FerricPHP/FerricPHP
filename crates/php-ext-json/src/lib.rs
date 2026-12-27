@@ -13,6 +13,8 @@
 //! The per-request last-error state (`JSON_G(error_details)`) lives in a
 //! thread-local [`JsonState`], reset at request shutdown.
 
+#![forbid(unsafe_code)]
+
 mod host;
 
 use host::VmJsonHost;

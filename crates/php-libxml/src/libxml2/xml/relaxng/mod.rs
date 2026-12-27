@@ -211,19 +211,7 @@ impl RelaxNgPattern {
         }
     }
 
-    /// Create a simple element pattern with a name.
-    pub fn element(name: &str) -> Self {
-        let mut p = Self::new(RelaxNgPatternType::Element);
-        p.name_class = Some(RelaxNgNameClass::Name(name.to_string()));
-        p
-    }
 
-    /// Create a simple attribute pattern with a name.
-    pub fn attribute(name: &str) -> Self {
-        let mut p = Self::new(RelaxNgPatternType::Attribute);
-        p.name_class = Some(RelaxNgNameClass::Name(name.to_string()));
-        p
-    }
 
     /// Create a text pattern.
     pub const fn text() -> Self {
@@ -406,12 +394,6 @@ impl RelaxNgValidCtxt {
         self.nb_errors += 1;
     }
 
-    /// Set the context for subsequent `record_error` calls (upstream
-    /// `xmlRelaxNGAddValidError` reports against `ctxt->node`).
-    pub fn set_error_context(&mut self, code: i32, line: i32) {
-        self.cur_code = code;
-        self.cur_line = line;
-    }
 
     /// Get the current path as a string (e.g., "/root/child").
     pub fn current_path(&self) -> String {
@@ -433,42 +415,29 @@ impl Default for RelaxNgValidCtxt {
 // Internal helpers for RELAX NG parsing
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/// Borrow a non-NULL NUL-terminated pointer as a byte slice.
+unsafe fn cstr_bytes<'a>(p: *const u8) -> Option<&'a [u8]> {
+    if p.is_null() {
+        None
+    } else {
+        Some(std::ffi::CStr::from_ptr(p.cast()).to_bytes())
+    }
+}
+
 /// Get the local name of an element node (strip namespace prefix).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_local_name(node: *mut _xmlNode) -> String {
     if node.is_null() {
         return String::new();
     }
     unsafe {
-        let name = (*node).name;
-        if name.is_null() {
-            return String::new();
-        }
-        let mut len = 0;
-        while *name.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(name, len);
-        if let Ok(s) = std::str::from_utf8(slice) {
-            if let Some(pos) = s.find(':') {
-                s[pos + 1..].to_string()
-            } else {
-                s.to_string()
-            }
-        } else {
-            String::new()
-        }
+        cstr_bytes((*node).name)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .map(|s| s.find(':').map_or(s, |pos| &s[pos + 1..]).to_string())
+            .unwrap_or_default()
     }
 }
 
 /// Get the text content of an xmlNode (recursively collects text children).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_node_text(node: *mut _xmlNode) -> String {
     if node.is_null() {
         return String::new();
@@ -477,17 +446,12 @@ unsafe fn get_node_text(node: *mut _xmlNode) -> String {
     unsafe {
         let mut child = (*node).children;
         while !child.is_null() {
-            if ((*child).type_ == XML_TEXT_NODE as c_int
-                || (*child).type_ == XML_CDATA_SECTION_NODE as c_int)
-                && !(*child).content.is_null()
+            if (*child).type_ == XML_TEXT_NODE as c_int
+                || (*child).type_ == XML_CDATA_SECTION_NODE as c_int
             {
-                let content = (*child).content;
-                let mut len = 0;
-                while *content.add(len) != 0 {
-                    len += 1;
+                if let Some(slice) = cstr_bytes((*child).content) {
+                    result.push_str(&String::from_utf8_lossy(slice));
                 }
-                let slice = std::slice::from_raw_parts(content, len);
-                result.push_str(&String::from_utf8_lossy(slice));
             }
             child = (*child).next;
         }
@@ -496,81 +460,44 @@ unsafe fn get_node_text(node: *mut _xmlNode) -> String {
 }
 
 /// Get the qualified name of a node (with namespace prefix if available).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_node_qname(node: *mut _xmlNode) -> String {
     if node.is_null() {
         return String::new();
     }
     unsafe {
         let ns = (*node).ns;
-        let prefix = if !ns.is_null() && !(*ns).prefix.is_null() {
-            let mut len = 0;
-            while *(*ns).prefix.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts((*ns).prefix, len);
-            if let Ok(s) = std::str::from_utf8(slice) {
-                format!("{}:", s)
-            } else {
-                String::new()
-            }
+        let prefix = if !ns.is_null() {
+            cstr_bytes((*ns).prefix)
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .map(|s| format!("{s}:"))
+                .unwrap_or_default()
         } else {
             String::new()
         };
-
-        let name = (*node).name;
-        if name.is_null() {
-            return String::new();
-        }
-        let mut len = 0;
-        while *name.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(name, len);
-        if let Ok(s) = std::str::from_utf8(slice) {
-            format!("{}{}", prefix, s)
-        } else {
-            String::new()
-        }
+        cstr_bytes((*node).name)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .map(|s| format!("{prefix}{s}"))
+            .unwrap_or_default()
     }
 }
 
 /// Get the namespace URI of a node.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_node_ns_uri(node: *mut _xmlNode) -> Option<String> {
     if node.is_null() {
         return None;
     }
     unsafe {
         let ns = (*node).ns;
-        if ns.is_null() || (*ns).href.is_null() {
+        if ns.is_null() {
             return None;
         }
-        let href = (*ns).href;
-        let mut len = 0;
-        while *href.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(href, len);
-        if let Ok(s) = std::str::from_utf8(slice) {
-            Some(s.to_string())
-        } else {
-            None
-        }
+        cstr_bytes((*ns).href)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .map(str::to_string)
     }
 }
 
 /// Get an attribute value from an xmlNode.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_attr(node: *mut _xmlNode, name: &str) -> Option<String> {
     if node.is_null() {
         return None;
@@ -578,18 +505,8 @@ unsafe fn get_attr(node: *mut _xmlNode, name: &str) -> Option<String> {
     unsafe {
         let mut prop = (*node).properties;
         while !prop.is_null() {
-            let prop_name = (*prop).name;
-            if !prop_name.is_null() {
-                let mut len = 0;
-                while *prop_name.add(len) != 0 {
-                    len += 1;
-                }
-                let slice = std::slice::from_raw_parts(prop_name, len);
-                if let Ok(s) = std::str::from_utf8(slice) {
-                    if s == name {
-                        return Some(get_node_text(prop as *mut _xmlNode));
-                    }
-                }
+            if cstr_bytes((*prop).name).and_then(|s| std::str::from_utf8(s).ok()) == Some(name) {
+                return Some(get_node_text(prop as *mut _xmlNode));
             }
             prop = (*prop).next;
         }
@@ -597,37 +514,6 @@ unsafe fn get_attr(node: *mut _xmlNode, name: &str) -> Option<String> {
     None
 }
 
-/// Check if an xmlNode is an element with a given local name.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
-#[allow(dead_code)]
-unsafe fn node_is(node: *mut _xmlNode, local_name: &str) -> bool {
-    if node.is_null() {
-        return false;
-    }
-    unsafe {
-        let name = (*node).name;
-        if name.is_null() {
-            return false;
-        }
-        let mut len = 0;
-        while *name.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(name, len);
-        if let Ok(s) = std::str::from_utf8(slice) {
-            let local = if let Some(pos) = s.find(':') {
-                &s[pos + 1..]
-            } else {
-                s
-            };
-            return local == local_name;
-        }
-    }
-    false
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // RELAX NG Schema Parsing
@@ -680,61 +566,9 @@ unsafe fn doc_url(doc: *mut _xmlDoc) -> Option<String> {
     if doc.is_null() {
         return None;
     }
-    unsafe {
-        let url = (*doc).URL;
-        if url.is_null() {
-            return None;
-        }
-        let mut len = 0;
-        while *url.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(url, len);
-        Some(String::from_utf8_lossy(slice).to_string())
-    }
+    unsafe { cstr_bytes((*doc).URL).map(|s| String::from_utf8_lossy(s).into_owned()) }
 }
 
-/// Resolve a (possibly relative) RELAX NG `href` against the base URL of the
-/// grammar that references it. Mirrors upstream relaxng.c (include /
-/// externalRef handling): `base = xmlNodeGetBase(cur->doc, cur);
-/// URL = xmlBuildURI(href, base);` — a bare relative name resolves against
-/// the including schema's own location, not the process CWD.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an _xmlDoc or NULL.
-unsafe fn resolve_rng_href(doc: *mut _xmlDoc, href: &str) -> String {
-    let Some(base) = (unsafe { doc_url(doc) }) else {
-        // Memory-parse (or URL-less): keep the raw href (relative names then
-        // resolve against the CWD, matching upstream's NULL base).
-        return href.to_string();
-    };
-    if base.is_empty() {
-        return href.to_string();
-    }
-    let Ok(base_c) = std::ffi::CString::new(base.as_str()) else {
-        return href.to_string();
-    };
-    let Ok(href_c) = std::ffi::CString::new(href) else {
-        return href.to_string();
-    };
-    let resolved = crate::libxml2::abi::exports_uri::xmlBuildURI(href_c.as_ptr(), base_c.as_ptr());
-    if resolved.is_null() {
-        href.to_string()
-    } else {
-        // xmlBuildURI returns an xmlChar* string (not a doc); convert bytes.
-        unsafe {
-            let mut len = 0;
-            while *resolved.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts(resolved, len);
-            let s = String::from_utf8_lossy(slice).to_string();
-            crate::libxml2::abi::allocator::xmlFreeImpl(resolved as *mut core::ffi::c_void);
-            s
-        }
-    }
-}
 
 /// Parse a RELAX NG schema from a document.
 ///
@@ -1558,7 +1392,7 @@ unsafe fn rng_nc_matches_node(nc: &RelaxNgNameClass, node: *mut _xmlNode) -> boo
 /// Attribute patterns carry their value constraint as a child pattern:
 /// `<attribute name="test"><ref name="exprValue"/></attribute>` where the ref
 /// resolves (possibly indirectly) to a `<data>`/`<value>`/`<choice>`.
-unsafe fn rng_attr_value_valid(
+fn rng_attr_value_valid(
     pattern: &RelaxNgPattern,
     value: &str,
     schema: &RelaxNgSchema,
@@ -1815,7 +1649,7 @@ unsafe fn rng_match_ends(
                             // registers in the document's tables, which
                             // xmlValidateDocumentFinal then walks.
                             if let Some(dt) =
-                                unsafe { rng_pattern_idref_datatype(pattern, schema, 0) }
+                                { rng_pattern_idref_datatype(pattern, schema, 0) }
                             {
                                 unsafe {
                                     rng_register_attr_id_ref(
@@ -1921,17 +1755,10 @@ unsafe fn rng_element_text(node: *mut _xmlNode) -> String {
     let mut child = (*node).children;
     while !child.is_null() {
         let t = (*child).type_;
-        if (t == XML_TEXT_NODE as c_int || t == XML_CDATA_SECTION_NODE as c_int)
-            && !(*child).content.is_null()
-        {
-            let content = (*child).content;
-            let mut len = 0;
-            while *content.add(len) != 0 {
-                len += 1;
+        if t == XML_TEXT_NODE as c_int || t == XML_CDATA_SECTION_NODE as c_int {
+            if let Some(slice) = cstr_bytes((*child).content) {
+                out.push_str(&String::from_utf8_lossy(slice));
             }
-            out.push_str(&String::from_utf8_lossy(core::slice::from_raw_parts(
-                content, len,
-            )));
         }
         child = (*child).next;
     }
@@ -2252,142 +2079,6 @@ fn rng_validate_element_pattern(
     }
 }
 
-/// Validate an element's content model (the child patterns of an element
-/// pattern) against the element's child nodes.
-///
-/// An empty content model requires no element children; a single structural
-/// pattern (sequence/choice/interleave/group/zeroOrMore/oneOrMore/optional)
-/// consumes the child list with its own logic; anything else is an implicit
-/// sequence over the element's element-children, where a `text` pattern
-/// validates against the element itself (any text is allowed) without
-/// consuming a child.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
-///
-/// Retained for the `rng_validate_pattern` dispatch used by callers that hand
-/// the validator a composite start pattern directly; the element content path
-/// now goes through `rng_match_seq`/`rng_match_interleave`.
-#[allow(dead_code)]
-fn rng_validate_content(
-    content: &[RelaxNgPattern],
-    node: *mut _xmlNode,
-    schema: &RelaxNgSchema,
-    ctxt: &mut RelaxNgValidCtxt,
-) -> bool {
-    if content.is_empty() {
-        return rng_validate_empty_pattern(node, ctxt);
-    }
-    if content.len() == 1 {
-        let p = &content[0];
-        match p.pattern_type {
-            RelaxNgPatternType::Sequence
-            | RelaxNgPatternType::Choice
-            | RelaxNgPatternType::Interleave
-            | RelaxNgPatternType::Group
-            | RelaxNgPatternType::ZeroOrMore
-            | RelaxNgPatternType::OneOrMore
-            | RelaxNgPatternType::Optional
-            | RelaxNgPatternType::List => {
-                return rng_validate_pattern(p, node, schema, ctxt);
-            }
-            RelaxNgPatternType::Text => return rng_validate_text_pattern(node, ctxt),
-            RelaxNgPatternType::Empty => return rng_validate_empty_pattern(node, ctxt),
-            RelaxNgPatternType::Data => return rng_validate_data_pattern(p, node, ctxt),
-            RelaxNgPatternType::Value => return rng_validate_value_pattern(p, node, ctxt),
-            RelaxNgPatternType::Attribute => {
-                return rng_validate_attribute_pattern(p, node, schema, ctxt)
-            }
-            _ => {}
-        }
-    }
-
-    unsafe {
-        // Collect the element's element-children in document order.
-        let mut child_nodes: Vec<*mut _xmlNode> = Vec::new();
-        let mut child = (*node).children;
-        while !child.is_null() {
-            if (*child).type_ == XML_ELEMENT_NODE as c_int {
-                child_nodes.push(child);
-            }
-            child = (*child).next;
-        }
-
-        let mut valid = true;
-        let mut child_idx = 0;
-        for child_pat in content {
-            // Patterns over the element's own character data and attributes
-            // do NOT consume an element child: `text` matches any text,
-            // `data`/`value` validate the concatenated text content,
-            // `attribute` validates the element's attributes, and `empty`
-            // requires no element children (upstream relaxng.c treats these
-            // against the element's data/attributes, not its child list).
-            match child_pat.pattern_type {
-                RelaxNgPatternType::Text => {
-                    valid &= rng_validate_text_pattern(node, ctxt);
-                    continue;
-                }
-                RelaxNgPatternType::Data => {
-                    valid &= rng_validate_data_pattern(child_pat, node, ctxt);
-                    continue;
-                }
-                RelaxNgPatternType::Value => {
-                    valid &= rng_validate_value_pattern(child_pat, node, ctxt);
-                    continue;
-                }
-                RelaxNgPatternType::Attribute => {
-                    valid &= rng_validate_attribute_pattern(child_pat, node, schema, ctxt);
-                    continue;
-                }
-                RelaxNgPatternType::Empty => {
-                    valid &= rng_validate_empty_pattern(node, ctxt);
-                    continue;
-                }
-                _ => {}
-            }
-            if child_idx >= child_nodes.len() {
-                match child_pat.pattern_type {
-                    RelaxNgPatternType::Optional | RelaxNgPatternType::ZeroOrMore => {
-                        // These are fine to have no matching children.
-                        continue;
-                    }
-                    RelaxNgPatternType::OneOrMore => {
-                        ctxt.record_error(format!(
-                            "Expected at least one matching child for oneOrMore at '{}'",
-                            ctxt.current_path()
-                        ));
-                        valid = false;
-                        continue;
-                    }
-                    _ => {
-                        ctxt.record_error(format!(
-                            "Expected more child elements for content model at '{}'",
-                            ctxt.current_path()
-                        ));
-                        valid = false;
-                        continue;
-                    }
-                }
-            }
-            let child_node = child_nodes[child_idx];
-            valid &= rng_validate_pattern(child_pat, child_node, schema, ctxt);
-            child_idx += 1;
-        }
-
-        // Check for extra children.
-        if child_idx < child_nodes.len() {
-            let extra_name = get_node_qname(child_nodes[child_idx]);
-            // UPSTREAM-PARITY (relaxng.c xmlRelaxNGValidateElement, error
-            // XML_RELAXNG_ERR_ELEMWRONG): "Did not expect element %s there".
-            ctxt.cur_code = 38; // XML_RELAXNG_ERR_ELEMWRONG
-            ctxt.record_error(format!("Did not expect element {} there", extra_name));
-            valid = false;
-        }
-
-        valid
-    }
-}
 
 /// Validate an attribute pattern.
 ///
@@ -3167,7 +2858,7 @@ unsafe fn ref_list_has_attr(
 /// # SAFETY
 ///
 /// - `pattern` and the grammar it references must be live.
-unsafe fn rng_pattern_idref_datatype<'a>(
+fn rng_pattern_idref_datatype<'a>(
     pattern: &'a RelaxNgPattern,
     schema: &'a RelaxNgSchema,
     depth: i32,
@@ -3182,14 +2873,14 @@ unsafe fn rng_pattern_idref_datatype<'a>(
         },
         RelaxNgPatternType::Ref => {
             match schema.grammar.lookup(pattern.name.as_deref().unwrap_or("")) {
-                Some(def) => unsafe { rng_pattern_idref_datatype(def, schema, depth + 1) },
+                Some(def) => { rng_pattern_idref_datatype(def, schema, depth + 1) },
                 None => None,
             }
         }
         _ => pattern
             .children
             .iter()
-            .find_map(|c| unsafe { rng_pattern_idref_datatype(c, schema, depth + 1) }),
+            .find_map(|c| { rng_pattern_idref_datatype(c, schema, depth + 1) }),
     }
 }
 
@@ -3302,36 +2993,8 @@ fn rng_validate_datatype_value(datatype: Option<&str>, value: &str) -> bool {
 // Public API Functions
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Parse a RELAX NG schema from an XML string.
-///
-/// Returns the parsed schema, or an error message on failure.
-pub fn rng_parse_schema(xml_doc: &str) -> Result<RelaxNgSchema, String> {
-    rng_parse(xml_doc)
-}
 
-/// Parse a RELAX NG schema from a parsed XML document.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an _xmlDoc.
-pub unsafe fn rng_parse_schema_doc(doc: *mut _xmlDoc) -> Result<RelaxNgSchema, String> {
-    rng_parse_doc(doc)
-}
 
-/// Validate a document against a RELAX NG schema.
-///
-/// Returns `true` if the document is valid.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an _xmlDoc or NULL.
-pub unsafe fn rng_validate_doc_schema(
-    schema: &RelaxNgSchema,
-    doc: *mut _xmlDoc,
-    ctxt: &mut RelaxNgValidCtxt,
-) -> bool {
-    rng_validate_doc(schema, doc, ctxt)
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // C ABI Functions
@@ -3381,12 +3044,9 @@ pub unsafe extern "C" fn xmlRelaxNGNewParserCtxt(url: *const c_char) -> *mut c_v
     }
 
     let url_str = unsafe {
-        let mut len = 0;
-        while *url.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(url as *const u8, len);
-        String::from_utf8_lossy(slice).to_string()
+        cstr_bytes(url.cast())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .unwrap_or_default()
     };
 
     // Parse the schema from the URL eagerly and keep it in the context. The
@@ -3683,60 +3343,6 @@ pub unsafe extern "C" fn xmlRelaxNGValidateDoc(ctxt: *mut c_void, doc: *mut _xml
     }
 }
 
-/// Validate a full element against a RELAX NG schema.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlRelaxNGValidateFullElement(xmlRelaxNGValidCtxtPtr ctxt,
-///                                    xmlDocPtr doc,
-///                                    xmlNodePtr elem);
-/// ```
-///
-/// Returns 0 if valid, -1 on internal error, or the number of validation errors.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid pointer to a validation context, or NULL.
-/// - `doc` must be a valid pointer to an _xmlDoc, or NULL.
-/// - `elem` must be a valid pointer to an element node, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRelaxNGValidateFullElement(
-    ctxt: *mut c_void,
-    doc: *mut _xmlDoc,
-    elem: *mut _xmlNode,
-) -> c_int {
-    if ctxt.is_null() || doc.is_null() || elem.is_null() {
-        return -1;
-    }
-
-    unsafe {
-        let valid_ctxt = &mut *(ctxt as *mut RelaxNgValidCtxt);
-        let schema = match &valid_ctxt.schema {
-            Some(s) => s,
-            None => return -1,
-        };
-
-        let mut temp_ctxt = RelaxNgValidCtxt::new();
-        temp_ctxt.path = valid_ctxt.path.clone();
-
-        let start_pattern = match &schema.grammar.start {
-            Some(p) => p,
-            None => return -1,
-        };
-
-        let valid = rng_validate_pattern(start_pattern, elem, schema, &mut temp_ctxt);
-
-        if valid {
-            0
-        } else {
-            valid_ctxt.errors = temp_ctxt.errors;
-            valid_ctxt.error_meta = temp_ctxt.error_meta;
-            valid_ctxt.nb_errors = temp_ctxt.nb_errors;
-            temp_ctxt.nb_errors
-        }
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
@@ -4990,71 +4596,6 @@ mod tests {
     ///   non-NULL before being passed to `xmlRelaxNGValidateFullElement`.
     /// - The document, validation context and schema are each freed exactly
     ///   once.
-    #[test]
-    fn test_c_abi_validate_full_element() {
-        let schema_xml = r#"<?xml version="1.0"?>
-<element name="item" xmlns="http://relaxng.org/ns/structure/1.0">
-  <text/>
-</element>"#;
-
-        let doc_xml = r#"<?xml version="1.0"?>
-<root><item>Content</item></root>"#;
-
-        let ctxt = unsafe {
-            xmlRelaxNGNewMemParserCtxt(
-                schema_xml.as_ptr() as *const c_char,
-                schema_xml.len() as c_int,
-            )
-        };
-        let schema = unsafe { xmlRelaxNGParse(ctxt) };
-        assert!(!schema.is_null());
-
-        let valid_ctxt = unsafe { xmlRelaxNGNewValidCtxt(schema) };
-        assert!(!valid_ctxt.is_null());
-
-        let doc = unsafe {
-            crate::libxml2::abi::exports_xml2::xmlReadMemory(
-                doc_xml.as_ptr() as *const c_char,
-                doc_xml.len() as c_int,
-                c"test.xml".as_ptr() as *const c_char,
-                ptr::null(),
-                0,
-            )
-        };
-        assert!(!doc.is_null());
-
-        // Find the <item> element
-        let item = unsafe {
-            // Start from the first child of the document (root element)
-            let mut node = (*doc).children;
-            while !node.is_null() {
-                if (*node).type_ == XML_ELEMENT_NODE as c_int {
-                    break;
-                }
-                node = (*node).next;
-            }
-            if !node.is_null() {
-                // Now find <item> child of root
-                node = (*node).children;
-                while !node.is_null() {
-                    if (*node).type_ == XML_ELEMENT_NODE as c_int {
-                        break;
-                    }
-                    node = (*node).next;
-                }
-            }
-            node
-        };
-        assert!(!item.is_null(), "Should find <item> element");
-
-        let result = unsafe { xmlRelaxNGValidateFullElement(valid_ctxt, doc, item) };
-        assert_eq!(result, 0, "Element validation should succeed");
-
-        unsafe { crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc) };
-        unsafe { xmlRelaxNGFreeValidCtxt(valid_ctxt) };
-        unsafe { xmlRelaxNGFree(schema) };
-    }
-
     /// Verifies the C ABI accepts NULL pointers and NULL frees.
     ///
     /// # Safety
@@ -5067,12 +4608,6 @@ mod tests {
         // Test null pointer handling
         assert_eq!(
             unsafe { xmlRelaxNGValidateDoc(ptr::null_mut(), ptr::null_mut()) },
-            -1
-        );
-        assert_eq!(
-            unsafe {
-                xmlRelaxNGValidateFullElement(ptr::null_mut(), ptr::null_mut(), ptr::null_mut())
-            },
             -1
         );
         assert!(unsafe { xmlRelaxNGNewMemParserCtxt(ptr::null(), 0).is_null() });

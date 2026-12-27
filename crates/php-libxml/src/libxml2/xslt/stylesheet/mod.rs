@@ -86,20 +86,12 @@
 //! - `xsltSetStylesheetDoc` transfers document ownership into the
 //!   stylesheet, freeing any previously held document.
 
-use crate::libxml2::abi::exports_xml2::{xmlReadFile, xmlReadMemory};
 use crate::libxml2::abi::structs::*;
-use crate::libxml2::abi::types::xmlElementType::*;
 use crate::libxml2::abi::types::*;
 use crate::libxml2::xml::tree::free_doc;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::c_void;
 use std::ptr;
 
-/// XSLT namespace URI constant.
-///
-/// `"http://www.w3.org/1999/XSL/Transform"` — the standard XSLT 1.0
-/// namespace. Used to identify XSLT instruction elements during
-/// stylesheet compilation.
-pub const XSLT_NAMESPACE: &[u8] = b"http://www.w3.org/1999/XSL/Transform\0";
 
 /// Create an empty stylesheet.
 ///
@@ -120,8 +112,7 @@ pub const XSLT_NAMESPACE: &[u8] = b"http://www.w3.org/1999/XSL/Transform\0";
 /// The caller must ensure the returned pointer is freed exactly once
 /// via `xsltFreeStylesheet`. No other thread may access the stylesheet
 /// during construction.
-#[no_mangle]
-pub unsafe extern "C" fn xsltStylesheetCreate() -> *mut _xsltStylesheet {
+pub unsafe fn xsltStylesheetCreate() -> *mut _xsltStylesheet {
     unsafe { stylesheet_create() }
 }
 
@@ -732,284 +723,38 @@ pub(crate) unsafe fn parse_stylesheet_doc_as(
     style
 }
 
-/// Parse a stylesheet from a file path.
-///
-/// Opens, parses, and compiles the XSLT stylesheet at the given file
-/// path. Returns a fully compiled stylesheet ready for transformation.
-///
-/// Returns `NULL` if the file cannot be read, parsed, or is not a
-/// valid XSLT stylesheet.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xsltStylesheetPtr xsltParseStylesheetFile(const xmlChar *filename);
-/// ```
-///
-/// # Safety
-///
-/// `filename` must be a null-terminated UTF-8 string or `NULL` (which
-/// returns `NULL`). The caller owns the returned stylesheet and must
-/// free it with `xsltFreeStylesheet`.
-#[no_mangle]
-pub unsafe extern "C" fn xsltParseStylesheetFile(filename: *const xmlChar) -> *mut _xsltStylesheet {
-    if filename.is_null() {
-        return ptr::null_mut();
-    }
-    // Parse the file with options that preserve the stylesheet tree.
-    // XML_PARSE_NOENT | XML_PARSE_DTDLOAD | XML_PARSE_NONET
-    let options: c_int = (1 << 1) | (1 << 2) | (1 << 11);
-    let doc = xmlReadFile(filename as *const c_char, ptr::null(), options);
-    if doc.is_null() {
-        return ptr::null_mut();
-    }
-    let style = xsltParseStylesheetDoc(doc);
-    if style.is_null() {
-        // The document was parsed here, so this path owns it: on failure
-        // xsltParseStylesheetDoc leaves the doc untouched (the caller
-        // releases it), so free it here.
-        free_doc(doc);
-        return ptr::null_mut();
-    }
-    style
-}
 
-/// Parse the `xml-stylesheet` processing instruction value and extract the
-/// `type` and `href` pseudo-attributes (upstream `xsltParseStylesheetPI`,
-/// xslt.c 1.1.45).
-///
-/// Returns the href when the type is `text/xml`, `text/xsl` or
-/// `application/xslt+xml`; NULL otherwise.
-unsafe fn parse_stylesheet_pi(value: *const xmlChar) -> *mut xmlChar {
-    if value.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes =
-        crate::libxml2::abi::versioning::c_str_to_bytes(value as *const c_char).unwrap_or(b"");
-    let s = String::from_utf8_lossy(bytes);
-    let mut is_xml = false;
-    let mut href: Option<String> = None;
-    let mut cur = 0usize;
-    let b = s.as_bytes();
-    while cur < b.len() {
-        // Skip blanks.
-        while cur < b.len() && (b[cur] == b' ' || b[cur] == b'\t' || b[cur] == b'\n') {
-            cur += 1;
-        }
-        if cur >= b.len() {
-            break;
-        }
-        // token = value
-        let start = cur;
-        while cur < b.len() && b[cur] != b'=' && b[cur] != b' ' && b[cur] != b'\t' {
-            cur += 1;
-        }
-        let token = &s[start..cur];
-        while cur < b.len() && (b[cur] == b' ' || b[cur] == b'\t') {
-            cur += 1;
-        }
-        if cur >= b.len() || b[cur] != b'=' {
-            continue;
-        }
-        cur += 1;
-        while cur < b.len() && (b[cur] == b' ' || b[cur] == b'\t') {
-            cur += 1;
-        }
-        if cur >= b.len() || (b[cur] != b'\'' && b[cur] != b'"') {
-            continue;
-        }
-        let quote = b[cur];
-        cur += 1;
-        let vstart = cur;
-        while cur < b.len() && b[cur] != quote {
-            cur += 1;
-        }
-        let val = s[vstart..cur].to_string();
-        if cur < b.len() {
-            cur += 1;
-        }
-        if token.eq_ignore_ascii_case("type") {
-            if val.eq_ignore_ascii_case("text/xml")
-                || val.eq_ignore_ascii_case("text/xsl")
-                || val.eq_ignore_ascii_case("application/xslt+xml")
-            {
-                is_xml = true;
-            } else {
-                return ptr::null_mut();
-            }
-        } else if token.eq_ignore_ascii_case("href") && href.is_none() {
-            href = Some(val);
-        }
-    }
-    if !is_xml {
-        return ptr::null_mut();
-    }
-    match href {
-        Some(h) => {
-            let mut v = h.into_bytes();
-            v.push(0);
-            let p = libc::malloc(v.len()) as *mut xmlChar;
-            if !p.is_null() {
-                libc::memcpy(
-                    p as *mut libc::c_void,
-                    v.as_ptr() as *const libc::c_void,
-                    v.len(),
-                );
-            }
-            p
-        }
-        None => ptr::null_mut(),
-    }
-}
 
-/// Load a stylesheet referenced by an `xml-stylesheet` PI in the document
-/// (upstream `xsltLoadStylesheetPI`, xslt.c 1.1.45).
-///
-/// Only the external-reference case is supported; embedded stylesheets
-/// (fragment identifiers) return NULL — see RESIDUAL R-XSLT-EMBEDDED-PI.
-///
-/// # Safety
-///
-/// `doc` must be a valid document pointer.
-#[no_mangle]
-pub unsafe extern "C" fn xsltLoadStylesheetPI(doc: *mut _xmlDoc) -> *mut _xsltStylesheet {
-    if doc.is_null() {
-        return ptr::null_mut();
-    }
-    let mut child = (*doc).children;
-    let mut href: *mut xmlChar = ptr::null_mut();
-    while !child.is_null() && (*child).type_ != XML_ELEMENT_NODE as c_int {
-        if (*child).type_ == XML_PI_NODE as c_int
-            && !(*child).name.is_null()
-            && crate::libxml2::abi::versioning::c_str_to_bytes((*child).name as *const c_char)
-                .unwrap_or(b"")
-                == b"xml-stylesheet"
-        {
-            let h = parse_stylesheet_pi((*child).content);
-            if !h.is_null() {
-                href = h;
-                break;
-            }
-        }
-        child = (*child).next;
-    }
-    if href.is_null() {
-        return ptr::null_mut();
-    }
-    // Only the external href case is supported.
-    let href_bytes = crate::libxml2::abi::versioning::c_str_to_bytes(href as *const c_char)
-        .unwrap_or(b"")
-        .to_vec();
-    libc::free(href as *mut libc::c_void);
-    if href_bytes.starts_with(b"#") {
-        return ptr::null_mut();
-    }
-    let mut url = href_bytes;
-    url.push(0);
 
-    xsltParseStylesheetFile(url.as_ptr() as *const xmlChar)
-}
 
-/// Parse a stylesheet from a memory buffer.
-///
-/// Parses and compiles the XSLT stylesheet from a byte buffer in
-/// memory. `URL` is an optional base URI for error reporting and
-/// relative URI resolution.
-///
-/// Returns `NULL` if the buffer is invalid, cannot be parsed, or is
-/// not a valid XSLT stylesheet.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xsltStylesheetPtr xsltParseStylesheetMemory(const char *buf, int len,
-///                                              const char *URL);
-/// ```
-///
-/// # Safety
-///
-/// `buf` must point to at least `len` readable bytes. `URL` may be
-/// `NULL`. The caller owns the returned stylesheet and must free it
-/// with `xsltFreeStylesheet`.
-#[no_mangle]
-pub unsafe extern "C" fn xsltParseStylesheetMemory(
-    buf: *const c_char,
-    len: c_int,
-    URL: *const c_char,
+
+
+#[cfg(test)]
+pub(crate) unsafe fn xsltParseStylesheetMemory(
+    buf: *const std::os::raw::c_char,
+    len: std::os::raw::c_int,
+    URL: *const std::os::raw::c_char,
 ) -> *mut _xsltStylesheet {
     if buf.is_null() || len <= 0 {
         return ptr::null_mut();
     }
-    let options: c_int = (1 << 1) | (1 << 2) | (1 << 11);
-    let doc = xmlReadMemory(buf, len, URL, ptr::null(), options);
+    let options: std::os::raw::c_int = (1 << 1) | (1 << 2) | (1 << 11);
+    let doc = crate::libxml2::abi::exports_xml2::xmlReadMemory(buf, len, URL, ptr::null(), options);
     if doc.is_null() {
         return ptr::null_mut();
     }
     let style = xsltParseStylesheetDoc(doc);
     if style.is_null() {
-        // The document was parsed here, so this path owns it; on failure
-        // xsltParseStylesheetDoc leaves the doc untouched.
         free_doc(doc);
         return ptr::null_mut();
     }
     style
-}
-
-/// Get the stylesheet's document.
-///
-/// Returns a borrowed pointer to the internal document. The caller
-/// must **not** free this pointer — the document is owned by the
-/// stylesheet and will be freed when `xsltFreeStylesheet` is called.
-///
-/// Returns `NULL` if `style` is null or has no associated document.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlDocPtr xsltGetStylesheetDoc(xsltStylesheetPtr style);
-/// ```
-///
-/// # Safety
-///
-/// The returned pointer is valid only as long as `style` is alive.
-/// Dereferencing after `xsltFreeStylesheet` is undefined behaviour.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetStylesheetDoc(style: *mut _xsltStylesheet) -> *mut _xmlDoc {
-    if style.is_null() {
-        return ptr::null_mut();
-    }
-    (*style).doc
-}
-
-/// Set the stylesheet's document.
-///
-/// Transfers ownership of `doc` into the stylesheet. If the stylesheet
-/// already has a document, the previous document is freed first.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltSetStylesheetDoc(xsltStylesheetPtr style, xmlDocPtr doc);
-/// ```
-///
-/// # Safety
-///
-/// After calling this function, `doc` must not be used or freed by the
-/// caller. The stylesheet takes ownership.
-#[no_mangle]
-pub unsafe extern "C" fn xsltSetStylesheetDoc(style: *mut _xsltStylesheet, doc: *mut _xmlDoc) {
-    if style.is_null() {
-        return;
-    }
-    if !(*style).doc.is_null() && (*style).doc != doc {
-        free_doc((*style).doc);
-    }
-    (*style).doc = doc;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::raw::{c_char, c_int};
 
     use core::ptr;
 
@@ -1086,9 +831,7 @@ mod tests {
     fn test_parse_stylesheet_null() {
         unsafe {
             assert!(xsltParseStylesheetMemory(ptr::null(), 0, ptr::null()).is_null());
-            assert!(xsltParseStylesheetFile(ptr::null()).is_null());
             assert!(xsltParseStylesheetDoc(ptr::null_mut()).is_null());
-            assert!(xsltGetStylesheetDoc(ptr::null_mut()).is_null());
         }
     }
 }

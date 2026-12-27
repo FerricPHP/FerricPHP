@@ -55,7 +55,7 @@ pub(crate) unsafe fn avx2_text_run_len(bytes: &[u8]) -> usize {
 /// Classify 32 bytes: count of leading content bytes (returns 32 when all
 /// are content bytes).
 #[target_feature(enable = "avx2")]
-unsafe fn classify32(chunk: __m256i) -> usize {
+fn classify32(chunk: __m256i) -> usize {
     // lt = b < 0x20 ; gt = b > 0x7E  (unsigned comparisons via min/max)
     let lt = _mm256_cmpeq_epi8(_mm256_min_epu8(chunk, _mm256_set1_epi8(0x1F)), chunk);
     let gt = _mm256_cmpeq_epi8(_mm256_max_epu8(chunk, _mm256_set1_epi8(0x7F)), chunk);
@@ -104,7 +104,7 @@ pub(crate) unsafe fn avx512_text_run_len(bytes: &[u8]) -> usize {
 /// Classify 64 bytes: count of leading content bytes (returns 64 when all
 /// are content bytes).
 #[target_feature(enable = "avx512f,avx512bw")]
-unsafe fn classify64(chunk: __m512i) -> usize {
+fn classify64(chunk: __m512i) -> usize {
     // unsigned byte compares via avx512bw compare intrinsics
     let lt = _mm512_cmplt_epu8_mask(chunk, _mm512_set1_epi8(0x20));
     let gt = _mm512_cmpgt_epu8_mask(chunk, _mm512_set1_epi8(0x7E));

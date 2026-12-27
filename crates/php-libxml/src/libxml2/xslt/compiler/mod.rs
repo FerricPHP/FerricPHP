@@ -831,14 +831,6 @@ pub(crate) unsafe fn report_xpath_compile_error(message: &str) {
     libc::write(2, xerr.as_ptr() as *const libc::c_void, xerr.len());
 }
 
-/// Get the document URL (or NULL).
-#[allow(dead_code)]
-unsafe fn doc_URL(doc: *mut _xmlDoc) -> *const xmlChar {
-    if doc.is_null() || (*doc).URL.is_null() {
-        return ptr::null();
-    }
-    (*doc).URL
-}
 
 /// Resolve an `xsl:include`/`xsl:import` href against the stylesheet
 /// document's base URI (upstream imports.c xsltParseStylesheetImport /

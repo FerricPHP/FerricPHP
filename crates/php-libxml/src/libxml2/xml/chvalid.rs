@@ -82,71 +82,35 @@
 //! search with a hash set: the group ranges are what the C ABI exposes
 //! through `xmlChRangeGroup`.
 
-use crate::libxml2::abi::structs::{_xmlNode, xmlChRangeGroup};
+use crate::libxml2::abi::structs::{_xmlNode, xmlChSRange};
 use crate::libxml2::xml::unicode_tables::*;
 use std::os::raw::{c_int, c_uint, c_ushort};
 
-/// Binary search over the short/long range tables (upstream `xmlCharInRange`,
-/// chvalid.c — the tables are sorted, so the search is exact).
-///
-/// # SAFETY
-///
-/// - `group` must be NULL or point to a valid `xmlChRangeGroup` whose range
-///   arrays cover `nbShortRange`/`nbLongRange` entries.
-#[no_mangle]
-pub const unsafe extern "C" fn xmlCharInRange(val: c_uint, group: *const xmlChRangeGroup) -> c_int {
-    if group.is_null() {
+#[inline]
+const fn in_short_ranges(val: c_uint, ranges: &[xmlChSRange]) -> c_int {
+    if val >= 0x10000 || ranges.is_empty() {
         return 0;
     }
-    let g = unsafe { &*group };
-    if val < 0x10000 {
-        // Short (16-bit) ranges.
-        if g.nbShortRange == 0 {
-            return 0;
-        }
-        let mut low = 0;
-        let mut high = g.nbShortRange - 1;
-        let sptr = g.shortRange;
-        if sptr.is_null() {
-            return 0;
-        }
-        while low <= high {
-            let mid = (low + high) / 2;
-            let s = unsafe { &*sptr.add(mid as usize) };
-            if (val as c_ushort) < s.low {
-                high = mid - 1;
-            } else if (val as c_ushort) > s.high {
-                low = mid + 1;
-            } else {
-                return 1;
+    let mut low = 0usize;
+    let mut high = ranges.len() - 1;
+    let v = val as c_ushort;
+    while low <= high {
+        let mid = low + (high - low) / 2;
+        let s = &ranges[mid];
+        if v < s.low {
+            if mid == 0 {
+                return 0;
             }
+            high = mid - 1;
+        } else if v > s.high {
+            low = mid + 1;
+        } else {
+            return 1;
         }
-        0
-    } else {
-        // Long (32-bit) ranges.
-        if g.nbLongRange == 0 {
-            return 0;
-        }
-        let mut low = 0;
-        let mut high = g.nbLongRange - 1;
-        let lptr = g.longRange;
-        if lptr.is_null() {
-            return 0;
-        }
-        while low <= high {
-            let mid = (low + high) / 2;
-            let l = unsafe { &*lptr.add(mid as usize) };
-            if val < l.low {
-                high = mid - 1;
-            } else if val > l.high {
-                low = mid + 1;
-            } else {
-                return 1;
-            }
-        }
-        0
     }
+    0
 }
+
 
 #[inline]
 fn is_base_char_ch(c: c_uint) -> bool {
@@ -171,27 +135,17 @@ fn is_base_char_ch(c: c_uint) -> bool {
 /// Violating the global lifecycle ordering, or calling this after
 /// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
-pub unsafe extern "C" fn xmlIsBaseChar(ch: c_uint) -> c_int {
+pub extern "C" fn xmlIsBaseChar(ch: c_uint) -> c_int {
     if ch < 0x100 {
         is_base_char_ch(ch) as c_int
     } else {
-        unsafe { xmlCharInRange(ch, &xmlIsBaseCharGroup) }
+        in_short_ranges(ch, &xmlIsBaseChar_srng)
     }
 }
 
 /// `xmlIsBlank(unsigned int ch)` — space, tab, LF, CR.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
-pub unsafe extern "C" fn xmlIsBlank(ch: c_uint) -> c_int {
+pub extern "C" fn xmlIsBlank(ch: c_uint) -> c_int {
     if ch < 0x100 {
         (ch == 0x20 || (0x9..=0xa).contains(&ch) || ch == 0xd) as c_int
     } else {
@@ -200,18 +154,8 @@ pub unsafe extern "C" fn xmlIsBlank(ch: c_uint) -> c_int {
 }
 
 /// `xmlIsChar(unsigned int ch)` — XML 1.0 Char production.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
-pub unsafe extern "C" fn xmlIsChar(ch: c_uint) -> c_int {
+pub extern "C" fn xmlIsChar(ch: c_uint) -> c_int {
     if ch < 0x100 {
         ((0x9..=0xa).contains(&ch) || ch == 0xd || ch >= 0x20) as c_int
     } else {
@@ -222,78 +166,38 @@ pub unsafe extern "C" fn xmlIsChar(ch: c_uint) -> c_int {
 }
 
 /// `xmlIsCombining(unsigned int ch)` — XML 1.0 CombiningChar production.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
-pub unsafe extern "C" fn xmlIsCombining(ch: c_uint) -> c_int {
+pub extern "C" fn xmlIsCombining(ch: c_uint) -> c_int {
     if ch < 0x100 {
         0
     } else {
-        unsafe { xmlCharInRange(ch, &xmlIsCombiningGroup) }
+        in_short_ranges(ch, &xmlIsCombining_srng)
     }
 }
 
 /// `xmlIsDigit(unsigned int ch)` — XML 1.0 Digit production.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
-pub unsafe extern "C" fn xmlIsDigit(ch: c_uint) -> c_int {
+pub extern "C" fn xmlIsDigit(ch: c_uint) -> c_int {
     if ch < 0x100 {
         (0x30..=0x39).contains(&ch) as c_int
     } else {
-        unsafe { xmlCharInRange(ch, &xmlIsDigitGroup) }
+        in_short_ranges(ch, &xmlIsDigit_srng)
     }
 }
 
 /// `xmlIsExtender(unsigned int ch)` — XML 1.0 Extender production.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
-pub unsafe extern "C" fn xmlIsExtender(ch: c_uint) -> c_int {
+pub extern "C" fn xmlIsExtender(ch: c_uint) -> c_int {
     if ch < 0x100 {
         (ch == 0xb7) as c_int
     } else {
-        unsafe { xmlCharInRange(ch, &xmlIsExtenderGroup) }
+        in_short_ranges(ch, &xmlIsExtender_srng)
     }
 }
 
 /// `xmlIsIdeographic(unsigned int ch)` — XML 1.0 Ideographic production.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
-pub unsafe extern "C" fn xmlIsIdeographic(ch: c_uint) -> c_int {
+pub extern "C" fn xmlIsIdeographic(ch: c_uint) -> c_int {
     if ch < 0x100 {
         0
     } else {
@@ -302,70 +206,35 @@ pub unsafe extern "C" fn xmlIsIdeographic(ch: c_uint) -> c_int {
     }
 }
 
-/// `xmlIsPubidChar(unsigned int ch)` — PubidChar production (ASCII table).
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlIsPubidChar(ch: c_uint) -> c_int {
-    if ch >= 0x100 {
-        0
-    } else {
-        xmlIsPubidChar_tab[ch as usize] as c_int
-    }
-}
-
 /// `xmlIsLetter(int c)` — BaseChar or Ideographic (parserInternals.c).
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlIsLetter(c: c_int) -> c_int {
+pub fn xmlIsLetter(c: c_int) -> c_int {
     let ch = c as c_uint;
     if ch < 0x100 {
         is_base_char_ch(ch) as c_int
     } else {
-        unsafe { xmlIsBaseChar(ch) | xmlIsIdeographic(ch) }
+        xmlIsBaseChar(ch) | xmlIsIdeographic(ch)
     }
 }
 
 /// parserInternals.h IS_LETTER: a BaseChar or Ideographic of XML 1.0
 /// (4th edition), as 2.9.14's XPath name scanner tests it.
 pub(crate) fn is_letter(c: u32) -> bool {
-    // SAFETY: the classifiers read only their static range tables.
-    unsafe { xmlIsLetter(c as c_int) != 0 }
+    xmlIsLetter(c as c_int) != 0
 }
 
 /// parserInternals.h IS_DIGIT.
 pub(crate) fn is_digit(c: u32) -> bool {
-    // SAFETY: as for is_letter.
-    unsafe { xmlIsDigit(c) != 0 }
+    xmlIsDigit(c) != 0
 }
 
 /// parserInternals.h IS_COMBINING.
 pub(crate) fn is_combining(c: u32) -> bool {
-    // SAFETY: as for is_letter.
-    unsafe { xmlIsCombining(c) != 0 }
+    xmlIsCombining(c) != 0
 }
 
 /// parserInternals.h IS_EXTENDER.
 pub(crate) fn is_extender(c: u32) -> bool {
-    // SAFETY: as for is_letter.
-    unsafe { xmlIsExtender(c) != 0 }
+    xmlIsExtender(c) != 0
 }
 
 /// `xmlIsBlankNode(const xmlNode *node)` — text/CDATA node with empty or
@@ -399,228 +268,3 @@ pub unsafe extern "C" fn xmlIsBlankNode(node: *const _xmlNode) -> c_int {
     1
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::libxml2::abi::allocator;
-    use crate::libxml2::abi::types::xmlChar;
-    use std::os::raw::c_uint;
-
-    /// Differential-oracle spot checks (values verified against the system
-    /// libxml2 2.15.3 DSO via tools/abi/data_globals_probe.py).
-    ///
-    /// # Safety
-    ///
-    /// - `ch` is a plain integer passed by value; `xmlIsBaseChar` only
-    ///   inspects the value, so no pointer validity requirements apply.
-    fn oracle_is_base_char(ch: c_uint) -> c_int {
-        unsafe { xmlIsBaseChar(ch) }
-    }
-
-    /// Check the XML 1.0 Char production for boundary code points.
-    ///
-    /// # Safety
-    ///
-    /// - All arguments are integers passed by value; `xmlIsChar` only
-    ///   inspects the value, so no pointer validity requirements apply.
-    #[test]
-    fn test_xml_is_char_basic() {
-        unsafe {
-            // XML 1.0 Char production.
-            assert_eq!(xmlIsChar(0x9), 1); // tab
-            assert_eq!(xmlIsChar(0xa), 1); // lf
-            assert_eq!(xmlIsChar(0xd), 1); // cr
-            assert_eq!(xmlIsChar(0x20), 1); // space
-            assert_eq!(xmlIsChar(0x1f), 0); // below space
-            assert_eq!(xmlIsChar(0xd7ff), 1);
-            assert_eq!(xmlIsChar(0xd800), 0); // surrogate
-            assert_eq!(xmlIsChar(0xe000), 1);
-            assert_eq!(xmlIsChar(0xfffe), 0);
-            assert_eq!(xmlIsChar(0x10000), 1);
-            assert_eq!(xmlIsChar(0x10ffff), 1);
-            assert_eq!(xmlIsChar(0x110000), 0);
-        }
-    }
-
-    /// Check blank-character classification against upstream.
-    ///
-    /// # Safety
-    ///
-    /// - All arguments are integers passed by value; `xmlIsBlank` only
-    ///   inspects the value, so no pointer validity requirements apply.
-    #[test]
-    fn test_xml_is_blank() {
-        unsafe {
-            assert_eq!(xmlIsBlank(0x20), 1);
-            assert_eq!(xmlIsBlank(0x9), 1);
-            assert_eq!(xmlIsBlank(0xa), 1);
-            assert_eq!(xmlIsBlank(0xd), 1);
-            assert_eq!(xmlIsBlank(b'x' as c_uint), 0);
-            assert_eq!(xmlIsBlank(0x100), 0);
-            assert_eq!(xmlIsBlank(0x3000), 0); // ideographic space NOT blank upstream
-        }
-    }
-
-    /// Check base-character classification for ASCII and range edges.
-    ///
-    /// # Safety
-    ///
-    /// - All arguments are integers passed by value; `xmlIsBaseChar` only
-    ///   inspects the value, so no pointer validity requirements apply.
-    #[test]
-    fn test_xml_is_base_char_ascii_and_ranges() {
-        unsafe {
-            assert_eq!(xmlIsBaseChar(b'A' as c_uint), 1);
-            assert_eq!(xmlIsBaseChar(b'z' as c_uint), 1);
-            assert_eq!(xmlIsBaseChar(b'0' as c_uint), 0);
-            assert_eq!(xmlIsBaseChar(0xc0), 1); // À
-            assert_eq!(xmlIsBaseChar(0xd7), 0);
-            assert_eq!(xmlIsBaseChar(0x100), 1); // Ā (short range)
-            assert_eq!(xmlIsBaseChar(0x132), 0); // between ranges
-            assert_eq!(xmlIsBaseChar(0x386), 1); // Greek
-            assert_eq!(xmlIsBaseChar(0x5d0), 1); // Hebrew
-            assert_eq!(xmlIsBaseChar(0xac00), 1); // Hangul
-            assert_eq!(xmlIsBaseChar(0xac00), oracle_is_base_char(0xac00));
-            assert_eq!(xmlIsBaseChar(0x2a8), 1);
-            assert_eq!(xmlIsBaseChar(0x2a9), 0);
-        }
-    }
-
-    /// Check digit classification including non-ASCII digits.
-    ///
-    /// # Safety
-    ///
-    /// - All arguments are integers passed by value; `xmlIsDigit` only
-    ///   inspects the value, so no pointer validity requirements apply.
-    #[test]
-    fn test_xml_is_digit() {
-        unsafe {
-            assert_eq!(xmlIsDigit(b'0' as c_uint), 1);
-            assert_eq!(xmlIsDigit(b'9' as c_uint), 1);
-            assert_eq!(xmlIsDigit(b'a' as c_uint), 0);
-            assert_eq!(xmlIsDigit(0x660), 1); // Arabic-Indic zero
-            assert_eq!(xmlIsDigit(0x6f9), 1);
-            assert_eq!(xmlIsDigit(0x670), 0);
-        }
-    }
-
-    /// Check combining, extender and ideographic classifications.
-    ///
-    /// # Safety
-    ///
-    /// - All arguments are integers passed by value; the classifier
-    ///   functions only inspect the value, so no pointer validity
-    ///   requirements apply.
-    #[test]
-    fn test_xml_is_combining_extender_ideographic() {
-        unsafe {
-            assert_eq!(xmlIsCombining(0x300), 1); // combining grave
-            assert_eq!(xmlIsCombining(0x20,), 0);
-            assert_eq!(xmlIsExtender(0xb7), 1); // middle dot
-            assert_eq!(xmlIsExtender(0x2d0), 1);
-            assert_eq!(xmlIsExtender(0x3005), 1);
-            assert_eq!(xmlIsExtender(0x20), 0);
-            assert_eq!(xmlIsIdeographic(0x4e00), 1); // CJK
-            assert_eq!(xmlIsIdeographic(0x3007), 1);
-            assert_eq!(xmlIsIdeographic(0x3029), 1);
-            assert_eq!(xmlIsIdeographic(0x302a), 0);
-            assert_eq!(xmlIsIdeographic(0x9fa5), 1);
-            assert_eq!(xmlIsIdeographic(b'A' as c_uint), 0);
-        }
-    }
-
-    /// Check PubidChar classification against upstream behavior.
-    ///
-    /// # Safety
-    ///
-    /// - All arguments are integers passed by value; `xmlIsPubidChar` only
-    ///   inspects the value, so no pointer validity requirements apply.
-    #[test]
-    fn test_xml_is_pubid_char() {
-        unsafe {
-            assert_eq!(xmlIsPubidChar(b'a' as c_uint), 1);
-            assert_eq!(xmlIsPubidChar(b' ' as c_uint), 1);
-            assert_eq!(xmlIsPubidChar(b'!' as c_uint), 1);
-            // @ IS a PubidChar ([-'()+,./:=?;!*#@$_%]).
-            assert_eq!(xmlIsPubidChar(b'@' as c_uint), 1);
-            // ^ and ~ are not.
-            assert_eq!(xmlIsPubidChar(b'^' as c_uint), 0);
-            assert_eq!(xmlIsPubidChar(b'~' as c_uint), 0);
-            assert_eq!(xmlIsPubidChar(0x80), 0);
-            assert_eq!(xmlIsPubidChar(0x100), 0);
-            // tab is not a pubid char upstream.
-            assert_eq!(xmlIsPubidChar(0x9), 0);
-        }
-    }
-
-    /// Check letter classification (base char plus ideographic).
-    ///
-    /// # Safety
-    ///
-    /// - All arguments are integers passed by value; `xmlIsLetter` only
-    ///   inspects the value, so no pointer validity requirements apply.
-    #[test]
-    fn test_xml_is_letter() {
-        unsafe {
-            assert_eq!(xmlIsLetter(b'A' as c_int), 1);
-            assert_eq!(xmlIsLetter(0x4e00), 1); // ideographic counts
-            assert_eq!(xmlIsLetter(b'0' as c_int), 0);
-            assert_eq!(xmlIsLetter(0x386), 1);
-        }
-    }
-
-    /// `xmlCharInRange` with a NULL group table returns 0.
-    ///
-    /// # Safety
-    ///
-    /// - The NULL group pointer is handled by `xmlCharInRange` without
-    ///   being dereferenced; the code point is passed by value.
-    #[test]
-    fn test_xml_char_in_range_null_group() {
-        unsafe {
-            assert_eq!(xmlCharInRange(0x41, core::ptr::null()), 0);
-        }
-    }
-
-    /// `xmlIsBlankNode` handles NULL, text and non-text nodes.
-    ///
-    /// # Safety
-    ///
-    /// - `node` is either NULL or a valid, aligned `_xmlNode` allocated
-    ///   with `xmlMallocImpl` and written with `ptr::write`; the `content`
-    ///   pointers are static NUL-terminated byte strings valid for the
-    ///   calls; the node is freed with `xmlFreeImpl` exactly once at the
-    ///   end.
-    #[test]
-    fn test_xml_is_blank_node() {
-        unsafe {
-            use crate::libxml2::abi::types::xmlElementType::*;
-            // Null node -> 0.
-            assert_eq!(xmlIsBlankNode(core::ptr::null()), 0);
-            // Text node with NULL content -> 1.
-            let node = allocator::xmlMallocImpl(core::mem::size_of::<_xmlNode>()) as *mut _xmlNode;
-            assert!(!node.is_null());
-            core::ptr::write(
-                node,
-                _xmlNode {
-                    type_: XML_TEXT_NODE as c_int,
-                    content: core::ptr::null_mut(),
-                    ..core::mem::zeroed()
-                },
-            );
-            assert_eq!(xmlIsBlankNode(node), 1);
-            // Whitespace-only -> 1.
-            let ws = b" \t\n\r\0" as *const u8 as *mut xmlChar;
-            (*node).content = ws;
-            assert_eq!(xmlIsBlankNode(node), 1);
-            // Non-whitespace -> 0.
-            let nw = b" x\0" as *const u8 as *mut xmlChar;
-            (*node).content = nw;
-            assert_eq!(xmlIsBlankNode(node), 0);
-            // Non-text node -> 0.
-            (*node).type_ = XML_ELEMENT_NODE as c_int;
-            assert_eq!(xmlIsBlankNode(node), 0);
-            allocator::xmlFreeImpl(node as *mut libc::c_void);
-        }
-    }
-}

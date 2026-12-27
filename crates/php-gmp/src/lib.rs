@@ -12,6 +12,7 @@
 //!   (un)serialization helpers and operator overloading with PHP's exact
 //!   error messages.
 
+#![forbid(unsafe_code)]
 // Number-theoretic code follows the usual mathematical notation (a, b, n, q, r...).
 #![allow(clippy::many_single_char_names)]
 
