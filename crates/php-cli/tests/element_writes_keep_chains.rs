@@ -4,7 +4,8 @@
 //! whole, and so the elements beside it findable: a function with a return
 //! type that returns the element by reference (ref:
 //! `ZEND_VERIFY_RETURN_TYPE`), an undefined value appended to an element
-//! that is null or false (ref: `ZEND_ASSIGN_DIM`).
+//! that is null or false (ref: `ZEND_ASSIGN_DIM`), named arguments collected
+//! by a variadic parameter (ref: `zend_handle_named_arg`).
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -39,6 +40,27 @@ fn elements_returned_by_reference_stay_on_their_chains() {
 #[test]
 fn elements_made_arrays_stay_on_their_chains() {
     assert_eq!(run(APPENDED), APPENDED_EXPECTED);
+}
+
+/// Named arguments go into the variadic parameter's array one by one, each
+/// looked up first; `a`, `j` and `s` share a chain.
+/// Expected output: PHP 8.5.
+#[test]
+fn named_arguments_of_a_variadic_stay_on_their_chains() {
+    assert_eq!(run(NAMED), NAMED_EXPECTED);
+}
+
+/// The same with named placeholders, which a variadic parameter doesn't
+/// take. The message: `zp_args_check`, Zend/zend_partial.c.
+#[test]
+fn named_placeholders_of_a_variadic_are_an_error() {
+    let source = r#"<?php
+set_time_limit(10);
+function v(...$n) {}
+try { v(a: ?, j: ?, s: ?); } catch (Error $e) { echo $e->getMessage(); }
+"#;
+    let expected = "Cannot use named placeholder for unknown or variadic parameter $a";
+    assert_eq!(run(source), expected);
 }
 
 const SOURCE: &str = r#"<?php
@@ -120,4 +142,42 @@ const APPENDED_EXPECTED: &str = r#"11110 {"16":null,"3":[null],"11":[null],"19":
 11110 {"16":null,"3":[null],"11":[null],"19":[null]}
 11110 {"16":null,"3":[null],"11":[null],"19":[null]}
 11110 {"16":null,"3":[null],"11":[null],"19":[null]}
+"#;
+
+const NAMED: &str = r#"<?php
+function v(...$n) { echo json_encode($n), "\n"; }
+function r(&...$n) { echo json_encode($n), "\n"; }
+function five() { return 5; }
+#[Attribute]
+class C {
+    public function __construct(...$n) { v(...$n); }
+    public function m(...$n) { v(...$n); }
+}
+#[C(a: 1, j: 2, s: 3)]
+class U {}
+set_time_limit(10);
+$s = ['a' => 1, 'j' => 2, 's' => 3];
+call_user_func('v', a: 1, j: 2, s: 3);
+(new ReflectionClass('C'))->newInstance(a: 1, j: 2, s: 3);
+(new ReflectionClass('C'))->newInstanceArgs($s);
+(new ReflectionClass('U'))->getAttributes()[0]->newInstance();
+(new ReflectionMethod('C', 'm'))->invoke(new C, a: 1, j: 2, s: 3);
+(new ReflectionFunction('v'))->invokeArgs($s);
+(new Fiber('v'))->start(a: 1, j: 2, s: 3);
+error_reporting(E_ALL & ~E_NOTICE);
+r(a: five(), j: five(), s: five());
+if (true) { function late(&...$n) { echo json_encode($n), "\n"; } }
+late(a: five(), j: five(), s: five());
+"#;
+
+const NAMED_EXPECTED: &str = r#"{"a":1,"j":2,"s":3}
+{"a":1,"j":2,"s":3}
+{"a":1,"j":2,"s":3}
+{"a":1,"j":2,"s":3}
+[]
+{"a":1,"j":2,"s":3}
+{"a":1,"j":2,"s":3}
+{"a":1,"j":2,"s":3}
+{"a":5,"j":5,"s":5}
+{"a":5,"j":5,"s":5}
 "#;
