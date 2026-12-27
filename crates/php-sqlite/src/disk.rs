@@ -21,10 +21,12 @@
 //!   rolled back first ([`roll_back`]), as `SQLite` does: the engine does not
 //!   look for one, and the next `SQLite` would put the old pages it holds
 //!   over what the engine wrote.
+//! * A file that is emptied while it is open, or has another one copied over
+//!   it, is read again from the next statement on ([`FileState::replaced`]).
 
 use crate::ffi::{match_log_mode, sibling};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use turso_core as tc;
 use turso_core::io::clock::{MonotonicInstant, WallClockInstant};
@@ -47,6 +49,13 @@ fn number(bytes: &[u8], at: usize) -> u32 {
         .get(at..at + 4)
         .and_then(|b| b.try_into().ok())
         .map_or(0, u32::from_be_bytes)
+}
+
+/// The change counter, the page count and the freelist of a header: what
+/// `SQLite` tells a changed file by (`dbFileVers`). Zeros without one.
+fn version_of(header: &[u8]) -> [u8; 16] {
+    let bytes = header.get(24..40).and_then(|b| b.first_chunk());
+    bytes.copied().unwrap_or_default()
 }
 
 /// The pointer map of an `auto_vacuum` database: the pages that say, for each
@@ -215,6 +224,15 @@ pub(crate) struct FileState {
     /// Set while the file still has the pointer map the engine is not shown.
     mapped: AtomicBool,
     map: Mutex<Option<PointerMap>>,
+    /// The header the engine last read or wrote.
+    header: Mutex<Option<[u8; 100]>>,
+    /// What [`version_of`] said of the file when this process last read or
+    /// wrote its header.
+    version: Mutex<[u8; 16]>,
+    /// Whether the engine is shown an empty database for an emptied file.
+    blank: AtomicBool,
+    /// The lowest schema cookie the engine is shown.
+    cookie: AtomicU32,
     db: Mutex<Option<Weak<dyn File>>>,
 }
 
@@ -270,12 +288,72 @@ impl FileState {
         let counter = number(&header, 24).wrapping_add(1);
         write_at(&*db, 24, counter.to_be_bytes().to_vec())?;
         *lock(&self.counter) = Some(counter);
+        lock(&self.version)[..4].copy_from_slice(&counter.to_be_bytes());
         self.written.store(false, Ordering::Relaxed);
         Ok(())
     }
 
     fn file(&self) -> Option<Arc<dyn File>> {
         lock(&self.db).as_ref().and_then(Weak::upgrade)
+    }
+
+    /// Whether something else than the engine wrote to the file since this
+    /// was last asked: it was emptied, or another one copied over it. As
+    /// `sqlite3PagerSharedLock()` finds out, by the header's bytes 24 to 39.
+    /// The engine has to forget the pages it knows then.
+    pub fn replaced(&self) -> tc::Result<bool> {
+        let (Some(known), Some(db)) = (*lock(&self.header), self.file()) else {
+            return Ok(false);
+        };
+        if self.wal.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let now = read_at(&*db, 0, 100)?;
+        if version_of(&now) == *lock(&self.version) {
+            return Ok(false);
+        }
+        let alike = now.len() == 100
+            && now.starts_with(DB_MAGIC)
+            && now[16..18] == known[16..18]
+            && now[20] == known[20];
+        if !alike && !now.is_empty() {
+            // The engine cannot change its page size.
+            return Err(LimboError::Corrupt("another file".into()));
+        }
+        let map = PointerMap::of(&now, db.size()?);
+        self.mapped.store(map.is_some(), Ordering::Relaxed);
+        *lock(&self.map) = map;
+        self.blank.store(now.is_empty(), Ordering::Relaxed);
+        // The engine keeps the schema with the highest cookie.
+        let cookie = number(&known, 40).wrapping_add(1);
+        self.cookie.store(cookie, Ordering::Relaxed);
+        *lock(&self.version) = version_of(&now);
+        Ok(true)
+    }
+
+    /// Fills `bytes`, the start of the first page, with that of an empty
+    /// database like the one there was.
+    fn empty_page(&self, bytes: &mut [u8]) {
+        let Some(mut header) = *lock(&self.header) else {
+            return;
+        };
+        // The free pages, the map's root, `user_version`, `incremental` and
+        // the application's id.
+        for zero in [32..40, 52..56, 60..72] {
+            header[zero].fill(0);
+        }
+        header[28..32].copy_from_slice(&1u32.to_be_bytes());
+        header[40..44].copy_from_slice(&self.cookie.load(Ordering::Relaxed).to_be_bytes());
+        // A leaf without cells, whose content starts at the end of the page
+        // (0: 65536).
+        let end = u16::from_be_bytes([header[16], header[17]]);
+        let end = if end == 1 { 0 } else { end };
+        let end = end.wrapping_sub(u16::from(header[20])).to_be_bytes();
+        let page = [&header[..], &[0x0d, 0, 0, 0, 0, end[0], end[1], 0]].concat();
+        bytes.fill(0);
+        for (to, from) in bytes.iter_mut().zip(page) {
+            *to = from;
+        }
     }
 
     /// Takes note of the database file the engine opened.
@@ -286,6 +364,7 @@ impl FileState {
             return Ok(());
         }
         let header = read_at(&**file, 0, 100)?;
+        *lock(&self.version) = version_of(&header);
         let map = PointerMap::of(&header, file.size()?);
         if map.is_some() && has_log(Path::new(path)) {
             // The log may hold another first page ([`needs_recovery`]).
@@ -305,6 +384,19 @@ impl FileState {
         if let Some(map) = lock(&self.map).as_ref() {
             map.apply(pos, bytes);
         }
+        if pos == 0 && bytes.len() >= 44 && bytes.starts_with(DB_MAGIC) {
+            let cookie = self.cookie.load(Ordering::Relaxed);
+            if number(bytes, 40) < cookie {
+                bytes[40..44].copy_from_slice(&cookie.to_be_bytes());
+            }
+            self.note(bytes);
+        }
+    }
+
+    fn note(&self, page: &[u8]) {
+        if let Some(header) = page.first_chunk() {
+            *lock(&self.header) = Some(*header);
+        }
     }
 
     /// `buffer` as it is written to the database file at `pos`.
@@ -313,6 +405,7 @@ impl FileState {
         if pos != 0 || bytes.len() < 100 || !bytes.starts_with(DB_MAGIC) {
             return buffer;
         }
+        self.note(bytes);
         let mut bytes = bytes.to_vec();
         if !self.wal.load(Ordering::Relaxed) && bytes[18..20] == [2, 2] {
             bytes[18..20].copy_from_slice(&[1, 1]);
@@ -320,6 +413,7 @@ impl FileState {
         if let Some(counter) = *lock(&self.counter) {
             bytes[24..28].copy_from_slice(&counter.to_be_bytes());
         }
+        *lock(&self.version) = version_of(&bytes);
         Arc::new(Buffer::new(bytes))
     }
 
@@ -363,6 +457,7 @@ impl FileState {
             log_of(&pages, map.page, map.count, salt.to_be_bytes()),
         )?;
         sync_now(log)?;
+        *lock(&self.version) = pages.last().map_or([0; 16], |(_, p)| version_of(p));
         for (n, image) in pages {
             write_at(&*db, at(n), image)?;
         }
@@ -606,6 +701,7 @@ impl DbFile {
             return Err(LimboError::InternalError("write past the log".into()));
         }
         self.state.written.store(true, Ordering::Relaxed);
+        self.state.blank.store(false, Ordering::Relaxed);
         self.state.touch();
         self.changed.store(true, Ordering::Release);
         Ok(())
@@ -631,6 +727,11 @@ impl File for DbFile {
             match result {
                 Ok((buffer, n)) => {
                     let len = usize::try_from(n).unwrap_or(0).min(buffer.len());
+                    if len == 0 && pos == 0 && state.blank.load(Ordering::Relaxed) {
+                        state.empty_page(buffer.as_mut_slice());
+                        reader.complete(i32::try_from(buffer.len()).unwrap_or(0));
+                        return None;
+                    }
                     state.shown(pos, &mut buffer.as_mut_slice()[..len]);
                     reader.complete(n);
                 }
@@ -903,6 +1004,26 @@ mod tests {
         let map = PointerMap::of(&h, 512 * 50).expect("a map");
         assert_eq!((map.count, map.pages), (50, vec![2]));
         assert!(PointerMap::of(&header(512, 7, 210, 0, [0, 0]), 0).is_none());
+    }
+
+    #[test]
+    fn an_emptied_file_is_an_empty_database() {
+        let state = FileState::new(false);
+        let mut page = header(4096, 7, 210, 3, [9, 4]);
+        page[20] = 32;
+        page[43] = 5;
+        state.shown(0, &mut page);
+        state.cookie.store(6, Ordering::Relaxed);
+        let mut empty = vec![0xff; 4096];
+        state.empty_page(&mut empty);
+        assert_eq!(empty[..18], page[..18]);
+        assert_eq!([number(&empty, 28), number(&empty, 40)], [1, 6]);
+        assert_eq!([number(&empty, 32), number(&empty, 36)], [0, 0]);
+        assert_eq!(empty[100..108], [0x0d, 0, 0, 0, 0, 0x0f, 0xe0, 0]);
+        assert!(empty[108..].iter().all(|b| *b == 0));
+        let mut start = [0xff; 100];
+        state.empty_page(&mut start);
+        assert_eq!(start[..], empty[..100]);
     }
 
     #[test]

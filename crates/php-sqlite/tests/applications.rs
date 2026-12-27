@@ -44,7 +44,6 @@ applications! {
     function_arities,
     copy_of_open_file,
     emptied_file,
-    #[ignore = "the engine keeps the pages of the file it knew"]
     emptied_file_used_on,
     #[ignore = "the engine lets one process open a file (turso#1853)"]
     two_processes,
