@@ -10,7 +10,7 @@
 # perf/bench/cycles.sh do.
 #
 # Measured 26 Dec 2026 on warm Laravel pages (five pages through `php -S`, not trained on),
-# CPU time of the server a round, C PHP 15.86 ms (all with BUZZS_JIT_TEMPLATES=0):
+# CPU time of the server a round, C PHP 15.86 ms:
 #   plain release build                                             35.9 ms
 #   non-PIE                                                         34.7 ms
 #   non-PIE, BOLT trained on the benchmarks alone                   34.5 ms
@@ -65,9 +65,7 @@ echo "bolt-build: 1/3 instrumented copy"
     > "$out.bolt-inst.log" 2>&1 ||
     { echo "bolt-build: instrumenting failed, see $out.bolt-inst.log" >&2; exit 2; }
 echo "bolt-build: 2/3 training"
-# BUZZS_JIT_TEMPLATES=0 (unless set): what runs
-# as a template is not counted, and the handlers it stands for would be laid out as cold.
-BUZZS_JIT_TEMPLATES=${BUZZS_JIT_TEMPLATES-0} BOLT_BIN=$inst sh -c "$BOLT_TRAIN"
+BOLT_BIN=$inst sh -c "$BOLT_TRAIN"
 ls "$prof".* > /dev/null 2>&1 || { echo "bolt-build: the training wrote no profile ($prof.<pid>)" >&2; exit 2; }
 # One file per process (`<prof>.<pid>.fdata`): the same branch's counts added up.
 "$merge" -o "$prof" "$prof".* > /dev/null 2>&1 || { echo "bolt-build: merging the profiles failed" >&2; exit 2; }
