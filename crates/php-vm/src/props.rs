@@ -3195,12 +3195,18 @@ impl Vm {
 
     /// A new `stdClass` instance.
     pub(crate) fn create_std_object_vm(&mut self) -> VmResult<Value> {
+        Ok(self.std_object())
+    }
+
+    /// [`create_std_object_vm`](Self::create_std_object_vm), which cannot
+    /// fail.
+    pub(crate) fn std_object(&self) -> Value {
         let cls = self
             .classes
             .get(&b"stdclass"[..])
             .cloned()
             .expect("stdClass");
-        Ok(Value::Object(object::new_object(cls, Vec::new())))
+        Value::Object(object::new_object(cls, Vec::new()))
     }
 
     /// The property table with mangled names (`var_dump`, `foreach`,

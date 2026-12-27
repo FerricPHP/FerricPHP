@@ -82,11 +82,31 @@ fn code_that_takes_the_container_away_harms_nothing_else() {
             assert!(out.contains(&start), "{start} in {out}");
         }
     }
+    // An object that is gone takes what is written to it along. (`unset`
+    // takes the global variable only: the operation's function has it still.)
+    for (name, result) in [
+        ("property undefined", "null"),
+        ("property append undefined", r#""""#),
+        ("property named", "5"),
+        ("property named undefined", "5"),
+        ("property named append", r#""x""#),
+        ("property named up", "null"),
+        ("property named inside", "5"),
+        ("property named reference", "null"),
+        ("object in a property", "null"),
+    ] {
+        for way in ["freed", "emptied"] {
+            let start = format!("{way} {name}: {result} |");
+            assert!(out.contains(&start), "{start} in {out}");
+        }
+    }
     // An element that only moved has the new value.
     for line in [
         r#"grown pre: "a-c" | {"k":"a-c","l":1,"m":2}"#,
         r#"grown list: "a-c" | ["a-c",1,2]"#,
         r#"grown proxy: "abd" | "#,
+        r#"grown property undefined: null | {"k":{"k":null,"l":1},"l":1,"m":2}"#,
+        r#"grown property named: 5 | {"k":{"k":"abc","l":1,"ts":5},"l":1,"m":2}"#,
         r#"grown append: "abcts" | {"k":{"k":"abcts","l":1,"m":2},"l":1,"m":2}"#,
         r#"grown return text: "ts" | {"k":"ts","l":1,"m":2}"#,
     ] {
@@ -182,6 +202,14 @@ $a = ['k' => ['k' => 5.5], 'l' => 1]; show('modulo', $a['k']['k'] %= 2);
 $a = ['k' => ['k' => 5], 'l' => 1]; show('undefined key', $a['k'][$undefined] = 1);
 $a = ['k' => ['k' => 5], 'l' => 1]; show('null key', $a['k'][null]['x'] = 1);
 $a = ['k' => false, 'l' => 1]; show('false', $a['k']['n'] = 1);
+$a = ['k' => ['k' => 5, '' => 6], 'l' => 1]; unset($a['k'][$undefined]); show('unset undefined', 0);
+$a = ['k' => new Box, 'l' => 1]; show('property undefined', $a['k']->k = $undefined);
+$a = ['k' => new Box, 'l' => 1]; show('property named', $a['k']->{new Text} = 5);
+$a = ['k' => new Box, 'l' => 1]; show('property named undefined', $a['k']->k .= $undefined);
+$a = ['k' => new Box, 'l' => 1]; $a['k']->ts = 5; show('property named up', $a['k']->{new Text}++);
+$a = ['k' => new Box, 'l' => 1]; show('property named inside', $a['k']->{new Text}['x'] = 5);
+$a = ['k' => new Box, 'l' => 1]; $v = 5; $a['k']->{new Text} = &$v; $v = 6; show('property named reference', $v); unset($v);
+$a = ['k' => new Box, 'l' => 1]; $a['k']->ts = [5, 6]; unset($a['k']->{new Text}[0]); show('property named unset', 0);
 function value() { return 5; }
 
 function &text(&$a): string { return $a['k']; }
@@ -235,6 +263,14 @@ modulo: 1 {"k":{"k":1},"l":1,"beside":1} {"k":{"k":5.5},"l":1}
 undefined key: 1 {"k":{"k":5,"":1},"l":1,"beside":1} {"k":{"k":5},"l":1} {"k":{"k":5},"l":1,"beside":1}
 null key: 1 {"k":{"k":5,"":{"x":1}},"l":1,"beside":1} {"k":{"k":5},"l":1}
 false: 1 {"k":{"n":1},"l":1,"beside":1} {"k":[],"l":1}
+unset undefined: 0 {"k":{"k":5},"l":1,"beside":1} {"k":{"k":5,"":6},"l":1}
+property undefined: null {"k":{"list":null,"k":null,"s":"x","n":5},"l":1,"beside":1} {"k":{"list":null,"k":"a-b","s":"x","n":5},"l":1}
+property named: 5 {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":5},"l":1,"beside":1} {"k":{"list":null,"k":"a-b","s":"x","n":5},"l":1}
+property named undefined: "a-b" {"k":{"list":null,"k":"a-b","s":"x","n":5},"l":1,"beside":1} {"k":{"list":null,"k":"a-b","s":"x","n":5},"l":1}
+property named up: 5 {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":6},"l":1,"beside":1} {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":5},"l":1}
+property named inside: 5 {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":{"x":5}},"l":1,"beside":1} {"k":{"list":null,"k":"a-b","s":"x","n":5},"l":1}
+property named reference: 6 {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":6},"l":1,"beside":1} {"k":{"list":null,"k":"a-b","s":"x","n":5},"l":1}
+property named unset: 0 {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":{"1":6}},"l":1,"beside":1} {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":[5,6]},"l":1}
 return text: "ts" {"k":"ts","l":1,"beside":1} {"k":{},"l":1}
 bound: "new" {"k":"new","l":1,"beside":1} 
 return whole: 5 {"k":5,"l":1,"beside":1} {"k":5.5,"l":1}
@@ -362,6 +398,17 @@ foreach (['freed', 'unset', 'emptied', 'grown'] as $way) {
     $a = proxy(named('abc')); show('proxy undefined', function () { global $a; return $a->k['k'] = $undefined; });
     $a = dynamic('a-b'); show('dynamic', function () { global $a; return ++$a->late; });
     $a = named(box('a-b')); show('object inside', function () { global $a; return ++$a['k']->k; });
+    $a = named(named(5)); show('unset undefined', function () { global $a; unset($a['k'][$undefined]); });
+    $a = named(box('abc')); show('property undefined', function () { global $a; return $a['k']->k = $undefined; });
+    $a = named(box('abc')); show('property append undefined', function () { global $a; return $a['k']->k .= $undefined; });
+    $a = named(box('abc')); show('property named', function () { global $a; return $a['k']->{new Text} = 5; });
+    $a = named(box('abc')); show('property named undefined', function () { global $a; return $a['k']->$undefined = 5; });
+    $a = named(box('abc')); show('property named append', function () { global $a; return $a['k']->{new Text} .= 'x'; });
+    $a = named(box('abc')); show('property named up', function () { global $a; return $a['k']->{new Text}++; });
+    $a = named(box('abc')); show('property named inside', function () { global $a; return $a['k']->{new Text}['x'] = 5; });
+    $a = named(box('abc')); $v = 5; show('property named reference', function () { global $a, $v; $a['k']->{new Text} = &$v; });
+    $a = named(box(named(5))); show('property named unset', function () { global $a; unset($a['k']->{new Text}['x']); });
+    $a = named(box(box('abc'))); show('object in a property', function () { global $a; return $a['k']->k->k = $undefined; });
     $a = 'a-b'; show('by name', function () { $n = 'a'; return [++$GLOBALS[$n]]; });
     $a = 'abc'; show('by name append', function () { $n = 'a'; return $GLOBALS[$n] .= new Text; });
 }

@@ -105,6 +105,68 @@ impl Operand {
     }
 }
 
+/// Runs `f`, which reads another operand of the op `opline` (a property's
+/// name converted by a `__toString()`, an undefined variable reported: PHP
+/// code), while the first one, an `IS_VAR` if `T1` says so, is held: from then
+/// on it points at the value's present place, or is null when that is gone, so
+/// it has to be read after this.
+///
+/// # Safety
+/// As [`Operand::of`]'s.
+#[inline(always)]
+#[allow(clippy::inline_always)] // nothing but `f` for the other operands
+pub(crate) unsafe fn beside_op1<const T1: u8, T>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    f: impl FnOnce(&mut Vm) -> T,
+) -> T {
+    if T1 != IS_VAR {
+        return f(vm);
+    }
+    // SAFETY: the caller's.
+    unsafe {
+        let at = Operand::of(ex, opline);
+        at.hold(vm);
+        let r = f(vm);
+        let slot = ex_var(ex, (*opline).op1);
+        at.settle((*slot).as_indirect().unwrap_or(slot));
+        r
+    }
+}
+
+/// [`beside_op1`] of an op on an object's property: when the variable the
+/// object was in is gone, the op goes on with the object, or with an empty
+/// one if that is gone as well (what is written to it goes with it).
+///
+/// # Safety
+/// As [`Operand::of`]'s.
+#[inline(always)]
+#[allow(clippy::inline_always)] // nothing but `f` for the other operands
+pub(crate) unsafe fn beside_object<const T1: u8, T>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    f: impl FnOnce(&mut Vm) -> T,
+) -> T {
+    if T1 != IS_VAR {
+        return f(vm);
+    }
+    // SAFETY: the caller's.
+    unsafe {
+        let slot = ex_var(ex, (*opline).op1);
+        let object = (*slot)
+            .as_indirect()
+            .and_then(|p| (*p).deref().as_object().map(Obj::downgrade));
+        let r = beside_op1::<T1, T>(vm, ex, opline, f);
+        if let (Some(object), None) = (object, (*slot).as_indirect()) {
+            let object = object.upgrade().map(Value::Object);
+            ptr::write(slot, object.unwrap_or_else(|| vm.std_object()));
+        }
+        r
+    }
+}
+
 impl Place {
     /// # Safety
     /// The VM whose globals this may name is alive.
