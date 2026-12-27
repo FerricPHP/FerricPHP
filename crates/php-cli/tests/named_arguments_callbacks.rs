@@ -17,6 +17,25 @@ fn run(code: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// `Closure::fromCallable()` of a `__call` takes no named arguments, `$o->name(...)`
+/// does.
+#[test]
+fn closures_of_a_trampoline() {
+    assert_eq!(run(CLOSURE), CLOSURE_EXPECTED);
+}
+
+/// The same through reflection, `Closure::call()`, a fiber and `iterator_apply()`.
+#[test]
+fn reflection_of_closures_of_a_trampoline() {
+    assert_eq!(run(REFLECT), REFLECT_EXPECTED);
+}
+
+/// Neither shows the static variables of the magic method.
+#[test]
+fn dumps_of_closures_of_a_trampoline() {
+    assert_eq!(run(DUMP), DUMP_EXPECTED);
+}
+
 #[test]
 fn shutdown_functions_take_no_named_arguments() {
     assert_eq!(run(SHUTDOWN), SHUTDOWN_EXPECTED);
@@ -44,6 +63,213 @@ fn counts_names_and_types_in_order() {
 fn names_are_bound_alike() {
     assert_eq!(run(BINDING), BINDING_EXPECTED);
 }
+
+const CLOSURE: &str = r#"<?php
+class C {
+    public function __call($n, $a) { echo $n, ' ', json_encode($a), "\n"; }
+    public static function __callStatic($n, $a) { echo 'static ', $n, ' ', json_encode($a), "\n"; }
+}
+$o = new C;
+$t = function (string $what, callable $f) { echo $what, ': '; try { $f(); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } };
+$f = Closure::fromCallable([$o, 'x']); $g = Closure::fromCallable('C::y'); $h = $o->z(...); $k = C::w(...); $m = Closure::fromCallable([$o, 'y']);
+foreach (['fromCallable' => $f, 'static' => $g, 'first class' => $h, 'static first class' => $k] as $w => $c) {
+    $t("$w positional", fn() => $c(1, 2));
+    $t("$w named", fn() => $c(a: 1));
+    $t("$w both", fn() => $c(1, b: 2));
+    $t("$w spread", fn() => $c(...['a' => 1, 'b' => 2]));
+    $t("$w cufa", fn() => call_user_func_array($c, ['a' => 1]));
+    $t("$w cuf", fn() => call_user_func($c, 1, b: 1));
+    $t("$w invoke", fn() => $c->__invoke(a: 1));
+    $t("$w reflection", fn() => (new ReflectionFunction($c))->invoke(a: 1));
+    $t("$w array_map", fn() => array_map($c, [1]));
+}
+$t('direct', fn() => $o->q(a: 1)); $t('callable array', fn() => call_user_func([$o, 'q'], a: 1));
+"#;
+
+const CLOSURE_EXPECTED: &str = r#"fromCallable positional: x [1,2]
+fromCallable named: Error: Unknown named parameter $a
+fromCallable both: Error: Unknown named parameter $b
+fromCallable spread: Error: Unknown named parameter $a
+fromCallable cufa: Error: Unknown named parameter $a
+fromCallable cuf: Error: Unknown named parameter $b
+fromCallable invoke: Error: Unknown named parameter $a
+fromCallable reflection: Error: Unknown named parameter $a
+fromCallable array_map: x [1]
+static positional: static y [1,2]
+static named: Error: Unknown named parameter $a
+static both: Error: Unknown named parameter $b
+static spread: Error: Unknown named parameter $a
+static cufa: Error: Unknown named parameter $a
+static cuf: Error: Unknown named parameter $b
+static invoke: Error: Unknown named parameter $a
+static reflection: Error: Unknown named parameter $a
+static array_map: static y [1]
+first class positional: z [1,2]
+first class named: z {"a":1}
+first class both: z {"0":1,"b":2}
+first class spread: z {"a":1,"b":2}
+first class cufa: z {"a":1}
+first class cuf: z {"0":1,"b":1}
+first class invoke: z {"a":1}
+first class reflection: z {"a":1}
+first class array_map: z [1]
+static first class positional: static w [1,2]
+static first class named: static w {"a":1}
+static first class both: static w {"0":1,"b":2}
+static first class spread: static w {"a":1,"b":2}
+static first class cufa: static w {"a":1}
+static first class cuf: static w {"0":1,"b":1}
+static first class invoke: static w {"a":1}
+static first class reflection: static w {"a":1}
+static first class array_map: static w [1]
+direct: q {"a":1}
+callable array: q {"a":1}
+"#;
+
+const REFLECT: &str = r#"<?php
+class C {
+    public function __call($n, $a) { return $n . json_encode($a); }
+    public static function __callStatic($n, $a) { return "static $n" . json_encode($a); }
+}
+$o = new C;
+foreach (['call' => Closure::fromCallable([$o, 'x']), 'static' => Closure::fromCallable('C::y'), 'syntax' => $o->z(...), 'static syntax' => C::w(...), 'bound' => Closure::fromCallable([$o, 'x'])->bindTo(new C), 'method' => (new ReflectionClass('C'))->hasMethod('q')] as $w => $c) {
+    if (is_bool($c)) { var_dump($c); continue; }
+    $r = new ReflectionFunction($c);
+    echo $w, ': ', $r->getName(), ' ', $r->getNumberOfParameters(), ' ', json_encode($r->isVariadic()), ' ', json_encode(array_map('strval', $r->getParameters())), ' ', json_encode($r->returnsReference()), "\n";
+    foreach ([fn() => $c(a: 1), fn() => $c->call($o, a: 1), fn() => $c->call($o, 1), fn() => (new Fiber($c))->start(a: 1), fn() => $r->invokeArgs(['a' => 1]), fn() => (clone $c)(a: 1), fn() => iterator_apply(new ArrayIterator([1]), $c, ['a' => 1]), fn() => $c(name: 1), fn() => $c(N: 1)] as $i => $f) {
+        try { $v = $f(); echo "  $i ", json_encode($v), "\n"; } catch (Throwable $e) { echo "  $i ", get_class($e), ': ', $e->getMessage(), "\n"; }
+    }
+}
+"#;
+
+const REFLECT_EXPECTED: &str = r#"call: x 0 false [] false
+  0 Error: Unknown named parameter $a
+  1 Error: Unknown named parameter $a
+  2 "x[1]"
+  3 Error: Unknown named parameter $a
+  4 Error: Unknown named parameter $a
+  5 Error: Unknown named parameter $a
+  6 Error: Unknown named parameter $a
+  7 Error: Unknown named parameter $name
+  8 Error: Unknown named parameter $N
+static: y 0 false [] false
+  0 Error: Unknown named parameter $a
+
+Warning: Cannot bind an instance to a static closure, this will be an error in PHP 9 in Command line code on line 11
+  1 null
+
+Warning: Cannot bind an instance to a static closure, this will be an error in PHP 9 in Command line code on line 11
+  2 null
+  3 Error: Unknown named parameter $a
+  4 Error: Unknown named parameter $a
+  5 Error: Unknown named parameter $a
+  6 Error: Unknown named parameter $a
+  7 Error: Unknown named parameter $name
+  8 Error: Unknown named parameter $N
+syntax: z 1 true ["Parameter #0 [ <optional> mixed ...$arguments ]"] false
+  0 "z{\"a\":1}"
+  1 "z{\"a\":1}"
+  2 "z[1]"
+  3 null
+  4 "z{\"a\":1}"
+  5 "z{\"a\":1}"
+  6 1
+  7 "z{\"name\":1}"
+  8 "z{\"N\":1}"
+static syntax: w 1 true ["Parameter #0 [ <optional> mixed ...$arguments ]"] false
+  0 "static w{\"a\":1}"
+
+Warning: Cannot bind an instance to a static closure, this will be an error in PHP 9 in Command line code on line 11
+  1 null
+
+Warning: Cannot bind an instance to a static closure, this will be an error in PHP 9 in Command line code on line 11
+  2 null
+  3 null
+  4 "static w{\"a\":1}"
+  5 "static w{\"a\":1}"
+  6 1
+  7 "static w{\"name\":1}"
+  8 "static w{\"N\":1}"
+bound: x 0 false [] false
+  0 Error: Unknown named parameter $a
+  1 Error: Unknown named parameter $a
+  2 "x[1]"
+  3 Error: Unknown named parameter $a
+  4 Error: Unknown named parameter $a
+  5 Error: Unknown named parameter $a
+  6 Error: Unknown named parameter $a
+  7 Error: Unknown named parameter $name
+  8 Error: Unknown named parameter $N
+bool(false)
+"#;
+
+const DUMP: &str = r#"<?php
+class C { public function __call($n, $a) { return 1; } public static function &__callStatic($n, $a) { static $x; return $x; } }
+$o = new C;
+foreach ([Closure::fromCallable([$o, 'x']), $o->x(...), Closure::fromCallable('C::y'), C::y(...)] as $c) { var_dump($c); $r = new ReflectionFunction($c); var_dump($r->returnsReference(), $r->isStatic(), $r->isInternal()); echo $r; }
+"#;
+
+const DUMP_EXPECTED: &str = r#"object(Closure)#2 (2) {
+  ["function"]=>
+  string(4) "C::x"
+  ["this"]=>
+  object(C)#1 (0) {
+  }
+}
+bool(false)
+bool(false)
+bool(true)
+Closure [ <internal> public method x ] {
+}
+object(Closure)#3 (3) {
+  ["function"]=>
+  string(4) "C::x"
+  ["this"]=>
+  object(C)#1 (0) {
+  }
+  ["parameter"]=>
+  array(1) {
+    ["$arguments"]=>
+    string(10) "<optional>"
+  }
+}
+bool(false)
+bool(false)
+bool(true)
+Closure [ <internal> public method x ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> mixed ...$arguments ]
+  }
+}
+object(Closure)#4 (1) {
+  ["function"]=>
+  string(4) "C::y"
+}
+bool(false)
+bool(true)
+bool(true)
+Closure [ <internal> static public method y ] {
+}
+object(Closure)#5 (2) {
+  ["function"]=>
+  string(4) "C::y"
+  ["parameter"]=>
+  array(1) {
+    ["$arguments"]=>
+    string(10) "<optional>"
+  }
+}
+bool(true)
+bool(true)
+bool(true)
+Closure [ <internal> static public method &y ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <optional> mixed ...$arguments ]
+  }
+}
+"#;
 
 const SHUTDOWN: &str = r#"<?php
 function f(...$a) { echo json_encode($a), "\n"; }
