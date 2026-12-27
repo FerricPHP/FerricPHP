@@ -254,7 +254,10 @@ enum Edit {
 /// the engine.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Change {
+    /// The database, as far as the statement names it.
     pub database: Option<String>,
+    /// The table it is about.
+    pub table: Option<String>,
     edit: Edit,
 }
 
@@ -301,8 +304,15 @@ pub(crate) fn change(sql: &[u8]) -> Option<Change> {
     let kind = head.kind;
     let unique = if head.unique { "UNIQUE " } else { "" };
     let text = sql.get(name.start..end)?;
+    let on = all.iter().skip(head.name).position(|t| t.is(bytes, "on"));
+    let table = on.filter(|_| kind != "view").and_then(|on| {
+        let at = head.name + on + 1;
+        let qualified = all.get(at + 1).is_some_and(|t| t.is(bytes, "."));
+        all.get(if qualified { at + 2 } else { at })
+    });
     Some(Change {
         database: head.database,
+        table: table.map(|t| t.name(bytes)),
         edit: Edit::Created {
             kind,
             name: name.name(bytes),
@@ -323,6 +333,7 @@ fn alter(sql: &str, tokens: &[Token]) -> Option<Change> {
         (None, 2)
     };
     let table = tokens.get(at)?.name(bytes);
+    let about = Some(table.clone());
     let verb = at + 1;
     let column = verb + 1 + usize::from(is(verb + 1, "column") && tokens.len() > verb + 2);
     let name = |i: usize| tokens.get(i).map(|t| t.name(bytes));
@@ -353,7 +364,11 @@ fn alter(sql: &str, tokens: &[Token]) -> Option<Change> {
     } else {
         return None;
     };
-    Some(Change { database, edit })
+    Some(Change {
+        database,
+        table: about,
+        edit,
+    })
 }
 
 /// `sql` with `new` in place of each of `tokens`.

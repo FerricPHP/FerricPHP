@@ -676,17 +676,14 @@ impl Sqlite3 {
         }
         let mut cx = Cx::new(host);
         let r = ffi::enter(&mut cx, || conn.prepare(sql));
-        match r {
-            Ok(raw) => {
-                let obj = self.new_stmt(raw);
-                self.register(&obj);
-                cx.finish(Some(Sqlite3Stmt { obj }))
-            }
-            Err(_) => {
-                let msg = format!("Unable to prepare statement: {}", lossy(&conn.errmsg()));
-                sqlite_error(&mut cx, Some(&self.db.shared), conn.errcode(), &msg);
-                cx.finish(None)
-            }
+        if let Ok(raw) = r {
+            let obj = self.new_stmt(raw);
+            self.register(&obj);
+            cx.finish(Some(Sqlite3Stmt { obj }))
+        } else {
+            let msg = format!("Unable to prepare statement: {}", lossy(&conn.errmsg()));
+            sqlite_error(&mut cx, Some(&self.db.shared), conn.errcode(), &msg);
+            cx.finish(None)
         }
     }
 
@@ -718,13 +715,10 @@ impl Sqlite3 {
             self.exec_unused(&mut cx, &conn, sql);
             return cx.finish(None);
         }
-        let raw = match ffi::enter(&mut cx, || conn.prepare(sql)) {
-            Ok(raw) => raw,
-            Err(_) => {
-                let msg = format!("Unable to prepare statement: {}", lossy(&conn.errmsg()));
-                sqlite_error(&mut cx, Some(&self.db.shared), conn.errcode(), &msg);
-                return cx.finish(None);
-            }
+        let Ok(raw) = ffi::enter(&mut cx, || conn.prepare(sql)) else {
+            let msg = format!("Unable to prepare statement: {}", lossy(&conn.errmsg()));
+            sqlite_error(&mut cx, Some(&self.db.shared), conn.errcode(), &msg);
+            return cx.finish(None);
         };
         let obj = self.new_stmt(raw);
         let stmt = Rc::clone(&obj.stmt);
@@ -763,13 +757,10 @@ impl Sqlite3 {
             self.exec_unused(&mut cx, &conn, sql);
             return cx.finish(Value::Bool(false));
         }
-        let stmt = match ffi::enter(&mut cx, || conn.prepare(sql)) {
-            Ok(s) => s,
-            Err(_) => {
-                let msg = format!("Unable to prepare statement: {}", lossy(&conn.errmsg()));
-                sqlite_error(&mut cx, Some(&self.db.shared), conn.errcode(), &msg);
-                return cx.finish(Value::Bool(false));
-            }
+        let Ok(stmt) = ffi::enter(&mut cx, || conn.prepare(sql)) else {
+            let msg = format!("Unable to prepare statement: {}", lossy(&conn.errmsg()));
+            sqlite_error(&mut cx, Some(&self.db.shared), conn.errcode(), &msg);
+            return cx.finish(Value::Bool(false));
         };
         let rc = ffi::enter(&mut cx, || stmt.step());
         let shared = Some(&*self.db.shared);

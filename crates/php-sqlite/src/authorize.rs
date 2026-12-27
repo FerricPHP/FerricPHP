@@ -66,6 +66,9 @@ struct Source {
     used: bool,
 }
 
+/// A source a `*` stands for: its name, its place and its columns.
+type Meant = (String, Option<(String, String)>, Vec<String>);
+
 /// The names an expression can use.
 #[derive(Default)]
 struct Scope {
@@ -464,7 +467,7 @@ impl Walk<'_> {
         let known = self.ctes.len();
         self.with(&mut s.with)?;
         let compound = !s.body.compounds.is_empty();
-        let order = Some(&mut s.order_by).filter(|_| !compound);
+        let order = (!compound).then_some(&mut s.order_by);
         let names = self.one(&mut s.body.select, order)?;
         for c in &mut s.body.compounds {
             self.one(&mut c.select, None)?;
@@ -602,7 +605,7 @@ impl Walk<'_> {
                 continue;
             };
             let mut certain = !scope.merged && !self.fixed;
-            let mut meant = Vec::new();
+            let mut meant: Vec<Meant> = Vec::new();
             for s in &mut scope.sources {
                 if s.only_qualified || only.as_ref().is_some_and(|n| !same(n, &s.name)) {
                     continue;

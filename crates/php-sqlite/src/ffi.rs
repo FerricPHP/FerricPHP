@@ -511,8 +511,17 @@ fn authorizer_calls(
     if !all && !starts_with_keyword(sql, b"attach") {
         return Vec::new();
     }
-    let Some(Ok(cmd)) = turso_parser::parser::Parser::new(sql).next() else {
-        return Vec::new();
+    let cmd = match turso_parser::parser::Parser::new(sql).next() {
+        Some(Ok(cmd)) => cmd,
+        // What the engine's parser refuses may still run in another form.
+        Some(Err(_)) => {
+            let parse = |blobs| rewrite::parse(&engine_sql(sql, blobs).0, None).ok();
+            match parse(true).or_else(|| parse(false)) {
+                Some((Some(cmd), _)) => cmd,
+                _ => return Vec::new(),
+            }
+        }
+        None => return Vec::new(),
     };
     let (Cmd::Stmt(stmt) | Cmd::Explain(stmt) | Cmd::ExplainQueryPlan { stmt, .. }) = cmd;
     let s = |t: &str| Some(t.to_string());
@@ -529,8 +538,6 @@ fn authorizer_calls(
     match stmt {
         Stmt::Attach { expr, .. } => vec![call(SQLITE_ATTACH, name_argument(&expr), None, None)],
         _ if !all => Vec::new(),
-        // [`authorize::check`] asks about the rows.
-        Stmt::Select(_) | Stmt::Insert { .. } | Stmt::Delete { .. } | Stmt::Update(_) => Vec::new(),
         Stmt::CreateTable {
             temporary,
             tbl_name,
@@ -1111,9 +1118,18 @@ enum SchemaChange {
     Texts(Box<texts::Change>),
 }
 
+/// The version of the schema of `main`, and those of the other databases by
+/// their number.
+type Schemas = (u32, Vec<(usize, u32)>);
+
+/// What the engine gets for a `journal_mode` pragma: its one row.
+const JOURNAL_ROW: &str = "SELECT NULL AS journal_mode";
+
 /// What the authorizer leaves of a statement.
 enum Asked {
     Run,
+    /// It can't be parsed, so nothing was asked about.
+    Unread,
     /// `SQLITE_IGNORE` for the whole; the length of the statement.
     Nothing(usize),
     /// `SQLITE_IGNORE` for parts.
@@ -1161,13 +1177,18 @@ impl compat::Settings for Connection {
         self.kind == DbKind::Memory
     }
 
+    fn checks_ignored(&self) -> bool {
+        self.engine().is_some_and(|c| c.check_constraints_ignored())
+    }
+
     fn set_case_sensitive_like(&self, on: bool) {
         self.rules.set_case_sensitive_like(on);
     }
 
     fn read_schema(&self) -> bool {
-        self.engine()
-            .is_some_and(|c| c.get_auto_commit() && c.force_reparse_schema().is_ok())
+        self.engine().is_some_and(|c| {
+            c.get_auto_commit() && c.force_reparse_schema_without_publish().is_ok()
+        })
     }
 
     fn has_table(&self, schema: Option<&str>, name: &str) -> bool {
@@ -2203,7 +2224,8 @@ impl Connection {
         self.changed.set(None);
         self.read_again(&conn).map_err(|e| self.fail(e))?;
         // A statement that is not to run as it is has no other effect either.
-        self.as_written.set(matches!(asked, Asked::Run));
+        self.as_written
+            .set(matches!(asked, Asked::Run | Asked::Unread));
         let instead = if matches!(asked, Asked::Nothing(_)) {
             None
         } else {
@@ -2216,6 +2238,13 @@ impl Connection {
         };
         match asked {
             Asked::Run => {}
+            // The engine doesn't prepare it either; something in its place
+            // would run unasked.
+            Asked::Unread => {
+                if matches!(instead, Some((Instead::Sql(_), _))) {
+                    return Err(self.not_authorized());
+                }
+            }
             Asked::Nothing(used) => {
                 self.set_error(SQLITE_OK, None);
                 let stmt = self.prepare_internal("PRAGMA auto_vacuum=NONE")?;
@@ -2301,13 +2330,14 @@ impl Connection {
             self.temp_open.set(true);
         }
         if journal.is_some() {
-            stmt = Some(self.prepare_internal("SELECT NULL AS journal_mode")?);
+            stmt = Some(self.prepare_internal(JOURNAL_ROW)?);
         }
         if stmt.is_some() {
             self.live.set(self.live.get() + 1);
         }
         Ok(RawStatement {
             journal,
+            asked: RefCell::new((self.asks_all(), self.schemas())),
             change,
             before: RefCell::default(),
             stmt: RefCell::new(stmt),
@@ -2337,7 +2367,17 @@ impl Connection {
                 .ok()
                 .map(SchemaChange::Write);
         }
-        texts::change(sql).map(|c| SchemaChange::Texts(Box::new(c)))
+        let mut change = texts::change(sql)?;
+        if let Some(database) = &change.database {
+            if let Some(plain) = self.rules.attached_as(database) {
+                change.database = Some(plain);
+            }
+        } else if let Some(table) = &change.table {
+            // It is where its table is.
+            let found = dialect::find(&self.engine()?, None, table);
+            change.database = found.map(|o| o.database);
+        }
+        Some(SchemaChange::Texts(Box::new(change)))
     }
 
     /// Changes `sqlite_schema` before the statement that stands for it runs;
@@ -2689,33 +2729,48 @@ impl Connection {
         if !auth.wants_all() {
             return Ok(Asked::Run);
         }
-        let parse = |text: &str| rewrite::parse(text, Some(&self.rules)).ok();
         let utf8 = std::str::from_utf8(sql).ok();
-        let parsed = match utf8 {
-            Some(text) => parse(text),
-            None => parse(&engine_sql(sql, true).0).or_else(|| parse(&engine_sql(sql, false).0)),
+        let Some(text) = utf8 else {
+            // The engine gets one text or the other, and only as it is.
+            let mut read = false;
+            for blobs in [true, false] {
+                let text = engine_sql(sql, blobs).0;
+                let Ok((Some(mut cmd), _)) = rewrite::parse(&text, Some(&self.rules)) else {
+                    continue;
+                };
+                read = true;
+                let stmt = rewrite::statement(&mut cmd);
+                match authorize::check(stmt, &conn, &self.rules, &mut ask) {
+                    Ok(false) if !nothing => {}
+                    Err(Stop::Refused(code, message)) => {
+                        self.set_error(code, Some(message.into_bytes()));
+                        return Err(code);
+                    }
+                    Ok(_) | Err(Stop::Nothing) => return Err(self.not_authorized()),
+                }
+            }
+            return Ok(if read { Asked::Run } else { Asked::Unread });
         };
-        let Some((Some(mut cmd), used)) = parsed else {
-            // The engine doesn't prepare it either.
-            return Ok(Asked::Run);
+        let Ok((Some(mut cmd), used)) = rewrite::parse(text, Some(&self.rules)) else {
+            return Ok(Asked::Unread);
         };
         let explained = !matches!(cmd, tc::ast::Cmd::Stmt(_));
         let stmt = rewrite::statement(&mut cmd);
-        if nothing && utf8.is_some() {
+        if nothing {
             return Ok(Asked::Nothing(used));
         }
         match authorize::check(stmt, &conn, &self.rules, &mut ask) {
-            Ok(false) if !nothing => Ok(Asked::Run),
-            Ok(true) if !explained && utf8.is_some() => {
+            Ok(false) => Ok(Asked::Run),
+            Ok(true) if !explained => {
                 let stmt = std::mem::replace(stmt, tc::ast::Stmt::Commit { name: None });
                 Ok(Asked::Changed(Box::new(stmt), used))
             }
-            Err(Stop::Nothing) if utf8.is_some() => Ok(Asked::Nothing(used)),
+            Err(Stop::Nothing) => Ok(Asked::Nothing(used)),
             Err(Stop::Refused(code, message)) => {
                 self.set_error(code, Some(message.into_bytes()));
                 Err(code)
             }
-            Ok(_) | Err(Stop::Nothing) => Err(self.not_authorized()),
+            Ok(true) => Err(self.not_authorized()),
         }
     }
 
@@ -2761,6 +2816,26 @@ impl Connection {
         } else {
             Err((SQLITE_AUTH, errstr(SQLITE_AUTH)))
         }
+    }
+
+    /// Whether the authorizer is asked about every statement.
+    fn asks_all(&self) -> bool {
+        let authorizer = self.authorizer.borrow();
+        authorizer.as_ref().is_some_and(|a| a.wants_all())
+    }
+
+    /// The versions of the schemas as this connection knows them.
+    fn schemas(&self) -> Schemas {
+        let Some(conn) = self.engine() else {
+            return Schemas::default();
+        };
+        let version = |id| conn.with_schema(id, |s| s.schema_version);
+        let mut others = Vec::new();
+        if self.temp_open.get() || self.rules.attached.get() {
+            let all = conn.list_all_databases().into_iter().map(|d| d.0);
+            others.extend(all.filter(|id| *id != 0).map(|id| (id, version(id))));
+        }
+        (version(0), others)
     }
 
     /// `sqlite3_blob_open()`; on failure returns the result code.
@@ -3060,6 +3135,8 @@ pub(crate) struct RawStatement {
     stmt: RefCell<Option<tc::Statement>>,
     /// The `journal_mode` pragma the statement is, run by [`Self::step`].
     journal: Option<JournalPragma>,
+    /// Whether the authorizer was asked about it, and the schemas then.
+    asked: RefCell<(bool, Schemas)>,
     /// What to do to the schema when it runs.
     change: Option<SchemaChange>,
     /// The texts of the schema before the run.
@@ -3119,10 +3196,82 @@ impl RawStatement {
         self.stmt.try_borrow().is_ok_and(|s| s.is_none())
     }
 
+    /// Prepares the statement again when the schema changed, as `SQLite` does:
+    /// that asks the authorizer again. (The engine does so by itself, but from
+    /// the statement as the authorizer left it then.)
+    fn ask_again(&self) -> Result<(), i32> {
+        let all = self.conn.asks_all();
+        if !all && !self.asked.borrow().0 {
+            return Ok(());
+        }
+        if let Some(conn) = self.conn.engine() {
+            conn.maybe_update_schema();
+        }
+        let schemas = self.conn.schemas();
+        if self.asked.borrow().1 == schemas {
+            return Ok(());
+        }
+        let prepared = self.prepare_again(self.isexplain()).and_then(|()| {
+            // What runs beside it was decided on when it was made.
+            let beside = self.journal.is_some() || self.change.is_some();
+            if beside && !self.conn.as_written.get() {
+                return Err(self.conn.not_authorized());
+            }
+            Ok(())
+        });
+        if let Err(code) = prepared {
+            self.state.set(StepState::Halted);
+            *self.result.borrow_mut() = LastError {
+                code,
+                message: Some(self.conn.errmsg()),
+            };
+            return Err(code);
+        }
+        *self.asked.borrow_mut() = (all, schemas);
+        Ok(())
+    }
+
+    /// Puts the statement prepared now in the `EXPLAIN` mode `mode` in place of
+    /// this one, with its bindings (`sqlite3Reprepare()`).
+    fn prepare_again(&self, mode: i32) -> Result<(), i32> {
+        let mut text = match mode {
+            1 => b"EXPLAIN ".to_vec(),
+            2 => b"EXPLAIN QUERY PLAN ".to_vec(),
+            _ => Vec::new(),
+        };
+        text.extend_from_slice(without_explain(&self.sql));
+        let Some(mut fresh) = self.conn.prepare_engine(&text)?.0 else {
+            return Err(SQLITE_ERROR);
+        };
+        if self.journal.is_some() && mode == 0 {
+            // See [`Connection::prepare`].
+            fresh = self.conn.prepare_internal(JOURNAL_ROW)?;
+        }
+        let Ok(mut guard) = self.stmt.try_borrow_mut() else {
+            return Err(SQLITE_MISUSE);
+        };
+        let Some(old) = guard.as_mut() else {
+            return Err(SQLITE_MISUSE);
+        };
+        for i in 1..=old.parameters_count().min(fresh.parameters_count()) {
+            if let Some(i) = NonZero::new(i) {
+                let _ = fresh.bind_at(i, old.parameter_value(i));
+            }
+        }
+        *guard = Some(fresh);
+        self.state.set(StepState::Ready);
+        Ok(())
+    }
+
     /// `sqlite3_step()`.
     pub fn step(&self) -> i32 {
         if self.is_null() {
             return SQLITE_MISUSE;
+        }
+        if self.state.get() != StepState::Row {
+            if let Err(code) = self.ask_again() {
+                return code;
+            }
         }
         let Ok(mut guard) = self.stmt.try_borrow_mut() else {
             return SQLITE_MISUSE;
@@ -3567,30 +3716,10 @@ impl RawStatement {
         if self.state.get() != StepState::Ready || self.stepping.get() > 0 {
             return SQLITE_BUSY;
         }
-        let mut text = match mode {
-            1 => b"EXPLAIN ".to_vec(),
-            2 => b"EXPLAIN QUERY PLAN ".to_vec(),
-            _ => Vec::new(),
-        };
-        text.extend_from_slice(without_explain(&self.sql));
-        let mut fresh = match self.conn.prepare_engine(&text) {
-            Ok((Some(fresh), _)) => fresh,
-            Ok((None, _)) => return SQLITE_ERROR,
-            Err(rc) => return rc,
-        };
-        let Ok(mut guard) = self.stmt.try_borrow_mut() else {
-            return SQLITE_MISUSE;
-        };
-        let Some(old) = guard.as_mut() else {
-            return SQLITE_MISUSE;
-        };
-        for i in 1..=old.parameters_count().min(fresh.parameters_count()) {
-            if let Some(i) = NonZero::new(i) {
-                let _ = fresh.bind_at(i, old.parameter_value(i));
-            }
+        match self.prepare_again(mode) {
+            Ok(()) => SQLITE_OK,
+            Err(code) => code,
         }
-        *guard = Some(fresh);
-        SQLITE_OK
     }
 
     /// `sqlite3_errcode(sqlite3_db_handle(stmt))`.

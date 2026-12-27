@@ -79,6 +79,9 @@ impl Rules {
     /// The functions of this name, if one of them takes `count` arguments.
     fn function(&self, name: &str, count: usize) -> Option<Overloads> {
         let functions = self.functions.borrow();
+        if functions.is_empty() {
+            return None;
+        }
         let all = if functions.contains_key(name) {
             functions.get(name)
         } else {
@@ -605,8 +608,15 @@ pub(crate) fn pragma_query(name: &str, arg: Option<&str>, schema: Option<&str>) 
         .map(|c| format!("{0} AS {0}", quoted(c)))
         .collect::<Vec<_>>()
         .join(", ");
-    let args: Vec<String> = arg.into_iter().chain(schema).map(literal).collect();
-    format!("SELECT {columns} FROM pragma_{name}({})", args.join(", "))
+    let args = match (arg, schema) {
+        (None, None) => String::new(),
+        (Some(arg), None) => literal(arg),
+        (arg, Some(schema)) => {
+            let arg = arg.map_or("NULL".to_string(), literal);
+            format!("{arg}, {}", literal(schema))
+        }
+    };
+    format!("SELECT {columns} FROM pragma_{name}({args})")
 }
 
 #[cfg(test)]

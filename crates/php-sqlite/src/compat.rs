@@ -24,6 +24,9 @@ use turso_ext::ResultCode;
 
 /// The start of the names of the engine's own tables.
 const INTERNAL: &str = "__turso_internal_";
+/// The first name after all of these (`` ` `` follows `_`). Comparing with it
+/// calls no function, which the application could have replaced.
+const AFTER_INTERNAL: &str = "__turso_internal`";
 
 /// The modules of `SQLite` the engine has not.
 const MISSING: [&str; 8] = [
@@ -379,6 +382,10 @@ pub(crate) trait Settings {
     fn in_memory(&self) -> bool {
         false
     }
+    /// Whether `PRAGMA ignore_check_constraints` is on.
+    fn checks_ignored(&self) -> bool {
+        false
+    }
     fn set_case_sensitive_like(&self, _on: bool) {}
     /// Reads the schema again; `false` inside a transaction.
     fn read_schema(&self) -> bool {
@@ -583,6 +590,16 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
             None => NOTHING.to_string(),
         }));
     }
+    if pragmas::is_check(&name) {
+        if let Some(table) = &value {
+            if table.parse::<i32>().is_err() && !conn.has_table(schema.as_deref(), table) {
+                let table = schema.map_or(table.clone(), |s| format!("{s}.{table}"));
+                return Some(Instead::Error(format!("no such table: {table}")));
+            }
+        }
+        let query = || dialect::pragma_query(&name, value.as_deref(), schema.as_deref());
+        return conn.checks_ignored().then(|| Instead::Sql(query()));
+    }
     if value.is_none() && !pragmas::columns(&name).is_empty() {
         return Some(Instead::Sql(dialect::pragma_query(&name, None, None)));
     }
@@ -605,13 +622,6 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
             conn.set_synchronous(level);
             format!("PRAGMA synchronous={}", level.min(2))
         }
-        ("integrity_check" | "quick_check", Some(table)) => {
-            if table.parse::<i32>().is_ok() || conn.has_table(schema.as_deref(), &table) {
-                return None;
-            }
-            let table = schema.map_or(table.clone(), |s| format!("{s}.{table}"));
-            return Some(Instead::Error(format!("no such table: {table}")));
-        }
         ("table_list", None) => {
             let schema = schema.map_or(String::new(), |s| {
                 format!(
@@ -621,8 +631,7 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
             });
             format!(
                 "SELECT * FROM pragma_table_list AS tl \
-                 WHERE substr(tl.name, 1, {}) <> '{INTERNAL}'{schema}",
-                INTERNAL.len()
+                 WHERE (tl.name < '{INTERNAL}' OR tl.name >= '{AFTER_INTERNAL}'){schema}"
             )
         }
         _ => return None,
@@ -667,36 +676,7 @@ fn create(sql: &[u8], tokens: &[Token]) -> Option<Instead> {
     String::from_utf8(out).ok().map(Instead::Sql)
 }
 
-/// The functions whose second argument names the database. The engine takes
-/// none; without one it finds the object in `main` too.
-const WITH_SCHEMA: [&str; 6] = [
-    "pragma_table_info",
-    "pragma_table_xinfo",
-    "pragma_index_list",
-    "pragma_index_info",
-    "pragma_index_xinfo",
-    "pragma_foreign_key_list",
-];
-
-/// The `, 'main'` in front of the parenthesis that closes the one at `open`:
-/// the indices of the comma and of the parenthesis.
-fn main_argument(sql: &[u8], tokens: &[Token], open: usize) -> Option<(usize, usize)> {
-    let mut depth = 0;
-    let close = (open..tokens.len()).find(|i| {
-        match tokens[*i].bytes(sql) {
-            b"(" => depth += 1,
-            b")" => depth -= 1,
-            _ => {}
-        }
-        depth == 0
-    })?;
-    let comma = close.checked_sub(2).filter(|i| *i > open + 1)?;
-    let main = tokens[comma + 1].name(sql).eq_ignore_ascii_case("main");
-    (main && tokens[comma].is(sql, ",")).then_some((comma, close))
-}
-
-/// A query with `pragma_table_list` without the engine's own tables, and with
-/// the functions of [`WITH_SCHEMA`] without the argument `'main'`.
+/// A query with `pragma_table_list` without the engine's own tables.
 fn pragma_functions(sql: &[u8], tokens: &[Token]) -> Option<Instead> {
     /// The words that can follow a table and are not its other name.
     const AFTER: [&str; 17] = [
@@ -722,13 +702,6 @@ fn pragma_functions(sql: &[u8], tokens: &[Token]) -> Option<Instead> {
     let mut copied = 0;
     for (i, t) in tokens.iter().enumerate() {
         let next = tokens.get(i + 1);
-        if next.is_some_and(|n| n.is(sql, "(")) && WITH_SCHEMA.iter().any(|f| t.is(sql, f)) {
-            if let Some((comma, close)) = main_argument(sql, tokens, i + 1) {
-                out.push_str(std::str::from_utf8(&sql[copied..tokens[comma].start]).ok()?);
-                copied = tokens[close].start;
-            }
-            continue;
-        }
         if !t.name(sql).eq_ignore_ascii_case("pragma_table_list")
             || next.is_some_and(|n| n.is(sql, "(") || n.is(sql, "."))
             || i == 0
@@ -740,10 +713,10 @@ fn pragma_functions(sql: &[u8], tokens: &[Token]) -> Option<Instead> {
         }
         let named = next.is_some_and(|n| n.is_name(sql) && !AFTER.iter().any(|w| n.is(sql, w)));
         out.push_str(std::str::from_utf8(&sql[copied..t.start]).ok()?);
-        out.push_str("(SELECT * FROM pragma_table_list WHERE substr(name, 1, ");
-        out.push_str(&INTERNAL.len().to_string());
-        out.push_str(") <> '");
+        out.push_str("(SELECT * FROM pragma_table_list WHERE name < '");
         out.push_str(INTERNAL);
+        out.push_str("' OR name >= '");
+        out.push_str(AFTER_INTERNAL);
         out.push_str("')");
         if !named {
             out.push_str(" AS pragma_table_list");
@@ -954,7 +927,7 @@ mod tests {
     #[test]
     fn table_lists() {
         const LIST: &str = "(SELECT * FROM pragma_table_list \
-                            WHERE substr(name, 1, 17) <> '__turso_internal_')";
+                            WHERE name < '__turso_internal_' OR name >= '__turso_internal`')";
         let c = Conn::default();
         for (given, want) in [
             (
@@ -975,23 +948,23 @@ mod tests {
     }
 
     #[test]
-    fn functions_with_main() {
+    fn pragmas_of_objects() {
+        const INFO: &str = "SELECT \"seqno\" AS \"seqno\", \"cid\" AS \"cid\", \
+                            \"name\" AS \"name\" FROM pragma_index_info";
         let c = Conn::default();
-        for (given, want) in [
-            (
-                "select * from pragma_table_xinfo('t', 'main') order by cid",
-                "select * from pragma_table_xinfo('t') order by cid",
-            ),
-            (
-                "select 1 from pragma_index_list('a,b', main) il, PRAGMA_index_info(il.name, \"main\") ii",
-                "select 1 from pragma_index_list('a,b') il, PRAGMA_index_info(il.name) ii",
-            ),
-        ] {
-            assert_eq!(sql(&c, given), want);
-        }
-        assert_eq!(run(&c, "select * from pragma_table_info('main')"), None);
-        assert_eq!(run(&c, "select * from pragma_table_info('t', 'aux')"), None);
-        assert_eq!(run(&c, "select 'pragma_table_info(1, main)'"), None);
+        assert_eq!(
+            sql(&c, "pragma index_info('it''s')"),
+            format!("{INFO}('it''s')")
+        );
+        assert_eq!(
+            sql(&c, "pragma main.index_info = i"),
+            format!("{INFO}('i', 'main')")
+        );
+        assert_eq!(sql(&c, "pragma index_info"), NOTHING);
+        assert_eq!(
+            run(&c, "select * from pragma_table_info('t', 'main')"),
+            None
+        );
     }
 
     #[test]
