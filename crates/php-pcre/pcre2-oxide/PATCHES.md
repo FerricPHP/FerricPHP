@@ -173,14 +173,22 @@ same results, in less code:
   reference instead of a copy.
 - `DirectSearch` (`src/match.rs`, in `raw`) is `match_direct_in()` for the
   matches of one search of PHP: what is the same for all of them (the
-  parts of the pattern, the checks of the settings and of the fit of the
-  native code, the limits) is worked out once when the search begins,
+  parts of the pattern, the checks of the settings, the limits) is worked
+  out once when the search begins,
   `Prepared` in `src/match/direct.rs`, and each match takes only the
   checks of its offset and options. `Search` reads the prepared parts
   through a reference. `direct::run()` takes whether the subject is part
   of a stream in place of the whole state of a global search, so that
   `match_direct_in()` makes none, and `top_of()` in `lean.rs` is a loop
   of its own, which a pattern without captures passes at once.
+- The plan of the direct way (`Direct` in `src/match/direct.rs`) has a copy
+  of what a match read from the header of the pattern (its limits, its
+  options, its longest lookbehind), with the fields that each match reads
+  next to each other, so that a search looks at fewer lines of the cache.
+  `Prepared` takes only the header and the tables (`Compiled::parts()` in
+  `src/compile.rs`), not the parts of the block that `real_code()` cuts
+  out, and checks that the native code fits the pattern in debug builds
+  alone: `Code::header_mut()` drops the code.
 
 ## Native code
 

@@ -153,16 +153,18 @@ pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSa
     }
 }
 
-/// Native code with what it takes from its pattern.
+/// Native code with what it takes from its pattern. php-pcre: what the
+/// direct way reads comes first.
+#[repr(C)]
 pub struct NativeCode {
+    native: Box<dyn Native>,
+    /// The plan of the direct way, which the pattern gives it.
+    direct: Option<Direct>,
     fit: Fit,
     skips_runs: bool,
     short_only: bool,
     stackless: Option<usize>,
     stack: Option<StackNeeds>,
-    /// The plan of the direct way, which the pattern gives it.
-    direct: Option<Direct>,
-    native: Box<dyn Native>,
 }
 
 impl NativeCode {

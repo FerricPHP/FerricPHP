@@ -679,6 +679,15 @@ pub trait Compiled<U: CodeUnit> {
     #[doc(hidden)]
     fn real_code(&self) -> RealCode<'_, U>;
 
+    /// php-pcre: the header and the tables of the pattern, without the parts
+    /// of its block that `real_code()` cuts out.
+    #[doc(hidden)]
+    #[inline]
+    fn parts(&self) -> (&Header, &[u8; TABLES_LENGTH]) {
+        let re = self.real_code();
+        (re.header, re.tables)
+    }
+
     /// The native code of the pattern.
     #[doc(hidden)]
     #[inline]
@@ -716,6 +725,11 @@ impl<U: CodeUnit, M: Memory> Compiled<U> for Code<U, M> {
     }
 
     #[inline]
+    fn parts(&self) -> (&Header, &[u8; TABLES_LENGTH]) {
+        (&self.header, &self.tables)
+    }
+
+    #[inline]
     fn native(&self) -> Option<&NativeCode> {
         self.native.get()
     }
@@ -750,6 +764,11 @@ macro_rules! compiled_through {
             #[inline]
             fn real_code(&self) -> RealCode<'_, U> {
                 (**self).real_code()
+            }
+
+            #[inline]
+            fn parts(&self) -> (&Header, &[u8; TABLES_LENGTH]) {
+                (**self).parts()
             }
 
             #[inline]

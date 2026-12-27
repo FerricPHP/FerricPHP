@@ -40,17 +40,47 @@ const OPTIONS: u32 = PCRE2_ANCHORED
 /// buffer and checks the heap limit.
 const GROW: i32 = super::native::NATIVE_BAIL;
 
-/// What a match on the direct way takes from its pattern.
+/// What a match on the direct way takes from its pattern. php-pcre: also
+/// what it read from the header of the pattern before, which no pattern
+/// changes without giving up its native code. The fields that every match
+/// reads come first, in this order, so that a match without a stack looks at
+/// two lines of the cache here and at none of the pattern.
 #[derive(Debug)]
+#[repr(C)]
 pub(crate) struct Direct {
-    first: Option<(u32, u32)>,
-    mapped: bool,
-    required: Option<(u32, u32)>,
-    startline: bool,
-    newline: Newline,
+    /// The size in bytes of the first buffer of the frames.
+    size: usize,
+    ovec_len: usize,
+    /// The least length of a match.
+    least: usize,
+    /// php-pcre: `RealCode::id()`.
+    id: usize,
+    /// php-pcre: the options and the limits of the pattern.
+    overall_options: u32,
+    limit_match: u32,
+    limit_depth: u32,
+    limit_heap: u32,
+    /// The match options that the pattern sets, `(*NOTEMPTY)` and
+    /// `(*NOTEMPTY_ATSTART)`.
+    set_options: u32,
+    /// php-pcre: the length of the longest lookbehind.
+    max_lookbehind: u16,
+    /// One call of the code may take all the starts, `Search::at_once()`.
+    at_once: bool,
+    /// The code runs by `Native::quick()` without a stack, in every
+    /// buffer.
+    stackless: bool,
+    /// php-pcre: a match may start at the end of the subject,
+    /// `takes_end()`.
+    takes_end: bool,
     /// php-pcre: the pattern is in UTF mode, and its starts are those of
     /// characters.
     utf: bool,
+    mapped: bool,
+    startline: bool,
+    required: Option<(u32, u32)>,
+    first: Option<(u32, u32)>,
+    newline: Newline,
     /// php-pcre: the run of a property that the search skips after a failed
     /// try at its start, as `run_match()` does, with the length of the code
     /// of the pattern. The native code then tries one start at a time.
@@ -58,20 +88,7 @@ pub(crate) struct Direct {
     /// The characters that a pattern of one branch starts with, each with
     /// its other case when it has one.
     prefix: Box<[[u8; 2]]>,
-    ovec_len: usize,
     frame_words: usize,
-    /// The size in bytes of the first buffer of the frames.
-    size: usize,
-    /// The match options that the pattern sets, `(*NOTEMPTY)` and
-    /// `(*NOTEMPTY_ATSTART)`.
-    set_options: u32,
-    /// The least length of a match.
-    least: usize,
-    /// One call of the code may take all the starts, `Search::at_once()`.
-    at_once: bool,
-    /// The code runs by `Native::quick()` without a stack, in every
-    /// buffer.
-    stackless: bool,
     /// What the code needs when it runs by `Native::quick()` with a stack.
     stack: Option<StackNeeds>,
     /// `most_words()` of the first buffer.
@@ -114,6 +131,13 @@ impl Direct {
         const NOTEMPTY: u32 = PCRE2_NOTEMPTY | PCRE2_NOTEMPTY_ATSTART;
         let set_options = (re.flags & SET) >> (SET.trailing_zeros() - NOTEMPTY.trailing_zeros());
         Some(Direct {
+            id: re.id(),
+            overall_options: re.overall_options,
+            limit_match: re.limit_match,
+            limit_depth: re.limit_depth,
+            limit_heap: re.limit_heap,
+            max_lookbehind: re.max_lookbehind,
+            takes_end: re.minlength == 0 && units.first.is_none() && units.start_bits.is_none(),
             set_options,
             least: usize::from(re.minlength),
             at_once: !units.startline
@@ -151,7 +175,7 @@ impl Direct {
     /// pattern has to match the empty string for.
     #[inline]
     fn takes_end(&self) -> bool {
-        self.least == 0 && self.first.is_none() && !self.mapped
+        self.takes_end
     }
 
     /// Whether the subject has the characters of the prefix at `start`.
@@ -203,25 +227,6 @@ fn prefix<U: CodeUnit>(re: RealCode<'_, U>, utf: bool) -> Box<[[u8; 2]]> {
         at += 2;
     }
     chars.into()
-}
-
-/// The parts of a pattern that the direct way reads. A match cuts only
-/// these out of its pattern.
-#[derive(Clone, Copy)]
-struct Parts<'a> {
-    header: &'a Header,
-    tables: &'a [u8; TABLES_LENGTH],
-    /// `RealCode::id()`.
-    id: usize,
-}
-
-impl std::ops::Deref for Parts<'_> {
-    type Target = Header;
-
-    #[inline]
-    fn deref(&self) -> &Header {
-        self.header
-    }
 }
 
 /// The buffer of the frames, which does not grow on the direct way.
@@ -280,7 +285,8 @@ pub(super) fn run<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
 /// matches once for all of them (`DirectSearch`).
 #[derive(Clone, Copy)]
 pub(crate) struct Prepared<'p, U: CodeUnit> {
-    re: Parts<'p>,
+    header: &'p Header,
+    tables: &'p [u8; TABLES_LENGTH],
     native: &'p NativeCode,
     plan: &'p Direct,
     subject: &'p [U],
@@ -304,15 +310,11 @@ impl<'p, U: CodeUnit> Prepared<'p, U> {
         settings: &MatchSettings<'_, U>,
         streaming: bool,
     ) -> Option<Prepared<'p, U>> {
-        // The parts of the pattern are cut out here, so that a match pays
-        // only for those that this way reads.
-        let whole = code.real_code();
-        let re = Parts {
-            header: whole.header,
-            tables: whole.tables,
-            id: whole.id(),
-        };
-        let heap_limit = settings.heap_limit.min(re.limit_heap) as usize;
+        // php-pcre: the plan has what a match needs of the header. A pattern
+        // drops its native code when its header changes.
+        debug_assert!(native.fits(&code.real_code()));
+        let (header, tables) = code.parts();
+        let heap_limit = settings.heap_limit.min(plan.limit_heap) as usize;
         // The native code counts neither the work nor the failures, and the
         // full way keeps such a match on the interpreter.
         if settings.offset_limit != PCRE2_UNSET
@@ -321,16 +323,16 @@ impl<'p, U: CodeUnit> Prepared<'p, U> {
             || settings.failure_memory.kibibytes != 0
             || streaming
             || plan.size / 1024 > heap_limit
-            || !native.fits(&whole)
         {
             return None;
         }
         let (match_limit, depth_limit) = (
-            settings.match_limit.min(re.limit_match),
-            settings.depth_limit.min(re.limit_depth),
+            settings.match_limit.min(plan.limit_match),
+            settings.depth_limit.min(plan.limit_depth),
         );
         Some(Prepared {
-            re,
+            header,
+            tables,
             native,
             plan,
             subject,
@@ -364,7 +366,7 @@ impl<'p, U: CodeUnit> Prepared<'p, U> {
         // `run_match()`.
         if plan.utf
             && options & PCRE2_NO_UTF_CHECK == 0
-            && !utf_ready(self.subject, start_offset, self.re.max_lookbehind)
+            && !utf_ready(self.subject, start_offset, plan.max_lookbehind)
         {
             return None;
         }
@@ -407,8 +409,8 @@ impl<'p, U: CodeUnit> Prepared<'p, U> {
             last_start: start_offset,
             start_offset,
             moptions: search.options,
-            poptions: self.re.overall_options,
-            tables: self.re.tables,
+            poptions: plan.overall_options,
+            tables: self.tables,
             nltype: plan.newline.nltype,
             nllen: plan.newline.nllen,
             nl: plan.newline.nl,
@@ -530,22 +532,22 @@ impl<'p, U: CodeUnit> Search<'_, 'p, U> {
     /// Sets the starts of the next tries of the native code.
     #[inline(always)]
     fn begin(&self, call: &mut Call<'_>, start: usize, last: usize) {
-        let options = (self.options, self.re.overall_options);
+        let options = (self.options, self.plan.overall_options);
         call.begin(start, last, options, self.limit);
     }
 
     /// The loop of the starts.
     fn starts(&self) -> Starts<'_, U> {
-        let (re, plan) = (self.re, self.plan);
+        let (header, plan) = (self.header, self.plan);
         Starts {
             units: StartUnits {
                 first: plan.first,
-                start_bits: plan.mapped.then_some(&re.header.start_bitmap),
+                start_bits: plan.mapped.then_some(&header.start_bitmap),
                 required: plan.required,
                 startline: plan.startline,
             },
             at: StartSubject {
-                re: re.header,
+                re: header,
                 subject: self.subject,
                 end_subject: self.bytes.len(),
                 utf: plan.utf,
@@ -556,7 +558,7 @@ impl<'p, U: CodeUnit> Search<'_, 'p, U> {
             bytes: self.bytes,
             start_offset: self.start_offset,
             options: self.options,
-            anchored: (re.overall_options | self.options) & PCRE2_ANCHORED != 0,
+            anchored: (plan.overall_options | self.options) & PCRE2_ANCHORED != 0,
             look: !plan.prefix.is_empty() && self.limit > 1,
         }
     }
@@ -576,7 +578,7 @@ impl<'p, U: CodeUnit> Search<'_, 'p, U> {
         let count = self.plan.ovec_len;
         let mut outcome = Outcome {
             rc,
-            code_id: self.re.id,
+            code_id: self.plan.id,
             mark: None,
             options: self.original_options,
             subject: self.subject,
