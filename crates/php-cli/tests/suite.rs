@@ -212,6 +212,7 @@ mod php_cli_tests {
     mod sites_kept_between_requests;
     mod slow_paths;
     mod socket_peek;
+    mod spl_class_names;
     mod spl_constant_defaults;
     mod spl_many_files;
     mod spl_method_calls;

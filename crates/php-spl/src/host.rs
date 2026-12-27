@@ -121,9 +121,20 @@ pub trait SplHost: ArrayContext {
     /// `new $class(...$args)`.
     fn instantiate(&mut self, class: &ZStr, args: &[Value]) -> RtResult<Obj>;
 
-    /// Whether `class` exists (looked up without autoloading) and is a
+    /// Whether `class` (`zend_lookup_class()`: autoloaded if need be) is a
     /// subclass of (or equal to) `parent`; `None` when it does not exist.
-    fn class_is_a(&mut self, class: &ZStr, parent: &str) -> Option<bool>;
+    fn class_is_a(&mut self, class: &ZStr, parent: &str) -> RtResult<Option<bool>>;
+
+    /// `later` thrown while `earlier` is pending, which becomes its previous
+    /// exception.
+    fn throw_after(
+        &mut self,
+        earlier: php_runtime::RuntimeError,
+        later: php_runtime::RuntimeError,
+    ) -> php_runtime::RuntimeError {
+        drop(later);
+        earlier
+    }
 
     /// Calls a PHP callable value.
     fn call_callable(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value>;

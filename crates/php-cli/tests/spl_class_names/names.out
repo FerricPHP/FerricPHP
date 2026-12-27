@@ -1,0 +1,121 @@
+setInfoClass fits
+  load InfoA
+  InfoA
+setFileClass fits
+  load FileB
+  FileB
+getFileInfo fits
+  load InfoC
+  InfoC
+getPathInfo fits
+  load InfoD
+  InfoD
+setInfoClass Other
+  load OtherA
+  TypeError: SplFileInfo::setInfoClass(): Argument #1 ($class) must be a class name derived from SplFileInfo, "OtherA" given
+setFileClass Other
+  load OtherB
+  TypeError: SplFileInfo::setFileClass(): Argument #1 ($class) must be a class name derived from SplFileObject, "OtherB" given
+getFileInfo Other
+  load OtherC
+  TypeError: SplFileInfo::getFileInfo(): Argument #1 ($class) must be a class name derived from SplFileInfo, "OtherC" given
+getPathInfo Other
+  load OtherD
+  TypeError: SplFileInfo::getPathInfo(): Argument #1 ($class) must be a class name derived from SplFileInfo or null, OtherD given
+setInfoClass Missing
+  load MissingA
+  TypeError: SplFileInfo::setInfoClass(): Argument #1 ($class) must be a class name derived from SplFileInfo, "MissingA" given
+setFileClass Missing
+  load MissingB
+  TypeError: SplFileInfo::setFileClass(): Argument #1 ($class) must be a class name derived from SplFileObject, "MissingB" given
+getFileInfo Missing
+  load MissingC
+  TypeError: SplFileInfo::getFileInfo(): Argument #1 ($class) must be a class name derived from SplFileInfo, "MissingC" given
+getPathInfo Missing
+  load MissingD
+  TypeError: SplFileInfo::getPathInfo(): Argument #1 ($class) must be a valid class name or null, "MissingD" given
+setInfoClass Throws
+  load ThrowsA
+  LogicException: no ThrowsA
+setFileClass Throws
+  load ThrowsB
+  LogicException: no ThrowsB
+getFileInfo Throws
+  load ThrowsC
+  LogicException: no ThrowsC
+getPathInfo Throws
+  load ThrowsD
+  LogicException: no ThrowsD
+IteratorIterator of an iterator, OtherE
+  IteratorIterator
+IteratorIterator of an iterator, MissingE
+  IteratorIterator
+IteratorIterator of an iterator, ThrowsE
+  IteratorIterator
+IteratorIterator of an iterator, AggE
+  IteratorIterator
+IteratorIterator of an aggregate, OtherF
+  load OtherF
+  LogicException: Class to downcast to not found or not base class or does not implement Traversable
+IteratorIterator of an aggregate, MissingF
+  load MissingF
+  LogicException: Class to downcast to not found or not base class or does not implement Traversable
+IteratorIterator of an aggregate, ThrowsF
+  load ThrowsF
+  LogicException: Class to downcast to not found or not base class or does not implement Traversable
+  LogicException: no ThrowsF
+IteratorIterator of an aggregate, AggF
+  load AggF
+  LogicException: Class to downcast to not found or not base class or does not implement Traversable
+IteratorIterator of an aggregate, ArrayObject
+  IteratorIterator
+new ArrayObject, IterG
+  load IterG
+  IterG
+setIteratorClass, IterG
+  load IterGH
+  IterGH
+unserialize, IterG
+  load IterGI
+  IterGI
+__unserialize, IterG
+  load IterGJ
+  IterGJ
+new ArrayObject, OtherG
+  load OtherG
+  TypeError: ArrayObject::__construct(): Argument #3 ($iteratorClass) must be a class name derived from ArrayIterator, "OtherG" given
+setIteratorClass, OtherG
+  load OtherGH
+  TypeError: ArrayObject::setIteratorClass(): Argument #1 ($iteratorClass) must be a class name derived from ArrayIterator, "OtherGH" given
+unserialize, OtherG
+  load OtherGI
+  UnexpectedValueException: Cannot deserialize ArrayObject with iterator class 'OtherGI'; this class is not derived from ArrayIterator
+__unserialize, OtherG
+  load OtherGJ
+  UnexpectedValueException: Cannot deserialize ArrayObject with iterator class 'OtherGJ'; this class is not derived from ArrayIterator
+new ArrayObject, MissingG
+  load MissingG
+  TypeError: ArrayObject::__construct(): Argument #3 ($iteratorClass) must be a class name derived from ArrayIterator, "MissingG" given
+setIteratorClass, MissingG
+  load MissingGH
+  TypeError: ArrayObject::setIteratorClass(): Argument #1 ($iteratorClass) must be a class name derived from ArrayIterator, "MissingGH" given
+unserialize, MissingG
+  load MissingGI
+  UnexpectedValueException: Cannot deserialize ArrayObject with iterator class 'MissingGI'; no such class exists
+__unserialize, MissingG
+  load MissingGJ
+  UnexpectedValueException: Cannot deserialize ArrayObject with iterator class 'MissingGJ'; no such class exists
+new ArrayObject, ThrowsG
+  load ThrowsG
+  LogicException: no ThrowsG
+setIteratorClass, ThrowsG
+  load ThrowsGH
+  LogicException: no ThrowsGH
+unserialize, ThrowsG
+  load ThrowsGI
+  UnexpectedValueException: Cannot deserialize ArrayObject with iterator class 'ThrowsGI'; no such class exists
+  LogicException: no ThrowsGI
+__unserialize, ThrowsG
+  load ThrowsGJ
+  UnexpectedValueException: Cannot deserialize ArrayObject with iterator class 'ThrowsGJ'; no such class exists
+  LogicException: no ThrowsGJ

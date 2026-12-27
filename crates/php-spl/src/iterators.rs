@@ -424,16 +424,19 @@ fn dual_construct(
             let mut ce = o.class_name();
             if !host.instance_of(&o, "Iterator") {
                 if let Some(cn) = class_name {
-                    let ok = host.class_is_a(&cn, "Traversable") == Some(true)
-                        && host.instance_of(&o, &cn.to_string_lossy());
-                    if !ok {
-                        return Err(logic(
+                    let refused = || {
+                        logic(
                             "Class to downcast to not found or not base class or does not implement Traversable",
-                        ));
+                        )
+                    };
+                    match host.class_is_a(&cn, "Traversable") {
+                        Ok(Some(true)) if host.instance_of(&o, &cn.to_string_lossy()) => {}
+                        Ok(_) => return Err(refused()),
+                        Err(earlier) => return Err(host.throw_after(earlier, refused())),
                     }
                     ce = cn;
                 }
-                if host.class_is_a(&ce, "IteratorAggregate") == Some(true)
+                if host.class_is_a(&ce, "IteratorAggregate")? == Some(true)
                     || host.instance_of(&o, "IteratorAggregate")
                 {
                     o = iterator_from_aggregate(host, &o, &ce)?;

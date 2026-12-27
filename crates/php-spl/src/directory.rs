@@ -844,9 +844,9 @@ fn class_arg(
         }
     };
     let ok = if base.is_empty() {
-        host.class_is_a(&name, "stdClass").is_some()
+        host.class_is_a(&name, "stdClass")?.is_some()
     } else {
-        host.class_is_a(&name, base) == Some(true)
+        host.class_is_a(&name, base)? == Some(true)
     };
     match ok.then_some(true) {
         Some(true) => {
@@ -854,15 +854,14 @@ fn class_arg(
             Ok(Some(ZStr::from(n.strip_prefix(b"\\").unwrap_or(n))))
         }
         _ if base.is_empty() => Err(type_error(format!(
-            "{} must be a valid class name{}, {} given",
+            "{} must be a valid class name{}, \"{}\" given",
             a.arg_prefix(i),
             if nullable { " or null" } else { "" },
-            crate::args::value_name(&v)
+            name.to_string_lossy()
         ))),
         _ => Err(type_error(format!(
-            "{} must be a class name derived from {base}{}, \"{}\" given",
+            "{} must be a class name derived from {base}, \"{}\" given",
             a.arg_prefix(i),
-            if nullable { " or null" } else { "" },
             name.to_string_lossy()
         ))),
     }
@@ -1028,7 +1027,7 @@ pub(crate) fn call(
                 let c = if a.has(0) {
                     let c = class_arg(host, &a, 0, "", true)?;
                     if let Some(name) = &c {
-                        if host.class_is_a(name, "SplFileInfo") != Some(true) {
+                        if host.class_is_a(name, "SplFileInfo")? != Some(true) {
                             return Err(type_error(format!(
                                 "{} must be a class name derived from SplFileInfo or null, {} given",
                                 a.arg_prefix(0),

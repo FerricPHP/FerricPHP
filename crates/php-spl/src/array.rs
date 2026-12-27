@@ -1537,7 +1537,7 @@ fn class_arg(host: &mut dyn SplHost, a: &Args<'_>, i: usize) -> RtResult<ZStr> {
         },
         _ => return Err(a.type_error(i, "a valid class name").into_valid()),
     };
-    match host.class_is_a(&name, "ArrayIterator") {
+    match host.class_is_a(&name, "ArrayIterator")? {
         Some(true) => {
             let n = name.as_bytes();
             let n = n.strip_prefix(b"\\").unwrap_or(n);
@@ -2021,7 +2021,17 @@ fn unserialize(
     }
     host.properties_load(this, members)?;
     if let Some(Owned::Str(c)) = iterator_class.map(Value::into_owned) {
-        match host.class_is_a(&c, "ArrayIterator") {
+        let known = match host.class_is_a(&c, "ArrayIterator") {
+            Ok(known) => known,
+            Err(earlier) => {
+                let later = unexpected_value(format!(
+                    "Cannot deserialize ArrayObject with iterator class '{}'; no such class exists",
+                    c.to_string_lossy()
+                ));
+                return Err(host.throw_after(earlier, later));
+            }
+        };
+        match known {
             None => {
                 return Err(unexpected_value(format!(
                     "Cannot deserialize ArrayObject with iterator class '{}'; no such class exists",

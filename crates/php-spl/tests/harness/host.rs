@@ -300,8 +300,8 @@ impl SplHost for Interp {
         Interp::instantiate(self, &cls, args)
     }
 
-    fn class_is_a(&mut self, class: &ZStr, parent: &str) -> Option<bool> {
-        self.find_class(class.as_bytes()).map(|c| c.is_a(parent))
+    fn class_is_a(&mut self, class: &ZStr, parent: &str) -> RtResult<Option<bool>> {
+        Ok(self.find_class(class.as_bytes()).map(|c| c.is_a(parent)))
     }
 
     fn call_callable(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value> {
