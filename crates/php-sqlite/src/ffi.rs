@@ -303,7 +303,10 @@ pub(crate) fn escape_q(s: &[u8]) -> Option<Vec<u8>> {
 /// The engine's refusal of a write on a `query_only` connection, which is
 /// how a connection opened read-only on a database that is open read-write
 /// elsewhere in the process refuses writes.
-const QUERY_ONLY_REFUSAL: &str = "Cannot execute write statement in query_only mode";
+const QUERY_ONLY_REFUSALS: [&str; 2] = [
+    "Cannot execute write statement in query_only mode",
+    "Cannot execute VACUUM in query_only mode",
+];
 
 /// The code and message an engine error leaves on the connection: the
 /// extended result code (which `sqlite3_errcode()` masks to the primary
@@ -311,7 +314,9 @@ const QUERY_ONLY_REFUSAL: &str = "Cannot execute write statement in query_only m
 /// `SQLITE_READONLY` carry `SQLite`'s standard texts.
 fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
     match &err {
-        LimboError::ParseError(m) if m == QUERY_ONLY_REFUSAL => return (SQLITE_READONLY, None),
+        LimboError::ParseError(m) if QUERY_ONLY_REFUSALS.contains(&m.as_str()) => {
+            return (SQLITE_READONLY, None)
+        }
         LimboError::Busy | LimboError::Interrupt | LimboError::ReadOnly => {
             return (err.sqlite_extended_result_code(), None);
         }
@@ -1310,6 +1315,10 @@ impl compat::Settings for Connection {
 
     fn idle_in_memory(&self) -> bool {
         self.kind == DbKind::Memory && self.engine().is_some_and(|c| c.get_auto_commit())
+    }
+
+    fn is_attached(&self, name: &str) -> bool {
+        self.attached_file(name).is_some()
     }
 
     fn kept(&self, pragma: &str) -> Option<i64> {
@@ -2325,6 +2334,10 @@ impl Connection {
                     }
                 }
             }
+            if let Err((rc, msg)) = self.prepare_vacuum(text) {
+                self.set_error(rc, msg);
+                return Err((rc, Some(self.errmsg())));
+            }
             if stmt.is_some() && opens_temp(&rest[..used]) {
                 self.temp_open.set(true);
             }
@@ -3106,6 +3119,93 @@ impl Connection {
             .map_err(|rc| (rc, self.errmsg()))
     }
 
+    /// The file of the attached database `name` (empty: it is in memory).
+    fn attached_file(&self, name: &str) -> Option<String> {
+        let name = self.rules.attached_as(name).unwrap_or(name.to_string());
+        let all = self.engine()?.list_all_databases();
+        let found = |(id, known, _): &&(usize, String, String)| {
+            *id != 0 && *known != "temp" && known.eq_ignore_ascii_case(&name)
+        };
+        all.iter().find(found).map(|(_, _, file)| file.clone())
+    }
+
+    /// What the engine leaves undone of the `VACUUM` in `sql`, which is about
+    /// to run: a database without any page gets its first one, where the
+    /// engine only reports an internal error, and an attached database is left
+    /// alone where nothing could change.
+    fn prepare_vacuum(&self, sql: &[u8]) -> Result<(), Failure> {
+        if !starts_with_keyword(sql, b"vacuum") {
+            return Ok(());
+        }
+        let Some(name) = compat::vacuumed(sql, &compat::tokens(sql)) else {
+            return Ok(());
+        };
+        if name.eq_ignore_ascii_case("temp") {
+            return Ok(());
+        }
+        let refuse = |why: String| Err((SQLITE_ERROR, Some(why.into_bytes())));
+        if !self.get_autocommit() {
+            return refuse("cannot VACUUM from within a transaction".to_string());
+        }
+        let main = name.eq_ignore_ascii_case("main");
+        let in_memory = if main {
+            self.kind == DbKind::Memory
+        } else {
+            match self.attached_file(&name) {
+                Some(file) => file.is_empty(),
+                None => return refuse(format!("unknown database {name}")),
+            }
+        };
+        if in_memory {
+            return Ok(());
+        }
+        let known = self.rules.attached_as(&name);
+        let schema = compat::quoted(known.as_deref().unwrap_or(&name));
+        let pages = self.pragma_value(&schema, "page_count");
+        match pages.map_err(|e| self.error_in(e, sql))? {
+            0 => self
+                .write_first_page(&schema)
+                .map_err(|e| self.error_in(e, sql)),
+            1 => Ok(()),
+            _ if main => Ok(()),
+            _ => refuse(format!(
+                "VACUUM is only supported for the main database; schema '{name}' is not supported yet"
+            )),
+        }
+    }
+
+    /// The number a pragma of the database `schema` (in quotes) answers.
+    fn pragma_value(&self, schema: &str, pragma: &str) -> Result<i64, LimboError> {
+        let Some(conn) = self.engine() else {
+            return Ok(0);
+        };
+        let mut stmt = conn.prepare(format!("PRAGMA {schema}.{pragma}"))?;
+        let mut value = 0;
+        while step_blocking(&mut stmt)? {
+            value = stmt
+                .row()
+                .and_then(|r| r.get_value(0).as_int())
+                .unwrap_or(value);
+        }
+        Ok(value)
+    }
+
+    /// Writes the first page of an empty database: its `user_version` is
+    /// written as it is, under the lock, as another process may have been
+    /// quicker.
+    fn write_first_page(&self, schema: &str) -> Result<(), LimboError> {
+        self.transaction("BEGIN IMMEDIATE")?;
+        let done = self.pragma_value(schema, "user_version").and_then(|n| {
+            self.pragma_value(schema, &format!("user_version = {n}"))
+                .map(|_| ())
+        });
+        let done = done.and_then(|()| self.transaction("COMMIT"));
+        if done.is_err() && !self.get_autocommit() {
+            let _ = self.transaction("ROLLBACK");
+        }
+        done
+    }
+
     /// Whether the authorizer is asked about every statement.
     fn asks_all(&self) -> bool {
         let authorizer = self.authorizer.borrow();
@@ -3623,6 +3723,12 @@ impl RawStatement {
                 }
             }
         }
+        if self.state.get() == StepState::Ready {
+            if let Err((code, message)) = self.conn.prepare_vacuum(&self.sql) {
+                drop(guard);
+                return self.failed(code, message);
+            }
+        }
         let stmt = full.as_mut().unwrap_or(stmt);
         // The engine may prepare it again now.
         let engine = match self.state.get() {
@@ -4023,7 +4129,11 @@ impl RawStatement {
 
     /// `sqlite3_stmt_readonly()`.
     pub fn readonly(&self) -> bool {
-        if self.journal.is_some() || starts_with_keyword(&self.sql, b"vacuum") {
+        if starts_with_keyword(&self.sql, b"vacuum") {
+            let name = compat::vacuumed(&self.sql, &compat::tokens(&self.sql));
+            return name.is_some_and(|n| n.eq_ignore_ascii_case("temp"));
+        }
+        if self.journal.is_some() {
             return false;
         }
         self.with(|s| s.get_program().is_readonly()).unwrap_or(true)
@@ -4466,6 +4576,63 @@ mod tests {
         let err = db.prepare(b"SELECT * FROM missing").expect_err("no table");
         assert_eq!(err, SQLITE_ERROR);
         assert_eq!(db.errmsg(), b"no such table: missing");
+    }
+
+    #[test]
+    fn vacuum_of_an_empty_file_writes_its_first_page() {
+        let dir = std::env::temp_dir().join(format!("php_sqlite_vacuum_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let size = |name: &str| std::fs::metadata(path(name)).map_or(0, |m| m.len());
+        let open = |name: &str| {
+            Connection::open(path(name).as_bytes(), 0x2 | SQLITE_OPEN_CREATE).expect("open")
+        };
+        let db = open("a.db");
+        assert_eq!(db.exec(b"pragma user_version = 7"), Ok(()));
+        drop(db);
+        let db = open("b.db");
+        assert_eq!(db.exec(b"pragma page_size = 8192; vacuum"), Ok(()));
+        assert!(db.get_autocommit());
+        assert_eq!(db.exec(b"attach ':memory:' as x"), Ok(()));
+        assert_eq!(db.exec(b"detach x"), Ok(()));
+        drop(db);
+        assert_eq!(size("b.db"), 8192);
+        let db = open("c.db");
+        let attach = |name: &str, db: &str| format!("attach '{}' as {name}", path(db));
+        assert_eq!(db.exec(attach("o", "d.db").as_bytes()), Ok(()));
+        assert_eq!(db.exec(attach("\"p q\"", "a.db").as_bytes()), Ok(()));
+        assert_eq!(
+            db.exec(b"attach ':memory:' as m; create table m.t(a)"),
+            Ok(())
+        );
+        assert_eq!(
+            db.exec(b"vacuum o; vacuum \"p q\"; vacuum m; vacuum temp"),
+            Ok(())
+        );
+        assert_eq!(db.exec(b"begin; vacuum temp"), Ok(()));
+        for sql in ["vacuum", "vacuum o", "vacuum m"] {
+            assert!(db.exec(sql.as_bytes()).is_err(), "{sql}");
+            let message = String::from_utf8_lossy(&db.errmsg()).into_owned();
+            assert_eq!(message, "cannot VACUUM from within a transaction", "{sql}");
+        }
+        assert_eq!(
+            db.exec(b"commit; create table o.t(a); insert into o.t values (1)"),
+            Ok(())
+        );
+        // What the engine can't do is refused.
+        assert!(db.exec(b"vacuum o").is_err());
+        assert!(db.get_autocommit());
+        assert!(db.exec(b"vacuum nosuch").is_err());
+        assert_eq!(db.errmsg(), b"unknown database nosuch");
+        drop(db);
+        assert_eq!(size("i.db"), 0);
+        let db = open("a.db");
+        let version = db.prepare(b"pragma user_version").expect("prepare");
+        assert_eq!(version.step(), SQLITE_ROW);
+        assert_eq!(version.column_int64(0), 7);
+        version.finalize();
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
