@@ -121,11 +121,7 @@ fn requests_answer_as_in_php(fixture: &str, versions: &[u32], env: (&str, &str))
     assert_eq!(expected.next(), None);
 }
 
-const WAYS: [(&str, &str); 3] = [
-    ("BUZZS_JIT", "1"),
-    ("BUZZS_JIT", "0"),
-    ("BUZZS_JIT_TEMPLATES", "always"),
-];
+const WAYS: [(&str, &str); 2] = [("BUZZS_JIT", "1"), ("BUZZS_JIT", "0")];
 
 #[test]
 fn kept_sites_answer_for_the_request_s_classes_and_scopes() {

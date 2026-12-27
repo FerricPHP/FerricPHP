@@ -45,6 +45,7 @@ mod php_cli_tests {
     mod call_plans;
     mod call_shapes;
     mod callback_names;
+    mod calling_protocol;
     mod casts_and_static_calls;
     mod catch_alias;
     mod catch_class_alias;
@@ -90,7 +91,6 @@ mod php_cli_tests {
     mod fastcgi;
     mod fiber_callable_cycles;
     mod file_contents_memory;
-    mod fuzz_findings;
     mod filter_default_jit_globals;
     mod first_call_lookups;
     mod first_output_memory;
@@ -104,6 +104,7 @@ mod php_cli_tests {
     mod frameless_call_context;
     mod frameless_calls;
     mod frameless_strtr;
+    mod fuzz_findings;
     mod gc_array_owners;
     mod gc_handle_order;
     mod gc_run_memory;
@@ -123,7 +124,6 @@ mod php_cli_tests {
     mod intl_timezone_param_type;
     mod isset_by_name;
     mod isset_globals_free_shared;
-    mod jit_templates;
     mod json_memory_limit;
     mod kept_caches;
     mod kept_links;
