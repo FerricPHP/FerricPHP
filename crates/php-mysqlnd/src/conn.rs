@@ -933,7 +933,7 @@ impl ConnData {
     /// The server's RSA public key for `sha256_password` /
     /// `caching_sha2_password` (`mysqlnd_sha256_get_rsa_key` /
     /// `mysqlnd_caching_sha2_get_key`).
-    fn get_rsa_key(&mut self, caching: bool) -> Option<openssl::pkey::PKey<openssl::pkey::Public>> {
+    fn get_rsa_key(&mut self, caching: bool) -> Option<php_openssl::pk::Pkey> {
         let fname = self
             .net
             .server_public_key
@@ -1034,12 +1034,7 @@ impl ConnData {
         }
     }
 
-    fn rsa_encrypt(
-        &mut self,
-        key: &openssl::pkey::PKey<openssl::pkey::Public>,
-        passwd: &[u8],
-        data: &[u8],
-    ) -> Vec<u8> {
+    fn rsa_encrypt(&mut self, key: &php_openssl::pk::Pkey, passwd: &[u8], data: &[u8]) -> Vec<u8> {
         match auth::rsa_encrypt_password(key, passwd, data) {
             Ok(v) => v,
             Err(RsaError::PasswordTooLong) => {
@@ -2676,8 +2671,8 @@ fn open_stream_failure(e: &std::io::Error) -> String {
 mod tests {
     use super::*;
 
-    /// ext/mysqli/tests/mysqli_pam_sha256_public_key_option_invalid.phpt:
-    /// "mysqli::real_connect(): Failed to open stream: No such file or
+    /// `ext/mysqli/tests/mysqli_pam_sha256_public_key_option_invalid.phpt`:
+    /// "`mysqli::real_connect()`: Failed to open stream: No such file or
     /// directory".
     #[test]
     fn missing_public_key_file_warning() {
@@ -2767,7 +2762,7 @@ mod tests {
         c.connect_attr_add("a", "2");
         assert_eq!(c.connect_attrs(), vec![("a".to_string(), "2".to_string())]);
         assert!(c.set_option(MYSQL_OPT_CONNECT_ATTR_DELETE, OptionValue::Str(b"a")));
-        assert!(c.connect_attrs().is_empty());
+        assert_eq!(c.connect_attrs(), Vec::new());
     }
 
     #[test]

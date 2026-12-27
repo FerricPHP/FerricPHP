@@ -31,7 +31,7 @@ use std::time::Duration;
 use crate::context::{self, notify, ContextRef};
 use crate::diag::{Severity, StreamErrorCode};
 use crate::filter::{ChainKind, StreamFilter};
-use crate::stream::{flags, Stream, StreamOption};
+use crate::stream::{flags, Stream, StreamMode, StreamOption};
 use crate::util::starts_with_ci;
 use crate::value::{Key, Value};
 use crate::wrapper::{OpenError, Wrapper, REPORT_ERRORS, STREAM_WILL_CAST};
@@ -196,7 +196,6 @@ impl UriParser {
         let Some(c) = ctx else {
             return Some(UriParser::ParseUrl);
         };
-        let c = c.borrow();
         match c.get(wrapper, "uri_parser_class") {
             None | Some(Value::Null) => Some(UriParser::ParseUrl),
             Some(Value::Str(s)) => match s.as_slice() {
@@ -455,14 +454,12 @@ struct Request<'a> {
 impl Request<'_> {
     /// `php_stream_context_get_option(context, "http", name)`.
     fn opt(&self, name: &str) -> Option<Value> {
-        self.context
-            .and_then(|c| c.borrow().get("http", name).cloned())
+        self.context.and_then(|c| c.get("http", name))
     }
 
     /// `php_stream_context_get_option(context, wrapper->wops->label, name)`.
     fn wrapper_opt(&self, name: &str) -> Option<Value> {
-        self.context
-            .and_then(|c| c.borrow().get(self.label, name).cloned())
+        self.context.and_then(|c| c.get(self.label, name))
     }
 
     /// `php_stream_wrapper_log_warn()`.
@@ -630,7 +627,7 @@ fn timeout(req: &mut Request<'_>) -> Result<Option<Duration>, ()> {
         d
     } else {
         #[allow(clippy::cast_precision_loss)] // INI seconds
-        let d = crate::state::settings().default_socket_timeout as f64;
+        let d = crate::state::with_settings(|s| s.default_socket_timeout) as f64;
         d
     };
     if secs.is_nan() || secs < 0.0 {
@@ -678,7 +675,7 @@ fn proxy_tunnel(req: &mut Request<'_>, mut stream: Stream, resource: &Uri) -> Op
     }
     let has_peer_name = req
         .context
-        .is_some_and(|c| c.borrow().get("ssl", "peer_name").is_some());
+        .is_some_and(|c| c.get_value(b"ssl", b"peer_name").is_some());
     let peer = (!has_peer_name).then_some(host.as_slice());
     let s = env().enable_crypto(stream, peer);
     if s.is_none() {
@@ -1244,7 +1241,7 @@ fn open_ex(req: &mut Request<'_>, path: &[u8], redirect_max: i64, flags: u32) ->
             .zip(0i64..)
             .map(|(h, i)| (Key::Int(i), Value::Str(h.clone())))
             .collect();
-        stream.wrapper_data = Some(Value::Array(list));
+        stream.wrapper_data = Some(Box::new(Value::Array(list)));
     }
     context::notify_progress_init(req.context, 0, info.file_size);
     if let Some(c) = chunk_size {
@@ -1253,7 +1250,7 @@ fn open_ex(req: &mut Request<'_>, path: &[u8], redirect_max: i64, flags: u32) ->
     stream.state.flags |= eol_detect;
     // As far as streams are concerned, the body starts here.
     stream.position = 0;
-    req.mode.clone_into(&mut stream.mode);
+    stream.mode = StreamMode::new(req.mode);
     if let Some(f) = info.transfer_encoding.take() {
         let _ = stream.append_filter(ChainKind::Read, f);
     }

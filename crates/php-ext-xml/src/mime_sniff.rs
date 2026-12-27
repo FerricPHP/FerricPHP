@@ -153,7 +153,7 @@ pub fn sniff_charset_from_headers(headers: &[&[u8]]) -> Option<Vec<u8>> {
 
 /// [`sniff_charset_from_headers`] over a stream's `wrapper_data`.
 pub fn sniff_charset_from_stream(stream: &Stream) -> Option<Vec<u8>> {
-    let Some(SValue::Array(items)) = &stream.wrapper_data else {
+    let Some(SValue::Array(items)) = stream.wrapper_data.as_deref() else {
         return None;
     };
     let mut headers = Vec::with_capacity(items.len());

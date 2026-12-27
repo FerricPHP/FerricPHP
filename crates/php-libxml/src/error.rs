@@ -108,6 +108,9 @@ pub enum DiagnosticLevel {
     Warning,
     /// `E_NOTICE` (libxml warnings reported through a parser context).
     Notice,
+    /// `E_WARNING` raised while `EG(error_reporting)` has `E_WARNING` forced
+    /// on: ext/dom's recover parse (see [`with_forced_warnings`]).
+    ForcedWarning,
 }
 
 /// A message PHP would display through `php_error_docref`.
@@ -171,6 +174,18 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+    static FORCE_WARNINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with every `E_WARNING` it displays forced past
+/// `error_reporting` (php-src ext/dom/document.c `dom_document_parser`:
+/// `EG(error_reporting) = old_error_reporting | E_WARNING` around a
+/// recover parse, so its warnings show even under `@`).
+pub fn with_forced_warnings<R>(f: impl FnOnce() -> R) -> R {
+    let old = FORCE_WARNINGS.with(|c| c.replace(true));
+    let r = f();
+    FORCE_WARNINGS.with(|c| c.set(old));
+    r
 }
 
 /// Installs (or removes) the handler receiving displayed diagnostics.
@@ -188,7 +203,10 @@ pub fn take_diagnostics() -> Vec<Diagnostic> {
 
 /// Emits a diagnostic to the handler (outside of any `STATE` borrow, so
 /// the handler may call back into this module) or queues it.
-pub(crate) fn emit(diagnostic: Diagnostic) {
+pub(crate) fn emit(mut diagnostic: Diagnostic) {
+    if diagnostic.level == DiagnosticLevel::Warning && FORCE_WARNINGS.with(std::cell::Cell::get) {
+        diagnostic.level = DiagnosticLevel::ForcedWarning;
+    }
     let handler = STATE.with(|s| s.borrow_mut().handler.take());
     match handler {
         Some(mut h) => {
@@ -395,6 +413,15 @@ fn ctx_format(text: &[u8], position: Option<&ParserPosition>, line: i32) -> Vec<
     out
 }
 
+/// Raises `error` as `__xmlRaiseError` does with no parser context, for
+/// the Rust ports of libxml2 code: it becomes libxml2's last error (with
+/// `int1` as the record's first integer), then goes where the structured
+/// handler sends such errors.
+pub(crate) fn raise(error: LibXmlError, int1: i32) {
+    raw::errors::set_last_error(&error, int1);
+    dispatch(error, ErrorOrigin::Other);
+}
+
 /// Entry point of the structured error trampoline.
 #[allow(clippy::needless_pass_by_value)]
 pub(crate) fn dispatch(error: LibXmlError, origin: ErrorOrigin) {
@@ -448,7 +475,7 @@ mod tests {
         assert!(!use_internal_errors(Some(false)));
         assert!(!use_internal_errors(Some(true)));
         assert!(use_internal_errors(None));
-        assert!(get_errors().is_empty());
+        assert_eq!(get_errors(), Vec::<LibXmlError>::new());
         assert_eq!(get_last_error(), None);
         clear_errors();
         reset();
@@ -472,7 +499,7 @@ mod tests {
         assert_eq!(errors[0].code, 1);
         assert_eq!(errors[0].level, 2);
         assert_eq!(errors[0].file_or_empty(), b"");
-        assert!(take_diagnostics().is_empty());
+        assert_eq!(take_diagnostics(), Vec::<Diagnostic>::new());
         reset();
     }
 
@@ -488,7 +515,7 @@ mod tests {
             Some(&pos),
             b"Call to user entity loader callback 'f' has failed",
         );
-        assert!(take_diagnostics().is_empty());
+        assert_eq!(take_diagnostics(), Vec::<Diagnostic>::new());
         ctx_error(Some(&pos), b"Failed to load external entity \"x\"\n");
         assert_eq!(
             take_diagnostics(),

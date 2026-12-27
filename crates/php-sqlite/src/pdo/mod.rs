@@ -356,6 +356,10 @@ struct Authorizer {
 }
 
 impl AuthorizerFunction for Authorizer {
+    fn wants_all(&self) -> bool {
+        self.shared.authorizer.borrow().is_some()
+    }
+
     fn authorize(&self, action: i32, args: [Option<&[u8]>; 4]) -> i32 {
         ffi::with_scope(|cx| {
             let callable = self.shared.authorizer.borrow().clone();

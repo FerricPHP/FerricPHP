@@ -1,15 +1,18 @@
 [package]
 name = "php-fileinfo"
 autotests = false
-description = "PHP's ext/fileinfo (finfo_*, mime_content_type, the finfo class) bound to the system libmagic"
+description = "PHP's ext/fileinfo (finfo_*, mime_content_type, the finfo class) on a safe Rust port of the libmagic 5.48 php-src bundles"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-build = "build.rs"
 
 [dependencies]
 php-runtime = { path = "../php-runtime" }
+php-pcre = { path = "../php-pcre" }
+php-date = { path = "../php-date" }
+php-support = { path = "../php-support", default-features = false }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 
 [lints]
 workspace = true

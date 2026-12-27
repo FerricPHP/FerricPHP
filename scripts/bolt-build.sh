@@ -42,6 +42,8 @@
 # SIGKILL): the profile is written then.
 # Env:   BOLT=<llvm-bolt>   the tool (default llvm-bolt-21, then llvm-bolt; apt: bolt-21)
 #        BOLT_KEEP=1        keep the instrumented copy and the profile (beside OUT)
+#        BOLT_SYMBOLS=1     keep the symbol table in OUT (for perf and the like); without it
+#                           OUT is stripped, as the release profile strips a plain build
 # Exit:  0 built, 2 setup or tool error.
 set -u
 [ $# -eq 2 ] || { sed -n '/^# Usage:/,/^#   e.g./p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -72,8 +74,10 @@ ls "$prof".* > /dev/null 2>&1 || { echo "bolt-build: the training wrote no profi
 echo "bolt-build: profile of $(ls "$prof".* | wc -l) process(es), $(wc -l < "$prof") branches"
 rm -f "$prof".*
 echo "bolt-build: 3/3 rewrite"
+strip=-remove-symtab
+[ -z "${BOLT_SYMBOLS:-}" ] || strip=
 "$bolt" "$in" -o "$out" -data="$prof" -reorder-blocks=ext-tsp -reorder-functions=cdsort \
-    -split-functions -split-all-cold -split-eh -dyno-stats > "$out.bolt.log" 2>&1 ||
+    -split-functions -split-all-cold -split-eh -dyno-stats $strip > "$out.bolt.log" 2>&1 ||
     { echo "bolt-build: rewrite failed, see $out.bolt.log" >&2; exit 2; }
 [ -n "${BOLT_KEEP:-}" ] || rm -f "$inst" "$prof" "$out.bolt-inst.log"
 echo "bolt-build: done: $out (log: $out.bolt.log)"

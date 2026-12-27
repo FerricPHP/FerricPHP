@@ -148,6 +148,44 @@ fn fingerprint() {
     );
     assert!(o.x509_fingerprint(c, b"xx", false).unwrap().is_none());
     assert_eq!(warnings(&mut o), ["Unknown digest algorithm"]);
+    assert_eq!(
+        o.error_string().as_deref(),
+        Some("error:0308010C:digital envelope routines::unsupported")
+    );
+    // Names only the provider knows, an XOF and a name cut at its NUL, as
+    // /usr/bin/php8.5 prints them.
+    for (algo, hex) in [
+        (
+            &b"SHA2-256"[..],
+            &b"c9946edf90c4414d50aee54ae7038a52944ddc161dd159b1e1627b1a3dd1d877"[..],
+        ),
+        (
+            b"sha256\0x",
+            b"c9946edf90c4414d50aee54ae7038a52944ddc161dd159b1e1627b1a3dd1d877",
+        ),
+        (b"shake128", b"44bd81492a65ecb3c3e20b5ed078164b"),
+        (
+            b"KECCAK-KMAC-128",
+            b"0933854b0ebadb8e19a7b47f37c634134baa5cd0fbadf4e9986de760caae5a7c",
+        ),
+    ] {
+        assert_eq!(
+            o.x509_fingerprint(c, algo, false).unwrap().as_deref(),
+            Some(hex),
+            "{}",
+            String::from_utf8_lossy(algo)
+        );
+    }
+    assert!(warnings(&mut o).is_empty());
+    // A legacy digest no provider implements fails X509_digest's fetch
+    // with "unsupported" alone; master warns where 8.5 makes it fatal.
+    assert!(o.x509_fingerprint(c, b"md4", false).unwrap().is_none());
+    assert_eq!(warnings(&mut o), ["Could not generate signature"]);
+    assert_eq!(
+        o.error_string().as_deref(),
+        Some("error:0308010C:digital envelope routines::unsupported")
+    );
+    assert_eq!(o.error_string(), None);
 }
 
 #[test]

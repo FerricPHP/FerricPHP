@@ -783,7 +783,7 @@ unsafe fn dup_value_ref(p: *mut u8, source: *const HashTable) -> bool {
     // SAFETY: `p` holds a `Kind::Reference` copied from `source`.
     unsafe {
         if let Kind::Reference(r) = (*p.cast::<Value>()).kind() {
-            if r.refcount() == 1 {
+            if r.is_lone() {
                 let inner = &*r.as_ptr();
                 if !matches!(inner.kind(), Kind::Array(a) if std::ptr::eq(a.table(), source)) {
                     b_set_val(p.cast::<Bucket>(), inner.clone());
@@ -824,7 +824,7 @@ unsafe fn dup_merge_val(vp: *const Value) -> Value {
         if ti & (u32::from(crate::value::IS_TYPE_REFCOUNTED) << 8) != 0 {
             if unexpected((ti as u8) == ty::REFERENCE) {
                 let r = &*vp.cast::<crate::PhpRef>();
-                if r.refcount() == 1 {
+                if r.is_lone() {
                     return r.get();
                 }
             }
@@ -7036,8 +7036,42 @@ impl Drop for HashTable {
 }
 
 impl HashTable {
+    /// Debug builds, before a table is freed: each element stands on the
+    /// chain of its hash, no chain leads anywhere else, and each ends. A
+    /// value written over a whole bucket breaks it (the link is in `u2`).
+    #[cfg(debug_assertions)]
+    #[allow(clippy::cast_possible_truncation)] // the hash's low word picks the chain
+    fn assert_chains(&self) {
+        // (`index_reset` emptied the heads of a table being sorted.)
+        if self.cap == 0 || self.is_packed() || self.flags & INDEX_RESET != 0 {
+            return;
+        }
+        // SAFETY: a hash's heads and buckets, each index checked first.
+        unsafe {
+            let (mut steps, mut found) = (0, 0);
+            for slot in 0..self.mask.wrapping_neg() {
+                let head: *const u32 = self.head(slot);
+                let mut i = *head;
+                while i != INVALID {
+                    assert!(i < self.used, "hash chain: a link to {i} of {}", self.used);
+                    let b = self.bucket(i);
+                    let own: *const u32 = self.head(*b_h(b) as u32);
+                    assert!(own == head, "hash chain: element {i} on another's chain");
+                    steps += 1;
+                    assert!(steps <= self.used, "hash chain: it never ends");
+                    found += u32::from((*b).val.is_def());
+                    i = *b_next(b);
+                }
+            }
+            let held = (0..self.used).filter(|&i| (*self.bucket(i)).val.is_def());
+            assert_eq!(found as usize, held.count(), "hash chain: elements on none");
+        }
+    }
+
     #[inline(never)]
     fn destroy(&mut self) {
+        #[cfg(debug_assertions)]
+        self.assert_chains();
         // SAFETY: every element below `used` is initialised; each is
         // released once; the block has the layout it was allocated with.
         unsafe {
@@ -7772,16 +7806,7 @@ impl ZArray {
                         t.insert_int(*i, pv);
                     }
                     KeyRef::Str(s) => {
-                        let pk = if s.is_counted() {
-                            let interned = ZStr::intern_permanent(s.as_bytes());
-                            if s.is_valid_utf8() {
-                                interned.mark_valid_utf8();
-                            }
-                            interned
-                        } else {
-                            s.clone()
-                        };
-                        t.insert_str_raw(pk, pv);
+                        t.insert_str_raw(Self::persist_str(s), pv);
                     }
                 }
             }
@@ -7808,20 +7833,23 @@ impl ZArray {
             Kind::Bool(b) => Some(Value::Bool(*b)),
             Kind::Int(i) => Some(Value::Int(*i)),
             Kind::Float(f) => Some(Value::Float(*f)),
-            Kind::Str(s) => {
-                if s.is_counted() {
-                    let interned = ZStr::intern_permanent(s.as_bytes());
-                    if s.is_valid_utf8() {
-                        interned.mark_valid_utf8();
-                    }
-                    Some(Value::Str(interned))
-                } else {
-                    Some(Value::Str(s.clone()))
-                }
-            }
+            Kind::Str(s) => Some(Value::Str(Self::persist_str(s))),
             Kind::Array(a) => a.to_immutable_persistent_depth(depth).map(Value::Array),
             Kind::Object(_) | Kind::Resource(_) | Kind::Reference(_) => None,
         }
+    }
+
+    /// `zend_accel_store_interned_string`: every string of a persisted
+    /// array is interned, a short one kept in the handle too.
+    fn persist_str(s: &ZStr) -> ZStr {
+        if s.is_interned() {
+            return s.clone();
+        }
+        let interned = ZStr::intern_permanent(s.as_bytes());
+        if s.is_valid_utf8() {
+            interned.mark_valid_utf8();
+        }
+        interned
     }
 
     /// `zend_hash_iterator_del(id)` of an iterator registered with this
@@ -8532,6 +8560,8 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
             (*b).gc.set(0);
         }
         let t = &(*b).table;
+        #[cfg(debug_assertions)]
+        t.assert_chains();
         let cap = t.cap;
         // `HASH_FLAG_UNINITIALIZED`: no data block, so nothing stored.
         if cap != 0 {
@@ -9149,6 +9179,19 @@ mod tests {
 
     fn ints(t: &HashTable) -> Vec<i64> {
         t.values().filter_map(Value::as_int).collect()
+    }
+
+    /// A value written over a whole bucket is noticed when the table goes.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "hash chain")]
+    fn a_lost_link_is_noticed() {
+        let mut t = HashTable::new();
+        for k in [16, 3, 11, 19] {
+            t.insert(k, Value::Int(k));
+        }
+        // SAFETY: a live bucket, its value an int.
+        unsafe { ptr::write(&raw mut (*t.find_int(11)).val, Value::Int(0)) };
     }
 
     /// The chain link lives in each element's `u2` (`Z_NEXT`): writing
@@ -10240,7 +10283,8 @@ mod tests {
             let mut cache_dyn = 0usize;
             let p3 = t.symtab_bind_cached(&ZStr::from("dyn"), &mut cache_dyn);
             assert!((*p3).is_null());
-            *p3 = Value::Int(77);
+            // (Through `set`: the bucket's `u2` links its hash chain.)
+            (*p3).set(Value::Int(77));
             assert_eq!(
                 (*t.symtab_bind_cached(&ZStr::from("dyn"), &mut cache_dyn)).as_int(),
                 Some(77)
@@ -10338,5 +10382,29 @@ mod tests {
             .make_mut()
             .push(Value::Reference(crate::PhpRef::new(Value::Int(1))));
         assert!(with_ref.to_immutable_persistent().is_none());
+    }
+
+    /// `zend_accel_store_interned_string`: opcache interns every string of a
+    /// persisted array, short ones too (`debug_zval_dump` says "interned"
+    /// for `['abc', 'k' => 'def']` under opcache).
+    #[test]
+    fn immutable_persistent_interns_every_string() {
+        let mut a = ZArray::new();
+        let _ = a.make_mut().push(Value::Str(ZStr::from("abc")));
+        a.make_mut()
+            .insert(ZStr::from("key"), Value::Str(ZStr::from("def")));
+        a.make_mut().insert(
+            ZStr::from("a key longer than any kept in the handle"),
+            Value::Str(ZStr::from("a value longer than any kept in the handle")),
+        );
+        assert!(!a.get_int(0).and_then(Value::as_str).unwrap().is_interned());
+        let imm = a.to_immutable_persistent().expect("should persist");
+        for (k, v) in imm.table() {
+            if let KeyRef::Str(k) = k.kind() {
+                assert!(k.is_interned(), "key {:?}", k.as_bytes());
+            }
+            let s = v.as_str().expect("a string");
+            assert!(s.is_interned(), "value {:?}", s.as_bytes());
+        }
     }
 }

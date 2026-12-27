@@ -75,19 +75,7 @@ impl Implementation {
                 crate::error::warning("URI must not contain percent-encoded NUL bytes");
                 return Err(DomError::Silent);
             }
-            let n = cs(name);
-            // SAFETY: URI parse of a valid C string; freed below.
-            let opaque = unsafe {
-                let uri = php_libxml::ffi::xmlParseURI(n.as_ptr());
-
-                if uri.is_null() {
-                    None
-                } else {
-                    let o = crate::raw::opt_cstr((*uri).opaque.cast()).map(<[u8]>::to_vec);
-                    php_libxml::ffi::xmlFreeURI(uri);
-                    o
-                }
-            };
+            let opaque = php_libxml::port::uri::parse_uri(name).and_then(|u| u.opaque);
             match opaque {
                 Some(o) => {
                     if o.contains(&b':') {
@@ -95,7 +83,7 @@ impl Implementation {
                     }
                     localname = cs(&o);
                 }
-                None => localname = n,
+                None => localname = cs(name),
             }
         }
         // SAFETY: valid strings; the DTD is detached (doc NULL).

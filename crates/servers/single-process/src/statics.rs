@@ -503,7 +503,7 @@ struct Files {
     map: HashMap<PathBuf, Family>,
     /// The bytes the map holds in memory.
     used: u64,
-    mapped_files: usize,
+    mapped_count: usize,
     mapped_bytes: u64,
 }
 
@@ -512,7 +512,7 @@ impl Files {
         if let Some(fam) = self.map.remove(path) {
             let (memory, files, mapped) = fam.cost();
             self.used -= memory;
-            self.mapped_files -= files;
+            self.mapped_count -= files;
             self.mapped_bytes -= mapped;
         }
     }
@@ -1174,7 +1174,7 @@ impl StaticCache {
             return;
         }
         while files.used + memory > self.opts.budget
-            || files.mapped_files + mapped_files > MAP_FILES
+            || files.mapped_count + mapped_files > MAP_FILES
             || files.mapped_bytes + mapped_bytes > MAP_BUDGET
         {
             let Some(oldest) = files
@@ -1188,7 +1188,7 @@ impl StaticCache {
             files.remove(&oldest);
         }
         files.used += memory;
-        files.mapped_files += mapped_files;
+        files.mapped_count += mapped_files;
         files.mapped_bytes += mapped_bytes;
         files.map.insert(path.to_path_buf(), fam);
     }

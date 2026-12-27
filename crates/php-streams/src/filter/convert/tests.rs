@@ -150,7 +150,7 @@ fn seek_resets_state() {
     let mut input = Brigade::from(vec![Bucket::new("ab")]);
     let mut o = Brigade::new();
     f.filter(&mut env, &mut input, &mut o, None, FilterFlags::Normal);
-    assert!(o.is_empty());
+    assert_eq!(o.len(), 0, "{o:?}");
     assert!(f.seek(&mut env, 0, 0));
     let mut o = Brigade::new();
     f.filter(
@@ -160,7 +160,7 @@ fn seek_resets_state() {
         None,
         FilterFlags::FlushClose,
     );
-    assert!(o.is_empty());
+    assert_eq!(o.len(), 0, "{o:?}");
     assert_eq!(f.read_seekable(), Seekable::Start);
     assert_eq!(f.write_seekable(), Seekable::Always);
     let p = params(&[("write_seek_mode", Value::str("strict"))]);

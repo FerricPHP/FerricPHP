@@ -174,10 +174,13 @@ fn create_from(vm: &mut Vm, a: &Args, kind: From) -> VmResult<Value> {
         }
         part = (ci(a.int(1)), ci(a.int(2)), ci(w), ci(h));
     }
-    let (data, stdio) = match io::read_path(vm, &path)? {
+    // A plain file goes to libgd's FILE * readers; anything else is read
+    // into memory first (`gdNewDynamicCtxEx`).
+    let (file, data, stdio) = match io::read_path(vm, &path)? {
         Opened::Failed => return Ok(Value::Bool(false)),
-        Opened::File(d) => (d, true),
-        Opened::Other(d) => (d, false),
+        Opened::File(f) => (Some(f), Vec::new(), true),
+        Opened::FileData(d) => (None, d, true),
+        Opened::Other(d) => (None, d, false),
     };
     if !stdio && matches!(kind, From::Xbm | From::Xpm) {
         // Neither has an IO-context reader; only FILE*-castable streams work.
@@ -194,19 +197,26 @@ fn create_from(vm: &mut Vm, a: &Args, kind: From) -> VmResult<Value> {
         )?;
         return Ok(Value::Bool(false));
     }
-    let im = match kind {
-        From::Xpm => Image::decode_xpm_file(&path),
-        From::Jpeg => Image::decode(Decoder::Jpeg(jpeg_ignore_warning(vm)), &data),
-        From::Gd2Part => Image::decode(Decoder::Gd2Part(part.0, part.1, part.2, part.3), &data),
-        From::Gif => Image::decode(Decoder::Gif, &data),
-        From::Png => Image::decode(Decoder::Png, &data),
-        From::Webp => Image::decode(Decoder::Webp, &data),
-        From::Xbm => Image::decode(Decoder::Xbm, &data),
-        From::Wbmp => Image::decode(Decoder::Wbmp, &data),
-        From::Gd => Image::decode(Decoder::Gd, &data),
-        From::Gd2 => Image::decode(Decoder::Gd2, &data),
-        From::Bmp => Image::decode(Decoder::Bmp, &data),
-        From::Tga => Image::decode(Decoder::Tga, &data),
+    let dec = match kind {
+        From::Xpm => None,
+        From::Jpeg => Some(Decoder::Jpeg(jpeg_ignore_warning(vm))),
+        From::Gd2Part => Some(Decoder::Gd2Part(part.0, part.1, part.2, part.3)),
+        From::Gif => Some(Decoder::Gif),
+        From::Png => Some(Decoder::Png),
+        From::Webp => Some(Decoder::Webp),
+        From::Xbm => Some(Decoder::Xbm),
+        From::Wbmp => Some(Decoder::Wbmp),
+        From::Gd => Some(Decoder::Gd),
+        From::Gd2 => Some(Decoder::Gd2),
+        From::Bmp => Some(Decoder::Bmp),
+        From::Tga => Some(Decoder::Tga),
+    };
+    let im = match (dec, file) {
+        // gdImageCreateFromXpm(file): libXpm opens the name itself, under
+        // the process's directory in C's CLI, so under PHP's here.
+        (None, _) => Image::decode_xpm_file(&php_support::vcwd::resolve_bytes(&path)),
+        (Some(dec), Some(f)) => Image::decode_file(dec, f),
+        (Some(dec), None) => Image::decode(dec, &data),
     };
     flush(vm)?;
     if let Some(im) = im {

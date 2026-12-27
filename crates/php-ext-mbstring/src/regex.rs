@@ -27,7 +27,7 @@ use php_vm::Vm;
 
 use crate::state::{self, bytes, opt_str};
 
-/// `MB_ONIGURUMA_VERSION` and the phpinfo() row: the linked Oniguruma's
+/// `MB_ONIGURUMA_VERSION` and the `phpinfo()` row: the linked Oniguruma's
 /// version (PHP reports the version of the headers it was built with).
 pub fn oniguruma_version() -> String {
     onig::version()
@@ -566,10 +566,7 @@ fn mb_split(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (pattern, string) = (a.str(0), a.str(1));
     // `zend_ulong count`: -1 is "no limit".
     #[allow(clippy::cast_sign_loss)]
-    let mut count = a.int(2) as u64;
-    if count > 0 {
-        count -= 1;
-    }
+    let mut count = (a.int(2) as u64).saturating_sub(1);
     let enc = regex_encoding();
     let s = string.as_bytes();
     if !check_str_encoding(s, enc) {
@@ -997,7 +994,7 @@ mod tests {
     /// `_php_mb_regex_ereg_search_exec` and `mb_ereg_search_init` ignore
     /// the result of `_php_mb_regex_init_options`: the search runs with the
     /// `ValueError` pending (pattern set, position moved), which is thrown
-    /// when the function returns (oracle: php 8.3.6, same php_mbregex.c).
+    /// when the function returns (oracle: php 8.3.6, same `php_mbregex.c`).
     #[test]
     fn search_goes_on_after_an_unsupported_option() {
         let out = run(r#"mb_ereg_search_init("abcb", "b");

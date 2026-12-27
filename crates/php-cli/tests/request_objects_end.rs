@@ -140,3 +140,77 @@ fn registered_callables_go_with_their_request() {
         assert_eq!(body(srv.port, "/h.php"), "x1");
     }
 }
+
+/// What a request was making when it ran out of memory goes with it: the
+/// objects of an `unserialize()` whose `__wakeup()` or `unserialize()` ran
+/// out (the rest of its `var_hash`, whose delayed calls never run), and the
+/// copy a `clone` was making. Each request ends with "Allowed memory size
+/// exhausted", as under php8.5's own built-in server, and the next one is
+/// served, its objects numbered from 1 again.
+#[test]
+fn what_a_request_made_goes_with_its_memory_limit_fatal() {
+    let srv = start(
+        "oom",
+        &[
+            (
+                "w.php",
+                "<?php ini_set('memory_limit', '10M');
+class C { function __wakeup() { str_repeat('a', 20 << 20); } }
+class D { function __wakeup() { echo 'D woke'; } }
+unserialize('a:2:{i:0;O:1:\"C\":0:{}i:1;O:1:\"D\":0:{}}');
+",
+            ),
+            (
+                "s.php",
+                "<?php ini_set('memory_limit', '10M');
+class S implements Serializable {
+    function serialize(): ?string { return 'x'; }
+    function unserialize(string $d): void { str_repeat('a', 20 << 20); }
+}
+unserialize('C:1:\"S\":1:{x}');
+",
+            ),
+            (
+                "f.php",
+                "<?php ini_set('memory_limit', '10M');
+$a = new SplFixedArray(64 * 1024);
+$pad = str_repeat('a', 10 * 1024 * 1024 - memory_get_usage(true) - 1024 * 1024);
+clone $a;
+",
+            ),
+            (
+                "a.php",
+                "<?php ini_set('memory_limit', '10M');
+$a = new ArrayObject(range(1, 64 * 1024));
+$pad = str_repeat('a', 10 * 1024 * 1024 - memory_get_usage(true) - 1024 * 1024);
+clone $a;
+",
+            ),
+            (
+                "ids.php",
+                "<?php $a = new stdClass; $b = new stdClass; $c = new stdClass;
+echo spl_object_id($a), spl_object_id($b), spl_object_id($c);",
+            ),
+        ],
+    );
+    let fatal = |tried: u32, script: &str, line: u32| {
+        format!(
+            "<br />\n<b>Fatal error</b>:  Allowed memory size of 10485760 bytes exhausted \
+             (tried to allocate {tried} bytes) in <b>{}</b> on line <b>{line}</b><br />\n",
+            srv.root.join(script).display()
+        )
+    };
+    for _ in 0..2 {
+        for (script, tried, line) in [
+            ("w.php", 20_975_616, 2),
+            ("s.php", 20_975_616, 4),
+            ("f.php", 2_097_152, 4),
+            ("a.php", 2_097_152, 4),
+        ] {
+            let b = body(srv.port, &format!("/{script}"));
+            assert!(b.starts_with(&fatal(tried, script, line)), "{script}: {b}");
+            assert!(!b.contains("D woke"), "{script}: {b}");
+            assert_eq!(body(srv.port, "/ids.php"), "123", "after {script}");
+        }
+    }
+}

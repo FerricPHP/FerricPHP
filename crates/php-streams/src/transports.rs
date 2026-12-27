@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use crate::context::ContextRef;
 use crate::stream::{
-    CastAs, OpFailed, Stream, StreamOps, StreamOption, StreamState, OPT_ERR, OPT_NOTIMPL, OPT_OK,
+    CastAs, OpFailed, OrigPath, Stream, StreamOps, StreamOption, StreamState, OPT_ERR, OPT_NOTIMPL,
+    OPT_OK,
 };
 use crate::sys;
 use crate::value::Value;
@@ -185,6 +186,11 @@ impl StreamOps for SocketOps {
 
     fn cast(&mut self, _st: &mut StreamState, _kind: CastAs, _report: bool) -> Option<RawFd> {
         self.sock.as_ref().map(Sock::fd)
+    }
+
+    fn cast_for_copy(&self) -> Option<crate::io::IoFd> {
+        let fd = self.sock.as_ref().map(Sock::fd)?;
+        Some(crate::io::IoFd::socket(fd, self.timeout, self.is_blocked))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -467,9 +473,9 @@ fn bindto_option(ctx: Option<&ContextRef>) -> Result<Option<(String, u16)>, Conn
     let Some(ctx) = ctx else {
         return Ok(None);
     };
-    match ctx.borrow().get("socket", "bindto") {
+    match ctx.get("socket", "bindto") {
         None => Ok(None),
-        Some(Value::Str(b)) => Ok(parse_host_port(&String::from_utf8_lossy(b)).ok()),
+        Some(Value::Str(b)) => Ok(parse_host_port(&String::from_utf8_lossy(&b)).ok()),
         Some(_) => Err(ConnectError {
             errno: 0,
             message: "local_addr context option is not a string.".into(),
@@ -503,7 +509,7 @@ pub fn socket_client_ex(
         ("tcp", remote_s.as_str())
     };
     let default = Duration::from_secs(
-        u64::try_from(crate::state::settings().default_socket_timeout).unwrap_or(60),
+        u64::try_from(crate::state::with_settings(|s| s.default_socket_timeout)).unwrap_or(60),
     );
     let timeout = timeout.unwrap_or(default);
     let (sock, label) = match proto {
@@ -578,7 +584,7 @@ pub fn socket_client_ex(
     let mut s = Stream::new(Box::new(ops), "r+");
     s.add_flags(crate::stream::flags::NO_SEEK);
     s.position = 0;
-    s.orig_path = Some(remote.to_vec());
+    s.orig_path = Some(OrigPath::new(remote));
     Ok(s)
 }
 
@@ -688,8 +694,8 @@ mod tests {
         }
     }
 
-    fn bindto(v: Value) -> ContextRef {
-        let mut c = crate::context::StreamContext::new();
+    fn bindto(v: &Value) -> ContextRef {
+        let c = crate::context::StreamContext::new();
         c.set("socket", "bindto", v);
         c.shared()
     }
@@ -710,16 +716,16 @@ mod tests {
     fn bindto_binds_the_client() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let ctx = bindto(Value::Str(b"127.0.0.2:0".to_vec()));
+        let ctx = bindto(&Value::Str(b"127.0.0.2:0".to_vec()));
         let remote = format!("tcp://127.0.0.1:{port}");
         let mut s = socket_client_ex(remote.as_bytes(), None, false, Some(&ctx)).unwrap();
         assert_eq!(local_ip(&mut s).to_string(), "127.0.0.2");
         // An address that does not parse is ignored.
-        let ctx = bindto(Value::Str(b"bogus".to_vec()));
+        let ctx = bindto(&Value::Str(b"bogus".to_vec()));
         assert!(socket_client_ex(remote.as_bytes(), None, false, Some(&ctx)).is_ok());
         // One that is not an address of this host warns, and the connect
         // goes ahead.
-        let ctx = bindto(Value::Str(b"128.0.0.1:0".to_vec()));
+        let ctx = bindto(&Value::Str(b"128.0.0.1:0".to_vec()));
         assert!(socket_client_ex(remote.as_bytes(), None, false, Some(&ctx)).is_ok());
     }
 
@@ -728,13 +734,13 @@ mod tests {
     /// IPv6 addresses, and none left is "Unknown error" (an empty text).
     #[test]
     fn bindto_errors() {
-        let ctx = bindto(Value::Int(5));
+        let ctx = bindto(&Value::Int(5));
         let e = socket_client_ex(b"tcp://127.0.0.1:1", None, false, Some(&ctx)).unwrap_err();
         assert_eq!(
             (e.errno, e.message.as_str()),
             (0, "local_addr context option is not a string.")
         );
-        let ctx = bindto(Value::Str(b"127.0.0.1:0".to_vec()));
+        let ctx = bindto(&Value::Str(b"127.0.0.1:0".to_vec()));
         let e = socket_client_ex(b"tcp://[::1]:1", None, false, Some(&ctx)).unwrap_err();
         assert_eq!((e.errno, e.message.as_str()), (0, ""));
     }

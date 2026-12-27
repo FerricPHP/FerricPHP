@@ -55,7 +55,6 @@
 //! tests can compare byte for byte against a PHP 8.5 build.
 
 pub mod archive;
-mod bz2;
 pub mod compress;
 pub mod consts;
 pub mod error;

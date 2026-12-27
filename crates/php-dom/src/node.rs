@@ -9,7 +9,7 @@ use crate::ffi;
 use crate::lists::{new_list, new_map, MapKind, NamedNodeMap, NodeList};
 use crate::ns::{self, ns_is_fast_ex, XMLNS_TOKEN};
 use crate::object::{free_resource, remove_all_children, DocRef, Node};
-use crate::raw::{cs, str_eq, take, Ns, N};
+use crate::raw::{cs, str_eq, Ns, N};
 use crate::tree::{self, children_valid, is_read_only, Ctx};
 
 /// `DOCUMENT_POSITION_*` constants.
@@ -479,7 +479,7 @@ impl Node {
         } else {
             // SAFETY: n.doc_ptr() may be NULL (returns NULL).
             n.parent()
-                .or_else(|| N::new(unsafe { ffi::xmlDocGetRootElement(n.doc_ptr()) }))
+                .or_else(|| N::new(unsafe { crate::raw::doc_root_element(n.doc_ptr()) }))
         };
         let prefix: Option<&[u8]> = if value.is_empty() { None } else { Some(value) };
         let Some(nns) = n.ns() else { return Ok(()) };
@@ -542,14 +542,14 @@ impl Node {
     pub fn base_uri(&self) -> DomResult<Option<Vec<u8>>> {
         let n = self.prop_node()?;
         // SAFETY: live node.
-        Ok(take(unsafe { ffi::xmlNodeGetBase(n.doc_ptr(), n.p()) }))
+        Ok(unsafe { php_libxml::raw::tree::node_get_base(n.doc_ptr(), n.p()) })
     }
 
     /// `$baseURI` of `Dom\Node`.
     pub fn base_uri_modern(&self) -> DomResult<Vec<u8>> {
         let n = self.prop_node()?;
         // SAFETY: live node.
-        if let Some(b) = take(unsafe { ffi::xmlNodeGetBase(n.doc_ptr(), n.p()) }) {
+        if let Some(b) = unsafe { php_libxml::raw::tree::node_get_base(n.doc_ptr(), n.p()) } {
             return Ok(b);
         }
         if let Some(doc) = n.doc() {
@@ -839,7 +839,7 @@ impl Node {
             let _ = newchild;
         } else if oldchild != newchild {
             // SAFETY: doc may be NULL.
-            let int_subset = unsafe { ffi::xmlGetIntSubset(nodep.doc_ptr()) };
+            let int_subset = unsafe { crate::raw::int_subset(nodep.doc_ptr()) };
             let replacedoctype = int_subset.cast::<ffi::xmlNode>() == oldchild.p();
             // SAFETY: live nodes.
             unsafe { ffi::xmlReplaceNode(oldchild.p(), newchild.p()) };
@@ -1073,7 +1073,7 @@ impl Node {
             ffi::XML_ELEMENT_NODE => Some(n),
             ffi::XML_DOCUMENT_NODE | ffi::XML_HTML_DOCUMENT_NODE => {
                 // SAFETY: live document.
-                N::new(unsafe { ffi::xmlDocGetRootElement(n.as_doc()) })
+                N::new(unsafe { crate::raw::doc_root_element(n.as_doc()) })
             }
             ffi::XML_ENTITY_NODE
             | ffi::XML_NOTATION_NODE
@@ -1091,7 +1091,7 @@ impl Node {
         let u = cs(uri);
         // SAFETY: live node.
         let nsptr = Ns::new(unsafe {
-            ffi::xmlSearchNsByHref(lookupp.doc_ptr(), lookupp.p(), u.as_ptr().cast())
+            crate::raw::search_ns_by_href(lookupp.doc_ptr(), lookupp.p(), u.as_ptr().cast())
         });
         Ok(nsptr.and_then(Ns::prefix).map(<[u8]>::to_vec))
     }
@@ -1108,13 +1108,13 @@ impl Node {
         if !uri.is_empty() {
             if n.is_doc() {
                 // SAFETY: live document.
-                match N::new(unsafe { ffi::xmlDocGetRootElement(n.as_doc()) }) {
+                match N::new(unsafe { crate::raw::doc_root_element(n.as_doc()) }) {
                     Some(r) => n = r,
                     None => return Ok(false),
                 }
             }
             // SAFETY: live node.
-            let nsptr = Ns::new(unsafe { ffi::xmlSearchNs(n.doc_ptr(), n.p(), ptr::null()) });
+            let nsptr = Ns::new(unsafe { crate::raw::search_ns(n.doc_ptr(), n.p(), ptr::null()) });
             if nsptr.is_some_and(|ns| ns.href() == uri) {
                 return Ok(true);
             }
@@ -1131,7 +1131,7 @@ impl Node {
         }
         if n.is_doc() {
             // SAFETY: live document.
-            match N::new(unsafe { ffi::xmlDocGetRootElement(n.as_doc()) }) {
+            match N::new(unsafe { crate::raw::doc_root_element(n.as_doc()) }) {
                 Some(r) => n = r,
                 None => return Ok(None),
             }
@@ -1139,7 +1139,7 @@ impl Node {
         let p = prefix.map(cs);
         // SAFETY: live node.
         let nsptr = Ns::new(unsafe {
-            ffi::xmlSearchNs(
+            crate::raw::search_ns(
                 n.doc_ptr(),
                 n.p(),
                 p.as_ref().map_or(ptr::null(), |p| p.as_ptr().cast()),
@@ -1154,7 +1154,7 @@ impl Node {
     pub fn get_node_path(&self) -> DomResult<Option<Vec<u8>>> {
         let n = self.node()?;
         // SAFETY: live node.
-        let v = take(unsafe { ffi::xmlGetNodePath(n.p()) });
+        let v = unsafe { php_libxml::raw::tree::node_path(n.p().cast()) };
         if v.is_none() && self.family_is_modern() {
             return Err(DomError::dom(C::InvalidState));
         }
@@ -1166,7 +1166,7 @@ impl Node {
         let n = self.node()?;
         // SAFETY: live node.
         #[allow(clippy::useless_conversion)]
-        Ok(i64::from(unsafe { ffi::xmlGetLineNo(n.p()) }))
+        Ok(unsafe { crate::raw::line_no(n.p()) })
     }
 
     /// `contains($other)`.
@@ -1368,13 +1368,9 @@ fn raw_addr(n: Option<N>) -> usize {
 
 /// `dom_has_feature`.
 pub(crate) fn has_feature(feature: &[u8], version: &[u8]) -> bool {
-    if (version == b"1.0" || version == b"2.0" || version.is_empty())
+    (version == b"1.0" || version == b"2.0" || version.is_empty())
         && (feature.eq_ignore_ascii_case(b"XML")
             || (feature.eq_ignore_ascii_case(b"Core") && version == b"1.0"))
-    {
-        return true;
-    }
-    false
 }
 
 /// `dom_replace_node_validity_checks`.
@@ -1418,7 +1414,7 @@ fn replace_node_validity_checks(parent: N, node: N, child: N) -> DomResult<()> {
             ffi::XML_DOCUMENT_FRAG_NODE => tree::fragment_check_replace(parent, node, child)?,
             ffi::XML_ELEMENT_NODE => {
                 // SAFETY: live document.
-                let root = N::new(unsafe { ffi::xmlDocGetRootElement(parent.as_doc()) });
+                let root = N::new(unsafe { crate::raw::doc_root_element(parent.as_doc()) });
                 if root != Some(child) {
                     return Err(DomError::dom_msg(
                         C::HierarchyRequest,
@@ -1723,7 +1719,7 @@ pub(crate) fn locate_a_namespace(node: N, prefix: Option<&[u8]>) -> Option<Vec<u
         }
         ffi::XML_DOCUMENT_NODE | ffi::XML_HTML_DOCUMENT_NODE => {
             // SAFETY: live document.
-            let root = N::new(unsafe { ffi::xmlDocGetRootElement(node.as_doc()) })?;
+            let root = N::new(unsafe { crate::raw::doc_root_element(node.as_doc()) })?;
             locate_a_namespace(root, prefix)
         }
         ffi::XML_DTD_NODE | ffi::XML_DOCUMENT_FRAG_NODE => None,

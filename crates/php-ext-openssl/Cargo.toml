@@ -15,10 +15,15 @@ php-support = { path = "../php-support", default-features = false }
 php-streams = { path = "../php-streams", default-features = false }
 php-ext-streams = { path = "../php-ext-streams", default-features = false }
 libc = "0.2"
-# `Openssl\Session` wraps an `SSL_SESSION` (the library has no session API).
-openssl = "0.10"
-openssl-sys = "0.9"
-foreign-types = "0.3"
+# The libssl TLS path (the `libssl-tls` feature).
+openssl = { version = "0.10", optional = true }
+openssl-sys = { version = "0.9", optional = true }
+foreign-types = { version = "0.3", optional = true }
+
+[features]
+# TLS streams on libssl instead of rustls (php-openssl's feature of the
+# same name, which php-cli's forwards here).
+libssl-tls = ["php-openssl/libssl-tls", "dep:openssl", "dep:openssl-sys", "dep:foreign-types"]
 
 [lints]
 workspace = true

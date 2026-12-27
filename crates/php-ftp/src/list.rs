@@ -140,7 +140,7 @@ mod tests {
         );
         assert_eq!(split_listing(b"a\r\npartial"), vec![b"a".to_vec()]);
         assert_eq!(split_listing(b"a\0b\r\n"), vec![b"a".to_vec()]);
-        assert!(split_listing(b"").is_empty());
+        assert_eq!(split_listing(b""), Vec::<Vec<u8>>::new());
     }
 
     #[test]

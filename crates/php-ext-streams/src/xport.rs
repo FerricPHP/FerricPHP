@@ -249,6 +249,6 @@ mod tests {
             },
         );
         assert!(find("ssl").is_some());
-        assert!(schemes().contains(&"ssl".to_string()));
+        assert!(schemes().iter().any(|i| i == "ssl"));
     }
 }

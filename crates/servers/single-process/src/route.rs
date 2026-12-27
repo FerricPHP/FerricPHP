@@ -83,17 +83,28 @@ pub fn clean_relative(path: &str) -> Option<PathBuf> {
     Some(out)
 }
 
-/// Whether `name` is a PHP script by its extension.
+/// Whether `name` is a PHP script by its extension: `.php` exactly, as
+/// nginx's `location ~ \.php$` and php-fpm's `security.limit_extensions`
+/// (`strcmp`) have it. `shell.PHP` is not run: an upload filter that refuses
+/// `.php` must not be one capital letter from code execution. (With
+/// `--router`, `php -S`'s rule applies: it takes any case.)
 #[must_use]
 pub fn is_php(name: &str) -> bool {
-    Path::new(name)
-        .extension()
+    Path::new(name).extension().is_some_and(|e| e == "php")
+}
+
+/// Whether `path` has `.php` in any case: never sent as a file, so that
+/// `config.PHP` is neither run nor shown (404).
+#[must_use]
+pub fn looks_like_php(path: &Path) -> bool {
+    path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("php"))
 }
 
 /// Whether the decoded request path names something no client should be
 /// sent as a file: a dot file or anything below a dot directory (`.env`,
-/// `.git/config`, `.htaccess`; not `.well-known`, RFC 8615), or a `php.ini`.
+/// `.git/config`, `.htaccess`; not `.well-known`, RFC 8615), a `php.ini`,
+/// or an editor's or a person's copy of a file ([`is_backup`]).
 #[must_use]
 pub fn is_private(path: &str) -> bool {
     segments(path).is_none_or(|segs| {
@@ -101,8 +112,33 @@ pub fn is_private(path: &str) -> bool {
             .any(|s| s.starts_with('.') && *s != ".well-known")
             || segs
                 .last()
-                .is_some_and(|s| s.eq_ignore_ascii_case("php.ini"))
+                .is_some_and(|s| s.eq_ignore_ascii_case("php.ini") || is_backup(s))
     })
+}
+
+/// Whether file name `name` is a copy an editor or a person left beside a
+/// file: `config.php~`, `#config.php#`, `config.php.bak` (also `.orig`,
+/// `.old`, `.save`, `.swp`, `.swo`), and any `*.php.*` (`config.php.dist`,
+/// `wp-config.php.1`). Served as a file, a script's copy shows its source,
+/// passwords included.
+#[must_use]
+pub fn is_backup(name: &str) -> bool {
+    const COPIES: [&str; 6] = ["bak", "orig", "old", "save", "swp", "swo"];
+    let lower = name.to_ascii_lowercase();
+    name.ends_with('~')
+        || (name.len() > 1 && name.starts_with('#') && name.ends_with('#'))
+        || lower.contains(".php.")
+        || lower
+            .rsplit_once('.')
+            .is_some_and(|(stem, ext)| !stem.is_empty() && COPIES.contains(&ext))
+}
+
+/// Whether `file`, its symbolic links followed, lies under `root` (which
+/// is canonical): `--no-symlinks-out`. A file that cannot be resolved is
+/// not.
+#[must_use]
+pub fn is_beneath(root: &Path, file: &Path) -> bool {
+    std::fs::canonicalize(file).is_ok_and(|real| real.starts_with(root))
 }
 
 /// Whether `file` is one of `files`, by device and inode: through a link,
@@ -315,6 +351,27 @@ mod tests {
     }
 
     #[test]
+    fn only_lower_case_php_is_a_script() {
+        let root = tree("case");
+        std::fs::write(root.join("shell.PHP"), "<?php").unwrap();
+        std::fs::write(root.join("x.Php"), "<?php").unwrap();
+        assert!(is_php("a.php") && !is_php("a.PHP") && !is_php("a.Php") && !is_php("a.phtml"));
+        assert!(looks_like_php(Path::new("a.PHP")) && looks_like_php(Path::new("/d/a.php")));
+        assert!(!looks_like_php(Path::new("a.phps")) && !looks_like_php(Path::new("php")));
+        for name in ["shell.PHP", "x.Php"] {
+            assert_eq!(
+                resolve(&root, &format!("/{name}"), None),
+                Target::Static(root.join(name)),
+                "{name} is a file, which serve_static refuses"
+            );
+        }
+        assert!(matches!(
+            resolve(&root, "/info.php", None),
+            Target::Script { .. }
+        ));
+    }
+
+    #[test]
     fn a_known_file_is_static_without_a_stat() {
         let root = PathBuf::from("/nonexistent-php-server-root");
         let known = root.join("a/b.css");
@@ -396,7 +453,7 @@ mod tests {
             target("/blog/assets/app.css"),
             Target::Static(root.join("blog/assets/app.css"))
         );
-        // No front controller: the walk ends at the root's index.php with
+        // No index page: the walk ends at the root's index.php with
         // the missing path as PATH_INFO.
         assert_eq!(
             target("/2024/hello-world"),
@@ -420,6 +477,23 @@ mod tests {
     }
 
     #[test]
+    fn a_link_out_of_the_root_is_not_beneath_it() {
+        let base = std::env::temp_dir().join(format!("php-server-beneath-{}", std::process::id()));
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(base.join("outside.txt"), b"x").unwrap();
+        std::fs::write(root.join("sub/inside.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(base.join("outside.txt"), root.join("out.txt")).unwrap();
+        std::os::unix::fs::symlink("sub/inside.txt", root.join("in.txt")).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        assert!(is_beneath(&root, &root.join("sub/inside.txt")));
+        assert!(is_beneath(&root, &root.join("in.txt")));
+        assert!(!is_beneath(&root, &root.join("out.txt")));
+        assert!(!is_beneath(&root, &root.join("missing.txt")));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn dot_files_and_php_ini_are_private() {
         for p in [
             "/.env",
@@ -428,6 +502,15 @@ mod tests {
             "/a/../.env",
             "/php.ini",
             "/x/PHP.INI",
+            "/config.php~",
+            "/#config.php#",
+            "/config.php.bak",
+            "/wp-config.php.orig",
+            "/a/settings.inc.OLD",
+            "/config.php.save",
+            "/config.php.swp",
+            "/config.php.dist",
+            "/wp-config.PHP.1",
         ] {
             assert!(is_private(p), "{p}");
         }
@@ -438,6 +521,12 @@ mod tests {
             "/a/./b.css",
             "/.git/../a.css",
             "/php.ini.html",
+            "/#",
+            "/bak",
+            "/.well-known/old",
+            "/notes.txt",
+            "/old/a.css",
+            "/phpinfo.html",
         ] {
             assert!(!is_private(p), "{p}");
         }

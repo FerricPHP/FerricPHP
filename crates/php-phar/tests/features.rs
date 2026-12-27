@@ -10,6 +10,21 @@ use php_phar::object::{self, PharFileInfo, PharObject};
 use php_phar::registry;
 use php_phar::web::{self, Rewrite, ServerValue, WebHost, WebPharArgs, WebResult};
 
+/// `registry::reset_request()`, with the `zlib.*` and `bzip2.*` filters
+/// registered as the extensions register them at startup: phar compresses
+/// through them.
+fn reset_request() {
+    registry::reset_request();
+    php_streams::wrapper::register_filter_global(
+        "zlib.*",
+        std::rc::Rc::new(php_zlib::filter::ZlibFilterFactory),
+    );
+    php_streams::wrapper::register_filter_global(
+        "bzip2.*",
+        std::rc::Rc::new(php_bz2::filter::Bz2FilterFactory),
+    );
+}
+
 fn workdir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("php-phar-feat-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
@@ -22,7 +37,7 @@ fn path(d: &std::path::Path, f: &str) -> Vec<u8> {
 }
 
 fn writable() {
-    registry::reset_request();
+    reset_request();
     registry::set_ini("phar.readonly", false, true);
     registry::set_ini("phar.require_hash", true, true);
     registry::set_compression_support(true, true);
@@ -52,7 +67,7 @@ fn bzip2_entries_and_archives_roundtrip() {
         o.offset_set(b"a.txt", &data).unwrap();
         o.compress_files(0x2000).unwrap();
         o.release();
-        registry::reset_request();
+        reset_request();
         writable();
         let mut o = PharObject::new(is_zip);
         o.construct(&p, None, 0).unwrap();
@@ -76,15 +91,16 @@ fn bzip2_entries_and_archives_roundtrip() {
     o.release();
     assert!(c.fname.ends_with(b"w.phar.bz2"));
     let raw = std::fs::read(String::from_utf8(c.fname.clone()).unwrap()).unwrap();
-    assert!(raw.starts_with(b"BZh"));
-    registry::reset_request();
+    // The bzip2.compress filter's default block size, 4, as C writes it.
+    assert!(raw.starts_with(b"BZh4"));
+    reset_request();
     writable();
     let mut o = PharObject::new(false);
     o.construct(&c.fname, None, 0).unwrap();
     assert_eq!(o.is_compressed().unwrap(), Some(0x2000));
     assert_eq!(content(&c.fname, "x"), b"whole");
     o.release();
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -101,17 +117,17 @@ fn decompress_files_keeps_contents() {
     o.offset_set(b"b.txt", b"bbb").unwrap();
     o.compress_files(0x1000).unwrap();
     o.release();
-    registry::reset_request();
+    reset_request();
     writable();
     let mut o = PharObject::new(false);
     o.construct(&p, None, 0).unwrap();
     assert!(o.decompress_files().unwrap());
     o.release();
-    registry::reset_request();
+    reset_request();
     writable();
     assert_eq!(content(&p, "a.txt"), data);
     assert_eq!(content(&p, "b.txt"), b"bbb");
-    registry::reset_request();
+    reset_request();
 }
 
 struct FakeSsl;
@@ -144,7 +160,7 @@ fn openssl_signatures_through_hook() {
         let mut pk = p.clone();
         pk.extend_from_slice(b".pubkey");
         std::fs::write(String::from_utf8(pk.clone()).unwrap(), b"KEY").unwrap();
-        registry::reset_request();
+        reset_request();
         registry::set_ini("phar.readonly", true, true);
         let mut o = PharObject::new(false);
         o.construct(&p, None, 0).unwrap();
@@ -154,7 +170,7 @@ fn openssl_signatures_through_hook() {
         o.release();
         // a wrong public key fails verification
         std::fs::write(String::from_utf8(pk).unwrap(), b"OTHER").unwrap();
-        registry::reset_request();
+        reset_request();
         let mut o = PharObject::new(false);
         let e = o.construct(&p, None, 0).unwrap_err();
         assert!(
@@ -162,11 +178,11 @@ fn openssl_signatures_through_hook() {
             "{name}: {}",
             e.message
         );
-        registry::reset_request();
+        reset_request();
         writable();
     }
     php_phar::signature::set_openssl_hook(None);
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -204,7 +220,7 @@ fn require_hash_rejects_unsigned_executable_tar() {
             String::from_utf8_lossy(&p)
         )
     );
-    registry::reset_request();
+    reset_request();
     registry::set_ini("phar.require_hash", false, true);
     registry::set_ini("phar.readonly", false, true);
     let mut o = PharObject::new(false);
@@ -212,7 +228,7 @@ fn require_hash_rejects_unsigned_executable_tar() {
     assert_eq!(o.count().unwrap(), 2);
     o.release();
     registry::set_ini("phar.require_hash", true, true);
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -226,10 +242,10 @@ fn lowercase_halt_compiler_is_found() {
     o.offset_set(b"a", b"x").unwrap();
     o.set_stub(b"<?php __halt_compiler();").unwrap();
     o.release();
-    registry::reset_request();
+    reset_request();
     writable();
     assert_eq!(content(&p, "a"), b"x");
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -277,7 +293,7 @@ fn running_and_mount() {
         )
     );
     o.release();
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -334,7 +350,7 @@ fn interceptors_resolve_relative_paths() {
     );
     assert!(intercept::opendir_path(b"lib", Some(&exe)).is_some());
     o.release();
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -346,7 +362,7 @@ fn cache_list_archives_are_copied_on_write() {
     o.construct(&p, None, 0).unwrap();
     o.offset_set(b"a", b"cached").unwrap();
     o.release();
-    registry::reset_request();
+    reset_request();
     writable();
     assert!(registry::load_cache_list(&p));
     let mut o = PharObject::new(false);
@@ -355,7 +371,7 @@ fn cache_list_archives_are_copied_on_write() {
     o.offset_set(b"b", b"new").unwrap();
     assert_eq!(o.count().unwrap(), 2);
     o.release();
-    registry::reset_request();
+    reset_request();
 }
 
 /// A minimal SAPI for `webPhar()`.
@@ -547,7 +563,7 @@ fn web_phar_front_controller() {
     let mut h = mk("/a.jpg/extra/stuff");
     web(&p, &mut h, &WebPharArgs::default());
     assert_eq!(h.out, b"hio2");
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -557,7 +573,7 @@ fn web_phar_extra_path_info_in_a_cached_archive() {
     writable();
     let d = workdir("webcache");
     let p = webphar_archive(&d);
-    registry::reset_request();
+    reset_request();
     assert!(registry::load_cache_list(&p));
     let mut h = Host {
         uri: b"/web.phar/a.jpg/extra/stuff".to_vec(),
@@ -568,7 +584,7 @@ fn web_phar_extra_path_info_in_a_cached_archive() {
     assert_eq!(web(&p, &mut h, &WebPharArgs::default()), WebResult::Exit);
     assert_eq!(h.codes, Vec::<u16>::new());
     assert_eq!(h.out, b"hio2");
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -627,7 +643,7 @@ fn web_phar_outside_web_returns() {
     )
     .unwrap_err();
     assert_eq!(e.message, "__HALT_COMPILER(); must be declared in a phar");
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -651,7 +667,7 @@ fn including_phars_directly() {
     o.offset_set(b"a", b"x").unwrap();
     let c = o.compress(0x1000, None).unwrap();
     o.release();
-    registry::reset_request();
+    reset_request();
     match compile_source(&c.fname) {
         CompileSource::Bytes(b) => {
             assert!(b.starts_with(b"<?php"));
@@ -665,7 +681,7 @@ fn including_phars_directly() {
     o.offset_set(b"a", b"x").unwrap();
     o.release();
     assert_eq!(compile_source(&plain), CompileSource::Original);
-    registry::reset_request();
+    reset_request();
 }
 
 /// `files/phar_test.inc`: a stub plus a hand-built manifest.
@@ -729,7 +745,7 @@ fn short_entry_is_a_crc_mismatch() {
         w[0].text()
     );
     registry::set_ini("phar.require_hash", true, true);
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -756,7 +772,7 @@ fn flushing_after_the_file_vanished_fails_like_bug13786() {
         )
     );
     o.release();
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -777,7 +793,7 @@ fn writing_through_a_read_handle_like_gh19038() {
     assert_eq!(f.read_vec(100).unwrap(), b"123456");
     f.close();
     o.release();
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -790,7 +806,7 @@ fn mounting_phar_urls_like_copyonwrite4() {
     o.construct(&p, None, 0).unwrap();
     o.offset_set(b"tobemounted", b"hi").unwrap();
     o.release();
-    registry::reset_request();
+    reset_request();
     writable();
     assert!(registry::load_cache_list(&p));
     let exe = url(&p, "index.php");
@@ -800,7 +816,7 @@ fn mounting_phar_urls_like_copyonwrite4() {
         Some(b"hi".to_vec())
     );
     assert_eq!(content(&p, "test.txt"), b"hi");
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -812,7 +828,7 @@ fn file_info_setters_copy_cached_archives_on_write() {
     o.construct(&p, None, 0).unwrap();
     o.offset_set(b"a", b"x").unwrap();
     o.release();
-    registry::reset_request();
+    reset_request();
     writable();
     assert!(registry::load_cache_list(&p));
     let mut fi = PharFileInfo::new();
@@ -826,14 +842,14 @@ fn file_info_setters_copy_cached_archives_on_write() {
     assert!(fi.has_metadata().unwrap());
     fi.release();
     // the cached manifest itself stays untouched (as in PHP)
-    registry::reset_request();
+    reset_request();
     writable();
     let mut fi = PharFileInfo::new();
     fi.construct(&url(&p, "a")).unwrap();
     assert!(fi.entry_info().unwrap().is_persistent);
     assert!(!fi.has_metadata().unwrap());
     fi.release();
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -875,7 +891,7 @@ fn rewritten_archive_files_are_seen_like_gh13833() {
     );
     o.release();
     registry::set_ini("phar.require_hash", true, true);
-    registry::reset_request();
+    reset_request();
 }
 
 #[test]
@@ -889,7 +905,7 @@ fn temporary_file_info_keeps_the_copied_archive() {
     o.construct(&p, None, 0).unwrap();
     o.offset_set(b"test.txt", b"x").unwrap();
     o.release();
-    registry::reset_request();
+    reset_request();
     writable();
     assert!(registry::load_cache_list(&p));
     let mut fi = PharFileInfo::new();
@@ -902,5 +918,5 @@ fn temporary_file_info_keeps_the_copied_archive() {
     let perms =
         php_streams::filestat::php_stat(&url(&p, "test.txt"), php_streams::filestat::FsType::Perms);
     assert_eq!(perms, php_streams::filestat::StatResult::Int(0o100_444));
-    registry::reset_request();
+    reset_request();
 }

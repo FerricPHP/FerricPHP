@@ -45,6 +45,12 @@ impl Extension for Pdo {
     }
 
     fn register(&self, m: &mut ModuleBuilder<'_>) {
+        // `le_ppdo = zend_register_list_destructors_ex(..., "PDO persistent
+        // database", ...)`: a type `get_resources()` accepts.
+        php_runtime::Resource::register_type("PDO persistent database");
+        // A persistent connection's data goes into its database file at the
+        // end of each request, as SQLite's rollback journal leaves it.
+        m.on_request_shutdown(|_| php_sqlite::checkpoint_open_files());
         for &(name, v) in php_sqlite::constants::SQLITE3_GLOBAL_CONSTANTS {
             m.constant(name, Value::Int(v));
         }
@@ -63,11 +69,12 @@ impl Extension for Pdo {
             "sqlite3",
         ));
         #[cfg(feature = "mysql")]
+        // `OnUpdateStringUnempty`: an empty value keeps the default.
         m.ini(IniDirective::new(
             "pdo_mysql.default_socket",
             Some(php_pdo::mysql::DEFAULT_SOCKET),
             Access::SYSTEM,
-            ModifyHandler::String,
+            ModifyHandler::StringUnempty,
             "pdo_mysql",
         ));
         let vm = m.vm();

@@ -1,0 +1,13 @@
+[package]
+name = "phpintl-datagen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+icu_provider_export = { version = "=2.4.0", default-features = false, features = ["baked_exporter"] }
+icu_provider_source = { version = "=2.4.0", default-features = false }
+icu = { version = "~2.4.0", default-features = false, features = ["datagen"] }
+icu_provider = { version = "2.4.0", features = ["export"] }

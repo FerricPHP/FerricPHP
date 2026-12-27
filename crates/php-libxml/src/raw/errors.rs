@@ -16,6 +16,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::ptr;
 
 use super::{guard, opt_bytes};
 use crate::error::{dispatch, Channel, ErrorOrigin, LibXmlError, ParserPosition};
@@ -155,10 +156,13 @@ fn domain_label(domain: i32) -> &'static [u8] {
 }
 
 /// `xmlParserPrintFileContextInternal`: the source line and a caret line.
+/// The text ends at `input->end` as well as at a NUL: libxml2 2.9.14's
+/// buffers have a NUL there, the zero-copy inputs of the Rust libxml2 do
+/// not.
 ///
 /// # Safety
-/// `input` must be NULL or a live parser input whose `base..cur` range is
-/// readable and NUL-terminated after `cur`.
+/// `input` must be NULL or a live parser input whose `base..end` range is
+/// readable (or, with a NULL `end`, NUL-terminated after `cur`).
 unsafe fn file_context(input: *const ffi::xmlParserInput, out: &mut Vec<Vec<u8>>) {
     const SIZE: usize = 81;
     // SAFETY: guaranteed by the caller.
@@ -167,22 +171,24 @@ unsafe fn file_context(input: *const ffi::xmlParserInput, out: &mut Vec<Vec<u8>>
             return;
         }
         let base = (*input).base;
+        let end = (*input).end;
+        let at = |p: *const u8| if !end.is_null() && p >= end { 0 } else { *p };
         let mut cur = (*input).cur;
-        while cur > base && (*cur == b'\n' || *cur == b'\r') {
+        while cur > base && (at(cur) == b'\n' || at(cur) == b'\r') {
             cur = cur.sub(1);
         }
         let mut n = 0;
-        while n < SIZE - 1 && cur > base && *cur != b'\n' && *cur != b'\r' {
+        while n < SIZE - 1 && cur > base && at(cur) != b'\n' && at(cur) != b'\r' {
             n += 1;
             cur = cur.sub(1);
         }
-        if *cur == b'\n' || *cur == b'\r' {
+        if at(cur) == b'\n' || at(cur) == b'\r' {
             cur = cur.add(1);
         }
         let col = usize::try_from((*input).cur.offset_from(cur)).unwrap_or(0);
         let mut content = Vec::new();
-        while *cur != 0 && *cur != b'\n' && *cur != b'\r' && content.len() < SIZE - 1 {
-            content.push(*cur);
+        while at(cur) != 0 && at(cur) != b'\n' && at(cur) != b'\r' && content.len() < SIZE - 1 {
+            content.push(at(cur));
             cur = cur.add(1);
         }
         let mut line = content.clone();
@@ -296,17 +302,27 @@ pub(crate) unsafe extern "C" fn structured_trampoline(_user: *mut c_void, err: *
                 // A context libxml2 created internally (e.g. for an
                 // external entity) with its default SAX handlers: PHP sees
                 // xmlReportError's output through the generic handler.
-                // Its options `XML_PARSE_NOERROR` / `XML_PARSE_NOWARNING`
-                // keep the report off that channel (the internal-errors
-                // list still gets the error): the SVG probe of
-                // `getimagesize()` reads a `<?php` file silently.
+                // `XML_PARSE_NOERROR` / `XML_PARSE_NOWARNING` keep the
+                // report off that channel (the internal-errors list still
+                // gets the error): libxml2 2.9.14's xmlCtxtUseOptions clears
+                // the SAX slot, an HTML context also keeps the option bit.
+                // The SVG probe of `getimagesize()` reads a `<?php` file
+                // silently.
                 let ctxt: *const ffi::xmlParserCtxt = e.ctxt.cast();
-                let quiet = if e.level == ffi::XML_ERR_WARNING {
+                let warning = e.level == ffi::XML_ERR_WARNING;
+                let quiet = if warning {
                     ffi::XML_PARSE_NOWARNING
                 } else {
                     ffi::XML_PARSE_NOERROR
                 };
-                if (*ctxt).options & quiet != 0 {
+                let sax = (*ctxt).sax;
+                let cleared = !sax.is_null()
+                    && if warning {
+                        (*sax).warning.is_none()
+                    } else {
+                        (*sax).error.is_none()
+                    };
+                if (*ctxt).options & quiet != 0 || cleared {
                     ErrorOrigin::Report(Vec::new())
                 } else {
                     ErrorOrigin::Report(report_segments(e, e.ctxt.cast()))
@@ -331,6 +347,39 @@ pub fn last_error() -> Option<LibXmlError> {
         } else {
             Some(copy_error(&*e))
         }
+    }
+}
+
+/// Makes `error` libxml2's last error, as `__xmlRaiseError` does with
+/// `xmlCopyError(to, &xmlLastError)`, for errors the Rust ports raise
+/// without a parser context: `libxml_get_last_error()` reads that record
+/// when internal errors are off.
+pub(crate) fn set_last_error(error: &LibXmlError, int1: i32) {
+    super::ensure_init();
+    let message = super::c_string(&error.message);
+    let file = error.file.as_deref().map(super::c_string);
+    let mut from = ffi::xmlError {
+        domain: error.domain,
+        code: error.code,
+        message: message.as_ptr().cast_mut(),
+        level: error.level,
+        file: file
+            .as_ref()
+            .map_or(ptr::null_mut(), |f| f.as_ptr().cast_mut()),
+        line: error.line,
+        str1: ptr::null_mut(),
+        str2: ptr::null_mut(),
+        str3: ptr::null_mut(),
+        int1,
+        int2: error.column,
+        ctxt: ptr::null_mut(),
+        node: ptr::null_mut(),
+    };
+    // SAFETY: __xmlLastError returns the calling thread's record, which
+    // xmlCopyError fills with copies of `from`'s strings (freeing its old
+    // ones); `from`'s strings outlive the call.
+    unsafe {
+        ffi::xmlCopyError(&raw mut from, ffi::__xmlLastError());
     }
 }
 
@@ -418,7 +467,10 @@ mod generic_channel_tests {
         unsafe {
             fputs(c"generic message\n".as_ptr(), *__xmlGenericErrorContext());
         }
-        assert!(crate::error::take_diagnostics().is_empty());
+        assert_eq!(
+            crate::error::take_diagnostics(),
+            Vec::<crate::error::Diagnostic>::new()
+        );
         let errors = crate::error::get_errors();
         assert_eq!(
             errors.last().map(|e| e.message.clone()),
