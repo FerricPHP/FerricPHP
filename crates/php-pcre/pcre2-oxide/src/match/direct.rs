@@ -11,7 +11,7 @@
 use super::engine::{Frames, Results, MATCH_MATCH, MATCH_NOMATCH, READY_STEP, START_FRAMES_SIZE};
 use super::frame::{unset_captures, HEADER_WORDS};
 use super::leads::{may_skip, Advance, Leads};
-use super::native::{Attempt, Call, FrameStack, NativeCode, StackNeeds};
+use super::native::{Attempt, Call, FrameStack, NativeCode, PlainCode, StackNeeds};
 use super::{StartSubject, StartUnits, REQ_CU_MAX};
 use crate::code_unit::{back_char, skip_continuation, CodeUnit};
 use crate::compile::{Compiled, Header, RealCode};
@@ -55,6 +55,13 @@ pub(crate) struct Direct {
     least: usize,
     /// php-pcre: `RealCode::id()`.
     id: usize,
+    /// php-pcre: a match without options runs by `lean::plain()`, with
+    /// this: code without a stack, whose starts one call takes, or which has
+    /// one.
+    plain: Option<PlainCode>,
+    /// php-pcre: the length from which on a subject of a search for all the
+    /// starts takes the full way (`Search::at_once()`).
+    far: usize,
     /// php-pcre: the options and the limits of the pattern.
     overall_options: u32,
     limit_match: u32,
@@ -70,9 +77,6 @@ pub(crate) struct Direct {
     /// The code runs by `Native::quick()` without a stack, in every
     /// buffer.
     stackless: bool,
-    /// php-pcre: a match without options runs by `lean::plain()`: code
-    /// without a stack, whose starts one call takes, or which has one.
-    plain: bool,
     /// php-pcre: the pattern has one start.
     anchored: bool,
     /// php-pcre: a match may start at the end of the subject,
@@ -110,6 +114,7 @@ impl Direct {
         skips_runs: bool,
         stackless: Option<usize>,
         stack: Option<StackNeeds>,
+        plain: Option<PlainCode>,
     ) -> Option<Direct> {
         let newline = Newline::from_convention(u32::from(re.newline_convention))?;
         // php-pcre: a pattern of UTF mode takes this way too.
@@ -139,7 +144,8 @@ impl Direct {
             stackless.is_some_and(|most| most < grow_depth) && ovec_len <= lean::CAPTURES;
         let one_call = !units.startline && leads.is_none();
         Some(Direct {
-            plain: stackless && one_call && !utf && set_options == 0,
+            plain: plain.filter(|_| stackless && one_call && !utf && set_options == 0),
+            far: units.required.map_or(usize::MAX, |_| REQ_CU_MAX * 1000),
             anchored: re.overall_options & PCRE2_ANCHORED != 0,
             id: re.id(),
             overall_options: re.overall_options,
@@ -369,18 +375,16 @@ impl<'p, U: CodeUnit> Prepared<'p, U> {
     ) -> Option<Option<i32>> {
         const KNOWN: u32 = PCRE2_ANCHORED | PCRE2_NOTEMPTY_ATSTART | PCRE2_NO_UTF_CHECK;
         let (plan, end) = (self.plan, self.bytes.len());
-        if !plan.plain || options & !KNOWN != 0 || start_offset > end {
+        let code = plan.plain.as_ref()?;
+        if options & !KNOWN != 0 || start_offset > end {
             return None;
         }
         let single = plan.anchored || options & PCRE2_ANCHORED != 0;
         // As in `Search::at_once()`.
-        if !single
-            && (options & PCRE2_NOTEMPTY_ATSTART != 0
-                || plan.required.is_some() && end - start_offset >= REQ_CU_MAX * 1000)
-        {
+        if !single && (options & PCRE2_NOTEMPTY_ATSTART != 0 || end - start_offset >= plan.far) {
             return None;
         }
-        Some(lean::plain(self, start_offset, options, single, data))
+        Some(lean::plain(self, code, start_offset, options, single, data))
     }
 
     /// A match at `start_offset` with `options`, or nothing for one that

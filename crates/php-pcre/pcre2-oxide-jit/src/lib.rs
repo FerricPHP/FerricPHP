@@ -603,7 +603,7 @@ mod tests {
             b"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxab",
             b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         ];
-        let patterns: [(&str, u32); 20] = [
+        let patterns: [(&str, u32); 23] = [
             ("^a", 0),
             ("^", 0),
             ("$", 0),
@@ -624,6 +624,10 @@ mod tests {
             ("ab(c)?", 0),
             (r"^(a)?(b)?", 0),
             (r"\b\w", 0),
+            // As many captures as the short way has room for, and one more.
+            (r"(a)?(b)?(\n)?(x)?(/)?( )?(1)?(2)?", 0),
+            (r"(a)?(b)?(\n)?(x)?(/)?( )?(1)?(2)?(;)?", 0),
+            (r"(?:(a)|b)+$", PCRE2_DOLLAR_ENDONLY),
         ];
         let again = PCRE2_NO_UTF_CHECK | PCRE2_NOTEMPTY_ATSTART | PCRE2_ANCHORED;
         let all = [
@@ -637,8 +641,11 @@ mod tests {
             let native = raw::compile(pattern.as_bytes(), options, None).unwrap();
             let plain = raw::compile(pattern.as_bytes(), options, None).unwrap();
             native.jit().unwrap();
-            let (mut data, mut whole) = (MatchData::new(32), MatchData::new(32));
-            for limit in [u32::MAX, 0, 1, 2, 3, 5, 12, 40] {
+            for (pairs, limit) in [32, 2]
+                .into_iter()
+                .flat_map(|n| [u32::MAX, 0, 1, 2, 3, 5, 12, 40].map(|limit| (n, limit)))
+            {
+                let (mut data, mut whole) = (MatchData::new(pairs), MatchData::new(pairs));
                 let settings = MatchSettings {
                     match_limit: limit,
                     ..MatchSettings::default()
@@ -658,10 +665,10 @@ mod tests {
                                     )
                                 });
                             let case = format!(
-                                "{pattern} at {start} of {subject:?}, {options:#x}, {limit}"
+                                "{pattern} at {start} of {subject:?}, {options:#x}, {limit}, {pairs} pairs"
                             );
                             assert_eq!(got, rc, "{case}");
-                            if rc > 0 {
+                            if rc >= 0 {
                                 assert_eq!(data.ovector(), whole.ovector(), "{case}");
                                 assert_eq!(data.startchar(), whole.startchar(), "{case}");
                             }

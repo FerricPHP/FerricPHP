@@ -142,6 +142,21 @@ pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSa
         None
     }
 
+    /// php-pcre: what `run_plain()` takes besides for matches of a pattern
+    /// with the options `poptions`, when the code runs by it.
+    fn plain(&self, poptions: u32) -> Option<PlainCode> {
+        let _ = poptions;
+        None
+    }
+
+    /// php-pcre: `quick()` for code without a stack that `plain()` tells of.
+    /// The call has the bits and the limit of the native code already, from
+    /// `Call::plain()`.
+    fn run_plain(&self, call: &mut Call<'_>) -> i32 {
+        let _ = call;
+        NATIVE_BAIL
+    }
+
     /// The tries of `attempt()` for code that `stackless()` or
     /// `stack_needs()` tells of, with all that they read in `call`. Returns
     /// `NATIVE_MATCH` with the end of the match and the captures in `call`,
@@ -151,6 +166,20 @@ pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSa
         let _ = call;
         NATIVE_BAIL
     }
+}
+
+/// php-pcre: what code that runs by `Native::run_plain()` takes in its
+/// `Call` for a match that has no option but those of the start.
+#[derive(Clone, Copy, Debug)]
+pub struct PlainCode {
+    /// The frames that the code takes from the limit of a match. It leaves
+    /// a match with a lower limit to the interpreter.
+    pub frames: u32,
+    /// The bits of the options of a match without options.
+    pub flags: u64,
+    /// Those of a match that must not be empty at the start offset, and that
+    /// starts there.
+    pub flags_not_empty: u64,
 }
 
 /// Native code with what it takes from its pattern. php-pcre: what the
@@ -183,7 +212,8 @@ impl NativeCode {
 
     /// Works out the plan of the direct way for the pattern of the code.
     pub(crate) fn plan<U: CodeUnit>(&mut self, re: RealCode<'_, U>) {
-        self.direct = Direct::of(re, self.skips_runs, self.stackless, self.stack);
+        let plain = self.native.plain(re.overall_options);
+        self.direct = Direct::of(re, self.skips_runs, self.stackless, self.stack, plain);
     }
 
     /// Whether the code turns back where the direct way does not run it.
@@ -208,6 +238,12 @@ impl NativeCode {
     #[inline]
     pub(crate) fn quick(&self, call: &mut Call<'_>) -> i32 {
         self.native.quick(call)
+    }
+
+    /// Tries of code that runs by `Native::run_plain()`.
+    #[inline]
+    pub(crate) fn run_plain(&self, call: &mut Call<'_>) -> i32 {
+        self.native.run_plain(call)
     }
 
     /// Whether the native code still fits the pattern.
@@ -236,7 +272,7 @@ impl Program {
     /// the direct way. Only there runs code that turns back to the
     /// interpreter, the code of the second scheme.
     pub fn takes_direct_way(&self, re: RealCode<'_, u8>) -> bool {
-        Direct::of(re, self.skips_runs(), None, None).is_some()
+        Direct::of(re, self.skips_runs(), None, None, None).is_some()
     }
 }
 
@@ -364,6 +400,7 @@ pub const CALL_FIELDS: [usize; 19] = {
 
 impl<'a> Call<'a> {
     /// The call for a match in `subject` with the captures in `captures`.
+    #[inline(always)]
     pub(crate) fn new(
         subject: &'a [u8],
         start_offset: usize,
@@ -392,6 +429,54 @@ impl<'a> Call<'a> {
             req: usize::MAX,
             life: std::marker::PhantomData,
         }
+    }
+
+    /// php-pcre: the call for `Native::run_plain()` of tries from `starts.0`,
+    /// the start offset, up to `starts.1`, with the bits of the options and
+    /// the limit as the native code reads them. `req` is zero to let it look
+    /// for the code unit that a match must have, or `usize::MAX`. Each field
+    /// is written once.
+    #[inline(always)]
+    pub(crate) fn plain(
+        subject: &'a [u8],
+        starts: (usize, usize),
+        tables: &'a [u8; TABLES_LENGTH],
+        captures: &'a mut [Word],
+        flags: u64,
+        limit: u32,
+        req: usize,
+    ) -> Call<'a> {
+        Call {
+            last_start: starts.1,
+            flags,
+            match_limit: u64::from(limit),
+            req,
+            ..Call::new(subject, starts.0, tables, captures)
+        }
+    }
+
+    /// php-pcre: sets one more start of a call of `plain()`, the end of the
+    /// subject.
+    #[inline(always)]
+    pub(crate) fn plain_at_end(&mut self, limit: u32) {
+        self.start = self.len;
+        self.last_start = self.len;
+        self.match_limit = u64::from(limit);
+        self.req = usize::MAX;
+    }
+
+    /// php-pcre: gives the native code its own data, for `run_plain()`.
+    #[inline(always)]
+    pub fn set_classes(&mut self, classes: *const u8) {
+        self.classes = classes;
+    }
+
+    /// php-pcre: whether the starts are in the subject, and only the one at
+    /// its end when they end there, as native code trusts them to be.
+    #[inline(always)]
+    pub fn starts_fit(&self) -> bool {
+        self.start <= self.last_start
+            && (self.last_start < self.len || self.last_start == self.len && self.start == self.len)
     }
 
     /// The call for a match in `subject` of code with a stack. The
@@ -658,5 +743,27 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             slot.set(PCRE2_UNSET);
         }
         NATIVE_MATCH
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// php-pcre: native code trusts the starts of a call, so only those in
+    /// the subject fit, and the end of it only alone.
+    #[test]
+    fn the_starts_of_a_plain_call_are_in_the_subject() {
+        let tables = &crate::tables::DEFAULT_TABLES;
+        let fits = |subject: &[u8], first: usize, last: usize| {
+            let starts = (first, last);
+            Call::plain(subject, starts, tables, &mut [], 0, 1, usize::MAX).starts_fit()
+        };
+        assert!(fits(b"abc", 0, 2) && fits(b"abc", 2, 2) && fits(b"abc", 3, 3) && fits(b"", 0, 0));
+        assert!(!fits(b"abc", 0, 3) && !fits(b"abc", 2, 1) && !fits(b"abc", 0, 4));
+        assert!(!fits(b"abc", 4, 4) && !fits(b"", 0, 1) && !fits(b"", 1, 0));
+        let mut call = Call::plain(b"abc", (0, 2), tables, &mut [], 0, 1, 0);
+        call.plain_at_end(1);
+        assert!(call.starts_fit() && call.start() == 3);
     }
 }

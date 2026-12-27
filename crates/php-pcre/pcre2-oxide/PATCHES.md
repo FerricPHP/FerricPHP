@@ -283,7 +283,12 @@ same results, in less code:
   option but those of the start (`Prepared::run_plain()` in
   `src/match/direct.rs`, `plain()` in `src/match/direct/lean.rs`). It writes
   the same results without the loop of the starts. The other matches run in
-  `DirectSearch::run_other()`.
+  `DirectSearch::run_other()`. Native code runs such a match by a call of its
+  own (`Native::run_plain()`, `Native::plain()` and `PlainCode` in
+  `src/match/native.rs`), whose `Call` is written once, with the bits of the
+  options that the plan has from the code. A pattern without captures makes
+  no room for them. Test: `the_starts_of_a_plain_call_are_in_the_subject`,
+  and `plain_searches_answer_as_the_interpreter` in pcre2-oxide-jit.
 
 ## Tests
 
