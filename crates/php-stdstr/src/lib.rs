@@ -17,6 +17,7 @@ pub mod error;
 
 pub mod analysis;
 pub mod base64;
+mod blocks;
 pub mod compare;
 pub mod csv;
 pub mod html;
