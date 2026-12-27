@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/locale/locale_methods.cpp. Similarity metric to original: 20%
+//   Copyright © The PHP Group and Contributors. Authors: Kirti Velankar <kirtig@yahoo-inc.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `Locale` / `locale_*` (php-src `ext/intl/locale/locale_methods.cpp`).
 
 use crate::common::{self, INTL_MAX_LOCALE_LEN, ULOC_FULLNAME_CAPACITY};
@@ -1017,11 +1019,13 @@ pub fn lookup(
 pub type AvailableEntry<'a> = LookupEntry<'a>;
 
 /// `Locale::acceptFromHttp($header, $availableLocales)`.  `Ok(None)` →
-/// `false` without error.
+/// `false` without error; the status is what `INTL_CHECK_STATUS` leaves
+/// in the intl error code after a success (a result that fills the
+/// buffer is `U_STRING_NOT_TERMINATED_WARNING`).
 pub fn accept_from_http(
     header: &[u8],
     available: Option<&[AvailableEntry<'_>]>,
-) -> Result<Option<String>> {
+) -> Result<(Option<String>, UErrorCode)> {
     let mut list: Vec<String> = Vec::new();
     let mut canonical: Vec<String> = Vec::new();
     if let Some(av) = available {
@@ -1071,14 +1075,14 @@ pub fn accept_from_http(
         return Err(Error::global(st, "failed to find acceptable locale"));
     }
     if outres == -2 || outres == 0 {
-        return Ok(None);
+        return Ok((None, st));
     }
     for (i, l) in list.iter().enumerate() {
         if *l == result || canonical[i] == result {
-            return Ok(Some(l.clone()));
+            return Ok((Some(l.clone()), st));
         }
     }
-    Ok(Some(result))
+    Ok((Some(result), st))
 }
 
 /// `Locale::isRightToLeft($locale)`.
@@ -1086,7 +1090,10 @@ pub fn is_right_to_left(locale: &str) -> bool {
     loc::is_right_to_left(&common::locale_or_default(locale))
 }
 
-fn fixed_subtags(locale: &str, add: bool) -> Result<String> {
+/// `uloc_addLikelySubtags`/`uloc_minimizeSubtags` into
+/// `char[ULOC_FULLNAME_CAPACITY]`: the result and the status left after a
+/// success, `U_STRING_NOT_TERMINATED_WARNING` when it fills the buffer.
+fn fixed_subtags(locale: &str, add: bool) -> Result<(String, UErrorCode)> {
     let loc = common::locale_or_default(locale);
     let r = if add {
         loc::add_likely_subtags(&loc)
@@ -1094,7 +1101,10 @@ fn fixed_subtags(locale: &str, add: bool) -> Result<String> {
         loc::minimize_subtags(&loc)
     };
     match r {
-        Ok(v) if v.len() < ULOC_FULLNAME_CAPACITY => Ok(v),
+        Ok(v) if v.len() < ULOC_FULLNAME_CAPACITY => Ok((v, UErrorCode::ZERO)),
+        Ok(v) if v.len() == ULOC_FULLNAME_CAPACITY => {
+            Ok((v, UErrorCode::STRING_NOT_TERMINATED_WARNING))
+        }
         Ok(_) => Err(Error::global(
             UErrorCode::BUFFER_OVERFLOW_ERROR,
             "invalid locale",
@@ -1103,19 +1113,62 @@ fn fixed_subtags(locale: &str, add: bool) -> Result<String> {
     }
 }
 
-/// `Locale::addLikelySubtags($locale)`.
-pub fn add_likely_subtags(locale: &str) -> Result<String> {
+/// `Locale::addLikelySubtags($locale)`: the result and the status
+/// `INTL_CHECK_STATUS` records.
+pub fn add_likely_subtags(locale: &str) -> Result<(String, UErrorCode)> {
     fixed_subtags(locale, true)
 }
 
-/// `Locale::minimizeSubtags($locale)`.
-pub fn minimize_subtags(locale: &str) -> Result<String> {
+/// `Locale::minimizeSubtags($locale)`: the result and the status
+/// `INTL_CHECK_STATUS` records.
+pub fn minimize_subtags(locale: &str) -> Result<(String, UErrorCode)> {
     fixed_subtags(locale, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtags_fill_the_buffer() {
+        // php8.5: a 157-byte result fills char[ULOC_FULLNAME_CAPACITY] and
+        // comes back with U_STRING_NOT_TERMINATED_WARNING; 158 bytes fail.
+        let id = |n: usize| {
+            let mut s = "en_Latn_US_".to_owned();
+            s.push_str(&"ABCDEFGH_".repeat(20)[..n]);
+            s
+        };
+        let (v, st) = add_likely_subtags(&id(146)).unwrap();
+        assert_eq!(
+            (v.len(), st),
+            (157, UErrorCode::STRING_NOT_TERMINATED_WARNING)
+        );
+        let (v, st) = add_likely_subtags(&id(145)).unwrap();
+        assert_eq!((v.len(), st), (156, UErrorCode::ZERO));
+        assert!(add_likely_subtags(&id(147)).is_err());
+        assert_eq!(minimize_subtags(&id(146)).unwrap().0.len(), 150);
+    }
+
+    #[test]
+    fn accept_fills_the_buffer() {
+        // INTL_CHECK_STATUS leaves U_STRING_NOT_TERMINATED_WARNING in the
+        // code when the match fills INTL_MAX_LOCALE_LEN (156) bytes, as
+        // ICU4C 74.2 called the same way does.
+        let id = |n: usize| format!("en_US_{}", "B".repeat(n - 6));
+        for (n, st) in [
+            (155, UErrorCode::ZERO),
+            (156, UErrorCode::STRING_NOT_TERMINATED_WARNING),
+        ] {
+            let l = id(n);
+            let list = [LookupEntry::Str(l.as_bytes()), LookupEntry::Str(b"de")];
+            let (v, code) = accept_from_http(b"en", Some(&list)).unwrap();
+            assert_eq!((v.as_deref(), code), (Some(l.as_str()), st));
+            let (v, code) = accept_from_http(b"de", Some(&list)).unwrap();
+            assert_eq!((v.as_deref(), code), (Some("de"), UErrorCode::ZERO));
+            let (v, code) = accept_from_http(b"xx", Some(&list)).unwrap();
+            assert_eq!((v, code), (None, UErrorCode::ZERO));
+        }
+    }
 
     #[test]
     fn getters() {

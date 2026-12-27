@@ -67,6 +67,35 @@ enum M {
     Eof,
 }
 
+/// The candidates' choice (`re2c`'s): the longest match, the earlier rule
+/// on a tie, and whether any of them wanted more input.
+struct Best {
+    rule: u8,
+    len: usize,
+    eof: bool,
+}
+
+impl Best {
+    fn new() -> Self {
+        Self {
+            rule: 34,
+            len: 0,
+            eof: false,
+        }
+    }
+
+    fn add(&mut self, (rule, m): (u8, M)) {
+        match m {
+            M::Len(l) if l > self.len => {
+                self.rule = rule;
+                self.len = l;
+            }
+            M::Eof => self.eof = true,
+            M::Len(_) | M::No => {}
+        }
+    }
+}
+
 pub(super) struct Scanner<'a> {
     input: &'a [u8],
     cur: usize,
@@ -160,9 +189,10 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Longest match of `item+` where `item(p)` lists the possible lengths
-    /// of one repetition at `p`.  Reaching past the padding NUL is EOF.
-    fn plus<F: Fn(&Self, usize, &mut Vec<usize>)>(&self, start: usize, item: F) -> M {
+    /// Longest match of `item+` where `item(p)` gives the possible lengths
+    /// of one repetition at `p`, as a mask (bit `l` for length `l`, from 1
+    /// to 7).  Reaching past the padding NUL is EOF.
+    fn plus<F: Fn(&Self, usize) -> u8>(&self, start: usize, item: F) -> M {
         let len = self.len();
         // Bit `i` of `reach`: position `p + i` ends a run of repetitions.
         // One repetition is at most 3 bytes, so a window of 8 positions is
@@ -170,19 +200,19 @@ impl<'a> Scanner<'a> {
         // costs the length of the match, not of the rest of the input).
         let mut reach: u8 = 1;
         let mut best = start;
-        let mut alts = Vec::with_capacity(3);
         let mut p = start;
         while reach != 0 && p <= len {
             if reach & 1 != 0 {
-                alts.clear();
-                item(self, p, &mut alts);
-                for &l in &alts {
-                    let e = p + l;
+                let alts = item(self, p);
+                debug_assert_eq!(alts & 1, 0);
+                if alts != 0 {
+                    // The longest repetition: if any reaches past the
+                    // padding NUL, it does.
+                    let e = p + (7 - alts.leading_zeros() as usize);
                     if e > len {
                         return M::Eof;
                     }
-                    debug_assert!((1..8).contains(&l));
-                    reach |= 1 << l;
+                    reach |= alts;
                     best = best.max(e);
                 }
             }
@@ -192,23 +222,25 @@ impl<'a> Scanner<'a> {
         Self::rel(start, best)
     }
 
-    /// `LITERAL_DOLLAR` alternatives at `p`.
-    fn literal_dollar(&self, p: usize, out: &mut Vec<usize>) {
+    /// `LITERAL_DOLLAR` alternatives at `p`, as a [`Self::plus`] mask.
+    fn literal_dollar(&self, p: usize) -> u8 {
         if self.at(p) != b'$' || p >= self.len() {
-            return;
+            return 0;
         }
         let n = self.at(p + 1);
+        let mut out = 0;
         if n != b'{' && n != 0 {
-            out.push(2);
+            out |= 1 << 2;
         }
         if n == b'\\' {
-            out.push(3);
+            out |= 1 << 3;
         }
+        out
     }
 
-    fn value_chars(&self, p: usize, out: &mut Vec<usize>) {
+    fn value_chars(&self, p: usize) -> u8 {
         let c = self.at(p);
-        if p < self.len()
+        let one = if p < self.len()
             && !matches!(
                 c,
                 b'$' | b'='
@@ -227,24 +259,26 @@ impl<'a> Scanner<'a> {
                     | b'"'
                     | b'\''
                     | 0
-            )
-        {
-            out.push(1);
-        }
-        self.literal_dollar(p, out);
+            ) {
+            1 << 1
+        } else {
+            0
+        };
+        one | self.literal_dollar(p)
     }
 
     /// Shared shape of `FALLBACK_CHARS` and `SECTION_VALUE_CHARS`: a plain
     /// class (which includes NUL), `"\\" ANY_CHAR` and `LITERAL_DOLLAR`.
-    fn escaped_chars(&self, p: usize, out: &mut Vec<usize>, extra_excluded: u8) {
+    fn escaped_chars(&self, p: usize, extra_excluded: u8) -> u8 {
         let c = self.at(p);
+        let mut out = 0;
         if !matches!(c, b'$' | b'\n' | b'\r' | b';' | b'"' | b'\'' | b'\\') && c != extra_excluded {
-            out.push(1);
+            out |= 1 << 1;
         }
         if c == b'\\' {
-            out.push(2);
+            out |= 1 << 2;
         }
-        self.literal_dollar(p, out);
+        out | self.literal_dollar(p)
     }
 
     /// `"' [^']+ "'"` (rule 2).
@@ -358,32 +392,33 @@ impl<'a> Scanner<'a> {
         M::Len(q + self.newline(q) - c)
     }
 
-    /// Returns the list of `(rule, match)` candidates for the state.
-    fn candidates(&self, c: usize) -> Vec<(u8, M)> {
+    /// The rule the state's candidates choose at `c` and its length
+    /// ([`Best`]); `None` when one of them wanted more input.
+    fn best_rule(&self, c: usize) -> Option<(u8, usize)> {
         use State as S;
         let st = self.state;
-        let mut v: Vec<(u8, M)> = Vec::with_capacity(12);
+        let mut v = Best::new();
         let one = |cond: bool| if cond { M::Len(1) } else { M::No };
         let ch = self.at(c);
         if st == S::Initial {
-            v.push((1, one(ch == b'[')));
+            v.add((1, one(ch == b'[')));
         }
         if matches!(st, S::Value | S::SectionValue | S::Offset) {
-            v.push((2, self.single_quoted(c)));
+            v.add((2, self.single_quoted(c)));
         }
         if matches!(st, S::SectionRaw | S::SectionValue) && ch == b']' {
             let p = c + 1 + self.spaces(c + 1);
-            v.push((3, M::Len(p + self.newline(p) - c)));
+            v.add((3, M::Len(p + self.newline(p) - c)));
         }
         if st == S::Initial {
             let l = self.label_run(c);
             if l > 0 && self.at(c + l) == b'[' {
-                v.push((4, M::Len(l + 1 + self.spaces(c + l + 1))));
+                v.add((4, M::Len(l + 1 + self.spaces(c + l + 1))));
             }
         }
         if st == S::Offset {
             let s = self.spaces(c);
-            v.push((
+            v.add((
                 5,
                 if self.at(c + s) == b']' {
                     M::Len(s + 1)
@@ -396,7 +431,7 @@ impl<'a> Scanner<'a> {
             st,
             S::DoubleQuotes | S::SectionValue | S::Value | S::Offset | S::VarFallback
         ) {
-            v.push((
+            v.add((
                 6,
                 if ch == b'$' && self.at(c + 1) == b'{' {
                     M::Len(2)
@@ -406,7 +441,7 @@ impl<'a> Scanner<'a> {
             ));
         }
         if st == S::VarName {
-            v.push((
+            v.add((
                 7,
                 if ch == b':' && self.at(c + 1) == b'-' {
                     M::Len(2)
@@ -414,33 +449,35 @@ impl<'a> Scanner<'a> {
                     M::No
                 },
             ));
-            v.push((8, one(is_label_char(ch))));
+            v.add((8, one(is_label_char(ch))));
         }
         if matches!(st, S::VarName | S::VarFallback) {
-            v.push((9, one(ch == b'}')));
+            v.add((9, one(ch == b'}')));
         }
         if matches!(st, S::Initial | S::Value) {
-            v.push((10, self.keyword(c, &[b"true", b"on", b"yes"])));
-            v.push((11, self.keyword(c, &[b"false", b"off", b"no", b"none"])));
-            v.push((12, self.keyword(c, &[b"null"])));
+            v.add((10, self.keyword(c, &[b"true", b"on", b"yes"])));
+            v.add((11, self.keyword(c, &[b"false", b"off", b"no", b"none"])));
+            v.add((12, self.keyword(c, &[b"null"])));
         }
         if st == S::Initial {
             let l = self.label_run(c);
-            v.push((13, Self::rel(0, l)));
+            v.add((13, Self::rel(0, l)));
             let s = self.spaces(c);
             if self.at(c + s) == b'=' {
-                v.push((14, M::Len(s + 1 + self.spaces(c + s + 1))));
+                v.add((14, M::Len(s + 1 + self.spaces(c + s + 1))));
             }
         }
         if st == S::Raw {
-            v.push((15, one(!matches!(ch, b'\n' | b'\r' | b';' | 0))));
+            v.add((15, one(!matches!(ch, b'\n' | b'\r' | b';' | 0))));
         }
         if st == S::SectionRaw {
-            v.push((
+            v.add((
                 16,
-                self.plus(c, |s, p, out| {
-                    if !matches!(s.at(p), b']' | b'\n' | b'\r') {
-                        out.push(1);
+                self.plus(c, |s, p| {
+                    if matches!(s.at(p), b']' | b'\n' | b'\r') {
+                        0
+                    } else {
+                        1 << 1
                     }
                 }),
             ));
@@ -448,34 +485,34 @@ impl<'a> Scanner<'a> {
         if matches!(st, S::Value | S::Raw) {
             let s = self.spaces(c);
             let n = self.newline(c + s);
-            v.push((17, if n > 0 { M::Len(s + n) } else { M::No }));
+            v.add((17, if n > 0 { M::Len(s + n) } else { M::No }));
         }
         if matches!(st, S::SectionValue | S::Value | S::VarFallback | S::Offset) {
-            v.push((18, self.constant(c)));
-            v.push((19, self.number(c)));
+            v.add((18, self.constant(c)));
+            v.add((19, self.number(c)));
         }
         if st == S::Initial {
-            v.push((
+            v.add((
                 20,
                 one(b":,.[]\"'()&|^+-/*=%$!~<>?@{}".contains(&ch) && c < self.len()),
             ));
         }
         if st == S::Value {
             if b"&|^~()!".contains(&ch) {
-                v.push((21, M::Len(1 + self.spaces(c + 1))));
+                v.add((21, M::Len(1 + self.spaces(c + 1))));
             }
-            v.push((22, one(ch == b'=')));
-            v.push((23, self.plus(c, Self::value_chars)));
+            v.add((22, one(ch == b'=')));
+            v.add((23, self.plus(c, Self::value_chars)));
         }
         if st == S::VarFallback {
-            v.push((24, self.plus(c, |s, p, out| s.escaped_chars(p, out, b'}'))));
+            v.add((24, self.plus(c, |s, p| s.escaped_chars(p, b'}'))));
         }
         if matches!(st, S::SectionValue | S::Offset) {
-            v.push((25, self.plus(c, |s, p, out| s.escaped_chars(p, out, b']'))));
+            v.add((25, self.plus(c, |s, p| s.escaped_chars(p, b']'))));
         }
         if matches!(st, S::SectionValue | S::Value | S::VarFallback | S::Offset) {
             let s = self.spaces(c);
-            v.push((
+            v.add((
                 26,
                 if self.at(c + s) == b'"' {
                     M::Len(s + 1)
@@ -485,7 +522,7 @@ impl<'a> Scanner<'a> {
             ));
         }
         if st == S::DoubleQuotes {
-            v.push((
+            v.add((
                 27,
                 if ch == b'"' {
                     M::Len(1 + self.spaces(c + 1))
@@ -493,7 +530,7 @@ impl<'a> Scanner<'a> {
                     M::No
                 },
             ));
-            v.push((28, M::Len(1)));
+            v.add((28, M::Len(1)));
         }
         if matches!(
             st,
@@ -505,21 +542,27 @@ impl<'a> Scanner<'a> {
             } else {
                 29
             };
-            v.push((rule, Self::rel(0, s)));
+            v.add((rule, Self::rel(0, s)));
         }
         if st == S::Initial {
             let s = self.spaces(c);
             let n = self.newline(c + s);
-            v.push((31, if n > 0 { M::Len(s + n) } else { M::No }));
+            v.add((31, if n > 0 { M::Len(s + n) } else { M::No }));
         }
         if matches!(st, S::Initial | S::Value | S::Raw) {
-            v.push((32, self.comment(c)));
+            v.add((32, self.comment(c)));
         }
         if matches!(st, S::Value | S::Raw) {
-            v.push((33, M::Len(1)));
+            v.add((33, M::Len(1)));
         }
-        v.push((34, M::Len(1)));
-        v
+        v.add((34, M::Len(1)));
+        if v.eof {
+            None
+        } else if v.len == 0 {
+            Some((34, 1))
+        } else {
+            Some((v.rule, v.len))
+        }
     }
 
     fn typed_state(&self) -> bool {
@@ -559,22 +602,10 @@ impl<'a> Scanner<'a> {
                 self.cur = 3;
                 continue;
             }
-            let cands = self.candidates(c);
-            if cands.iter().any(|(_, m)| *m == M::Eof) {
+            let Some((rule, l)) = self.best_rule(c) else {
                 self.cur = self.len() + 1;
                 return Tok::End;
-            }
-            let mut best: (u8, usize) = (34, 1);
-            let mut best_len = 0;
-            for (rule, m) in cands {
-                if let M::Len(l) = m {
-                    if l > best_len {
-                        best_len = l;
-                        best = (rule, l);
-                    }
-                }
-            }
-            let (rule, l) = best;
+            };
             self.cur = c + l;
             if let Some(t) = self.action(rule, c, l) {
                 return t;

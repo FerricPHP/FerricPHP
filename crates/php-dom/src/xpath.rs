@@ -474,7 +474,7 @@ impl XPath {
         };
         if nodep.is_none() {
             // SAFETY: live document.
-            nodep = N::new(unsafe { ffi::xmlDocGetRootElement(docp) });
+            nodep = N::new(unsafe { crate::raw::doc_root_element(docp) });
         }
         if let Some(n) = nodep {
             if n.doc_ptr() != docp {

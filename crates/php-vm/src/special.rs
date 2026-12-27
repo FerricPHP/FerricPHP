@@ -605,9 +605,9 @@ impl Vm {
             Func::User(_) => b.clone(),
         };
         let nparams = b.params.len();
-        let mut values = self.call_bufs.values.pop().unwrap_or_default();
+        let mut values = self.call_bufs.pooled_values();
         values.reserve(nparams);
-        let mut passed = self.call_bufs.passed.pop().unwrap_or_default();
+        let mut passed = self.call_bufs.pooled_passed();
         passed.reserve(nparams);
         for arg in &mut sent {
             values.push(arg.take().unwrap_or_default());
@@ -1522,12 +1522,13 @@ mod tests {
             // arguments differ from a framed call on ties and NaN.
             let saved = std::mem::replace(
                 &mut vm.zend_bare_icall,
-                (
-                    std::rc::Rc::as_ptr(&b),
-                    vm.frames.len(),
-                    a.values.as_ptr(),
-                    a.values.len(),
-                ),
+                crate::vm::BareIcall {
+                    func: std::rc::Rc::as_ptr(&b),
+                    depth: vm.frames.len(),
+                    caller: vm.current_execute_data,
+                    args: a.values.as_ptr(),
+                    n: a.values.len(),
+                },
             );
             let theirs = (b.handler)(&mut vm, &mut a);
             vm.zend_bare_icall = saved;

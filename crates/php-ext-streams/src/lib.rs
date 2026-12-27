@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! The file and stream functions of `ext/standard` for the FerricPHP VM:
+//! The file and stream functions of `ext/standard` for the `FerricPHP` VM:
 //! binds the `php-streams` library through the `php_vm::ext` extension API.
 //!
 //! * [`files`] — `file.c` (`fopen`, `fread`, `file_get_contents`, `unlink`, ...);
@@ -47,8 +47,8 @@ use php_vm::Vm;
 pub struct Streams;
 
 /// Whether this process's SAPI is the CLI (`!strcmp(sapi_module.name,
-/// "cli")` in main/streams/php_fopen_wrapper.c and
-/// `cli_register_file_handles()` in sapi/cli/php_cli.c).
+/// "cli")` in `main/streams/php_fopen_wrapper.c` and
+/// `cli_register_file_handles()` in `sapi/cli/php_cli.c`).
 static SAPI_IS_CLI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Says that this process's SAPI is not the CLI: called once by CGI, FPM,
@@ -100,6 +100,17 @@ fn register_std_streams(m: &mut ModuleBuilder<'_>) {
     Resource::set_next_handle(4);
 }
 
+/// `RINIT`: the INI settings read for the streams layer before the
+/// request (the CLI opens `STDIN` & co. when it makes the VM) go now, so
+/// the request reads its own, as C reads its INI globals in place, and
+/// frees none of them while it runs: `zend_test`'s custom heap handlers,
+/// installed by a later `RINIT`, see only blocks the request made freed.
+fn request_startup(_vm: &mut Vm) {
+    bridge::invalidate_settings();
+    // `zend_init_rsrc_list()`.
+    Resource::begin_request();
+}
+
 fn shutdown(vm: &mut Vm) {
     // `PHP_RSHUTDOWN(basic)` (user_filter_map, BG(last_http_headers)) runs before
     // `zend_close_rsrc_list()` closes the remaining streams.
@@ -125,7 +136,26 @@ fn shutdown(vm: &mut Vm) {
     // and without stored stream errors (`php_stream_error_state_cleanup()`).
     php_streams::state::reset_request();
     errors::shutdown();
+    // `zend_deactivate()`: `zend_destroy_rsrc_list(&EG(regular_list))`,
+    // after every module's `RSHUTDOWN` (this module's runs last).
+    Resource::destroy_list();
 }
+
+/// The resource types php-src registers at startup
+/// (`zend_register_list_destructors_ex()`): `main/streams/streams.c`,
+/// `main/streams/userspace.c`, `ext/standard/file.c`,
+/// `ext/standard/user_filters.c` and `main/main.c`'s `le_index_ptr`.
+/// `get_resources($type)` knows them before a resource of them exists.
+const RESOURCE_TYPES: [&str; 8] = [
+    res::STREAM,
+    res::PERSISTENT_STREAM,
+    "stream filter",
+    "stream factory",
+    res::CONTEXT,
+    "userfilter.bucket brigade",
+    "userfilter.bucket",
+    "index pointer",
+];
 
 impl Extension for Streams {
     fn name(&self) -> &'static str {
@@ -134,6 +164,15 @@ impl Extension for Streams {
 
     fn register(&self, m: &mut ModuleBuilder<'_>) {
         bridge::install_hooks();
+        for t in RESOURCE_TYPES {
+            Resource::register_type(t);
+        }
+        // `EG(regular_list)`'s first block, made with the CLI's `STDIN` &
+        // co. before the script runs, is not the script's memory.
+        Resource::set_list_prealloc(|f| php_streams::sys::persistent_if(true, f));
+        // First of this module's `RINIT` work (the realpath cache's priming
+        // reads the settings).
+        m.on_request_startup(request_startup);
         if sapi_is_cli() {
             register_std_streams(m);
         }
@@ -165,7 +204,6 @@ impl Extension for Streams {
             res::worker_request(phase);
             files::worker_request(phase);
         });
-        php_vm::ext::set_resource_refs_hook(res::context_refs_held);
         m.vm()
             .register_interrupt_handler(res::close_deferred_on_interrupt);
         m.vm()

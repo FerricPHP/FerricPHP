@@ -33,7 +33,7 @@ pub(crate) fn read(vm: &mut Vm, r: &Resource, buf: &mut [u8]) -> VmResult<usize>
 /// Flushes the stream.
 pub(crate) fn flush(vm: &mut Vm, r: &Resource) -> VmResult<()> {
     if let Some(cell) = res::cell_of(r).filter(|_| !r.is_closed()) {
-        res::with_stream(vm, &cell, php_streams::stream::Stream::flush)?;
+        res::with_stream(vm, &cell, |s| s.flush())?;
     }
     Ok(())
 }
@@ -58,7 +58,7 @@ pub(crate) fn cast_stdio(vm: &mut Vm, r: &Resource, want_fd: bool) -> VmResult<O
         return Ok(None);
     };
     res::with_stream(vm, &cell, |s| {
-        let mode = s.mode.clone();
+        let mode = s.mode.to_string();
         // The descriptor of a plain file's own `FILE`.
         let mut fd = s.cast(CastAs::Stdio, true);
         if !want_fd {

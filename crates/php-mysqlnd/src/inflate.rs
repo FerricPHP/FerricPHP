@@ -4,7 +4,7 @@
 //! client/server protocol (`CLIENT_COMPRESS`). The decoder is modelled on
 //! zlib's `puff.c`; the encoder ([`compress`]) emits one fixed-Huffman block
 //! with greedy LZ77 matching, standing in for zlib `compress()` in
-//! `mysqlnd_pfc::encode` (ref: ext/mysqlnd/mysqlnd_protocol_frame_codec.c).
+//! `mysqlnd_pfc::encode` (ref: `ext/mysqlnd/mysqlnd_protocol_frame_codec.c`).
 
 /// Why a stream could not be decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -565,7 +565,7 @@ mod tests {
             let z = compress(&data);
             assert_eq!(uncompress(&z, data.len()).unwrap(), data);
         }
-        assert!(compress(&[b'x'; 100_000]).len() < 1000);
+        assert!(compress(&vec![b'x'; 100_000]).len() < 1000);
     }
 
     #[test]

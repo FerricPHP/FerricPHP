@@ -10,16 +10,15 @@
 
 use super::decl::is_superglobal_or_globals;
 use super::{
-    dirname, intern_array_strings, map_binop, ns_join, stack, with_lower, CResult, ClassCtx,
-    CompileError, CompileOptions, CtConstants, FnKind, FxMap, SYMBOL_CLASS, SYMBOL_CONST,
-    SYMBOL_FUNCTION,
+    dirname, intern_array_strings, ns_join, stack, with_lower, CResult, ClassCtx, CompileError,
+    CompileOptions, CtConstants, FnKind, FxMap, SYMBOL_CLASS, SYMBOL_CONST, SYMBOL_FUNCTION,
 };
-use crate::ast::{self, Expr, ExprKind, InterpPart, MagicConst, Name, NameKind, UnaryOp};
+use crate::ast::{self, Expr, ExprKind, InterpPart, MagicConst, Name, NameKind};
 use crate::class::{AttributeInfo, ConstExpr};
 use crate::func::{flags, UserFunction};
 use crate::opcode::{Code, DeclTable, OpArray, ParamInfo};
 use crate::types::mask;
-use php_runtime::{CollectingContext, Owned, Value, ZArray, ZStr};
+use php_runtime::{Owned, Value, ZArray, ZStr};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -83,6 +82,23 @@ pub(crate) struct DeclMeta {
     pub active_fn: Vec<ActiveFn>,
     /// Compile-time `zend_check_stack_limit()` state.
     pub(crate) stack: stack::StackModel,
+    /// `CG(class_table)` where another class's constants may be
+    /// substituted; `None` where none may (opcache compiling the file).
+    pub(crate) class_table: Option<super::ct_eval::CtClassTable>,
+    /// The classes this file's compile has bound early so far.
+    pub(crate) bound_classes: super::ct_eval::BoundClasses,
+    /// [`CompileOptions::body_class_consts`], by class and constant.
+    pub(crate) body_class_consts: FxMap<(u32, Vec<u8>), Value>,
+    /// `EG(precision)` while compiling (`None` when not known): a float's
+    /// text, which folding `.` of a float needs.
+    pub(crate) precision: Option<i64>,
+    /// `CG(active_op_array)` is a closure (`ZEND_ACC_CLOSURE`), whose scope
+    /// is not known (`zend_is_scope_known`): a class declared in one does
+    /// not substitute its `self::` constants into its declarations.
+    pub(crate) in_closure_op_array: bool,
+    /// While folding a function's `static` initializers: its `__FUNCTION__`
+    /// and `__METHOD__` (`zend_try_ct_eval_magic_const` of its op array).
+    pub(crate) static_magic: Option<(ZStr, ZStr)>,
 }
 
 impl DeclMeta {
@@ -117,6 +133,12 @@ impl DeclMeta {
                 method_name: ZStr::empty(),
             }],
             stack: stack::StackModel::new(opts.stack_limit),
+            class_table: None,
+            bound_classes: super::ct_eval::BoundClasses::default(),
+            body_class_consts: FxMap::default(),
+            precision: opts.precision,
+            in_closure_op_array: false,
+            static_magic: None,
         }
     }
 
@@ -410,7 +432,7 @@ impl DeclMeta {
         if self.no_const_subst {
             return None;
         }
-        self.ct_constants.as_ref()?.get(resolved).cloned()
+        self.ct_constants.as_ref()?.get(resolved)
     }
 
     /// Constant folding of simple expressions, after
@@ -458,28 +480,17 @@ impl DeclMeta {
                 }
                 self.ct_eval_const(&name)
             }
-            ExprKind::Unary { op, expr } => {
-                let v = self.try_fold(expr)?;
-                let mut ctx = CollectingContext::new();
-                let r = match op {
-                    UnaryOp::Minus => php_runtime::ops::mul(&v, &Value::Int(-1), &mut ctx).ok()?,
-                    UnaryOp::Plus => php_runtime::ops::mul(&v, &Value::Int(1), &mut ctx).ok()?,
-                    UnaryOp::Not => php_runtime::ops::bool_not(&v, &mut ctx).ok()?,
-                    UnaryOp::BitNot => php_runtime::ops::bit_not(&v, &mut ctx).ok()?,
-                };
-                ctx.diagnostics.is_empty().then_some(r)
-            }
-            ExprKind::Binary { op, left, right } => {
-                let bop = map_binop(*op)?;
-                let l = self.try_fold(left)?;
-                let r = self.try_fold(right)?;
-                if l.ty_in(php_runtime::tymask::ARRAY) || r.ty_in(php_runtime::tymask::ARRAY) {
-                    return None;
-                }
-                let mut ctx = CollectingContext::new();
-                let v = php_runtime::ops::binary_op(bop, &l, &r, &mut ctx).ok()?;
-                ctx.diagnostics.is_empty().then_some(v)
-            }
+            ExprKind::Unary { op, expr } => self.ct_eval_unary(*op, expr),
+            ExprKind::Binary { op, left, right } => self.ct_eval_binary(*op, left, right),
+            ExprKind::Conditional {
+                cond, then, else_, ..
+            } => self.ct_eval_conditional(cond, then.as_deref(), else_),
+            ExprKind::Dim {
+                base,
+                index: Some(index),
+            } => self.ct_eval_dim(base, index),
+            ExprKind::Cast { kind, expr } => self.ct_eval_cast(*kind, expr),
+            ExprKind::ClassConst { class, name } => self.ct_eval_class_const(class, name),
             ExprKind::Array { items, syntax } if *syntax != ast::ArraySyntax::List => {
                 // `[]` is the shared empty array (`zend_try_ct_eval_array`).
                 if items.is_empty() {
@@ -532,6 +543,12 @@ impl DeclMeta {
             MagicConst::File => self.filename.as_bytes().to_vec(),
             MagicConst::Dir => dirname(self.filename.as_bytes()),
             MagicConst::Namespace => self.namespace.clone(),
+            MagicConst::Function => {
+                return self.static_magic.as_ref().map(|m| Value::Str(m.0.clone()))
+            }
+            MagicConst::Method => {
+                return self.static_magic.as_ref().map(|m| Value::Str(m.1.clone()))
+            }
             MagicConst::Class => match self.current_class() {
                 Some(c) if c.is_trait => return None,
                 Some(c) => c.name.as_bytes().to_vec(),

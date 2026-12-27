@@ -77,7 +77,7 @@ fn stylesheet_declares_keys(source: &XmlSource) -> bool {
     // SAFETY: `source.xml_doc()` is a live `xmlDoc`.
     unsafe {
         let doc = source.xml_doc().as_ptr().cast::<php_libxml::ffi::xmlDoc>();
-        let root = php_libxml::ffi::xmlDocGetRootElement(doc);
+        let root = php_libxml::raw::tree::doc_root_element(doc);
         if root.is_null() {
             return false;
         }

@@ -27,6 +27,8 @@ mod php_calendar_tests {
 mod php_cli_tests {
     mod accessor_method_calls;
     mod argument_messages;
+    mod array_growth_memory_limit;
+    mod array_pad_memory_limit;
     mod array_result_sharing;
     mod array_to_list_references;
     mod assign_op_failed_value;
@@ -43,16 +45,20 @@ mod php_cli_tests {
     mod call_shapes;
     mod casts_and_static_calls;
     mod catch_alias;
+    mod catch_class_alias;
     mod cgi_requests;
     mod cgi_script_dir_and_preload;
     mod cgi_startup_errors;
+    mod class_const_folding;
     mod class_defaults_between_requests;
     mod class_operand;
     mod cli_options;
     mod closure_binds;
     mod closure_call_kept;
     mod closure_constructor;
+    mod closure_frameless_branch;
     mod closure_static_variables;
+    mod collator_composite_locale;
     mod concat_empty_literal;
     mod concat_peak_memory;
     mod constant_expression_evaluation;
@@ -61,10 +67,13 @@ mod php_cli_tests {
     mod curl_stream_options;
     mod curl_verbose_log;
     mod date_interval_props;
+    mod debug_zval_dump_references;
     mod dimension_exceptions;
     mod dom_read_only_nodes;
     mod dom_register_node_class;
+    mod element_writes_keep_chains;
     mod empty_array_results;
+    mod enum_from_strictness;
     mod exception_file_string;
     mod exception_leftovers;
     mod extra_args;
@@ -73,13 +82,17 @@ mod php_cli_tests {
     mod fastcgi;
     mod fiber_callable_cycles;
     mod file_contents_memory;
+    mod fuzz_findings;
     mod filter_default_jit_globals;
     mod first_call_lookups;
+    mod first_output_memory;
     mod foreach_by_ref;
+    mod foreach_in_a_generator_body;
     mod foreach_object_props;
     mod foreach_user_iterator;
     mod fork_threads;
     mod fpm_e2e;
+    mod frameless_call_context;
     mod frameless_calls;
     mod frameless_strtr;
     mod gc_array_owners;
@@ -97,6 +110,7 @@ mod php_cli_tests {
     mod include_scope_cache;
     mod ini_options;
     mod internal_callbacks;
+    mod intl_error_reset_before_args;
     mod intl_timezone_param_type;
     mod isset_by_name;
     mod isset_globals_free_shared;
@@ -111,13 +125,16 @@ mod php_cli_tests {
     mod native_prop_handlers;
     mod new_dynamic;
     mod new_fetched_class;
+    mod new_missing_class;
     mod ns_calls;
     mod object_numbers_after_destructors;
     mod objects_freed;
+    mod observer_memory_usage;
     mod oom_builtin_trace;
     mod oom_location;
     mod opcache_echo_merge;
     mod opcache_multiprocess;
+    mod opcache_revalidate;
     mod opcache_right_script;
     mod own_callables_and_traces;
     mod pack_conversions;
@@ -132,6 +149,7 @@ mod php_cli_tests {
     mod property_table_sharing;
     mod quick_includes;
     mod quick_iterators;
+    mod reference_append_memory;
     mod reflection_objects;
     mod reflection_state;
     mod reflection_types;
@@ -139,6 +157,7 @@ mod php_cli_tests {
     mod release_roots;
     mod request_objects_end;
     mod row_objects;
+    mod rtd_key_order;
     mod server_client_abort;
     mod short_circuit_conditions;
     mod short_merges;
@@ -150,6 +169,7 @@ mod php_cli_tests {
     mod spl_method_calls;
     mod static_builtin_sites;
     mod static_defaults;
+    mod static_method_through_object;
     mod static_prop_sites;
     mod static_property_writes;
     mod static_props;
@@ -160,14 +180,20 @@ mod php_cli_tests {
     mod svg_probe_libxml_errors;
     mod temporary_release;
     mod temporary_releases;
+    mod time_limit_cpu_time;
+    mod tiny_block_charge;
     mod trace_strings;
     mod trace_text;
     mod trait_property_types;
+    mod typed_internal_constants;
     mod typed_param_plain_calls;
+    mod typed_property_strictness;
     mod uconverter_callbacks;
     mod uncloneable_subclasses;
     mod uninit_props;
     mod user_stream_stat_warning;
+    mod zend_mm_custom_handlers_startup;
+    mod zip_lazy_load;
     mod zts_threads;
 }
 
@@ -225,6 +251,8 @@ mod php_ext_date_tests {
 
 #[path = "../../php-ext-dom/tests"]
 mod php_ext_dom_tests {
+    mod dtd_validity;
+    mod external_entity;
     mod script;
 }
 
@@ -345,9 +373,14 @@ mod php_ext_stdstr_tests {
 #[path = "../../php-ext-streams/tests"]
 mod php_ext_streams_tests {
     mod async_connect;
+    mod context_memory;
+    mod crypto_hook_warnings;
+    mod default_context_sharing;
     mod enclosed_stream;
     mod get_resources;
     mod include_origin;
+    mod mkdir_recursive;
+    mod notification_callable;
     mod socket_recvfrom;
     mod socket_write_timeout;
     mod stdio_teardown;
@@ -392,6 +425,12 @@ mod php_ext_zlib_tests {
 mod php_fileinfo_tests {
     mod oracle;
     mod phpt_ports;
+}
+
+#[cfg(feature = "ext-fileinfo")]
+#[path = "../../php-ext-fileinfo/tests"]
+mod php_ext_fileinfo_tests {
+    mod script;
 }
 
 #[path = "../../php-gd/tests"]
@@ -629,6 +668,7 @@ mod php_spl_tests {
 mod php_sqlite_tests {
     #[macro_use]
     pub(crate) mod common;
+    mod journal_mode;
     mod pdo;
     mod pdo_parser;
     mod sqlite3;

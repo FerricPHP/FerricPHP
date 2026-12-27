@@ -1,18 +1,54 @@
 [package]
 name = "php-intl"
 autotests = false
-description = "PHP's ext/intl: NumberFormatter, IntlDateFormatter, MessageFormatter, Locale, Collator, IntlCalendar, IntlTimeZone, break iterators, grapheme_*, IDN, Normalizer, Transliterator, IntlChar, UConverter, ResourceBundle, Spoofchecker and friends, bound to the system ICU C API"
+description = "PHP's ext/intl: NumberFormatter, IntlDateFormatter, MessageFormatter, Locale, Collator, IntlCalendar, IntlTimeZone, break iterators, grapheme_*, IDN, Normalizer, Transliterator, IntlChar, UConverter (on encoding_rs), ResourceBundle, Spoofchecker and friends, in Rust (no ICU)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-build = "build.rs"
 
 [dependencies]
 php-runtime = { path = "../php-runtime" }
+php-date = { path = "../php-date" }
+# ICU4X (Unicode-3.0): the collator, over ICU 74.2's data baked into
+# src/icu4x/data by tools/icu4x-datagen.
+icu_collator = { version = "2.4.1", default-features = false }
+icu_collections = { version = "2.4.0", default-features = false }
+icu_locale_core = { version = "2.4.0", default-features = false }
+icu_locale_fallback = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_calendar = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_time = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_datetime = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# "logging" sends ICU4X's data-miss warnings to the `log` crate, which has no
+# logger here: without it a debug build prints each miss to stderr.
+icu_provider = { version = "2.4.0", default-features = false, features = ["baked", "logging"] }
+zerovec = { version = "0.11.9", default-features = false }
+# Plural rules (src/icu4x/plurals.rs) and the decimals they read.
+icu_plurals = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+fixed_decimal = { version = "0.7.3", default-features = false }
+# NumberFormatter (src/icu4x/numfmt.rs, numdata.rs): decimals, percent and
+# currency data, and compact notation.
+icu_decimal = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_experimental = { version = "0.7.0", default-features = false, features = ["compiled_data"] }
+writeable = "0.6"
+# UConverter's encodings (src/cnv.rs).
+encoding_rs = "0.8"
+# setlocale(LC_MESSAGES, NULL) for ICU's default locale (uloc/default.rs).
+libc = "0.2"
+# The bidi algorithm behind the relative date formatter's and others'
+# reordering (src/sys/ubidi.rs).
+unicode-bidi = "0.3.18"
+# Locale-aware titlecasing of the relative date formatter's sentences
+# (src/sys/ureldatefmt.rs).
+icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# UnicodeSet patterns of Spoofchecker::setAllowedChars (src/sys/uspoof.rs).
+icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data", "unstable", "alloc"] }
+# Inflates the build-time compressed display-name and RBNF tables on first use.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [build-dependencies]
-pkg-config = "0.3"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [lints]
 workspace = true

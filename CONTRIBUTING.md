@@ -45,8 +45,8 @@ Security vulnerabilities are not reported in issues: see [SECURITY.md](SECURITY.
 
 ## Building
 
-Install the latest stable Rust first: see "Installing Rust" in the [README](README.md)
-(minimum 1.88, no maximum).
+Install what [INSTALL.md](INSTALL.md) lists first: rustup, which installs the pinned nightly
+Rust by itself, and the system libraries the extension crates link.
 
 ```sh
 cargo build -p php-cli -p phpt-runner            # target/debug/php and the runner

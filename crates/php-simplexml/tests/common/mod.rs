@@ -215,7 +215,8 @@ impl T {
         let (o, f, fl) = (out.clone(), func.clone(), file.clone());
         php_libxml::error::set_diagnostic_handler(Some(Box::new(move |d| {
             let label = match d.level {
-                php_libxml::error::DiagnosticLevel::Warning => "Warning",
+                php_libxml::error::DiagnosticLevel::Warning
+                | php_libxml::error::DiagnosticLevel::ForcedWarning => "Warning",
                 php_libxml::error::DiagnosticLevel::Notice => "Notice",
             };
             diag_line(&o, &f.borrow(), &fl, label, &d.message);

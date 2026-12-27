@@ -10,14 +10,18 @@
 
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+#[cfg(feature = "libssl-tls")]
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+#[cfg(feature = "libssl-tls")]
 use openssl::ssl::{Ssl, SslContext, SslMethod, SslOptions, SslSession, SslSessionCacheMode};
 
 use crate::channel::{self, io_strerror, secs, Channel};
 use crate::list::{ascii_get_chunk, split_listing};
 use crate::text::{cstr, parse_epsv, parse_mdtm, parse_pasv};
+use php_openssl::rtls;
 
 /// `FTP_BUFSIZE`: the size of the reply buffer and of transfer chunks.
 pub const BUFSIZE: usize = 4096;
@@ -143,12 +147,20 @@ struct DataConn {
 }
 
 /// FTPS state shared by the control and data connections.
-struct TlsState {
-    /// The control connection's `SSL_CTX` (reused for data connections).
-    ctx: SslContext,
-    /// The most recent session negotiated on this context
-    /// (`last_ssl_session`).
-    session: Arc<Mutex<Option<SslSession>>>,
+enum TlsState {
+    /// On libssl (the `libssl-tls` feature).
+    #[cfg(feature = "libssl-tls")]
+    Libssl {
+        /// The control connection's `SSL_CTX` (reused for data
+        /// connections).
+        ctx: SslContext,
+        /// The most recent session negotiated on this context
+        /// (`last_ssl_session`).
+        session: Arc<Mutex<Option<SslSession>>>,
+    },
+    /// On rustls: the context, whose resumption cache holds the control
+    /// connection's session for the data connections.
+    Rustls(Arc<rtls::ClientCtx>),
 }
 
 impl std::fmt::Debug for TlsState {
@@ -505,6 +517,16 @@ impl Ftp {
             self.old_ssl = true;
             self.use_ssl_for_data = true;
         }
+        #[cfg(feature = "libssl-tls")]
+        if !rtls::ENABLED {
+            return self.start_libssl();
+        }
+        self.start_rtls()
+    }
+
+    /// The handshake of [`Self::start_tls`] on libssl.
+    #[cfg(feature = "libssl-tls")]
+    fn start_libssl(&mut self) -> bool {
         let session: Arc<Mutex<Option<SslSession>>> = Arc::new(Mutex::new(None));
         let ctx = {
             let Ok(mut b) = SslContext::builder(SslMethod::tls_client()) else {
@@ -525,7 +547,7 @@ impl Ftp {
         };
         let Some(sock) = self.ctrl.as_ref().and_then(|c| match c {
             Channel::Plain(s) => s.try_clone().ok(),
-            Channel::Tls(_) => None,
+            _ => None,
         }) else {
             return false;
         };
@@ -536,7 +558,43 @@ impl Ftp {
             return false;
         };
         self.ctrl = Some(Channel::Tls(Box::new(s)));
-        self.tls = Some(TlsState { ctx, session });
+        self.tls = Some(TlsState::Libssl { ctx, session });
+        self.secure_data()
+    }
+
+    /// The handshake of [`Self::start_tls`] on rustls: no peer
+    /// verification and no SNI, as ext/ftp's context has neither.
+    fn start_rtls(&mut self) -> bool {
+        let Some(ctx) = rtls::ClientCtx::new(rtls::ClientOptions {
+            alpn: Vec::new(),
+            verify: None,
+            tls12: true,
+            tls13: true,
+            ..rtls::ClientOptions::default()
+        }) else {
+            self.warn("Failed to create the SSL context");
+            return false;
+        };
+        let Some(Channel::Plain(sock)) = self.ctrl.as_ref() else {
+            return false;
+        };
+        let Ok(sock) = sock.try_clone() else {
+            return false;
+        };
+        let _ = sock.set_read_timeout(Some(self.timeout()));
+        let _ = sock.set_write_timeout(Some(self.timeout()));
+        let ctx = Arc::new(ctx);
+        let Ok(s) = rtls::Blocking::connect(&ctx, None, sock) else {
+            self.warn("SSL/TLS handshake failed");
+            return false;
+        };
+        self.ctrl = Some(Channel::Rtls(Box::new(s)));
+        self.tls = Some(TlsState::Rustls(ctx));
+        self.secure_data()
+    }
+
+    /// `PBSZ 0` and `PROT P` after `AUTH TLS`.
+    fn secure_data(&mut self) -> bool {
         self.ssl_active = true;
         if !self.old_ssl {
             if !self.putcmd(b"PBSZ", b"0") || !self.getresp() {
@@ -855,16 +913,31 @@ impl Ftp {
     /// TLS on the data connection, resuming the control connection's
     /// session (required: PHP refuses servers without resumption).
     fn data_start_tls(&mut self) -> bool {
-        let Some(tls) = self.tls.as_ref() else {
-            self.warn("data_accept: failed to retrieve the existing SSL context");
-            return false;
-        };
-        let Ok(mut ssl) = Ssl::new(&tls.ctx) else {
+        match self.tls.as_ref() {
+            #[cfg(feature = "libssl-tls")]
+            Some(TlsState::Libssl { ctx, session }) => {
+                let (ctx, session) = (ctx.clone(), Arc::clone(session));
+                self.data_start_libssl(&ctx, &session)
+            }
+            Some(TlsState::Rustls(ctx)) => {
+                let ctx = Arc::clone(ctx);
+                self.data_start_rtls(&ctx)
+            }
+            None => {
+                self.warn("data_accept: failed to retrieve the existing SSL context");
+                false
+            }
+        }
+    }
+
+    /// [`Self::data_start_tls`] on libssl.
+    #[cfg(feature = "libssl-tls")]
+    fn data_start_libssl(&mut self, ctx: &SslContext, session: &Mutex<Option<SslSession>>) -> bool {
+        let Ok(mut ssl) = Ssl::new(ctx) else {
             self.warn("data_accept: failed to create the SSL handle");
             return false;
         };
-        let session = tls
-            .session
+        let session = session
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
@@ -893,6 +966,23 @@ impl Ftp {
         };
         if let Some(d) = self.data.as_mut() {
             d.chan = Some(Channel::Tls(Box::new(s)));
+        }
+        true
+    }
+
+    /// [`Self::data_start_tls`] on rustls: the data connection resumes the
+    /// control connection's session from the context's cache.
+    fn data_start_rtls(&mut self, ctx: &rtls::ClientCtx) -> bool {
+        let Some(Channel::Plain(sock)) = self.data.as_mut().and_then(|d| d.chan.take()) else {
+            return false;
+        };
+        let _ = sock.set_read_timeout(Some(self.timeout()));
+        let Ok(s) = rtls::Blocking::connect(ctx, None, sock) else {
+            self.warn("data_accept: SSL/TLS handshake failed");
+            return false;
+        };
+        if let Some(d) = self.data.as_mut() {
+            d.chan = Some(Channel::Rtls(Box::new(s)));
         }
         true
     }

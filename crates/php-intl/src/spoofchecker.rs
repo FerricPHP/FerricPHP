@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/spoofchecker/spoofchecker_main.cpp. Similarity metric to original: 23%
+//   Copyright © The PHP Group and Contributors. Authors: Scott MacVicar <scottmac@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `Spoofchecker` (php-src `ext/intl/spoofchecker`).
 //!
 //! The object status is reset at the start of every method (as by
@@ -9,7 +11,8 @@
 //! methods then return `true`.
 
 use crate::error::{Error, Result, UErrorCode};
-use crate::sys::uspoof::{self, SpoofChecker as Raw, UnicodeSet};
+use crate::spoof::{self, SpoofChecker as Raw};
+use crate::sys::uspoof::UnicodeSet;
 use crate::ustr;
 
 /// Check flags (`USpoofChecks`).
@@ -382,7 +385,7 @@ impl Spoofchecker {
             ));
         }
         set.compact();
-        self.raw.set_allowed_chars(&set, &mut self.status);
+        self.raw.set_allowed_chars(set.items(), &mut self.status);
         Ok(self.report())
     }
 
@@ -412,7 +415,7 @@ impl Spoofchecker {
             self.status = UErrorCode::BUFFER_OVERFLOW_ERROR;
             return Err(Error::intl(self.status, CONVERT));
         }
-        uspoof::utf16_preflight(text, &mut self.status);
+        spoof::utf16_preflight(text, &mut self.status);
         if self.status.is_failure() && self.status != UErrorCode::BUFFER_OVERFLOW_ERROR {
             return Err(Error::intl(self.status, CONVERT));
         }

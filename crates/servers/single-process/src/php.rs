@@ -45,11 +45,18 @@ use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 
 /// The SAPI's INI defaults: php-fpm's (the CGI SAPI's `main.c` defaults,
-/// as `php-cgi` and `php-fpm` apply them).
+/// as `php-cgi` and `php-fpm` apply them), except for errors. php-fpm
+/// shows errors to the client and logs none only when no `php.ini` says
+/// otherwise, and distributions install `php.ini-production`
+/// (`display_errors=Off`, `log_errors=On`). php-server reads no `php.ini`,
+/// so it keeps errors, and the paths and code they show, from the clients
+/// itself: they are logged, to stderr when no `error_log` is set.
+/// `-d display_errors=1` shows them.
 const SAPI_INI: &[(&str, &str)] = &[
-    ("display_errors", "1"),
+    ("display_errors", "0"),
     ("html_errors", "1"),
     ("implicit_flush", "0"),
+    ("log_errors", "1"),
     ("max_execution_time", "30"),
     // Compiled scripts are kept across requests and shared between the PHP
     // threads through the opcache segment (bytecode payloads, O6); `-d
@@ -90,7 +97,10 @@ const OUTPUT_INITIAL_CAP: usize = 8 << 10;
 /// Output collected before it goes to the network thread: 128 KiB lets
 /// medium-to-large responses (e.g. JSON payloads) travel in a single chunk
 /// instead of many 8 KiB handoffs, while [`OUTPUT_INITIAL_CAP`] keeps small
-/// responses lean.
+/// responses lean. No record is larger: a larger write is split, so the
+/// records the response channel holds bound the memory a response a
+/// client reads slowly takes (16 records, 2 MiB), however much one `echo`
+/// writes.
 const OUTPUT_RECORD: usize = 128 << 10;
 
 /// Maximum time a PHP thread waits on a full response channel before treating
@@ -228,11 +238,26 @@ impl FastCgiStreams for Channel {
         if self.gone.get() || self.tx.borrow().is_none() {
             return false;
         }
-        self.pending.borrow_mut().extend_from_slice(data);
-        if self.pending.borrow().len() >= OUTPUT_RECORD {
-            return self.send_pending();
+        let mut data = data;
+        loop {
+            {
+                let mut pending = self.pending.borrow_mut();
+                let take = OUTPUT_RECORD.saturating_sub(pending.len()).min(data.len());
+                pending.extend_from_slice(&data[..take]);
+                data = &data[take..];
+                if pending.len() < OUTPUT_RECORD {
+                    return true;
+                }
+            }
+            // A full record goes; the next buffer is sized for what is left.
+            let next = data.len().clamp(OUTPUT_INITIAL_CAP, OUTPUT_RECORD);
+            if !self.send_pending_with(Vec::with_capacity(next)) {
+                return false;
+            }
+            if data.is_empty() {
+                return true;
+            }
         }
-        true
     }
 
     fn stderr(&self, data: &[u8]) -> bool {
@@ -282,10 +307,20 @@ pub struct WorkerConfig {
 }
 
 /// The PHP side: the queue's sending end.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Pool {
     jobs: mpsc::Sender<Job>,
     threads: usize,
+    /// The PHP settings the threads run with.
+    server: ServerConfig,
+}
+
+impl std::fmt::Debug for Pool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pool")
+            .field("threads", &self.threads)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why a job was not queued.
@@ -347,16 +382,17 @@ impl Pool {
             .collect();
         all_ini.extend(ini.iter().cloned());
         let router = router.map(|r| r.to_string_lossy().as_bytes().to_vec());
+        let server = ServerConfig {
+            document_root: document_root.to_string_lossy().as_bytes().to_vec(),
+            host: String::new(),
+            port: 0,
+            router,
+            ini: all_ini,
+            extensions,
+        };
         let cfg = ThreadCfg {
             jobs: Arc::new(Mutex::new(rx)),
-            server: ServerConfig {
-                document_root: document_root.to_string_lossy().as_bytes().to_vec(),
-                host: String::new(),
-                port: 0,
-                router,
-                ini: all_ini,
-                extensions,
-            },
+            server: server.clone(),
             worker,
             scripts: Arc::new(ScriptCache::default()),
         };
@@ -376,7 +412,17 @@ impl Pool {
         }
         drop(ready_tx);
         wait(threads - 1)?;
-        Ok(Pool { jobs: tx, threads })
+        Ok(Pool {
+            jobs: tx,
+            threads,
+            server,
+        })
+    }
+
+    /// The PHP settings the threads run with (module startup's INI, the
+    /// extensions, the document root).
+    pub fn server_config(&self) -> &ServerConfig {
+        &self.server
     }
 
     /// The PHP threads running.
@@ -457,7 +503,7 @@ fn tell(ready: &mut Option<Ready>, r: Result<(), String>) {
 /// A VM registered as the FPM SAPI (`php_sapi_name()` is `fpm-fcgi`, as
 /// for a script behind nginx and php-fpm), with the server's own functions
 /// ([`WorkerModule`]), writing to the request its slot holds.
-fn new_vm(cfg: &ServerConfig) -> PreparedVm {
+pub(crate) fn new_vm(cfg: &ServerConfig) -> PreparedVm {
     let opts = VmOptions {
         ini: cfg.ini.clone(),
     };
@@ -469,6 +515,9 @@ fn new_vm(cfg: &ServerConfig) -> PreparedVm {
     exts.push(Box::new(WorkerModule {
         router: cfg.router.is_some(),
     }));
+    if crate::ws::hub::hub().is_some() {
+        exts.push(Box::new(crate::ws::php::WsModule));
+    }
     let refs: Vec<&dyn Extension> = exts.iter().map(AsRef::as_ref).collect();
     let slot = Rc::new(RefCell::new(None));
     let vm = Vm::with_extensions(&opts, Box::new(ServerOutput(slot.clone())), &refs);
@@ -528,7 +577,7 @@ impl Drop for AnswerPanic {
 }
 
 /// What opcache preloading made of `opcache.preload` on this thread.
-type Preload = Option<Rc<PersistentDeclarations>>;
+pub(crate) type Preload = Option<Rc<PersistentDeclarations>>;
 
 /// An INI value as PHP reads a boolean (`zend_ini_parse_bool()`).
 fn ini_true(value: &str) -> bool {
@@ -549,7 +598,7 @@ fn ini_true(value: &str) -> bool {
 /// compiled under other settings) runs the script itself. A server that is
 /// root needs an `opcache.preload_user`, as every SAPI but the CLI, and has a
 /// child that became that user run the script.
-fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
+pub(crate) fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
     let ini = |name: &str| {
         server
             .ini
@@ -581,7 +630,7 @@ fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
             })?;
         let script = script.to_string_lossy().into_owned();
         // The script's output goes to the log, as a worker script's does.
-        *slot.borrow_mut() = Some(log_ctx(&script, &script, &cfg));
+        *slot.borrow_mut() = Some(log_ctx(&script, &script, &cfg, None));
         vm.request_startup();
         let result = vm.run_preload(&source, &php_runtime::ZStr::from(script.as_str()));
         // A preload script that fails, or exits, fails the startup
@@ -606,7 +655,7 @@ fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
 
 /// Installs the preloaded declarations in a VM that has none, before its
 /// request (what `php`'s `preload::install` does for its VM).
-fn install_preload(vm: &mut Vm, preload: &Preload) {
+pub(crate) fn install_preload(vm: &mut Vm, preload: &Preload) {
     if let Some(declarations) = preload {
         if let Err(e) = vm.install_persistent_declarations(declarations) {
             eprintln!("php-server: installing the preloaded code failed: {e:?}");
@@ -759,13 +808,19 @@ fn worker_loop(
 /// The worker script's own request: `GET /` of the script, with no client.
 fn boot_ctx(worker: &WorkerConfig, server: &ServerConfig) -> Rc<RequestCtx> {
     let script = worker.script.to_string_lossy();
-    log_ctx(&script, &worker.script_name, server)
+    log_ctx(&script, &worker.script_name, server, None)
 }
 
 /// A request for `script` (`SCRIPT_NAME` `name`) with no client: its output
-/// goes to the log ([`LogStreams`]). The worker script's own request, and
-/// the preload script's.
-fn log_ctx(script: &str, name: &str, server: &ServerConfig) -> Rc<RequestCtx> {
+/// goes to the log ([`LogStreams`]). The worker script's own request, the
+/// preload script's, and a persistent WebSocket thread's; `preread` is the
+/// script's source when it is no file.
+pub(crate) fn log_ctx(
+    script: &str,
+    name: &str,
+    server: &ServerConfig,
+    preread: Option<Arc<[u8]>>,
+) -> Rc<RequestCtx> {
     let script = script.as_bytes().to_vec();
     let name = name.as_bytes().to_vec();
     let request = Request {
@@ -793,6 +848,7 @@ fn log_ctx(script: &str, name: &str, server: &ServerConfig) -> Rc<RequestCtx> {
     let cgi = CgiInfo {
         php_self: name,
         fcgi_env: Some(vars),
+        preread,
         ..CgiInfo::default()
     };
     let streams: Rc<dyn FastCgiStreams> = Rc::new(LogStreams::default());
@@ -803,7 +859,7 @@ fn log_ctx(script: &str, name: &str, server: &ServerConfig) -> Rc<RequestCtx> {
 /// standard error, as `FrankenPHP` logs it, without the CGI head its
 /// request sends first.
 #[derive(Debug, Default)]
-struct LogStreams {
+pub(crate) struct LogStreams {
     /// The head has been passed (its blank line seen).
     past_head: Cell<bool>,
     /// The end of the head seen so far, to find its blank line across
@@ -922,7 +978,7 @@ mod tests {
         assert!(rx.try_recv().is_err(), "small writes wait");
         assert!(ch.flush());
         assert_eq!(&rx.try_recv().unwrap()[..], b"Status: 200\r\n\r\n<p>");
-        assert!(ch.stdout(&[b'x'; OUTPUT_RECORD]));
+        assert!(ch.stdout(&vec![b'x'; OUTPUT_RECORD]));
         assert_eq!(rx.try_recv().unwrap().len(), OUTPUT_RECORD);
         assert!(ch.stdout(b"</p>"));
         ch.close();
@@ -950,6 +1006,31 @@ mod tests {
         assert_eq!(&rx.try_recv().unwrap()[..], b"<p>");
         assert_eq!(&rx.try_recv().unwrap()[..], b"</p>");
         assert_eq!(ch.pending.borrow().capacity(), 0);
+    }
+
+    #[test]
+    fn a_large_write_goes_in_records() {
+        let (tx, mut rx) = mpsc::channel::<Bytes>(16);
+        let ch = Channel::new(tx);
+        assert!(ch.stdout(&vec![b'x'; (1 << 20) + 5]));
+        for _ in 0..8 {
+            assert_eq!(rx.try_recv().unwrap().len(), OUTPUT_RECORD);
+        }
+        assert!(rx.try_recv().is_err(), "the last 5 bytes wait");
+        ch.close();
+        assert_eq!(rx.try_recv().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn a_large_write_to_a_slow_client_is_not_held_in_memory() {
+        // Room for two records, and a client that reads none of them.
+        let (tx, mut rx) = mpsc::channel::<Bytes>(2);
+        let ch = Channel::with_timeout(tx, Duration::from_millis(20));
+        assert!(!ch.stdout(&vec![b'x'; 64 << 20]), "the client is gone");
+        assert_eq!(rx.try_recv().unwrap().len(), OUTPUT_RECORD);
+        assert_eq!(rx.try_recv().unwrap().len(), OUTPUT_RECORD);
+        assert!(rx.try_recv().is_err());
+        assert!(ch.pending.borrow().capacity() <= OUTPUT_RECORD);
     }
 
     #[test]
@@ -983,7 +1064,7 @@ mod tests {
 
         let (tx, mut rx) = mpsc::channel::<Bytes>(16);
         let ch = Channel::new(tx);
-        assert!(ch.stdout(&[b'x'; OUTPUT_RECORD]));
+        assert!(ch.stdout(&vec![b'x'; OUTPUT_RECORD]));
         ch.fail();
         assert_eq!(rx.try_recv().unwrap().len(), OUTPUT_RECORD);
         assert!(rx.try_recv().is_err(), "a begun response just stops");
@@ -1002,6 +1083,12 @@ mod tests {
             .try_recv()
             .unwrap()
             .starts_with(b"Status: 500 Internal Server Error"));
+    }
+
+    #[test]
+    fn errors_are_logged_not_shown_to_clients() {
+        assert!(SAPI_INI.contains(&("display_errors", "0")));
+        assert!(SAPI_INI.contains(&("log_errors", "1")));
     }
 
     #[test]

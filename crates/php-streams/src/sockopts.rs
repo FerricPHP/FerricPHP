@@ -93,8 +93,7 @@ impl SockOpts {
         let Some(ctx) = ctx else {
             return Ok(o);
         };
-        let c = ctx.borrow();
-        let get = |name: &str| c.get("socket", name).cloned();
+        let get = |name: &str| ctx.get("socket", name);
         let tcp = kind == XportKind::Tcp;
         if tcp {
             o.linger = get("so_linger").map(|v| int(&v));
@@ -200,9 +199,9 @@ mod tests {
     use crate::context::StreamContext;
 
     fn ctx(opts: &[(&str, Value)]) -> ContextRef {
-        let mut c = StreamContext::new();
+        let c = StreamContext::new();
         for (k, v) in opts {
-            c.set("socket", k, v.clone());
+            c.set("socket", k, v);
         }
         c.shared()
     }

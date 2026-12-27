@@ -1,14 +1,19 @@
 [package]
 name = "php-sodium"
 autotests = false
-description = "PHP's ext/sodium (sodium_* functions, SodiumException texts, argon2 password hashing) bound to the system libsodium"
+description = "PHP's ext/sodium (sodium_* functions, SodiumException texts, argon2 password hashing) over libsodium 1.0.18 ported to safe Rust"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-build = "build.rs"
 
 [dependencies]
+aes = "0.8"
+getrandom = "0.3"
+ghash = "0.5"
+php-memlimit = { path = "../php-memlimit", default-features = false }
+sha2 = "0.10"
+zeroize = "1"
 
 [lints]
 workspace = true

@@ -17,6 +17,9 @@ pub enum Level {
     Deprecated,
     /// `E_NOTICE`.
     Notice,
+    /// `E_WARNING` from the engine (`zend_error`), with no prefix: the
+    /// conversions of `zval_try_get_string`.
+    EngineWarning,
 }
 
 /// A diagnostic message emitted by an `openssl_*` function.

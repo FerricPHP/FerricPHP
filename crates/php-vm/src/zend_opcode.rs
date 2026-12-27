@@ -63,7 +63,7 @@ pub(crate) fn persist_const_value(v: Value) -> Value {
                 }
             }
         }
-        Kind::Str(s) if s.is_counted() => {
+        Kind::Str(s) if !s.is_interned() => {
             let interned = php_memlimit::persistent(|| {
                 let is = ZStr::intern_permanent(s.as_bytes());
                 if s.is_valid_utf8() {

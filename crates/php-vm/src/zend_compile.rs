@@ -874,7 +874,7 @@ pub(crate) fn ct_bound_classes<'a>(
 /// lower-case class and method names, `zend_hash_find_ptr` of the class's
 /// `function_table`, the method's own and inherited ones).
 pub(crate) fn static_method_lookup(
-    classes: Vec<CtClass>,
+    classes: std::rc::Rc<[CtClass]>,
     others: Option<OtherClassMethods>,
 ) -> MethodLookup {
     MethodLookup(std::rc::Rc::new(move |c: &[u8], m: &[u8], pos: u32| {
@@ -914,11 +914,85 @@ impl std::fmt::Debug for MethodLookup {
     }
 }
 
-/// The value of an internal class's public constant whose value is a
-/// scalar (`zend_try_ct_eval_class_const`'s substitution): lower-case class
-/// name, constant name.
+/// The value a fetch of another class's constant is substituted by
+/// (`zend_try_ct_eval_class_const` of a class in `CG(class_table)`): the
+/// lower-case class name, the constant's name, and the fetch's first source
+/// byte (a class of the file is in the table once its declaration has
+/// compiled).
 #[derive(Clone)]
-pub struct ClassConstLookup(pub std::rc::Rc<dyn Fn(&[u8], &[u8]) -> Option<Value>>);
+pub struct ClassConstLookup(pub std::rc::Rc<ClassConstFn>);
+
+/// The function of a [`ClassConstLookup`].
+pub type ClassConstFn = dyn Fn(&[u8], &[u8], u32) -> Option<Value>;
+
+/// The constants of the file's classes as each class is compiled, keyed by
+/// the last source byte of its declaration ([`CtClass::end`]): each
+/// constant's name and the value a fetch from another class is substituted
+/// by (`None` where none is: not public, deprecated, or not a value
+/// [`crate::compiler::ct_eval::substitutable`] takes).
+pub(crate) type FileClassConsts =
+    std::rc::Rc<std::cell::RefCell<rustc_hash::FxHashMap<u32, Vec<(Vec<u8>, Option<Value>)>>>>;
+
+/// The [`ClassConstLookup`] of a file: a constant of one of its top-level
+/// classes the declaration bound before the fetch (`classes`,
+/// [`ct_bound_classes`]; its own, else one it inherits), else of a class in
+/// the table as the compile started (`table`).
+pub(crate) fn file_class_const_lookup(
+    classes: std::rc::Rc<[CtClass]>,
+    consts: FileClassConsts,
+    table: Option<ClassConstLookup>,
+) -> ClassConstLookup {
+    ClassConstLookup(std::rc::Rc::new(move |c: &[u8], name: &[u8], pos: u32| {
+        let mut cur = c.to_vec();
+        let mut first = true;
+        loop {
+            match classes.iter().find(|k| k.bound && k.lc == cur) {
+                // (Declared after the fetch: not in the table yet, nor can
+                // a class of its name be, or this one would not bind.)
+                Some(k) if first && k.end > pos => return None,
+                Some(k) => {
+                    if let Some((_, v)) = consts
+                        .borrow()
+                        .get(&k.end)
+                        .and_then(|cs| cs.iter().find(|(n, _)| n == name))
+                    {
+                        return v.clone();
+                    }
+                    cur = k.parent.clone()?;
+                    first = false;
+                }
+                None => return table.as_ref().and_then(|f| (f.0)(&cur, name, pos)),
+            }
+        }
+    }))
+}
+
+/// `zend_is_valid_default_value` of an integer constant: a type naming
+/// `float` but not `int` (nor `mixed`) makes it a float.
+pub(crate) fn type_makes_int_float(ty: &php_parser::ast::Type) -> bool {
+    fn names(t: &php_parser::ast::Type, f: &mut impl FnMut(&[u8])) {
+        use php_parser::ast::TypeKind;
+        match &t.kind {
+            TypeKind::Named(n) if n.kind == php_parser::ast::NameKind::Unqualified => f(&n.name),
+            TypeKind::Nullable(t) => names(t, f),
+            TypeKind::Union(ts) | TypeKind::Intersection(ts) => {
+                for t in ts {
+                    names(t, f);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (mut float, mut int) = (false, false);
+    names(ty, &mut |n| {
+        if n.eq_ignore_ascii_case(b"float") {
+            float = true;
+        } else if n.eq_ignore_ascii_case(b"int") || n.eq_ignore_ascii_case(b"mixed") {
+            int = true;
+        }
+    });
+    float && !int
+}
 
 impl std::fmt::Debug for ClassConstLookup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2210,14 +2284,15 @@ impl ZendCompile {
                 }
                 let name = self.plain_class_name(n)?;
                 let lc = name.to_ascii_lowercase();
-                if self
-                    .declared_class
+                // Another class's, in `CG(class_table)` (not while opcache
+                // compiles the file: `ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`,
+                // which leaves `class_const` unset).
+                if let Some(v) = self
+                    .class_const
                     .as_ref()
-                    .is_some_and(|f| (f.0)(&lc) == CLASS_INTERNAL)
+                    .and_then(|f| (f.0)(&lc, &cn.name, e.span.start))
                 {
-                    if let Some(v) = self.class_const.as_ref().and_then(|f| (f.0)(&lc, &cn.name)) {
-                        return Ok(Znode::Const(v));
-                    }
+                    return Ok(Znode::Const(v));
                 }
                 self.line = cn.span.line;
                 let at = self.get_next_op(op::FETCH_CLASS_CONSTANT);
@@ -3304,7 +3379,7 @@ impl ZendCompile {
             .as_ref()
             .and_then(|c| c.get(resolved.as_slice()))
         {
-            return Ok(Znode::Const(v.clone()));
+            return Ok(Znode::Const(v));
         }
         // `__COMPILER_HALT_OFFSET__` in a file that ends in
         // `__halt_compiler();`: the offset, a literal (`zend_compile_const`).
@@ -4230,7 +4305,7 @@ impl ZendCompile {
                 if self.ns.current.is_some() {
                     return None;
                 }
-                self.ct_constants.as_ref().and_then(|c| c.get(w)).cloned()
+                self.ct_constants.as_ref().and_then(|c| c.get(w))
             }
             ExprKind::Unary {
                 op: uop @ (UnaryOp::Minus | UnaryOp::Plus),
@@ -4255,7 +4330,8 @@ impl ZendCompile {
             }
             // `zend_try_ct_eval_magic_const`: all but a trait's `__CLASS__`.
             ExprKind::MagicConst(m) => self.ct_eval_magic_const(*m, e.span.line),
-            // `zend_try_ct_eval_class_const` of the class being compiled.
+            // `zend_try_ct_eval_class_const`: of the class being compiled, or
+            // of another one named (`ZEND_FETCH_CLASS_DEFAULT`).
             ExprKind::ClassConst {
                 class,
                 name: php_parser::ast::MemberName::Ident(cn),
@@ -4263,7 +4339,22 @@ impl ZendCompile {
                 php_parser::ast::ClassRef::Name(n) if self.refers_to_active_class(n) => {
                     self.active_class_const(&cn.name)
                 }
-                _ => None,
+                php_parser::ast::ClassRef::Name(n) => {
+                    if n.kind == php_parser::ast::NameKind::Unqualified
+                        && [&b"self"[..], b"parent", b"static"]
+                            .iter()
+                            .any(|w| n.name.eq_ignore_ascii_case(w))
+                    {
+                        return None;
+                    }
+                    let resolved = self.ns.resolve_class_name(n);
+                    let lc = resolved
+                        .strip_prefix(b"\\")
+                        .unwrap_or(&resolved)
+                        .to_ascii_lowercase();
+                    (self.class_const.as_ref()?.0)(&lc, &cn.name, e.span.start)
+                }
+                php_parser::ast::ClassRef::Expr(_) => None,
             },
             _ => None,
         }
@@ -4346,22 +4437,38 @@ impl ZendCompile {
     }
 
     /// `zend_const_expr_to_zval` of a class constant's expression in the
-    /// class being compiled: the value its fetches are substituted by, when
-    /// it folds to a scalar. (C substitutes a constant array too, sharing
-    /// the constant's own array, whose counts a script can see:
-    /// `debug_zval_dump`. The compile here evaluates the expression apart
-    /// from the class's constant, so an array is fetched when it runs,
-    /// which shares it as C's literal does.)
+    /// class being compiled, of declared type `ty`: the value its fetches
+    /// are substituted by, when it folds to a scalar or a constant array
+    /// (an integer a type takes only as a float made one,
+    /// `zend_is_valid_default_value`). The declaration's constant takes this
+    /// value (`decl_builder`), so that each literal substituted for a fetch
+    /// is one more holder of the constant's array, as C's
+    /// `ZVAL_COPY_OR_DUP` makes it (`debug_zval_dump` shows the count).
     #[must_use]
-    pub fn class_const_value(&self, e: &Expr) -> Option<Value> {
-        self.eval_const_expr(e).filter(|v| {
-            v.ty_in(
-                php_runtime::tymask::NULL
-                    | php_runtime::tymask::BOOL
-                    | php_runtime::tymask::LONG
-                    | php_runtime::tymask::DOUBLE
-                    | php_runtime::tymask::STRING,
-            )
+    pub fn class_const_value(&self, e: &Expr, ty: Option<&php_parser::ast::Type>) -> Option<Value> {
+        let v = self.eval_const_expr(e)?;
+        if !crate::compiler::ct_eval::substitutable(&v) {
+            return None;
+        }
+        let v = match v.into_owned() {
+            #[allow(clippy::cast_precision_loss)]
+            php_runtime::Owned::Int(i) if ty.is_some_and(type_makes_int_float) => {
+                Value::Float(i as f64)
+            }
+            // (Interned now, while it is the only holder: a literal would
+            // otherwise intern a copy, `zend_insert_literal`.)
+            php_runtime::Owned::Array(mut a) => {
+                crate::compiler::intern_array_strings(&mut a);
+                Value::Array(a)
+            }
+            other => Value::from(other),
+        };
+        // Opcache keeps the script: its arrays immutable (`zend_persist_zval`),
+        // a `static` initializer's too.
+        Some(if crate::zend_opcode::persist_immutable_literals_active() {
+            crate::zend_opcode::persist_const_value(v)
+        } else {
+            v
         })
     }
 
@@ -6322,35 +6429,7 @@ impl ZendCompile {
                     u32::try_from(self.fn_idx_base + existing_local).map_err(|_| unsup())?,
                 );
                 let uses = rec.uses.clone().unwrap_or_default();
-                self.line = line;
-                let (at, closure) = self.emit_op(
-                    op::DECLARE_LAMBDA_FUNCTION,
-                    Znode::Unused,
-                    Znode::Unused,
-                    true,
-                );
-                self.ops[at].op2 = idx;
-                self.ops[at].extended_value = if cacheable
-                    && uses.is_empty()
-                    && !self.is_main
-                    && !self.function_name.is_empty()
-                {
-                    let slot = self.alloc_cache_slot();
-                    self.alloc_cache_slot();
-                    slot
-                } else {
-                    0
-                };
-                for (i, (name, by_ref, implicit)) in uses.iter().enumerate() {
-                    self.line = lambda_use_line(ast, i).unwrap_or(self.line);
-                    let cv = self.lookup_cv(name);
-                    let (bind, _) =
-                        self.emit_op(op::BIND_LEXICAL, closure.clone(), Znode::Cv(cv), false);
-                    self.ops[bind].extended_value =
-                        if *by_ref { 1 } else { 0 } | if *implicit { 2 } else { 0 };
-                }
-                self.line = lambda_end_line(ast);
-                return Ok(closure);
+                return Ok(self.emit_lambda_decl(idx, cacheable, &uses, line, ast));
             }
         }
         let (preset_idx, uses, name) = match self.closure_decl.as_ref() {
@@ -6432,6 +6511,27 @@ impl ZendCompile {
             nested: true,
         });
         self.record.closure_starts.push((decl_start, closure_idx));
+        Ok(self.emit_lambda_decl(idx, cacheable, &uses, line, ast))
+    }
+
+    /// `zend_begin_func_decl`'s `ZEND_DECLARE_LAMBDA_FUNCTION` for the
+    /// declaration `idx` (its `extended_value` a cache slot pair for a
+    /// static closure with no bound or static variables in a function,
+    /// else `u32::MAX`: not cached), then `zend_compile_closure_binding` /
+    /// `compile_implicit_lexical_binds`: a `ZEND_BIND_LEXICAL` per bound
+    /// variable (its position, `ZEND_BIND_REF`, `ZEND_BIND_IMPLICIT`), the
+    /// variable looked up with plain `lookup_cv` (no `$http_response_header`
+    /// deprecation, and a by-reference use is not an assignment to it). Both
+    /// compiles of a closure in the arguments of a `ZEND_JMP_FRAMELESS` call
+    /// come here, so the two branches create and bind it alike.
+    fn emit_lambda_decl(
+        &mut self,
+        idx: u32,
+        cacheable: bool,
+        uses: &[(Vec<u8>, bool, bool)],
+        line: u32,
+        ast: LambdaAst<'_>,
+    ) -> Znode {
         self.line = line;
         let (at, closure) = self.emit_op(
             op::DECLARE_LAMBDA_FUNCTION,
@@ -6453,11 +6553,7 @@ impl ZendCompile {
             // zend_ast_get_lineno(var_name_ast)` (an arrow function's
             // implicit ones stay on the declaration's line).
             self.line = lambda_use_line(ast, i).unwrap_or(self.line);
-            let cv = Znode::Cv(if *by_ref {
-                self.lookup_cv_w(name)
-            } else {
-                self.lookup_cv_r(name, self.line)
-            });
+            let cv = Znode::Cv(self.lookup_cv(name));
             let (bat, _) = self.emit_op(op::BIND_LEXICAL, closure.clone(), cv, false);
             #[allow(clippy::cast_possible_truncation)]
             {
@@ -6469,7 +6565,7 @@ impl ZendCompile {
         // declaration's last line ("put the implicit return on the really
         // last line"): the ops after the closure are stamped with it.
         self.line = lambda_end_line(ast);
-        Ok(closure)
+        closure
     }
 
     /// `zend_compile_dim`/`zend_compile_prop` for reading (`opcode`
@@ -12888,7 +12984,12 @@ fn ct_eval_binary_op(
 /// [`ct_eval_binary_op`] for `zend_eval_const_expr`'s look ahead: folded
 /// only when the operation raises nothing (where it does, the expression
 /// is compiled, and its diagnostics raised, once).
-fn ct_eval_quiet(opcode: u8, a: &Value, b: &Value, precision: Option<i64>) -> Option<Value> {
+pub(crate) fn ct_eval_quiet(
+    opcode: u8,
+    a: &Value,
+    b: &Value,
+    precision: Option<i64>,
+) -> Option<Value> {
     ct_eval_binary_op(opcode, a, b, precision)
         .filter(|(_, d)| d.is_empty())
         .map(|(v, _)| v)
@@ -12897,7 +12998,7 @@ fn ct_eval_quiet(opcode: u8, a: &Value, b: &Value, precision: Option<i64>) -> Op
 /// `zend_try_ct_eval_unary_op` of `~`: `bitwise_not_function` of a
 /// constant unless `zend_unary_op_produces_error` (null and bools throw, a
 /// float that is not an integer warns; a string's bytes are inverted).
-fn ct_eval_bw_not(v: &Value) -> Option<Value> {
+pub(crate) fn ct_eval_bw_not(v: &Value) -> Option<Value> {
     if v.ty() != php_runtime::ty::STRING
         && (v.ty() <= php_runtime::ty::TRUE || !is_op_long_compatible(v))
     {
@@ -12928,7 +13029,7 @@ const ZEND_ARRAY_NOT_PACKED: u32 = 1 << 1;
 const ZEND_ARRAY_SIZE_SHIFT: u32 = 2;
 
 /// The op of a binary operator (`>`/`>=` swapped onto `<`/`<=`).
-fn binary_opcode(bop: BinaryOp) -> Option<(u8, bool)> {
+pub(crate) fn binary_opcode(bop: BinaryOp) -> Option<(u8, bool)> {
     Some(match bop {
         BinaryOp::Add => (op::ADD, false),
         BinaryOp::Sub => (op::SUB, false),
@@ -13244,6 +13345,28 @@ pub(crate) struct FileDecls<'a> {
     pub inner_classes: Vec<(&'a php_parser::ast::ClassDecl, NsCtx, u32)>,
     /// `(decl, ns)` for anonymous classes in document order.
     pub anon_classes: Vec<(&'a php_parser::ast::ClassDecl, NsCtx)>,
+    /// The declarations that take a number of `CG(rtd_key_counter)`, in
+    /// the order `zend_compile` takes them.
+    pub rtd_keys: Vec<RtdKey<'a>>,
+}
+
+/// A class declaration that takes a number of `CG(rtd_key_counter)` as
+/// `zend_compile_class_decl()` compiles it.
+pub(crate) enum RtdKey<'a> {
+    /// An anonymous class: its name, as its declaration starts, before its
+    /// body and, for `new class(...)`, before the arguments
+    /// (`zend_generate_anon_class_name`).
+    Anon(&'a php_parser::ast::ClassDecl, NsCtx),
+    /// A named class: a runtime definition key as its declaration ends,
+    /// after its body, unless it is bound early
+    /// (`zend_build_runtime_definition_key`).
+    Named {
+        decl: &'a php_parser::ast::ClassDecl,
+        ns: NsCtx,
+        /// Declared by a statement of the file's top level
+        /// (`ZEND_ACC_TOP_LEVEL`): only such a class is bound early.
+        top_level: bool,
+    },
 }
 
 /// Scans `stmts` once, borrowing `&'a ClassDecl` references instead of cloning
@@ -13283,6 +13406,11 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                             true,
                         ));
                         self.scan_class_inner(d);
+                        self.out.rtd_keys.push(RtdKey::Named {
+                            decl: d,
+                            ns: self.ns.clone(),
+                            top_level: true,
+                        });
                     }
                     // (A block at the top level: its declarations are the
                     // top level's, `zend_compile_top_stmt`.)
@@ -13344,6 +13472,11 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                         ));
                     }
                     self.scan_class_inner(d);
+                    self.out.rtd_keys.push(RtdKey::Named {
+                        decl: d,
+                        ns: self.ns.clone(),
+                        top_level: false,
+                    });
                 }
                 StmtKind::Function(d) => {
                     self.scan_attrs(&d.attributes);
@@ -13371,8 +13504,12 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                     }
                 }
                 StmtKind::While { cond, body } | StmtKind::DoWhile { body, cond } => {
+                    // (`zend_compile_while`: the body, then the condition.)
+                    let mark = self.out.rtd_keys.len();
                     self.scan_expr(cond);
+                    let cond_keys = self.out.rtd_keys.split_off(mark);
                     self.walk_stmt(body, in_inner);
+                    self.out.rtd_keys.extend(cond_keys);
                 }
                 StmtKind::For {
                     init,
@@ -13380,16 +13517,23 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                     step,
                     body,
                 } => {
+                    // (`zend_compile_for`: the initialisers, the body, the
+                    // steps, then the conditions.)
                     for e in init {
                         self.scan_expr(e);
                     }
+                    let mark = self.out.rtd_keys.len();
                     for e in cond {
                         self.scan_expr(e);
                     }
+                    let cond_keys = self.out.rtd_keys.split_off(mark);
                     for e in step {
                         self.scan_expr(e);
                     }
+                    let step_keys = self.out.rtd_keys.split_off(mark);
                     self.walk_stmt(body, in_inner);
+                    self.out.rtd_keys.extend(step_keys);
+                    self.out.rtd_keys.extend(cond_keys);
                 }
                 StmtKind::Foreach {
                     subject,
@@ -13406,13 +13550,19 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                     self.walk_stmt(body, in_inner);
                 }
                 StmtKind::Switch { subject, cases } => {
+                    // (`zend_compile_switch`: every case's value, then the
+                    // cases' statements.)
                     self.scan_expr(subject);
+                    let mut body_keys = Vec::new();
                     for c in cases {
                         if let Some(v) = &c.cond {
                             self.scan_expr(v);
                         }
+                        let at = self.out.rtd_keys.len();
                         self.walk_nested(&c.body, in_inner);
+                        body_keys.extend(self.out.rtd_keys.drain(at..));
                     }
+                    self.out.rtd_keys.extend(body_keys);
                 }
                 StmtKind::Try {
                     body,
@@ -13557,15 +13707,20 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                 | ExprKind::Const(_)
                 | ExprKind::MagicConst(_) => {}
                 ExprKind::New { class, args } => {
+                    // (`zend_compile_new`: the class, then the arguments.)
+                    let mark = self.out.rtd_keys.len();
                     self.scan_args(args);
+                    let arg_keys = self.out.rtd_keys.split_off(mark);
                     match class.as_ref() {
                         NewClass::Name(_) => {}
                         NewClass::Expr(x) => self.scan_expr(x),
                         NewClass::Anonymous(c) => {
                             self.out.anon_classes.push((c, self.ns.clone()));
+                            self.out.rtd_keys.push(RtdKey::Anon(c, self.ns.clone()));
                             self.scan_class_inner(c);
                         }
                     }
+                    self.out.rtd_keys.extend(arg_keys);
                 }
                 ExprKind::Closure(c) => {
                     self.scan_attrs(&c.attributes);
@@ -13667,8 +13822,19 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                 ExprKind::Assign { target, value }
                 | ExprKind::AssignOp { target, value, .. }
                 | ExprKind::AssignRef { target, value } => {
+                    let mark = self.out.rtd_keys.len();
                     self.scan_expr(target);
-                    self.scan_expr(value);
+                    if matches!(e.kind, ExprKind::Assign { .. })
+                        && matches!(target.kind, ExprKind::Array { .. })
+                    {
+                        // (`zend_compile_assign` of a list: the value, then
+                        // the list.)
+                        let list_keys = self.out.rtd_keys.split_off(mark);
+                        self.scan_expr(value);
+                        self.out.rtd_keys.extend(list_keys);
+                    } else {
+                        self.scan_expr(value);
+                    }
                 }
                 ExprKind::Binary { left, right, .. } | ExprKind::Pipe { left, right } => {
                     self.scan_expr(left);
@@ -13713,15 +13879,21 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
                     }
                 }
                 ExprKind::Match { subject, arms } => {
+                    // (`zend_compile_match`: every arm's conditions, then
+                    // the arms' bodies.)
                     self.scan_expr(subject);
+                    let mut body_keys = Vec::new();
                     for a in arms {
                         if let Some(c) = &a.conds {
                             for x in c {
                                 self.scan_expr(x);
                             }
                         }
+                        let at = self.out.rtd_keys.len();
                         self.scan_expr(&a.body);
+                        body_keys.extend(self.out.rtd_keys.drain(at..));
                     }
+                    self.out.rtd_keys.extend(body_keys);
                 }
             }
         }
@@ -13734,6 +13906,7 @@ pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
             file_classes: Vec::new(),
             inner_classes: Vec::new(),
             anon_classes: Vec::new(),
+            rtd_keys: Vec::new(),
         },
     };
     scanner.walk_top(stmts);

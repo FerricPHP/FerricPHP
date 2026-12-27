@@ -11,8 +11,7 @@
 #   (or: php --build app/ -o myapp --runtime target/static/.../release/php)
 #
 # The C libraries come from the system's static archives (`lib*.a` of the
-# -dev packages). Oniguruma (mb_ereg*) has none on Ubuntu and is built here
-# from its release tarball. Extensions are Cargo features of php-cli
+# -dev packages). Extensions are Cargo features of php-cli
 # (`ext-*`): STATIC_FEATURES chooses them; the default is the set that
 # links from static archives alone.
 #
@@ -32,25 +31,6 @@ cd "$(dirname "$0")/.."
 
 TARGET=${TARGET:-x86_64-unknown-linux-gnu}
 FEATURES=${STATIC_FEATURES:-zts,ext-sodium,ext-gmp,ext-intl,ext-fileinfo}
-DEPS=$PWD/target/static-deps
-ONIG_VERSION=6.9.10
-ONIG_SHA256=2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05
-
-if [ ! -f "$DEPS/lib/libonig.a" ]; then
-    mkdir -p "$DEPS/src"
-    tarball=$DEPS/src/onig-$ONIG_VERSION.tar.gz
-    curl -fsSL -o "$tarball" \
-        "https://github.com/kkos/oniguruma/releases/download/v$ONIG_VERSION/onig-$ONIG_VERSION.tar.gz"
-    echo "$ONIG_SHA256  $tarball" | sha256sum -c - >/dev/null
-    tar -xzf "$tarball" -C "$DEPS/src"
-    (
-        cd "$DEPS/src/onig-$ONIG_VERSION"
-        ./configure --prefix="$DEPS" --disable-shared --enable-static --with-pic >/dev/null
-        make -j4 >/dev/null
-        make install >/dev/null
-    )
-fi
-
 case ${STATIC_PROFILE:-release} in
     dev) profile= ;;
     *) profile=--release ;;
@@ -81,7 +61,7 @@ done
 # build <target dir> <extra RUSTFLAGS>
 build() {
     # shellcheck disable=SC2086
-    ONIG_LIB_DIR=$DEPS/lib RUSTFLAGS="-C target-feature=+crt-static$link_args $2 ${RUSTFLAGS:-}" \
+    RUSTFLAGS="-C target-feature=+crt-static$link_args $2 ${RUSTFLAGS:-}" \
         cargo build $profile -p php-cli --bin php --no-default-features --features "$FEATURES" \
         --target "$TARGET" --target-dir "$1"
 }

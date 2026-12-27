@@ -165,14 +165,17 @@ ECDHE-RSA-AES256-SHA:ECDHE-ECDSA-AES256-SHA:DHE-RSA-AES128-SHA256:DHE-RSA-AES128
 DHE-DSS-AES128-SHA256:DHE-RSA-AES256-SHA256:DHE-DSS-AES256-SHA:DHE-RSA-AES256-SHA:AES128-GCM-SHA256:\
 AES256-GCM-SHA384:AES128:AES256:HIGH:!SSLv2:!aNULL:!eNULL:!EXPORT:!DES:!MD5:!RC4:!ADH";
 
-/// `OPENSSL_VERSION_TEXT` of the linked library.
-pub fn openssl_version_text() -> String {
-    crate::ffi::version_text()
-}
+/// `OPENSSL_VERSION_TEXT`: a header macro in C, so the version PHP was
+/// built against, which for this crate is the OpenSSL it follows.
+pub const OPENSSL_VERSION_TEXT: &str = "OpenSSL 3.0.13 30 Jan 2024";
 
-/// `OPENSSL_VERSION_NUMBER` of the linked library.
-pub fn openssl_version_number() -> i64 {
-    i64::try_from(crate::ffi::version_number()).unwrap_or(0)
+/// `OPENSSL_VERSION_NUMBER` of the same headers.
+pub const OPENSSL_VERSION_NUMBER: i64 = 0x3000_00d0;
+
+/// `OpenSSL_version(OPENSSL_VERSION)`: the library's own version text,
+/// `phpinfo()`'s "OpenSSL Library Version".
+pub fn library_version_text() -> String {
+    crate::ffi::version_text()
 }
 
 /// A constant's value.
@@ -190,9 +193,9 @@ pub fn all() -> Vec<(&'static str, ConstValue)> {
     let mut v = vec![
         (
             "OPENSSL_VERSION_TEXT",
-            ConstValue::Str(openssl_version_text()),
+            ConstValue::Str(OPENSSL_VERSION_TEXT.to_owned()),
         ),
-        ("OPENSSL_VERSION_NUMBER", Int(openssl_version_number())),
+        ("OPENSSL_VERSION_NUMBER", Int(OPENSSL_VERSION_NUMBER)),
     ];
     let ints: &[(&str, i64)] = &[
         ("X509_PURPOSE_SSL_CLIENT", X509_PURPOSE_SSL_CLIENT),
@@ -285,9 +288,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_matches_linked_library() {
-        assert!(openssl_version_text().starts_with("OpenSSL 3."));
-        assert!(openssl_version_number() >= 0x3000_0000);
+    fn version_constants_are_php_85s() {
+        // var_dump(OPENSSL_VERSION_TEXT, OPENSSL_VERSION_NUMBER) of PHP 8.5.
+        assert_eq!(OPENSSL_VERSION_TEXT, "OpenSSL 3.0.13 30 Jan 2024");
+        assert_eq!(OPENSSL_VERSION_NUMBER, 805_306_576);
+        assert_eq!(library_version_text(), OPENSSL_VERSION_TEXT);
     }
 
     #[test]

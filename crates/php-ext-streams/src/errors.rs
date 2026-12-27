@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src main/streams/stream_errors.c. Similarity metric to original: 7%
+//   Copyright (c) The PHP Group. Authors: Jakub Zelenka <bukka@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! master's structured stream errors (`main/streams/stream_errors.c`):
 //! the `StreamErrorCode`/`StreamErrorMode`/`StreamErrorStore` enums,
 //! `StreamError`, `StreamException`, `stream_last_errors()` /
@@ -11,7 +13,7 @@
 //! reported when it ends, according to the context of the call.
 
 use php_runtime::Kind;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use php_runtime::{Obj, Value, ZArray};
@@ -53,6 +55,9 @@ thread_local! {
     /// The context of the running operation (set by `context_arg` and
     /// stream operations).
     static OP_CONTEXT: RefCell<Option<ContextRef>> = const { RefCell::new(None) };
+    /// Whether [`OP_CONTEXT`] holds a context: asked by every stream call
+    /// (a `Cell`, which needs no destructor registered, unlike the slot).
+    static OP_CONTEXT_SET: Cell<bool> = const { Cell::new(false) };
     /// Stored error groups, most recent last.
     static STORED: RefCell<Vec<Vec<Entry>>> = const { RefCell::new(Vec::new()) };
     static CLASSES: RefCell<Vec<Rc<Class>>> = const { RefCell::new(Vec::new()) };
@@ -64,17 +69,32 @@ thread_local! {
 /// the request.
 pub(crate) fn shutdown() {
     STORED.with(|s| s.borrow_mut().clear());
+    OP_CONTEXT_SET.with(|f| f.set(false));
     OP_CONTEXT.with(|c| *c.borrow_mut() = None);
 }
 
 /// The context of the running operation, without consuming it.
 pub fn operation_context() -> Option<ContextRef> {
+    if !OP_CONTEXT_SET.with(Cell::get) {
+        return None;
+    }
     OP_CONTEXT.with(|c| c.borrow().clone())
 }
 
 /// Records the context of the running operation.
+#[inline]
 pub fn set_operation_context(ctx: Option<ContextRef>) {
-    OP_CONTEXT.with(|c| *c.borrow_mut() = ctx);
+    // Most operations are on streams with no context, after another.
+    if ctx.is_none() && !OP_CONTEXT_SET.with(Cell::get) {
+        return;
+    }
+    replace_operation_context(ctx);
+}
+
+fn replace_operation_context(ctx: Option<ContextRef>) {
+    OP_CONTEXT_SET.with(|f| f.set(ctx.is_some()));
+    let old = OP_CONTEXT.with(|c| c.replace(ctx));
+    drop(old);
 }
 
 fn severity_level(s: Severity) -> i64 {
@@ -88,10 +108,7 @@ fn severity_level(s: Severity) -> i64 {
 
 /// The `stream` option `name` of a context as a PHP value.
 fn option(ctx: Option<&ContextRef>, name: &[u8]) -> Option<Value> {
-    let cell = res::ctx_cell_of_lib(ctx?)?;
-    let opts = cell.options.borrow();
-    let stream = opts.get_str(b"stream")?.deref();
-    stream.as_array()?.get_str(name).map(Value::deref)
+    ctx?.get_value(b"stream", name).map(|v| v.deref())
 }
 
 /// The case name of an enum option of class `class`, or `Err` when the
@@ -131,8 +148,8 @@ fn emit(vm: &mut Vm, level: i64, text: &str) {
 }
 
 /// Reports the diagnostics of one operation.
-#[allow(clippy::too_many_lines)] // one dispatch over the error modes
 pub fn report(vm: &mut Vm, diags: Vec<Diagnostic>) {
+    OP_CONTEXT_SET.with(|f| f.set(false));
     let ctx = OP_CONTEXT
         .with(|c| c.borrow_mut().take())
         .or_else(res::existing_default_context);
@@ -189,6 +206,70 @@ fn in_implicit_operation(vm: &Vm) -> bool {
     })
 }
 
+/// The context's `error_mode` option, `StreamErrorMode::Error` when unset.
+fn error_mode(vm: &mut Vm, ctx: Option<&ContextRef>) -> Mode {
+    match option(ctx, b"error_mode") {
+        None => Mode::Error,
+        Some(v) => match enum_option(vm, &v, "StreamErrorMode").as_deref() {
+            Ok("Exception") => Mode::Exception,
+            Ok("Silent") => Mode::Silent,
+            Ok(_) => Mode::Error,
+            Err(()) => {
+                let t = vm.throw(
+                    "TypeError",
+                    "stream context option 'error_mode' must be of type StreamErrorMode",
+                );
+                bridge::set_pending(t);
+                Mode::Error
+            }
+        },
+    }
+}
+
+/// The context's `error_store` option, the mode's default when unset.
+fn error_store(vm: &mut Vm, ctx: Option<&ContextRef>, mode: Mode) -> Store {
+    match option(ctx, b"error_store") {
+        None => auto_store(mode),
+        Some(v) => match enum_option(vm, &v, "StreamErrorStore").as_deref() {
+            Ok("None") => Store::None,
+            Ok("NonTerminating") => Store::NonTerminating,
+            Ok("Terminating") => Store::Terminating,
+            Ok("All") => Store::All,
+            Ok(_) => auto_store(mode),
+            Err(()) => {
+                let t = vm.throw(
+                    "TypeError",
+                    "stream context option 'error_store' must be of type StreamErrorStore",
+                );
+                bridge::set_pending(t);
+                auto_store(mode)
+            }
+        },
+    }
+}
+
+/// Calls the context's `error_handler` with the operation's errors.
+fn call_handler(vm: &mut Vm, handler: &Value, entries: &[Entry]) {
+    match errors_array(vm, entries) {
+        Ok(arr) => {
+            if vm.is_callable(handler) {
+                if let Err(t) = vm.call_value(handler, vec![arr]) {
+                    bridge::set_pending(t);
+                }
+            } else if !bridge::has_pending() {
+                // `zend_is_callable()`'s error text says why.
+                let why = vm.callable_error_message(handler);
+                let t = vm.throw(
+                    "TypeError",
+                    &format!("stream error handler must be a valid callback, {why}"),
+                );
+                bridge::set_pending(t);
+            }
+        }
+        Err(t) => bridge::set_pending(t),
+    }
+}
+
 fn report_in(vm: &mut Vm, ctx: Option<&ContextRef>, diags: Vec<Diagnostic>) {
     let mut entries = Vec::new();
     for d in diags {
@@ -216,40 +297,8 @@ fn report_in(vm: &mut Vm, ctx: Option<&ContextRef>, diags: Vec<Diagnostic>) {
     if entries.is_empty() {
         return;
     }
-    let mode = match option(ctx, b"error_mode") {
-        None => Mode::Error,
-        Some(v) => match enum_option(vm, &v, "StreamErrorMode").as_deref() {
-            Ok("Exception") => Mode::Exception,
-            Ok("Silent") => Mode::Silent,
-            Ok(_) => Mode::Error,
-            Err(()) => {
-                let t = vm.throw(
-                    "TypeError",
-                    "stream context option 'error_mode' must be of type StreamErrorMode",
-                );
-                bridge::set_pending(t);
-                Mode::Error
-            }
-        },
-    };
-    let store = match option(ctx, b"error_store") {
-        None => auto_store(mode),
-        Some(v) => match enum_option(vm, &v, "StreamErrorStore").as_deref() {
-            Ok("None") => Store::None,
-            Ok("NonTerminating") => Store::NonTerminating,
-            Ok("Terminating") => Store::Terminating,
-            Ok("All") => Store::All,
-            Ok(_) => auto_store(mode),
-            Err(()) => {
-                let t = vm.throw(
-                    "TypeError",
-                    "stream context option 'error_store' must be of type StreamErrorStore",
-                );
-                bridge::set_pending(t);
-                auto_store(mode)
-            }
-        },
-    };
+    let mode = error_mode(vm, ctx);
+    let store = error_store(vm, ctx, mode);
     let terminating = entries.iter().any(|e| e.terminating);
     match mode {
         Mode::Error => {
@@ -267,24 +316,7 @@ fn report_in(vm: &mut Vm, ctx: Option<&ContextRef>, diags: Vec<Diagnostic>) {
     // zend_call_function() does nothing while an exception is pending.
     let handler = option(ctx, b"error_handler").filter(|_| !bridge::has_pending());
     if let Some(handler) = handler {
-        match errors_array(vm, &entries) {
-            Ok(arr) => {
-                if vm.is_callable(&handler) {
-                    if let Err(t) = vm.call_value(&handler, vec![arr]) {
-                        bridge::set_pending(t);
-                    }
-                } else if !bridge::has_pending() {
-                    // `zend_is_callable()`'s error text says why.
-                    let why = vm.callable_error_message(&handler);
-                    let t = vm.throw(
-                        "TypeError",
-                        &format!("stream error handler must be a valid callback, {why}"),
-                    );
-                    bridge::set_pending(t);
-                }
-            }
-            Err(t) => bridge::set_pending(t),
-        }
+        call_handler(vm, &handler, &entries);
     }
     let kept: Vec<Entry> = entries
         .into_iter()
@@ -469,6 +501,26 @@ mod tests {
         }
     }
 
+    /// The operation context is read from its flag first: it must follow
+    /// every way the slot fills and empties.
+    #[test]
+    fn operation_context_flag_follows_the_slot() {
+        use php_streams::context::StreamContext;
+        super::set_operation_context(None);
+        assert!(super::operation_context().is_none());
+        let ctx = StreamContext::new().shared();
+        super::set_operation_context(Some(Rc::clone(&ctx)));
+        let got = super::operation_context().expect("set");
+        assert!(Rc::ptr_eq(&got, &ctx));
+        super::set_operation_context(None);
+        assert!(super::operation_context().is_none());
+        super::set_operation_context(Some(Rc::clone(&ctx)));
+        super::shutdown();
+        assert!(super::operation_context().is_none());
+        // Only `ctx` and `got` hold it: the slot let its reference go.
+        assert_eq!(Rc::strong_count(&ctx), 2);
+    }
+
     /// `php_stream_call_error_handler()`: the `TypeError` for a handler that
     /// is not callable carries `zend_is_callable()`'s reason.
     #[test]
@@ -496,6 +548,61 @@ try {
         assert_eq!(
             String::from_utf8_lossy(&bytes),
             "stream error handler must be a valid callback, function \"no_such_handler\" not found or invalid function name\n"
+        );
+    }
+
+    /// Operations on open plain-file and memory streams report their
+    /// errors once the operation has ended (`php_stream_error_operation_end`):
+    /// an error handler may use the same stream, and its exception leaves
+    /// the call. Expected output from PHP 8.5.
+    #[test]
+    fn self_contained_operations_report_after_they_end() {
+        let sink = Sink::default();
+        let streams = crate::Streams;
+        let exts: [&dyn Extension; 1] = [&streams];
+        let mut vm = Vm::with_extensions(&VmOptions { ini: vec![] }, Box::new(sink.clone()), &exts);
+        vm.run_script(
+            br#"<?php
+$path = tempnam(sys_get_temp_dir(), 'sc');
+file_put_contents($path, "line1\nline2\n");
+$f = fopen($path, 'r');
+var_dump(fwrite($f, "abc"));
+set_error_handler(function ($no, $str) use (&$f) {
+    echo "handler: $str\n";
+    var_dump(ftell($f), fgets($f));
+    throw new Exception("from handler");
+});
+try { var_dump(fwrite($f, "abc")); } catch (Exception $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+var_dump(fgets($f));
+$m = fopen('php://memory', 'r');
+try { var_dump(fwrite($m, "abc")); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+restore_error_handler();
+var_dump(fwrite($m, "abc"));
+$t = fopen('php://temp', 'w+');
+var_dump(fwrite($t, "xyz"), rewind($t), fread($t, 10), fread($t, 10), feof($t));
+fclose($f); fclose($m); fclose($t);
+unlink($path);
+"#,
+            "test.php",
+        );
+        drop(vm);
+        let bytes = sink.0.borrow().clone();
+        assert_eq!(
+            String::from_utf8_lossy(&bytes),
+            "\nNotice: fwrite(): Write of 3 bytes failed with errno=9 Bad file descriptor in test.php on line 5\n\
+             bool(false)\n\
+             handler: fwrite(): Write of 3 bytes failed with errno=9 Bad file descriptor\n\
+             int(0)\n\
+             string(6) \"line1\n\"\n\
+             Exception: from handler\n\
+             string(6) \"line2\n\"\n\
+             bool(false)\n\
+             bool(false)\n\
+             int(3)\n\
+             bool(true)\n\
+             string(3) \"xyz\"\n\
+             string(0) \"\"\n\
+             bool(true)\n"
         );
     }
 }

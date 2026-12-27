@@ -17,7 +17,7 @@ use std::ptr;
 
 use crate::ffi;
 use crate::object::{set_old_ns, NS_TAG_HOOK};
-use crate::raw::{cs, Ns, N};
+use crate::raw::{cs, opt_cstr, Ns, N};
 
 /// `DOM_XHTML_NS_URI`.
 pub const XHTML_NS: &[u8] = b"http://www.w3.org/1999/xhtml";
@@ -384,8 +384,10 @@ pub(crate) fn reconcile_attribute_namespace_after_insertion(attr: N) {
     let Some(node) = attr.parent() else { return };
     // SAFETY: live nodes and namespace records.
     unsafe {
-        let matching = ffi::xmlSearchNs(node.doc_ptr(), node.p(), ans.prefix_ptr());
-        if !matching.is_null() && ffi::xmlStrEqual((*matching).href, ans.href_ptr()) != 0 {
+        let matching = crate::raw::search_ns(node.doc_ptr(), node.p(), ans.prefix_ptr());
+        if !matching.is_null()
+            && crate::raw::str_eq(opt_cstr((*matching).href), opt_cstr(ans.href_ptr()))
+        {
             attr.set_ns(matching);
         } else if !ans.prefix_ptr().is_null() {
             ffi::xmlReconciliateNs(node.doc_ptr(), node.p());
@@ -510,21 +512,11 @@ pub(crate) fn in_scope_ns(
 
 /// `php_dom_get_in_scope_ns_legacy` (`xmlGetNsList`).
 pub(crate) fn in_scope_ns_legacy(node: N) -> Vec<*mut ffi::xmlNs> {
-    let mut out = Vec::new();
-    // SAFETY: node is live; the returned array is NULL-terminated and freed.
-    unsafe {
-        let list = ffi::xmlGetNsList(node.doc_ptr(), node.p());
-        if list.is_null() {
-            return out;
-        }
-        let mut i = 0;
-        while !(*list.add(i)).is_null() {
-            out.push(*list.add(i));
-            i += 1;
-        }
-        crate::raw::xml_free(list.cast());
-    }
-    out
+    // SAFETY: node is live.
+    let list = unsafe { php_libxml::raw::tree::ns_list(node.p().cast()) };
+    list.into_iter()
+        .map(<*mut php_libxml::ffi::xmlNs>::cast)
+        .collect()
 }
 
 /// Temporarily materialised `nsDef` entries (`dom_relink_ns_decls`) so
@@ -624,7 +616,7 @@ impl NsLinks {
             if ns.prefix_ptr().is_null() {
                 self.saved_ns.push((node, ns.p()));
                 // SAFETY: live element.
-                let found = unsafe { ffi::xmlSearchNs(node.doc_ptr(), node.p(), ptr::null()) };
+                let found = unsafe { crate::raw::search_ns(node.doc_ptr(), node.p(), ptr::null()) };
                 node.set_ns(found);
             } else {
                 self.add_synthetic(node, ns);

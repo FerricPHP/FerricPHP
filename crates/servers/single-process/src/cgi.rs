@@ -31,6 +31,8 @@ pub struct RequestFacts<'a> {
     pub conn: &'a ConnVars,
     /// The document root.
     pub document_root: &'a Path,
+    /// `--server-name`: the name `SERVER_NAME` gives.
+    pub server_name: Option<&'a str>,
 }
 
 /// The variables a connection gives all its requests (`REMOTE_ADDR`,
@@ -105,20 +107,14 @@ pub fn merge_headers<'a>(
     out
 }
 
-/// The value `nginx` gives `$server_name` when none is configured: the
-/// `Host` header without its port, else the local address.
+/// `SERVER_NAME`: the configured name, else the address the connection
+/// came in on, as `php -S` gives its listen host. Never the `Host` header:
+/// nginx's `$server_name` is the `server_name` its configuration gives,
+/// and applications trust `SERVER_NAME` where they would not trust `Host`
+/// (`WordPress` builds its password-reset mail from it, CVE-2017-8295).
 fn server_name(f: &RequestFacts<'_>) -> Vec<u8> {
-    f.headers.iter().find(|(k, _)| k == "host").map_or_else(
-        || f.conn.server_addr.clone(),
-        |(_, v)| {
-            let v = v.as_slice();
-            // `[::1]:8080` keeps its brackets; `host:8080` loses the port.
-            match v.iter().rposition(|&b| b == b':') {
-                Some(i) if !v[i..].contains(&b']') => v[..i].to_vec(),
-                _ => v.to_vec(),
-            }
-        },
-    )
+    f.server_name
+        .map_or_else(|| f.conn.server_addr.clone(), |n| n.as_bytes().to_vec())
 }
 
 /// `PHP_SELF`: the script's name and the path info after it, as `php -S`
@@ -245,7 +241,7 @@ pub fn head_end(buf: &[u8]) -> Option<usize> {
 /// skipped, as nginx skips them.
 pub fn parse_head(head: &[u8]) -> Head {
     let mut out = Head {
-        headers: Vec::with_capacity(head.iter().filter(|&&b| b == b'\n').count() + 1),
+        headers: Vec::with_capacity(head.split(|&b| b == b'\n').count()),
         ..Head::default()
     };
     let mut status = None;
@@ -468,6 +464,7 @@ mod tests {
             content_length: 0,
             conn: &conn,
             document_root: Path::new("/srv/www"),
+            server_name: None,
         };
         let target = Target::Script {
             filename: PathBuf::from("/srv/www/index.php"),
@@ -494,7 +491,8 @@ mod tests {
         );
         assert_eq!(get("SCRIPT_NAME").as_deref(), Some("/index.php"));
         assert_eq!(get("PATH_INFO").as_deref(), Some("/a"));
-        assert_eq!(get("SERVER_NAME").as_deref(), Some("example.test"));
+        // The address the connection came in on, not the `Host` header.
+        assert_eq!(get("SERVER_NAME").as_deref(), Some("10.0.0.1"));
         assert_eq!(get("SERVER_PORT").as_deref(), Some("8080"));
         assert_eq!(get("REMOTE_ADDR").as_deref(), Some("10.0.0.2"));
         assert_eq!(get("CONTENT_LENGTH").as_deref(), Some(""));
@@ -502,6 +500,43 @@ mod tests {
         assert_eq!(
             get("HTTP_X_FORWARDED_FOR").as_deref(),
             Some("1.2.3.4, 5.6.7.8")
+        );
+    }
+
+    #[test]
+    fn server_name_is_configured_never_the_host_header() {
+        let headers = vec![("host".to_string(), b"evil.example".to_vec())];
+        let conn = ConnVars::new(
+            "10.0.0.2:5555".parse().unwrap(),
+            "10.0.0.1:8080".parse().unwrap(),
+        );
+        let target = Target::Script {
+            filename: PathBuf::from("/srv/www/index.php"),
+            name: "/index.php".to_string(),
+            path_info: None,
+        };
+        let name = |server_name| {
+            let facts = RequestFacts {
+                method: "GET",
+                request_uri: "/",
+                document_uri: "/index.php",
+                query: "",
+                protocol: "HTTP/1.1",
+                headers: &headers,
+                content_length: 0,
+                conn: &conn,
+                document_root: Path::new("/srv/www"),
+                server_name,
+            };
+            variables(&facts, &target)
+                .into_iter()
+                .find(|(k, _)| k == b"SERVER_NAME")
+                .map(|(_, v)| v)
+        };
+        assert_eq!(name(None).as_deref(), Some(&b"10.0.0.1"[..]));
+        assert_eq!(
+            name(Some("www.example.com")).as_deref(),
+            Some(&b"www.example.com"[..])
         );
     }
 }

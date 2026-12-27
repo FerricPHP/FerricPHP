@@ -231,12 +231,8 @@ fn ssl_options(ctx: Option<&ContextRef>) -> Value {
     let Some(c) = ctx else {
         return Value::Array(ZArray::new());
     };
-    if let Some(cell) = res::ctx_cell_of_lib(c) {
-        if let Some(v) = cell.options.borrow().get_str(b"ssl") {
-            return v.clone();
-        }
-    }
-    Value::Array(ZArray::new())
+    c.with_options(|o| o.get_str(b"ssl").cloned())
+        .unwrap_or_else(|| Value::Array(ZArray::new()))
 }
 
 /// `php_stream_xport_create()`: a client or server stream for `address`,
@@ -711,7 +707,7 @@ fn server_socket(
     };
     r.map(|(fd, label)| {
         let mut s = sock_stream(fd, label, None);
-        s.orig_path = Some(address.as_bytes().to_vec());
+        s.orig_path = Some(address.as_bytes().into());
         s
     })
     .map_err(|e| io_err(&e))
@@ -720,7 +716,8 @@ fn server_socket(
 fn stream_socket_server(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let addr = php_runtime::message::text(&str_arg(a, 0)).into_owned();
     let flags = if a.has(3) { a.int(3) } else { 12 };
-    let ctx = res::context_arg(vm, a, 4, false)?;
+    // `php_stream_context_from_zval(zcontext, flags & PHP_FILE_NO_DEFAULT_CONTEXT)`.
+    let ctx = res::context_arg(vm, a, 4, flags & 16 != 0)?;
     set_ref(a, 1, Value::Int(0));
     set_ref(a, 2, bytes(""));
     match xport_create(vm, &addr, None, true, flags, None, ctx)? {
@@ -917,6 +914,9 @@ fn stream_socket_accept(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         };
     }
+    // The accepted socket shares the server's context
+    // (`php_tcp_sockop_accept()`, main/streams/xp_socket.c).
+    conn.context = listener_ctx;
     Ok(res::new_stream(conn, None))
 }
 
@@ -1065,7 +1065,8 @@ fn stream_socket_recvfrom(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn stream_socket_sendto(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let data = str_arg(a, 1);
+    let data = a.str(1);
+    let data = data.as_bytes();
     let flags = i32::try_from(a.int(2)).unwrap_or(0);
     let has_fd = cell
         .get()
@@ -1093,7 +1094,7 @@ fn stream_socket_sendto(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let fd = s.cast(CastAs::FdForSelect, false)?;
         let flags = flags | libc::MSG_NOSIGNAL;
         let r = if let Some(addr) = &addr {
-            php_streams::sys::sendto(fd, &data, flags, addr)
+            php_streams::sys::sendto(fd, data, flags, addr)
         } else {
             // SAFETY: `data` is valid for `data.len()` bytes.
             let n = unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), flags) };
