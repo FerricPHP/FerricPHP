@@ -130,6 +130,16 @@ missing_panics_doc = "allow"
 [profile.release]
 lto = "fat"
 codegen-units = 1
+strip = "symbols"
+# Unwinding is required by php-server, mod_php, and pcre JIT recovery.
+panic = "unwind"
+
+# Faster local release builds when iterating (trades cross-CGU optimisation
+# for shorter link times; use `--release` for shipping/benchmark binaries).
+[profile.release-fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 50
 
 # Stripped, size-optimised WebAssembly release profile (`ferricphp.wasm`).
 [profile.wasm-release]

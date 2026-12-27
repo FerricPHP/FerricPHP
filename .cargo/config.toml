@@ -15,25 +15,8 @@ RUST_TEST_THREADS = "8"
 # `php_runtime::hint`) into separate cold functions, as GCC's default
 # `-freorder-blocks-and-partition` moves C PHP's into `.text.unlikely`.
 [target.x86_64-unknown-linux-gnu]
-# mold+clang linker here improves link time on --release from 20 minutes to 12?  mins
-# sudo apt install mold clang
+# mold+clang cuts release link times dramatically (installed by CI apt-x64 and
+# documented in INSTALL.md). Override with CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc
+# if building without clang/mold.
 rustflags = ["-C", "link-arg=-fuse-ld=mold", "-C", "link-arg=-Wl,-z,keep-text-section-prefix", "-C", "llvm-args=-hot-cold-split=true"]
 linker = "clang"
-
-# in release mode, debug info or symbol tables can bloat the binary
-[profile.release]
-strip = true
-# LTO thin is tolerable here, becasue not having it here causes the release build to add 20 MINUTES to the pre-link
-lto = "thin"
-# abort is faster and smaller than unwinding... but we cant use it as php-server, and mod_php and pcre jit use unwind.
-panic = "unwind"
-# this optimises it all together as one big binary... but is slow
-codegen-units = 50
-
-
-# this takes forever so we call it something that isnt --release
-[profile.slow_fat_lto]
-inherits = "release"
-lto = true
-strip = true
-codegen-units = 1
