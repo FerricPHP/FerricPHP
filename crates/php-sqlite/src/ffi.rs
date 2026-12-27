@@ -565,6 +565,38 @@ fn gone_calls(schema: Option<&String>, db: &str, by: [&str; 2]) -> Vec<AuthCall>
     ]
 }
 
+/// Whether `stmt` drops an object the databases don't have, or not in the
+/// one it names.
+fn drops_nothing(conn: &Arc<tc::Connection>, stmt: &turso_core::ast::Stmt) -> bool {
+    use turso_core::ast::Stmt;
+    let (Stmt::DropTable { tbl_name: q, .. }
+    | Stmt::DropView { view_name: q, .. }
+    | Stmt::DropIndex { idx_name: q, .. }
+    | Stmt::DropTrigger {
+        trigger_name: q, ..
+    }) = stmt
+    else {
+        return false;
+    };
+    let name = q.name.as_str();
+    let given = q.namespace.as_ref().map(|n| n.as_str().to_string());
+    let plain = given.as_ref().and_then(|given| {
+        let rules = dialect::rules(conn)?;
+        rules.attached_as(given)
+    });
+    let database = plain.or(given);
+    let found = dialect::find_all(conn, database.as_deref(), |id, _| {
+        conn.with_schema(id, |schema| match stmt {
+            Stmt::DropIndex { .. } => schema
+                .get_index_by_name(tc::NamespaceId::ROOT, name)
+                .map(|_| ()),
+            Stmt::DropTrigger { .. } => schema.get_trigger(tc::NamespaceId::ROOT, name).map(|_| ()),
+            _ => None,
+        })
+    });
+    found.is_none() && dialect::find(conn, database.as_deref(), name).is_none()
+}
+
 /// The authorizer calls `SQLite` makes while compiling the statement
 /// at the start of `sql`: the statement's own action, column `SQLITE_READ`
 /// calls, and for schema changes, the write to the schema table. With `all`
@@ -620,6 +652,10 @@ fn authorizer_calls(
     };
     let there =
         |db: &str, name: &str| conn.is_some_and(|c| dialect::find(c, Some(db), name).is_some());
+    // `SQLite` asks nothing about the drop of what isn't there.
+    if conn.is_some_and(|c| drops_nothing(c, &stmt)) {
+        return Vec::new();
+    }
     match stmt {
         Stmt::Attach { expr, .. } => vec![call(SQLITE_ATTACH, name_argument(&expr), None, None)],
         _ if !all => Vec::new(),
@@ -2389,15 +2425,16 @@ impl Connection {
 
     /// Prepares the first statement of `sql`, returning it (`None` when the
     /// text holds no statement) and the number of bytes it used.
+    #[allow(clippy::too_many_lines)]
     fn prepare_engine(&self, sql: &[u8]) -> Result<(Option<tc::Statement>, usize), i32> {
         let Some(conn) = self.engine() else {
             return Err(SQLITE_MISUSE);
         };
         self.rules.names_file.set(None);
         let _preparing = dialect::preparing(&conn);
+        self.read_again(&conn).map_err(|e| self.fail(e))?;
         let asked = self.authorize(sql)?;
         self.changed.set(None);
-        self.read_again(&conn).map_err(|e| self.fail(e))?;
         // A statement that is not to run as it is has no other effect either.
         self.as_written
             .set(matches!(asked, Asked::Run | Asked::Unread));
@@ -2489,7 +2526,19 @@ impl Connection {
                 self.set_error(SQLITE_OK, None);
                 Ok((None, sql.len()))
             }
-            Err(err) => Err(self.fail_in(err, sql)),
+            Err(err) => {
+                let nothing = match &err {
+                    LimboError::ParseError(m) | LimboError::InvalidArgument(m) => {
+                        messages::nothing_to_drop(m, sql)
+                    }
+                    _ => None,
+                };
+                let Some((nothing, used)) = nothing else {
+                    return Err(self.fail_in(err, sql));
+                };
+                self.set_error(SQLITE_OK, None);
+                self.prepare_internal(&nothing).map(|s| (Some(s), used))
+            }
         }
     }
 
@@ -2979,6 +3028,9 @@ impl Connection {
         let mut ask = |code: i32, args: [Option<&str>; 4]| {
             auth.authorize(code, args.map(|v| v.map(str::as_bytes)))
         };
+        // What is asked depends on what there is: it has to be what the engine
+        // is going to find.
+        conn.maybe_update_schema();
         let mut nothing = false;
         let calls = authorizer_calls(sql, auth.wants_all(), Some(&conn));
         let file = calls.iter().any(|(code, _)| *code == SQLITE_ATTACH);
@@ -4631,6 +4683,41 @@ mod tests {
         version.finalize();
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drop_if_exists_in_an_unknown_database() {
+        let db = open();
+        for (sql, reads) in [
+            ("drop table if exists x.t", false),
+            ("DROP INDEX IF EXISTS [x].\"t\" ;", false),
+            ("drop view if exists x.t", false),
+            ("drop trigger if exists x.t", true),
+        ] {
+            let stmt = db.prepare(sql.as_bytes()).expect(sql);
+            assert_eq!(stmt.readonly(), reads, "{sql}");
+            assert_eq!(stmt.sql(), sql.as_bytes());
+            assert_eq!(stmt.step(), SQLITE_DONE, "{sql}");
+        }
+        let all = b"drop table if exists x.t; create table made(a)";
+        assert_eq!(db.exec(all), Ok(()));
+        assert_eq!(db.exec(b"drop table made"), Ok(()));
+        for (sql, message) in [
+            ("drop table x.t", "no such table: x.t"),
+            ("drop index \"a b\".[c d]", "no such index: a b.c d"),
+            ("drop view main.v", "no such view: main.v"),
+            ("explain drop trigger x.t", "no such trigger: x.t"),
+            ("alter table x.t rename to u", "no such table: x.t"),
+            ("create temp table x.t(a)", "unknown database x"),
+            (
+                "create temp table main.t(a)",
+                "temporary table name must be unqualified",
+            ),
+            ("create table if not exists x.t(a)", "unknown database x"),
+        ] {
+            assert!(db.prepare(sql.as_bytes()).is_err(), "{sql}");
+            assert_eq!(String::from_utf8_lossy(&db.errmsg()), message, "{sql}");
+        }
     }
 
     #[test]
