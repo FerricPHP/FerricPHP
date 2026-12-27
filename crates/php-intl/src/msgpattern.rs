@@ -10,6 +10,7 @@
 //! coarse (exact ICU errors come from ICU itself).
 
 use crate::error::UErrorCode;
+use crate::ffi::UParseError;
 use crate::uprops::has_binary_property;
 use crate::uprops::prop::{PATTERN_SYNTAX, PATTERN_WHITE_SPACE};
 
@@ -121,17 +122,45 @@ fn is_identifier(c: u16) -> bool {
         || has_binary_property(u32::from(c), PATTERN_WHITE_SPACE))
 }
 
-type PResult<T> = Result<T, UErrorCode>;
+type PResult<T> = Result<T, (UErrorCode, UParseError)>;
+
+fn make_parse_error(msg: &[u16], index: usize) -> UParseError {
+    let mut pe = UParseError {
+        line: 0,
+        offset: i32::try_from(index).unwrap_or(-1),
+        preContext: [0; 16],
+        postContext: [0; 16],
+    };
+    let clamped = index.min(msg.len());
+    let pre_start = clamped.saturating_sub(15);
+    let pre = &msg[pre_start..clamped];
+    pe.preContext[..pre.len()].copy_from_slice(pre);
+    if clamped < msg.len() {
+        let post_end = (clamped + 15).min(msg.len());
+        let post = &msg[clamped..post_end];
+        pe.postContext[..post.len()].copy_from_slice(post);
+    }
+    pe
+}
 
 impl MessagePattern {
     /// Parses a `MessageFormat` pattern.
-    pub fn parse(pattern: &[u16]) -> PResult<Self> {
+    pub fn parse(pattern: &[u16]) -> Result<Self, UErrorCode> {
+        Self::parse_with_error(pattern).map_err(|(c, _)| c)
+    }
+
+    /// Parses a `MessageFormat` pattern, filling [`UParseError`] on failure.
+    pub fn parse_with_error(pattern: &[u16]) -> Result<Self, (UErrorCode, UParseError)> {
         let mut p = Self {
             msg: pattern.to_vec(),
             ..Self::default()
         };
         p.parse_message(0, 0, 0, ArgType::None)?;
         Ok(p)
+    }
+
+    fn err(&self, code: UErrorCode, index: usize) -> (UErrorCode, UParseError) {
+        (code, make_parse_error(&self.msg, index))
     }
 
     /// The pattern string.
@@ -275,7 +304,7 @@ impl MessagePattern {
         parent: ArgType,
     ) -> PResult<usize> {
         if nesting > MAX_VALUE {
-            return Err(UErrorCode::INDEX_OUTOFBOUNDS_ERROR);
+            return Err(self.err(UErrorCode::INDEX_OUTOFBOUNDS_ERROR, index));
         }
         let msg_start = self.parts.len();
         self.add_part(PartType::MsgStart, index, start_len, nesting);
@@ -333,7 +362,7 @@ impl MessagePattern {
             }
         }
         if nesting > 0 {
-            return Err(UErrorCode::UNMATCHED_BRACES);
+            return Err(self.err(UErrorCode::UNMATCHED_BRACES, index));
         }
         self.add_limit_part(msg_start, PartType::MsgLimit, index, 0, nesting);
         Ok(index)
@@ -390,7 +419,7 @@ impl MessagePattern {
         let name_index = self.skip_white(index + start_len);
         let len = self.msg.len();
         if name_index == len {
-            return Err(UErrorCode::UNMATCHED_BRACES);
+            return Err(self.err(UErrorCode::UNMATCHED_BRACES, name_index));
         }
         let mut index = self.skip_identifier(name_index);
         let number = self.parse_arg_number(name_index, index);
@@ -401,18 +430,18 @@ impl MessagePattern {
             self.has_arg_names = true;
             self.add_part(PartType::ArgName, name_index, index - name_index, 0);
         } else {
-            return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+            return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, name_index));
         }
         index = self.skip_white(index);
         if index == len {
-            return Err(UErrorCode::UNMATCHED_BRACES);
+            return Err(self.err(UErrorCode::UNMATCHED_BRACES, name_index));
         }
         let mut c = self.msg[index];
         let mut arg_type = ArgType::None;
         if c == RBRACE {
             // done
         } else if c != u16::from(b',') {
-            return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+            return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, name_index));
         } else {
             let type_index = self.skip_white(index + 1);
             index = type_index;
@@ -425,11 +454,11 @@ impl MessagePattern {
             let length = index - type_index;
             index = self.skip_white(index);
             if index == len {
-                return Err(UErrorCode::UNMATCHED_BRACES);
+                return Err(self.err(UErrorCode::UNMATCHED_BRACES, name_index));
             }
             c = self.msg[index];
             if length == 0 || (c != u16::from(b',') && c != RBRACE) {
-                return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+                return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, name_index));
             }
             arg_type = ArgType::Simple;
             if length == 6 {
@@ -452,7 +481,7 @@ impl MessagePattern {
             }
             if c == RBRACE {
                 if arg_type != ArgType::Simple {
-                    return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+                    return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, name_index));
                 }
             } else {
                 index += 1;
@@ -480,7 +509,7 @@ impl MessagePattern {
             if c == APOS {
                 index = self
                     .index_of(APOS, index)
-                    .ok_or(UErrorCode::PATTERN_SYNTAX_ERROR)?
+                    .ok_or_else(|| self.err(UErrorCode::PATTERN_SYNTAX_ERROR, index - 1))?
                     + 1;
             } else if c == LBRACE {
                 nested += 1;
@@ -494,29 +523,29 @@ impl MessagePattern {
                 }
             }
         }
-        Err(UErrorCode::UNMATCHED_BRACES)
+        Err(self.err(UErrorCode::UNMATCHED_BRACES, start))
     }
 
     fn parse_choice_style(&mut self, index: usize, nesting: i32) -> PResult<usize> {
         let mut index = self.skip_white(index);
         let len = self.msg.len();
         if index == len || self.msg[index] == RBRACE {
-            return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+            return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, index));
         }
         loop {
             let number_index = index;
             index = self.skip_double(index);
             if index == number_index {
-                return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+                return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, number_index));
             }
             self.parse_double(number_index, index, true)?;
             index = self.skip_white(index);
             if index == len {
-                return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+                return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, index));
             }
             let c = self.msg[index];
             if !(c == POUND || c == u16::from(b'<') || c == 0x2264) {
-                return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+                return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, index));
             }
             self.add_part(PartType::ArgSelector, index, 1, 0);
             index = self.parse_message(index + 1, 0, nesting + 1, ArgType::Choice)?;
@@ -547,11 +576,14 @@ impl MessagePattern {
             let eos = index == len;
             if eos || self.msg[index] == RBRACE {
                 if eos || !has_other {
-                    return Err(if has_other {
-                        UErrorCode::PATTERN_SYNTAX_ERROR
-                    } else {
-                        UErrorCode::DEFAULT_KEYWORD_MISSING
-                    });
+                    return Err(self.err(
+                        if has_other {
+                            UErrorCode::PATTERN_SYNTAX_ERROR
+                        } else {
+                            UErrorCode::DEFAULT_KEYWORD_MISSING
+                        },
+                        index,
+                    ));
                 }
                 return Ok(index);
             }
@@ -560,7 +592,7 @@ impl MessagePattern {
                 index = self.skip_double(index + 1);
                 let length = index - selector_index;
                 if length == 1 {
-                    return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+                    return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, selector_index));
                 }
                 self.add_part(PartType::ArgSelector, selector_index, length, 0);
                 self.parse_double(selector_index + 1, index, false)?;
@@ -568,7 +600,7 @@ impl MessagePattern {
                 index = self.skip_identifier(index);
                 let length = index - selector_index;
                 if length == 0 {
-                    return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+                    return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, selector_index));
                 }
                 if arg_type.has_plural_style()
                     && length == 6
@@ -576,12 +608,12 @@ impl MessagePattern {
                     && self.msg.get(selector_index..selector_index + 7) == Some(&offset_colon[..])
                 {
                     if !is_empty {
-                        return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+                        return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, selector_index));
                     }
                     let value_index = self.skip_white(index + 1);
                     index = self.skip_double(value_index);
                     if index == value_index {
-                        return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+                        return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, value_index));
                     }
                     self.parse_double(value_index, index, false)?;
                     is_empty = false;
@@ -594,7 +626,7 @@ impl MessagePattern {
             }
             index = self.skip_white(index);
             if index == len || self.msg[index] != LBRACE {
-                return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+                return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, index));
             }
             index = self.parse_message(index, 1, nesting + 1, arg_type)?;
             is_empty = false;
@@ -609,7 +641,7 @@ impl MessagePattern {
         if c == u16::from(b'-') || c == u16::from(b'+') {
             neg = c == u16::from(b'-');
             if index == limit {
-                return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+                return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, start));
             }
             c = self.msg[index];
             index += 1;
@@ -627,7 +659,7 @@ impl MessagePattern {
                 }
                 return Ok(());
             }
-            return Err(UErrorCode::PATTERN_SYNTAX_ERROR);
+            return Err(self.err(UErrorCode::PATTERN_SYNTAX_ERROR, start));
         }
         let mut value: i32 = 0;
         while (0x30..=0x39).contains(&c) {
@@ -648,7 +680,8 @@ impl MessagePattern {
             index += 1;
         }
         let text: String = String::from_utf16_lossy(&self.msg[start..limit]);
-        let v = c_strtod_full(&text).ok_or(UErrorCode::PATTERN_SYNTAX_ERROR)?;
+        let v = c_strtod_full(&text)
+            .ok_or_else(|| self.err(UErrorCode::PATTERN_SYNTAX_ERROR, start))?;
         self.add_part(PartType::ArgDouble, start, limit - start, 0);
         if let Some(p) = self.parts.last_mut() {
             p.double = v;

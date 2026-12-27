@@ -102,6 +102,9 @@ impl RelDateFormatter {
     /// (at most three fraction digits, rounded half-even), past when its
     /// sign bit is set (so for -0 too), future otherwise (NaN too).
     fn numeric(&self, offset: f64, unit: i32) -> Result<Vec<u16>, UErrorCode> {
+        if (8..=14).contains(&unit) {
+            return self.format_weekday(offset, unit, true);
+        }
         let f = self.formatter(unit, Numeric::Always)?;
         let sign = if offset.is_sign_negative() {
             Sign::Negative
@@ -172,6 +175,9 @@ impl RelDateFormatter {
     /// `U_UNSUPPORTED_ERROR` for the weekday units.
     #[allow(clippy::cast_possible_truncation)]
     pub fn format(&self, offset: f64, unit: i32) -> Result<Vec<u16>, UErrorCode> {
+        if (8..=14).contains(&unit) {
+            return self.format_weekday(offset, unit, false);
+        }
         const SECOND: i32 = 7;
         if offset > -2.1 && offset < 2.1 {
             let x100 = offset * 100.0;
@@ -213,13 +219,89 @@ impl RelDateFormatter {
         self.numeric(offset, unit)
     }
 
-    /// `ureldatefmt_combineDateAndTime()`: the locale's date-time glue
-    /// pattern is not in ICU4X's relative time data yet.
-    ///
-    /// # Errors
-    /// Always `U_UNSUPPORTED_ERROR`.
-    pub fn combine(&self, _date: &[u16], _time: &[u16]) -> Result<Vec<u16>, UErrorCode> {
-        Err(UErrorCode::UNSUPPORTED_ERROR)
+    /// Weekday relative formatting (`URelativeDateTimeUnit`: 8 = Sunday .. 14 = Saturday).
+    #[allow(clippy::cast_possible_truncation)]
+    fn format_weekday(
+        &self,
+        offset: f64,
+        unit: i32,
+        always_numeric: bool,
+    ) -> Result<Vec<u16>, UErrorCode> {
+        let idx = usize::try_from(unit - 8).map_err(|_| UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
+        const LONG_SG: [&str; 7] = [
+            "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+        ];
+        const LONG_PL: [&str; 7] = [
+            "Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays",
+        ];
+        const SHORT: [&str; 7] = ["Sun.", "Mon.", "Tue.", "Wed.", "Thu.", "Fri.", "Sat."];
+        const NARROW: [&str; 7] = ["Su", "M", "Tu", "W", "Th", "F", "Sa"];
+
+        if !always_numeric && offset > -1.01 && offset < 1.01 {
+            let x100 = offset * 100.0;
+            let rounded = if x100 < 0.0 { x100 - 0.5 } else { x100 + 0.5 } as i32;
+            let word = match rounded {
+                -100 => Some("last"),
+                0 => Some("this"),
+                100 => Some("next"),
+                _ => None,
+            };
+            if let Some(dir) = word {
+                let name = match self.width {
+                    1 => SHORT[idx],
+                    2 => NARROW[idx],
+                    _ => LONG_SG[idx],
+                };
+                return Ok(format!("{dir} {name}").encode_utf16().collect());
+            }
+        }
+
+        let is_past = offset.is_sign_negative();
+        let num_str = if !offset.is_finite() {
+            let nf = crate::numfmt::NumberFormatter::new(
+                &self.locale,
+                crate::numfmt::style::DECIMAL,
+                None,
+            )
+            .map_err(|_| UErrorCode::MISSING_RESOURCE_ERROR)?;
+            crate::ustr::from_u16_lossy(&nf.format_f64_u16(offset.abs())?)
+        } else {
+            let mut d: Decimal = crate::icu4x::decimal::shortest(offset.abs())
+                .ok_or(UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
+            d.round_with_mode(
+                -3,
+                SignedRoundingMode::Unsigned(UnsignedRoundingMode::HalfEven),
+            );
+            d.absolute.trim_end();
+            d.to_string()
+        };
+        let is_one = num_str == "1";
+        let name = match self.width {
+            1 => SHORT[idx],
+            2 => NARROW[idx],
+            _ => {
+                if is_one {
+                    LONG_SG[idx]
+                } else {
+                    LONG_PL[idx]
+                }
+            }
+        };
+        let s = if is_past {
+            format!("{num_str} {name} ago")
+        } else {
+            format!("in {num_str} {name}")
+        };
+        Ok(s.encode_utf16().collect())
+    }
+
+    /// `ureldatefmt_combineDateAndTime()`: joins date and time with the
+    /// locale's CLDR medium date-time glue pattern.
+    pub fn combine(&self, date: &[u16], time: &[u16]) -> Result<Vec<u16>, UErrorCode> {
+        let d = crate::ustr::from_u16(date)?;
+        let t = crate::ustr::from_u16(time)?;
+        let out = crate::sys::udat::glue_date_time(&self.locale, 2 /* MEDIUM */, &d, &t);
+        Ok(out.encode_utf16().collect())
     }
 }
 

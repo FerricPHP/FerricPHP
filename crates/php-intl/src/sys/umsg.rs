@@ -1,38 +1,52 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! The former `umsg_*` binding, which validated `MessageFormat` patterns
-//! (formatting itself is in Rust, see `crate::msgformat`).
-//!
-//! ICU is gone from the build: [`MessageFormat::open`] fails with
-//! `U_UNSUPPORTED_ERROR` until the Rust pattern check replaces it.
+//! Rust `MessageFormat` pattern validation replacing the former `umsg_*`
+//! binding (formatting and parsing live in `crate::msgformat`).
 
-use super::Never;
 use crate::error::UErrorCode;
 use crate::ffi::UParseError;
+use crate::msgpattern::MessagePattern;
+use crate::sys::loc;
 
-/// A message format. None can be made yet (see the module docs).
-#[derive(Debug)]
-pub struct MessageFormat(Never);
+/// A validated `MessageFormat` handle (locale + pattern validation).
+#[derive(Debug, Clone)]
+pub struct MessageFormat {
+    locale: String,
+}
 
-#[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)]
 impl MessageFormat {
     /// `umsg_open(pattern, locale)`.
-    pub fn open(_pattern: &[u16], _locale: &str) -> Result<Self, (UErrorCode, UParseError)> {
-        Err((UErrorCode::UNSUPPORTED_ERROR, UParseError::default()))
+    pub fn open(pattern: &[u16], locale: &str) -> Result<Self, (UErrorCode, UParseError)> {
+        if pattern.is_empty() {
+            return Err((UErrorCode::ILLEGAL_ARGUMENT_ERROR, UParseError::default()));
+        }
+        let mut fmt = Self {
+            locale: normalize_locale(locale),
+        };
+        fmt.apply_pattern(pattern)?;
+        Ok(fmt)
     }
 
     /// `umsg_applyPattern()`.
-    pub fn apply_pattern(&mut self, _pattern: &[u16]) -> Result<(), (UErrorCode, UParseError)> {
-        self.0.any()
+    pub fn apply_pattern(&mut self, pattern: &[u16]) -> Result<(), (UErrorCode, UParseError)> {
+        MessagePattern::parse_with_error(pattern)?;
+        Ok(())
     }
 
     /// `umsg_getLocale()`.
     pub fn locale(&self) -> String {
-        self.0.any()
+        self.locale.clone()
     }
 
     /// `umsg_clone()`.
     pub fn try_clone(&self) -> Result<Self, UErrorCode> {
-        self.0.any()
+        Ok(self.clone())
     }
+}
+
+fn normalize_locale(locale: &str) -> String {
+    if locale.eq_ignore_ascii_case("root") {
+        return "root".to_owned();
+    }
+    loc::name(locale).unwrap_or_else(|_| locale.to_owned())
 }

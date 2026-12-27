@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 php-runtime = { path = "../php-runtime" }
+php-date = { path = "../php-date" }
 # ICU4X (Unicode-3.0): the collator, over ICU 74.2's data baked into
 # src/icu4x/data by tools/icu4x-datagen.
 icu_collator = { version = "2.4.1", default-features = false }
@@ -16,6 +17,9 @@ icu_collections = { version = "2.4.0", default-features = false }
 icu_locale_core = { version = "2.4.0", default-features = false }
 icu_locale_fallback = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_calendar = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_time = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_datetime = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 # "logging" sends ICU4X's data-miss warnings to the `log` crate, which has no
 # logger here: without it a debug build prints each miss to stderr.
 icu_provider = { version = "2.4.0", default-features = false, features = ["baked", "logging"] }

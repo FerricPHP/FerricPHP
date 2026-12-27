@@ -29,12 +29,12 @@ use std::sync::OnceLock;
 use crate::error::UErrorCode;
 use resbund::{Opened, Res, Tree};
 
-fn lang() -> &'static Tree {
+pub(crate) fn lang() -> &'static Tree {
     static T: OnceLock<Tree> = OnceLock::new();
     T.get_or_init(|| Tree::new(include_str!("lang.txt")))
 }
 
-fn region() -> &'static Tree {
+pub(crate) fn region() -> &'static Tree {
     static T: OnceLock<Tree> = OnceLock::new();
     T.get_or_init(|| Tree::new(include_str!("region.txt")))
 }
