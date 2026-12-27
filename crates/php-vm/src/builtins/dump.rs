@@ -755,7 +755,7 @@ pub(crate) fn var_dump(
                 out.put(b"}\n");
                 return Ok(());
             }
-            if !r.is_lone() {
+            if r.refcount() > 1 {
                 common = b"&";
             }
             deref = r.get();
