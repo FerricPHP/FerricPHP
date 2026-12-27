@@ -110,6 +110,47 @@ fn mb_strlen(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     state(enc, |st| st.mb_strlen(s.as_bytes(), enc)).map(Value::Int)
 }
 
+/// The `take` characters of `s` from the character `from` on, when `s` is
+/// valid UTF-8 up to the last of them: what follows is not looked at, as it
+/// changes nothing (`mb_get_substr_slow()` stops there too).
+fn utf8_part(s: &[u8], from: usize, take: usize) -> Option<&[u8]> {
+    let ends = from.saturating_add(take);
+    if let Some(head) = s.get(..ends) {
+        if head.is_ascii() {
+            return Some(&head[from..]);
+        }
+    }
+    let start = utf8_offset(s, from);
+    let end = start + utf8_offset(&s[start..], take);
+    std::str::from_utf8(&s[..end]).ok()?;
+    Some(&s[start..end])
+}
+
+/// Where the character `n` of `s` starts (its length if it has no more), by
+/// the bytes that are not continuations.
+fn utf8_offset(s: &[u8], mut n: usize) -> usize {
+    let starts = |b: &u8| b.cast_signed() >= -0x40;
+    let mut at = 0;
+    for block in s.as_chunks::<32>().0 {
+        let here = block.iter().map(|b| u8::from(starts(b))).sum::<u8>();
+        if usize::from(here) > n {
+            break;
+        }
+        n -= usize::from(here);
+        at += 32;
+    }
+    for b in &s[at..] {
+        if starts(b) {
+            if n == 0 {
+                return at;
+            }
+            n -= 1;
+        }
+        at += 1;
+    }
+    at
+}
+
 /// `mb_substr($string, $start, $length = null, $encoding = null)`.
 fn mb_substr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.len() > 4 || args.len() < 2 {
@@ -119,6 +160,18 @@ fn mb_substr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let start = int_or(args, 1, 0)?;
     let len = opt_int(args, 2)?;
     let enc = opt_str(args, 3)?;
+    if let (Ok(from), Some(Ok(take)), true) = (
+        usize::try_from(start),
+        len.map(usize::try_from),
+        is_utf8(enc),
+    ) {
+        if let Some(part) = utf8_part(s.as_bytes(), from, take) {
+            if part.len() > LARGE && !super::strings::fits(super::strings::zstr_size(part.len())) {
+                return None;
+            }
+            return Some(Value::Str(ZStr::init_fast(part)));
+        }
+    }
     if s.len() > LARGE || start == i64::MIN || len == Some(i64::MIN) {
         return None;
     }
