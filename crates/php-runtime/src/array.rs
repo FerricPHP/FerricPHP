@@ -739,15 +739,18 @@ pub struct HashTable {
     data: NonNull<u8>,
     /// `nTableMask`: minus the number of chain heads.
     mask: u32,
-    /// `nTableSize`: elements there is room for; 0 before the first one.
-    cap: u32,
+    /// `HASH_FLAG_*` and ours. Beside the two fields above, as in C: a
+    /// lookup reads these three, and an array's block (48 bytes) lies across
+    /// two cache lines more often the further apart they are.
+    flags: u32,
     /// `nNumUsed`: elements stored, holes included.
     used: u32,
     /// `nNumOfElements`.
     count: u32,
     /// `nInternalPointer`.
     pos: u32,
-    flags: u32,
+    /// `nTableSize`: elements there is room for; 0 before the first one.
+    cap: u32,
     /// `nNextFreeElement`; `i64::MIN` until an integer key is used.
     next_free: i64,
 }
