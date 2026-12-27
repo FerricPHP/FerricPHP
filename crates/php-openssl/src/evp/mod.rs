@@ -19,7 +19,6 @@ mod modes;
 mod names;
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 
 use modes::{BlockCipher, Ccm, Gcm};
 
@@ -165,10 +164,74 @@ mod reason {
     pub const PROV_XTS_DUPLICATED_KEYS: u32 = 149;
 }
 
+/// How many errors the queue holds: `ERR_STATE` is a ring of
+/// `ERR_NUM_ERRORS` (16) slots, of which one stays empty.
+const MAX_ERRORS: usize = 15;
+
+/// `ERR_STATE`: the newest [`MAX_ERRORS`] errors, the oldest first. An array
+/// as in C, not a collection: without a destructor it can still be used
+/// while the thread ends (persistent connections say goodbye over TLS
+/// then), and it takes no memory that `memory_get_usage()` counts.
+#[derive(Clone, Copy)]
+pub(crate) struct Errors {
+    codes: [u64; MAX_ERRORS],
+    len: usize,
+    /// How many errors have left at the front: a mark is the number of
+    /// errors ever queued before it.
+    gone: usize,
+}
+
+impl Errors {
+    const fn new() -> Self {
+        Self {
+            codes: [0; MAX_ERRORS],
+            len: 0,
+            gone: 0,
+        }
+    }
+
+    fn as_slice(&self) -> &[u64] {
+        &self.codes[..self.len]
+    }
+
+    fn push(&mut self, code: u64) {
+        if self.len == MAX_ERRORS {
+            self.drop_front(1);
+        }
+        self.codes[self.len] = code;
+        self.len += 1;
+    }
+
+    fn drop_front(&mut self, n: usize) {
+        self.codes.copy_within(n..self.len, 0);
+        self.len -= n;
+        self.gone += n;
+    }
+
+    fn pop_front(&mut self) -> Option<u64> {
+        let code = self.as_slice().first().copied()?;
+        self.drop_front(1);
+        Some(code)
+    }
+
+    fn mark(&self) -> usize {
+        self.gone + self.len
+    }
+
+    /// What was queued after `mark` and is still here.
+    fn since(&self, mark: usize) -> &[u64] {
+        &self.as_slice()[mark.saturating_sub(self.gone).min(self.len)..]
+    }
+
+    fn pop_to(&mut self, mark: usize) {
+        self.len = mark.saturating_sub(self.gone).min(self.len);
+    }
+}
+
 thread_local! {
     /// The errors raised here, in order, with any libcrypto raised before
     /// them moved in ahead (see [`raise`]).
-    static ERRORS: RefCell<VecDeque<u64>> = const { RefCell::new(VecDeque::new()) };
+    static ERRORS: RefCell<Errors> = const { RefCell::new(Errors::new()) };
 }
 
 /// `ERR_raise(lib, reason)`: `ERR_PACK(lib, 0, reason)` joins the queue.
@@ -182,13 +245,13 @@ pub(crate) fn raise(lib: u32, reason: u32) {
 /// Queues an already packed error code (`ERR_PACK`, or a system error
 /// with `ERR_SYSTEM_FLAG`).
 pub(crate) fn raise_packed(packed: u64) {
-    with_errors(|q| q.push_back(packed));
+    with_errors(|q| q.push(packed));
 }
 
 /// Runs `f` on the queue with libcrypto's errors moved in first. Whether
 /// libcrypto's queue can hold any is asked before the queue is borrowed:
 /// the first answer reads a configuration file, which may raise errors.
-fn with_errors<R>(f: impl FnOnce(&mut VecDeque<u64>) -> R) -> R {
+fn with_errors<R>(f: impl FnOnce(&mut Errors) -> R) -> R {
     let pull = crate::ffi::libcrypto_in_play();
     ERRORS.with(|q| {
         let mut q = q.borrow_mut();
@@ -199,51 +262,51 @@ fn with_errors<R>(f: impl FnOnce(&mut VecDeque<u64>) -> R) -> R {
     })
 }
 
-fn move_libcrypto_errors(q: &mut VecDeque<u64>) {
+fn move_libcrypto_errors(q: &mut Errors) {
     loop {
         let code = crate::ffi::err_get_error();
         if code == 0 {
             break;
         }
-        q.push_back(code);
+        q.push(code);
     }
 }
 
-/// `ERR_set_mark()` over both queues: the position to pop back to.
+/// `ERR_set_mark()` over both queues: the mark to pop back to.
 pub(crate) fn err_set_mark() -> usize {
-    with_errors(|q| q.len())
+    with_errors(|q| q.mark())
 }
 
 /// `ERR_pop_to_mark()`: drops what was raised after `mark`.
 pub(crate) fn err_pop_to_mark(mark: usize) {
-    with_errors(|q| q.truncate(mark));
+    with_errors(|q| q.pop_to(mark));
 }
 
 /// `ERR_clear_error()` over both queues.
 pub(crate) fn err_clear() {
-    with_errors(VecDeque::clear);
+    with_errors(|q| q.drop_front(q.len));
 }
 
 /// The whole queue, libcrypto's errors moved in first: what
 /// [`err_restore`] puts back.
-pub(crate) fn err_snapshot() -> Vec<u64> {
-    with_errors(|q| q.iter().copied().collect())
+pub(crate) fn err_snapshot() -> Errors {
+    with_errors(|q| *q)
 }
 
 /// Makes the queue what [`err_snapshot`] took, dropping whatever was
 /// raised or taken since.
-pub(crate) fn err_restore(saved: Vec<u64>) {
-    with_errors(|q| *q = saved.into());
+pub(crate) fn err_restore(saved: Errors) {
+    with_errors(|q| *q = saved);
 }
 
 /// `ERR_peek_last_error()`: the newest error, or 0.
 pub(crate) fn err_peek_last_error() -> u64 {
-    with_errors(|q| q.back().copied().unwrap_or(0))
+    with_errors(|q| q.as_slice().last().copied().unwrap_or(0))
 }
 
-/// The error at position `i` of the queue, if any.
-pub(crate) fn err_at(i: usize) -> Option<u64> {
-    with_errors(|q| q.get(i).copied())
+/// The errors raised since `mark`, the oldest first.
+pub(crate) fn err_since(mark: usize) -> Vec<u64> {
+    with_errors(|q| q.since(mark).to_vec())
 }
 
 /// `ERR_get_error()` over both queues: the oldest error, or 0.
