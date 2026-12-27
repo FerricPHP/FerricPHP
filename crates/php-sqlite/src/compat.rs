@@ -7,6 +7,8 @@
 //!   `sqlite_schema`, and stands in for the modules it lacks (full-text
 //!   search, R*Tree), so that the other tables of such a file can be used.
 //! * [`instead`] gives the SQL to run in place of a statement.
+//! * [`schema_delete`] finds `DELETE FROM sqlite_schema`, which
+//!   `PRAGMA writable_schema` allows.
 
 use crate::ffi::step_blocking;
 use std::sync::Arc;
@@ -331,6 +333,11 @@ fn tokens(sql: &[u8]) -> Vec<Token> {
 pub(crate) trait Settings {
     /// What `PRAGMA auto_vacuum` answers.
     fn auto_vacuum(&self) -> u8;
+    fn set_writable_schema(&self, on: bool);
+    /// Whether rows of `sqlite_schema` can be deleted.
+    fn writable_schema(&self) -> bool;
+    /// Whether the main database is in memory and no transaction is open.
+    fn idle_in_memory(&self) -> bool;
 }
 
 /// What to prepare in place of a statement.
@@ -349,7 +356,7 @@ pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize
         .windows(FUNCTION.len())
         .any(|w| w.eq_ignore_ascii_case(FUNCTION));
     let first = sql.iter().find(|b| !b.is_ascii_whitespace())?;
-    if !functions && !matches!(first.to_ascii_lowercase(), b'p' | b'c' | b'-' | b'/') {
+    if !functions && !matches!(first.to_ascii_lowercase(), b'p' | b'c' | b'v' | b'-' | b'/') {
         return None;
     }
     let tokens = tokens(sql);
@@ -362,12 +369,38 @@ pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize
         pragma(conn, sql, &body[1..])
     } else if body[0].is(sql, "create") {
         create(sql, body)
+    } else if body[0].is(sql, "vacuum") {
+        // The engine refuses a database in memory, where it has no effect.
+        let main = match body[1..] {
+            [] => true,
+            [name] => name.name(sql).eq_ignore_ascii_case("main"),
+            _ => false,
+        };
+        (main && conn.idle_in_memory()).then(|| Instead::Sql("PRAGMA auto_vacuum=NONE".to_string()))
     } else if functions {
         pragma_functions(sql, body)
     } else {
         None
     };
     made.map(|m| (m, used))
+}
+
+/// The number `getSafetyLevel()` reads (`dflt` for a word it does not know).
+fn safety_level(value: &str, dflt: u8) -> u8 {
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 {
+        // `(u8)sqlite3Atoi(z)`
+        return value[..digits]
+            .parse::<i32>()
+            .map_or(0, |n| n.to_le_bytes()[0]);
+    }
+    match value.to_ascii_lowercase().as_str() {
+        "on" | "yes" | "true" => 1,
+        "off" | "no" | "false" => 0,
+        "full" => 2,
+        "extra" => 3,
+        _ => dflt,
+    }
 }
 
 fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> {
@@ -398,6 +431,10 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
         }
         // The engine does not keep such a file as `SQLite` does.
         ("auto_vacuum", Some(_)) => "PRAGMA auto_vacuum=NONE".to_string(),
+        ("writable_schema", Some(value)) => {
+            conn.set_writable_schema(safety_level(&value, 0) != 0);
+            return None;
+        }
         ("table_list", None) => {
             let schema = schema.map_or(String::new(), |s| {
                 format!(
@@ -518,15 +555,76 @@ fn pragma_functions(sql: &[u8], tokens: &[Token]) -> Option<Instead> {
     Some(Instead::Sql(out))
 }
 
+/// The query for the type and name of the objects the first statement of
+/// `sql` deletes from `sqlite_schema`, if it is one that may, and that
+/// statement's length.
+pub(crate) fn schema_delete(conn: &dyn Settings, sql: &[u8]) -> Option<(String, usize)> {
+    if !conn.writable_schema() {
+        return None;
+    }
+    let tokens = tokens(sql);
+    let used = tokens.last()?.end;
+    let tokens = match tokens.last()? {
+        t if t.is(sql, ";") => &tokens[..tokens.len() - 1],
+        _ => &tokens[..],
+    };
+    let [delete, from, rest @ ..] = tokens else {
+        return None;
+    };
+    if !delete.is(sql, "delete") || !from.is(sql, "from") {
+        return None;
+    }
+    let rest = match rest {
+        [main, dot, rest @ ..] if dot.is(sql, ".") => {
+            if !main.name(sql).eq_ignore_ascii_case("main") {
+                return None;
+            }
+            rest
+        }
+        _ => rest,
+    };
+    let (table, condition) = rest.split_first()?;
+    let table = table.name(sql).to_ascii_lowercase();
+    if table != "sqlite_master" && table != "sqlite_schema"
+        || condition.first().is_some_and(|t| !t.is(sql, "where"))
+        || condition
+            .iter()
+            .any(|t| matches!(sql[t.start], b'?' | b':' | b'@' | b'$'))
+    {
+        return None;
+    }
+    let condition = match (condition.first(), condition.last()) {
+        (Some(a), Some(z)) => std::str::from_utf8(&sql[a.start..z.end]).ok()?,
+        _ => "",
+    };
+    Some((
+        format!("SELECT type, name FROM main.{table} {condition}"),
+        used,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
-    struct Conn;
+    #[derive(Default)]
+    struct Conn {
+        writable: Cell<bool>,
+    }
 
     impl Settings for Conn {
         fn auto_vacuum(&self) -> u8 {
             2
+        }
+        fn set_writable_schema(&self, on: bool) {
+            self.writable.set(on);
+        }
+        fn writable_schema(&self) -> bool {
+            self.writable.get()
+        }
+        fn idle_in_memory(&self) -> bool {
+            true
         }
     }
 
@@ -543,24 +641,27 @@ mod tests {
 
     #[test]
     fn other_pragmas() {
-        let c = Conn;
+        let c = Conn::default();
         assert_eq!(sql(&c, "PRAGMA auto_vacuum"), "SELECT 2 AS auto_vacuum");
         assert_eq!(sql(&c, "PRAGMA auto_vacuum(1)"), "PRAGMA auto_vacuum=NONE");
         let run = |s: &str| run(&c, s).map(|(i, _)| (i, 0));
         assert_eq!(run("SELECT 1"), None);
+        assert_eq!(sql(&c, "vacuum;"), "PRAGMA auto_vacuum=NONE");
+        assert_eq!(sql(&c, "vacuum \"main\""), "PRAGMA auto_vacuum=NONE");
+        assert_eq!(run("VACUUM INTO 'x'"), None);
         assert_eq!(run("CREATE TABLE t(a UNIQUE, UNIQUE(a, 'b'))"), None);
     }
 
     #[test]
     fn the_length_is_the_statements() {
-        let c = Conn;
+        let c = Conn::default();
         let text = "/* ; */ PRAGMA auto_vacuum='1' ; SELECT 1";
         assert_eq!(run(&c, text).map(|(_, n)| n), Some(text.len() - 9));
     }
 
     #[test]
     fn create_statements() {
-        let c = Conn;
+        let c = Conn::default();
         assert_eq!(
             run(&c, "create virtual table if not exists f using FTS5(a)").map(|(i, _)| i),
             Some(Instead::Error("no such module: FTS5".to_string()))
@@ -571,7 +672,7 @@ mod tests {
     fn table_lists() {
         const LIST: &str = "(SELECT * FROM pragma_table_list \
                             WHERE substr(name, 1, 17) <> '__turso_internal_')";
-        let c = Conn;
+        let c = Conn::default();
         for (given, want) in [
             (
                 "select a from X where b",
@@ -592,7 +693,7 @@ mod tests {
 
     #[test]
     fn functions_with_main() {
-        let c = Conn;
+        let c = Conn::default();
         for (given, want) in [
             (
                 "select * from pragma_table_xinfo('t', 'main') order by cid",
@@ -608,5 +709,25 @@ mod tests {
         assert_eq!(run(&c, "select * from pragma_table_info('main')"), None);
         assert_eq!(run(&c, "select * from pragma_table_info('t', 'aux')"), None);
         assert_eq!(run(&c, "select 'pragma_table_info(1, main)'"), None);
+    }
+
+    #[test]
+    fn deleting_from_the_schema() {
+        let c = Conn::default();
+        let sql = b"delete from \"main\".sqlite_master where type in ('view');";
+        assert_eq!(schema_delete(&c, sql), None);
+        assert_eq!(run(&c, "PRAGMA writable_schema = 1"), None);
+        assert_eq!(
+            schema_delete(&c, sql),
+            Some((
+                "SELECT type, name FROM main.sqlite_master where type in ('view')".to_string(),
+                sql.len()
+            ))
+        );
+        assert_eq!(schema_delete(&c, b"delete from t where a = 1"), None);
+        assert_eq!(
+            schema_delete(&c, b"delete from sqlite_master where name = ?"),
+            None
+        );
     }
 }

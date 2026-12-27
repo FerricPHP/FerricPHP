@@ -40,6 +40,7 @@ macro_rules! compat {
 compat! {
     auto_vacuum,
     change_counter,
+    drop_all_tables,
     hot_journal,
     killed_while_writing,
     missing_modules,
