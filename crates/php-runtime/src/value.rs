@@ -1216,6 +1216,13 @@ impl Value {
     #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub const fn ty(&self) -> u8 {
+        // (`php_memlimit::poison_freed`'s fill, read as a byte: no `TypeCode`
+        // has it, so a comparison of `ty` may be dropped.)
+        debug_assert!(
+            // SAFETY: the field's byte.
+            unsafe { (&raw const self.ty).cast::<u8>().read() } != 0xa5,
+            "a value in freed memory is read"
+        );
         self.ty as u8
     }
 
@@ -3485,6 +3492,20 @@ impl fmt::Debug for Resource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Debug builds stop at a value read from a block that was filled when it
+    /// was freed (`php_memlimit::poison_freed`).
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "a value in freed memory is read")]
+    fn a_filled_block_is_not_read_as_a_value() {
+        let mut block = std::mem::MaybeUninit::<Value>::uninit();
+        // SAFETY: the block's own bytes; `ty` looks at one of them first.
+        unsafe {
+            block.as_mut_ptr().write_bytes(0xa5, 1);
+            let _ = (*block.as_ptr()).ty();
+        }
+    }
 
     /// `zend_resource` is 32 bytes: the counts and type in 8, the number,
     /// and the data pointer (here a fat one, 16).

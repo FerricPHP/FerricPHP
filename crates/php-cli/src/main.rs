@@ -164,6 +164,10 @@ fn main() {
         }
     }
     let argv: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
+    #[cfg(debug_assertions)]
+    if std::env::var_os("BUZZS_POISON_FREED").is_some() {
+        php_memlimit::poison_freed();
+    }
     let on_main_thread = main_stack::ensure(&argv);
     memcap::limit_memory();
     // An allocation over the hard ceiling above `memory_limit`: PHP's

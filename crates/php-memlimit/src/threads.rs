@@ -504,6 +504,20 @@ fn owns(cur: &CountingAlloc<MiHeap>, p: *mut u8, layout: Layout) -> bool {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ThreadAlloc;
 
+/// Freed blocks filled with a byte no live value starts with, so that a use
+/// after the free shows (debug builds, [`poison_freed`]).
+#[cfg(debug_assertions)]
+mod poison {
+    pub(super) static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    pub(super) const BYTE: u8 = 0xa5;
+}
+
+/// Fills every block freed from now on with `0xa5` (debug builds).
+#[cfg(debug_assertions)]
+pub fn poison_freed() {
+    poison::ON.store(true, Relaxed);
+}
+
 // SAFETY: every block is served by one of the allocators of `all()` and
 // freed or resized by the one that served it (the chunk header's allocator
 // for a heap block, `owns` / `owner_of` otherwise: its chunk's heap, the
@@ -538,6 +552,11 @@ unsafe impl GlobalAlloc for ThreadAlloc {
 
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        #[cfg(debug_assertions)]
+        if poison::ON.load(Relaxed) {
+            // SAFETY: the caller's block, which nothing uses any more.
+            unsafe { ptr.write_bytes(poison::BYTE, layout.size()) };
+        }
         // The commonest free: a small block of the heap the calling thread
         // owns. The bin and charged bytes come from `layout` (constant-folded
         // for fixed-size types like `ArrBox`, one L1-hot `SIZE_INFO` load for
@@ -569,6 +588,19 @@ unsafe impl GlobalAlloc for ThreadAlloc {
 
     #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        #[cfg(debug_assertions)]
+        if poison::ON.load(Relaxed) {
+            // Always moved, so that a pointer into the old block is seen.
+            // SAFETY: the caller's block and sizes.
+            unsafe {
+                let new = self.alloc(Layout::from_size_align_unchecked(new_size, layout.align()));
+                if !new.is_null() {
+                    ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
+                    self.dealloc(ptr, layout);
+                }
+                return new;
+            }
+        }
         // As in `dealloc`: a small block of the heap the calling thread
         // owns, resized to a small size, without the accounting layers.
         if let Some(info) = heap::small_layout_info(layout) {
