@@ -1,0 +1,142 @@
+create table t(id integer primary key, a varchar(20) COLLATE NOCASE_UTF8 unique, b text not null collate "backwards" default 'x', n int)
+insert into t(a, b, n) values('Ärger', 'a', 1), ('zoo', 'b', 2), ('élan', 'c', 3), (null, 'd', 4), ('ZEBRA', 'e', 5)
+insert into t(a) values('ÄRGER')
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+insert or ignore into t(a) values('Zoo')
+insert or replace into t(id, a) values(9, 'ZOO')
+select * from t where a = 'ÄRGER'
+  [1, "Ärger", "a", 1]
+select id, a from t where a > 'F'
+  [5, "ZEBRA"]
+  [9, "ZOO"]
+  [1, "Ärger"]
+  [3, "élan"]
+select id, a from t order by a
+  [4, null]
+  [5, "ZEBRA"]
+  [9, "ZOO"]
+  [1, "Ärger"]
+  [3, "élan"]
+select id, b from t order by b
+  [9, "x"]
+  [5, "e"]
+  [4, "d"]
+  [3, "c"]
+  [1, "a"]
+select min(b), max(b), min(a), max(a) from t
+  ["x", "a", "ZEBRA", "élan"]
+select id from t where a in ('ZOO', 'ÉLAN') order by id
+  [3]
+  [9]
+select id from t where a = 'ZOO' collate binary
+  [9]
+select id from t where a = 'zoo' collate nocase
+  [9]
+create index i on t(b, a)
+select b, a from t where b < 'c' order by b, a
+  ["x", "ZOO"]
+  ["e", "ZEBRA"]
+  ["d", null]
+insert into t(a, b) values('eins', 'x') on conflict(a) do nothing
+insert into t(a, b) values('EINS', 'y') on conflict(a) do update set b = excluded.b || t.b
+select a, b from t where a = 'Eins'
+  ["eins", "yx"]
+create table u(x collate nocase_utf8, primary key(x collate nocase_utf8))
+insert into u values('ZOO'), ('ärger')
+insert into u values('zoo')
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: u.x
+select t.id, u.x from t join u on t.a = u.x order by t.id
+  [1, "ärger"]
+  [9, "ZOO"]
+select count(*) from t where a in (select x from u)
+  [2]
+select x from u union select a from t where id = 1
+  ["ZOO"]
+  ["Ärger"]
+select count(*), min(a) from t group by a order by 2
+  [1, null]
+  [1, "ZEBRA"]
+  [1, "ZOO"]
+  [1, "eins"]
+  [1, "Ärger"]
+  [1, "élan"]
+pragma integrity_check
+  ["ok"]
+select name, sql from sqlite_schema order by name
+  ["i", "CREATE INDEX i on t(b, a)"]
+  ["sqlite_autoindex_t_1", null]
+  ["sqlite_autoindex_u_1", null]
+  ["t", "CREATE TABLE t(id integer primary key, a varchar(20) COLLATE NOCASE_UTF8 unique, b text not null collate \"backwards\" default 'x', n int)"]
+  ["u", "CREATE TABLE u(x collate nocase_utf8, primary key(x collate nocase_utf8))"]
+-- opened again
+select id, a from t where a = 'ELAN' or a = 'ÉLAN'
+  [3, "élan"]
+insert into t(a) values('Élan')
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+alter table t rename to t2
+insert into t2(a) values('ÉLAN')
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t2.a
+alter table t2 rename column a to name
+alter table t2 add column more text
+insert into t2(name) values('ÉLAN')
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t2.name
+alter table t2 drop column n
+insert into t2(name) values('ÉLAN')
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t2.name
+update t2 set name = 'ZOO' where name = 'élan'
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t2.name
+delete from t2 where name = 'ÉLAN'
+select id, name, b from t2 order by name
+  [4, null, "d"]
+  [10, "eins", "yx"]
+  [5, "ZEBRA", "e"]
+  [9, "ZOO", "x"]
+  [1, "Ärger", "a"]
+pragma integrity_check
+  ["ok"]
+select name, sql from sqlite_schema order by name
+  ["i", "CREATE INDEX i on \"t2\"(b, name)"]
+  ["sqlite_autoindex_t2_1", null]
+  ["sqlite_autoindex_u_1", null]
+  ["t2", "CREATE TABLE \"t2\"(id integer primary key, name varchar(20) COLLATE NOCASE_UTF8 unique, b text not null collate \"backwards\" default 'x', more text)"]
+  ["u", "CREATE TABLE u(x collate nocase_utf8, primary key(x collate nocase_utf8))"]
+vacuum
+pragma integrity_check
+  ["ok"]
+create temp table v(a collate backwards primary key)
+insert into v values('a'), ('c'), ('b')
+insert into v values('c')
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: v.a
+select a from v order by a
+  ["c"]
+  ["b"]
+  ["a"]
+create table w(a collate nocase_utf8 unique)
+insert into w values('Ä')
+insert into w values('ä')
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: w.a
+select count(*) from w
+  SQLSTATE[HY000]: General error: 1 no such table: w
+create table x(a collate de)
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: de
+create table x(a collate nope unique)
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+create table x(a, unique(a collate nope))
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+alter table u add column y collate nope
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+-- without the collations
+select id from t2 order by id
+  [1]
+  [4]
+  [5]
+  [9]
+  [10]
+select id from t2 where name = 'x'
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: NOCASE_UTF8
+select id from t2 order by name
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: NOCASE_UTF8
+insert into t2(name) values('x')
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: NOCASE_UTF8
+delete from t2
+null

@@ -79,7 +79,9 @@ gaps! {
     full_text_search_3_4,
     rtree,
     dbstat,
+    #[ignore = "no index with a COLLATE of its own that names one of the application"]
     collation_in_schema,
+    collation_in_columns,
     collation_distinct,
     collation_not_used,
     collation_inside,

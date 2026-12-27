@@ -31,7 +31,7 @@ use crate::compat::{self, Instead};
 use crate::dialect::Opens;
 use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
 use crate::host::Cx;
-use crate::{dialect, explain, joins, messages, pragmas, rewrite, sorter, texts};
+use crate::{collations, dialect, explain, joins, messages, pragmas, rewrite, sorter, texts};
 use php_runtime::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -4157,30 +4157,6 @@ impl Connection {
         result
     }
 
-    /// Returns the target table name if `sql` writes to a table with a custom-collation
-    /// UNIQUE constraint that must be verified after the write.
-    fn custom_unique_target(&self, sql: &[u8]) -> Option<String> {
-        if !self.rules.has_unique_custom_cols() {
-            return None;
-        }
-        if !starts_with_keyword(sql, b"insert")
-            && !starts_with_keyword(sql, b"replace")
-            && !starts_with_keyword(sql, b"update")
-        {
-            return None;
-        }
-        use turso_core::ast::{Cmd, Stmt};
-        let Some(Ok(Cmd::Stmt(stmt))) = turso_parser::parser::Parser::new(sql).next() else {
-            return None;
-        };
-        let name = match stmt {
-            Stmt::Insert { tbl_name, .. } => tbl_name.name.as_str().to_string(),
-            Stmt::Update(u) => u.tbl_name.name.as_str().to_string(),
-            _ => return None,
-        };
-        self.rules.unique_custom_for(&name).map(|_| name)
-    }
-
     fn begin_unique_guard(&self) -> Option<bool> {
         let auto = self.get_autocommit();
         let sql = if auto {
@@ -4200,65 +4176,6 @@ impl Connection {
             let _ = self.transaction("ROLLBACK TO __ferric_unique");
             let _ = self.transaction("RELEASE __ferric_unique");
         }
-    }
-
-    fn verify_custom_unique(&self, table: &str) -> Result<(), Failure> {
-        let Some(constraints) = self.rules.unique_custom_for(table) else {
-            return Ok(());
-        };
-        let Some(conn) = self.engine() else {
-            return Ok(());
-        };
-        for (cols, colls) in constraints {
-            let col_list = cols
-                .iter()
-                .map(|c| compat::quoted(c))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let q = format!("SELECT {col_list} FROM {}", compat::quoted(table));
-            let Ok(mut stmt) = conn.prepare_internal(&q) else {
-                continue;
-            };
-            let mut seen: Vec<Vec<tc::Value>> = Vec::new();
-            while matches!(step_blocking(&mut stmt), Ok(true)) {
-                let Some(row) = stmt.row() else { break };
-                let vals: Vec<tc::Value> = (0..cols.len()).map(|i| row.get_value(i).clone()).collect();
-                if vals.iter().any(|v| matches!(v, tc::Value::Null)) {
-                    continue;
-                }
-                let dup = seen.iter().any(|prev| {
-                    prev.iter().zip(&vals).zip(&colls).all(|((a, b), coll)| match (a, b) {
-                        (tc::Value::Text(ta), tc::Value::Text(tb)) => {
-                            if coll.eq_ignore_ascii_case("binary") {
-                                ta.as_str() == tb.as_str()
-                            } else if coll.eq_ignore_ascii_case("nocase") {
-                                ta.as_str().eq_ignore_ascii_case(tb.as_str())
-                            } else if coll.eq_ignore_ascii_case("rtrim") {
-                                ta.as_str().trim_end_matches(' ') == tb.as_str().trim_end_matches(' ')
-                            } else if let Some(f) = self.rules.collation_fn(coll) {
-                                f.compare(ta.as_str().as_bytes(), tb.as_str().as_bytes()) == 0
-                            } else {
-                                ta.as_str() == tb.as_str()
-                            }
-                        }
-                        _ => a == b,
-                    })
-                });
-                if dup {
-                    let names = cols
-                        .iter()
-                        .map(|c| format!("{table}.{c}"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    return Err((
-                        SQLITE_CONSTRAINT_UNIQUE,
-                        Some(format!("UNIQUE constraint failed: {names}").into_bytes()),
-                    ));
-                }
-                seen.push(vals);
-            }
-        }
-        Ok(())
     }
 
     fn writes_readonly_attached(&self, sql: &[u8]) -> bool {
@@ -4730,15 +4647,10 @@ impl Connection {
                     return Err((rc, Some(msg)));
                 }
             };
-            let unique_tbl = self.custom_unique_target(text);
-            let unique_guard = unique_tbl.as_ref().and_then(|_| self.begin_unique_guard());
             let rec_dml = match self.pre_dml_recursive(text) {
                 Ok(r) => r,
                 Err((rc, msg)) => {
                     drop(stmt);
-                    if let Some(auto) = unique_guard {
-                        self.finish_unique_guard(auto, false);
-                    }
                     if let (Some(change), Some(begun)) = (&change, begun) {
                         let _ = self.end_change(change, &begun, Err((rc, msg.clone())));
                     }
@@ -4752,9 +4664,6 @@ impl Connection {
                 if let Some(r) = rec_dml {
                     let _ = self.post_dml_recursive(r, false);
                 }
-                if let Some(auto) = unique_guard {
-                    self.finish_unique_guard(auto, false);
-                }
                 if let (Some(change), Some(begun)) = (&change, begun) {
                     let _ = self.end_change(change, &begun, Err((rc, msg.clone())));
                 }
@@ -4762,6 +4671,7 @@ impl Connection {
                 return Err((rc, Some(self.errmsg())));
             }
             self.rules.clear_distinct_seen();
+            let outer = self.rules.running.replace(true);
             let mut done = match self.exec_vtab_drop(text) {
                 Ok(true) => Ok(false),
                 Err(e) => Err(e),
@@ -4780,6 +4690,11 @@ impl Connection {
                     },
                 },
             };
+            self.rules.running.set(outer);
+            if let Some(name) = collations::missed() {
+                let _ = stmt.reset();
+                done = Err(self.error_in(collations::unknown(&name), text));
+            }
             if done.is_ok() {
                 self.ran(&stmt);
                 self.note_attach_or_detach(text);
@@ -4790,16 +4705,6 @@ impl Connection {
             if let Some(r) = rec_dml {
                 if let Err(err) = self.post_dml_recursive(r, done.is_ok()) {
                     done = Err(err);
-                }
-            }
-            if let Some(tbl) = unique_tbl {
-                if done.is_ok() {
-                    if let Err(err) = self.verify_custom_unique(&tbl) {
-                        done = Err(err);
-                    }
-                }
-                if let Some(auto) = unique_guard {
-                    self.finish_unique_guard(auto, done.is_ok());
                 }
             }
             if let (Some(change), Some(begun)) = (&change, begun) {
@@ -5000,7 +4905,10 @@ impl Connection {
                     }
                 }
                 return match stmt {
-                    Ok(stmt) => Ok((Some(stmt), used)),
+                    Ok(stmt) => match collations::lacking(&stmt, &self.rules) {
+                        Some(name) => Err(self.fail(collations::unknown(&name))),
+                        None => Ok((Some(stmt), used)),
+                    },
                     Err(err) => Err(self.fail_in(err, sql)),
                 };
             }
@@ -5049,6 +4957,9 @@ impl Connection {
                 Err(self.not_authorized())
             }
             Ok(stmt) => {
+                if let Some(name) = collations::lacking(&stmt, &self.rules) {
+                    return Err(self.fail(collations::unknown(&name)));
+                }
                 self.set_error(SQLITE_OK, None);
                 Ok((Some(stmt), used))
             }
@@ -5139,14 +5050,10 @@ impl Connection {
     /// prepares the stripped query and returns it with its resolved sort plan
     /// so [`RawStatement::step`] can sort rows using `SQLite`'s merge sort.
     fn prepare_sorted(&self, sql: &[u8]) -> Option<(tc::Statement, sorter::ResolvedSortPlan)> {
-        if self.collations.borrow().is_empty() {
+        if !self.rules.has_custom_collations() {
             return None;
         }
-        let plan = sorter::plan(sql, |name| {
-            self.collations
-                .borrow()
-                .contains_key(&name.to_ascii_lowercase())
-        })?;
+        let plan = sorter::plan(sql, |name| self.rules.collation(name).is_some())?;
         let stripped = self.prepare_internal(&plan.stripped_sql).ok()?;
         let resolved = sorter::resolve(&plan, &stripped)?;
         Some((stripped, resolved))
@@ -5240,7 +5147,11 @@ impl Connection {
         begun: &Begun,
         done: Result<bool, Failure>,
     ) -> Result<bool, Failure> {
-        let read = done.is_ok() && self.write_texts(change, &begun.before);
+        let (read, done) = match done.map(|row| (row, self.write_texts(change, &begun.before))) {
+            Ok((row, Ok(read))) => (read, Ok(row)),
+            Ok((_, Err(e))) => (false, Err(self.error_in(e, b"ALTER"))),
+            Err(e) => (false, Err(e)),
+        };
         if !begun.alone {
             return done;
         }
@@ -5254,6 +5165,28 @@ impl Connection {
             compat::Settings::read_schema(self);
         }
         done
+    }
+
+    /// Fails for a change of a schema with collations of an application inside
+    /// a transaction: the engine leaves them out of what it changes, and
+    /// reads the schema with the right text only afterwards.
+    fn keeps_collations(
+        &self,
+        change: &SchemaChange,
+        begun: Option<&Begun>,
+    ) -> Result<(), LimboError> {
+        let SchemaChange::Texts(change) = change else {
+            return Ok(());
+        };
+        if !collations::any() || !change.edits() || begun.is_some_and(|b| b.alone) {
+            return Ok(());
+        }
+        let texts = self.schema_texts(change.database.as_deref(), false);
+        let mut texts = texts.into_iter().flatten();
+        if texts.any(|(_, [_, _, sql])| collations::count(&sql) > 0) {
+            return Err(collations::unsupported());
+        }
+        Ok(())
     }
 
     /// Runs `sql`, which begins or ends a transaction: every one this crate
@@ -5298,16 +5231,21 @@ impl Connection {
     /// statement that made or changed objects. The engine's say the same, so
     /// they stay where a write isn't possible. True when a view has columns
     /// with other names now, which the engine doesn't know yet.
-    fn write_texts(&self, change: &SchemaChange, before: &[texts::Object]) -> bool {
+    fn write_texts(
+        &self,
+        change: &SchemaChange,
+        before: &[texts::Object],
+    ) -> Result<bool, LimboError> {
         let SchemaChange::Texts(change) = change else {
-            return false;
+            return Ok(false);
         };
         let database = change.database.as_deref();
         // What was made is the last object: a schema of many statements would
         // be read again and again otherwise.
         let Some(now) = self.schema_texts(database, !change.edits()) else {
-            return false;
+            return Ok(false);
         };
+        let mut lost = false;
         let mut other_names = false;
         let update = format!(
             "UPDATE {}.sqlite_schema SET sql = ?1 WHERE rowid = ?2 AND name = ?3",
@@ -5316,25 +5254,40 @@ impl Connection {
         let writes: Vec<(String, Vec<tc::Value>)> = now
             .into_iter()
             .filter_map(|(rowid, [kind, name, sql])| {
-                let own = change.text(&kind, &name, &sql, before)?;
+                let own = change.text(&kind, &name, &sql, before);
                 let old = before.iter().find(|[k, n, _]| *k == kind && *n == name);
                 let old = old.map(|[_, _, sql]| sql.as_str());
-                (own != sql && texts::same_after(&own, &sql, old)).then(|| {
+                let changed = own.as_deref().filter(|own| *own != sql);
+                let changed = changed.is_some_and(|own| texts::same_after(own, &sql, old));
+                if collations::any() && kind == "table" {
+                    // The engine left them out, also of what it knows now.
+                    let want = own.as_deref().or(old).map_or(0, collations::count);
+                    let missing = want != collations::count(&sql);
+                    lost |= missing && !changed;
+                    other_names |= missing;
+                }
+                own.filter(|_| changed).map(|own| {
                     other_names |= kind == "view" && old.is_some() && !texts::same(&own, &sql);
                     let [own, name] = [own, name].map(tc::Value::build_text);
                     (update.clone(), vec![own, rowid, name])
                 })
             })
             .collect();
+        if lost {
+            return Err(collations::unsupported());
+        }
         if writes.is_empty() {
-            return false;
+            return Ok(false);
         }
         if let Some(conn) = self.engine() {
             let changes = conn.changes();
-            let _ = self.write_schema(&writes);
+            let written = self.write_schema(&writes);
             conn.set_changes(changes);
+            if collations::any() {
+                written?;
+            }
         }
-        other_names
+        Ok(other_names)
     }
 
     /// Runs statements on `sqlite_schema`, all or none; the number of rows.
@@ -5551,27 +5504,15 @@ impl Connection {
             return SQLITE_MISUSE;
         };
         let name = text_of(until_nul(name));
-        let key = name.to_ascii_lowercase();
-        self.rules.set_collation(&name, func.is_some());
-        let Some(func) = func else {
-            self.collations.borrow_mut().remove(&key);
-            self.rules.set_collation_fn(&name, None);
+        let on = func.is_some();
+        self.rules.set_collation(&name, func.map(Rc::from));
+        if !on {
             conn.unregister_external_collation(&name);
             return SQLITE_OK;
-        };
-        let shared: Rc<dyn CollationFunction> = Rc::from(func);
-        self.collations.borrow_mut().insert(key, Rc::clone(&shared));
-        self.rules.set_collation_fn(&name, Some(Rc::clone(&shared)));
-        let data = Box::into_raw(Box::new(shared));
-        // The engine owns `data` from here on and releases it through
-        // `destroy_collation` when the collation is replaced or removed or
-        // the connection goes away.
-        conn.register_external_collation(
-            name,
-            data as usize,
-            collation_trampoline,
-            Some(destroy_collation),
-        );
+        }
+        let known = collations::of(&name);
+        Arc::make_mut(&mut conn.syms.write().collations).insert(name.to_ascii_lowercase(), known);
+        conn.bump_prepare_context_generation();
         SQLITE_OK
     }
 
@@ -6686,13 +6627,21 @@ impl RawStatement {
         // The engine may prepare it again now.
         let engine = match self.state.get() {
             StepState::Ready => self.conn.engine(),
+            _ if collations::any() => self.conn.engine(),
             _ => None,
         };
         let _preparing = engine.as_ref().map(dialect::preparing);
         let mut begun = None;
         if let (Some(change), StepState::Ready) = (&self.change, self.state.get()) {
             match self.conn.begin_change(Some(change)) {
-                Ok(b) => begun = b,
+                Ok(b) => {
+                    begun = b;
+                    if let Err(e) = self.conn.keeps_collations(change, begun.as_ref()) {
+                        drop(guard);
+                        let (code, message) = self.conn.error_in(e, self.text());
+                        return self.failed(code, message);
+                    }
+                }
                 Err((code, message)) => {
                     drop(guard);
                     return self.failed(code, Some(message));
@@ -6700,19 +6649,10 @@ impl RawStatement {
             }
         }
         let had_excl = self.conn.holds_exclusive.get();
-        let unique_tbl = (self.state.get() == StepState::Ready)
-            .then(|| self.conn.custom_unique_target(self.text()))
-            .flatten();
-        let unique_guard = unique_tbl
-            .as_ref()
-            .and_then(|_| self.conn.begin_unique_guard());
         let rec_dml = if self.state.get() == StepState::Ready {
             match self.conn.pre_dml_recursive(self.text()) {
                 Ok(r) => r,
                 Err((code, message)) => {
-                    if let Some(auto) = unique_guard {
-                        self.conn.finish_unique_guard(auto, false);
-                    }
                     if let (Some(change), Some(begun)) = (&self.change, begun) {
                         let _ = self.conn.end_change(change, &begun, Err((code, message.clone())));
                     }
@@ -6731,9 +6671,6 @@ impl RawStatement {
             {
                 if let Some(r) = rec_dml {
                     let _ = self.conn.post_dml_recursive(r, false);
-                }
-                if let Some(auto) = unique_guard {
-                    self.conn.finish_unique_guard(auto, false);
                 }
                 if let (Some(change), Some(begun)) = (&self.change, begun) {
                     let _ = self.conn.end_change(change, &begun, Err((code, message.clone())));
@@ -6762,7 +6699,8 @@ impl RawStatement {
                 query_mode,
                 tc::QueryMode::Explain | tc::QueryMode::ExplainQueryPlan { .. }
             );
-        let res = if buffer_explain || sort_plan.is_some() || reverse_unordered {
+        let outer = self.conn.rules.running.replace(true);
+        let mut res = if buffer_explain || sort_plan.is_some() || reverse_unordered {
             let mut rows: Vec<Vec<tc::Value>> = Vec::new();
             let drain = loop {
                 match step_blocking(stmt) {
@@ -6793,7 +6731,7 @@ impl RawStatement {
                         sorter::sort_rows(
                             rows,
                             plan,
-                            |name| self.conn.collations.borrow().get(name).cloned(),
+                            |name| self.conn.rules.collation(name),
                             || with_scope(|cx| cx.is_some_and(|c| c.has_exception())),
                         )
                     } else {
@@ -6836,6 +6774,11 @@ impl RawStatement {
             }
             res
         };
+        self.conn.rules.running.set(outer);
+        if let Some(name) = collations::missed() {
+            let _ = stmt.reset();
+            res = Err(collations::unknown(&name));
+        }
         self.stepping.set(self.stepping.get() - 1);
         self.conn.ran(stmt);
         if res.is_ok() {
@@ -6844,17 +6787,6 @@ impl RawStatement {
             self.conn.release_locks();
         }
         let mut res = res.map_err(|e| self.conn.error_in(e, self.text()));
-        if let Some(tbl) = unique_tbl {
-            if res.is_ok() {
-                if let Err(err) = self.conn.verify_custom_unique(&tbl) {
-                    let _ = stmt.reset();
-                    res = Err(err);
-                }
-            }
-            if let Some(auto) = unique_guard {
-                self.conn.finish_unique_guard(auto, res.is_ok());
-            }
-        }
         if let (Some(change), Some(begun)) = (&self.change, begun) {
             if res.is_err() {
                 let _ = stmt.reset();
@@ -7464,61 +7396,6 @@ impl RawBlob {
 impl Drop for RawBlob {
     fn drop(&mut self) {
         self.close();
-    }
-}
-
-/// Calls a registered [`CollationFunction`].
-///
-/// # Safety
-/// `context` must be the pointer `create_collation` registered, not yet
-/// released, and each pointer must be valid for its length.
-unsafe extern "C" fn collation_trampoline(
-    context: usize,
-    left_ptr: *const u8,
-    left_len: usize,
-    right_ptr: *const u8,
-    right_len: usize,
-) -> i32 {
-    // SAFETY: `context` is the Rc registered in `create_collation`, alive
-    // until `destroy_collation`.
-    let func = unsafe { &*(context as *const Rc<dyn CollationFunction>) };
-    let bytes = |p: *const u8, len: usize| {
-        if p.is_null() || len == 0 {
-            &[][..]
-        } else {
-            // SAFETY: the engine passes the bytes of a live text value.
-            unsafe { std::slice::from_raw_parts(p, len) }
-        }
-    };
-    let (a, b) = (bytes(left_ptr, left_len), bytes(right_ptr, right_len));
-    let da = if crate::rawtext::has_sentinel_bytes(a) {
-        std::str::from_utf8(a)
-            .map(|s| crate::rawtext::decode_str(s).into_owned())
-            .ok()
-    } else {
-        None
-    };
-    let db = if crate::rawtext::has_sentinel_bytes(b) {
-        std::str::from_utf8(b)
-            .map(|s| crate::rawtext::decode_str(s).into_owned())
-            .ok()
-    } else {
-        None
-    };
-    let a = da.as_deref().unwrap_or(a);
-    let b = db.as_deref().unwrap_or(b);
-    catch_unwind(AssertUnwindSafe(|| func.compare(a, b))).unwrap_or(0)
-}
-
-/// Releases a registered [`CollationFunction`].
-///
-/// # Safety
-/// `context` must be the pointer `create_collation` registered; the engine
-/// calls this once.
-unsafe extern "C" fn destroy_collation(context: usize) {
-    if context != 0 {
-        // SAFETY: the Box<Rc> leaked in `create_collation`, released once.
-        drop(unsafe { Box::from_raw(context as *mut Rc<dyn CollationFunction>) });
     }
 }
 

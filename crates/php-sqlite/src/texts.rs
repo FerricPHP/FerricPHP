@@ -7,7 +7,7 @@
 
 use crate::compat::{quoted, tokens, Token};
 use crate::rewrite::{self, Visit};
-use turso_core::ast::{As, Cmd, CreateTableBody, ResultColumn, Stmt};
+use turso_core::ast::{As, Cmd, ColumnConstraint, CreateTableBody, ResultColumn, Stmt};
 
 /// The tokens of all of `sql`, also those after a `;`.
 fn all_tokens(sql: &str) -> Vec<Token> {
@@ -111,6 +111,10 @@ fn plain(sql: &str) -> Option<Stmt> {
         return None;
     };
     rewrite::visit(&mut stmt, &mut Plain);
+    if let Stmt::CreateTable { body, .. } = &mut stmt {
+        // The engine's text lacks those of the application.
+        crate::collations::take(body).ok()?;
+    }
     if let Stmt::CreateTable { if_not_exists, .. }
     | Stmt::CreateIndex { if_not_exists, .. }
     | Stmt::CreateView { if_not_exists, .. }
@@ -126,8 +130,13 @@ fn plain(sql: &str) -> Option<Stmt> {
         ..
     } = &mut stmt
     {
-        // The engine writes the constraints of a column in its own order.
+        // The engine writes the constraints of a column in its own order, and
+        // leaves out BINARY.
         for c in columns {
+            c.constraints.retain(|c| {
+                !matches!(&c.constraint, ColumnConstraint::Collate { collation_name }
+                    if collation_name.as_str().eq_ignore_ascii_case("binary"))
+            });
             c.constraints.sort_by_cached_key(|c| format!("{c:?}"));
         }
         for text in [&mut options.without_rowid_text, &mut options.strict_text] {
@@ -140,10 +149,13 @@ fn plain(sql: &str) -> Option<Stmt> {
 /// Whether the `CREATE TABLE` `text` is read as this very `body`: quicker
 /// than [`same`], and what an ordinary statement needs.
 pub(crate) fn makes(text: &str, body: &CreateTableBody) -> bool {
-    matches!(
-        rewrite::parse_stored(text),
-        Ok((Some(Cmd::Stmt(Stmt::CreateTable { body: own, .. })), _)) if own == *body
-    )
+    let Ok((Some(Cmd::Stmt(Stmt::CreateTable { body: mut own, .. })), _)) =
+        rewrite::parse_stored(text)
+    else {
+        return false;
+    };
+    // Those of the application are taken out of `body`.
+    crate::collations::take(&mut own).is_ok() && own == *body
 }
 
 /// Whether two texts of the schema say the same.
