@@ -1932,8 +1932,8 @@ mod tests {
         let resident = || {
             let first = heap.first.load(Relaxed).cast::<libc::c_void>();
             let mut pages = [0u8; PAGES];
-            // SAFETY: the first chunk is mapped, one byte for each page.
             assert_eq!(
+                // SAFETY: the first chunk is mapped, one byte for each page.
                 unsafe { libc::mincore(first, PAGES * PAGE_SIZE, pages.as_mut_ptr()) },
                 0
             );
