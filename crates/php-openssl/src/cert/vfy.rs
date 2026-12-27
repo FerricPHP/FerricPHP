@@ -200,6 +200,16 @@ impl Store {
         Store::default()
     }
 
+    /// DER-encoded subject names of the certificates currently loaded in the
+    /// store (for TLS `CertificateRequest` `certificate_authorities` hints).
+    #[must_use]
+    pub fn subject_ders(&self) -> Vec<Vec<u8>> {
+        self.certs
+            .iter()
+            .map(|e| e.cert.subject.der.clone())
+            .collect()
+    }
+
     /// `X509_LOOKUP_load_file(lookup, path, X509_FILETYPE_PEM)` succeeding:
     /// every block of the file read here, and at least one certificate.
     pub fn load_file(&mut self, path: &[u8]) -> Res<()> {

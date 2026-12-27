@@ -570,6 +570,7 @@ impl Ftp {
             verify: None,
             tls12: true,
             tls13: true,
+            ..rtls::ClientOptions::default()
         }) else {
             self.warn("Failed to create the SSL context");
             return false;

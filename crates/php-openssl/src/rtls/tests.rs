@@ -141,6 +141,7 @@ fn plain_ctx(alpn: Vec<Vec<u8>>) -> ClientCtx {
         verify: None,
         tls12: true,
         tls13: true,
+        ..ClientOptions::default()
     })
     .unwrap()
 }
@@ -261,6 +262,7 @@ fn verify_ctx(cafile: &std::path::Path, allow_self_signed: bool) -> ClientCtx {
         )),
         tls12: true,
         tls13: true,
+        ..ClientOptions::default()
     })
     .unwrap()
 }
@@ -400,6 +402,7 @@ fn no_protocol_left_fails_as_libssl() {
         verify: None,
         tls12: false,
         tls13: false,
+        ..ClientOptions::default()
     })
     .unwrap();
     let (port, h) = server(&cert, &rsa, |_| {});
@@ -442,6 +445,7 @@ fn a_stream_cafile_is_a_trust_store() {
         )),
         tls12: true,
         tls13: true,
+        ..ClientOptions::default()
     })
     .unwrap();
     let (port, h) = server(&cert, &rsa, |_| {});
@@ -624,6 +628,7 @@ fn server_ctx(key: &PKey<Private>, cert: &X509, alpn: Vec<Vec<u8>>) -> ServerCtx
         tls13: true,
         cert: Some((vec![cert.to_der().unwrap()], pkcs8(key))),
         server_order: true,
+        ..ServerOptions::default()
     })
     .unwrap()
 }

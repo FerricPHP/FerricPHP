@@ -12,26 +12,31 @@
 //! data-dependent where libsodium is not.
 
 /// `sodium_memcmp()`: 0 when the two buffers are equal, -1 otherwise.
+/// Uses `black_box` barriers so LLVM cannot short-circuit or branch on secret bytes.
 pub fn memcmp(b1: &[u8], b2: &[u8]) -> i32 {
     let mut d: u32 = 0;
     for (x, y) in b1.iter().zip(b2) {
-        d |= u32::from(x ^ y);
+        d |= core::hint::black_box(u32::from(x ^ y));
     }
+    let d = core::hint::black_box(d);
     (1 & (d.wrapping_sub(1) >> 8)) as i32 - 1
 }
 
 /// `sodium_compare()`: -1, 0 or 1 comparing two little-endian numbers.
+/// Uses `black_box` barriers so LLVM cannot turn mask arithmetic into branches.
 pub fn compare(b1: &[u8], b2: &[u8]) -> i32 {
     let mut gt: u32 = 0;
     let mut eq: u32 = 1;
     let mut i = b1.len().min(b2.len());
     while i != 0 {
         i -= 1;
-        let x1 = u32::from(b1[i]);
-        let x2 = u32::from(b2[i]);
+        let x1 = core::hint::black_box(u32::from(b1[i]));
+        let x2 = core::hint::black_box(u32::from(b2[i]));
         gt |= ((x2.wrapping_sub(x1) & 0xffff) >> 8) & eq;
         eq &= (((x2 ^ x1).wrapping_sub(1)) & 0xffff) >> 8;
     }
+    let gt = core::hint::black_box(gt);
+    let eq = core::hint::black_box(eq);
     (gt + gt + eq) as i32 - 1
 }
 
@@ -39,8 +44,9 @@ pub fn compare(b1: &[u8], b2: &[u8]) -> i32 {
 pub fn is_zero(n: &[u8]) -> i32 {
     let mut d: u32 = 0;
     for &b in n {
-        d |= u32::from(b);
+        d |= core::hint::black_box(u32::from(b));
     }
+    let d = core::hint::black_box(d);
     (1 & (d.wrapping_sub(1) >> 8)) as i32
 }
 
@@ -78,8 +84,9 @@ pub fn sub(a: &mut [u8], b: &[u8]) {
 pub fn verify(x: &[u8], y: &[u8]) -> i32 {
     let mut d: u16 = 0;
     for (a, b) in x.iter().zip(y) {
-        d |= u16::from(a ^ b);
+        d |= core::hint::black_box(u16::from(a ^ b));
     }
+    let d = core::hint::black_box(d);
     i32::from(1 & (d.wrapping_sub(1) >> 8)) - 1
 }
 

@@ -425,6 +425,7 @@ impl Net {
             verify: trusted,
             tls12: true,
             tls13: true,
+            ..rtls::ClientOptions::default()
         })?;
         let sni = (!self.peer_name.is_empty()
             && self.peer_name.parse::<std::net::IpAddr>().is_err())

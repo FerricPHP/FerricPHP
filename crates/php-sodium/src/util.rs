@@ -7,10 +7,11 @@ use crate::error::{arg, exc, overflow, Error, Result};
 use crate::sodium::utils;
 use crate::ZSTR_MAX_LEN;
 
-/// `sodium_memzero(&$string)`: wipes the buffer.  PHP then sets the
-/// variable to `null` (and skips the wipe for shared/interned strings).
+/// `sodium_memzero(&$string)`: wipes the buffer with a volatile/barrier write
+/// that the compiler cannot dead-store-eliminate. PHP then sets the variable
+/// to `null` (and skips the wipe for shared/interned strings).
 pub fn memzero(buf: &mut [u8]) {
-    buf.fill(0);
+    zeroize::Zeroize::zeroize(buf);
 }
 
 /// `sodium_increment(&$string)`: little-endian, constant-time `+1`.

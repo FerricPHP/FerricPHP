@@ -163,6 +163,9 @@ pub struct ClientOptions {
     /// Peer verification (`verify_peer`) and its store; `None` verifies
     /// nothing.
     pub verify: Option<(VerifySettings, TrustStore)>,
+    /// Client certificate chain (DER, leaf first) and PKCS#8 private key
+    /// for mTLS (`local_cert` / `local_pk`).
+    pub cert: Option<(Vec<Vec<u8>>, Vec<u8>)>,
     /// TLS 1.2 may be negotiated.
     pub tls12: bool,
     /// TLS 1.3 may be negotiated.
@@ -192,6 +195,30 @@ pub fn sends_sni(name: &str) -> bool {
     !name.ends_with('.') && matches!(ServerName::try_from(name), Ok(ServerName::DnsName(_)))
 }
 
+/// Client certificate resolver for a single configured identity.
+#[derive(Debug)]
+struct OneClientCert(Arc<CertifiedKey>);
+
+impl rustls::client::ResolvesClientCert for OneClientCert {
+    fn resolve(
+        &self,
+        _root_hint_subjects: &[&[u8]],
+        _sigschemes: &[rustls::SignatureScheme],
+    ) -> Option<Arc<CertifiedKey>> {
+        Some(self.0.clone())
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+fn make_certified_key(chain: Vec<Vec<u8>>, pkcs8: &[u8]) -> Option<Arc<CertifiedKey>> {
+    let k = provider::SignKey::new(pkcs8)?;
+    let chain = chain.into_iter().map(CertificateDer::from).collect();
+    Some(Arc::new(CertifiedKey::new(chain, Arc::new(k))))
+}
+
 impl ClientCtx {
     /// The context of `opts`. With no protocol version left, every
     /// handshake fails as libssl's does (`ssl_get_min_max_version`).
@@ -199,12 +226,18 @@ impl ClientCtx {
     pub fn new(opts: ClientOptions) -> Option<ClientCtx> {
         let (versions, refuse) = versions(opts.tls12, opts.tls13);
         let verifier = Arc::new(verify::ServerVerifier::new(opts.verify));
-        let mut config = ClientConfig::builder_with_provider(Arc::new(provider::provider()))
+        let client_key = opts
+            .cert
+            .and_then(|(chain, pkcs8)| make_certified_key(chain, &pkcs8));
+        let builder = ClientConfig::builder_with_provider(Arc::new(provider::provider()))
             .with_protocol_versions(&versions)
             .ok()?
             .dangerous()
-            .with_custom_certificate_verifier(verifier.clone())
-            .with_no_client_auth();
+            .with_custom_certificate_verifier(verifier.clone());
+        let mut config = match client_key {
+            Some(k) => builder.with_client_cert_resolver(Arc::new(OneClientCert(k))),
+            None => builder.with_no_client_auth(),
+        };
         config.alpn_protocols = opts.alpn;
         Some(ClientCtx {
             config: Arc::new(config),
@@ -254,12 +287,42 @@ fn server_name(sni: Option<&str>) -> ServerName<'static> {
         ))
 }
 
+/// Peer verifier attached to a [`Stream`] (server verifier for a client
+/// connection, client verifier for a server connection with mTLS enabled).
+enum PeerVerifier {
+    Server(Arc<verify::ServerVerifier>),
+    Client(Arc<verify::ClientVerifier>),
+}
+
+impl PeerVerifier {
+    fn take_failure(&self) -> bool {
+        match self {
+            PeerVerifier::Server(v) => v.take_failure(),
+            PeerVerifier::Client(v) => v.take_failure(),
+        }
+    }
+
+    fn last_chain(&self) -> Vec<Vec<u8>> {
+        match self {
+            PeerVerifier::Server(v) => v.last_chain(),
+            PeerVerifier::Client(v) => v.last_chain(),
+        }
+    }
+
+    fn result(&self) -> i32 {
+        match self {
+            PeerVerifier::Server(v) => v.result(),
+            PeerVerifier::Client(v) => v.result(),
+        }
+    }
+}
+
 /// A TLS connection over a non-blocking socket (`SSL` with its socket BIO).
 pub struct Stream {
     conn: Connection,
     sock: TcpStream,
-    /// A client's verifier of the server.
-    verifier: Option<Arc<verify::ServerVerifier>>,
+    /// The peer certificate verifier for this connection.
+    verifier: Option<PeerVerifier>,
     /// Bytes of the buffer of a `write` that wanted to write which rustls
     /// took: the retry (with the same buffer, as `SSL_write` wants) goes
     /// on from there.
@@ -294,7 +357,7 @@ impl Stream {
             Ok(conn) => Ok(Stream {
                 conn: Connection::Client(conn),
                 sock,
-                verifier: Some(ctx.verifier.clone()),
+                verifier: Some(PeerVerifier::Server(ctx.verifier.clone())),
                 unsent: None,
                 failed: ctx.refused().map(|e| (e.code, e.errors)),
                 shut: false,
@@ -313,7 +376,7 @@ impl Stream {
             Ok(conn) => Ok(Stream {
                 conn: Connection::Server(conn),
                 sock,
-                verifier: None,
+                verifier: ctx.verifier.clone().map(PeerVerifier::Client),
                 unsent: None,
                 failed: ctx.refuse.map(|e| (Code::Ssl, vec![e])),
                 shut: false,
@@ -334,7 +397,7 @@ impl Stream {
     }
 
     fn fail(&mut self, e: &rustls::Error) -> Error {
-        let verify_failed = self.verifier.as_ref().is_some_and(|v| v.take_failure());
+        let verify_failed = self.verifier.as_ref().is_some_and(PeerVerifier::take_failure);
         let errors = vec![queued(e, verify_failed)];
         // The alert rustls queued goes out before the call returns, as
         // libssl's does.
@@ -562,7 +625,7 @@ impl Stream {
             None => self
                 .verifier
                 .as_ref()
-                .map(|v| v.last_chain())
+                .map(PeerVerifier::last_chain)
                 .unwrap_or_default(),
         }
     }
@@ -570,7 +633,7 @@ impl Stream {
     /// `SSL_get_verify_result`.
     #[must_use]
     pub fn verify_result(&self) -> i32 {
-        self.verifier.as_ref().map_or(0, |v| v.result())
+        self.verifier.as_ref().map_or(0, PeerVerifier::result)
     }
 }
 
@@ -707,10 +770,16 @@ pub struct ServerOptions {
     pub tls12: bool,
     /// TLS 1.3 may be negotiated.
     pub tls13: bool,
-    /// The certificate chain (DER, the leaf first) and its private key
-    /// (PKCS#8). Without one, or with a key rustls cannot sign with,
-    /// every handshake fails, as libssl's does without a certificate.
+    /// The default certificate chain (DER, the leaf first) and its private
+    /// key (PKCS#8). Without one (and without a matching SNI entry), every
+    /// handshake fails, as libssl's does without a certificate.
     pub cert: Option<(Vec<Vec<u8>>, Vec<u8>)>,
+    /// Per-hostname certificates selected via TLS SNI (`SNI_server_certs`),
+    /// matched with [`crate::tls::matches_wildcard_name`].
+    #[allow(clippy::type_complexity)]
+    pub sni_certs: Vec<(String, (Vec<Vec<u8>>, Vec<u8>))>,
+    /// Optional client certificate verification (mTLS, `verify_peer` on).
+    pub verify: Option<(VerifySettings, TrustStore)>,
     /// `SSL_OP_CIPHER_SERVER_PREFERENCE` (`honor_cipher_order`).
     pub server_order: bool,
 }
@@ -718,6 +787,7 @@ pub struct ServerOptions {
 /// A server TLS context (`SSL_CTX`).
 pub struct ServerCtx {
     config: Arc<ServerConfig>,
+    verifier: Option<Arc<verify::ClientVerifier>>,
     refuse: Option<u64>,
 }
 
@@ -727,13 +797,24 @@ impl std::fmt::Debug for ServerCtx {
     }
 }
 
-/// The certificate of a server with one.
+/// Server certificate resolver supporting SNI host matching and fallback to a
+/// default certificate.
 #[derive(Debug)]
-struct OneCert(Option<Arc<CertifiedKey>>);
+struct ServerCertResolver {
+    default: Option<Arc<CertifiedKey>>,
+    sni: Vec<(String, Arc<CertifiedKey>)>,
+}
 
-impl ResolvesServerCert for OneCert {
-    fn resolve(&self, _hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        self.0.clone()
+impl ResolvesServerCert for ServerCertResolver {
+    fn resolve(&self, hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        if let Some(name) = hello.server_name() {
+            for (pattern, key) in &self.sni {
+                if crate::tls::matches_wildcard_name(name, pattern) {
+                    return Some(key.clone());
+                }
+            }
+        }
+        self.default.clone()
     }
 }
 
@@ -744,24 +825,43 @@ pub fn signs_with(pkcs8: &[u8]) -> bool {
 }
 
 impl ServerCtx {
-    /// The context of `opts`; a server requests no client certificate.
+    /// The context of `opts`, with optional SNI certificates and client
+    /// certificate verification.
     #[must_use]
     pub fn new(opts: ServerOptions) -> Option<ServerCtx> {
         let (versions, refuse) = versions(opts.tls12, opts.tls13);
-        let key = opts.cert.and_then(|(chain, pkcs8)| {
-            let k = provider::SignKey::new(&pkcs8)?;
-            let chain = chain.into_iter().map(CertificateDer::from).collect();
-            Some(Arc::new(CertifiedKey::new(chain, Arc::new(k))))
-        });
-        let mut config = ServerConfig::builder_with_provider(Arc::new(provider::provider()))
+        let default = opts
+            .cert
+            .and_then(|(chain, pkcs8)| make_certified_key(chain, &pkcs8));
+        let sni = opts
+            .sni_certs
+            .into_iter()
+            .filter_map(|(host, (chain, pkcs8))| {
+                make_certified_key(chain, &pkcs8).map(|k| (host, k))
+            })
+            .collect();
+        let resolver = Arc::new(ServerCertResolver { default, sni });
+        let builder = ServerConfig::builder_with_provider(Arc::new(provider::provider()))
             .with_protocol_versions(&versions)
-            .ok()?
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(OneCert(key)));
+            .ok()?;
+        let (mut config, verifier) = match opts.verify {
+            Some((set, ts)) => {
+                let v = Arc::new(verify::ClientVerifier::new(set, ts));
+                let cfg = builder
+                    .with_client_cert_verifier(v.clone())
+                    .with_cert_resolver(resolver);
+                (cfg, Some(v))
+            }
+            None => (
+                builder.with_no_client_auth().with_cert_resolver(resolver),
+                None,
+            ),
+        };
         config.alpn_protocols = opts.alpn;
         config.ignore_client_order = opts.server_order;
         Some(ServerCtx {
             config: Arc::new(config),
+            verifier,
             refuse,
         })
     }

@@ -21,9 +21,10 @@ use std::sync::{Arc, Mutex};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{
-    AlertDescription, CertificateError, DigitallySignedStruct, Error, OtherError, PeerMisbehaved,
-    SignatureScheme,
+    AlertDescription, CertificateError, DigitallySignedStruct, DistinguishedName, Error,
+    OtherError, PeerMisbehaved, SignatureScheme,
 };
 
 use crate::args::Location;
@@ -34,6 +35,8 @@ use crate::pk::{err, id, Key, Pkey};
 /// `SSL_get_security_level` of a default context on Ubuntu's OpenSSL.
 pub const SECURITY_LEVEL: i32 = 2;
 
+/// `X509_PURPOSE_SSL_CLIENT`, whose trust is `X509_TRUST_SSL_CLIENT`.
+const PURPOSE_SSL_CLIENT: (i32, i32) = (1, 2);
 /// `X509_PURPOSE_SSL_SERVER`, whose trust is `X509_TRUST_SSL_SERVER`.
 const PURPOSE_SSL_SERVER: (i32, i32) = (2, 3);
 
@@ -65,6 +68,26 @@ pub struct TrustStore {
 }
 
 impl TrustStore {
+    /// An empty trust store (used by a server when no `cafile`/`capath` is
+    /// configured, matching `php_openssl_enable_peer_verification` on servers).
+    #[must_use]
+    pub fn empty() -> TrustStore {
+        TrustStore {
+            store: vfy::Store::new(),
+            trust: Trust::default(),
+        }
+    }
+
+    /// DER-encoded CA subject names from the certificates in this store.
+    #[must_use]
+    pub fn subjects(&self) -> Vec<DistinguishedName> {
+        self.store
+            .subject_ders()
+            .into_iter()
+            .map(DistinguishedName::from)
+            .collect()
+    }
+
     /// The store of `trust`, read here; `None` when the `cafile` given
     /// cannot be read (`SSL_CTX_load_verify_locations` failing, which
     /// `php_openssl_enable_peer_verification` ignores without a cafile).
@@ -239,68 +262,189 @@ impl ServerVerifier {
     /// `X509_verify_cert` as `ssl_verify_cert_chain` runs it: here, or
     /// on libcrypto.
     fn verify_chain(&self, chain: &[&[u8]], set: VerifySettings) -> (i32, i32) {
-        let mut cb = |ok: bool, e: &mut i32, depth: usize| {
-            let mut ret = ok;
-            if *e == code::DEPTH_ZERO_SELF_SIGNED_CERT && set.allow_self_signed {
-                ret = true;
-            }
-            // (zend_ulong)depth > allowed_depth: a negative depth is huge.
-            if set.depth >= 0 && i64::try_from(depth).unwrap_or(i64::MAX) > set.depth {
-                ret = false;
-                *e = code::CERT_CHAIN_TOO_LONG;
-            }
-            ret
-        };
-        let mark = err::set_mark();
-        let here = STORES.with(|s| {
-            let mut stores = s.borrow_mut();
-            let store = stores
-                .iter_mut()
-                .find(|(i, _)| *i == self.id)
-                .map(|(_, s)| s)?;
-            let entries: Vec<vfy::Entry> = chain
-                .iter()
-                .map(|d| vfy::Entry::from_der(d))
-                .collect::<Result<_, _>>()
-                .ok()?;
-            let (leaf, cache) = entries.first()?.parts();
-            vfy::verify_cert_with(
-                store,
-                leaf,
-                cache,
-                Some(&entries),
-                PURPOSE_SSL_SERVER,
-                crate::cert::newcert::now(),
-                SECURITY_LEVEL,
-                Some(&mut cb),
-            )
-            .ok()
-        });
-        err::pop_to_mark(mark);
-        if let Some(v) = here {
-            return (v.result, v.error);
+        verify_chain_with(self.id, &self.trust, chain, set, PURPOSE_SSL_SERVER)
+    }
+}
+
+/// Shared `X509_verify_cert` execution for both server and client certificate
+/// verification.
+fn verify_chain_with(
+    id: u64,
+    trust: &Trust,
+    chain: &[&[u8]],
+    set: VerifySettings,
+    purpose: (i32, i32),
+) -> (i32, i32) {
+    let mut cb = |ok: bool, e: &mut i32, depth: usize| {
+        let mut ret = ok;
+        if *e == code::DEPTH_ZERO_SELF_SIGNED_CERT && set.allow_self_signed {
+            ret = true;
         }
-        let (mut files, mut dirs) = (Vec::new(), Vec::new());
-        for l in self.trust.locations() {
-            match l {
-                Location::File(f) => files.push(f),
-                Location::Dir(d) => dirs.push(d),
-            }
+        // (zend_ulong)depth > allowed_depth: a negative depth is huge.
+        if set.depth >= 0 && i64::try_from(depth).unwrap_or(i64::MAX) > set.depth {
+            ret = false;
+            *e = code::CERT_CHAIN_TOO_LONG;
         }
-        let mark = err::set_mark();
-        let r = crate::ffi::ssl_server_verify(
-            &files,
-            &dirs,
-            chain,
+        ret
+    };
+    let mark = err::set_mark();
+    let here = STORES.with(|s| {
+        let mut stores = s.borrow_mut();
+        let store = stores.iter_mut().find(|(i, _)| *i == id).map(|(_, s)| s)?;
+        let entries: Vec<vfy::Entry> = chain
+            .iter()
+            .map(|d| vfy::Entry::from_der(d))
+            .collect::<Result<_, _>>()
+            .ok()?;
+        let (leaf, cache) = entries.first()?.parts();
+        vfy::verify_cert_with(
+            store,
+            leaf,
+            cache,
+            Some(&entries),
+            purpose,
+            crate::cert::newcert::now(),
             SECURITY_LEVEL,
-            Some(crate::ffi::PhpVerifyCb {
-                allow_self_signed: set.allow_self_signed,
-                depth: set.depth,
-            }),
-        );
-        crate::ffi::err_clear();
-        err::pop_to_mark(mark);
-        r.unwrap_or((0, code::UNSPECIFIED))
+            Some(&mut cb),
+        )
+        .ok()
+    });
+    err::pop_to_mark(mark);
+    if let Some(v) = here {
+        return (v.result, v.error);
+    }
+    let (mut files, mut dirs) = (Vec::new(), Vec::new());
+    for l in trust.locations() {
+        match l {
+            Location::File(f) => files.push(f),
+            Location::Dir(d) => dirs.push(d),
+        }
+    }
+    let mark = err::set_mark();
+    let r = crate::ffi::ssl_server_verify(
+        &files,
+        &dirs,
+        chain,
+        SECURITY_LEVEL,
+        Some(crate::ffi::PhpVerifyCb {
+            allow_self_signed: set.allow_self_signed,
+            depth: set.depth,
+        }),
+    );
+    crate::ffi::err_clear();
+    err::pop_to_mark(mark);
+    r.unwrap_or((0, code::UNSPECIFIED))
+}
+
+/// The client certificate verifier of one server context (mTLS).
+#[derive(Debug)]
+pub struct ClientVerifier {
+    id: u64,
+    settings: VerifySettings,
+    trust: Trust,
+    subjects: Vec<DistinguishedName>,
+    result: AtomicI32,
+    failed: AtomicBool,
+    chain: Mutex<Vec<Vec<u8>>>,
+}
+
+impl ClientVerifier {
+    pub(super) fn new(settings: VerifySettings, ts: TrustStore) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let subjects = ts.subjects();
+        STORES.with(|s| s.borrow_mut().push((id, ts.store)));
+        ClientVerifier {
+            id,
+            settings,
+            trust: ts.trust,
+            subjects,
+            result: AtomicI32::new(code::OK),
+            failed: AtomicBool::new(false),
+            chain: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// `SSL_get_verify_result`.
+    pub(super) fn result(&self) -> i32 {
+        self.result.load(Ordering::Relaxed)
+    }
+
+    /// Whether the last failure was verification's, cleared.
+    pub(super) fn take_failure(&self) -> bool {
+        self.failed.swap(false, Ordering::Relaxed)
+    }
+
+    /// The chain of the last client certificate message.
+    pub(super) fn last_chain(&self) -> Vec<Vec<u8>> {
+        self.chain.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+}
+
+impl Drop for ClientVerifier {
+    fn drop(&mut self) {
+        let id = self.id;
+        let _ = STORES.try_with(|s| s.borrow_mut().retain(|(i, _)| *i != id));
+    }
+}
+
+impl ClientCertVerifier for ClientVerifier {
+    fn offer_client_auth(&self) -> bool {
+        true
+    }
+
+    // Matches OpenSSL SSL_VERIFY_PEER without SSL_VERIFY_FAIL_IF_NO_PEER_CERT:
+    // clients without a cert still finish the handshake, then PHP's
+    // apply_policy enforces verify_peer when explicitly requested.
+    fn client_auth_mandatory(&self) -> bool {
+        false
+    }
+
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &self.subjects
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        let chain: Vec<&[u8]> = std::iter::once(end_entity.as_ref())
+            .chain(intermediates.iter().map(AsRef::as_ref))
+            .collect();
+        if let Ok(mut c) = self.chain.lock() {
+            *c = chain.iter().map(|d| d.to_vec()).collect();
+        }
+        let (result, error) =
+            verify_chain_with(self.id, &self.trust, &chain, self.settings, PURPOSE_SSL_CLIENT);
+        self.result.store(error, Ordering::Relaxed);
+        if result <= 0 {
+            self.failed.store(true, Ordering::Relaxed);
+            return Err(error_for_alert(x509err2alert(error)));
+        }
+        Ok(ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_signature(message, cert, dss, false)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_signature(message, cert, dss, true)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        SCHEMES.to_vec()
     }
 }
 

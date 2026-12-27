@@ -59,6 +59,7 @@ fn ctx(verify: bool) -> ClientCtx {
         verify,
         tls12: true,
         tls13: true,
+        ..ClientOptions::default()
     })
     .unwrap()
 }

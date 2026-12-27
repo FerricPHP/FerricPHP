@@ -33,7 +33,13 @@ impl State {
         Self([0; GENERICHASH_STATE_BYTES])
     }
     fn wipe(&mut self) {
-        self.0.fill(0);
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.wipe();
     }
 }
 
@@ -167,7 +173,7 @@ pub fn generichash_final(state: &mut [u8], length: i64) -> Result<Vec<u8>> {
     if rc != 0 {
         return Err(internal());
     }
-    state.fill(0);
+    zeroize::Zeroize::zeroize(state);
     Ok(out)
 }
 

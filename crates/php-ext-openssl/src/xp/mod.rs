@@ -329,8 +329,10 @@ pub(crate) struct SessionParent {
     /// The `SSL_CTX` of a parent on libssl.
     #[cfg(feature = "libssl-tls")]
     ctx: Option<openssl::ssl::SslContext>,
-    /// The context of a parent on rustls, in place of `ctx`.
+    /// The client context of a parent on rustls, in place of `ctx`.
     rctx: Option<Arc<rtls::ClientCtx>>,
+    /// The server context of a parent on rustls, in place of `ctx`.
+    sctx: Option<Arc<rtls::ServerCtx>>,
     /// The session of a parent on libssl.
     #[cfg(feature = "libssl-tls")]
     session: Option<openssl::ssl::SslSession>,
@@ -346,6 +348,7 @@ impl SessionParent {
                 #[cfg(feature = "libssl-tls")]
                 ctx: o.ctx.clone(),
                 rctx: o.rctx.clone(),
+                sctx: o.sctx.clone(),
                 #[cfg(feature = "libssl-tls")]
                 session: o
                     .tls()
@@ -358,6 +361,7 @@ impl SessionParent {
                 #[cfg(feature = "libssl-tls")]
                 ctx: None,
                 rctx: None,
+                sctx: None,
                 #[cfg(feature = "libssl-tls")]
                 session: None,
                 has_handle: false,
@@ -372,7 +376,7 @@ impl SessionParent {
         if self.ctx.is_some() {
             return true;
         }
-        self.rctx.is_some()
+        self.rctx.is_some() || self.sctx.is_some()
     }
 }
 
@@ -394,13 +398,14 @@ fn attach_rtls(ops: &mut TlsOps, rctx: Arc<rtls::ClientCtx>, sni: Option<&str>) 
 }
 
 /// `attach` of a server on rustls.
-fn attach_rtls_server(ops: &mut TlsOps, sctx: &rtls::ServerCtx) -> bool {
+fn attach_rtls_server(ops: &mut TlsOps, sctx: Arc<rtls::ServerCtx>) -> bool {
     let Conn::Plain(tcp) = std::mem::replace(&mut ops.conn, Conn::None) else {
         warn(Code::CreateFailed, "SSL handle creation failure");
         return false;
     };
-    if let Ok(s) = rtls::Stream::server(sctx, tcp) {
+    if let Ok(s) = rtls::Stream::server(&sctx, tcp) {
         ops.conn = Conn::Rtls(Box::new(s));
+        ops.sctx = Some(sctx);
         true
     } else {
         warn(Code::CreateFailed, "SSL handle creation failure");
@@ -461,6 +466,9 @@ fn setup(
                 let sni = ctx::client_sni(vm, opts, ops.url_name.as_deref())?;
                 return Ok(attach_rtls(ops, rctx.clone(), sni.as_deref()));
             }
+            if let (Some(sctx), false) = (&parent.sctx, ops.is_client) {
+                return Ok(attach_rtls_server(ops, sctx.clone()));
+            }
         }
     }
     sess::callbacks_set();
@@ -480,7 +488,7 @@ fn setup(
         match ctx::rtls_server(vm, opts, method_flags, ops.persistent)? {
             ctx::ServerTls::Rustls(sctx) => {
                 ops.callbacks = sess::callbacks_set();
-                Ok(attach_rtls_server(ops, &sctx))
+                Ok(attach_rtls_server(ops, sctx))
             }
             ctx::ServerTls::Failed => Ok(false),
             #[cfg(feature = "libssl-tls")]

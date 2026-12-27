@@ -15,7 +15,7 @@ use php_openssl::ffi::DhParams;
 use php_openssl::rtls;
 use php_openssl::tls::{self as names, CnMismatch, PrivateKeyUse};
 use php_openssl::x509::FingerprintError;
-use php_runtime::{KeyRef, Kind};
+use php_runtime::{KeyRef, Kind, Owned};
 use php_runtime::{Value, ZArray};
 use php_streams::diag::StreamErrorCode as Code;
 use php_vm::ext::VmResult;
@@ -335,11 +335,9 @@ pub(crate) fn rtls_client(
     let Ok(alpn) = alpn_option(vm, opts)? else {
         return Ok(ClientTls::Failed);
     };
-    // A client sends no certificate; a server that demands one fails the
-    // handshake.
-    if rtls_local_cert(vm, opts)?.is_err() {
+    let Ok(cert) = rtls_local_cert(vm, opts)? else {
         return Ok(ClientTls::Failed);
-    }
+    };
     // Sessions, PSK and early data: C's checks of their options, which
     // rustls then goes without.
     if !super::sess::check_client(vm, opts, persistent)?
@@ -351,6 +349,7 @@ pub(crate) fn rtls_client(
     let ctx = rtls::ClientCtx::new(rtls::ClientOptions {
         alpn,
         verify,
+        cert,
         tls12,
         tls13,
     });
@@ -700,14 +699,222 @@ fn rtls_local_cert(vm: &mut Vm, opts: &SslOpts) -> VmResult<Result<Option<LocalC
     Ok(Ok(key.pkcs8_der().map(|p8| (chain, p8))))
 }
 
+/// Loads one `(cert_chain, pkcs8_key)` pair for `SNI_server_certs`,
+/// matching `php_openssl_create_sni_server_ctx`'s warnings.
+fn rtls_sni_pair(cert_path: &str, key_path: &str, level: i64) -> Option<LocalCert> {
+    let chain = names::use_certificate_chain_file(cert_path.as_bytes(), |der, leaf| {
+        if leaf {
+            names::use_certificate(der, level)
+        } else {
+            names::cert_security(der, false, level)
+        }
+    });
+    let Some(chain) = chain else {
+        warn(
+            Code::ReadFailed,
+            format!(
+                "Failed setting local cert chain file `{cert_path}'; check that your cafile/capath settings include details of your certificate and its issuer"
+            ),
+        );
+        return None;
+    };
+    let key = match names::use_private_key_file(key_path.as_bytes(), None, &chain[0]) {
+        PrivateKeyUse::Refused => {
+            warn(
+                Code::ReadFailed,
+                format!("Failed setting private key from file `{key_path}'"),
+            );
+            return None;
+        }
+        PrivateKeyUse::Unmatched(k) | PrivateKeyUse::Matched(k) => k,
+    };
+    let Some(p8) = key.pkcs8_der() else {
+        warn(
+            Code::ReadFailed,
+            format!("Failed setting private key from file `{key_path}'"),
+        );
+        return None;
+    };
+    Some((chain, p8))
+}
+
+/// `php_openssl_enable_server_sni` on rustls: resolves `SNI_server_certs`
+/// with `open_basedir` enforcement and PHP's exact warnings.
+fn rtls_sni_certs(
+    vm: &mut Vm,
+    opts: &SslOpts,
+    level: i64,
+) -> VmResult<Result<Vec<(String, LocalCert)>, ()>> {
+    if opts.bool(vm, "SNI_enabled")? == Some(false) {
+        return Ok(Ok(Vec::new()));
+    }
+    let Some(val) = opts.get("SNI_server_certs") else {
+        return Ok(Ok(Vec::new()));
+    };
+    let Owned::Array(certs) = val.into_owned() else {
+        warn(
+            Code::Generic,
+            "SNI_server_certs requires an array mapping host names to cert paths",
+        );
+        return Ok(Err(()));
+    };
+    if certs.is_empty() {
+        warn(
+            Code::Generic,
+            "SNI_server_certs host cert array must not be empty",
+        );
+        return Ok(Err(()));
+    }
+    let mut list = Vec::with_capacity(certs.len());
+    for (k, v) in &certs {
+        let KeyRef::Str(key) = k.kind() else {
+            warn(
+                Code::Generic,
+                "SNI_server_certs array requires string host name keys",
+            );
+            return Ok(Err(()));
+        };
+        let pair = match v.deref().into_owned() {
+            Owned::Array(entry) => {
+                let Some(local_cert) = entry.get_str(b"local_cert").map(Value::deref) else {
+                    warn(Code::Generic, "local_cert not present in the array");
+                    return Ok(Err(()));
+                };
+                let cert = vm.value_to_string(&local_cert)?.to_string_lossy();
+                let Some(cert_path) = resolve_path(
+                    vm,
+                    &cert,
+                    "SNI_server_certs local_cert in ssl stream context",
+                ) else {
+                    warn(
+                        Code::OpenFailed,
+                        format!(
+                            "Failed setting local cert chain file `{}'; could not open file",
+                            c_str(&cert)
+                        ),
+                    );
+                    return Ok(Err(()));
+                };
+                let Some(local_pk) = entry.get_str(b"local_pk").map(Value::deref) else {
+                    warn(Code::Generic, "local_pk not present in the array");
+                    return Ok(Err(()));
+                };
+                let pk = vm.value_to_string(&local_pk)?.to_string_lossy();
+                let Some(pk_path) =
+                    resolve_path(vm, &pk, "SNI_server_certs local_pk in ssl stream context")
+                else {
+                    warn(
+                        Code::OpenFailed,
+                        format!(
+                            "Failed setting local private key file `{}';  could not open file",
+                            c_str(&pk)
+                        ),
+                    );
+                    return Ok(Err(()));
+                };
+                rtls_sni_pair(&cert_path, &pk_path, level)
+            }
+            Owned::Str(s) => {
+                let p = s.to_string_lossy();
+                if let Some(r) = resolve_path(vm, &p, "SNI_server_certs in ssl stream context") {
+                    rtls_sni_pair(&r, &r, level)
+                } else {
+                    warn(
+                        Code::NotFound,
+                        format!("Failed setting local cert chain file `{p}'; file not found"),
+                    );
+                    None
+                }
+            }
+            _ => {
+                warn(
+                    Code::Generic,
+                    "SNI_server_certs options values must be of type array|string",
+                );
+                None
+            }
+        };
+        let Some(pair) = pair else {
+            return Ok(Err(()));
+        };
+        list.push((key.to_string_lossy(), pair));
+    }
+    Ok(Ok(list))
+}
+
+/// `php_openssl_enable_peer_verification` for a server on rustls.
+fn rtls_server_verify(
+    vm: &mut Vm,
+    opts: &SslOpts,
+) -> VmResult<Result<(rtls::VerifySettings, rtls::TrustStore), ()>> {
+    let opt_cafile = opts.string(vm, "cafile")?;
+    let cafile = match opt_cafile.clone() {
+        Some(f) => Some(f),
+        None => ini_path(vm, "openssl.cafile"),
+    };
+    let capath = match opts.string(vm, "capath")? {
+        Some(p) => Some(p),
+        None => ini_path(vm, "openssl.capath"),
+    };
+    let store = if cafile.is_some() || capath.is_some() {
+        let trust = rtls::Trust {
+            cafile: cafile.clone().map(String::into_bytes),
+            capath: capath.map(String::into_bytes),
+        };
+        if let Some(s) = rtls::TrustStore::load(trust.clone()) {
+            s
+        } else if let Some(f) = &cafile {
+            if opt_cafile.is_some() {
+                // `SSL_load_client_CA_file` fails before stream fallback when
+                // the explicit server cafile cannot be loaded as PEM certs.
+                if let Some(data) = read_stream_cafile(vm, f)? {
+                    if let Some(s) = rtls::TrustStore::from_pem(trust, &data) {
+                        s
+                    } else {
+                        warn(
+                            Code::InvalidFormat,
+                            "SSL: failed loading CA names from cafile",
+                        );
+                        return Ok(Err(()));
+                    }
+                } else {
+                    warn(
+                        Code::InvalidFormat,
+                        "SSL: failed loading CA names from cafile",
+                    );
+                    return Ok(Err(()));
+                }
+            } else {
+                let Some(data) = read_stream_cafile(vm, f)? else {
+                    return Ok(Err(()));
+                };
+                let Some(s) = rtls::TrustStore::from_pem(trust, &data) else {
+                    warn_no_cafile_certs(f);
+                    return Ok(Err(()));
+                };
+                s
+            }
+        } else {
+            rtls::TrustStore::empty()
+        }
+    } else {
+        // Servers without cafile/capath do not load system default CA paths.
+        rtls::TrustStore::empty()
+    };
+    let settings = rtls::VerifySettings {
+        allow_self_signed: opts.bool(vm, "allow_self_signed")?.unwrap_or(false),
+        depth: opts
+            .long(vm, "verify_depth")?
+            .unwrap_or(DEFAULT_VERIFY_DEPTH),
+    };
+    Ok(Ok((settings, store)))
+}
+
 /// `php_openssl_create_server_ctx` of a server on rustls, reading the
-/// options in its order (`create_ctx`). A server requests no client
-/// certificate; `ciphers`, `security_level` and `dh_param` fail as
-/// libssl's do, then rustls goes without them, and the other options
-/// rustls has no use for are not read (TODO.md row 15): `verify_peer` and
-/// the CA options, `single_dh_use`, the session, ticket, PSK and
-/// early-data options, `reneg_limit`, `reneg_window` and
-/// `SNI_server_certs`.
+/// options in its order (`create_ctx`). Supports `SNI_server_certs` (with
+/// `open_basedir` checks) and mTLS client certificate verification when
+/// `verify_peer` is enabled; `ciphers`, `security_level` and `dh_param`
+/// fail as libssl's do, then rustls goes without them.
 pub(crate) fn rtls_server(
     vm: &mut Vm,
     opts: &SslOpts,
@@ -724,9 +931,15 @@ pub(crate) fn rtls_server(
     let (lo, hi) = (min_proto_flag(flags), max_proto_flag(flags));
     let tls12 = lo <= TLS1_2 && TLS1_2 <= hi;
     let tls13 = hi >= TLS1_3;
-    // A server's verify_peer only decides C's session checks below: a
-    // server requests no client certificate (TODO.md row 15).
     let verify_peer = opts.bool(vm, "verify_peer")? != Some(false);
+    let verify = if verify_peer {
+        let Ok(v) = rtls_server_verify(vm, opts)? else {
+            return Ok(ServerTls::Failed);
+        };
+        Some(v)
+    } else {
+        None
+    };
     if !rtls_cipher_opts(vm, opts)? {
         return Ok(ServerTls::Failed);
     }
@@ -776,11 +989,17 @@ pub(crate) fn rtls_server(
         }
         server_order = opts.bool(vm, "honor_cipher_order")?.unwrap_or(true);
     }
+    let level = security_level(vm, opts)?;
+    let Ok(sni_certs) = rtls_sni_certs(vm, opts, level)? else {
+        return Ok(ServerTls::Failed);
+    };
     let ctx = rtls::ServerCtx::new(rtls::ServerOptions {
         alpn,
         tls12,
         tls13,
         cert,
+        sni_certs,
+        verify,
         server_order,
     });
     let Some(ctx) = ctx else {

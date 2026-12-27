@@ -78,9 +78,12 @@ pub(crate) struct TlsOps {
     /// The `SSL_CTX` (kept for session streams and accepted connections).
     #[cfg(feature = "libssl-tls")]
     pub(crate) ctx: Option<SslContext>,
-    /// The rustls context of a [`Conn::Rtls`] connection (kept for
+    /// The rustls context of a [`Conn::Rtls`] client connection (kept for
     /// session streams).
     pub(crate) rctx: Option<Arc<php_openssl::rtls::ClientCtx>>,
+    /// The rustls context of a [`Conn::Rtls`] server connection (kept for
+    /// session streams and accepted connections).
+    pub(crate) sctx: Option<Arc<php_openssl::rtls::ServerCtx>>,
     /// `enable_on_connect`.
     pub(crate) enable_on_connect: bool,
     /// `is_client`.
@@ -278,6 +281,7 @@ impl TlsOps {
             #[cfg(feature = "libssl-tls")]
             ctx: None,
             rctx: None,
+            sctx: None,
             enable_on_connect: false,
             is_client: false,
             ssl_active: false,

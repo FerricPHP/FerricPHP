@@ -294,15 +294,15 @@ fn session_keys(
     input.extend_from_slice(server_pk);
     let mut keys = [0u8; 2 * SESSIONKEYBYTES];
     blake2b::generichash(&mut keys, &input, &[]);
-    q.fill(0);
-    input.fill(0);
+    zeroize::Zeroize::zeroize(&mut q);
+    zeroize::Zeroize::zeroize(&mut input);
     let (a, b) = keys.split_at(SESSIONKEYBYTES);
     let result = if client {
         (a.to_vec(), b.to_vec())
     } else {
         (b.to_vec(), a.to_vec())
     };
-    keys.fill(0);
+    zeroize::Zeroize::zeroize(&mut keys);
     Ok(result)
 }
 

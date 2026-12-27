@@ -724,7 +724,9 @@ fn rsa_prf(kdk: &[u8; 32], label: &[u8], tlen: usize) -> Vec<u8> {
 
 /// `ossl_rsa_padding_check_PKCS1_type_2` with implicit rejection: the
 /// message, or a synthetic one derived from the key and ciphertext when
-/// the padding is bad. Never an error.
+/// the padding is bad. Never an error. Uses branchless bitmasks on the
+/// decrypted block so padding validity and separator position do not
+/// create a Marvin (CVE-2024-2408) timing side channel.
 fn padding_check_pkcs1_type_2_implicit(from: &[u8], num: usize, kdk: &[u8; 32]) -> Vec<u8> {
     const MAX_LEN_GEN_TRIES: usize = 128;
     let flen = from.len();
@@ -739,26 +741,49 @@ fn padding_check_pkcs1_type_2_implicit(from: &[u8], num: usize, kdk: &[u8; 32]) 
     let mut synthetic_length = 0usize;
     for c in candidates.as_chunks::<2>().0 {
         let cand = (u16::from(c[0]) << 8 | u16::from(c[1])) & len_mask;
-        if cand < max_sep_offset {
-            synthetic_length = usize::from(cand);
-        }
+        let lt = usize::from(cand < max_sep_offset).wrapping_neg();
+        synthetic_length = (usize::from(cand) & lt) | (synthetic_length & !lt);
     }
     let synth_msg_index = flen - synthetic_length;
-    let mut good = from.first() == Some(&0) && from.get(1) == Some(&2);
+
+    // Constant-time checks: all masks are 0 (false) or usize::MAX (true).
+    let ct_eq_u8 = |a: u8, b: u8| -> usize {
+        let diff = usize::from(a ^ b);
+        let nonzero = (diff | diff.wrapping_neg()) >> (usize::BITS - 1);
+        nonzero.wrapping_sub(1)
+    };
+    let ct_ge = |a: usize, b: usize| -> usize {
+        // True iff a >= b (safe for lengths < usize::MAX / 2).
+        let borrow = a.wrapping_sub(b) >> (usize::BITS - 1);
+        borrow.wrapping_sub(1)
+    };
+
+    let b0 = from.first().copied().unwrap_or(1);
+    let b1 = from.get(1).copied().unwrap_or(0);
+    let mut good = ct_eq_u8(b0, 0) & ct_eq_u8(b1, 2) & ct_ge(flen, 11);
     let mut zero_index = 0usize;
-    let mut found = false;
+    let mut found = 0usize;
     for (i, &b) in from.iter().enumerate().skip(2) {
-        if b == 0 && !found {
-            zero_index = i;
-            found = true;
-        }
+        let is_zero = ct_eq_u8(b, 0);
+        let first_zero = is_zero & !found;
+        zero_index = (i & first_zero) | (zero_index & !first_zero);
+        found |= is_zero;
     }
-    good &= zero_index >= 2 + 8;
-    let msg_index = zero_index + 1;
-    good &= num >= num.saturating_sub(msg_index);
-    let msg_index = if good { msg_index } else { synth_msg_index };
-    let src = if good { from } else { &synthetic };
-    src[msg_index.min(flen)..].to_vec()
+    good &= found & ct_ge(zero_index, 2 + 8);
+    let candidate_index = zero_index + 1;
+    good &= ct_ge(num, num.saturating_sub(candidate_index));
+    let good = core::hint::black_box(good);
+    let msg_index = ((candidate_index & good) | (synth_msg_index & !good)).min(flen);
+    #[allow(clippy::cast_possible_truncation)]
+    let good_u8 = (good & 0xFF) as u8;
+    // Branchless byte selection over the full decrypted buffer before slicing.
+    let mut out = Vec::with_capacity(flen.saturating_sub(msg_index));
+    for i in msg_index..flen {
+        let a = from[i];
+        let b = synthetic[i];
+        out.push((a & good_u8) | (b & !good_u8));
+    }
+    out
 }
 
 /// `RSA_padding_check_PKCS1_type_2` (the constant-time scan; the result
