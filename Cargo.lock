@@ -3006,6 +3006,7 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "fixed_decimal",
+ "flate2",
  "icu_calendar",
  "icu_casemap",
  "icu_collator",
@@ -3310,6 +3311,7 @@ dependencies = [
  "ghash",
  "php-memlimit",
  "sha2 0.10.9",
+ "zeroize",
 ]
 
 [[package]]

@@ -29,26 +29,37 @@ use std::sync::OnceLock;
 use crate::error::UErrorCode;
 use resbund::{Opened, Res, Tree};
 
+/// Decompresses a build-time deflate-compressed UTF-8 table once into a
+/// `'static str` (only invoked inside `OnceLock` on first access).
+pub(crate) fn inflate_static(compressed: &[u8]) -> &'static str {
+    use std::io::Read;
+    let mut dec = flate2::read::DeflateDecoder::new(compressed);
+    let mut out = String::new();
+    dec.read_to_string(&mut out)
+        .expect("built-in intl data is valid deflate UTF-8");
+    Box::leak(out.into_boxed_str())
+}
+
 pub(crate) fn lang() -> &'static Tree {
     static T: OnceLock<Tree> = OnceLock::new();
-    T.get_or_init(|| Tree::new(include_str!("lang.txt")))
+    T.get_or_init(|| Tree::new(inflate_static(include_bytes!(concat!(env!("OUT_DIR"), "/lang.deflate")))))
 }
 
 pub(crate) fn region() -> &'static Tree {
     static T: OnceLock<Tree> = OnceLock::new();
-    T.get_or_init(|| Tree::new(include_str!("region.txt")))
+    T.get_or_init(|| Tree::new(inflate_static(include_bytes!(concat!(env!("OUT_DIR"), "/region.deflate")))))
 }
 
 /// ICU's `curr` bundles: `Currencies` and `Currencies%narrow`.
 pub(crate) fn curr() -> &'static Tree {
     static T: OnceLock<Tree> = OnceLock::new();
-    T.get_or_init(|| Tree::new(include_str!("curr.txt")))
+    T.get_or_init(|| Tree::new(inflate_static(include_bytes!(concat!(env!("OUT_DIR"), "/curr.deflate")))))
 }
 
 /// ICU's locale bundles' `NumberElements`, and `numberingSystems`.
 pub(crate) fn num() -> &'static Tree {
     static T: OnceLock<Tree> = OnceLock::new();
-    T.get_or_init(|| Tree::new(include_str!("num.txt")))
+    T.get_or_init(|| Tree::new(inflate_static(include_bytes!(concat!(env!("OUT_DIR"), "/num.deflate")))))
 }
 
 /// `uloc_getDefault()`.

@@ -201,18 +201,64 @@ impl<P: DataProvider<TransliteratorRulesV1>> DataProvider<TransliteratorRulesV1>
     }
 }
 
+/// ICU `Any-Title` word-by-word titlecasing: each cased character that is not
+/// preceded by a cased character (skipping case-ignorable characters) is
+/// titlecased; subsequent cased characters in the same word are lowercased.
+fn apply_titlecase(s: &str) -> String {
+    let cm = CaseMapper::new();
+    let tm = TitlecaseMapper::new();
+    let cased = CodePointSetData::new::<icu_properties::props::Cased>();
+    let ignorable = CodePointSetData::new::<icu_properties::props::CaseIgnorable>();
+    let root = &icu_locale_core::LanguageIdentifier::UNKNOWN;
+    let mut out = String::with_capacity(s.len());
+    let mut in_word = false;
+    let mut buf = [0u8; 4];
+    for ch in s.chars() {
+        if cased.contains(ch) {
+            let slice = ch.encode_utf8(&mut buf);
+            if in_word {
+                out.push_str(&cm.lowercase_to_string(slice, root));
+            } else {
+                out.push_str(&tm.titlecase_segment_to_string(slice, root, Default::default()));
+                in_word = true;
+            }
+        } else {
+            if !ignorable.contains(ch) {
+                in_word = false;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Rewrites simple rule strings for `UTRANS_REVERSE` so `toRules()` emits
+/// forward-equivalent rules (`a <> b;` -> `b > a;`, `a < b;` -> `b > a;`).
+fn invert_rules_for_export(rules: &str) -> String {
+    let mut out = Vec::new();
+    for raw_stmt in rules.split(';') {
+        let stmt = raw_stmt.trim();
+        if stmt.is_empty() {
+            continue;
+        }
+        if let Some((lhs, rhs)) = stmt.split_once("<>") {
+            out.push(format!("{} > {};", rhs.trim(), lhs.trim()));
+        } else if let Some((lhs, rhs)) = stmt.split_once('<') {
+            out.push(format!("{} > {};", rhs.trim(), lhs.trim()));
+        } else if stmt.contains('>') {
+            // Forward-only rule does not apply in reverse direction.
+        } else {
+            out.push(format!("{stmt};"));
+        }
+    }
+    out.join("\n")
+}
+
 #[derive(Debug)]
 struct TitleCustom;
 impl CustomTransliterator for TitleCustom {
     fn transliterate(&self, input: &str, range: std::ops::Range<usize>) -> String {
-        let tm = TitlecaseMapper::new();
-        let slice = &input[range];
-        tm.titlecase_segment_to_string(
-            slice,
-            &icu_locale_core::LanguageIdentifier::UNKNOWN,
-            Default::default(),
-        )
-        .into_owned()
+        apply_titlecase(&input[range])
     }
 }
 
@@ -603,6 +649,46 @@ fn unescape_icu_escapes(s: &str) -> String {
     out
 }
 
+fn unescape_non_ascii_icu_escapes(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut i = 0;
+    let mut out = String::with_capacity(n);
+    while i < n {
+        if bytes[i] == b'\\' && i + 1 < n {
+            if bytes[i + 1] == b'U' && i + 10 <= n {
+                if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 10]) {
+                    if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                        if cp >= 0x80 {
+                            if let Some(ch) = char::from_u32(cp) {
+                                out.push(ch);
+                                i += 10;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            } else if bytes[i + 1] == b'u' && i + 6 <= n {
+                if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 6]) {
+                    if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                        if cp >= 0x80 {
+                            if let Some(ch) = char::from_u32(cp) {
+                                out.push(ch);
+                                i += 6;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn compile_rules(rules: &str, dir: i32) -> Result<Step, (UErrorCode, UParseError)> {
     // Fast path: empty/whitespace rules -> Null transliterator.
     if rules.trim().is_empty() {
@@ -624,7 +710,6 @@ fn compile_rules(rules: &str, dir: i32) -> Result<Step, (UErrorCode, UParseError
             return Ok(step);
         }
     }
-    let unescaped = unescape_icu_escapes(rules);
     let mut collection = RuleCollection::default();
     for &(alias, bcp) in LEGACY_MAP {
         if let Ok(loc) = bcp.parse::<Locale>() {
@@ -641,7 +726,8 @@ fn compile_rules(rules: &str, dir: i32) -> Result<Step, (UErrorCode, UParseError
         collection.register_aliases(&loc, ["latin", "any-latin"]);
     }
     let custom_id: Locale = "und-t-d0-custom".parse().expect("valid locale");
-    collection.register_source(&custom_id, &unescaped, [], dir == REVERSE, true);
+    let normalized_rules = unescape_non_ascii_icu_escapes(rules);
+    collection.register_source(&custom_id, &normalized_rules, [], dir == REVERSE, true);
     let rc_provider = collection.as_provider();
     let combined = CombinedProvider {
         custom: &rc_provider,
@@ -919,13 +1005,7 @@ fn run_step_u16(step: &Step, input: &[u16]) -> Result<Vec<u16>, UErrorCode> {
                 Step::Upper => CaseMapper::new()
                     .uppercase_to_string(&s, &icu_locale_core::LanguageIdentifier::UNKNOWN)
                     .into_owned(),
-                Step::Title => TitlecaseMapper::new()
-                    .titlecase_segment_to_string(
-                        &s,
-                        &icu_locale_core::LanguageIdentifier::UNKNOWN,
-                        Default::default(),
-                    )
-                    .into_owned(),
+                Step::Title => apply_titlecase(&s),
                 Step::Hex(style) => encode_hex_str(&s, *style),
                 Step::AnyLatin => apply_any_latin(&s),
                 Step::Null | Step::Remove | Step::HexAny(_) | Step::Filtered { .. }
@@ -1014,7 +1094,12 @@ impl Transliterator {
     /// `utrans_toRules()`.
     pub fn to_rules(&self, escape_unprintable: bool) -> Result<Vec<u16>, UErrorCode> {
         let raw = if let Some(r) = &self.rules {
-            unescape_icu_escapes(r)
+            let unesc = unescape_icu_escapes(r);
+            if self.dir == REVERSE {
+                invert_rules_for_export(&unesc)
+            } else {
+                unesc
+            }
         } else {
             let id_str = ustr::from_u16(&self.id)?;
             split_compound_id(&id_str)

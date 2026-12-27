@@ -563,7 +563,8 @@ fn resolve_style_pattern(locale: &str, cal_kind: &str, date_style: i32, time_sty
         time_style & !STYLE_RELATIVE_FLAG
     };
     match (ds != STYLE_NONE, ts != STYLE_NONE) {
-        (false, false) => String::new(),
+        // ICU default when both dateStyle and timeStyle are UDAT_NONE (-1) and no pattern is given.
+        (false, false) => "yMMdd hh:mm a".to_owned(),
         (true, false) => resolve_date_pattern(locale, cal_kind, ds),
         (false, true) => resolve_time_pattern(locale, ts),
         (true, true) => {
@@ -644,19 +645,28 @@ fn make_zoned_inputs(
     let total_off_s = total_off_ms / 1000;
     let utc_offset = UtcOffset::try_from_seconds(total_off_s).unwrap_or_else(|_| UtcOffset::zero());
     let local_ms = utc_ms + f64::from(total_off_ms);
+    let secs_f = (local_ms / 1000.0).floor();
     #[allow(clippy::cast_possible_truncation)]
-    let mut total_s = (local_ms / 1000.0).floor() as i64;
+    let mut total_s = if secs_f.is_finite() {
+        secs_f.clamp(i64::MIN as f64 / 2.0, i64::MAX as f64 / 2.0) as i64
+    } else {
+        0
+    };
     #[allow(clippy::cast_possible_truncation)]
-    let mut ms_rem = (local_ms - (total_s as f64) * 1000.0).round() as i64;
+    let mut ms_rem = if local_ms.is_finite() {
+        (local_ms - (total_s as f64) * 1000.0).round() as i64
+    } else {
+        0
+    };
     if ms_rem >= 1000 {
-        total_s += 1;
+        total_s = total_s.saturating_add(1);
         ms_rem -= 1000;
     } else if ms_rem < 0 {
         ms_rem = 0;
     }
     let epoch_days = total_s.div_euclid(86_400);
     let sod = total_s.rem_euclid(86_400);
-    let rd = RataDie::new(epoch_days + UNIX_EPOCH_RD);
+    let rd = RataDie::new(epoch_days.saturating_add(UNIX_EPOCH_RD));
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let time = Time::try_new(
         (sod / 3600) as u8,
@@ -729,6 +739,23 @@ where
     formatter.format(&dt).try_write_to_string().ok().map(|s| s.into_owned())
 }
 
+/// Returns true if `pattern` contains an unquoted field symbol that ICU4X
+/// `DateTimePattern` either treats literally or formats differently from ICU4C
+/// (e.g. `Y` week-year, `Q`/`q`, `w`/`W`, `k`, `S`, `Z`, `e`/`c`).
+fn pattern_needs_fallback(pattern: &str) -> bool {
+    let mut in_quote = false;
+    for ch in pattern.chars() {
+        if ch == '\'' {
+            in_quote = !in_quote;
+            continue;
+        }
+        if !in_quote && matches!(ch, 'Y' | 'Q' | 'q' | 'w' | 'W' | 'k' | 'S' | 'Z' | 'e' | 'c') {
+            return true;
+        }
+    }
+    false
+}
+
 fn try_format_icu4x(
     locale: &str,
     cal_kind: &str,
@@ -737,6 +764,9 @@ fn try_format_icu4x(
     time: Time,
     tz_info: icu_time::TimeZoneInfo<icu_time::zone::models::AtTime>,
 ) -> Option<String> {
+    if pattern_needs_fallback(pattern) {
+        return None;
+    }
     let prefs = make_prefs(locale, cal_kind);
     match cal_kind {
         "buddhist" => try_format_icu4x_non_greg(prefs, cal::Buddhist, pattern, rd, time),
@@ -822,7 +852,7 @@ fn format_pattern(
     // non-Gregorian patterns with timezones, or patterns with conflicting field lengths (e.g. `MMM MMMM`).
     let epoch_days = rd.to_i64_date() - UNIX_EPOCH_RD;
     let (gy, gm, gd) = civil_from_days(epoch_days);
-    let (iso_y, iso_w) = php_date::dow::isoweek_from_date(gy, gm, gd);
+    let (iso_w, iso_y) = php_date::dow::isoweek_from_date(gy, gm, gd);
     let mut out = String::new();
     for tok in tokenize_pattern(pattern) {
         match tok {

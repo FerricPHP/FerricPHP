@@ -292,7 +292,8 @@ fn best_pattern_for_locale(locale: &str, clean_skel: &str) -> String {
             .with_zone_name_timestamp(ZoneNameTimestamp::from_epoch_seconds(0)),
     };
 
-    let base_pat = builder
+    let mut base_pat = builder
+        .clone()
         .build_composite()
         .ok()
         .and_then(|fset| {
@@ -301,10 +302,76 @@ fn best_pattern_for_locale(locale: &str, clean_skel: &str) -> String {
         .map(|dtf| dtf.format(&sample_zdt).pattern().write_to_string().into_owned())
         .unwrap_or_else(|| clean_skel.to_owned());
 
+    // Some locales (e.g. `de`) use a numeric month in `Length::Medium` (`dd.MM.y`),
+    // whereas skeleton `MMM` expects the text-month spacing from `Length::Long` (`d. MMMM y` -> `dd. MMM YYYY`),
+    // while keeping the medium datetime glue (`, ` rather than `'um'`).
+    if matches!(fields[3], Some((_, 3))) && pattern_month_width(&base_pat).is_some_and(|w| w <= 2) {
+        let mut date_only = builder.clone();
+        date_only.time_precision = None;
+        date_only.zone_style = None;
+        let med_date = date_only
+            .clone()
+            .build_composite()
+            .ok()
+            .and_then(|fset| {
+                FixedCalendarDateTimeFormatter::<cal::Gregorian, _>::try_new(prefs, fset).ok()
+            })
+            .map(|dtf| dtf.format(&sample_zdt).pattern().write_to_string().into_owned());
+        date_only.length = Some(Length::Long);
+        let long_date = date_only
+            .build_composite()
+            .ok()
+            .and_then(|fset| {
+                FixedCalendarDateTimeFormatter::<cal::Gregorian, _>::try_new(prefs, fset).ok()
+            })
+            .map(|dtf| dtf.format(&sample_zdt).pattern().write_to_string().into_owned());
+        if let (Some(md), Some(ld)) = (med_date, long_date) {
+            if base_pat.contains(&md) {
+                base_pat = base_pat.replacen(&md, &ld, 1);
+            } else {
+                base_pat = ld;
+            }
+        }
+    }
+
     // Patch exact requested field widths/symbols onto the locale's resolved pattern
     // (e.g. `MMM d, y` + `YYYYMMMdd` -> `MMM dd, YYYY`; `d. MMM y` + `YYYYMMMdd` -> `dd. MMM YYYY`;
     // `h:mm a` + `jjmm` keeps `h:mm a`, while `HH:mm` + `jjmm` keeps `HH:mm`).
     apply_skeleton_overrides(&base_pat, &fields)
+}
+
+fn pattern_month_width(pattern: &str) -> Option<usize> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+    while i < n {
+        if chars[i] == '\'' {
+            i += 1;
+            while i < n {
+                if chars[i] == '\'' {
+                    i += 1;
+                    if i < n && chars[i] == '\'' {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if matches!(chars[i], 'M' | 'L') {
+            let start = i;
+            let ch = chars[i];
+            while i < n && chars[i] == ch {
+                i += 1;
+            }
+            return Some(i - start);
+        }
+        i += 1;
+    }
+    None
 }
 
 fn apply_skeleton_overrides(pattern: &str, fields: &[Option<(char, usize)>; 12]) -> String {

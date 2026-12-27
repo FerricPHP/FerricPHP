@@ -76,6 +76,30 @@ impl ZoneSpec {
         }
     }
 
+    pub(crate) fn utc_from_local_ms(
+        &self,
+        local_ms: f64,
+        non_existing: i32,
+        duplicated: i32,
+    ) -> f64 {
+        if non_existing == 2 {
+            if let Self::Iana(_, _) = self {
+                let (raw0, dst0) = self.offset_at_ms(local_ms);
+                let utc_a = local_ms - f64::from(raw0 + dst0);
+                let (raw_a, dst_a) = self.offset_at_ms(utc_a);
+                let utc_b = local_ms - f64::from(raw_a + dst_a);
+                let (raw_b, dst_b) = self.offset_at_ms(utc_b);
+                if raw_a + dst_a != raw_b + dst_b {
+                    if let Some(t_ms) = self.transition_ms(utc_a.min(utc_b), 0) {
+                        return t_ms;
+                    }
+                }
+            }
+        }
+        let (raw_off, dst_off) = self.offset_from_local_ms(local_ms, non_existing, duplicated);
+        local_ms - f64::from(raw_off + dst_off)
+    }
+
     pub(crate) fn offset_from_local_ms(
         &self,
         local_ms: f64,
@@ -108,12 +132,17 @@ impl ZoneSpec {
                     }
                     (raw_a, dst_a)
                 } else {
-                    // Transition crossed (gap or fold).
+                    // Transition crossed (spring-forward gap):
+                    // `utc_a = local - off0` landed after the jump (off_a = DST, earlier UTC),
+                    // `utc_b = local - off_a` landed before the jump (off_b = STD, later UTC).
+                    // WALLTIME_LAST (0) = forward into DST (later wall time, off_b);
+                    // WALLTIME_FIRST (1) = backward into STD (earlier wall time, off_a).
                     if non_existing == 1 {
                         // WALLTIME_FIRST / LOCAL_FORMER
-                        (raw_a, dst_a)
-                    } else {
                         (raw_b, dst_b)
+                    } else {
+                        // WALLTIME_LAST / LOCAL_LATTER
+                        (raw_a, dst_a)
                     }
                 }
             }
@@ -180,7 +209,9 @@ impl ZoneSpec {
         } else {
             let mut found: Option<i64> = None;
             let start = base_s.saturating_sub(1);
-            let end = base_s.saturating_add(20 * 366 * 86400);
+            // When probing from far in the past (e.g. `rule_fingerprint` starting at
+            // -4.32e12 s), ensure the search window reaches into the real tzdb transition era.
+            let end = base_s.max(0).saturating_add(40 * 366 * 86400);
             info.transitions_with_stop(start, end, |tr| {
                 if tr.ts == start {
                     return true;
@@ -316,6 +347,12 @@ pub(crate) fn resolve_zone(id: Option<&str>) -> ZoneSpec {
     if let Some(info) = php_date::tz::get(raw) {
         return ZoneSpec::Iana(raw.to_owned(), info);
     }
+    // ICU legacy 3-letter timezone aliases (e.g. `PST` -> `America/Los_Angeles`).
+    if let Some(target) = legacy_icu_tz_alias(raw) {
+        if let Some(info) = php_date::tz::get(target) {
+            return ZoneSpec::Iana(raw.to_owned(), info);
+        }
+    }
     if let Some((canon, offset_ms)) = parse_gmt_offset(raw) {
         return ZoneSpec::Fixed {
             id: canon,
@@ -326,6 +363,40 @@ pub(crate) fn resolve_zone(id: Option<&str>) -> ZoneSpec {
         id: "Etc/Unknown".to_owned(),
         offset_ms: 0,
     }
+}
+
+fn legacy_icu_tz_alias(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "ACT" => "Australia/Darwin",
+        "AET" => "Australia/Sydney",
+        "AGT" => "America/Argentina/Buenos_Aires",
+        "ART" => "Africa/Cairo",
+        "AST" => "America/Anchorage",
+        "BET" => "America/Sao_Paulo",
+        "BST" => "Asia/Dhaka",
+        "CAT" => "Africa/Harare",
+        "CNT" => "America/St_Johns",
+        "CST" => "America/Chicago",
+        "CTT" => "Asia/Shanghai",
+        "EAT" => "Africa/Addis_Ababa",
+        "ECT" => "Europe/Paris",
+        "EST" => "EST",
+        "HST" => "HST",
+        "IET" => "America/Indiana/Indianapolis",
+        "IST" => "Asia/Kolkata",
+        "JST" => "Asia/Tokyo",
+        "MIT" => "Pacific/Apia",
+        "MST" => "MST",
+        "NET" => "Asia/Yerevan",
+        "NST" => "Pacific/Auckland",
+        "PLT" => "Asia/Karachi",
+        "PNT" => "America/Phoenix",
+        "PRT" => "America/Puerto_Rico",
+        "PST" => "America/Los_Angeles",
+        "SST" => "Pacific/Guadalcanal",
+        "VST" => "Asia/Ho_Chi_Minh",
+        _ => return None,
+    })
 }
 
 fn default_tz_string() -> String {
@@ -634,19 +705,17 @@ impl Calendar {
                 + i64::from(ms)
         };
         let local_ms = (epoch_days as f64) * (MS_PER_DAY as f64) + (local_ms_in_day as f64);
-        let (raw_off, dst_off) = if self.fields[15].is_some() || self.fields[16].is_some() {
-            (
-                self.fields[15].unwrap_or(base.raw_offset),
-                self.fields[16].unwrap_or(base.dst_offset),
-            )
+        if self.fields[15].is_some() || self.fields[16].is_some() {
+            let raw_off = self.fields[15].unwrap_or(base.raw_offset);
+            let dst_off = self.fields[16].unwrap_or(base.dst_offset);
+            Ok(local_ms - f64::from(raw_off + dst_off))
         } else {
-            self.zone.offset_from_local_ms(
+            Ok(self.zone.utc_from_local_ms(
                 local_ms,
                 self.skipped_wall_time,
                 self.repeated_wall_time,
-            )
-        };
-        Ok(local_ms - f64::from(raw_off + dst_off))
+            ))
+        }
     }
 
     fn decompose_utc_ms(&self, utc_ms: f64) -> LocalParts {
@@ -796,7 +865,26 @@ impl Calendar {
     pub fn clear_field(&mut self, field: i32) {
         if let Ok(idx) = usize::try_from(field) {
             if idx < 24 {
-                self.fields[idx] = None;
+                if !self.dirty_time {
+                    let p = self.decompose_utc_ms(self.millis);
+                    self.fields[0] = Some(p.era);
+                    self.fields[1] = Some(p.year);
+                    self.fields[2] = Some(p.month);
+                    self.fields[5] = Some(p.day);
+                    self.fields[11] = Some(p.hour);
+                    self.fields[12] = Some(p.minute);
+                    self.fields[13] = Some(p.second);
+                    self.fields[14] = Some(p.ms);
+                    self.fields[19] = Some(p.ext_year);
+                }
+                self.fields[idx] = match idx {
+                    0 => Some(1),
+                    1 | 19 => Some(1970),
+                    2 | 23 => Some(0),
+                    5 | 6 => Some(1),
+                    9 | 10 | 11 | 12 | 13 | 14 | 21 => Some(0),
+                    _ => None,
+                };
                 let mut s = self.fields_set.get();
                 s[idx] = false;
                 self.fields_set.set(s);
@@ -1078,6 +1166,16 @@ impl Calendar {
     pub fn set_time_zone(&mut self, id: &[u16]) -> Result<(), UErrorCode> {
         let s = ustr::from_u16(id)?;
         self.zone = resolve_zone(Some(&s));
+        // If the calendar was cleared (no fields set, not dirty), keep the
+        // wall-clock epoch 1970-01-01 00:00:00 in the newly assigned timezone.
+        if !self.dirty_time && self.fields_set.get().iter().all(|&b| !b) {
+            let (raw, dst) = self.zone.offset_from_local_ms(
+                0.0,
+                self.skipped_wall_time,
+                self.repeated_wall_time,
+            );
+            self.millis = -f64::from(raw + dst);
+        }
         Ok(())
     }
 
@@ -1271,8 +1369,12 @@ impl Calendar {
             1 | 17 | 19 => 365.2425 * 86_400_000.0,
             _ => return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR),
         };
+        let ratio = diff_ms / step_ms;
+        if !ratio.is_finite() || ratio > f64::from(i32::MAX) || ratio < f64::from(i32::MIN) {
+            return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+        }
         #[allow(clippy::cast_possible_truncation)]
-        let mut guess = (diff_ms / step_ms).trunc() as i32;
+        let mut guess = ratio.trunc() as i32;
         if matches!(field, 1 | 2 | 5 | 6 | 17 | 19 | 23) {
             let dir = if diff_ms >= 0.0 { 1 } else { -1 };
             let mut probe = self.clone();
@@ -1378,6 +1480,67 @@ fn windows_tz_tables() -> &'static WindowsTzTables {
                 }
             }
         }
+        // CLDR `windowsZones.xml` secondary IANA zones (ICU4X `TimezoneIdentifiersWindowsV1`
+        // stores only the primary zone per `(WindowsID, territory)` key).
+        for (iana, win) in [
+            ("America/Indiana/Knox", "Central Standard Time"),
+            ("America/Indiana/Tell_City", "Central Standard Time"),
+            ("America/Menominee", "Central Standard Time"),
+            ("America/North_Dakota/Beulah", "Central Standard Time"),
+            ("America/North_Dakota/Center", "Central Standard Time"),
+            ("America/North_Dakota/New_Salem", "Central Standard Time"),
+            ("America/Detroit", "Eastern Standard Time"),
+            ("America/Indiana/Petersburg", "Eastern Standard Time"),
+            ("America/Indiana/Vincennes", "Eastern Standard Time"),
+            ("America/Indiana/Winamac", "Eastern Standard Time"),
+            ("America/Kentucky/Louisville", "Eastern Standard Time"),
+            ("America/Kentucky/Monticello", "Eastern Standard Time"),
+            ("America/Indiana/Marengo", "US Eastern Standard Time"),
+            ("America/Indiana/Vevay", "US Eastern Standard Time"),
+            ("America/Boise", "Mountain Standard Time"),
+            ("America/Juneau", "Alaskan Standard Time"),
+            ("America/Metlakatla", "Alaskan Standard Time"),
+            ("America/Nome", "Alaskan Standard Time"),
+            ("America/Sitka", "Alaskan Standard Time"),
+            ("America/Yakutat", "Alaskan Standard Time"),
+            ("America/Phoenix", "US Mountain Standard Time"),
+            ("America/Toronto", "Eastern Standard Time"),
+            ("America/Nipigon", "Eastern Standard Time"),
+            ("America/Thunder_Bay", "Eastern Standard Time"),
+            ("America/Iqaluit", "Eastern Standard Time"),
+            ("America/Pangnirtung", "Eastern Standard Time"),
+            ("America/Rainy_River", "Central Standard Time"),
+            ("America/Rankin_Inlet", "Central Standard Time"),
+            ("America/Resolute", "Central Standard Time"),
+            ("America/Cambridge_Bay", "Mountain Standard Time"),
+            ("America/Edmonton", "Mountain Standard Time"),
+            ("America/Inuvik", "Mountain Standard Time"),
+            ("America/Yellowknife", "Mountain Standard Time"),
+            ("America/Vancouver", "Pacific Standard Time"),
+            ("America/Glace_Bay", "Atlantic Standard Time"),
+            ("America/Goose_Bay", "Atlantic Standard Time"),
+            ("America/Moncton", "Atlantic Standard Time"),
+            ("America/Blanc-Sablon", "SA Western Standard Time"),
+            ("America/Atikokan", "SA Pacific Standard Time"),
+            ("America/Creston", "US Mountain Standard Time"),
+            ("America/Dawson_Creek", "US Mountain Standard Time"),
+            ("America/Fort_Nelson", "US Mountain Standard Time"),
+            ("America/Swift_Current", "Canada Central Standard Time"),
+            ("Australia/Melbourne", "AUS Eastern Standard Time"),
+            ("Australia/Currie", "Tasmania Standard Time"),
+            ("Australia/Lindeman", "E. Australia Standard Time"),
+            ("Asia/Urumqi", "Central Asia Standard Time"),
+            ("Europe/Busingen", "W. Europe Standard Time"),
+            ("Europe/Uzhgorod", "FLE Standard Time"),
+            ("Europe/Zaporozhye", "FLE Standard Time"),
+        ] {
+            let p = IanaParserExtended::new().parse(iana);
+            if !p.time_zone.is_unknown() {
+                bcp47_to_win
+                    .entry(p.time_zone.0.as_str().to_owned())
+                    .or_insert_with(|| win.to_owned());
+            }
+        }
         WindowsTzTables {
             bcp47_to_win,
             bcp47_to_iana,
@@ -1411,7 +1574,7 @@ pub fn canonical_id(id: &[u16]) -> Result<(Vec<u16>, bool), UErrorCode> {
     if php_date::tz::is_valid_id(&s) {
         return Ok((s.encode_utf16().collect(), true));
     }
-    Ok(("Etc/Unknown".encode_utf16().collect(), false))
+    Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR)
 }
 
 /// `ucal_getIanaTimeZoneID()`.

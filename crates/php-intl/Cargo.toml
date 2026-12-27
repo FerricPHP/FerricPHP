@@ -44,6 +44,11 @@ unicode-bidi = "0.3.18"
 icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 # UnicodeSet patterns of Spoofchecker::setAllowedChars (src/sys/uspoof.rs).
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data", "unstable", "alloc"] }
+# Inflates the build-time compressed display-name and RBNF tables on first use.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[build-dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [lints]
 workspace = true

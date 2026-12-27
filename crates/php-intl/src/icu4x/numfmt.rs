@@ -1106,14 +1106,21 @@ fn long_name(data: &LocaleData, iso: &str, value: Option<&Decimal>) -> String {
     let Ok(f) = CurrencyFormatter::try_new_name(prefs, cur) else {
         return iso.to_owned();
     };
-    let v = value.cloned().unwrap_or_else(|| Decimal::from(2));
+    let mut v = value.cloned().unwrap_or_else(|| Decimal::from(2));
+    // Plural category depends on magnitude, not sign; keeping a negative sign
+    // makes `pre` = "-" (non-empty) and truncates the currency name to "-".
+    v.set_sign(Sign::None);
     let s = f.format_fixed_decimal(&v).write_to_string().into_owned();
     let is_num = |c: char| c.is_numeric() || matches!(c, ',' | '.' | '\u{a0}' | '\u{202f}' | '\'');
     let first = s.find(|c: char| c.is_numeric()).unwrap_or(0);
     let last = s.rfind(|c: char| c.is_numeric()).map_or(0, |i| i + 1);
     let (pre, rest) = s.split_at(first);
     let suf = rest.get(last - first..).unwrap_or("");
-    let name = if pre.trim().is_empty() { suf } else { pre };
+    let name = if pre.chars().any(char::is_alphabetic) {
+        pre
+    } else {
+        suf
+    };
     name.trim_matches(|c: char| c.is_whitespace() || is_num(c) && !c.is_alphabetic())
         .to_owned()
 }
@@ -1203,7 +1210,16 @@ impl NumberFormat {
             }
             style::CURRENCY_ISO => (data.currency_pattern.replace('¤', "¤¤"), true),
             style::CURRENCY_ACCOUNTING => (data.accounting.clone(), true),
-            style::CURRENCY_PLURAL => ("#,##0.00 ¤¤¤".to_owned(), true),
+            style::CURRENCY_PLURAL => {
+                let int_part = data
+                    .decimal
+                    .split(';')
+                    .next()
+                    .and_then(|pos| pos.split('.').next())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("#,##0");
+                (format!("{int_part}.00 ¤¤¤"), true)
+            }
             _ => return Err(fail(UErrorCode::UNSUPPORTED_ERROR)),
         };
         let mut df = Df::new(&data);
@@ -2221,27 +2237,66 @@ impl Df {
         fold: bool,
     ) -> Option<(usize, String)> {
         let iso = &self.m.currency;
-        let mut best: Option<(usize, String)> = None;
-        let mut consider = |s: &str, code: &str| {
-            if let Some(e) = Self::matches_at(chars, at, s, fold) {
-                if best.as_ref().is_none_or(|(b, _)| e > *b) {
-                    best = Some((e, code.to_owned()));
+        let best = {
+            let mut best: Option<(usize, String)> = None;
+            let mut consider = |s: &str, code: &str| {
+                if let Some(e) = Self::matches_at(chars, at, s, fold) {
+                    if best.as_ref().is_none_or(|(b, _)| e > *b) {
+                        best = Some((e, code.to_owned()));
+                    }
+                }
+            };
+            consider(&self.currency_text(data, 1, None), iso);
+            consider(iso, iso);
+            if self.custom_currency {
+                consider(&self.symbols[sym::CURRENCY], iso);
+            }
+            // Any ISO code.
+            let code: String = chars
+                .get(at..at + 3)
+                .map(|cs| cs.iter().map(|&(c, _)| c).collect())
+                .unwrap_or_default();
+            if code.len() == 3 && code.chars().all(|c| c.is_ascii_uppercase()) {
+                consider(&code, &code);
+            }
+            drop(consider);
+            // Common currency symbols when not already matched by the locale's own
+            // currency (e.g. `$` parsed with a `de_DE` formatter -> `USD`).
+            if best.is_none() {
+                for &(sym_str, sym_iso) in &[
+                    ("US$", "USD"),
+                    ("CA$", "CAD"),
+                    ("A$", "AUD"),
+                    ("NZ$", "NZD"),
+                    ("HK$", "HKD"),
+                    ("NT$", "TWD"),
+                    ("R$", "BRL"),
+                    ("CN¥", "CNY"),
+                    ("JP¥", "JPY"),
+                    ("$", "USD"),
+                    ("€", "EUR"),
+                    ("£", "GBP"),
+                    ("¥", "JPY"),
+                    ("₹", "INR"),
+                    ("₩", "KRW"),
+                    ("₽", "RUB"),
+                    ("₴", "UAH"),
+                    ("₺", "TRY"),
+                    ("₪", "ILS"),
+                    ("₫", "VND"),
+                    ("฿", "THB"),
+                    ("₱", "PHP"),
+                    ("₦", "NGN"),
+                ] {
+                    if let Some(e) = Self::matches_at(chars, at, sym_str, fold) {
+                        if best.as_ref().is_none_or(|(b, _)| e > *b) {
+                            best = Some((e, sym_iso.to_owned()));
+                        }
+                    }
                 }
             }
+            best
         };
-        consider(&self.currency_text(data, 1, None), iso);
-        consider(iso, iso);
-        if self.custom_currency {
-            consider(&self.symbols[sym::CURRENCY], iso);
-        }
-        // Any ISO code.
-        let code: String = chars
-            .get(at..at + 3)
-            .map(|cs| cs.iter().map(|&(c, _)| c).collect())
-            .unwrap_or_default();
-        if code.len() == 3 && code.chars().all(|c| c.is_ascii_uppercase()) {
-            consider(&code, &code);
-        }
         best
     }
 

@@ -26,8 +26,8 @@ use super::numfmt::NumberFormat;
 use super::plurals::PluralRules;
 use crate::error::UErrorCode;
 
-/// The rules of every ICU locale.
-const DATA: &str = include_str!("rbnf_data.txt");
+/// The deflate-compressed rules of every ICU locale (inflated once on demand).
+const DATA_DEFLATE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rbnf_data.deflate"));
 
 /// `kNegativeNumberRule` and the other special base values.
 const NEGATIVE: i64 = -1;
@@ -76,7 +76,8 @@ fn bundles() -> &'static HashMap<&'static str, Bundle> {
     B.get_or_init(|| {
         let mut map: HashMap<&'static str, Bundle> = HashMap::new();
         let mut current: Option<(&'static str, &'static str)> = None;
-        for line in DATA.lines() {
+        let data = crate::locdisp::inflate_static(DATA_DEFLATE);
+        for line in data.lines() {
             if let Some(s) = line.strip_prefix('|') {
                 if let Some((loc, ty)) = current {
                     let b = map.entry(loc).or_default();
