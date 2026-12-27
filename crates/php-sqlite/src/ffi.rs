@@ -1149,11 +1149,27 @@ pub(crate) struct Connection {
     unsettled: Cell<bool>,
     /// What the files of the database are to the engine.
     state: Arc<FileState>,
+    /// Whether `PRAGMA writable_schema` is on.
+    writable_schema: Cell<bool>,
+    /// `sqlite3_changes()` after [`Connection::delete_schema`].
+    changed: Cell<Option<i64>>,
 }
 
 impl compat::Settings for Connection {
     fn auto_vacuum(&self) -> u8 {
         self.state.auto_vacuum()
+    }
+
+    fn set_writable_schema(&self, on: bool) {
+        self.writable_schema.set(on);
+    }
+
+    fn writable_schema(&self) -> bool {
+        self.writable_schema.get() && !self.defensive.get()
+    }
+
+    fn idle_in_memory(&self) -> bool {
+        self.kind == DbKind::Memory && self.engine().is_some_and(|c| c.get_auto_commit())
     }
 }
 
@@ -1767,6 +1783,8 @@ impl Connection {
             functions: RefCell::default(),
             unsettled: Cell::new(false),
             state,
+            writable_schema: Cell::new(false),
+            changed: Cell::new(None),
         });
         if c.file.is_some() {
             LIVE_FILES.with(|l| {
@@ -2062,6 +2080,7 @@ impl Connection {
                 Err(rc) => return Err((rc, Some(self.errmsg()))),
             };
             let pragma = stmt.as_ref().and_then(|_| journal_pragma(&rest[..used]));
+            let schema = compat::schema_delete(self, &rest[..used]);
             if stmt.is_some() && opens_temp(&rest[..used]) {
                 self.temp_open.set(true);
             }
@@ -2079,6 +2098,12 @@ impl Connection {
                     rest = &rest[1..];
                 }
                 continue;
+            }
+            if let Some((select, _)) = schema {
+                if let Err((rc, msg)) = self.delete_schema(&select) {
+                    self.set_error(rc, Some(msg.clone()));
+                    return Err((rc, Some(msg)));
+                }
             }
             loop {
                 match step_blocking(&mut stmt) {
@@ -2109,8 +2134,14 @@ impl Connection {
             return Err(SQLITE_MISUSE);
         };
         self.authorize(sql)?;
+        self.changed.set(None);
         self.read_again(&conn).map_err(|e| self.fail(e))?;
-        if let Some((instead, used)) = compat::instead(self, sql) {
+        let instead = compat::instead(self, sql).or_else(|| {
+            // [`Self::delete_schema`] runs it; this does nothing.
+            let (_, used) = compat::schema_delete(self, sql)?;
+            Some((Instead::Sql("PRAGMA auto_vacuum=NONE".to_string()), used))
+        });
+        if let Some((instead, used)) = instead {
             self.set_error(SQLITE_OK, None);
             return match instead {
                 Instead::Sql(sql) => self.prepare_internal(&sql).map(|s| (Some(s), used)),
@@ -2164,6 +2195,7 @@ impl Connection {
         // A `journal_mode` pragma runs here ([`RawStatement::step`]): the
         // engine statement stands for its one row.
         let journal = stmt.as_ref().and_then(|_| journal_pragma(&sql[..used]));
+        let schema_delete = compat::schema_delete(&**self, &sql[..used]).map(|(select, _)| select);
         if stmt.is_some() && opens_temp(&sql[..used]) {
             self.temp_open.set(true);
         }
@@ -2175,6 +2207,7 @@ impl Connection {
         }
         Ok(RawStatement {
             journal,
+            schema_delete,
             stmt: RefCell::new(stmt),
             sql: sql[..used].into(),
             conn: Rc::clone(self),
@@ -2187,7 +2220,63 @@ impl Connection {
 
     /// `sqlite3_changes()`.
     pub fn changes(&self) -> i64 {
-        self.engine().map_or(0, |c| c.changes())
+        self.changed
+            .get()
+            .unwrap_or_else(|| self.engine().map_or(0, |c| c.changes()))
+    }
+
+    /// `DELETE FROM sqlite_schema`, for the objects whose type and name
+    /// `select` gives: the engine drops them. As in `SQLite`, no foreign key
+    /// is in the way. The tables `SQLite` itself makes stay.
+    fn delete_schema(&self, select: &str) -> Result<(), (i32, Vec<u8>)> {
+        let Some(conn) = self.engine() else {
+            return Err((SQLITE_MISUSE, errstr(SQLITE_MISUSE)));
+        };
+        let run = |sql: &str| -> Result<Vec<[String; 2]>, LimboError> {
+            let mut rows = Vec::new();
+            let mut stmt = conn.prepare(sql)?;
+            while step_blocking(&mut stmt)? {
+                if let Some(row) = stmt.row() {
+                    rows.push([0, 1].map(|i| row.get_value(i).to_string()));
+                }
+            }
+            Ok(rows)
+        };
+        let drop_all = |rows: &[[String; 2]]| -> Result<(), LimboError> {
+            for kind in ["trigger", "view", "index", "table"] {
+                for [_, name] in rows.iter().filter(|[k, _]| k == kind) {
+                    if !name.to_ascii_lowercase().starts_with("sqlite_") {
+                        let name = compat::quoted(name);
+                        run(&format!("DROP {kind} IF EXISTS main.{name}"))?;
+                    }
+                }
+            }
+            Ok(())
+        };
+        let keys = conn.foreign_keys_enabled();
+        let alone = conn.get_auto_commit();
+        conn.set_foreign_keys_enabled(false);
+        let done = run(select).and_then(|rows| {
+            if alone {
+                run("BEGIN")?;
+            }
+            let mut done = drop_all(&rows);
+            if alone {
+                done = done.and_then(|()| run("COMMIT").map(|_| ()));
+                if done.is_err() {
+                    let _ = run("ROLLBACK");
+                }
+            }
+            done.map(|()| rows.len())
+        });
+        conn.set_foreign_keys_enabled(keys);
+        let count = done.map_err(|e| {
+            let (code, message) = self.error_state(e);
+            (code, message.unwrap_or_else(|| errstr(code)))
+        })?;
+        self.changed.set(i64::try_from(count).ok());
+        self.unsettled.set(true);
+        Ok(())
     }
 
     /// `sqlite3_last_insert_rowid()`.
@@ -2655,6 +2744,9 @@ pub(crate) struct RawStatement {
     stmt: RefCell<Option<tc::Statement>>,
     /// The `journal_mode` pragma the statement is, run by [`Self::step`].
     journal: Option<JournalPragma>,
+    /// The rows of `sqlite_schema` the statement deletes, by [`Self::step`]
+    /// too ([`compat::schema_delete`]).
+    schema_delete: Option<String>,
     /// The statement's text as given, through its tail (`p->zSql`): the
     /// engine keeps it trimmed, and as UTF-8.
     sql: Box<[u8]>,
@@ -2745,6 +2837,18 @@ impl RawStatement {
                     self.conn.set_error(code, Some(message));
                     return code;
                 }
+            }
+        }
+        if let (Some(select), StepState::Ready) = (&self.schema_delete, self.state.get()) {
+            if let Err((code, message)) = self.conn.delete_schema(select) {
+                drop(guard);
+                self.state.set(StepState::Halted);
+                *self.result.borrow_mut() = LastError {
+                    code,
+                    message: Some(message.clone()),
+                };
+                self.conn.set_error(code, Some(message));
+                return code;
             }
         }
         let _busy = BusyGuard::new(&self.conn.busy);

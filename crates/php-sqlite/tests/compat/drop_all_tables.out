@@ -1,0 +1,11 @@
+SQLSTATE[HY000]: General error: 1 table sqlite_master may not be modified
+[["trigger","gone"],["view","names"],["table","posts"],["index","posts_user"],["table","users"]]
+bool(true)
+[["trigger","gone"],["table","posts"],["index","posts_user"],["table","users"]]
+bool(true)
+[]
+[["trigger","gone"],["view","names"],["table","posts"],["index","posts_user"],["table","users"]]
+1 1 ok
+int(1)
+bool(false)
+int(0)
