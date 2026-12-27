@@ -534,6 +534,11 @@ pub fn php_mail_ex<C: RuntimeContext + ?Sized>(
             .arg("-c")
             .arg(std::ffi::OsStr::from_bytes(&cmd))
             .stdin(Stdio::piped());
+        // Where the script is after a `chdir()`.
+        #[cfg(feature = "zts")]
+        if let Ok(cwd) = php_support::vcwd::current_dir() {
+            c.current_dir(cwd);
+        }
         crate::system::set_command_env(&mut c);
         c.spawn()
     };

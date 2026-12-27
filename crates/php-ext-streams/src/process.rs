@@ -42,6 +42,11 @@ fn popen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     std::os::unix::process::CommandExt::arg0(&mut c, "sh");
     c.arg("-c")
         .arg(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&cmd));
+    // Where the script is after a `chdir()`.
+    #[cfg(feature = "zts")]
+    if let Ok(cwd) = php_support::vcwd::current_dir() {
+        c.current_dir(cwd);
+    }
     if reading {
         c.stdout(Stdio::piped());
     } else {
