@@ -10744,6 +10744,40 @@ mod tests {
         assert_eq!(moved, t);
     }
 
+    /// [`DeepRelease`] of tables whose `cap` isn't what their block has room
+    /// for: one between two checkpoints, and [`KEYED`] ones; with holes too.
+    #[test]
+    fn deep_release_of_checkpointed_and_keyed_tables() {
+        let s = ZStr::from(String::from("a string that needs a block"));
+        let keys = same_hash_strings(300);
+        let table = |key: &dyn Fn(i64) -> ArrayKey, holes: bool| {
+            let mut t = HashTable::new();
+            for i in 0..300 {
+                t.insert(key(i), Value::Str(s.clone()));
+            }
+            for i in (0..300).filter(|i| holes && i % 3 == 1) {
+                assert!(t.remove(&key(i)).is_some());
+            }
+            t
+        };
+        let mut deep = DeepRelease::new();
+        for holes in [false, true] {
+            let ordinary = table(&|i| ArrayKey::Int(i * 7 + 3), holes);
+            assert!(ordinary.flags & KEYED == 0 && ordinary.cap < ordinary.table_size());
+            let ints = table(&|i| ArrayKey::Int(i << 32), holes);
+            let strings = table(&|i| ArrayKey::Str(keys[i as usize].clone()), holes);
+            assert!(ints.flags & strings.flags & KEYED != 0);
+            deep.push_table(ordinary);
+            deep.push_table(ints.clone());
+            deep.push(Value::Array(ZArray::from_table(ints)));
+            deep.push(Value::Array(ZArray::from_table(strings.clone())));
+            drop(strings);
+            deep.finish();
+            assert_eq!(s.refcount(), 1);
+            assert!(keys.iter().all(|k| k.refcount() == 1));
+        }
+    }
+
     #[test]
     fn a_table_of_colliding_keys_behaves_as_any() {
         let strings = same_hash_strings(700);
