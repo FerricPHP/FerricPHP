@@ -2814,6 +2814,7 @@ fn trait_method_copy(f: &Func, name: &ZStr, scope_lc: &[u8]) -> Func {
             code: crate::opcode::Code::trait_copy(&u.code, scope_lc),
             line_start: u.line_start,
             line_end: u.line_end,
+            held_by: std::cell::Cell::default(),
             doc_comment: u.doc_comment.clone(),
             statics: crate::func::Statics::default(),
             uses: u.uses.clone(),
@@ -3808,6 +3809,9 @@ fn build_class(
             }
         }
     }
+    let mut keeps_props = parent.as_ref().is_none_or(|p| {
+        p.hooks.is_none() && p.flags & (cflags::KEEPS_PROPS | cflags::INTERNAL) != 0
+    });
     for (pd, owner, from_trait) in all_props {
         if let Some(ti) = from_trait {
             if let Some(e) = trait_property_conflict(
@@ -4053,6 +4057,18 @@ fn build_class(
                 pflags,
             ),
         });
+        if let Some(e) = existing
+            .as_ref()
+            .filter(|e| e.visibility() != flags::PRIVATE)
+        {
+            let special = flags::VIRTUAL | flags::READONLY | flags::SET_MASK;
+            let mask = |p: &PropInfo| p.ty.as_ref().map(|t| t.mask);
+            keeps_props &= pi.slot == e.slot
+                && (pi.flags ^ e.flags) & special == 0
+                && pi.hooks.is_none()
+                && e.hooks.is_none()
+                && mask(&pi) == mask(e);
+        }
         if pi.is_virtual() && pi.default.is_some() && err.is_none() {
             *err = Some(format!(
                 "Cannot specify default value for virtual hooked property {}::${}",
@@ -4247,6 +4263,9 @@ fn build_class(
         // The object handlers are the parent's (`create_object` is
         // inherited): its native state, and no `clone_obj`.
         cflag |= p.flags & (cflags::NATIVE_STATE | cflags::NO_CLONE);
+    }
+    if keeps_props {
+        cflag |= cflags::KEEPS_PROPS;
     }
     let code = |e: &ConstExpr| matches!(e, ConstExpr::Code(_));
     let code_props = |props: &[Rc<PropInfo>], statics: &[StaticProp]| {

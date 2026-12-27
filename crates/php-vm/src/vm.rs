@@ -5483,6 +5483,7 @@ mod tests {
             code,
             line_start: 1,
             line_end: 1,
+            held_by: std::cell::Cell::default(),
             doc_comment: None,
             statics: crate::func::Statics::default(),
             uses: Box::default(),

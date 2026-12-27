@@ -74,6 +74,14 @@ pub mod cflags {
     /// and its first static access evaluate them all (what is left of
     /// `ZEND_ACC_CONSTANTS_UPDATED` when a class is linked).
     pub const HAS_CODE_DEFAULTS: u32 = 1 << 18;
+    /// Every property an ancestor's code finds on the ancestor's own objects
+    /// it finds in the same slot here, to be read and written alike: no
+    /// class from the first user class of the line down to this one declares
+    /// an inherited property again with hooks, another type, `readonly` or
+    /// another set visibility, and none has native handlers. What a method
+    /// found for its own class then holds for `$this` of this one
+    /// (`zend_execute`'s `scope_slot`).
+    pub const KEEPS_PROPS: u32 = 1 << 19;
 }
 
 /// An attribute applied to a declaration (for Reflection).

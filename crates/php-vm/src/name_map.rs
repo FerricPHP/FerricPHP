@@ -331,6 +331,16 @@ impl<V> NameMap<V> {
         self.slots.push(slot);
         Ok(())
     }
+    /// Where the entry of `name` is, for [`NameMap::at`].
+    #[inline]
+    pub(crate) fn position<Q: NameQuery + ?Sized>(&self, name: &Q) -> Option<usize> {
+        self.find(name, name.name_hash())
+    }
+    /// The value of the entry at `position`, whatever its name.
+    #[inline(always)]
+    pub(crate) fn at(&self, position: usize) -> Option<&V> {
+        self.slots.get(position).map(|s| &s.value)
+    }
     /// The value added last.
     #[inline]
     pub(crate) fn last(&self) -> Option<&V> {

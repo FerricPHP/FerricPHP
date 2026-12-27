@@ -907,6 +907,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             code: self.code()?,
             line_start: self.r.u32()?,
             line_end: self.r.u32()?,
+            held_by: std::cell::Cell::default(),
             doc_comment: Option::decode(self.r)?,
             statics: crate::func::Statics::default(),
             uses: Vec::<ClosureUse>::decode(self.r)?.into(),
