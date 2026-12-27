@@ -108,6 +108,11 @@ impl UnicodeSet {
     pub fn items(&self) -> crate::spoof::CharSet {
         crate::spoof::CharSet::from_items(self.ranges.clone(), self.strings.clone())
     }
+
+    /// The set's sorted inclusive code-point ranges `(start, end)`.
+    pub(crate) fn ranges(&self) -> &[(u32, u32)] {
+        &self.ranges
+    }
 }
 
 /// The first of the plane 15 private use code points that stand in for

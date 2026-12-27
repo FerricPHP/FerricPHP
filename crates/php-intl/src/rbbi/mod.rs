@@ -31,6 +31,7 @@ use std::sync::Arc;
 
 pub mod brkiter;
 pub mod cache;
+pub mod compile;
 mod dictbe;
 mod filtered;
 pub(crate) mod tries;

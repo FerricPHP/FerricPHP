@@ -137,8 +137,7 @@ impl IntlBreakIterator {
         }
     }
 
-    /// `new IntlRuleBasedBreakIterator($rules, $compiled)`.  Rule source
-    /// is compiled by ICU4C; the compiled rules run on the Rust engine.
+    /// `new IntlRuleBasedBreakIterator($rules, $compiled)`.
     pub fn from_rules(rules: &[u8], compiled: bool) -> Result<Self> {
         if compiled {
             let bi = brkiter::BreakIterator::from_binary(rules).map_err(|c| {
@@ -160,7 +159,7 @@ impl IntlBreakIterator {
                     .into(),
             )
         })?;
-        let mut bi = Ubrk::open_rules(&u).map_err(|(c, pe)| {
+        let bin = crate::rbbi::compile::compile_rules(&u).map_err(|(c, pe)| {
             Error::IntlExceptionWithCode(
                 c,
                 format!(
@@ -169,19 +168,14 @@ impl IntlBreakIterator {
                 ),
             )
         })?;
-        if let Some(Ok(rb)) = bi
-            .binary_rules()
-            .ok()
-            .map(|bin| brkiter::BreakIterator::from_binary(&bin))
-        {
-            return Ok(Self {
-                inner: Inner::Seg(Box::new(Seg { bi: rb })),
-                text: None,
-                source: None,
-            });
-        }
+        let rb = brkiter::BreakIterator::from_binary(&bin).map_err(|c| {
+            Error::IntlExceptionWithCode(
+                c,
+                "IntlRuleBasedBreakIterator::__construct(): unable to create instance from compiled rules".into(),
+            )
+        })?;
         Ok(Self {
-            inner: Inner::Icu(bi),
+            inner: Inner::Seg(Box::new(Seg { bi: rb })),
             text: None,
             source: None,
         })
@@ -665,7 +659,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "compiling break rule source needs the Rust rule builder (ICU was deleted)"]
     fn rules() {
         let mut bi = IntlBreakIterator::from_rules(
             b"$LN = [[:letter:] [:number:]];$S = [.;,:];!!forward;$LN+ {1};$S+ {42};",
