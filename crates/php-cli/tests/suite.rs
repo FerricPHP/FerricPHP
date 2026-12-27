@@ -200,6 +200,7 @@ mod php_cli_tests {
     mod row_objects;
     mod rtd_key_order;
     mod self_holding_array;
+    mod serialize_shapes;
     mod server_client_abort;
     mod session_handler_errors;
     mod short_circuit_conditions;

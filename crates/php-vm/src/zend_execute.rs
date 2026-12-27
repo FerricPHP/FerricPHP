@@ -15767,6 +15767,11 @@ unsafe fn class_constant_of(
             vm.class_constant_in_const_expr(cls, name, shown.as_ref())?;
             return vm.fetch_class_constant(cls, name);
         }
+        // "Enums require loading of all class constants to build the backed
+        // enum table."
+        if cls.backing.is_some() && cls.flags & crate::class::cflags::INTERNAL == 0 {
+            vm.enum_ensure_backed_table(cls)?;
+        }
         // `zend_update_class_constant`: an unevaluated constant evaluated
         // without marking it visited (a nested read names the inner one).
         if cls
