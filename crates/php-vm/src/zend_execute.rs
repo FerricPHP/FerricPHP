@@ -21045,37 +21045,10 @@ unsafe fn zend_icall_fe<const ID: u8>(
 ) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
-        // (No call on this path, so it saves no registers: an argument
-        // that needs no release, no safe point due. The rest is
-        // `zend_icall_fe_full`'s, tail-called.)
-        if php_runtime::hint::expected(
-            n == 1 && !(*slots).is_refcounted() && !crate::interrupt::safe_point_due(),
-        ) {
-            if let Some(res) = crate::call::fast_eval_with(ID, &*slots) {
-                ptr::write(ret, res);
-                return IcallRet::Done;
-            }
-        }
-        zend_icall_fe_full::<ID>(vm, b, slots, n, ret)
-    }
-}
-
-/// [`zend_icall_fe`] of a counted argument (released here), with the safe
-/// point due, or declined.
-///
-/// # Safety
-/// As [`zend_icall_fe`]'s.
-#[inline(never)]
-unsafe fn zend_icall_fe_full<const ID: u8>(
-    vm: &mut Vm,
-    b: &InternalFunction,
-    slots: *mut Value,
-    n: usize,
-    ret: *mut Value,
-) -> IcallRet {
-    // SAFETY: forwarded contract.
-    unsafe {
-        if n == 1 {
+        // (No call on this path, so it saves no registers: what is left to
+        // do once the result is written, the last release of the argument
+        // or a due safe point, is a tail call, as is the generic protocol.)
+        if php_runtime::hint::expected(n == 1) {
             if let Some(res) = crate::call::fast_eval_with(ID, &*zval_deref(slots)) {
                 return icall_done_free1(vm, res, ret, slots);
             }
@@ -21827,22 +21800,23 @@ unsafe fn zend_icall_direct_fn(
         let df = b.direct_fn.get().unwrap_unchecked();
         if php_runtime::hint::expected(n <= 4 && b.ref_args & ((1 << n) - 1) == 0) {
             let mut refs = [const { std::mem::MaybeUninit::<&Value>::uninit() }; 4];
+            // (The sum of four lengths of live blocks cannot wrap.)
             let mut budget = 0usize;
-            let mut i = 0;
-            while i < n {
-                let v = &*slots.add(i);
-                match v.kind() {
-                    php_runtime::Kind::Reference(_) => break,
-                    php_runtime::Kind::Str(s) => budget = budget.saturating_add(s.len()),
-                    php_runtime::Kind::Array(a) => {
-                        budget = budget.saturating_add(a.len().saturating_mul(64));
+            for (i, arg) in refs.iter_mut().enumerate().take(n) {
+                let v = slots.add(i);
+                let t = (*v).ty();
+                if t >= ty::STRING {
+                    if t == ty::STRING {
+                        budget += (*v.cast::<ZStr>()).len();
+                    } else if t == ty::ARRAY {
+                        budget += (*v.cast::<php_runtime::ZArray>()).len() * 64;
+                    } else if t == ty::REFERENCE {
+                        return icall_direct(vm, b, slots, n, ret);
                     }
-                    _ => {}
                 }
-                refs[i].write(v);
-                i += 1;
+                arg.write(&*v);
             }
-            if i == n && flf_budget_fits(budget) {
+            if php_runtime::hint::expected(flf_budget_fits(budget)) {
                 let args = std::slice::from_raw_parts(refs.as_ptr().cast::<&Value>(), n);
                 if zval_take_result(ret, df(vm, args)) {
                     Vm::free_icall_slots(slots, n);
@@ -32667,9 +32641,7 @@ fn flf_budget_ok(args: &[&Value]) -> bool {
 /// strings, 64 an array element.
 #[inline(always)]
 fn flf_budget_fits(budget: usize) -> bool {
-    budget == 0
-        || php_memlimit::is_unlimited()
-        || php_memlimit::would_fit(budget.saturating_mul(4).saturating_add(1 << 16))
+    budget == 0 || php_memlimit::would_fit(budget.saturating_mul(4).saturating_add(1 << 16))
 }
 
 unsafe fn flf_decline(
