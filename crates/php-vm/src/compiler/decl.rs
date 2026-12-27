@@ -1008,7 +1008,7 @@ impl DeclMeta {
                                 );
                             }
                         }
-                        let default = match &p.default {
+                        let mut default = match &p.default {
                             Some(d) => {
                                 self.check_const_expr(d, false)?;
                                 let saved_prop = self.hook_prop.replace(p.name.name.to_vec());
@@ -1024,8 +1024,8 @@ impl DeclMeta {
                                 }
                             }
                         };
-                        if let (Some(ty), Some(ConstExpr::Value(value))) = (&ty, &default) {
-                            if !ty.accepts_default(value) {
+                        if let (Some(ty), Some(ConstExpr::Value(value))) = (&ty, &mut default) {
+                            if !ty.fit_default(value) {
                                 let type_name = ty.to_php_string();
                                 let message = if value.is_null() && !ty.pure_intersection {
                                     let mut nullable = ty.clone();

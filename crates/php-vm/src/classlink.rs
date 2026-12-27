@@ -509,18 +509,21 @@ impl Vm {
                     // (`EG(fake_scope)` is not the expression's: a constant
                     // evaluated for another class's update has its own.)
                     let fake = self.fake_scope.take();
+                    // A bare constant (`ZEND_AST_CONSTANT`) is resolved by
+                    // `zval_update_constant_ex` itself.
+                    // SAFETY: as below.
+                    let expr = unsafe { &*oa };
+                    if crate::zend_execute::is_bare_constant_op_array(expr) {
+                        let r = crate::zend_execute::fetch_bare_constant(self, expr);
+                        self.fake_scope = fake;
+                        return r;
+                    }
                     // `zend_ast_evaluate_ex`: with a scope, the executed
                     // location is the expression's while it is evaluated.
-                    // (Not for a bare constant, `ZEND_AST_CONSTANT`: resolved
-                    // by `zval_update_constant_ex` itself.)
-                    // SAFETY: as below.
-                    let bare = unsafe { crate::zend_execute::is_bare_constant_op_array(&*oa) };
-                    let over = (scope.is_some() && !bare).then(|| {
-                        // SAFETY: as below.
-                        let oa = unsafe { &*oa };
+                    let over = scope.is_some().then(|| {
                         (
-                            oa.filename.clone(),
-                            crate::zend_execute::const_expr_line(oa),
+                            expr.filename.clone(),
+                            crate::zend_execute::const_expr_line(expr),
                         )
                     });
                     let previous = match over {
@@ -987,6 +990,14 @@ impl Vm {
         name: &ZStr,
         sp: &StaticProp,
     ) -> VmResult<Rc<RefCell<Value>>> {
+        // `zend_update_class_constants`: the first access evaluates all the
+        // class has, whichever property it is for.
+        if cls.awaits_update() {
+            self.class_defaults(cls)?;
+        }
+        if !sp.initialized.get() {
+            self.init_static_prop(cls, sp)?;
+        }
         if cls.is_trait() {
             self.error(
                 crate::errors::level::DEPRECATED,
@@ -999,16 +1010,6 @@ impl Vm {
         }
         // (From here on a caller may write to the slot.)
         self.written.note_static(cls, sp, self.request_id);
-        if !sp.initialized.get() {
-            sp.initialized.set(true);
-            if let Some(d) = &sp.default {
-                let decl = self
-                    .find_class_named(&sp.class)
-                    .unwrap_or_else(|| cls.clone());
-                let v = self.eval_const_expr(d, Some(&decl))?;
-                *sp.cell.borrow_mut() = v;
-            }
-        }
         crate::typed_refs::note_static_prop(sp);
         Ok(sp.cell.clone())
     }
@@ -4179,6 +4180,22 @@ fn build_class(
         // The object handlers are the parent's (`create_object` is
         // inherited): its native state, and no `clone_obj`.
         cflag |= p.flags & (cflags::NATIVE_STATE | cflags::NO_CLONE);
+    }
+    let code = |e: &ConstExpr| matches!(e, ConstExpr::Code(_));
+    let code_props = |props: &[Rc<PropInfo>], statics: &[StaticProp]| {
+        props.iter().any(|p| p.default.as_ref().is_some_and(code))
+            || statics.iter().any(|p| p.default.as_ref().is_some_and(code))
+    };
+    // (The property tables of C's classes begin with their parent's, with
+    // what is private there or declared again here; a constant declared
+    // again is not looked at.)
+    if consts.iter().any(|k| k.is_case || code(&k.expr))
+        || code_props(&props, &static_props)
+        || std::iter::successors(parent.as_ref(), |p| p.parent.as_ref())
+            .take_while(|p| p.flags & cflags::HAS_CODE_DEFAULTS != 0)
+            .any(|p| code_props(&p.props, &p.static_props))
+    {
+        cflag |= cflags::HAS_CODE_DEFAULTS;
     }
     let magic = build_magic(&methods);
     let internal = if parent
