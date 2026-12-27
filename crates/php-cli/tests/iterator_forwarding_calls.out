@@ -1,0 +1,150 @@
+one, who: "Inner Inner"
+one, make: "Outer"
+one, add: ["a","b"]
+one, fails: one, fails: LogicException: inside <Inner->fails {closure:iterator_forwarding_calls.php:39} show>
+one, hidden: "hidden"
+one, Hidden: one, Hidden: Error: Call to private method Inner::Hidden() from global scope <{closure:iterator_forwarding_calls.php:41} show>
+one, guarded: "guarded"
+one, Guarded: one, Guarded: Error: Call to protected method Inner::Guarded() from global scope <{closure:iterator_forwarding_calls.php:43} show>
+one, own: "Inner Inner|Outer"
+one, unknown: one, unknown: Error: Call to undefined method Outer::unknown() <{closure:iterator_forwarding_calls.php:45} show>
+one, [$it, 'who']: [true,"Inner Inner"]
+one, [$it, 'WHO']: [true,"Inner Inner"]
+one, [$it, 'make']: [true,"Inner"]
+one, [$it, 'hidden']: [false,null]
+one, [$it, 'guarded']: [false,null]
+one, [$it, 'unknown']: [false,null]
+one, [$it, 'Outer::who']: 
+Deprecated: Callables of the form ["Outer", "Outer::who"] are deprecated in iterator_forwarding_calls.php on line 47
+
+Deprecated: Callables of the form ["Outer", "Outer::who"] are deprecated in iterator_forwarding_calls.php on line 47
+[false,null]
+one, [$it, 'parent::who']: 
+Deprecated: Callables of the form ["Outer", "parent::who"] are deprecated in iterator_forwarding_calls.php on line 47
+
+Deprecated: Callables of the form ["Outer", "parent::who"] are deprecated in iterator_forwarding_calls.php on line 47
+[false,null]
+one, method_exists who: true
+one, method_exists Who: true
+one, method_exists hidden: true
+one, method_exists unknown: false
+one, a closure of it: "Inner Inner"
+one, fromCallable: true
+one, array_map: ["Inner Inner"]
+three, who: "Inner Inner"
+three, make: "LimitIterator"
+three, add: ["a","b"]
+three, fails: three, fails: LogicException: inside <Inner->fails {closure:iterator_forwarding_calls.php:39} show>
+three, hidden: "hidden"
+three, Hidden: three, Hidden: Error: Call to private method Inner::Hidden() from global scope <{closure:iterator_forwarding_calls.php:41} show>
+three, guarded: "guarded"
+three, Guarded: three, Guarded: Error: Call to protected method Inner::Guarded() from global scope <{closure:iterator_forwarding_calls.php:43} show>
+three, own: "Inner Inner|Outer"
+three, unknown: three, unknown: Error: Call to undefined method LimitIterator::unknown() <{closure:iterator_forwarding_calls.php:45} show>
+three, [$it, 'who']: [true,"Inner Inner"]
+three, [$it, 'WHO']: [true,"Inner Inner"]
+three, [$it, 'make']: [true,"Inner"]
+three, [$it, 'hidden']: [false,null]
+three, [$it, 'guarded']: [false,null]
+three, [$it, 'unknown']: [false,null]
+three, [$it, 'Outer::who']: [false,null]
+three, [$it, 'parent::who']: 
+Deprecated: Callables of the form ["LimitIterator", "parent::who"] are deprecated in iterator_forwarding_calls.php on line 47
+
+Deprecated: Callables of the form ["LimitIterator", "parent::who"] are deprecated in iterator_forwarding_calls.php on line 47
+[false,null]
+three, method_exists who: true
+three, method_exists Who: true
+three, method_exists hidden: true
+three, method_exists unknown: false
+three, a closure of it: "Inner Inner"
+three, fromCallable: true
+three, array_map: ["Inner Inner"]
+magic, who: "Magic::who()"
+magic, make: "Magic::make()"
+magic, add: 
+Warning: Array to string conversion in iterator_forwarding_calls.php on line 16
+["a"]
+magic, fails: "Magic::fails()"
+magic, hidden: "Magic::hidden()"
+magic, Hidden: "Magic::Hidden()"
+magic, guarded: "Magic::guarded()"
+magic, Guarded: "Magic::Guarded()"
+magic, own: "Magic::who()|Magic::make()"
+magic, unknown: "Magic::unknown(1,2)"
+magic, [$it, 'who']: [true,"Magic::who()"]
+magic, [$it, 'WHO']: [true,"Magic::WHO()"]
+magic, [$it, 'make']: [true,"Magic::make()"]
+magic, [$it, 'hidden']: [true,"Magic::hidden()"]
+magic, [$it, 'guarded']: [true,"Magic::guarded()"]
+magic, [$it, 'unknown']: [true,"Magic::unknown()"]
+magic, [$it, 'Outer::who']: 
+Deprecated: Callables of the form ["Outer", "Outer::who"] are deprecated in iterator_forwarding_calls.php on line 47
+
+Deprecated: Callables of the form ["Outer", "Outer::who"] are deprecated in iterator_forwarding_calls.php on line 47
+[false,null]
+magic, [$it, 'parent::who']: 
+Deprecated: Callables of the form ["Outer", "parent::who"] are deprecated in iterator_forwarding_calls.php on line 47
+
+Deprecated: Callables of the form ["Outer", "parent::who"] are deprecated in iterator_forwarding_calls.php on line 47
+[false,null]
+magic, method_exists who: false
+magic, method_exists Who: false
+magic, method_exists hidden: false
+magic, method_exists unknown: false
+magic, a closure of it: "Magic::who()"
+magic, fromCallable: false
+magic, array_map: ["Magic::who(1)"]
+one again, who: "Inner Inner"
+one again, make: "Outer"
+one again, add: ["a","b"]
+one again, fails: one again, fails: LogicException: inside <Inner->fails {closure:iterator_forwarding_calls.php:39} show>
+one again, hidden: "hidden"
+one again, Hidden: one again, Hidden: Error: Call to private method Inner::Hidden() from global scope <{closure:iterator_forwarding_calls.php:41} show>
+one again, guarded: "guarded"
+one again, Guarded: one again, Guarded: Error: Call to protected method Inner::Guarded() from global scope <{closure:iterator_forwarding_calls.php:43} show>
+one again, own: "Inner Inner|Outer"
+one again, unknown: one again, unknown: Error: Call to undefined method Outer::unknown() <{closure:iterator_forwarding_calls.php:45} show>
+one again, [$it, 'who']: [true,"Inner Inner"]
+one again, [$it, 'WHO']: [true,"Inner Inner"]
+one again, [$it, 'make']: [true,"Inner"]
+one again, [$it, 'hidden']: [false,null]
+one again, [$it, 'guarded']: [false,null]
+one again, [$it, 'unknown']: [false,null]
+one again, [$it, 'Outer::who']: 
+Deprecated: Callables of the form ["Outer", "Outer::who"] are deprecated in iterator_forwarding_calls.php on line 47
+
+Deprecated: Callables of the form ["Outer", "Outer::who"] are deprecated in iterator_forwarding_calls.php on line 47
+[false,null]
+one again, [$it, 'parent::who']: 
+Deprecated: Callables of the form ["Outer", "parent::who"] are deprecated in iterator_forwarding_calls.php on line 47
+
+Deprecated: Callables of the form ["Outer", "parent::who"] are deprecated in iterator_forwarding_calls.php on line 47
+[false,null]
+one again, method_exists who: true
+one again, method_exists Who: true
+one again, method_exists hidden: true
+one again, method_exists unknown: false
+one again, a closure of it: "Inner Inner"
+one again, fromCallable: true
+one again, array_map: ["Inner Inner"]
+18
+a site: "Magic::who()"
+a site: "Magic::who()"
+a site: "Inner Inner"
+a site: "Magic::who()"
+a site: a site: Error: Call to undefined method Outer::who() <{closure:iterator_forwarding_calls.php:60} show>
+a site: "Inner Inner"
+a site on $this: "Magic::unknown(7)"
+a site on $this: "Magic::unknown(7)"
+a site on $this: a site on $this: Error: Call to undefined method Outer::unknown() <Outer->magic {closure:iterator_forwarding_calls.php:63} show>
+a site on $this: "Magic::unknown(7)"
+a site on $this: a site on $this: Error: Call to undefined method Outer::unknown() <Outer->magic {closure:iterator_forwarding_calls.php:63} show>
+a site on $this: a site on $this: Error: Call to undefined method Outer::unknown() <Outer->magic {closure:iterator_forwarding_calls.php:63} show>
+a temporary: "Inner Inner"
+a temporary, magic: "Magic::who(3)"
+tree at 1: [1,[2,3]]
+tree at 2: [2,3]
+tree at 3: [2,3]
+not constructed: not constructed: Error: The BareTree instance wasn't initialized properly <{closure:iterator_forwarding_calls.php:74} show>
+not constructed, IteratorIterator: not constructed, IteratorIterator: Error: Call to undefined method Bare::who() <{closure:iterator_forwarding_calls.php:75} show>

@@ -930,24 +930,11 @@ fn get_class_methods(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     for lc in &cls.method_order {
         let m = &cls.methods[lc];
-        if vm.can_access_method(m, scope) && !is_forwarder(&cls, m) {
+        if vm.can_access_method(m, scope) {
             let _ = out.push(Value::Str(m.name.clone()));
         }
     }
     Ok(Value::Array(ZArray::from_table(out)))
-}
-
-/// Whether `f` is the `__call()` that stands for the `get_method` handler of
-/// `IteratorIterator` & co.: php-src has no such method.
-pub(crate) fn is_forwarder(cls: &Class, f: &crate::func::Method) -> bool {
-    f.name.as_bytes() == b"__call"
-        && cls
-            .hooks
-            .as_ref()
-            .is_some_and(|h| h.forward_methods_to.is_some())
-        && f.scope
-            .upgrade()
-            .is_some_and(|c| c.flags & crate::class::cflags::INTERNAL != 0)
 }
 
 fn method_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -971,10 +958,7 @@ fn method_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(cls) = cls else {
         return Ok(Value::Bool(false));
     };
-    if let Some(f) = cls
-        .find_method(m.as_bytes())
-        .filter(|f| !is_forwarder(&cls, f))
-    {
+    if let Some(f) = cls.find_method(m.as_bytes()) {
         // `ZEND_FUNCTION(method_exists)`: a private method inherited from a
         // parent is a shadow when checking a class name.
         return Ok(Value::Bool(
@@ -994,35 +978,11 @@ fn method_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         if vm.extra_method(o, &cls, &m).is_some() {
             return Ok(Value::Bool(true));
         }
-        return Ok(Value::Bool(forwarded_method_exists(vm, o, &m)?));
+        // (A `__call()` found there does not count: its trampoline.)
+        let forwarded = vm.forwarded_method(o, &cls, &m)?;
+        return Ok(Value::Bool(forwarded.is_some_and(|f| !f.magic)));
     }
     Ok(Value::Bool(false))
-}
-
-/// `method_exists()` on an object asks its `get_method` handler, which for
-/// `IteratorIterator` & co. (`spl_dual_it_get_method`) finds the inner
-/// iterator's real methods (its `__call` trampoline does not count).
-#[cold]
-fn forwarded_method_exists(vm: &mut Vm, o: &php_runtime::Obj, m: &ZStr) -> VmResult<bool> {
-    let mut cur = o.clone();
-    // Bounded: a chain of wrappers cannot loop, but stay defensive.
-    for _ in 0..64 {
-        let Some(forward) = object::class_of(&cur)
-            .hooks
-            .as_ref()
-            .and_then(|h| h.forward_methods_to)
-        else {
-            return Ok(false);
-        };
-        let Some(inner) = forward(vm, &cur)? else {
-            return Ok(false);
-        };
-        if object::class_of(&inner).find_method(m.as_bytes()).is_some() {
-            return Ok(true);
-        }
-        cur = inner;
-    }
-    Ok(false)
 }
 
 fn property_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

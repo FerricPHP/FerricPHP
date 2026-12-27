@@ -41,6 +41,15 @@ pub(crate) enum CallTarget<'a> {
 /// ops: not yet (see [`Vm::zend_op_array_for`]).
 const CLOSURES_FROM_RUST_ON_ZEND: bool = true;
 
+/// What [`Vm::forwarded_method`] found.
+pub(crate) struct Forwarded {
+    /// The object that has the method: the call's `$this`.
+    pub(crate) object: Obj,
+    pub(crate) method: Rc<Method>,
+    /// Whether the method is the object's `__call()`.
+    pub(crate) magic: bool,
+}
+
 impl Vm {
     /// Returns true if execution observers are active.
     #[inline(always)]
@@ -445,22 +454,7 @@ impl Vm {
             if let Some(callm) = cls.magic.call.clone() {
                 return Ok(self.magic_call(&callm, Some(o.clone()), cls.clone(), name));
             }
-            let vis = if m.visibility() == flags::PRIVATE {
-                "private"
-            } else {
-                "protected"
-            };
-            // `zend_bad_method_call`: the method's declaring scope and the
-            // name as spelled by the caller.
-            return Err(self.make_throw(
-                "Error",
-                &format!(
-                    "Call to {vis} method {}::{}() from {}",
-                    m.scope().name.to_string_lossy(),
-                    name.to_string_lossy(),
-                    scope_display(scope.as_ref())
-                ),
-            ));
+            return Err(self.inaccessible_method(&m, name, scope.as_ref()));
         }
         if let Some(c) = self.closure_method_call(o, lc) {
             return Ok(c);
@@ -470,6 +464,17 @@ impl Vm {
         }
         if let Some(m) = self.extra_method(o, cls, name) {
             return Ok(self.pending_for_method(&m, Some(o.clone()), object::class_of(o).clone()));
+        }
+        if let Some(f) = self.forwarded_method(o, cls, name)? {
+            // (`called_scope` was `obj->ce` before the handler ran: a static
+            // method is called on the class of `o`.)
+            let of = if f.method.is_static() { o } else { &f.object };
+            let called = object::class_of(of).clone();
+            return Ok(if f.magic {
+                self.magic_call(&f.method, Some(f.object), called, name)
+            } else {
+                self.pending_for_method(&f.method, Some(f.object), called)
+            });
         }
         Err(self.make_throw(
             "Error",
@@ -501,6 +506,105 @@ impl Vm {
         }
         let f = cls.hooks.as_ref().and_then(|h| h.extra_method)?;
         f(self, o, name)
+    }
+
+    /// `zend_bad_method_call`: the method's declaring scope and the name as
+    /// spelled by the caller.
+    #[cold]
+    #[inline(never)]
+    fn inaccessible_method(
+        &mut self,
+        m: &Method,
+        name: &ZStr,
+        scope: Option<&Rc<Class>>,
+    ) -> crate::vm::Throw {
+        let vis = if m.visibility() == flags::PRIVATE {
+            "private"
+        } else {
+            "protected"
+        };
+        self.make_throw(
+            "Error",
+            &format!(
+                "Call to {vis} method {}::{}() from {}",
+                m.scope().name.to_string_lossy(),
+                name.to_string_lossy(),
+                scope_display(scope)
+            ),
+        )
+    }
+
+    /// The rest of the `get_method` handler of a class that looks for the
+    /// methods it does not have in another object
+    /// ([`ClassHooks::forward_methods_to`]: `spl_dual_it_get_method`), asked
+    /// as [`Vm::extra_method`] is: the method there, or in the object that
+    /// one hands its calls on to.
+    ///
+    /// [`ClassHooks::forward_methods_to`]: crate::ext::ClassHooks::forward_methods_to
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn forwarded_method(
+        &mut self,
+        o: &Obj,
+        cls: &Rc<Class>,
+        name: &ZStr,
+    ) -> VmResult<Option<Forwarded>> {
+        if !Rc::ptr_eq(cls, object::class_of(o)) {
+            return Ok(None);
+        }
+        let mut at = o.clone();
+        // (An iterator that holds itself ends C's stack.)
+        for _ in 0..1000 {
+            let cls = object::class_of(&at);
+            let forward = cls.hooks.as_ref().and_then(|h| h.forward_methods_to);
+            let Some(forward) = forward.filter(|_| cls.magic.call.is_none()) else {
+                return Ok(None);
+            };
+            let Some(object) = forward(self, &at)? else {
+                return Ok(None);
+            };
+            let inner = object::class_of(&object).clone();
+            let found = |method: &Rc<Method>, magic| {
+                Ok(Some(Forwarded {
+                    object: object.clone(),
+                    method: method.clone(),
+                    magic,
+                }))
+            };
+            // `zend_hash_find_ptr(&ce->function_table, method)`: a name
+            // written in lower case, whoever may call the method.
+            if let Some(m) = inner.methods.get(name.as_bytes()) {
+                return found(m, false);
+            }
+            // The object's own `get_method`: `zend_std_get_method` first.
+            if let Some(check) = inner.hooks.as_ref().and_then(|h| h.get_method) {
+                check(self, &object, name)?;
+            }
+            let lc = name.to_ascii_lowercase();
+            let scope = self.scope();
+            let private = scope
+                .as_ref()
+                .filter(|s| inner.is_subclass_of(s))
+                .and_then(|s| s.methods.get(&lc).filter(|m| m.is_scope(s)))
+                .filter(|m| m.visibility() == flags::PRIVATE);
+            let own = inner.methods.get(&lc);
+            if let Some(m) =
+                private.or_else(|| own.filter(|m| self.can_access_method(m, scope.as_ref())))
+            {
+                return found(m, false);
+            }
+            if let Some(m) = &inner.magic.call {
+                return found(m, true);
+            }
+            if let Some(m) = own {
+                return Err(self.inaccessible_method(m, name, scope.as_ref()));
+            }
+            if let Some(m) = self.extra_method(&object, &inner, name) {
+                return found(&m, false);
+            }
+            at = object;
+        }
+        Ok(None)
     }
 
     fn pending_for_method(

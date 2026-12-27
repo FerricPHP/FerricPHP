@@ -9000,8 +9000,16 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
         // magic method's two (`ZEND_CALL_TRAMPOLINE`). A literal site
         // remembers the magic method in its cache (tagged), so the next
         // call at the site skips the resolution.
-        if let Some(magic_oa) = push_magic_call_frame(vm, ex, &pending, T1 == IS_UNUSED, argc) {
-            if literal {
+        // (Not the `__call()` of the object an iterator hands its calls on
+        // to: the site has the iterator's class, and `$this` is another.)
+        let own = pending
+            .this
+            .as_ref()
+            .is_some_and(|t| php_runtime::Obj::ptr_eq(t, &o));
+        if let Some(magic_oa) =
+            push_magic_call_frame(vm, ex, &pending, T1 == IS_UNUSED && own, argc)
+        {
+            if literal && own {
                 *cache = ce;
                 *cache.add(1) = (magic_oa as usize) | 1;
                 settle_method(vm, ex, opline, crate::object::class_of(&o));
@@ -9034,7 +9042,9 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
                 // frame pushed with the object's class as the called scope
                 // and no `$this` (`obj = (zend_object*)called_scope`,
                 // `ZEND_CALL_NESTED_FUNCTION`), the object released; the
-                // site remembers it (tagged with bit 2).
+                // site remembers it (tagged with bit 2), unless it is one
+                // of the object an iterator hands its calls on to, which
+                // may be of another class at the next call.
                 if pending.magic_name().is_none()
                     && pending.extra.is_none()
                     && pending.closure.is_none()
@@ -9046,7 +9056,11 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
                         .is_some_and(|c| std::rc::Rc::ptr_eq(c, crate::object::class_of(&o)))
                 {
                     let oa = std::ptr::from_ref::<OpArray>(oa);
-                    if literal {
+                    let own = pending
+                        .scope
+                        .as_ref()
+                        .is_some_and(|s| crate::object::class_of(&o).is_subclass_of(s));
+                    if literal && own {
                         *cache = ce;
                         *cache.add(1) = oa as usize | 4;
                     }
@@ -22048,9 +22062,7 @@ unsafe fn zend_icall_method_exists(
                 let cls = &crate::object::data_unchecked(o).class;
                 // A method of the class's table exists for any object; what
                 // else a builtin class answers to is the function's to ask.
-                let found = cls
-                    .find_method(m.as_bytes())
-                    .is_some_and(|f| !crate::builtins::core::is_forwarder(cls, f));
+                let found = cls.find_method(m.as_bytes()).is_some();
                 if found
                     || (cls.internal == crate::class::InternalKind::None
                         && crate::ext::hooks_of(o).is_none())

@@ -507,6 +507,20 @@ impl Vm {
                     // methods): a real function, not a trampoline, so the
                     // checks below apply to it.
                     handler = Some(Handler::Method(m));
+                } else if let Some(f) = self
+                    .forwarded_method(&obj, &org, &mname)?
+                    .filter(|_| !strict)
+                {
+                    // `get_method(&fcc->object, ...)`: the call is the
+                    // object's that has the method. (With `strict` it would
+                    // have to be the named class's.)
+                    fcc.object = Some(f.object);
+                    via_handler = f.magic;
+                    handler = Some(if f.magic {
+                        Handler::Magic(f.method, mname.clone())
+                    } else {
+                        Handler::Method(f.method)
+                    });
                 }
             } else if let Some(cs) = &calling {
                 // zend_std_get_static_method.

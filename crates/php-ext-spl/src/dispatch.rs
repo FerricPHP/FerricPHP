@@ -472,19 +472,13 @@ fn register_class(vm: &mut Vm, idx: usize, c: &'static ClassDef) {
         } else {
             crate::hooks::class_hooks()
         };
-        if matches!(c.name, "IteratorIterator" | "RecursiveIteratorIterator") {
+        if extends_spl(c, "IteratorIterator") || extends_spl(c, "RecursiveIteratorIterator") {
             hooks.forward_methods_to = Some(forward_methods_to);
         }
         if owns_stream(c) || extends_spl(c, "RecursiveIteratorIterator") {
             crate::hooks::add_method_check(&mut hooks);
         }
         b = b.hooks(hooks);
-    }
-    if matches!(c.name, "IteratorIterator" | "RecursiveIteratorIterator") {
-        // `spl_dual_it_get_method` / `spl_recursive_it_get_method` forward
-        // calls of unknown methods to the inner iterator; the VM has no
-        // `get_method` hook, so this is modelled with `__call`.
-        b = b.method("__call(...$arguments)", acc::PUBLIC, forward_call);
     }
     let cls = b.register(vm);
     METHODS.with(|m| {
@@ -1016,12 +1010,9 @@ pub fn function_signature(d: &MethodDef) -> String {
     signature(d)
 }
 
-/// Forwards an unknown method call to the inner (current sub-) iterator.
-/// A native `__call` receives the call's own arguments (unpacked); the
-/// method name comes from [`Vm::magic_call_name`].
 /// `ClassHooks::forward_methods_to` of the dual and recursive iterators:
 /// the iterator whose methods `spl_dual_it_get_method` /
-/// `spl_recursive_it_get_method` resolve (so `method_exists()` sees them).
+/// `spl_recursive_it_get_method` look in for those the class lacks.
 fn forward_methods_to(vm: &mut Vm, this: &Obj) -> VmResult<Option<Obj>> {
     let target = {
         let _entry = crate::files::enter();
@@ -1029,59 +1020,6 @@ fn forward_methods_to(vm: &mut Vm, this: &Obj) -> VmResult<Option<Obj>> {
         php_spl::handlers::method_target(&mut host, this)
     };
     target.map_err(|e| rt_throw(vm, e))
-}
-
-fn forward_call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Some(this) = a.this.clone() else {
-        return Ok(Value::Null);
-    };
-    let name = vm.magic_call_name();
-    let call_args: Vec<Value> = a.values.iter().map(Value::deref).collect();
-    let target = {
-        let _entry = crate::files::enter();
-        let mut host = VmHost::new(vm);
-        php_spl::handlers::method_target(&mut host, &this)
-    };
-    let target = target.map_err(|e| rt_throw(vm, e))?;
-    if let (Some(name), Some(inner)) = (&name, target) {
-        let lc = name.to_ascii_lowercase();
-        let icls = php_vm::object::class_of(&inner);
-        if icls.find_method(lc.as_bytes()).is_some() || icls.magic.call.is_some() {
-            return vm.call_method_by_name(&inner, &name.to_string_lossy(), call_args);
-        }
-    }
-    let shown = name.map_or_else(|| "__call".to_string(), |n| n.to_string_lossy());
-    let t = vm.throw(
-        "Error",
-        &format!(
-            "Call to undefined method {}::{shown}()",
-            this.class_name().to_string_lossy()
-        ),
-    );
-    if let Throw::Exception(e) = &t {
-        drop_top_trace_frame(e);
-    }
-    Err(t)
-}
-
-/// Removes the innermost frame (our `__call`) from an exception's trace:
-/// PHP raises "Call to undefined method" while resolving the call, before
-/// any frame is pushed.
-fn drop_top_trace_frame(e: &Obj) {
-    let cls = php_vm::object::class_of(e).clone();
-    let Some(pi) = cls.props.iter().find(|p| p.name.as_bytes() == b"trace") else {
-        return;
-    };
-    let d = php_vm::object::data(e);
-    let mut slots = d.slots.borrow_mut();
-    if let Some(Kind::Array(frames)) = slots
-        .get(pi.slot as usize)
-        .and_then(Value::as_opt)
-        .map(|v| v.kind())
-    {
-        let rest: Vec<Value> = frames.values().skip(1).cloned().collect();
-        slots[pi.slot as usize] = Value::Array(php_runtime::ZArray::from_values(rest));
-    }
 }
 
 #[cfg(test)]
