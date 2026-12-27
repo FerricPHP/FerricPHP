@@ -464,6 +464,13 @@ impl Slots {
         Some(unsafe { self.first.get().as_ptr().add(idx).cast_const() })
     }
 
+    /// Whether `p` is one of the slots.
+    #[must_use]
+    pub fn contains(&self, p: *const Value) -> bool {
+        let first = self.first.get().as_ptr().cast_const();
+        (first..first.wrapping_add(self.len as usize)).contains(&p)
+    }
+
     /// Slot `idx` for a write in place, when nothing borrows the slots.
     ///
     /// # Safety
