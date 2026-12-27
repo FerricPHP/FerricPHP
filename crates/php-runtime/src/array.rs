@@ -7650,8 +7650,12 @@ impl HashTable {
                     while i != INVALID {
                         assert!(i < self.used, "keyed chain: a link to {i} of {}", self.used);
                         let b = self.bucket(i);
-                        let own: *const u32 = self.keyed_head_of(b);
-                        assert!(own == head, "keyed chain: element {i} on another's chain");
+                        // (`IntoIter` takes the key with the value: there is
+                        // nothing left to hash.)
+                        if (*b).val.is_def() {
+                            let own: *const u32 = self.keyed_head_of(b);
+                            assert!(own == head, "keyed chain: element {i} on another's chain");
+                        }
                         steps += 1;
                         assert!(steps <= self.used, "keyed chain: it never ends");
                         found += u32::from((*b).val.is_def());
@@ -7775,6 +7779,9 @@ impl HashTable {
                         next_free: self.next_free,
                     });
                     ptr::copy_nonoverlapping(src.sub(8), p, 8 + self.used as usize * 16);
+                } else if unexpected(self.flags & KEYED != 0) {
+                    // (its mask does not tell the size of the block)
+                    self.dup_keyed_into(t, flags);
                 } else {
                     let real_cap = self.mask.wrapping_neg();
                     let layout = hash_layout(real_cap);
@@ -10687,6 +10694,54 @@ mod tests {
         assert!(t.is_initialized());
         t.insert_int(42, Value::Int(99));
         assert_eq!(t.get_int(42).and_then(Value::as_int), Some(99));
+    }
+
+    /// A literal (`IMMUTABLE_LEAF`) whose keys collide is [`KEYED`] as well,
+    /// and so is the copy a write to it makes.
+    #[test]
+    fn a_literal_of_colliding_keys_is_copied_whole() {
+        let mut ints = HashTable::new();
+        let mut strings = HashTable::new();
+        for (i, s) in (0_i64..).zip(same_hash_strings(300)) {
+            ints.insert_int(i << 32, Value::Int(i));
+            strings.insert(ArrayKey::Str(s), Value::Int(i));
+        }
+        for t in [ints, strings] {
+            assert!(t.flags & KEYED != 0);
+            let built = ZArray::from_table(t);
+            let literal = built.to_immutable_persistent().expect("a constant");
+            assert!(literal.table().flags & IMMUTABLE_LEAF != 0);
+            // (Marks the one with integer keys; strings built here are counted.)
+            built.try_mark_immutable_leaf();
+            for leaf in [&built, &literal] {
+                let mut copy = leaf.table().clone();
+                assert_eq!(&copy, leaf.table());
+                assert_eq!(copy.flags & (KEYED | IMMUTABLE_LEAF), KEYED);
+                let third = copy.key_at(2).expect("the third key");
+                assert_eq!(copy.remove(&third).and_then(|v| v.as_int()), Some(2));
+                copy.insert(ArrayKey::Int(1), Value::Int(1000));
+                assert_eq!(copy.get(&third).and_then(Value::as_int), None);
+                assert_eq!(leaf.table().get(&third).and_then(Value::as_int), Some(2));
+                assert_eq!((copy.len(), leaf.table().len()), (300, 300));
+            }
+        }
+    }
+
+    /// What `array_splice()`, `array_unshift()` and `shuffle()` do: the
+    /// elements move out, all of them or some, and the table is freed.
+    #[test]
+    fn elements_move_out_of_a_keyed_table() {
+        let mut t = HashTable::new();
+        for (i, s) in (0_i64..).zip(same_hash_strings(300)) {
+            t.insert(ArrayKey::Str(s), Value::Int(i));
+        }
+        assert!(t.flags & KEYED != 0);
+        assert_eq!(t.clone().into_iter().take(7).count(), 7);
+        let mut moved = HashTable::new();
+        for (key, value) in t.clone() {
+            moved.insert(key, value);
+        }
+        assert_eq!(moved, t);
     }
 
     #[test]
