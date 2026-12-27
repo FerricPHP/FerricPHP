@@ -65,6 +65,84 @@ const SAPI_INI: &[(&str, &str)] = &[
     ("register_argc_argv", "0"),
 ];
 
+/// Tracks whether a client's TCP socket is still open while its PHP job waits
+/// in the bounded pool queue, without ever inspecting a closed/reused fd.
+#[derive(Debug)]
+pub struct PeerWatch {
+    #[cfg(unix)]
+    fd: Mutex<Option<std::os::fd::RawFd>>,
+    #[cfg(not(unix))]
+    closed: AtomicBool,
+}
+
+/// Clears [`PeerWatch`] before the underlying TCP stream drops and closes its
+/// descriptor.
+#[derive(Debug)]
+pub struct PeerGuard(Arc<PeerWatch>);
+
+impl Drop for PeerGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            *self.0.fd.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+        #[cfg(not(unix))]
+        {
+            self.0.closed.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl PeerWatch {
+    /// Creates a `(watch, guard)` pair tied to `fd`. Drop `guard` strictly
+    /// before closing `fd`.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn new(fd: std::os::fd::RawFd) -> (Arc<Self>, PeerGuard) {
+        let watch = Arc::new(PeerWatch {
+            fd: Mutex::new(Some(fd)),
+        });
+        let guard = PeerGuard(watch.clone());
+        (watch, guard)
+    }
+
+    /// Returns `true` if the client connection has already closed or reset.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        #[cfg(unix)]
+        {
+            let guard = self.fd.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(fd) = *guard else {
+                return true;
+            };
+            let mut byte = 0u8;
+            // SAFETY: holding `guard` blocks `PeerGuard::drop`, which runs
+            // strictly before the owning `TcpStream` drops and closes `fd`.
+            let n = unsafe {
+                libc::recv(
+                    fd,
+                    (&raw mut byte).cast::<libc::c_void>(),
+                    1,
+                    libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                )
+            };
+            if n == 0 {
+                return true;
+            }
+            if n < 0 {
+                let err = std::io::Error::last_os_error().raw_os_error();
+                #[allow(unreachable_patterns)] // EWOULDBLOCK == EAGAIN on Linux
+                return !matches!(err, Some(libc::EAGAIN | libc::EWOULDBLOCK | libc::EINTR));
+            }
+            false
+        }
+        #[cfg(not(unix))]
+        {
+            self.closed.load(Ordering::Acquire)
+        }
+    }
+}
+
 /// One request for a PHP thread.
 #[derive(Debug)]
 pub struct Job {
@@ -77,6 +155,9 @@ pub struct Job {
     pub php_self: Vec<u8>,
     /// Where the output goes: the CGI response, head then body.
     pub out: mpsc::Sender<Bytes>,
+    /// Optional TCP peer watch for skipping jobs whose client disconnected
+    /// while waiting in the queue.
+    pub peer: Option<Arc<PeerWatch>>,
     /// The request is for a static file (or for nothing): with a router,
     /// only the router runs, and when it declines (`return false`) the
     /// request ends with nothing written and `declined` set, so the network
@@ -87,6 +168,13 @@ pub struct Job {
     /// Global request-body byte budget permit, held until the PHP thread
     /// consumes and finishes the job.
     pub body_permit: Option<BodyPermit>,
+}
+
+impl Job {
+    /// Whether the client already aborted or disconnected before execution.
+    fn client_gone(&self) -> bool {
+        self.out.is_closed() || self.peer.as_ref().is_some_and(|p| p.is_closed())
+    }
 }
 
 /// Initial capacity of a request's output buffer: kept at 8 KiB so small
@@ -117,6 +205,7 @@ const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Debug)]
 struct Channel {
     tx: RefCell<Option<mpsc::Sender<Bytes>>>,
+    peer: Option<Arc<PeerWatch>>,
     gone: Cell<bool>,
     /// Output not sent yet: up to [`OUTPUT_RECORD`] bytes, until a
     /// `flush()` or the end of the request.
@@ -132,18 +221,29 @@ const PANIC_RESPONSE: &[u8] = b"Status: 500 Internal Server Error\r\n\
 Content-Type: text/plain; charset=UTF-8\r\n\r\nInternal Server Error\n";
 
 impl Channel {
+    #[cfg(test)]
     fn new(tx: mpsc::Sender<Bytes>) -> Self {
-        Self::with_timeout(tx, WRITE_STALL_TIMEOUT)
+        Self::with_peer(tx, None, WRITE_STALL_TIMEOUT)
     }
 
-    fn with_timeout(tx: mpsc::Sender<Bytes>, write_timeout: Duration) -> Self {
+    fn with_peer(
+        tx: mpsc::Sender<Bytes>,
+        peer: Option<Arc<PeerWatch>>,
+        write_timeout: Duration,
+    ) -> Self {
         Channel {
             tx: RefCell::new(Some(tx)),
+            peer,
             gone: Cell::new(false),
             pending: RefCell::new(Vec::with_capacity(OUTPUT_INITIAL_CAP)),
             sent: Cell::new(false),
             write_timeout,
         }
+    }
+
+    #[cfg(test)]
+    fn with_timeout(tx: mpsc::Sender<Bytes>, write_timeout: Duration) -> Self {
+        Self::with_peer(tx, None, write_timeout)
     }
 
     /// Sends what is pending. Waits up to `self.write_timeout` while the
@@ -289,6 +389,7 @@ impl FastCgiStreams for Channel {
                 .borrow()
                 .as_ref()
                 .is_none_or(mpsc::Sender::is_closed)
+            || self.peer.as_ref().is_some_and(|p| p.is_closed())
     }
 }
 
@@ -552,20 +653,26 @@ fn job_ctx(
         preread,
         ..CgiInfo::default()
     };
-    let channel = Rc::new(Channel::new(job.out));
+    let channel = Rc::new(Channel::with_peer(job.out, job.peer, WRITE_STALL_TIMEOUT));
     let streams: Rc<dyn FastCgiStreams> = channel.clone();
     let ctx = Rc::new(RequestCtx::new_cgi(job.request, cgi).with_fastcgi(streams));
     (ctx, channel, job.is_static, job.declined, job.body_permit)
 }
 
-/// The next job from the shared queue; `None` once the server shuts the
-/// queue. One thread waits on the queue at a time; the others wait for
-/// the lock, and the next request goes to whichever gets it.
+/// The next live job from the shared queue; `None` once the server shuts the
+/// queue. Jobs whose client already disconnected while queued are dropped
+/// immediately without executing PHP so live requests do not starve behind
+/// abandoned ones.
 fn next_job(jobs: &Mutex<mpsc::Receiver<Job>>) -> Option<Job> {
     // A lock poisoned by a thread that panicked still guards a good queue.
-    jobs.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .blocking_recv()
+    let mut rx = jobs.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        let job = rx.blocking_recv()?;
+        if job.client_gone() {
+            continue;
+        }
+        return Some(job);
+    }
 }
 
 /// Answers a request 500 when its thread unwinds from a panic while
@@ -1129,5 +1236,72 @@ mod tests {
             start.elapsed() < Duration::from_secs(1),
             "must return promptly instead of hanging"
         );
+    }
+
+    #[test]
+    fn next_job_skips_closed_clients_and_delivers_live_ones() {
+        use std::net::{TcpListener, TcpStream};
+        use std::os::fd::AsRawFd;
+
+        let make_job = |uri: &[u8], peer: Option<Arc<PeerWatch>>| {
+            let (out, rx) = mpsc::channel::<Bytes>(4);
+            let job = Job {
+                request: Request {
+                    method: Method::Get,
+                    request_uri: Some(uri.to_vec()),
+                    ..Request::default()
+                },
+                vars: Vec::new(),
+                php_self: Vec::new(),
+                out,
+                peer,
+                is_static: false,
+                declined: Arc::new(AtomicBool::new(false)),
+                body_permit: None,
+            };
+            (job, rx)
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // Client 1 connects and immediately closes (zombie TCP peer).
+        let c1 = TcpStream::connect(addr).unwrap();
+        let (s1, _) = listener.accept().unwrap();
+        let (pw1, _pg1) = PeerWatch::new(s1.as_raw_fd());
+        drop(c1);
+        // Wait briefly for the loopback FIN to land.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !pw1.is_closed() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(pw1.is_closed());
+
+        // Client 2 stays open (live TCP peer).
+        let _c2 = TcpStream::connect(addr).unwrap();
+        let (s2, _) = listener.accept().unwrap();
+        let (pw2, pg2) = PeerWatch::new(s2.as_raw_fd());
+        assert!(!pw2.is_closed());
+
+        let (tx, rx) = mpsc::channel::<Job>(8);
+        let (dead_out_job, dead_out_rx) = make_job(b"/dead-out", None);
+        drop(dead_out_rx);
+        let (dead_tcp_job, _dead_tcp_rx) = make_job(b"/dead-tcp", Some(pw1));
+        let (live_job, _live_rx) = make_job(b"/live", Some(pw2.clone()));
+
+        tx.try_send(dead_out_job).unwrap();
+        tx.try_send(dead_tcp_job).unwrap();
+        tx.try_send(live_job).unwrap();
+        drop(tx);
+
+        let jobs = Mutex::new(rx);
+        let got = next_job(&jobs).expect("live job should be returned");
+        assert_eq!(got.request.request_uri.as_deref(), Some(&b"/live"[..]));
+        assert!(next_job(&jobs).is_none());
+
+        // Dropping PeerGuard before the socket closes marks PeerWatch closed.
+        drop(pg2);
+        assert!(pw2.is_closed());
+        drop(s2);
     }
 }

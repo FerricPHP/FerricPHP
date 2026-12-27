@@ -11,7 +11,7 @@ use crate::cgi::{self, ConnVars, RequestFacts};
 use crate::collect::{self, Collected};
 use crate::config::Config;
 use crate::listener::{self, Conn, OnConn};
-use crate::php::{Job, Pool, Refused, WorkerConfig};
+use crate::php::{Job, PeerGuard, PeerWatch, Pool, Refused, WorkerConfig};
 use crate::range::{self, Wanted};
 use crate::route::{self, Target};
 use crate::sendfile::{self, Registry};
@@ -30,6 +30,8 @@ use php_cli_server::ExtensionFactory;
 use std::convert::Infallible;
 use std::future::Future;
 use std::io::{self, IoSlice, SeekFrom};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -342,6 +344,63 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for PrefixIo<I> {
     }
 }
 
+/// Drops [`PeerGuard`] strictly before `inner` closes its socket descriptor
+/// (Rust drops struct fields in declaration order), while forwarding all async
+/// I/O including vectored `sendfile` writes.
+struct WatchedIo<I> {
+    _guard: PeerGuard,
+    inner: I,
+}
+
+impl<I> WatchedIo<I> {
+    fn new(guard: PeerGuard, inner: I) -> Self {
+        WatchedIo {
+            _guard: guard,
+            inner,
+        }
+    }
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for WatchedIo<I> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        dst: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, dst)
+    }
+}
+
+impl<I: AsyncWrite + Unpin> AsyncWrite for WatchedIo<I> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 /// Enforces a write-progress timeout on `I` so a client holding its TCP window
 /// at zero cannot stall Hyper's writes indefinitely, while preserving vectored
 /// `sendfile` writes.
@@ -523,6 +582,8 @@ fn spawn_conn(state: &Arc<State>, conn: Conn) {
         let write_limit = Duration::from_secs(state.cfg.body_timeout);
         let deadline = tokio::time::Instant::now() + header_limit;
         let conn_vars = Arc::new(ConnVars::new(peer, local));
+        #[cfg(unix)]
+        let (peer_watch, peer_guard) = PeerWatch::new(stream.as_raw_fd());
         match state.acceptor.clone() {
             None => {
                 let Some((proto, prefix, len)) =
@@ -532,15 +593,29 @@ fn spawn_conn(state: &Arc<State>, conn: Conn) {
                 };
                 // The mappings this connection's large files are sent from.
                 let registry = Arc::new(Registry::default());
-                let io = PrefixIo::new(
-                    WriteTimeoutIo::new(
-                        sendfile::Stream::new(stream, registry.clone()),
-                        write_limit,
+                let io = WatchedIo::new(
+                    peer_guard,
+                    PrefixIo::new(
+                        WriteTimeoutIo::new(
+                            sendfile::Stream::new(stream, registry.clone()),
+                            write_limit,
+                        ),
+                        prefix,
+                        len,
                     ),
-                    prefix,
-                    len,
                 );
-                serve_io(io, proto, state, registry, conn_vars, false, stop, keep).await;
+                serve_io(
+                    io,
+                    proto,
+                    state,
+                    registry,
+                    conn_vars,
+                    peer_watch,
+                    false,
+                    stop,
+                    keep,
+                )
+                .await;
             }
             Some(acceptor) => {
                 let accepted = tokio::select! {
@@ -559,8 +634,22 @@ fn spawn_conn(state: &Arc<State>, conn: Conn) {
                 };
                 // Files go through the TLS stream: no `sendfile`.
                 let registry = Arc::new(Registry::default());
-                let io = PrefixIo::new(WriteTimeoutIo::new(tls_io, write_limit), prefix, len);
-                serve_io(io, proto, state, registry, conn_vars, true, stop, keep).await;
+                let io = WatchedIo::new(
+                    peer_guard,
+                    PrefixIo::new(WriteTimeoutIo::new(tls_io, write_limit), prefix, len),
+                );
+                serve_io(
+                    io,
+                    proto,
+                    state,
+                    registry,
+                    conn_vars,
+                    peer_watch,
+                    true,
+                    stop,
+                    keep,
+                )
+                .await;
             }
         }
     });
@@ -577,6 +666,7 @@ async fn serve_io<I>(
     state: Arc<State>,
     registry: Arc<Registry>,
     conn_vars: Arc<ConnVars>,
+    peer_watch: Arc<PeerWatch>,
     secure: bool,
     mut stop: watch::Receiver<bool>,
     keep: Option<Arc<WsKeep>>,
@@ -600,6 +690,7 @@ async fn serve_io<I>(
             svc_state.clone(),
             registry.clone(),
             conn_vars.clone(),
+            peer_watch.clone(),
             keep.clone(),
             req,
         );
@@ -738,6 +829,7 @@ async fn error_response_static(
 async fn error_response_async(
     state: &State,
     conn: &ConnVars,
+    peer: &Arc<PeerWatch>,
     status: StatusCode,
     req: &http::request::Parts,
     incoming: Option<Incoming>,
@@ -753,6 +845,7 @@ async fn error_response_async(
                 };
                 let call = Call {
                     conn,
+                    peer,
                     document_uri: req.uri.path(),
                     target: &target,
                     is_static: false,
@@ -816,6 +909,7 @@ const fn allow_header() -> &'static str {
 /// What a request is dispatched with.
 struct Call<'a> {
     conn: &'a ConnVars,
+    peer: &'a Arc<PeerWatch>,
     /// The decoded path (`$document_uri`).
     document_uri: &'a str,
     /// The script whose variables the request gets: `Target::Script`.
@@ -852,6 +946,7 @@ async fn handle(
     state: Arc<State>,
     registry: Arc<Registry>,
     conn: Arc<ConnVars>,
+    peer: Arc<PeerWatch>,
     keep: Option<Arc<WsKeep>>,
     req: http::Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
@@ -884,6 +979,7 @@ async fn handle(
         return Ok(error_response_async(
             &state,
             &conn,
+            &peer,
             StatusCode::BAD_REQUEST,
             &parts,
             Some(incoming),
@@ -1011,6 +1107,7 @@ async fn handle(
             return Ok(error_response_async(
                 &state,
                 &conn,
+                &peer,
                 StatusCode::BAD_REQUEST,
                 &parts,
                 Some(incoming),
@@ -1020,6 +1117,7 @@ async fn handle(
         let script = router_target(&target, walked, router);
         let call = Call {
             conn: &conn,
+            peer: &peer,
             document_uri: &path,
             target: &script,
             is_static: !matches!(target, Target::Script { .. }),
@@ -1032,7 +1130,8 @@ async fn handle(
             (None, Target::Static(file)) => serve_static(&state, &registry, &parts, &file).await,
             (None, _) if path == "/favicon.ico" => default_favicon_response(&parts, &state.cfg),
             (None, _) => {
-                error_response_async(&state, &conn, StatusCode::NOT_FOUND, &parts, None).await
+                error_response_async(&state, &conn, &peer, StatusCode::NOT_FOUND, &parts, None)
+                    .await
             }
         });
     }
@@ -1046,6 +1145,7 @@ async fn handle(
             error_response_async(
                 &state,
                 &conn,
+                &peer,
                 StatusCode::BAD_REQUEST,
                 &parts,
                 Some(incoming),
@@ -1053,12 +1153,21 @@ async fn handle(
             .await
         }
         Target::NotFound => {
-            error_response_async(&state, &conn, StatusCode::NOT_FOUND, &parts, Some(incoming)).await
+            error_response_async(
+                &state,
+                &conn,
+                &peer,
+                StatusCode::NOT_FOUND,
+                &parts,
+                Some(incoming),
+            )
+            .await
         }
         Target::Static(file) => serve_static(&state, &registry, &parts, &file).await,
         Target::Script { .. } => {
             let call = Call {
                 conn: &conn,
+                peer: &peer,
                 document_uri: &path,
                 target: &target,
                 is_static: false,
@@ -1563,6 +1672,7 @@ async fn serve_php(
         vars,
         php_self,
         out: tx,
+        peer: Some(call.peer.clone()),
         is_static: call.is_static,
         declined: declined.clone(),
         body_permit,
