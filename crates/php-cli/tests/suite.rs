@@ -64,6 +64,7 @@ mod php_cli_tests {
     mod dimension_exceptions;
     mod dom_read_only_nodes;
     mod dom_register_node_class;
+    mod element_writes_keep_chains;
     mod empty_array_results;
     mod enum_from_strictness;
     mod exception_file_string;
@@ -128,7 +129,6 @@ mod php_cli_tests {
     mod release;
     mod release_roots;
     mod request_objects_end;
-    mod return_by_ref_chains;
     mod row_objects;
     mod rtd_key_order;
     mod server_client_abort;

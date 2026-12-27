@@ -4718,7 +4718,8 @@ unsafe fn dim_of_its_container(vm: &mut Vm, c: *mut Value) -> VmResult<bool> {
         // `zend_new_array(8)`: a table of its own.
         let mut a = php_runtime::ZArray::new();
         a.make_mut();
-        *target = Value::Array(a);
+        // (The container may be an array's element: its chain link kept.)
+        php_runtime::Slot::from_mut(&mut *target).set(Value::Array(a));
         let mut prev = None;
         if was_false {
             let held = (*target).as_array().cloned();
@@ -4785,7 +4786,8 @@ unsafe fn assign_dim_append_undef(
                 // `zend_new_array(8)`: a table of its own.
                 let mut a = php_runtime::ZArray::new();
                 a.make_mut();
-                *target = Value::Array(a);
+                // (The container may be an array's element: its chain link kept.)
+                php_runtime::Slot::from_mut(&mut *target).set(Value::Array(a));
                 if was_false {
                     let held = (*target).as_array().cloned();
                     let r = vm.raise(
