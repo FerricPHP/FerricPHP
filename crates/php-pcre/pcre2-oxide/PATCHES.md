@@ -227,6 +227,10 @@ same results, in less code:
   Unicode, one by a name that several groups have (`OP_DNREF`), and any
   with `PCRE2_MATCH_UNSET_BACKREF`, which PHP never sets. `(a)\1+` takes the
   place of `(a)\1` in `other_opcodes_and_options_leave_no_program`.
+- The program also takes the call of a group (`OP_RECURSE`) as
+  `Inst::Leave`, where native code leaves the match to the engine of the
+  frames, so that a pattern with a call that few tries come to has native
+  code. `(a(?1)?b)` left `other_opcodes_and_options_leave_no_program`.
 - The program takes patterns of UTF mode (`PCRE2_UTF`) and of
   `PCRE2_UCP`, which the original leaves to the engine of the frames
   (`Program::utf()`). A class (`OP_CLASS`, `OP_NCLASS`, `OP_XCLASS`), a

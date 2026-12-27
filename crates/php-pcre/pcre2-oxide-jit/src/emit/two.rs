@@ -944,6 +944,14 @@ impl<'p> Two<'p, '_> {
                     self.set(self.eptr, e);
                     i += 1;
                 }
+                // php-pcre: the call of a group is for the interpreter, which
+                // takes the match from its beginning. Code that no match
+                // could get through has no use.
+                Inst::Leave { .. } if self.sure => return None,
+                Inst::Leave { group } => {
+                    self.call_of(group as usize, fail)?;
+                    i += 1;
+                }
                 Inst::Fail => {
                     self.jump(fail);
                     let never = self.block();
@@ -1228,6 +1236,27 @@ impl<'p> Two<'p, '_> {
         self.br(n, fails[1], fails[0]);
         self.at(joined);
         Some(back)
+    }
+
+    /// php-pcre: the call of the group at `group`, which turns back. When the
+    /// group has one branch, which starts with a character, the call fails
+    /// here without that character: `(\((?:[^()]|(?1))*\))` tries it at each
+    /// closing bracket. The interpreter makes a frame for the branch.
+    fn call_of(&mut self, group: usize, fail: Block) -> Option<()> {
+        let live = self.live;
+        let one_branch = matches!(
+            *self.insts().get(group)?,
+            Inst::OuterBra { next: NONE } | Inst::Bra { next: NONE } | Inst::Group { next: NONE }
+        );
+        if let (true, Some(&Inst::One(item))) = (one_branch, self.insts().get(group + 1)) {
+            self.count();
+            self.one(item, fail)?;
+        }
+        self.jump(self.bail);
+        let never = self.block();
+        self.at(never);
+        self.live = live;
+        Some(())
     }
 
     /// php-pcre: a back reference, the text of a capture once more. One that
