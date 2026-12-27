@@ -36731,8 +36731,8 @@ unsafe fn call_params<'a>(call: *mut ExecuteData) -> (&'a [crate::opcode::ParamI
             _ => {
                 let rec: &PreparedCall = &*(*call).func.cast::<PreparedCall>();
                 // `__call`/`__callStatic`'s trampoline (`zend_get_call_trampoline_func`):
-                // no parameters, variadic. (An object's `__invoke` is the
-                // method itself.)
+                // no parameters, variadic (not one of `Closure::fromCallable()`).
+                // (An object's `__invoke` is the method itself.)
                 match &rec.call {
                     Some(c)
                         if rec.trampoline
@@ -36740,7 +36740,7 @@ unsafe fn call_params<'a>(call: *mut ExecuteData) -> (&'a [crate::opcode::ParamI
                                 .magic_name()
                                 .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke")) =>
                     {
-                        return (&[], true);
+                        return (&[], c.trampoline_collects_names());
                     }
                     Some(c) if rec.trampoline => c.func.params(),
                     _ => rec.params.list(),

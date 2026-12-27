@@ -530,6 +530,9 @@ pub struct PendingCallExtra {
     /// (`$o->name(...)`), whose own frame (`zend_closure_call_magic`) calls
     /// the magic method.
     pub magic_closure: bool,
+    /// Made through one of `Closure::fromCallable()`, whose trampoline is
+    /// not variadic: no named argument has a place in it.
+    pub nameless: bool,
     /// Placeholders of a partial application.
     pub pfa: Option<Box<crate::pfa::PfaArgs>>,
 }
@@ -548,11 +551,12 @@ impl PendingCallExtra {
     /// The cold part of a closure's call whose `__call` name is `name`, if any
     /// (`None` allocates nothing).
     #[must_use]
-    pub fn magic_opt(name: Option<ZStr>) -> Option<Box<Self>> {
+    pub fn magic_opt(name: Option<ZStr>, nameless: bool) -> Option<Box<Self>> {
         name.map(|name| {
             Box::new(Self {
                 magic_name: Some(name),
                 magic_closure: true,
+                nameless,
                 ..Self::default()
             })
         })
@@ -1050,10 +1054,15 @@ impl PendingCall {
     /// `__call` trampoline has no parameters.
     pub(crate) fn named_params(&self) -> (&[crate::opcode::ParamInfo], bool) {
         if self.is_magic_trampoline() {
-            (&[], true)
+            (&[], self.trampoline_collects_names())
         } else {
             (self.func.params(), self.func.is_variadic())
         }
+    }
+
+    /// Whether this call's `__call` trampoline is variadic.
+    pub(crate) fn trampoline_collects_names(&self) -> bool {
+        !self.extra.as_ref().is_some_and(|e| e.nameless)
     }
 
     /// Whether this is a magic `__call` or `__callStatic` trampoline.

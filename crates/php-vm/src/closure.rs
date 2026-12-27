@@ -108,8 +108,9 @@ pub struct ClosureData {
     pub func: Func,
     /// Created by `Closure::fromCallable` / first-class callable syntax.
     pub fake: bool,
-    /// Made by `Closure::fromCallable()`, whose closure of a `__call` target
-    /// has no parameters to show (`zend_create_closure_from_callable`).
+    /// Made by `Closure::fromCallable()` (`zend_create_closure_from_callable`):
+    /// the trampoline of its closure of a `__call` target has no parameters
+    /// and is not variadic, unlike the one of `$o->name(...)`.
     pub from_callable: bool,
     /// `__call` target name for fake closures of magic methods.
     pub magic_name: Option<ZStr>,
@@ -869,7 +870,7 @@ impl Vm {
             called: call.called,
             vars: Vec::new(),
             fake: true,
-            from_callable: false,
+            from_callable: call.extra.as_ref().is_some_and(|e| e.nameless),
             magic_name: call.extra.and_then(|e| e.magic_name),
             partial_inner: None,
             zend: ZendClosureFunc::default(),
@@ -955,7 +956,10 @@ impl Vm {
                 scope: d.scope.clone(),
                 called: d.called.clone(),
                 closure: if d.fake { None } else { Some(o.clone()) },
-                extra: crate::vm::PendingCallExtra::magic_opt(d.magic_name.clone()),
+                extra: crate::vm::PendingCallExtra::magic_opt(
+                    d.magic_name.clone(),
+                    d.from_callable,
+                ),
                 ..PendingCall::new(d.func.clone())
             })
         })
@@ -1197,7 +1201,7 @@ impl Vm {
             scope: d.scope.clone(),
             called: d.called.clone(),
             closure: if d.fake { None } else { Some(o.clone()) },
-            extra: crate::vm::PendingCallExtra::magic_opt(d.magic_name.clone()),
+            extra: crate::vm::PendingCallExtra::magic_opt(d.magic_name.clone(), d.from_callable),
             ..PendingCall::new(d.func.clone())
         })
     }
@@ -1719,7 +1723,8 @@ fn closure_debug_table(d: &ClosureData) -> HashTable {
             t.insert(str_key("line"), Value::Int(i64::from(u.line_start)));
         }
     }
-    if let Func::User(u) = &d.func {
+    // (The static variables are the function's: a trampoline has none.)
+    if let (Func::User(u), None) = (&d.func, &d.magic_name) {
         let mut st = HashTable::new();
         if !d.fake {
             for (cv, v) in &d.vars {
@@ -1776,6 +1781,11 @@ fn closure_debug_table(d: &ClosureData) -> HashTable {
             }
             t.insert(str_key("parameter"), Value::Array(ZArray::from_table(pt)));
         }
+    } else if !d.from_callable {
+        // `trampoline_arg_info`.
+        let mut pt = HashTable::new();
+        pt.insert(str_key("$arguments"), Value::Str(ZStr::from("<optional>")));
+        t.insert(str_key("parameter"), Value::Array(ZArray::from_table(pt)));
     }
     t
 }
