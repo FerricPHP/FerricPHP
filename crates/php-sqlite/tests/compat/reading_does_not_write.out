@@ -1,0 +1,6 @@
+plain PDO: 5 plain.db untouched
+plain SQLite3: 5 plain.db untouched
+full PDO: 379 full.db untouched
+full SQLite3: 379 full.db untouched
+fts5 PDO: 5 fts5.db untouched
+fts5 SQLite3: 5 fts5.db untouched

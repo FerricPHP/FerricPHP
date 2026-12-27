@@ -26,6 +26,7 @@
 //! publishes the current call context ([`Cx`]) in a thread-local stack for
 //! the duration of the call; handlers fetch it back with [`with_scope`].
 
+use crate::disk::{DiskIo, FileState, DB_MAGIC};
 use crate::host::Cx;
 use php_runtime::Value;
 use std::cell::{Cell, RefCell};
@@ -1230,9 +1231,6 @@ const JOURNAL_MEMORY: u8 = 4;
 /// `PAGER_JOURNALMODE_WAL`.
 const JOURNAL_WAL: u8 = 5;
 
-/// The first 16 bytes of every database file.
-const DB_MAGIC: &[u8; 16] = b"SQLite format 3\0";
-
 /// What a database is to its journal: in memory, a connection's private
 /// temporary file (an empty file name), or a named file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1243,9 +1241,10 @@ enum DbKind {
 }
 
 /// A file database open in this process. The engine runs every database in
-/// WAL mode, with a `-wal` file beside it and 2 in header bytes 18 and 19,
-/// where `SQLite` keeps a rollback journal by default, with 1 in them and
-/// nothing beside the file once the last connection has closed. A database
+/// WAL mode, with a `-wal` file beside it once something was written, where
+/// `SQLite` keeps a rollback journal by default, with 1 in header bytes 18
+/// and 19 ([`crate::disk`] keeps them so) and nothing beside the file once
+/// the last connection has closed. A database
 /// is in WAL mode only once a connection asked for it (`PRAGMA
 /// journal_mode=WAL`), which its header keeps for the next process.
 struct OpenFile {
@@ -1255,6 +1254,8 @@ struct OpenFile {
     conns: usize,
     /// Whether it is in WAL mode.
     wal: bool,
+    /// What its files are to the engine.
+    state: Arc<FileState>,
 }
 
 /// The file databases open in this process (the engine shares one database
@@ -1293,7 +1294,7 @@ fn header_says_wal(path: &Path) -> bool {
 }
 
 /// `path` with `suffix` appended (`-wal`, `-shm`).
-fn sibling(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
     PathBuf::from(s)
@@ -1312,8 +1313,12 @@ fn checkpoint_truncate(conn: &Arc<tc::Connection>) {
 /// deletes a log it checkpointed whole, and a database not in WAL mode has
 /// none), and the header of a database not in WAL mode says so (1 in bytes
 /// 18 and 19). A log the engine did not empty keeps its frames and the
-/// file stays in WAL mode, as after a crash.
-fn finish_file(path: &Path, wal: bool) {
+/// file stays in WAL mode, as after a crash. A file nothing was written to is
+/// left alone.
+fn finish_file(path: &Path, wal: bool, state: &FileState) {
+    if !state.touched() {
+        return;
+    }
     let log = sibling(path, "-wal");
     let emptied = match std::fs::metadata(&log) {
         Ok(m) => m.len() == 0 && std::fs::remove_file(&log).is_ok(),
@@ -1341,8 +1346,8 @@ fn finish_file(path: &Path, wal: bool) {
 }
 
 /// Makes the header of a database file the engine wrote what `SQLite`
-/// writes; whether it changed. Out of WAL mode the read and write versions
-/// (bytes 18 and 19) are 1. The suggested cache size (48) is 0, which
+/// writes; whether it changed. The read and write versions (bytes 18 and 19)
+/// are 2 in WAL mode and else 1. The suggested cache size (48) is 0, which
 /// `SQLite` reads as its default of -2000, where the engine writes -2000.
 /// The library version (96) is the one `sqlite3_libversion_number()`
 /// reports, valid for the change counter (24, copied to 92), as `SQLite`
@@ -1350,9 +1355,8 @@ fn finish_file(path: &Path, wal: bool) {
 /// is copied only when it is the file's size.
 fn sqlite_header(h: &mut [u8; 100], wal: bool, len: u64) -> bool {
     let before = *h;
-    if !wal && h[18] == 2 && h[19] == 2 {
-        h[18] = 1;
-        h[19] = 1;
+    if matches!(h[18..20], [1 | 2, 1 | 2]) {
+        h[18..20].fill(if wal { 2 } else { 1 });
     }
     if h[48..52] == (-2000i32).to_be_bytes() {
         h[48..52].copy_from_slice(&[0; 4]);
@@ -1383,7 +1387,7 @@ fn make_file(path: &str) {
 /// Gives the log the engine opened beside `path` the database file's mode,
 /// as `SQLite` makes its journals (`robust_open()` with the main file's
 /// permissions).
-fn match_log_mode(path: &Path) {
+pub(crate) fn match_log_mode(path: &Path) {
     let (Ok(db), Ok(log)) = (
         std::fs::metadata(path),
         std::fs::metadata(sibling(path, "-wal")),
@@ -1587,7 +1591,11 @@ fn database_opts() -> tc::DatabaseOpts {
 
 /// The engine database `sqlite3_open_v2()` opens for `target` (made
 /// read-only when its file is).
-fn open_engine(target: &mut Target, flags: i32) -> Result<Arc<tc::Database>, OpenError> {
+fn open_engine(
+    target: &mut Target,
+    flags: i32,
+    state: &Arc<FileState>,
+) -> Result<Arc<tc::Database>, OpenError> {
     let dialect: Arc<dyn tc::dialect::Dialect> = Arc::new(turso_sqlite::SqliteDialect);
     if let Some(shared) = &target.shared {
         tc::Database::open_shared_memory(shared, dialect)
@@ -1611,7 +1619,7 @@ fn open_engine(target: &mut Target, flags: i32) -> Result<Arc<tc::Database>, Ope
             if !target.readonly {
                 make_file(&target.path);
             }
-            Arc::new(tc::PlatformIO::new().map_err(|_| OpenError::new(SQLITE_CANTOPEN))?)
+            Arc::new(DiskIo::new(&target.path, state).map_err(|_| OpenError::new(SQLITE_CANTOPEN))?)
         };
         let open_flags = if target.readonly {
             tc::OpenFlags::ReadOnly
@@ -1667,7 +1675,12 @@ impl Connection {
                 .map_or_else(|| header_says_wal(k), |o| o.wal),
             _ => false,
         };
-        let db = open_engine(&mut target, flags)?;
+        let open = match (&key, &files) {
+            (Some(k), Some(f)) => f.iter().find(|o| &o.path == k),
+            _ => None,
+        };
+        let state = open.map_or_else(|| FileState::new(wal), |o| Arc::clone(&o.state));
+        let db = open_engine(&mut target, flags, &state)?;
         let conn = db
             .connect(tc::ConnectOpts::new(tc::SessionRole::Superuser))
             .map_err(|_| OpenError::new(SQLITE_CANTOPEN))?;
@@ -1683,6 +1696,7 @@ impl Connection {
                     path: k.clone(),
                     conns: 1,
                     wal,
+                    state: Arc::clone(&state),
                 }),
             }
         }
@@ -1774,6 +1788,7 @@ impl Connection {
             if let Some(key) = &self.file {
                 if let Some(f) = open_files().iter_mut().find(|o| &o.path == key) {
                     f.wal = new == JOURNAL_WAL;
+                    f.state.set_wal(f.wal);
                 }
             }
         }
@@ -1901,21 +1916,24 @@ impl Connection {
             let last = match (&self.file, files.as_mut()) {
                 (Some(key), Some(f)) => f.iter().position(|o| &o.path == key).and_then(|i| {
                     f[i].conns = f[i].conns.saturating_sub(1);
-                    (f[i].conns == 0).then(|| f.swap_remove(i).wal)
+                    (f[i].conns == 0).then(|| f.swap_remove(i))
                 }),
                 _ => None,
             };
             if alive {
-                if last.is_some() {
+                if last.as_ref().is_some_and(|o| o.state.touched()) {
                     checkpoint_truncate(&conn);
                 }
                 let _ = conn.close();
+            }
+            // The engine still has the file open, and locked.
+            if let (Some(key), Some(o)) = (&self.file, &last) {
+                finish_file(key, o.wal, &o.state);
+            }
+            if alive {
                 drop(conn);
             } else {
                 std::mem::forget(conn);
-            }
-            if let (Some(key), Some(wal)) = (&self.file, last) {
-                finish_file(key, wal);
             }
             drop(files);
         }
