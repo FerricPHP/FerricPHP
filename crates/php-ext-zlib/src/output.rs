@@ -231,7 +231,19 @@ fn update_handler(vm: &mut Vm, value: &[u8]) -> VmResult<bool> {
 }
 
 fn request_startup(vm: &mut Vm) {
+    thread_local! {
+        /// The INI generation (`IniRegistry::generation`) in which neither
+        /// `zlib.output_compression` nor an output handler is set, and its
+        /// `zlib.output_compression_level`: all a request starts with then.
+        static OFF: std::cell::Cell<(u64, i64)> = const { std::cell::Cell::new((0, 0)) };
+    }
     STATE.with(|st| *st.borrow_mut() = State::default());
+    let generation = vm.ini.generation();
+    let (off, level) = OFF.get();
+    if off == generation {
+        STATE.with(|st| st.borrow_mut().zlib.output_compression_level = level);
+        return;
+    }
     let result = (|| {
         // The INI values first: php-src applies `zlib.output_compression`
         // (`OnUpdate_zlib_output_compression`) when the INI is read, before
@@ -239,6 +251,14 @@ fn request_startup(vm: &mut Vm) {
         let compression = vm.ini_string("zlib.output_compression").unwrap_or_default();
         let handler = vm.ini_string("zlib.output_handler").unwrap_or_default();
         let value = parse_compression(vm, &compression)?;
+        if value == 0
+            && (output_compression_keyword(&compression).is_some()
+                || parse_quantity(&compression).1.is_none())
+            && handler.is_empty()
+            && vm.ini.raw("output_handler").is_none_or(<[u8]>::is_empty)
+        {
+            OFF.set((generation, vm.ini_long("zlib.output_compression_level")));
+        }
         let mut env = VmEnv::new(vm, value != 0)?;
         let update = IniUpdate {
             output_handler_ini_set: vm

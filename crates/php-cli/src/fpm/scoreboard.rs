@@ -175,14 +175,17 @@ impl Scoreboard {
     fn put_str(&self, slot: usize, (first, words): (usize, usize), s: &[u8]) {
         let cap = words * 8 - 1;
         let s = &s[..s.len().min(cap)];
-        let mut buf = vec![0u8; words * 8];
-        buf[..s.len()].copy_from_slice(s);
-        for (i, chunk) in buf.chunks(8).enumerate() {
-            let mut w = [0u8; 8];
-            w.copy_from_slice(chunk);
+        // The string and the NUL that ends it; what an earlier one left
+        // after that is not read ([`Scoreboard::get_str`]).
+        let (whole, rest) = s.as_chunks::<8>();
+        for (i, w) in whole.iter().enumerate() {
             self.word(slot, first + i)
-                .store(u64::from_ne_bytes(w), Ordering::Relaxed);
+                .store(u64::from_ne_bytes(*w), Ordering::Relaxed);
         }
+        let mut last = [0u8; 8];
+        last[..rest.len()].copy_from_slice(rest);
+        self.word(slot, first + whole.len())
+            .store(u64::from_ne_bytes(last), Ordering::Relaxed);
     }
 
     fn get_str(&self, slot: usize, (first, words): (usize, usize)) -> String {

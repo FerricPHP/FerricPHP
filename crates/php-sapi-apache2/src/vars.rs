@@ -18,7 +18,7 @@
 use crate::backend::{Backend, IntField, StrField, Table};
 use crate::multipart::{self, RegValue, Target, UploadSettings};
 use crate::request::{Body, RequestCtx, POST_BLOCK_SIZE};
-use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
+use php_runtime::{HashTable, Value, ZArray, ZStr};
 use php_runtime::{Kind, KindMut};
 use php_stdmisc::query::{self, InputSettings, ParseKind, RegisterOptions};
 use php_vm::ext::{ParseBodyOptions, Rfc1867Event};
@@ -524,14 +524,7 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, auth: &Auth) {
     // $_ENV
     let mut env = ZArray::new();
     if has(b'E') {
-        use std::os::unix::ffi::OsStrExt;
-        let t = env.make_mut();
-        for (k, v) in std::env::vars_os() {
-            t.insert(
-                ArrayKey::from_bytes(k.as_bytes()),
-                Value::Str(ZStr::from(v.as_bytes())),
-            );
-        }
+        env = php_stdmisc::system::getenv_all();
     }
 
     // $_REQUEST

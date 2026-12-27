@@ -774,7 +774,8 @@ fn opcache_request_startup(vm: &mut Vm) {
         g.hydrate_hit = None;
     });
 
-    if !ACCEL_STARTUP_OK.load(Ordering::Acquire) || !is_opcache_enabled(vm) {
+    let dirs = Directives::current(vm);
+    if !ACCEL_STARTUP_OK.load(Ordering::Acquire) || !dirs.enable || !dirs.for_sapi {
         ZCG.with(|g| g.borrow_mut().accelerator_enabled = false);
         return;
     }
@@ -787,7 +788,7 @@ fn opcache_request_startup(vm: &mut Vm) {
         return;
     };
 
-    let root_hash = if vm.ini_bool("opcache.validate_root") {
+    let root_hash = if dirs.validate_root {
         std::fs::metadata("/").map_or(0, |m| m.ino())
     } else {
         0
@@ -802,7 +803,7 @@ fn opcache_request_startup(vm: &mut Vm) {
         shm.reader_leave();
     }
 
-    let force_timeout = vm.ini_long("opcache.force_restart_timeout");
+    let force_timeout = dirs.force_restart_timeout;
     let restarted = shm.restart_if_pending(request_time, now_secs(), force_timeout, &mut |ev| {
         log_shm_event(vm, ev);
     });
@@ -1598,7 +1599,10 @@ fn sync_preload_stats() {
 /// The directives every include reads (`ZCG(accel_directives)`), cached per
 /// `IniRegistry::generation`.
 struct Directives {
-    generation: u64,
+    generation: Cell<u64>,
+    /// opcache's own generation (`IniRegistry::module_generation`) and
+    /// [`Vm::include_path_wrapped`], all the values below depend on.
+    own: (u64, bool),
     /// Whether [`opcache_quick_include`] may answer: the segment serves
     /// the includes, by the names they have, without a word.
     quick: bool,
@@ -1613,6 +1617,7 @@ struct Directives {
     revalidate_freq: i64,
     file_update_protection: i64,
     max_file_size: i64,
+    validate_root: bool,
     record_warnings: bool,
     max_wasted_fraction: f64,
     force_restart_timeout: i64,
@@ -1621,7 +1626,8 @@ struct Directives {
 impl Directives {
     fn read(vm: &Vm) -> Directives {
         Directives {
-            generation: vm.ini.generation(),
+            generation: Cell::new(vm.ini.generation()),
+            own: Directives::own(vm),
             quick: vm.ini_bool("opcache.enable")
                 && enabled_for_sapi(vm)
                 && !vm.ini_bool("opcache.revalidate_path")
@@ -1639,10 +1645,18 @@ impl Directives {
             revalidate_freq: vm.ini_long("opcache.revalidate_freq"),
             file_update_protection: vm.ini_long("opcache.file_update_protection"),
             max_file_size: vm.ini_long("opcache.max_file_size"),
+            validate_root: vm.ini_bool("opcache.validate_root"),
             record_warnings: vm.ini_bool("opcache.record_warnings"),
             max_wasted_fraction: max_wasted_fraction(vm),
             force_restart_timeout: vm.ini_long("opcache.force_restart_timeout"),
         }
+    }
+
+    fn own(vm: &Vm) -> (u64, bool) {
+        (
+            vm.ini.module_generation("Zend OPcache"),
+            vm.include_path_wrapped(),
+        )
     }
 
     fn current(vm: &Vm) -> Rc<Directives> {
@@ -1650,7 +1664,19 @@ impl Directives {
         DIRECTIVES.with(|d| {
             let mut d = d.borrow_mut();
             match &*d {
-                Some(dirs) if dirs.generation == generation => dirs.clone(),
+                Some(dirs) if dirs.generation.get() == generation => dirs.clone(),
+                // Another module's directive changed (most applications
+                // call `ini_set()` in every request).
+                Some(dirs) if dirs.own == Directives::own(vm) => {
+                    dirs.generation.set(generation);
+                    QUICK_DIRECTIVES.with(|q| {
+                        q.set(QuickDirectives {
+                            generation,
+                            ..q.get()
+                        });
+                    });
+                    dirs.clone()
+                }
                 _ => {
                     let dirs = Rc::new(Directives::read(vm));
                     QUICK_DIRECTIVES.with(|q| {

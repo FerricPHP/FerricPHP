@@ -190,6 +190,10 @@ fn request_startup(vm: &mut Vm) {
 }
 
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
+    // (Without it nothing is profiled, see [`install`].)
+    if std::env::var_os("FNPROF_OUT").is_none() {
+        return;
+    }
     m.on_request_startup(request_startup);
     m.on_request_shutdown(request_shutdown);
 }

@@ -405,7 +405,13 @@ impl MbState {
     /// php-src too). The regex encodings come from the INI, as the
     /// internal encoding's update handler sets them.
     pub fn restore_ini(&mut self, settings: &[(&str, &[u8])]) {
-        let mut fresh = Self::with_ini(settings);
+        self.restart_from(&Self::with_ini(settings));
+    }
+
+    /// [`MbState::restore_ini`] with the state [`MbState::with_ini`] made
+    /// from the settings.
+    pub fn restart_from(&mut self, made: &Self) {
+        let mut fresh = made.clone();
         fresh.diagnostics.clear();
         fresh.http_input_identify = self.http_input_identify;
         fresh.http_input_identify_get = self.http_input_identify_get;

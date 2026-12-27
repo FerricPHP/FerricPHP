@@ -134,6 +134,43 @@ impl Vm {
             .map_err(|t| self.to_rt(t))
     }
 
+    /// The number of properties the class of `o` declares, when `o` has no
+    /// others and none is hooked or virtual, the class has no handlers of its
+    /// own and `o` is not lazy (the condition of `php_json_encode_array()`'s
+    /// "optimized version without rebuilding properties `HashTable`").
+    #[must_use]
+    pub fn plain_declared_props(&self, o: &Obj) -> Option<usize> {
+        let d = object::data(o);
+        let special = object::oflags::PROP_ORDER | object::oflags::STALE_PROPS;
+        if d.class.hooks.is_some()
+            || d.flags.get() & special != 0
+            || !d.not_lazy()
+            || d.dynamic.borrow().is_some()
+            || d.has_side_state()
+            || d.class
+                .props
+                .iter()
+                .any(|p| p.hooks.is_some() || p.is_virtual())
+        {
+            return None;
+        }
+        Some(d.class.props.len())
+    }
+
+    /// The declared property `i` of an object
+    /// [`plain_declared_props`](Self::plain_declared_props) answered for: its
+    /// name and present value, `None` when it is not public or undefined.
+    #[must_use]
+    pub fn plain_declared_prop(&self, o: &Obj, i: usize) -> Option<(ZStr, Value)> {
+        let d = object::data(o);
+        let pi = d.class.props.get(i)?;
+        if pi.visibility() != flags::PUBLIC {
+            return None;
+        }
+        let value = d.slots.borrow().get(pi.slot as usize)?.clone().into_opt()?;
+        Some((pi.name.clone(), value))
+    }
+
     fn standard_props_for(
         &mut self,
         o: &Obj,

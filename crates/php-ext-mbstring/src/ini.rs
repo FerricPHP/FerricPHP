@@ -172,16 +172,53 @@ fn state_from_ini(vm: &Vm) -> MbState {
 /// request's input handling recorded). Diagnostics were reported at
 /// startup.
 pub(crate) fn request_startup(vm: &mut Vm) {
-    let settings = ini_settings(vm);
-    let refs: Vec<(&str, &[u8])> = settings.iter().map(|(k, v)| (*k, v.as_slice())).collect();
-    let mimetypes = raw(vm, "mbstring.http_output_conv_mimetypes");
-    state::with(|st| {
-        st.restore_ini(&refs);
-        if let Some(v) = mimetypes {
-            st.ini_set("mbstring.http_output_conv_mimetypes", Some(&v), false);
+    let generation = vm.ini.generation();
+    MADE.with(|m| {
+        let mut m = m.borrow_mut();
+        match &mut *m {
+            Some(made) if made.generation == generation => {}
+            // Another module's directive changed.
+            Some(made) if made.is_for(vm) => made.generation = generation,
+            _ => {
+                *m = Some(php_memlimit::persistent(|| Made {
+                    generation,
+                    settings: ini_settings(vm),
+                    state: state_from_ini(vm),
+                }));
+            }
         }
-        let _ = st.take_diagnostics();
+        if let Some(made) = &*m {
+            state::with(|st| st.restart_from(&made.state));
+        }
     });
+}
+
+/// The state a request starts with, and the INI values it was made from.
+struct Made {
+    /// The registry's generation (`IniRegistry::generation`) the values
+    /// were last seen in.
+    generation: u64,
+    settings: Vec<(&'static str, Vec<u8>)>,
+    state: MbState,
+}
+
+impl Made {
+    /// Whether the INI has the values the state was made from.
+    fn is_for(&self, vm: &Vm) -> bool {
+        let mut made = self.settings.iter();
+        CORE_HOOKED
+            .iter()
+            .chain(HANDLED.iter())
+            .filter_map(|&name| Some((name, vm.ini.raw(name)?)))
+            .all(|(name, v)| made.next().is_some_and(|(n, m)| *n == name && m == v))
+            && made.next().is_none()
+    }
+}
+
+thread_local! {
+    /// Made once for the requests of this thread whose INI values are the
+    /// same ([`request_startup`]).
+    static MADE: std::cell::RefCell<Option<Made>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Stores a value without running any handler (`zend_alter_ini_entry` from

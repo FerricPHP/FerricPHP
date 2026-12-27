@@ -57,6 +57,8 @@ pub const MAX_THREADS: usize = 128;
 // with the rest of mimalloc.
 #[cfg(not(any(target_arch = "wasm32", sanitize = "address")))]
 unsafe extern "C" {
+    fn mi_collect(force: bool);
+    fn mi_heap_collect(heap: *mut c_void, force: bool);
     fn mi_heap_new() -> *mut c_void;
     fn mi_heap_main() -> *mut c_void;
     fn mi_heap_of(p: *const c_void) -> *mut c_void;
@@ -112,6 +114,24 @@ impl MiHeap {
             // One thread attaches a slot at a time, so no other heap races in.
             self.heap.store(h, Release);
             true
+        }
+    }
+
+    /// Gives the free memory mimalloc holds back to the system: the calling
+    /// thread's empty pages of this heap, and every heap's free areas.
+    pub(crate) fn collect(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let h = self.heap.load(Relaxed);
+            // SAFETY: plain FFI calls; `h` is a heap of `mi_heap_new`, never
+            // deleted. Blocks in use stay as they are.
+            unsafe {
+                if h.is_null() {
+                    mi_collect(true);
+                } else {
+                    mi_heap_collect(h, true);
+                }
+            }
         }
     }
 

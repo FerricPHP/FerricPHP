@@ -520,7 +520,11 @@ pub(crate) fn new_vm(cfg: &ServerConfig) -> PreparedVm {
     }
     let refs: Vec<&dyn Extension> = exts.iter().map(AsRef::as_ref).collect();
     let slot = Rc::new(RefCell::new(None));
-    let vm = Vm::with_extensions(&opts, Box::new(ServerOutput(slot.clone())), &refs);
+    let vm = Box::new(Vm::with_extensions(
+        &opts,
+        Box::new(ServerOutput(slot.clone())),
+        &refs,
+    ));
     PreparedVm { vm, slot }
 }
 
@@ -638,7 +642,7 @@ pub(crate) fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
         vm.finish_preload(result)
     };
     let failed = |status| format!("opcache.preload {path} failed (status {status})");
-    let declarations = match preload::subprocess(vm, &run).map_err(failed)? {
+    let declarations = match preload::subprocess(*vm, &run).map_err(failed)? {
         preload::Preload::Off => return Ok(None),
         preload::Preload::Done(declarations) => *declarations,
         preload::Preload::Here(mut vm) => {

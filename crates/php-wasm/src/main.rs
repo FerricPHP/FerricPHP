@@ -109,7 +109,11 @@ fn take_or_create_vm() -> PreparedVm {
     }));
     let refs: Vec<&dyn Extension> = exts.iter().map(AsRef::as_ref).collect();
     let slot = Rc::new(RefCell::new(None));
-    let vm = Vm::with_extensions(&opts, Box::new(ServerOutput(slot.clone())), &refs);
+    let vm = Box::new(Vm::with_extensions(
+        &opts,
+        Box::new(ServerOutput(slot.clone())),
+        &refs,
+    ));
     PreparedVm { vm, slot }
 }
 

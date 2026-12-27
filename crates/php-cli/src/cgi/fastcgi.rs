@@ -186,9 +186,19 @@ fn param_len(body: &[u8], p: &mut usize) -> Option<usize> {
     Some(len)
 }
 
+/// One of 64 bits for a variable's name.
+fn name_bit(name: &[u8]) -> u64 {
+    let at = |i: usize| name.get(i).map_or(0, |&b| usize::from(b));
+    let n = name.len();
+    1 << ((n * 5 + at(n / 2) * 3 + at(n.wrapping_sub(1))) & 63)
+}
+
 /// `fcgi_get_params()`: the name-value pairs of `body` into `env`;
 /// `false` when the body is malformed.
 pub fn get_params(env: &mut Env, body: &[u8]) -> bool {
+    // The bits of the names set: one whose bit is not among them is new,
+    // without a look at the others.
+    let mut names = env.iter().fold(0, |bits, (k, _)| bits | name_bit(k));
     let mut p = 0;
     while p < body.len() {
         let Some(name_len) = param_len(body, &mut p) else {
@@ -205,7 +215,13 @@ pub fn get_params(env: &mut Env, body: &[u8]) -> bool {
         }
         let name = &body[p..p + name_len];
         let value = &body[p + name_len..p + name_len + val_len];
-        hash_set(env, name, value);
+        let bit = name_bit(name);
+        if names & bit == 0 {
+            names |= bit;
+            env.push((name.to_vec(), value.to_vec()));
+        } else {
+            hash_set(env, name, value);
+        }
         p += name_len + val_len;
     }
     true

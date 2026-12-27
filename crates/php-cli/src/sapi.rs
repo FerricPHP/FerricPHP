@@ -6,11 +6,10 @@
 //! variables (`sapi_cli_register_variables`).
 
 use crate::config::Config;
-use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
+use php_runtime::{ArrayKey, Value, ZArray, ZStr};
 use php_vm::ext::{Args, VmResult};
 use php_vm::Vm;
 use std::cell::RefCell;
-use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `sapi_cli_ub_write()`: `write(2)` straight to file descriptor 1.
@@ -164,14 +163,6 @@ pub struct Request<'a> {
     pub argv: &'a [Vec<u8>],
 }
 
-fn env_table() -> HashTable {
-    let mut t = HashTable::new();
-    for (k, v) in std::env::vars_os() {
-        t.insert(ArrayKey::from_bytes(k.as_bytes()), str_value(v.as_bytes()));
-    }
-    t
-}
-
 /// Whether `variables_order` names the track-vars array `c` (`strchr`
 /// for either case).
 fn variables_order_has(vm: &Vm, c: u8) -> bool {
@@ -190,11 +181,11 @@ fn set_global_bytes(vm: &mut Vm, name: &[u8], v: Value) {
 /// `variables_order` contains `E`.
 fn create_env(vm: &mut Vm, name: &[u8]) {
     let env = if variables_order_has(vm, b'E') {
-        env_table()
+        php_stdmisc::system::getenv_all()
     } else {
-        HashTable::new()
+        ZArray::new()
     };
-    set_global_bytes(vm, name, Value::Array(ZArray::from_table(env)));
+    set_global_bytes(vm, name, Value::Array(env));
 }
 
 /// `php_auto_globals_create_request`: the merge of the GET/POST/COOKIE
@@ -207,9 +198,10 @@ fn create_request(vm: &mut Vm, name: &[u8]) {
 /// the environment, the script names, the request time and `argv`/`argc`
 /// (an empty array unless `variables_order` contains `S`).
 fn server_array(vm: &Vm, req: &Request<'_>, argv: &Value, argc: &Value) -> Value {
-    let mut server = HashTable::new();
+    let mut array = ZArray::new();
     if variables_order_has(vm, b'S') {
-        server = env_table();
+        array = php_stdmisc::system::getenv_all();
+        let server = array.make_mut();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
@@ -233,7 +225,7 @@ fn server_array(vm: &Vm, req: &Request<'_>, argv: &Value, argc: &Value) -> Value
         server.insert(ArrayKey::from("argv"), argv.clone());
         server.insert(ArrayKey::from("argc"), argc.clone());
     }
-    Value::Array(ZArray::from_table(server))
+    Value::Array(array)
 }
 
 /// `php_hash_environment()` for the CLI, in php-src's symbol-table order:
