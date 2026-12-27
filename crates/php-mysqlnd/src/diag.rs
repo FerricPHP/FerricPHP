@@ -98,7 +98,7 @@ mod tests {
         let d = take();
         assert_eq!(d.len(), 2);
         assert!(d[0].docref && !d[1].docref);
-        assert!(take().is_empty());
+        assert_eq!(take(), Vec::new());
     }
 
     #[test]
@@ -111,7 +111,7 @@ mod tests {
         })));
         warn("x");
         assert_eq!(*seen.borrow(), vec!["x".to_string()]);
-        assert!(take().is_empty());
+        assert_eq!(take(), Vec::new());
         let _ = set_sink(None);
         warn("y");
         assert_eq!(take().len(), 1);

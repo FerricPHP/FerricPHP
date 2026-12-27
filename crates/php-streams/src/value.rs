@@ -71,6 +71,64 @@ pub enum Value {
 }
 
 impl Value {
+    /// The library value of a PHP value: an object by its class, a
+    /// resource by its number.
+    #[must_use]
+    pub fn from_runtime(v: &php_runtime::Value) -> Value {
+        use php_runtime::{KeyRef, Kind};
+        match v.kind() {
+            Kind::Undef | Kind::Null => Value::Null,
+            Kind::Bool(b) => Value::Bool(*b),
+            Kind::Int(i) => Value::Int(*i),
+            Kind::Float(f) => Value::Float(*f),
+            Kind::Str(s) => Value::Str(s.as_bytes().to_vec()),
+            Kind::Array(a) => Value::Array(
+                a.iter()
+                    .map(|(k, v)| {
+                        let k = match k.kind() {
+                            KeyRef::Int(i) => Key::Int(*i),
+                            KeyRef::Str(s) => Key::Str(s.as_bytes().to_vec()),
+                        };
+                        (k, Value::from_runtime(v))
+                    })
+                    .collect(),
+            ),
+            Kind::Object(o) => Value::Object {
+                class: o.class_name().to_string_lossy(),
+                string_value: None,
+            },
+            Kind::Resource(r) => Value::Resource(r.handle()),
+            Kind::Reference(r) => Value::from_runtime(&r.get()),
+        }
+    }
+
+    /// The PHP value of a library value (objects and resources, which it
+    /// only names, are `null`).
+    #[must_use]
+    pub fn to_runtime(&self) -> php_runtime::Value {
+        use php_runtime::{ArrayKey, ZArray, ZStr};
+        match self {
+            Value::Null | Value::Object { .. } | Value::Resource(_) | Value::Stream(_) => {
+                php_runtime::Value::Null
+            }
+            Value::Bool(b) => php_runtime::Value::Bool(*b),
+            Value::Int(i) => php_runtime::Value::Int(*i),
+            Value::Float(f) => php_runtime::Value::Float(*f),
+            Value::Str(s) => php_runtime::Value::Str(ZStr::from(s.as_slice())),
+            Value::Array(items) => {
+                let mut a = ZArray::new();
+                for (k, v) in items {
+                    let key = match k {
+                        Key::Int(i) => ArrayKey::Int(*i),
+                        Key::Str(s) => ArrayKey::Str(ZStr::from(s.as_slice())),
+                    };
+                    a.make_mut().insert(key, v.to_runtime());
+                }
+                php_runtime::Value::Array(a)
+            }
+        }
+    }
+
     /// Builds a string value.
     pub fn str(s: impl Into<Vec<u8>>) -> Self {
         Value::Str(s.into())

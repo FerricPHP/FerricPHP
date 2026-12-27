@@ -178,6 +178,14 @@ impl JsonHost for VmJsonHost<'_> {
         php_vm::try_reserve_memory(bytes)
     }
 
+    /// php-src marks the array or object itself (`GC_PROTECT_RECURSION`),
+    /// which takes no memory: the guard set's table, which grows at the
+    /// first nested array and is kept, stays out of `memory_get_usage()`
+    /// (`json_encode([[1]])` left 96 bytes behind).
+    fn json_protect(&mut self, key: GuardKey) -> bool {
+        php_memlimit::persistent(|| php_json::host::default_protect(key))
+    }
+
     fn is_json_serializable(&mut self, obj: &Obj) -> bool {
         class_of(obj).instance_of_name(b"jsonserializable")
     }

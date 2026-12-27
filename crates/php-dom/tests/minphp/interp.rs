@@ -149,7 +149,8 @@ impl Interp {
         php_libxml::error::set_diagnostic_handler(Some(Box::new(|d| {
             if let Some(i) = cur() {
                 let label = match d.level {
-                    php_libxml::error::DiagnosticLevel::Warning => "Warning",
+                    php_libxml::error::DiagnosticLevel::Warning
+                    | php_libxml::error::DiagnosticLevel::ForcedWarning => "Warning",
                     php_libxml::error::DiagnosticLevel::Notice => "Notice",
                 };
                 i.emit_diag(label, &d.message);

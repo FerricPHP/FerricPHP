@@ -1,15 +1,25 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/openssl/xp_ssl.c. Similarity metric to original: 12%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Wez Furlong <wez@thebrainroom.com>
+//            Daniel Lowrey <rdlowrey@php.net>
+//            Chris Wright <daverandom@php.net>
+//            Jakub Zelenka <bukka@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The `tcp_socket/ssl` stream ops (`php_openssl_socket_ops`): a socket
-//! that is either plain or carries an OpenSSL session, with PHP's
-//! blocking/timeout emulation over a non-blocking descriptor.
+//! that is either plain or carries a TLS session (libssl's, or rustls'
+//! through `php_openssl::rtls`), with PHP's blocking/timeout emulation over
+//! a non-blocking descriptor.
 
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, RawFd};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "libssl-tls")]
 use openssl::error::ErrorStack;
+#[cfg(feature = "libssl-tls")]
 use openssl::ssl::{ErrorCode, SslContext, SslStream};
 use php_streams::diag::{Severity, StreamErrorCode};
 use php_streams::stream::{CastAs, OpFailed, StreamOps, StreamOption, StreamState};
@@ -54,7 +64,10 @@ pub(crate) enum Conn {
     /// A listening socket.
     Listener(TcpListener),
     /// A socket with an `SSL` handle attached (`ssl_handle != NULL`).
+    #[cfg(feature = "libssl-tls")]
     Tls(SslStream<TcpStream>),
+    /// A socket with a rustls connection attached.
+    Rtls(Box<php_openssl::rtls::Stream>),
 }
 
 /// `php_openssl_netstream_data_t`.
@@ -63,7 +76,14 @@ pub(crate) struct TlsOps {
     /// The socket.
     pub(crate) conn: Conn,
     /// The `SSL_CTX` (kept for session streams and accepted connections).
+    #[cfg(feature = "libssl-tls")]
     pub(crate) ctx: Option<SslContext>,
+    /// The rustls context of a [`Conn::Rtls`] client connection (kept for
+    /// session streams).
+    pub(crate) rctx: Option<Arc<php_openssl::rtls::ClientCtx>>,
+    /// The rustls context of a [`Conn::Rtls`] server connection (kept for
+    /// session streams and accepted connections).
+    pub(crate) sctx: Option<Arc<php_openssl::rtls::ServerCtx>>,
     /// `enable_on_connect`.
     pub(crate) enable_on_connect: bool,
     /// `is_client`.
@@ -90,10 +110,13 @@ pub(crate) struct TlsOps {
     /// or `early_data_callbacks` set).
     pub(crate) callbacks: bool,
     /// `early_data_state`.
+    #[cfg(feature = "libssl-tls")]
     pub(crate) early_state: super::early::State,
     /// `early_data_send`.
+    #[cfg(feature = "libssl-tls")]
     pub(crate) early_send: Option<Vec<u8>>,
     /// `early_data_offset`.
+    #[cfg(feature = "libssl-tls")]
     pub(crate) early_offset: usize,
     /// The handshake of a connection with crypto enabled on connect, left
     /// for when its stream is a resource ([`super::handshake`]).
@@ -122,6 +145,7 @@ pub(crate) struct SslErrorOutcome {
 }
 
 /// `ERR_error_string_n` lines of an error stack.
+#[cfg(feature = "libssl-tls")]
 fn error_lines(stack: &ErrorStack) -> Vec<String> {
     stack
         .errors()
@@ -130,28 +154,81 @@ fn error_lines(stack: &ErrorStack) -> Vec<String> {
         .collect()
 }
 
+/// A failed `SSL_*` call as `php_openssl_handle_ssl_error()` reads it.
+struct ErrView<'a> {
+    /// `SSL_get_error`.
+    code: i32,
+    /// `errno` of `SSL_ERROR_SYSCALL`.
+    io: Option<&'a io::Error>,
+    /// The queued codes.
+    errors: Vec<u64>,
+    /// `ERR_error_string_n` of each.
+    lines: Vec<String>,
+}
+
+/// `SSL_ERROR_*`.
+const SSL_ERROR_WANT_READ: i32 = 2;
+const SSL_ERROR_WANT_WRITE: i32 = 3;
+const SSL_ERROR_SYSCALL: i32 = 5;
+const SSL_ERROR_ZERO_RETURN: i32 = 6;
+
 /// `php_openssl_handle_ssl_error()`.
+#[cfg(feature = "libssl-tls")]
 pub(crate) fn handle_ssl_error(
     e: &openssl::ssl::Error,
     is_init: bool,
     is_blocked: bool,
     last_status: &mut i64,
 ) -> SslErrorOutcome {
-    let code = e.code();
+    let v = ErrView {
+        code: e.code().as_raw(),
+        io: e.io_error(),
+        errors: e
+            .ssl_error()
+            .map(|s| s.errors().iter().map(openssl::error::Error::code).collect())
+            .unwrap_or_default(),
+        lines: e.ssl_error().map(error_lines).unwrap_or_default(),
+    };
+    handle_error(&v, is_init, is_blocked, last_status)
+}
+
+/// `php_openssl_handle_ssl_error()` of a rustls connection.
+pub(crate) fn handle_rtls_error(
+    e: &php_openssl::rtls::Error,
+    is_init: bool,
+    is_blocked: bool,
+    last_status: &mut i64,
+) -> SslErrorOutcome {
+    let v = ErrView {
+        code: e.code as i32,
+        io: e.io.as_ref(),
+        errors: e.errors.clone(),
+        lines: e.lines(),
+    };
+    handle_error(&v, is_init, is_blocked, last_status)
+}
+
+fn handle_error(
+    e: &ErrView<'_>,
+    is_init: bool,
+    is_blocked: bool,
+    last_status: &mut i64,
+) -> SslErrorOutcome {
+    let code = e.code;
     let mut out = SslErrorOutcome {
         retry: true,
         eagain: None,
         eof: false,
     };
-    if code == ErrorCode::ZERO_RETURN {
+    if code == SSL_ERROR_ZERO_RETURN {
         out.retry = false;
         return out;
     }
-    if code == ErrorCode::WANT_READ || code == ErrorCode::WANT_WRITE {
+    if code == SSL_ERROR_WANT_READ || code == SSL_ERROR_WANT_WRITE {
         out.eagain = Some(true);
         out.retry = is_init || is_blocked;
         if !out.retry {
-            *last_status = if code == ErrorCode::WANT_READ {
+            *last_status = if code == SSL_ERROR_WANT_READ {
                 STATUS_WANT_READ
             } else {
                 STATUS_WANT_WRITE
@@ -159,9 +236,8 @@ pub(crate) fn handle_ssl_error(
         }
         return out;
     }
-    let stack_empty = e.ssl_error().is_none_or(|s| s.errors().is_empty());
-    if code == ErrorCode::SYSCALL && stack_empty {
-        if let Some(io) = e.io_error() {
+    if code == SSL_ERROR_SYSCALL && e.errors.is_empty() {
+        if let Some(io) = e.io {
             let errno = io.raw_os_error().unwrap_or(0);
             warn(
                 StreamErrorCode::ProtocolError,
@@ -173,17 +249,15 @@ pub(crate) fn handle_ssl_error(
         out.retry = false;
         return out;
     }
-    let lines = e.ssl_error().map(error_lines).unwrap_or_default();
-    let first_reason = e
-        .ssl_error()
-        .and_then(|s| s.errors().first().map(|x| x.code() & 0x7F_FFFF));
+    let lines = &e.lines;
+    let first_reason = e.errors.first().map(|x| x & 0x7F_FFFF);
     if first_reason == Some(SSL_R_NO_SHARED_CIPHER) {
         warn(
             StreamErrorCode::ProtocolError,
             "SSL_R_NO_SHARED_CIPHER: no suitable shared cipher could be used.  This could be because the server is missing an SSL certificate (local_cert context option)",
         );
     } else {
-        let raw = code.as_raw();
+        let raw = code;
         let msg = if lines.is_empty() {
             format!("SSL operation failed with code {raw}. ")
         } else {
@@ -204,7 +278,10 @@ impl TlsOps {
     pub(crate) fn new(conn: Conn, timeout: Option<Duration>) -> Self {
         TlsOps {
             conn,
+            #[cfg(feature = "libssl-tls")]
             ctx: None,
+            rctx: None,
+            sctx: None,
             enable_on_connect: false,
             is_client: false,
             ssl_active: false,
@@ -217,8 +294,11 @@ impl TlsOps {
             timed_out: false,
             persistent: false,
             callbacks: false,
+            #[cfg(feature = "libssl-tls")]
             early_state: super::early::State::None,
+            #[cfg(feature = "libssl-tls")]
             early_send: None,
+            #[cfg(feature = "libssl-tls")]
             early_offset: 0,
             handshake: None,
         }
@@ -230,11 +310,24 @@ impl TlsOps {
             Conn::None => None,
             Conn::Plain(s) => Some(s.as_raw_fd()),
             Conn::Listener(l) => Some(l.as_raw_fd()),
+            #[cfg(feature = "libssl-tls")]
             Conn::Tls(s) => Some(s.get_ref().as_raw_fd()),
+            Conn::Rtls(s) => Some(s.get_ref().as_raw_fd()),
+        }
+    }
+
+    /// Whether a TLS session is attached (`ssl_handle != NULL`).
+    pub(crate) fn has_handle(&self) -> bool {
+        match self.conn {
+            #[cfg(feature = "libssl-tls")]
+            Conn::Tls(_) => true,
+            Conn::Rtls(_) => true,
+            _ => false,
         }
     }
 
     /// The SSL stream, when set up.
+    #[cfg(feature = "libssl-tls")]
     pub(crate) fn tls(&self) -> Option<&SslStream<TcpStream>> {
         match &self.conn {
             Conn::Tls(s) => Some(s),
@@ -253,7 +346,9 @@ impl TlsOps {
         let timeout = self.timeout;
         let sock: &mut TcpStream = match &mut self.conn {
             Conn::Plain(s) => s,
+            #[cfg(feature = "libssl-tls")]
             Conn::Tls(s) => s.get_mut(),
+            Conn::Rtls(s) => s.get_mut(),
             Conn::None | Conn::Listener(_) => return Err(OpFailed),
         };
         self.timed_out = false;
@@ -312,6 +407,7 @@ impl TlsOps {
     }
 
     /// `php_openssl_sockop_io()` with SSL active.
+    #[allow(clippy::too_many_lines)]
     fn ssl_io(
         &mut self,
         st: &mut StreamState,
@@ -338,9 +434,9 @@ impl TlsOps {
         let has_timeout = timeout.is_some_and(|t| !t.is_zero());
         let start = Instant::now();
         let mut rbuf = read;
-        let Conn::Tls(ssl) = &mut self.conn else {
+        if !self.has_handle() {
             return Err(OpFailed);
-        };
+        }
         let mut nr: usize = 0;
         super::sess::set_current(st.id);
         loop {
@@ -350,19 +446,41 @@ impl TlsOps {
                 return Err(OpFailed);
             }
             self.last_status = 0;
-            let r = match rbuf.as_deref_mut() {
-                Some(buf) => {
-                    let r = ssl.ssl_read(buf);
-                    if super::reneg::should_close(ssl.ssl()) {
-                        // Renegotiation rate limiting triggered.
-                        let _ = ssl.get_ref().shutdown(std::net::Shutdown::Both);
-                        st.eof = true;
-                        nr = 0;
-                        break;
-                    }
-                    r
+            // The descriptor is non-blocking for the operation, so
+            // `is_blocked` is false inside `handle_ssl_error`.
+            let r = match &mut self.conn {
+                #[cfg(feature = "libssl-tls")]
+                Conn::Tls(ssl) => {
+                    let r = match rbuf.as_deref_mut() {
+                        Some(buf) => {
+                            let r = ssl.ssl_read(buf);
+                            if super::reneg::should_close(ssl.ssl()) {
+                                // Renegotiation rate limiting triggered.
+                                let _ = ssl.get_ref().shutdown(std::net::Shutdown::Both);
+                                st.eof = true;
+                                nr = 0;
+                                break;
+                            }
+                            r
+                        }
+                        None => ssl.ssl_write(write),
+                    };
+                    r.map_err(|e| {
+                        let out = handle_ssl_error(&e, false, false, &mut self.last_status);
+                        (e.code().as_raw(), out, ssl.ssl().pending())
+                    })
                 }
-                None => ssl.ssl_write(write),
+                Conn::Rtls(s) => {
+                    let r = match rbuf.as_deref_mut() {
+                        Some(buf) => s.read(buf),
+                        None => s.write(write),
+                    };
+                    r.map_err(|e| {
+                        let out = handle_rtls_error(&e, false, false, &mut self.last_status);
+                        (e.code as i32, out, s.pending())
+                    })
+                }
+                Conn::None | Conn::Plain(_) | Conn::Listener(_) => return Err(OpFailed),
             };
             let left = timeout.map(|t| t.saturating_sub(elapsed));
             match r {
@@ -370,24 +488,20 @@ impl TlsOps {
                     nr = n;
                     break;
                 }
-                Err(e) => {
-                    let code = e.code();
-                    // The descriptor is non-blocking for the operation, so
-                    // `is_blocked` is false inside `handle_ssl_error`.
-                    let out = handle_ssl_error(&e, false, false, &mut self.last_status);
+                Err((code, out, pending)) => {
                     let mut retry = out.retry;
                     let eagain = out.eagain == Some(true);
-                    if eagain && code == ErrorCode::WANT_READ && is_read {
+                    if eagain && code == SSL_ERROR_WANT_READ && is_read {
                         retry = true;
                     }
-                    if eagain && code == ErrorCode::WANT_WRITE && !is_read {
+                    if eagain && code == SSL_ERROR_WANT_WRITE && !is_read {
                         retry = true;
                     }
                     if is_read {
                         st.eof = !retry
-                            && code != ErrorCode::WANT_READ
-                            && code != ErrorCode::WANT_WRITE
-                            && ssl.ssl().pending() == 0;
+                            && code != SSL_ERROR_WANT_READ
+                            && code != SSL_ERROR_WANT_WRITE
+                            && pending == 0;
                     }
                     if !began_blocked || supplemental {
                         break;
@@ -395,7 +509,7 @@ impl TlsOps {
                     if !retry {
                         break;
                     }
-                    let ev = if (code == ErrorCode::WANT_WRITE) == is_read {
+                    let ev = if (code == SSL_ERROR_WANT_WRITE) == is_read {
                         libc::POLLOUT | libc::POLLPRI
                     } else {
                         libc::POLLIN | libc::POLLPRI
@@ -416,6 +530,7 @@ impl TlsOps {
         match &mut self.conn {
             Conn::None => false,
             Conn::Listener(_) => true,
+            #[cfg(feature = "libssl-tls")]
             Conn::Tls(ssl) if self.ssl_active => {
                 let mut b = [0u8; 1];
                 match ssl.ssl_peek(&mut b) {
@@ -429,10 +544,13 @@ impl TlsOps {
                     },
                 }
             }
+            Conn::Rtls(s) if self.ssl_active => s.alive(),
             conn => {
                 let s = match conn {
                     Conn::Plain(s) => s,
+                    #[cfg(feature = "libssl-tls")]
                     Conn::Tls(t) => t.get_mut(),
+                    Conn::Rtls(t) => t.get_mut(),
                     Conn::None | Conn::Listener(_) => return false,
                 };
                 let mut b = [0u8; 1];
@@ -474,17 +592,20 @@ impl StreamOps for TlsOps {
     }
 
     fn close(&mut self, _st: &mut StreamState, _preserve: bool) -> i32 {
+        #[cfg(feature = "libssl-tls")]
         if let Conn::Tls(s) = &self.conn {
             super::reneg::forget(s.ssl());
         }
         if self.ssl_active {
-            if let Conn::Tls(s) = &mut self.conn {
-                let _ = s.shutdown();
-            }
+            super::shutdown(&mut self.conn);
             self.ssl_active = false;
         }
         self.conn = Conn::None;
-        self.ctx = None;
+        #[cfg(feature = "libssl-tls")]
+        {
+            self.ctx = None;
+        }
+        self.rctx = None;
         0
     }
 
@@ -529,6 +650,19 @@ impl StreamOps for TlsOps {
                 }
             }
         }
+    }
+
+    fn cast_for_copy(&self) -> Option<php_streams::io::IoFd> {
+        // The bytes of an active TLS session are not the socket's.
+        if self.ssl_active {
+            return None;
+        }
+        let fd = self.fd()?;
+        Some(php_streams::io::IoFd::socket(
+            fd,
+            self.timeout,
+            self.is_blocked,
+        ))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

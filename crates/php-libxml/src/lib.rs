@@ -13,6 +13,7 @@
 //! * [`xml`] — `ext/xml`: the expat-compatible SAX parser.
 //! * [`xmlwriter`] — `ext/xmlwriter`: the `XMLWriter` class.
 //! * [`constants`] — the `LIBXML_*` constants.
+//! * [`port`] — parts of libxml2 itself, ported to safe Rust.
 //!
 //! All `unsafe` code is confined to [`ffi`] (declarations) and [`raw`]
 //! (sound wrappers); see their module documentation.
@@ -21,6 +22,17 @@ pub mod constants;
 pub mod error;
 pub mod ffi;
 pub mod io;
+pub mod libxml2;
+
+/// Runs `f`, a callback from libxml2 into PHP (a SAX handler, an I/O
+/// callback, the entity loader, an error handler, a PHP function called
+/// from `XPath` or XSLT), with its allocations counted against
+/// `memory_limit`: in C it allocates from the Zend heap, while the
+/// libxml2 code around it allocates from `malloc` (`libxml2::c_heap`).
+pub fn php_heap<R>(f: impl FnOnce() -> R) -> R {
+    php_memlimit::counted(f)
+}
+pub mod port;
 pub mod raw;
 pub mod tree;
 pub mod xml;

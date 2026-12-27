@@ -4,8 +4,8 @@
 //! `mysql_native_password`, `caching_sha2_password` (fast path scramble +
 //! RSA full authentication), `sha256_password` and `mysql_clear_password`.
 
-use openssl::pkey::{PKey, Public};
-use openssl::rsa::Padding;
+use php_openssl::pk::rsa::padding;
+use php_openssl::pk::{Key, Pkey};
 
 use crate::consts::SCRAMBLE_LENGTH;
 
@@ -104,8 +104,8 @@ pub fn xor_password(password: &[u8], scramble: &[u8]) -> Vec<u8> {
 
 /// Parses a PEM `PUBLIC KEY` (`PEM_read_bio_PUBKEY`).
 #[must_use]
-pub fn parse_public_key(pem: &[u8]) -> Option<PKey<Public>> {
-    PKey::public_key_from_pem(pem).ok()
+pub fn parse_public_key(pem: &[u8]) -> Option<Pkey> {
+    Pkey::read_public(pem)
 }
 
 /// Why RSA encryption of the password failed.
@@ -115,14 +115,15 @@ pub enum RsaError {
     InvalidKeySize,
     /// `RSA_PKCS1_OAEP_PADDING` can't fit the password (`"password is too long"`).
     PasswordTooLong,
-    /// OpenSSL failed.
+    /// The encryption failed (`EVP_PKEY_encrypt`), as it does for a key
+    /// that is not RSA.
     Failed,
 }
 
 /// `mysqlnd_sha256_public_encrypt` / `mysqlnd_caching_sha2_public_encrypt`:
 /// RSA-OAEP encrypts `xor_password(password, scramble)`.
 pub fn rsa_encrypt_password(
-    key: &PKey<Public>,
+    key: &Pkey,
     password: &[u8],
     scramble: &[u8],
 ) -> Result<Vec<u8>, RsaError> {
@@ -133,14 +134,12 @@ pub fn rsa_encrypt_password(
     if size <= password.len() + 41 {
         return Err(RsaError::PasswordTooLong);
     }
-    let rsa = key.rsa().map_err(|_| RsaError::Failed)?;
+    let Key::Rsa(rsa) = key.key() else {
+        return Err(RsaError::Failed);
+    };
     let data = xor_password(password, scramble);
-    let mut out = vec![0u8; rsa.size() as usize];
-    let n = rsa
-        .public_encrypt(&data, &mut out, Padding::PKCS1_OAEP)
-        .map_err(|_| RsaError::Failed)?;
-    out.truncate(n);
-    Ok(out)
+    rsa.public_encrypt(&data, padding::PKCS1_OAEP, None)
+        .ok_or(RsaError::Failed)
 }
 
 #[cfg(test)]
@@ -177,6 +176,7 @@ mod tests {
 
     #[test]
     fn rsa_roundtrip() {
+        // libcrypto makes the key and decrypts what the Rust RSA encrypts.
         let rsa = openssl::rsa::Rsa::generate(2048).unwrap();
         let pem = rsa.public_key_to_pem().unwrap();
         let key = parse_public_key(&pem).unwrap();
@@ -185,13 +185,50 @@ mod tests {
         assert_eq!(enc.len(), 256);
         let mut dec = vec![0u8; 256];
         let n = rsa
-            .private_decrypt(&enc, &mut dec, Padding::PKCS1_OAEP)
+            .private_decrypt(&enc, &mut dec, openssl::rsa::Padding::PKCS1_OAEP)
             .unwrap();
         assert_eq!(&dec[..n], xor_password(b"secret", &scr).as_slice());
-        let long = vec![b'x'; 300];
+        // OAEP is randomised.
+        assert_ne!(rsa_encrypt_password(&key, b"secret", &scr).unwrap(), enc);
+        // OAEP (SHA-1) takes 256 - 42 bytes, the NUL included; C's
+        // `server_public_key_len <= passwd_len + 41` check lets one byte
+        // more through to EVP_PKEY_encrypt, which fails.
+        let long = vec![b'x'; 213];
+        assert_eq!(
+            rsa_encrypt_password(&key, &long, &scr).map(|e| e.len()),
+            Ok(256)
+        );
+        let long = vec![b'x'; 214];
+        assert_eq!(
+            rsa_encrypt_password(&key, &long, &scr),
+            Err(RsaError::Failed)
+        );
+        let long = vec![b'x'; 215];
         assert_eq!(
             rsa_encrypt_password(&key, &long, &scr),
             Err(RsaError::PasswordTooLong)
+        );
+        assert!(
+            parse_public_key(b"-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn keys_that_are_not_rsa_fail_to_encrypt() {
+        let ec = openssl::ec::EcKey::generate(
+            &openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1).unwrap(),
+        )
+        .unwrap();
+        let pem = openssl::pkey::PKey::from_ec_key(ec)
+            .unwrap()
+            .public_key_to_pem()
+            .unwrap();
+        let key = parse_public_key(&pem).unwrap();
+        let scr: Vec<u8> = (1..=20).collect();
+        assert_eq!(
+            rsa_encrypt_password(&key, b"pw", &scr),
+            Err(RsaError::Failed)
         );
     }
 

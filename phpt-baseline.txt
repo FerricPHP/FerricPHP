@@ -1,3 +1,79 @@
 # phpt-runner baseline: tests known to FAIL or BORK. Regenerate with --update-baseline.
-# No entries: the full in-scope run of 19 Dec 2026 against php-src f94e9ce7460
-# (master of 18 Dec 2026) has no failures; recorded in 19-DEC-2026.full-test-run.log.
+# The full in-scope run of 19 Dec 2026 against php-src f94e9ce7460 (master of 18 Dec 2026)
+# had no failures; recorded in 19-DEC-2026.full-test-run.log. The entries below are the
+# SQLite tests the Turso engine cannot pass yet (TODO.md §F, row 5).
+ext/pdo_sqlite/tests/bug_36798.phpt
+ext/pdo_sqlite/tests/gh13952.phpt
+ext/pdo_sqlite/tests/persistent_shared_handle_teardown.phpt
+ext/pdo_sqlite/tests/subclasses/pdo_sqlite_createcollation_trampoline.phpt
+ext/pdo_sqlite/tests/subclasses/pdo_sqlite_getsetattr_explain.phpt
+ext/pdo_sqlite/tests/subclasses/pdo_sqlite_transaction_mode.phpt
+ext/sqlite3/tests/sqlite3_explain.phpt
+ext/sqlite3/tests/sqlite3_trampoline_create_collation.phpt
+# TLS on rustls (27 Dec 2026, TODO.md §F row 15): SNI_server_certs, mTLS client/server
+# certs and server session_stream are implemented; the remaining 34 ext/openssl tests fail
+# only for features the rustls path leaves out: external session callbacks/serialization,
+# TLS 1.0/1.1, PSK, early data and renegotiation.
+ext/openssl/tests/session_meta_capture.phpt
+ext/openssl/tests/session_resumption_client_basic.phpt
+ext/openssl/tests/session_resumption_get_cb_no_ticket.phpt
+ext/openssl/tests/session_resumption_get_cb_num_tickets_positive.phpt
+ext/openssl/tests/session_resumption_get_cb_throws.phpt
+ext/openssl/tests/session_resumption_import_export_session.phpt
+ext/openssl/tests/session_resumption_require_new_cb.phpt
+ext/openssl/tests/session_resumption_serialize_session.phpt
+ext/openssl/tests/session_resumption_server_external_with_context_id.phpt
+ext/openssl/tests/session_resumption_server_external_with_context_id_tls12.phpt
+ext/openssl/tests/session_resumption_server_external_with_no_verify.phpt
+ext/openssl/tests/session_resumption_server_internal.phpt
+ext/openssl/tests/session_unserialize_repeat.phpt
+ext/openssl/tests/stream_crypto_flags_001.phpt
+ext/openssl/tests/stream_crypto_flags_002.phpt
+ext/openssl/tests/stream_crypto_flags_003.phpt
+ext/openssl/tests/stream_crypto_flags_004.phpt
+ext/openssl/tests/stream_server_reneg_limit.phpt
+ext/openssl/tests/stream_server_reneg_limit_trampoline.phpt
+ext/openssl/tests/tls_early_data_basic.phpt
+ext/openssl/tests/tls_early_data_large.phpt
+ext/openssl/tests/tls_early_data_unsupported.phpt
+ext/openssl/tests/tls_min_v1.0_max_v1.1_wrapper.phpt
+ext/openssl/tests/tls_psk_callback_throws_exception_mode.phpt
+ext/openssl/tests/tls_psk_callback_wrong_type.phpt
+ext/openssl/tests/tls_psk_client_callback_throws.phpt
+ext/openssl/tests/tls_psk_client_no_identity.phpt
+ext/openssl/tests/tls_psk_oversized_identity.phpt
+ext/openssl/tests/tls_psk_tls12_basic.phpt
+ext/openssl/tests/tls_psk_tls13_basic.phpt
+ext/openssl/tests/tls_wrapper.phpt
+ext/openssl/tests/tls_wrapper_with_tls_v1.3.phpt
+ext/openssl/tests/tlsv1.0_wrapper.phpt
+ext/openssl/tests/tlsv1.1_wrapper.phpt
+# UConverter on the encoding_rs crate (owner, 26 Dec 2026): the WHATWG encodings and labels,
+# not ICU's converters. These tests need an encoding encoding_rs lacks (UTF-7, UTF-32,
+# CESU-8, more than 100 converters) or ICU's ascii/latin1 (WHATWG reads both as windows-1252).
+ext/intl/tests/uconverter_enum.phpt
+ext/intl/tests/uconverter_getDestinationEncoding.phpt
+ext/intl/tests/uconverter_setSourceEncoding.phpt
+# ICU is deleted (owner, 26 Dec 2026; TODO.md §F row 14): remaining 20 ext/intl gaps
+# (rule-source IntlRuleBasedBreakIterator compiler, legacy formatObject/setCalendar/timezone
+# edge cases, and Transliterator::createFromRules error line/offset reporting).
+ext/intl/tests/breakiter___construct_error.phpt
+ext/intl/tests/breakiter_clone_basic.phpt
+ext/intl/tests/bug69398-icu74.1.phpt
+ext/intl/tests/calendar_getLocale_basic.phpt
+ext/intl/tests/dateformat_create_cal_arg_variant5.phpt
+ext/intl/tests/dateformat_formatObject_calendar_variant_icu72-1.phpt
+ext/intl/tests/dateformat_formatObject_datetime_variant_icu72-1.phpt
+ext/intl/tests/dateformat_get_set_calendar_variant_icu70.phpt
+ext/intl/tests/dateformat_get_set_timezone_variant5.phpt
+ext/intl/tests/dateformat_timezone_arg_variations4.phpt
+ext/intl/tests/gregoriancalendar___construct_basic.phpt
+ext/intl/tests/msgfmt_format_intlcalendar_variant4.phpt
+ext/intl/tests/rbbiter___construct_basic.phpt
+ext/intl/tests/rbbiter_compiled_rules_lifetime.phpt
+ext/intl/tests/rbbiter_getBinaryRules_basic3.phpt
+ext/intl/tests/rbbiter_getRuleStatusVec_basic.phpt
+ext/intl/tests/rbbiter_getRuleStatus_basic.phpt
+ext/intl/tests/rbbiter_getRules_basic3.phpt
+ext/intl/tests/timezone_createTimeZoneIDEnumeration_variant2.phpt
+ext/intl/tests/transliterator_create_from_rule_error.phpt

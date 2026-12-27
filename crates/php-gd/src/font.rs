@@ -3,8 +3,8 @@
 //! `imageloadfont()`'s font file format and the bitmap text helpers of
 //! gd.c (`php_find_gd_font()`, `php_gdimagecharup()`, `overflow2()`).
 
-use crate::ffi::errors::{self, Level};
-use crate::ffi::{Font, Image};
+use crate::image::errors::{self, Level};
+use crate::image::{Font, Image};
 
 /// Size of the header: `sizeof(gdFont) - sizeof(char *)` (four C ints).
 pub const HEADER_SIZE: usize = 16;

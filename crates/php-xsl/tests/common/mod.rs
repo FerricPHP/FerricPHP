@@ -332,7 +332,7 @@ pub fn setup(base: &Path) {
     take_exception();
     php_libxml::error::set_diagnostic_handler(Some(Box::new(|d: Diagnostic| {
         let level = match d.level {
-            DiagnosticLevel::Warning => "Warning",
+            DiagnosticLevel::Warning | DiagnosticLevel::ForcedWarning => "Warning",
             DiagnosticLevel::Notice => "Notice",
         };
         display(level, &d.message);

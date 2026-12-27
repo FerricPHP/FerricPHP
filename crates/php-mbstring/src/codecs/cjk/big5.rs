@@ -53,10 +53,8 @@ fn is_in_cp950_pua(c1: u8, c: u8) -> bool {
         || (0xC7..=0xC8).contains(&c1)
     {
         (0x40..=0x7E).contains(&c) || (0xA1..=0xFE).contains(&c)
-    } else if c1 == 0xC6 {
-        (0xA1..=0xFE).contains(&c)
     } else {
-        false
+        c1 == 0xC6 && (0xA1..=0xFE).contains(&c)
     }
 }
 

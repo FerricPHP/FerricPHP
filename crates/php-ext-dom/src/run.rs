@@ -26,6 +26,8 @@ const E_DEPRECATED: i64 = 8192;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Warning,
+    /// An `E_WARNING` shown whatever `error_reporting` says (a recover parse).
+    ForcedWarning,
     Notice,
     Deprecated,
 }
@@ -47,6 +49,7 @@ fn drain_libxml() {
             let k = match d.level {
                 DiagnosticLevel::Warning => Kind::Warning,
                 DiagnosticLevel::Notice => Kind::Notice,
+                DiagnosticLevel::ForcedWarning => Kind::ForcedWarning,
             };
             q.push((k, d.message));
         }
@@ -60,6 +63,7 @@ pub(crate) fn ensure_installed() {
     }
     INSTALLED.with(|i| i.set(true));
     php_ext_xml::libxml::ensure_hooks();
+    php_ext_xml::libxml::set_callback_flush(Some(flush));
     php_dom::error::set_diagnostic_handler(Some(Box::new(|d| {
         drain_libxml();
         let k = match d.level {
@@ -85,6 +89,7 @@ pub(crate) fn flush(vm: &mut Vm) -> VmResult<()> {
     while let Some((k, m)) = it.next() {
         let r = match k {
             Kind::Warning => vm.php_warning_bytes(&m),
+            Kind::ForcedWarning => php_ext_xml::libxml::forced_warning(vm, &m),
             Kind::Notice => vm.php_error_bytes(E_NOTICE, &m),
             Kind::Deprecated => vm.raise_bytes(E_DEPRECATED, &m),
         };

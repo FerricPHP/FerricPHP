@@ -3,12 +3,15 @@
 //! Opening streams and directories through wrappers
 //! (`_php_stream_open_wrapper_ex`, `_php_stream_opendir`, path operations).
 
+use std::borrow::Cow;
+use std::rc::Rc;
+
 use crate::context::ContextRef;
 use crate::diag::{self, Severity, StreamErrorCode};
 use crate::paths;
 use crate::stat::StatBuf;
 use crate::state;
-use crate::stream::{flags, Stream, WrapperInfo, SEEK_CUR};
+use crate::stream::{flags, OrigPath, Stream, WrapperInfo, SEEK_CUR};
 use crate::sys;
 use crate::wrapper::{
     self, wrapper_warn, Located, MetadataOp, OpenError, Wrapper, DEFAULT_WRAPPER_NAME,
@@ -24,7 +27,7 @@ pub fn display_wrapper_errors(label: &str, caption: &str, err: &OpenError, code:
     let msg: Vec<u8> = if label == DEFAULT_WRAPPER_NAME {
         b"no suitable wrapper could be found".to_vec()
     } else if !err.messages.is_empty() {
-        let br: &[u8] = if state::settings().html_errors {
+        let br: &[u8] = if state::with_settings(|s| s.html_errors) {
             b"<br />\n"
         } else {
             b"\n"
@@ -75,22 +78,19 @@ pub fn open_wrapper(
         return None;
     }
     let mut options = options;
-    let mut path = path.to_vec();
+    // The caller's bytes unless the include path resolves them.
+    let mut path = Cow::Borrowed(path);
     let mut resolved = None;
     if options & USE_PATH != 0 {
-        let inc = state::settings().include_path;
+        let inc = state::with_settings(|s| s.include_path.clone());
         if let Some(r) = paths::resolve_path(&path, &inc) {
-            path.clone_from(&r);
+            path = Cow::Owned(r.clone());
             resolved = Some(r);
             options |= STREAM_ASSUME_REALPATH;
             options &= !USE_PATH;
         }
     }
-    let Some(Located {
-        wrapper,
-        path: path_to_open,
-    }) = wrapper::locate(&path, options)
-    else {
+    let Some((wrapper, path_to_open)) = wrapper::locate_borrowed(&path, options) else {
         wrapper_warn(
             DEFAULT_WRAPPER_NAME,
             options,
@@ -145,9 +145,14 @@ pub fn open_wrapper(
             *opened_path = Some(r);
         }
     }
-    stream.orig_path = Some(path.clone());
+    stream.orig_path = Some(OrigPath::new(&path));
+    // An explicitly provided context, but never the default one: sharing
+    // it would let a stream_context_set_option() on the stream change
+    // every other stream's (stream errors fall back to it on their own).
     if stream.context.is_none() {
-        stream.context = context.cloned();
+        if let Some(c) = context.filter(|c| !crate::context::is_default_context(c)) {
+            stream.context = Some(Rc::clone(c));
+        }
     }
     if options & STREAM_MUST_SEEK != 0 && !stream.is_seekable() {
         // php_stream_make_seekable: copy into a temp stream.
@@ -168,7 +173,7 @@ pub fn open_wrapper(
             return None;
         }
         temp.rewind();
-        temp.orig_path = Some(path);
+        temp.orig_path = Some(OrigPath::new(&path));
         return Some(temp);
     }
     if stream.is_seekable() && mode.contains('a') && stream.position == 0 {
@@ -222,11 +227,9 @@ pub fn opendir(path: &[u8], options: u32, context: Option<&ContextRef>) -> Optio
     match wrapper.opendir(&path_to_open, options & !REPORT_ERRORS, context) {
         Ok(mut s) => {
             s.set_wrapper(info_of(&*wrapper));
+            // Unlike `_php_stream_open_wrapper_ex()`, it attaches no
+            // context to the stream, not even an explicitly given one.
             s.add_flags(flags::NO_BUFFER | flags::IS_DIR);
-            if s.orig_path.is_none() {
-                s.orig_path = Some(path.to_vec());
-            }
-            s.context = context.cloned();
             Some(s)
         }
         Err(err) => {

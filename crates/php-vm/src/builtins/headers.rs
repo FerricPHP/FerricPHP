@@ -77,6 +77,9 @@ pub fn send_headers(vm: &mut Vm) -> bool {
         vm.headers_sent = true;
         return allowed;
     }
+    if vm.send_default_content_type {
+        default_content_type(vm);
+    }
     // The callback is cleared before it runs (it may produce output).
     if let Some(cb) = with(|s| s.callback.take()) {
         with(|s| s.sending = true);
@@ -90,6 +93,46 @@ pub fn send_headers(vm: &mut Vm) -> bool {
     }
     vm.headers_sent = true;
     true
+}
+
+/// The `send_default_content_type` step of `sapi_send_headers()` under the
+/// CLI, whose `send_headers` handler exists: `get_default_content_type()`
+/// builds "<default_mimetype>; charset=<default_charset>" (the charset only
+/// for a `text/` type), which stays in `SG(sapi_headers).mimetype` until
+/// the request ends (`len + 1` bytes, its NUL included), and the
+/// "Content-type: " header made from it is freed again when the CLI's
+/// header handler refuses it. `memory_get_usage()` sees the first.
+fn default_content_type(vm: &mut Vm) {
+    vm.send_default_content_type = false;
+    let mimetype = vm
+        .ini_string("default_mimetype")
+        .unwrap_or_else(|| b"text/html".to_vec());
+    let charset = vm
+        .ini_string("default_charset")
+        .unwrap_or_else(|| b"UTF-8".to_vec());
+    let with_charset =
+        !charset.is_empty() && mimetype.len() >= 5 && mimetype[..5].eq_ignore_ascii_case(b"text/");
+    let len = mimetype.len()
+        + if with_charset {
+            b"; charset=".len() + charset.len()
+        } else {
+            0
+        };
+    if len == 0 {
+        // `efree(default_mimetype)`: nothing is kept.
+        return;
+    }
+    let mut content_type = Vec::with_capacity(len + 1);
+    content_type.extend_from_slice(&mimetype);
+    if with_charset {
+        content_type.extend_from_slice(b"; charset=");
+        content_type.extend_from_slice(&charset);
+    }
+    // `zend_cstr_concat("Content-type: ", mimetype)`, which
+    // `sapi_header_add_op()` frees: it raises the peak while it lives.
+    let header = Vec::<u8>::with_capacity(b"Content-type: ".len() + len + 1);
+    drop(std::hint::black_box(header));
+    vm.response_mimetype = Some(content_type);
 }
 
 /// The "headers already sent" warning of `sapi_header_op()`.

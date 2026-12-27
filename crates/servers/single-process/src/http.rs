@@ -17,6 +17,7 @@ use crate::route::{self, Target};
 use crate::sendfile::{self, Registry};
 use crate::statics::{Served, StaticCache};
 use crate::tls;
+use crate::ws;
 use bytes::Bytes;
 use http::{header, HeaderName, HeaderValue, Method as HttpMethod, Response, StatusCode, Version};
 use http_body_util::combinators::BoxBody;
@@ -36,7 +37,7 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, ReadBuf};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit};
 
 /// A response body: a buffer or a PHP request's stream.
 type Body = BoxBody<Bytes, Infallible>;
@@ -55,8 +56,9 @@ const FILE_CHUNK: usize = 256 << 10;
 /// Pieces of a large static file read ahead of the client.
 const FILE_CHUNKS: usize = 4;
 
-/// Global cap on concurrent buffered request-body bytes (prevents single-conn
-/// HTTP/2 200-stream * 64 MiB = 12.8 GiB OOM amplification).
+/// The request-body bytes buffered at once, all requests together (one
+/// HTTP/2 connection's 200 streams of 64 MiB would be 12.8 GiB); more when
+/// `--max-body` alone is larger.
 const GLOBAL_BODY_BUDGET_CAP: usize = 256 << 20;
 
 /// What every connection shares.
@@ -73,9 +75,39 @@ struct State {
     body_budget: Arc<BodyBudget>,
 }
 
-/// Starts the PHP threads, then serves on `cfg.network_threads` network
-/// threads (a listener each, with `SO_REUSEPORT`) until interrupted.
+/// Binds the listeners, gives up root ([`crate::user`]), starts the PHP
+/// threads, then serves on `cfg.network_threads` network threads (a
+/// listener each, with `SO_REUSEPORT`) until interrupted.
+#[allow(clippy::too_many_lines)]
 pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
+    // Whom PHP runs as, settled first: root with no one to become is
+    // refused before anything is written or bound.
+    // SAFETY: `geteuid` has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    let (sudo_user, sudo_group) = (
+        std::env::var("SUDO_UID").ok(),
+        std::env::var("SUDO_GID").ok(),
+    );
+    let user_plan = match crate::user::plan(
+        cfg.user.as_deref(),
+        euid,
+        (sudo_user.as_deref(), sudo_group.as_deref()),
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("php-server: {e}");
+            return 1;
+        }
+    };
+    if user_plan.defaulted_to_nobody {
+        eprintln!(
+            "php-server: running as nobody because it's safer than root, try --user=xx:yy to choose differently"
+        );
+    }
+    let run_as = user_plan.run_as;
+    if euid != 0 && cfg.user.is_some() {
+        eprintln!("php-server: --user is ignored when not started as root");
+    }
     // With `--secure`, generate self-signed cert/key via `openssl` if absent.
     if cfg.secure {
         if let Err(e) = tls::ensure_self_signed(&cfg.tls) {
@@ -98,11 +130,33 @@ pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
         .flatten()
         .filter_map(|p| std::path::absolute(p).ok())
         .collect();
+    let plan = listener::Plan {
+        addr: cfg.listen,
+        threads: cfg.network_threads,
+        net: cfg.net.clone(),
+        grace: Duration::from_secs(cfg.grace),
+    };
+    // The port (443 needs root) is bound and the key read: root goes now,
+    // before any PHP thread starts.
+    let listeners = match listener::bind_all(&plan) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("php-server: {e}");
+            return 1;
+        }
+    };
+    if let Some(r) = &run_as {
+        if let Err(e) = crate::user::switch(r) {
+            eprintln!("php-server: cannot run as {}: {e}", r.describe());
+            return 1;
+        }
+    }
     let worker = cfg.worker.as_ref().map(|script| WorkerConfig {
         script_name: cfg.worker_name().unwrap_or_default(),
         script: script.clone(),
         max_requests: cfg.max_requests,
     });
+    let ws_cfg = install_websockets(&cfg);
     let pool = match Pool::start(
         cfg.php_threads,
         cfg.queue,
@@ -118,14 +172,10 @@ pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
             return 1;
         }
     };
-    let plan = listener::Plan {
-        addr: cfg.listen,
-        threads: cfg.network_threads,
-        net: cfg.net.clone(),
-        grace: Duration::from_secs(cfg.grace),
-    };
+    configure_websockets(&ws_cfg, &cfg, &pool);
+    let grace = Duration::from_secs(cfg.grace);
     let banner = format!(
-        "php-server: listening on {}://{} (document root {}, {} PHP threads{}{}, {} network threads{}{})",
+        "php-server: listening on {}://{} (document root {}, {} PHP threads{}{}{}, {} network threads{}{}{})",
         if acceptor.is_some() { "https" } else { "http" },
         cfg.listen,
         cfg.document_root.to_string_lossy(),
@@ -138,6 +188,9 @@ pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
             ", router {}",
             r.to_string_lossy()
         )),
+        run_as
+            .as_ref()
+            .map_or_else(String::new, |r| format!(", as {}", r.describe())),
         cfg.network_threads,
         if cfg.net.reuse_port && cfg.network_threads > 1 {
             ", SO_REUSEPORT"
@@ -149,12 +202,13 @@ pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
         } else {
             ""
         },
+        cfg.ws_root.as_ref().map_or_else(String::new, |r| format!(
+            ", WebSockets {}",
+            r.to_string_lossy()
+        )),
     );
-    let body_budget_limit = cfg
-        .max_body
-        .saturating_mul(4)
-        .min(GLOBAL_BODY_BUDGET_CAP)
-        .max(cfg.max_body);
+    // The same for all body limits: with 8 MiB bodies, 32 uploads at once.
+    let body_budget_limit = GLOBAL_BODY_BUDGET_CAP.max(cfg.max_body);
     let state = Arc::new(State {
         statics: StaticCache::with_options(cfg.static_options()),
         responses: ResponseCache::new(&cfg.cache),
@@ -164,7 +218,51 @@ pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
         pool,
     });
     let on_conn: OnConn = Arc::new(move |conn| spawn_conn(&state, conn));
-    listener::serve(&plan, &on_conn, &banner)
+    let code = listener::serve(&plan, &on_conn, &banner, listeners);
+    // The connections are closed, their close events queued: the
+    // WebSocket threads handle those, then end.
+    if let Some(hub) = ws::hub::hub() {
+        hub.shutdown(grace);
+    }
+    code
+}
+
+/// WebSockets: the registry is installed before the PHP threads start, so
+/// that their VMs have its functions. Its own threads start with their
+/// first events, with the settings the returned cell gets once the PHP
+/// threads are made ([`configure_websockets`]).
+fn install_websockets(cfg: &Config) -> Arc<OnceLock<ws::php::ThreadCfg>> {
+    let ws_cfg = Arc::new(OnceLock::new());
+    if cfg.ws_root.is_some() {
+        ws::hub::install(Arc::new(ws::hub::Hub::new(
+            cfg.ws_threads,
+            ws::php::spawner(ws_cfg.clone()),
+        )));
+    }
+    ws_cfg
+}
+
+/// The WebSocket threads' settings: the PHP threads', with no router (a
+/// WebSocket request has none).
+fn configure_websockets(ws_cfg: &OnceLock<ws::php::ThreadCfg>, cfg: &Config, pool: &Pool) {
+    if let Some(root) = &cfg.ws_root {
+        let mut server = pool.server_config().clone();
+        server.router = None;
+        let _ = ws_cfg.set(ws::php::ThreadCfg {
+            server,
+            root: root.clone(),
+        });
+    }
+}
+
+/// What a WebSocket keeps of the HTTP connection it was upgraded from: the
+/// server's stop signal, the handle the server's shutdown waits for, and
+/// the connection's place among the server's connections.
+#[derive(Debug)]
+struct WsKeep {
+    stop: watch::Receiver<bool>,
+    _done: mpsc::Sender<()>,
+    _permit: Arc<OwnedSemaphorePermit>,
 }
 
 /// HTTP/2 client connection preface (RFC 9113 §3.4).
@@ -411,6 +509,14 @@ fn spawn_conn(state: &Arc<State>, conn: Conn) {
             done,
             permit,
         } = conn;
+        let permit = Arc::new(permit);
+        let keep = state.cfg.ws_root.is_some().then(|| {
+            Arc::new(WsKeep {
+                stop: stop.clone(),
+                _done: done.clone(),
+                _permit: permit.clone(),
+            })
+        });
         let _done = done;
         let _permit = permit;
         let header_limit = Duration::from_secs(state.cfg.header_timeout);
@@ -434,7 +540,7 @@ fn spawn_conn(state: &Arc<State>, conn: Conn) {
                     prefix,
                     len,
                 );
-                serve_io(io, proto, state, registry, conn_vars, false, stop).await;
+                serve_io(io, proto, state, registry, conn_vars, false, stop, keep).await;
             }
             Some(acceptor) => {
                 let accepted = tokio::select! {
@@ -454,7 +560,7 @@ fn spawn_conn(state: &Arc<State>, conn: Conn) {
                 // Files go through the TLS stream: no `sendfile`.
                 let registry = Arc::new(Registry::default());
                 let io = PrefixIo::new(WriteTimeoutIo::new(tls_io, write_limit), prefix, len);
-                serve_io(io, proto, state, registry, conn_vars, true, stop).await;
+                serve_io(io, proto, state, registry, conn_vars, true, stop, keep).await;
             }
         }
     });
@@ -462,7 +568,9 @@ fn spawn_conn(state: &Arc<State>, conn: Conn) {
 
 /// Serves HTTP/1.1 or HTTP/2 (already selected via timed prefix/ALPN
 /// detection) on `io` until it closes, or until `stop` when the request in
-/// flight has finished.
+/// flight has finished. With `keep` (WebSockets are on), an HTTP/1.1
+/// connection can be upgraded, and its requests get `keep` for that.
+#[allow(clippy::too_many_arguments)]
 async fn serve_io<I>(
     io: I,
     proto: Proto,
@@ -471,17 +579,55 @@ async fn serve_io<I>(
     conn_vars: Arc<ConnVars>,
     secure: bool,
     mut stop: watch::Receiver<bool>,
+    keep: Option<Arc<WsKeep>>,
 ) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let svc_state = state.clone();
+    // HTTP/2 only: an HTTP/1 connection waiting for its next request is
+    // closed by the header timeout.
+    let idle_limit = Duration::from_secs(state.cfg.tuning.h2_idle_secs);
+    let activity = (proto == Proto::Http2 && !idle_limit.is_zero())
+        .then(|| Arc::new(crate::idle::Activity::default()));
+    let svc_activity = activity.clone();
+    let upgrades = keep.is_some();
     let svc = hyper::service::service_fn(move |mut req: http::Request<Incoming>| {
         if secure {
             req.extensions_mut().insert(tls::Secure);
         }
-        handle(svc_state.clone(), registry.clone(), conn_vars.clone(), req)
+        let stream = svc_activity.as_ref().map(crate::idle::Activity::enter);
+        let answer = handle(
+            svc_state.clone(),
+            registry.clone(),
+            conn_vars.clone(),
+            keep.clone(),
+            req,
+        );
+        async move {
+            let response = answer.await?;
+            Ok::<_, Infallible>(match stream {
+                Some(s) => response.map(|b| BoxBody::new(crate::idle::Tracked::new(b, s))),
+                None => response,
+            })
+        }
     });
     match proto {
+        Proto::Http1 if upgrades => {
+            let builder = state
+                .cfg
+                .tuning
+                .http1_builder(Duration::from_secs(state.cfg.header_timeout));
+            let conn = builder
+                .serve_connection(TokioIo::new(io), svc)
+                .with_upgrades();
+            tokio::pin!(conn);
+            tokio::select! {
+                biased;
+                _ = stop.changed() => conn.as_mut().graceful_shutdown(),
+                _ = conn.as_mut() => return,
+            }
+            let _ = conn.await;
+        }
         Proto::Http1 => {
             let builder = state
                 .cfg
@@ -500,9 +646,16 @@ async fn serve_io<I>(
             let builder = state.cfg.tuning.http2_builder();
             let conn = builder.serve_connection(TokioIo::new(io), svc);
             tokio::pin!(conn);
+            let idle = async {
+                match &activity {
+                    Some(a) => a.idle_for(idle_limit).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 biased;
                 _ = stop.changed() => conn.as_mut().graceful_shutdown(),
+                () = idle => conn.as_mut().graceful_shutdown(),
                 _ = conn.as_mut() => return,
             }
             let _ = conn.await;
@@ -551,7 +704,7 @@ async fn error_response_static(
     req: &http::request::Parts,
 ) -> Response<Body> {
     if let Some(rel) = state.cfg.error_page.as_deref() {
-        if !route::is_php(rel) {
+        if !route::looks_like_php(Path::new(rel)) {
             let file = state.cfg.document_root.join(rel);
             if let Some(found) = state.statics.get(&file, false, None).await {
                 if let Served::Memory(entry) = found.served {
@@ -622,7 +775,7 @@ async fn error_response_async(
     error_response_static(state, status, req).await
 }
 
-/// Built-in FerricPHP `/favicon.ico` served when the document root has none.
+/// Built-in `FerricPHP` `/favicon.ico` served when the document root has none.
 const DEFAULT_FAVICON: &[u8] = include_bytes!("favicon.ico");
 
 /// Serves [`DEFAULT_FAVICON`] for `/favicon.ico` when no `favicon.ico` exists
@@ -699,9 +852,10 @@ async fn handle(
     state: Arc<State>,
     registry: Arc<Registry>,
     conn: Arc<ConnVars>,
+    keep: Option<Arc<WsKeep>>,
     req: http::Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
-    let (parts, incoming) = req.into_parts();
+    let (mut parts, incoming) = req.into_parts();
     // LOSSYSTR-001: reject non-ASCII, duplicate, or URI-authority-mismatched
     // `Host` headers up front (RFC 9110 §7.2 / RFC 9112 §3.2).
     // HTTP/1.1 requires the header (RFC 9112 §3.2), and a target that is no
@@ -736,6 +890,32 @@ async fn handle(
         )
         .await);
     };
+    if let Some(keep) = keep {
+        match ws::route::upgrade(&parts.method, parts.version, &parts.headers) {
+            ws::route::Upgrade::No => {}
+            ws::route::Upgrade::Yes(key) => {
+                let call = WsCall {
+                    conn: &conn,
+                    keep,
+                    path: &path,
+                    key: &key,
+                };
+                return Ok(serve_websocket(&state, &call, &mut parts).await);
+            }
+            ws::route::Upgrade::BadVersion => {
+                let mut r =
+                    error_response_static(&state, StatusCode::UPGRADE_REQUIRED, &parts).await;
+                r.headers_mut().insert(
+                    header::SEC_WEBSOCKET_VERSION,
+                    HeaderValue::from_static("13"),
+                );
+                return Ok(r);
+            }
+            ws::route::Upgrade::Bad => {
+                return Ok(error_response_static(&state, StatusCode::BAD_REQUEST, &parts).await);
+            }
+        }
+    }
     // With `--router`, resolve as `php -S` does (offloaded to `spawn_blocking`
     // so directory walks never stall the Tokio network thread); otherwise take
     // the zero-syscall static cache fast path and offload misses to
@@ -784,6 +964,20 @@ async fn handle(
             }
         }
     };
+    // `--no-symlinks-out`: nothing whose real path is outside the document
+    // root. A file in the static cache was checked when it was first served.
+    let target = match target {
+        Target::Static(ref f)
+        | Target::Script {
+            filename: ref f, ..
+        } if state.cfg.no_symlinks_out
+            && !state.statics.is_fresh_file(f)
+            && !route::is_beneath(&state.cfg.document_root, f) =>
+        {
+            Target::NotFound
+        }
+        t => t,
+    };
     let target = match target {
         // `.git/config`, `.env`, `php.ini`: a document root often has them,
         // the more so as it is the working directory by default. A router
@@ -801,6 +995,15 @@ async fn handle(
             path_info: None,
         },
         t => t,
+    };
+    // The WebSocket handlers are no pages.
+    let target = match (&state.cfg.ws_root, target) {
+        (Some(root), Target::Static(f) | Target::Script { filename: f, .. })
+            if f.starts_with(root) =>
+        {
+            Target::NotFound
+        }
+        (_, t) => t,
     };
     if let (Some(router), Some(walked)) = (state.cfg.router_arg.as_ref(), &walked) {
         // The router runs for every request, whatever the path maps to.
@@ -937,12 +1140,9 @@ async fn serve_static(
     req: &http::request::Parts,
     file: &Path,
 ) -> Response<Body> {
-    // TOCTOU-001 defense-in-depth: never serve raw `.php` source files statically.
-    if file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(route::is_php)
-    {
+    // TOCTOU-001 defense-in-depth: never serve raw `.php` source files
+    // statically, in any case (`shell.PHP` is not run either: 404).
+    if route::looks_like_php(file) {
         return error_response_static(state, StatusCode::NOT_FOUND, req).await;
     }
     // Never the server's own key, wherever it lies and whatever it is
@@ -1348,6 +1548,7 @@ async fn serve_php(
         content_length: content.len(),
         conn: call.conn,
         document_root: &state.cfg.document_root,
+        server_name: state.cfg.server_name.as_deref(),
     };
     let mut vars = cgi::variables(&facts, call.target);
     if tls::is_secure(parts) {
@@ -1381,6 +1582,141 @@ async fn serve_php(
         }
     }
     php_response(rx, parts.version, &declined, error, ticket).await
+}
+
+/// What a WebSocket's opening handshake is served with.
+struct WsCall<'a> {
+    conn: &'a ConnVars,
+    keep: Arc<WsKeep>,
+    /// The decoded path.
+    path: &'a str,
+    /// `Sec-WebSocket-Key`.
+    key: &'a str,
+}
+
+/// A WebSocket's opening handshake (RFC 6455 §4.2): the handler file the
+/// path maps to under the handler root runs its `open` event as this
+/// request. Accepted, the answer is a `101` with the script's headers, and
+/// the connection goes on as a WebSocket on a task of its own; refused,
+/// the answer is the script's (403 if it left the status at 200).
+async fn serve_websocket(
+    state: &State,
+    call: &WsCall<'_>,
+    parts: &mut http::request::Parts,
+) -> Response<Body> {
+    let WsCall {
+        conn,
+        keep,
+        path,
+        key,
+    } = call;
+    let (Some(root), Some(hub)) = (state.cfg.ws_root.clone(), ws::hub::hub()) else {
+        return error_response_static(state, StatusCode::INTERNAL_SERVER_ERROR, parts).await;
+    };
+    let keep = keep.clone();
+    let p = path.to_string();
+    let handler = tokio::task::spawn_blocking(move || ws::route::resolve(&root, &p))
+        .await
+        .ok()
+        .flatten();
+    let Some(handler) = handler else {
+        return error_response_static(state, StatusCode::NOT_FOUND, parts).await;
+    };
+    let Some(on_upgrade) = parts.extensions.remove::<hyper::upgrade::OnUpgrade>() else {
+        return error_response_static(state, StatusCode::BAD_REQUEST, parts).await;
+    };
+    let headers = cgi::merge_headers(
+        parts
+            .headers
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_bytes())),
+        parts.uri.authority().map(http::uri::Authority::as_str),
+    );
+    let request_uri = parts
+        .uri
+        .path_and_query()
+        .map_or(parts.uri.path(), |pq| pq.as_str());
+    let target = Target::Script {
+        filename: handler.file.clone(),
+        name: handler.name.clone(),
+        path_info: handler.path_info.clone(),
+    };
+    let facts = RequestFacts {
+        method: parts.method.as_str(),
+        request_uri,
+        document_uri: path,
+        query: parts.uri.query().unwrap_or_default(),
+        protocol: "HTTP/1.1",
+        headers: &headers,
+        content_length: 0,
+        conn,
+        document_root: &state.cfg.document_root,
+        server_name: state.cfg.server_name.as_deref(),
+    };
+    let mut vars = cgi::variables(&facts, &target);
+    if tls::is_secure(parts) {
+        tls::mark_https(&mut vars);
+    }
+    let php_self = cgi::php_self(&handler.name, handler.path_info.as_deref()).into_bytes();
+    let request = sapi_request(parts, &headers, &handler.file, Bytes::new());
+    let (conn, out, cgi) = match ws::conn::open(hub, handler.file, request, vars, php_self).await {
+        ws::conn::Opened::Accepted { conn, out, cgi } => (conn, out, cgi),
+        ws::conn::Opened::Refused(cgi) => return cgi_answer(&cgi, parts),
+        ws::conn::Opened::Failed => {
+            return error_response_static(state, StatusCode::INTERNAL_SERVER_ERROR, parts).await;
+        }
+    };
+    let end = cgi::head_end(&cgi).unwrap_or(cgi.len());
+    let head = cgi::parse_head(&cgi[..end]);
+    // A status the script set refuses the connection, as `return false`
+    // does.
+    if !matches!(head.status, 101 | 200) {
+        hub.remove(conn.id);
+        return cgi_answer(&cgi, parts);
+    }
+    let mut r = empty(StatusCode::SWITCHING_PROTOCOLS);
+    for (k, v) in ws::conn::accept_headers(head.headers, key) {
+        if let (Ok(k), Ok(v)) = (HeaderName::try_from(k), HeaderValue::from_bytes(&v)) {
+            r.headers_mut().append(k, v);
+        }
+    }
+    tokio::spawn(async move {
+        match on_upgrade.await {
+            Ok(upgraded) => {
+                ws::conn::run(TokioIo::new(upgraded), hub, conn, out, keep.stop.clone()).await;
+            }
+            Err(_) => ws::conn::lost(hub, conn, ws::conn::Ended::lost()),
+        }
+        drop(keep);
+    });
+    r
+}
+
+/// The answer a refused WebSocket handshake gets: the `open` event's CGI
+/// response, 403 when it left the status at 200.
+fn cgi_answer(cgi: &[u8], parts: &http::request::Parts) -> Response<Body> {
+    let end = cgi::head_end(cgi).unwrap_or(cgi.len());
+    let head = cgi::parse_head(&cgi[..end]);
+    let status = match head.status {
+        101 | 200 => StatusCode::FORBIDDEN,
+        s => StatusCode::from_u16(s).unwrap_or(StatusCode::FORBIDDEN),
+    };
+    let body = if parts.method == HttpMethod::HEAD {
+        Bytes::new()
+    } else {
+        Bytes::copy_from_slice(&cgi[end..])
+    };
+    let mut r = Response::new(Full::new(body).boxed());
+    *r.status_mut() = status;
+    for (k, v) in cgi::without_hop_by_hop(head.headers) {
+        if k.eq_ignore_ascii_case("content-length") {
+            continue;
+        }
+        if let (Ok(k), Ok(v)) = (HeaderName::try_from(k), HeaderValue::from_bytes(&v)) {
+            r.headers_mut().append(k, v);
+        }
+    }
+    r
 }
 
 /// The PHP thread's CGI output as the HTTP response: its head parsed,
@@ -1496,8 +1832,7 @@ mod tests {
             .method(method)
             .uri(uri)
             .body(())
-            .map(|r| r.into_parts().0)
-            .unwrap_or_else(|e| panic!("{e}"))
+            .map_or_else(|e| panic!("{e}"), |r| r.into_parts().0)
     }
 
     fn body_of(r: Response<Body>) -> Vec<u8> {

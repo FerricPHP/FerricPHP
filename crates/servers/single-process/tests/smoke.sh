@@ -4,15 +4,18 @@
 #
 # Smoke test of the `php-server` binary (crates/servers/single-process) with
 # curl: static files, Range, If-Range, the RFC 9110 preconditions, the HTML
-# error pages, a PHP script, and a `--router` that falls through.
+# error pages, a PHP script, WebSockets (their messages with node's client,
+# ws-client.mjs, when node is installed), the WebSocket demo in the
+# repository's site_demo_ws (ws-demo.mjs), worker mode, and a `--router`
+# that falls through.
 #
 #   crates/servers/single-process/tests/smoke.sh target/debug/php-server [PORT]
 #
-# Build it with `cargo build -p php-cli --features fast --bin php-server`.
-# Four servers are started in a temporary document root (PORT to PORT+3; a
-# port above 20000 is picked when PORT is not given) and each is killed by
-# its own PID when the script ends. Exit status: 0 when every check passes,
-# 1 when one fails, 2 for a usage error.
+# Build it with `cargo build -p php-cli -p php-shims`. Six servers are
+# started on PORT to PORT+5 (a port above 20000 is picked when PORT is not
+# given), the demo's in site_demo_ws and the others in a temporary document
+# root, and each is killed by its own PID when the script ends. Exit
+# status: 0 when every check passes, 1 when one fails, 2 for a usage error.
 
 set -u
 
@@ -82,9 +85,10 @@ header() {
               v = substr($0, i + 1); sub(/^[ \t]+/, "", v); print v; exit } }'
 }
 
-# start NAME PORT [server options]: starts a server, waits until it answers.
+# start NAME PORT [server options]: starts a server, waits until it answers
+# (for $PROBE, /a.txt when it is not set).
 start() {
-    local name=$1 port=$2
+    local name=$1 port=$2 probe=${PROBE:-/a.txt}
     shift 2
     "$BIN" -l "127.0.0.1:$port" -t "$DOC" --php-threads 2 --network-threads 1 \
         --grace 1 "$@" >"$LOGS/$name.log" 2>&1 &
@@ -98,7 +102,7 @@ start() {
             FAILED=1
             exit 1
         fi
-        if [ "$(code "http://127.0.0.1:$port/a.txt")" = 200 ]; then return 0; fi
+        if [ "$(code "http://127.0.0.1:$port$probe")" = 200 ]; then return 0; fi
         sleep 0.2
     done
     echo "the $name server did not answer on port $port" >&2
@@ -235,6 +239,96 @@ await('locale-read');
 echo seen(), ', ', setlocale(LC_ALL, 0) === $name ? 'kept' : 'lost';
 PHP
 
+# WebSocket handlers (the document root's ws directory turns them on), and
+# the pages ws-client.mjs uses.
+mkdir -p "$DOC/ws/rooms"
+cat >"$DOC/ws/echo.php" <<'PHP'
+<?php
+// Per event: each event runs this file afresh.
+return [
+    'open' => function (int $id): bool {
+        php_server_ws_set($id, 'name', $_GET['name'] ?? 'anon');
+        if (str_contains($_SERVER['HTTP_SEC_WEBSOCKET_PROTOCOL'] ?? '', 'echo')) {
+            header('Sec-WebSocket-Protocol: echo');
+        }
+        return true;
+    },
+    'message' => function (int $id, string $data, bool $binary): void {
+        if ($data === 'bye') {
+            php_server_ws_close($id, 4000, 'bye');
+            return;
+        }
+        php_server_ws_send($id, php_server_ws_get($id, 'name') . ': ' . $data
+            . ($binary ? ' (binary)' : '') . ' [' . php_sapi_name() . ' ' . basename(getcwd()) . ' '
+            . $_SERVER['SCRIPT_NAME'] . ' ' . ($_SERVER['PATH_INFO'] ?? '-') . ']');
+    },
+    'close' => function (int $id, int $code, string $reason): void {
+        error_log("echo: $id closed $code '$reason'");
+    },
+];
+PHP
+cat >"$DOC/ws/chat.php" <<'PHP'
+<?php
+// Persistent: this runs once per thread; $count lives on.
+$count = 0;
+error_log('chat: loaded');
+return [
+    'persistent' => true,
+    'open' => function (int $id) use (&$count): bool {
+        $count++;
+        php_server_ws_join($id, 'lobby');
+        return true;
+    },
+    'message' => function (int $id, string $data) use (&$count): void {
+        if ($data === 'count') {
+            php_server_ws_send($id, "count=$count members=" . implode(',', php_server_ws_members('lobby')));
+            return;
+        }
+        if ($data === 'throw') {
+            throw new RuntimeException('boom');
+        }
+        if ($data === 'exit') {
+            exit;
+        }
+        php_server_ws_publish('lobby', "$id says $data", false, [$id]);
+    },
+    'close' => function (int $id) use (&$count): void {
+        $count--;
+    },
+];
+PHP
+cat >"$DOC/ws/deny.php" <<'PHP'
+<?php
+return [
+    'open' => function (int $id) {
+        if (($_GET['token'] ?? '') === 'ok') {
+            return true;
+        }
+        if (isset($_GET['status'])) {
+            http_response_code(401);
+            echo "no token\n";
+            return;
+        }
+        return false;
+    },
+];
+PHP
+cat >"$DOC/ws/broken.php" <<'PHP'
+<?php
+return [
+    'message' => function (int $id, string $d) { undefined_function_here(); },
+];
+PHP
+cat >"$DOC/ws/rooms/index.php" <<'PHP'
+<?php
+return ['message' => fn (int $id, string $d) => php_server_ws_send($id, "rooms " . ($_SERVER['PATH_INFO'] ?? '-'))];
+PHP
+cat >"$DOC/send.php" <<'PHP'
+<?php
+echo 'sent to ', php_server_ws_publish('lobby', 'from page: ' . ($_GET['m'] ?? '')), "\n";
+PHP
+echo '<?php echo "page\n";' >"$DOC/ws-page.php"
+
 start plain "$PORT"
 
 echo "== static files"
@@ -358,6 +452,70 @@ if command -v openssl >/dev/null; then
     check "GET /key.pem: 404" 404 "$(code -k "https://127.0.0.1:$TPORT/key.pem")"
     check "a link to the key: 404" 404 "$(code -k "https://127.0.0.1:$TPORT/key.txt")"
     check "GET /cert.pem: 404" 404 "$(code -k "https://127.0.0.1:$TPORT/cert.pem")"
+fi
+
+echo "== WebSockets"
+# wsh PATH [VERSION] [curl options]: the opening handshake's response head.
+wsh() {
+    local path=$1 version=${2:-13}
+    shift
+    [ $# -gt 0 ] && shift
+    curl -s -o /dev/null -D - --max-time 2 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+        -H "Sec-WebSocket-Version: $version" -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+        "$@" "$BASE$path" | tr -d '\r'
+}
+status() { head -1 | awk '{print $2}'; }
+H=$(wsh /echo)
+check "ws: 101" 101 "$(printf '%s\n' "$H" | status)"
+check "ws: Sec-WebSocket-Accept" "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" "$(printf '%s\n' "$H" | awk -F': ' 'tolower($1) == "sec-websocket-accept" { print $2 }')"
+check "ws: open returning false: 403" 403 "$(wsh /deny | status)"
+check "ws: open setting a status: that status" 401 "$(wsh '/deny?status=1' | status)"
+check "ws: open setting a status: its body" "no token" "$(curl -s --max-time 2 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$BASE/deny?status=1")"
+check "ws: version 8: 426" 426 "$(wsh /echo 8 | status)"
+contains "ws: version 8: the version wanted" "sec-websocket-version: 13" "$(wsh /echo 8)"
+check "ws: no handler: 404" 404 "$(wsh /nothing | status)"
+check "ws: bad key: 400" 400 "$(code -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: short' "$BASE/echo")"
+check "ws: POST: 400" 400 "$(code -X POST -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$BASE/echo")"
+check "ws: a handler file is no page" 404 "$(code "$BASE/ws/echo.php")"
+check "ws: nor through a dot segment" 404 "$(code --path-as-is "$BASE/sub/../ws/echo.php")"
+if command -v node >/dev/null && node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)'; then
+    while IFS= read -r line; do
+        case $line in
+            "ok   "*) pass "ws: ${line#ok   }" ;;
+            "FAIL "*) fail "ws: ${line#FAIL }" ;;
+        esac
+    done < <(node "$(dirname "$0")/ws-client.mjs" "ws://127.0.0.1:$PORT" 2>&1)
+else
+    echo "skip the WebSocket messages: no node with a WebSocket client"
+fi
+
+echo "== the WebSocket demo (site_demo_ws)"
+DEMO=$(readlink -f "$(dirname "$0")/../../../../site_demo_ws")
+DPORT=$((PORT + 5))
+DBASE="http://127.0.0.1:$DPORT"
+PROBE=/style.css start demo "$DPORT" -t "$DEMO"
+for page in / /chat.html /chat.js /echo.html /echo.js /announce.php; do
+    check "demo: $page" 200 "$(code "$DBASE$page")"
+done
+check "demo: its handlers are no pages" 404 "$(code "$DBASE/ws/chat.php")"
+DH=$(curl -s -D - --max-time 2 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+    "$DBASE/chat?room=lobby" | tr -d '\r')
+check "demo: a chat without a name: 400" 400 "$(printf '%s\n' "$DH" | status)"
+contains "demo: and why" "Give a name of 1 to 20" "$DH"
+if command -v node >/dev/null && node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)'; then
+    DOUT=$(node "$(dirname "$0")/ws-demo.mjs" "ws://127.0.0.1:$DPORT" 2>&1)
+    DRC=$?
+    while IFS= read -r line; do
+        case $line in
+            "ok   "*) pass "demo: ${line#ok   }" ;;
+            "FAIL "*) fail "demo: ${line#FAIL }" ;;
+        esac
+    done <<<"$DOUT"
+    check "demo: the node checks ran to their end" 0 "$DRC"
+    [ "$DRC" -eq 0 ] || printf '%s\n' "$DOUT" | grep -v '^ok' | head -20
+else
+    echo "skip the demo's WebSocket messages: no node with a WebSocket client"
 fi
 
 echo "== worker mode: nothing of one client's request reaches the next"

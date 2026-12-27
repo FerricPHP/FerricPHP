@@ -3,7 +3,6 @@
 //! `popen()` / `pclose()`: process pipes as plain streams.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::fs::File;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::ExitStatusExt;
@@ -19,7 +18,8 @@ use crate::res::{self, path_arg, str_arg};
 
 thread_local! {
     /// Children of open `popen()` streams, by library stream id.
-    static CHILDREN: RefCell<HashMap<u64, Child>> = RefCell::new(HashMap::new());
+    static CHILDREN: RefCell<rustc_hash::FxHashMap<u64, Child>> =
+        const { RefCell::new(rustc_hash::FxHashMap::with_hasher(rustc_hash::FxBuildHasher)) };
 }
 
 fn popen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -63,9 +63,7 @@ fn popen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Bool(false));
     };
     let mode_s = php_runtime::message::text(&mode).into_owned();
-    let mut stream = plain::stream_from_file(File::from(fd), &mode_s, true);
-    // _php_stream_fopen_from_pipe(): NO_SEEK, but the position stays 0.
-    stream.position = 0;
+    let stream = plain::stream_from_pipe(File::from(fd), &mode_s);
     CHILDREN.with(|m| m.borrow_mut().insert(stream.id(), child));
     Ok(res::new_stream(stream, None))
 }
@@ -92,7 +90,9 @@ fn pclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let mut closed = 0;
     if let Some(mut s) = cell.take() {
-        closed = bridge::run(vm, || s.close())?;
+        let ret = bridge::run(vm, || s.close());
+        cell.release_context();
+        closed = ret?;
     }
     r.close();
     // `FG(pclose_ret)`: the child's exit status for a `popen()` stream,
@@ -106,8 +106,18 @@ fn pclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// Reaps the child of a closed `popen()` stream (called by `fclose()`).
 pub fn reap(stream_id: u64) {
-    let child = CHILDREN.with(|m| m.borrow_mut().remove(&stream_id));
-    let _ = exit_code(child);
+    // Every fclose() comes here: most streams are not pipes.
+    let child = CHILDREN.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.is_empty() {
+            None
+        } else {
+            m.remove(&stream_id)
+        }
+    });
+    if child.is_some() {
+        let _ = exit_code(child);
+    }
 }
 
 /// Registers the functions of this module.

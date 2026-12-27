@@ -28,7 +28,7 @@ use crate::stream::{
     copy_to_stream, BufferMode, Stream, StreamOption, OPT_OK, SEEK_CUR, SEEK_END, SEEK_SET,
 };
 use crate::sys;
-use crate::util::{find_bytes, os_path, starts_with_ci};
+use crate::util::{find_byte, find_bytes, os_path, starts_with_ci};
 use crate::wrapper::{self, REPORT_ERRORS, USE_PATH};
 
 /// `FILE_USE_INCLUDE_PATH`.
@@ -266,8 +266,8 @@ pub fn file(
 }
 
 fn detect_mac(buf: &[u8]) -> bool {
-    let cr = buf.iter().position(|&c| c == b'\r');
-    let lf = buf.iter().position(|&c| c == b'\n');
+    let cr = find_byte(buf, b'\r');
+    let lf = find_byte(buf, b'\n');
     matches!(cr, Some(c) if lf != Some(c + 1) && lf.is_none_or(|l| l >= c))
 }
 
@@ -318,7 +318,7 @@ fn for_each_line(
 ) -> bool {
     let mut s = 0usize;
     let e = buf.len();
-    let Some(first) = buf.iter().position(|&c| c == eol) else {
+    let Some(first) = find_byte(buf, eol) else {
         return e == 0 || f(buf);
     };
     let mut p = first;
@@ -329,7 +329,7 @@ fn for_each_line(
                 return false;
             }
             s = p;
-            match buf[p..].iter().position(|&c| c == eol) {
+            match find_byte(&buf[p..], eol) {
                 Some(i) => p += i,
                 None => break,
             }
@@ -347,7 +347,7 @@ fn for_each_line(
                 p += 1;
                 s = p;
             }
-            match buf[p.min(e)..].iter().position(|&c| c == eol) {
+            match find_byte(&buf[p.min(e)..], eol) {
                 Some(i) => p += i,
                 None => break,
             }
@@ -747,7 +747,7 @@ pub fn stream_set_timeout(stream: &mut Stream, seconds: i64, microseconds: i64) 
 
 /// `stream_is_local()` for a stream.
 pub fn stream_is_local(stream: &Stream) -> bool {
-    stream.wrapper.as_ref().is_some_and(|w| !w.is_url)
+    stream.wrapper().is_some_and(|w| !w.is_url)
 }
 
 /// `stream_is_local()` for a URL.
@@ -904,6 +904,7 @@ fn is_url_path(p: &[u8]) -> bool {
 
 /// `symlink($target, $link)`.
 pub fn symlink(target: &[u8], link: &[u8]) -> bool {
+    use std::os::unix::ffi::OsStrExt;
     let Some(source_p) = paths::expand_filepath(link) else {
         diag::warning("No such file or directory");
         return false;
@@ -920,7 +921,6 @@ pub fn symlink(target: &[u8], link: &[u8]) -> bool {
     if !paths::check_open_basedir(&dest_p) || !paths::check_open_basedir(&source_p) {
         return false;
     }
-    use std::os::unix::ffi::OsStrExt;
     match std::os::unix::fs::symlink(
         std::path::Path::new(std::ffi::OsStr::from_bytes(target)),
         os_path(&source_p),

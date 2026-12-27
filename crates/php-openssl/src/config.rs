@@ -9,7 +9,9 @@ use crate::constants::{
     OPENSSL_KEYTYPE_ED448, OPENSSL_KEYTYPE_RSA, OPENSSL_KEYTYPE_X25519, OPENSSL_KEYTYPE_X448,
 };
 use crate::error::PhpResult;
-use crate::ffi::{self, pkey_id, Bio, Cipher, Conf, ExtTarget, Md, Pkey, PkeyCtx};
+use crate::ffi::{self, Bio, Cipher, ExtTarget, Md};
+use crate::nconf::Conf;
+use crate::pk::Pkey;
 use crate::value::{PhpArray, PhpValue};
 use crate::OpenSsl;
 
@@ -70,14 +72,20 @@ pub(crate) struct ReqConfig {
     /// Loaded only for its error-queue side effects, as in PHP.
     pub _global_config: Option<Conf>,
     pub req_config: Conf,
+    /// libcrypto's copy of `req_config`, made when the extension code
+    /// still on libcrypto first needs it.
+    pub ffi_conf: std::cell::OnceCell<Option<ffi::Conf>>,
     pub section_name: Vec<u8>,
     pub digest: Option<Md>,
+    /// `digest` for the code signing in Rust (`None` for `EVP_md_null`
+    /// or a digest not found here).
+    pub md: Option<crate::evp::digest::Md>,
     pub extensions_section: Option<Vec<u8>>,
     pub request_extensions_section: Option<Vec<u8>>,
     pub priv_key_bits: i64,
     pub priv_key_type: i64,
     pub priv_key_encrypt: bool,
-    pub priv_key_encrypt_cipher: Option<Cipher>,
+    pub priv_key_encrypt_cipher: Option<crate::evp::Cipher>,
     pub curve_name: i32,
 }
 
@@ -99,6 +107,32 @@ pub(crate) fn cipher_from_algo(algo: i64) -> Option<Cipher> {
     ffi::cipher_by_name(name.as_bytes())
 }
 
+/// `php_openssl_get_evp_cipher_from_algo` over the Rust ciphers.
+pub(crate) fn evp_cipher_from_algo(algo: i64) -> Option<crate::evp::Cipher> {
+    let name = CIPHER_NAMES.get(usize::try_from(algo).ok()?)?;
+    crate::evp::Cipher::by_name(name.as_bytes())
+}
+
+/// The name of an `OPENSSL_ALGO_*` digest.
+fn algo_md_name(algo: i64) -> Option<&'static str> {
+    Some(match algo {
+        1 => "SHA1",
+        2 => "MD5",
+        3 => "MD4",
+        6 => "SHA224",
+        7 => "SHA256",
+        8 => "SHA384",
+        9 => "SHA512",
+        10 => "RIPEMD160",
+        _ => return None,
+    })
+}
+
+/// `php_openssl_get_evp_md_from_algo` over the Rust digests.
+pub(crate) fn md_alg_from_algo(algo: i64) -> Option<crate::evp::digest::Md> {
+    crate::evp::digest::Md::by_name(algo_md_name(algo)?.as_bytes())
+}
+
 /// `php_openssl_get_evp_md_from_algo`.
 pub(crate) fn md_from_algo(algo: i64) -> Option<Md> {
     let name: &str = match algo {
@@ -117,21 +151,41 @@ pub(crate) fn md_from_algo(algo: i64) -> Option<Md> {
 
 /// `php_openssl_conf_get_string`: lookup without leaving errors behind.
 pub(crate) fn conf_get_string(conf: &Conf, group: Option<&[u8]>, name: &str) -> Option<Vec<u8>> {
-    ffi::err_set_mark();
-    let s = conf.get_string(group, name.as_bytes());
-    ffi::err_pop_to_mark();
-    s
+    conf.get_string_quiet(group, name.as_bytes())
 }
 
+/// `php_openssl_conf_get_number`.
 fn conf_get_number(conf: &Conf, group: Option<&[u8]>, name: &str) -> i64 {
-    ffi::err_set_mark();
-    let n = conf.get_number(group, name.as_bytes());
-    ffi::err_pop_to_mark();
-    n
+    conf.get_number_quiet(group, name.as_bytes())
+}
+
+impl ReqConfig {
+    /// libcrypto's copy of the configuration.
+    pub(crate) fn ffi_conf(&self) -> Option<&ffi::Conf> {
+        ffi_conf_of(&self.req_config, &self.ffi_conf)
+    }
+}
+
+fn ffi_conf_of<'a>(
+    conf: &Conf,
+    cell: &'a std::cell::OnceCell<Option<ffi::Conf>>,
+) -> Option<&'a ffi::Conf> {
+    cell.get_or_init(|| conf.to_ffi()).as_ref()
 }
 
 fn lossy(b: &[u8]) -> String {
     php_runtime::message::text(b).into_owned()
+}
+
+/// OpenSSL 3.0.13's object table is process-global and `OBJ_create`
+/// takes no lock: one lock for every create (`oid_file` and
+/// `oid_section`) keeps PHP's check-then-create atomic for multi-threaded
+/// embedders.
+fn oid_lock() -> std::sync::MutexGuard<'static, ()> {
+    static OID_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    OID_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl OpenSsl {
@@ -151,23 +205,21 @@ impl OpenSsl {
             .clone()
             .unwrap_or_else(|| b"req".to_vec());
 
-        let global_config = Conf::new();
-        if let Some(g) = &global_config {
-            if !g.load(self.default_config_file()) {
-                self.store_errors();
-            }
+        let global_config = Conf::load(self.default_config_file());
+        if global_config.is_none() {
+            self.store_errors();
         }
-        let Some(req_config) = Conf::new() else {
+        let Some(req_config) = Conf::load(&config_filename) else {
             return Ok(None);
         };
-        if !req_config.load(&config_filename) {
-            return Ok(None);
-        }
+        let ffi_conf = std::cell::OnceCell::new();
 
         if let Some(oid_file) = conf_get_string(&req_config, None, "oid_file") {
             if let Some(path) = self.check_path(&oid_file, 0, false, false, Some("oid_file"))? {
                 if let Some(bio) = Bio::file(&path, "r") {
+                    let guard = oid_lock();
                     ffi::obj_create_objects(&bio);
+                    drop(guard);
                     drop(bio);
                     self.store_errors();
                 }
@@ -221,7 +273,7 @@ impl OpenSsl {
         let mut priv_key_encrypt_cipher = None;
         if priv_key_encrypt {
             if let Some(algo) = a.encrypt_key_cipher {
-                let Some(c) = cipher_from_algo(algo) else {
+                let Some(c) = evp_cipher_from_algo(algo) else {
                     self.warn("Unknown cipher algorithm for private key");
                     return Ok(None);
                 };
@@ -232,25 +284,43 @@ impl OpenSsl {
         if digest_name.is_none() {
             digest_name = conf_get_string(&req_config, sec, "default_md");
         }
+        // strcmp(digest_name, "null"): the C string ends at a NUL.
+        let is_null = |n: &[u8]| n.split(|&b| b == 0).next() == Some(&b"null"[..]);
         let mut digest = match &digest_name {
-            Some(n) if n == b"null" => ffi::md_null(),
+            Some(n) if is_null(n) => ffi::md_null(),
             Some(n) => ffi::md_by_name(n),
             None => None,
         };
+        let mut md_name = digest_name.as_deref().filter(|_| digest.is_some());
         if digest.is_none() {
             digest = ffi::md_by_name(b"sha1");
             self.store_errors();
+            md_name = Some(&b"sha1"[..]);
         }
+        // The same digest for the code signing in Rust, looked up without
+        // raising again; none for EVP_md_null.
+        let md = md_name.filter(|n| !is_null(n)).and_then(|n| {
+            let mark = crate::pk::err::set_mark();
+            let md = crate::evp::digest::Md::by_name(n);
+            crate::pk::err::pop_to_mark(mark);
+            md
+        });
 
         if let Some(s) = &extensions_section {
-            if !self.config_check_syntax("extensions_section", &config_filename, s, &req_config) {
+            if !self.config_check_syntax(
+                "extensions_section",
+                &config_filename,
+                s,
+                &req_config,
+                &ffi_conf,
+            ) {
                 return Ok(None);
             }
         }
 
         let mut curve_name = 0;
         if let Some(c) = &a.curve_name {
-            curve_name = ffi::sn2nid(c);
+            curve_name = crate::obj::sn2nid_bytes(c);
             if curve_name == 0 {
                 self.warn(format!("Unknown elliptic curve (short) name {}", lossy(c)));
                 return Ok(None);
@@ -258,7 +328,10 @@ impl OpenSsl {
         }
 
         if let Some(mask) = conf_get_string(&req_config, sec, "string_mask") {
-            if !ffi::set_default_string_mask(&mask) {
+            let ok = crate::cert::mbstr::set_default_mask_asc(&mask);
+            // libcrypto keeps its own copy, for what it still builds.
+            ffi::set_default_string_mask(&mask);
+            if !ok {
                 self.warn(format!(
                     "Invalid global string mask setting {}",
                     lossy(&mask)
@@ -273,6 +346,7 @@ impl OpenSsl {
                 &config_filename,
                 s,
                 &req_config,
+                &ffi_conf,
             ) {
                 return Ok(None);
             }
@@ -281,8 +355,10 @@ impl OpenSsl {
         Ok(Some(ReqConfig {
             _global_config: global_config,
             req_config,
+            ffi_conf,
             section_name,
             digest,
+            md,
             extensions_section,
             request_extensions_section,
             priv_key_bits: i64::from(priv_key_bits),
@@ -300,8 +376,22 @@ impl OpenSsl {
         file: &[u8],
         section: &[u8],
         conf: &Conf,
+        ffi_conf: &std::cell::OnceCell<Option<ffi::Conf>>,
     ) -> bool {
-        if conf.add_extensions(section, &ExtTarget::Test) {
+        // The syntax is checked here, or by libcrypto where an extension is
+        // not ported.
+        let saved = crate::evp::err_snapshot();
+        let mut ctx = crate::cert::v3conf::Ctx::test();
+        let ok = match crate::cert::v3conf::add_nconf_sk(conf, &mut ctx, section, None) {
+            Ok(()) => true,
+            Err(crate::cert::v3conf::Fail::Error) => false,
+            Err(crate::cert::v3conf::Fail::Unsupported) => {
+                crate::evp::err_restore(saved);
+                ffi_conf_of(conf, ffi_conf)
+                    .is_some_and(|f| f.add_extensions(section, &ExtTarget::Test))
+            }
+        };
+        if ok {
             return true;
         }
         self.store_errors();
@@ -315,9 +405,6 @@ impl OpenSsl {
 
     /// `php_openssl_add_oid_section`.
     fn add_oid_section(&mut self, conf: &Conf) -> bool {
-        // OpenSSL's object table is process-global; make PHP's
-        // check-then-create atomic for multi-threaded embedders.
-        static OID_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let Some(sect) = conf_get_string(conf, None, "oid_section") else {
             return true;
         };
@@ -326,12 +413,10 @@ impl OpenSsl {
             self.warn(format!("Problem loading oid section {}", lossy(&sect)));
             return false;
         };
-        let _guard = OID_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = oid_lock();
         for v in values {
-            if ffi::sn2nid(&v.name) == 0
-                && ffi::ln2nid(&v.name) == 0
+            if crate::obj::sn2nid_bytes(&v.name) == 0
+                && crate::obj::ln2nid_bytes(&v.name) == 0
                 && ffi::obj_create(&v.value, &v.name) == 0
             {
                 self.store_errors();
@@ -358,104 +443,182 @@ impl OpenSsl {
             ));
             return None;
         }
-        let (id, name) = match t {
-            OPENSSL_KEYTYPE_RSA => (pkey_id::RSA, "RSA"),
-            OPENSSL_KEYTYPE_DSA => (pkey_id::DSA, "DSA"),
-            OPENSSL_KEYTYPE_DH => (pkey_id::DH, "DH"),
-            OPENSSL_KEYTYPE_EC => (pkey_id::EC, "EC"),
-            OPENSSL_KEYTYPE_X25519 => (pkey_id::X25519, "X25519"),
-            OPENSSL_KEYTYPE_ED25519 => (pkey_id::ED25519, "ED25519"),
-            OPENSSL_KEYTYPE_X448 => (pkey_id::X448, "X448"),
-            OPENSSL_KEYTYPE_ED448 => (pkey_id::ED448, "ED448"),
-            _ => {
-                self.warn("Unsupported private key type");
-                return None;
-            }
-        };
+        if ![
+            OPENSSL_KEYTYPE_RSA,
+            OPENSSL_KEYTYPE_DSA,
+            OPENSSL_KEYTYPE_DH,
+            OPENSSL_KEYTYPE_EC,
+            OPENSSL_KEYTYPE_X25519,
+            OPENSSL_KEYTYPE_ED25519,
+            OPENSSL_KEYTYPE_X448,
+            OPENSSL_KEYTYPE_ED448,
+        ]
+        .contains(&t)
+        {
+            self.warn("Unsupported private key type");
+            return None;
+        }
         let randfile = conf_get_string(&req.req_config, Some(&req.section_name), "RANDFILE");
-        let seeded = self.load_rand_file(randfile.as_deref());
-        let key = self.generate_key_inner(req, id, name);
+        let seeded = Self::load_rand_file(randfile.as_deref());
+        let key = self.generate_key_inner(req, t);
         if seeded {
             self.write_rand_file(randfile.as_deref());
         }
         key
     }
 
-    #[allow(clippy::cast_possible_truncation)]
-    fn generate_key_inner(&mut self, req: &ReqConfig, id: i32, name: &str) -> Option<Pkey> {
-        let bits = req.priv_key_bits as i32;
-        let Some(mut ctx) = PkeyCtx::from_name(name) else {
-            self.store_errors();
+    /// The parameter and key generation of `php_openssl_generate_private_key`.
+    fn generate_key_inner(&mut self, req: &ReqConfig, t: i64) -> Option<Pkey> {
+        use crate::pk::ecx::{EcxKey, EcxKind};
+        use crate::pk::{ec, ffc, rsa, Key};
+        let bits = u32::try_from(req.priv_key_bits.clamp(0, i64::from(u32::MAX))).unwrap_or(0);
+        if t == OPENSSL_KEYTYPE_EC && req.curve_name == 0 {
+            self.warn("Missing configuration value: \"curve_name\" not set");
             return None;
+        }
+        let key = match t {
+            OPENSSL_KEYTYPE_RSA => rsa::generate(bits).map(Key::Rsa),
+            OPENSSL_KEYTYPE_DSA => ffc::dsa_paramgen(bits)
+                .and_then(|p| ffc::dsa_keygen(&p))
+                .map(Key::Dsa),
+            OPENSSL_KEYTYPE_DH => ffc::dh_paramgen(bits)
+                .and_then(|p| ffc::dh_keygen(&p, None))
+                .map(|k| Key::Dh { key: k, dhx: false }),
+            // EVP_PKEY_CTX_set_ec_paramgen_curve_nid names the group by its
+            // NID's short name, which the provider's ossl_ec_curve_name2nid
+            // refuses unless it is a curve's (one oid_section added, say).
+            OPENSSL_KEYTYPE_EC if ec::curve_sn(req.curve_name).is_none() => {
+                crate::pk::err::raise(crate::pk::err::lib::EC, ec::reason::INVALID_CURVE);
+                None
+            }
+            OPENSSL_KEYTYPE_EC => ec::Group::by_nid(req.curve_name)
+                .and_then(ec::EcKey::generate)
+                .map(|k| Key::Ec {
+                    key: k,
+                    explicit: false,
+                }),
+            _ => {
+                let kind = match t {
+                    OPENSSL_KEYTYPE_X25519 => EcxKind::X25519,
+                    OPENSSL_KEYTYPE_ED25519 => EcxKind::Ed25519,
+                    OPENSSL_KEYTYPE_X448 => EcxKind::X448,
+                    _ => EcxKind::Ed448,
+                };
+                EcxKey::generate(kind).map(Key::Ecx)
+            }
         };
-        if id != pkey_id::RSA {
-            if !ctx.paramgen_init() {
-                self.store_errors();
-                return None;
-            }
-            let ok = match id {
-                pkey_id::DSA => ctx.set_dsa_paramgen_bits(bits),
-                pkey_id::DH => ctx.set_dh_paramgen_prime_len(bits),
-                pkey_id::EC => {
-                    if req.curve_name == 0 {
-                        self.warn("Missing configuration value: \"curve_name\" not set");
-                        return None;
-                    }
-                    ctx.set_ec_curve(req.curve_name)
-                }
-                _ => true,
-            };
-            if !ok {
-                self.store_errors();
-                return None;
-            }
-            let Some(params) = ctx.paramgen() else {
-                self.store_errors();
-                return None;
-            };
-            let Some(c) = PkeyCtx::from_pkey(&params) else {
-                self.store_errors();
-                return None;
-            };
-            ctx = c;
-        }
-        if !ctx.keygen_init() {
-            self.store_errors();
-            return None;
-        }
-        if id == pkey_id::RSA && !ctx.set_rsa_keygen_bits(bits) {
-            self.store_errors();
-            return None;
-        }
-        let key = ctx.keygen();
         if key.is_none() {
             self.store_errors();
         }
-        key
+        key.map(Pkey::new)
     }
 
-    /// `php_openssl_load_rand_file`; returns `seeded`.
-    fn load_rand_file(&mut self, file: Option<&[u8]>) -> bool {
-        let Some(file) = file.map(<[u8]>::to_vec).or_else(ffi::rand_file_name) else {
+    /// `php_openssl_load_rand_file`; returns `seeded`. The DRBG is always
+    /// seeded (`RAND_status()` is 1), so a file that cannot be read only
+    /// leaves its error queued.
+    fn load_rand_file(file: Option<&[u8]>) -> bool {
+        let Some(file) = file.map(<[u8]>::to_vec).or_else(rand_file_name) else {
             return false;
         };
-        if ffi::rand_load_file(&file) < 0 {
-            if ffi::rand_status() == 0 {
-                self.store_errors();
-                self.warn("Unable to load random state; not enough random data!");
-            }
-            return false;
-        }
-        true
+        rand_load_file(&file) >= 0
     }
 
     /// `php_openssl_write_rand_file` (only called when seeded).
     fn write_rand_file(&mut self, file: Option<&[u8]>) {
-        let file = file.map(<[u8]>::to_vec).or_else(ffi::rand_file_name);
-        if file.as_deref().is_none_or(|f| ffi::rand_write_file(f) < 0) {
+        let file = file.map(<[u8]>::to_vec).or_else(rand_file_name);
+        if file.as_deref().is_none_or(|f| rand_write_file(f) < 0) {
             self.store_errors();
             self.warn("Unable to write random state");
         }
+    }
+}
+
+/// `RAND_R_*` (randerr.h).
+const RAND_R_CANNOT_OPEN_FILE: u32 = 121;
+const RAND_R_INTERNAL_ERROR: u32 = 113;
+const RAND_R_NOT_A_REGULAR_FILE: u32 = 122;
+/// `RAND_BUF_SIZE` of randfile.c.
+const RAND_BUF_SIZE: usize = 1024;
+
+fn os_path(file: &[u8]) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    std::path::PathBuf::from(std::ffi::OsStr::from_bytes(file))
+}
+
+/// `RAND_file_name`: `$RANDFILE`, else `$HOME/.rnd`.
+fn rand_file_name() -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStringExt;
+    let env = |k: &str| {
+        std::env::var_os(k)
+            .map(OsStringExt::into_vec)
+            .filter(|v| !v.is_empty())
+    };
+    let (mut s, randfile) = match env("RANDFILE") {
+        Some(s) => (s, true),
+        None => (env("HOME")?, false),
+    };
+    // A 4 KiB buffer (`buffer[MAXPATHLEN]` in PHP).
+    let limit = 4096;
+    if randfile {
+        (s.len() + 1 < limit).then_some(s)
+    } else {
+        if s.len() + 1 + 4 + 1 >= limit {
+            return None;
+        }
+        s.extend_from_slice(b"/.rnd");
+        Some(s)
+    }
+}
+
+/// `RAND_load_file(file, -1)`: the bytes read (mixed into nothing: the
+/// DRBG is seeded from the OS), or -1 with `RAND_R_CANNOT_OPEN_FILE`.
+fn rand_load_file(file: &[u8]) -> i64 {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(os_path(file)) else {
+        crate::pk::err::raise(crate::pk::err::lib::RAND, RAND_R_CANNOT_OPEN_FILE);
+        return -1;
+    };
+    let Ok(meta) = f.metadata() else {
+        crate::pk::err::raise(crate::pk::err::lib::RAND, RAND_R_INTERNAL_ERROR);
+        return -1;
+    };
+    // A regular file is read whole; anything else for RAND_DRBG_STRENGTH
+    // (256) bytes.
+    let want = if meta.is_file() { meta.len() } else { 256 };
+    let mut buf = Vec::new();
+    let n = f.by_ref().take(want).read_to_end(&mut buf).unwrap_or(0);
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// `RAND_write_file`: 1024 random bytes over the start of `file`, created
+/// with mode 0600; the count written, or -1.
+fn rand_write_file(file: &[u8]) -> i64 {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let path = os_path(file);
+    if std::fs::metadata(&path).is_ok_and(|m| !m.is_file()) {
+        crate::pk::err::raise(crate::pk::err::lib::RAND, RAND_R_NOT_A_REGULAR_FILE);
+        return -1;
+    }
+    let mut buf = [0u8; RAND_BUF_SIZE];
+    if getrandom::fill(&mut buf).is_err() {
+        return -1;
+    }
+    let out = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .or_else(|_| std::fs::File::create(&path));
+    let Ok(mut out) = out else {
+        crate::pk::err::raise(crate::pk::err::lib::RAND, RAND_R_CANNOT_OPEN_FILE);
+        return -1;
+    };
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    match out.write_all(&buf) {
+        Ok(()) => 1024,
+        Err(_) => 0,
     }
 }
 

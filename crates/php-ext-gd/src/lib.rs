@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/gd` for the FerricPHP VM: binds the `php-gd` library (`GdImage`,
+//! `ext/gd` for the `FerricPHP` VM: binds the `php-gd` library (`GdImage`,
 //! `GdFont`, the `image*` functions and the GD constants) through the
 //! `php_vm::ext` extension API. Ref: ext/gd/gd.c, ext/gd/gd.stub.php.
 
@@ -58,7 +58,7 @@ impl Extension for Gd {
         m.alias("imagettfbbox", "imageftbbox");
         m.alias("imagettftext", "imagefttext");
         m.info(module_info);
-        m.on_request_shutdown(|_vm| php_gd::ffi::font_cache_shutdown());
+        m.on_request_shutdown(|_vm| php_gd::image::font_cache_shutdown());
     }
 }
 
@@ -66,7 +66,7 @@ impl Extension for Gd {
 fn module_info(_vm: &mut Vm) -> Vec<InfoItem> {
     let mut out = vec![InfoItem::TableStart];
     for (k, v) in info::minfo_rows() {
-        out.push(InfoItem::Row(vec![k.to_string(), v.to_string()]));
+        out.push(InfoItem::Row(vec![k.to_string(), v.clone()]));
     }
     out.push(InfoItem::TableEnd);
     out.push(InfoItem::IniEntries);

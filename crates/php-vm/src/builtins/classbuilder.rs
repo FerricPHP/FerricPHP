@@ -22,14 +22,48 @@ pub struct ClassBuilder {
     parent: Option<Rc<Class>>,
     interfaces: Vec<Rc<Class>>,
     flags: u32,
-    consts: Vec<(ZStr, Value, u32, Vec<AttributeInfo>)>,
+    consts: Vec<(ZStr, ConstExpr, u32, Vec<AttributeInfo>, ConstType)>,
     props: Vec<(ZStr, u32, Option<&'static str>, Option<Value>)>,
     statics: Vec<(ZStr, u32, Value)>,
     methods: Vec<(&'static str, u32, BuiltinFn)>,
+    /// Methods' [`crate::func::BeforeArgsFn`]s, by index in `methods`.
+    before_args: Vec<(usize, crate::func::BeforeArgsFn)>,
     internal: InternalKind,
     hooks: Option<Rc<crate::ext::ClassHooks>>,
     enum_backing: EnumBacking,
     cases: Vec<(ZStr, Option<Value>)>,
+}
+
+/// The declared type of a constant a [`ClassBuilder`] adds.
+#[derive(Clone, Copy, Debug)]
+enum ConstType {
+    /// Its value's type: php-src's stubs declare every internal class
+    /// constant with one (`public const int CREATE = UNKNOWN;`), and it is
+    /// the value's.
+    OfValue,
+    /// A stub type.
+    Declared(&'static str),
+    /// None (a stub's `const NAME = ...;`).
+    Untyped,
+}
+
+/// The type a stub declares for a constant of value `v`
+/// ([`ConstType::OfValue`]).
+fn value_type(v: &Value) -> Option<crate::types::TypeDecl> {
+    use crate::types::mask;
+    use php_runtime::tymask;
+    let m = [
+        (tymask::LONG, mask::LONG),
+        (tymask::STRING, mask::STRING),
+        (tymask::DOUBLE, mask::DOUBLE),
+        (tymask::BOOL, mask::BOOL),
+        (tymask::NULL, mask::NULL),
+        (tymask::ARRAY, mask::ARRAY),
+    ]
+    .into_iter()
+    .find(|&(t, _)| v.ty_in(t))?
+    .1;
+    Some(crate::types::TypeDecl::simple(m))
 }
 
 /// Whether the class under construction is an enum, and of which kind.
@@ -113,6 +147,7 @@ impl ClassBuilder {
             props: Vec::new(),
             statics: Vec::new(),
             methods: Vec::new(),
+            before_args: Vec::new(),
             internal: InternalKind::None,
             hooks: None,
             enum_backing: EnumBacking::NotEnum,
@@ -187,22 +222,82 @@ impl ClassBuilder {
         self
     }
 
-    /// Adds a constant.
+    /// Adds a constant, of its value's type (`public const int NAME`), as
+    /// php-src's stubs declare every internal class constant.
     #[must_use]
     pub fn constant(mut self, name: &str, v: Value) -> Self {
         if self.consts.capacity() == 0 {
             self.consts.reserve_exact(8);
         }
-        self.consts
-            .push((ZStr::from(name), v, flags::PUBLIC, Vec::new()));
+        self.consts.push((
+            ZStr::from(name),
+            ConstExpr::Value(v),
+            flags::PUBLIC,
+            Vec::new(),
+            ConstType::OfValue,
+        ));
         self
     }
 
-    /// Adds a `#[\Deprecated]` constant: reading it emits
-    /// `Deprecated: Constant C::NAME is deprecated since X, message`
+    /// Adds a constant without a type (a stub's `const NAME = ...;`).
+    #[must_use]
+    pub fn untyped_constant(mut self, name: &str, v: Value) -> Self {
+        self.consts.push((
+            ZStr::from(name),
+            ConstExpr::Value(v),
+            flags::PUBLIC,
+            Vec::new(),
+            ConstType::Untyped,
+        ));
+        self
+    }
+
+    /// Adds a constant of stub type `ty` whose value `value` computes when
+    /// the constant is first read in a request (see
+    /// [`ConstExpr::Native`]); every reader (a fetch, `constant()`,
+    /// reflection, the compile's substitution) sees the value as if it
+    /// were [`Self::constant`]'s.
+    #[must_use]
+    pub fn lazy_constant(mut self, name: &str, ty: &'static str, value: fn() -> Value) -> Self {
+        self.consts.push((
+            ZStr::from(name),
+            ConstExpr::Native(value),
+            flags::PUBLIC,
+            Vec::new(),
+            ConstType::Declared(ty),
+        ));
+        self
+    }
+
+    /// Adds a `#[\Deprecated]` constant of its value's type: reading it
+    /// emits `Deprecated: Constant C::NAME is deprecated since X, message`
     /// (`since`/`message` may be empty).
     #[must_use]
-    pub fn deprecated_constant(mut self, name: &str, v: Value, since: &str, message: &str) -> Self {
+    pub fn deprecated_constant(self, name: &str, v: Value, since: &str, message: &str) -> Self {
+        self.push_deprecated(name, v, since, message, ConstType::OfValue)
+    }
+
+    /// [`Self::deprecated_constant`] without a type, as C code declares one
+    /// outside the stubs (`pdo_declare_deprecated_class_constant_long`).
+    #[must_use]
+    pub fn deprecated_untyped_constant(
+        self,
+        name: &str,
+        v: Value,
+        since: &str,
+        message: &str,
+    ) -> Self {
+        self.push_deprecated(name, v, since, message, ConstType::Untyped)
+    }
+
+    fn push_deprecated(
+        mut self,
+        name: &str,
+        v: Value,
+        since: &str,
+        message: &str,
+        ty: ConstType,
+    ) -> Self {
         let mut args = Vec::new();
         if !message.is_empty() {
             args.push((
@@ -224,8 +319,13 @@ impl ClassBuilder {
             source: None,
             class_cache: crate::class::AttrClassCache::default(),
         };
-        self.consts
-            .push((ZStr::from(name), v, flags::PUBLIC, vec![attr]));
+        self.consts.push((
+            ZStr::from(name),
+            ConstExpr::Value(v),
+            flags::PUBLIC,
+            vec![attr],
+            ty,
+        ));
         self
     }
 
@@ -258,6 +358,16 @@ impl ClassBuilder {
             self.methods.reserve_exact(8);
         }
         self.methods.push((sig, fl, f));
+        self
+    }
+
+    /// Gives the method added last `f`, run before its arguments are
+    /// parsed (see [`crate::func::BeforeArgsFn`]).
+    #[must_use]
+    pub fn before_args(mut self, f: crate::func::BeforeArgsFn) -> Self {
+        if let Some(i) = self.methods.len().checked_sub(1) {
+            self.before_args.push((i, f));
+        }
         self
     }
 
@@ -405,15 +515,24 @@ impl ClassBuilder {
                     }
                 }
             }
-            for (n, v, f, attrs) in &self.consts {
+            for (n, e, f, attrs, t) in &self.consts {
+                let value = match e {
+                    ConstExpr::Value(v) => Some(v.clone()),
+                    ConstExpr::Code(_) | ConstExpr::Native(_) => None,
+                };
+                let ty = match (t, &value) {
+                    (ConstType::OfValue, Some(v)) => value_type(v),
+                    (ConstType::Declared(s), _) => Some(parse_type(s)),
+                    (ConstType::OfValue | ConstType::Untyped, _) => None,
+                };
                 push_const(
                     Rc::new(ClassConst {
                         name: n.clone(),
-                        value: crate::class::ResetCell::new(Some(v.clone())),
-                        expr: ConstExpr::Value(v.clone()),
+                        value: crate::class::ResetCell::new(value),
+                        expr: e.clone(),
                         flags: *f,
                         class: name.clone(),
-                        ty: None,
+                        ty,
                         is_case: false,
                         evaluating: Cell::new(false),
                         doc_comment: None,
@@ -514,8 +633,11 @@ impl ClassBuilder {
             // Methods.
             let mut methods: NameMap<Rc<Method>> = name_map_with_capacity(nmethods);
             let mut order: Vec<ZStr> = Vec::with_capacity(nmethods);
-            for (sig, f, h) in &self.methods {
+            for (i, (sig, f, h)) in self.methods.iter().enumerate() {
                 let b = builtin_method(sig, None, *f, *h);
+                if let Some(&(_, hook)) = self.before_args.iter().find(|(j, _)| *j == i) {
+                    b.set_before_args(hook);
+                }
                 let bfl = b.flags & !flags::PURE;
                 let lc = b.name.to_ascii_lowercase();
                 let proto = parent
@@ -749,6 +871,71 @@ mod tests {
             &child.methods[b"second".as_slice()],
             &base.methods[b"second".as_slice()]
         ));
+    }
+
+    #[test]
+    fn lazy_constant_is_computed_when_first_read() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn version() -> Value {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            Value::Str(ZStr::from("1.2.3"))
+        }
+        let mut vm = vm();
+        let cls = ClassBuilder::new("LazyT")
+            .constant("EAGER", Value::Int(1))
+            .lazy_constant("V", "string", version)
+            .register(&mut vm);
+        assert_eq!(
+            cls.find_const(b"V".as_slice())
+                .and_then(|c| c.ty.as_ref().map(|t| t.mask)),
+            Some(crate::types::mask::STRING)
+        );
+        // Declaring the class does not compute it.
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+        let k = cls.find_const(b"V".as_slice()).expect("V").clone();
+        assert!(k.value.borrow().is_none());
+        assert_eq!(k.flags, flags::PUBLIC);
+        let name = ZStr::from("V");
+        for _ in 0..2 {
+            let v = vm.class_constant(&cls, &name).expect("read V");
+            assert_eq!(v.as_str().map(ZStr::as_bytes), Some(b"1.2.3".as_slice()));
+        }
+        // The first read stores the value, as `zend_update_class_constant`.
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+        assert!(k.value.borrow().is_some());
+        // Its place among the constants is its declaration's.
+        let names: Vec<&[u8]> = cls.consts.iter().map(|c| c.name.as_bytes()).collect();
+        assert_eq!(names, [b"EAGER".as_slice(), b"V".as_slice()]);
+    }
+
+    #[test]
+    fn constants_have_their_values_types() {
+        use crate::types::mask;
+        let mut vm = vm();
+        let cls = ClassBuilder::new("TypedT")
+            .constant("I", Value::Int(1))
+            .constant("S", Value::Str(ZStr::from("s")))
+            .constant("F", Value::Float(0.5))
+            .constant("N", Value::Null)
+            .untyped_constant("U", Value::Int(2))
+            .deprecated_constant("D", Value::Int(3), "8.4", "")
+            .deprecated_untyped_constant("DU", Value::Int(4), "8.5", "")
+            .register(&mut vm);
+        let ty = |n: &[u8]| {
+            let c = cls.find_const(n).expect("constant");
+            c.ty.as_ref().map(|t| (t.mask, t.classes.is_empty()))
+        };
+        assert_eq!(ty(b"I"), Some((mask::LONG, true)));
+        assert_eq!(ty(b"S"), Some((mask::STRING, true)));
+        assert_eq!(ty(b"F"), Some((mask::DOUBLE, true)));
+        assert_eq!(ty(b"N"), Some((mask::NULL, true)));
+        assert_eq!(ty(b"U"), None);
+        assert_eq!(ty(b"D"), Some((mask::LONG, true)));
+        assert_eq!(ty(b"DU"), None);
+        assert!(cls
+            .find_const(b"DU".as_slice())
+            .is_some_and(|c| c.is_deprecated()));
     }
 
     #[test]

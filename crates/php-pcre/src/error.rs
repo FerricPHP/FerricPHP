@@ -4,7 +4,41 @@
 
 use std::fmt;
 
-use crate::ffi;
+use crate::engine;
+
+// Generated: rustfmt would rewrap the long texts.
+#[rustfmt::skip]
+#[path = "error_texts.rs"]
+mod texts;
+
+/// `pcre2_get_error_message()`: the text of a PCRE2 match or UTF error
+/// (negative) or compile error (100 and up), empty for a code PCRE2 has
+/// no text for (`PCRE2_ERROR_BADDATA`).  Every text fits the 128-byte
+/// buffer `php_pcre.c` passes, so none is cut short.
+///
+/// The texts are those of php-src master's bundled PCRE2 10.44. The engine
+/// follows 10.50, which words seven of them differently (the test lists
+/// them) and has codes 10.44 does not; those get the engine's text.
+pub(crate) fn error_message(code: i32) -> Vec<u8> {
+    let text = if code >= 100 {
+        usize::try_from(code - 100)
+            .ok()
+            .and_then(|k| texts::COMPILE.get(k))
+    } else if code < 0 {
+        usize::try_from(-i64::from(code) - 1)
+            .ok()
+            .and_then(|k| texts::MATCH.get(k))
+    } else {
+        None
+    };
+    match text {
+        Some(t) => t.as_bytes().to_vec(),
+        None if code != 0 => pcre2_oxide::raw::error_message(code)
+            .map(|t| t.as_bytes().to_vec())
+            .unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
 
 /// The value of `preg_last_error()` (`PHP_PCRE_*_ERROR` in `php_pcre.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -79,11 +113,13 @@ impl PregError {
     /// (`pcre_handle_exec_error`).
     pub(crate) fn from_pcre2(rc: i32) -> Self {
         match rc {
-            ffi::PCRE2_ERROR_MATCHLIMIT => Self::BacktrackLimit,
-            ffi::PCRE2_ERROR_RECURSIONLIMIT => Self::RecursionLimit,
-            ffi::PCRE2_ERROR_BADUTFOFFSET => Self::BadUtf8Offset,
-            ffi::PCRE2_ERROR_JIT_STACKLIMIT => Self::JitStackLimit,
-            rc if (ffi::PCRE2_ERROR_UTF8_ERR21..=ffi::PCRE2_ERROR_UTF8_ERR1).contains(&rc) => {
+            engine::PCRE2_ERROR_MATCHLIMIT => Self::BacktrackLimit,
+            engine::PCRE2_ERROR_RECURSIONLIMIT => Self::RecursionLimit,
+            engine::PCRE2_ERROR_BADUTFOFFSET => Self::BadUtf8Offset,
+            engine::PCRE2_ERROR_JIT_STACKLIMIT => Self::JitStackLimit,
+            rc if (engine::PCRE2_ERROR_UTF8_ERR21..=engine::PCRE2_ERROR_UTF8_ERR1)
+                .contains(&rc) =>
+            {
                 Self::BadUtf8
             }
             _ => Self::Internal,
@@ -129,8 +165,6 @@ pub enum CompileError {
     /// `\C` in a pattern an in-pattern verb (`(*UTF)`) put in UTF mode,
     /// where it can match half a character (GH-21134).
     BackslashCInUtf,
-    /// `pcre2_maketables()` failed for a locale-aware pattern.
-    LocaleTables,
     /// `pcre2_pattern_info()` failed (should never happen).
     PatternInfo(i32),
 }
@@ -171,7 +205,6 @@ impl CompileError {
             Self::BackslashCInUtf => {
                 b"Compilation failed: using \\C is incompatible with UTF-8 mode".to_vec()
             }
-            Self::LocaleTables => b"Failed to generate locale character tables".to_vec(),
             Self::PatternInfo(rc) => {
                 format!("Internal pcre_pattern_info() error {rc}").into_bytes()
             }
@@ -234,35 +267,35 @@ mod tests {
     #[test]
     fn pcre2_mapping() {
         assert_eq!(
-            PregError::from_pcre2(ffi::PCRE2_ERROR_MATCHLIMIT),
+            PregError::from_pcre2(engine::PCRE2_ERROR_MATCHLIMIT),
             PregError::BacktrackLimit
         );
         assert_eq!(
-            PregError::from_pcre2(ffi::PCRE2_ERROR_RECURSIONLIMIT),
+            PregError::from_pcre2(engine::PCRE2_ERROR_RECURSIONLIMIT),
             PregError::RecursionLimit
         );
         assert_eq!(
-            PregError::from_pcre2(ffi::PCRE2_ERROR_UTF8_ERR1),
+            PregError::from_pcre2(engine::PCRE2_ERROR_UTF8_ERR1),
             PregError::BadUtf8
         );
         assert_eq!(
-            PregError::from_pcre2(ffi::PCRE2_ERROR_UTF8_ERR21),
+            PregError::from_pcre2(engine::PCRE2_ERROR_UTF8_ERR21),
             PregError::BadUtf8
         );
         assert_eq!(
-            PregError::from_pcre2(ffi::PCRE2_ERROR_BADUTFOFFSET),
+            PregError::from_pcre2(engine::PCRE2_ERROR_BADUTFOFFSET),
             PregError::BadUtf8Offset
         );
         assert_eq!(
-            PregError::from_pcre2(ffi::PCRE2_ERROR_JIT_STACKLIMIT),
+            PregError::from_pcre2(engine::PCRE2_ERROR_JIT_STACKLIMIT),
             PregError::JitStackLimit
         );
         assert_eq!(
-            PregError::from_pcre2(ffi::PCRE2_ERROR_BADOFFSET),
+            PregError::from_pcre2(engine::PCRE2_ERROR_BADOFFSET),
             PregError::Internal
         );
         assert_eq!(
-            PregError::from_pcre2(ffi::PCRE2_ERROR_INTERNAL),
+            PregError::from_pcre2(engine::PCRE2_ERROR_INTERNAL),
             PregError::Internal
         );
     }
@@ -304,6 +337,56 @@ mod tests {
         assert_eq!(
             CompileError::UnknownModifier(0xE9).message(),
             b"Unknown modifier '\xE9'"
+        );
+    }
+}
+
+#[cfg(test)]
+mod texts_tests {
+    use super::error_message;
+
+    /// Every code's text is the engine's (10.50's), except the ones 10.44
+    /// words differently, which are 10.44's. 10.44 has no text for 0 (its
+    /// `pcre2_get_error_message()` returns `PCRE2_ERROR_BADDATA`).
+    #[test]
+    fn error_texts_are_10_44s() {
+        let differ: [(i32, &[u8]); 8] = [
+            (0, b""),
+            (128, b"assertion expected after (?( or (?(?C)"),
+            (129, b"digit expected after (?+ or (?-"),
+            (178, b"digits missing in \\x{} or \\o{} or \\N{U+}"),
+            (198, b"atomic assertion expected after (?( or (?(?C)"),
+            (-51, b"NULL argument passed with non-zero length"),
+            (-65, b"internal error - duplicate substitution match"),
+            (-67, b"INTERNAL ERROR: invalid substring offset"),
+        ];
+        let mut wrong = Vec::new();
+        for code in (-1000..2000).chain([i32::MIN, i32::MAX]) {
+            let ours = error_message(code);
+            let engine = crate::engine::error_message(code);
+            let ok = match differ.iter().find(|(c, _)| *c == code) {
+                Some((_, text)) => ours == *text && ours != engine,
+                None => ours == engine,
+            };
+            if !ok {
+                wrong.push((
+                    code,
+                    String::from_utf8_lossy(&ours).into_owned(),
+                    String::from_utf8_lossy(&engine).into_owned(),
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert_eq!(error_message(-1), b"no match");
+        assert_eq!(error_message(0), b"");
+        assert_eq!(error_message(99), b"");
+        assert_eq!(
+            error_message(125),
+            b"length of lookbehind assertion is not limited"
+        );
+        assert_eq!(
+            error_message(148),
+            b"subpattern name is too long (maximum 128 code units)"
         );
     }
 }

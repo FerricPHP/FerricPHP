@@ -67,7 +67,7 @@ impl Sink for PhpStream {
 
 impl Source for PhpStream {
     fn eof(&mut self) -> bool {
-        self.with(Stream::eof).unwrap_or(true)
+        self.with(|s| s.eof()).unwrap_or(true)
     }
 
     fn read(&mut self, buf: &mut [u8]) -> Option<usize> {

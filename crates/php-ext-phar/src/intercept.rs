@@ -8,8 +8,8 @@
 //! called and a phar is executing) and falls back to the original handler.
 
 use php_runtime::Owned;
+use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 use php_ext_streams::bridge;
 use php_phar::intercept::{self as ic, InterceptStat, StatKind};
@@ -21,44 +21,33 @@ use php_vm::Vm;
 
 use crate::util::{bytes, executed};
 
-/// The handlers the wrappers replaced, in the order of
-/// [`ic::INTERCEPTED_FUNCTIONS`] ([`slot`]): the same for every VM.
-static ORIG: [OnceLock<NativeFn>; ic::INTERCEPTED_FUNCTIONS.len()] =
-    [const { OnceLock::new() }; ic::INTERCEPTED_FUNCTIONS.len()];
+/// The number of intercepted functions: [`PLAIN_FUNCS`], then [`STAT_FUNCS`].
+const SLOTS: usize = 22;
 
-/// The place of `name` in [`ORIG`], worked out at compile time.
-const fn slot(name: &str) -> usize {
-    let name = name.as_bytes();
-    let mut i = 0;
-    while i < ic::INTERCEPTED_FUNCTIONS.len() {
-        let other = ic::INTERCEPTED_FUNCTIONS[i].as_bytes();
-        let mut k = 0;
-        while k < name.len() && k < other.len() && name[k] == other[k] {
-            k += 1;
-        }
-        if k == name.len() && k == other.len() {
-            return i;
-        }
-        i += 1;
-    }
-    panic!("not an intercepted function")
+thread_local! {
+    // The original handler of each intercepted function, in its own slot
+    // (`PHAR_G(orig_fopen)` and the others), read on every call.
+    static ORIG: [Cell<Option<NativeFn>>; SLOTS] = const { [const { Cell::new(None) }; SLOTS] };
 }
 
-/// The handler that was there before the wrapper of the function at `slot`.
-#[inline]
 fn orig(slot: usize, vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    match ORIG[slot].get() {
+    match ORIG.with(|o| o.get(slot).and_then(Cell::get)) {
         Some(f) => f(vm, a),
         None => Ok(Value::Bool(false)),
     }
 }
 
-/// Replaces the handler of `name`, keeping its signature.
-fn wrap(vm: &mut Vm, name: &'static str, handler: NativeFn) {
+/// Replaces the handler of `name`, keeping its signature; the original
+/// goes to `slot`.
+fn wrap(vm: &mut Vm, slot: usize, name: &'static str, handler: NativeFn) {
     let Some(b) = vm.native_function(name) else {
         return;
     };
-    ORIG[slot(name)].get_or_init(|| b.handler);
+    ORIG.with(|o| {
+        if let Some(s) = o.get(slot) {
+            s.set(Some(b.handler));
+        }
+    });
     let mut nb = (*b).clone();
     nb.handler = handler;
     vm.functions
@@ -80,7 +69,7 @@ fn replace_path(a: &mut Args, p: Vec<u8>) {
 }
 
 macro_rules! path_fn {
-    ($fn:ident, $name:literal, $use_inc:expr) => {
+    ($fn:ident, $slot:literal, $use_inc:expr) => {
         fn $fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             if php_phar::registry::intercepted() {
                 if let Some(p) = path_of(a) {
@@ -93,16 +82,16 @@ macro_rules! path_fn {
                     }
                 }
             }
-            orig(const { slot($name) }, vm, a)
+            orig($slot, vm, a)
         }
     };
 }
 
-path_fn!(fopen, "fopen", |a: &Args| a.has(2)
+path_fn!(fopen, 0, |a: &Args| a.has(2)
     && matches!(a.at(2).into_owned(), Owned::Bool(true)));
-path_fn!(file_get_contents, "file_get_contents", |a: &Args| a.has(1)
+path_fn!(file_get_contents, 1, |a: &Args| a.has(1)
     && matches!(a.at(1).into_owned(), Owned::Bool(true)));
-path_fn!(readfile, "readfile", |a: &Args| a.has(1)
+path_fn!(readfile, 2, |a: &Args| a.has(1)
     && matches!(a.at(1).into_owned(), Owned::Bool(true)));
 
 fn opendir(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -114,7 +103,7 @@ fn opendir(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         }
     }
-    orig(const { slot("opendir") }, vm, a)
+    orig(3, vm, a)
 }
 
 fn is_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -126,7 +115,7 @@ fn is_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         }
     }
-    orig(const { slot("is_file") }, vm, a)
+    orig(4, vm, a)
 }
 
 fn is_link(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -138,7 +127,7 @@ fn is_link(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         }
     }
-    orig(const { slot("is_link") }, vm, a)
+    orig(5, vm, a)
 }
 
 /// `phar_fancy_stat()`.
@@ -197,50 +186,67 @@ fn stat_common(slot: usize, kind: StatKind, vm: &mut Vm, a: &mut Args) -> VmResu
 }
 
 macro_rules! stat_fns {
-    ($($fn:ident => ($name:literal, $kind:ident)),* $(,)?) => {
+    ($($fn:ident => ($name:literal, $kind:ident, $slot:literal)),* $(,)?) => {
         $(fn $fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-            stat_common(const { slot($name) }, StatKind::$kind, vm, a)
+            stat_common($slot, StatKind::$kind, vm, a)
         })*
 
-        const STAT_FUNCS: &[(&str, NativeFn)] = &[$(($name, $fn)),*];
+        const STAT_FUNCS: &[(usize, &str, NativeFn)] = &[$(($slot, $name, $fn)),*];
     };
 }
 
 stat_fns! {
-    file_exists => ("file_exists", Exists),
-    fileperms => ("fileperms", Perms),
-    fileinode => ("fileinode", Inode),
-    filesize => ("filesize", Size),
-    fileowner => ("fileowner", Owner),
-    filegroup => ("filegroup", Group),
-    fileatime => ("fileatime", Atime),
-    filemtime => ("filemtime", Mtime),
-    filectime => ("filectime", Ctime),
-    filetype => ("filetype", Type),
-    is_writable => ("is_writable", IsWritable),
-    is_readable => ("is_readable", IsReadable),
-    is_executable => ("is_executable", IsExecutable),
-    is_dir => ("is_dir", IsDir),
-    lstat => ("lstat", Lstat),
-    stat => ("stat", Stat),
+    file_exists => ("file_exists", Exists, 6),
+    fileperms => ("fileperms", Perms, 7),
+    fileinode => ("fileinode", Inode, 8),
+    filesize => ("filesize", Size, 9),
+    fileowner => ("fileowner", Owner, 10),
+    filegroup => ("filegroup", Group, 11),
+    fileatime => ("fileatime", Atime, 12),
+    filemtime => ("filemtime", Mtime, 13),
+    filectime => ("filectime", Ctime, 14),
+    filetype => ("filetype", Type, 15),
+    is_writable => ("is_writable", IsWritable, 16),
+    is_readable => ("is_readable", IsReadable, 17),
+    is_executable => ("is_executable", IsExecutable, 18),
+    is_dir => ("is_dir", IsDir, 19),
+    lstat => ("lstat", Lstat, 20),
+    stat => ("stat", Stat, 21),
 }
+
+/// The intercepted functions besides [`STAT_FUNCS`], with their slots.
+const PLAIN_FUNCS: [(usize, &str, NativeFn); 6] = [
+    (0, "fopen", fopen),
+    (1, "file_get_contents", file_get_contents),
+    (2, "readfile", readfile),
+    (3, "opendir", opendir),
+    (4, "is_file", is_file),
+    (5, "is_link", is_link),
+];
 
 /// Installs the interceptors (module startup).
 pub fn install(m: &mut ModuleBuilder<'_>) {
     let vm = m.vm();
-    let plain: [(&'static str, NativeFn); 6] = [
-        ("fopen", fopen),
-        ("file_get_contents", file_get_contents),
-        ("readfile", readfile),
-        ("opendir", opendir),
-        ("is_file", is_file),
-        ("is_link", is_link),
-    ];
-    for (name, f) in plain.into_iter().chain(STAT_FUNCS.iter().copied()) {
-        wrap(vm, name, f);
+    for (slot, name, f) in PLAIN_FUNCS.into_iter().chain(STAT_FUNCS.iter().copied()) {
+        wrap(vm, slot, name, f);
     }
-    debug_assert_eq!(
-        ic::INTERCEPTED_FUNCTIONS.len(),
-        plain.len() + STAT_FUNCS.len()
-    );
+    debug_assert_eq!(ic::INTERCEPTED_FUNCTIONS.len(), SLOTS);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every intercepted function keeps its original handler in a slot of
+    /// its own, and every name `php_phar` intercepts has one.
+    #[test]
+    fn each_interceptor_has_its_own_slot() {
+        let mut seen = [false; SLOTS];
+        for &(slot, name, _) in PLAIN_FUNCS.iter().chain(STAT_FUNCS) {
+            assert!(!seen[slot], "slot {slot} taken twice ({name})");
+            seen[slot] = true;
+            assert!(ic::INTERCEPTED_FUNCTIONS.contains(&name), "{name}");
+        }
+        assert!(seen.iter().all(|&s| s));
+    }
 }

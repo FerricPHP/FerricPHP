@@ -136,6 +136,8 @@ mod tests {
         output
     }
 
+    // The include hook's signature.
+    #[allow(clippy::unnecessary_wraps)]
     fn open(_vm: &mut Vm, _path: &[u8], _kind: &str) -> VmResult<IncludeOpen> {
         Ok(IncludeOpen::Opened {
             source: b"<?php declare(encoding='UTF-8'); echo '\xC3\xA9'; echo '\xE2\x82\xAC';"
@@ -323,6 +325,6 @@ mod tests {
         let actual = settings(&vm).script_encodings;
         let expected = state::with(|st| st.clone().parse_encoding_list(b"auto", 0).unwrap());
         assert_eq!(actual, expected);
-        assert!(!actual.is_empty());
+        assert_ne!(actual.len(), 0);
     }
 }

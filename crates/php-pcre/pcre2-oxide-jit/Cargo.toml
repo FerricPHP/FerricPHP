@@ -1,0 +1,40 @@
+# pcre2-oxide-jit 0.1.5 from github.com/BrineStorm/pcre2-oxide, commit
+# 3fc13ce2 (`crates/pcre2-jit`, the commit pcre2-oxide 0.1.5 was published
+# from), vendored for php-pcre; PATCHES.md lists the changes. The fields
+# the original inherits from its workspace are written out.
+[package]
+name = "pcre2-oxide-jit"
+version = "0.1.5"
+description = "Native code for patterns of the pure Rust port of PCRE2, made with Cranelift"
+edition = "2021"
+rust-version = "1.97"
+license = "BSD-3-Clause WITH PCRE2-exception"
+repository = "https://github.com/BrineStorm/pcre2-oxide"
+keywords = ["regex", "pcre", "pcre2", "jit"]
+categories = ["text-processing"]
+publish = false
+
+[features]
+# The comparison with the interpreter that the fuzzers run.
+fuzzing = []
+
+[dependencies]
+# The crate calls hidden parts of the core, which are outside semver.
+pcre2-oxide = { path = "../pcre2-oxide", version = "=0.1.5" }
+
+# The targets with native code. The list repeats the one in lib.rs. Every
+# other target builds without Cranelift, and its patterns stay on the
+# interpreter. Cranelift is pinned, as each release raises its MSRV.
+[target.'cfg(any(all(target_arch = "x86_64", any(windows, target_os = "linux", target_os = "macos")), all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))))'.dependencies]
+cranelift-codegen = "=0.138.0"
+cranelift-frontend = "=0.138.0"
+cranelift-native = "=0.138.0"
+
+[target.'cfg(all(unix, any(all(target_arch = "x86_64", any(target_os = "linux", target_os = "macos")), all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))))'.dependencies]
+libc = "0.2"
+
+# php-pcre: a lints table of its own (the original's crate has none), so
+# that cargo does not ask it to take this workspace's lints, which are
+# written for this repository's code.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
