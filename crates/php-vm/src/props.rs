@@ -6,6 +6,7 @@
 
 use crate::class::{cflags, Class, ConstExpr, InternalKind, PropInfo, StaticProp};
 use crate::exec::scope_display;
+use crate::ext::PropCtx;
 use crate::func::flags;
 use crate::object::{self, oflags, ObjectData};
 use crate::opcode::FetchMode;
@@ -2065,7 +2066,7 @@ impl Vm {
         }
         // The caller's handle (an `obj_walk` or `foreach` temporary) and
         // `lazy_target`.
-        match self.property_container(o, name, false, 2)? {
+        match self.property_container(o, name, PropCtx::Write, 2)? {
             PropContainer::Declared(idx) => {
                 let r = {
                     let d = object::data(o);
@@ -2095,18 +2096,20 @@ impl Vm {
     }
 
     /// The storage of a property for nested writes (`$o->a[] = 1`): the
-    /// `BP_VAR_W` (or, with `rw`, `BP_VAR_RW`) fetch of
-    /// `zend_fetch_property_address` — `get_property_ptr_ptr`, falling back
-    /// to `read_property` for hooks, `__get()` and restricted properties.
+    /// `BP_VAR_W` (`how`: or `BP_VAR_RW`, or `BP_VAR_UNSET` of
+    /// `unset($o->a[1])`) fetch of `zend_fetch_property_address` —
+    /// `get_property_ptr_ptr`, falling back to `read_property` for hooks,
+    /// `__get()` and restricted properties.
     /// `caller_temps` counts the handles to `o` the caller chain holds only
     /// as temporaries (0: unknown; see [`Vm::check_dynamic_creation`]).
     pub(crate) fn property_container(
         &mut self,
         o: &Obj,
         name: &ZStr,
-        rw: bool,
+        how: PropCtx,
         caller_temps: usize,
     ) -> VmResult<PropContainer> {
+        let rw = how == PropCtx::ReadWrite;
         let lazy_target = self.lazy_object_for_write(o, name)?;
         let o = &lazy_target;
         let cls = object::class_of(o).clone();
@@ -2130,6 +2133,13 @@ impl Vm {
                 let defined = object::data(o).slots.borrow()[idx].is_def();
                 let uninit = !defined && pi.ty.is_some() && !self.slot_was_unset(o, idx);
                 let magic = !defined && !uninit && self.has_magic(o, name, G_GET);
+                if !defined && how == PropCtx::Unset && (!magic || self.write_restricted(&pi)) {
+                    // Nothing to unset in; an untyped property is null now.
+                    if pi.ty.is_none() {
+                        object::data(o).slots.borrow_mut()[idx] = Value::Null;
+                    }
+                    return Ok(PropContainer::Value(Value::Null));
+                }
                 if !defined && !magic && rw {
                     if pi.ty.is_some() {
                         std::hint::cold_path();
@@ -2385,7 +2395,7 @@ impl Vm {
             drop(old);
             return Ok(r);
         }
-        let container = match self.property_container(o, name, false, 0) {
+        let container = match self.property_container(o, name, PropCtx::Write, 0) {
             Ok(c) => c,
             Err(t) => {
                 // The new property's deprecation threw, the property is
@@ -2451,7 +2461,7 @@ impl Vm {
         let new_dynamic = if slot_ready {
             None
         } else {
-            match self.property_container(o, name, false, 0)? {
+            match self.property_container(o, name, PropCtx::Write, 0)? {
                 PropContainer::Declared(_) => None,
                 PropContainer::Dynamic(key) => Some(key),
                 PropContainer::Value(_) => {
@@ -2644,88 +2654,6 @@ impl Vm {
             vm.call_known_method(o, &m, &mut [Value::Str(name.clone())])
         })?;
         Ok(())
-    }
-
-    /// Value of a property for nested unset (no magic `__get` side effects
-    /// beyond PHP's).
-    pub(crate) fn read_property_for_unset(
-        &mut self,
-        o: &Obj,
-        name: &ZStr,
-    ) -> VmResult<Option<Value>> {
-        let cls = object::class_of(o).clone();
-        let scope = self.scope();
-        match self.lookup_prop(&cls, name, scope.as_ref()) {
-            PropLookup::Found(pi) => {
-                if let Some(h) = pi.hooks.clone() {
-                    if !self.in_hook(&pi, o) {
-                        return match self.hooked_container(o, &pi, &h)? {
-                            PropContainer::Value(v) => Ok(Some(v)),
-                            _ => Ok(None),
-                        };
-                    }
-                    if pi.is_virtual() {
-                        std::hint::cold_path();
-                        return Err(self.virtual_error(
-                            o,
-                            &pi,
-                            "Must not read from virtual property",
-                        ));
-                    }
-                }
-                let idx = pi.slot as usize;
-                if self.write_restricted(&pi) {
-                    let cur = object::data(o).slots.borrow()[idx]
-                        .as_opt()
-                        .map(Value::deref);
-                    return match cur.map(Value::into_owned) {
-                        None => Ok(None),
-                        Some(Owned::Object(x)) => Ok(Some(Value::Object(x))),
-                        Some(_) => Err(self.indirect_modification_error(&pi)),
-                    };
-                }
-                let d = object::data(o);
-                let mut slots = d.slots.borrow_mut();
-                let slot = &mut slots[idx];
-                if slot.is_undef() {
-                    Ok(None)
-                } else if slot.is_array() {
-                    Ok(Some(Value::Reference(slot.make_ref())))
-                } else {
-                    Ok(Some(slot.clone()))
-                }
-            }
-            PropLookup::Inaccessible(_) => {
-                if self.has_magic(o, name, G_GET) {
-                    return Ok(Some(self.call_magic_get(o, name)?));
-                }
-                Ok(None)
-            }
-            PropLookup::NotFound => {
-                let key = ArrayKey::Str(name.clone());
-                let d = object::data(o);
-                let mut dynp = d.dynamic.borrow_mut();
-                match dynp.as_mut().and_then(|t| t.make_mut().get_mut(&key)) {
-                    Some(v) if v.is_array() => Ok(Some(Value::Reference(v.make_ref()))),
-                    Some(v) => Ok(Some(Value::clone(v))),
-                    None => {
-                        drop(dynp);
-                        if self.has_magic(o, name, G_GET) {
-                            return Ok(Some(self.call_magic_get(o, name)?));
-                        }
-                        // `zend_std_get_property_ptr_ptr` (BP_VAR_UNSET)
-                        // adds the missing dynamic property as null
-                        // (bug78644).
-                        let threw = self.check_dynamic_creation(o, name, 0)?;
-                        self.write_dynamic_prop(o, name.clone(), Value::Null);
-                        if let Some(t) = threw {
-                            return Err(t);
-                        }
-                        Ok(Some(Value::Null))
-                    }
-                }
-            }
-        }
     }
 
     /// `isset($o->name)` / `empty($o->name)`.

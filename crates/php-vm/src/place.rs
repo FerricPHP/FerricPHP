@@ -2836,39 +2836,8 @@ impl Vm {
                     }
                     _ => {}
                 }
-                if matches!(wop, WOp::Unset) {
-                    let v = self.read_property_for_unset(&obj, name)?;
-                    return match v.map(Value::into_owned) {
-                        Some(Owned::Object(o2)) => self.obj_walk(o2, segs, i + 1, wop),
-                        Some(Owned::Reference(r)) => {
-                            let mut diags = Vec::new();
-                            let mut w = wop;
-                            let s = {
-                                let mut b = r.borrow_mut();
-                                descend(
-                                    php_runtime::Slot::from_mut(&mut b),
-                                    segs,
-                                    i + 1,
-                                    &mut w,
-                                    &mut diags,
-                                    false,
-                                )
-                            };
-                            self.flush_diags(diags)?;
-                            self.finish_step(s, segs, w)
-                        }
-                        // `ZEND_FETCH_OBJ_UNSET` hands `ZEND_UNSET_DIM` &
-                        // co. the property's value: a string throws
-                        // "Cannot unset string offsets", another scalar
-                        // "Cannot unset offset in a non-array variable",
-                        // `false` deprecates, null unsets nothing.
-                        Some(other) => self.descend_temp(Value::from(other), segs, i + 1, wop),
-                        None => Ok(Value::Null),
-                    };
-                }
                 self.typed_prop_dim_write_check(&obj, name, &segs[i + 1], &wop)?;
-                let rw = matches!(wop, WOp::FetchRw | WOp::AssignOp(..));
-                match self.property_container(&obj, name, rw, 1)? {
+                match self.property_container(&obj, name, ctx, 1)? {
                     PropContainer::Declared(idx) => {
                         let obj = self.lazy_object_for(&obj, Some(name))?;
                         let walk = |sg: &[RSeg], w: &mut WOp, d: &mut Diags| {

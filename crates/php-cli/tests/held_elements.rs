@@ -409,6 +409,7 @@ foreach (['freed', 'unset', 'emptied', 'grown'] as $way) {
     $a = box(named('a-b')); show('property list', function () { global $a; return ++$a->k['k']; });
     $a = box(named('abc')); show('property list append', function () { global $a; return $a->k['k'] .= new Text; });
     $a = dynamic(named('abc')); show('dynamic list append', function () { global $a; return $a->late['k'] .= new Text; });
+    $a = dynamic(named(5)); show('unset undefined in a property', function () { global $a; unset($a->late[$undefined]); });
     $a = proxy(named('abc')); show('proxy', function () { global $a; return ++$a->k['k']; });
     $a = proxy(named('abc')); show('proxy undefined', function () { global $a; return $a->k['k'] = $undefined; });
     $a = dynamic('a-b'); show('dynamic', function () { global $a; return ++$a->late; });
