@@ -289,16 +289,16 @@ pub(crate) fn match_in_place(
     if !(flags == 0 || sets) || offset != 0 {
         return None;
     }
-    let built = state::try_with_ref(|p| {
-        let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
+    let built = state::try_with_mut(|p| {
         let cfg = p.config().with_known_valid_utf8(utf_known);
-        in_place_all(re, &cfg, subject, sets)
+        let built = in_place_all(p.regex_of(pattern)?, &cfg, subject, sets)?;
+        if let Some(e) = built.last_error {
+            p.set_last_error(e);
+        }
+        Some(built)
     })??;
     if built.valid_utf8 {
         state::remember_valid_utf8(subject);
-    }
-    if let Some(e) = built.last_error {
-        state::set_last_error(e);
     }
     store_table(slot, built.matches);
     Some(built.result)
@@ -312,25 +312,20 @@ pub(crate) fn match2_in_place(pattern: &ZStr, subject: &ZStr) -> Option<Value> {
         return None;
     }
     let utf_known = state::known_valid_utf8(subject);
-    let built = state::try_with_ref(|p| {
-        let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
+    state::try_with_mut(|p| {
         let cfg = p.config().with_known_valid_utf8(utf_known);
+        let re = p.regex_of(pattern)?;
         let found = php_pcre::match_first(re, &cfg, subject.as_bytes(), false, |_| ())?;
         let Ok(n) = found.result else {
             return None;
         };
-        Some((
-            Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
-            found.last_error,
-            found.subject_valid_utf8,
-        ))
+        if found.subject_valid_utf8 {
+            state::remember_valid_utf8(subject);
+        }
+        p.set_last_error(found.last_error);
+        Some(Value::Int(i64::try_from(n).unwrap_or(i64::MAX)))
     })
-    .flatten()?;
-    if built.2 {
-        state::remember_valid_utf8(subject);
-    }
-    state::set_last_error(built.1);
-    Some(built.0)
+    .flatten()
 }
 
 /// Whether dropping `v` can run no PHP code: scalars, and arrays of them
@@ -381,8 +376,8 @@ fn in_place_first<const PLAIN: bool>(
 ) -> Option<Value> {
     let (flags, offset) = if PLAIN { (0, 0) } else { (flags, offset) };
     state::try_with_mut(|p| {
-        let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
         let cfg = p.config().with_known_valid_utf8(utf_known);
+        let re = p.regex_of(pattern)?;
         let utf = re.is_utf();
         let found = php_pcre::match_first_at(re, &cfg, subject.as_bytes(), true, offset, |m| {
             if !memory::match_fits_cheaply(re, subject.len(), flags)
@@ -589,8 +584,8 @@ pub(crate) fn replace_in_place(
     REPLACE_HEAD
         .try_with(|spare| {
             state::try_with_mut(|p| {
-                let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
                 let cfg = p.config().with_known_valid_utf8(utf_known);
+                let re = p.regex_of(pattern)?;
                 let out =
                     php_pcre::replace_split_with(re, &cfg, subject.as_bytes(), repl, limit, spare);
                 let value = match out.result {
@@ -630,10 +625,10 @@ pub(crate) fn no_match_in_place(pattern: &ZStr, subject: &ZStr) -> bool {
     }
     let utf_known = state::known_valid_utf8(subject);
     state::try_with_mut(|p| {
-        let Some(re) = p.cached_ref(pattern.as_bytes(), pattern.hash_value()) else {
+        let cfg = p.config().with_known_valid_utf8(utf_known);
+        let Some(re) = p.regex_of(pattern) else {
             return false;
         };
-        let cfg = p.config().with_known_valid_utf8(utf_known);
         // With `capture`, so that a match is only reported: without it an
         // empty one is looked at again, as `preg_match()` does.
         let found = php_pcre::match_first(re, &cfg, subject.as_bytes(), true, |_| ());
@@ -659,17 +654,17 @@ pub(crate) fn split_in_place(
         return None;
     }
     let utf_known = state::known_valid_utf8(subject);
-    let value = SPLIT_SPANS
+    SPLIT_SPANS
         .try_with(|c| {
             let mut spans = c.take();
             spans.clear();
-            let res = state::try_with_ref(|p| {
-                let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
+            let res = state::try_with_mut(|p| {
+                let cfg = p.config().with_known_valid_utf8(utf_known);
+                let re = p.regex_of(pattern)?;
                 let no_empty = flags & php_pcre::PREG_SPLIT_NO_EMPTY != 0;
                 if !memory::split_fits(re, subject.len(), no_empty) {
                     return None;
                 }
-                let cfg = p.config().with_known_valid_utf8(utf_known);
                 let whole_tail =
                     php_pcre::split_spans(re, &cfg, subject.as_bytes(), limit, flags, &mut spans)
                         .ok()?;
@@ -679,13 +674,10 @@ pub(crate) fn split_in_place(
                 {
                     return None;
                 }
-                Some(Value::Array(split_spans_to_zarray(
-                    &spans,
-                    subject,
-                    re.is_utf(),
-                    offset_capture,
-                    whole_tail,
-                )))
+                let pieces =
+                    split_spans_to_zarray(&spans, subject, re.is_utf(), offset_capture, whole_tail);
+                p.set_last_error(PregError::NoError);
+                Some(Value::Array(pieces))
             })
             .flatten();
             if spans.capacity() <= 1 << 16 {
@@ -694,12 +686,9 @@ pub(crate) fn split_in_place(
             res
         })
         .ok()
-        .flatten();
-    if value.is_some() {
-        state::set_last_error(PregError::NoError);
-    }
-    value
+        .flatten()
 }
+
 // ---------------------------------------------------------------------------
 
 fn preg_replace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -1283,9 +1272,9 @@ pub(crate) fn grep_in_place(pattern: &ZStr, input: &ZArray, flags: i64) -> Optio
         return None;
     }
     let invert = flags & php_pcre::PREG_GREP_INVERT != 0;
-    let value = state::try_with_ref(|p| {
-        let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
+    state::try_with_mut(|p| {
         let cfg = p.config();
+        let re = p.regex_of(pattern)?;
         let mut out = HashTable::new();
         for (key, entry) in input {
             let Kind::Str(s) = entry.kind() else {
@@ -1295,13 +1284,10 @@ pub(crate) fn grep_in_place(pattern: &ZStr, input: &ZArray, flags: i64) -> Optio
                 out.insert(key.clone(), entry.clone());
             }
         }
+        p.set_last_error(PregError::NoError);
         Some(Value::Array(ZArray::from(out)))
     })
-    .flatten();
-    if value.is_some() {
-        state::set_last_error(PregError::NoError);
-    }
-    value
+    .flatten()
 }
 
 /// `php_pcre_grep_impl()`.

@@ -26,8 +26,10 @@ pub(crate) struct Exec<'a> {
 impl<'a> Exec<'a> {
     /// Takes match data from the pool or allocates it (it goes back to the
     /// pool when the match is done); `None` on allocation failure (PHP
-    /// reports `PREG_INTERNAL_ERROR`).
-    #[inline]
+    /// reports `PREG_INTERNAL_ERROR`). In its caller: as a function of its
+    /// own it hands 200 bytes back, which every call then copied.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
     pub(crate) fn new(re: &'a Regex, cfg: &MatchConfig, subject: &'a [u8]) -> Option<Self> {
         let md = MatchData::acquire(re.capture_count() + 1)?;
         let ctx = MatchContext::new(cfg.backtrack_limit, cfg.recursion_limit);
