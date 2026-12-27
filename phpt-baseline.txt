@@ -44,23 +44,13 @@ ext/openssl/tests/tls_wrapper.phpt
 ext/openssl/tests/tls_wrapper_with_tls_v1.3.phpt
 ext/openssl/tests/tlsv1.0_wrapper.phpt
 ext/openssl/tests/tlsv1.1_wrapper.phpt
-# ICU is deleted (owner, 26 Dec 2026; TODO.md §F row 14): remaining 17 ext/intl gaps
-# (rule-source IntlRuleBasedBreakIterator compiler, legacy formatObject/setCalendar/timezone
-# edge cases, and Transliterator::createFromRules error line/offset reporting).
+# ICU is deleted (owner, 26 Dec 2026; TODO.md §F row 14): remaining 8 ext/intl gaps
+# (rule-source IntlRuleBasedBreakIterator compiler).
 ext/intl/tests/breakiter___construct_error.phpt
 ext/intl/tests/breakiter_clone_basic.phpt
-ext/intl/tests/bug69398-icu74.1.phpt
-ext/intl/tests/dateformat_create_cal_arg_variant5.phpt
-ext/intl/tests/dateformat_formatObject_calendar_variant_icu72-1.phpt
-ext/intl/tests/dateformat_formatObject_datetime_variant_icu72-1.phpt
-ext/intl/tests/dateformat_get_set_calendar_variant_icu70.phpt
-ext/intl/tests/dateformat_get_set_timezone_variant5.phpt
-ext/intl/tests/dateformat_timezone_arg_variations4.phpt
-ext/intl/tests/msgfmt_format_intlcalendar_variant4.phpt
 ext/intl/tests/rbbiter___construct_basic.phpt
 ext/intl/tests/rbbiter_compiled_rules_lifetime.phpt
 ext/intl/tests/rbbiter_getBinaryRules_basic3.phpt
 ext/intl/tests/rbbiter_getRuleStatusVec_basic.phpt
 ext/intl/tests/rbbiter_getRuleStatus_basic.phpt
 ext/intl/tests/rbbiter_getRules_basic3.phpt
-ext/intl/tests/transliterator_create_from_rule_error.phpt

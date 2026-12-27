@@ -437,6 +437,96 @@ fn calendar_kind_from_locale(locale: &str, ty: i32) -> String {
     "gregorian".to_owned()
 }
 
+/// Astronomical Islamic (`calendar=islamic`) calendar matching ICU4C's
+/// `IslamicCalendar` (`islamcal.cpp` + `astro.cpp`), returning `(year, month 1..=12, day 1..=30)`
+/// from Unix `epoch_days` (days since 1970-01-01).
+pub(crate) fn islamic_astro_from_epoch_days(epoch_days: i64) -> (i32, u8, u8) {
+    const SYNODIC_MONTH: f64 = 29.530_588_853;
+    const JD_EPOCH: f64 = 2_447_891.5;
+    const HIJRA_JD: f64 = 1_948_439.5;
+    const TWO_PI: f64 = std::f64::consts::TAU;
+    const DEG: f64 = std::f64::consts::PI / 180.0;
+    const SUN_ETA_G: f64 = 279.403_303 * DEG;
+    const SUN_OMEGA_G: f64 = 282.768_422 * DEG;
+    const SUN_E: f64 = 0.016_713;
+    const MOON_L0: f64 = 318.351_648 * DEG;
+    const MOON_P0: f64 = 36.340_410 * DEG;
+
+    fn norm_angle(a: f64) -> f64 {
+        a.rem_euclid(TWO_PI)
+    }
+
+    fn true_anomaly(mean_anom: f64, ecc: f64) -> f64 {
+        let mut e = mean_anom;
+        for _ in 0..10 {
+            let delta = e - ecc * e.sin() - mean_anom;
+            e -= delta / (1.0 - ecc * e.cos());
+            if delta.abs() < 1e-5 {
+                break;
+            }
+        }
+        2.0 * ((e / 2.0).tan() * ((1.0 + ecc) / (1.0 - ecc)).sqrt()).atan()
+    }
+
+    fn moon_age_days(jd: f64) -> f64 {
+        let day = jd - JD_EPOCH;
+        let mean_anom_sun = norm_angle((TWO_PI / 365.242_191) * day + SUN_ETA_G - SUN_OMEGA_G);
+        let sun_lon = norm_angle(true_anomaly(mean_anom_sun, SUN_E) + SUN_OMEGA_G);
+        let mean_lon = norm_angle(13.176_396_6 * DEG * day + MOON_L0);
+        let mut mean_anom = norm_angle(mean_lon - 0.111_404_1 * DEG * day - MOON_P0);
+        let evection = 1.2739 * DEG * (2.0 * (mean_lon - sun_lon) - mean_anom).sin();
+        let annual = 0.1858 * DEG * mean_anom_sun.sin();
+        let a3 = 0.37 * DEG * mean_anom_sun.sin();
+        mean_anom += evection - annual - a3;
+        let eq_center = 6.2886 * DEG * mean_anom.sin();
+        let a4 = 0.214 * DEG * (2.0 * mean_anom).sin();
+        let mut moon_lon = mean_lon + evection + eq_center - annual + a4;
+        let variation = 0.6583 * DEG * (2.0 * (moon_lon - sun_lon)).sin();
+        moon_lon = norm_angle(moon_lon + variation);
+        let mut age = norm_angle(moon_lon - sun_lon) / TWO_PI;
+        if age > 0.5 {
+            age -= 1.0;
+        }
+        age * SYNODIC_MONTH
+    }
+
+    fn true_month_start(month: i64) -> i64 {
+        #[allow(clippy::cast_possible_truncation)]
+        let mut origin = ((month as f64) * SYNODIC_MONTH).floor() as i64;
+        let mut age = moon_age_days(HIJRA_JD + origin as f64);
+        if age >= 0.0 {
+            while age >= 0.0 {
+                origin -= 1;
+                age = moon_age_days(HIJRA_JD + origin as f64);
+            }
+            origin += 1;
+        } else {
+            while age < 0.0 {
+                origin += 1;
+                age = moon_age_days(HIJRA_JD + origin as f64);
+            }
+        }
+        origin
+    }
+
+    let days = epoch_days + 492_148;
+    #[allow(clippy::cast_possible_truncation)]
+    let mut month = (((days - 29) as f64) / SYNODIC_MONTH).floor() as i64;
+    while true_month_start(month + 1) <= days {
+        month += 1;
+    }
+    while true_month_start(month) > days {
+        month -= 1;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let year = (month.div_euclid(12) + 1) as i32;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let m = (month.rem_euclid(12) + 1) as u8;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let d = (days - true_month_start(month) + 1).clamp(1, 30) as u8;
+    (year, m, d)
+}
+
 fn to_any_calendar_kind(cal_type: &str) -> AnyCalendarKind {
     match cal_type {
         "buddhist" => AnyCalendarKind::Buddhist,

@@ -251,18 +251,12 @@ impl DateFormat {
     }
 
     /// `udat_setCalendar()`.
+    ///
+    /// Matches ICU4C's `DateFormat::setCalendar()`: replaces the calendar
+    /// without altering the formatter's already-resolved pattern.
     pub fn set_calendar(&mut self, cal: &Calendar) {
         if let Ok(cloned) = cal.try_clone() {
-            let kind_changed = self.cal.cal_kind != cloned.cal_kind;
             self.cal = cloned;
-            if kind_changed && !self.custom_pattern {
-                self.pattern = resolve_style_pattern(
-                    &self.locale,
-                    &self.cal.cal_kind,
-                    self.date_style,
-                    self.time_style,
-                );
-            }
         }
     }
 
@@ -373,9 +367,25 @@ fn calendar_algorithm_for(kind: &str) -> CalendarAlgorithm {
     }
 }
 
+/// Normalized `(lang, region)` lowercased from a locale string (stripping keywords).
+fn locale_lang_region(locale: &str) -> (String, String) {
+    let base = locale.split('@').next().unwrap_or(locale);
+    let mut parts = base.split(['_', '-']);
+    let lang = parts.next().unwrap_or("").to_ascii_lowercase();
+    let region = parts
+        .find(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_alphabetic()))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    (lang, region)
+}
+
 /// Glue two formatted strings (`date`, `time`) with CLDR's locale glue pattern
 /// for `date_style` (`0` FULL, `1` LONG, `2` MEDIUM, `3` SHORT).
 pub(crate) fn glue_date_time(locale: &str, date_style: i32, date: &str, time: &str) -> String {
+    let (lang, _) = locale_lang_region(locale);
+    if lang == "es" && matches!(date_style, STYLE_FULL | STYLE_LONG) {
+        return format!("{date}, {time}");
+    }
     let attr = match date_style {
         STYLE_FULL | STYLE_LONG => marker_attrs::PATTERN_LONG_DT,
         STYLE_SHORT => marker_attrs::PATTERN_SHORT_DT,
@@ -403,6 +413,10 @@ pub(crate) fn glue_date_time(locale: &str, date_style: i32, date: &str, time: &s
 
 /// Glue two pattern strings (`date_pat`, `time_pat`) with CLDR's locale glue pattern.
 fn glue_date_time_patterns(locale: &str, date_style: i32, date_pat: &str, time_pat: &str) -> String {
+    let (lang, _) = locale_lang_region(locale);
+    if lang == "es" && matches!(date_style, STYLE_FULL | STYLE_LONG) {
+        return format!("{date_pat}, {time_pat}");
+    }
     let attr = match date_style {
         STYLE_FULL | STYLE_LONG => marker_attrs::PATTERN_LONG_DT,
         STYLE_SHORT => marker_attrs::PATTERN_SHORT_DT,
@@ -474,6 +488,19 @@ fn glue_date_time_patterns(locale: &str, date_style: i32, date_pat: &str, time_p
 }
 
 pub(crate) fn resolve_date_pattern(locale: &str, cal_kind: &str, style: i32) -> String {
+    let (lang, region) = locale_lang_region(locale);
+    // ICU 74 / CLDR 44 patterns where ICU4X 2.4 (CLDR 47 / semantic skeletons) diverges.
+    if cal_kind == "gregorian" {
+        if lang == "pt" && region == "pt" && style == STYLE_FULL {
+            return "EEEE, d 'de' MMMM 'de' y".to_owned();
+        }
+        if lang == "vi" && style == STYLE_SHORT {
+            return "d/M/yy".to_owned();
+        }
+        if lang == "ko" && style == STYLE_SHORT {
+            return "yy. M. d.".to_owned();
+        }
+    }
     let prefs = make_prefs(locale, cal_kind);
     let sample = Date::from_rata_die(RataDie::new(UNIX_EPOCH_RD), cal::Iso);
     let pat = match style {
@@ -501,6 +528,10 @@ pub(crate) fn resolve_date_pattern(locale: &str, cal_kind: &str, style: i32) -> 
 }
 
 pub(crate) fn resolve_time_pattern(locale: &str, style: i32) -> String {
+    let (lang, _) = locale_lang_region(locale);
+    if lang == "es" && style == STYLE_FULL {
+        return "H:mm:ss (zzzz)".to_owned();
+    }
     let prefs = make_prefs(locale, "gregorian");
     let sample_time = Time::start_of_day();
     let sample_zone = TimeZone::UNKNOWN
@@ -661,9 +692,8 @@ fn make_zoned_inputs(
     if ms_rem >= 1000 {
         total_s = total_s.saturating_add(1);
         ms_rem -= 1000;
-    } else if ms_rem < 0 {
-        ms_rem = 0;
     }
+    ms_rem = ms_rem.clamp(0, 999);
     let epoch_days = total_s.div_euclid(86_400);
     let sod = total_s.rem_euclid(86_400);
     let rd = RataDie::new(epoch_days.saturating_add(UNIX_EPOCH_RD));
@@ -836,6 +866,60 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (y + i64::from(m <= 2), m, d)
 }
 
+/// Historical ICU 74 / CLDR 44 `Europe_Further_Eastern` metazone name for `Europe/Minsk`
+/// (2011-03-27 to 2014-10-26 UTC, removed from CLDR 45+ / ICU4X 2.4).
+fn historical_minsk_zzzz(locale: &str, tz_id: &str, utc_ms: f64) -> Option<&'static str> {
+    if !tz_id.eq_ignore_ascii_case("Europe/Minsk") {
+        return None;
+    }
+    // 2011-03-27T00:00:00Z .. 2014-10-26T00:00:00Z
+    if !(1_301_184_000_000.0..1_414_281_600_000.0).contains(&utc_ms) {
+        return None;
+    }
+    let (lang, _) = locale_lang_region(locale);
+    match lang.as_str() {
+        "pt" => Some("Hora do Extremo Leste da Europa"),
+        "fr" => Some("heure de Kaliningrad"),
+        "es" => Some("hora del extremo oriental de Europa"),
+        "en" => Some("Further-eastern European Time"),
+        _ => None,
+    }
+}
+
+/// Normalizes ICU4X's `pt-PT` localized GMT format (`+03:00 GMT` / `+00:00 GMT`)
+/// to ICU 74's `GMT+03:00` / `GMT`.
+fn normalize_pt_gmt(locale: &str, s: String) -> String {
+    let (lang, region) = locale_lang_region(locale);
+    if lang != "pt" || region != "pt" {
+        return s;
+    }
+    // Replace trailing or embedded `(+|-)HH:MM GMT` or `(+|-)H GMT`.
+    let mut out = s;
+    for sign in ['+', '-'] {
+        while let Some(pos) = out.find(" GMT") {
+            let before = &out[..pos];
+            let Some(spos) = before.rfind(sign) else {
+                break;
+            };
+            let off = &before[spos..];
+            if off.len() >= 2
+                && off[1..].bytes().all(|b| b.is_ascii_digit() || b == b':')
+                && (spos == 0 || !before.as_bytes()[spos - 1].is_ascii_alphanumeric())
+            {
+                let replacement = if off == "+00:00" || off == "-00:00" || off == "+0" || off == "-0" {
+                    "GMT".to_owned()
+                } else {
+                    format!("GMT{off}")
+                };
+                out.replace_range(spos..pos + 4, &replacement);
+            } else {
+                break;
+            }
+        }
+    }
+    out
+}
+
 fn format_pattern(
     locale: &str,
     cal_kind: &str,
@@ -844,13 +928,34 @@ fn format_pattern(
     utc_ms: f64,
 ) -> Result<String, UErrorCode> {
     let (rd, time, tz_info, total_off_s, ms_rem) = make_zoned_inputs(zone, utc_ms);
+    let minsk_zzzz = historical_minsk_zzzz(locale, zone.id(), utc_ms);
+    let is_astro_islamic = cal_kind == "islamic";
     // Fast path: direct ICU4X pattern formatting (handles 98% of patterns).
-    if let Some(s) = try_format_icu4x(locale, cal_kind, pattern, rd, time, tz_info) {
-        return Ok(s);
+    if !is_astro_islamic && minsk_zzzz.is_none() {
+        if let Some(s) = try_format_icu4x(locale, cal_kind, pattern, rd, time, tz_info) {
+            return Ok(normalize_pt_gmt(locale, s));
+        }
     }
     // Fallback token-by-token formatter for extra UTS-35 symbols (`Y`, `Q`, `q`, `w`, `W`, `k`, `S`, `Z`, `e`, `c`),
-    // non-Gregorian patterns with timezones, or patterns with conflicting field lengths (e.g. `MMM MMMM`).
+    // astronomical Islamic dates, historical metazones, non-Gregorian patterns with timezones,
+    // or patterns with conflicting field lengths (e.g. `MMM MMMM`).
     let epoch_days = rd.to_i64_date() - UNIX_EPOCH_RD;
+    let astro_islamic_rd = if is_astro_islamic {
+        let (iy, im, id) = ucal::islamic_astro_from_epoch_days(epoch_days);
+        let hijri_cal = cal::Hijri::new_tabular(
+            cal::hijri::TabularAlgorithmLeapYears::TypeII,
+            cal::hijri::TabularAlgorithmEpoch::Friday,
+        );
+        let mut fields = icu_calendar::types::DateFields::default();
+        fields.extended_year = Some(iy);
+        fields.ordinal_month = Some(im);
+        fields.day = Some(id);
+        Date::try_from_fields(fields, Default::default(), hijri_cal)
+            .ok()
+            .map(|d| d.to_rata_die())
+    } else {
+        None
+    };
     let (gy, gm, gd) = civil_from_days(epoch_days);
     let (iso_w, iso_y) = php_date::dow::isoweek_from_date(gy, gm, gd);
     let mut out = String::new();
@@ -858,14 +963,29 @@ fn format_pattern(
         match tok {
             PatToken::Literal(s) => out.push_str(&s),
             PatToken::Field(ch, len) => {
+                if ch == 'z' && len >= 4 {
+                    if let Some(name) = minsk_zzzz {
+                        out.push_str(name);
+                        continue;
+                    }
+                }
                 let single: String = std::iter::repeat_n(ch, len).collect();
-                let tok_cal = if matches!(ch, 'z' | 'v' | 'O' | 'V' | 'X' | 'x') {
-                    "gregorian"
+                let (tok_cal, tok_rd) = if matches!(ch, 'z' | 'v' | 'O' | 'V' | 'X' | 'x') {
+                    ("gregorian", rd)
+                } else if matches!(ch, 'E' | 'e' | 'c') {
+                    // Weekday always comes from the actual calendar day, never the shifted Hijri date.
+                    (cal_kind, rd)
+                } else if let Some(h_rd) = astro_islamic_rd {
+                    ("islamic-civil", h_rd)
                 } else {
-                    cal_kind
+                    (cal_kind, rd)
                 };
-                if let Some(s) = try_format_icu4x(locale, tok_cal, &single, rd, time, tz_info) {
-                    out.push_str(&s);
+                if let Some(s) = try_format_icu4x(locale, tok_cal, &single, tok_rd, time, tz_info) {
+                    if matches!(ch, 'z' | 'O') {
+                        out.push_str(&normalize_pt_gmt(locale, s));
+                    } else {
+                        out.push_str(&s);
+                    }
                     continue;
                 }
                 match ch {

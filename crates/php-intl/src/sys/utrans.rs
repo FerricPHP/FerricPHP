@@ -689,11 +689,323 @@ fn unescape_non_ascii_icu_escapes(s: &str) -> String {
     out
 }
 
+fn make_parse_error(line: i32, offset: i32, pre: &str, post: &str) -> UParseError {
+    let mut pe = UParseError {
+        line,
+        offset,
+        preContext: [0; 16],
+        postContext: [0; 16],
+    };
+    for (dst, u) in pe.preContext[..15].iter_mut().zip(pre.encode_utf16()) {
+        *dst = u;
+    }
+    for (dst, u) in pe.postContext[..15].iter_mut().zip(post.encode_utf16()) {
+        *dst = u;
+    }
+    pe
+}
+
+/// Formats a literal string segment as ICU's `TransliterationRule::toRule()` does:
+/// wraps runs of non-alphanumeric ASCII syntax chars in single quotes.
+fn format_rule_segment(raw: &str) -> String {
+    let mut unescaped = String::new();
+    let mut chars = raw.chars().peekable();
+    let mut in_quote = false;
+    while let Some(c) = chars.next() {
+        if in_quote {
+            if c == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    chars.next();
+                    unescaped.push('\'');
+                } else {
+                    in_quote = false;
+                }
+            } else {
+                unescaped.push(c);
+            }
+        } else if c == '\'' {
+            in_quote = true;
+        } else if c == '\\' {
+            if let Some(next) = chars.next() {
+                unescaped.push(next);
+            }
+        } else if !c.is_whitespace() {
+            unescaped.push(c);
+        }
+    }
+    // Quote non-alphanumeric ASCII characters like `` ` `` in single quotes.
+    let mut out = String::new();
+    let mut quoting = false;
+    for ch in unescaped.chars() {
+        let needs_quote = ch.is_ascii() && !ch.is_ascii_alphanumeric();
+        if needs_quote && !quoting {
+            out.push('\'');
+            quoting = true;
+        } else if !needs_quote && quoting {
+            out.push('\'');
+            quoting = false;
+        }
+        if ch == '\'' {
+            out.push_str("''");
+        } else {
+            out.push(ch);
+        }
+    }
+    if quoting {
+        out.push('\'');
+    }
+    out
+}
+
+/// Validates rule syntax for `U_MISSING_OPERATOR` (65547) and rule masking
+/// (`U_RULE_MASK_ERROR`, 65557) with ICU-compatible `UParseError` context.
+fn validate_rules(rules: &str, dir: i32) -> Result<(), (UErrorCode, UParseError)> {
+    const U_MISSING_OPERATOR: UErrorCode = UErrorCode(65547);
+    const U_RULE_MASK_ERROR: UErrorCode = UErrorCode(65557);
+
+    // Split into statements while tracking 0-based line and column of each statement start.
+    let mut stmts: Vec<(i32, i32, String)> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_line: i32 = 0;
+    let mut cur_col: i32 = 0;
+    let mut have_start = false;
+    let mut line: i32 = 0;
+    let mut col: i32 = 0;
+    let mut in_quote = false;
+    let mut bracket_depth = 0usize;
+    let mut escaped = false;
+    let mut in_comment = false;
+
+    let mut chars = rules.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_comment {
+            if ch == '\n' {
+                in_comment = false;
+                line += 1;
+                col = 0;
+            } else {
+                col += 1;
+            }
+            continue;
+        }
+        if ch == '\n' {
+            if !in_quote && !escaped {
+                if !cur.trim().is_empty() && bracket_depth == 0 {
+                    // Unterminated statement (Wait: conversion/variable rules can span lines if not `;`,
+                    // so only accumulate; we check at EOF or `;`).
+                }
+            }
+            cur.push(ch);
+            line += 1;
+            col = 0;
+            escaped = false;
+            continue;
+        }
+        if escaped {
+            if !have_start {
+                have_start = true;
+                cur_line = line;
+                cur_col = col.saturating_sub(1);
+            }
+            cur.push(ch);
+            escaped = false;
+            col += 1;
+            continue;
+        }
+        if !in_quote && bracket_depth == 0 && ch == '#' {
+            in_comment = true;
+            col += 1;
+            continue;
+        }
+        if ch == '\'' && bracket_depth == 0 {
+            if !have_start {
+                have_start = true;
+                cur_line = line;
+                cur_col = col;
+            }
+            in_quote = !in_quote;
+            cur.push(ch);
+            col += 1;
+            continue;
+        }
+        if !in_quote && ch == '\\' {
+            if !have_start {
+                have_start = true;
+                cur_line = line;
+                cur_col = col;
+            }
+            escaped = true;
+            cur.push(ch);
+            col += 1;
+            continue;
+        }
+        if !in_quote {
+            if ch == '[' {
+                bracket_depth += 1;
+            } else if ch == ']' {
+                bracket_depth = bracket_depth.saturating_sub(1);
+            } else if ch == ';' && bracket_depth == 0 {
+                if have_start {
+                    stmts.push((cur_line, cur_col, std::mem::take(&mut cur)));
+                    have_start = false;
+                } else {
+                    cur.clear();
+                }
+                col += 1;
+                continue;
+            }
+        }
+        if !have_start && !ch.is_whitespace() {
+            have_start = true;
+            cur_line = line;
+            cur_col = col;
+        }
+        if have_start {
+            cur.push(ch);
+        }
+        col += 1;
+    }
+    if have_start && !cur.trim().is_empty() {
+        stmts.push((cur_line, cur_col, cur));
+    }
+
+    // Track (normalized_lhs_key, canonical_rule_text) within the current rule block.
+    let mut block_rules: Vec<(String, String)> = Vec::new();
+    for (s_line, s_col, raw_stmt) in stmts {
+        let stmt = raw_stmt.trim();
+        if stmt.is_empty() {
+            continue;
+        }
+        if stmt.starts_with("::") {
+            // Compound ID directive starts a new rule block.
+            block_rules.clear();
+            continue;
+        }
+        if stmt.starts_with('[') && find_matching_bracket(stmt) == Some(stmt.len() - 1) {
+            continue;
+        }
+        // Find top-level operator (`<>`, `>`, `<`, `=`) outside quotes, brackets, and escapes.
+        let mut op_info: Option<(usize, &'static str)> = None;
+        let mut in_q = false;
+        let mut bdepth = 0usize;
+        let mut esc = false;
+        let bytes = stmt.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if esc {
+                esc = false;
+                i += 1;
+                continue;
+            }
+            if b == b'\'' && bdepth == 0 {
+                in_q = !in_q;
+                i += 1;
+                continue;
+            }
+            if !in_q {
+                if b == b'\\' {
+                    esc = true;
+                    i += 1;
+                    continue;
+                }
+                if b == b'[' {
+                    bdepth += 1;
+                } else if b == b']' {
+                    bdepth = bdepth.saturating_sub(1);
+                } else if bdepth == 0 {
+                    if b == b'<' && bytes.get(i + 1) == Some(&b'>') {
+                        op_info = Some((i, "<>"));
+                        break;
+                    } else if b == b'>' {
+                        op_info = Some((i, ">"));
+                        break;
+                    } else if b == b'<' {
+                        op_info = Some((i, "<"));
+                        break;
+                    } else if b == b'=' {
+                        op_info = Some((i, "="));
+                        break;
+                    }
+                }
+            }
+            i += 1;
+        }
+        let Some((op_pos, op)) = op_info else {
+            return Err((U_MISSING_OPERATOR, make_parse_error(s_line, s_col, "", stmt)));
+        };
+        if op == "=" {
+            continue;
+        }
+        let active = (dir == 0 && (op == ">" || op == "<>"))
+            || (dir == REVERSE && (op == "<" || op == "<>"));
+        if !active {
+            continue;
+        }
+        let (lhs_raw, rhs_raw) = if dir == 0 {
+            (stmt[..op_pos].trim(), stmt[op_pos + op.len()..].trim())
+        } else {
+            (stmt[op_pos + op.len()..].trim(), stmt[..op_pos].trim())
+        };
+        // Split LHS into ante } key { post (respecting escapes/quotes).
+        let (ante, rest) = if let Some(p) = lhs_raw.find('}') {
+            (lhs_raw[..p].trim(), lhs_raw[p + 1..].trim())
+        } else {
+            ("", lhs_raw)
+        };
+        let (key, post) = if let Some(p) = rest.find('{') {
+            (rest[..p].trim(), rest[p + 1..].trim())
+        } else {
+            (rest, "")
+        };
+        // Skip variable/set/regex-style rules for conservative masking detection.
+        if ante.contains('[')
+            || key.contains('[')
+            || post.contains('[')
+            || ante.contains('$')
+            || key.contains('$')
+            || post.contains('$')
+            || key.contains('(')
+        {
+            continue;
+        }
+        let ante_fmt = format_rule_segment(ante);
+        let key_fmt = format_rule_segment(key);
+        let post_fmt = format_rule_segment(post);
+        let rhs_fmt = format_rule_segment(rhs_raw);
+        let match_key = format!("{ante_fmt}\x00{key_fmt}\x00{post_fmt}");
+        let mut canonical = String::new();
+        if !ante_fmt.is_empty() {
+            canonical.push('{');
+            canonical.push_str(&ante_fmt);
+            canonical.push('}');
+        }
+        canonical.push_str(&key_fmt);
+        if !post_fmt.is_empty() {
+            canonical.push('{');
+            canonical.push_str(&post_fmt);
+            canonical.push('}');
+        }
+        canonical.push_str(" > ");
+        canonical.push_str(&rhs_fmt);
+        canonical.push(';');
+        if let Some((_, prev_canon)) = block_rules.iter().find(|(k, _)| *k == match_key) {
+            return Err((
+                U_RULE_MASK_ERROR,
+                make_parse_error(-1, -1, prev_canon, &canonical),
+            ));
+        }
+        block_rules.push((match_key, canonical));
+    }
+    Ok(())
+}
+
 fn compile_rules(rules: &str, dir: i32) -> Result<Step, (UErrorCode, UParseError)> {
     // Fast path: empty/whitespace rules -> Null transliterator.
     if rules.trim().is_empty() {
         return Ok(Step::Null);
     }
+    validate_rules(rules, dir)?;
     // Check if the rules consist solely of `::ID;` directives (as emitted by `to_rules()`).
     let non_empty_lines: Vec<&str> = rules
         .split(';')
