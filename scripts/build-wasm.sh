@@ -22,7 +22,10 @@ fi
 #    need no wasm32 build of their own.
 export CC_wasm32_unknown_emscripten="emcc"
 export AR_wasm32_unknown_emscripten="emar"
-export CFLAGS_wasm32_unknown_emscripten="-USUPPORT_JIT -Oz"
+#    rustc exports no `static` to C on Emscripten, so php-dom's glue takes
+#    php-libxml's xmlFree through its function __xmlFree(), which libxml2's
+#    headers do with LIBXML_THREAD_ALLOC_ENABLED.
+export CFLAGS_wasm32_unknown_emscripten="-USUPPORT_JIT -Oz -DLIBXML_THREAD_ALLOC_ENABLED"
 
 # Emscripten link flags for modular Web Worker / Node.js delivery.
 export CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS="\
