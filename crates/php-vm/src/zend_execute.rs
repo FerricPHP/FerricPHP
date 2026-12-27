@@ -2044,6 +2044,27 @@ unsafe fn zend_add_array_unpack_handler<const T1: u8>(
         };
         let array = ex_var(ex, (*opline).result);
         let r = match v.kind() {
+            php_runtime::Kind::Array(src) if src.is_packed() => {
+                let Some(t) = (*array).as_array_mut() else {
+                    unreachable!("ZEND_INIT_ARRAY made it an array");
+                };
+                // A list: its values in one go, as `array_merge()` copies
+                // them (nothing is replaced, so nothing is destroyed).
+                if t.is_empty() && t.next_free_element() == i64::MIN && src.is_without_holes() {
+                    *t = php_runtime::HashTable::concat_lists(
+                        src.len(),
+                        std::iter::once(src.table()),
+                    );
+                    Ok(())
+                } else {
+                    t.merge_next(src.table()).map_err(|_| {
+                        vm.throw_error(
+                            "Error",
+                            "Cannot add element to the array as the next element is already occupied",
+                        )
+                    })
+                }
+            }
             php_runtime::Kind::Array(src) => {
                 let src = src.clone();
                 let mut r = Ok(());
