@@ -1,0 +1,153 @@
+== n=one&r=plain
+before [null,null,"literal",[1,{"k":2}],"uninit",null,2,5,"one?",{"0":"one!","1":"one","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"one?","q"],["x"],"own",[],[],[],"heir","onec",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"onec","a"],[2,{"a":1,"b":2},2,"onec","a"],[3,{"a":1,"b":2,"c":3},3,"onec","a"],[1,{"d":1},1,"onec","d"],[1,{"t":1},1,"onec","t"],{"t":1}]
+[{"x":"cone"},1,2,"bx","one+","one++","bx","m1",5,{"list":{"0":"one!","x":[1,2]},"p":"one!","q":[1,"two"],"f":1}]
+after ["one",[1],"literal.",[1,{"k":3}],3,["one"],2.5,"text","one?#",{"0":"one!","1":"one","k":8},{"list":{"0":"one!","x":[1,2,3]},"p":"one!","q":[1,"two"],"f":1},["one"],[1,{"k":3}],[["one"],"literal.",[1,{"k":3}],"one?#","r"],["x","y"],["one"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","onec","a",2,0]
+onec
+== n=two&r=reflect
+[{"more":["x"],"lit":"own","untyped":null,"null":null,"arr":[1,{"k":2}],"typed":null,"float":2,"union":5,"expr":"two?","exprs":{"0":"two!","1":"two","k":7},"obj":null,"prot":["p"]},{"more":["x"],"lit":"own","untyped":null,"null":null,"arr":[1,{"k":2}],"typed":null,"float":2,"union":5,"expr":"two?","exprs":{"0":"two!","1":"two","k":7},"obj":null,"prot":["p"],"p":"two!","q":[1,"two"],"r":3.5,"f":1,"list":{"0":"two!","x":[1,2]}},{"p":"two!","q":[1,"two"],"i":null,"f":1,"list":{"0":"two!","x":[1,2]},"more":["x"],"lit":"own","untyped":null,"null":null,"arr":[1,{"k":2}],"late":null,"typed":null,"float":2,"union":5,"expr":"two?","exprs":{"0":"two!","1":"two","k":7},"obj":null},{"OWN":"two!two","K":"two!","T":7,"L":[1,2]},"own"]
+bool(false)
+bool(true)
+before [null,null,"literal",[1,{"k":2}],"uninit",null,9,5,"two?",{"0":"two!","1":"two","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"two?","q"],["x"],"own",[],[],[],"heir","twoc",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"twoc","a"],[2,{"a":1,"b":2},2,"twoc","a"],[3,{"a":1,"b":2,"c":3},3,"twoc","a"],[1,{"d":1},1,"twoc","d"],[1,{"t":1},1,"twoc","t"],{"t":1}]
+[{"x":"ctwo"},1,2,"bx","two+","two++","bx","m1",5,{"list":{"0":"two!","x":[1,2]},"p":"two!","q":[1,"two"],"f":1}]
+after ["two",[1],"literal.",[1,{"k":3}],3,["two"],9.5,"text","two?#",{"0":"two!","1":"two","k":8},{"list":{"0":"two!","x":[1,2,3]},"p":"two!","q":[1,"two"],"f":1},["two"],[1,{"k":3}],[["two"],"literal.",[1,{"k":3}],"two?#","r"],["x","y"],["two"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","twoc","a",2,0]
+twoc
+== n=tre&r=ref
+before [null,null,"literal",[1,{"k":2}],"uninit",null,2,5,"tre?",{"0":"tre!","1":"tre","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"tre?","q"],["x"],"own",[],[],[],"heir","trec",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"trec","a"],[2,{"a":1,"b":2},2,"trec","a"],[3,{"a":1,"b":2,"c":3},3,"trec","a"],[1,{"d":1},1,"trec","d"],[1,{"t":1},1,"trec","t"],{"t":1}]
+[{"x":"ctre"},1,2,"bx","tre+","tre++","bx","m1",5,{"list":{"0":"tre!","x":[1,2]},"p":"tre!","q":[1,"two"],"f":1}]
+Cannot assign string to reference held by property Kinds::$late of type int
+after [["by","global"],[1],"changed",[1,{"k":"through"}],12,["tre"],2.5,77,"tre?#",{"0":"tre!","1":"tre","k":8},{"list":{"0":"tre!","x":[1,2,3]},"p":"tre!","q":[1,"two"],"f":1},2.5,[1,{"k":"through"}],[2.5,"changed",[1,{"k":"through"}],"tre?#","r"],["x","y"],2.5,{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","trec","a",2,0]
+trec
+== n=one&r=dynamic
+"own""one?"5["p"][{"list":{"0":"one!","x":[1,2]},"p":"one!","q":[1,"two"],"f":1},[1,{"k":2}],{"0":"one!","1":"one","k":7},"one!one"]
+before [null,null,"literal",[1,{"k":2}],"uninit",null,2,5,"one?",{"0":"one!","1":"one","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"one?","q"],["x"],"own",[],[],[],"heir","onec",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"onec","a"],[2,{"a":1,"b":2},2,"onec","a"],[3,{"a":1,"b":2,"c":3},3,"onec","a"],[1,{"d":1},1,"onec","d"],[1,{"t":1},1,"onec","t"],{"t":1}]
+[{"x":"cone"},1,2,"bx","one+","one++","bx","m1",5,{"list":{"0":"one!","x":[1,2]},"p":"one!","q":[1,"two"],"f":1}]
+after ["one",[1],"literal.",[1,{"k":3}],3,["one"],2.5,"text","one?#",{"0":"one!","1":"one","k":8},{"list":{"0":"one!","x":[1,2,3]},"p":"one!","q":[1,"two"],"f":1},["one"],[1,{"k":3}],[["one"],"literal.",[1,{"k":3}],"one?#","r"],["x","y"],["one"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","onec","a",2,0]
+onec
+== n=two&r=fatal
+before [null,null,"literal",[1,{"k":2}],"uninit",null,2,5,"two?",{"0":"two!","1":"two","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"two?","q"],["x"],"own",[],[],[],"heir","twoc",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"twoc","a"],[2,{"a":1,"b":2},2,"twoc","a"],[3,{"a":1,"b":2,"c":3},3,"twoc","a"],[1,{"d":1},1,"twoc","d"],[1,{"t":1},1,"twoc","t"],{"t":1}]
+[{"x":"ctwo"},1,2,"bx","two+","two++","bx","m1",5,{"list":{"0":"two!","x":[1,2]},"p":"two!","q":[1,"two"],"f":1}]
+after ["two",[1],"literal.",[1,{"k":3}],3,["two"],2.5,"text","two?#",{"0":"two!","1":"two","k":8},{"list":{"0":"two!","x":[1,2,3]},"p":"two!","q":[1,"two"],"f":1},["two"],[1,{"k":3}],[["two"],"literal.",[1,{"k":3}],"two?#","r"],["x","y"],["two"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","twoc","a",2,0]
+
+Fatal error: Uncaught Error: Call to undefined function undefined_function() in DIR/main.php:37
+Stack trace:
+#0 {main}
+  thrown in DIR/main.php on line 37
+twoc
+== n=tre&r=plain
+before [null,null,"literal",[1,{"k":2}],"uninit",null,2,5,"tre?",{"0":"tre!","1":"tre","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"tre?","q"],["x"],"own",[],[],[],"heir","trec",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"trec","a"],[2,{"a":1,"b":2},2,"trec","a"],[3,{"a":1,"b":2,"c":3},3,"trec","a"],[1,{"d":1},1,"trec","d"],[1,{"t":1},1,"trec","t"],{"t":1}]
+[{"x":"ctre"},1,2,"bx","tre+","tre++","bx","m1",5,{"list":{"0":"tre!","x":[1,2]},"p":"tre!","q":[1,"two"],"f":1}]
+after ["tre",[1],"literal.",[1,{"k":3}],3,["tre"],2.5,"text","tre?#",{"0":"tre!","1":"tre","k":8},{"list":{"0":"tre!","x":[1,2,3]},"p":"tre!","q":[1,"two"],"f":1},["tre"],[1,{"k":3}],[["tre"],"literal.",[1,{"k":3}],"tre?#","r"],["x","y"],["tre"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","trec","a",2,0]
+trec
+== n=one&r=exit
+before [null,null,"literal",[1,{"k":2}],"uninit",null,2,5,"one?",{"0":"one!","1":"one","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"one?","q"],["x"],"own",[],[],[],"heir","onec",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"onec","a"],[2,{"a":1,"b":2},2,"onec","a"],[3,{"a":1,"b":2,"c":3},3,"onec","a"],[1,{"d":1},1,"onec","d"],[1,{"t":1},1,"onec","t"],{"t":1}]
+[{"x":"cone"},1,2,"bx","one+","one++","bx","m1",5,{"list":{"0":"one!","x":[1,2]},"p":"one!","q":[1,"two"],"f":1}]
+after ["one",[1],"literal.",[1,{"k":3}],3,["one"],2.5,"text","one?#",{"0":"one!","1":"one","k":8},{"list":{"0":"one!","x":[1,2,3]},"p":"one!","q":[1,"two"],"f":1},["one"],[1,{"k":3}],[["one"],"literal.",[1,{"k":3}],"one?#","r"],["x","y"],["one"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","onec","a",2,0]
+onec
+~exit2:2text
+~exit:3dtor
+== n=two&r=dynamic
+"own""two?"5["p"][{"list":{"0":"two!","x":[1,2]},"p":"two!","q":[1,"two"],"f":1},[1,{"k":2}],{"0":"two!","1":"two","k":7},"two!two"]
+before [null,null,"literal",[1,{"k":2}],"uninit",null,2,5,"two?",{"0":"two!","1":"two","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"two?","q"],["x"],"own",[],[],[],"heir","twoc",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"twoc","a"],[2,{"a":1,"b":2},2,"twoc","a"],[3,{"a":1,"b":2,"c":3},3,"twoc","a"],[1,{"d":1},1,"twoc","d"],[1,{"t":1},1,"twoc","t"],{"t":1}]
+[{"x":"ctwo"},1,2,"bx","two+","two++","bx","m1",5,{"list":{"0":"two!","x":[1,2]},"p":"two!","q":[1,"two"],"f":1}]
+after ["two",[1],"literal.",[1,{"k":3}],3,["two"],2.5,"text","two?#",{"0":"two!","1":"two","k":8},{"list":{"0":"two!","x":[1,2,3]},"p":"two!","q":[1,"two"],"f":1},["two"],[1,{"k":3}],[["two"],"literal.",[1,{"k":3}],"two?#","r"],["x","y"],["two"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","twoc","a",2,0]
+twoc
+== n=tre&r=throw
+before [null,null,"literal",[1,{"k":2}],"uninit",null,2,5,"tre?",{"0":"tre!","1":"tre","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"tre?","q"],["x"],"own",[],[],[],"heir","trec",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"trec","a"],[2,{"a":1,"b":2},2,"trec","a"],[3,{"a":1,"b":2,"c":3},3,"trec","a"],[1,{"d":1},1,"trec","d"],[1,{"t":1},1,"trec","t"],{"t":1}]
+[{"x":"ctre"},1,2,"bx","tre+","tre++","bx","m1",5,{"list":{"0":"tre!","x":[1,2]},"p":"tre!","q":[1,"two"],"f":1}]
+after ["tre",[1],"literal.",[1,{"k":3}],3,["tre"],2.5,"text","tre?#",{"0":"tre!","1":"tre","k":8},{"list":{"0":"tre!","x":[1,2,3]},"p":"tre!","q":[1,"two"],"f":1},["tre"],[1,{"k":3}],[["tre"],"literal.",[1,{"k":3}],"tre?#","r"],["x","y"],["tre"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","trec","a",2,0]
+
+Fatal error: Uncaught Failed: m3 in DIR/classes.php:24
+Stack trace:
+#0 DIR/main.php(38): Failed::make()
+#1 {main}
+  thrown in DIR/classes.php on line 24
+trec
+== n=one&r=reflect
+[{"more":["x"],"lit":"own","untyped":null,"null":null,"arr":[1,{"k":2}],"typed":null,"float":2,"union":5,"expr":"one?","exprs":{"0":"one!","1":"one","k":7},"obj":null,"prot":["p"]},{"more":["x"],"lit":"own","untyped":null,"null":null,"arr":[1,{"k":2}],"typed":null,"float":2,"union":5,"expr":"one?","exprs":{"0":"one!","1":"one","k":7},"obj":null,"prot":["p"],"p":"one!","q":[1,"two"],"r":3.5,"f":1,"list":{"0":"one!","x":[1,2]}},{"p":"one!","q":[1,"two"],"i":null,"f":1,"list":{"0":"one!","x":[1,2]},"more":["x"],"lit":"own","untyped":null,"null":null,"arr":[1,{"k":2}],"late":null,"typed":null,"float":2,"union":5,"expr":"one?","exprs":{"0":"one!","1":"one","k":7},"obj":null},{"OWN":"one!one","K":"one!","T":7,"L":[1,2]},"own"]
+bool(false)
+bool(true)
+before [null,null,"literal",[1,{"k":2}],"uninit",null,9,5,"one?",{"0":"one!","1":"one","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"one?","q"],["x"],"own",[],[],[],"heir","onec",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"onec","a"],[2,{"a":1,"b":2},2,"onec","a"],[3,{"a":1,"b":2,"c":3},3,"onec","a"],[1,{"d":1},1,"onec","d"],[1,{"t":1},1,"onec","t"],{"t":1}]
+[{"x":"cone"},1,2,"bx","one+","one++","bx","m1",5,{"list":{"0":"one!","x":[1,2]},"p":"one!","q":[1,"two"],"f":1}]
+after ["one",[1],"literal.",[1,{"k":3}],3,["one"],9.5,"text","one?#",{"0":"one!","1":"one","k":8},{"list":{"0":"one!","x":[1,2,3]},"p":"one!","q":[1,"two"],"f":1},["one"],[1,{"k":3}],[["one"],"literal.",[1,{"k":3}],"one?#","r"],["x","y"],["one"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","onec","a",2,0]
+onec
+== n=two&r=dtor
+before [null,null,"literal",[1,{"k":2}],"uninit",null,2,5,"two?",{"0":"two!","1":"two","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"two?","q"],["x"],"own",[],[],[],"heir","twoc",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"twoc","a"],[2,{"a":1,"b":2},2,"twoc","a"],[3,{"a":1,"b":2,"c":3},3,"twoc","a"],[1,{"d":1},1,"twoc","d"],[1,{"t":1},1,"twoc","t"],{"t":1}]
+[{"x":"ctwo"},1,2,"bx","two+","two++","bx","m1",5,{"list":{"0":"two!","x":[1,2]},"p":"two!","q":[1,"two"],"f":1}]
+after ["two",[1],"literal.",[1,{"k":3}],3,["two"],2.5,"text","two?#",{"0":"two!","1":"two","k":8},{"list":{"0":"two!","x":[1,2,3]},"p":"two!","q":[1,"two"],"f":1},["two"],[1,{"k":3}],[["two"],"literal.",[1,{"k":3}],"two?#","r"],["x","y"],["two"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","twoc","a",2,0]
+twoc
+~dtor2:2text
+~dtor:3dtor
+== n=tre&r=error
+before [null,null,"literal",[1,{"k":2}],"uninit",null,2,5,"tre?",{"0":"tre!","1":"tre","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"tre?","q"],["x"],"own",[],[],[],"heir","trec",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"trec","a"],[2,{"a":1,"b":2},2,"trec","a"],[3,{"a":1,"b":2,"c":3},3,"trec","a"],[1,{"d":1},1,"trec","d"],[1,{"t":1},1,"trec","t"],{"t":1}]
+[{"x":"ctre"},1,2,"bx","tre+","tre++","bx","m1",5,{"list":{"0":"tre!","x":[1,2]},"p":"tre!","q":[1,"two"],"f":1}]
+after ["tre",[1],"literal.",[1,{"k":3}],3,["tre"],2.5,"text","tre?#",{"0":"tre!","1":"tre","k":8},{"list":{"0":"tre!","x":[1,2,3]},"p":"tre!","q":[1,"two"],"f":1},["tre"],[1,{"k":3}],[["tre"],"literal.",[1,{"k":3}],"tre?#","r"],["x","y"],["tre"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","trec","a",2,0]
+
+Fatal error: Allowed memory size of 8388608 bytes exhausted (tried to allocate 1073745920 bytes) in DIR/main.php on line 39
+Stack trace:
+#0 DIR/main.php(39): str_repeat('x', 1073741824)
+#1 {main}
+trec
+== n=one&r=ref
+before [null,null,"literal",[1,{"k":2}],"uninit",null,2,5,"one?",{"0":"one!","1":"one","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"one?","q"],["x"],"own",[],[],[],"heir","onec",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"onec","a"],[2,{"a":1,"b":2},2,"onec","a"],[3,{"a":1,"b":2,"c":3},3,"onec","a"],[1,{"d":1},1,"onec","d"],[1,{"t":1},1,"onec","t"],{"t":1}]
+[{"x":"cone"},1,2,"bx","one+","one++","bx","m1",5,{"list":{"0":"one!","x":[1,2]},"p":"one!","q":[1,"two"],"f":1}]
+Cannot assign string to reference held by property Kinds::$late of type int
+after [["by","global"],[1],"changed",[1,{"k":"through"}],12,["one"],2.5,77,"one?#",{"0":"one!","1":"one","k":8},{"list":{"0":"one!","x":[1,2,3]},"p":"one!","q":[1,"two"],"f":1},2.5,[1,{"k":"through"}],[2.5,"changed",[1,{"k":"through"}],"one?#","r"],["x","y"],2.5,{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","onec","a",2,0]
+onec
+== n=two&r=plain
+before [null,null,"literal",[1,{"k":2}],"uninit",null,2,5,"two?",{"0":"two!","1":"two","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"two?","q"],["x"],"own",[],[],[],"heir","twoc",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"twoc","a"],[2,{"a":1,"b":2},2,"twoc","a"],[3,{"a":1,"b":2,"c":3},3,"twoc","a"],[1,{"d":1},1,"twoc","d"],[1,{"t":1},1,"twoc","t"],{"t":1}]
+[{"x":"ctwo"},1,2,"bx","two+","two++","bx","m1",5,{"list":{"0":"two!","x":[1,2]},"p":"two!","q":[1,"two"],"f":1}]
+after ["two",[1],"literal.",[1,{"k":3}],3,["two"],2.5,"text","two?#",{"0":"two!","1":"two","k":8},{"list":{"0":"two!","x":[1,2,3]},"p":"two!","q":[1,"two"],"f":1},["two"],[1,{"k":3}],[["two"],"literal.",[1,{"k":3}],"two?#","r"],["x","y"],["two"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","twoc","a",2,0]
+twoc
+== n=tre&r=reflect
+[{"more":["x"],"lit":"own","untyped":null,"null":null,"arr":[1,{"k":2}],"typed":null,"float":2,"union":5,"expr":"tre?","exprs":{"0":"tre!","1":"tre","k":7},"obj":null,"prot":["p"]},{"more":["x"],"lit":"own","untyped":null,"null":null,"arr":[1,{"k":2}],"typed":null,"float":2,"union":5,"expr":"tre?","exprs":{"0":"tre!","1":"tre","k":7},"obj":null,"prot":["p"],"p":"tre!","q":[1,"two"],"r":3.5,"f":1,"list":{"0":"tre!","x":[1,2]}},{"p":"tre!","q":[1,"two"],"i":null,"f":1,"list":{"0":"tre!","x":[1,2]},"more":["x"],"lit":"own","untyped":null,"null":null,"arr":[1,{"k":2}],"late":null,"typed":null,"float":2,"union":5,"expr":"tre?","exprs":{"0":"tre!","1":"tre","k":7},"obj":null},{"OWN":"tre!tre","K":"tre!","T":7,"L":[1,2]},"own"]
+bool(false)
+bool(true)
+before [null,null,"literal",[1,{"k":2}],"uninit",null,9,5,"tre?",{"0":"tre!","1":"tre","k":7},null,"own",[1,{"k":2}],["own","literal",[1,{"k":2}],"tre?","q"],["x"],"own",[],[],[],"heir","trec",null,0,0]
+Typed static property Kinds::$late must not be accessed before initialization
+Cannot assign string to property Kinds::$typed of type ?array
+23[[1,{"a":1},1,"trec","a"],[2,{"a":1,"b":2},2,"trec","a"],[3,{"a":1,"b":2,"c":3},3,"trec","a"],[1,{"d":1},1,"trec","d"],[1,{"t":1},1,"trec","t"],{"t":1}]
+[{"x":"ctre"},1,2,"bx","tre+","tre++","bx","m1",5,{"list":{"0":"tre!","x":[1,2]},"p":"tre!","q":[1,"two"],"f":1}]
+after ["tre",[1],"literal.",[1,{"k":3}],3,["tre"],9.5,"text","tre?#",{"0":"tre!","1":"tre","k":8},{"list":{"0":"tre!","x":[1,2,3]},"p":"tre!","q":[1,"two"],"f":1},["tre"],[1,{"k":3}],[["tre"],"literal.",[1,{"k":3}],"tre?#","r"],["x","y"],["tre"],{"a":1,"b":2,"c":3},{"d":1},{"a":1,"b":2,"c":3},"heir","trec","a",2,0]
+trec

@@ -1,0 +1,102 @@
+-- who may call new
+Error: Call to private Hidden::__construct() from global scope
+Error: Call to protected Guarded::__construct() from global scope
+Error: Call to protected Guarded::__construct() from global scope
+open guarded Open
+Error: Cannot instantiate abstract class Half
+neverWhole
+Error: Cannot instantiate interface Shape
+Error: Cannot instantiate trait Built
+BuiltA/BuiltA/BuiltA BuiltA
+Error: Call to private BuiltB::__construct() from global scope
+BuiltC/BuiltA/BuiltA BuiltC
+Error: Cannot instantiate enum Suit
+Bare
+stdClass
+ArrayObject
+BuiltA/BuiltA/BuiltA BuiltA {"n":3}
+BuiltC/BuiltA/BuiltA BuiltC {"n":7}
+Bare {"a":[1],"next":null}
+Bare {"a":[1],"next":null}
+make own guarded Ward
+Error: Call to private Hidden::__construct() from global scope
+Error: Call to protected Guarded::__construct() from global scope
+Error: Call to protected Guarded::__construct() from global scope
+open guarded Open
+Error: Cannot instantiate abstract class Half
+neverWhole
+Error: Cannot instantiate interface Shape
+Error: Cannot instantiate trait Built
+BuiltA/BuiltA/BuiltA BuiltA
+Error: Call to private BuiltB::__construct() from global scope
+BuiltC/BuiltA/BuiltA BuiltC
+Error: Cannot instantiate enum Suit
+Bare
+stdClass
+ArrayObject
+BuiltA/BuiltA/BuiltA BuiltA {"n":3}
+BuiltC/BuiltA/BuiltA BuiltC {"n":7}
+Bare {"a":[1],"next":null}
+Bare {"a":[1],"next":null}
+make own guarded Ward
+Error: Call to private Hidden::__construct() from global scope
+Error: Call to protected Guarded::__construct() from global scope
+Error: Call to protected Guarded::__construct() from global scope
+open guarded Open
+Error: Cannot instantiate abstract class Half
+neverWhole
+Error: Cannot instantiate interface Shape
+Error: Cannot instantiate trait Built
+BuiltA/BuiltA/BuiltA BuiltA
+Error: Call to private BuiltB::__construct() from global scope
+BuiltC/BuiltA/BuiltA BuiltC
+Error: Cannot instantiate enum Suit
+Bare
+stdClass
+ArrayObject
+BuiltA/BuiltA/BuiltA BuiltA {"n":3}
+BuiltC/BuiltA/BuiltA BuiltC {"n":7}
+Bare {"a":[1],"next":null}
+Bare {"a":[1],"next":null}
+make own guarded Ward
+-- arguments of a class without a constructor are not evaluated
+a b Bare
+a b Bare
+-- handles and destructors
+~loud ~c ~a ~b | 0,1,,3
+~loud ~c ~a ~b | 0,1,,3
+~loud ~c ~a ~b | 0,1,,3
+-- variables a closure takes
+
+Warning: Undefined variable $nothing in main.php on line 109
+[["s",2,"o1",2,1,["r",1],1,[]],["s",2,"o1",4,1,["r",1],1,[3]],"<s>11",null,1]
+["s","arr","o","ref","alias","rest","n"]
+~o1 
+
+Warning: Undefined variable $nothing in main.php on line 109
+[["ss",2,"o2",3,2,["r",2],2,[]],["ss",2,"o2",5,2,["r",2],2,[3]],"<ss>12",null,2]
+["s","arr","o","ref","alias","rest","n"]
+~o2 
+
+Warning: Undefined variable $nothing in main.php on line 109
+[["sss",2,"o3",4,3,["r",3],3,[]],["sss",2,"o3",6,3,["r",3],3,[3]],"<sss>13",null,3]
+["s","arr","o","ref","alias","rest","n"]
+~o3 
+-- closures inside closures, called for the first time or again
+0,0,0,0
+1,2,3,4,5
+2,4,6,8,10,12
+-- one declaration in several scopes
+ScopeA:ScopeA:a:ScopeA ScopeA:ScopeA:a
+ScopeB:ScopeB:b:ScopeB ScopeB:ScopeB:b
+ScopeA:ScopeC:a:ScopeC ScopeA:ScopeC:a
+ScopeA:ScopeA:a:ScopeA ScopeA:ScopeA:a
+reader/Reader other/Other other/Other reader/Reader
+Cannot access private property Other::$secret
+ScopeA:ScopeA:a:ScopeA ScopeA:ScopeA:a
+ScopeB:ScopeB:b:ScopeB ScopeB:ScopeB:b
+ScopeA:ScopeC:a:ScopeC ScopeA:ScopeC:a
+ScopeA:ScopeA:a:ScopeA ScopeA:ScopeA:a
+reader/Reader other/Other other/Other reader/Reader
+Cannot access private property Other::$secret
+-- end

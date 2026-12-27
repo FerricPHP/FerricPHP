@@ -532,3 +532,43 @@ fn files_of_one_class_are_loaded_the_same_in_every_request() {
 
 const BUSY_OUT: &str = "56 01 2 k nn yy y22 9\nMom:1 Kid:1 ghost:1 Ghost:1 Lone:1 Six:6 Vars:1+Vars once(Extra) Quiet:1 More:1 \nKid Mom Lone Six Vars Extra Quiet More once\n";
 const CALM_OUT: &str = "10151 Quiet:1 Mom:1 Kid:1 Lone:1 \n";
+
+const KEPT_STATICS: &str = "<?php\nclass Held { public static $a = 1; public static $b = ['x']; public static ?int $c = null; public static int $d; public static $e = self::K . PHP_VERSION_ID; const K = 'k'; }\nclass Heir extends Held { public static $b = []; public $p = self::K; }\n";
+
+/// A VM dropped in the middle of a request leaves its static properties to
+/// no later VM of the thread, which is handed the same classes: here in its
+/// second request (its first is in the epoch of the dropped one, where they
+/// are linked anew unless it does not use them, as every other time).
+#[test]
+fn a_dropped_vm_leaves_its_static_properties_to_nobody() {
+    Vm::set_compile_hook(compile_and_keep);
+    Vm::set_precompiled_hook(kept_unit);
+    let t = tree("dropped", &[("held.php", KEPT_STATICS)]);
+    let main = format!(
+        "<?php require '{}/held.php'; new Heir; echo Held::$a, count(Heir::$b), json_encode_(Held::$b), Held::$c ?? 'n', isset(Heir::$d) ? 'set' : 'unset', strlen(Heir::$e), \"\\n\"; Heir::$a = 'old'; Heir::$b[] = 1; $r = &Held::$b; $r = ['old', 'old']; Held::$c = 7; Heir::$d = 8; Held::$e = 'older one'; function json_encode_($a) {{ return implode(',', $a); }}",
+        t.0.display()
+    );
+    let mut first = 0;
+    for round in 0..4 {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        if round % 2 == 0 {
+            vm.run_script(b"<?php echo '';", "quiet.php");
+        } else {
+            vm.run_script(main.as_bytes(), "index.php");
+        }
+        vm.request_reset();
+        sink.0.borrow_mut().clear();
+        vm.run_script(main.as_bytes(), "index.php");
+        assert_eq!(
+            String::from_utf8_lossy(&sink.0.borrow()),
+            "10xnunset6\n",
+            "round {round}"
+        );
+        let addr = class_addr(&vm, "heir");
+        if round == 2 {
+            assert_eq!(addr, first, "handed to another VM");
+        }
+        first = addr;
+    }
+}

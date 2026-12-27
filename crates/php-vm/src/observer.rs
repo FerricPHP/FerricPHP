@@ -54,7 +54,7 @@ pub(crate) fn has_user_opcode_handler(opcode: u8) -> bool {
     USER_OPCODES.with(|u| u.get()[usize::from(opcode >> 6)] >> (opcode & 63) & 1 != 0)
 }
 
-/// No opcode has a user handler any more (a request's end).
+/// No opcode has a user handler (a new VM, whose extensions start up next).
 pub(crate) fn clear_user_opcodes() {
     USER_OPCODES.with(|u| u.set([0; 4]));
 }
@@ -171,6 +171,16 @@ pub(crate) struct ObserverState {
 }
 
 impl ObserverState {
+    /// The state for the next request: the same hooks, nothing observed yet.
+    pub(crate) fn renew(&mut self) {
+        self.release_table();
+        *self = Self {
+            enabled: self.enabled,
+            hooks: self.hooks,
+            ..Self::default()
+        };
+    }
+
     /// Lets the table of observed functions go as it grew: its entries
     /// are dropped as usual, its buffer outside the request's memory
     /// count (see `observer_begin_top_slow`).

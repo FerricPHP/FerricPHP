@@ -350,15 +350,25 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
     let Func::User(u) = &d.func else { return None };
     // (A generator's closure too: its generator holds the closure,
     // `ZEND_GENERATOR_CREATE`.)
-    let base = u.code.zend.get()?;
+    let base = u.zend_op_array()?;
     // (The copy shares the declaration's run-time cache: this request's
     // before it is copied, or each closure's first call would clear it.)
-    crate::zend_execute::fresh_run_time_cache(base);
-    let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes());
-    let same_scope = scope_lc == base.scope_lc.as_deref();
+    let was_scope = base.scope_ptr.get();
+    let same_generation = crate::zend_execute::fresh_run_time_cache(base);
     // `closure->func.common.scope = scope`: the class itself, which the
     // closure holds, so no call looks it up by its name.
     let scope_ptr = d.scope.as_ref().map_or(0, |c| Rc::as_ptr(c) as usize);
+    // Whether that is the class the declaration's scope names. The class
+    // found to be it is noted in the declaration for the request, and is
+    // still the one at that address in a later request as long as the
+    // generation is the same (`crate::kept_cache`): the names are compared
+    // once.
+    let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes());
+    let known = scope_ptr != 0 && was_scope == scope_ptr && same_generation;
+    let same_scope = known || scope_lc == base.scope_lc.as_deref();
+    if same_scope {
+        base.scope_ptr.set(scope_ptr);
+    }
     let this = d.this.as_ref().map(crate::zend_execute::obj_word);
     let called = d
         .called
@@ -374,7 +384,7 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
     let made = unsafe {
         let p = made.as_mut_ptr();
         let oa = (&raw mut (*p).oa).cast::<crate::zend_execute::OpArray>();
-        std::ptr::copy_nonoverlapping(&raw const **base, oa, 1);
+        std::ptr::copy_nonoverlapping(std::ptr::from_ref(base), oa, 1);
         if !same_scope {
             give_own_scope(oa, scope_lc, base.cache.len());
         }
@@ -393,6 +403,41 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
     Some(ZendClosureCall { oa, this, called })
 }
 
+/// [`Vm::zend_closure_bind_var`] of the value of `var`, a variable that is
+/// set and no reference (`ZEND_BIND_LEXICAL`): its reference count and its
+/// two words, written into the closure's list where they stay.
+///
+/// # Safety
+/// `var` is readable.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one user, the op's handler
+pub(crate) unsafe fn bind_plain_var(closure: &Obj, idx: usize, var: *const Value) {
+    // SAFETY: as in `Vm::zend_closure_bind_var`; the entry written is in
+    // the list's room, and counted once it is whole. A value's second
+    // word is its type and a part no copy needs.
+    unsafe {
+        let Some(d) = object::internal_mut_unguarded::<ClosureData>(closure) else {
+            return;
+        };
+        let Func::User(uf) = &d.func else { return };
+        let Some(cv) = uf.use_cv(idx) else { return };
+        let n = d.vars.len();
+        if n == d.vars.capacity() {
+            d.vars.reserve(1);
+        }
+        let entry = d.vars.as_mut_ptr().add(n);
+        (&raw mut (*entry).0).write(cv);
+        let word = var.cast::<u64>().read();
+        let info = var.cast::<u32>().add(2).read();
+        let to = (&raw mut (*entry).1).cast::<u64>();
+        to.write(word);
+        to.add(1).write(u64::from(info));
+        // (Its count alone: the copy is the two words written.)
+        std::mem::forget((*var).clone());
+        d.vars.set_len(n + 1);
+    }
+}
+
 /// The scope of a closure bound to another class than its declaration's,
 /// and an empty run-time cache of `cache_len` slots, for the copy `oa` of
 /// the declaration's op array ([`zend_closure_call_first`]).
@@ -407,14 +452,13 @@ unsafe fn give_own_scope(
     scope_lc: Option<&[u8]>,
     cache_len: usize,
 ) {
-    let cache: Box<[std::cell::Cell<u64>]> =
-        (0..cache_len).map(|_| std::cell::Cell::new(0)).collect();
+    let cache = crate::run_time_cache::RunTimeCache::new(cache_len);
     // SAFETY: the caller's.
     unsafe {
         (&raw mut (*oa).scope_lc).write(scope_lc.map(<[u8]>::to_vec));
         (&raw mut (*oa).cache).write(cache);
         // (Its own cache goes with it: nothing of it is kept.)
-        (&raw mut (*oa).kept_gen).write(std::cell::Cell::new(0));
+        (&raw mut (*oa).kept_from).write(std::cell::Cell::new(crate::zend_execute::NO_KEPT));
     }
 }
 
@@ -595,18 +639,34 @@ impl Vm {
             Vec::with_capacity(f.uses.len())
         };
         let statics = f.has_statics().then(new_statics);
-        object::new_native_object_from(cls, true, || ClosureData {
-            vars,
-            statics,
-            this,
-            scope,
-            called,
-            func: Func::User(f),
-            fake: false,
-            magic_name: None,
-            partial_inner: None,
-            zend: ZendClosureFunc::default(),
-        })
+        // (Its first call, usually soon, copies the op array.)
+        if let Some(oa) = f.zend_op_array() {
+            php_runtime::hint::prefetch(std::ptr::from_ref(oa));
+        }
+        // The handles as words from here to their fields: as handles they
+        // would be put together on the stack, to be released should
+        // something unwind, and copied from there two at a time, which
+        // waits for the stores of each half.
+        // SAFETY: an optional handle is one word, and each is turned back
+        // once, into the field of its type.
+        unsafe {
+            let this = std::mem::transmute::<Option<Obj>, *mut ()>(this);
+            let scope = std::mem::transmute::<Option<Rc<Class>>, *mut ()>(scope);
+            let called = std::mem::transmute::<Option<Rc<Class>>, *mut ()>(called);
+            let f = Rc::into_raw(f);
+            object::new_native_object_from(cls, true, || ClosureData {
+                vars,
+                statics,
+                this: std::mem::transmute::<*mut (), Option<Obj>>(this),
+                scope: std::mem::transmute::<*mut (), Option<Rc<Class>>>(scope),
+                called: std::mem::transmute::<*mut (), Option<Rc<Class>>>(called),
+                func: Func::User(Rc::from_raw(f)),
+                fake: false,
+                magic_name: None,
+                partial_inner: None,
+                zend: ZendClosureFunc::default(),
+            })
+        }
     }
 
     /// The class every closure object is made of, looked up once.
@@ -720,8 +780,8 @@ impl Vm {
             return;
         };
         if let Func::User(uf) = &d.func {
-            if let Some(u) = uf.uses.get(idx) {
-                d.vars.push((u.cv, v));
+            if let Some(cv) = uf.use_cv(idx) {
+                d.vars.push((cv, v));
             }
         }
     }

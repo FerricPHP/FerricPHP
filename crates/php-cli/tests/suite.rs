@@ -126,6 +126,7 @@ mod php_cli_tests {
     mod kept_links;
     mod leaf_builtins;
     mod long_class_name_memory;
+    mod made_objects;
     mod memory_size_classes;
     mod multibyte;
     mod native_method_calls;
@@ -136,6 +137,7 @@ mod php_cli_tests {
     mod ns_calls;
     mod object_numbers_after_destructors;
     mod objects_freed;
+    mod observer_between_requests;
     mod observer_memory_usage;
     mod oom_builtin_trace;
     mod oom_location;
@@ -183,6 +185,7 @@ mod php_cli_tests {
     mod static_prop_sites;
     mod static_property_writes;
     mod static_props;
+    mod statics_between_requests;
     mod std_stream_descriptors;
     mod stream_read_all_stats;
     mod string_result_sharing;
@@ -195,6 +198,7 @@ mod php_cli_tests {
     mod trace_strings;
     mod trace_text;
     mod trait_property_types;
+    mod trivial_methods;
     mod typed_internal_constants;
     mod typed_param_plain_calls;
     mod typed_property_strictness;

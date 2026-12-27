@@ -824,12 +824,14 @@ impl DeclMeta {
             } else {
                 name.to_ascii_lowercase().into_interned()
             },
-            name,
+            // (Interned, as the names it is linked by: a class loader's call for
+            // one is remembered by the string, `ClassTable::note_asked`.)
+            name: if is_anon { name } else { name.into_interned() },
             kind,
             flags: cflag | if top_level { cflags::TOP_LEVEL } else { 0 },
-            parent,
-            interfaces,
-            traits,
+            parent: parent.map(ZStr::into_interned),
+            interfaces: interfaces.into_iter().map(ZStr::into_interned).collect(),
+            traits: traits.into_iter().map(ZStr::into_interned).collect(),
             trait_rules,
             consts,
             props,

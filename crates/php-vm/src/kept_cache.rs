@@ -15,7 +15,7 @@
 //!   address, from being given to another class after it is gone. The memory of the classes that went is
 //!   given back from time to time, and with it a new *generation* begins;
 //!   a function's kept entries are of the generation it notes
-//!   (`OpArray::kept_gen`) and are cleared with the rest in another one;
+//!   (`OpArray::cache_epoch`, [`since`]) and are cleared with the rest in another one;
 //! * the class's answer depends on nothing else a later request may have
 //!   otherwise, the scope that asks above all: checked when a site is
 //!   filled (`zend_execute`'s `settle_kept`), and a function with an entry
@@ -31,14 +31,25 @@ use std::rc::{Rc, Weak};
 thread_local! {
     /// The generation of the VM whose request runs; 0 keeps nothing.
     static GENERATION: Cell<u32> = const { Cell::new(0) };
+    /// [`since`].
+    static SINCE: Cell<usize> = const { Cell::new(usize::MAX) };
     /// The last number given to a generation of any VM of the thread.
     static LAST: Cell<u32> = const { Cell::new(0) };
 }
 
 /// The running VM's generation, 0 when nothing is to be kept.
-#[inline]
-pub(crate) fn generation() -> u32 {
+#[cfg(test)]
+fn generation() -> u32 {
     GENERATION.with(Cell::get)
+}
+
+/// The first request (`request_epoch`) from which on all of the thread were
+/// of the generation that is current: what a run-time cache last filled
+/// then has in its kept slots is of that generation. `usize::MAX` when
+/// nothing is kept.
+#[inline]
+pub(crate) fn since() -> usize {
+    SINCE.with(Cell::get)
 }
 
 /// A number no generation had (nor a VM, [`KeptCaches::id`]); 0 once they
@@ -116,7 +127,13 @@ impl KeptCaches {
         if swept || functions || self.generation.get() == 0 {
             self.generation.set(new_generation());
         }
-        GENERATION.with(|g| g.set(self.generation.get()));
+        let generation = self.generation.get();
+        if generation == 0 {
+            SINCE.with(|s| s.set(usize::MAX));
+        } else if GENERATION.with(Cell::get) != generation {
+            SINCE.with(|s| s.set(crate::zend_execute::request_epoch()));
+        }
+        GENERATION.with(|g| g.set(generation));
     }
 
     /// Lets go of the classes that are gone, once there are many to look
@@ -177,9 +194,18 @@ mod tests {
         let third = generation();
         assert!(third != second && third != first);
         assert_eq!(kept.classes.borrow().len(), 1);
+        // What was filled in another VM's requests is not kept, nor what
+        // was before them.
         let other = KeptCaches::default();
+        crate::zend_execute::next_request_epoch();
+        let epoch = crate::zend_execute::request_epoch();
+        assert!(since() < epoch);
         other.activate(8);
         assert_ne!(generation(), third);
+        assert_eq!(since(), epoch);
+        crate::zend_execute::next_request_epoch();
+        other.activate(8);
+        assert_eq!(since(), epoch);
         // A link's class is held once by the VM it is handed out to.
         let held_by = Cell::new(0);
         for (vm, held) in [(&kept, 2), (&kept, 2), (&other, 1), (&other, 1)] {

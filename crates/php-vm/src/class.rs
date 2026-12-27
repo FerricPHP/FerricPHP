@@ -695,6 +695,75 @@ pub enum InternalKind {
     Generator,
 }
 
+/// What is left to do of `zend_update_class_constants()` for a class the
+/// script cache keeps: most of its constants and defaults are literals, but
+/// one look at each is a cache line, in every request.
+#[derive(Debug)]
+pub struct ClassUpdate {
+    /// The places of the constants that may have to be evaluated.
+    pub(crate) consts: Box<[u32]>,
+    /// The properties' defaults, `Undef` for one that is none or is
+    /// evaluated.
+    pub(crate) values: Box<[Value]>,
+    /// The places of the properties whose default is evaluated.
+    pub(crate) props: Box<[u32]>,
+    /// The places of the static properties whose default is evaluated. (One
+    /// with a literal gets it at its first use, as in a class whose
+    /// defaults last.)
+    pub(crate) statics: Box<[u32]>,
+}
+
+impl ClassUpdate {
+    /// Works out [`Class::update`] of `cls`, unless its link is not kept: at
+    /// the end of a request that evaluated its defaults.
+    pub(crate) fn keep(cls: &Class) {
+        let kept = |d: &Rc<ClassDecl>| d.kept.is_some();
+        if cls.update.get().is_none() && cls.decl.as_ref().is_some_and(kept) {
+            let made = php_memlimit::persistent(|| Self::of(cls).map(Box::new));
+            let _ = cls.update.set(made);
+        }
+    }
+
+    fn of(cls: &Class) -> Option<Self> {
+        fn places<T>(of: &[T], is: impl Fn(&T) -> bool) -> Box<[u32]> {
+            (0u32..)
+                .zip(of)
+                .filter(|(_, x)| is(x))
+                .map(|(i, _)| i)
+                .collect()
+        }
+        let literal = |pi: &Rc<PropInfo>| match &pi.default {
+            Some(ConstExpr::Value(v)) if pi.ty.as_ref().is_none_or(|t| t.keeps_default(v)) => {
+                Some(v.clone())
+            }
+            _ => None,
+        };
+        let values: Box<[Value]> = cls
+            .props
+            .iter()
+            .map(|pi| Value::from_opt(literal(pi)))
+            .collect();
+        // (A counted literal would show its new holder.)
+        if values.iter().any(Value::is_refcounted) {
+            return None;
+        }
+        Some(Self {
+            // (A literal without a type is the constant's value since the
+            // class was linked.)
+            consts: places(&cls.consts, |k| {
+                !k.is_case && (k.ty.is_some() || matches!(k.expr, ConstExpr::Code(_)))
+            }),
+            props: places(&cls.props, |pi| {
+                pi.default.is_some() && literal(pi).is_none()
+            }),
+            statics: places(&cls.static_props, |sp| {
+                matches!(sp.default, Some(ConstExpr::Code(_)))
+            }),
+            values,
+        })
+    }
+}
+
 /// A linked class.
 #[repr(C)]
 pub struct Class {
@@ -721,11 +790,13 @@ pub struct Class {
     /// `ReflectionClass::isAbstract()` scanned every method of the class
     /// (its parents' included) on each call.
     pub implicit_abstract: std::cell::OnceCell<bool>,
-    /// Borrow-free snapshot of `defaults` (`(ptr, len, all_plain)`): `ptr` is
-    /// null until `defaults` is populated (non-null dangling for 0 properties),
-    /// and `all_plain` is true when every default is non-refcounted so
-    /// `new_defaults_plain` can copy slots with a single `memcpy`.
-    pub defaults_raw: Cell<(*const Value, usize, bool)>,
+    /// Borrow-free snapshot of `defaults` ([`Self::defaults_raw`]).
+    pub defaults_at: Cell<DefaultsAt>,
+    /// What `new` does with the constructor ([`Self::new_ctor`]), once
+    /// worked out; `NEW_UNKNOWN` before. On the class's first line, so a
+    /// `new` reads the class and the constructor's op array, and not the
+    /// three blocks between them.
+    pub new_with: Cell<usize>,
     // a method looked up;
     /// Parent class.
     pub parent: Option<Rc<Class>>,
@@ -771,6 +842,9 @@ pub struct Class {
     pub backing: Option<u32>,
     /// Enum case objects by name.
     pub enum_cases: ResetCell<NameMap<Value>>,
+    /// What each request has to evaluate of a class whose defaults do not
+    /// last, worked out once ([`ClassUpdate::keep`]).
+    pub update: std::cell::OnceCell<Option<Box<ClassUpdate>>>,
     /// Attributes.
     pub attributes: Vec<AttributeInfo>,
     /// File (user classes).
@@ -786,7 +860,7 @@ pub struct Class {
 /// The cache lines [`Class`]'s fields are declared for.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(std::mem::offset_of!(Class, defaults_raw) == 24);
+    assert!(std::mem::offset_of!(Class, defaults_at) == 24);
     assert!(std::mem::offset_of!(Class, parent) == 64 - 16);
     assert!(std::mem::offset_of!(Class, prop_map) == 128 - 16);
     assert!(std::mem::offset_of!(Class, props) == 168 - 16);
@@ -799,7 +873,90 @@ impl fmt::Debug for Class {
     }
 }
 
+/// [`Class::defaults_raw`]'s answer as the class keeps it, in two words.
+#[derive(Clone, Copy, Debug)]
+pub struct DefaultsAt {
+    first: *const Value,
+    len: u32,
+    all_plain: bool,
+    /// [`Class::has_destructor`], once asked.
+    destructor: Option<bool>,
+}
+
+impl Default for DefaultsAt {
+    fn default() -> Self {
+        DefaultsAt {
+            first: std::ptr::null(),
+            len: 0,
+            all_plain: false,
+            destructor: None,
+        }
+    }
+}
+
+/// [`Class::new_with`]: not worked out yet.
+const NEW_UNKNOWN: usize = 0;
+/// `new` is the general handler's: the class cannot be instantiated, is
+/// built in or has handlers, or its constructor is not a public method of
+/// a user's.
+pub(crate) const NEW_GENERAL: usize = 1;
+/// The class has no constructor.
+pub(crate) const NEW_BARE: usize = 2;
+
 impl Class {
+    /// Borrow-free snapshot of [`Self::defaults`]: the first value, null
+    /// until they are evaluated (dangling when there are none), how many,
+    /// and whether every one is non-refcounted, so that the slots of a new
+    /// object are a plain copy.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // three loads of one line
+    pub(crate) fn defaults_raw(&self) -> (*const Value, usize, bool) {
+        let d = self.defaults_at.get();
+        (d.first, d.len as usize, d.all_plain)
+    }
+
+    /// What `ZEND_NEW` does after making the object of a class whose
+    /// defaults are evaluated: [`NEW_BARE`], [`NEW_GENERAL`], or call the
+    /// constructor whose op array is at the address (it lives as long as
+    /// the class, which holds the method).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a load and a test
+    pub(crate) fn new_ctor(&self) -> usize {
+        match self.new_with.get() {
+            NEW_UNKNOWN => self.find_new_ctor(),
+            with => with,
+        }
+    }
+
+    /// [`Self::new_ctor`] the first time.
+    #[cold]
+    #[inline(never)]
+    fn find_new_ctor(&self) -> usize {
+        let with = if self.flags & crate::props::NOT_INSTANTIABLE != 0
+            || self.internal != InternalKind::None
+            || self.hooks.is_some()
+        {
+            NEW_GENERAL
+        } else {
+            match &self.magic.construct {
+                None => NEW_BARE,
+                Some(m) if m.visibility() == crate::func::flags::PUBLIC && !m.is_static() => {
+                    match &m.func {
+                        Func::User(u) => match u.zend_op_array() {
+                            Some(oa) => std::ptr::from_ref(oa) as usize,
+                            // (Not on C's ops yet: asked again.)
+                            None => return NEW_GENERAL,
+                        },
+                        Func::Builtin(_) => NEW_GENERAL,
+                    }
+                }
+                Some(_) => NEW_GENERAL,
+            }
+        };
+        self.new_with.set(with);
+        with
+    }
+
     /// Refreshes [`Self::defaults_raw`] from [`Self::defaults`].
     #[inline]
     pub(crate) fn sync_defaults_raw(&self) {
@@ -814,18 +971,29 @@ impl Class {
             // `object::new_object_from_defaults_fast`.)
             let all_plain =
                 self.flags & cflags::NATIVE_STATE == 0 && v.iter().all(|x| !x.is_refcounted());
-            self.defaults_raw.set((ptr, v.len(), all_plain));
+            // (No class has 2^32 properties.)
+            let len = u32::try_from(v.len()).unwrap_or(u32::MAX);
+            self.set_defaults_at(ptr, len, all_plain);
         } else {
-            self.defaults_raw.set((std::ptr::null(), 0, false));
+            self.set_defaults_at(std::ptr::null(), 0, false);
         }
     }
 
     /// Clears [`Self::defaults_raw`] when [`Self::defaults`] is cleared.
     #[inline]
     pub(crate) fn clear_defaults_raw(&self) {
-        if !self.defaults_raw.get().0.is_null() {
-            self.defaults_raw.set((std::ptr::null(), 0, false));
+        if !self.defaults_raw().0.is_null() {
+            self.set_defaults_at(std::ptr::null(), 0, false);
         }
+    }
+
+    fn set_defaults_at(&self, first: *const Value, len: u32, all_plain: bool) {
+        self.defaults_at.set(DefaultsAt {
+            first,
+            len,
+            all_plain,
+            ..self.defaults_at.get()
+        });
     }
 
     /// Whether this is an interface.
@@ -1017,9 +1185,27 @@ impl Class {
     /// Finds a constant.
     /// Whether objects of the class run a destructor (`__destruct` or a
     /// native destruct hook).
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a byte of the class's first line, at every object's release
     pub fn has_destructor(&self) -> bool {
-        self.magic.destruct.is_some() || self.hooks.as_ref().is_some_and(|h| h.destruct.is_some())
+        match self.defaults_at.get().destructor {
+            Some(has) => has,
+            None => self.find_destructor(),
+        }
+    }
+
+    /// [`Self::has_destructor`] the first time: a class's methods and
+    /// handlers are what they are once it has instances.
+    #[cold]
+    #[inline(never)]
+    fn find_destructor(&self) -> bool {
+        let has = self.magic.destruct.is_some()
+            || self.hooks.as_ref().is_some_and(|h| h.destruct.is_some());
+        self.defaults_at.set(DefaultsAt {
+            destructor: Some(has),
+            ..self.defaults_at.get()
+        });
+        has
     }
 
     pub fn find_const<Q: NameQuery + ?Sized>(&self, name: &Q) -> Option<&Rc<ClassConst>> {
