@@ -35,6 +35,7 @@
 #![allow(clippy::doc_markdown)]
 
 pub mod blob;
+mod compat;
 pub mod constants;
 mod conv;
 mod disk;

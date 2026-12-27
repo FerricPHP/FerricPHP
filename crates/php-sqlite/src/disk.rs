@@ -14,6 +14,9 @@
 //! * A file is synced only when it changed since its last sync. An emptied
 //!   log is not synced: what a crash could bring back of it is in the
 //!   database file, which was synced before.
+//! * A database with `auto_vacuum` on becomes an ordinary one before it is
+//!   first written to ([`PointerMap`]): the engine does not keep the pointer
+//!   map, and `SQLite` takes a file with a wrong one for damaged.
 //! * The rollback journal of a process that died while it wrote to the file is
 //!   rolled back first ([`roll_back`]), as `SQLite` does: the engine does not
 //!   look for one, and the next `SQLite` would put the old pages it holds
@@ -44,6 +47,122 @@ fn number(bytes: &[u8], at: usize) -> u32 {
         .get(at..at + 4)
         .and_then(|b| b.try_into().ok())
         .map_or(0, u32::from_be_bytes)
+}
+
+/// The pointer map of an `auto_vacuum` database: the pages that say, for each
+/// other page, what it is and which page points to it. The engine is shown
+/// the same database without the setting, with these pages on the freelist,
+/// and [`FileState::convert`] makes the file that before the first write.
+struct PointerMap {
+    /// What `PRAGMA auto_vacuum` answers: 1 (full) or 2 (incremental).
+    mode: u8,
+    page: usize,
+    /// The number of pages of the database.
+    count: u32,
+    /// The map's pages.
+    pages: Vec<u32>,
+    /// What differs from the file, by offset.
+    changes: Vec<(u64, Vec<u8>)>,
+}
+
+impl PointerMap {
+    /// The map of the database of `len` bytes with this header, if it has one.
+    fn of(header: &[u8], len: u64) -> Option<PointerMap> {
+        if header.len() < 100 || !header.starts_with(DB_MAGIC) || number(header, 52) == 0 {
+            return None;
+        }
+        let page = match u16::from_be_bytes([header[16], header[17]]) {
+            1 => 65536,
+            n => u32::from(n),
+        };
+        if page < 512 {
+            return None;
+        }
+        // The page count is valid for the change counter it was written with.
+        let count = match number(header, 28) {
+            n if n > 0 && number(header, 24) == number(header, 92) => n,
+            _ => u32::try_from(len / u64::from(page)).ok()?,
+        };
+        let entries = (page - u32::from(header[20])) / 5;
+        // The page at 1 GiB is never used (`PENDING_BYTE_PAGE`).
+        let pending = 0x4000_0000 / page + 1;
+        let pages: Vec<u32> = (2..=count)
+            .step_by(entries as usize + 1)
+            .map(|p| if p == pending { p + 1 } else { p })
+            .filter(|p| *p <= count)
+            .collect();
+        let at = |p: u32| u64::from(p - 1) * u64::from(page);
+        // Each page of the map is a freelist trunk without leaves; the last
+        // one leads to the freelist there was.
+        let free = u32::try_from(pages.len()).ok()? + number(header, 36);
+        let first = pages.first().copied().unwrap_or(number(header, 32));
+        let mut changes = vec![
+            (32, [first.to_be_bytes(), free.to_be_bytes()].concat()),
+            (52, vec![0; 4]),
+            (64, vec![0; 4]),
+        ];
+        for (i, p) in pages.iter().enumerate() {
+            let next = pages.get(i + 1).copied().unwrap_or(number(header, 32));
+            changes.push((at(*p), [next.to_be_bytes(), [0; 4]].concat()));
+        }
+        Some(PointerMap {
+            mode: if number(header, 64) == 0 { 1 } else { 2 },
+            page: page as usize,
+            count,
+            pages,
+            changes,
+        })
+    }
+
+    /// Makes `bytes`, read at `pos`, what the engine is shown.
+    fn apply(&self, pos: u64, bytes: &mut [u8]) {
+        let end = pos + bytes.len() as u64;
+        let from = self.changes.partition_point(|(at, _)| at + 8 <= pos);
+        for (at, new) in self.changes[from..].iter().take_while(|(at, _)| *at < end) {
+            for (i, b) in new.iter().enumerate() {
+                let slot = (at + i as u64)
+                    .checked_sub(pos)
+                    .and_then(|o| usize::try_from(o).ok())
+                    .and_then(|o| bytes.get_mut(o));
+                if let Some(slot) = slot {
+                    *slot = *b;
+                }
+            }
+        }
+    }
+}
+
+/// `walChecksumBytes()` over big-endian words.
+fn checksum(mut sum: [u32; 2], bytes: &[u8]) -> [u32; 2] {
+    for pair in bytes.as_chunks::<8>().0 {
+        sum[0] = sum[0].wrapping_add(number(pair, 0)).wrapping_add(sum[1]);
+        sum[1] = sum[1].wrapping_add(number(pair, 4)).wrapping_add(sum[0]);
+    }
+    sum
+}
+
+/// A write-ahead log with one transaction: `pages` of a database that has
+/// `count` pages after it.
+fn log_of(pages: &[(u32, Vec<u8>)], page: usize, count: u32, salt: [u8; 8]) -> Vec<u8> {
+    let page = u32::try_from(page).unwrap_or(0);
+    let mut log = Vec::new();
+    // The magic number of big-endian checksums, and the format's version.
+    for word in [0x377f_0683, 3_007_000, page, 0] {
+        log.extend(u32::to_be_bytes(word));
+    }
+    log.extend(salt);
+    let mut sum = checksum([0, 0], &log);
+    log.extend(sum.map(u32::to_be_bytes).concat());
+    for (i, (number, image)) in pages.iter().enumerate() {
+        let commit = if i + 1 == pages.len() { count } else { 0 };
+        let head = [number.to_be_bytes(), commit.to_be_bytes()].concat();
+        sum = checksum(checksum(sum, &head), image);
+        log.extend(head);
+        log.extend(salt);
+        log.extend(sum.map(u32::to_be_bytes).concat());
+        log.extend(image);
+    }
+    log
 }
 
 /// Waits for `c`, which the platform's files complete at once.
@@ -93,6 +212,9 @@ pub(crate) struct FileState {
     counter: Mutex<Option<u32>>,
     /// Whether there is something to tidy up when it is closed.
     touched: AtomicBool,
+    /// Set while the file still has the pointer map the engine is not shown.
+    mapped: AtomicBool,
+    map: Mutex<Option<PointerMap>>,
     db: Mutex<Option<Weak<dyn File>>>,
 }
 
@@ -128,6 +250,11 @@ impl FileState {
         self.written.load(Ordering::Relaxed)
     }
 
+    /// What `PRAGMA auto_vacuum` answers.
+    pub fn auto_vacuum(&self) -> u8 {
+        lock(&self.map).as_ref().map_or(0, |m| m.mode)
+    }
+
     /// Raises the change counter of the file (header offset 24) if it was
     /// written to. A process that has the file open keeps the pages it read
     /// unless the counter went up or there is a log: so it goes up before
@@ -155,14 +282,28 @@ impl FileState {
     fn opened(&self, file: &Arc<dyn File>, path: &str) -> tc::Result<()> {
         roll_back(&**file, Path::new(path))?;
         *lock(&self.db) = Some(Arc::downgrade(file));
+        if self.mapped.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let header = read_at(&**file, 0, 100)?;
+        let map = PointerMap::of(&header, file.size()?);
+        if map.is_some() && has_log(Path::new(path)) {
+            // The log may hold another first page ([`needs_recovery`]).
+            return Err(LimboError::InternalError("log not recovered".into()));
+        }
+        self.mapped.store(map.is_some(), Ordering::Relaxed);
+        *lock(&self.map) = map;
         Ok(())
     }
 
     /// Makes `bytes`, read from the database file at `pos`, what the engine
     /// is shown.
-    fn shown(pos: u64, bytes: &mut [u8]) {
+    fn shown(&self, pos: u64, bytes: &mut [u8]) {
         if pos == 0 && bytes.len() >= 20 && bytes.starts_with(DB_MAGIC) && bytes[18..20] == [1, 1] {
             bytes[18..20].copy_from_slice(&[2, 2]);
+        }
+        if let Some(map) = lock(&self.map).as_ref() {
+            map.apply(pos, bytes);
         }
     }
 
@@ -180,6 +321,58 @@ impl FileState {
             bytes[24..28].copy_from_slice(&counter.to_be_bytes());
         }
         Arc::new(Buffer::new(bytes))
+    }
+
+    /// Makes the file the ordinary database the engine is shown, before the
+    /// engine writes to its empty `log`. It is one transaction in that log,
+    /// so whoever opens the file after a crash finds all of it or nothing.
+    fn convert(&self, log: &dyn File) -> tc::Result<()> {
+        if !self.mapped.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let mut slot = lock(&self.map);
+        let Some(map) = slot.as_ref() else {
+            return Ok(());
+        };
+        let Some(db) = self.file() else {
+            return Err(LimboError::InternalError("no database file".into()));
+        };
+        let at = |n: u32| u64::from(n - 1) * map.page as u64;
+        let mut pages: Vec<(u32, Vec<u8>)> = Vec::with_capacity(map.pages.len() + 1);
+        for n in &map.pages {
+            let mut image = vec![0; map.page];
+            map.apply(at(*n), &mut image);
+            pages.push((*n, image));
+        }
+        let mut first = read_at(&*db, 0, map.page)?;
+        if first.len() < map.page {
+            return Err(LimboError::InternalError("short first page".into()));
+        }
+        map.apply(0, &mut first);
+        let counter = number(&first, 24).wrapping_add(1).to_be_bytes();
+        first[24..28].copy_from_slice(&counter);
+        first[28..32].copy_from_slice(&map.count.to_be_bytes());
+        first[92..96].copy_from_slice(&counter);
+        pages.push((1, first));
+        let salt = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() ^ (u64::from(d.subsec_nanos()) << 32));
+        write_at(
+            log,
+            0,
+            log_of(&pages, map.page, map.count, salt.to_be_bytes()),
+        )?;
+        sync_now(log)?;
+        for (n, image) in pages {
+            write_at(&*db, at(n), image)?;
+        }
+        sync_now(&*db)?;
+        finished(&log.truncate(0, Completion::new_trunc(|_| {}))?)?;
+        self.written.store(true, Ordering::Relaxed);
+        self.touch();
+        *slot = None;
+        self.mapped.store(false, Ordering::Relaxed);
+        Ok(())
     }
 }
 
@@ -254,6 +447,24 @@ fn roll_back(file: &dyn File, path: &Path) -> tc::Result<()> {
     }
     sync_now(file)?;
     done()
+}
+
+/// Whether the database file at `path` has a log with something in it.
+fn has_log(path: &Path) -> bool {
+    std::fs::metadata(sibling(path, "-wal")).is_ok_and(|m| m.len() > 0)
+}
+
+/// Whether the log of the `auto_vacuum` database at `path` has to go into
+/// the file before [`DiskIo`] can open it. For a file this process has not
+/// open: closing a file gives up the process's locks on it.
+pub(crate) fn needs_recovery(path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0; 100];
+    has_log(path)
+        && std::fs::File::open(path)
+            .and_then(|mut f| f.read_exact(&mut header))
+            .is_ok()
+        && PointerMap::of(&header, 0).is_some()
 }
 
 /// The platform's files, with the database at `path` and its log as the
@@ -388,10 +599,16 @@ struct DbFile {
 }
 
 impl DbFile {
-    fn writes(&self) {
+    /// Notes a write. The engine writes to its log first, which converts the
+    /// file; to write pages of the database it was shown would damage it.
+    fn writes(&self) -> tc::Result<()> {
+        if self.state.mapped.load(Ordering::Relaxed) {
+            return Err(LimboError::InternalError("write past the log".into()));
+        }
         self.state.written.store(true, Ordering::Relaxed);
         self.state.touch();
         self.changed.store(true, Ordering::Release);
+        Ok(())
     }
 }
 
@@ -405,15 +622,16 @@ impl File for DbFile {
     }
 
     fn pread(&self, pos: u64, c: Completion) -> tc::Result<Completion> {
-        if pos != 0 {
+        if pos != 0 && !self.state.mapped.load(Ordering::Relaxed) {
             return self.inner.pread(pos, c);
         }
+        let state = Arc::clone(&self.state);
         let reader = c.clone();
         let read = Completion::new_read(c.as_read().buf_arc(), move |result| {
             match result {
                 Ok((buffer, n)) => {
                     let len = usize::try_from(n).unwrap_or(0).min(buffer.len());
-                    FileState::shown(pos, &mut buffer.as_mut_slice()[..len]);
+                    state.shown(pos, &mut buffer.as_mut_slice()[..len]);
                     reader.complete(n);
                 }
                 Err(e) => reader.error(e),
@@ -425,7 +643,7 @@ impl File for DbFile {
     }
 
     fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
-        self.writes();
+        self.writes()?;
         self.inner.pwrite(pos, self.state.stored(pos, buffer), c)
     }
 
@@ -435,7 +653,7 @@ impl File for DbFile {
         mut buffers: Vec<Arc<Buffer>>,
         c: Completion,
     ) -> tc::Result<Completion> {
-        self.writes();
+        self.writes()?;
         if let Some(first) = buffers.first_mut() {
             *first = self.state.stored(pos, Arc::clone(first));
         }
@@ -455,7 +673,7 @@ impl File for DbFile {
     }
 
     fn truncate(&self, len: u64, c: Completion) -> tc::Result<Completion> {
-        self.writes();
+        self.writes()?;
         self.inner.truncate(len, c)
     }
 
@@ -464,7 +682,7 @@ impl File for DbFile {
     }
 
     fn punch_hole(&self, pos: usize, len: usize) -> tc::Result<()> {
-        self.writes();
+        self.writes()?;
         self.inner.punch_hole(pos, len)
     }
 
@@ -555,6 +773,11 @@ impl LogFile {
     /// The file, for a write at `pos`.
     fn written(&self, pos: u64) -> tc::Result<&Arc<dyn File>> {
         let file = self.file()?;
+        if pos == 0 && self.state.mapped.load(Ordering::Relaxed) {
+            self.sync_name();
+            self.state.convert(&**file)?;
+            self.frames.store(true, Ordering::Release);
+        }
         if pos >= LOG_HEADER {
             self.frames.store(true, Ordering::Release);
         }
@@ -629,5 +852,83 @@ impl File for LogFile {
         }
         c.complete(0);
         Ok(c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(page: u16, counter: u32, count: u32, root: u32, free: [u32; 2]) -> Vec<u8> {
+        let mut h = vec![0; 100];
+        h[..16].copy_from_slice(DB_MAGIC);
+        h[16..18].copy_from_slice(&page.to_be_bytes());
+        h[18..20].copy_from_slice(&[1, 1]);
+        for (at, n) in [
+            (24, counter),
+            (28, count),
+            (32, free[0]),
+            (36, free[1]),
+            (52, root),
+            (92, counter),
+        ] {
+            h[at..at + 4].copy_from_slice(&n.to_be_bytes());
+        }
+        h
+    }
+
+    #[test]
+    fn a_pointer_map_becomes_free_pages() {
+        // 512 bytes a page: 102 entries, so pages 2, 105 and 208.
+        let map = PointerMap::of(&header(512, 7, 210, 3, [9, 4]), 0).expect("a map");
+        assert_eq!((map.mode, map.count), (1, 210));
+        assert_eq!(map.pages, [2, 105, 208]);
+        let mut first = header(512, 7, 210, 3, [9, 4]);
+        map.apply(0, &mut first);
+        assert_eq!([number(&first, 32), number(&first, 36)], [2, 7]);
+        assert_eq!([number(&first, 52), number(&first, 64)], [0, 0]);
+        assert_eq!(number(&first, 28), 210);
+        let mut page = vec![0xff; 512];
+        map.apply(207 * 512, &mut page);
+        assert_eq!([number(&page, 0), number(&page, 4)], [9, 0]);
+        let mut other = vec![0xff; 512];
+        map.apply(3 * 512, &mut other);
+        assert!(other.iter().all(|b| *b == 0xff));
+    }
+
+    #[test]
+    fn a_page_count_of_another_change_is_not_used() {
+        let mut h = header(512, 7, 210, 3, [0, 0]);
+        h[92] = 1;
+        let map = PointerMap::of(&h, 512 * 50).expect("a map");
+        assert_eq!((map.count, map.pages), (50, vec![2]));
+        assert!(PointerMap::of(&header(512, 7, 210, 0, [0, 0]), 0).is_none());
+    }
+
+    #[test]
+    fn a_log_has_sqlites_checksums() {
+        // The header of a log SQLite wrote.
+        #[rustfmt::skip]
+        let header: [u8; 32] = [
+            0x37, 0x7f, 0x06, 0x82, 0x00, 0x2d, 0xe2, 0x18,
+            0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xb7, 0x42, 0x2b, 0x6c, 0x39, 0x2a, 0x5e, 0xcc,
+            0x40, 0xf6, 0x45, 0xca, 0xc5, 0x2e, 0x47, 0xa8,
+        ];
+        // Its magic number says that the words summed are little-endian.
+        let words = header[..24].as_chunks::<4>().0;
+        let turned: Vec<u8> = words.iter().flat_map(|w| w.iter().rev().copied()).collect();
+        let sum = checksum([0, 0], &turned);
+        assert_eq!(sum, [number(&header, 24), number(&header, 28)]);
+    }
+
+    #[test]
+    fn the_last_frame_commits() {
+        let log = log_of(&[(2, vec![0; 512]), (1, vec![1; 512])], 512, 2, [1; 8]);
+        assert_eq!(log.len(), 32 + 2 * (24 + 512));
+        let sum = checksum([0, 0], &log[..24]);
+        assert_eq!(sum, [number(&log, 24), number(&log, 28)]);
+        assert_eq!([number(&log, 32), number(&log, 36)], [2, 0]);
+        assert_eq!([number(&log, 568), number(&log, 572)], [1, 2]);
     }
 }

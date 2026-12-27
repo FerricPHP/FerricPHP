@@ -26,7 +26,8 @@
 //! publishes the current call context ([`Cx`]) in a thread-local stack for
 //! the duration of the call; handlers fetch it back with [`with_scope`].
 
-use crate::disk::{DiskIo, FileState, DB_MAGIC};
+use crate::compat::{self, Instead};
+use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
 use crate::host::Cx;
 use php_runtime::Value;
 use std::cell::{Cell, RefCell};
@@ -1146,6 +1147,14 @@ pub(crate) struct Connection {
     functions: RefCell<HashMap<String, Overloads>>,
     /// Whether something was written since the last [`Self::settle`].
     unsettled: Cell<bool>,
+    /// What the files of the database are to the engine.
+    state: Arc<FileState>,
+}
+
+impl compat::Settings for Connection {
+    fn auto_vacuum(&self) -> u8 {
+        self.state.auto_vacuum()
+    }
 }
 
 impl std::fmt::Debug for Connection {
@@ -1592,7 +1601,29 @@ fn database_opts() -> tc::DatabaseOpts {
         .with_vacuum(true)
         .with_without_rowid(true)
         .with_attach(true)
-        .with_autovacuum(true)
+        // The engine writes a wrong pointer map (`disk::PointerMap`).
+        .with_autovacuum(false)
+}
+
+/// Brings the log another process left beside the `auto_vacuum` database at
+/// `path` into the file ([`disk::needs_recovery`]); whether there was one.
+fn recover_log(path: &str) -> bool {
+    if !disk::needs_recovery(Path::new(path)) {
+        return false;
+    }
+    let Ok(io) = tc::PlatformIO::new() else {
+        return false;
+    };
+    let options = tc::OpenOptions::new(Arc::new(turso_sqlite::SqliteDialect))
+        .flags(tc::OpenFlags::Create)
+        .db_opts(database_opts().with_autovacuum(true));
+    let conn = tc::Database::open(Arc::new(io), path, options)
+        .and_then(|db| db.connect(tc::ConnectOpts::new(tc::SessionRole::Superuser)));
+    if let Ok(conn) = &conn {
+        checkpoint_truncate(conn);
+        let _ = conn.close();
+    }
+    conn.is_ok()
 }
 
 /// The engine database `sqlite3_open_v2()` opens for `target` (made
@@ -1686,6 +1717,9 @@ impl Connection {
             _ => None,
         };
         let state = open.map_or_else(|| FileState::new(wal), |o| Arc::clone(&o.state));
+        if open.is_none() && key.is_some() && !target.readonly && recover_log(&target.path) {
+            state.touch();
+        }
         let db = open_engine(&mut target, flags, &state)?;
         let conn = db
             .connect(tc::ConnectOpts::new(tc::SessionRole::Superuser))
@@ -1732,6 +1766,7 @@ impl Connection {
             temp_open: Cell::new(false),
             functions: RefCell::default(),
             unsettled: Cell::new(false),
+            state,
         });
         if c.file.is_some() {
             LIVE_FILES.with(|l| {
@@ -2044,6 +2079,11 @@ impl Connection {
             return Err(SQLITE_MISUSE);
         };
         self.authorize(sql)?;
+        if let Some((instead, used)) = compat::instead(self, sql) {
+            self.set_error(SQLITE_OK, None);
+            let Instead::Sql(sql) = instead;
+            return self.prepare_internal(&sql).map(|s| (Some(s), used));
+        }
         let (prepared, used) = {
             let _busy = BusyGuard::new(&self.busy);
             if let Ok(text) = std::str::from_utf8(sql) {
