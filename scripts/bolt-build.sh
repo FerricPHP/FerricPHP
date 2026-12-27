@@ -60,25 +60,31 @@ readelf -h "$in" | grep -q 'Type: *EXEC' || { echo "bolt-build: $in is position-
 mkdir -p "$(dirname "$out")" || exit 2
 inst=$out.bolt-inst prof=$out.fdata
 rm -f "$prof" "$prof".*
-echo "bolt-build: 1/3 instrumented copy"
-"$bolt" "$in" -instrument -o "$inst" --instrumentation-file="$prof" --instrumentation-file-append-pid \
-    > "$out.bolt-inst.log" 2>&1 ||
-    { echo "bolt-build: instrumenting failed, see $out.bolt-inst.log" >&2; exit 2; }
-echo "bolt-build: 2/3 training"
+# In three parts, each with a training of its own that counts a third of the functions
+# (those whose name's length leaves 0, 1 or 2 when divided by 3): instrumenting all of them
+# at once takes more than 10 GB of memory, a third 6 GB. The counts are added up below.
 # BUZZS_OP_PAIRS: the op handlers count themselves. BOLT gives up on a function that ends in
 # an indirect jump from a block without a `pop` (it might be a jump table it did not
 # recognise; -v 2 says "rejected potential indirect tail call"), and so end two thirds of
 # the handlers: neither counted nor, without a count, moved. (-strict, which trusts such
 # jumps, wants every function of the executable rewritten, assembly too, and crashes.)
-BUZZS_OP_PAIRS=$prof.pairs BOLT_BIN=$inst sh -c "$BOLT_TRAIN"
+for part in 0 1 2; do
+    echo "bolt-build: 1/3 instrumented copy, part $((part + 1)) of 3"
+    "$bolt" "$in" -instrument -funcs=".{$part}(...)*" -o "$inst" \
+        --instrumentation-file="$prof.$part" --instrumentation-file-append-pid > "$out.bolt-inst.log" 2>&1 ||
+        { echo "bolt-build: instrumenting failed, see $out.bolt-inst.log" >&2; exit 2; }
+    echo "bolt-build: 2/3 training"
+    BUZZS_OP_PAIRS=$prof.pairs.$part BOLT_BIN=$inst sh -c "$BOLT_TRAIN"
+done
 # The benchmarks' loops must not decide the order of the application's functions.
 scripts/bolt-op-pairs.py --weigh "$prof" "$prof.pairs" ||
-    { echo "bolt-build: the training wrote no profile ($prof.<pid>.fdata)" >&2; exit 2; }
-scripts/bolt-op-pairs.py "$inst" "$in" "$prof".pairs.* > "$out.handlers.fdata" ||
-    { echo "bolt-build: the training counted no op handlers ($prof.pairs.<pid>)" >&2; exit 2; }
+    { echo "bolt-build: the training wrote no profile ($prof.<part>.<pid>.fdata)" >&2; exit 2; }
+# (Every part counts all pairs: one is enough, that of the copy still there.)
+scripts/bolt-op-pairs.py "$inst" "$in" "$prof".pairs.2.* > "$out.handlers.fdata" ||
+    { echo "bolt-build: the training counted no op handlers ($prof.pairs.<part>.<pid>)" >&2; exit 2; }
 rm -f "$prof".pairs.*
-ls "$prof".* > /dev/null 2>&1 || { echo "bolt-build: the training wrote no profile ($prof.<pid>)" >&2; exit 2; }
-# One file per process (`<prof>.<pid>.fdata`): the same branch's counts added up.
+ls "$prof".* > /dev/null 2>&1 || { echo "bolt-build: the training wrote no profile ($prof.<part>.<pid>)" >&2; exit 2; }
+# One file per process and part (`<prof>.<part>.<pid>.fdata`): the same branch's counts added up.
 "$merge" -o "$prof" "$out.handlers.fdata" "$prof".* > /dev/null 2>&1 || { echo "bolt-build: merging the profiles failed" >&2; exit 2; }
 echo "bolt-build: profile of $(ls "$prof".* | wc -l) process(es), $(wc -l < "$prof") branches"
 rm -f "$prof".*
