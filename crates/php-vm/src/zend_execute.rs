@@ -12971,9 +12971,9 @@ unsafe fn prop_cache_write(
         }
         if accept != u32::MAX && !crate::place::propcache::accepts(accept, &value) {
             // (A readonly entry's mask is empty: no value gets past here.)
-            // (The upper half of the word: it fits.)
+            // (The upper half of the word: it fits. A 4-byte word has none.)
             #[allow(clippy::cast_possible_truncation)]
-            let readonly = (*pair.add(2) >> 32) as u32;
+            let readonly = (*pair.add(2) as u64 >> 32) as u32;
             if readonly != 0 {
                 return Ok(prop_cache_init_readonly(data, slot, readonly, value, used));
             }
@@ -13015,7 +13015,8 @@ unsafe fn prop_cache_write(
 /// the declaring scope). The entry's type mask is empty, so that no
 /// handler stores through it as it does through a plain entry; the mask
 /// of the property's type is in the upper half of that word, for
-/// [`prop_cache_init_readonly`].
+/// [`prop_cache_init_readonly`]. Where a word has 4 bytes there is no room
+/// for both, and such a property is not cached.
 #[cold]
 #[inline(never)]
 unsafe fn prop_cache_fill_readonly(
@@ -13026,6 +13027,9 @@ unsafe fn prop_cache_fill_readonly(
     o: &php_runtime::Obj,
 ) -> Option<(usize, u32)> {
     use crate::func::flags;
+    if usize::BITS < 64 {
+        return None;
+    }
     // SAFETY: the caller's.
     unsafe {
         let cls = crate::object::class_of(o);
@@ -13047,7 +13051,10 @@ unsafe fn prop_cache_fill_readonly(
         }
         *pair = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(cls);
         *pair.add(1) = info.slot as usize;
-        *pair.add(2) = (accept as usize) << 32;
+        // (Eight bytes: see above.)
+        #[allow(clippy::cast_possible_truncation)]
+        let accept = (u64::from(accept) << 32) as usize;
+        *pair.add(2) = accept;
         settle_prop(ex, cls, name, Some(std::rc::Rc::as_ptr(cls)));
         Some((info.slot as usize, 0))
     }
