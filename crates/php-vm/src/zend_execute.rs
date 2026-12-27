@@ -4337,6 +4337,9 @@ unsafe fn zend_fetch_obj_w_handler<const T1: u8, const T2: u8, const RW: bool>(
                     if let Some(v) = v {
                         ptr::write(result, v);
                         if T1 == IS_VAR {
+                            // (Its count would keep the last holder from
+                            // being seen: `f()->list[] = 1`.)
+                            drop(o);
                             free_var_ptr_extract(op1, result);
                         }
                         return Ok(Flow::Next(opline.add(1)));
