@@ -4910,7 +4910,11 @@ pub struct Vm {
     /// The callees of string callables (`call_user_func('name', ...)`),
     /// by name: see
     /// [`crate::zend_execute::CallableByName`].
-    pub(crate) callable_cache: Box<[crate::zend_execute::CallableByName; 64]>,
+    pub(crate) callable_cache:
+        Box<[crate::zend_execute::CallableByName; crate::zend_execute::CALLABLE_CACHE]>,
+    /// The entries of [`Vm::callable_cache`] that hold a name, a bit each:
+    /// the request's end empties these.
+    pub(crate) callable_cache_used: [u64; crate::zend_execute::CALLABLE_CACHE / 64],
     /// What this request wrote into functions and classes, for its end.
     pub(crate) written: crate::reset::Written,
     /// Functions by lower-case name (`EG(function_table)`). A [`NameMap`],

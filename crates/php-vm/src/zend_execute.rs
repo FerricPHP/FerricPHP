@@ -9826,6 +9826,10 @@ unsafe fn push_fast_user_call(
     }
 }
 
+/// Entries of [`Vm::callable_cache`], a power of two and a multiple of 64. A
+/// page of an application with hooks names several hundred callbacks.
+pub(crate) const CALLABLE_CACHE: usize = 512;
+
 /// One entry of [`Vm::callable_cache`]: the callee a string callable
 /// named, kept with the name and the function table's version it was found under (a change to the
 /// table makes every entry stale).
@@ -9838,6 +9842,11 @@ pub(crate) struct CallableByName {
 }
 
 impl CallableByName {
+    /// Whether the entry answers for no name.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.name.is_none()
+    }
+
     /// Empties the entry: it answers for no name.
     pub(crate) fn forget(&mut self) {
         if self.name.is_some() {
@@ -9910,6 +9919,7 @@ unsafe fn callable_by_name_slow(
             }
         }
     };
+    vm.callable_cache_used[i / 64] |= 1 << (i % 64);
     vm.callable_cache[i] = CallableByName {
         name: Some(s.clone()),
         version,

@@ -397,9 +397,14 @@ impl Vm {
         self.executor_active = true;
         self.zend_direct_icall_ex = std::ptr::null_mut();
         crate::zend_execute::clear_method_recs();
-        for c in &mut *self.callable_cache {
-            c.forget();
+        for (n, word) in self.callable_cache_used.iter_mut().enumerate() {
+            let mut used = std::mem::take(word);
+            while used != 0 {
+                self.callable_cache[n * 64 + used.trailing_zeros() as usize].forget();
+                used &= used - 1;
+            }
         }
+        debug_assert!(self.callable_cache.iter().all(|c| c.is_empty()));
 
         // What the objects hold, before the tables that hold the objects.
         crate::object::empty_objects();
