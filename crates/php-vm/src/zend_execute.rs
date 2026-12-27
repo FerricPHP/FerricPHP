@@ -14721,7 +14721,8 @@ unsafe fn class_constant_kept<const T1: u8>(
         // `ZVAL_COPY_OR_DUP`. (A type word was put there.)
         #[allow(clippy::cast_possible_truncation)]
         let type_word = ti as u32;
-        ptr::write(r.cast::<usize>(), word);
+        // (The value's word has 8 bytes, whatever a pointer has.)
+        ptr::write(r.cast::<u64>(), word as u64);
         ptr::write(r.cast::<u8>().add(8).cast::<u32>(), type_word);
         if ti & 0x100 != 0 {
             *(word as *mut u32) += 1;
