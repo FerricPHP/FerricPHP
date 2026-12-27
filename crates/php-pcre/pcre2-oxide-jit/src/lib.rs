@@ -583,6 +583,96 @@ mod tests {
         }
     }
 
+    /// php-pcre: the matches that a search runs by the short way for plain
+    /// ones (`run_plain()` of the direct way) give what the interpreter
+    /// gives, at each offset, with the options of PHP's searches and with
+    /// limits that stop them.
+    #[test]
+    fn plain_searches_answer_as_the_interpreter() {
+        use pcre2_oxide::raw::{
+            self, MatchData, MatchSettings, PCRE2_ANCHORED, PCRE2_DOLLAR_ENDONLY,
+            PCRE2_NOTEMPTY_ATSTART, PCRE2_NO_UTF_CHECK,
+        };
+        let subjects: [&[u8]; 8] = [
+            b"",
+            b"a",
+            b"\n",
+            b"ab a1 b22\n",
+            b"  key = value ; x",
+            b"/a//b///c/",
+            b"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxab",
+            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ];
+        let patterns: [(&str, u32); 20] = [
+            ("^a", 0),
+            ("^", 0),
+            ("$", 0),
+            ("b$", PCRE2_DOLLAR_ENDONLY),
+            (r"^\s*(\w+)\s*=\s*(\w*)", 0),
+            ("a*", 0),
+            ("a*?", 0),
+            ("x?$", 0),
+            (r"(a)|(b)|(\d)", 0),
+            (r"(?<=.)/+", 0),
+            (r"\d+$", 0),
+            (r"\s+|$", 0),
+            (r"\Ga?b", 0),
+            ("a+b", 0),
+            ("^a+b", 0),
+            ("(?:a|b)?1", 0),
+            (r"[^a-z0-9_\-]", 0),
+            ("ab(c)?", 0),
+            (r"^(a)?(b)?", 0),
+            (r"\b\w", 0),
+        ];
+        let again = PCRE2_NO_UTF_CHECK | PCRE2_NOTEMPTY_ATSTART | PCRE2_ANCHORED;
+        let all = [
+            0,
+            PCRE2_NO_UTF_CHECK,
+            PCRE2_ANCHORED,
+            PCRE2_NOTEMPTY_ATSTART,
+            again,
+        ];
+        for (pattern, options) in patterns {
+            let native = raw::compile(pattern.as_bytes(), options, None).unwrap();
+            let plain = raw::compile(pattern.as_bytes(), options, None).unwrap();
+            native.jit().unwrap();
+            let (mut data, mut whole) = (MatchData::new(32), MatchData::new(32));
+            for limit in [u32::MAX, 0, 1, 2, 3, 5, 12, 40] {
+                let settings = MatchSettings {
+                    match_limit: limit,
+                    ..MatchSettings::default()
+                };
+                for subject in subjects {
+                    for start in 0..=subject.len() {
+                        for options in all {
+                            let rc = raw::match_in(
+                                &plain, subject, start, options, &settings, &mut whole,
+                            );
+                            let search = raw::DirectSearch::new(&native, subject, &settings);
+                            let got = search
+                                .and_then(|s| s.run(start, options, &mut data))
+                                .unwrap_or_else(|| {
+                                    raw::match_in(
+                                        &native, subject, start, options, &settings, &mut data,
+                                    )
+                                });
+                            let case = format!(
+                                "{pattern} at {start} of {subject:?}, {options:#x}, {limit}"
+                            );
+                            assert_eq!(got, rc, "{case}");
+                            if rc > 0 {
+                                assert_eq!(data.ovector(), whole.ovector(), "{case}");
+                                assert_eq!(data.startchar(), whole.startchar(), "{case}");
+                            }
+                            assert_eq!(data.mark(&native), None, "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn errors_read_as_text() {
         assert_eq!(
