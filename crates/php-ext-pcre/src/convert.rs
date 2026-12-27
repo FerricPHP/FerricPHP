@@ -407,6 +407,35 @@ pub(crate) fn match_all_flat_table(
     out
 }
 
+/// [`match_all_flat_table`] in set order (`PREG_SET_ORDER`): one list for
+/// each match, up to the last group that took part in it.
+pub(crate) fn match_all_set_table(
+    flat: &[usize],
+    n: usize,
+    subject: &[u8],
+    num_subpats: usize,
+    utf: bool,
+) -> HashTable {
+    let mut out = HashTable::with_capacity_packed(n);
+    for m in flat.chunks_exact(2 * num_subpats) {
+        let groups = (1..num_subpats)
+            .rev()
+            .find(|&i| php_pcre::flat_span(m, i).is_some())
+            .map_or(1, |i| i + 1);
+        let set = ZArray::from_list_sized(
+            groups,
+            (0..groups).map(|i| {
+                Value::Str(match php_pcre::flat_span(m, i) {
+                    Some((start, end)) => str_utf(subject.get(start..end).unwrap_or_default(), utf),
+                    None => ZStr::empty(),
+                })
+            }),
+        );
+        let _ = out.push(Value::Array(set));
+    }
+    out
+}
+
 /// [`match_all_plain`]'s table, for a caller that puts it into an array it
 /// already owns.
 pub(crate) fn match_all_plain_table(

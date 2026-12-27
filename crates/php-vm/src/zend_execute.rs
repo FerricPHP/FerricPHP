@@ -20940,18 +20940,26 @@ unsafe fn zend_icall_preg_match_all(
 ) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
-        if n == 3 {
+        if n == 3 || n == 4 {
             let v0 = &*slots;
             let v1 = &*slots.add(1);
             let v2 = &*slots.add(2);
-            if let (Some(pat), Some(subj), php_runtime::Kind::Reference(r)) =
-                (v0.as_str(), v1.as_str(), v2.kind())
+            let flags = if n == 3 {
+                Some(0)
+            } else {
+                match (*slots.add(3)).kind() {
+                    php_runtime::Kind::Int(f) => Some(*f),
+                    _ => None,
+                }
+            };
+            if let (Some(pat), Some(subj), php_runtime::Kind::Reference(r), Some(flags)) =
+                (v0.as_str(), v1.as_str(), v2.kind(), flags)
             {
                 if r.is_untyped() {
                     if let Some(res) = r.with_mut(|slot| {
-                        crate::ext::preg_match_in_place(pat, subj, true, 0, 0, slot)
+                        crate::ext::preg_match_in_place(pat, subj, true, flags, 0, slot)
                     }) {
-                        Vm::free_icall_slots(slots, 3);
+                        Vm::free_icall_slots(slots, n);
                         return icall_done(vm, res, ret);
                     }
                 }
