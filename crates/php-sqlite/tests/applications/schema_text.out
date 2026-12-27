@@ -1,0 +1,3 @@
+CREATE TABLE t(a integer  default -1, -- the first
+  b text /* the second */, check (a <> 1+2))
+CREATE INDEX i on t( a )

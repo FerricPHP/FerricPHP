@@ -1,0 +1,7 @@
+["two","three"]
+PDOException: SQLSTATE[HY000]: General error: 1 wrong number of arguments to function f()
+["any 0","any 1","two","three","any 4"]
+["two again","three"]
+[1,0,7]
+["one 3","two 30"]
+"2: 2 3: 3"
