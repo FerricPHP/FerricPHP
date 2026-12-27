@@ -1,0 +1,81 @@
+== ""
+query vacuum into '/in/v0': []
+query vacuum into '/out/v0': 23 authorization denied
+exec vacuum into '/out/v0': 23 authorization denied
+query attach '/out/a0' as z: 23 not authorized
+exec attach '/out/a0' as z: 23 not authorized
+query pragma encoding = "UTF-8": []
+query drop table if exists x.t: []
+query delete from t order by a limit 1: []
+query vacuum: []
+query pragma journal_mode = delete: [["delete"]]
+query create  table u(a /* c */): []
+query select sql from sqlite_master where name = 'u': [["CREATE TABLE u(a \/* c *\/)"]]
+query create trigger r after insert on t begin -- c
+ select 1; select 2; end; -- d: []
+query pragma writable_schema = 1: []
+query delete from sqlite_master where name = 'u': []
+query select name from sqlite_master: [["t"],["r"]]
+string(30) "select group_concat(a) from t;"
+string(3) "1,2"
+== ";"
+query vacuum into '/in/v1': []
+query vacuum into '/out/v1': 23 authorization denied
+exec vacuum into '/out/v1': 23 authorization denied
+query attach '/out/a1' as z: 23 not authorized
+exec attach '/out/a1' as z: 23 not authorized
+query pragma encoding = "UTF-8": []
+query drop table if exists x.t: []
+query delete from t order by a limit 1: []
+query vacuum: []
+query pragma journal_mode = delete: [["delete"]]
+query create  table u(a /* c */): []
+query select sql from sqlite_master where name = 'u': [["CREATE TABLE u(a \/* c *\/)"]]
+query create trigger r after insert on t begin -- c
+ select 1; select 2; end; -- d: []
+query pragma writable_schema = 1: []
+query delete from sqlite_master where name = 'u': []
+query select name from sqlite_master: [["t"],["r"]]
+string(31) ";select group_concat(a) from t;"
+string(3) "1,2"
+== " ; "
+query vacuum into '/in/v2': []
+query vacuum into '/out/v2': 23 authorization denied
+exec vacuum into '/out/v2': 23 authorization denied
+query attach '/out/a2' as z: 23 not authorized
+exec attach '/out/a2' as z: 23 not authorized
+query pragma encoding = "UTF-8": []
+query drop table if exists x.t: []
+query delete from t order by a limit 1: []
+query vacuum: []
+query pragma journal_mode = delete: [["delete"]]
+query create  table u(a /* c */): []
+query select sql from sqlite_master where name = 'u': [["CREATE TABLE u(a \/* c *\/)"]]
+query create trigger r after insert on t begin -- c
+ select 1; select 2; end; -- d: []
+query pragma writable_schema = 1: []
+query delete from sqlite_master where name = 'u': []
+query select name from sqlite_master: [["t"],["r"]]
+string(33) " ; select group_concat(a) from t;"
+string(3) "1,2"
+== "\/* a *\/ ; -- b\n ;"
+query vacuum into '/in/v3': []
+query vacuum into '/out/v3': 23 authorization denied
+exec vacuum into '/out/v3': 23 authorization denied
+query attach '/out/a3' as z: 23 not authorized
+exec attach '/out/a3' as z: 23 not authorized
+query pragma encoding = "UTF-8": []
+query drop table if exists x.t: []
+query delete from t order by a limit 1: []
+query vacuum: []
+query pragma journal_mode = delete: [["delete"]]
+query create  table u(a /* c */): []
+query select sql from sqlite_master where name = 'u': [["CREATE TABLE u(a \/* c *\/)"]]
+query create trigger r after insert on t begin -- c
+ select 1; select 2; end; -- d: []
+query pragma writable_schema = 1: []
+query delete from sqlite_master where name = 'u': []
+query select name from sqlite_master: [["t"],["r"]]
+string(47) "/* a */ ; -- b
+ ;select group_concat(a) from t;"
+string(3) "1,2"

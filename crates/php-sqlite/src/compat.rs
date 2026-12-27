@@ -355,6 +355,28 @@ pub(crate) fn tokens(sql: &[u8]) -> Vec<Token> {
     out
 }
 
+/// The length of the empty statements before the first statement of `sql`:
+/// semicolons, with white space and comments around them. The engine skips
+/// them, so whatever looks at a statement's text has to do the same.
+pub(crate) fn empty_statements(sql: &[u8]) -> usize {
+    let first = sql.iter().find(|b| !b.is_ascii_whitespace());
+    if !matches!(first, Some(b';' | b'-' | b'/')) {
+        return 0;
+    }
+    let mut at = 0;
+    while let [only] = tokens(&sql[at..]).as_slice() {
+        if !only.is(&sql[at..], ";") {
+            break;
+        }
+        at += only.end;
+    }
+    if at == sql.len() {
+        0
+    } else {
+        at
+    }
+}
+
 /// What the connection knows that a statement's answer depends on.
 pub(crate) trait Settings {
     /// What `PRAGMA auto_vacuum` answers.
@@ -934,6 +956,20 @@ pub(crate) fn schema_write(conn: &dyn Settings, sql: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn empty_statements_before_the_first() {
+        for (sql, length) in [
+            ("select 1; select 2", 0),
+            ("-- a\nselect 1", 0),
+            ("; select 1", 1),
+            ("/* a */ ; ;select 1;", 11),
+            (";;", 0),
+            ("", 0),
+        ] {
+            assert_eq!(empty_statements(sql.as_bytes()), length, "{sql}");
+        }
+    }
 
     #[test]
     fn pragma_functions_are_found_in_the_first_statement() {
