@@ -12,6 +12,8 @@
 //! ref: `ext/opcache/zend_accelerator_module.c`, ext/opcache/ZendAccelerator.c,
 //! ext/opcache/opcache.stub.php
 
+pub mod preload;
+
 use php_opcache::blacklist::Blacklist;
 use php_opcache::file_cache;
 use php_opcache::shm::{self, Added, LogEvent, RestartReason, SharedScript, Shm, StartupError};
@@ -679,10 +681,10 @@ fn ini_atoi(vm: &Vm, name: &str) -> i64 {
 /// (`zend_accel_init_shm`). Runs at module startup (`MINIT`), before any
 /// request or `pcntl_fork()`.
 fn check_startup_ini(vm: &mut Vm) {
-    thread_local! {
-        static CHECKED: Cell<bool> = const { Cell::new(false) };
-    }
-    let first = !CHECKED.with(|c| c.replace(true));
+    // Module startup is the process's: another VM of it, on whatever thread,
+    // does not warn again.
+    static CHECKED: AtomicBool = AtomicBool::new(false);
+    let first = !CHECKED.swap(true, Ordering::Relaxed);
     let warn = |vm: &mut Vm, message: &str| {
         if first {
             accel_log_warning(vm, message);

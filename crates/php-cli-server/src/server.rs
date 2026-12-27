@@ -535,7 +535,7 @@ impl PhpThread {
                 // lists, and is collected in full after every request.
                 let _heap = RequestHeap::take();
                 // A preload script that fails ends the server at startup.
-                if let Err(status) = crate::sapi::preload_startup(&config) {
+                if let Err(status) = crate::sapi::preload_request_thread(&config) {
                     std::process::exit(status);
                 }
                 let mut vm = crate::sapi::prepare_vm(&config);
@@ -639,8 +639,9 @@ pub fn startup_workers() -> Vec<libc::pid_t> {
     let master = unsafe { libc::getpid() };
     let mut pids = Vec::new();
     for _ in 0..n {
-        // SAFETY: the process is single-threaded at this point (no request
-        // thread has been started), so the child may continue normally.
+        // SAFETY: no request thread has been started, so the child may
+        // continue normally (the timer thread `opcache.preload` may have left
+        // is not missed: a process starts its own).
         let pid = unsafe { libc::fork() };
         if pid < 0 {
             break;
