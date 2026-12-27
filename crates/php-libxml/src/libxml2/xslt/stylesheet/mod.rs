@@ -112,7 +112,7 @@ use std::ptr;
 /// The caller must ensure the returned pointer is freed exactly once
 /// via `xsltFreeStylesheet`. No other thread may access the stylesheet
 /// during construction.
-pub unsafe fn xsltStylesheetCreate() -> *mut _xsltStylesheet {
+pub fn xsltStylesheetCreate() -> *mut _xsltStylesheet {
     stylesheet_create()
 }
 

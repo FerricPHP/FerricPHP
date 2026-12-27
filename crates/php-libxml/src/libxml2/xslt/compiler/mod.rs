@@ -729,7 +729,7 @@ unsafe fn validate_one_select(style: *mut _xsltStylesheet, inst: *mut _xmlNode) 
         return;
     }
     let s = String::from_utf8_lossy(unsafe {
-        core::slice::from_raw_parts(prop as *const u8, libc::strlen(prop as *const libc::c_char))
+        core::ffi::CStr::from_ptr(prop.cast()).to_bytes()
     })
     .into_owned();
     // xsltXPathCompileFlags compiles on the stylesheet's XPath context,
@@ -799,36 +799,38 @@ unsafe fn validate_one_select(style: *mut _xsltStylesheet, inst: *mut _xmlNode) 
 /// registered handler the message alone (PHP's, here the XSLT channel, as
 /// for the XPath errors of a transformation) and prints it with its
 /// "XPath error : " prefix otherwise.
-unsafe fn report_invalid_expression() {
+fn report_invalid_expression() {
     report_xpath_compile_error("Invalid expression");
 }
 
 /// [`report_invalid_expression`] for any of xpath.c's compile error
 /// messages ("Forbidden variable" under `XML_XPATH_NOVAR`, say).
-pub(crate) unsafe fn report_xpath_compile_error(message: &str) {
+pub(crate) fn report_xpath_compile_error(message: &str) {
     #[cfg(test)]
     if crate::libxml2::xslt::errors::captured(format!("{message}\n").as_bytes()) {
         return;
     }
-    let installed = crate::libxml2::abi::data_globals::xsltGenericError;
-    let default = crate::libxml2::abi::data_globals::xslt_default_generic_error_func()
-        .map_or(ptr::null(), |d| d as *const ());
-    if let Some(handler) = installed {
-        if handler as *const () != default {
-            // SAFETY: a variadic C callback (xmlGenericErrorFunc).
-            let hv: unsafe extern "C" fn(*mut c_void, *const c_char, ...) =
-                core::mem::transmute(handler);
-            let line = std::ffi::CString::new(format!("{message}\n")).unwrap_or_default();
-            hv(
-                crate::libxml2::abi::data_globals::xsltGenericErrorContext,
-                c"%s".as_ptr(),
-                line.as_ptr(),
-            );
-            return;
+    unsafe {
+        let installed = crate::libxml2::abi::data_globals::xsltGenericError;
+        let default = crate::libxml2::abi::data_globals::xslt_default_generic_error_func()
+            .map_or(ptr::null(), |d| d as *const ());
+        if let Some(handler) = installed {
+            if handler as *const () != default {
+                // SAFETY: a variadic C callback (xmlGenericErrorFunc).
+                let hv: unsafe extern "C" fn(*mut c_void, *const c_char, ...) =
+                    core::mem::transmute(handler);
+                let line = std::ffi::CString::new(format!("{message}\n")).unwrap_or_default();
+                hv(
+                    crate::libxml2::abi::data_globals::xsltGenericErrorContext,
+                    c"%s".as_ptr(),
+                    line.as_ptr(),
+                );
+                return;
+            }
         }
+        let xerr = format!("XPath error : {message}\n");
+        libc::write(2, xerr.as_ptr() as *const libc::c_void, xerr.len());
     }
-    let xerr = format!("XPath error : {message}\n");
-    libc::write(2, xerr.as_ptr() as *const libc::c_void, xerr.len());
 }
 
 
@@ -842,12 +844,13 @@ pub(crate) unsafe fn report_xpath_compile_error(message: &str) {
 ///
 /// - `style` and `href` must be valid pointers.
 unsafe fn resolve_style_href(style: *mut _xsltStylesheet, href: *const xmlChar) -> Vec<u8> {
-    let href_bytes =
-        core::slice::from_raw_parts(href, libc::strlen(href as *const libc::c_char) as usize)
-            .to_vec();
+    let href_bytes = core::ffi::CStr::from_ptr(href.cast()).to_bytes().to_vec();
     let base = if !(*style).doc.is_null() && !(*(*style).doc).URL.is_null() {
-        let len = libc::strlen((*(*style).doc).URL as *const libc::c_char) as usize;
-        Some(core::slice::from_raw_parts((*(*style).doc).URL, len).to_vec())
+        Some(
+            core::ffi::CStr::from_ptr((*(*style).doc).URL.cast())
+                .to_bytes()
+                .to_vec(),
+        )
     } else {
         None
     };
@@ -950,7 +953,7 @@ unsafe fn prefix_list_namespaces(
     if value.is_null() {
         return Vec::new();
     }
-    let bytes = core::slice::from_raw_parts(value, libc::strlen(value as *const c_char)).to_vec();
+    let bytes = core::ffi::CStr::from_ptr(value.cast()).to_bytes().to_vec();
     libc::free(value as *mut libc::c_void);
     let mut out = Vec::new();
     for prefix in bytes
@@ -1005,7 +1008,7 @@ unsafe fn register_ext_prefixes(
         let href: &[u8] = if (*ns).href.is_null() {
             b""
         } else {
-            core::slice::from_raw_parts((*ns).href, libc::strlen((*ns).href as *const c_char))
+            core::ffi::CStr::from_ptr((*ns).href.cast()).to_bytes()
         };
         if crate::libxml2::xslt::stylesheet::register_ext_prefix(style, &prefix, href) {
             crate::libxml2::xslt::stylesheet::style_uses_module(style, href);
@@ -1242,7 +1245,7 @@ unsafe fn note_func_function(style: *mut _xsltStylesheet, inst: *mut _xmlNode) {
     if name.is_null() {
         return;
     }
-    let bytes = core::slice::from_raw_parts(name, libc::strlen(name as *const c_char)).to_vec();
+    let bytes = core::ffi::CStr::from_ptr(name.cast()).to_bytes().to_vec();
     libc::free(name as *mut libc::c_void);
     // xmlSplitQName2: a prefix and a local part, both non-empty.
     let Some(colon) = bytes.iter().position(|b| *b == b':') else {
@@ -1475,10 +1478,7 @@ pub unsafe fn get_element_ns(node: *mut _xmlNode) -> Option<String> {
     if node.is_null() || (*node).ns.is_null() || (*(*node).ns).href.is_null() {
         return None;
     }
-    let bytes = core::slice::from_raw_parts(
-        (*(*node).ns).href,
-        libc::strlen((*(*node).ns).href as *const libc::c_char) as usize,
-    );
+    let bytes = core::ffi::CStr::from_ptr((*(*node).ns).href.cast()).to_bytes();
     String::from_utf8_lossy(bytes).into_owned().into()
 }
 
@@ -1491,10 +1491,7 @@ pub unsafe fn get_element_name(node: *mut _xmlNode) -> Option<String> {
     if node.is_null() || (*node).name.is_null() {
         return None;
     }
-    let bytes = core::slice::from_raw_parts(
-        (*node).name,
-        libc::strlen((*node).name as *const libc::c_char) as usize,
-    );
+    let bytes = core::ffi::CStr::from_ptr((*node).name.cast()).to_bytes();
     String::from_utf8_lossy(bytes).into_owned().into()
 }
 
@@ -1976,10 +1973,7 @@ pub(crate) unsafe fn compile_decimal_format(style: *mut _xsltStylesheet, inst: *
         }
     } else {
         // Validate the QName (upstream xmlValidateQName).
-        let bytes = core::slice::from_raw_parts(
-            name as *const u8,
-            libc::strlen(name as *const libc::c_char),
-        );
+        let bytes = core::ffi::CStr::from_ptr(name.cast()).to_bytes();
         let mut valid = !bytes.is_empty() && !bytes.iter().any(|b| b.is_ascii_whitespace());
         let colon = bytes.iter().position(|&b| b == b':');
         if let Some(idx) = colon {
@@ -2039,10 +2033,7 @@ pub(crate) unsafe fn compile_decimal_format(style: *mut _xsltStylesheet, inst: *
             let msg = format!(
                 "xsltParseStylestyleDecimalFormat: {} already exists\n",
                 String::from_utf8_lossy(unsafe {
-                    core::slice::from_raw_parts(
-                        local_name as *const u8,
-                        libc::strlen(local_name as *const libc::c_char),
-                    )
+                    core::ffi::CStr::from_ptr(local_name.cast()).to_bytes()
                 })
             );
             emit_compile_error(style, inst, msg.as_bytes());
@@ -2250,10 +2241,7 @@ unsafe fn compile_space_rules(
         draw_for_table(style as *const c_void, CTable::StripSpaces);
     }
     // Split on whitespace.
-    let bytes = core::slice::from_raw_parts(
-        elements,
-        libc::strlen(elements as *const libc::c_char) as usize,
-    );
+    let bytes = core::ffi::CStr::from_ptr(elements.cast()).to_bytes();
     for name in bytes
         .split(|b| *b == b' ' || *b == b'\t' || *b == b'\n' || *b == b'\r')
         .filter(|s| !s.is_empty())

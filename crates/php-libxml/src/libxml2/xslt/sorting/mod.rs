@@ -204,7 +204,7 @@ unsafe fn cbytes<'a>(s: *const xmlChar) -> &'a [u8] {
     if s.is_null() {
         return &[];
     }
-    core::slice::from_raw_parts(s, libc::strlen(s.cast()))
+    core::ffi::CStr::from_ptr(s.cast()).to_bytes()
 }
 
 /// xsltEvalStaticAttrValueTemplate for `name` (no namespace), owned:

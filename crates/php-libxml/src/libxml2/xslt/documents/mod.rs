@@ -163,10 +163,9 @@ pub unsafe fn xsltLoadDocument(
             let allowed =
                 crate::libxml2::abi::exports_xslt_util::xsltCheckRead((*ctxt).sec, ctxt, URI);
             if allowed == 0 {
-                let uri_len = libc::strlen(URI as *const libc::c_char);
                 let mut m: Vec<u8> = Vec::new();
                 m.extend_from_slice(b"xsltLoadDocument: read rights for ");
-                m.extend_from_slice(core::slice::from_raw_parts(URI, uri_len));
+                m.extend_from_slice(core::ffi::CStr::from_ptr(URI.cast()).to_bytes());
                 m.extend_from_slice(b" denied\n");
                 m.push(0);
                 crate::libxml2::xslt::errors::xsltTransformError(
@@ -184,16 +183,11 @@ pub unsafe fn xsltLoadDocument(
         && !(*(*ctxt).document).doc.is_null()
         && !(*(*(*ctxt).document).doc).URL.is_null()
     {
-        let len = libc::strlen((*(*(*ctxt).document).doc).URL as *const libc::c_char) as usize;
-        Some(core::slice::from_raw_parts(
-            (*(*(*ctxt).document).doc).URL,
-            len,
-        ))
+        Some(core::ffi::CStr::from_ptr((*(*(*ctxt).document).doc).URL.cast()).to_bytes())
     } else {
         None
     };
-    let uri_bytes =
-        core::slice::from_raw_parts(URI, libc::strlen(URI as *const libc::c_char) as usize);
+    let uri_bytes = core::ffi::CStr::from_ptr(URI.cast()).to_bytes();
     let resolved: Option<Vec<u8>> = match base {
         Some(b) => crate::libxml2::xml::uri::resolve_uri(b, uri_bytes),
         None => Some(uri_bytes.to_vec()),
@@ -268,10 +262,8 @@ unsafe fn cache_lookup(
     let mut cur = (*ctxt).cache as *mut _xsltDocCacheEntry;
     while !cur.is_null() {
         if !(*cur).uri.is_null()
-            && libc::strcmp(
-                (*cur).uri as *const libc::c_char,
-                uri as *const libc::c_char,
-            ) == 0
+            && core::ffi::CStr::from_ptr((*cur).uri.cast()).to_bytes()
+                == core::ffi::CStr::from_ptr(uri.cast()).to_bytes()
         {
             return Some((*cur).doc);
         }

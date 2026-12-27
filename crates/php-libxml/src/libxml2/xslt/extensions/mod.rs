@@ -185,11 +185,10 @@ pub unsafe fn xsltFindExtFunction(
     while !cur.is_null() {
         if !(*cur).name.is_null()
             && !(*cur).ns.is_null()
-            && libc::strcmp(
-                (*cur).name as *const libc::c_char,
-                name as *const libc::c_char,
-            ) == 0
-            && libc::strcmp((*cur).ns as *const libc::c_char, ns as *const libc::c_char) == 0
+            && core::ffi::CStr::from_ptr((*cur).name.cast()).to_bytes()
+                == core::ffi::CStr::from_ptr(name.cast()).to_bytes()
+            && core::ffi::CStr::from_ptr((*cur).ns.cast()).to_bytes()
+                == core::ffi::CStr::from_ptr(ns.cast()).to_bytes()
         {
             return (*cur).func;
         }
@@ -216,11 +215,10 @@ pub unsafe fn xsltFindExtElement(
     while !cur.is_null() {
         if !(*cur).name.is_null()
             && !(*cur).ns.is_null()
-            && libc::strcmp(
-                (*cur).name as *const libc::c_char,
-                name as *const libc::c_char,
-            ) == 0
-            && libc::strcmp((*cur).ns as *const libc::c_char, ns as *const libc::c_char) == 0
+            && core::ffi::CStr::from_ptr((*cur).name.cast()).to_bytes()
+                == core::ffi::CStr::from_ptr(name.cast()).to_bytes()
+            && core::ffi::CStr::from_ptr((*cur).ns.cast()).to_bytes()
+                == core::ffi::CStr::from_ptr(ns.cast()).to_bytes()
         {
             return (*cur).func;
         }

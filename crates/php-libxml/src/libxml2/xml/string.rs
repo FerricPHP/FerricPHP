@@ -116,13 +116,8 @@ pub(crate) unsafe fn c_strdup(str: *const c_char) -> *mut c_char {
     if str.is_null() {
         return ptr::null_mut();
     }
-    let len = libc::strlen(str);
-    let copy = xmlMallocImpl(len + 1) as *mut c_char;
-    if copy.is_null() {
-        return ptr::null_mut();
-    }
-    ptr::copy_nonoverlapping(str as *const u8, copy as *mut u8, len + 1);
-    copy
+    let bytes = core::ffi::CStr::from_ptr(str).to_bytes();
+    bytes_to_xmlstr(bytes) as *mut c_char
 }
 
 /// Convert a Rust byte slice to a null-terminated `xmlChar*` allocated via `xmlMalloc`.
@@ -357,7 +352,7 @@ pub unsafe fn check_utf8(utf: *const xmlChar) -> c_int {
     }
     // SAFETY: the caller guarantees a NUL-terminated string, so `strlen` stays
     // in bounds; the slice then covers exactly its bytes.
-    let len = unsafe { libc::strlen(utf as *const core::ffi::c_char) };
+    let len = unsafe { core::ffi::CStr::from_ptr(utf as *const core::ffi::c_char).to_bytes().len() };
     let bytes = unsafe { core::slice::from_raw_parts(utf, len) };
     crate::libxml2::xml::parser::scan::parallel::utf8_is_valid_lax(bytes) as c_int
 }

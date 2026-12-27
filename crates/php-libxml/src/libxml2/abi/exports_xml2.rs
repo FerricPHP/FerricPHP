@@ -3191,34 +3191,29 @@ pub unsafe extern "C" fn xmlURIUnescapeString(
 /// # Safety
 ///
 /// Must be called from a context where `xmlMalloc` is safe to call.
-unsafe fn xpath_to_object(val: XPathValue) -> *mut _xmlXPathObject {
+fn xpath_to_object(val: XPathValue) -> *mut _xmlXPathObject {
     let obj = xmlMallocZero(size_of::<_xmlXPathObject>()) as *mut _xmlXPathObject;
     if obj.is_null() {
         return ptr::null_mut();
     }
-    match val {
-        XPathValue::NodeSet(ns) => {
-            (*obj).type_ = xmlXPathObjectType::XPATH_NODESET as c_int;
-            (*obj).nodesetval = ns.to_raw() as *mut c_void;
-        }
-        XPathValue::Boolean(b) => {
-            (*obj).type_ = xmlXPathObjectType::XPATH_BOOLEAN as c_int;
-            (*obj).boolval = if b { 1 } else { 0 };
-        }
-        XPathValue::Number(n) => {
-            (*obj).type_ = xmlXPathObjectType::XPATH_NUMBER as c_int;
-            (*obj).floatval = n;
-        }
-        XPathValue::String(s) => {
-            (*obj).type_ = xmlXPathObjectType::XPATH_STRING as c_int;
-            let bytes = s.as_bytes();
-            let len = bytes.len();
-            let buf = xmlMallocImpl(len + 1) as *mut xmlChar;
-            if !buf.is_null() {
-                ptr::copy_nonoverlapping(bytes.as_ptr(), buf, len);
-                *buf.add(len) = 0; // null terminator
+    unsafe {
+        match val {
+            XPathValue::NodeSet(ns) => {
+                (*obj).type_ = xmlXPathObjectType::XPATH_NODESET as c_int;
+                (*obj).nodesetval = ns.to_raw() as *mut c_void;
             }
-            (*obj).stringval = buf;
+            XPathValue::Boolean(b) => {
+                (*obj).type_ = xmlXPathObjectType::XPATH_BOOLEAN as c_int;
+                (*obj).boolval = if b { 1 } else { 0 };
+            }
+            XPathValue::Number(n) => {
+                (*obj).type_ = xmlXPathObjectType::XPATH_NUMBER as c_int;
+                (*obj).floatval = n;
+            }
+            XPathValue::String(s) => {
+                (*obj).type_ = xmlXPathObjectType::XPATH_STRING as c_int;
+                (*obj).stringval = crate::libxml2::xml::string::bytes_to_xmlstr(s.as_bytes());
+            }
         }
     }
     obj
@@ -3285,7 +3280,7 @@ unsafe fn object_to_xpathvalue(obj: *mut _xmlXPathObject) -> XPathValue {
 /// # Safety
 ///
 /// - `val` is consumed and converted into a heap-allocated `_xmlXPathObject`.
-pub unsafe fn xpath_to_object_pub(val: XPathValue) -> *mut _xmlXPathObject {
+pub fn xpath_to_object_pub(val: XPathValue) -> *mut _xmlXPathObject {
     xpath_to_object(val)
 }
 
@@ -4901,7 +4896,7 @@ pub unsafe fn xmlXPathNewCString(val: *const xmlChar) -> *mut _xmlXPathObject {
 /// ```
 #[no_mangle]
 pub extern "C" fn xmlXPathNewFloat(val: f64) -> *mut _xmlXPathObject {
-    crate::libxml2::c_heap(|| unsafe { xpath_to_object(XPathValue::Number(val)) })
+    crate::libxml2::c_heap(|| xpath_to_object(XPathValue::Number(val)))
 }
 
 /// Create an XPath boolean object.
@@ -4913,7 +4908,7 @@ pub extern "C" fn xmlXPathNewFloat(val: f64) -> *mut _xmlXPathObject {
 /// ```
 #[no_mangle]
 pub extern "C" fn xmlXPathNewBoolean(val: c_int) -> *mut _xmlXPathObject {
-    crate::libxml2::c_heap(|| unsafe { xpath_to_object(XPathValue::Boolean(val != 0)) })
+    crate::libxml2::c_heap(|| xpath_to_object(XPathValue::Boolean(val != 0)))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

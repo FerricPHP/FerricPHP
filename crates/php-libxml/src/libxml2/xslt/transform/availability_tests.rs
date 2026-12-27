@@ -30,9 +30,7 @@ fn availability_as_php85() {
     crate::libxml2::exslt::register_all();
     for (name, url, xsl, want, messages) in TABLE {
         // SAFETY: run_with makes and frees everything it uses.
-        let (got, said) = capture_messages(|| unsafe {
-            run_with(xsl, "<r a=\"xsl:version\">xsl:value-of</r>", *url, true)
-        });
+        let (got, said) = capture_messages(|| run_with(xsl, "<r a=\"xsl:version\">xsl:value-of</r>", *url, true));
         assert_eq!(&got, want, "{name}");
         let said: Vec<&str> = said
             .iter()

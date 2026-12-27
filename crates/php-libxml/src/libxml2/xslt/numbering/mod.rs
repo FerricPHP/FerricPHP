@@ -184,7 +184,9 @@ unsafe fn utf8_char_cmp(cur: *const xmlChar, s: *const xmlChar) -> bool {
         if n < 1 {
             return false;
         }
-        libc::strncmp(cur as *const c_char, s as *const c_char, n as usize) == 0
+        core::ffi::CStr::from_ptr(cur.cast())
+            .to_bytes()
+            .starts_with(core::slice::from_raw_parts(s, n as usize))
     }
 }
 
@@ -447,7 +449,7 @@ pub(crate) unsafe fn xslt_format_number_conversion(
         let format_len = if format.is_null() {
             0
         } else {
-            libc::strlen(format as *const libc::c_char) as usize
+            core::ffi::CStr::from_ptr(format.cast()).to_bytes().len()
         };
         if format_len == 0 {
             emit_transform_error(b"xsltFormatNumberConversion : Invalid format (0-length)\n");
@@ -788,8 +790,7 @@ pub(crate) unsafe fn xslt_format_number_conversion(
             let shown = if format.is_null() {
                 "(null)".to_string()
             } else {
-                let bytes =
-                    core::slice::from_raw_parts(format, libc::strlen(format as *const c_char));
+                let bytes = core::ffi::CStr::from_ptr(format.cast()).to_bytes();
                 String::from_utf8_lossy(bytes).into_owned()
             };
             let msg = format!(
@@ -1003,7 +1004,7 @@ unsafe fn unsafe_bytes(p: *const xmlChar) -> &'static [u8] {
         if p.is_null() {
             return &[];
         }
-        core::slice::from_raw_parts(p, libc::strlen(p as *const c_char))
+        core::ffi::CStr::from_ptr(p.cast()).to_bytes()
     }
 }
 

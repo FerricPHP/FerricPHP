@@ -148,7 +148,7 @@ fn selects_templates_as_php85() {
     for (i, (body, src, want, messages)) in TABLE.iter().enumerate() {
         let xsl = format!("{HEAD}{body}</xsl:stylesheet>");
         // SAFETY: run makes and frees everything it uses.
-        let (got, said) = capture_messages(|| unsafe { run(&xsl, src) });
+        let (got, said) = capture_messages(|| run(&xsl, src));
         assert_eq!(&got, want, "case {i}: {body}");
         assert_eq!(&trimmed(&said), messages, "case {i}: {body}");
     }
@@ -168,7 +168,7 @@ fn selects_across_imports_as_php85() {
     for (i, (body, src, want, messages)) in IMPORTS.iter().enumerate() {
         let xsl = format!("{HEAD}>{body}</xsl:stylesheet>");
         // SAFETY: run_at makes and frees everything it uses.
-        let (got, said) = capture_messages(|| unsafe { run_at(&xsl, src, Some(url)) });
+        let (got, said) = capture_messages(|| run_at(&xsl, src, Some(url)));
         assert_eq!(&got, want, "case {i}: {body}");
         assert_eq!(&trimmed(&said), messages, "case {i}: {body}");
     }

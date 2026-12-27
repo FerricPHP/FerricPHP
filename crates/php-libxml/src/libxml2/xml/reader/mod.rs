@@ -331,7 +331,7 @@ impl XmlTextReader {
             encoding: enc_ptr,
             URL: url_ptr,
             parsed: false,
-            last_err: unsafe { core::mem::zeroed() },
+            last_err: crate::libxml2::abi::structs::_xmlError::default(),
             schema: ptr::null_mut(),
             rng: ptr::null_mut(),
             schema_owned: false,
@@ -882,7 +882,7 @@ impl XmlTextReader {
             let len = if content.is_null() {
                 0
             } else {
-                libc::strlen(content.cast()) as c_int
+                core::ffi::CStr::from_ptr(content.cast()).to_bytes().len() as c_int
             };
             let ctxt = self.valid_ctxt;
             let r = crate::libxml2::xml::validation::validate_push_cdata(
@@ -1272,10 +1272,7 @@ impl XmlTextReader {
             if etype == XML_TEXT_NODE as c_int || etype == XML_CDATA_SECTION_NODE as c_int {
                 let content = unsafe { (*ev_node).content };
                 if !content.is_null() {
-                    // SAFETY: content is a valid NUL-terminated C string owned by the node.
-                    let len = unsafe { libc::strlen(content as *const libc::c_char) as usize };
-                    // SAFETY: content points to len valid bytes (the NUL-terminated string).
-                    let slice = unsafe { core::slice::from_raw_parts(content, len) };
+                    let slice = unsafe { core::ffi::CStr::from_ptr(content.cast()).to_bytes() };
                     if is_whitespace_only(slice) {
                         self.node_type = ReaderNodeType::SIGNIFICANT_WHITESPACE;
                     }
@@ -1347,26 +1344,13 @@ impl XmlTextReader {
             let qualified: *mut xmlChar = if etype == XML_ELEMENT_NODE as c_int && !node.is_null() {
                 let ns = unsafe { (*node).ns };
                 if !ns.is_null() && !unsafe { (*ns).prefix }.is_null() {
-                    let plen =
-                        libc::strlen(unsafe { (*ns).prefix } as *const libc::c_char) as usize;
-                    let nlen = libc::strlen(name as *const libc::c_char) as usize;
-                    let p = crate::libxml2::abi::allocator::xmlMallocImpl(plen + 1 + nlen + 1)
-                        as *mut xmlChar;
-                    if !p.is_null() {
-                        libc::memcpy(
-                            p as *mut libc::c_void,
-                            unsafe { (*ns).prefix } as *const libc::c_void,
-                            plen,
-                        );
-                        *p.add(plen) = b':';
-                        libc::memcpy(
-                            p.add(plen + 1) as *mut libc::c_void,
-                            name as *const libc::c_void,
-                            nlen,
-                        );
-                        *p.add(plen + 1 + nlen) = 0;
-                    }
-                    p
+                    let prefix = core::ffi::CStr::from_ptr((*ns).prefix.cast()).to_bytes();
+                    let local = core::ffi::CStr::from_ptr(name.cast()).to_bytes();
+                    let mut q = Vec::with_capacity(prefix.len() + 1 + local.len());
+                    q.extend_from_slice(prefix);
+                    q.push(b':');
+                    q.extend_from_slice(local);
+                    bytes_to_xmlstr(&q)
                 } else {
                     unsafe { xml_strdup(name as *const xmlChar) }
                 }
@@ -1488,37 +1472,32 @@ impl XmlTextReader {
         if node.is_null() || name.is_null() {
             return -1;
         }
+        let nbytes = core::ffi::CStr::from_ptr(name.cast()).to_bytes();
         let mut i = 0;
-        let mut ns = unsafe { (*node).nsDef };
+        let mut ns = (*node).nsDef;
         while !ns.is_null() {
-            let n = unsafe { &*ns };
-            let nsname: Vec<u8> = if n.prefix.is_null() {
-                b"xmlns\0".to_vec()
+            let n = &*ns;
+            let matched = if n.prefix.is_null() {
+                nbytes == b"xmlns"
             } else {
-                let mut v = b"xmlns:\0".to_vec();
-                let plen = libc::strlen(n.prefix as *const libc::c_char) as usize;
-                v.extend_from_slice(core::slice::from_raw_parts(n.prefix, plen));
-                v.push(0);
-                v
+                nbytes
+                    .strip_prefix(b"xmlns:")
+                    .is_some_and(|rest| rest == core::ffi::CStr::from_ptr(n.prefix.cast()).to_bytes())
             };
-            let nlen = libc::strlen(name as *const libc::c_char) as usize;
-            let nbytes = core::slice::from_raw_parts(name, nlen);
-            if nbytes == &nsname[..nsname.len() - 1] {
+            if matched {
                 return i;
             }
             i += 1;
-            ns = unsafe { (*ns).next };
+            ns = (*ns).next;
         }
-        let mut prop = unsafe { (*node).properties };
+        let mut prop = (*node).properties;
         while !prop.is_null() {
-            let pn = unsafe { (*prop).name };
-            if !pn.is_null()
-                && libc::strcmp(pn as *const libc::c_char, name as *const libc::c_char) == 0
-            {
+            let pn = (*prop).name;
+            if !pn.is_null() && core::ffi::CStr::from_ptr(pn.cast()).to_bytes() == nbytes {
                 return i;
             }
             i += 1;
-            prop = unsafe { (*prop).next };
+            prop = (*prop).next;
         }
         -1
     }
@@ -1932,22 +1911,13 @@ impl XmlTextReader {
                 // namespace) whose value is the namespace URI.
                 let n = unsafe { &*ns };
                 if n.prefix.is_null() {
-                    self.name = unsafe { xml_strdup(c"xmlns".as_ptr() as *const xmlChar) };
+                    self.name = bytes_to_xmlstr(b"xmlns");
                 } else {
-                    let plen = libc::strlen(n.prefix as *const libc::c_char) as usize;
-                    let mut v = Vec::with_capacity(6 + plen);
+                    let prefix = core::ffi::CStr::from_ptr(n.prefix.cast()).to_bytes();
+                    let mut v = Vec::with_capacity(6 + prefix.len());
                     v.extend_from_slice(b"xmlns:");
-                    v.extend_from_slice(core::slice::from_raw_parts(n.prefix, plen));
-                    v.push(0);
-                    let p = crate::libxml2::abi::allocator::xmlMallocImpl(v.len()) as *mut xmlChar;
-                    if !p.is_null() {
-                        libc::memcpy(
-                            p as *mut libc::c_void,
-                            v.as_ptr() as *const libc::c_void,
-                            v.len(),
-                        );
-                        self.name = p;
-                    }
+                    v.extend_from_slice(prefix);
+                    self.name = bytes_to_xmlstr(&v);
                 }
                 if !n.href.is_null() {
                     self.value = unsafe { xml_strdup(n.href as *const xmlChar) };
@@ -1962,27 +1932,14 @@ impl XmlTextReader {
                 // "prefix:localname" (constQString), unqualified attributes
                 // keep the local name.
                 if !attr.name.is_null() {
-                    if !attr.ns.is_null() && !unsafe { (*attr.ns).prefix }.is_null() {
-                        let plen = libc::strlen(unsafe { (*attr.ns).prefix } as *const libc::c_char)
-                            as usize;
-                        let nlen = libc::strlen(attr.name as *const libc::c_char) as usize;
-                        let p = crate::libxml2::abi::allocator::xmlMallocImpl(plen + 1 + nlen + 1)
-                            as *mut xmlChar;
-                        if !p.is_null() {
-                            libc::memcpy(
-                                p as *mut libc::c_void,
-                                unsafe { (*attr.ns).prefix } as *const libc::c_void,
-                                plen,
-                            );
-                            *p.add(plen) = b':';
-                            libc::memcpy(
-                                p.add(plen + 1) as *mut libc::c_void,
-                                attr.name as *const libc::c_void,
-                                nlen,
-                            );
-                            *p.add(plen + 1 + nlen) = 0;
-                            self.name = p;
-                        }
+                    if !attr.ns.is_null() && !(*attr.ns).prefix.is_null() {
+                        let prefix = core::ffi::CStr::from_ptr((*attr.ns).prefix.cast()).to_bytes();
+                        let local = core::ffi::CStr::from_ptr(attr.name.cast()).to_bytes();
+                        let mut q = Vec::with_capacity(prefix.len() + 1 + local.len());
+                        q.extend_from_slice(prefix);
+                        q.push(b':');
+                        q.extend_from_slice(local);
+                        self.name = bytes_to_xmlstr(&q);
                     } else {
                         // SAFETY: attr.name is null-terminated.
                         self.name = unsafe { xml_strdup(attr.name as *const xmlChar) };

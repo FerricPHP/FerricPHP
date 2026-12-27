@@ -35,7 +35,7 @@ use crate::libxml2::xml::xpath::exports::{
 use crate::libxml2::xslt::errors::transform_error_msg;
 use crate::libxml2::xslt::transform::XSLT_STATE_STOPPED;
 use std::ffi::c_void;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_int;
 use std::ptr;
 
 /// The bytes of a NUL-terminated string (empty for NULL).
@@ -43,7 +43,7 @@ unsafe fn cbytes<'a>(s: *const xmlChar) -> &'a [u8] {
     if s.is_null() {
         &[]
     } else {
-        core::slice::from_raw_parts(s, libc::strlen(s.cast::<c_char>()))
+        core::ffi::CStr::from_ptr(s.cast()).to_bytes()
     }
 }
 
@@ -1183,7 +1183,7 @@ mod tests {
         let mut wrong = Vec::new();
         for (name, xsl, src, want) in cases {
             // SAFETY: `run` owns everything it allocates.
-            let got = unsafe { crate::libxml2::xslt::php_run::run(xsl, src) };
+            let got = crate::libxml2::xslt::php_run::run(xsl, src);
             if &got != want {
                 wrong.push(format!("{name}: want {want:?}, got {got:?}"));
             }

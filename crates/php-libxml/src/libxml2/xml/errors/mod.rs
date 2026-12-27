@@ -742,7 +742,7 @@ pub unsafe fn raise_ctxt_error(
     let last = globals::get_last_error();
     if !pctxt.is_null() && !last.is_null() {
         globals::free_error_strings(&(*pctxt).lastError);
-        ptr::write(&mut (*pctxt).lastError, core::mem::zeroed());
+        ptr::write(&mut (*pctxt).lastError, _xmlError::default());
         copy_error(last, &mut (*pctxt).lastError);
     }
     if let Some(h) = schannel {
@@ -787,7 +787,7 @@ unsafe fn emit_legacy_message(level: &str, msg: *const c_char) {
     if msg.is_null() {
         return;
     }
-    let len = libc::strlen(msg) as usize;
+    let len = core::ffi::CStr::from_ptr(msg).to_bytes().len();
     let text = core::slice::from_raw_parts(msg as *const u8, len);
     let mut full = Vec::with_capacity(level.len() + 2 + len);
     full.extend_from_slice(level.as_bytes());

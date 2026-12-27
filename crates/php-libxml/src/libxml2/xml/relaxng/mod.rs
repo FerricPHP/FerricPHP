@@ -744,7 +744,7 @@ unsafe fn rng_parse_include(
                 if r.is_null() {
                     url.clone()
                 } else {
-                    let len = libc::strlen(r.cast());
+                    let len = core::ffi::CStr::from_ptr(r.cast()).to_bytes().len();
                     let s = String::from_utf8_lossy(std::slice::from_raw_parts(r, len)).to_string();
                     crate::libxml2::abi::allocator::xmlFreeImpl(r as *mut core::ffi::c_void);
                     s
@@ -3310,8 +3310,7 @@ pub unsafe extern "C" fn xmlRelaxNGValidateDoc(ctxt: *mut c_void, doc: *mut _xml
                     .to_string();
                 ctxt.record_error(text);
             }
-            // SAFETY: zeroed _xmlValidCtxt is a valid empty validation context.
-            let mut vctxt: crate::libxml2::abi::structs::_xmlValidCtxt = core::mem::zeroed();
+            let mut vctxt = crate::libxml2::abi::structs::_xmlValidCtxt::default();
             vctxt.userData = &mut temp_ctxt as *mut RelaxNgValidCtxt as *mut c_void;
             vctxt.error = Some(rng_idref_error);
             vctxt.valid = 1;

@@ -228,7 +228,7 @@ impl NodeSet {
     ///
     /// Violating the global lifecycle ordering, or calling this after
     /// teardown or from a signal handler, is undefined behavior.
-    pub unsafe fn to_raw(&self) -> *mut crate::libxml2::abi::structs::_xmlNodeSet {
+    pub fn to_raw(&self) -> *mut crate::libxml2::abi::structs::_xmlNodeSet {
         let node_max = self.nodes.len();
         let node_tab = if node_max > 0 {
             let ptr = crate::libxml2::abi::allocator::xmlMallocImpl(
@@ -237,8 +237,10 @@ impl NodeSet {
             if ptr.is_null() {
                 return ptr::null_mut();
             }
-            for (i, node) in self.nodes.iter().enumerate() {
-                ptr::write(ptr.add(i), node.0);
+            unsafe {
+                for (i, node) in self.nodes.iter().enumerate() {
+                    ptr::write(ptr.add(i), node.0);
+                }
             }
             ptr
         } else {
@@ -250,18 +252,20 @@ impl NodeSet {
         >()) as *mut crate::libxml2::abi::structs::_xmlNodeSet;
         if raw.is_null() {
             if !node_tab.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(node_tab as *mut _);
+                unsafe { crate::libxml2::abi::allocator::xmlFreeImpl(node_tab as *mut _) };
             }
             return ptr::null_mut();
         }
-        ptr::write(
-            raw,
-            crate::libxml2::abi::structs::_xmlNodeSet {
-                nodeNr: node_max as std::os::raw::c_int,
-                nodeMax: node_max as std::os::raw::c_int,
-                nodeTab: node_tab,
-            },
-        );
+        unsafe {
+            ptr::write(
+                raw,
+                crate::libxml2::abi::structs::_xmlNodeSet {
+                    nodeNr: node_max as std::os::raw::c_int,
+                    nodeMax: node_max as std::os::raw::c_int,
+                    nodeTab: node_tab,
+                },
+            );
+        }
         raw
     }
 }

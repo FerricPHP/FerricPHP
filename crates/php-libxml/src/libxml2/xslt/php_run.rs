@@ -21,21 +21,13 @@ pub(crate) enum Want {
 /// `xsl` applied to `src` as PHP's binding does it: both documents parsed
 /// with no options, `xsltParseStylesheetDoc`, `xsltApplyStylesheet` and
 /// `xsltSaveResultToString`.
-///
-/// # Safety
-///
-/// Every pointer comes from the call before it and is freed before return.
-pub(crate) unsafe fn run(xsl: &str, src: &str) -> Want {
+pub(crate) fn run(xsl: &str, src: &str) -> Want {
     run_at(xsl, src, None)
 }
 
 /// [`run`] with the stylesheet document at `url`, which its imports and
 /// includes resolve against (PHP's `documentURI`).
-///
-/// # Safety
-///
-/// As for [`run`].
-pub(crate) unsafe fn run_at(xsl: &str, src: &str, url: Option<&str>) -> Want {
+pub(crate) fn run_at(xsl: &str, src: &str, url: Option<&str>) -> Want {
     run_with(xsl, src, url, false)
 }
 
@@ -43,42 +35,37 @@ pub(crate) unsafe fn run_at(xsl: &str, src: &str, url: Option<&str>) -> Want {
 /// holds: XSL_SECPREF_DEFAULT forbids writing files, creating directories
 /// and writing to the network, which php_xsl.c sets on a transform context
 /// of its own before xsltApplyStylesheetUser.
-///
-/// # Safety
-///
-/// As for [`run`].
-pub(crate) unsafe fn run_with(xsl: &str, src: &str, url: Option<&str>, secure: bool) -> Want {
+pub(crate) fn run_with(xsl: &str, src: &str, url: Option<&str>, secure: bool) -> Want {
     run_full(xsl, src, url, secure, &[], None)
 }
 
 /// [`run_with`] with PHP's security preferences and the parameters
 /// XSLTProcessor::setParameter gave, which php_xsl.c passes to
 /// xsltQuoteOneUserParam before xsltApplyStylesheetUser.
-///
-/// # Safety
-///
-/// As for [`run`].
-pub(crate) unsafe fn run_params(xsl: &str, src: &str, params: &[(&str, &str)]) -> Want {
+pub(crate) fn run_params(xsl: &str, src: &str, params: &[(&str, &str)]) -> Want {
     run_full(xsl, src, None, true, params, None)
 }
 
 /// [`run_with`] with PHP's security preferences, the stylesheet document
 /// at `url`, and XSLTProcessor's `maxTemplateDepth` set to `depth`, which
 /// php_xsl.c copies into the transform context's maxTemplateDepth.
-///
-/// # Safety
-///
-/// As for [`run`].
-pub(crate) unsafe fn run_limited(xsl: &str, src: &str, url: &str, depth: c_int) -> Want {
+pub(crate) fn run_limited(xsl: &str, src: &str, url: &str, depth: c_int) -> Want {
     run_full(xsl, src, Some(url), true, &[], Some(depth))
 }
 
 /// The run behind [`run_with`], [`run_params`] and [`run_limited`].
-///
-/// # Safety
-///
-/// As for [`run`].
-unsafe fn run_full(
+fn run_full(
+    xsl: &str,
+    src: &str,
+    url: Option<&str>,
+    secure: bool,
+    params: &[(&str, &str)],
+    depth: Option<c_int>,
+) -> Want {
+    unsafe { run_full_inner(xsl, src, url, secure, params, depth) }
+}
+
+unsafe fn run_full_inner(
     xsl: &str,
     src: &str,
     url: Option<&str>,
@@ -179,7 +166,7 @@ unsafe fn run_full(
         } else {
             let bytes = core::slice::from_raw_parts(txt, usize::try_from(len).unwrap_or(0));
             let s = String::from_utf8_lossy(bytes).into_owned();
-            libc::free(txt.cast::<c_void>());
+            crate::libxml2::abi::allocator::xmlFreeImpl(txt.cast::<c_void>());
             s
         };
         free_doc(result);

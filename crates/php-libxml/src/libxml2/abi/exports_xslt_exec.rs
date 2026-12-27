@@ -341,6 +341,22 @@ struct xsltFormat {
     end: *mut xmlChar,
 }
 
+impl Default for xsltFormat {
+    fn default() -> Self {
+        const EMPTY_TOK: xsltFormatToken = xsltFormatToken {
+            separator: ptr::null_mut(),
+            token: 0,
+            width: 0,
+        };
+        Self {
+            start: ptr::null_mut(),
+            tokens: [EMPTY_TOK; MAX_TOKENS],
+            nTokens: 0,
+            end: ptr::null_mut(),
+        }
+    }
+}
+
 /// Append a (possibly multibyte) character to an output buffer (upstream
 /// `xsltCopyCharMultiByte`, numbers.c).
 ///
@@ -1421,7 +1437,7 @@ pub unsafe fn xsltNumberFormat(
     if ctxt.is_null() || data.is_null() {
         return;
     }
-    let mut tokens: xsltFormat = core::mem::zeroed();
+    let mut tokens = xsltFormat::default();
 
     if !(*data).format.is_null() {
         xslt_number_format_tokenize((*data).format, &mut tokens);

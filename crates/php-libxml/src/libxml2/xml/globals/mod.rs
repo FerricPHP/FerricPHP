@@ -476,9 +476,7 @@ pub fn get_last_error() -> *mut _xmlError {
 pub fn last_error_record() -> *mut _xmlError {
     LAST_ERROR.with(|last| {
         let mut last = last.borrow_mut();
-        // SAFETY: an all-zero xmlError (no strings, code XML_ERR_OK) is
-        // the empty record.
-        let rec = last.get_or_insert_with(|| unsafe { core::mem::zeroed() });
+        let rec = last.get_or_insert_with(_xmlError::default);
         rec as *mut _xmlError
     })
 }

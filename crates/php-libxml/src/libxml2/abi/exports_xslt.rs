@@ -119,9 +119,7 @@ pub fn xsltInit() {
     // xalan:write, xt:document, xsl:document) are registered once, until
     // xsltUninit.
     if !XSLT_INITIALIZED.swap(true, core::sync::atomic::Ordering::Relaxed) {
-        unsafe {
-            crate::libxml2::abi::exports_xslt_ext::xsltRegisterAllExtras();
-        }
+        crate::libxml2::abi::exports_xslt_ext::xsltRegisterAllExtras();
     }
 }
 

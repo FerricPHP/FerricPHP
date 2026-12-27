@@ -257,7 +257,7 @@ pub fn xsltTransformError(
     }
     // SAFETY: msg must be a valid NUL-terminated C string.
     let bytes =
-        unsafe { core::slice::from_raw_parts(msg as *const u8, libc::strlen(msg) as usize) };
+        unsafe { core::ffi::CStr::from_ptr(msg).to_bytes() };
     let text = String::from_utf8_lossy(bytes).into_owned();
 
     // Record the last error (the raw message, as upstream stores the

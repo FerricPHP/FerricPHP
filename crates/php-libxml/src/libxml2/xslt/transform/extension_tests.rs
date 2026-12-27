@@ -48,14 +48,12 @@ fn extension_elements_as_php85() {
             .replace("EEP", &eep)
             .replace("BODY", &body.replace("DIR", dir_str));
         // SAFETY: run_with makes and frees everything it uses.
-        let (got, said) = capture_messages(|| unsafe {
-            run_with(
+        let (got, said) = capture_messages(|| run_with(
                 &xsl,
                 "<r><f n=\"a\">A</f><f n=\"b\">B</f></r>",
                 None,
                 *secure,
-            )
-        });
+            ));
         let got = match got {
             Want::Out(s) => Want::Out(Box::leak(s.replace(dir_str, "DIR").into_boxed_str())),
             other => other,

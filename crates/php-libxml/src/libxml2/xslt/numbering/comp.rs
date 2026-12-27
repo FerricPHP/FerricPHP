@@ -35,7 +35,7 @@ unsafe fn cbytes<'a>(s: *const xmlChar) -> &'a [u8] {
     if s.is_null() {
         return &[];
     }
-    core::slice::from_raw_parts(s, libc::strlen(s.cast()))
+    core::ffi::CStr::from_ptr(s.cast()).to_bytes()
 }
 
 /// `sscanf(s, "%d", &n)` as glibc reads it: blanks, a sign and digits,
@@ -298,7 +298,7 @@ mod tests {
         for (i, (body, src, want, messages)) in TABLE.iter().enumerate() {
             let xsl = format!("{HEAD}{body}</xsl:stylesheet>");
             // SAFETY: run makes and frees everything it uses.
-            let (got, said) = capture_messages(|| unsafe { run(&xsl, src) });
+            let (got, said) = capture_messages(|| run(&xsl, src));
             assert_eq!(&got, want, "case {i}: {body}");
             let said: Vec<&str> = said
                 .iter()

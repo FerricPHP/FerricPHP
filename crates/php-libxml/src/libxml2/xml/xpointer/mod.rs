@@ -269,7 +269,7 @@ pub unsafe fn xmlXPtrEvalNodeSet(
         ns.push(n);
     }
 
-    unsafe { ns.to_raw() }
+    ns.to_raw()
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

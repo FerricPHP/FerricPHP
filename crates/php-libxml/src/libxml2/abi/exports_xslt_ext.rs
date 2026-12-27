@@ -445,7 +445,7 @@ unsafe extern "C" fn xslt_function_node_set(
 /// ```c
 /// void xsltRegisterAllExtras(void);
 /// ```
-pub unsafe fn xsltRegisterAllExtras() {
+pub fn xsltRegisterAllExtras() {
     use crate::libxml2::abi::exports_xslt_compile::{
         xsltPreComputeFunction, xsltTransformFunction, xslt_document_comp_fn,
     };
@@ -454,35 +454,37 @@ pub unsafe fn xsltRegisterAllExtras() {
         xslt_document_comp_fn as xsltPreComputeFunction,
         xsltDocumentElem as xsltTransformFunction,
     );
-    for uri in [
-        c"http://xmlsoft.org/XSLT/namespace",
-        c"http://icl.com/saxon",
-        c"http://www.jclark.com/xt",
-    ] {
-        xsltRegisterExtModuleFunction(
-            c"node-set".as_ptr().cast(),
-            uri.as_ptr().cast(),
-            Some(xslt_function_node_set),
-        );
-    }
-    xsltRegisterExtModuleElement(
-        c"debug".as_ptr().cast(),
-        c"http://xmlsoft.org/XSLT/namespace".as_ptr().cast(),
-        None,
-        Some(xsltDebug as xsltTransformFunction),
-    );
-    for (name, uri) in [
-        (c"output", c"http://icl.com/saxon"),
-        (c"write", c"org.apache.xalan.xslt.extensions.Redirect"),
-        (c"document", c"http://www.jclark.com/xt"),
-        (c"document", c"http://www.w3.org/1999/XSL/Transform"),
-    ] {
+    unsafe {
+        for uri in [
+            c"http://xmlsoft.org/XSLT/namespace",
+            c"http://icl.com/saxon",
+            c"http://www.jclark.com/xt",
+        ] {
+            xsltRegisterExtModuleFunction(
+                c"node-set".as_ptr().cast(),
+                uri.as_ptr().cast(),
+                Some(xslt_function_node_set),
+            );
+        }
         xsltRegisterExtModuleElement(
-            name.as_ptr().cast(),
-            uri.as_ptr().cast(),
-            Some(document.0),
-            Some(document.1),
+            c"debug".as_ptr().cast(),
+            c"http://xmlsoft.org/XSLT/namespace".as_ptr().cast(),
+            None,
+            Some(xsltDebug as xsltTransformFunction),
         );
+        for (name, uri) in [
+            (c"output", c"http://icl.com/saxon"),
+            (c"write", c"org.apache.xalan.xslt.extensions.Redirect"),
+            (c"document", c"http://www.jclark.com/xt"),
+            (c"document", c"http://www.w3.org/1999/XSL/Transform"),
+        ] {
+            xsltRegisterExtModuleElement(
+                name.as_ptr().cast(),
+                uri.as_ptr().cast(),
+                Some(document.0),
+                Some(document.1),
+            );
+        }
     }
 }
 

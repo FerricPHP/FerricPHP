@@ -854,7 +854,7 @@ pub(crate) unsafe fn xmlURIEscapeStr(str: *const xmlChar, list: *const xmlChar) 
     if str.is_null() {
         return ptr::null_mut();
     }
-    let str_len = unsafe { libc::strlen(str as *const libc::c_char) };
+    let str_len = unsafe { core::ffi::CStr::from_ptr(str.cast()).to_bytes().len() };
     let str_slice = unsafe { core::slice::from_raw_parts(str, str_len) };
 
     // Build the safe-set: unreserved + reserved + chars in `list`
@@ -865,7 +865,7 @@ pub(crate) unsafe fn xmlURIEscapeStr(str: *const xmlChar, list: *const xmlChar) 
         }
     }
     if !list.is_null() {
-        let list_len = unsafe { libc::strlen(list as *const libc::c_char) };
+        let list_len = unsafe { core::ffi::CStr::from_ptr(list.cast()).to_bytes().len() };
         let list_slice = unsafe { core::slice::from_raw_parts(list, list_len) };
         for &b in list_slice {
             safe_set[b as usize] = true;
@@ -920,7 +920,7 @@ pub(crate) unsafe fn xmlURIUnescapeString(
         return ptr::null_mut();
     }
     let slice = if len <= 0 {
-        let cstr_len = unsafe { libc::strlen(str) };
+        let cstr_len = unsafe { core::ffi::CStr::from_ptr(str).to_bytes().len() };
         unsafe { core::slice::from_raw_parts(str as *const u8, cstr_len) }
     } else {
         unsafe { core::slice::from_raw_parts(str as *const u8, len as usize) }

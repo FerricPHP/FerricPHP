@@ -4183,11 +4183,7 @@ impl XmlParser {
             None
         } else {
             let bytes = unsafe {
-                core::slice::from_raw_parts(
-                    uri_ptr as *const u8,
-                    libc::strlen(uri_ptr as *const c_char),
-                )
-                .to_vec()
+                core::ffi::CStr::from_ptr(uri_ptr.cast()).to_bytes().to_vec()
             };
             unsafe { crate::libxml2::abi::allocator::xmlFreeImpl(uri_ptr as *mut c_void) };
             Some(bytes)
@@ -6514,8 +6510,7 @@ impl XmlParser {
                     if !unsafe { (*entity).content }.is_null() {
                         // Re-parse the entity content from a pushed input.
                         let content = unsafe { (*entity).content };
-                        let len = unsafe { libc::strlen(content as *const c_char) };
-                        let bytes = unsafe { core::slice::from_raw_parts(content, len) };
+                        let bytes = unsafe { core::ffi::CStr::from_ptr(content.cast()).to_bytes() };
                         let buf = InputBuffer::from_memory(bytes, None);
                         self.tokenizer.push_input(buf);
                     } else {
@@ -6700,11 +6695,7 @@ impl XmlParser {
             let doc = (*ent).doc;
             let bytes: &[u8] = match &owned_ext {
                 Some(v) => v.as_slice(),
-                None => {
-                    let content = (*ent).content;
-                    let len = libc::strlen(content as *const c_char);
-                    core::slice::from_raw_parts(content, len)
-                }
+                None => core::ffi::CStr::from_ptr((*ent).content.cast()).to_bytes(),
             };
             // Recursive-sum accumulator (upstream xmlCheckEntityInAttValue):
             // starts at the raw content length and adds each nested general
@@ -6933,9 +6924,9 @@ impl XmlParser {
                                     let ref_win = if (*ent).content.is_null() {
                                         None
                                     } else {
-                                        let clen = libc::strlen((*ent).content as *const c_char);
                                         let cdata =
-                                            core::slice::from_raw_parts((*ent).content, clen);
+                                            core::ffi::CStr::from_ptr((*ent).content.cast()).to_bytes();
+                                        let clen = cdata.len();
                                         let at = (i + semi_rel + 2).min(clen);
                                         crate::libxml2::xml::parser::tokenizer::window_at_data(
                                             cdata, at,
@@ -7135,11 +7126,7 @@ impl XmlParser {
         }
         let bytes: &[u8] = match &owned {
             Some(v) => v.as_slice(),
-            None => unsafe {
-                let content = (*ent).content;
-                let len = libc::strlen(content as *const c_char);
-                core::slice::from_raw_parts(content, len)
-            },
+            None => unsafe { core::ffi::CStr::from_ptr((*ent).content.cast()).to_bytes() },
         };
 
         // Push the entity input, SEALED: it is a bounded input (upstream's

@@ -106,7 +106,7 @@ unsafe fn cbytes<'a>(s: *const xmlChar) -> &'a [u8] {
     if s.is_null() {
         return &[];
     }
-    core::slice::from_raw_parts(s, libc::strlen(s.cast()))
+    core::ffi::CStr::from_ptr(s.cast()).to_bytes()
 }
 
 /// A malloc'ed copy of `bytes`, NUL-terminated.
@@ -1243,7 +1243,7 @@ mod tests {
         let mut wrong = Vec::new();
         for (name, xsl, want) in cases {
             // SAFETY: `run` owns everything it allocates.
-            let got = unsafe { crate::libxml2::xslt::php_run::run(xsl, SRC) };
+            let got = crate::libxml2::xslt::php_run::run(xsl, SRC);
             if &got != want {
                 wrong.push(format!("{name}: want {want:?}, got {got:?}"));
             }

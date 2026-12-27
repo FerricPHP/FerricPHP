@@ -2567,7 +2567,7 @@ pub unsafe extern "C" fn xmlXPathTranslateFunction(ctxt: *mut c_void, _nargs: c_
 
 /// Standard core function name → exported C shim pointer (upstream
 /// `xmlXPathStandardFunctions` table).
-unsafe fn standard_function_pointer(
+fn standard_function_pointer(
     name: &str,
 ) -> Option<unsafe extern "C" fn(*mut c_void, c_int)> {
     let f: unsafe extern "C" fn(*mut c_void, c_int) = match name {

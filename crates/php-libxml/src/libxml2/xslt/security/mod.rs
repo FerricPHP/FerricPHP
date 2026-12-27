@@ -243,7 +243,7 @@ pub unsafe fn xsltGetSecurityPrefs(
 /// The returned pointer is only valid as long as no other call to
 /// [`xsltSetDefaultSecurityPrefs`] has replaced it and the original
 /// [`XsltSecurityPrefs`] has not been freed.
-pub unsafe fn xsltGetDefaultSecurityPrefs() -> *mut c_void {
+pub fn xsltGetDefaultSecurityPrefs() -> *mut c_void {
     let guard = DEFAULT_SECURITY_PREFS
         .lock()
         .unwrap_or_else(|e| e.into_inner());

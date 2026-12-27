@@ -1435,14 +1435,16 @@ pub(crate) unsafe fn register_in_scope_ns(
                         let prefix = if (*ns).prefix.is_null() {
                             String::new()
                         } else {
-                            let l = libc::strlen((*ns).prefix as *const libc::c_char);
-                            String::from_utf8_lossy(core::slice::from_raw_parts((*ns).prefix, l))
-                                .into_owned()
+                            String::from_utf8_lossy(
+                                core::ffi::CStr::from_ptr((*ns).prefix.cast()).to_bytes(),
+                            )
+                            .into_owned()
                         };
                         (*internal).namespaces.entry(prefix).or_insert_with(|| {
-                            let l = libc::strlen((*ns).href as *const libc::c_char);
-                            String::from_utf8_lossy(core::slice::from_raw_parts((*ns).href, l))
-                                .into_owned()
+                            String::from_utf8_lossy(
+                                core::ffi::CStr::from_ptr((*ns).href.cast()).to_bytes(),
+                            )
+                            .into_owned()
                         });
                     }
                     ns = (*ns).next;
@@ -3236,7 +3238,7 @@ pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mu
     // "xml", in any case, marks the instruction to be skipped, content and
     // all.
     {
-        let name = core::slice::from_raw_parts(name_attr, libc::strlen(name_attr as *const c_char));
+        let name = core::ffi::CStr::from_ptr(name_attr.cast()).to_bytes();
         if !name.contains(&b'{')
             && crate::libxml2::xml::validation::validate_qname(name_attr, 0) == 0
         {
@@ -3345,7 +3347,7 @@ pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mu
         // points into it.
         // A prefix of "xmlns" is not used: "ns_1" instead.
         let prefix = if !borrowed_prefix.is_null()
-            && libc::strcmp(borrowed_prefix as *const c_char, c"xmlns".as_ptr()) == 0
+            && core::ffi::CStr::from_ptr(borrowed_prefix.cast()).to_bytes() == b"xmlns"
         {
             c"ns_1".as_ptr() as *const xmlChar
         } else {
@@ -3748,8 +3750,7 @@ pub(crate) unsafe fn process_message(ctxt: *mut _xsltTransformContext, inst: *mu
     }
     let message = eval_template_string(ctxt, inst);
     if !message.is_null() {
-        let len = libc::strlen(message as *const libc::c_char);
-        let bytes = core::slice::from_raw_parts(message as *const u8, len);
+        let bytes = core::ffi::CStr::from_ptr(message.cast()).to_bytes();
         // The message through ctxt->error or the generic channel, and a
         // newline after it when it has none, which is what makes PHP's
         // handler emit the buffered text.
@@ -3788,8 +3789,7 @@ pub(crate) unsafe fn eval_avt(
     if value.is_null() {
         return ptr::null_mut();
     }
-    let len = libc::strlen(value as *const libc::c_char);
-    let bytes = core::slice::from_raw_parts(value, len);
+    let bytes = core::ffi::CStr::from_ptr(value.cast()).to_bytes();
     let mut out: Vec<u8> = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
@@ -3812,8 +3812,7 @@ pub(crate) unsafe fn eval_avt(
                         let strv = xmlXPathCastToString(obj);
                         xmlXPathFreeObject(obj);
                         if !strv.is_null() {
-                            let slen = libc::strlen(strv as *const libc::c_char);
-                            out.extend_from_slice(core::slice::from_raw_parts(strv, slen));
+                            out.extend_from_slice(core::ffi::CStr::from_ptr(strv.cast()).to_bytes());
                             xmlFreeImpl(strv as *mut c_void);
                         }
                     } else {
@@ -4015,10 +4014,7 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
                         if allowed == 0 {
                             let mut m: Vec<u8> = Vec::new();
                             m.extend_from_slice(b"xsltLoadDocument: read rights for ");
-                            m.extend_from_slice(core::slice::from_raw_parts(
-                                url,
-                                libc::strlen(url as *const libc::c_char),
-                            ));
+                            m.extend_from_slice(core::ffi::CStr::from_ptr(url.cast()).to_bytes());
                             m.extend_from_slice(b" denied\n");
                             m.push(0);
                             crate::libxml2::xslt::errors::xsltTransformError(
@@ -4069,8 +4065,7 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
             let load_uri: Vec<u8> = if resolved.is_null() {
                 value.as_bytes().to_vec()
             } else {
-                let l = libc::strlen(resolved as *const libc::c_char);
-                core::slice::from_raw_parts(resolved as *const u8, l).to_vec()
+                core::ffi::CStr::from_ptr(resolved.cast()).to_bytes().to_vec()
             };
             if !resolved.is_null() {
                 crate::libxml2::abi::allocator::xmlFreeImpl(resolved as *mut c_void);

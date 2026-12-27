@@ -120,14 +120,11 @@ unsafe fn name_matches(pattern: *const xmlChar, name: *const xmlChar) -> bool {
     if pattern.is_null() || name.is_null() {
         return false;
     }
-    let p = core::slice::from_raw_parts(
-        pattern,
-        libc::strlen(pattern as *const libc::c_char) as usize,
-    );
+    let p = core::ffi::CStr::from_ptr(pattern.cast()).to_bytes();
     if p == b"*" {
         return true;
     }
-    libc::strcmp(pattern as *const libc::c_char, name as *const libc::c_char) == 0
+    p == core::ffi::CStr::from_ptr(name.cast()).to_bytes()
 }
 
 /// Determine whether whitespace-only children should be stripped from an
@@ -229,10 +226,7 @@ unsafe fn is_whitespace_only(content: *const xmlChar) -> bool {
     if content.is_null() {
         return false;
     }
-    let bytes = core::slice::from_raw_parts(
-        content,
-        libc::strlen(content as *const libc::c_char) as usize,
-    );
+    let bytes = core::ffi::CStr::from_ptr(content.cast()).to_bytes();
     !bytes.is_empty()
         && bytes
             .iter()

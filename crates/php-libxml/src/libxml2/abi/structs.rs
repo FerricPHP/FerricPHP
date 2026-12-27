@@ -402,6 +402,26 @@ pub struct _xmlError {
     pub node: *mut c_void,    // Node if available
 }
 
+impl Default for _xmlError {
+    fn default() -> Self {
+        Self {
+            domain: 0,
+            code: 0,
+            message: core::ptr::null_mut(),
+            level: 0,
+            file: core::ptr::null_mut(),
+            line: 0,
+            str1: core::ptr::null_mut(),
+            str2: core::ptr::null_mut(),
+            str3: core::ptr::null_mut(),
+            int1: 0,
+            int2: 0,
+            ctxt: core::ptr::null_mut(),
+            node: core::ptr::null_mut(),
+        }
+    }
+}
+
 // ── xmlParserInput ──────────────────────────────────────────────────────
 //
 // Source: parser.h
@@ -756,6 +776,29 @@ pub struct _xmlValidCtxt {
     pub vstateTab: *mut c_void,                  // Array of validation states
     pub am: *mut c_void,                         // Automata
     pub state: *mut c_void,                      // Automata state
+}
+
+impl Default for _xmlValidCtxt {
+    fn default() -> Self {
+        Self {
+            userData: core::ptr::null_mut(),
+            error: None,
+            warning: None,
+            node: core::ptr::null_mut(),
+            nodeNr: 0,
+            nodeMax: 0,
+            nodeTab: core::ptr::null_mut(),
+            flags: 0,
+            doc: core::ptr::null_mut(),
+            valid: 0,
+            vstate: core::ptr::null_mut(),
+            vstateNr: 0,
+            vstateMax: 0,
+            vstateTab: core::ptr::null_mut(),
+            am: core::ptr::null_mut(),
+            state: core::ptr::null_mut(),
+        }
+    }
 }
 
 // ── xmlID / xmlRef (valid.h ID/IDREF table entries) ────────────────────

@@ -1784,7 +1784,7 @@ pub(crate) mod default_sax_handler {
                 } else {
                     tree::text_concat(last, ch, len);
                     if !(*parent).children.is_null() {
-                        let l = libc::strlen((*last).content as *const c_char);
+                        let l = core::ffi::CStr::from_ptr((*last).content.cast()).to_bytes().len();
                         (*ctxt).nodelen = c_int::try_from(l).unwrap_or(c_int::MAX);
                         (*ctxt).nodemem = (*ctxt).nodelen.saturating_add(1);
                     }
@@ -2013,7 +2013,7 @@ pub(crate) mod default_sax_handler {
                     merge_into_text_node(ctxt, last, value, len);
                 } else {
                     tree::text_concat(last, value, len);
-                    let l = libc::strlen((*last).content as *const c_char);
+                    let l = core::ffi::CStr::from_ptr((*last).content.cast()).to_bytes().len();
                     (*ctxt).nodelen = c_int::try_from(l).unwrap_or(c_int::MAX);
                     (*ctxt).nodemem = (*ctxt).nodelen.saturating_add(1);
                 }
