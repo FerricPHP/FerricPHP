@@ -38,13 +38,6 @@ pub struct OpArray {
     // where the fields in C's order were in five.
     /// `type`: [`ZEND_USER_FUNCTION`], first as in every `zend_function`.
     pub ty: u8,
-    /// Whether the ops have their machine-code templates
-    /// ([`make_templates`]). Generated code tests `ty`, this and `strikes`
-    /// (0 from then on) as one word: the three stay the first four bytes.
-    pub templated: std::cell::Cell<bool>,
-    /// The samples of this request that found the function running
-    /// ([`hot_sample`]); a closure's are counted in its declaration's.
-    pub strikes: std::cell::Cell<u16>,
     /// `fn_flags`: the owning function's [`crate::func::flags`], of which
     /// `ZEND_DO_FCALL` tests `ZEND_ACC_DEPRECATED` and `ZEND_ACC_NODISCARD`
     /// before the call; 0 before the function is attached.
@@ -205,8 +198,6 @@ pub(crate) fn trait_method_op_array(
         arg_info: base.arg_info.clone(),
         has_type_hints: base.has_type_hints,
         // (The ops are copied with their handlers.)
-        templated: base.templated.clone(),
-        strikes: std::cell::Cell::new(0),
         return_type: base.return_type.clone(),
         scope_ptr: std::cell::Cell::new(0),
         closure_data: ptr::null(),
@@ -888,19 +879,6 @@ macro_rules! tc_dispatch_body {
                 become h($vm, ex, next)
             }
             Ok(Flow::Jump(next)) => {
-                // (A jump back: a loop's next round.)
-                if next <= $opline {
-                    // SAFETY: the VM, which the body no longer borrows.
-                    let left = unsafe {
-                        (*$vm).hot_left = (*$vm).hot_left.wrapping_sub(1);
-                        (*$vm).hot_left
-                    };
-                    if left == 0 {
-                        #[allow(clippy::incompatible_msrv)] // the workspace toolchain is newer
-                        std::hint::cold_path();
-                        become zend_hot_helper($vm, $ex, next)
-                    }
-                }
                 if crate::interrupt::safe_point_due() {
                     std::hint::cold_path();
                     become zend_interrupt_helper($vm, $ex, next)
@@ -911,15 +889,7 @@ macro_rules! tc_dispatch_body {
             }
             Ok(Flow::EnterEx(next)) => {
                 // SAFETY: as above; the frame the call made current.
-                let (ex, left) = unsafe {
-                    (*$vm).hot_left = (*$vm).hot_left.wrapping_sub(1);
-                    ((*$vm).current_execute_data, (*$vm).hot_left)
-                };
-                if left == 0 {
-                    #[allow(clippy::incompatible_msrv)] // the workspace toolchain is newer
-                    std::hint::cold_path();
-                    become zend_hot_helper($vm, ex, next)
-                }
+                let ex = unsafe { (*$vm).current_execute_data };
                 if crate::interrupt::safe_point_due() {
                     std::hint::cold_path();
                     become zend_interrupt_helper($vm, ex, next)
@@ -24919,75 +24889,6 @@ extern "rust-preserve-none" fn zend_interrupt_helper(
     }
 }
 
-/// The countdown to the next sample ran out ([`Vm::hot_left`]) at a jump
-/// back or a frame's entry: the sample taken, then on at `opline`, the op
-/// about to run in `ex`, as the dispatch that came here goes on.
-#[cold]
-#[inline(never)]
-extern "rust-preserve-none" fn zend_hot_helper(
-    vm: *mut Vm,
-    ex: *mut ExecuteData,
-    opline: *const ZendOp,
-) -> usize {
-    // SAFETY: the chain's contract.
-    unsafe {
-        hot_sample(&mut *vm, ex);
-        if crate::interrupt::safe_point_due() {
-            become zend_interrupt_helper(vm, ex, opline)
-        }
-        // (Read after the sample: it may be a template now.)
-        let h = std::mem::transmute::<usize, Handler>((*opline).handler);
-        become h(vm, ex, opline)
-    }
-}
-
-/// A sample of what runs: one strike for the function of the frame `ex`,
-/// which gets its machine-code templates once it has enough of them in
-/// this request ([`crate::jit_templates::strikes_wanted`]).
-///
-/// The events counted down are the frames entered and the jumps back: an
-/// op runs at most as often as its function is entered and loops, so they
-/// tell how hot a function's ops are. The calls it makes do not: a long
-/// straight script makes many and runs each of its ops once.
-///
-/// # Safety
-/// `ex` is a live frame on C's ops.
-#[allow(clippy::cast_ptr_alignment)] // `func` is an op array, checked first
-#[cold]
-#[inline(never)]
-unsafe fn hot_sample(vm: &mut Vm, ex: *mut ExecuteData) {
-    vm.hot_left = crate::jit_templates::countdown();
-    // SAFETY: the caller's; a closure's copy of an op array runs while the
-    // closure, which holds its data and its declaration, is held.
-    unsafe {
-        if !is_user_code((*ex).func) {
-            return;
-        }
-        let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
-        if oa.templated.get() {
-            return;
-        }
-        // A closure object's copy shares its declaration's ops, and may
-        // live for one call only: the declaration counts.
-        let decl = match oa.closure_data.as_ref().map(|d| &d.func) {
-            Some(crate::func::Func::User(u)) => u.code.zend.get().map_or(oa, |b| &**b),
-            _ => oa,
-        };
-        if !decl.templated.get() {
-            vm.hot_samples = vm.hot_samples.saturating_add(1);
-            let wanted = crate::jit_templates::strikes_wanted(vm.hot_samples);
-            let strikes = decl.strikes.get().saturating_add(1);
-            if wanted.is_none_or(|n| strikes < n) {
-                decl.strikes.set(strikes);
-                return;
-            }
-            make_templates(decl);
-        }
-        oa.templated.set(true);
-        oa.strikes.set(0);
-    }
-}
-
 /// The bodies as types ([`OpBody`]), one per handler, its operand types
 /// and variant as const parameters (`zend_vm_gen.php`'s specialisations).
 struct Nop;
@@ -31168,51 +31069,30 @@ pub fn set_handlers(ops: &mut [ZendOp]) -> bool {
             None => return false,
         }
     }
-    crate::op_pairs::count(ops);
+    if crate::op_pairs::wanted() {
+        std::hint::cold_path();
+        for o in ops {
+            o.handler = zend_count_pair_handler as Handler as usize;
+        }
+    }
     true
 }
 
-/// Gives `oa`'s ops their machine-code templates.
-fn make_templates(oa: &OpArray) {
-    // SAFETY: the block's ops; a handler is replaced by code that does
-    // what it does, so a frame running these ops is not disturbed.
-    let ops = unsafe {
-        std::slice::from_raw_parts_mut(oa.block.ops().as_ptr().cast_mut(), oa.block.ops().len())
+/// The handler of every op while the pairs of ops are counted
+/// ([`crate::op_pairs`]): the op's own, found anew, counted and gone on to.
+#[cold]
+#[inline(never)]
+extern "rust-preserve-none" fn zend_count_pair_handler(
+    vm: *mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> usize {
+    // SAFETY: the chain's contract: `opline` is the op about to run.
+    let Some(h) = zend_vm_get_opcode_handler(unsafe { &*opline }) else {
+        unreachable!("set_handlers found the op's handler");
     };
-    // (The tables of the templates are the process's, not the request's:
-    // `memory_get_usage()` does not see them grow.)
-    php_memlimit::persistent(|| install_templates(ops, oa));
-    oa.templated.set(true);
-    oa.strikes.set(0);
-}
-
-/// The machine-code templates of `ops` ([`crate::jit_templates`]), once
-/// its handlers are final.
-fn install_templates(ops: &mut [ZendOp], oa: &OpArray) {
-    let last_var = oa.last_var;
-    // The type bits parameter `n` (from 1) takes as they are: all without
-    // a type, none for a parameter the function does not declare.
-    let arg_mask = |n: u32| -> Option<u32> {
-        if !oa.has_type_hints {
-            return Some(u32::MAX);
-        }
-        let p = oa.arg_info.get((n as usize).checked_sub(1)?)?;
-        Some(p.ty.as_ref().map_or(u32::MAX, may_be_mask))
-    };
-    if crate::observer::spec_observer() {
-        return;
-    }
-    crate::jit_templates::install(
-        ops,
-        last_var,
-        &crate::jit_templates::Handlers {
-            leave_resume: tc_cold::<LeaveResumeCvs> as Handler as usize,
-            leave_after: tc_cold::<LeaveAfterCvs> as Handler as usize,
-            leave_root_this: tc_cold::<LeaveRootThis> as Handler as usize,
-            interrupt: zend_interrupt_helper as Handler as usize,
-        },
-        &arg_mask,
-    );
+    crate::op_pairs::note(h as usize);
+    become h(vm, ex, opline)
 }
 
 /// `execute_ex` of a frame whose op array is C's ops (every op with its
@@ -31241,10 +31121,6 @@ unsafe fn execute_loop(vm: &mut Vm, ex: *mut ExecuteData) -> VmResult<()> {
     // SAFETY: as `execute_ex`'s.
     unsafe {
         let opline = (*ex).opline.cast::<ZendOp>();
-        vm.hot_left = vm.hot_left.wrapping_sub(1);
-        if vm.hot_left == 0 {
-            hot_sample(vm, ex);
-        }
         // `ZEND_VM_LOOP_INTERRUPT_CHECK()`.
         let h = if crate::interrupt::safe_point_due() {
             std::hint::cold_path();
@@ -33198,8 +33074,6 @@ fn build_op_array_with_decls(
         scope_lc: c.class_lc,
         arg_info: Vec::new(),
         has_type_hints: false,
-        templated: std::cell::Cell::new(false),
-        strikes: std::cell::Cell::new(0),
         return_type: None,
         return_mask: 0,
         closure_data: ptr::null(),
@@ -34306,8 +34180,6 @@ mod tests {
             ref_args: 0,
             arg_info: Vec::new(),
             has_type_hints: false,
-            templated: std::cell::Cell::new(false),
-            strikes: std::cell::Cell::new(0),
             return_type: None,
             strict_types: false,
             returns_ref: false,
@@ -34466,8 +34338,6 @@ mod tests {
             fn_flags: 0,
             arg_info: Vec::new(),
             has_type_hints: false,
-            templated: std::cell::Cell::new(false),
-            strikes: std::cell::Cell::new(0),
             return_type: None,
             strict_types: false,
             returns_ref: false,
@@ -37365,11 +37235,6 @@ const ZEND_FETCH_CLASS_PARENT_RT: u32 = 2;
 #[cold]
 #[inline(never)]
 fn reset_run_time_cache(oa: &OpArray, e: usize) {
-    // (A function is hot within one request.)
-    oa.strikes.set(0);
-    if crate::jit_templates::at_first_call() && !oa.templated.get() {
-        make_templates(oa);
-    }
     // (Entries of the thread's last activated VM only.)
     let generation = if e == request_epoch() {
         crate::kept_cache::generation()
