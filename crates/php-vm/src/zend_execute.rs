@@ -6304,8 +6304,19 @@ unsafe fn free_loop_var(vm: &mut Vm, var: *mut Value) -> Option<crate::object::H
 unsafe fn zend_fe_free_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
     // SAFETY: the op's temporary.
     unsafe {
-        let handle = free_loop_var(vm, ex_var(ex, (*opline).op1));
+        let var = ex_var(ex, (*opline).op1);
         (*ex).opline = opline.cast();
+        // A temporary array that nothing else holds ([`FeFree`] lets go of
+        // the others): freed as it is, no iteration state to look for.
+        if (*var).ty() == ty::ARRAY {
+            let a = ptr::read(var.cast::<php_runtime::ZArray>());
+            debug_assert_eq!(a.refcount(), 1);
+            var.cast::<u8>().add(8).cast::<u32>().write(0);
+            crate::gc::release_array(a);
+            poll_destructors(vm)?;
+            return next(opline);
+        }
+        let handle = free_loop_var(vm, var);
         // The iterated object's destructor runs before the iterator's
         // handle is free (`zend_objects_store_del`).
         let r = poll_destructors(vm);
