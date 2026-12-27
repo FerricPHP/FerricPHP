@@ -29,7 +29,9 @@
 use crate::host::Cx;
 use php_runtime::Value;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::c_int;
+use std::fmt::Write as _;
 use std::num::NonZero;
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -473,10 +475,7 @@ fn drop_calls(q: &turso_core::ast::QualifiedName, view: bool) -> Vec<AuthCall> {
                     None,
                 ],
             ),
-            (
-                READ,
-                [schema, Some("rootpage".to_string()), Some(db), None],
-            ),
+            (READ, [schema, Some("rootpage".to_string()), Some(db), None]),
         ]);
     }
     calls
@@ -489,10 +488,7 @@ fn collect_expr_columns(expr: &turso_core::ast::Expr, out: &mut Vec<String>) {
         Expr::Qualified(_, c) | Expr::DoublyQualified(_, _, c) => {
             out.push(c.as_str().to_string());
         }
-        Expr::Binary(l, _, r)
-        | Expr::Like {
-            lhs: l, rhs: r, ..
-        } => {
+        Expr::Binary(l, _, r) | Expr::Like { lhs: l, rhs: r, .. } => {
             collect_expr_columns(l, out);
             collect_expr_columns(r, out);
         }
@@ -587,7 +583,9 @@ fn select_read_calls(
     let mut cols = Vec::new();
     for rc in columns {
         match rc {
-            ResultColumn::Star | ResultColumn::TableStar(_) => cols.extend(table_cols.iter().cloned()),
+            ResultColumn::Star | ResultColumn::TableStar(_) => {
+                cols.extend(table_cols.iter().cloned());
+            }
             ResultColumn::Expr(e, _) => collect_expr_columns(e, &mut cols),
         }
     }
@@ -853,8 +851,48 @@ unsafe impl<T> Send for OneThread<T> {}
 // SAFETY: as for `Send`: the value is only ever used from one thread.
 unsafe impl<T> Sync for OneThread<T> {}
 
+/// The functions registered under one name, by their number of arguments
+/// (-1: any). `SQLite` keeps each as a function of its own, the engine has
+/// one per name: it gets one for all, which calls the one that fits.
+type Overloads = Rc<[(c_int, Rc<UserFunction>)]>;
+
+/// The function of `all` for a call with `count` arguments: the one made for
+/// that number, or the one that takes any.
+fn overload(all: &Overloads, count: usize) -> Option<Rc<UserFunction>> {
+    let named = |argc: c_int| all.iter().find(|(n, _)| *n == argc);
+    c_int::try_from(count)
+        .ok()
+        .and_then(named)
+        .or_else(|| named(-1))
+        .map(|(_, f)| Rc::clone(f))
+}
+
+/// The numbers of arguments the functions of `all` take, for the engine. It
+/// wants a list for good; each one is made once in the process.
+fn arity_of(all: &Overloads) -> tc::native_ext::FunctionArity {
+    static LISTS: Mutex<Vec<&'static [usize]>> = Mutex::new(Vec::new());
+    let mut counts = Vec::with_capacity(all.len());
+    for (argc, _) in all.iter() {
+        let Ok(argc) = usize::try_from(*argc) else {
+            return tc::native_ext::FunctionArity::Variadic;
+        };
+        counts.push(argc);
+    }
+    if let [count] = counts[..] {
+        return tc::native_ext::FunctionArity::Exact(count);
+    }
+    counts.sort_unstable();
+    let mut lists = LISTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let list = lists.iter().find(|l| ***l == *counts).copied();
+    tc::native_ext::FunctionArity::OneOf(list.unwrap_or_else(|| {
+        let list: &'static [usize] = Box::leak(counts.into_boxed_slice());
+        lists.push(list);
+        list
+    }))
+}
+
 /// A PHP scalar function as a Turso native function.
-struct NativeScalar(OneThread<Rc<UserFunction>>);
+struct NativeScalar(OneThread<Overloads>);
 
 impl std::fmt::Debug for NativeScalar {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -871,7 +909,7 @@ impl tc::native_ext::ScalarFunction for NativeScalar {
 }
 
 /// One evaluation of a [`NativeScalar`].
-struct ScalarCall(OneThread<Rc<UserFunction>>);
+struct ScalarCall(OneThread<Overloads>);
 
 impl tc::native_ext::ScalarCall for ScalarCall {
     type Output = tc::Value;
@@ -881,10 +919,11 @@ impl tc::native_ext::ScalarCall for ScalarCall {
         _context: &tc::dialect::ScalarFuncContext<'_>,
         args: &[tc::Register],
     ) -> IOResultOr<tc::Value> {
+        let func = overload(&self.0 .0, args.len());
         let args = args.iter().map(|r| arg_value(r.get_value())).collect();
-        let r = catch_unwind(AssertUnwindSafe(|| match &*self.0 .0 {
-            UserFunction::Scalar(f) => f.call(args),
-            UserFunction::Aggregate(_) => FnResult::Unset,
+        let r = catch_unwind(AssertUnwindSafe(|| match func.as_deref() {
+            Some(UserFunction::Scalar(f)) => f.call(args),
+            Some(UserFunction::Aggregate(_)) | None => FnResult::Unset,
         }))
         .unwrap_or_else(|_| FnResult::Error(b"failed to invoke callback".to_vec(), 0));
         result_value(r).map(IOResult::Done)
@@ -892,7 +931,7 @@ impl tc::native_ext::ScalarCall for ScalarCall {
 }
 
 /// A PHP aggregate as a Turso native aggregate.
-struct NativeAggregate(OneThread<Rc<UserFunction>>);
+struct NativeAggregate(OneThread<Overloads>);
 
 impl std::fmt::Debug for NativeAggregate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -905,7 +944,8 @@ impl tc::native_ext::AggregateFunction for NativeAggregate {
 
     fn create_accumulator(&self) -> tc::Result<Accumulator> {
         Ok(Accumulator {
-            func: OneThread(Rc::clone(&self.0 .0)),
+            all: OneThread(Rc::clone(&self.0 .0)),
+            func: OneThread(self.0 .0.first().map(|(_, f)| Rc::clone(f))),
             state: OneThread(AggregateState::default()),
         })
     }
@@ -913,7 +953,10 @@ impl tc::native_ext::AggregateFunction for NativeAggregate {
 
 /// The state of one group of a [`NativeAggregate`].
 struct Accumulator {
-    func: OneThread<Rc<UserFunction>>,
+    all: OneThread<Overloads>,
+    /// The function that fits the rows so far. Without any it is the first
+    /// one: the engine does not tell how many arguments the call has.
+    func: OneThread<Option<Rc<UserFunction>>>,
     state: OneThread<AggregateState>,
 }
 
@@ -925,11 +968,14 @@ impl std::fmt::Debug for Accumulator {
 
 impl tc::native_ext::Aggregate for Accumulator {
     fn step(&mut self, args: &[tc::Value]) -> IOResultOr<()> {
+        if self.all.0.len() > 1 {
+            self.func.0 = overload(&self.all.0, args.len());
+        }
         let args = args.iter().map(arg_value).collect();
         let state = &mut self.state.0;
-        let r = catch_unwind(AssertUnwindSafe(|| match &*self.func.0 {
-            UserFunction::Aggregate(f) => f.step(state, args),
-            UserFunction::Scalar(_) => FnResult::Unset,
+        let r = catch_unwind(AssertUnwindSafe(|| match self.func.0.as_deref() {
+            Some(UserFunction::Aggregate(f)) => f.step(state, args),
+            Some(UserFunction::Scalar(_)) | None => FnResult::Unset,
         }))
         .unwrap_or(FnResult::Unset);
         result_value(r).map(|_| IOResult::Done(()))
@@ -937,9 +983,9 @@ impl tc::native_ext::Aggregate for Accumulator {
 
     fn finalize(&mut self) -> IOResultOr<tc::Value> {
         let state = &mut self.state.0;
-        let r = catch_unwind(AssertUnwindSafe(|| match &*self.func.0 {
-            UserFunction::Aggregate(f) => f.finalize(state),
-            UserFunction::Scalar(_) => FnResult::Unset,
+        let r = catch_unwind(AssertUnwindSafe(|| match self.func.0.as_deref() {
+            Some(UserFunction::Aggregate(f)) => f.finalize(state),
+            Some(UserFunction::Scalar(_)) | None => FnResult::Unset,
         }))
         .unwrap_or(FnResult::Unset);
         *state = AggregateState::default();
@@ -958,13 +1004,97 @@ fn arg_value(v: &tc::Value) -> ArgValue {
     }
 }
 
+/// `bytes` as an engine value. The engine's text is UTF-8 only and would
+/// replace what is not, so such a string is stored as a BLOB: its bytes are
+/// kept, and `SQLite` reads them too (only `typeof()` tells the difference).
+fn text_value(bytes: &[u8]) -> tc::Value {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => tc::Value::build_text(text.to_owned()),
+        Err(_) => tc::Value::Blob(bytes.to_vec()),
+    }
+}
+
+/// Where the quoted text or comment that starts at `sql[at]` ends, and
+/// whether it was closed; `None` where neither starts.
+fn quoted_end(sql: &[u8], at: usize) -> Option<(usize, bool)> {
+    let rest = &sql[at..];
+    let find = |from: usize, end: &[u8]| {
+        rest[from..]
+            .windows(end.len())
+            .position(|w| w == end)
+            .map_or((sql.len(), false), |i| (at + from + i + end.len(), true))
+    };
+    match rest {
+        [b'-', b'-', ..] => Some(find(2, b"\n")),
+        [b'/', b'*', ..] => Some(find(2, b"*/")),
+        [b'[', ..] => Some(find(1, b"]")),
+        [quote @ (b'\'' | b'"' | b'`'), ..] => {
+            let mut i = 1;
+            while i < rest.len() {
+                if rest[i] != *quote {
+                    i += 1;
+                } else if rest.get(i + 1) == Some(quote) {
+                    i += 2;
+                } else {
+                    return Some((at + i + 1, true));
+                }
+            }
+            Some((sql.len(), false))
+        }
+        _ => None,
+    }
+}
+
+/// SQL that is not UTF-8 as text the engine takes, and how its positions map
+/// to those in `sql`: from each `(text, sql)` pair on they advance alike.
+/// With `blobs` a string literal of other bytes becomes a BLOB literal, for
+/// [`text_value`]'s reason; elsewhere such bytes are replaced.
+fn engine_sql(sql: &[u8], blobs: bool) -> (String, Vec<(usize, usize)>) {
+    let mut text = String::with_capacity(sql.len() + 16);
+    let mut map = vec![(0, 0)];
+    let mut at = 0;
+    while at < sql.len() {
+        let (end, closed) = quoted_end(sql, at).unwrap_or_else(|| {
+            let end = (at + 1..sql.len()).find(|&i| quoted_end(sql, i).is_some());
+            (end.unwrap_or(sql.len()), false)
+        });
+        let part = &sql[at..end];
+        if let Ok(part) = std::str::from_utf8(part) {
+            text.push_str(part);
+        } else {
+            if blobs && closed && part[0] == b'\'' {
+                text.push_str("X'");
+                let mut bytes = part[1..part.len() - 1].iter();
+                while let Some(b) = bytes.next() {
+                    let _ = write!(text, "{b:02X}");
+                    if *b == b'\'' {
+                        bytes.next();
+                    }
+                }
+                text.push('\'');
+            } else {
+                text.push_str(&String::from_utf8_lossy(part));
+            }
+            map.push((text.len(), end));
+        }
+        at = end;
+    }
+    (text, map)
+}
+
+/// The position in the SQL given that `at` in [`engine_sql`]'s text is.
+fn sql_position(map: &[(usize, usize)], at: usize) -> usize {
+    let i = map.partition_point(|&(text, _)| text <= at);
+    map[..i].last().map_or(at, |&(text, sql)| sql + (at - text))
+}
+
 /// Converts a function result into an engine value or error.
 fn result_value(r: FnResult) -> Result<tc::Value, Box<LimboError>> {
     Ok(match r {
         FnResult::Int(i) => tc::Value::from_i64(i),
         FnResult::Float(f) => tc::Value::Numeric(Numeric::Float(tc::Double::new(f))),
         FnResult::Null | FnResult::Unset => tc::Value::Null,
-        FnResult::Text(t) => tc::Value::build_text(text_of(&t)),
+        FnResult::Text(t) => text_value(&t),
         FnResult::Error(msg, len) => {
             let len = usize::try_from(len).map_or(msg.len(), |n| n.min(msg.len()));
             return Err(Box::new(LimboError::SqlError(text_of(&msg[..len]))));
@@ -1011,6 +1141,10 @@ pub(crate) struct Connection {
     /// Whether the `temp` database is open (`db->aDb[1].pBt`): a
     /// `journal_mode` pragma naming no schema sets only open databases.
     temp_open: Cell<bool>,
+    /// The functions registered, by lower-case name.
+    functions: RefCell<HashMap<String, Overloads>>,
+    /// Whether something was written since the last [`Self::settle`].
+    unsettled: Cell<bool>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -1576,6 +1710,8 @@ impl Connection {
             temp_journal: Cell::new(JOURNAL_DELETE),
             defensive: Cell::new(false),
             temp_open: Cell::new(false),
+            functions: RefCell::default(),
+            unsettled: Cell::new(false),
         });
         if c.file.is_some() {
             LIVE_FILES.with(|l| {
@@ -1650,6 +1786,37 @@ impl Connection {
         Ok(new)
     }
 
+    /// Moves what is committed from the engine's log into the database file,
+    /// where `SQLite` has it unless the database is in WAL mode: a copy of
+    /// the file has every committed row, and one that is emptied while it
+    /// is open stays empty. A reader in the way leaves the rest to the next
+    /// commit; the log keeps it.
+    fn settle(&self) {
+        if !self.unsettled.get() || self.kind != DbKind::File {
+            return;
+        }
+        let Some(conn) = self.engine() else {
+            return;
+        };
+        if !conn.get_auto_commit() {
+            return;
+        }
+        self.unsettled.set(false);
+        if self.journal.get() == JOURNAL_WAL {
+            return;
+        }
+        if let Ok(mut stmt) = conn.prepare("PRAGMA wal_checkpoint(PASSIVE)") {
+            while let Ok(true) = step_blocking(&mut stmt) {}
+        }
+    }
+
+    /// Notes that `stmt` has run, for [`Self::settle`].
+    fn ran(&self, stmt: &tc::Statement) {
+        if !stmt.get_program().is_readonly() {
+            self.unsettled.set(true);
+        }
+    }
+
     /// Prepares `sql` on the engine connection, past the authorizer (the
     /// statement standing for a `journal_mode` pragma).
     fn prepare_internal(&self, sql: &str) -> Result<tc::Statement, i32> {
@@ -1680,7 +1847,21 @@ impl Connection {
     /// [`error_state`] on this connection: a lock conflict on a shared
     /// in-memory database is `SQLITE_LOCKED`, as in `SQLite`'s shared cache.
     fn error_state(&self, err: LimboError) -> (i32, Option<Vec<u8>>) {
-        let (code, message) = error_state(err);
+        let (code, mut message) = error_state(err);
+        // The engine finds no function where one with this name takes
+        // another number of arguments.
+        if let Some(name) = message
+            .as_deref()
+            .and_then(|m| m.strip_prefix(b"no such function: "))
+            .map(text_of)
+            .filter(|name| {
+                self.functions
+                    .borrow()
+                    .contains_key(&name.to_ascii_lowercase())
+            })
+        {
+            message = Some(format!("wrong number of arguments to function {name}()").into_bytes());
+        }
         if self.shared && code & 0xff == SQLITE_BUSY {
             (SQLITE_LOCKED, None)
         } else {
@@ -1821,7 +2002,9 @@ impl Connection {
                     }
                 }
             }
+            self.ran(&stmt);
             drop(stmt);
+            self.settle();
             while rest.first().is_some_and(u8::is_ascii_whitespace) {
                 rest = &rest[1..];
             }
@@ -1836,18 +2019,29 @@ impl Connection {
         let Some(conn) = self.engine() else {
             return Err(SQLITE_MISUSE);
         };
-        let text = match std::str::from_utf8(sql) {
-            Ok(t) => std::borrow::Cow::Borrowed(t),
-            Err(_) => std::borrow::Cow::Owned(String::from_utf8_lossy(sql).into_owned()),
-        };
         self.authorize(sql)?;
-        let prepared = {
+        let (prepared, used) = {
             let _busy = BusyGuard::new(&self.busy);
-            conn.prepare(&*text)
+            if let Ok(text) = std::str::from_utf8(sql) {
+                let stmt = conn.prepare(text);
+                let used = stmt.as_ref().map_or(0, |s| tail_of(sql, s.tail_offset()));
+                (stmt, used)
+            } else {
+                let (mut text, mut map) = engine_sql(sql, true);
+                let mut stmt = conn.prepare(&*text);
+                if stmt.is_err() {
+                    // A quoted string that is a name, where no BLOB can be.
+                    (text, map) = engine_sql(sql, false);
+                    stmt = conn.prepare(&*text);
+                }
+                let used = stmt.as_ref().map_or(0, |s| {
+                    sql_position(&map, tail_of(text.as_bytes(), s.tail_offset()))
+                });
+                (stmt, used)
+            }
         };
         match prepared {
             Ok(stmt) => {
-                let used = tail_of(text.as_bytes(), stmt.tail_offset()).min(sql.len());
                 self.set_error(SQLITE_OK, None);
                 Ok((Some(stmt), used))
             }
@@ -1966,7 +2160,16 @@ impl Connection {
             return SQLITE_MISUSE;
         }
         let key = name.to_ascii_lowercase();
-        let Some(func) = func else {
+        let mut functions = self.functions.borrow_mut();
+        let mut all = functions.remove(&key).map_or_else(Vec::new, |f| f.to_vec());
+        all.retain(|(n, _)| *n != argc);
+        if let Some(func) = func {
+            // The engine's function is either scalar or an aggregate.
+            let scalar = matches!(func, UserFunction::Scalar(_));
+            all.retain(|(_, f)| matches!(**f, UserFunction::Scalar(_)) == scalar);
+            all.push((argc, Rc::new(func)));
+        }
+        if all.is_empty() {
             let removed = Arc::make_mut(&mut conn.syms.write().functions)
                 .remove(&key)
                 .is_some();
@@ -1974,24 +2177,23 @@ impl Connection {
                 conn.bump_prepare_context_generation();
             }
             return SQLITE_OK;
-        };
-        let func = Rc::new(func);
-        let made = if matches!(*func, UserFunction::Scalar(_)) {
-            let arity = usize::try_from(argc).map_or(
-                tc::native_ext::FunctionArity::Variadic,
-                tc::native_ext::FunctionArity::Exact,
-            );
+        }
+        let all: Overloads = all.into();
+        functions.insert(key.clone(), Rc::clone(&all));
+        drop(functions);
+        let made = if matches!(*all[0].1, UserFunction::Scalar(_)) {
             tc::ExternalFunc::new_native_scalar(
                 key.clone(),
-                arity,
+                arity_of(&all),
                 flags & SQLITE_DETERMINISTIC != 0,
-                NativeScalar(OneThread(func)),
+                NativeScalar(OneThread(all)),
             )
         } else {
+            let argc = if all.len() == 1 { all[0].0 } else { -1 };
             tc::ExternalFunc::new_native_aggregate(
                 key.clone(),
                 argc,
-                NativeAggregate(OneThread(func)),
+                NativeAggregate(OneThread(all)),
             )
         };
         match made {
@@ -2449,7 +2651,11 @@ impl RawStatement {
         self.stepping.set(self.stepping.get() + 1);
         let res = step_blocking(stmt);
         self.stepping.set(self.stepping.get() - 1);
+        self.conn.ran(stmt);
         drop(guard);
+        if matches!(res, Ok(false)) {
+            self.conn.settle();
+        }
         let rc = match res {
             Ok(true) => {
                 self.state.set(StepState::Row);
@@ -2505,6 +2711,7 @@ impl RawStatement {
             return SQLITE_MISUSE;
         };
         let rc = self.end_run();
+        self.conn.settle();
         match res {
             Err(err) if rc == SQLITE_OK => self.conn.fail(err),
             Ok(()) | Err(_) => rc,
@@ -2532,6 +2739,7 @@ impl RawStatement {
             stmt.reset_best_effort();
             drop(stmt);
             self.end_run();
+            self.conn.settle();
             self.conn.live.set(self.conn.live.get().saturating_sub(1));
         }
     }
@@ -2586,7 +2794,7 @@ impl RawStatement {
 
     /// `sqlite3_bind_text(..., SQLITE_TRANSIENT)`.
     pub fn bind_text(&self, idx: i64, v: &[u8]) -> i32 {
-        self.bind(idx, tc::Value::build_text(text_of(v)))
+        self.bind(idx, text_value(v))
     }
 
     /// `sqlite3_bind_blob(..., SQLITE_TRANSIENT)`.
@@ -2837,7 +3045,10 @@ impl RawStatement {
 impl Drop for RawStatement {
     fn drop(&mut self) {
         if let Some(stmt) = self.stmt.get_mut().take() {
-            if !engine_tls_alive() {
+            if engine_tls_alive() {
+                drop(stmt);
+                self.conn.settle();
+            } else {
                 std::mem::forget(stmt);
             }
             self.conn.live.set(self.conn.live.get().saturating_sub(1));
@@ -3024,6 +3235,22 @@ mod tests {
         assert_eq!(journal_mode_named(Some("PERS")), Some(1));
         assert_eq!(journal_mode_named(Some("wall")), None);
         assert_eq!(journal_mode_named(None), None);
+    }
+
+    #[test]
+    fn sql_of_other_bytes_keeps_them_and_its_positions() {
+        let sql = b"select 'a''\xe9', \"\xe9\" -- '\xe9\n; select 'b'";
+        let (text, map) = engine_sql(sql, true);
+        assert_eq!(
+            text,
+            "select X'6127E9', \"\u{fffd}\" -- '\u{fffd}\n; select 'b'"
+        );
+        let next = text.find("; select").expect("second statement") + 1;
+        assert_eq!(&sql[sql_position(&map, next)..], b" select 'b'");
+        let (text, _) = engine_sql(b"select 1 as '\xe9'", false);
+        assert_eq!(text, "select 1 as '\u{fffd}'");
+        // A string that is not closed is left for the engine to refuse.
+        assert_eq!(engine_sql(b"select '\xe9", true).0, "select '\u{fffd}");
     }
 
     #[test]

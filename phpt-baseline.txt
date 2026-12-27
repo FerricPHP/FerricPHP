@@ -2,8 +2,6 @@
 # The full in-scope run of 19 Dec 2026 against php-src f94e9ce7460 (master of 18 Dec 2026)
 # had no failures; recorded in 19-DEC-2026.full-test-run.log. The entries below are the
 # SQLite tests the Turso engine cannot pass yet (TODO.md §F, row 5).
-ext/pdo_sqlite/tests/bug_36798.phpt
-ext/pdo_sqlite/tests/gh13952.phpt
 ext/pdo_sqlite/tests/persistent_shared_handle_teardown.phpt
 ext/pdo_sqlite/tests/subclasses/pdo_sqlite_createcollation_trampoline.phpt
 ext/pdo_sqlite/tests/subclasses/pdo_sqlite_getsetattr_explain.phpt

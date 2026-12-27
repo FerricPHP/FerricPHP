@@ -1,0 +1,7 @@
+2 [["a",1],["b",2]]
+1 [["a",3],["b",2]]
+1 [["a",3]]
+1 [["a",4]]
+1 [["a",9]]
+1 [["a",9]]
+SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.k [["a",9]]
