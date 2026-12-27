@@ -2196,7 +2196,7 @@ unsafe fn zend_fetch_dim_handler<const T1: u8, const T2: u8, const M: u8>(
                             a.get_sym_fast(k)
                         }
                     } else {
-                        Some(a.get_int(ptr::read(d_deref.cast::<i64>())))
+                        a.get_int_fast(ptr::read(d_deref.cast::<i64>()))
                     };
                     if let Some(found) = lookup {
                         if let Some(v) = found {
@@ -6003,7 +6003,7 @@ unsafe fn zend_isset_isempty_dim_handler<
                             a.get_sym_fast(s)
                         }
                     } else {
-                        Some(a.get_int(ptr::read(d_deref.cast::<i64>())))
+                        a.get_int_fast(ptr::read(d_deref.cast::<i64>()))
                     };
                     if let Some(v) = lookup {
                         let r = if !EMPTY {
@@ -16771,7 +16771,7 @@ unsafe fn zend_isset_isempty_dim2_handler<const EMPTY: bool, const SB: u8>(
                             a1.get_sym_fast(s)
                         }
                     } else {
-                        Some(a1.get_int(ptr::read(d1.cast::<i64>())))
+                        a1.get_int_fast(ptr::read(d1.cast::<i64>()))
                     };
                     if let Some(opt1) = l1 {
                         let Some(v1) = opt1 else {
@@ -16801,7 +16801,7 @@ unsafe fn zend_isset_isempty_dim2_handler<const EMPTY: bool, const SB: u8>(
                                         a2.get_sym_fast(s)
                                     }
                                 } else {
-                                    Some(a2.get_int(ptr::read(d2.cast::<i64>())))
+                                    a2.get_int_fast(ptr::read(d2.cast::<i64>()))
                                 };
                                 if let Some(opt2) = l2 {
                                     let r = if !EMPTY {
@@ -24548,7 +24548,7 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
                                     // released, `GC_DTOR`). Anything else
                                     // is the insertion's.
                                     if t.is_packed() {
-                                        if let Some(slot) = t.get_int(k) {
+                                        if let Some(Some(slot)) = t.get_int_fast(k) {
                                             if slot.ty() != ty::REFERENCE {
                                                 let slot = ptr::from_ref(slot).cast_mut();
                                                 let old = ptr::read(slot);
@@ -24656,7 +24656,7 @@ impl<const T1: u8, const T2: u8> OpBody for FetchDimWFast<T1, T2> {
                                 match (*d).ty() {
                                     ty::LONG => {
                                         let i = ptr::read(d.cast::<i64>());
-                                        if let Some(v) = ht.get_int(i) {
+                                        if let Some(Some(v)) = ht.get_int_fast(i) {
                                             ptr::write(
                                                 ex_var(ex, (*opline).result),
                                                 Value::indirect(ptr::from_ref(v).cast_mut()),
@@ -24823,13 +24823,13 @@ impl<const T2: u8, const T3: u8> OpBody for AssignDimOpFast<T2, T3> {
                     let vp = operand::<T3>(ex, data, (*data).op1);
                     if let Some(t) = (*c).as_array_mut() {
                         let slot = if int_key {
-                            t.get_int_mut(ptr::read(dp.cast::<i64>()))
+                            t.get_int_mut_fast(ptr::read(dp.cast::<i64>()))
                         } else if T2 == IS_CONST {
                             // A literal key is never integer-like (the
                             // compiler made those integers).
-                            t.get_str_mut(&*dp.cast::<ZStr>())
+                            t.get_str_mut_fast(&*dp.cast::<ZStr>())
                         } else {
-                            t.get_sym_mut(&*dp.cast::<ZStr>())
+                            t.get_sym_mut_fast(&*dp.cast::<ZStr>())
                         };
                         if let Some(slot) = slot {
                             let cur = std::ptr::from_mut(slot).cast::<Value>();
@@ -27223,7 +27223,7 @@ impl<const T1: u8, const T2: u8, const SB: u8> OpBody for ArrayKeyExists<T1, T2,
                 if let Some(a) = (*sp).as_array() {
                     let fast = match (*kp).kind() {
                         php_runtime::Kind::Str(s) => a.get_sym_fast(s).map(|v| v.is_some()),
-                        php_runtime::Kind::Int(i) => Some(a.get_int(*i).is_some()),
+                        php_runtime::Kind::Int(i) => a.get_int_fast(*i).map(|v| v.is_some()),
                         _ => None,
                     };
                     if let Some(r) = fast {
