@@ -1353,6 +1353,10 @@ impl compat::Settings for Connection {
         self.kind == DbKind::Memory && self.engine().is_some_and(|c| c.get_auto_commit())
     }
 
+    fn has_pages(&self) -> bool {
+        self.pragma_value("main", "page_count").is_ok_and(|n| n > 0)
+    }
+
     fn is_attached(&self, name: &str) -> bool {
         self.attached_file(name).is_some()
     }
