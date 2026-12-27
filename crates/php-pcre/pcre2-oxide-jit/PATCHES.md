@@ -181,6 +181,16 @@ Changes:
   before. `Needs` and `JitCode` (`src/call.rs`) have the fields that
   `quick()` reads next to each other. Test:
   `codes_start_at_different_lines`.
+- The code of an anchored pattern has no search for a later start, for the
+  code unit that a match must have or for the run of a failed try, as a
+  match has one start (`Two::single` in `src/emit/two.rs`). Code for one
+  start may stop there with any last start: the caller goes on after it.
+- The function that the emitter fills and the context of its builder are
+  those of the last pattern of the thread (`Parts` in `src/emit/mod.rs`),
+  whose buffers are used again.
+- `plain_searches_answer_as_the_interpreter` in `src/lib.rs` compares the
+  short way of plain matches in pcre2-oxide (`run_plain()` there) with the
+  interpreter, at each offset and under limits.
 - `examples/jit_race.rs` is left out.
 - The tests of hotness in `src/lib.rs` count each search for 64 code units
   besides its text, as pcre2-oxide's matcher does in php-pcre

@@ -24,6 +24,7 @@ mod rep;
 mod tests;
 mod two;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use cranelift_codegen::entity::EntityRef;
@@ -189,8 +190,7 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
     room.params.extend([AbiParam::new(I64); 3]);
     room.returns.push(AbiParam::new(I32));
 
-    let mut func = Function::with_name_signature(UserFuncName::default(), sig);
-    let mut fctx = FunctionBuilderContext::new();
+    let (mut func, mut fctx) = take_parts(sig);
     let mut b = FunctionBuilder::new(&mut func, &mut fctx);
     // php-pcre: `wide(ctx, test, at)` has the signature of `room`.
     let wide = b.import_signature(room.clone());
@@ -262,9 +262,45 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
     em.backtracking()?;
     em.b.seal_all_blocks();
     em.b.finalize(isa.frontend_config());
+    PARTS.with(|parts| parts.builder.set(Some(fctx)));
     // php-pcre: see `drop_dead_loads()`.
     drop_dead_loads(&mut func);
     Some(func)
+}
+
+/// php-pcre: the function and the context of its builder of the last pattern
+/// of the thread, whose buffers the next one uses again.
+struct Parts {
+    func: Cell<Option<Box<Function>>>,
+    builder: Cell<Option<FunctionBuilderContext>>,
+}
+
+thread_local! {
+    static PARTS: Parts = const {
+        Parts {
+            func: Cell::new(None),
+            builder: Cell::new(None),
+        }
+    };
+}
+
+/// php-pcre: a function with no code and the context of its builder.
+fn take_parts(sig: Signature) -> (Function, FunctionBuilderContext) {
+    let (func, builder) = PARTS.with(|parts| (parts.func.take(), parts.builder.take()));
+    let func = match func {
+        Some(mut func) => {
+            func.signature = sig;
+            func.name = UserFuncName::default();
+            *func
+        }
+        None => Function::with_name_signature(UserFuncName::default(), sig),
+    };
+    (func, builder.unwrap_or_default())
+}
+
+/// php-pcre: keeps the buffers of a function that was cleared.
+pub(crate) fn keep_function(func: Function) {
+    PARTS.with(|parts| parts.func.set(Some(Box::new(func))));
 }
 
 /// php-pcre: removes the loads whose values nothing uses, for which
