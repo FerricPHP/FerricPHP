@@ -421,6 +421,17 @@ impl Rules {
         self.functions.borrow().contains_key(name)
     }
 
+    pub fn connection(&self) -> Option<Arc<tc::Connection>> {
+        self.conn.upgrade()
+    }
+
+    /// Whether the application has an aggregate of this name.
+    pub fn has_aggregate(&self, name: &str, count: usize) -> bool {
+        self.function(name, count)
+            .and_then(|all| crate::ffi::overload(&all, count))
+            .is_some_and(|f| matches!(*f, crate::ffi::UserFunction::Aggregate(_)))
+    }
+
     /// Whether the application has a function of this name for `count`
     /// arguments.
     pub fn takes(&self, name: &str, count: usize) -> bool {

@@ -10,6 +10,7 @@
 
 use crate::compat::{quoted, tokens, unquoted, Token};
 use crate::dialect::Rules;
+use crate::joins;
 use turso_core as tc;
 use turso_core::ast::error::Error;
 use turso_core::ast::{
@@ -42,8 +43,8 @@ pub(crate) fn parse(sql: &str, rules: Option<&Rules>) -> tc::Result<(Option<Cmd>
     if let Some(cmd) = &mut cmd {
         // Not what follows: `exec()` comes here for each of its statements.
         adapt(cmd, sql.get(..used).unwrap_or(sql), rules)?;
-        if sql.contains(IN_ORDER.trim()) {
-            joins_in_order(statement(cmd));
+        if let Some(rules) = rules.filter(|_| sql.contains(joins::MARK)) {
+            joins::in_order(statement(cmd), rules);
         }
     }
     Ok((cmd, used))
@@ -914,116 +915,6 @@ fn unused_collations(mut e: &mut Expr, rules: &Rules) {
             }
             _ => return,
         };
-    }
-}
-
-/// At the end of a statement: read with [`joins_in_order`].
-pub(crate) const IN_ORDER: &str = "\n/*\u{1}in order*/";
-
-/// Makes the engine join without a hash table. With one the rows come in the
-/// order of the second table and those without a partner at the end, where
-/// `SQLite` goes through the first table and takes the rows of the other from
-/// an index it makes. The engine does the same for `IS`, so `a = b` gets
-/// `a IS b AND a IS NOT NULL`.
-pub(crate) fn joins_in_order(stmt: &mut Stmt) {
-    struct Joins;
-    impl Visit for Joins {
-        fn select(&mut self, s: &mut OneSelect) {
-            let OneSelect::Select {
-                from: Some(from),
-                where_clause,
-                ..
-            } = s
-            else {
-                return;
-            };
-            let mut tables = Vec::new();
-            table_names(from, &mut tables);
-            on_terms(from, &tables);
-            if let Some(e) = where_clause {
-                equal_columns(e, &tables);
-            }
-        }
-    }
-    visit(stmt, &mut Joins);
-}
-
-/// The names the tables of a query have in its expressions, in their order.
-fn table_names(from: &FromClause, names: &mut Vec<String>) {
-    let joined = from.joins.iter().map(|j| &j.table);
-    for table in std::iter::once(&from.select).chain(joined) {
-        let (alias, name) = match &**table {
-            SelectTable::Table(q, alias, _) | SelectTable::TableCall(q, _, alias) => {
-                (alias, q.name.as_str())
-            }
-            SelectTable::Select { alias, .. } => (alias, ""),
-            SelectTable::Sub(from, _) => {
-                table_names(from, names);
-                continue;
-            }
-        };
-        names.push(match alias {
-            Some(As::As(n) | As::Elided(n)) => n.as_str().to_string(),
-            _ => name.to_string(),
-        });
-    }
-}
-
-fn on_terms(from: &mut FromClause, tables: &[String]) {
-    if let SelectTable::Sub(from, _) = &mut *from.select {
-        on_terms(from, tables);
-    }
-    for join in &mut from.joins {
-        if let SelectTable::Sub(from, _) = &mut *join.table {
-            on_terms(from, tables);
-        }
-        if let Some(JoinConstraint::On(e)) = &mut join.constraint {
-            equal_columns(e, tables);
-        }
-    }
-}
-
-/// [`joins_in_order`] for the terms of a condition.
-fn equal_columns(e: &mut Expr, tables: &[String]) {
-    /// The place of the first table a side reads; none where it isn't only
-    /// columns and operators.
-    fn first(e: &Expr, tables: &[String]) -> Option<usize> {
-        match e {
-            Expr::Id(_) => Some(tables.len()),
-            // A table of the query around this one comes last.
-            Expr::Qualified(t, _) | Expr::DoublyQualified(_, t, _) => Some(
-                tables
-                    .iter()
-                    .position(|name| name.eq_ignore_ascii_case(t.as_str()))
-                    .unwrap_or(tables.len() + 1),
-            ),
-            Expr::Literal(_) => Some(usize::MAX),
-            Expr::Parenthesized(one) if one.len() == 1 => first(&one[0], tables),
-            Expr::Collate(e, _) | Expr::Unary(_, e) | Expr::Cast { expr: e, .. } => {
-                first(e, tables)
-            }
-            Expr::Binary(l, _, r) => Some(first(l, tables)?.min(first(r, tables)?)),
-            _ => None,
-        }
-    }
-    match e {
-        Expr::Parenthesized(one) if one.len() == 1 => equal_columns(&mut one[0], tables),
-        Expr::Binary(l, Operator::And, r) => {
-            equal_columns(l, tables);
-            equal_columns(r, tables);
-        }
-        Expr::Binary(l, Operator::Equals, r) => {
-            let (Some(left), Some(right)) = (first(l, tables), first(r, tables)) else {
-                return;
-            };
-            if left == usize::MAX || right == usize::MAX || (left == right && left < tables.len()) {
-                return;
-            }
-            let there = Expr::NotNull(if right < left { r.clone() } else { l.clone() });
-            let same = Expr::Binary(std::mem::take(l), Operator::Is, std::mem::take(r));
-            *e = Expr::Binary(Box::new(same), Operator::And, Box::new(there));
-        }
-        _ => {}
     }
 }
 
@@ -2326,6 +2217,8 @@ pub(crate) trait Visit {
     fn qualified(&mut self, _: &mut QualifiedName) {}
     /// The name of a database that stands alone.
     fn database(&mut self, _: &mut Expr) {}
+    /// A query with all its parts.
+    fn query(&mut self, _: &mut Select) {}
     fn select(&mut self, _: &mut OneSelect) {}
     fn table(&mut self, _: &mut SelectTable) {}
     fn column(&mut self, _: &mut ResultColumn) {}
@@ -2355,6 +2248,7 @@ fn visit_with(with: &mut Option<With>, v: &mut dyn Visit) {
 }
 
 pub(crate) fn visit_select(s: &mut Select, v: &mut dyn Visit) {
+    v.query(s);
     visit_with(&mut s.with, v);
     visit_one(&mut s.body.select, v);
     for c in &mut s.body.compounds {

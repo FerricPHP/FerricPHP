@@ -31,7 +31,7 @@ use crate::compat::{self, Instead};
 use crate::dialect::Opens;
 use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
 use crate::host::Cx;
-use crate::{dialect, explain, messages, pragmas, rewrite, sorter, texts};
+use crate::{dialect, explain, joins, messages, pragmas, rewrite, sorter, texts};
 use php_runtime::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -1392,17 +1392,41 @@ fn has_hash_join(stmt: &tc::Statement) -> bool {
 }
 
 /// `stmt`, prepared from `sql`, with the rows of its joins in `SQLite`'s order
-/// ([`rewrite::joins_in_order`]).
-fn in_order(conn: &Arc<tc::Connection>, sql: &str, stmt: tc::Statement) -> tc::Statement {
+/// ([`joins::in_order`]).
+fn in_order(
+    conn: &Arc<tc::Connection>,
+    rules: &dialect::Rules,
+    sql: &str,
+    stmt: tc::Statement,
+) -> tc::Statement {
     if !has_hash_join(&stmt) {
+        return stmt;
+    }
+    let Ok((Some(tc::ast::Cmd::Stmt(mut tree)), _)) = rewrite::parse(sql, Some(rules)) else {
+        return stmt;
+    };
+    if !changes_order(&stmt, &mut tree, rules) {
         return stmt;
     }
     let sql = sql.trim_end();
     let sql = sql.strip_suffix(';').unwrap_or(sql);
     // In the text, for the engine prepares it again after a change of the
-    // schema. A FULL JOIN can't do without the hash table.
-    conn.prepare(format!("{sql}{};", rewrite::IN_ORDER))
+    // schema.
+    conn.prepare(format!("{sql}{};", joins::MARK))
         .unwrap_or(stmt)
+}
+
+/// [`joins::in_order`] for the tree of `stmt`, but where its `ORDER BY` costs
+/// nothing.
+fn changes_order(stmt: &tc::Statement, tree: &mut tc::ast::Stmt, rules: &dialect::Rules) -> bool {
+    let sorts = |i: &tc::Insn| {
+        matches!(
+            i,
+            tc::Insn::SorterOpen { .. } | tc::Insn::OpenEphemeral { .. }
+        )
+    };
+    let sorted = stmt.get_program().insns.iter().any(sorts);
+    (sorted || !joins::is_ordered(tree)) && joins::in_order(tree, rules)
 }
 
 /// Where the quoted text or comment that starts at `sql[at]` ends, and
@@ -4970,9 +4994,10 @@ impl Connection {
                 let _busy = BusyGuard::new(&self.busy);
                 let mut again = stmt.clone();
                 let mut stmt = conn.prepare_ast_stmt(*stmt);
-                if stmt.as_ref().is_ok_and(has_hash_join) {
-                    rewrite::joins_in_order(&mut again);
-                    stmt = conn.prepare_ast_stmt(*again).or(stmt);
+                if let Some(first) = stmt.as_ref().ok().filter(|s| has_hash_join(s)) {
+                    if changes_order(first, &mut again, &self.rules) {
+                        stmt = conn.prepare_ast_stmt(*again).or(stmt);
+                    }
                 }
                 return match stmt {
                     Ok(stmt) => Ok((Some(stmt), used)),
@@ -4995,7 +5020,10 @@ impl Connection {
             if let Ok(text) = std::str::from_utf8(sql) {
                 let stmt = conn.prepare(text);
                 let used = stmt.as_ref().map_or(0, |s| tail_of(sql, s.tail_offset()));
-                (stmt.map(|s| in_order(&conn, &text[..used], s)), used)
+                (
+                    stmt.map(|s| in_order(&conn, &self.rules, &text[..used], s)),
+                    used,
+                )
             } else {
                 let (mut text, mut map) = engine_sql(sql, true);
                 let mut stmt = conn.prepare(&*text);
@@ -5007,7 +5035,7 @@ impl Connection {
                 let end = stmt
                     .as_ref()
                     .map_or(0, |s| tail_of(text.as_bytes(), s.tail_offset()));
-                let stmt = stmt.map(|s| in_order(&conn, &text[..end], s));
+                let stmt = stmt.map(|s| in_order(&conn, &self.rules, &text[..end], s));
                 (stmt, sql_position(&map, end))
             }
         };
@@ -7234,7 +7262,7 @@ impl RawStatement {
             // As [`in_order`] left it.
             let given = |sql: &str| {
                 let end = sql.strip_suffix(';').unwrap_or(sql);
-                let end = end.strip_suffix(rewrite::IN_ORDER);
+                let end = end.strip_suffix(joins::MARK);
                 end.unwrap_or(sql).to_string()
             };
             let expanded = given(&turso_sqlite::expanded_sql(s));
