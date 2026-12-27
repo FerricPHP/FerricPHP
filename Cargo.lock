@@ -3355,6 +3355,7 @@ dependencies = [
  "php-streams",
  "php-support",
  "turso_core",
+ "turso_ext",
  "turso_parser",
  "turso_sqlite",
 ]

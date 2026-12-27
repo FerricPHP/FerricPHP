@@ -1,0 +1,23 @@
+<?php // The lists of tables that frameworks read have the tables that were created, and no others.
+$d = new PDO('sqlite::memory:');
+$q = fn($sql) => print(json_encode($d->query($sql)->fetchAll(PDO::FETCH_NUM)) . "\n");
+$d->exec('create table a(id integer primary key autoincrement, v)');
+$d->exec('create table b(id integer primary key autoincrement, v)');
+$d->exec('insert into a(v) values(1), (2)');
+$q('select type, name, tbl_name from sqlite_master');
+$q("select rowid > 0, m.name from main.sqlite_schema as m where type = 'table' and name like 'a%'");
+$q('select count(*) from sqlite_master where name = (select max(name) from sqlite_schema)');
+$q('select name from pragma_table_list order by name');
+$q("select tl.name, tl.type, m.type from pragma_table_list as tl left join sqlite_master m on tl.name = m.name where tl.schema = 'main' and tl.name not like 'sqlite!_%' escape '!' order by 1");
+$n = array_column($d->query('pragma table_list')->fetchAll(PDO::FETCH_ASSOC), 'name'); sort($n); echo implode(' ', $n), "\n";
+$n = array_column($d->query('PRAGMA main.table_list;')->fetchAll(PDO::FETCH_ASSOC), 'schema', 'name'); ksort($n); echo json_encode($n), "\n";
+$d->exec('alter table a rename to c');
+$d->exec('insert into c(v) values(3)');
+$q('select name from sqlite_master order by name');
+$q('select * from sqlite_sequence');
+$d->exec('drop table b');
+$q('select name from sqlite_master order by name');
+$d->exec('begin; create table z(id integer primary key autoincrement)');
+$q("select name from sqlite_master where name > 'x'");
+$d->exec('rollback');
+$q("select name from sqlite_master where name > 'x'");

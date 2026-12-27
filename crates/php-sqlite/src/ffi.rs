@@ -319,7 +319,7 @@ fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
 /// Runs `stmt` to its next row (`true`) or its end (`false`), driving the
 /// engine's I/O. Constraint violations keep their kind, for the extended
 /// result code.
-fn step_blocking(stmt: &mut tc::Statement) -> Result<bool, LimboError> {
+pub(crate) fn step_blocking(stmt: &mut tc::Statement) -> Result<bool, LimboError> {
     loop {
         match stmt.step_with_structured_errors()? {
             tc::StepResult::Row => return Ok(true),
@@ -1666,7 +1666,7 @@ fn open_engine(
         tc::Database::open(
             io,
             &target.path,
-            tc::OpenOptions::new(dialect)
+            compat::extend(tc::OpenOptions::new(dialect))
                 .flags(open_flags)
                 .db_opts(database_opts()),
         )
