@@ -89,7 +89,7 @@ pub struct AttributeInfo {
     /// `strict_types=1` (applied when instantiating the attribute).
     pub strict: bool,
     /// The arguments as they are written, when the attribute was compiled
-    /// from source in this process ([`AttributeSource`]).
+    /// from source ([`AttributeSource`]).
     pub source: Option<Rc<AttributeSource>>,
     /// The class `name` was found to be in this request
     /// ([`AttrClassCache`]).

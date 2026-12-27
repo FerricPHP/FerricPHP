@@ -1,0 +1,19 @@
+constants: [{"0":1,"1":2,"k":"h"},3,"Hearts\/h"]
+prop: prop: Error: Fetching properties on non-enums in constant expressions is not allowed :25
+nullsafe: nullsafe: Error: Fetching properties on non-enums in constant expressions is not allowed :26
+named: named: Error: Fetching properties on non-enums in constant expressions is not allowed :27
+dim: dim: Error: Cannot use [] on objects in constant expression :28
+coalesced: coalesced: Error: Cannot use [] on objects in constant expression :29
+unpacked: unpacked: Error: Only arrays can be unpacked in constant expression :30
+nested: nested: Error: Fetching properties on non-enums in constant expressions is not allowed :31
+ordinary: [42,"at k",[1]]
+static: 42
+App\Uses: Attribute [ App\Foo ] { |   - Arguments [2] { |     Argument #0 [ new \App\MissingClass(1, 'a') ] |     Argument #1 [ \Lib\Types::C ] |   } | }
+p: Attribute [ App\Foo ] { |   - Arguments [1] { |     Argument #0 [ new \Lib\Types() ] |   } | }
+K: Attribute [ App\Foo ] { |   - Arguments [1] { |     Argument #0 [ b = new \Lib\Limit(5) ] |   } | }
+m: Attribute [ App\Foo ] { |   - Arguments [2] { |     Argument #0 [ 3 ] |     Argument #1 [ 'text' ] |   } | }
+x: Attribute [ App\Foo ] { |   - Arguments [1] { |     Argument #0 [ new \Lib\Types(2) ] |   } | }
+n: Attribute [ App\Foo ] { |   - Arguments [1] { |     Argument #0 [ new \App\Box()->prop ] |   } | }
+o: Attribute [ App\Foo ] { |   - Arguments [2] { |     Argument #0 [ \App\Suit::Hearts ] |     Argument #1 [ [\App\Suit::NAME] ] |   } | }
+evaluated: evaluated: Error: Fetching properties on non-enums in constant expressions is not allowed :51
+evaluated: ["Hearts\/h"]
