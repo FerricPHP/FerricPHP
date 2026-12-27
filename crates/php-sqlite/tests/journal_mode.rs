@@ -91,3 +91,25 @@ p.db:644 0101
 "##
     );
 }
+
+/// Thread-local teardown closes a persistent connection. When another one was
+/// opened before it, some of what the engine uses is gone by then: the process
+/// aborted.
+#[test]
+fn persistent_connection_after_another_one() {
+    let dir = std::env::temp_dir().join(format!("php_persistent_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let script = r#"$d = new PDO('sqlite::memory:');
+$p = new PDO("sqlite:$argv[1]/p.db", null, null, [PDO::ATTR_PERSISTENT => true]);
+$p->exec('CREATE TABLE t (a)'); echo "done\n";"#;
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-d", "memory_limit=1G", "-r", script, "--"])
+        .arg(&dir)
+        .output()
+        .expect("spawn php");
+    let _ = std::fs::remove_dir_all(&dir);
+    let printed = [out.stdout, out.stderr].concat();
+    assert_eq!(String::from_utf8_lossy(&printed), "done\n");
+    assert!(out.status.success(), "{:?}", out.status);
+}

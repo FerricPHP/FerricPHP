@@ -136,12 +136,14 @@ impl Drop for TlsMark {
     fn drop(&mut self) {}
 }
 
-/// Registers the engine's buffer cache thread-local (an engine buffer
-/// returns itself to it when dropped), then [`ENGINE_TLS_MARK`]. Thread-local
-/// teardown runs in the reverse order of registration, so it destroys the
-/// mark before the cache.
+/// Registers the thread-locals the engine uses when a connection closes: its
+/// buffer cache (an engine buffer returns itself to it when dropped) and its
+/// random numbers (each new log starts with some), then [`ENGINE_TLS_MARK`].
+/// Thread-local teardown runs in the reverse order of registration, so it
+/// destroys the mark before them.
 fn prime_engine_tls() {
     drop(tc::Buffer::new_temporary(1));
+    let _ = tc::IO::generate_random_number(&tc::MemoryIO::new());
     let _ = ENGINE_TLS_MARK.try_with(|_| ());
 }
 
