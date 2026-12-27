@@ -1,0 +1,42 @@
+create  table  Main_T ( a int , -- one
+  B text default 'x' /* two */, c , unique ( B ) )
+create  unique  index  I1 on main_t ( a , B desc ) where a > 1
+create view  V as
+ select a , B from main_t
+create trigger  R after insert on main_t begin update main_t set c = 1 ; select 2 ; end
+create temp table  tt( x )
+select type, name, tbl_name, sql from sqlite_master
+  ["table", "Main_T", "Main_T", "CREATE TABLE Main_T ( a int , -- one\n  B text default 'x' /* two */, c , unique ( B ) )"]
+  ["index", "sqlite_autoindex_Main_T_1", "Main_T", null]
+  ["index", "I1", "Main_T", "CREATE UNIQUE INDEX I1 on main_t ( a , B desc ) where a > 1"]
+  ["view", "V", "V", "CREATE VIEW V as\n select a , B from main_t"]
+  ["trigger", "R", "main_t", "CREATE TRIGGER R after insert on main_t begin update main_t set c = 1 ; select 2 ; end"]
+select name, sql from sqlite_temp_master
+  ["tt", "CREATE TABLE tt( x )"]
+drop trigger R
+drop view V
+alter table main_t add column  d  int  not null default 3
+alter table main_t drop column c
+select sql from sqlite_master
+  ["CREATE TABLE Main_T ( a int , -- one\n  B text default 'x' /* two */, d  int  not null default 3, unique ( B ) )"]
+  [null]
+  ["CREATE UNIQUE INDEX I1 on main_t ( a , B desc ) where a > 1"]
+alter table main_t rename column b to "e f"
+select sql from sqlite_master
+  ["CREATE TABLE Main_T ( a int , -- one\n  \"e f\" text default 'x' /* two */, d  int  not null default 3, unique ( \"e f\" ) )"]
+  [null]
+  ["CREATE UNIQUE INDEX I1 on main_t ( a , \"e f\" desc ) where a > 1"]
+alter table main_t rename to T2
+select name, sql from sqlite_master
+  ["T2", "CREATE TABLE \"T2\" ( a int , -- one\n  \"e f\" text default 'x' /* two */, d  int  not null default 3, unique ( \"e f\" ) )"]
+  ["sqlite_autoindex_T2_1", null]
+  ["I1", "CREATE UNIQUE INDEX I1 on \"T2\" ( a , \"e f\" desc ) where a > 1"]
+insert into t2(a) values(1)
+select * from t2
+  [1, "x", 3]
+create table p(id integer primary key)
+create table k(p references p(id))
+alter table p rename to q
+select sql from sqlite_master where name in ('q', 'k')
+  ["CREATE TABLE \"q\"(id integer primary key)"]
+  ["CREATE TABLE k(p references \"q\"(id))"]

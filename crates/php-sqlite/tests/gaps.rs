@@ -2,8 +2,8 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Where `ext/pdo_sqlite` and `ext/sqlite3` still differ from C's: one script for
 //! each gap, `gaps/NAME.php` prints `gaps/NAME.out`, which php8.5 wrote with
-//! `SQLite` 3.46. Every test here fails and is ignored; the change that closes
-//! a gap takes its `ignore` away. All of them:
+//! `SQLite` 3.46. A test that is ignored fails; the change that closes a gap
+//! takes its `ignore` away. The gaps that are left:
 //! `cargo test -p php-cli --test suite -- --ignored php_sqlite_tests::gaps`
 
 use std::path::Path;
@@ -54,9 +54,7 @@ gaps! {
     recursive_triggers,
     #[ignore = "REPLACE never fires delete triggers"]
     replace_fires_delete_triggers,
-    #[ignore = "PRAGMA case_sensitive_like has no effect"]
     case_sensitive_like,
-    #[ignore = "functions of the application don't replace built-in ones"]
     functions_replace_builtins,
     #[ignore = "rows written to a removed file are lost without an error"]
     removed_file,
@@ -65,9 +63,7 @@ gaps! {
     #[ignore = "auto_vacuum is off from the first write on"]
     auto_vacuum_kept,
     persistent_beside_another,
-    #[ignore = "SQLite3::IGNORE shows the column instead of hiding it"]
     authorizer_ignore,
-    #[ignore = "the authorizer isn't asked about functions and columns of WHERE"]
     authorizer_calls,
 
     // Several connections and processes.
@@ -91,7 +87,6 @@ gaps! {
     process_in_wal_mode,
 
     // SQL.
-    #[ignore = "no UPDATE and DELETE with ORDER BY and LIMIT"]
     update_delete_limit,
     #[ignore = "no UNIQUE columns in WITHOUT ROWID tables"]
     without_rowid_unique,
@@ -107,27 +102,19 @@ gaps! {
     collation_in_schema,
     #[ignore = "no collation of the application in DISTINCT"]
     collation_distinct,
-    #[ignore = "an unknown collation is an error where nothing is compared"]
     collation_not_used,
     #[ignore = "no databases in UTF-16"]
     utf16_database,
-    #[ignore = "at most 100 terms in an expression, not 1,000"]
     long_conditions,
     #[ignore = "a composite key named in another order isn't found"]
     foreign_key_in_other_order,
-    #[ignore = "a foreign key without its key is error 19, not 1"]
     foreign_key_mismatch,
-    #[ignore = "ATTACH takes only plain words as names"]
     attach_names,
-    #[ignore = "tables of the same name in two databases are ambiguous"]
     attach_same_table_name,
-    #[ignore = "the pragma functions know only main"]
     attach_schema_argument,
     #[ignore = "CREATE VIEW fails when the column list doesn't fit"]
     view_checked_late,
-    #[ignore = "statements are taken that SQLite refuses"]
     too_much_accepted,
-    #[ignore = "no sqlite_compileoption_used() and lists of pragmas and modules"]
     compile_options,
     #[ignore = "a subquery has no rowid"]
     rowid_of_subquery,
@@ -135,15 +122,10 @@ gaps! {
     // What the schema says about itself.
     #[ignore = "AUTOINCREMENT leaves tables of the engine in the file"]
     autoincrement_file,
-    #[ignore = "ALTER TABLE writes the text of the schema anew"]
     text_after_alter,
-    #[ignore = "default values are written anew"]
     default_values_text,
-    #[ignore = "names of columns are in lower case"]
     index_column_names,
-    #[ignore = "columns of a view without a type have an empty one"]
     view_column_types,
-    #[ignore = "sqlite_master can't be changed"]
     writable_schema,
 
     // Pragmas.
@@ -155,24 +137,25 @@ gaps! {
     pragma_effects,
 
     // The classes of PHP.
-    #[ignore = "SQLite3Exception has the extended code"]
     exception_codes,
     #[ignore = "backup() knows only main"]
     backup_databases,
-    #[ignore = "a scalar subquery has no table and no decl_type"]
     column_meta,
     #[ignore = "opening the file already fails"]
     not_a_database,
-    #[ignore = "VACUUM is read-only in a database in memory"]
     read_only_statements,
 
     // Messages.
-    #[ignore = "other messages for statements that change the schema"]
     messages_schema,
-    #[ignore = "other messages for statements on rows"]
     messages_data,
-    #[ignore = "other messages for text that is no SQL"]
     messages_syntax,
     #[ignore = "other messages and codes for files that can't be used"]
     messages_files,
+
+    // Closed in part: what works of the scripts above, and more cases.
+    authorizer_inside,
+    chains_of_conditions,
+    pragmas_kept,
+    texts_of_objects,
+    update_delete_limit_more,
 }

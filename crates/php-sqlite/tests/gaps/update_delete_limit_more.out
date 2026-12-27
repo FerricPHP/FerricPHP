@@ -1,0 +1,25 @@
+create table t(rowid text, n int)
+insert into t values('a', 1), ('b', 2), ('c', 3), ('d', 4)
+create table log(x)
+create trigger r after delete on t begin insert into log values(old.rowid); end
+2
+select * from t
+  ["a", 1]
+  ["b", 2]
+  ["c", 13]
+  ["d", 14]
+delete from t order by n limit 1
+select * from log
+  ["a"]
+delete from t where n > 2 limit 1 offset 1
+select count(*) from t
+  [2]
+delete from t order by n
+  SQLSTATE[HY000]: General error: 1 ORDER BY without LIMIT on DELETE
+update t set n = 0 order by n
+  SQLSTATE[HY000]: General error: 1 ORDER BY without LIMIT on UPDATE
+delete from missing limit 1
+  SQLSTATE[HY000]: General error: 1 no such table: missing
+with w as (select 13 as m) delete from t where n in (select m from w) limit 5
+select * from t
+  ["b", 2]

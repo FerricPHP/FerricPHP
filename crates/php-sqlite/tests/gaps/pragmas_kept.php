@@ -1,0 +1,7 @@
+<?php
+// Pragmas that keep what they were given, or answer SQLite's default.
+require __DIR__ . '/ask.php';
+$d = new PDO('sqlite::memory:');
+ask($d, 'pragma cache_size = 100', 'pragma cache_size', 'pragma cache_size = -500', 'pragma cache_size', 'pragma analysis_limit = 100', 'pragma analysis_limit', 'pragma journal_size_limit', 'pragma journal_size_limit = 1000', 'pragma journal_size_limit', 'pragma read_uncommitted = 1', 'pragma read_uncommitted', 'pragma threads', 'pragma threads = 2', 'pragma threads', 'pragma fullfsync', 'pragma recursive_triggers', 'pragma reverse_unordered_selects', 'pragma legacy_alter_table', 'pragma cell_size_check', 'pragma trusted_schema', 'pragma writable_schema', 'pragma writable_schema = on', 'pragma writable_schema', 'pragma locking_mode', 'pragma wal_checkpoint', 'pragma hard_heap_limit', 'pragma soft_heap_limit');
+ask($d, 'pragma database_list', 'create temp table x(a)', 'pragma database_list', "attach ':memory:' as \"a b\"", 'pragma database_list', 'create table "a b".y(Name text default (1 + 1))', 'pragma "a b".table_info(y)', "select name, dflt_value from pragma_table_info('y')", "select * from pragma_table_info('y', 'missing')", 'pragma table_info(missing)', 'pragma table_info');
+ask($d, 'pragma case_sensitive_like = on', "select 'a' like 'A', 'a' like 'a', 'abc' like '%C', 'a_c' like 'a!_c' escape '!', null like 'a', 12 like '1%'", 'pragma case_sensitive_like = off', "select 'a' like 'A'");

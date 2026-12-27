@@ -48,7 +48,6 @@ applications! {
     #[ignore = "the engine lets one process open a file (turso#1853)"]
     two_processes,
     schema_argument,
-    #[ignore = "the engine writes the text of a CREATE statement anew"]
     schema_text,
     #[ignore = "the engine only inserts into WITHOUT ROWID tables"]
     without_rowid,

@@ -1,0 +1,14 @@
+or [[1],[3],[250]]
+or and [[250]]
+and [[1],[3]]
+null [[null,null]]
+null and 0 [[0]]
+between [[1],[3]]
+case [["in"],["in"],["out"],["in"]]
+not [[1]]
+concat 1277f9dd7986ad1b3d76720df003d0b1
+concat null [[null]]
+like [["y"]]
+mixed [[1],[250]]
+[]
+too long SQLSTATE[HY000]: General error: 1 Expression tree is too large (maximum depth 1000)
