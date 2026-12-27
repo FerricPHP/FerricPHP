@@ -148,6 +148,7 @@ mod php_cli_tests {
     mod isset_by_name;
     mod isset_globals_free_shared;
     mod isset_values;
+    mod iterator_forwarding;
     mod json_memory_limit;
     mod kept_caches;
     mod kept_links;

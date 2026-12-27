@@ -115,10 +115,13 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
                 return None;
             }
             // A class whose objects find methods outside its table (PDO's
-            // driver methods, `dbh_method_get`; a closure's `__invoke`) is
-            // the builtin's to answer.
+            // driver methods, `dbh_method_get`; the inner iterator's; a
+            // closure's `__invoke`) is the builtin's to answer.
             if cls.magic.call.is_none()
-                && cls.hooks.as_ref().and_then(|h| h.extra_method).is_none()
+                && cls
+                    .hooks
+                    .as_ref()
+                    .is_none_or(|h| h.extra_method.is_none() && h.forward_methods_to.is_none())
                 && !crate::typecheck::is_closure_class(cls)
             {
                 Some(Value::Bool(false))

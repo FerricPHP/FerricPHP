@@ -1426,8 +1426,9 @@ pub struct ClassHooks {
     pub get_method: Option<fn(&mut Vm, &Obj, &ZStr) -> VmResult<()>>,
     /// A `get_method` that resolves names missing from the class to the
     /// methods of another object (`spl_dual_it_get_method`: the inner
-    /// iterator): that object, whose methods `method_exists()` also
-    /// reports. `Ok(None)` when there is none.
+    /// iterator): that object. Consulted by method calls, callables and
+    /// `method_exists()` on an object whose class has no `__call`; the call
+    /// is then that object's. `Ok(None)` when there is none.
     pub forward_methods_to: Option<fn(&mut Vm, &Obj) -> VmResult<Option<Obj>>>,
     /// The part of a `get_method` handler that finds methods outside the
     /// class's method table, after `zend_std_get_method` found neither a

@@ -1,0 +1,44 @@
+IteratorIterator: 7 7 [false,false,false,true,false,true,false]
+  hello: "hello 3,4"
+  hidden: null
+  nothing:   nothing: Error: Call to undefined method IteratorIterator::nothing()
+  count:   count: ArgumentCountError: ArrayIterator::count() expects exactly 0 arguments, 2 given
+  __call:   __call: Error: Call to undefined method IteratorIterator::__call()
+Plain: 7 7 [false,false,false,true,false,true,false]
+  hello: "hello 3,4"
+  hidden: null
+  nothing:   nothing: Error: Call to undefined method Plain::nothing()
+  count:   count: ArgumentCountError: ArrayIterator::count() expects exactly 0 arguments, 2 given
+  __call:   __call: Error: Call to undefined method Plain::__call()
+Two: 8 8 [true,true,true,false,false,true,true]
+  hello: "hello(3,4)"
+  hidden: "hidden(3,4)"
+  nothing: "nothing(3,4)"
+  count: "count(3,4)"
+  __call:   __call: TypeError: implode(): Argument #2 ($array) must be of type ?array, int given
+Three: 8 8 [true,true,true,false,false,true,true]
+  hello: "hello(3,4)"
+  hidden: "hidden(3,4)"
+  nothing: "nothing(3,4)"
+  count: "count(3,4)"
+  __call:   __call: TypeError: implode(): Argument #2 ($array) must be of type ?array, int given
+LimitIterator: 9 9 [false,false,false,true,false,true,false]
+  hello: "hello 3,4"
+  hidden: null
+  nothing:   nothing: Error: Call to undefined method LimitIterator::nothing()
+  count:   count: ArgumentCountError: ArrayIterator::count() expects exactly 0 arguments, 2 given
+  __call:   __call: Error: Call to undefined method LimitIterator::__call()
+RecursiveIteratorIterator: 18 18 [false,false,false,false,false,false,false]
+  hello:   hello: Error: Call to undefined method RecursiveIteratorIterator::hello()
+  hidden:   hidden: Error: Call to undefined method RecursiveIteratorIterator::hidden()
+  nothing:   nothing: Error: Call to undefined method RecursiveIteratorIterator::nothing()
+  count:   count: ArgumentCountError: ArrayIterator::count() expects exactly 0 arguments, 2 given
+  __call:   __call: Error: Call to undefined method RecursiveIteratorIterator::__call()
+Typed: 19 19 [true,true,true,false,false,true,true]
+  hello: "typed hello"
+  hidden: "typed hidden"
+  nothing: "typed nothing"
+  count: "typed count"
+  __call:   __call: TypeError: Typed::__call(): Argument #2 ($args) must be of type array, int given, called in iterator_forwarding.php on line 33
+Error: Call to undefined method FilterIterator::hello()
+Method IteratorIterator::__call() does not exist
