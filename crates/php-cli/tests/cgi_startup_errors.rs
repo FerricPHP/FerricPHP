@@ -61,3 +61,20 @@ Warning: Invalid "pcre.backtrack_limit" setting. Invalid quantity "xyz": no vali
 "#
     );
 }
+
+/// Without `opcache.preload` nothing is written before the response
+/// (php-src's `ext/session/tests/bug71974.phpt`).
+#[test]
+fn nothing_before_the_response() {
+    assert_eq!(
+        cgi(&[
+            "-d",
+            "display_startup_errors=0",
+            "-d",
+            "session.use_only_cookies=0",
+            "-d",
+            "session.use_trans_sid=1",
+        ]),
+        "Content-type: text/html; charset=UTF-8\n\nout\n"
+    );
+}

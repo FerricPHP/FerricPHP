@@ -742,6 +742,11 @@ pub(crate) fn configure(vm: &mut Vm, cfg: &Config) {
 /// to standard output; `open_basedir` does not hold for the script
 /// (`accel_preload()`).
 pub(crate) fn preload(cfg: &Config) -> Result<(), i32> {
+    // Without a script no VM is made: it is a second module startup, whose
+    // errors would come before the response.
+    if cfg.get("opcache.preload").is_none_or(str::is_empty) {
+        return Ok(());
+    }
     let mut cfg = cfg.clone();
     cfg.entries
         .push(("open_basedir".to_string(), String::new()));
