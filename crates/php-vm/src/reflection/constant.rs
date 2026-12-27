@@ -26,7 +26,7 @@ pub(crate) fn const_value_of(vm: &mut Vm, cls: &Rc<Class>, c: &Rc<ClassConst>) -
     let decl = decl_of(vm, cls, c);
     let name = c.name.clone();
     if c.is_case {
-        return vm.enum_case(&decl, &name);
+        return vm.enum_case_alone(&decl, c);
     }
     with_scope(vm, Some(decl.clone()), |vm| vm.class_constant(&decl, &name))
 }
@@ -311,7 +311,7 @@ fn rcase_get_enum(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rcase_get_backing_value(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (c, cc) = this_const(vm, a)?;
-    let v = vm.enum_case(&c, &cc.name)?;
+    let v = vm.enum_case_alone(&c, &cc)?;
     Ok(backing_value(&v))
 }
 

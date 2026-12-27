@@ -845,7 +845,7 @@ pub(crate) fn enum_case_string(
     c: &Rc<ClassConst>,
     indent: &str,
 ) -> VmResult<Vec<u8>> {
-    let v = vm.enum_case(cls, &c.name)?;
+    let v = vm.enum_case_alone(cls, c)?;
     let mut b = Buf::default();
     if let Some(d) = &super::constant::const_doc_comment(vm, cls, c) {
         b.s(indent).z(d).c(b'\n');

@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Enums (`Zend/zend_enum.c`), internal object hooks and callable checks.
 
-use crate::class::{cflags, Class, ClassConst};
+use crate::class::{Class, ClassConst};
 use crate::object;
 use crate::types::mask;
 use crate::vm::{Vm, VmResult};
@@ -22,11 +22,9 @@ thread_local! {
 }
 
 impl Vm {
-    /// The object for enum case `name`. Like the class constant zval of
-    /// php-src, the case constant's value is the only owner of the object
-    /// (so `debug_zval_dump(Foo::Bar)` shows refcount 2).
-    pub(crate) fn enum_case(&mut self, cls: &Rc<Class>, name: &ZStr) -> VmResult<Value> {
-        let Some(c) = cls.find_const(&name) else {
+    /// [`Self::enum_case_alone`] by name.
+    pub(crate) fn enum_case_by_name(&mut self, cls: &Rc<Class>, name: &ZStr) -> VmResult<Value> {
+        let Some(c) = cls.find_const(&name).cloned() else {
             return Err(self.make_throw(
                 "Error",
                 &format!(
@@ -42,24 +40,28 @@ impl Vm {
                 &format!("{}::{} is not a case", cls.name, name.to_string_lossy()),
             ));
         }
+        self.enum_case_alone(cls, &c)
+    }
+
+    /// The object of enum case `c`, made now if it isn't yet
+    /// (`zval_update_constant_ex()`): the other cases are not made, and the
+    /// type of its value is not checked, as [`Self::enum_ensure_backed_table`]
+    /// does. Like the class constant zval of php-src, the case constant's
+    /// value is the only owner of the object (so
+    /// `debug_zval_dump(Foo::Bar)` shows refcount 2).
+    pub(crate) fn enum_case_alone(
+        &mut self,
+        cls: &Rc<Class>,
+        c: &Rc<ClassConst>,
+    ) -> VmResult<Value> {
         if let Some(v) = c.value.borrow().as_ref() {
             return Ok(v.clone());
         }
-        let c = c.clone();
-        // `ZEND_FETCH_CLASS_CONSTANT` builds the whole backed table only for
-        // user enums; an internal enum's case is created on its own.
-        if cls.backing.is_some() && cls.flags & cflags::INTERNAL == 0 {
-            self.enum_ensure_backed_table(cls)?;
-            if let Some(v) = c.value.borrow().as_ref() {
-                return Ok(v.clone());
-            }
-        }
-        let value = if cls.backing.is_some() {
-            Some(self.enum_case_backing_value(cls, &c)?)
-        } else {
-            None
+        let value = match cls.backing {
+            Some(_) => Some(self.eval_const_expr(&c.expr, Some(cls))?),
+            None => None,
         };
-        Ok(self.enum_create_case(cls, &c, value))
+        Ok(self.enum_create_case(cls, c, value))
     }
 
     /// Evaluates and type-checks the backing value of case `c`.
@@ -84,9 +86,11 @@ impl Vm {
         Ok(v)
     }
 
-    /// Builds the backed-enum table unless all cases already exist (or it is
+    /// `zend_update_class_constants()` of a user's backed enum, for
+    /// `ZEND_FETCH_CLASS_CONSTANT` and `from()`/`tryFrom()`:
+    /// builds the backed-enum table unless all cases already exist (or it is
     /// being built further up the stack).
-    fn enum_ensure_backed_table(&mut self, cls: &Rc<Class>) -> VmResult<()> {
+    pub(crate) fn enum_ensure_backed_table(&mut self, cls: &Rc<Class>) -> VmResult<()> {
         let complete = cls
             .consts
             .iter()
@@ -239,15 +243,9 @@ impl Vm {
 
     /// `Enum::cases()`.
     pub(crate) fn enum_cases_array(&mut self, cls: &Rc<Class>) -> VmResult<Value> {
-        let names: Vec<ZStr> = cls
-            .consts
-            .iter()
-            .filter(|c| c.is_case)
-            .map(|c| c.name.clone())
-            .collect();
         let mut out = Vec::new();
-        for n in names {
-            out.push(self.enum_case(cls, &n)?);
+        for c in cls.consts.iter().filter(|c| c.is_case) {
+            out.push(self.enum_case_alone(cls, c)?);
         }
         Ok(Value::Array(ZArray::from_values(out)))
     }
@@ -262,15 +260,9 @@ impl Vm {
             Some(found) => found,
             None => {
                 self.enum_ensure_backed_table(cls)?;
-                let names: Vec<ZStr> = cls
-                    .consts
-                    .iter()
-                    .filter(|c| c.is_case)
-                    .map(|c| c.name.clone())
-                    .collect();
                 let mut found = None;
-                for n in names {
-                    let case = self.enum_case(cls, &n)?;
+                for c in cls.consts.iter().filter(|c| c.is_case) {
+                    let case = self.enum_case_alone(cls, c)?;
                     if let Some(o) = case.as_object() {
                         if Self::enum_case_value(o).is_some_and(|cv| backing_eq(&cv, &v)) {
                             found = Some(case);

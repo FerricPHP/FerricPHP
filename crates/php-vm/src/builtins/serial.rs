@@ -1864,7 +1864,7 @@ impl Unserializer<'_> {
             )?;
             return Ok(None);
         }
-        Ok(Some(locked(|| vm.enum_case(&cls, &case))?))
+        Ok(Some(locked(|| vm.enum_case_by_name(&cls, &case))?))
     }
 }
 

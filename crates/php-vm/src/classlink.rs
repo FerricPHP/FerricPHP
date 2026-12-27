@@ -658,7 +658,8 @@ impl Vm {
             return Ok(v.clone());
         }
         if c.is_case {
-            return self.enum_case(cls, name);
+            let c = c.clone();
+            return self.enum_case_alone(cls, &c);
         }
         if c.evaluating.get() {
             return Err(self.make_throw(

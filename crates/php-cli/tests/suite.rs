@@ -189,6 +189,7 @@ mod php_cli_tests {
     mod request_objects_end;
     mod row_objects;
     mod rtd_key_order;
+    mod serialize_shapes;
     mod server_client_abort;
     mod short_circuit_conditions;
     mod short_merges;

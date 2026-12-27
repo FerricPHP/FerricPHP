@@ -877,7 +877,7 @@ impl Vm {
                 &format!("Class '{}' is not an enum", class.to_string_lossy()),
             ));
         }
-        self.enum_case(&cls, case)
+        self.enum_case_by_name(&cls, case)
     }
 
     /// `E:` resolution for php-runtime's parser (session, SPL legacy
@@ -896,7 +896,7 @@ impl Vm {
         if !c.is_case {
             return Ok(EnumCaseLookup::NotACase);
         }
-        Ok(EnumCaseLookup::Found(self.enum_case(&cls, case)?))
+        Ok(EnumCaseLookup::Found(self.enum_case_alone(&cls, &c)?))
     }
 
     fn unserialize_custom_vm(&mut self, class: &ZStr, data: &[u8]) -> VmResult<Value> {
