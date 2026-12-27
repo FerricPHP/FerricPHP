@@ -1,0 +1,90 @@
+alter table t rename column c to  d
+select name, sql from sqlite_master order by name
+  ["i", "CREATE INDEX i on t(a  desc)"]
+  ["ib", "CREATE INDEX ib on t(b  , d) where d  > 5"]
+  ["j", "CREATE VIEW j as select t.a  , o.a from t join  o on t.a = o.ref"]
+  ["n", "CREATE VIEW n as select (select max(d  ) from t) from o where a in (select a  from t)"]
+  ["o", "CREATE TABLE o(a, ref int references t(a))"]
+  ["other", "CREATE INDEX other on o(a  )"]
+  ["t", "CREATE TABLE t(a int, b varchar(9) default 'x', d  int check (d > 1))"]
+  ["t2", "CREATE TRIGGER t2 after update of d on t when new.d  > 1 begin update t set b = 'c'  where a = new.a; delete  from o where a = old.d; end"]
+  ["t3", "CREATE TRIGGER t3 after insert on o begin insert into t(a, d)  values (1, new.a); end"]
+  ["tr", "CREATE TRIGGER tr after insert on t begin select  1; insert into o(a) values (new.b  ); end"]
+  ["v", "CREATE VIEW v as select a  , t.b, 't' as s, t.d+1 from t where t.a  > 1"]
+  ["w", "CREATE VIEW w as select x.a  from t as x"]
+  ["z", "CREATE VIEW z as select a  from o"]
+alter table t rename to u
+select name, sql from sqlite_master order by name
+  ["i", "CREATE INDEX i on \"u\"(a  desc)"]
+  ["ib", "CREATE INDEX ib on \"u\"(b  , d) where d  > 5"]
+  ["j", "CREATE VIEW j as select \"u\".a  , o.a from \"u\" join  o on \"u\".a = o.ref"]
+  ["n", "CREATE VIEW n as select (select max(d  ) from \"u\") from o where a in (select a  from \"u\")"]
+  ["o", "CREATE TABLE o(a, ref int references \"u\"(a))"]
+  ["other", "CREATE INDEX other on o(a  )"]
+  ["t2", "CREATE TRIGGER t2 after update of d on \"u\" when new.d  > 1 begin update \"u\" set b = 'c'  where a = new.a; delete  from o where a = old.d; end"]
+  ["t3", "CREATE TRIGGER t3 after insert on o begin insert into \"u\"(a, d)  values (1, new.a); end"]
+  ["tr", "CREATE TRIGGER tr after insert on \"u\" begin select  1; insert into o(a) values (new.b  ); end"]
+  ["u", "CREATE TABLE \"u\"(a int, b varchar(9) default 'x', d  int check (d > 1))"]
+  ["v", "CREATE VIEW v as select a  , \"u\".b, 't' as s, \"u\".d+1 from \"u\" where \"u\".a  > 1"]
+  ["w", "CREATE VIEW w as select x.a  from \"u\" as x"]
+  ["z", "CREATE VIEW z as select a  from o"]
+alter table u rename column b to "b b"
+select name, sql from sqlite_master order by name
+  ["i", "CREATE INDEX i on \"u\"(a  desc)"]
+  ["ib", "CREATE INDEX ib on \"u\"(\"b b\"  , d) where d  > 5"]
+  ["j", "CREATE VIEW j as select \"u\".a  , o.a from \"u\" join  o on \"u\".a = o.ref"]
+  ["n", "CREATE VIEW n as select (select max(d  ) from \"u\") from o where a in (select a  from \"u\")"]
+  ["o", "CREATE TABLE o(a, ref int references \"u\"(a))"]
+  ["other", "CREATE INDEX other on o(a  )"]
+  ["t2", "CREATE TRIGGER t2 after update of d on \"u\" when new.d  > 1 begin update \"u\" set \"b b\" = 'c'  where a = new.a; delete  from o where a = old.d; end"]
+  ["t3", "CREATE TRIGGER t3 after insert on o begin insert into \"u\"(a, d)  values (1, new.a); end"]
+  ["tr", "CREATE TRIGGER tr after insert on \"u\" begin select  1; insert into o(a) values (new.\"b b\"  ); end"]
+  ["u", "CREATE TABLE \"u\"(a int, \"b b\" varchar(9) default 'x', d  int check (d > 1))"]
+  ["v", "CREATE VIEW v as select a  , \"u\".\"b b\", 't' as s, \"u\".d+1 from \"u\" where \"u\".a  > 1"]
+  ["w", "CREATE VIEW w as select x.a  from \"u\" as x"]
+  ["z", "CREATE VIEW z as select a  from o"]
+alter table u rename column a to  A2
+select name, sql from sqlite_master order by name
+  ["i", "CREATE INDEX i on \"u\"(A2  desc)"]
+  ["ib", "CREATE INDEX ib on \"u\"(\"b b\"  , d) where d  > 5"]
+  ["j", "CREATE VIEW j as select \"u\".A2  , o.a from \"u\" join  o on \"u\".A2 = o.ref"]
+  ["n", "CREATE VIEW n as select (select max(d  ) from \"u\") from o where a in (select A2  from \"u\")"]
+  ["o", "CREATE TABLE o(a, ref int references \"u\"(A2))"]
+  ["other", "CREATE INDEX other on o(a  )"]
+  ["t2", "CREATE TRIGGER t2 after update of d on \"u\" when new.d  > 1 begin update \"u\" set \"b b\" = 'c'  where A2 = new.A2; delete  from o where a = old.d; end"]
+  ["t3", "CREATE TRIGGER t3 after insert on o begin insert into \"u\"(A2, d)  values (1, new.a); end"]
+  ["tr", "CREATE TRIGGER tr after insert on \"u\" begin select  1; insert into o(a) values (new.\"b b\"  ); end"]
+  ["u", "CREATE TABLE \"u\"(A2 int, \"b b\" varchar(9) default 'x', d  int check (d > 1))"]
+  ["v", "CREATE VIEW v as select A2  , \"u\".\"b b\", 't' as s, \"u\".d+1 from \"u\" where \"u\".A2  > 1"]
+  ["w", "CREATE VIEW w as select x.A2  from \"u\" as x"]
+  ["z", "CREATE VIEW z as select a  from o"]
+alter table o rename to  "o o"
+select name, sql from sqlite_master order by name
+  ["i", "CREATE INDEX i on \"u\"(A2  desc)"]
+  ["ib", "CREATE INDEX ib on \"u\"(\"b b\"  , d) where d  > 5"]
+  ["j", "CREATE VIEW j as select \"u\".A2  , \"o o\".a from \"u\" join  \"o o\" on \"u\".A2 = \"o o\".ref"]
+  ["n", "CREATE VIEW n as select (select max(d  ) from \"u\") from \"o o\" where a in (select A2  from \"u\")"]
+  ["o o", "CREATE TABLE \"o o\"(a, ref int references \"u\"(A2))"]
+  ["other", "CREATE INDEX other on \"o o\"(a  )"]
+  ["t2", "CREATE TRIGGER t2 after update of d on \"u\" when new.d  > 1 begin update \"u\" set \"b b\" = 'c'  where A2 = new.A2; delete  from \"o o\" where a = old.d; end"]
+  ["t3", "CREATE TRIGGER t3 after insert on \"o o\" begin insert into \"u\"(A2, d)  values (1, new.a); end"]
+  ["tr", "CREATE TRIGGER tr after insert on \"u\" begin select  1; insert into \"o o\"(a) values (new.\"b b\"  ); end"]
+  ["u", "CREATE TABLE \"u\"(A2 int, \"b b\" varchar(9) default 'x', d  int check (d > 1))"]
+  ["v", "CREATE VIEW v as select A2  , \"u\".\"b b\", 't' as s, \"u\".d+1 from \"u\" where \"u\".A2  > 1"]
+  ["w", "CREATE VIEW w as select x.A2  from \"u\" as x"]
+  ["z", "CREATE VIEW z as select a  from \"o o\""]
+select * from v
+  [2, "x", "t", 5]
+select * from w
+  [2]
+  [1]
+select * from j
+select * from n
+update u set d = 7
+insert into "o o"(a) values (9)
+select * from u
+  [2, "c", 7]
+  [1, "c", 7]
+  [1, "x", 9]
+pragma integrity_check
+  ["ok"]

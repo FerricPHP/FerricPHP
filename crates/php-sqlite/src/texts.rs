@@ -106,7 +106,7 @@ impl Visit for Plain {
 }
 
 fn plain(sql: &str) -> Option<Stmt> {
-    let (cmd, _) = rewrite::parse_stored(sql).ok()?;
+    let (cmd, _) = rewrite::parse_unnamed(sql).ok()?;
     let Some(Cmd::Stmt(mut stmt)) = cmd else {
         return None;
     };
@@ -152,6 +152,48 @@ pub(crate) fn same(a: &str, b: &str) -> bool {
         (Some(a), Some(b)) => a == b,
         _ => false,
     }
+}
+
+/// Whether `text` says the same as `engine`, the engine's text after a change
+/// of what was `before` (nothing for a new object). In that, the columns of a view that had their name
+/// from the text of an expression keep it as one that is given, and new names
+/// may be in lower case.
+pub(crate) fn same_after(text: &str, engine: &str, before: Option<&str>) -> bool {
+    /// The texts of expressions that are names.
+    #[derive(Default)]
+    struct Texts(Vec<String>);
+    impl Visit for Texts {
+        fn column(&mut self, c: &mut ResultColumn) {
+            if let ResultColumn::Expr(_, Some(As::ImplicitColumnName(n))) = c {
+                self.0.push(n.as_str().to_string());
+            }
+        }
+    }
+    /// Takes them out where they are given names.
+    struct Without(Vec<String>);
+    impl Visit for Without {
+        fn column(&mut self, c: &mut ResultColumn) {
+            if let ResultColumn::Expr(_, name @ Some(As::As(_))) = c {
+                let known =
+                    |n: &As| matches!(n, As::As(n) if self.0.iter().any(|t| t == n.as_str()));
+                name.take_if(|n| known(n));
+            }
+        }
+    }
+    if same(text, engine) {
+        return true;
+    }
+    let lower = str::to_ascii_lowercase;
+    let before = lower(before.unwrap_or(text));
+    let mut texts = Texts::default();
+    if let Ok((Some(mut cmd), _)) = rewrite::parse_unnamed(&before) {
+        rewrite::visit(rewrite::statement(&mut cmd), &mut texts);
+    }
+    let (Some(text), Some(mut engine)) = (plain(&lower(text)), plain(&lower(engine))) else {
+        return false;
+    };
+    rewrite::visit(&mut engine, &mut Without(texts.0));
+    text == engine
 }
 
 /// The definitions of the columns in a `CREATE TABLE`, and the token that
@@ -297,7 +339,6 @@ enum Edit {
         new: String,
     },
     RenameColumn {
-        table: String,
         old: String,
         new: String,
         /// The new name was given in quotes.
@@ -409,7 +450,6 @@ fn alter(sql: &str, tokens: &[Token]) -> Option<Change> {
     } else if is(verb, "rename") && is(column + 1, "to") && tokens.len() == column + 3 {
         let new = tokens.get(column + 2)?;
         Edit::RenameColumn {
-            table,
             old: name(column)?,
             new: new.name(bytes),
             quoted: matches!(bytes[new.start], b'"' | b'\'' | b'`' | b'['),
@@ -448,6 +488,34 @@ fn replaced(sql: &str, tokens: &[Token], new: impl Fn(Token) -> String) -> Optio
     Some(out)
 }
 
+/// The names in `sql` that `RENAME` changes from `from` to `new`: only those
+/// that mean the table or column. The engine has found them for its own text
+/// of the object, which has the same names in the same order.
+fn renamed(sql: &str, engine: &str, from: &str, new: &str) -> Option<Vec<Token>> {
+    let names = |text: &str| -> Vec<(Token, String)> {
+        let bytes = text.as_bytes();
+        let name = |t: &Token| bytes[t.start] != b'\'' && t.is_name(bytes);
+        let named = |t: Token| (t, t.name(bytes));
+        all_tokens(text)
+            .into_iter()
+            .filter(name)
+            .map(named)
+            .filter(|(_, n)| n.eq_ignore_ascii_case(from) || n.eq_ignore_ascii_case(new))
+            .collect()
+    };
+    let (own, engine) = (names(sql), names(engine));
+    if own.len() != engine.len() {
+        return None;
+    }
+    let case_only = from.eq_ignore_ascii_case(new);
+    let changed = |((token, own), (_, engine)): ((Token, String), (Token, String))| {
+        // The engine has some of the new names in lower case.
+        let to_new = engine == new || !case_only && engine.eq_ignore_ascii_case(new);
+        (own.eq_ignore_ascii_case(from) && to_new).then_some(token)
+    };
+    Some(own.into_iter().zip(engine).filter_map(changed).collect())
+}
+
 impl Change {
     /// Whether the objects as they are before the statement are needed.
     pub fn edits(&self) -> bool {
@@ -455,9 +523,9 @@ impl Change {
     }
 
     /// The text `SQLite` has after the change for an object of the schema,
-    /// from the texts `before` it. The caller compares it with the engine's.
-    #[allow(clippy::too_many_lines)] // one arm for each kind of change
-    pub fn text(&self, kind: &str, name: &str, before: &[Object]) -> Option<String> {
+    /// from the texts `before` it. The caller compares it with the engine's,
+    /// which is `engine`.
+    pub fn text(&self, kind: &str, name: &str, engine: &str, before: &[Object]) -> Option<String> {
         let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         let old = |name: &str| {
             before
@@ -476,53 +544,18 @@ impl Change {
             Edit::RenameTable { old: from, new } => {
                 let own = kind == "table" && eq(name, new);
                 let sql = old(if own { from } else { name })?;
-                let bytes = sql.as_bytes();
-                let all = tokens(bytes);
-                let named = head(bytes, &all)?.name;
-                let meant: Vec<Token> = all
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, t)| {
-                        let after = |w: &str| *i > 0 && all[*i - 1].is(bytes, w);
-                        let place = match kind {
-                            "table" => (own && *i == named) || after("references"),
-                            "index" => after("on"),
-                            _ => false,
-                        };
-                        place && eq(&t.name(bytes), from)
-                    })
-                    .map(|(_, t)| *t)
-                    .collect();
-                if meant.is_empty() {
-                    return None;
-                }
+                let meant = renamed(sql, engine, from, new)?;
                 replaced(sql, &meant, |_| quoted(new))
             }
             Edit::RenameColumn {
-                table,
                 old: from,
                 new,
                 quoted: always,
             } => {
-                if kind != "index" && !(kind == "table" && eq(name, table)) {
-                    return None;
-                }
                 let sql = old(name)?;
-                let bytes = sql.as_bytes();
-                let all = tokens(bytes);
-                let named = head(bytes, &all)?.name;
-                let meant: Vec<Token> = all
-                    .iter()
-                    .skip(named + 1)
-                    .filter(|t| bytes[t.start] != b'\'' && t.is_name(bytes))
-                    .filter(|t| eq(&t.name(bytes), from))
-                    .copied()
-                    .collect();
-                if meant.is_empty() {
-                    return None;
-                }
+                let meant = renamed(sql, engine, from, new)?;
                 replaced(sql, &meant, |t| {
-                    let plain = !matches!(bytes[t.start], b'"' | b'`' | b'[');
+                    let plain = !matches!(sql.as_bytes()[t.start], b'"' | b'`' | b'[');
                     if plain && !always {
                         new.clone()
                     } else {
@@ -624,22 +657,32 @@ mod tests {
         assert_eq!(defaults(sql), want);
     }
 
-    fn after(sql: &str, kind: &str, name: &str, before: &[(&str, &str, &str)]) -> Option<String> {
+    fn after(
+        sql: &str,
+        [kind, name, engine]: [&str; 3],
+        before: &[(&str, &str, &str)],
+    ) -> Option<String> {
         let before: Vec<Object> = before
             .iter()
             .map(|(k, n, s)| [(*k).to_string(), (*n).to_string(), (*s).to_string()])
             .collect();
-        change(sql.as_bytes())?.text(kind, name, &before)
+        change(sql.as_bytes())?.text(kind, name, engine, &before)
     }
 
     #[test]
     fn alter_edits_the_text() {
         let table = "CREATE TABLE `t 1`(`id` int, v text, unique (v))";
         let index = "CREATE INDEX \"ix\" on \"t 1\"(\"v\")";
-        let before = [("table", "t 1", table), ("index", "ix", index)];
-        let check = |sql: &str, kind: &str, name: &str, want: &str| {
+        let view = "CREATE VIEW w as select v, o.v, 'v' from \"t 1\", o";
+        let before = [
+            ("table", "t 1", table),
+            ("index", "ix", index),
+            ("view", "w", view),
+        ];
+        // With the engine's text, for the statements that need it.
+        let check = |sql: &str, kind: &str, name: &str, engine: &str, want: &str| {
             assert_eq!(
-                after(sql, kind, name, &before).as_deref(),
+                after(sql, [kind, name, engine], &before).as_deref(),
                 Some(want),
                 "{sql}"
             );
@@ -649,32 +692,57 @@ mod tests {
             rename,
             "table",
             "u",
+            "CREATE TABLE u (id int, v text, UNIQUE (v))",
             "CREATE TABLE \"u\"(`id` int, v text, unique (v))",
         );
-        check(rename, "index", "ix", "CREATE INDEX \"ix\" on \"u\"(\"v\")");
+        check(
+            rename,
+            "index",
+            "ix",
+            "CREATE INDEX ix ON u (v)",
+            "CREATE INDEX \"ix\" on \"u\"(\"v\")",
+        );
+        check(
+            rename,
+            "view",
+            "w",
+            "CREATE VIEW w AS SELECT v, o.v, 'v' FROM u, o",
+            "CREATE VIEW w as select v, o.v, 'v' from \"u\", o",
+        );
         let column = "alter table \"t 1\" rename column v to w";
         check(
             column,
             "table",
             "t 1",
+            "CREATE TABLE \"t 1\" (id int, w text, UNIQUE (w))",
             "CREATE TABLE `t 1`(`id` int, w text, unique (w))",
         );
         check(
             column,
             "index",
             "ix",
+            "CREATE INDEX ix ON \"t 1\" (w)",
             "CREATE INDEX \"ix\" on \"t 1\"(\"w\")",
+        );
+        check(
+            column,
+            "view",
+            "w",
+            "CREATE VIEW w AS SELECT w, o.v, 'v' FROM \"t 1\", o",
+            "CREATE VIEW w as select w, o.v, 'v' from \"t 1\", o",
         );
         check(
             "alter table \"t 1\" add x int default 5 ;",
             "table",
             "t 1",
+            "",
             "CREATE TABLE `t 1`(`id` int, v text, x int default 5, unique (v))",
         );
         check(
             "alter table \"t 1\" drop column id",
             "table",
             "t 1",
+            "",
             "CREATE TABLE `t 1`(v text, unique (v))",
         );
     }
@@ -687,6 +755,25 @@ mod tests {
         ));
         assert!(!same("CREATE TABLE t(a int)", "CREATE TABLE t(a text)"));
         assert!(!same("CREATE TABLE t(a int", "CREATE TABLE t(a int"));
+    }
+
+    #[test]
+    fn a_renamed_view_says_the_same() {
+        let before = "CREATE VIEW v as select a  , t.C+1, (select max(c  ) from t) from t";
+        let engine = "CREATE VIEW v AS SELECT a, t.d2 + 1 AS \"t.C+1\", \
+                      (SELECT max (d2) AS \"max(c  )\" FROM t) AS \"(select max(c  ) from t)\" FROM t";
+        let text = "CREATE VIEW v as select a  , t.D2+1, (select max(D2  ) from t) from t";
+        assert!(!same(text, engine));
+        assert!(same_after(text, engine, Some(before)));
+        let other = text.replace("+1", "+2");
+        assert!(!same_after(&other, engine, Some(before)));
+        let made = "CREATE VIEW v AS SELECT a + 1 AS \"a+1\" FROM t";
+        assert!(same_after("CREATE VIEW v as select a+1 from t", made, None));
+        assert!(!same_after(
+            "CREATE VIEW v as select a+2 from t",
+            made,
+            None
+        ));
     }
 
     #[test]
@@ -711,7 +798,11 @@ mod tests {
                 "CREATE VIEW v as select 1",
             ),
         ] {
-            assert_eq!(after(sql, kind, name, &[]).as_deref(), Some(want), "{sql}");
+            assert_eq!(
+                after(sql, [kind, name, ""], &[]).as_deref(),
+                Some(want),
+                "{sql}"
+            );
         }
         assert_eq!(change(b"select 1"), None);
     }

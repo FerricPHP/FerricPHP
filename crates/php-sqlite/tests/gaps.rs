@@ -124,6 +124,7 @@ gaps! {
     #[ignore = "AUTOINCREMENT leaves tables of the engine in the file"]
     autoincrement_file,
     text_after_alter,
+    texts_after_rename,
     one_transaction,
     default_values_text,
     index_column_names,

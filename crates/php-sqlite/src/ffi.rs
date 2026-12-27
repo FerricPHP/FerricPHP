@@ -2547,9 +2547,7 @@ impl Connection {
         begun: &Begun,
         done: Result<bool, Failure>,
     ) -> Result<bool, Failure> {
-        if done.is_ok() {
-            self.write_texts(change, &begun.before);
-        }
+        let read = done.is_ok() && self.write_texts(change, &begun.before);
         if !begun.alone {
             return done;
         }
@@ -2559,6 +2557,8 @@ impl Connection {
         });
         if done.is_err() && !self.get_autocommit() {
             let _ = self.transaction("ROLLBACK");
+        } else if read {
+            compat::Settings::read_schema(self);
         }
         done
     }
@@ -2603,17 +2603,19 @@ impl Connection {
 
     /// Puts the texts `SQLite` keeps in place of the engine's, after a
     /// statement that made or changed objects. The engine's say the same, so
-    /// they stay where a write isn't possible.
-    fn write_texts(&self, change: &SchemaChange, before: &[texts::Object]) {
+    /// they stay where a write isn't possible. True when a view has columns
+    /// with other names now, which the engine doesn't know yet.
+    fn write_texts(&self, change: &SchemaChange, before: &[texts::Object]) -> bool {
         let SchemaChange::Texts(change) = change else {
-            return;
+            return false;
         };
         let database = change.database.as_deref();
         // What was made is the last object: a schema of many statements would
         // be read again and again otherwise.
         let Some(now) = self.schema_texts(database, !change.edits()) else {
-            return;
+            return false;
         };
+        let mut other_names = false;
         let update = format!(
             "UPDATE {}.sqlite_schema SET sql = ?1 WHERE rowid = ?2 AND name = ?3",
             compat::quoted(database.unwrap_or("main"))
@@ -2621,21 +2623,25 @@ impl Connection {
         let writes: Vec<(String, Vec<tc::Value>)> = now
             .into_iter()
             .filter_map(|(rowid, [kind, name, sql])| {
-                let own = change.text(&kind, &name, before)?;
-                (own != sql && texts::same(&own, &sql)).then(|| {
+                let own = change.text(&kind, &name, &sql, before)?;
+                let old = before.iter().find(|[k, n, _]| *k == kind && *n == name);
+                let old = old.map(|[_, _, sql]| sql.as_str());
+                (own != sql && texts::same_after(&own, &sql, old)).then(|| {
+                    other_names |= kind == "view" && old.is_some() && !texts::same(&own, &sql);
                     let [own, name] = [own, name].map(tc::Value::build_text);
                     (update.clone(), vec![own, rowid, name])
                 })
             })
             .collect();
         if writes.is_empty() {
-            return;
+            return false;
         }
         if let Some(conn) = self.engine() {
             let changes = conn.changes();
             let _ = self.write_schema(&writes);
             conn.set_changes(changes);
         }
+        other_names
     }
 
     /// Runs statements on `sqlite_schema`, all or none; the number of rows.
