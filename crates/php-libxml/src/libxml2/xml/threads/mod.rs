@@ -84,8 +84,6 @@
 //! thread-local model. Do not make the deprecated entry points do real
 //! work: upstream bodies are empty and observable behavior must match.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-use std::os::raw::c_int;
 
 
 

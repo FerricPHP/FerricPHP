@@ -52,7 +52,7 @@ use crate::libxml2::xml::parser::helpers::{
     setup_parser_input, take_stashed_input_buffer,
 };
 use crate::libxml2::xml::parser::input::{InputBuffer, InputStack};
-use crate::libxml2::xml::string::{bytes_to_xmlstr, xml_strdup, xmlstr_to_bytes};
+use crate::libxml2::xml::string::{bytes_to_xmlstr, xml_strdup};
 use crate::libxml2::xml::tree;
 use std::collections::HashSet;
 
@@ -1616,7 +1616,7 @@ impl XmlTextReader {
         // reports the failure, exactly like upstream's INITIAL read whose
         // push parse found no node before the stream ended).
         if self.events.is_empty() {
-            if { self.try_finalize_incomplete() } {
+            if self.try_finalize_incomplete() {
                 return -1;
             }
             self.state = ReadState::EOF;
@@ -1639,7 +1639,7 @@ impl XmlTextReader {
         if next_index < self.events.len() {
             self.position_at(next_index);
             1
-        } else if { self.try_finalize_incomplete() } {
+        } else if self.try_finalize_incomplete() {
             // The cursor ran past the last event of an INCOMPLETE document:
             // the deferred EOF finalize re-parsed the accumulated input and
             // the premature-EOF error fired (upstream xmlTextReaderPushData's
@@ -1715,7 +1715,7 @@ impl XmlTextReader {
             // Ran past the last event: an incomplete document runs its
             // deferred EOF finalize here (upstream Next pushes the parser
             // like Read and surfaces the premature-EOF error the same way).
-            if { self.try_finalize_incomplete() } {
+            if self.try_finalize_incomplete() {
                 return -1;
             }
             self.position_at(self.events.len());
@@ -1740,7 +1740,7 @@ impl XmlTextReader {
         // Same deferred-EOF-finalize handling as the read path: nothing left
         // to skip to, and an incomplete document reports its premature-EOF
         // error on this call.
-        if { self.try_finalize_incomplete() } {
+        if self.try_finalize_incomplete() {
             return -1;
         }
         self.position_at(self.events.len());
@@ -2033,45 +2033,6 @@ impl XmlTextReader {
         }
     }
 
-    /// Move to the previous sibling.
-    ///
-    /// Returns 1 on success, 0 if no previous sibling, -1 on error.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub fn Prev(&mut self) -> c_int {
-        if self.state != ReadState::READING || self.cur_node.is_null() {
-            return -1;
-        }
-
-        // Scan backward through events to find the previous sibling.
-        let current_depth = self.depth;
-        let mut i = if self.event_index > 0 {
-            self.event_index - 1
-        } else {
-            return 0;
-        };
-
-        loop {
-            let event = &self.events[i];
-            if event.depth == current_depth && !event.is_end {
-                self.position_at(i);
-                return 1;
-            }
-            if i == 0 {
-                break;
-            }
-            i -= 1;
-        }
-
-        0
-    }
 
     // ─────────────────────────────────────────────────────────────────────────
     // Information methods
@@ -2087,47 +2048,7 @@ impl XmlTextReader {
         self.node_type
     }
 
-    /// Get the name of the current node.
-    ///
-    /// Returns a pointer to a newly allocated string (caller must free with `xmlFree`),
-    /// or NULL if there is no name.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn Name(&self) -> *mut xmlChar {
-        if self.name.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: name is a valid null-terminated xmlChar string.
-        unsafe { xml_strdup(self.name as *const xmlChar) }
-    }
 
-    /// Get the value of the current node.
-    ///
-    /// Returns a pointer to a newly allocated string (caller must free with `xmlFree`),
-    /// or NULL if there is no value.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn Value(&self) -> *mut xmlChar {
-        if self.value.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: value is a valid null-terminated xmlChar string.
-        unsafe { xml_strdup(self.value as *const xmlChar) }
-    }
 
     /// Get a constant pointer to the name (no copy).
     ///
@@ -2199,139 +2120,9 @@ impl XmlTextReader {
         }
     }
 
-    /// Get the base URI of the current node.
-    ///
-    /// Returns a newly allocated string (caller must free with `xmlFree`),
-    /// or NULL if not available.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn BaseUri(&self) -> *mut xmlChar {
-        // The base URI is typically the document URL. UPSTREAM-PARITY
-        // (xmlreader.c xmlTextReaderBaseUri): NULL unless a node is current.
-        if self.cur_node.is_null() {
-            return ptr::null_mut();
-        }
-        if self.doc.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: doc is valid.
-        let url = unsafe { (*self.doc).URL };
-        if url.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: url is null-terminated.
-        unsafe { xml_strdup(url as *const xmlChar) }
-    }
 
-    /// Get the local name of the current node.
-    ///
-    /// For namespaced names, this strips the prefix.
-    /// Returns a newly allocated string, or NULL.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn LocalName(&self) -> *mut xmlChar {
-        if self.name.is_null() {
-            return ptr::null_mut();
-        }
 
-        // SAFETY: name is a valid null-terminated string.
-        let name_bytes = unsafe { xmlstr_to_bytes(self.name as *const xmlChar) };
 
-        // Find the colon separator.
-        if let Some(pos) = name_bytes.iter().position(|&b| b == b':') {
-            // Return everything after the colon.
-            let local = &name_bytes[pos + 1..];
-            if local.is_empty() {
-                return ptr::null_mut();
-            }
-            // SAFETY: bytes_to_xmlstr allocates via xmlMalloc.
-            unsafe { bytes_to_xmlstr(local) }
-        } else {
-            // No prefix, return the name as-is.
-            // SAFETY: xml_strdup allocates via xmlMalloc.
-            unsafe { xml_strdup(self.name as *const xmlChar) }
-        }
-    }
-
-    /// Get the namespace URI of the current node.
-    ///
-    /// Returns a newly allocated string, or NULL.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn NamespaceUri(&self) -> *mut xmlChar {
-        if self.cur_node.is_null() {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: cur_node is valid.
-        let ns = unsafe { (*self.cur_node).ns };
-        if ns.is_null() {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: ns is valid.
-        let href = unsafe { (*ns).href };
-        if href.is_null() {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: href is null-terminated.
-        unsafe { xml_strdup(href as *const xmlChar) }
-    }
-
-    /// Get the prefix of the current node.
-    ///
-    /// Returns a newly allocated string, or NULL.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn Prefix(&self) -> *mut xmlChar {
-        if self.cur_node.is_null() {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: cur_node is valid.
-        let ns = unsafe { (*self.cur_node).ns };
-        if ns.is_null() {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: ns is valid.
-        let prefix = unsafe { (*ns).prefix };
-        if prefix.is_null() {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: prefix is null-terminated.
-        unsafe { xml_strdup(prefix as *const xmlChar) }
-    }
 
     /// Get the attribute count of the current element.
     ///
@@ -2349,10 +2140,6 @@ impl XmlTextReader {
         }
     }
 
-    /// Get the read state.
-    pub const fn ReadState(&self) -> ReadState {
-        self.state
-    }
 
     /// Get an attribute value by name.
     ///
@@ -2654,10 +2441,6 @@ impl XmlTextReader {
         }
     }
 
-    /// Get the current document.
-    pub const fn CurrentDoc(&self) -> *mut _xmlDoc {
-        self.doc
-    }
 }
 
 /// Recursively prune the children of `parent`: a child survives iff it is a

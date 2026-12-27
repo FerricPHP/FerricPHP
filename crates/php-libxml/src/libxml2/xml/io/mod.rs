@@ -1643,28 +1643,6 @@ pub(crate) fn output_buffer_write(
     output_buffer_flush(out)
 }
 
-/// Write a null-terminated string to an output buffer.
-///
-/// # Safety
-///
-/// - `out` must be NULL or a valid `_xmlOutputBuffer`; `str` must be NULL
-///   or a valid null-terminated C string whose length is scanned before
-///   being written.
-pub(crate) fn output_buffer_write_string(out: *mut _xmlOutputBuffer, str: *const c_char) -> c_int {
-    if out.is_null() || str.is_null() {
-        return -1;
-    }
-
-    let len = unsafe {
-        let mut i: c_int = 0;
-        while *str.add(i as usize) != 0 {
-            i += 1;
-        }
-        i
-    };
-
-    output_buffer_write(out, len, str)
-}
 
 /// Write a single character to an output buffer.
 pub(crate) fn output_buffer_write_char(out: *mut _xmlOutputBuffer, c: c_char) -> c_int {

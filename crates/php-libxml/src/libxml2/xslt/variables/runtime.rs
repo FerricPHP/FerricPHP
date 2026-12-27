@@ -31,7 +31,7 @@ use crate::libxml2::abi::exports_xml2::{object_to_xpathvalue_pub, xmlXPathNewCSt
 use crate::libxml2::abi::structs::{
     _xmlDoc, _xmlNode, _xmlXPathObject, _xsltStackElem, _xsltStylesheet, _xsltTransformContext,
 };
-use crate::libxml2::abi::types::{xmlChar, xmlElementType, xmlXPathObjectType};
+use crate::libxml2::abi::types::{xmlChar, xmlXPathObjectType};
 use crate::libxml2::xml::hash::{self, HashTable};
 use crate::libxml2::xml::xpath::types::XPathValue;
 use crate::libxml2::xslt::errors::transform_error_msg;

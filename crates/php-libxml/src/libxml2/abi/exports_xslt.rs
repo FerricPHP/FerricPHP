@@ -33,10 +33,7 @@
 // each export is stated in its own doc comment; this scope covers the
 // mechanical wrappers' unsafe blocks.
 
-use core::ffi::c_void;
-use std::os::raw::c_char;
 
-use crate::libxml2::abi::structs::*;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 1. Version & Initialization

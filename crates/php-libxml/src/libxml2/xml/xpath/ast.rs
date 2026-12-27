@@ -105,22 +105,6 @@ pub enum Axis {
 }
 
 impl Axis {
-    /// All 13 XPath 1.0 axes.
-    pub const ALL: &'static [Axis] = &[
-        Axis::Ancestor,
-        Axis::AncestorOrSelf,
-        Axis::Attribute,
-        Axis::Child,
-        Axis::Descendant,
-        Axis::DescendantOrSelf,
-        Axis::Following,
-        Axis::FollowingSibling,
-        Axis::Namespace,
-        Axis::Parent,
-        Axis::Preceding,
-        Axis::PrecedingSibling,
-        Axis::Self_,
-    ];
 
     /// Return the axis name as written in an XPath expression
     /// (e.g. `"ancestor-or-self"`).

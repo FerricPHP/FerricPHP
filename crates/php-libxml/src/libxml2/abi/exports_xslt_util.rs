@@ -305,7 +305,7 @@ fn calibrate_timestamps() -> i64 {
         { xsltTimestamp() };
     }
     // SAFETY: as above.
-    i64::from({ xsltTimestamp() }) / 1000
+    i64::from(xsltTimestamp()) / 1000
 }
 
 /// `xsltTimestamp` (xsltutils.c): the tics (`XSLT_TIMESTAMP_TICS_PER_SEC`)

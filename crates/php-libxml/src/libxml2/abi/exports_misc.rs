@@ -99,7 +99,6 @@ use core::ffi::{c_char, c_void};
 use core::ptr;
 use std::os::raw::c_int;
 
-use crate::libxml2::abi::callbacks::*;
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlElementContentOccur::*;
 use crate::libxml2::abi::types::xmlElementContentType::*;

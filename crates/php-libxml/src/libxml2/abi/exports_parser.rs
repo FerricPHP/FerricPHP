@@ -101,7 +101,7 @@ use crate::libxml2::abi::allocator::{
     xmlFreeImpl, xmlMallocZero,
 };
 use crate::libxml2::abi::callbacks::{
-    xmlInputCloseCallback, xmlInputReadCallback, xmlStructuredErrorFunc,
+    xmlInputCloseCallback, xmlInputReadCallback,
 };
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::*;

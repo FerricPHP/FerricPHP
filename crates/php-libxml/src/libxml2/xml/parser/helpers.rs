@@ -863,7 +863,7 @@ pub(crate) unsafe fn input_from_memory_named_borrowed(
         None
     };
     // SAFETY: see fn docs — the caller's buffer outlives the synchronous parse.
-    { InputBuffer::from_memory_borrowed(slice, uri_str.as_deref()) }
+    InputBuffer::from_memory_borrowed(slice, uri_str.as_deref())
 }
 
 /// Create an `InputBuffer` from a file path.

@@ -85,15 +85,13 @@
 // each export is stated in its own doc comment; this scope covers the
 // mechanical wrappers' unsafe blocks.
 
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
 
-use crate::libxml2::abi::allocator::xmlFreeImpl;
-use crate::libxml2::abi::structs::{_xmlBuf, _xmlBuffer, _xmlNode, _xmlNs};
+use crate::libxml2::abi::structs::_xmlBuffer;
 use crate::libxml2::abi::types::{
-    xmlChar, xmlElementType, XML_ERR_ARGUMENT, XML_ERR_NO_MEMORY, XML_ERR_OK,
+    xmlChar, XML_ERR_ARGUMENT, XML_ERR_NO_MEMORY, XML_ERR_OK,
 };
 use crate::libxml2::xml::io;
-use crate::libxml2::xml::tree;
 
 // ── libc FILE* plumbing for xmlBufferDump ───────────────────────────────
 //

@@ -76,7 +76,7 @@ use crate::libxml2::abi::constants::XML_SAX2_MAGIC;
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::*;
 use core::ptr;
-use std::os::raw::{c_char, c_int, c_uint, c_void};
+use std::os::raw::{c_int, c_uint, c_void};
 
 /// Safe wrapper around SAX callback dispatch.
 pub(crate) struct SaxDispatcher;
@@ -105,84 +105,9 @@ impl SaxDispatcher {
         }
     }
 
-    /// Dispatch `isStandalone` callback.
-    ///
-    /// Returns 1 if standalone="yes", 0 if standalone="no", -1 if not declared.
-    ///
-    /// # SAFETY
-    ///
-    /// - `sax` must be a valid pointer to an initialized `_xmlSAXHandler`.
-    /// - `ctx` must be a valid context pointer.
-    #[inline]
-    pub unsafe fn is_standalone(sax: &_xmlSAXHandler, ctx: *mut c_void) -> c_int {
-        if let Some(cb) = sax.isStandalone {
-            // SAFETY: Caller guarantees the callback is safe to call with `ctx`.
-            unsafe { cb(ctx) }
-        } else {
-            -1
-        }
-    }
 
-    /// Dispatch `hasInternalSubset` callback.
-    ///
-    /// Returns 1 if the document has an internal subset, 0 otherwise.
-    ///
-    /// # SAFETY
-    ///
-    /// - `sax` must be a valid pointer to an initialized `_xmlSAXHandler`.
-    /// - `ctx` must be a valid context pointer.
-    #[inline]
-    pub unsafe fn has_internal_subset(sax: &_xmlSAXHandler, ctx: *mut c_void) -> c_int {
-        if let Some(cb) = sax.hasInternalSubset {
-            // SAFETY: Caller guarantees the callback is safe to call with `ctx`.
-            unsafe { cb(ctx) }
-        } else {
-            0
-        }
-    }
 
-    /// Dispatch `hasExternalSubset` callback.
-    ///
-    /// Returns 1 if the document has an external subset, 0 otherwise.
-    ///
-    /// # SAFETY
-    ///
-    /// - `sax` must be a valid pointer to an initialized `_xmlSAXHandler`.
-    /// - `ctx` must be a valid context pointer.
-    #[inline]
-    pub unsafe fn has_external_subset(sax: &_xmlSAXHandler, ctx: *mut c_void) -> c_int {
-        if let Some(cb) = sax.hasExternalSubset {
-            // SAFETY: Caller guarantees the callback is safe to call with `ctx`.
-            unsafe { cb(ctx) }
-        } else {
-            0
-        }
-    }
 
-    /// Dispatch `resolveEntity` callback.
-    ///
-    /// Returns a pointer to an `_xmlParserInput`, or NULL if not resolved.
-    ///
-    /// # SAFETY
-    ///
-    /// - `sax` must be a valid pointer to an initialized `_xmlSAXHandler`.
-    /// - `pub_id`, `sys_id` must be valid null-terminated strings or NULL.
-    /// - `ctx` must be a valid context pointer.
-    #[inline]
-    pub unsafe fn resolve_entity(
-        sax: &_xmlSAXHandler,
-        ctx: *mut c_void,
-        pub_id: *const xmlChar,
-        sys_id: *const xmlChar,
-    ) -> *mut _xmlParserInput {
-        if let Some(cb) = sax.resolveEntity {
-            // SAFETY: Caller guarantees the callback signature matches and all
-            // pointer arguments satisfy the callback's safety requirements.
-            unsafe { cb(ctx, pub_id, sys_id) }
-        } else {
-            ptr::null_mut()
-        }
-    }
 
     /// Dispatch `getEntity` callback.
     ///
@@ -320,24 +245,6 @@ impl SaxDispatcher {
         }
     }
 
-    /// Dispatch `setDocumentLocator` callback.
-    ///
-    /// # SAFETY
-    ///
-    /// - `sax` must be a valid pointer to an initialized `_xmlSAXHandler`.
-    /// - `loc` must be a valid pointer to an `_xmlSAXLocator`.
-    /// - `ctx` must be a valid context pointer.
-    #[inline]
-    pub unsafe fn set_document_locator(
-        sax: &_xmlSAXHandler,
-        ctx: *mut c_void,
-        loc: *mut _xmlSAXLocator,
-    ) {
-        if let Some(cb) = sax.setDocumentLocator {
-            // SAFETY: Caller guarantees the callback signature matches.
-            unsafe { cb(ctx, loc) };
-        }
-    }
 
     /// Dispatch `startDocument` callback.
     ///
@@ -575,58 +482,8 @@ impl SaxDispatcher {
         }
     }
 
-    /// Dispatch `warning` callback (printf-style, variadic at C call site).
-    ///
-    /// # SAFETY
-    ///
-    /// - `sax` must be a valid pointer to an initialized `_xmlSAXHandler`.
-    /// - `msg` must be a valid null-terminated C string.
-    /// - `ctx` must be a valid context pointer.
-    ///
-    /// # UPSTREAM-PARITY
-    ///
-    /// The `...` variadic arguments are not representable in stable Rust's
-    /// `extern "C"` function pointer type. The type alias `warningSAXFunc`
-    /// only takes `(ctx, msg)` — matching the upstream ABI where the callee
-    /// uses `va_list` internally. C callers pass additional variadic arguments
-    /// directly on the stack per the platform ABI.
-    #[inline]
-    pub unsafe fn warning(sax: &_xmlSAXHandler, ctx: *mut c_void, msg: *const c_char) {
-        if let Some(cb) = sax.warning {
-            // SAFETY: Caller guarantees the callback arguments are valid.
-            unsafe { cb(ctx, msg) };
-        }
-    }
 
-    /// Dispatch `error` callback (printf-style, variadic at C call site).
-    ///
-    /// # SAFETY
-    ///
-    /// - `sax` must be a valid pointer to an initialized `_xmlSAXHandler`.
-    /// - `msg` must be a valid null-terminated C string.
-    /// - `ctx` must be a valid context pointer.
-    #[inline]
-    pub unsafe fn error(sax: &_xmlSAXHandler, ctx: *mut c_void, msg: *const c_char) {
-        if let Some(cb) = sax.error {
-            // SAFETY: Caller guarantees the callback arguments are valid.
-            unsafe { cb(ctx, msg) };
-        }
-    }
 
-    /// Dispatch `fatalError` callback (printf-style, variadic at C call site).
-    ///
-    /// # SAFETY
-    ///
-    /// - `sax` must be a valid pointer to an initialized `_xmlSAXHandler`.
-    /// - `msg` must be a valid null-terminated C string.
-    /// - `ctx` must be a valid context pointer.
-    #[inline]
-    pub unsafe fn fatal_error(sax: &_xmlSAXHandler, ctx: *mut c_void, msg: *const c_char) {
-        if let Some(cb) = sax.fatalError {
-            // SAFETY: Caller guarantees the callback arguments are valid.
-            unsafe { cb(ctx, msg) };
-        }
-    }
 
     /// Dispatch `cdataBlock` callback.
     ///
@@ -707,20 +564,6 @@ impl SaxDispatcher {
         }
     }
 
-    /// Dispatch `serror` (structured error) callback.
-    ///
-    /// # SAFETY
-    ///
-    /// - `sax` must be a valid pointer to an initialized `_xmlSAXHandler`.
-    /// - `error` must be a valid pointer to an `_xmlError`.
-    /// - `ctx` must be a valid context pointer.
-    #[inline]
-    pub unsafe fn structured_error(sax: &_xmlSAXHandler, ctx: *mut c_void, error: *mut _xmlError) {
-        if let Some(cb) = sax.serror {
-            // SAFETY: Caller guarantees the callback arguments are valid.
-            unsafe { cb(ctx, error) };
-        }
-    }
 }
 
 /// Initialize a `_xmlSAXHandler` with default SAX2 callback functions.

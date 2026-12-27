@@ -82,7 +82,7 @@
 //! search with a hash set: the group ranges are what the C ABI exposes
 //! through `xmlChRangeGroup`.
 
-use crate::libxml2::abi::structs::{_xmlNode, xmlChRangeGroup, xmlChSRange};
+use crate::libxml2::abi::structs::{_xmlNode, xmlChSRange};
 use crate::libxml2::xml::unicode_tables::*;
 use std::os::raw::{c_int, c_uint, c_ushort};
 

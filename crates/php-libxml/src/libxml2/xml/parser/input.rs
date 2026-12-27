@@ -77,8 +77,7 @@
 
 
 use crate::libxml2::abi::callbacks::{xmlInputCloseCallback, xmlInputReadCallback};
-use crate::libxml2::abi::structs::{_xmlParserInput, _xmlParserInputBuffer};
-use crate::libxml2::abi::types::xmlCharEncoding;
+use crate::libxml2::abi::structs::_xmlParserInput;
 use std::fs;
 use std::io::Read;
 use std::os::raw::{c_char, c_int, c_ulong, c_void};
@@ -1023,10 +1022,6 @@ impl InputBuffer {
 
     // ── Progressive decoding state queries ───────────────────────────────
 
-    /// The progressive source-decoding state.
-    pub(crate) const fn source_decoding(&self) -> SourceDecoding {
-        self.decoding
-    }
 
     /// Whether this input is parked in upstream `XML_PARSER_START`: a
     /// non-final call with such an input must parse nothing and fire nothing.
@@ -1046,17 +1041,7 @@ impl InputBuffer {
         self.truncated_source
     }
 
-    /// Whether this input already reported an invalid UTF-8 byte sequence
-    /// (upstream `XML_INPUT_ENCODING_ERROR`).
-    pub(crate) const fn utf8_error_reported(&self) -> bool {
-        self.utf8_error_reported
-    }
 
-    /// Set `XML_INPUT_ENCODING_ERROR`: the FIRST malformed sequence in a
-    /// character-data run has been reported.
-    pub(crate) const fn set_utf8_error_reported(&mut self) {
-        self.utf8_error_reported = true;
-    }
 
     /// Whether the bytes are read as Latin-1 (see `latin1_from`).
     pub(crate) const fn is_latin1(&self) -> bool {
@@ -1096,11 +1081,6 @@ impl InputBuffer {
         self.window_base_abs
     }
 
-    /// Bytes consumed by the decoder but absent from the materialized stream
-    /// (see [`Self::consumed_bias`]).
-    pub(crate) const fn consumed_bias(&self) -> usize {
-        self.consumed_bias
-    }
 
     /// Move the cursor to an absolute byte offset with an explicit 1-based
     /// line/column, for raising a diagnostic at its own position.
@@ -1142,17 +1122,7 @@ impl InputBuffer {
         true
     }
 
-    /// The canonical name of the installed persistent registry decoder, if any
-    /// (diagnostic / test surface).
-    pub(crate) fn registry_kind_name(&self) -> Option<&'static str> {
-        self.registry.as_ref().map(|r| r.name)
-    }
 
-    /// Source bytes received but not yet materialized (see
-    /// [`pending_source`](Self::pending_source)).
-    pub(crate) fn pending_source(&self) -> &[u8] {
-        &self.pending_source
-    }
 
     /// `(line, col)` at the end of the materialized stream, with upstream's
     /// line-break semantics (`\r\n` counts once). Used to report an error at
@@ -1374,13 +1344,6 @@ impl InputBuffer {
         self.io_failed
     }
 
-    /// Set the input's filename/URI. Upstream stores the base URL as the
-    /// input filename (xmlCtxtNewInputFromMemory/FromIO), which feeds the
-    /// `file:line:` error prefix (HOSTILE-CALLBACKS C3/C4).
-    pub fn with_filename(mut self, name: &str) -> Self {
-        self.filename = Some(name.to_string());
-        self
-    }
 
     // ── BOM and encoding detection ─────────────────────────────────────────
 
@@ -2031,35 +1994,6 @@ impl InputBuffer {
         Some((value, end))
     }
 
-    /// Extract the encoding name from an XML processing instruction.
-    ///
-    /// Handles both single and double quotes around the encoding value.
-    fn extract_encoding_from_pi(pi: &str) -> Option<String> {
-        // Find "encoding" keyword
-        let pi_lower = pi.to_ascii_lowercase();
-        let kw_pos = pi_lower.find("encoding")?;
-
-        let after_kw = &pi[kw_pos + 8..]; // skip past "encoding"
-        let after_kw = after_kw.trim_start();
-
-        // Must be followed by '='
-        if !after_kw.starts_with('=') {
-            return None;
-        }
-        let after_eq = after_kw[1..].trim_start();
-
-        // Check for quote character
-        let quote = after_eq.chars().next()?;
-        if quote != '"' && quote != '\'' {
-            return None;
-        }
-
-        // Find the closing quote
-        let value_start = 1; // skip opening quote
-        let value_end = after_eq[value_start..].find(quote)? + value_start;
-
-        Some(after_eq[value_start..value_end].to_string())
-    }
 
     // ── Character reading ──────────────────────────────────────────────────
 
@@ -2333,63 +2267,10 @@ impl InputBuffer {
 
     // ── Bulk reading ───────────────────────────────────────────────────────
 
-    /// Read a string of up to `max_chars` characters.
-    ///
-    /// Returns the string read, which may be shorter than `max_chars` if EOF
-    /// is encountered. Line/column tracking is updated for each character.
-    pub fn read_string(&mut self, max_chars: usize) -> String {
-        let mut s = String::with_capacity(max_chars.min(256));
-        for _ in 0..max_chars {
-            match self.read_char() {
-                Some(c) => s.push(c),
-                None => break,
-            }
-        }
-        s
-    }
 
-    /// Read all remaining characters as a string.
-    pub fn read_all_chars(&mut self) -> String {
-        let mut s = String::new();
-        while let Some(c) = self.read_char() {
-            s.push(c);
-        }
-        s
-    }
 
     // ── Skip ───────────────────────────────────────────────────────────────
 
-    /// Skip `n` bytes forward (not characters).
-    ///
-    /// This is a byte-level skip that does not attempt character decoding.
-    /// Line/column counts are updated based on the bytes skipped.
-    ///
-    /// Returns the number of bytes actually skipped (may be less than `n`
-    /// if EOF is reached).
-    pub fn skip(&mut self, n: usize) -> usize {
-        let end = self.pos.saturating_add(n).min(self.data.len());
-        let skipped = end - self.pos;
-
-        // Update line/col based on bytes in the skipped range
-        for &byte in &self.data[self.pos..end] {
-            match byte {
-                b'\n' => {
-                    self.line += 1;
-                    self.col = 1;
-                }
-                b'\r' => {
-                    self.line += 1;
-                    self.col = 1;
-                }
-                _ => {
-                    self.col += 1;
-                }
-            }
-        }
-
-        self.pos = end;
-        skipped
-    }
 
     // ── Position queries ───────────────────────────────────────────────────
 
@@ -2492,54 +2373,10 @@ impl InputBuffer {
         self.filename.as_deref()
     }
 
-    /// Return the detected encoding.
-    pub const fn encoding(&self) -> &Encoding {
-        &self.encoding
-    }
 
-    /// Return whether a BOM was detected and consumed.
-    pub const fn bom_was_consumed(&self) -> bool {
-        self.bom_consumed
-    }
 
     // ── C ABI integration ──────────────────────────────────────────────────
 
-    /// Populate a `_xmlParserInput` struct with the current state of this buffer.
-    ///
-    /// The caller must ensure the raw pointers remain valid for the lifetime
-    /// of the `_xmlParserInput` struct. This typically means the `InputBuffer`
-    /// must not be dropped or reborrowed while the C struct is in use.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure that:
-    /// - The returned `_xmlParserInput` is not used after the `InputBuffer` is
-    ///   dropped or mutably borrowed.
-    /// - The `base`, `cur`, and `end` pointers point into stable storage.
-    pub fn populate_parser_input(&self, input: &mut _xmlParserInput) {
-        // SAFETY notes in the fn docs; for a Borrowed buffer the base points
-        // into the caller's region, which the one-call front-ends guarantee
-        // stays alive through the parse (§16.5.2).
-        let bytes: &[u8] = &self.data;
-        let data_ptr = bytes.as_ptr();
-        let base = data_ptr as *const crate::libxml2::abi::types::xmlChar;
-        let cur = unsafe { data_ptr.add(self.pos) as *const crate::libxml2::abi::types::xmlChar };
-        let end =
-            unsafe { data_ptr.add(bytes.len()) as *const crate::libxml2::abi::types::xmlChar };
-
-        input.base = base;
-        input.cur = cur;
-        input.end = end;
-        input.line = self.line as c_int;
-        input.col = self.col as c_int;
-        input.length = bytes.len() as c_int;
-        input.consumed = self.pos as c_ulong;
-        input.filename = self
-            .filename
-            .as_ref()
-            .map(|s| s.as_ptr() as *const c_char)
-            .unwrap_or(std::ptr::null());
-    }
 
     /// Like [`populate_parser_input`](Self::populate_parser_input) but leaves
     /// `filename` untouched: the caller owns a duplicated C string instead of
@@ -2597,50 +2434,9 @@ impl InputBuffer {
         input.consumed = (self.consumed_bias + wb).saturating_sub(self.uncounted_prefix) as c_ulong;
     }
 
-    /// Create a `_xmlParserInputBuffer` from this buffer's source.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure the callback function pointers are valid.
-    pub fn populate_parser_input_buffer(&self, buf: &mut _xmlParserInputBuffer) {
-        match &self.source {
-            InputSource::Callback { read, close, ctx } => {
-                buf.readcallback = Some(*read);
-                buf.closecallback = Some(*close);
-                buf.context = *ctx;
-            }
-            _ => {
-                buf.readcallback = None;
-                buf.closecallback = None;
-                buf.context = std::ptr::null_mut();
-            }
-        }
-        buf.encoder = std::ptr::null_mut();
-        buf.buffer = std::ptr::null_mut();
-        buf.raw = std::ptr::null_mut();
-        buf.compressed = 0;
-        buf.error = 0;
-        buf.rawconsumed = 0;
-    }
 
     // ── Resetting ──────────────────────────────────────────────────────────
 
-    /// Reset the buffer to the beginning of the input.
-    ///
-    /// This allows re-parsing the same input from the start. A progressive
-    /// (push) buffer keeps its decoded stream and decoder state: only the
-    /// read cursor is rewound.
-    pub fn reset(&mut self) {
-        self.pos = 0;
-        self.window_base_abs = 0;
-        self.consumed_bias = 0;
-        self.line = 1;
-        self.col = 1;
-        self.bom_consumed = false;
-        if self.decoding == SourceDecoding::WholeBuffer {
-            self.detect_bom_and_encoding();
-        }
-    }
 }
 
 /// Decode complete UTF-16 code units from `src` into `out`.

@@ -107,117 +107,58 @@ use crate::libxml2::xml::io;
 /// Writer state — tracks what kind of content we are currently inside.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum WriterState {
-    /// Initial / idle state — no element open.
     None,
-    /// Inside an element start tag (attributes may be written).
     Element,
-    /// Inside an attribute value.
     Attribute,
-    /// Inside a CDATA section.
     CData,
-    /// Inside a comment.
     Comment,
-    /// Inside a processing instruction.
     PI,
-    /// Inside a DTD declaration (bracket not yet written).
     DTD,
-    /// Inside a DTD declaration after the internal subset bracket.
     DTDText,
-    /// Inside a DTD element declaration.
     DTDElem,
-    /// Inside a DTD element declaration after content.
     DTDElemText,
-    /// Inside a DTD attribute declaration.
     DTDAttr,
-    /// Inside a DTD attribute declaration after content.
     DTDAttrText,
-    /// Inside a DTD entity declaration (no content yet).
     DTDEntity,
-    /// Inside a DTD entity declaration after content.
     DTDEntityText,
-    /// Inside a DTD notation declaration.
-    DTDNotation,
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// XmlTextWriter struct
+// XmlTextWriter struct & safe Rust implementation
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// A streaming XML writer.
-///
-/// Corresponds to `xmlTextWriterPtr` in libxml2.
-///
-/// The writer accumulates output into an internal buffer and flushes to the
-/// underlying output buffer on demand. It maintains a stack of element names
-/// for proper nesting, a state machine for content-type tracking, and optional
-/// indentation.
+/// A streaming XML writer (`xmlTextWriterPtr` in libxml2).
 #[derive(Debug)]
 pub struct XmlTextWriter {
-    /// The output buffer where serialized XML is written.
     output: *mut _xmlOutputBuffer,
-    /// Whether indentation is enabled (non-zero = enabled).
     indent: c_int,
-    /// The string used for one level of indentation.
     indent_string: Vec<u8>,
-    /// Quote character for attribute/entity values (upstream `qchar`).
     qchar: u8,
-    /// Indent the next closing tag (upstream `doindent`).
     doindent: bool,
-    /// Current nesting depth.
     depth: c_int,
-    /// Stack of element local names (for end-element matching).
     stack: Vec<Vec<u8>>,
-    /// Output encoding name (e.g. "UTF-8").
-    encoding: Vec<u8>,
-    /// Collected error messages.
-    errors: Vec<String>,
-    /// Current writer state.
     state: WriterState,
-    /// Optional document reference (used when writing to a document tree).
-    doc: *mut _xmlDoc,
-    /// Whether we are in the "start tag" portion of an element (attributes can be written).
     in_start_tag: bool,
-    /// The element name stack with full qualified names for proper end-element matching.
-    /// Stores (prefix, localname) pairs.
-    elem_stack: Vec<(Vec<u8>, Vec<u8>)>,
-    /// Whether the current DTD entity declaration is a parameter entity
-    /// (upstream XML_TEXTWRITER_DTD_PENT).
     entity_pe: bool,
-    /// Whether an output encoder has been installed (xmlTextWriterStartDocument
-    /// with a non-NULL encoding). Once set it persists for the writer's life
-    /// and makes byte-writes report 0 bytes (upstream encoder path).
     encoder_active: bool,
-    /// Pending namespace declarations for the current start tag (upstream
-    /// xmlTextWriterOutputNSDecl defers them until the tag closes).
     pending_ns: Vec<(Vec<u8>, Vec<u8>)>,
-    /// Open DTD child declarations (upstream stack entries) contributing to
-    /// the indentation depth.
     dtd_depth: c_int,
-    /// True while a BARE DTD child declaration is open — i.e. a
-    /// `<!ENTITY`/`<!ELEMENT`/`<!ATTLIST` written WITHOUT a `<!DOCTYPE`
-    /// wrapper (upstream: empty node list, no indentation; returns to None).
     dtd_bare: bool,
 }
 
 impl XmlTextWriter {
-    /// Create a new XML text writer.
     fn new(output: *mut _xmlOutputBuffer) -> *mut Self {
         Box::into_raw(Box::new(XmlTextWriter {
             output,
             indent: 0,
-            // UPSTREAM-PARITY (R-000154): the default indent string is a
-            // single space, not two; xmlTextWriterSetIndentString overrides it.
-            indent_string: b" \0".to_vec(),
+            // UPSTREAM-PARITY (R-000154): default indent string is a single space.
+            indent_string: b" ".to_vec(),
             qchar: b'"',
             doindent: true,
             depth: 0,
             stack: Vec::new(),
-            encoding: b"UTF-8\0".to_vec(),
-            errors: Vec::new(),
             state: WriterState::None,
-            doc: ptr::null_mut(),
             in_start_tag: false,
-            elem_stack: Vec::new(),
             entity_pe: false,
             encoder_active: false,
             pending_ns: Vec::new(),
@@ -226,41 +167,6 @@ impl XmlTextWriter {
         }))
     }
 
-    /// Write raw bytes to the output buffer.
-    ///
-    /// # SAFETY
-    ///
-    /// - `data` must point to `len` valid bytes.
-    unsafe fn write_raw(&mut self, data: *const u8, len: c_int) -> c_int {
-        if self.output.is_null() || data.is_null() || len <= 0 {
-            return -1;
-        }
-        let rc = io::output_buffer_write(self.output, len, data as *const c_char);
-        // UPSTREAM-PARITY: with an output encoder installed, xmlOutputBufferWrite
-        // reports 0 bytes for writes below the 256-byte conversion threshold.
-        if self.encoder_active {
-            0
-        } else {
-            rc
-        }
-    }
-
-    /// Write a null-terminated string to the output buffer.
-    unsafe fn write_str(&mut self, s: *const u8) -> c_int {
-        if self.output.is_null() || s.is_null() {
-            return -1;
-        }
-        let rc = io::output_buffer_write_string(self.output, s as *const c_char);
-        if self.encoder_active {
-            0
-        } else {
-            rc
-        }
-    }
-
-    /// Write a byte slice to the output buffer.
-    ///
-    /// NOTE: The slice must NOT borrow from `self` to avoid borrow checker conflicts.
     fn write_slice(&mut self, slice: &[u8]) -> c_int {
         if self.output.is_null() || slice.is_empty() {
             return -1;
@@ -270,71 +176,49 @@ impl XmlTextWriter {
             slice.len() as c_int,
             slice.as_ptr() as *const c_char,
         );
-        if self.encoder_active {
-            0
-        } else {
-            rc
-        }
+        if self.encoder_active { 0 } else { rc }
     }
 
-    /// Write a single byte to the output buffer.
+    /// Write bytes allowing empty slices (matches `output_buffer_write_string` returning 0 on `""`).
+    fn write_bytes(&mut self, slice: &[u8]) -> c_int {
+        if self.output.is_null() {
+            return -1;
+        }
+        if slice.is_empty() {
+            return 0;
+        }
+        self.write_slice(slice)
+    }
+
     fn write_byte(&mut self, b: u8) -> c_int {
         if self.output.is_null() {
             return -1;
         }
         let rc = io::output_buffer_write_char(self.output, b as c_char);
-        if self.encoder_active {
-            0
-        } else {
-            rc
-        }
+        if self.encoder_active { 0 } else { rc }
     }
 
-    /// Write indentation (if enabled): `levels` repetitions of the indent
-    /// string. Returns the number of indent strings written.
-    ///
-    /// # SAFETY
-    ///
-    /// Uses a clone of the indent string to avoid borrow checker conflicts.
     fn write_indent_levels(&mut self, levels: c_int) -> c_int {
         if self.indent == 0 || levels <= 0 {
             return 0;
         }
-        // UPSTREAM-PARITY (xmlTextWriterWriteIndent, R-000151/R-000154):
-        // returns the number of indent strings written, not the byte count.
-        // The stored indent string is NUL-terminated; the NUL must not reach
-        // the output.
+        // UPSTREAM-PARITY (R-000151/R-000154): returns the number of indent strings written.
         let indent_str = self.indent_string.clone();
-        let body = if indent_str.last() == Some(&0) {
-            &indent_str[..indent_str.len() - 1]
-        } else {
-            &indent_str[..]
-        };
         for _ in 0..levels {
-            self.write_slice(body);
+            self.write_slice(&indent_str);
         }
         levels
     }
 
-    /// Write indentation (if enabled): `depth + dtd_depth` levels — used by
-    /// element/leaf START paths, where the candidate's element-only `depth`
-    /// equals upstream's `nodes-1` after pushing the new node.
     fn write_indent(&mut self) -> c_int {
         let count = self.depth + self.dtd_depth;
-        { self.write_indent_levels(count) }
+        self.write_indent_levels(count)
     }
 
-    /// Close any open start tag (writing `>` to transition from attribute-writing
-    /// mode to content-writing mode). Returns `(closed, bytes)` — whether a tag
-    /// was actually closed, and the byte count contributed (encoder-muted).
-    /// No newline: the NAME->TEXT transition only emits `>` (the newline after
-    /// the first child comes from the child-start paths, matching
-    /// xmlTextWriterHandleStateDependencies). Pending namespace declarations
-    /// are flushed first (upstream xmlTextWriterOutputNSDecl).
     fn close_start_tag(&mut self) -> (bool, c_int) {
         if self.in_start_tag {
             self.in_start_tag = false;
-            let mut sum: c_int = self.flush_pending_ns();
+            let mut sum = self.flush_pending_ns();
             sum += self.write_byte(b'>');
             (true, sum)
         } else {
@@ -342,9 +226,6 @@ impl XmlTextWriter {
         }
     }
 
-    /// Write the pending namespace declarations (upstream
-    /// xmlTextWriterOutputNSDecl, R-000153): ` xmlns:prefix="uri"` /
-    /// ` xmlns="uri"` — deferred to tag close, after the attributes.
     fn flush_pending_ns(&mut self) -> c_int {
         let mut sum: c_int = 0;
         let pending = core::mem::take(&mut self.pending_ns);
@@ -363,896 +244,798 @@ impl XmlTextWriter {
         sum
     }
 
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Free / destructor
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Free an XML text writer.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xmlFreeTextWriter(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer returned by `xmlNewTextWriter*` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeTextWriter(writer: *mut XmlTextWriter) {
-    if writer.is_null() {
-        return;
-    }
-    // SAFETY: writer was allocated with `Box::into_raw` in `XmlTextWriter::new`.
-    let w = unsafe { Box::from_raw(writer) };
-    if !w.output.is_null() {
-        { io::output_buffer_flush(w.output) };
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Writer creation
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Create a new XML text writer from an output buffer.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlTextWriterPtr xmlNewTextWriter(xmlOutputBufferPtr out);
-/// ```
-///
-/// # SAFETY
-///
-/// - `out` must be a valid pointer to an `_xmlOutputBuffer` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewTextWriter(out: *mut _xmlOutputBuffer) -> *mut XmlTextWriter {
-    if out.is_null() {
-        return ptr::null_mut();
-    }
-    // SAFETY: out is a valid output buffer.
-    XmlTextWriter::new(out)
-}
-
-/// Create a new XML text writer for a file.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlTextWriterPtr xmlNewTextWriterFilename(const char *uri, int compression);
-/// ```
-///
-/// # SAFETY
-///
-/// - `uri` must be a valid null-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewTextWriterFilename(
-    uri: *const c_char,
-    compression: c_int,
-) -> *mut XmlTextWriter {
-    if uri.is_null() {
-        return ptr::null_mut();
-    }
-    // UPSTREAM-PARITY (xmlwriter.c xmlNewTextWriterFilename): the filename
-    // open funnels through xmlOutputBufferCreateFilename, which honors a
-    // registered default create-filename callback (PHP installs
-    // php_libxml_output_buffer_create_filename at request init, so openUri
-    // opens a php:// stream or a NO_FCLOSE php file stream — bug71536 /
-    // bug79029); with none registered the builtin file open runs.
-    // SAFETY: uri is a valid C string.
-    let out = io::output_buffer_create_filename_routed(uri, ptr::null_mut(), compression);
-    if out.is_null() {
-        return ptr::null_mut();
-    }
-    XmlTextWriter::new(out)
-}
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Document lifecycle
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Start an XML document.
-///
-/// Writes the XML declaration `<?xml version="..." encoding="..." standalone="..."?>`.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterStartDocument(xmlTextWriterPtr writer,
-///                                 const char *version,
-///                                 const char *encoding,
-///                                 const char *standalone);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `version`, `encoding`, `standalone` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartDocument(
-    writer: *mut XmlTextWriter,
-    version: *const c_char,
-    encoding: *const c_char,
-    standalone: *const c_char,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    // UPSTREAM-PARITY (xmlTextWriterStartDocument): the declaration uses the
-    // writer's quote char and always ends with a newline (indent-independent).
-    let mut sum: c_int = 0;
-    sum += w.write_raw(b"<?xml version=" as *const u8, 14);
-    sum += w.write_byte(w.qchar);
-
-    let ver = if version.is_null() {
-        b"1.0\0" as *const u8
-    } else {
-        version as *const u8
-    };
-    sum += w.write_str(ver);
-    sum += w.write_byte(w.qchar);
-
-    if !encoding.is_null() {
-        // UPSTREAM-PARITY (xmlwriter.c xmlTextWriterStartDocument, R-000198):
-        // the declared encoding's char-encoding handler is INSTALLED on the
-        // output buffer (out->encoder + a 4000-byte conv buffer) BEFORE the
-        // declaration is written, so every later write is transcoded to that
-        // encoding at output-buffer flush (the io flush machinery converts
-        // only when ob.encoder is set). An encoding the registry cannot serve
-        // is unsupported: the writer fails and writes nothing — php
-        // XMLWriter::startDocument returns FALSE on -1, matching upstream.
-        // The registry handler is process-lifetime and output_buffer_close
-        // does not free out->encoder (encoder owned by the registry here), so
-        // no owned clone is taken.
-        if w.output.is_null() {
-            return -1;
-        }
-        let handler = crate::libxml2::xml::encoding::xmlFindCharEncodingHandler(encoding);
-        if handler.is_null() {
-            return -1;
-        }
-        unsafe {
-            let ob = &mut *w.output;
-            ob.encoder = handler as *mut c_void;
-            if ob.conv.is_null() {
-                ob.conv = io::buf_create(4000) as *mut c_void;
+    fn queue_attr_ns_decl(&mut self, prefix: Option<&[u8]>, ns_uri: Option<&[u8]>) -> Result<(), ()> {
+        let Some(u) = ns_uri else {
+            return Ok(());
+        };
+        let p = prefix.unwrap_or(&[]);
+        for (ep, eu) in &self.pending_ns {
+            if ep.as_slice() == p {
+                return if eu.as_slice() == u { Ok(()) } else { Err(()) };
             }
         }
-        // UPSTREAM-PARITY (xmlwriter.c xmlTextWriterStartDocument):
-        // `xmlCharEncOutput(writer->out, 1)` initializes the converter and
-        // writes the BOM for a BOM-requiring encoding. The flush emits it on
-        // the first conversion; reset the marker so a reused writer emits the
-        // BOM again for this document.
-        io::output_buffer_reset_bom(w.output);
-
-        sum += w.write_raw(b" encoding=" as *const u8, 10);
-        sum += w.write_byte(w.qchar);
-        sum += w.write_str(encoding as *const u8);
-        sum += w.write_byte(w.qchar);
-        // UPSTREAM-PARITY: the output encoder, once installed, persists for
-        // the writer's lifetime (a later StartDocument with encoding=NULL does
-        // NOT clear it — xmlTextWriterStartDocument only resets conv).
-        w.encoder_active = true;
+        self.pending_ns.push((p.to_vec(), u.to_vec()));
+        Ok(())
     }
 
-    if !standalone.is_null() {
-        sum += w.write_raw(b" standalone=" as *const u8, 12);
-        sum += w.write_byte(w.qchar);
-        sum += w.write_str(standalone as *const u8);
-        sum += w.write_byte(w.qchar);
-    }
-
-    sum += w.write_raw(b"?>\n" as *const u8, 3);
-
-    // UPSTREAM-PARITY: the XML declaration is not a stack state — after it
-    // the writer is idle (empty node list), so prolog DTD children
-    // (`<!ENTITY`, `<!ELEMENT`, `<!ATTLIST` with or without a DOCTYPE
-    // wrapper) and the root element can follow (SP-14.3.6, 008/OO_008).
-    w.state = WriterState::None;
-    sum
-}
-
-/// End an XML document.
-///
-/// Flushes any pending output and writes a final newline if indentation is enabled.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterEndDocument(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[allow(clippy::while_immutable_condition)]
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndDocument(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    // Close any open elements
-    let mut sum: c_int = 0;
-    while w.depth > 0 {
-        sum += xmlTextWriterEndElement(writer);
-    }
-
-    // UPSTREAM-PARITY: the final newline is written when indentation is OFF
-    // (each indented EndElement already wrote its own newline).
-    if w.indent == 0 {
-        sum += w.write_byte(b'\n');
-    }
-
-    // Flush output
-    if !w.output.is_null() {
-        sum += io::output_buffer_flush(w.output);
-    }
-
-    w.state = WriterState::None;
-    sum
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Element writing
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Start an XML element.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterStartElement(xmlTextWriterPtr writer, const xmlChar *name);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name` must be a valid null-terminated xmlChar string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartElement(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    // Close any open start tag from a previous element.
-    // UPSTREAM-PARITY: closing the parent's start tag emits `>` and, when
-    // indented, a newline (xmlTextWriterStartElement NAME case).
-    let (closed, cnt) = w.close_start_tag();
-    let mut sum: c_int = cnt;
-    if closed && w.indent != 0 {
-        sum += w.write_byte(b'\n');
-    }
-
-    // Write indentation
-    sum += w.write_indent();
-
-    // Write `<name`
-    sum += w.write_byte(b'<');
-    sum += w.write_str(name);
-
-    // Push onto stack (without null terminator)
-    let name_bytes = unsafe { c_str_to_vec(name) };
-    w.elem_stack.push((b"".to_vec(), name_bytes.clone()));
-    // Strip trailing null for stack storage
-    let stack_name = if name_bytes.last() == Some(&0) {
-        name_bytes[..name_bytes.len() - 1].to_vec()
-    } else {
-        name_bytes.clone()
-    };
-    w.stack.push(stack_name);
-    w.depth += 1;
-    w.in_start_tag = true;
-    w.state = WriterState::Element;
-
-    sum
-}
-
-/// End an XML element.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterEndElement(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndElement(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    if w.depth <= 0 {
-        return -1;
-    }
-
-    // UPSTREAM-PARITY (xmlTextWriterEndElement):
-    //   NAME state (start tag still open) -> "/>", doindent=1
-    //   otherwise (content written)       -> indent if doindent, "</name>"
-    //   then, when indented, a trailing newline.
-    let mut sum: c_int = 0;
-    if w.in_start_tag {
-        sum += w.flush_pending_ns();
-        sum += w.write_raw(b"/>" as *const u8, 2);
-        w.in_start_tag = false;
-        w.doindent = true;
-        w.stack.pop();
-    } else {
-        // UPSTREAM-PARITY (xmlTextWriterEndElement TEXT case): the indent is
-        // `nodes - 1` levels (the candidate's element-only depth is one more
-        // than the node count minus one — a closing tag one level deep sits
-        // at column 0, not at one indent).
-        if w.indent != 0 && w.doindent {
-            sum += w.write_indent_levels(w.depth - 1);
-            w.doindent = true;
-        } else {
-            w.doindent = true;
-        }
-        let name = w.stack.pop().unwrap_or_default();
-        sum += w.write_raw(b"</" as *const u8, 2);
-        sum += w.write_slice(&name);
-        sum += w.write_byte(b'>');
-    }
-
-    if w.indent != 0 {
-        sum += w.write_byte(b'\n');
-    }
-
-    w.depth -= 1;
-    w.elem_stack.pop();
-    w.state = WriterState::None;
-
-    sum
-}
-
-/// Start a namespaced XML element.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterStartElementNS(xmlTextWriterPtr writer,
-///                                  const xmlChar *prefix,
-///                                  const xmlChar *name,
-///                                  const xmlChar *namespaceURI);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `prefix`, `name`, `namespaceURI` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartElementNS(
-    writer: *mut XmlTextWriter,
-    prefix: *const xmlChar,
-    name: *const xmlChar,
-    namespaceURI: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    // UPSTREAM-PARITY: closing the parent's start tag emits `>` and, when
-    // indented, a newline.
-    let (closed, cnt) = w.close_start_tag();
-    let mut sum: c_int = cnt;
-    if closed && w.indent != 0 {
-        sum += w.write_byte(b'\n');
-    }
-    sum += w.write_indent();
-
-    sum += w.write_byte(b'<');
-
-    let prefix_bytes = if prefix.is_null() {
-        Vec::new()
-    } else {
-        unsafe { c_str_to_vec(prefix) }
-    };
-
-    let name_bytes = unsafe { c_str_to_vec(name) };
-
-    if !prefix_bytes.is_empty() {
-        // Strip trailing null before writing
-        let p = if prefix_bytes.last() == Some(&0) {
-            &prefix_bytes[..prefix_bytes.len() - 1]
-        } else {
-            &prefix_bytes
-        };
-        sum += w.write_slice(p);
-        sum += w.write_byte(b':');
-    }
-    // Strip trailing null before writing
-    let n = if name_bytes.last() == Some(&0) {
-        &name_bytes[..name_bytes.len() - 1]
-    } else {
-        &name_bytes
-    };
-    sum += w.write_slice(n);
-
-    // Defer the namespace declaration until the tag closes (upstream
-    // xmlTextWriterOutputNSDecl writes it after the attributes).
-    if !namespaceURI.is_null() {
-        let ns_uri_bytes = unsafe { c_str_to_vec(namespaceURI) };
-        let uri_body = if ns_uri_bytes.last() == Some(&0) {
-            ns_uri_bytes[..ns_uri_bytes.len() - 1].to_vec()
-        } else {
-            ns_uri_bytes
-        };
-        let prefix_body = if prefix_bytes.last() == Some(&0) {
-            prefix_bytes[..prefix_bytes.len() - 1].to_vec()
-        } else {
-            prefix_bytes.clone()
-        };
-        w.pending_ns.push((prefix_body, uri_body));
-    }
-
-    // Build the stack QName BEFORE elem_stack takes ownership of
-    // prefix_bytes (UPSTREAM-PARITY: xmlwriter.c StartElementNS pushes
-    // `prefix:name`, so End* emit `</prefix:name>` — the old bare-local-name
-    // stack dropped the prefix on namespaced end tags; SP-14.3.6 W1).
-    let qname = {
-        let mut q = Vec::new();
-        if !prefix_bytes.is_empty() {
-            let p = if prefix_bytes.last() == Some(&0) {
-                &prefix_bytes[..prefix_bytes.len() - 1]
-            } else {
-                &prefix_bytes[..]
+    fn write_attr_escaped(&mut self, bytes: &[u8]) -> c_int {
+        let mut sum: c_int = 0;
+        for &c in bytes {
+            sum += match c {
+                b'\n' => self.write_slice(b"&#10;"),
+                b'\r' => self.write_slice(b"&#13;"),
+                b'\t' => self.write_slice(b"&#9;"),
+                b'&' => self.write_slice(b"&amp;"),
+                b'<' => self.write_slice(b"&lt;"),
+                b'>' => self.write_slice(b"&gt;"),
+                b'"' => self.write_slice(b"&quot;"),
+                c => self.write_byte(c),
             };
-            q.extend_from_slice(p);
-            q.push(b':');
         }
-        let n = if name_bytes.last() == Some(&0) {
-            &name_bytes[..name_bytes.len() - 1]
-        } else {
-            &name_bytes[..]
-        };
-        q.extend_from_slice(n);
-        q
-    };
-    w.elem_stack.push((prefix_bytes, name_bytes));
-    w.stack.push(qname);
-    w.depth += 1;
-    w.in_start_tag = true;
-    w.state = WriterState::Element;
-
-    sum
-}
-
-/// Write an element with inline content.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteElement(xmlTextWriterPtr writer,
-///                                const xmlChar *name,
-///                                const xmlChar *content);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name`, `content` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteElement(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() {
-        return -1;
-    }
-    let ret = xmlTextWriterStartElement(writer, name);
-    if ret == -1 {
-        return ret;
-    }
-    if !content.is_null() {
-        let ret2 = xmlTextWriterWriteString(writer, content);
-        if ret2 == -1 {
-            return ret2;
-        }
-    }
-    xmlTextWriterEndElement(writer)
-}
-
-/// Write a namespaced element with inline content.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteElementNS(xmlTextWriterPtr writer,
-///                                  const xmlChar *prefix,
-///                                  const xmlChar *name,
-///                                  const xmlChar *nsURI,
-///                                  const xmlChar *content);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `prefix`, `name`, `nsURI`, `content` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteElementNS(
-    writer: *mut XmlTextWriter,
-    prefix: *const xmlChar,
-    name: *const xmlChar,
-    nsURI: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() {
-        return -1;
-    }
-    let ret = xmlTextWriterStartElementNS(writer, prefix, name, nsURI);
-    if ret == -1 {
-        return ret;
-    }
-    if !content.is_null() {
-        let ret2 = xmlTextWriterWriteString(writer, content);
-        if ret2 == -1 {
-            return ret2;
-        }
-    }
-    xmlTextWriterEndElement(writer)
-}
-
-/// Write a full end element (always writes `</name>`, never self-closing).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterFullEndElement(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterFullEndElement(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    if w.depth <= 0 {
-        return -1;
+        sum
     }
 
-    // UPSTREAM-PARITY (xmlTextWriterFullEndElement): always writes `</name>`,
-    // closing the start tag with `>` first if needed. When closing straight
-    // from the NAME state (empty element), doindent is cleared so the `</name>`
-    // follows `>` on the SAME line — no interior indentation (SP-14.3.6 W2,
-    // 012/OO_011 `<empty></empty>`).
-    let mut sum: c_int = 0;
-    if w.in_start_tag {
-        sum += w.write_byte(b'>');
-        w.in_start_tag = false;
-        if w.indent != 0 {
-            w.doindent = false;
-        }
-    }
-
-    if w.indent != 0 && w.doindent {
-        sum += w.write_indent_levels(w.depth - 1);
-        w.doindent = true;
-    } else {
-        w.doindent = true;
-    }
-
-    // Write `</name>`
-    let name = w.stack.pop().unwrap_or_default();
-    sum += w.write_raw(b"</" as *const u8, 2);
-    sum += w.write_slice(&name);
-    sum += w.write_byte(b'>');
-
-    if w.indent != 0 {
-        sum += w.write_byte(b'\n');
-    }
-
-    w.depth -= 1;
-    w.elem_stack.pop();
-    w.state = WriterState::None;
-
-    sum
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Attribute writing
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Write an attribute.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteAttribute(xmlTextWriterPtr writer,
-///                                  const xmlChar *name,
-///                                  const xmlChar *content);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name`, `content` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteAttribute(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() || content.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    if !w.in_start_tag {
-        return -1;
-    }
-
-    // Write ` name=` and the quote char.
-    let mut sum: c_int = 0;
-    sum += w.write_byte(b' ');
-    sum += w.write_str(name);
-    sum += w.write_byte(b'=');
-    sum += w.write_byte(w.qchar);
-
-    // Write escaped content (qchar-aware).
-    let content_bytes = unsafe { std::ffi::CStr::from_ptr(content as *const c_char).to_bytes() };
-    sum += write_attr_escaped(w, content_bytes);
-
-    sum += w.write_byte(w.qchar);
-    // UPSTREAM-PARITY: a completed attribute returns the writer to the
-    // element start-tag state (xmlTextWriterEndAttribute -> NAME).
-    w.state = WriterState::Element;
-
-    sum
-}
-
-/// Write a namespaced attribute.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteAttributeNS(xmlTextWriterPtr writer,
-///                                    const xmlChar *prefix,
-///                                    const xmlChar *name,
-///                                    const xmlChar *nsURI,
-///                                    const xmlChar *content);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `prefix`, `name`, `nsURI`, `content` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteAttributeNS(
-    writer: *mut XmlTextWriter,
-    prefix: *const xmlChar,
-    name: *const xmlChar,
-    nsURI: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() || content.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    if !w.in_start_tag {
-        return -1;
-    }
-
-    // Queue the attribute's `xmlns[:prefix]` declaration (same rule as
-    // xmlTextWriterStartAttributeNS).
-    let (prefix_bytes, ns_bytes, content_bytes) = unsafe {
-        (
-            opt_c_bytes(prefix),
-            opt_c_bytes(nsURI),
-            std::ffi::CStr::from_ptr(content as *const c_char).to_bytes(),
-        )
-    };
-    if queue_attr_ns_decl(w, prefix_bytes, ns_bytes).is_err() {
-        return -1;
-    }
-
-    let mut sum: c_int = 0;
-    sum += w.write_byte(b' ');
-
-    if let Some(pb) = prefix_bytes {
-        sum += w.write_slice(pb);
-        sum += w.write_byte(b':');
-    }
-    sum += w.write_str(name);
-
-    sum += w.write_byte(b'=');
-    sum += w.write_byte(w.qchar);
-
-    // Write escaped content (qchar-aware).
-    sum += write_attr_escaped(w, content_bytes);
-
-    sum += w.write_byte(w.qchar);
-    // UPSTREAM-PARITY: a completed attribute returns the writer to the
-    // element start-tag state.
-    w.state = WriterState::Element;
-
-    sum
-}
-
-/// Queue an `xmlns[:prefix]="uri"` declaration for the current element's
-/// start tag (upstream nsstack entry anchored at the element). Returns Err
-/// when the same prefix is already bound to a DIFFERENT URI on this element
-/// (upstream xmlTextWriterStartAttributeNS/StartElementNS list-search).
-fn queue_attr_ns_decl(
-    w: &mut XmlTextWriter,
-    prefix: Option<&[u8]>,
-    ns_uri: Option<&[u8]>,
-) -> Result<(), ()> {
-    let Some(u) = ns_uri else {
-        return Ok(());
-    };
-    let p = prefix.unwrap_or(&[]);
-    for (ep, eu) in &w.pending_ns {
-        if ep.as_slice() == p {
-            if eu.as_slice() == u {
-                // Already declared with the same URI on this element: no-op.
-                return Ok(());
+    fn dtd_child_begin(&mut self) -> bool {
+        match self.state {
+            WriterState::DTD => {
+                self.write_slice(b" [");
+                if self.indent != 0 {
+                    self.write_byte(b'\n');
+                }
+                self.state = WriterState::DTDText;
+                self.dtd_bare = false;
+                true
             }
-            // Same prefix bound to a different URI here: error.
-            return Err(());
+            WriterState::DTDText => {
+                self.dtd_bare = false;
+                true
+            }
+            WriterState::None if self.depth == 0 => {
+                self.dtd_bare = true;
+                true
+            }
+            _ => false,
         }
     }
-    w.pending_ns.push((p.to_vec(), u.to_vec()));
-    Ok(())
+
+    fn end_document(&mut self) -> c_int {
+        let mut sum: c_int = 0;
+        while self.depth > 0 {
+            sum += self.end_element();
+        }
+        if self.indent == 0 {
+            sum += self.write_byte(b'\n');
+        }
+        if !self.output.is_null() {
+            sum += io::output_buffer_flush(self.output);
+        }
+        self.state = WriterState::None;
+        sum
+    }
+
+    fn start_element(&mut self, name: &[u8]) -> c_int {
+        let (closed, cnt) = self.close_start_tag();
+        let mut sum = cnt;
+        if closed && self.indent != 0 {
+            sum += self.write_byte(b'\n');
+        }
+        sum += self.write_indent();
+        sum += self.write_byte(b'<');
+        sum += self.write_bytes(name);
+        self.stack.push(name.to_vec());
+        self.depth += 1;
+        self.in_start_tag = true;
+        self.state = WriterState::Element;
+        sum
+    }
+
+    fn start_element_ns(
+        &mut self,
+        prefix: Option<&[u8]>,
+        name: &[u8],
+        ns_uri: Option<&[u8]>,
+    ) -> c_int {
+        let (closed, cnt) = self.close_start_tag();
+        let mut sum = cnt;
+        if closed && self.indent != 0 {
+            sum += self.write_byte(b'\n');
+        }
+        sum += self.write_indent();
+        sum += self.write_byte(b'<');
+
+        let mut qname = Vec::new();
+        if let Some(p) = prefix {
+            if !p.is_empty() {
+                sum += self.write_slice(p);
+                sum += self.write_byte(b':');
+                qname.extend_from_slice(p);
+                qname.push(b':');
+            }
+        }
+        sum += self.write_bytes(name);
+        qname.extend_from_slice(name);
+
+        if let Some(uri) = ns_uri {
+            self.pending_ns
+                .push((prefix.unwrap_or(&[]).to_vec(), uri.to_vec()));
+        }
+
+        self.stack.push(qname);
+        self.depth += 1;
+        self.in_start_tag = true;
+        self.state = WriterState::Element;
+        sum
+    }
+
+    fn end_element(&mut self) -> c_int {
+        if self.depth <= 0 {
+            return -1;
+        }
+        let mut sum: c_int = 0;
+        if self.in_start_tag {
+            sum += self.flush_pending_ns();
+            sum += self.write_slice(b"/>");
+            self.in_start_tag = false;
+            self.doindent = true;
+            self.stack.pop();
+        } else {
+            if self.indent != 0 && self.doindent {
+                sum += self.write_indent_levels(self.depth - 1);
+            }
+            self.doindent = true;
+            let name = self.stack.pop().unwrap_or_default();
+            sum += self.write_slice(b"</");
+            sum += self.write_bytes(&name);
+            sum += self.write_byte(b'>');
+        }
+        if self.indent != 0 {
+            sum += self.write_byte(b'\n');
+        }
+        self.depth -= 1;
+        self.state = WriterState::None;
+        sum
+    }
+
+    fn full_end_element(&mut self) -> c_int {
+        if self.depth <= 0 {
+            return -1;
+        }
+        let mut sum: c_int = 0;
+        if self.in_start_tag {
+            sum += self.write_byte(b'>');
+            self.in_start_tag = false;
+            if self.indent != 0 {
+                self.doindent = false;
+            }
+        }
+        if self.indent != 0 && self.doindent {
+            sum += self.write_indent_levels(self.depth - 1);
+        }
+        self.doindent = true;
+        let name = self.stack.pop().unwrap_or_default();
+        sum += self.write_slice(b"</");
+        sum += self.write_bytes(&name);
+        sum += self.write_byte(b'>');
+        if self.indent != 0 {
+            sum += self.write_byte(b'\n');
+        }
+        self.depth -= 1;
+        self.state = WriterState::None;
+        sum
+    }
+
+    fn write_element(&mut self, name: &[u8], content: Option<&[u8]>) -> c_int {
+        if self.start_element(name) == -1 {
+            return -1;
+        }
+        if let Some(c) = content {
+            if self.write_string(c) == -1 {
+                return -1;
+            }
+        }
+        self.end_element()
+    }
+
+    fn write_element_ns(
+        &mut self,
+        prefix: Option<&[u8]>,
+        name: &[u8],
+        ns_uri: Option<&[u8]>,
+        content: Option<&[u8]>,
+    ) -> c_int {
+        if self.start_element_ns(prefix, name, ns_uri) == -1 {
+            return -1;
+        }
+        if let Some(c) = content {
+            if self.write_string(c) == -1 {
+                return -1;
+            }
+        }
+        self.end_element()
+    }
+
+    fn start_attribute(&mut self, name: &[u8]) -> c_int {
+        if !self.in_start_tag {
+            return -1;
+        }
+        let mut sum: c_int = 0;
+        sum += self.write_byte(b' ');
+        sum += self.write_bytes(name);
+        sum += self.write_byte(b'=');
+        sum += self.write_byte(self.qchar);
+        self.state = WriterState::Attribute;
+        sum
+    }
+
+    fn start_attribute_ns(
+        &mut self,
+        prefix: Option<&[u8]>,
+        name: &[u8],
+        ns_uri: Option<&[u8]>,
+    ) -> c_int {
+        if !self.in_start_tag {
+            return -1;
+        }
+        if self.queue_attr_ns_decl(prefix, ns_uri).is_err() {
+            return -1;
+        }
+        let mut sum: c_int = 0;
+        sum += self.write_byte(b' ');
+        if let Some(pb) = prefix {
+            if !pb.is_empty() {
+                sum += self.write_slice(pb);
+                sum += self.write_byte(b':');
+            }
+        }
+        sum += self.write_bytes(name);
+        sum += self.write_byte(b'=');
+        sum += self.write_byte(self.qchar);
+        self.state = WriterState::Attribute;
+        sum
+    }
+
+    fn end_attribute(&mut self) -> c_int {
+        if self.state != WriterState::Attribute {
+            return -1;
+        }
+        self.write_byte(self.qchar);
+        self.state = WriterState::Element;
+        1
+    }
+
+    fn write_attribute(&mut self, name: &[u8], content: &[u8]) -> c_int {
+        if !self.in_start_tag {
+            return -1;
+        }
+        let mut sum: c_int = 0;
+        sum += self.write_byte(b' ');
+        sum += self.write_bytes(name);
+        sum += self.write_byte(b'=');
+        sum += self.write_byte(self.qchar);
+        sum += self.write_attr_escaped(content);
+        sum += self.write_byte(self.qchar);
+        self.state = WriterState::Element;
+        sum
+    }
+
+    fn write_attribute_ns(
+        &mut self,
+        prefix: Option<&[u8]>,
+        name: &[u8],
+        ns_uri: Option<&[u8]>,
+        content: &[u8],
+    ) -> c_int {
+        if !self.in_start_tag {
+            return -1;
+        }
+        if self.queue_attr_ns_decl(prefix, ns_uri).is_err() {
+            return -1;
+        }
+        let mut sum: c_int = 0;
+        sum += self.write_byte(b' ');
+        if let Some(pb) = prefix {
+            if !pb.is_empty() {
+                sum += self.write_slice(pb);
+                sum += self.write_byte(b':');
+            }
+        }
+        sum += self.write_bytes(name);
+        sum += self.write_byte(b'=');
+        sum += self.write_byte(self.qchar);
+        sum += self.write_attr_escaped(content);
+        sum += self.write_byte(self.qchar);
+        self.state = WriterState::Element;
+        sum
+    }
+
+    fn write_string(&mut self, content: &[u8]) -> c_int {
+        match self.state {
+            WriterState::Attribute => self.write_attr_escaped(content),
+            WriterState::Element => {
+                let esc = encode_special_chars(content);
+                let (_, cnt) = self.close_start_tag();
+                let mut sum = cnt;
+                if !esc.is_empty() {
+                    sum += self.write_slice(&esc);
+                }
+                self.doindent = false;
+                sum
+            }
+            WriterState::None if self.depth > 0 => {
+                let esc = encode_special_chars(content);
+                let mut sum = 0;
+                if !esc.is_empty() {
+                    sum += self.write_slice(&esc);
+                }
+                self.doindent = false;
+                sum
+            }
+            _ => {
+                let rc = self.write_raw_bytes(content);
+                self.doindent = false;
+                rc
+            }
+        }
+    }
+
+    fn write_raw_bytes(&mut self, content: &[u8]) -> c_int {
+        let mut sum: c_int = 0;
+        match self.state {
+            WriterState::Element => {
+                let (_, cnt) = self.close_start_tag();
+                sum += cnt;
+            }
+            WriterState::PI => {
+                sum += self.write_byte(b' ');
+            }
+            WriterState::DTD => {
+                self.state = WriterState::DTDText;
+                if self.indent != 0 {
+                    sum += self.write_slice(b" [\n");
+                } else {
+                    sum += self.write_slice(b" [");
+                }
+            }
+            WriterState::DTDElem => {
+                sum += self.write_byte(b' ');
+                self.state = WriterState::DTDElemText;
+            }
+            WriterState::DTDAttr => {
+                sum += self.write_byte(b' ');
+                self.state = WriterState::DTDAttrText;
+            }
+            WriterState::DTDEntity => {
+                sum += self.write_byte(b' ');
+                sum += self.write_byte(self.qchar);
+                self.state = WriterState::DTDEntityText;
+            }
+            _ => {}
+        }
+        if self.indent != 0 {
+            self.doindent = false;
+        }
+        sum += self.write_bytes(content);
+        sum
+    }
+
+    fn start_cdata(&mut self) -> c_int {
+        let (_, cnt) = self.close_start_tag();
+        let sum = cnt + self.write_slice(b"<![CDATA[");
+        self.state = WriterState::CData;
+        sum
+    }
+
+    fn end_cdata(&mut self) -> c_int {
+        if self.state != WriterState::CData {
+            return -1;
+        }
+        let sum = self.write_slice(b"]]>");
+        self.state = WriterState::None;
+        sum
+    }
+
+    fn write_cdata(&mut self, content: Option<&[u8]>) -> c_int {
+        let mut sum = self.start_cdata();
+        if sum == -1 {
+            return -1;
+        }
+        if let Some(c) = content {
+            let ret2 = self.write_string(c);
+            if ret2 == -1 {
+                return -1;
+            }
+            sum += ret2;
+        }
+        let ret3 = self.end_cdata();
+        if ret3 == -1 {
+            return -1;
+        }
+        sum + ret3
+    }
+
+    fn start_comment(&mut self) -> c_int {
+        let (closed, cnt) = self.close_start_tag();
+        let mut sum = cnt;
+        if closed && self.indent != 0 {
+            sum += self.write_byte(b'\n');
+        }
+        sum += self.write_indent();
+        sum += self.write_slice(b"<!--");
+        self.state = WriterState::Comment;
+        sum
+    }
+
+    fn end_comment(&mut self) -> c_int {
+        if self.state != WriterState::Comment {
+            return -1;
+        }
+        let mut sum = self.write_slice(b"-->");
+        if self.indent != 0 {
+            sum += self.write_byte(b'\n');
+        }
+        self.state = WriterState::None;
+        sum
+    }
+
+    fn write_comment(&mut self, content: &[u8]) -> c_int {
+        let ret = self.start_comment();
+        if ret < 0 {
+            return -1;
+        }
+        let ret2 = self.write_string(content);
+        if ret2 < 0 {
+            return -1;
+        }
+        let ret3 = self.end_comment();
+        if ret3 < 0 {
+            return -1;
+        }
+        ret + ret2 + ret3
+    }
+
+    fn start_pi(&mut self, target: &[u8]) -> c_int {
+        if target.is_empty() {
+            return -1;
+        }
+        let (_, cnt) = self.close_start_tag();
+        let mut sum = cnt;
+        sum += self.write_slice(b"<?");
+        sum += self.write_bytes(target);
+        self.state = WriterState::PI;
+        sum
+    }
+
+    fn end_pi(&mut self) -> c_int {
+        if self.state != WriterState::PI {
+            return -1;
+        }
+        let mut sum = self.write_slice(b"?>");
+        if self.indent != 0 {
+            sum += self.write_byte(b'\n');
+        }
+        self.state = WriterState::None;
+        sum
+    }
+
+    fn write_pi(&mut self, target: &[u8], content: Option<&[u8]>) -> c_int {
+        let mut sum = self.start_pi(target);
+        if sum == -1 {
+            return -1;
+        }
+        if let Some(c) = content {
+            let ret2 = self.write_string(c);
+            if ret2 == -1 {
+                return -1;
+            }
+            sum += ret2;
+        }
+        let ret3 = self.end_pi();
+        if ret3 == -1 {
+            return -1;
+        }
+        sum + ret3
+    }
+
+    fn start_dtd(&mut self, name: &[u8], pubid: Option<&[u8]>, sysid: Option<&[u8]>) -> c_int {
+        if name.is_empty() || self.depth > 0 {
+            return -1;
+        }
+        let mut sum: c_int = 0;
+        sum += self.write_slice(b"<!DOCTYPE ");
+        sum += self.write_bytes(name);
+        if let Some(p) = pubid {
+            if sysid.is_none() {
+                return -1;
+            }
+            sum += self.write_byte(if self.indent != 0 { b'\n' } else { b' ' });
+            sum += self.write_slice(b"PUBLIC ");
+            sum += self.write_byte(self.qchar);
+            sum += self.write_bytes(p);
+            sum += self.write_byte(self.qchar);
+        }
+        if let Some(s) = sysid {
+            if pubid.is_none() {
+                sum += self.write_byte(if self.indent != 0 { b'\n' } else { b' ' });
+                sum += self.write_slice(b"SYSTEM ");
+            } else if self.indent != 0 {
+                sum += self.write_slice(b"\n       ");
+            } else {
+                sum += self.write_byte(b' ');
+            }
+            sum += self.write_byte(self.qchar);
+            sum += self.write_bytes(s);
+            sum += self.write_byte(self.qchar);
+        }
+        self.state = WriterState::DTD;
+        sum
+    }
+
+    fn end_dtd(&mut self) -> c_int {
+        if self.state != WriterState::DTD && self.state != WriterState::DTDText {
+            return -1;
+        }
+        let mut sum: c_int = 0;
+        if self.state == WriterState::DTDText {
+            sum += self.write_byte(b']');
+        }
+        sum += self.write_byte(b'>');
+        if self.indent != 0 {
+            sum += self.write_byte(b'\n');
+        }
+        self.state = WriterState::None;
+        sum
+    }
+
+    fn write_dtd(
+        &mut self,
+        name: &[u8],
+        pubid: Option<&[u8]>,
+        sysid: Option<&[u8]>,
+        subset: Option<&[u8]>,
+    ) -> c_int {
+        let mut sum = self.start_dtd(name, pubid, sysid);
+        if sum == -1 {
+            return -1;
+        }
+        if let Some(sub) = subset {
+            let ret2 = self.write_string(sub);
+            if ret2 == -1 {
+                return -1;
+            }
+            sum += ret2;
+        }
+        let ret3 = self.end_dtd();
+        if ret3 == -1 {
+            return -1;
+        }
+        sum + ret3
+    }
+
+    fn start_dtd_element(&mut self, name: &[u8]) -> c_int {
+        if name.is_empty() || !self.dtd_child_begin() {
+            return -1;
+        }
+        let mut sum: c_int = 0;
+        if !self.dtd_bare {
+            self.dtd_depth += 1;
+            sum += self.write_indent();
+        }
+        sum += self.write_slice(b"<!ELEMENT ");
+        sum += self.write_bytes(name);
+        self.state = WriterState::DTDElem;
+        sum
+    }
+
+    fn end_dtd_element(&mut self) -> c_int {
+        if self.state != WriterState::DTDElem && self.state != WriterState::DTDElemText {
+            return -1;
+        }
+        let mut sum = self.write_byte(b'>');
+        if self.indent != 0 {
+            sum += self.write_byte(b'\n');
+        }
+        if self.dtd_bare {
+            self.state = WriterState::None;
+            self.dtd_bare = false;
+        } else {
+            self.state = WriterState::DTDText;
+            self.dtd_depth -= 1;
+        }
+        sum
+    }
+
+    fn write_dtd_element(&mut self, name: &[u8], content: &[u8]) -> c_int {
+        let ret = self.start_dtd_element(name);
+        if ret == -1 {
+            return -1;
+        }
+        let ret2 = self.write_string(content);
+        if ret2 == -1 {
+            return -1;
+        }
+        let ret3 = self.end_dtd_element();
+        if ret3 == -1 {
+            return -1;
+        }
+        ret + ret2 + ret3
+    }
+
+    fn start_dtd_entity(&mut self, pe: bool, name: &[u8]) -> c_int {
+        if name.is_empty() || !self.dtd_child_begin() {
+            return -1;
+        }
+        let mut sum: c_int = 0;
+        if !self.dtd_bare {
+            self.dtd_depth += 1;
+            sum += self.write_indent();
+        }
+        sum += self.write_slice(b"<!ENTITY ");
+        if pe {
+            sum += self.write_slice(b"% ");
+        }
+        sum += self.write_bytes(name);
+        self.state = WriterState::DTDEntity;
+        self.entity_pe = pe;
+        sum
+    }
+
+    fn end_dtd_entity(&mut self) -> c_int {
+        let mut sum: c_int = 0;
+        if self.state == WriterState::DTDEntityText {
+            sum += self.write_byte(self.qchar);
+        } else if self.state != WriterState::DTDEntity {
+            return -1;
+        }
+        sum += self.write_byte(b'>');
+        if self.indent != 0 {
+            sum += self.write_byte(b'\n');
+        }
+        if self.dtd_bare {
+            self.state = WriterState::None;
+            self.dtd_bare = false;
+        } else {
+            self.state = WriterState::DTDText;
+            self.dtd_depth -= 1;
+        }
+        self.entity_pe = false;
+        sum
+    }
+
+    fn write_dtd_external_entity_contents(
+        &mut self,
+        pubid: Option<&[u8]>,
+        sysid: Option<&[u8]>,
+        ndataid: Option<&[u8]>,
+    ) -> c_int {
+        if self.state != WriterState::DTDEntity {
+            return -1;
+        }
+        if self.entity_pe && ndataid.is_some() {
+            return -1;
+        }
+        let mut sum: c_int = 0;
+        if let Some(p) = pubid {
+            if sysid.is_none() {
+                return -1;
+            }
+            sum += self.write_slice(b" PUBLIC ");
+            sum += self.write_byte(self.qchar);
+            sum += self.write_bytes(p);
+            sum += self.write_byte(self.qchar);
+        }
+        if let Some(s) = sysid {
+            if pubid.is_none() {
+                sum += self.write_slice(b" SYSTEM");
+            }
+            sum += self.write_byte(b' ');
+            sum += self.write_byte(self.qchar);
+            sum += self.write_bytes(s);
+            sum += self.write_byte(self.qchar);
+        }
+        if let Some(n) = ndataid {
+            sum += self.write_slice(b" NDATA ");
+            sum += self.write_bytes(n);
+        }
+        sum
+    }
+
+    fn write_dtd_entity(
+        &mut self,
+        pe: bool,
+        name: &[u8],
+        pubid: Option<&[u8]>,
+        sysid: Option<&[u8]>,
+        ndataid: Option<&[u8]>,
+        content: Option<&[u8]>,
+    ) -> c_int {
+        if content.is_none() && pubid.is_none() && sysid.is_none() {
+            return -1;
+        }
+        if pe && ndataid.is_some() {
+            return -1;
+        }
+        if pubid.is_none() && sysid.is_none() {
+            let Some(c) = content else {
+                return -1;
+            };
+            let ret = self.start_dtd_entity(pe, name);
+            if ret == -1 {
+                return -1;
+            }
+            let ret2 = self.write_string(c);
+            if ret2 == -1 {
+                return -1;
+            }
+            let ret3 = self.end_dtd_entity();
+            if ret3 == -1 {
+                return -1;
+            }
+            return ret + ret2 + ret3;
+        }
+        let ret = self.start_dtd_entity(pe, name);
+        if ret == -1 {
+            return -1;
+        }
+        let ret2 = self.write_dtd_external_entity_contents(pubid, sysid, ndataid);
+        if ret2 < 0 {
+            return -1;
+        }
+        let ret3 = self.end_dtd_entity();
+        if ret3 == -1 {
+            return -1;
+        }
+        ret + ret2 + ret3
+    }
+
+    fn start_dtd_attlist(&mut self, name: &[u8]) -> c_int {
+        if name.is_empty() || !self.dtd_child_begin() {
+            return -1;
+        }
+        let mut sum: c_int = 0;
+        if !self.dtd_bare {
+            self.dtd_depth += 1;
+            sum += self.write_indent();
+        }
+        sum += self.write_slice(b"<!ATTLIST ");
+        sum += self.write_bytes(name);
+        self.state = WriterState::DTDAttr;
+        sum
+    }
+
+    fn end_dtd_attlist(&mut self) -> c_int {
+        if self.state != WriterState::DTDAttr && self.state != WriterState::DTDAttrText {
+            return -1;
+        }
+        let mut sum = self.write_byte(b'>');
+        if self.indent != 0 {
+            sum += self.write_byte(b'\n');
+        }
+        if self.dtd_bare {
+            self.state = WriterState::None;
+            self.dtd_bare = false;
+        } else {
+            self.state = WriterState::DTDText;
+            self.dtd_depth -= 1;
+        }
+        sum
+    }
+
+    fn write_dtd_attlist(&mut self, name: &[u8], content: &[u8]) -> c_int {
+        let ret = self.start_dtd_attlist(name);
+        if ret == -1 {
+            return -1;
+        }
+        let ret2 = self.write_string(content);
+        if ret2 == -1 {
+            return -1;
+        }
+        let ret3 = self.end_dtd_attlist();
+        if ret3 == -1 {
+            return -1;
+        }
+        ret + ret2 + ret3
+    }
 }
-
-/// Start an attribute (to be written incrementally).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterStartAttribute(xmlTextWriterPtr writer, const xmlChar *name);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name` must be a valid null-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartAttribute(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    if !w.in_start_tag {
-        return -1;
-    }
-
-    let mut sum: c_int = 0;
-    sum += w.write_byte(b' ');
-    sum += w.write_str(name);
-    sum += w.write_raw(b"=" as *const u8, 1);
-    sum += w.write_byte(w.qchar);
-    w.state = WriterState::Attribute;
-
-    sum
-}
-
-/// Start a namespaced attribute (to be written incrementally).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterStartAttributeNS(xmlTextWriterPtr writer,
-///                                    const xmlChar *prefix,
-///                                    const xmlChar *name,
-///                                    const xmlChar *nsURI);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `prefix`, `name`, `nsURI` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartAttributeNS(
-    writer: *mut XmlTextWriter,
-    prefix: *const xmlChar,
-    name: *const xmlChar,
-    nsURI: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    if !w.in_start_tag {
-        return -1;
-    }
-
-    // UPSTREAM-PARITY (xmlwriter.c xmlTextWriterStartAttributeNS): a
-    // namespaced attribute queues an `xmlns[:prefix]` declaration on the ns
-    // stack (deduped per element: same prefix + same URI is a no-op, same
-    // prefix + different URI is an error). It is flushed when the element's
-    // start tag closes — xmlTextWriterOutputNSDecl — so `prefix:id=...`
-    // appears with its `xmlns:prefix="uri"` after the attributes
-    // (SP-14.3.6, xmlwriter_write_attribute_ns_basic_001).
-    let (prefix_bytes, ns_bytes) = unsafe { (opt_c_bytes(prefix), opt_c_bytes(nsURI)) };
-    if queue_attr_ns_decl(w, prefix_bytes, ns_bytes).is_err() {
-        return -1;
-    }
-
-    let mut sum: c_int = 0;
-    sum += w.write_byte(b' ');
-    if let Some(pb) = prefix_bytes {
-        sum += w.write_slice(pb);
-        sum += w.write_byte(b':');
-    }
-    sum += w.write_str(name);
-    sum += w.write_byte(b'=');
-    sum += w.write_byte(w.qchar);
-    w.state = WriterState::Attribute;
-
-    sum
-}
-
-/// End an attribute (closes the attribute value quote).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterEndAttribute(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndAttribute(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    if w.state != WriterState::Attribute {
-        return -1;
-    }
-
-    w.write_byte(w.qchar);
-    w.state = WriterState::Element;
-
-    1
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Content writing
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Escape text like upstream `xmlEncodeSpecialChars(NULL, content)`:
 /// `&` `<` `>` `"` are escaped; the apostrophe is NOT.
@@ -1270,1192 +1053,6 @@ fn encode_special_chars(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Serialize attribute content with the writer's quote char, mirroring
-/// `xmlBufAttrSerializeTxtContent` (xmlsave.c): `\n`/`\r`/`\t` become
-/// character references, `&<>"` always escape. Returns the bytes written.
-fn write_attr_escaped(w: &mut XmlTextWriter, bytes: &[u8]) -> c_int {
-    let mut sum: c_int = 0;
-    for &c in bytes {
-        sum += match c {
-            b'\n' => w.write_slice(b"&#10;"),
-            b'\r' => w.write_slice(b"&#13;"),
-            b'\t' => w.write_slice(b"&#9;"),
-            b'&' => w.write_slice(b"&amp;"),
-            b'<' => w.write_slice(b"&lt;"),
-            b'>' => w.write_slice(b"&gt;"),
-            b'"' => w.write_slice(b"&quot;"),
-            c => w.write_byte(c),
-        };
-    }
-    sum
-}
-
-/// Write text content.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteString(xmlTextWriterPtr writer, const xmlChar *content);
-/// ```
-///
-/// NAME/TEXT states escape via xmlEncodeSpecialChars (quotes included);
-/// ATTRIBUTE escapes via xmlBufAttrSerializeTxtContent (qchar-aware); all
-/// other states (CDATA/comment/PI/DTD*) write raw through WriteRaw, which
-/// performs the DTD state transitions.
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `content` must be a valid null-terminated xmlChar string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteString(
-    writer: *mut XmlTextWriter,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || content.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter and content is NUL-terminated.
-    let w = unsafe { &mut *writer };
-    let content_bytes = unsafe { std::ffi::CStr::from_ptr(content as *const c_char).to_bytes() };
-
-    match w.state {
-        WriterState::Attribute => write_attr_escaped(w, content_bytes),
-        WriterState::Element => {
-            // UPSTREAM-PARITY (xmlTextWriterWriteString NAME case): the start
-            // tag closes (HandleStateDependencies `>`) even for EMPTY content
-            // (php writeElement*('', ...) then takes the full-close EndElement
-            // path — bug41287 `<test:foo></test:foo>`); an empty payload is
-            // not an error. Escaping is xmlEncodeSpecialChars (`&<>"`).
-            let esc = encode_special_chars(content_bytes);
-            let (_, cnt) = w.close_start_tag();
-            let mut sum: c_int = cnt;
-            if !esc.is_empty() {
-                sum += w.write_slice(&esc);
-            }
-            w.doindent = false;
-            sum
-        }
-        WriterState::None if w.depth > 0 => {
-            // Inside an element after content: upstream TEXT state escapes.
-            let esc = encode_special_chars(content_bytes);
-            let mut sum: c_int = 0;
-            if !esc.is_empty() {
-                sum += w.write_slice(&esc);
-            }
-            w.doindent = false;
-            sum
-        }
-        _ => {
-            // Raw path (CDATA/comment/PI/DTD*, and top-level with no stack
-            // entry — upstream writes raw when no element is open): WriteRaw
-            // performs the state transitions (DTD bracket, entity quote,
-            // element/attr separators).
-            let rc = unsafe { xmlTextWriterWriteRaw(writer, content) };
-            w.doindent = false;
-            rc
-        }
-    }
-}
-
-/// Write raw content (no XML escaping).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteRaw(xmlTextWriterPtr writer, const xmlChar *content);
-/// ```
-///
-/// Performs the upstream state-dependent transitions before the content:
-/// DTD -> " [" (+newline when indented), DTD_ELEM/DTD_ATTL -> " ",
-/// DTD_ENTY/PENT -> " " + quote char, PI -> " ".
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `content` must be a valid null-terminated xmlChar string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteRaw(
-    writer: *mut XmlTextWriter,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || content.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    // UPSTREAM-PARITY (xmlTextWriterHandleStateDependencies).
-    let mut sum: c_int = 0;
-    match w.state {
-        WriterState::Element => {
-            let (_, cnt) = w.close_start_tag();
-            sum += cnt;
-        }
-        WriterState::PI => {
-            sum += w.write_byte(b' ');
-        }
-        WriterState::DTD => {
-            w.state = WriterState::DTDText;
-            if w.indent != 0 {
-                sum += w.write_slice(b" [\n");
-            } else {
-                sum += w.write_slice(b" [");
-            }
-        }
-        WriterState::DTDElem => {
-            sum += w.write_byte(b' ');
-            w.state = WriterState::DTDElemText;
-        }
-        WriterState::DTDAttr => {
-            sum += w.write_byte(b' ');
-            w.state = WriterState::DTDAttrText;
-        }
-        WriterState::DTDEntity => {
-            sum += w.write_byte(b' ');
-            sum += w.write_byte(w.qchar);
-            w.state = WriterState::DTDEntityText;
-        }
-        _ => {}
-    }
-
-    if w.indent != 0 {
-        w.doindent = false;
-    }
-
-    sum += w.write_str(content);
-    sum
-}
-
-
-/// Write a CDATA section.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteCDATA(xmlTextWriterPtr writer, const xmlChar *content);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `content` must be a valid null-terminated xmlChar string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteCDATA(
-    writer: *mut XmlTextWriter,
-    content: *const xmlChar,
-) -> c_int {
-    let mut sum: c_int = 0;
-    let ret = unsafe { xmlTextWriterStartCDATA(writer) };
-    if ret == -1 {
-        return -1;
-    }
-    sum += ret;
-    if !content.is_null() {
-        let ret2 = unsafe { xmlTextWriterWriteString(writer, content) };
-        if ret2 == -1 {
-            return -1;
-        }
-        sum += ret2;
-    }
-    let ret3 = unsafe { xmlTextWriterEndCDATA(writer) };
-    if ret3 == -1 {
-        return -1;
-    }
-    sum + ret3
-}
-
-/// Start a CDATA section.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterStartCDATA(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartCDATA(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    // UPSTREAM-PARITY (xmlwriter.c xmlTextWriterStartCDATA): closing an open
-    // NAME start tag emits `>` and NO newline — the CDATA section continues
-    // on the same line (`<elem><![CDATA[...`); upstream only StartComment and
-    // StartElement add a newline after the closing `>` (SP-14.3.6 W4, 009).
-    let (closed, cnt) = w.close_start_tag();
-    let mut sum: c_int = cnt;
-    let _ = closed;
-    sum += w.write_slice(b"<![CDATA[");
-    w.state = WriterState::CData;
-    sum
-}
-
-/// End a CDATA section.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterEndCDATA(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndCDATA(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    if w.state != WriterState::CData {
-        return -1;
-    }
-    let sum: c_int = w.write_slice(b"]]>");
-    w.state = WriterState::None;
-    sum
-}
-
-/// Write a comment.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteComment(xmlTextWriterPtr writer, const xmlChar *content);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `content` must be a valid null-terminated xmlChar string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteComment(
-    writer: *mut XmlTextWriter,
-    content: *const xmlChar,
-) -> c_int {
-    let mut sum: c_int = 0;
-    let ret = unsafe { xmlTextWriterStartComment(writer) };
-    if ret < 0 {
-        return -1;
-    }
-    sum += ret;
-    let ret2 = unsafe { xmlTextWriterWriteString(writer, content) };
-    if ret2 < 0 {
-        return -1;
-    }
-    sum += ret2;
-    let ret3 = unsafe { xmlTextWriterEndComment(writer) };
-    if ret3 < 0 {
-        return -1;
-    }
-    sum + ret3
-}
-
-/// Start a comment.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterStartComment(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartComment(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    let (closed, cnt) = w.close_start_tag();
-    let mut sum: c_int = cnt;
-    if closed && w.indent != 0 {
-        sum += w.write_byte(b'\n');
-    }
-    sum += w.write_indent();
-    sum += w.write_slice(b"<!--");
-    w.state = WriterState::Comment;
-    sum
-}
-
-/// End a comment.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterEndComment(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndComment(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    if w.state != WriterState::Comment {
-        return -1;
-    }
-    let mut sum: c_int = w.write_slice(b"-->");
-    if w.indent != 0 {
-        sum += w.write_byte(b'\n');
-    }
-    w.state = WriterState::None;
-    sum
-}
-
-/// Write a processing instruction.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWritePI(xmlTextWriterPtr writer,
-///                           const xmlChar *target,
-///                           const xmlChar *content);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `target`, `content` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWritePI(
-    writer: *mut XmlTextWriter,
-    target: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    let mut sum: c_int = 0;
-    let ret = unsafe { xmlTextWriterStartPI(writer, target) };
-    if ret == -1 {
-        return -1;
-    }
-    sum += ret;
-    if !content.is_null() {
-        let ret2 = unsafe { xmlTextWriterWriteString(writer, content) };
-        if ret2 == -1 {
-            return -1;
-        }
-        sum += ret2;
-    }
-    let ret3 = unsafe { xmlTextWriterEndPI(writer) };
-    if ret3 == -1 {
-        return -1;
-    }
-    sum + ret3
-}
-
-/// Start a processing instruction.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterStartPI(xmlTextWriterPtr writer, const xmlChar *target);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `target` must be a valid null-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartPI(
-    writer: *mut XmlTextWriter,
-    target: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || target.is_null() || unsafe { *target } == 0 {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    // UPSTREAM-PARITY (xmlwriter.c xmlTextWriterStartPI): closing an open
-    // NAME start tag emits `>` and NO newline — the PI content follows inline
-    // (`<pi><?php ...`); only EndPI writes the trailing newline (SP-14.3.6 W4,
-    // 009).
-    let (closed, cnt) = w.close_start_tag();
-    let mut sum: c_int = cnt;
-    let _ = closed;
-    sum += w.write_slice(b"<?");
-    sum += w.write_str(target);
-    // UPSTREAM-PARITY: no trailing space here — the first content write
-    // emits the separator (xmlTextWriterHandleStateDependencies PI case).
-    w.state = WriterState::PI;
-    sum
-}
-
-/// End a processing instruction.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterEndPI(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndPI(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    if w.state != WriterState::PI {
-        return -1;
-    }
-    let mut sum: c_int = w.write_slice(b"?>");
-    if w.indent != 0 {
-        sum += w.write_byte(b'\n');
-    }
-    w.state = WriterState::None;
-    sum
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// DTD writing
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Write a DTD declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteDTD(xmlTextWriterPtr writer,
-///                            const xmlChar *name,
-///                            const xmlChar *pubid,
-///                            const xmlChar *sysid,
-///                            const xmlChar *subset);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name`, `pubid`, `sysid`, `subset` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTD(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    pubid: *const xmlChar,
-    sysid: *const xmlChar,
-    subset: *const xmlChar,
-) -> c_int {
-    let mut sum: c_int = 0;
-    let ret = unsafe { xmlTextWriterStartDTD(writer, name, pubid, sysid) };
-    if ret == -1 {
-        return ret;
-    }
-    sum += ret;
-    if !subset.is_null() {
-        let ret2 = unsafe { xmlTextWriterWriteString(writer, subset) };
-        if ret2 == -1 {
-            return ret2;
-        }
-        sum += ret2;
-    }
-    let ret3 = unsafe { xmlTextWriterEndDTD(writer) };
-    if ret3 == -1 {
-        return ret3;
-    }
-    sum + ret3
-}
-
-/// Write a DTD element declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteDTDElement(xmlTextWriterPtr writer,
-///                                   const xmlChar *name,
-///                                   const xmlChar *content);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name`, `content` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTDElement(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if content.is_null() {
-        return -1;
-    }
-    let mut sum: c_int = 0;
-    let ret = unsafe { xmlTextWriterStartDTDElement(writer, name) };
-    if ret == -1 {
-        return ret;
-    }
-    sum += ret;
-    let ret2 = unsafe { xmlTextWriterWriteString(writer, content) };
-    if ret2 == -1 {
-        return ret2;
-    }
-    sum += ret2;
-    let ret3 = unsafe { xmlTextWriterEndDTDElement(writer) };
-    if ret3 == -1 {
-        return ret3;
-    }
-    sum + ret3
-}
-
-
-/// Write a DTD entity declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteDTDEntity(xmlTextWriterPtr writer,
-///                                  const xmlChar *name,
-///                                  const xmlChar *content);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name`, `content` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTDEntity(
-    writer: *mut XmlTextWriter,
-    pe: c_int,
-    name: *const xmlChar,
-    pubid: *const xmlChar,
-    sysid: *const xmlChar,
-    ndataid: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if content.is_null() && pubid.is_null() && sysid.is_null() {
-        return -1;
-    }
-    if pe != 0 && !ndataid.is_null() {
-        return -1;
-    }
-    if pubid.is_null() && sysid.is_null() {
-        return unsafe { xmlTextWriterWriteDTDInternalEntity(writer, pe, name, content) };
-    }
-    unsafe { xmlTextWriterWriteDTDExternalEntity(writer, pe, name, pubid, sysid, ndataid) }
-}
-
-/// Write a DTD internal entity (StartDTDEntity + WriteString + EndDTDEntity).
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name`, `content` must be valid null-terminated strings or NULL.
-pub unsafe fn xmlTextWriterWriteDTDInternalEntity(
-    writer: *mut XmlTextWriter,
-    pe: c_int,
-    name: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if name.is_null() || unsafe { *name } == 0 || content.is_null() {
-        return -1;
-    }
-    let mut sum: c_int = 0;
-    let ret = unsafe { xmlTextWriterStartDTDEntity(writer, pe, name) };
-    if ret == -1 {
-        return -1;
-    }
-    sum += ret;
-    let ret2 = unsafe { xmlTextWriterWriteString(writer, content) };
-    if ret2 == -1 {
-        return -1;
-    }
-    sum += ret2;
-    let ret3 = unsafe { xmlTextWriterEndDTDEntity(writer) };
-    if ret3 == -1 {
-        return -1;
-    }
-    sum + ret3
-}
-
-/// Write a DTD external entity (StartDTDEntity + ExternalEntityContents + EndDTDEntity).
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name`, `pubid`, `sysid`, `ndataid` must be valid null-terminated
-///   strings or NULL.
-pub unsafe fn xmlTextWriterWriteDTDExternalEntity(
-    writer: *mut XmlTextWriter,
-    pe: c_int,
-    name: *const xmlChar,
-    pubid: *const xmlChar,
-    sysid: *const xmlChar,
-    ndataid: *const xmlChar,
-) -> c_int {
-    if pubid.is_null() && sysid.is_null() {
-        return -1;
-    }
-    if pe != 0 && !ndataid.is_null() {
-        return -1;
-    }
-    let mut sum: c_int = 0;
-    let ret = unsafe { xmlTextWriterStartDTDEntity(writer, pe, name) };
-    if ret == -1 {
-        return -1;
-    }
-    sum += ret;
-    let ret2 =
-        unsafe { xmlTextWriterWriteDTDExternalEntityContents(writer, pubid, sysid, ndataid) };
-    if ret2 < 0 {
-        return -1;
-    }
-    sum += ret2;
-    let ret3 = unsafe { xmlTextWriterEndDTDEntity(writer) };
-    if ret3 == -1 {
-        return -1;
-    }
-    sum + ret3
-}
-
-/// Write the external-entity contents after `StartDTDEntity` (PUBLIC/SYSTEM
-/// identifiers and NDATA).
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `pubid`, `sysid`, `ndataid` must be valid null-terminated strings or NULL.
-pub unsafe fn xmlTextWriterWriteDTDExternalEntityContents(
-    writer: *mut XmlTextWriter,
-    pubid: *const xmlChar,
-    sysid: *const xmlChar,
-    ndataid: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let w = unsafe { &mut *writer };
-    // UPSTREAM-PARITY: must be directly inside a StartDTDEntity declaration
-    // (DTD_ENTY / DTD_PENT; content already written is rejected).
-    if w.state != WriterState::DTDEntity {
-        return -1;
-    }
-    if w.entity_pe && !ndataid.is_null() {
-        // UPSTREAM-PARITY: notation not allowed with parameter entities.
-        return -1;
-    }
-    let mut sum: c_int = 0;
-    if !pubid.is_null() {
-        if sysid.is_null() {
-            return -1;
-        }
-        sum += w.write_slice(b" PUBLIC ");
-        sum += w.write_byte(w.qchar);
-        sum += w.write_str(pubid);
-        sum += w.write_byte(w.qchar);
-    }
-    if !sysid.is_null() {
-        if pubid.is_null() {
-            sum += w.write_slice(b" SYSTEM");
-        }
-        sum += w.write_byte(b' ');
-        sum += w.write_byte(w.qchar);
-        sum += w.write_str(sysid);
-        sum += w.write_byte(w.qchar);
-    }
-    if !ndataid.is_null() {
-        sum += w.write_slice(b" NDATA ");
-        sum += w.write_str(ndataid);
-    }
-    sum
-}
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Start/End DTD declaration
-/// Start a DTD declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterStartDTD(xmlTextWriterPtr writer,
-///                            const xmlChar *name,
-///                            const xmlChar *pubid,
-///                            const xmlChar *sysid);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name`, `pubid`, `sysid` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartDTD(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    pubid: *const xmlChar,
-    sysid: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() || unsafe { *name } == 0 {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    if w.depth > 0 {
-        // UPSTREAM-PARITY: DTD allowed only in the prolog (no open elements).
-        return -1;
-    }
-
-    let mut sum: c_int = 0;
-    sum += w.write_slice(b"<!DOCTYPE ");
-    sum += w.write_str(name);
-
-    if !pubid.is_null() {
-        if sysid.is_null() {
-            // UPSTREAM-PARITY: PUBLIC requires a system identifier.
-            return -1;
-        }
-        if w.indent != 0 {
-            sum += w.write_byte(b'\n');
-        } else {
-            sum += w.write_byte(b' ');
-        }
-        sum += w.write_slice(b"PUBLIC ");
-        sum += w.write_byte(w.qchar);
-        sum += w.write_str(pubid);
-        sum += w.write_byte(w.qchar);
-    }
-    if !sysid.is_null() {
-        if pubid.is_null() {
-            if w.indent != 0 {
-                sum += w.write_byte(b'\n');
-            } else {
-                sum += w.write_byte(b' ');
-            }
-            sum += w.write_slice(b"SYSTEM ");
-        } else if w.indent != 0 {
-            // UPSTREAM-PARITY: continuation line is indented 7 spaces.
-            sum += w.write_slice(b"\n       ");
-        } else {
-            sum += w.write_byte(b' ');
-        }
-        sum += w.write_byte(w.qchar);
-        sum += w.write_str(sysid);
-        sum += w.write_byte(w.qchar);
-    }
-
-    w.state = WriterState::DTD;
-    sum
-}
-
-/// End a DTD declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterEndDTD(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndDTD(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    if w.state != WriterState::DTD && w.state != WriterState::DTDText {
-        return -1;
-    }
-    let mut sum: c_int = 0;
-    if w.state == WriterState::DTDText {
-        sum += w.write_byte(b']');
-    }
-    sum += w.write_byte(b'>');
-    if w.indent != 0 {
-        sum += w.write_byte(b'\n');
-    }
-    w.state = WriterState::None;
-    sum
-}
-
-/// Internal: begin a DTD child declaration. Returns true when the current
-/// context accepts one. Mirrors upstream: a child inside `<!DOCTYPE name [`
-/// (states DTD/DTDText) emits the deferred ` [` on the first child and
-/// contributes one indentation level; a BARE child at the prolog (state None,
-/// no open elements — upstream's empty node list) is written with NO
-/// indentation and returns to None when closed (SP-14.3.6, 008/OO_008:
-/// `xmlwriter_start_dtd_entity` etc. without `start_dtd`).
-fn dtd_child_begin(w: &mut XmlTextWriter) -> bool {
-    match w.state {
-        WriterState::DTD => {
-            w.write_slice(b" [");
-            if w.indent != 0 {
-                w.write_byte(b'\n');
-            }
-            w.state = WriterState::DTDText;
-            w.dtd_bare = false;
-            true
-        }
-        WriterState::DTDText => {
-            w.dtd_bare = false;
-            true
-        }
-        WriterState::None if w.depth == 0 => {
-            // No DOCTYPE wrapper: the declaration is written bare at the
-            // prolog (upstream: the node list is empty, so no ` [` and no
-            // indentation).
-            w.dtd_bare = true;
-            true
-        }
-        _ => false,
-    }
-}
-
-/// Start a DTD element declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterStartDTDElement(xmlTextWriterPtr writer, const xmlChar *name);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name` must be a valid null-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartDTDElement(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() || unsafe { *name } == 0 {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    if !{ dtd_child_begin(w) } {
-        return -1;
-    }
-    let mut sum: c_int = 0;
-    if !w.dtd_bare {
-        w.dtd_depth += 1;
-        sum += w.write_indent();
-    }
-    sum += w.write_slice(b"<!ELEMENT ");
-    sum += w.write_str(name);
-    w.state = WriterState::DTDElem;
-    sum
-}
-
-/// End a DTD element declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterEndDTDElement(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndDTDElement(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    if w.state != WriterState::DTDElem && w.state != WriterState::DTDElemText {
-        return -1;
-    }
-    let mut sum: c_int = w.write_byte(b'>');
-    if w.indent != 0 {
-        sum += w.write_byte(b'\n');
-    }
-    if w.dtd_bare {
-        w.state = WriterState::None;
-        w.dtd_bare = false;
-    } else {
-        w.state = WriterState::DTDText;
-        w.dtd_depth -= 1;
-    }
-    sum
-}
-
-
-
-/// Start a DTD entity declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterStartDTDEntity(xmlTextWriterPtr writer, const xmlChar *name);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name` must be a valid null-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartDTDEntity(
-    writer: *mut XmlTextWriter,
-    pe: c_int,
-    name: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() || unsafe { *name } == 0 {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    if !{ dtd_child_begin(w) } {
-        return -1;
-    }
-    let mut sum: c_int = 0;
-    if !w.dtd_bare {
-        w.dtd_depth += 1;
-        sum += w.write_indent();
-    }
-    sum += w.write_slice(b"<!ENTITY ");
-    if pe != 0 {
-        sum += w.write_slice(b"% ");
-    }
-    sum += w.write_str(name);
-    w.state = WriterState::DTDEntity;
-    w.entity_pe = pe != 0;
-    sum
-}
-
-/// End a DTD entity declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterEndDTDEntity(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndDTDEntity(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    let mut sum: c_int = 0;
-    if w.state == WriterState::DTDEntityText {
-        sum += w.write_byte(w.qchar);
-    } else if w.state != WriterState::DTDEntity {
-        return -1;
-    }
-    sum += w.write_byte(b'>');
-    if w.indent != 0 {
-        sum += w.write_byte(b'\n');
-    }
-    if w.dtd_bare {
-        w.state = WriterState::None;
-        w.dtd_bare = false;
-    } else {
-        w.state = WriterState::DTDText;
-        w.dtd_depth -= 1;
-    }
-    w.entity_pe = false;
-    sum
-}
-
-/// Start a DTD attribute-list declaration (`<!ATTLIST name`).
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name` must be a valid null-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartDTDAttlist(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() || unsafe { *name } == 0 {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    if !{ dtd_child_begin(w) } {
-        return -1;
-    }
-    let mut sum: c_int = 0;
-    if !w.dtd_bare {
-        w.dtd_depth += 1;
-        sum += w.write_indent();
-    }
-    sum += w.write_slice(b"<!ATTLIST ");
-    sum += w.write_str(name);
-    w.state = WriterState::DTDAttr;
-    sum
-}
-
-/// End a DTD attribute-list declaration.
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndDTDAttlist(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    if w.state != WriterState::DTDAttr && w.state != WriterState::DTDAttrText {
-        return -1;
-    }
-    let mut sum: c_int = w.write_byte(b'>');
-    if w.indent != 0 {
-        sum += w.write_byte(b'\n');
-    }
-    if w.dtd_bare {
-        w.state = WriterState::None;
-        w.dtd_bare = false;
-    } else {
-        w.state = WriterState::DTDText;
-        w.dtd_depth -= 1;
-    }
-    sum
-}
-
-/// Write a DTD attribute-list declaration
-/// (StartDTDAttlist + WriteString + EndDTDAttlist).
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name`, `content` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTDAttlist(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if content.is_null() {
-        return -1;
-    }
-    let mut sum: c_int = 0;
-    let ret = unsafe { xmlTextWriterStartDTDAttlist(writer, name) };
-    if ret == -1 {
-        return -1;
-    }
-    sum += ret;
-    let ret2 = unsafe { xmlTextWriterWriteString(writer, content) };
-    if ret2 == -1 {
-        return -1;
-    }
-    sum += ret2;
-    let ret3 = unsafe { xmlTextWriterEndDTDAttlist(writer) };
-    if ret3 == -1 {
-        return -1;
-    }
-    sum + ret3
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Output management
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Flush the writer's output buffer.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterFlush(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterFlush(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    if w.output.is_null() {
-        return -1;
-    }
-
-    // UPSTREAM-PARITY (xmlwriter.c xmlTextWriterFlush): flush does NOT close
-    // an open start tag — php xmlwriter_flush on a writer mid-start-tag
-    // returns the raw partial bytes (`<foo`, not `<foo>`) exactly like the
-    // oracle (SP-14.3.6, xmlwriter_toMemory_flush_combinations).
-    io::output_buffer_flush(w.output)
-}
-
-/// Set indentation on/off.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterSetIndent(xmlTextWriterPtr writer, int indent);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterSetIndent(
-    writer: *mut XmlTextWriter,
-    indent: c_int,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    unsafe { (*writer).indent = indent };
-    0
-}
-
-/// Set the indentation string.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterSetIndentString(xmlTextWriterPtr writer, const xmlChar *str);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `str` must be a valid null-terminated xmlChar string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterSetIndentString(
-    writer: *mut XmlTextWriter,
-    str: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || str.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    w.indent_string = unsafe { c_str_to_vec(str) };
-    0
-}
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Format / VFormat family
-// ═══════════════════════════════════════════════════════════════════════════════
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Internal helpers
-// ═══════════════════════════════════════════════════════════════════════════════
-
 /// Read an optional NUL-terminated C string into a byte slice (without NUL).
 ///
 /// # SAFETY
@@ -2469,16 +1066,603 @@ unsafe fn opt_c_bytes<'a>(s: *const u8) -> Option<&'a [u8]> {
     }
 }
 
-/// Convert a null-terminated C string to a Vec<u8> (including the null terminator).
-///
-/// # SAFETY
-///
-/// - `s` must be a valid pointer to a null-terminated string.
-unsafe fn c_str_to_vec(s: *const u8) -> Vec<u8> {
-    if s.is_null() {
-        return Vec::new();
+// ═══════════════════════════════════════════════════════════════════════════════
+// C-ABI entry points (thin FFI shims over safe XmlTextWriter methods)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlFreeTextWriter(writer: *mut XmlTextWriter) {
+    if writer.is_null() {
+        return;
     }
-    unsafe { std::ffi::CStr::from_ptr(s as *const c_char).to_bytes_with_nul().to_vec() }
+    let w = unsafe { Box::from_raw(writer) };
+    if !w.output.is_null() {
+        io::output_buffer_flush(w.output);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlNewTextWriter(out: *mut _xmlOutputBuffer) -> *mut XmlTextWriter {
+    if out.is_null() {
+        return ptr::null_mut();
+    }
+    XmlTextWriter::new(out)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlNewTextWriterFilename(
+    uri: *const c_char,
+    compression: c_int,
+) -> *mut XmlTextWriter {
+    if uri.is_null() {
+        return ptr::null_mut();
+    }
+    let out = io::output_buffer_create_filename_routed(uri, ptr::null_mut(), compression);
+    if out.is_null() {
+        return ptr::null_mut();
+    }
+    XmlTextWriter::new(out)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterStartDocument(
+    writer: *mut XmlTextWriter,
+    version: *const c_char,
+    encoding: *const c_char,
+    standalone: *const c_char,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let w = unsafe { &mut *writer };
+    let (ver, enc_bytes, sa_bytes) = unsafe {
+        (
+            opt_c_bytes(version as *const u8).unwrap_or(b"1.0"),
+            opt_c_bytes(encoding as *const u8),
+            opt_c_bytes(standalone as *const u8),
+        )
+    };
+    let mut sum: c_int = 0;
+    sum += w.write_slice(b"<?xml version=");
+    sum += w.write_byte(w.qchar);
+    sum += w.write_bytes(ver);
+    sum += w.write_byte(w.qchar);
+
+    if let Some(enc) = enc_bytes {
+        if w.output.is_null() {
+            return -1;
+        }
+        let handler = crate::libxml2::xml::encoding::xmlFindCharEncodingHandler(encoding);
+        if handler.is_null() {
+            return -1;
+        }
+        unsafe {
+            let ob = &mut *w.output;
+            ob.encoder = handler as *mut c_void;
+            if ob.conv.is_null() {
+                ob.conv = io::buf_create(4000) as *mut c_void;
+            }
+        }
+        io::output_buffer_reset_bom(w.output);
+        sum += w.write_slice(b" encoding=");
+        sum += w.write_byte(w.qchar);
+        sum += w.write_bytes(enc);
+        sum += w.write_byte(w.qchar);
+        w.encoder_active = true;
+    }
+
+    if let Some(sa) = sa_bytes {
+        sum += w.write_slice(b" standalone=");
+        sum += w.write_byte(w.qchar);
+        sum += w.write_bytes(sa);
+        sum += w.write_byte(w.qchar);
+    }
+
+    sum += w.write_slice(b"?>\n");
+    w.state = WriterState::None;
+    sum
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterEndDocument(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).end_document() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterStartElement(
+    writer: *mut XmlTextWriter,
+    name: *const xmlChar,
+) -> c_int {
+    let Some(name_b) = (unsafe { opt_c_bytes(name) }) else {
+        return -1;
+    };
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).start_element(name_b) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterEndElement(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).end_element() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterStartElementNS(
+    writer: *mut XmlTextWriter,
+    prefix: *const xmlChar,
+    name: *const xmlChar,
+    namespaceURI: *const xmlChar,
+) -> c_int {
+    let Some(name_b) = (unsafe { opt_c_bytes(name) }) else {
+        return -1;
+    };
+    if writer.is_null() {
+        return -1;
+    }
+    let (prefix_b, ns_b) = unsafe { (opt_c_bytes(prefix), opt_c_bytes(namespaceURI)) };
+    unsafe { (&mut *writer).start_element_ns(prefix_b, name_b, ns_b) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWriteElement(
+    writer: *mut XmlTextWriter,
+    name: *const xmlChar,
+    content: *const xmlChar,
+) -> c_int {
+    let Some(name_b) = (unsafe { opt_c_bytes(name) }) else {
+        return -1;
+    };
+    if writer.is_null() {
+        return -1;
+    }
+    let content_b = unsafe { opt_c_bytes(content) };
+    unsafe { (&mut *writer).write_element(name_b, content_b) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWriteElementNS(
+    writer: *mut XmlTextWriter,
+    prefix: *const xmlChar,
+    name: *const xmlChar,
+    nsURI: *const xmlChar,
+    content: *const xmlChar,
+) -> c_int {
+    let Some(name_b) = (unsafe { opt_c_bytes(name) }) else {
+        return -1;
+    };
+    if writer.is_null() {
+        return -1;
+    }
+    let (p, u, c) = unsafe { (opt_c_bytes(prefix), opt_c_bytes(nsURI), opt_c_bytes(content)) };
+    unsafe { (&mut *writer).write_element_ns(p, name_b, u, c) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterFullEndElement(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).full_end_element() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWriteAttribute(
+    writer: *mut XmlTextWriter,
+    name: *const xmlChar,
+    content: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let (Some(n), Some(c)) = (unsafe { (opt_c_bytes(name), opt_c_bytes(content)) }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).write_attribute(n, c) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWriteAttributeNS(
+    writer: *mut XmlTextWriter,
+    prefix: *const xmlChar,
+    name: *const xmlChar,
+    nsURI: *const xmlChar,
+    content: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let (p, Some(n), u, Some(c)) = (unsafe {
+        (
+            opt_c_bytes(prefix),
+            opt_c_bytes(name),
+            opt_c_bytes(nsURI),
+            opt_c_bytes(content),
+        )
+    }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).write_attribute_ns(p, n, u, c) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterStartAttribute(
+    writer: *mut XmlTextWriter,
+    name: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let Some(n) = (unsafe { opt_c_bytes(name) }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).start_attribute(n) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterStartAttributeNS(
+    writer: *mut XmlTextWriter,
+    prefix: *const xmlChar,
+    name: *const xmlChar,
+    nsURI: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let (p, Some(n), u) = (unsafe { (opt_c_bytes(prefix), opt_c_bytes(name), opt_c_bytes(nsURI)) })
+    else {
+        return -1;
+    };
+    unsafe { (&mut *writer).start_attribute_ns(p, n, u) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterEndAttribute(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).end_attribute() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWriteString(
+    writer: *mut XmlTextWriter,
+    content: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let Some(c) = (unsafe { opt_c_bytes(content) }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).write_string(c) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWriteRaw(
+    writer: *mut XmlTextWriter,
+    content: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let Some(c) = (unsafe { opt_c_bytes(content) }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).write_raw_bytes(c) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWriteCDATA(
+    writer: *mut XmlTextWriter,
+    content: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let c = unsafe { opt_c_bytes(content) };
+    unsafe { (&mut *writer).write_cdata(c) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterStartCDATA(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).start_cdata() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterEndCDATA(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).end_cdata() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWriteComment(
+    writer: *mut XmlTextWriter,
+    content: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let Some(c) = (unsafe { opt_c_bytes(content) }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).write_comment(c) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterStartComment(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).start_comment() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterEndComment(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).end_comment() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWritePI(
+    writer: *mut XmlTextWriter,
+    target: *const xmlChar,
+    content: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let (Some(t), c) = (unsafe { (opt_c_bytes(target), opt_c_bytes(content)) }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).write_pi(t, c) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterStartPI(
+    writer: *mut XmlTextWriter,
+    target: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let Some(t) = (unsafe { opt_c_bytes(target) }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).start_pi(t) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterEndPI(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).end_pi() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWriteDTD(
+    writer: *mut XmlTextWriter,
+    name: *const xmlChar,
+    pubid: *const xmlChar,
+    sysid: *const xmlChar,
+    subset: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let (Some(n), p, s, sub) = (unsafe {
+        (
+            opt_c_bytes(name),
+            opt_c_bytes(pubid),
+            opt_c_bytes(sysid),
+            opt_c_bytes(subset),
+        )
+    }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).write_dtd(n, p, s, sub) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWriteDTDElement(
+    writer: *mut XmlTextWriter,
+    name: *const xmlChar,
+    content: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let (Some(n), Some(c)) = (unsafe { (opt_c_bytes(name), opt_c_bytes(content)) }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).write_dtd_element(n, c) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWriteDTDEntity(
+    writer: *mut XmlTextWriter,
+    pe: c_int,
+    name: *const xmlChar,
+    pubid: *const xmlChar,
+    sysid: *const xmlChar,
+    ndataid: *const xmlChar,
+    content: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let (Some(n), p, s, nd, c) = (unsafe {
+        (
+            opt_c_bytes(name),
+            opt_c_bytes(pubid),
+            opt_c_bytes(sysid),
+            opt_c_bytes(ndataid),
+            opt_c_bytes(content),
+        )
+    }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).write_dtd_entity(pe != 0, n, p, s, nd, c) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterStartDTD(
+    writer: *mut XmlTextWriter,
+    name: *const xmlChar,
+    pubid: *const xmlChar,
+    sysid: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let (Some(n), p, s) = (unsafe { (opt_c_bytes(name), opt_c_bytes(pubid), opt_c_bytes(sysid)) })
+    else {
+        return -1;
+    };
+    unsafe { (&mut *writer).start_dtd(n, p, s) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterEndDTD(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).end_dtd() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterStartDTDElement(
+    writer: *mut XmlTextWriter,
+    name: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let Some(n) = (unsafe { opt_c_bytes(name) }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).start_dtd_element(n) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterEndDTDElement(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).end_dtd_element() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterStartDTDEntity(
+    writer: *mut XmlTextWriter,
+    pe: c_int,
+    name: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let Some(n) = (unsafe { opt_c_bytes(name) }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).start_dtd_entity(pe != 0, n) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterEndDTDEntity(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).end_dtd_entity() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterStartDTDAttlist(
+    writer: *mut XmlTextWriter,
+    name: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let Some(n) = (unsafe { opt_c_bytes(name) }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).start_dtd_attlist(n) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterEndDTDAttlist(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (&mut *writer).end_dtd_attlist() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterWriteDTDAttlist(
+    writer: *mut XmlTextWriter,
+    name: *const xmlChar,
+    content: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let (Some(n), Some(c)) = (unsafe { (opt_c_bytes(name), opt_c_bytes(content)) }) else {
+        return -1;
+    };
+    unsafe { (&mut *writer).write_dtd_attlist(n, c) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterFlush(writer: *mut XmlTextWriter) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let w = unsafe { &mut *writer };
+    if w.output.is_null() {
+        return -1;
+    }
+    io::output_buffer_flush(w.output)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterSetIndent(
+    writer: *mut XmlTextWriter,
+    indent: c_int,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    unsafe { (*writer).indent = indent };
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn xmlTextWriterSetIndentString(
+    writer: *mut XmlTextWriter,
+    str: *const xmlChar,
+) -> c_int {
+    if writer.is_null() {
+        return -1;
+    }
+    let Some(s) = (unsafe { opt_c_bytes(str) }) else {
+        return -1;
+    };
+    unsafe { (*writer).indent_string = s.to_vec() };
+    0
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

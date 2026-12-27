@@ -360,64 +360,7 @@ impl XPathContext {
         }
     }
 
-    /// Set the context list for `position()` / `last()`.
-    ///
-    /// Updates `context_list`, `context_size`, and resets
-    /// `context_position` and `proximity_position` to 1.
-    ///
-    /// The context node is not changed by this call; use
-    /// [`set_context_node`](Self::set_context_node) to update it.
-    pub fn set_context_list(&mut self, nodes: Vec<*mut _xmlNode>) {
-        self.context_size = nodes.len() as i32;
-        self.context_list = nodes;
-        self.context_position = 1;
-        self.proximity_position = 1;
-    }
 
-    /// Look up a variable by name.
-    ///
-    /// Checks the local `variables` map first. If the variable is not found
-    /// there, and a `var_lookup_func` callback is registered, the callback
-    /// is invoked with the variable name and its namespace (currently passed
-    /// as null since our Rust-side variables have no namespace component).
-    ///
-    /// Returns `None` if the variable is not bound.
-    ///
-    /// # Note
-    ///
-    /// When the C callback path is used, the returned `_xmlXPathObject` is
-    /// converted into an `XPathValue`. Currently this path is a placeholder;
-    /// a full implementation would call into `xmlXPathObject` conversion
-    /// routines.
-    pub fn resolve_variable(&self, name: &str) -> Option<XPathValue> {
-        // Check local Rust-side variables first.
-        if let Some(value) = self.variables.get(name) {
-            return Some(value.clone());
-        }
-
-        // Fall back to the C callback if registered.
-        if let Some(lookup) = self.var_lookup_func {
-            // Convert the name to a C string (xmlChar*).
-            let c_name: Vec<xmlChar> = name.bytes().collect();
-            // SAFETY: We call the C callback with the user-provided data pointer.
-            // The callback must not panic and must handle null inputs gracefully.
-            let result = unsafe { lookup(self.var_lookup_data, std::ptr::null(), c_name.as_ptr()) };
-            if !result.is_null() {
-                // TODO: Convert _xmlXPathObject to XPathValue.
-                // For now, free the object and return a placeholder.
-                // In a full implementation this would inspect result.type_
-                // and extract the appropriate value.
-                {
-                    // We cannot easily convert without more ABI support.
-                    // Return None for now — the C callback path is for
-                    // interop scenarios where the caller handles conversion.
-                    let _ = result; // would free with xmlXPathFreeObject
-                }
-            }
-        }
-
-        None
-    }
 
     /// Look up a variable by expanded name, as 2.9.14's
     /// xmlXPathVariableLookupNS: the registered lookup function first
@@ -572,58 +515,9 @@ impl XPathContext {
         self.functions.insert(name.to_string(), Box::new(func));
     }
 
-    /// Bind a variable using the PUBLIC XPath registration semantics.
-    ///
-    /// A new registration REPLACES any existing binding (upstream
-    /// `xmlXPathRegisterVariableNS` -> `xmlHashUpdateEntry2`). This is the
-    /// contract of the exported `xmlXPathRegisterVariable[NS]` API and of a
-    /// host that evaluates plain XPath.
-    ///
-    /// XSLT lexical/dynamic scoping is a DIFFERENT notion of ownership and must
-    /// NOT use this method: a template parameter may shadow an outer variable of
-    /// the same name and popping it must restore the outer value. That is
-    /// [`push_scoped_variable`](Self::push_scoped_variable) /
-    /// [`pop_scoped_variable`](Self::pop_scoped_variable).
-    pub fn set_variable(&mut self, name: &str, value: XPathValue) {
-        self.variables.insert(name.to_string(), value);
-    }
 
-    /// Remove a variable binding (upstream `xmlXPathRegisterVariableNS` with a
-    /// NULL value -> `xmlHashRemoveEntry2`). Any XSLT shadow stack for the name
-    /// is discarded so a later pop cannot resurrect it.
-    pub fn remove_variable(&mut self, name: &str) {
-        self.variables.remove(name);
-        self.variable_shadow.remove(name);
-    }
 
-    /// Push an XSLT-scoped binding, preserving the current value so
-    /// [`pop_scoped_variable`](Self::pop_scoped_variable) restores it instead of
-    /// deleting the name (recursive templates re-bind `$caller`-style parameters
-    /// on every call).
-    pub fn push_scoped_variable(&mut self, name: &str, value: XPathValue) {
-        if let Some(previous) = self.variables.insert(name.to_string(), value) {
-            self.variable_shadow
-                .entry(name.to_string())
-                .or_default()
-                .push(previous);
-        }
-    }
 
-    /// Pop an XSLT-scoped binding, restoring the shadowed value if one exists
-    /// and otherwise removing the name.
-    pub fn pop_scoped_variable(&mut self, name: &str) {
-        if let Some(stack) = self.variable_shadow.get_mut(name) {
-            if let Some(previous) = stack.pop() {
-                if stack.is_empty() {
-                    self.variable_shadow.remove(name);
-                }
-                self.variables.insert(name.to_string(), previous);
-                return;
-            }
-            self.variable_shadow.remove(name);
-        }
-        self.variables.remove(name);
-    }
 
     /// Register a namespace binding.
     ///
@@ -680,24 +574,7 @@ impl XPathContext {
         self.recursion_depth -= 1;
     }
 
-    /// Returns `true` if a context node is set (non-null).
-    pub const fn has_context_node(&self) -> bool {
-        !self.context_node.is_null()
-    }
 
-    /// Reset the context to its initial state, keeping the document pointer.
-    ///
-    /// Clears the context node, context list, error, and recursion depth.
-    /// Variable, namespace, and function bindings are preserved.
-    pub fn reset(&mut self) {
-        self.context_node = std::ptr::null_mut();
-        self.context_position = 1;
-        self.context_size = 1;
-        self.error = None;
-        self.proximity_position = 1;
-        self.context_list.clear();
-        self.recursion_depth = 0;
-    }
 
     /// Returns the current proximity position (1-based).
     ///
@@ -713,20 +590,7 @@ impl XPathContext {
         self.context_size
     }
 
-    /// Advance the proximity position by one.
-    ///
-    /// Called when iterating over the context list during predicate
-    /// evaluation.
-    pub const fn advance_position(&mut self) {
-        self.proximity_position += 1;
-        self.context_position = self.proximity_position;
-    }
 
-    /// Rewind the proximity position to 1.
-    pub const fn reset_position(&mut self) {
-        self.proximity_position = 1;
-        self.context_position = 1;
-    }
 }
 
 impl Default for XPathContext {

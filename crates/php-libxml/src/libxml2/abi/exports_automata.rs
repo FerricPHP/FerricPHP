@@ -127,7 +127,7 @@ use core::ptr;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_int;
 
 use crate::libxml2::abi::structs::_xmlNode;
 use crate::libxml2::abi::types::xmlChar;

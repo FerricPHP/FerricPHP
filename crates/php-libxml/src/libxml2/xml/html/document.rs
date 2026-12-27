@@ -1376,7 +1376,7 @@ fn flush_char_data(ctxt: &mut HtmlParserCtxt, buf: &[u8]) {
     if ctxt.disable_sax {
         return;
     }
-    if { are_blanks(ctxt, buf) } {
+    if are_blanks(ctxt, buf) {
         if ctxt.options & (XML_PARSE_NOBLANKS as c_int) == 0 {
             { sax_characters(ctxt, buf) };
         } else {
@@ -1596,7 +1596,7 @@ pub(super) fn parse_end_tag(ctxt: &mut HtmlParserCtxt) -> bool {
     if cur(ctxt) == b'>' {
         next_char(ctxt);
     }
-    { end_tag_named(ctxt, &name) }
+    end_tag_named(ctxt, &name)
 }
 
 /// `htmlParserFinishElementParsing`.

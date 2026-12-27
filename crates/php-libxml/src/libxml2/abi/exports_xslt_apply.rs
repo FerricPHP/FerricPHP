@@ -77,10 +77,9 @@
 #![allow(unused_variables)]
 
 use core::ptr;
-use std::os::raw::{c_int, c_void};
+use std::os::raw::c_void;
 
 use crate::libxml2::abi::structs::*;
-use crate::libxml2::abi::types::xmlElementType::*;
 use crate::libxml2::abi::types::*;
 
 // ═══════════════════════════════════════════════════════════════════════════════

@@ -88,7 +88,6 @@
 use core::ffi::c_char;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering;
-use std::os::raw::c_int;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Target Version Constants

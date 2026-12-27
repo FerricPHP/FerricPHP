@@ -112,16 +112,13 @@ use core::ptr;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::os::raw::{c_char, c_int, c_uint, c_ulong};
+use std::os::raw::{c_char, c_int};
 
 use crate::libxml2::abi::callbacks::{
-    xmlStructuredErrorFunc, xmlValidityErrorFunc, xmlValidityWarningFunc,
-};
-use crate::libxml2::abi::structs::{
-    _xmlParserCtxt, _xmlSAXHandler,
+    xmlStructuredErrorFunc, xmlValidityErrorFunc,
 };
 use crate::libxml2::abi::types::{
-    xmlChar, xmlErrorLevel, XML_FROM_SCHEMASP, XML_FROM_SCHEMASV,
+    xmlErrorLevel, XML_FROM_SCHEMASP, XML_FROM_SCHEMASV,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════════

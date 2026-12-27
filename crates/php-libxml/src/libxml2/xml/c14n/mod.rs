@@ -1183,7 +1183,7 @@ unsafe fn c14n_serialize_attributes(
                 let mut attr = unsafe { (*tmp).properties };
                 while !attr.is_null() {
                     let a = unsafe { &*attr };
-                    if { is_xml_attr_ref(a) } {
+                    if is_xml_attr_ref(a) {
                         let dup = list.iter().any(|o| unsafe {
                             compare_attrs(o.attr, attr) == std::cmp::Ordering::Equal
                         });

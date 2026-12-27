@@ -102,7 +102,6 @@
 //! Initialization, cleanup, reference counting, thread-local error state,
 //! parser defaults, and catalog defaults are fully implemented.
 
-use std::os::raw::c_int;
 
 /// Initialize the parser globals.
 ///
