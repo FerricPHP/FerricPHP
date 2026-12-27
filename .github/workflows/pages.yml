@@ -10,7 +10,8 @@ on:
       - 'scripts/build-wasm-apps.sh'
       - 'scripts/test-wasm.mjs'
       - 'scripts/generate-site-data.py'
-      - '*-2026.full-test-run.log'
+      - '*.full-test-run.log'
+      - 'logs/*.full-test-run.log'
       - '.github/workflows/pages.yml'
   schedule:
     # Rebuild & redeploy the website and ferricphp.wasm once per day (03:00 UTC)
