@@ -6658,8 +6658,42 @@ impl Drop for HashTable {
 }
 
 impl HashTable {
+    /// Debug builds, before a table is freed: each element stands on the
+    /// chain of its hash, no chain leads anywhere else, and each ends. A
+    /// value written over a whole bucket breaks it (the link is in `u2`).
+    #[cfg(debug_assertions)]
+    #[allow(clippy::cast_possible_truncation)] // the hash's low word picks the chain
+    fn assert_chains(&self) {
+        // (`index_reset` emptied the heads of a table being sorted.)
+        if self.cap == 0 || self.is_packed() || self.flags & INDEX_RESET != 0 {
+            return;
+        }
+        // SAFETY: a hash's heads and buckets, each index checked first.
+        unsafe {
+            let (mut steps, mut found) = (0, 0);
+            for slot in 0..self.mask.wrapping_neg() {
+                let head: *const u32 = self.head(slot);
+                let mut i = *head;
+                while i != INVALID {
+                    assert!(i < self.used, "hash chain: a link to {i} of {}", self.used);
+                    let b = self.bucket(i);
+                    let own: *const u32 = self.head(*b_h(b) as u32);
+                    assert!(own == head, "hash chain: element {i} on another's chain");
+                    steps += 1;
+                    assert!(steps <= self.used, "hash chain: it never ends");
+                    found += u32::from((*b).val.is_def());
+                    i = *b_next(b);
+                }
+            }
+            let held = (0..self.used).filter(|&i| (*self.bucket(i)).val.is_def());
+            assert_eq!(found as usize, held.count(), "hash chain: elements on none");
+        }
+    }
+
     #[inline(never)]
     fn destroy(&mut self) {
+        #[cfg(debug_assertions)]
+        self.assert_chains();
         // SAFETY: every element below `used` is initialised; each is
         // released once; the block has the layout it was allocated with.
         unsafe {
@@ -8094,6 +8128,8 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
             (*b).gc.set(0);
         }
         let t = &(*b).table;
+        #[cfg(debug_assertions)]
+        t.assert_chains();
         let cap = t.cap;
         // `HASH_FLAG_UNINITIALIZED`: no data block, so nothing stored.
         if cap != 0 {
@@ -8716,6 +8752,19 @@ mod tests {
 
     fn ints(t: &HashTable) -> Vec<i64> {
         t.values().filter_map(Value::as_int).collect()
+    }
+
+    /// A value written over a whole bucket is noticed when the table goes.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "hash chain")]
+    fn a_lost_link_is_noticed() {
+        let mut t = HashTable::new();
+        for k in [16, 3, 11, 19] {
+            t.insert(k, Value::Int(k));
+        }
+        // SAFETY: a live bucket, its value an int.
+        unsafe { ptr::write(&raw mut (*t.find_int(11)).val, Value::Int(0)) };
     }
 
     /// The chain link lives in each element's `u2` (`Z_NEXT`): writing
@@ -9646,7 +9695,8 @@ mod tests {
             let mut cache_dyn = 0usize;
             let p3 = t.symtab_bind_cached(&ZStr::from("dyn"), &mut cache_dyn);
             assert!((*p3).is_null());
-            *p3 = Value::Int(77);
+            // (Through `set`: the bucket's `u2` links its hash chain.)
+            (*p3).set(Value::Int(77));
             assert_eq!(
                 (*t.symtab_bind_cached(&ZStr::from("dyn"), &mut cache_dyn)).as_int(),
                 Some(77)
