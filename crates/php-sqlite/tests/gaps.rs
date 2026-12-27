@@ -170,6 +170,7 @@ gaps! {
     update_delete_limit_more,
 
     // Found with the test suites of Laravel and Doctrine.
+    empty_statements,
     ends_of_statements,
     vacuum_empty,
     unknown_database,

@@ -2349,6 +2349,7 @@ impl Connection {
         self.set_error(SQLITE_OK, None);
         let mut rest: &[u8] = until_nul(sql);
         while !rest.is_empty() {
+            rest = &rest[compat::empty_statements(rest)..];
             let (mut stmt, used) = match self.prepare_engine(rest) {
                 Ok(v) => v,
                 Err(rc) => return Err((rc, Some(self.errmsg()))),
@@ -2553,19 +2554,21 @@ impl Connection {
     /// statement, exactly like the C API.
     pub fn prepare(self: &Rc<Self>, sql: &[u8]) -> Result<RawStatement, i32> {
         let sql = until_nul(sql);
-        let (mut stmt, used) = self.prepare_engine(sql)?;
+        let empty = compat::empty_statements(sql);
+        let text = &sql[empty..];
+        let (mut stmt, used) = self.prepare_engine(text)?;
         let opens = self.rules.names_file.get();
         // A `journal_mode` pragma runs here ([`RawStatement::step`]): the
         // engine statement stands for its one row.
         let journal = stmt
             .as_ref()
             .filter(|_| self.as_written.get())
-            .and_then(|_| journal_pragma(&sql[..used]));
+            .and_then(|_| journal_pragma(&text[..used]));
         let change = stmt
             .as_ref()
             .filter(|_| self.as_written.get())
-            .and_then(|_| self.schema_change(&sql[..used]));
-        if stmt.is_some() && opens_temp(&sql[..used]) {
+            .and_then(|_| self.schema_change(&text[..used]));
+        if stmt.is_some() && opens_temp(&text[..used]) {
             self.temp_open.set(true);
         }
         if journal.is_some() {
@@ -2580,7 +2583,8 @@ impl Connection {
             change,
             opens_in: opens.map(|_| self.asked_in.take().unwrap_or_default()),
             stmt: RefCell::new(stmt),
-            sql: sql[..used].into(),
+            sql: sql[..empty + used].into(),
+            empty,
             conn: Rc::clone(self),
             stepping: Cell::new(0),
             finalize_pending: Cell::new(false),
@@ -3607,6 +3611,8 @@ pub(crate) struct RawStatement {
     /// The statement's text as given, through its tail (`p->zSql`): the
     /// engine keeps it trimmed, and as UTF-8.
     sql: Box<[u8]>,
+    /// The length of the empty statements before it in `sql`.
+    empty: usize,
     conn: Rc<Connection>,
     stepping: Cell<u32>,
     finalize_pending: Cell<bool>,
@@ -3625,6 +3631,11 @@ impl std::fmt::Debug for RawStatement {
 }
 
 impl RawStatement {
+    /// The statement's text without the empty statements before it.
+    fn text(&self) -> &[u8] {
+        &self.sql[self.empty..]
+    }
+
     /// Runs `f` on the engine statement, unless it is NULL or borrowed (a
     /// callback reaching back into the statement it runs from).
     fn with<R>(&self, f: impl FnOnce(&mut tc::Statement) -> R) -> Option<R> {
@@ -3702,7 +3713,7 @@ impl RawStatement {
             2 => b"EXPLAIN QUERY PLAN ".to_vec(),
             _ => Vec::new(),
         };
-        text.extend_from_slice(without_explain(&self.sql));
+        text.extend_from_slice(without_explain(self.text()));
         let Some(mut fresh) = self.conn.prepare_engine(&text)?.0 else {
             return Err(SQLITE_ERROR);
         };
@@ -3780,7 +3791,7 @@ impl RawStatement {
             }
         }
         if self.state.get() == StepState::Ready {
-            if let Err((code, message)) = self.conn.prepare_vacuum(&self.sql) {
+            if let Err((code, message)) = self.conn.prepare_vacuum(self.text()) {
                 drop(guard);
                 return self.failed(code, message);
             }
@@ -3811,7 +3822,7 @@ impl RawStatement {
         }
         self.stepping.set(self.stepping.get() - 1);
         self.conn.ran(stmt);
-        let mut res = res.map_err(|e| self.conn.error_in(e, &self.sql));
+        let mut res = res.map_err(|e| self.conn.error_in(e, self.text()));
         if let (Some(change), Some(begun)) = (&self.change, begun) {
             if res.is_err() {
                 let _ = stmt.reset();
@@ -4077,7 +4088,7 @@ impl RawStatement {
     pub fn column_name(&self, col: i32) -> Option<Vec<u8>> {
         let col = self.column_index(col)?;
         let name = self.with(|s| s.get_column_name(col).as_bytes().to_vec())?;
-        if name == b"busy_timeout" && starts_with_keyword(&self.sql, b"pragma") {
+        if name == b"busy_timeout" && starts_with_keyword(self.text(), b"pragma") {
             return Some(b"timeout".to_vec());
         }
         Some(name)
@@ -4131,7 +4142,7 @@ impl RawStatement {
             Some(name.as_bytes().to_vec())
         }
         let col = self.column_index(col)?;
-        if starts_with_keyword(&self.sql, b"pragma") {
+        if starts_with_keyword(self.text(), b"pragma") {
             // Its rows are of a query that stands for it.
             return None;
         }
@@ -4146,7 +4157,7 @@ impl RawStatement {
         if !self.sql.contains(&b'(') || self.isexplain() != 0 {
             return None;
         }
-        let query = rewrite::scalar_query(std::str::from_utf8(&self.sql).ok()?, col)?;
+        let query = rewrite::scalar_query(std::str::from_utf8(self.text()).ok()?, col)?;
         let conn = self.conn.engine()?;
         let _preparing = dialect::preparing(&conn);
         f(&conn.prepare(query).ok()?)
@@ -4167,7 +4178,7 @@ impl RawStatement {
         self.with(|s| {
             let expanded = turso_sqlite::expanded_sql(s);
             let trimmed = s.get_sql();
-            match std::str::from_utf8(&self.sql)
+            match std::str::from_utf8(self.text())
                 .ok()
                 .and_then(|raw| raw.find(trimmed).map(|at| (raw, at)))
             {
@@ -4185,8 +4196,8 @@ impl RawStatement {
 
     /// `sqlite3_stmt_readonly()`.
     pub fn readonly(&self) -> bool {
-        if starts_with_keyword(&self.sql, b"vacuum") {
-            let name = compat::vacuumed(&self.sql, &compat::tokens(&self.sql));
+        if starts_with_keyword(self.text(), b"vacuum") {
+            let name = compat::vacuumed(self.text(), &compat::tokens(self.text()));
             return name.is_some_and(|n| n.eq_ignore_ascii_case("temp"));
         }
         if self.journal.is_some() {
