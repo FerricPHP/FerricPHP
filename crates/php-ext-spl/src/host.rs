@@ -774,10 +774,30 @@ impl SplHost for VmHost<'_> {
         self.vm_rt(r)
     }
 
-    fn class_is_a(&mut self, class: &ZStr, parent: &str) -> Option<bool> {
-        let cls = self.vm.find_class(class.as_bytes())?;
+    fn class_is_a(&mut self, class: &ZStr, parent: &str) -> RtResult<Option<bool>> {
+        let found = self.vm.lookup_class(class);
+        let Some(cls) = self.vm_rt(found)? else {
+            return Ok(None);
+        };
         let lc = parent.trim_start_matches('\\').to_ascii_lowercase();
-        Some(cls.instance_of_name(lc.as_bytes()))
+        Ok(Some(cls.instance_of_name(lc.as_bytes())))
+    }
+
+    fn throw_after(&mut self, earlier: RuntimeError, later: RuntimeError) -> RuntimeError {
+        let previous = match &earlier {
+            RuntimeError::Thrown(v) => v.clone().try_into_obj().ok(),
+            _ => None,
+        };
+        let Some(previous) = previous else {
+            return earlier;
+        };
+        match rt_throw(self.vm, later) {
+            Throw::Exception(o) => {
+                self.vm.chain_exception(&o, &previous);
+                RuntimeError::Thrown(Value::Object(o))
+            }
+            other => to_rt(self.vm, other),
+        }
     }
 
     fn call_callable(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value> {
@@ -1182,8 +1202,12 @@ impl SplHost for BridgedHost {
     fn instantiate(&mut self, class: &ZStr, args: &[Value]) -> RtResult<Obj> {
         lent_rt(|h| h.instantiate(class, args))
     }
-    fn class_is_a(&mut self, class: &ZStr, parent: &str) -> Option<bool> {
-        lent(|h| h.class_is_a(class, parent)).flatten()
+    fn class_is_a(&mut self, class: &ZStr, parent: &str) -> RtResult<Option<bool>> {
+        lent_rt(|h| h.class_is_a(class, parent))
+    }
+    fn throw_after(&mut self, earlier: RuntimeError, later: RuntimeError) -> RuntimeError {
+        lent(|h| h.throw_after(earlier, later))
+            .unwrap_or_else(|| RuntimeError::Error("the VM is not available".to_string()))
     }
     fn call_callable(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value> {
         lent_rt(|h| h.call_callable(callable, args))
