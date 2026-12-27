@@ -95,19 +95,10 @@ pub(crate) fn second(
     if insts.len() > MOST_INSTS || insts.len() < 3 || isa.pointer_type() != I64 {
         return None;
     }
-    // php-pcre: the assertions and `OP_FAIL` have the code of the first
-    // scheme, and so have UTF mode and the word boundaries of a class.
-    let asserts = |inst: &Inst| {
-        matches!(
-            inst,
-            Inst::Assert { .. }
-                | Inst::AssertKet { .. }
-                | Inst::Reverse(_)
-                | Inst::Fail
-                | Inst::Boundary { .. }
-        )
-    };
-    if prog.utf() || insts.iter().any(asserts) {
+    // php-pcre: UTF mode and the word boundaries of a class have the code
+    // of the first scheme.
+    let boundary = |inst: &Inst| matches!(inst, Inst::Boundary { .. });
+    if prog.utf() || insts.iter().any(boundary) {
         return None;
     }
     let mut kets = vec![usize::MAX; insts.len()];
@@ -421,8 +412,10 @@ impl<'p> Two<'p, '_> {
     /// `Alt` or the ket after it.
     fn branches(&self, bra: usize, ket: usize) -> Option<Vec<(usize, usize)>> {
         let insts = self.insts();
-        let (Inst::OuterBra { next } | Inst::Bra { next } | Inst::Group { next }) =
-            *insts.get(bra)?
+        let (Inst::OuterBra { next }
+        | Inst::Bra { next }
+        | Inst::Group { next }
+        | Inst::Assert { next, .. }) = *insts.get(bra)?
         else {
             return None;
         };
@@ -454,6 +447,13 @@ impl<'p> Two<'p, '_> {
         self.insts()[from..to]
             .iter()
             .any(|inst| matches!(*inst, Inst::Ket { cap, .. } if cap != 0))
+    }
+
+    /// php-pcre: whether the instructions have a group that repeats.
+    fn has_repeated(&self, from: usize, to: usize) -> bool {
+        self.insts()[from..to]
+            .iter()
+            .any(|inst| matches!(*inst, Inst::Ket { kind, .. } if kind != OP_KET))
     }
 
     fn tries(&mut self) -> Option<()> {
@@ -837,10 +837,95 @@ impl<'p> Two<'p, '_> {
                 }
                 Inst::BraZero { .. } => (fail, i) = self.group(i + 1, true, fail)?,
                 Inst::SkipZero { after } => i = after as usize,
+                // php-pcre: assertions, `OP_REVERSE` and `OP_FAIL`.
+                Inst::Assert { ket, not, .. } => {
+                    self.assertion(i, ket as usize, not, fail)?;
+                    i = ket as usize + 1;
+                }
+                Inst::Reverse(count) => {
+                    let e = self.get(self.eptr);
+                    let count = i64::from(count);
+                    let cc = IntCC::UnsignedGreaterThanOrEqual;
+                    let ok = self.em.b.ins().icmp_imm_u(cc, e, count);
+                    self.need(ok, fail);
+                    let e = self.add(e, -count);
+                    self.set(self.eptr, e);
+                    i += 1;
+                }
+                Inst::Fail => {
+                    self.jump(fail);
+                    let never = self.block();
+                    self.at(never);
+                    i += 1;
+                }
                 _ => return None,
             }
         }
         Some(fail)
+    }
+
+    /// php-pcre: an assertion, whose ket is at `ket`. Each branch that is
+    /// tried counts as a frame. Nothing goes back into it once it is over, so
+    /// what its places to go back to need stays in variables inside a repeated
+    /// group too, and the words of its own groups go away with it.
+    fn assertion(&mut self, i: usize, ket: usize, not: bool, fail: Block) -> Option<()> {
+        let repeats = self.has_repeated(i + 1, ket);
+        // The interpreter keeps the frames of a positive assertion that
+        // matched, whose number the words on the stack would no longer bound.
+        if repeats && !not {
+            return None;
+        }
+        let branches = self.branches(i, ket)?;
+        let start = self.var();
+        let e = self.get(self.eptr);
+        self.set(start, e);
+        let level = if repeats {
+            let level = self.var();
+            let sp = self.get(self.sp);
+            self.set(level, sp);
+            Some(level)
+        } else {
+            None
+        };
+        let nested = std::mem::replace(&mut self.nested, false);
+        let sure = std::mem::replace(&mut self.sure, false);
+        let (live, low) = (self.live, self.low);
+        let mut most = live;
+        let last = branches.len() - 1;
+        let after = self.block();
+        for (k, &(from, to)) in branches.iter().enumerate() {
+            let next = if k != last {
+                self.block()
+            } else if not {
+                after
+            } else {
+                fail
+            };
+            (self.live, self.low) = (live, low);
+            if k > 0 {
+                let e = self.get(start);
+                self.set(self.eptr, e);
+            }
+            self.count();
+            self.seq(from, to, next)?;
+            most = most.max(self.live);
+            if let Some(level) = level {
+                let sp = self.get(level);
+                self.set(self.sp, sp);
+            }
+            self.jump(if not { fail } else { after });
+            if k != last {
+                self.at(next);
+            }
+        }
+        self.at(after);
+        let e = self.get(start);
+        self.set(self.eptr, e);
+        self.live = if not { live } else { most };
+        self.low = low;
+        self.nested = nested;
+        self.sure = sure;
+        Some(())
     }
 
     /// php-pcre: a character as a code unit and a mask: a unit matches when
