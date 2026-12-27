@@ -454,12 +454,14 @@ impl Emitter<'_, '_> {
 
     /// Whether a code unit is in a map of the `Ctx`.
     pub(super) fn in_map(&mut self, n: usize, unit: Value) -> Value {
-        // php-pcre: a map is a byte for each code unit (`Ctx::classes`).
+        // php-pcre: a map is a bit of a byte for each code unit
+        // (`Ctx::classes`).
         let addr = self.b.ins().iadd(self.e.classes, unit);
         let set = self
             .b
             .ins()
-            .uload8(I64, MemFlagsData::trusted(), addr, 256 * n as i32);
+            .uload8(I64, MemFlagsData::trusted(), addr, 256 * (n / 8) as i32);
+        let set = self.b.ins().band_imm_u(set, 1 << (n % 8));
         self.b.ins().icmp_imm_u(IntCC::NotEqual, set, 0)
     }
 
