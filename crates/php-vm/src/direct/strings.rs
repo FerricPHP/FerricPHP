@@ -11,7 +11,7 @@ use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
 use php_stdstr::analysis::{self, WordCount};
 use php_stdstr::error::Notices;
-use php_stdstr::transform::{self, ReplaceArg, TrimMode};
+use php_stdstr::transform::{self, TrimMode};
 use php_stdstr::{html, search};
 use std::cell::RefCell;
 
@@ -447,37 +447,10 @@ fn hex2bin(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `str_ireplace()` of three strings, without a count (ref:
 /// `ext/standard/string.c` `php_str_replace_in_subject`).
 fn str_ireplace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let &[Kind::Str(needle), Kind::Str(replace), Kind::Str(subject)] =
-        php_runtime::Kinds::of(args).as_slice()
-    else {
+    let &[_, Kind::Str(_), Kind::Str(_)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
-    let (sb, rb, hay) = (needle.as_bytes(), replace.as_bytes(), subject.as_bytes());
-    if hay.is_empty() {
-        return Some(Value::Str(subject.clone()));
-    }
-    if sb.is_empty() {
-        return None;
-    }
-    if rb.len() > sb.len() {
-        // The most the result can be, as the handler's reservation bounds it.
-        let grown = hay
-            .len()
-            .saturating_add((hay.len() / sb.len()).saturating_mul(rb.len() - sb.len()));
-        if !fits(zstr_size(grown)) {
-            return None;
-        }
-    }
-    match transform::str_replace(
-        hay,
-        ReplaceArg::One::<&[u8]>(sb),
-        ReplaceArg::One::<&[u8]>(rb),
-        true,
-    ) {
-        Ok((_, 0)) => Some(Value::Str(subject.clone())),
-        Ok((out, _)) => Some(str_value(out)),
-        Err(_) => None,
-    }
+    super::extra::replace_values(args, true)
 }
 
 /// `html_entity_decode()` with default or explicit UTF-8 encoding
@@ -1071,7 +1044,21 @@ pub(crate) fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
             return Some(Value::Array(ZArray::from_table(out)));
         }
     }
-    let pieces = occurrences(hay, sb) + 1;
+    // (A positive limit: no more of them than are asked for.)
+    let pieces = if limit > 1 {
+        let wanted = usize::try_from(limit).unwrap_or(usize::MAX);
+        let (mut n, mut pos) = (1, 0);
+        while n <= wanted {
+            let Some(at) = search::memnstr(&hay[pos..], sb) else {
+                break;
+            };
+            pos += at + sb.len();
+            n += 1;
+        }
+        n
+    } else {
+        occurrences(hay, sb) + 1
+    };
     if !fits(pieces.saturating_mul(ELEM_EMPTY).saturating_add(hay.len())) {
         return None;
     }
