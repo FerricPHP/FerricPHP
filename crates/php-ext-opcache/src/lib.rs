@@ -12,6 +12,8 @@
 //! ref: `ext/opcache/zend_accelerator_module.c`, ext/opcache/ZendAccelerator.c,
 //! ext/opcache/opcache.stub.php
 
+pub mod preload;
+
 use php_opcache::blacklist::Blacklist;
 use php_opcache::file_cache;
 use php_opcache::shm::{self, Added, LogEvent, RestartReason, SharedScript, Shm, StartupError};
@@ -460,10 +462,7 @@ impl Extension for Opcache {
                 Ok(shm) => {
                     let _ = SHM.set(shm);
                     ACCEL_STARTUP_OK.store(true, Ordering::Release);
-                    php_vm::set_shared_preload(php_vm::SharedPreload {
-                        load: shared_preload_load,
-                        publish: shared_preload_publish,
-                    });
+                    share_preload();
                 }
                 Err(e) => {
                     accel_log(
@@ -682,10 +681,10 @@ fn ini_atoi(vm: &Vm, name: &str) -> i64 {
 /// (`zend_accel_init_shm`). Runs at module startup (`MINIT`), before any
 /// request or `pcntl_fork()`.
 fn check_startup_ini(vm: &mut Vm) {
-    thread_local! {
-        static CHECKED: Cell<bool> = const { Cell::new(false) };
-    }
-    let first = !CHECKED.with(|c| c.replace(true));
+    // Module startup is the process's: another VM of it, on whatever thread,
+    // does not warn again.
+    static CHECKED: AtomicBool = AtomicBool::new(false);
+    let first = !CHECKED.swap(true, Ordering::Relaxed);
     let warn = |vm: &mut Vm, message: &str| {
         if first {
             accel_log_warning(vm, message);
@@ -808,6 +807,15 @@ fn init_shm_interned_strings(shm: &Shm) {
     php_runtime::string::set_shm_intern_hook(Some(shm_intern_hook));
 }
 
+/// Lets what one process or thread preloads be read by others from the
+/// segment, which is there from now on.
+fn share_preload() {
+    php_vm::set_shared_preload(php_vm::SharedPreload {
+        load: shared_preload_load,
+        publish: shared_preload_publish,
+    });
+}
+
 /// `accel_startup` / `zend_accel_init_shm`: validates file-cache directives
 /// and maps the shared segment once per process.
 fn init_startup_shm(vm: &Vm) {
@@ -853,6 +861,7 @@ fn init_startup_shm(vm: &Vm) {
         Ok(shm) => {
             init_shm_interned_strings(&shm);
             let _ = SHM.set(shm);
+            share_preload();
             ACCEL_STARTUP_OK.store(true, Ordering::Release);
         }
         Err(e) => {
