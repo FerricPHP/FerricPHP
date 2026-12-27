@@ -12,6 +12,7 @@
 
 use crate::compat::quoted;
 use crate::ffi::{call_function, Overloads};
+use crate::rewrite::AS_TEXT;
 use crate::{pragmas, rewrite, texts};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -83,6 +84,12 @@ impl Rules {
 
     pub fn has_function(&self, name: &str) -> bool {
         self.functions.borrow().contains_key(name)
+    }
+
+    /// Whether the application has a function of this name for `count`
+    /// arguments.
+    pub fn takes(&self, name: &str, count: usize) -> bool {
+        self.function(name, count).is_some()
     }
 
     /// The functions of this name, if one of them takes `count` arguments.
@@ -468,6 +475,7 @@ impl Dialect for PhpDialect {
             return Ok(None);
         }
         let of_ours = match arg_count {
+            1 if name == AS_TEXT => Some(AS_TEXT),
             1 => ["sqlite_compileoption_used", "sqlite_compileoption_get"]
                 .into_iter()
                 .find(|n| name.eq_ignore_ascii_case(n)),
@@ -512,6 +520,8 @@ impl Dialect for PhpDialect {
         args: &[tc::Value],
     ) -> tc::Result<tc::Value> {
         match (name, args) {
+            (AS_TEXT, [tc::Value::Blob(bytes)]) => Ok(crate::ffi::text_value(bytes)),
+            (AS_TEXT, [value]) => Ok(value.exec_cast("TEXT")?),
             ("match", _) => Err(LimboError::SqlError(
                 "unable to use function MATCH in the requested context".to_string(),
             )),

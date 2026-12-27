@@ -42,6 +42,7 @@ macro_rules! gaps {
 
 gaps! {
     // Rows changed, lost or read wrongly, and what the application relies on for safety.
+    cast_to_function,
     #[ignore = "CAST and string functions put U+FFFD in place of bytes that aren't UTF-8"]
     cast_keeps_bytes,
     #[ignore = "the same for what functions of the application get and return"]
@@ -104,6 +105,7 @@ gaps! {
     #[ignore = "no collation of the application in DISTINCT"]
     collation_distinct,
     collation_not_used,
+    collation_inside,
     #[ignore = "no databases in UTF-16"]
     utf16_database,
     long_conditions,

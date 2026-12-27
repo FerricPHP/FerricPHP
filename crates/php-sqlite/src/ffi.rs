@@ -1168,7 +1168,7 @@ fn arg_value(v: &tc::Value) -> ArgValue {
 /// `bytes` as an engine value. The engine's text is UTF-8 only and would
 /// replace what is not, so such a string is stored as a BLOB: its bytes are
 /// kept, and `SQLite` reads them too (only `typeof()` tells the difference).
-fn text_value(bytes: &[u8]) -> tc::Value {
+pub(crate) fn text_value(bytes: &[u8]) -> tc::Value {
     match std::str::from_utf8(bytes) {
         Ok(text) => tc::Value::build_text(text.to_owned()),
         Err(_) => tc::Value::Blob(bytes.to_vec()),

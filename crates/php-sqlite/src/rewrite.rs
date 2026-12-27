@@ -13,10 +13,10 @@ use crate::dialect::Rules;
 use turso_core as tc;
 use turso_core::ast::error::Error;
 use turso_core::ast::{
-    As, Cmd, ColumnConstraint, CreateTableBody, Expr, FrameBound, FromClause, FunctionTail,
-    InsertBody, JoinConstraint, LikeOperator, Literal, Name, OneSelect, Operator, QualifiedName,
-    ResultColumn, SchemaExprCall, Select, SelectTable, Set, Stmt, TableConstraint, TriggerCmd,
-    UnaryOperator, Upsert, UpsertDo, Window, With,
+    As, Cmd, ColumnConstraint, CompoundOperator, CompoundSelect, CreateTableBody, Expr, FrameBound,
+    FromClause, FunctionTail, InsertBody, JoinConstraint, LikeOperator, Literal, Name, OneSelect,
+    Operator, QualifiedName, ResultColumn, SchemaExprCall, Select, SelectTable, Set, SortedColumn,
+    Stmt, TableConstraint, TriggerCmd, UnaryOperator, Upsert, UpsertDo, Window, With,
 };
 use turso_core::{walk_expr, walk_expr_mut, LimboError, WalkControl};
 use turso_parser::parser::Parser;
@@ -761,6 +761,9 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
     if words.collate {
         collations(stmt, rules)?;
     }
+    if words.cast {
+        casts_to_text(stmt, rules);
+    }
     if words.operator {
         let mut operators = Operators {
             regexp: rules.has_function("regexp"),
@@ -787,6 +790,15 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
 /// A collation nothing is compared with may be unknown: `SQLite` looks for it
 /// only when it needs it. The engine always does, so it gets another one.
 fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
+    /// Of two collations of one value only the outer one counts.
+    struct Inside<'a>(&'a Rules);
+    impl Visit for Inside<'_> {
+        fn expr(&mut self, e: &mut Expr) {
+            if let Expr::Collate(inner, _) = e {
+                unused_collations(inner, self.0);
+            }
+        }
+    }
     struct Unknown<'a>(&'a Rules, Option<String>);
     impl Visit for Unknown<'_> {
         fn expr(&mut self, e: &mut Expr) {
@@ -820,23 +832,12 @@ fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
                     let ResultColumn::Expr(e, _) = c else {
                         continue;
                     };
-                    let mut e = &mut **e;
-                    loop {
-                        e = match e {
-                            Expr::Parenthesized(one) if one.len() == 1 => &mut one[0],
-                            Expr::Collate(inner, collation) => {
-                                if !rules.has_collation(collation.as_str()) {
-                                    *collation = Name::exact("BINARY".to_string());
-                                }
-                                inner
-                            }
-                            _ => break,
-                        };
-                    }
+                    unused_collations(e, rules);
                 }
             }
         }
     }
+    visit(stmt, &mut Inside(rules));
     let mut unknown = Unknown(rules, None);
     visit(stmt, &mut unknown);
     unknown.1.map_or(Ok(()), |name| {
@@ -844,9 +845,218 @@ fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
     })
 }
 
+/// Gives `e` a collation the engine knows where its own isn't used.
+fn unused_collations(mut e: &mut Expr, rules: &Rules) {
+    loop {
+        e = match e {
+            Expr::Parenthesized(one) if one.len() == 1 => &mut one[0],
+            Expr::Collate(inner, collation) => {
+                if !rules.has_collation(collation.as_str()) {
+                    *collation = Name::exact("BINARY".to_string());
+                }
+                inner
+            }
+            _ => return,
+        };
+    }
+}
+
+/// The function [`casts_to_text`] puts in place of a cast.
+pub(crate) const AS_TEXT: &str = "\u{1}text";
+
+/// The engine's `CAST(x AS TEXT)` replaces what isn't UTF-8 in a BLOB. A
+/// function that leaves such a BLOB as it is ([`AS_TEXT`]) does the cast where
+/// no SQL looks at the result, which would tell a BLOB from a text or miss the
+/// affinity of a cast: in what goes to PHP, to `hex()` or into a table.
+fn casts_to_text(stmt: &mut Stmt, rules: &Rules) {
+    struct Arguments<'a>(&'a Rules);
+    impl Visit for Arguments<'_> {
+        fn expr(&mut self, e: &mut Expr) {
+            if let Expr::FunctionCall { name, args, .. } = e {
+                let name = name.as_str();
+                if name.eq_ignore_ascii_case("hex") || self.0.takes(name, args.len()) {
+                    for arg in args {
+                        keep_bytes(arg, self.0);
+                    }
+                }
+            }
+        }
+    }
+    fn sets(sets: &mut [Set], rules: &Rules) {
+        for set in sets {
+            keep_bytes(&mut set.expr, rules);
+        }
+    }
+    // An index is found by its expressions, so they stay as they are.
+    let mut indexes = Vec::new();
+    match stmt {
+        Stmt::Insert {
+            body: InsertBody::Select(_, upsert),
+            ..
+        } => {
+            let mut next = upsert.as_deref_mut();
+            while let Some(u) = next {
+                indexes.push(u.index.take());
+                if let UpsertDo::Set { sets: all, .. } = &mut u.do_clause {
+                    sets(all, rules);
+                }
+                next = u.next.as_deref_mut();
+            }
+        }
+        Stmt::Update(u) => sets(&mut u.sets, rules),
+        Stmt::Select(_) | Stmt::Delete { .. } => {}
+        // What the schema keeps is read without this.
+        _ => return,
+    }
+    visit(stmt, &mut Arguments(rules));
+    let columns = match stmt {
+        Stmt::Insert {
+            body: InsertBody::Select(select, upsert),
+            returning,
+            ..
+        } => {
+            let mut next = upsert.as_deref_mut();
+            for index in indexes {
+                let Some(u) = next else { break };
+                u.index = index;
+                next = u.next.as_deref_mut();
+            }
+            result_keeps_bytes(select, rules);
+            returning
+        }
+        Stmt::Select(select) => return result_keeps_bytes(select, rules),
+        Stmt::Update(u) => &mut u.returning,
+        Stmt::Delete { returning, .. } => returning,
+        _ => return,
+    };
+    for c in columns {
+        if let ResultColumn::Expr(e, _) = c {
+            keep_bytes(e, rules);
+        }
+    }
+}
+
+/// [`casts_to_text`] for what a query answers with.
+fn result_keeps_bytes(select: &mut Select, rules: &Rules) {
+    /// The names a query's expressions use.
+    struct Used(Vec<String>);
+    impl Visit for Used {
+        fn expr(&mut self, e: &mut Expr) {
+            if let Expr::Id(n) | Expr::Name(n) = e {
+                self.0.push(n.as_str().to_string());
+            }
+        }
+    }
+    // A column that sorts, or is compared with those of another query.
+    let all = |c: &CompoundSelect| matches!(c.operator, CompoundOperator::UnionAll);
+    let by_number = |t: &SortedColumn| matches!(*t.expr, Expr::Literal(_));
+    if !select.body.compounds.iter().all(all)
+        || select.order_by.iter().any(by_number)
+        || !(select.body.compounds.is_empty() || select.order_by.is_empty())
+    {
+        return;
+    }
+    let mut used = None;
+    let bodies = select.body.compounds.iter().map(|c| &c.select);
+    let named = |s: &OneSelect| match s {
+        OneSelect::Select { columns, .. } => columns.iter().any(|c| alias(c).is_some()),
+        OneSelect::Values(_) => false,
+    };
+    if std::iter::once(&select.body.select)
+        .chain(bodies)
+        .any(named)
+    {
+        let mut names = Used(Vec::new());
+        visit_select(select, &mut names);
+        used = Some(names.0);
+    }
+    let others = select.body.compounds.iter_mut().map(|c| &mut c.select);
+    for one in std::iter::once(&mut select.body.select).chain(others) {
+        match one {
+            OneSelect::Values(rows) => {
+                for e in rows.iter_mut().flatten() {
+                    keep_bytes(e, rules);
+                }
+            }
+            OneSelect::Select {
+                columns, group_by, ..
+            } => {
+                for c in columns {
+                    // The name stands for the expression, affinity and all.
+                    let elsewhere = alias(c).is_some_and(|name| {
+                        used.iter().flatten().any(|u| u.eq_ignore_ascii_case(name))
+                    });
+                    match c {
+                        ResultColumn::Expr(e, _) if !elsewhere => keep_bytes(e, rules),
+                        _ => {}
+                    }
+                }
+                for e in group_by.iter_mut().flat_map(|g| &mut g.exprs) {
+                    keep_bytes(e, rules);
+                }
+            }
+        }
+    }
+}
+
+/// The name a statement gives a column.
+fn alias(c: &ResultColumn) -> Option<&str> {
+    match c {
+        ResultColumn::Expr(_, Some(As::As(n) | As::Elided(n))) => Some(n.as_str()),
+        _ => None,
+    }
+}
+
+/// Changes the casts whose result is the value of `e`.
+fn keep_bytes(e: &mut Expr, rules: &Rules) {
+    match e {
+        Expr::Parenthesized(all) => {
+            for e in all {
+                keep_bytes(e, rules);
+            }
+        }
+        Expr::Collate(e, _) => keep_bytes(e, rules),
+        Expr::Case {
+            when_then_pairs,
+            else_expr,
+            ..
+        } => {
+            let then = when_then_pairs.iter_mut().map(|(_, then)| then);
+            for e in then.chain(else_expr) {
+                keep_bytes(e, rules);
+            }
+        }
+        Expr::FunctionCall { name, args, .. } => {
+            let name = name.as_str();
+            let either = ["coalesce", "ifnull"];
+            if either.iter().any(|n| name.eq_ignore_ascii_case(n)) && !rules.takes(name, args.len())
+            {
+                for e in args {
+                    keep_bytes(e, rules);
+                }
+            }
+        }
+        Expr::Cast {
+            expr,
+            type_name: Some(t),
+        } if !t.is_array() => {
+            let name = t.name.to_ascii_lowercase();
+            let has = |word: &&str| name.contains(*word);
+            let integer = has(&"int");
+            if !integer && ["char", "clob", "text"].iter().any(has) {
+                *e = function_call(AS_TEXT, vec![std::mem::take(expr)]);
+            } else if !integer && has(&"blob") {
+                keep_bytes(expr, rules);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The words in a statement that need a closer look, found in one pass.
 #[derive(Default)]
 struct Words {
+    cast: bool,
     collate: bool,
     /// `MATCH` or `REGEXP`.
     operator: bool,
@@ -862,7 +1072,10 @@ impl Words {
                     there.is_some_and(|s| s.eq_ignore_ascii_case(word))
                 };
                 match b {
-                    b'c' | b'C' => found.collate |= is(b"collate"),
+                    b'c' | b'C' => {
+                        found.cast |= is(b"cast");
+                        found.collate |= is(b"collate");
+                    }
                     b'm' | b'M' => found.operator |= is(b"match"),
                     b'r' | b'R' => found.operator |= is(b"regexp"),
                     _ => {}
@@ -871,6 +1084,22 @@ impl Words {
             false
         });
         found
+    }
+}
+
+#[allow(clippy::vec_box)] // what the tree has
+fn function_call(name: &str, args: Vec<Box<Expr>>) -> Expr {
+    Expr::FunctionCall {
+        name: Name::exact(name.to_string()),
+        distinctness: None,
+        args,
+        order_by: Vec::new(),
+        within_group: Vec::new(),
+        filter_over: FunctionTail {
+            filter_clause: None,
+            over_clause: None,
+        },
+        schema_expr: SchemaExprCall::default(),
     }
 }
 
@@ -897,18 +1126,7 @@ impl Visit for Operators {
             LikeOperator::Match => {
                 let mut args = vec![std::mem::take(rhs), std::mem::take(lhs)];
                 args.extend(escape.take());
-                let call = Expr::FunctionCall {
-                    name: Name::exact("match".to_string()),
-                    distinctness: None,
-                    args,
-                    order_by: Vec::new(),
-                    within_group: Vec::new(),
-                    filter_over: FunctionTail {
-                        filter_clause: None,
-                        over_clause: None,
-                    },
-                    schema_expr: SchemaExprCall::default(),
-                };
+                let call = function_call("match", args);
                 *e = if *not {
                     Expr::Unary(UnaryOperator::Not, Box::new(call))
                 } else {
