@@ -1336,28 +1336,19 @@ pub fn increment(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtR
         r.set(inner);
         return res;
     }
+    if let Some(new) = increment_number(v) {
+        *v = new;
+        return Ok(());
+    }
     let new = match v.kind() {
-        Kind::Int(i) => match i.checked_add(1) {
-            Some(n) => Value::Int(n),
-            None => Value::Float(*i as f64 + 1.0),
-        },
-        Kind::Float(f) => Value::Float(f + 1.0),
-        Kind::Undef | Kind::Null => Value::Int(1),
-        Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), false).map(|n| n.value) {
-            Some(Number::Int(i)) => match i.checked_add(1) {
-                Some(n) => Value::Int(n),
-                None => Value::Float(i as f64 + 1.0),
-            },
-            Some(Number::Float(f)) => Value::Float(f + 1.0),
-            None => {
-                let s = s.clone();
-                ctx.diagnostic(
-                    ErrorLevel::Deprecated,
-                    "Increment on non-numeric string is deprecated, use str_increment() instead",
-                )?;
-                Value::Str(ZStr::new(str_increment_bytes(s.as_bytes())))
-            }
-        },
+        Kind::Str(s) => {
+            let s = s.clone();
+            ctx.diagnostic(
+                ErrorLevel::Deprecated,
+                "Increment on non-numeric string is deprecated, use str_increment() instead",
+            )?;
+            Value::Str(ZStr::new(str_increment_bytes(s.as_bytes())))
+        }
         Kind::Bool(_) => {
             ctx.diagnostic(
                 ErrorLevel::Warning,
@@ -1396,6 +1387,47 @@ pub fn increment(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtR
     Ok(())
 }
 
+/// `++` of a number, a numeric string or null, which reports nothing and so
+/// runs no PHP code; `None` for any other value ([`increment`]'s).
+#[allow(clippy::cast_precision_loss)]
+#[must_use]
+pub fn increment_number(v: &Value) -> Option<Value> {
+    let int = |i: i64| match i.checked_add(1) {
+        Some(n) => Value::Int(n),
+        None => Value::Float(i as f64 + 1.0),
+    };
+    match v.kind() {
+        Kind::Int(i) => Some(int(*i)),
+        Kind::Float(f) => Some(Value::Float(f + 1.0)),
+        Kind::Undef | Kind::Null => Some(Value::Int(1)),
+        Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), false)?.value {
+            Number::Int(i) => Some(int(i)),
+            Number::Float(f) => Some(Value::Float(f + 1.0)),
+        },
+        _ => None,
+    }
+}
+
+/// `--` of a number or a numeric string, which reports nothing and so runs
+/// no PHP code; `None` for any other value ([`decrement`]'s).
+#[allow(clippy::cast_precision_loss)]
+#[must_use]
+pub fn decrement_number(v: &Value) -> Option<Value> {
+    let int = |i: i64| match i.checked_sub(1) {
+        Some(n) => Value::Int(n),
+        None => Value::Float(i as f64 - 1.0),
+    };
+    match v.kind() {
+        Kind::Int(i) => Some(int(*i)),
+        Kind::Float(f) => Some(Value::Float(f - 1.0)),
+        Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), false)?.value {
+            Number::Int(i) => Some(int(i)),
+            Number::Float(f) => Some(Value::Float(f - 1.0)),
+        },
+        _ => None,
+    }
+}
+
 /// `--` (`decrement_function`), applied in place (references are followed).
 #[allow(clippy::cast_precision_loss)]
 pub fn decrement(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<()> {
@@ -1405,12 +1437,11 @@ pub fn decrement(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtR
         r.set(inner);
         return res;
     }
+    if let Some(new) = decrement_number(v) {
+        *v = new;
+        return Ok(());
+    }
     let new = match v.kind() {
-        Kind::Int(i) => match i.checked_sub(1) {
-            Some(n) => Value::Int(n),
-            None => Value::Float(*i as f64 - 1.0),
-        },
-        Kind::Float(f) => Value::Float(f - 1.0),
         Kind::Str(s) if s.is_empty() => {
             ctx.diagnostic(
                 ErrorLevel::Deprecated,
@@ -1418,20 +1449,13 @@ pub fn decrement(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtR
             )?;
             Value::Int(-1)
         }
-        Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), false).map(|n| n.value) {
-            Some(Number::Int(i)) => match i.checked_sub(1) {
-                Some(n) => Value::Int(n),
-                None => Value::Float(i as f64 - 1.0),
-            },
-            Some(Number::Float(f)) => Value::Float(f - 1.0),
-            None => {
-                ctx.diagnostic(
-                    ErrorLevel::Deprecated,
-                    "Decrement on non-numeric string has no effect and is deprecated",
-                )?;
-                return Ok(());
-            }
-        },
+        Kind::Str(_) => {
+            ctx.diagnostic(
+                ErrorLevel::Deprecated,
+                "Decrement on non-numeric string has no effect and is deprecated",
+            )?;
+            return Ok(());
+        }
         Kind::Undef | Kind::Null => {
             ctx.diagnostic(
                 ErrorLevel::Warning,
@@ -1612,6 +1636,42 @@ mod tests {
         let (v, m) = inc(Value::Bool(false));
         assert!(matches!(v.kind(), Kind::Bool(false)));
         assert_eq!(m.len(), 1);
+    }
+
+    /// `increment_number` and `decrement_number` take the values that report
+    /// nothing, and no other.
+    #[test]
+    fn numbers_are_what_changes_without_a_diagnostic() {
+        for v in [
+            Value::Int(5),
+            Value::Int(i64::MAX),
+            Value::Int(i64::MIN),
+            Value::Float(1.5),
+            Value::Float(f64::NAN),
+            Value::from("7"),
+            Value::from(" 7"),
+            Value::from("7 "),
+            Value::from("1e3"),
+            Value::from("9223372036854775807"),
+            Value::from("7a"),
+            Value::from(""),
+            Value::from("abc"),
+            Value::Null,
+            Value::UNDEF,
+            Value::Bool(true),
+            Value::Bool(false),
+        ] {
+            let same = |number: Option<Value>, (new, messages): (Value, Vec<String>)| {
+                assert_eq!(number.is_some(), messages.is_empty(), "{v:?}");
+                if let Some(number) = number {
+                    assert_eq!(format!("{number:?}"), format!("{new:?}"), "{v:?}");
+                }
+            };
+            same(increment_number(&v), inc(v.clone()));
+            same(decrement_number(&v), dec(v.clone()));
+        }
+        let array = Value::empty_array();
+        assert!(increment_number(&array).is_none() && decrement_number(&array).is_none());
     }
 
     #[test]

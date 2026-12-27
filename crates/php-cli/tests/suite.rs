@@ -101,6 +101,7 @@ mod php_cli_tests {
     mod generator_walks;
     mod globals_key_asked;
     mod globals_key_exists;
+    mod held_elements;
     mod implode_gc_roots;
     mod include_again;
     mod include_context;

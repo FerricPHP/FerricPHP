@@ -6308,6 +6308,25 @@ impl HashTable {
         }
     }
 
+    /// The key of the element whose value lies at `p`; `None` when `p` points
+    /// anywhere else.
+    #[must_use]
+    pub fn key_of_value(&self, p: *const Value) -> Option<ArrayKey> {
+        if self.cap == 0 {
+            return None;
+        }
+        let stride = if self.is_packed() {
+            size_of::<Value>()
+        } else {
+            size_of::<Bucket>()
+        };
+        let offset = p.addr().checked_sub(self.data.as_ptr().addr())?;
+        if offset % stride != 0 {
+            return None;
+        }
+        self.key_at(u32::try_from(offset / stride).ok()?)
+    }
+
     /// The key at position `pos`.
     #[inline]
     #[must_use]
@@ -9268,6 +9287,41 @@ mod tests {
             let p = ptr::from_ref(v).cast::<u8>();
             (*p.add(8), *p.add(9))
         }
+    }
+
+    /// A value's address gives its key in packed and hashed tables; a hole, a
+    /// key, the end of the table and another table's value give none.
+    #[test]
+    fn key_of_value_names_the_element_at_an_address() {
+        let mut list = HashTable::new();
+        let mut hash = HashTable::new();
+        for i in 0..9 {
+            assert!(list.push(Value::Int(i)).is_ok());
+            hash.insert(ZStr::new(format!("k{i}").as_bytes()), Value::Int(i));
+        }
+        hash.insert(7, Value::Null);
+        list.remove(&ArrayKey::Int(4));
+        // Keys of one chain, until the table hashes them with a secret.
+        let mut keyed = HashTable::new();
+        for i in 0..5000 {
+            keyed.insert(i << 24, Value::Int(i));
+        }
+        assert!(keyed.flags & KEYED != 0);
+        keyed.remove(&ArrayKey::Int(9 << 24));
+        assert!(HashTable::new().key_of_value(ptr::null()).is_none());
+        for (t, other) in [(&list, &hash), (&hash, &keyed), (&keyed, &list)] {
+            for (key, value) in t {
+                assert_eq!(t.key_of_value(value).as_ref(), Some(key));
+                assert!(other.key_of_value(value).is_none());
+                // SAFETY: inside the element, or its end; never read.
+                let inside = unsafe { ptr::from_ref(value).cast::<u8>().add(8) };
+                assert!(t.key_of_value(inside.cast()).is_none());
+            }
+        }
+        let first = ptr::from_ref(list.get(&ArrayKey::Int(0)).expect("the first"));
+        assert!(list.key_of_value(first.wrapping_add(4)).is_none());
+        assert!(list.key_of_value(first.wrapping_add(9)).is_none());
+        assert!(list.key_of_value(first.wrapping_sub(1)).is_none());
     }
 
     /// The type bytes `release_slot` tests are C's (`Zend/zend_types.h`):

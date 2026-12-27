@@ -21,6 +21,7 @@
 //! them, as the opcodes read their operands ([`PendingRead`]).
 
 use crate::exec::KeyCtx;
+use crate::held::Operand;
 use crate::object;
 use crate::opcode::FetchMode;
 use crate::vm::{Throw, Vm, VmResult};
@@ -1445,6 +1446,20 @@ fn rw_container_changed(wop: &WOp) -> bool {
     changed
 }
 
+/// Whether `a op b` may run PHP code (a warning's handler, a `__toString()`):
+/// not for two ints, nor for arithmetic on numbers.
+pub(crate) fn operation_runs_code(op: BinaryOp, a: &Value, b: &Value) -> bool {
+    use php_runtime::tymask::{DOUBLE, LONG};
+    // (A float an int is made of may lose precision, which is reported.)
+    let numbers = match op {
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow => {
+            LONG | DOUBLE
+        }
+        _ => LONG,
+    };
+    !(a.ty_in(numbers) && b.ty_in(numbers))
+}
+
 /// Performs deferred reference assignments; called once a write walk has
 /// dropped its borrows. Called unconditionally after every write, but
 /// plain dynamic writes never defer: testing the vec for emptiness first
@@ -1800,7 +1815,7 @@ impl Vm {
                         let mut b = cell.borrow_mut();
                         descend(php_runtime::Slot::from_mut(&mut b), sg, 0, w, d, false)
                     };
-                    match self.run_live(segs, &mut wop, &mut walk) {
+                    match self.run_live(&Operand::fixed(), segs, &mut wop, &mut walk) {
                         Live::Walked(s, d) => {
                             diags = d;
                             s
@@ -1938,13 +1953,25 @@ impl Vm {
         &mut self,
         segs: &[RSeg],
         wop: WOp,
+        walk: impl FnMut(&[RSeg], &mut WOp, &mut Diags) -> Step,
+    ) -> VmResult<Value> {
+        self.descend_held(&Operand::fixed(), segs, wop, walk)
+    }
+
+    /// [`Vm::descend_with`] from the value `at` points at, held before PHP
+    /// code runs (`walk` finds it again).
+    fn descend_held(
+        &mut self,
+        at: &Operand,
+        segs: &[RSeg],
+        wop: WOp,
         mut walk: impl FnMut(&[RSeg], &mut WOp, &mut Diags) -> Step,
     ) -> VmResult<Value> {
         let mut w = wop;
         // The write-back walk of `++`/`--` (see `QUIET_AT`).
         let quiet = QUIET_AT.with(std::cell::Cell::get) == Some(self.frames.len());
         let (s, diags) = if !quiet && self.live_walk(segs, &w) {
-            match self.run_live(segs, &mut w, &mut walk) {
+            match self.run_live(at, segs, &mut w, &mut walk) {
                 Live::Walked(s, d) => (s, d),
                 Live::Over(r) => return r,
             }
@@ -1958,6 +1985,21 @@ impl Vm {
         } else {
             None
         };
+        // What runs PHP code from here on: the warnings, the operation, an
+        // object's handlers (the next op goes on from the fetch they are part
+        // of).
+        if !diags.is_empty()
+            || match (&s, &w) {
+                (Step::Done(cur), WOp::AssignOp(op, rhs)) => operation_runs_code(*op, cur, rhs),
+                (Step::Obj(..), w) => {
+                    matches!(w, WOp::FetchRw) || matches!(segs.last(), Some(RSeg::Here))
+                }
+                (Step::Err(WalkErr::StringOffsetObject), _) => true,
+                _ => false,
+            }
+        {
+            at.hold(self);
+        }
         let flushed = if quiet {
             Ok(())
         } else {
@@ -1997,6 +2039,7 @@ impl Vm {
     #[inline(never)]
     fn run_live(
         &mut self,
+        at: &Operand,
         segs: &[RSeg],
         wop: &mut WOp,
         walk: &mut dyn FnMut(&[RSeg], &mut WOp, &mut Diags) -> Step,
@@ -2009,10 +2052,11 @@ impl Vm {
                 Step::Pause(p) => p,
                 step => return Live::Walked(step, diags),
             };
+            at.hold(self);
             if let Err(t) = self.flush_diags(diags) {
                 return Live::Over(Err(t));
             }
-            let (at, ph, level, msg, held, check) = match *p {
+            let (i, ph, level, msg, held, check) = match *p {
                 Pause::Str(s) => return Live::Over(self.live_string_assign(s, segs, walk)),
                 Pause::Fetch {
                     seg,
@@ -2042,12 +2086,12 @@ impl Vm {
             match raised {
                 Err(t) => {
                     if !gone && check != Check::Index {
-                        unwind_live(segs, wop, walk, at, ph);
+                        unwind_live(segs, wop, walk, i, ph);
                     }
                     return Live::Over(Err(t));
                 }
-                Ok(()) if gone => return Live::Over(self.live_give_up(at, check, segs, wop)),
-                Ok(()) => (seg, phase) = (at, ph),
+                Ok(()) if gone => return Live::Over(self.live_give_up(i, check, segs, wop)),
+                Ok(()) => (seg, phase) = (i, ph),
             }
         }
     }
@@ -2269,7 +2313,26 @@ impl Vm {
         segs: &[RSeg],
         wop: WOp,
     ) -> VmResult<Value> {
-        let r = self.descend_with(segs, wop, |sg, w, d| {
+        // SAFETY: the caller's.
+        unsafe { self.descend_operand(&Operand::fixed(), slot, segs, wop) }
+    }
+
+    /// [`Vm::descend_slot`] from the value `at` points at, which is in
+    /// `slot`: when PHP code the walk runs takes it away, the walk goes on
+    /// from a null that nothing else sees.
+    ///
+    /// # Safety
+    /// As [`Vm::descend_slot`]'s.
+    pub(crate) unsafe fn descend_operand(
+        &mut self,
+        at: &Operand,
+        slot: *mut Value,
+        segs: &[RSeg],
+        wop: WOp,
+    ) -> VmResult<Value> {
+        let mut gone = Value::Null;
+        let r = self.descend_held(at, segs, wop, |sg, w, d| {
+            let slot = at.find(slot).unwrap_or(&raw mut gone);
             // SAFETY: the caller's.
             descend(
                 php_runtime::Slot::from_mut(unsafe { &mut *slot }),
@@ -2279,6 +2342,15 @@ impl Vm {
                 d,
                 false,
             )
+        });
+        // (A fetch must not point into that null.)
+        let lost = at.settle(slot).is_none();
+        let r = r.map(|v| {
+            if lost && v.as_indirect().is_some() {
+                Value::Null
+            } else {
+                v
+            }
         });
         // An assignment through a reference the walk held (`$a[1] = null`
         // where `$a[1]` is `&$a`), made once it let go.
@@ -2296,6 +2368,7 @@ impl Vm {
     /// `slot` is a live zval no borrow covers.
     pub(crate) unsafe fn zend_walk_slot(
         &mut self,
+        at: &Operand,
         slot: *mut Value,
         segs: Vec<RSeg>,
         pending: Option<(usize, ZStr)>,
@@ -2313,7 +2386,7 @@ impl Vm {
             segs.add_read(VALUE, n);
         }
         // SAFETY: the caller's.
-        unsafe { self.descend_slot(slot, &segs, wop) }
+        unsafe { self.descend_operand(at, slot, &segs, wop) }
     }
 
     /// The end of [`Vm::zend_static_prop_write`] for a plain assignment to
@@ -2432,6 +2505,7 @@ impl Vm {
     /// `slot` is a live zval no borrow covers.
     pub(crate) unsafe fn fetch_w_slot(
         &mut self,
+        at: &Operand,
         slot: *mut Value,
         seg: RSeg,
         pending: Option<ZStr>,
@@ -2445,6 +2519,7 @@ impl Vm {
         // SAFETY: the caller's.
         unsafe {
             self.zend_walk_slot(
+                at,
                 slot,
                 vec![seg, RSeg::Here],
                 pending.map(|n| (0, n)),
@@ -2478,6 +2553,7 @@ impl Vm {
     /// `zend_wrong_string_offset_error`).
     pub(crate) unsafe fn fetch_w_slot_as(
         &mut self,
+        at: &Operand,
         slot: *mut Value,
         seg: RSeg,
         pending: Option<ZStr>,
@@ -2487,7 +2563,7 @@ impl Vm {
         let saved = HERE_OBJ.with(|c| c.replace(kind == 3));
         let saved_incdec = HERE_INCDEC.with(|c| c.replace(kind == 4));
         // SAFETY: the caller's.
-        let r = unsafe { self.fetch_w_slot(slot, seg, pending, rw) };
+        let r = unsafe { self.fetch_w_slot(at, slot, seg, pending, rw) };
         HERE_OBJ.with(|c| c.set(saved));
         HERE_INCDEC.with(|c| c.set(saved_incdec));
         r
