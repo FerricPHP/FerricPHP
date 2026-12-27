@@ -28,6 +28,7 @@
 
 use crate::authorize::{self, Stop};
 use crate::compat::{self, Instead};
+use crate::dialect::Opens;
 use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
 use crate::host::Cx;
 use crate::{dialect, messages, pragmas, rewrite, texts};
@@ -399,6 +400,40 @@ fn dequote(s: &str) -> String {
     s.strip_prefix('\'')
         .and_then(|t| t.strip_suffix('\''))
         .map_or_else(|| s.to_string(), |t| t.replace("''", "'"))
+}
+
+/// PHP's directory, which isn't always the process's.
+fn current_dir() -> PathBuf {
+    php_support::vcwd::current_dir().unwrap_or_default()
+}
+
+/// A file name for the engine, which opens files itself: a relative one
+/// counts from PHP's directory, and that isn't always the process's.
+fn full_name(name: &str) -> String {
+    let full = |name: &str| {
+        let full = php_support::vcwd::resolve(Path::new(name));
+        full.to_string_lossy().into_owned()
+    };
+    if name.is_empty() || name == ":memory:" {
+        return name.to_string();
+    }
+    let Some(rest) = name.strip_prefix("file:") else {
+        return full(name);
+    };
+    // A URI. One without a path, or in memory, names no file.
+    if rest.is_empty() || rest.starts_with(['/', '?', '#', ':']) || rest.contains("mode=memory") {
+        return name.to_string();
+    }
+    let mut uri = "file:".to_string();
+    for c in full(".").trim_end_matches('.').chars() {
+        match c {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3f"),
+            '#' => uri.push_str("%23"),
+            c => uri.push(c),
+        }
+    }
+    uri + rest
 }
 
 /// One authorizer call: the action code and its four arguments.
@@ -1169,6 +1204,9 @@ pub(crate) struct Connection {
     /// Statements and blobs not yet finalized or closed (`sqlite3_close()`
     /// refuses to close while there are any).
     live: Cell<u32>,
+    /// The directory in which the authorizer was asked about the file of an
+    /// `ATTACH`, if that was so for the statement prepared last.
+    asked_in: RefCell<Option<PathBuf>>,
     last: RefCell<LastError>,
     extended: Cell<bool>,
     /// The private database file of a connection opened with an empty name,
@@ -1919,6 +1957,7 @@ impl Connection {
             conn: RefCell::new(Some(conn)),
             busy: Cell::new(0),
             live: Cell::new(0),
+            asked_in: RefCell::new(None),
             last: RefCell::new(LastError::default()),
             extended: Cell::new(false),
             temp_path,
@@ -2261,10 +2300,12 @@ impl Connection {
         self.set_error(SQLITE_OK, None);
         let mut rest: &[u8] = until_nul(sql);
         while !rest.is_empty() {
-            let (stmt, used) = match self.prepare_engine(rest) {
+            let (mut stmt, used) = match self.prepare_engine(rest) {
                 Ok(v) => v,
                 Err(rc) => return Err((rc, Some(self.errmsg()))),
             };
+            let opens = self.rules.names_file.get().is_some();
+            let asked_in = self.asked_in.take();
             let pragma = stmt
                 .as_ref()
                 .filter(|_| self.as_written.get())
@@ -2274,9 +2315,15 @@ impl Connection {
                 .as_ref()
                 .filter(|_| self.as_written.get())
                 .and_then(|_| self.schema_change(text));
-            if let Err((rc, msg)) = self.authorize_vacuum(text) {
-                self.set_error(rc, Some(msg.clone()));
-                return Err((rc, Some(msg)));
+            if let Some(given) = stmt.as_ref().filter(|_| opens) {
+                match self.with_full_name(given, asked_in.as_deref()) {
+                    Ok(None) => {}
+                    Ok(full) => stmt = full,
+                    Err((rc, msg)) => {
+                        self.set_error(rc, Some(msg.clone()));
+                        return Err((rc, Some(msg)));
+                    }
+                }
             }
             if stmt.is_some() && opens_temp(&rest[..used]) {
                 self.temp_open.set(true);
@@ -2335,6 +2382,7 @@ impl Connection {
         let Some(conn) = self.engine() else {
             return Err(SQLITE_MISUSE);
         };
+        self.rules.names_file.set(None);
         let _preparing = dialect::preparing(&conn);
         let asked = self.authorize(sql)?;
         self.changed.set(None);
@@ -2412,6 +2460,14 @@ impl Connection {
             }
         };
         match prepared {
+            // The engine read an `ATTACH` where [`Self::authorize`] saw none.
+            Ok(_)
+                if self.rules.names_file.get() == Some(Opens::Attached)
+                    && self.authorizer.borrow().is_some()
+                    && self.asked_in.borrow().is_none() =>
+            {
+                Err(self.not_authorized())
+            }
             Ok(stmt) => {
                 self.set_error(SQLITE_OK, None);
                 Ok((Some(stmt), used))
@@ -2432,6 +2488,7 @@ impl Connection {
     pub fn prepare(self: &Rc<Self>, sql: &[u8]) -> Result<RawStatement, i32> {
         let sql = until_nul(sql);
         let (mut stmt, used) = self.prepare_engine(sql)?;
+        let opens = self.rules.names_file.get();
         // A `journal_mode` pragma runs here ([`RawStatement::step`]): the
         // engine statement stands for its one row.
         let journal = stmt
@@ -2455,6 +2512,7 @@ impl Connection {
             journal,
             asked: RefCell::new((self.asks_all(), self.schemas())),
             change,
+            opens_in: opens.map(|_| self.asked_in.take().unwrap_or_default()),
             stmt: RefCell::new(stmt),
             sql: sql[..used].into(),
             conn: Rc::clone(self),
@@ -2911,7 +2969,10 @@ impl Connection {
             auth.authorize(code, args.map(|v| v.map(str::as_bytes)))
         };
         let mut nothing = false;
-        for (code, args) in authorizer_calls(sql, auth.wants_all(), Some(&conn)) {
+        let calls = authorizer_calls(sql, auth.wants_all(), Some(&conn));
+        let file = calls.iter().any(|(code, _)| *code == SQLITE_ATTACH);
+        *self.asked_in.borrow_mut() = file.then(current_dir);
+        for (code, args) in calls {
             match ask(code, args.each_ref().map(Option::as_deref)) {
                 SQLITE_DENY => return Err(self.not_authorized()),
                 SQLITE_IGNORE => nothing = true,
@@ -2966,48 +3027,83 @@ impl Connection {
         }
     }
 
-    /// Asks the authorizer about the file the statement at the start of `sql`
-    /// is to write, if it is a `VACUUM INTO`: `SQLite` attaches that file when
-    /// the statement runs (`sqlite3RunVacuum()`). `sql` has its parameters
-    /// filled in.
-    fn authorize_vacuum(&self, sql: &[u8]) -> Result<(), (i32, Vec<u8>)> {
-        use turso_core::ast::{Cmd, Stmt};
-        if !starts_with_keyword(sql, b"vacuum") {
-            return Ok(());
-        }
-        let (Some(auth), Some(conn)) = (self.authorizer.borrow().clone(), self.engine()) else {
-            return Ok(());
-        };
-        let parsed = turso_parser::parser::Parser::new(sql).next();
-        let Some(Ok(Cmd::Stmt(Stmt::Vacuum {
-            into: Some(into), ..
-        }))) = parsed
-        else {
-            return Ok(());
-        };
+    /// What is to run in place of `stmt`, an `ATTACH` or a `VACUUM INTO`: the
+    /// same with the name of its file in full, as it is now. So the engine
+    /// opens the file that was asked about: it would evaluate the name once
+    /// more, take a relative one from the process's directory, and one in
+    /// double quotes in lower case. `None`: it can run as it is.
+    ///
+    /// `SQLite` attaches the file of a `VACUUM INTO` when it runs, and asks
+    /// the authorizer then (`sqlite3RunVacuum()`). About an `ATTACH` it was
+    /// asked before, about its text; if that was in another directory than
+    /// `asked_in`, it is asked again.
+    fn with_full_name(
+        &self,
+        stmt: &tc::Statement,
+        asked_in: Option<&Path>,
+    ) -> Result<Option<tc::Statement>, (i32, Vec<u8>)> {
+        use turso_core::ast::{Cmd, Expr, Literal, Stmt};
         let refuse = |why: &str| Err((SQLITE_ERROR, why.as_bytes().to_vec()));
-        if !conn.get_auto_commit() {
+        let denied = Err((SQLITE_AUTH, errstr(SQLITE_AUTH)));
+        // With the values of its parameters.
+        let sql = turso_sqlite::expanded_sql(stmt);
+        let Ok((Some(Cmd::Stmt(mut parsed)), _)) = rewrite::parse(&sql, Some(&self.rules)) else {
+            return denied;
+        };
+        let (vacuum, expr) = match &mut parsed {
+            Stmt::Vacuum {
+                into: Some(into), ..
+            } => (true, into),
+            Stmt::Attach { expr, .. } => (false, expr),
+            _ => return denied,
+        };
+        if vacuum && !self.get_autocommit() {
             return refuse("cannot VACUUM from within a transaction");
         }
-        let file = if let Some(name) = name_argument(&into) {
+        let written = name_argument(expr);
+        let moved = asked_in.is_some_and(|dir| dir != current_dir());
+        let ask = vacuum || (written.is_some() && moved);
+        let name = if let Some(name) = written {
             name
         } else {
             let failed = |rc| (rc, self.errmsg());
-            let mut stmt = self
-                .prepare_internal(&format!("SELECT {into}"))
-                .map_err(failed)?;
+            let query = if vacuum {
+                format!("SELECT {expr}")
+            } else {
+                format!("SELECT CAST({expr} AS TEXT)")
+            };
+            let mut stmt = self.prepare_internal(&query).map_err(failed)?;
             let row = step_blocking(&mut stmt).map_err(|e| failed(self.fail(e)))?;
             match stmt.row().filter(|_| row).map(|r| r.get_value(0)) {
                 Some(tc::Value::Text(text)) => text.to_string(),
-                _ => return refuse("non-text filename"),
+                _ if vacuum => return refuse("non-text filename"),
+                _ => String::new(),
             }
         };
-        let args = [Some(file.as_bytes()), None, None, None];
-        if auth.authorize(SQLITE_ATTACH, args) == SQLITE_OK {
-            Ok(())
-        } else {
-            Err((SQLITE_AUTH, errstr(SQLITE_AUTH)))
+        // It is a C string to `SQLite`.
+        let name = name.split('\0').next().unwrap_or_default();
+        // Before the authorizer, which may call chdir().
+        let full = Expr::Literal(Literal::String(format!(
+            "'{}'",
+            full_name(name).replace('\'', "''")
+        )));
+        if let Some(auth) = self.authorizer.borrow().clone().filter(|_| ask) {
+            let args = [Some(name.as_bytes()), None, None, None];
+            if auth.authorize(SQLITE_ATTACH, args) != SQLITE_OK {
+                return if vacuum {
+                    denied
+                } else {
+                    Err((SQLITE_AUTH, b"not authorized".to_vec()))
+                };
+            }
         }
+        if **expr == full {
+            return Ok(None);
+        }
+        **expr = full;
+        self.prepare_internal(&parsed.to_string())
+            .map(Some)
+            .map_err(|rc| (rc, self.errmsg()))
     }
 
     /// Whether the authorizer is asked about every statement.
@@ -3331,6 +3427,9 @@ pub(crate) struct RawStatement {
     asked: RefCell<(bool, Schemas)>,
     /// What to do to the schema when it runs.
     change: Option<SchemaChange>,
+    /// For an `ATTACH` or a `VACUUM INTO`, the directory in which it was asked
+    /// about.
+    opens_in: Option<PathBuf>,
     /// The statement's text as given, through its tail (`p->zSql`): the
     /// engine keeps it trimmed, and as UTF-8.
     sql: Box<[u8]>,
@@ -3454,6 +3553,7 @@ impl RawStatement {
     }
 
     /// `sqlite3_step()`.
+    #[allow(clippy::too_many_lines)]
     pub fn step(&self) -> i32 {
         if self.is_null() {
             return SQLITE_MISUSE;
@@ -3495,13 +3595,17 @@ impl RawStatement {
                 }
             }
         }
-        if self.state.get() == StepState::Ready && starts_with_keyword(&self.sql, b"vacuum") {
-            let sql = turso_sqlite::expanded_sql(stmt);
-            if let Err((code, message)) = self.conn.authorize_vacuum(sql.as_bytes()) {
-                drop(guard);
-                return self.failed(code, Some(message));
+        let mut full = None;
+        if let (Some(dir), StepState::Ready) = (&self.opens_in, self.state.get()) {
+            match self.conn.with_full_name(stmt, Some(dir)) {
+                Ok(other) => full = other,
+                Err((code, message)) => {
+                    drop(guard);
+                    return self.failed(code, Some(message));
+                }
             }
         }
+        let stmt = full.as_mut().unwrap_or(stmt);
         // The engine may prepare it again now.
         let engine = match self.state.get() {
             StepState::Ready => self.conn.engine(),

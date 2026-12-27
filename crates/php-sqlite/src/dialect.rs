@@ -49,6 +49,15 @@ pub(crate) struct Rules {
     /// Names of attached databases that aren't plain words, and the plain
     /// ones the engine knows them by.
     names: RefCell<Vec<(String, String)>>,
+    /// The file the statement the engine read last is going to open.
+    pub names_file: Cell<Option<Opens>>,
+}
+
+/// A statement that opens a file, as the engine reads it.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Opens {
+    Attached,
+    VacuumInto,
 }
 
 impl Rules {
@@ -395,7 +404,17 @@ impl PhpDialect {
 #[turso_macros::delegate(to = self.0)]
 impl Dialect for PhpDialect {
     fn parse(&self, sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
-        rewrite::parse(sql, current().as_deref())
+        let rules = current();
+        let read = rewrite::parse(sql, rules.as_deref())?;
+        let opens = match &read.0 {
+            Some(Cmd::Stmt(Stmt::Attach { .. })) => Opens::Attached,
+            Some(Cmd::Stmt(Stmt::Vacuum { into: Some(_), .. })) => Opens::VacuumInto,
+            _ => return Ok(read),
+        };
+        if let Some(rules) = rules {
+            rules.names_file.set(Some(opens));
+        }
+        Ok(read)
     }
 
     fn parse_internal(&self, sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
