@@ -27125,97 +27125,121 @@ impl<const T1: u8> OpBody for FeResetR<T1> {
         unsafe { zend_fe_reset_r_handler::<T1>(vm, ex, opline) }
     }
 }
-/// If `slot` (with `type_info == ti`) can be overwritten on the zero-call leaf
-/// path, returns `Some(rc_ptr)` where `rc_ptr` is null if non-refcounted or the
-/// `*mut u32` refcount word to decrement after the overwrite commits.
+/// Whether the counted value in `slot` (its type info `ti`) can be let go of
+/// by taking one from its count: it isn't the last handle, and the value
+/// can't be the root of a cycle or the collector knows of it already.
+///
+/// # Safety
+/// `slot` holds a live counted value with the type info `ti`.
 #[inline(always)]
-unsafe fn cv_leaf_old_rc(slot: *const Value, ti: u32) -> Option<*mut u32> {
-    // SAFETY: caller guarantees `slot` is a live CV whose `type_info` is `ti`.
+unsafe fn let_go_by_count(slot: *const Value, ti: u32) -> bool {
+    // SAFETY: the caller's.
     unsafe {
-        if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) == 0 {
-            return Some(ptr::null_mut());
-        }
-        let rc = *slot.cast::<*mut u32>();
+        let rc = *slot.cast::<*const u32>();
         if *rc <= 1 {
-            return None;
+            return false;
         }
         if ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0 {
-            return Some(rc);
+            return true;
         }
         let ty = ti as u8;
         if ty == ty::ARRAY {
-            php_runtime::ZArray::block_skip_gc_root(rc).then_some(rc)
+            php_runtime::ZArray::block_skip_gc_root(rc)
         } else if ty == ty::OBJECT {
             let o = &*slot.cast::<php_runtime::Obj>();
-            (crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED != 0)
-                .then_some(rc)
+            crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED != 0
         } else {
-            None
+            false
         }
     }
 }
 
+/// `ZEND_FE_FETCH_R` over an array: the element first, then one test of
+/// whether the variables it goes to hold anything counted. What they hold is
+/// let go of here when that is only a count ([`let_go_by_count`]); an object,
+/// and a variable whose value needs more, is [`FeFetchRFull`]'s, to which
+/// nothing has been changed by then.
 struct FeFetchR<const WANT_KEY: bool>;
 impl<const WANT_KEY: bool> OpBody for FeFetchR<WANT_KEY> {
     #[inline(always)]
     unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // Zero-call leaf fast path for `ZEND_FE_FETCH_R` over arrays: checks
-        // whether `op2` (and fused `result` CV when `WANT_KEY`) can be
-        // overwritten without a destructor/GC-root call BEFORE mutating `pos`
-        // or cloning `key`, so object iterators and slow CV replacements
-        // tail-call `FeFetchRFull` cleanly with zero spills.
-        // SAFETY: the trait's contract.
+        const COUNTED: u32 = (php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8;
+        // SAFETY: the trait's contract: the op's operands, result slot and
+        // jump. A slot's type info is the `u32` at `TYPE_OFFSET`; the array
+        // is held by the loop's own temporary, so its elements stay while
+        // the variables' old values are let go of, none of which goes away.
         unsafe {
+            let type_info = |v: *const Value| {
+                *v.cast::<u8>()
+                    .add(php_runtime::value::TYPE_OFFSET)
+                    .cast::<u32>()
+            };
             let array = ex_var(ex, (*opline).op1);
             if php_runtime::hint::expected((*array).ty() == ty::ARRAY) {
                 let t = &*array.cast::<php_runtime::ZArray>();
-                let variable_ptr = ex_var(ex, (*opline).op2);
-                let old_val_rc = if (*opline).op2_type == IS_CV {
-                    let var_ti = *variable_ptr
-                        .cast::<u8>()
-                        .add(php_runtime::value::TYPE_OFFSET)
-                        .cast::<u32>();
-                    cv_leaf_old_rc(variable_ptr, var_ti)
-                } else {
-                    Some(ptr::null_mut())
-                };
-                if let Some(val_rc) = old_val_rc {
-                    let key_out = if WANT_KEY {
-                        ex_var(ex, (*opline).result)
-                    } else {
-                        ptr::null_mut()
-                    };
-                    let old_key_rc = if WANT_KEY && (*opline).result_type == IS_CV {
-                        let key_ti = *key_out
+                let Some((after, val_ptr, key)) = t.fe_next::<WANT_KEY>((*array).u2()) else {
+                    // Past the end: the jump in `extended_value`.
+                    return Ok(Flow::Jump(
+                        opline
                             .cast::<u8>()
-                            .add(php_runtime::value::TYPE_OFFSET)
-                            .cast::<u32>();
-                        cv_leaf_old_rc(key_out, key_ti)
-                            .filter(|&krc| krc.is_null() || krc != val_rc)
+                            .offset((*opline).extended_value as i32 as isize)
+                            .cast(),
+                    ));
+                };
+                let var = ex_var(ex, (*opline).op2);
+                let key_var = if WANT_KEY {
+                    ex_var(ex, (*opline).result)
+                } else {
+                    ptr::null_mut()
+                };
+                // (A temporary holds nothing yet.)
+                let var_ti = if (*opline).op2_type == IS_CV {
+                    type_info(var)
+                } else {
+                    0
+                };
+                let key_ti = if WANT_KEY && (*opline).result_type == IS_CV {
+                    type_info(key_var)
+                } else {
+                    0
+                };
+                let free = if (var_ti | key_ti) & COUNTED == 0 {
+                    true
+                } else {
+                    let (v, k) = (var_ti & COUNTED != 0, key_ti & COUNTED != 0);
+                    if (v && !let_go_by_count(var, var_ti))
+                        || (k && !let_go_by_count(key_var, key_ti))
+                        // (Both the same block: its count may be two.)
+                        || (v && k && *var.cast::<usize>() == *key_var.cast::<usize>())
+                    {
+                        false
                     } else {
-                        Some(ptr::null_mut())
-                    };
-                    if let Some(key_rc) = old_key_rc {
-                        let mut pos = (*array).u2();
-                        let Some(val_ptr) = t.fe_fetch_r_into::<WANT_KEY>(&mut pos, key_out) else {
-                            return Ok(Flow::Jump(
-                                opline
-                                    .cast::<u8>()
-                                    .offset((*opline).extended_value as i32 as isize)
-                                    .cast(),
-                            ));
-                        };
-                        (*array).set_u2(pos);
-                        if !val_rc.is_null() {
-                            *val_rc -= 1;
+                        if v {
+                            **var.cast::<*mut u32>() -= 1;
                         }
-                        if WANT_KEY && !key_rc.is_null() {
-                            *key_rc -= 1;
+                        if k {
+                            **key_var.cast::<*mut u32>() -= 1;
                         }
-                        let vp = zval_deref(val_ptr.cast_mut());
-                        zval_copy(variable_ptr, vp);
-                        return next(opline);
+                        true
                     }
+                };
+                if php_runtime::hint::expected(free) {
+                    (*array).set_u2(after);
+                    if WANT_KEY {
+                        ptr::write(key_var.cast::<u64>(), key.0);
+                        ptr::write(
+                            key_var
+                                .cast::<u8>()
+                                .add(php_runtime::value::TYPE_OFFSET)
+                                .cast::<u32>(),
+                            key.1,
+                        );
+                        if key.1 & COUNTED != 0 {
+                            *(key.0 as usize as *mut u32) += 1;
+                        }
+                    }
+                    zval_copy(var, zval_deref(val_ptr.cast_mut()));
+                    return next(opline);
                 }
             }
             Ok(Flow::Tail(tc_cold::<FeFetchRFull<WANT_KEY>> as Handler))

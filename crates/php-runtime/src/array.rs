@@ -6342,19 +6342,20 @@ impl HashTable {
         None
     }
 
-    /// Direct `ZEND_FE_FETCH_R` step writing the key (when `WANT_KEY`) straight
-    /// into `key_out` without constructing an intermediate `Option<Value>`.
-    ///
-    /// # Safety
-    /// When `WANT_KEY` is `true`, `key_out` must be valid for writing a `Value`.
+    /// `ZEND_FE_FETCH_R`'s step: the first element at or after `pos`, as the
+    /// position after it, its value and, when `WANT_KEY`, its key as the two
+    /// words of a `Value` (the payload, the type info). The key is lent: who
+    /// stores it counts the handle its type info tells of. Nothing is
+    /// changed, so the caller may still leave the step to someone else.
     #[inline(always)]
-    pub unsafe fn fe_fetch_r_into<const WANT_KEY: bool>(
+    #[allow(clippy::inline_always)] // one step of every `foreach`
+    #[must_use]
+    pub fn fe_next<const WANT_KEY: bool>(
         &self,
-        pos: &mut u32,
-        key_out: *mut Value,
-    ) -> Option<*const Value> {
+        pos: u32,
+    ) -> Option<(u32, *const Value, (u64, u32))> {
         let used = self.used;
-        let mut p = *pos;
+        let mut p = pos;
         if self.flags & PACKED != 0 {
             let slots = self.slots();
             while p < used {
@@ -6362,19 +6363,7 @@ impl HashTable {
                 let v = unsafe { slots.add(p as usize) };
                 // SAFETY: as above; every slot below `used` is initialised.
                 if unsafe { !(*v).is_undef() } {
-                    *pos = p + 1;
-                    if WANT_KEY {
-                        // SAFETY: caller guarantees `key_out` is writable.
-                        unsafe {
-                            key_out.cast::<i64>().write(i64::from(p));
-                            key_out
-                                .cast::<u8>()
-                                .add(crate::value::TYPE_OFFSET)
-                                .cast::<u32>()
-                                .write(u32::from(ty::LONG));
-                        }
-                    }
-                    return Some(v.cast_const());
+                    return Some((p + 1, v.cast_const(), (u64::from(p), u32::from(ty::LONG))));
                 }
                 p += 1;
             }
@@ -6386,39 +6375,24 @@ impl HashTable {
             let b = unsafe { buckets.add(p as usize) };
             // SAFETY: as above; every bucket below `used` is initialised.
             if unsafe { !(*b).val.is_undef() } {
-                *pos = p + 1;
-                if WANT_KEY {
-                    // SAFETY: live bucket; `key == 0` means integer key in `h`,
-                    // non-zero is a `ZStr` handle.
-                    unsafe {
-                        let kw = *b_key(b);
-                        if kw == 0 {
-                            key_out.cast::<i64>().write(*b_h(b) as i64);
-                            key_out
-                                .cast::<u8>()
-                                .add(crate::value::TYPE_OFFSET)
-                                .cast::<u32>()
-                                .write(u32::from(ty::LONG));
-                        } else {
-                            let ti = if (kw & 3) == 0 {
-                                let rc = kw as *mut u32;
-                                *rc = (*rc).wrapping_add(1);
-                                u32::from(ty::STRING)
-                                    | (u32::from(crate::value::IS_TYPE_REFCOUNTED) << 8)
-                            } else {
-                                u32::from(ty::STRING)
-                            };
-                            key_out.cast::<usize>().write(kw);
-                            key_out
-                                .cast::<u8>()
-                                .add(crate::value::TYPE_OFFSET)
-                                .cast::<u32>()
-                                .write(ti);
-                        }
+                let key = if WANT_KEY {
+                    // SAFETY: a live bucket; `key == 0` means an integer key
+                    // in `h`, anything else is a `ZStr` handle, counted when
+                    // its two low bits are clear.
+                    let (kw, h) = unsafe { (*b_key(b), *b_h(b)) };
+                    if kw == 0 {
+                        (h, u32::from(ty::LONG))
+                    } else if kw & 3 == 0 {
+                        let counted = u32::from(crate::value::IS_TYPE_REFCOUNTED) << 8;
+                        (kw as u64, u32::from(ty::STRING) | counted)
+                    } else {
+                        (kw as u64, u32::from(ty::STRING))
                     }
-                }
-                // SAFETY: live bucket's value slot.
-                return Some(unsafe { ptr::from_ref(&(*b).val) });
+                } else {
+                    (0, 0)
+                };
+                // SAFETY: the live bucket's value.
+                return Some((p + 1, unsafe { ptr::from_ref(&(*b).val) }, key));
             }
             p += 1;
         }
