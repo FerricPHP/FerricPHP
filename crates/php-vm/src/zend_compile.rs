@@ -2845,6 +2845,30 @@ impl ZendCompile {
                 } else {
                     (l, r)
                 };
+                // `$x === null`, `false` or `true`, on either side, is a
+                // question about the type alone (`ZEND_TYPE_CHECK`).
+                if matches!(opcode, op::IS_IDENTICAL | op::IS_NOT_IDENTICAL) {
+                    let (constant, other) = if matches!(l, Znode::Const(_)) {
+                        (&l, &r)
+                    } else {
+                        (&r, &l)
+                    };
+                    if let Znode::Const(v) = constant {
+                        use php_runtime::value::ty;
+                        if matches!(v.ty(), ty::NULL | ty::FALSE | ty::TRUE) {
+                            let of_type = 1 << v.ty();
+                            let other = other.clone();
+                            let (at, result) =
+                                self.emit_op(op::TYPE_CHECK, other, Znode::Unused, true);
+                            self.ops[at].extended_value = if opcode == op::IS_IDENTICAL {
+                                of_type
+                            } else {
+                                MAY_BE_ANY - of_type
+                            };
+                            return Ok(result);
+                        }
+                    }
+                }
                 // (The op's line is the one its operands left in
                 // `CG(zend_lineno)`: the right operand's last.)
                 Ok(self.emit_op(opcode, l, r, true).1)
@@ -13083,6 +13107,8 @@ fn is_not_variable(e: &Expr) -> bool {
 const ZEND_ARRAY_NOT_PACKED: u32 = 1 << 1;
 /// `ZEND_ARRAY_SIZE_SHIFT`: where `ZEND_INIT_ARRAY` keeps the size hint.
 const ZEND_ARRAY_SIZE_SHIFT: u32 = 2;
+/// `MAY_BE_ANY`: every type a value can have (`IS_NULL` to `IS_RESOURCE`).
+const MAY_BE_ANY: u32 = 0x3fe;
 
 /// The op of a binary operator (`>`/`>=` swapped onto `<`/`<=`).
 pub(crate) fn binary_opcode(bop: BinaryOp) -> Option<(u8, bool)> {
