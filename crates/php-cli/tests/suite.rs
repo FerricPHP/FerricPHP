@@ -128,6 +128,7 @@ mod php_cli_tests {
     mod release;
     mod release_roots;
     mod request_objects_end;
+    mod return_by_ref_chains;
     mod row_objects;
     mod rtd_key_order;
     mod server_client_abort;

@@ -10148,10 +10148,11 @@ unsafe fn zend_send_var_ex_by_ref<const T1: u8>(
         let r = if let php_runtime::Kind::Reference(r) = (*varptr).kind() {
             r.clone()
         } else {
-            let old = ptr::replace(varptr, Value::UNDEF);
-            let r = php_runtime::PhpRef::new(if old.is_undef() { Value::Null } else { old });
-            ptr::write(varptr, Value::Reference(r.clone()));
-            r
+            // (An element's `u2`, its hash chain's link, is kept.)
+            if (*varptr).is_undef() {
+                php_runtime::Slot::from_mut(&mut *varptr).set(Value::Null);
+            }
+            php_runtime::Slot::from_mut(&mut *varptr).make_ref()
         };
         ptr::write(ex_var((*ex).call, (*opline).result), Value::Reference(r));
         if T1 == IS_VAR {
@@ -13818,7 +13819,9 @@ unsafe fn zend_verify_return_type_handler<const T1: u8>(
             let mut v = (*target).clone();
             if vm.verify_type(ty, &mut v, &ctx)? {
                 if !v.is_reference() {
-                    drop(ptr::replace(target, v));
+                    // `target` may be an array's element, whose `u2` links
+                    // its hash chain: kept.
+                    drop(php_runtime::Slot::from_mut(&mut *target).replace(v));
                 }
                 return next(opline);
             }
