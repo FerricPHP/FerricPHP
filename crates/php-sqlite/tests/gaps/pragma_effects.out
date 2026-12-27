@@ -1,0 +1,24 @@
+pragma reverse_unordered_selects = 1
+select a from t
+  [2]
+  [1]
+pragma ignore_check_constraints = 1
+insert into t values(-1)
+pragma integrity_check
+  ["ok"]
+pragma ignore_check_constraints = 0
+pragma integrity_check
+  ["CHECK constraint failed in t"]
+pragma database_list
+  [0, "main", ""]
+  [1, "temp", ""]
+create temp table x(a)
+pragma database_list
+  [0, "main", ""]
+  [1, "temp", ""]
+pragma page_size
+  [1024]
+pragma page_size = 8192
+vacuum
+pragma page_size
+  [8192]

@@ -1,0 +1,11 @@
+create table t(a float default -1.23, b default (0), c default (current_timestamp), d default (1+2), e default null, f default true, g default (json_array()), h default ('x'), i default current_time)
+select name, dflt_value from pragma_table_info('t')
+  ["a", "-1.23"]
+  ["b", "0"]
+  ["c", "current_timestamp"]
+  ["d", "1+2"]
+  ["e", "null"]
+  ["f", "true"]
+  ["g", "json_array()"]
+  ["h", "'x'"]
+  ["i", "current_time"]

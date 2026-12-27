@@ -1,0 +1,27 @@
+insert into v values(1)
+  SQLSTATE[HY000]: General error: 1 cannot modify v because it is a view
+update v set a = 1
+  SQLSTATE[HY000]: General error: 1 cannot modify v because it is a view
+delete from v
+  SQLSTATE[HY000]: General error: 1 cannot modify v because it is a view
+update t set missing = 1
+  SQLSTATE[HY000]: General error: 1 no such column: missing
+select * from w
+  SQLSTATE[HY000]: General error: 1 no such table: main.missing
+insert into s(a) values('x')
+  SQLSTATE[23000]: Integrity constraint violation: 19 cannot store TEXT value in INT column s.a
+insert into s(b) values('x')
+  SQLSTATE[23000]: Integrity constraint violation: 19 cannot store TEXT value in BLOB column s.b
+select a from t where a match 'x'
+with q(x, y) as (select 1) select * from q
+  SQLSTATE[HY000]: General error: 1 table q has 1 values for 2 columns
+select json_object('a')
+  SQLSTATE[HY000]: General error: 1 json_object() requires an even number of arguments
+select group_concat(distinct a, '-') from t
+  SQLSTATE[HY000]: General error: 1 DISTINCT aggregates must have exactly one argument
+select a, 5 from t group by a, 5
+  SQLSTATE[HY000]: General error: 1 2nd GROUP BY term out of range - should be between 1 and 2
+select 0x1ffffffffffffffff
+  SQLSTATE[HY000]: General error: 1 hex literal too big: 0x1ffffffffffffffff
+select load_extension('x')
+  SQLSTATE[HY000]: General error: 1 not authorized

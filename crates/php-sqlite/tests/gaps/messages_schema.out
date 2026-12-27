@@ -1,0 +1,34 @@
+create table sqlite_x(a)
+  SQLSTATE[HY000]: General error: 1 object name reserved for internal use: sqlite_x
+create table u(a, primary key(z))
+  SQLSTATE[HY000]: General error: 1 no such column: z
+create table missing.u(a)
+  SQLSTATE[HY000]: General error: 1 unknown database missing
+create table u(a, foreign key(a) references t(a, b))
+  SQLSTATE[HY000]: General error: 1 number of columns in foreign key does not match the number of columns in the referenced table
+create table w(a) without rowid
+  SQLSTATE[HY000]: General error: 1 PRIMARY KEY missing on table w
+create table g(a, b as (b + 1))
+  SQLSTATE[HY000]: General error: 1 generated column loop on "b"
+drop index missing
+  SQLSTATE[HY000]: General error: 1 no such index: missing
+drop view t
+  SQLSTATE[HY000]: General error: 1 use DROP TABLE to delete table t
+drop table v
+  SQLSTATE[HY000]: General error: 1 use DROP VIEW to delete view v
+drop table sqlite_master
+  SQLSTATE[HY000]: General error: 1 table sqlite_master may not be dropped
+alter table t drop column b
+  SQLSTATE[HY000]: General error: 1 error in index i after drop column: no such column: b
+alter table t add column c unique
+  SQLSTATE[HY000]: General error: 1 Cannot add a UNIQUE column
+alter table t add column c primary key
+  SQLSTATE[HY000]: General error: 1 Cannot add a PRIMARY KEY column
+alter table t rename column a to b
+  SQLSTATE[HY000]: General error: 1 error in table t after rename: duplicate column name: b
+analyze missing
+  SQLSTATE[HY000]: General error: 1 no such table: missing
+vacuum missing
+  SQLSTATE[HY000]: General error: 1 unknown database missing
+detach main
+  SQLSTATE[HY000]: General error: 1 cannot detach database main

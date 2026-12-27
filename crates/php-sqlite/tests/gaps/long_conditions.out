@@ -1,0 +1,5 @@
+or 90: 1
+or 150: 1
+and 900: 1
+300
+SQLSTATE[HY000]: General error: 1 Expression tree is too large (maximum depth 1000)

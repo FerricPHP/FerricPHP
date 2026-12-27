@@ -1,0 +1,10 @@
+pragma foreign_keys = on
+create table p(id text primary key) without rowid
+create table c(a references p(id) on delete cascade)
+insert into p values('x'), ('y')
+insert into c values('x')
+insert into c values('z')
+  SQLSTATE[23000]: Integrity constraint violation: 19 FOREIGN KEY constraint failed
+delete from p where id = 'x'
+select count(*) from c
+  [0]

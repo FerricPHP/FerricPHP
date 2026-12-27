@@ -1,0 +1,4 @@
+select name, path, pagetype from dbstat where name = 't'
+  ["t", "/", "leaf"]
+select count(*) > 0 from sqlite_stmt
+  [1]

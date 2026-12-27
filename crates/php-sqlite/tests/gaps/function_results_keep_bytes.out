@@ -1,0 +1,6 @@
+select hex(latin('é')), typeof(latin('é'))
+  ["E9", "text"]
+select latin(cast(x'ff' as text))
+  ["ff"]
+select hex(joined(a)) from (select cast(x'e9' as text) as a)
+  ["E9"]

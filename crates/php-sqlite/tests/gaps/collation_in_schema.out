@@ -1,0 +1,15 @@
+create table t(a text collate ci unique)
+insert into t values('b'), ('A')
+insert into t values('B')
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+select a from t where a = 'a'
+  ["A"]
+select a from t order by a
+  ["A"]
+  ["b"]
+create table u(a)
+insert into u values('x'), ('X'), ('y')
+create index i on u(a collate ci)
+select a from u where a = 'x' collate ci
+  ["x"]
+  ["X"]

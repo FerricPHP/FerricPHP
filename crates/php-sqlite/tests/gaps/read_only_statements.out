@@ -1,0 +1,4 @@
+select 1 true
+vacuum false
+pragma user_version = 1 false
+begin true

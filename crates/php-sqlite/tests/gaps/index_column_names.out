@@ -1,0 +1,8 @@
+create table t(StudentId, CourseId, unique(StudentId, CourseId))
+pragma index_info(sqlite_autoindex_t_1)
+  [0, 0, "StudentId"]
+  [1, 1, "CourseId"]
+select name from pragma_index_xinfo('sqlite_autoindex_t_1')
+  ["StudentId"]
+  ["CourseId"]
+  [null]

@@ -1,0 +1,11 @@
+update t set a = 0 order by id desc limit 2
+select * from t
+  [1, 1]
+  [2, 2]
+  [3, 0]
+  [4, 0]
+delete from t order by id limit 1 offset 1
+delete from t limit 1
+select * from t
+  [3, 0]
+  [4, 0]

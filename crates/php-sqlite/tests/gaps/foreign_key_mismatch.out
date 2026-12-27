@@ -1,0 +1,10 @@
+pragma foreign_keys = on
+create table p(id integer primary key, x)
+create table c(a references p(x))
+insert into c values(1)
+  SQLSTATE[HY000]: General error: 1 foreign key mismatch - "c" referencing "p"
+pragma foreign_key_check
+  SQLSTATE[HY000]: General error: 1 foreign key mismatch - "c" referencing "p"
+create table n(a references missing(b))
+insert into n values(1)
+  SQLSTATE[HY000]: General error: 1 no such table: main.missing

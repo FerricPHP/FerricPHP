@@ -1,0 +1,4 @@
+insert into b.t values(1)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+select count(*) from b.t
+  [0]

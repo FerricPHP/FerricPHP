@@ -1,0 +1,12 @@
+open
+SQLSTATE[HY000]: General error: 26 file is not a database
+open
+bool(false)
+int(26)
+string(22) "file is not a database"
+open
+SQLSTATE[HY000]: General error: 26 file is not a database
+open
+bool(false)
+int(26)
+string(22) "file is not a database"

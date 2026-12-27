@@ -1,0 +1,11 @@
+create table `t 1`(`id` int, `v` text)
+create index "ix" on "t 1"("v")
+alter table `t 1` rename to `t_current`
+alter table t_current rename column v to w
+alter table t_current add column x int default 5
+select sql from sqlite_master
+  ["CREATE TABLE \"t_current\"(`id` int, \"w\" text, x int default 5)"]
+  ["CREATE INDEX \"ix\" on \"t_current\"(\"w\")"]
+create table n as select id, w as "a b" from t_current
+select sql from sqlite_master where name = 'n'
+  ["CREATE TABLE n(id INT,\"a b\" TEXT)"]

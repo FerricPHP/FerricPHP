@@ -1,0 +1,8 @@
+select upper('a')
+  ["my a"]
+select 'a' like 'b'
+  ["like b a"]
+select 'a' match 'b'
+  ["match b a"]
+select lower('A')
+  ["a"]

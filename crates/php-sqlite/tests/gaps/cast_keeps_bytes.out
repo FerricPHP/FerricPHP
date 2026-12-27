@@ -1,0 +1,23 @@
+select hex(cast(x'61ff' as text))
+  ["61FF"]
+select hex(cast(x'61ff62' as text) || 'c')
+  ["61FF6263"]
+select hex(x'61ff' || 'b')
+  ["61FF62"]
+select hex(substr(cast(x'61ff62' as text), 2, 1))
+  ["FF"]
+select hex(replace(x'61ff', 'a', 'b'))
+  ["62FF"]
+select hex(trim(x'20ff20'))
+  ["FF"]
+select hex(upper(x'61ff'))
+  ["41FF"]
+select hex(group_concat(x'ff'))
+  ["FF"]
+select hex(printf('%s', x'ff'))
+  ["FF"]
+select hex(coalesce(cast(x'ff' as text), 1))
+  ["FF"]
+select hex(quote(cast(x'ff' as text)))
+  ["27FF27"]
+[x'636166e978', x'434146e9']

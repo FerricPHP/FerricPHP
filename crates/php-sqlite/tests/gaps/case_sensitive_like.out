@@ -1,0 +1,8 @@
+select 'a' like 'A'
+  [1]
+pragma case_sensitive_like = 1
+select 'a' like 'A', 'a' like 'a'
+  [0, 1]
+pragma case_sensitive_like = 0
+select 'a' like 'A'
+  [1]

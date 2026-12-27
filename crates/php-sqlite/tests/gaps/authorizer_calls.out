@@ -1,0 +1,29 @@
+select upper(a) from t
+  SELECT [null, null, null, null]
+  FUNCTION [null, "upper", null, null]
+  READ ["t", "a", "main", null]
+insert into t values(3, 4)
+  INSERT ["t", null, "main", null]
+update t set a = 1 where b = 2
+  UPDATE ["t", "a", "main", null]
+  READ ["t", "b", "main", null]
+delete from t where a = 3
+  DELETE ["t", null, "main", null]
+  READ ["t", "a", "main", null]
+create table u(a)
+  CREATE_TABLE ["u", null, "main", null]
+drop table u
+  DROP_TABLE ["u", null, "main", null]
+  DELETE ["u", null, "main", null]
+pragma user_version
+  PRAGMA ["user_version", null, null, null]
+begin
+  TRANSACTION ["BEGIN", null, null, null]
+savepoint s
+  SAVEPOINT ["BEGIN", "s", null, null]
+commit
+  TRANSACTION ["COMMIT", null, null, null]
+attach ':memory:' as x
+  ATTACH [":memory:", null, null, null]
+bool(false)
+access to main.t.b is prohibited

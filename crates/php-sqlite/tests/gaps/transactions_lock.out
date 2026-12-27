@@ -1,0 +1,11 @@
+select count(*) from t
+  SQLSTATE[HY000]: General error: 5 database is locked
+the first reads in a transaction
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 5 database is locked
+the first is in the middle of a SELECT
+insert into t values(4)
+  SQLSTATE[HY000]: General error: 5 database is locked
+insert into t values(5)
+select count(*) from t
+  [3]

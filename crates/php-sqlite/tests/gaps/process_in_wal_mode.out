@@ -1,0 +1,16 @@
+pragma journal_mode = wal
+  ["wal"]
+begin immediate
+insert into t values(2)
+  other process:
+    select count(*) from t
+      [1]
+    insert into t values(3)
+      SQLSTATE[HY000]: General error: 5 database is locked
+commit
+  other process:
+    select count(*) from t
+      [2]
+    insert into t values(4)
+select count(*) from t
+  [3]

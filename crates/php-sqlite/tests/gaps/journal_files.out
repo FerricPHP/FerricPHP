@@ -1,0 +1,24 @@
+delete
+  delete.db  delete.db-journal
+  delete.db
+  delete.db
+truncate
+  truncate.db  truncate.db-journal
+  truncate.db  truncate.db-journal
+  truncate.db  truncate.db-journal
+persist
+  persist.db  persist.db-journal
+  persist.db  persist.db-journal
+  persist.db  persist.db-journal
+memory
+  memory.db
+  memory.db
+  memory.db
+off
+  off.db
+  off.db
+  off.db
+wal
+  wal.db  wal.db-shm  wal.db-wal
+  wal.db  wal.db-shm  wal.db-wal
+  wal.db

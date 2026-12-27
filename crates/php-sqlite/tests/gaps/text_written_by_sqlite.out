@@ -1,0 +1,12 @@
+select a from t where id = 2
+  ["ok"]
+select a from t
+  [x'636166e9']
+  ["ok"]
+select hex(a), length(a), typeof(a) from t where id = 1
+  ["636166E9", 4, "text"]
+update t set a = a || '!' where id = 1
+select a from t where id = 1
+  [x'636166e921']
+pragma integrity_check
+  ["ok"]
