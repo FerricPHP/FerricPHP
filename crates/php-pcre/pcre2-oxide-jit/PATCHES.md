@@ -89,6 +89,17 @@ Changes:
   back reference in a lookahead inside a lazy group. The tests of the groups
   above have patterns of them, and `a_pattern_without_a_program_stays_on_the_interpreter`
   takes `(a)\1+` in place of `(a)\1`.
+- Native code leaves a match to the interpreter where it comes to the call
+  of a group (`(?1)`, `(?R)`): `Inst::Leave` turns back like a limit
+  (`seq()` in `src/emit/two.rs`), and the interpreter takes the match from
+  its beginning. The original has no code for a pattern with one. When the
+  group has one branch, which starts with a character, the call fails
+  without that character in the native code (`call_of()`). WordPress's
+  `safecss_filter_attr()` looks for forty names of CSS functions with
+  `(\((?:[^()]|(?1))*\))` after them, which needs the interpreter for
+  brackets inside of brackets alone. A pattern that calls a group in every
+  match stays on the interpreter. The tests of the groups above have
+  patterns with calls.
 - The code is smaller, so Cranelift takes less time to make it, which a
   pattern pays for inside the search that makes it hot (WordPress's
   plugins page makes the code of fourteen `get_file_data()` header

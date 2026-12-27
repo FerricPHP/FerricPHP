@@ -351,6 +351,12 @@ pub enum Inst {
         /// Whether the case does not matter, as the tables have it.
         caseless: bool,
     },
+    /// php-pcre: `OP_RECURSE`, the call of a group, where native code turns
+    /// back and leaves the whole match to the engine of the frames.
+    Leave {
+        /// The instruction of the start of the group that is called.
+        group: u32,
+    },
 }
 
 impl Inst {
@@ -359,7 +365,11 @@ impl Inst {
     pub fn is_alone(&self) -> bool {
         matches!(
             self,
-            Inst::Once { .. } | Inst::Possessive { .. } | Inst::Cond { .. } | Inst::Ref { .. }
+            Inst::Once { .. }
+                | Inst::Possessive { .. }
+                | Inst::Cond { .. }
+                | Inst::Ref { .. }
+                | Inst::Leave { .. }
         )
     }
 }
@@ -777,6 +787,10 @@ impl Program {
                 }
                 OP_REVERSE => Inst::Reverse(reader::imm2(code, p + 1)),
                 OP_FAIL => Inst::Fail,
+                // php-pcre: the call of a group.
+                OP_RECURSE => Inst::Leave {
+                    group: target(reader::link(code, p + 1))?,
+                },
                 _ => return None,
             };
             prog.insts.push(inst);
@@ -978,6 +992,8 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
         // php-pcre: back references.
         OP_REF => 3,
         OP_REFI => 4,
+        // php-pcre: the call of a group.
+        OP_RECURSE => 3,
         OP_CBRA | OP_SCBRA => 5,
         _ => return None,
     })
@@ -1152,7 +1168,6 @@ mod tests {
             "(?(?!(a))b|a)",
             "(?(R)a|b)",
             "(?(DEFINE)(a))b",
-            "(a(?1)?b)",
             "a\\Kb",
             "a(*THEN)b",
             "a(*ACCEPT)",
@@ -1179,6 +1194,10 @@ mod tests {
         ] {
             assert!(program(pattern, options).is_none(), "{pattern}");
         }
+        // php-pcre: the call of a group has one that leaves the match to the
+        // engine of the frames there; the original's test had it above.
+        let calls = program("(a(?1)?b)", 0).unwrap();
+        assert!(calls.insts().contains(&Inst::Leave { group: 1 }));
         for pattern in ["é+", "[^é]", "(?i)é", "(?i)[^é]*"] {
             assert!(program(pattern, PCRE2_UTF).is_some(), "{pattern}");
         }

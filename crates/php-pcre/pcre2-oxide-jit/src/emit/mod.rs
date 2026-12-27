@@ -573,7 +573,8 @@ impl Emitter<'_, '_> {
             | Inst::Cond { .. }
             | Inst::Cref(_)
             | Inst::CondKet
-            | Inst::Ref { .. } => return None,
+            | Inst::Ref { .. }
+            | Inst::Leave { .. } => return None,
         }
         Some(())
     }

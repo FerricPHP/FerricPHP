@@ -518,6 +518,14 @@ const CUTS: &[&str] = &[
     "(?:(?:(a)|b)*?c)+",
     "(?:(?:ab)??a)+?b",
     "(a(b)??)+c",
+    // The call of a group, which native code leaves to the interpreter.
+    r"\b(?:ab|b|ca)(\[(?:[^\[\]]|(?1))*\])",
+    r"(a(?:b|(?1))*c)|ab",
+    r"(?:a|b)(?:c|(?R))?",
+    r"(a|b(?1)?c)+b",
+    r"(?:(?>a(b|c(?1))?)|b)++(?:c|$)",
+    r"(\((?:[^()]|(?1))*+\))+",
+    r"(?:b|(a(?:(?1)|b)?))c",
     r"\[(a|b)(?![\w-])[^\]\/]*(?:\/(?!\])[^\]\/]*)*?(?:\/\]|\](?:[^\[]*+(?:\[(?!\/\1\])[^\[]*+)*+\[\/\1\])?)",
 ];
 
@@ -549,6 +557,9 @@ fn groups_without_a_way_back_match_as_in_the_interpreter() {
         b"[a b/c]b[x][/a]",
         b"[b /]",
         b"[a][b][/a",
+        b"ab[a[b]]c[a",
+        b"aabccb",
+        b"((a)b)((c)b",
     ];
     for options in [
         0,
@@ -1416,6 +1427,7 @@ fn random_assertions_match_as_in_the_interpreter() {
 fn random_groups_match_as_in_the_interpreter() {
     const ATOMS: &[&str] = &[
         "a", "b", ".", "[ab]", r"\w", "a*", "b+?", "a+", "[ab]*+", r"\b", "$", "ab", r"\1", r"\2",
+        "(?1)",
     ];
     const OPENS: &[&str] = &[
         "(", "(", "(?:", "(?:", "(?>", "(?=", "(?!", "(?(1)", "(?(?=a)", "(?(?!a.)", "(?(?<=b)",
