@@ -26,7 +26,7 @@
 //! and TLS with rustls behind the `tls` feature ([`tls`]).
 //!
 //! What this first cut has and has not, against the plan's steps:
-//! - Step 2 (skeleton): listeners, routing with a front controller,
+//! - Step 2 (skeleton): listeners, routing with an index page,
 //!   `PATH_INFO`, request bodies, streamed responses, keep-alive (hyper),
 //!   503 with `Retry-After`, a request-body idle timeout (`--body-timeout`,
 //!   408), hop-by-hop headers dropped from responses. Not yet: unix
@@ -48,6 +48,12 @@
 //! - Step 1 (a VM per thread) is done by the engine's per-thread state:
 //!   `--php-threads N` (default: available CPUs) runs N PHP threads, one VM and
 //!   allocator each, on one bounded queue (default 512; [`config::Config::php_threads`]).
+//! - Step 6 (WebSockets, [`ws`]): an upgrade request runs the handler file
+//!   its path maps to under `--ws-root` (default: the document root's `ws`
+//!   directory); its `open`, `message` and `close` events run on PHP
+//!   threads of their own, per event or persistent as the file says, and
+//!   any PHP code of the server can send to a connection or a room. Not
+//!   yet: permessage-deflate, WebSockets over HTTP/2 (RFC 8441), Socket.IO.
 //!
 //! [`SERVER_PLAN.md`]: https://github.com/FerricPHP/FerricPHP/blob/master/crates/servers/single-process/SERVER_PLAN.md
 
@@ -57,6 +63,7 @@ pub mod cgi;
 pub mod collect;
 pub mod config;
 pub mod http;
+pub mod idle;
 pub mod inotify;
 pub mod listener;
 pub mod php;
@@ -67,6 +74,8 @@ pub mod sendfile;
 pub mod statics;
 pub mod tls;
 pub mod tuning;
+pub mod user;
+pub mod ws;
 
 pub use php_cli_server::ExtensionFactory;
 

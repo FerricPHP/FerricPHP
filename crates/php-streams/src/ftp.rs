@@ -104,7 +104,7 @@ fn get_result(stream: &mut Stream, line: &mut Vec<u8>) -> i64 {
 /// The connect timeout of `php_stream_xport_create(..., NULL timeout)`:
 /// `default_socket_timeout`.
 fn default_timeout() -> Option<Duration> {
-    let secs = crate::state::settings().default_socket_timeout;
+    let secs = crate::state::with_settings(|s| s.default_socket_timeout);
     u64::try_from(secs).ok().map(Duration::from_secs)
 }
 
@@ -139,8 +139,7 @@ impl<'a> Session<'a> {
 
     /// `php_stream_context_get_option(context, "ftp", name)`.
     fn opt(&self, name: &str) -> Option<Value> {
-        self.context
-            .and_then(|c| c.borrow().get(LABEL, name).cloned())
+        self.context.and_then(|c| c.get(LABEL, name))
     }
 
     fn into_error(self) -> OpenError {
@@ -185,7 +184,7 @@ fn tcp_transport(host: &[u8], port: i64) -> Vec<u8> {
 
 /// Opens a client connection the way `php_stream_xport_create()` does
 /// with `REPORT_ERRORS` and no error-string pointer: a failure warns
-/// "connect() failed: ...".
+/// "`connect()` failed: ...".
 fn connect_reporting(
     transport: &[u8],
     context: Option<&ContextRef>,
@@ -314,7 +313,7 @@ fn connect(sess: &mut Session<'_>, path: &[u8]) -> Option<Connection> {
                 return None;
             }
             send_cmd(&mut stream, b"PASS", &password);
-        } else if let Some(from) = crate::state::settings().from_address {
+        } else if let Some(from) = crate::state::with_settings(|s| s.from_address.clone()) {
             send_cmd(&mut stream, b"PASS", &from);
         } else {
             send(&mut stream, b"PASS anonymous\r\n");

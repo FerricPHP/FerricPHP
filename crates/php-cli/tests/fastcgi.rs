@@ -90,6 +90,40 @@ pub(super) fn wait_for(
     Err(format!("{what} did not start"))
 }
 
+/// Starts `php-cgi -n -b` on a free port, `setup` adding its environment,
+/// and returns it with its address once it accepts connections. Another
+/// process can take the port between [`free_port`] and the bind; php-cgi
+/// then exits with "Address already in use", and a new port is tried.
+/// Its stderr is drained once it runs, so a full pipe never blocks it.
+fn start_cgi_b(setup: impl Fn(&mut Command)) -> (Child, String) {
+    let mut last = String::new();
+    for _ in 0..5 {
+        let addr = format!("127.0.0.1:{}", free_port());
+        let mut cmd = php_cgi();
+        cmd.args(["-n", "-b", &addr])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        setup(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        match wait_for(&mut child, "php-cgi -b", || {
+            TcpStream::connect(&addr).is_ok()
+        }) {
+            Ok(()) => {
+                if let Some(mut e) = child.stderr.take() {
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut e, &mut std::io::sink());
+                    });
+                }
+                return (child, addr);
+            }
+            Err(e) if e.contains("Address already in use") => last = e,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    panic!("{last}");
+}
+
 /// The version `php-cgi -v` reports.
 fn php_version() -> String {
     let out = php_cgi().args(["-n", "-v"]).output().unwrap();
@@ -238,21 +272,10 @@ fn php_cgi_speaks_fastcgi() {
     let dir = TempDir::new("fcgi");
     let script = dir.0.join("e2e.php");
     std::fs::write(&script, SCRIPT).unwrap();
-    let port = free_port();
-    let mut child = php_cgi()
-        .args(["-n", "-b", &format!("127.0.0.1:{port}")])
-        .env("PHP_FCGI_MAX_REQUESTS", "3")
-        .env_remove("PHP_FCGI_CHILDREN")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let addr = format!("127.0.0.1:{port}");
-    wait_for(&mut child, "php-cgi -b", || {
-        TcpStream::connect(&addr).is_ok()
-    })
-    .unwrap();
+    let (child, addr) = start_cgi_b(|c| {
+        c.env("PHP_FCGI_MAX_REQUESTS", "3")
+            .env_remove("PHP_FCGI_CHILDREN");
+    });
     let mut proc = Proc(child);
     let script = script.to_str().unwrap();
     let base = [
@@ -725,21 +748,10 @@ fn abort_after_first_output(query: &str) -> String {
     let script = dir.0.join("abort.php");
     std::fs::write(&script, ABORT_SCRIPT).unwrap();
     let log = dir.0.join("abort.log");
-    let port = free_port();
-    let mut child = php_cgi()
-        .args(["-n", "-b", &format!("127.0.0.1:{port}")])
-        .env_remove("PHP_FCGI_CHILDREN")
-        .env_remove("PHP_FCGI_MAX_REQUESTS")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let addr = format!("127.0.0.1:{port}");
-    wait_for(&mut child, "php-cgi -b", || {
-        TcpStream::connect(&addr).is_ok()
-    })
-    .unwrap();
+    let (child, addr) = start_cgi_b(|c| {
+        c.env_remove("PHP_FCGI_CHILDREN")
+            .env_remove("PHP_FCGI_MAX_REQUESTS");
+    });
     let _proc = Proc(child);
     let mut s = TcpStream::connect(&addr).unwrap();
     let mut p = Vec::new();
@@ -814,21 +826,10 @@ echo 'done';
 fn quiet_server(dir: &TempDir) -> (Proc, String, PathBuf, PathBuf) {
     let script = dir.0.join("quiet.php");
     std::fs::write(&script, QUIET_SCRIPT).unwrap();
-    let port = free_port();
-    let mut child = php_cgi()
-        .args(["-n", "-b", &format!("127.0.0.1:{port}")])
-        .env_remove("PHP_FCGI_CHILDREN")
-        .env_remove("PHP_FCGI_MAX_REQUESTS")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let addr = format!("127.0.0.1:{port}");
-    wait_for(&mut child, "php-cgi -b", || {
-        TcpStream::connect(&addr).is_ok()
-    })
-    .unwrap();
+    let (child, addr) = start_cgi_b(|c| {
+        c.env_remove("PHP_FCGI_CHILDREN")
+            .env_remove("PHP_FCGI_MAX_REQUESTS");
+    });
     (Proc(child), addr, script, dir.0.join("quiet.log"))
 }
 

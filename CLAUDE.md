@@ -24,11 +24,11 @@ cargo test -p <crate> <test_name_substring>      # one Rust test
 # or the unpushed commits on master; --base REF to choose), and their php-src test folders:
 cargo test $(scripts/affected.py)                 # -p list, or --workspace for shared files
 scripts/affected.py --list                        # the crates, and why each one is in
-target/debug/phpt-runner --php target/debug/php -j 6 -q $(scripts/affected.py --phpt)
+target/debug/phpt-runner --php target/debug/php -j 8 -q $(scripts/affected.py --phpt)
 
 # .phpt tests, the real acceptance criterion (file or directory):
 target/debug/phpt-runner --php target/debug/php modules/php-src/Zend/tests/foo.phpt
-env -u LANGUAGE target/debug/phpt-runner --php target/debug/php -j 6 -q --no-artifacts \
+env -u LANGUAGE target/debug/phpt-runner --php target/debug/php -j 8 -q --no-artifacts \
     --summary-depth 2 modules/php-src/ext/json
 ```
 
@@ -70,11 +70,11 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-hash`    — hash()/md5/sha*/crc32 etc. (ref: ext/hash, ext/standard/{md5,sha1,crc32}.c)
 - `crates/php-random`  — Mt19937/PCG/Xoshiro/Secure engines, rand/mt_rand/lcg exact sequences (ref: ext/random)
 - `crates/php-date`    — timelib port: strtotime parser, date() formatting, tz database, DateTime arithmetic (ref: ext/date/lib, ext/date/php_date.c)
-- `crates/php-pcre`    — preg_* semantics over PCRE2: pattern/modifier parsing, replace/split/quote, error constants (ref: ext/pcre/php_pcre.c)
+- `crates/php-pcre`    — preg_* semantics over pcre2-oxide, a safe Rust port of PCRE2, vendored in `crates/php-pcre/pcre2-oxide` with its parser and Unicode tables (15.0.0) at 10.44 (PATCHES.md), and hot 8-bit patterns, UTF (`/u`) included, get Cranelift native code from `pcre2-oxide-jit` beside it, with the interpreter's results and limits, so PHP sees a build without JIT (`PCRE_JIT_SUPPORT` false, no `pcre.jit`): pattern/modifier parsing, replace/split/quote, error constants; PCRE2 10.44's error texts and the locale tables are in Rust (ref: ext/pcre/php_pcre.c, ext/pcre/pcre2lib)
 - `crates/php-stdstr`  — pure byte-level algorithms behind ext/standard string/html/url/math functions (ref: ext/standard/{string,html,url,base64,...}.c)
 - `crates/php-streams` — stream layer: wrappers (file, php://, data:, glob), memory/temp streams, filters, fopen modes, stat (ref: main/streams/, ext/standard/file.c)
 - `crates/php-stdarr`  — ext/standard array functions over php-runtime Value/ZArray (ref: ext/standard/array.c)
-- `crates/php-mbstring` — libmbfl port: encodings, conversion, mb_* string algorithms (ref: ext/mbstring, ext/mbstring/libmbfl)
+- `crates/php-mbstring` — libmbfl port: encodings, conversion, mb_* string algorithms; mb_ereg* on ferroni, a Rust port of Oniguruma vendored in `ferroni/`, with Oniguruma 6.9.9's error texts, syntax tables and encodings (Unicode ctypes and case folding included) in Rust (ref: ext/mbstring, ext/mbstring/libmbfl)
 - `crates/php-json`     — json_encode/json_decode/json_validate over php-runtime Value (ref: ext/json)
 - `crates/php-filter`   — filter_var/filter_input validation+sanitize filters (ref: ext/filter)
 - `crates/php-ctype`    — ctype_* (ref: ext/ctype)
@@ -82,14 +82,14 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-bcmath`   — arbitrary-precision decimal arithmetic for bc* functions and BcMath\\Number (ref: ext/bcmath)
 - `crates/php-gmp`      — big-integer engine behind GMP objects/functions (ref: ext/gmp)
 - `crates/php-calendar` — calendar conversions (ref: ext/calendar)
-- `crates/php-zlib`     — zlib binding with ext/zlib semantics (gz*, deflate/inflate contexts, zlib.* filters)
-- `crates/php-bz2`      — libbz2 binding with ext/bz2 semantics
+- `crates/php-zlib`     — ext/zlib (gz*, deflate/inflate contexts, zlib.* filters) on a safe Rust port of zlib 1.3 (`src/zlib/`; ref: zlib deflate.c, trees.c, inflate.c, inffast.c, inftrees.c)
+- `crates/php-bz2`      — ext/bz2 (bzcompress, BZFILE, compress.bzip2://, bzip2.* filters) on a safe Rust port of bzip2 1.0.8 (`src/bzip2/`; ref: bzip2 blocksort.c, compress.c, decompress.c, huffman.c, bzlib.c)
 - `crates/php-iconv`    — glibc iconv binding with ext/iconv semantics
 - `crates/php-posix`    — ext/posix over libc
 - `crates/php-openssl`  — OpenSSL binding with ext/openssl semantics
-- `crates/php-sqlite`   — libsqlite3 binding behind ext/sqlite3 and ext/pdo_sqlite
-- `crates/php-libxml`   — libxml2 FFI base + ext/xml (expat-style) + ext/xmlwriter; dom/simplexml/xmlreader/xsl build on it
-- `crates/php-intl`     — ICU binding with ext/intl semantics (ref: ext/intl)
+- `crates/php-sqlite`   — ext/sqlite3 and ext/pdo_sqlite over Turso (`turso_core`), an in-process SQLite reimplementation in Rust
+- `crates/php-libxml`   — libxml2 2.15.3 and libxslt 1.1.45 in Rust, exporting their C ABI and linked statically (`src/libxml2/`, our derived copy of libxml-rs 0.1.0-alpha.60; libxslt and libexslt in `src/libxml2/xslt/` and `exslt/`; the C headers its users' glue reads in `include/`), plus the FFI base, ext/libxml, ext/xml (expat-style) and ext/xmlwriter; dom/simplexml/xmlreader/xsl build on it
+- `crates/php-intl`     — ICU binding with ext/intl semantics; normalization, IDNA, grapheme breaks, IntlChar and the error names are in safe Rust (ref: ext/intl)
 - `crates/php-exif`     — EXIF/JPEG/TIFF metadata parser with ext/exif semantics (ref: ext/exif)
 - `crates/php-sockets`  — ext/sockets over libc
 - `crates/php-sysv`     — ext/sysvmsg, sysvsem, sysvshm, shmop over libc
@@ -100,21 +100,21 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-mysqlnd`  — pure-Rust MySQL client protocol (ref: ext/mysqlnd); `php-ext-mysqli` binds ext/mysqli on it
 - `crates/php-sapi-apache2` — mod_php: Apache 2.4 module SAPI (ref: sapi/apache2handler)
 - `crates/php-zip`      — libzip binding with ext/zip semantics
-- `crates/php-fileinfo` — libmagic binding with ext/fileinfo semantics
-- `crates/php-sodium`   — libsodium binding with ext/sodium semantics
-- `crates/php-xsl`      — libxslt binding over php-libxml with ext/xsl semantics
+- `crates/php-fileinfo` — ext/fileinfo on a safe Rust port of libmagic 5.48 (`src/libmagic/`, with the magic database built in; ref: ext/fileinfo/libmagic, ext/fileinfo/php_libmagic.c)
+- `crates/php-sodium`   — ext/sodium (AEAD, box, sign, generichash, secretstream, pwhash, ristretto255) on a safe Rust port of libsodium 1.0.18 (`src/sodium/`; ref: libsodium crypto_*/, sodium/utils.c, sodium/codecs.c)
+- `crates/php-xsl`      — ext/xsl over the libxslt and libexslt of php-libxml (`src/libxml2/xslt/`) with ext/xsl semantics
 - `crates/php-memlimit` — counting global allocator + memory_limit accounting for the "Allowed memory size exhausted" fatal (ref: Zend/zend_alloc.c semantics)
 - `crates/php-cli-server` — the CLI built-in web server (`php -S`) (ref: sapi/cli/php_cli_server.c)
 - `crates/php-curl` + `crates/php-ext-curl` — libcurl binding with ext/curl semantics (ref: ext/curl)
 - `crates/php-ftp` + `crates/php-ext-ftp` — FTP client protocol with ext/ftp semantics (ref: ext/ftp)
 - `crates/php-stdmisc`  — ext/standard: crypt/password, exec/proc_open, network/dns, env/info, highlight, getopt, http_build_query/parse_str, locale
 - `crates/php-phar`     — phar/tar/zip archive formats, manifest, signatures, stub, phar:// semantics (ref: ext/phar)
-- `crates/php-dom`      — ext/dom (legacy DOMDocument API + PHP 8.4 Dom\\* HTML5 API) over php-libxml (ref: ext/dom, ext/lexbor)
+- `crates/php-dom`      — ext/dom (legacy DOMDocument API + PHP 8.4 Dom\\* HTML5 API) over php-libxml's Rust libxml2 (ref: ext/dom, ext/lexbor)
 - `crates/php-simplexml` — SimpleXMLElement semantics over php-libxml (ref: ext/simplexml)
 - `crates/php-xmlreader` — XMLReader pull parser over php-libxml (ref: ext/xmlreader)
 - `crates/php-pdo`      — PDO core: PDO/PDOStatement semantics, fetch modes, error modes, driver trait (ref: ext/pdo)
 - `crates/php-soap`     — SOAP core: WSDL/XSD parser, SOAP 1.1/1.2 encoding of values, packet build/parse, HTTP transport glue (ref: ext/soap)
-- `crates/php-gd`       — libgd binding with ext/gd semantics (system libgd 2.3.3; GD_BUNDLED is false) (ref: ext/gd)
+- `crates/php-gd`       — ext/gd on a safe Rust port of the libgd php-src bundles (`src/libgd/`, "bundled (2.4.0 compatible)", GD_BUNDLED 1), calling libpng, libjpeg, libwebp, libXpm and FreeType, which load on first use (ref: ext/gd/libgd, ext/gd/gd.c)
 - `crates/php-ext-zendtest` — ext/zend_test: the engine test extension gating `--EXTENSIONS-- zend_test` tests (ref: ext/zend_test)
 - `crates/php-opcache` + `crates/php-ext-opcache` — compiled-script cache, file cache, invalidation, status, JIT config (ref: ext/opcache)
 
@@ -156,7 +156,7 @@ When coordinating subagents on a large task:
 - Run long builds, test suites and phpt runs in the background instead of blocking on them. Never foreground-wait on builds, suites or agents; act on completion notifications and use the wait for reviews, docs and commits.
 
 ## Resource limits (the box has OOM-crashed once)
-- **Use at most 6 CPUs in total** (the owner needs the rest of the box): `.cargo/config.toml` caps `cargo` at 6 jobs and test binaries at 6 threads (`RUST_TEST_THREADS`); never override it with `-j`. Run the PHPT runner with `-j 6` (its default is every CPU), and run one heavy job at a time: never a build, a test suite, a PHPT run or a profile alongside another.
+- **Use at most 8 CPUs in total** (owner, 26 Dec 2026; the owner needs the rest of the box): `.cargo/config.toml` caps `cargo` at 8 jobs and test binaries at 8 threads (`RUST_TEST_THREADS`); never override it with a higher `-j`. Run the PHPT runner with `-j 8` (its default is every CPU), and run one heavy job at a time: never a build, a test suite, a PHPT run or a profile alongside another.
 - EVERY invocation of `/usr/bin/php8.5` (oracle scripts, fixture generators) MUST pass `-d memory_limit=1G`. Ubuntu's CLI php.ini sets `memory_limit=-1`, and one unbounded script took the machine down. (Our own `php` caps its address space with `RLIMIT_AS` in `crates/php-cli/src/main.rs`.)
 - Do not run more than one `cargo test`/`cargo build` at a time from a single agent; do not run the whole php-src suite with `--php /usr/bin/php8.5` (use subsets).
 

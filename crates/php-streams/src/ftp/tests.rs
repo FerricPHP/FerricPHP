@@ -62,7 +62,7 @@ fn reply_codes_skip_continuation_lines() {
     assert_eq!(get_result(&mut s, &mut line), 550);
     // Nothing left: the code of an empty buffer is 0.
     assert_eq!(get_result(&mut s, &mut line), 0);
-    assert!(line.is_empty());
+    assert_eq!(line, b"");
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn closing_a_transfer_checks_the_result_and_quits() {
     let (control, sent) = scripted(b"226 Closing data Connection.\r\n");
     close_transfer(control, true);
     assert_eq!(&*sent.borrow(), b"QUIT\r\n");
-    assert!(diag::take().is_empty());
+    assert_eq!(diag::take(), Vec::new());
 
     let (control, sent) = scripted(b"451 boom\r\n");
     close_transfer(control, true);
@@ -225,9 +225,8 @@ fn open_mode_checks() {
     );
     let err = open_url(b"ftp://127.0.0.1:1/x", "x", 0, None).unwrap_err();
     assert_eq!(err.messages, [b"Unknown file open mode".to_vec()]);
-    let ctx = Rc::new(RefCell::new(crate::context::StreamContext::default()));
-    ctx.borrow_mut()
-        .set("ftp", "proxy", Value::str("tcp://127.0.0.1:1"));
+    let ctx = crate::context::StreamContext::new().shared();
+    ctx.set("ftp", "proxy", &Value::str("tcp://127.0.0.1:1"));
     let err = open_url(b"ftp://127.0.0.1:1/x", "w", 0, Some(&ctx)).unwrap_err();
     assert_eq!(
         err.messages,

@@ -71,7 +71,7 @@ pub(crate) fn socket_stream(
     // `stream_get_meta_data()` ("udp://", "unix://"). A stream made by the
     // fallback (`php_stream_sock_open_from_socket`) has none.
     if let Some(protocol) = protocol {
-        s.orig_path = Some(protocol.as_bytes().to_vec());
+        s.orig_path = Some(protocol.as_bytes().into());
     }
     s
 }

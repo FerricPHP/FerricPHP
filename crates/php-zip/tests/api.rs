@@ -259,7 +259,8 @@ fn length_to_end_and_fl_recompress_match_php() {
             .find(|c| c.name == name)
             .map(|c| match c.value {
                 php_zip::consts::ConstValue::Int(i) => i,
-                php_zip::consts::ConstValue::Str(_) => panic!("{name} is a string"),
+                php_zip::consts::ConstValue::Str(_)
+                | php_zip::consts::ConstValue::LibzipVersion => panic!("{name} is a string"),
             })
     };
     assert_eq!(int("LENGTH_TO_END"), Some(0));

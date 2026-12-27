@@ -8,11 +8,23 @@ rust-version.workspace = true
 description = "PHP's ext/pcre (preg_*) semantics on top of the PCRE2 engine"
 
 [dependencies]
-pcre2-sys = "0.2.10"
+libc = "0.2"
+# The PCRE2 engine: pcre2-oxide 0.1.5, a port of PCRE2 10.50 to safe Rust
+# (BSD-3-Clause WITH PCRE2-exception, Unicode-3.0 tables), vendored with
+# its parser brought back to the syntax and error offsets of PCRE2 10.44,
+# which php-src bundles (pcre2-oxide/PATCHES.md).
+pcre2-oxide = { path = "pcre2-oxide" }
+# Native code, made with Cranelift, for the patterns it covers (8-bit and
+# not UTF), once a pattern's searches have looked at 64 KiB of text. It
+# keeps the interpreter's results and limits, so PHP sees a build without
+# JIT (pcre2-oxide-jit/PATCHES.md).
+pcre2-oxide-jit = { path = "pcre2-oxide-jit" }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 php-runtime = { path = "../php-runtime" }
 
 [dev-dependencies]
-libc = "0.2"
+# libpcre2 itself, the oracle of the tests of `tables.rs` only.
+pcre2-sys = "0.2.10"
 
 [lints]
 workspace = true

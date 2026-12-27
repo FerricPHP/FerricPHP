@@ -97,41 +97,34 @@ pub const XSLT_SECPREF_CREATE_DIRECTORY: c_int = 3;
 pub const XSLT_SECPREF_READ_NETWORK: c_int = 4;
 pub const XSLT_SECPREF_WRITE_NETWORK: c_int = 5;
 
-// libxslt and libexslt are bound lazily (see `build.rs`): the generated
-// stubs define the functions below (and those `csrc/glue.c` calls) and load
-// the libraries on the first call, keeping them out of every start-up.
-include!(concat!(env!("OUT_DIR"), "/lazy_xslt.rs"));
-include!(concat!(env!("OUT_DIR"), "/lazy_exslt.rs"));
-
-/// Reads libxslt's `int` global `name` (`xsltMaxDepth`, ...), which a
-/// lazily bound library cannot export to a Rust `extern static`; loads
-/// libxslt if needed. 0 if the library lacks the symbol.
-fn xslt_int_global(name: &std::ffi::CStr) -> c_int {
-    let p = lazy_xslt_sym(name).cast::<c_int>();
-    if p.is_null() {
-        0
-    } else {
-        // SAFETY: `name` is an initialised `int` global of libxslt, which
-        // stays loaded for the life of the process.
-        unsafe { p.read() }
-    }
+// libxslt's `int` globals, exported by `php_libxml::libxml2`.
+extern "C" {
+    static xsltMaxDepth: c_int;
+    static xsltMaxVars: c_int;
+    static xsltLibxsltVersion: c_int;
+    static xsltLibxmlVersion: c_int;
 }
 
 /// `xsltMaxDepth`.
 pub fn xslt_max_depth() -> c_int {
-    xslt_int_global(c"xsltMaxDepth")
+    // SAFETY: an initialised `int` global; libxslt writes it only when an
+    // application assigns it, which PHP never does.
+    unsafe { xsltMaxDepth }
 }
 /// `xsltMaxVars`.
 pub fn xslt_max_vars() -> c_int {
-    xslt_int_global(c"xsltMaxVars")
+    // SAFETY: as for `xslt_max_depth`.
+    unsafe { xsltMaxVars }
 }
 /// `xsltLibxsltVersion`.
 pub fn xslt_libxslt_version() -> c_int {
-    xslt_int_global(c"xsltLibxsltVersion")
+    // SAFETY: a constant `int` global.
+    unsafe { xsltLibxsltVersion }
 }
 /// `xsltLibxmlVersion`.
 pub fn xslt_libxml_version() -> c_int {
-    xslt_int_global(c"xsltLibxmlVersion")
+    // SAFETY: a constant `int` global.
+    unsafe { xsltLibxmlVersion }
 }
 
 // `valuePop`/`valuePush`, through the C glue (`csrc/glue.c`): libxml2's
@@ -218,7 +211,6 @@ extern "C" {
     pub fn exsltRegisterAll();
 }
 
-#[link(name = "xml2")]
 extern "C" {
     pub fn xmlXPathFreeObject(obj: *mut xmlXPathObject);
     pub fn xmlXPathNewNodeSet(val: *mut xmlNode) -> *mut xmlXPathObject;

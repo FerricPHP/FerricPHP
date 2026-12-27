@@ -142,6 +142,48 @@ fn request_startup(_vm: &mut Vm) {
     drop((ser, unser, abandoned_ser, abandoned_unser, opened_unser));
 }
 
+/// Request shutdown (`RSHUTDOWN`): what the contexts a bailout left
+/// behind hold (the objects an aborted `unserialize()` made, the values a
+/// `serialize()` kept) goes with the request, as php-src frees them with
+/// the request's memory. The contexts themselves stay until the next
+/// request's startup clears them ([`request_startup`]), where php-src
+/// clears `BG(serialize)` and `BG(unserialize)`; kept, those objects
+/// would outlive the request, and a later request would get their
+/// handles back while its own objects have them.
+fn request_shutdown(_vm: &mut Vm) {
+    fn release_ser(d: &SerRc) {
+        if let Ok(mut d) = d.try_borrow_mut() {
+            let keep = std::mem::take(&mut d.keep);
+            d.seen.clear();
+            drop(d);
+            drop(keep);
+        }
+    }
+    fn release_unser(d: &UnserRc) {
+        if let Ok(mut d) = d.try_borrow_mut() {
+            let dtors = std::mem::take(&mut d.dtors);
+            let objects = std::mem::take(&mut d.objects);
+            let slots = std::mem::take(&mut d.slots);
+            d.shared.clear();
+            d.cells.clear();
+            drop(d);
+            without_root_recording(|| drop((dtors, objects, slots)));
+        }
+    }
+    let ser = SER.with(|s| s.borrow().1.clone());
+    let unser = UNSER.with(|s| s.borrow().1.clone());
+    let abandoned_ser = ABANDONED_SER.with(|s| s.borrow().clone());
+    let abandoned_unser = ABANDONED_UNSER.with(|s| s.borrow().clone());
+    let opened_unser: Vec<UnserRc> =
+        OPENED_UNSER.with(|s| s.borrow().iter().map(|(d, _)| d.clone()).collect());
+    for d in ser.iter().chain(&abandoned_ser) {
+        release_ser(d);
+    }
+    for d in unser.iter().chain(&abandoned_unser).chain(&opened_unser) {
+        release_unser(d);
+    }
+}
+
 impl Vm {
     /// Opens a real serialization context, then abandons it as
     /// `zend_test_serialization_bailout()` does before `zend_bailout()`.
@@ -2775,6 +2817,7 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// Registers `serialize()` / `unserialize()`.
 pub(crate) fn register(vm: &mut Vm) {
     vm.startup_hooks.push(request_startup);
+    vm.shutdown_hooks.push(request_shutdown);
     super::reg(vm, "serialize(mixed $value): string", serialize);
     super::reg(
         vm,

@@ -8,6 +8,15 @@ rust-version.workspace = true
 
 [dependencies]
 php-runtime = { path = "../php-runtime" }
+# Oniguruma (mb_ereg*): a pure-Rust port, vendored with PHP's patches
+# (ferroni/PATCHES.md).
+ferroni = { path = "ferroni" }
+
+[features]
+# The tests that compare the Rust Oniguruma tables (error texts, syntaxes,
+# encodings, Unicode data) with the system libonig 6.9.9, which `build.rs`
+# then links: `cargo test -p php-mbstring --features onig-oracle`.
+onig-oracle = []
 
 [lints]
 workspace = true

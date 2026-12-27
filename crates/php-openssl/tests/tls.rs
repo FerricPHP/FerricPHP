@@ -1,10 +1,12 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Client TLS against a local test server.
+//! A TLS client on rustls ([`php_openssl::rtls`]) against a local libssl
+//! server, and the peer-name match PHP applies after the handshake.
 
 use super::common;
 use common::*;
-use php_openssl::tls::{connect, PeerFingerprint, TlsOptions};
+use php_openssl::rtls::{ClientCtx, ClientOptions, Stream, Trust, TrustStore, VerifySettings};
+use php_openssl::tls::peer_name_matches;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
@@ -35,11 +37,31 @@ fn server() -> u16 {
     port
 }
 
-fn base() -> TlsOptions {
-    TlsOptions {
-        security_level: Some(0),
-        ..TlsOptions::default()
-    }
+/// A client context offering h2 and http/1.1, verifying the peer against
+/// the default CA locations when `verify` is set.
+fn ctx(verify: bool) -> ClientCtx {
+    let verify = verify.then(|| {
+        let store = TrustStore::load(Trust {
+            cafile: None,
+            capath: None,
+        })
+        .unwrap();
+        (
+            VerifySettings {
+                allow_self_signed: false,
+                depth: 9,
+            },
+            store,
+        )
+    });
+    ClientCtx::new(ClientOptions {
+        alpn: vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+        verify,
+        tls12: true,
+        tls13: true,
+        ..ClientOptions::default()
+    })
+    .unwrap()
 }
 
 #[test]
@@ -47,77 +69,36 @@ fn tls_client_policies() {
     let port = server();
     let tcp = || TcpStream::connect(("127.0.0.1", port)).unwrap();
 
-    // No verification: works, ALPN negotiated, peer cert captured.
-    let opts = TlsOptions {
-        verify_peer: Some(false),
-        verify_peer_name: Some(false),
-        alpn_protocols: Some("h2,http/1.1".into()),
-        capture_peer_cert: true,
-        ..base()
-    };
-    let mut c = connect(tcp(), Some("localhost"), &opts, "", "").unwrap();
-    assert_eq!(c.alpn_protocol.as_deref(), Some(&b"http/1.1"[..]));
-    c.stream.write_all(b"ping").unwrap();
+    // No verification: works, ALPN negotiated, the peer's certificate read.
+    let mut c = Stream::client(&ctx(false), Some("localhost"), tcp()).unwrap();
+    c.connect().unwrap();
+    assert_eq!(c.alpn(), Some(&b"http/1.1"[..]));
+    assert_eq!(c.write(b"ping").unwrap(), 4);
     let mut buf = [0u8; 4];
-    c.stream.read_exact(&mut buf).unwrap();
+    let mut got = 0;
+    while got < buf.len() {
+        let n = c.read(&mut buf[got..]).unwrap();
+        assert!(n > 0, "the server closed early");
+        got += n;
+    }
     assert_eq!(&buf, b"pong");
-    let mut o = php_openssl::OpenSsl::new();
-    let cert = c.peer_certificate.as_ref().unwrap();
-    let fp = o
-        .x509_fingerprint(php_openssl::CertArg::Object(cert), b"sha1", false)
-        .unwrap()
-        .unwrap();
-    assert_eq!(fp, b"6e6fd1ea10a5a23071d61c728ee9b40df6dbc33c");
+    let chain = c.peer_chain();
+    let leaf = openssl::x509::X509::from_der(&chain[0]).unwrap();
+    let fp = leaf.digest(openssl::hash::MessageDigest::sha1()).unwrap();
+    let hex: String = fp.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, "6e6fd1ea10a5a23071d61c728ee9b40df6dbc33c");
 
     // Default verification with a self-signed, expired cert fails.
-    let err = connect(tcp(), Some("localhost"), &base(), "", "").unwrap_err();
-    assert_eq!(err.warnings.len(), 2);
-    assert!(err.warnings[0].starts_with(
-        "SSL operation failed with code 1. OpenSSL Error messages:\nerror:0A000086:SSL routines::"
-    ));
-    assert_eq!(err.warnings[1], "Failed to enable crypto");
-
-    // Fingerprint pinning trumps name checks.
-    let opts = TlsOptions {
-        verify_peer: Some(false),
-        verify_peer_name: Some(false),
-        peer_fingerprint: Some(PeerFingerprint::Hex(
-            b"6E6FD1EA10A5A23071D61C728EE9B40DF6DBC33C".to_vec(),
-        )),
-        ..base()
-    };
-    assert!(connect(tcp(), Some("localhost"), &opts, "", "").is_ok());
-    let opts = TlsOptions {
-        verify_peer: Some(false),
-        verify_peer_name: Some(false),
-        peer_fingerprint: Some(PeerFingerprint::Hex(vec![b'0'; 40])),
-        ..base()
-    };
-    assert_eq!(
-        connect(tcp(), Some("localhost"), &opts, "", "")
-            .unwrap_err()
-            .warnings,
-        ["peer_fingerprint match failure", "Failed to enable crypto"]
+    let mut c = Stream::client(&ctx(true), Some("localhost"), tcp()).unwrap();
+    let err = c.connect().unwrap_err();
+    assert!(
+        err.lines()[0].starts_with("error:0A000086:SSL routines::"),
+        "{:?}",
+        err.lines()
     );
 
-    // Name verification against the CN.
-    let opts = TlsOptions {
-        verify_peer: Some(false),
-        ..base()
-    };
-    assert_eq!(
-        connect(tcp(), Some("localhost"), &opts, "", "")
-            .unwrap_err()
-            .warnings,
-        [
-            "Peer certificate CN=`Henrique do N. Angelo' did not match expected CN=`localhost'",
-            "Failed to enable crypto"
-        ]
-    );
-    let opts = TlsOptions {
-        verify_peer: Some(false),
-        peer_name: Some("Henrique do N. Angelo".into()),
-        ..base()
-    };
-    assert!(connect(tcp(), Some("localhost"), &opts, "", "").is_ok());
+    // Name verification against the CN, as PHP applies it after the
+    // handshake (`verify_peer_name`, `peer_name`).
+    assert!(!peer_name_matches(&chain[0], "localhost"));
+    assert!(peer_name_matches(&chain[0], "Henrique do N. Angelo"));
 }

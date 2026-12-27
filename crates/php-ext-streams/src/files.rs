@@ -65,6 +65,39 @@ pub fn open_stream(
     Ok(Some((s, data)))
 }
 
+/// [`open_stream`] for `fopen()`: the stream becomes its resource inside
+/// the library call (`php_stream_to_zval()` of the stream
+/// `php_stream_open_wrapper_ex()` allocated).
+fn open_resource(
+    vm: &mut Vm,
+    a: &Args,
+    path: &[u8],
+    mode: &str,
+    options: u32,
+    ctx: Option<&ContextRef>,
+) -> VmResult<Option<Value>> {
+    if path.is_empty() {
+        return Err(vm.throw("ValueError", open::EMPTY_PATH_ERROR));
+    }
+    let mut opened = None;
+    crate::userwrap::clear_last_object();
+    let v = bridge::run(vm, || {
+        let s = open::open_wrapper(path, mode, options, &mut opened, ctx)?;
+        let data = if res::is_user_stream(&s) {
+            crate::userwrap::take_last_object()
+        } else {
+            None
+        };
+        Some(res::new_stream(s, data))
+    })?;
+    if v.is_none() {
+        if let Some(e) = php_wrapper::take_exception() {
+            return Err(php_url_exception(vm, a, &e));
+        }
+    }
+    Ok(v)
+}
+
 /// The exception for a failed `php://` open.
 pub fn php_url_exception(vm: &mut Vm, a: &Args, e: &php_wrapper::PhpUrlException) -> Throw {
     match e {
@@ -78,13 +111,14 @@ pub fn php_url_exception(vm: &mut Vm, a: &Args, e: &php_wrapper::PhpUrlException
 /// Flushes the VM's buffered standard output before writing to a stream
 /// on file descriptor 1 or 2, so output keeps its order.
 pub fn sync_stdio(vm: &mut Vm, cell: &StreamCell) {
-    let is_std = cell.get().is_some_and(|s| {
-        s.ops_as::<plain::StdioOps>()
-            .is_some_and(|o| matches!(o.fd(), 1 | 2))
-    });
-    if is_std {
+    if cell.get().is_some_and(|s| is_std_output(&s)) {
         vm.flush_stdout();
     }
+}
+
+/// Whether `s` is a plain stream on file descriptor 1 or 2.
+fn is_std_output(s: &Stream) -> bool {
+    s.ops_write_std_output()
 }
 
 fn opt_int(a: &Args, n: usize) -> Option<i64> {
@@ -100,15 +134,23 @@ fn str_or_false(v: Option<Vec<u8>>) -> Value {
 }
 
 fn fopen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let path = path_arg(vm, a, 0)?;
-    let mode = a.str(1).to_string_lossy();
+    // The arguments' own bytes: no copies.
+    let path = res::path_zstr(vm, a, 0)?;
+    let mode_arg = a.str(1);
+    let lossy;
+    let mode = if let Some(m) = mode_arg.to_str() {
+        m
+    } else {
+        lossy = mode_arg.to_string_lossy();
+        &lossy
+    };
     let use_path = a.bool(2);
     let ctx = context_arg(vm, a, 3, false)?;
     let opts = REPORT_ERRORS | if use_path { USE_PATH } else { 0 };
-    match open_stream(vm, a, &path, &mode, opts, ctx.as_ref())? {
-        Some((s, data)) => Ok(res::new_stream(s, data)),
-        None => Ok(Value::Bool(false)),
-    }
+    Ok(
+        open_resource(vm, a, path.as_bytes(), mode, opts, ctx.as_ref())?
+            .unwrap_or(Value::Bool(false)),
+    )
 }
 
 /// Whether `handle` is one of the CLI's `STDIN`/`STDOUT`/`STDERR`
@@ -118,65 +160,75 @@ fn is_cli_std_handle(handle: i64) -> bool {
 }
 
 fn fclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    const NO_FCLOSE: &str = "cannot close the provided stream, as it must not be manually closed";
     let (r, cell) = res::stream_arg_res(vm, a, 0)?;
     if res::is_enclosed(&r) {
         // The memory stream inside php://temp (GH-21221):
         // php_stream_encloses() set PHP_STREAM_FLAG_NO_FCLOSE.
-        vm.php_warning("cannot close the provided stream, as it must not be manually closed")?;
+        vm.php_warning(NO_FCLOSE)?;
         return Ok(Value::Bool(false));
     }
-    // A stream in use by one of its own callbacks cannot be closed
-    // (PHP_STREAM_FLAG_NO_FCLOSE is set around user-space calls).
-    let busy = cell.get().is_none();
-    if busy && !php_streams::user::in_guarded_call(cell.id()) {
-        // In use by an operation whose callback (e.g. `stream_flush`) may
-        // close it: the resource goes now, the stream once the operation
-        // ends.
-        r.close();
-        cell.request_close();
-        return Ok(Value::Bool(true));
-    }
-    let no_fclose = busy
-        || cell
-            .get()
-            .is_some_and(|s| s.has_flag(php_streams::stream::flags::NO_FCLOSE));
-    if no_fclose {
-        vm.php_warning("cannot close the provided stream, as it must not be manually closed")?;
-        return Ok(Value::Bool(false));
-    }
-    let mut result = 0;
-    sync_stdio(vm, &cell);
     // The stream is closed in place: during the closing flush it is busy
     // but still open, so a user filter's last call can use `$this->stream`
     // (`_php_stream_free()` flushes before `zend_list_close()`).
-    let closed = match cell.get() {
-        Some(mut s) => {
-            if is_cli_std_handle(r.handle()) {
-                // GH-8827: an explicit fclose(STDIN/STDOUT/STDERR) closes the
-                // descriptor; only dropping the constant's resource keeps it.
-                s.clear_flags(php_streams::stream::flags::NO_CLOSE);
-            }
-            let id = s.id();
-            let rr = r.clone();
-            result = res::fclosing(id, || {
-                bridge::run(vm, || {
-                    s.close_ex_then(false, &mut || {
-                        rr.close();
-                    })
-                })
-            })?;
-            Some(id)
+    let Some(mut s) = cell.get() else {
+        // A stream in use by one of its own callbacks cannot be closed
+        // (PHP_STREAM_FLAG_NO_FCLOSE is set around user-space calls)...
+        if php_streams::user::in_guarded_call(cell.id()) {
+            vm.php_warning(NO_FCLOSE)?;
+            return Ok(Value::Bool(false));
         }
-        None => None,
+        // ...but one in use by an operation whose callback (e.g.
+        // `stream_flush`) may close it: the resource goes now, the stream
+        // once the operation ends.
+        r.close();
+        cell.request_close();
+        return Ok(Value::Bool(true));
     };
-    match closed {
-        Some(id) => {
-            drop(cell.take());
-            res::release_enclosed(id);
-            crate::process::reap(cell.id());
-        }
-        None => drop(r.close()),
+    if s.has_flag(php_streams::stream::flags::NO_FCLOSE) {
+        drop(s);
+        vm.php_warning(NO_FCLOSE)?;
+        return Ok(Value::Bool(false));
     }
+    if is_std_output(&s) {
+        drop(s);
+        vm.flush_stdout();
+        let Some(again) = cell.get() else {
+            r.close();
+            return Ok(Value::Bool(true));
+        };
+        s = again;
+    }
+    if is_cli_std_handle(r.handle()) {
+        // GH-8827: an explicit fclose(STDIN/STDOUT/STDERR) closes the
+        // descriptor; only dropping the constant's resource keeps it.
+        s.clear_flags(php_streams::stream::flags::NO_CLOSE);
+    }
+    let id = s.id();
+    // `_php_stream_free()` reports with the stream's own context.
+    let self_contained = res::runs_no_php(&s) && bridge::outermost();
+    crate::errors::set_operation_context(s.context.clone());
+    // Closing consults no INI setting: no re-synchronisation.
+    let result = res::fclosing(&cell, || {
+        let close = || s.close_ex_then(false, &mut || r.close());
+        if self_contained {
+            bridge::run_self_contained(vm, close)
+        } else {
+            bridge::run_stream(vm, close)
+        }
+    })?;
+    drop(s);
+    if self_contained {
+        cell.drop_in_place();
+    } else {
+        drop(cell.take());
+    }
+    res::release_enclosed(id);
+    // `_php_stream_free()` removes the stream's filters, and with them the
+    // references their attaching kept.
+    crate::userfilter::release_filters_of(id);
+    cell.release_context();
+    crate::process::reap(cell.id());
     Ok(Value::Bool(result == 0))
 }
 
@@ -192,10 +244,11 @@ fn fread(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn fwrite(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let data = str_arg(a, 1);
+    // Z_PARAM_STRING: the handler writes from the argument's own bytes.
+    let data = a.str(1);
     let len = opt_int(a, 2);
     sync_stdio(vm, &cell);
-    let r = with_stream(vm, &cell, |s| lib::fwrite(s, &data, len))?.flatten();
+    let r = with_stream(vm, &cell, |s| lib::fwrite(s, data.as_bytes(), len))?.flatten();
     Ok(r.map_or(Value::Bool(false), int_value))
 }
 
@@ -211,13 +264,13 @@ fn fgets(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn fgetc(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let c = with_stream(vm, &cell, Stream::getc)?.flatten();
+    let c = with_stream(vm, &cell, |s| s.getc())?.flatten();
     Ok(c.map_or(Value::Bool(false), |c| bytes([c])))
 }
 
 fn feof(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let r = with_stream(vm, &cell, Stream::eof)?;
+    let r = with_stream(vm, &cell, |s| s.eof())?;
     // A stream whose user filter is running reports its EOF flag.
     Ok(Value::Bool(r.unwrap_or_else(|| {
         php_streams::filter::user::filtering_eof(cell.id()).unwrap_or(true)
@@ -227,7 +280,7 @@ fn feof(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn fflush(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
     sync_stdio(vm, &cell);
-    let r = with_stream(vm, &cell, Stream::flush)?;
+    let r = with_stream(vm, &cell, |s| s.flush())?;
     Ok(Value::Bool(r == Some(0)))
 }
 
@@ -247,7 +300,7 @@ fn fseek(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rewind(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let r = with_stream(vm, &cell, Stream::rewind)?;
+    let r = with_stream(vm, &cell, |s| s.rewind())?;
     Ok(Value::Bool(r.is_some_and(|r| r != -1)))
 }
 

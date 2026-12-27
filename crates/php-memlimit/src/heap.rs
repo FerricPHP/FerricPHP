@@ -95,6 +95,13 @@ pub const BINS: usize = 30;
 /// is itself a multiple of 16.
 pub const MAX_SMALL_ALIGN: usize = 16;
 
+/// `ZEND_MM_MIN_USEABLE_BIN_SIZE` with `ZEND_MM_HEAP_PROTECTION`, which
+/// is on by default (`Zend/zend_alloc.c` lines 150-168): two pointers.
+/// A smaller request is served and charged at this size
+/// (`zend_mm_alloc_heap` and `zend_mm_realloc_heap` raise it, and
+/// `_emalloc_8` forwards to `_emalloc_16`), so bin 0 holds no blocks.
+pub const MIN_USEABLE_BIN_SIZE: usize = 16;
+
 /// `bin_data_size[]`: the element size of each bin.
 pub const BIN_SIZE: [u16; BINS] = [
     8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640,
@@ -147,7 +154,8 @@ pub const fn small_size_to_bin(size: usize) -> usize {
 /// bin's element size (`bin_data_size[]`, `Zend/zend_alloc.c` lines
 /// 380-383) above them, so that one load gives a request both the bin
 /// that serves it and the bytes php-src charges for it. All bin sizes are
-/// multiples of 8, so a size and its next multiple of 8 share a bin.
+/// multiples of 8, so a size and its next multiple of 8 share a bin. A
+/// size under [`MIN_USEABLE_BIN_SIZE`] takes that size's bin.
 // Bins are below 30 and bin sizes below 2^16: the narrowing cannot
 // truncate (and `u32::from` is not usable in a constant).
 #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
@@ -155,7 +163,12 @@ const SIZE_INFO: [u32; MAX_SMALL_SIZE / 8 + 1] = {
     let mut t = [0u32; MAX_SMALL_SIZE / 8 + 1];
     let mut i = 0;
     while i < t.len() {
-        let bin = small_size_to_bin(i * 8);
+        let size = if i * 8 < MIN_USEABLE_BIN_SIZE {
+            MIN_USEABLE_BIN_SIZE
+        } else {
+            i * 8
+        };
+        let bin = small_size_to_bin(size);
         t[i] = bin as u32 | (BIN_SIZE[bin] as u32) << INFO_SIZE_SHIFT;
         i += 1;
     }
@@ -208,6 +221,15 @@ pub fn size_info_charge(info: u32) -> usize {
 #[inline(always)]
 #[allow(clippy::inline_always)] // in every allocation's fast path
 pub fn small_layout_info(layout: Layout) -> Option<u32> {
+    // Under AddressSanitizer the heap serves nothing: each block is one of
+    // the sanitizer's `malloc`, with its redzones and quarantine. What a
+    // block is charged ([`charge`]) stays the same.
+    #[cfg(sanitize = "address")]
+    {
+        let _ = layout;
+        None
+    }
+    #[cfg(not(sanitize = "address"))]
     small_info(layout.size(), layout.align())
 }
 
@@ -228,7 +250,7 @@ pub fn small_bin(layout: Layout) -> Option<usize> {
 /// * up to `ZEND_MM_MAX_SMALL_SIZE` (3072), the element size of the
 ///   request's bin (`zend_mm_alloc_small`: `heap->size +=
 ///   bin_data_size[bin_num]`, the bin from `zend_mm_small_size_to_bin`,
-///   lines 1451-1480);
+///   lines 1451-1480), at least [`MIN_USEABLE_BIN_SIZE`];
 /// * up to `ZEND_MM_MAX_LARGE_SIZE`, whole 4 KiB pages
 ///   (`zend_mm_alloc_large_ex`: `pages_count * ZEND_MM_PAGE_SIZE`);
 /// * above, the request rounded up to `REAL_PAGE_SIZE`, also 4 KiB here
@@ -295,13 +317,20 @@ const MAP_WORDS: usize = 1 << (ADDRESS_BITS - CHUNK_SHIFT - 6);
 /// [`Heap::gc`] gives a chunk without live blocks back (module docs).
 static CHUNK_MAP: [AtomicU64; MAP_WORDS] = [const { AtomicU64::new(0) }; MAP_WORDS];
 
+/// `std::hint::cold_path()` for the crate's MSRV (the hint is stable from
+/// 1.95): a call to an empty `#[cold]` function marks the path that makes
+/// it as unlikely, and the branch is laid out as the hint lays it out.
+#[cold]
+#[inline]
+pub(crate) fn cold_path() {}
+
 /// Whether `p` lies in a heap chunk.
 #[inline]
 pub fn is_heap_block(p: *const u8) -> bool {
     let chunk = p.addr() >> CHUNK_SHIFT;
     let word_idx = chunk >> 6;
     if word_idx >= MAP_WORDS {
-        std::hint::cold_path();
+        cold_path();
         return false;
     }
     // SAFETY: `word_idx < MAP_WORDS`.
@@ -1138,6 +1167,10 @@ impl Heap {
                 // covering bins 0..16, 18, 19) always live on their run's first
                 // page, avoiding the `IS_LRUN` branch in `run_of`.
                 let (chunk, page) = if single_page {
+                    #[expect(
+                        clippy::cast_ptr_alignment,
+                        reason = "a chunk's address is CHUNK_SIZE-aligned"
+                    )]
                     let chunk = p.map_addr(|a| a & !(CHUNK_SIZE - 1)).cast::<Chunk>();
                     let page = (p.addr() & (CHUNK_SIZE - 1)) / PAGE_SIZE;
                     (chunk, page)
@@ -1168,12 +1201,16 @@ impl Heap {
                 continue;
             }
             let mut new_head: *mut u8 = ptr::null_mut();
-            let mut tail_next: *mut *mut u8 = &mut new_head;
+            let mut tail_next: *mut *mut u8 = &raw mut new_head;
             let mut p = head;
             while !p.is_null() {
                 // SAFETY: as in the counting pass.
                 let next = unsafe { read_next(p) };
                 let (chunk, page) = if single_page {
+                    #[expect(
+                        clippy::cast_ptr_alignment,
+                        reason = "a chunk's address is CHUNK_SIZE-aligned"
+                    )]
                     let chunk = p.map_addr(|a| a & !(CHUNK_SIZE - 1)).cast::<Chunk>();
                     let page = (p.addr() & (CHUNK_SIZE - 1)) / PAGE_SIZE;
                     (chunk, page)
@@ -1184,6 +1221,10 @@ impl Heap {
                 if info_count(unsafe { (*chunk).map[page] }) != elements {
                     // SAFETY: `tail_next` points to either `new_head` or the
                     // `next` word of the previous retained free block.
+                    #[expect(
+                        clippy::cast_ptr_alignment,
+                        reason = "heap blocks are 8-aligned, see above"
+                    )]
                     unsafe {
                         *tail_next = p;
                         tail_next = p.cast::<*mut u8>();
@@ -1369,7 +1410,10 @@ mod tests {
             let b = small_size_to_bin(size);
             assert!(usize::from(BIN_SIZE[b]) >= size, "{size}");
             assert!(b == 0 || usize::from(BIN_SIZE[b - 1]) < size, "{size}");
-            assert_eq!(small_bin(layout(size, 1)), Some(b), "{size}");
+            // `ZEND_MM_HEAP_PROTECTION` serves a smaller request from the
+            // bin of `ZEND_MM_MIN_USEABLE_BIN_SIZE`.
+            let served = small_size_to_bin(size.max(MIN_USEABLE_BIN_SIZE));
+            assert_eq!(small_bin(layout(size, 1)), Some(served), "{size}");
         }
         assert_eq!(small_bin(layout(MAX_SMALL_SIZE + 1, 1)), None);
         assert_eq!(small_bin(layout(1 << 20, 8)), None);
@@ -1636,7 +1680,7 @@ mod tests {
         assert!(first != second && second != third && first != third);
         // SAFETY: as above. Nothing is free yet, so nothing is collected.
         assert_eq!(unsafe { heap.gc(&log) }, 0);
-        assert!(log.chunks_given_back().is_empty());
+        assert_eq!(log.chunks_given_back(), [] as [(usize, bool); 0]);
         // The middle chunk's blocks are freed: its runs come back and the
         // chunk goes back; the list now runs from the first to the third.
         let middle = runs_per_chunk * per_run..2 * runs_per_chunk * per_run;
@@ -1653,7 +1697,7 @@ mod tests {
             vec![(second, false)],
             "unmarked before it went back"
         );
-        assert!(free_list(&heap, bin).is_empty());
+        assert_eq!(free_list(&heap, bin), [] as [*mut u8; 0]);
         // Then everything else: the third chunk goes too, the first stays.
         for (i, &p) in blocks.iter().enumerate() {
             if !middle.contains(&i) {
@@ -1740,8 +1784,8 @@ mod tests {
         }
         // SAFETY: as above.
         assert_eq!(unsafe { heap.gc(&System) }, 4 * PAGE_SIZE);
-        assert!(free_list(&heap, bin).is_empty());
-        assert!(free_list(&heap, other).is_empty());
+        assert_eq!(free_list(&heap, bin), [] as [*mut u8; 0]);
+        assert_eq!(free_list(&heap, other), [] as [*mut u8; 0]);
     }
 
     /// The request-end collection runs once the heap grew past what the
@@ -1776,7 +1820,7 @@ mod tests {
         // The next request takes them before it carves a run.
         let again = alloc_runs(2);
         assert!(again.iter().all(|p| small.contains(p)));
-        assert!(free_list(&heap, bin).is_empty());
+        assert_eq!(free_list(&heap, bin), [] as [*mut u8; 0]);
         free_all(&again);
         // A request past the slack is collected (its first runs are the
         // listed blocks again).
@@ -1786,7 +1830,7 @@ mod tests {
         // SAFETY: as above.
         let freed = unsafe { heap.gc_at_request_end(&System) };
         assert_eq!(freed, runs * pages * PAGE_SIZE);
-        assert!(free_list(&heap, bin).is_empty());
+        assert_eq!(free_list(&heap, bin), [] as [*mut u8; 0]);
         assert_eq!(heap.chunks(), 1);
         // After a collection, another small request within slack stays listed.
         let small2 = alloc_runs(2);
@@ -1852,7 +1896,7 @@ mod tests {
         assert_eq!(free_list(&heap, bin).len(), per_run / 2);
         // SAFETY: this thread owns `heap`.
         assert_eq!(unsafe { heap.gc(&System) }, PAGE_SIZE);
-        assert!(free_list(&heap, bin).is_empty());
+        assert_eq!(free_list(&heap, bin), [] as [*mut u8; 0]);
         assert!(heap.remote[bin].load(Relaxed).is_null());
         // Remote frees of a run that stays in use join the owner's list.
         // SAFETY: as above.

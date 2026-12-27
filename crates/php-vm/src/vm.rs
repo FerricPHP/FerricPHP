@@ -598,6 +598,16 @@ pub struct PlainClosure {
 /// served without allocating.
 const ARGS_POOL: usize = 8;
 
+/// The capacity of every ZPP value and passed-flag vector the pools make
+/// ([`CallBufs::values`], [`CallBufs::passed`], the lent ones), prewarmed
+/// or made when a nested call finds the pool empty. `memory_get_usage()`
+/// drops the pools but not the vectors its own call holds, so they must
+/// all be one size for its reading not to depend on which one the call
+/// took (with the observer on, `array_map("strlen", $a)` between two
+/// readings left them 64 bytes apart where php-src's are equal: its
+/// arguments live on the VM stack).
+const ZPP_BUF_CAP: usize = 8;
+
 /// Reusable buffers of the call protocol (see [`Vm::call_bufs`]).
 #[derive(Debug, Default)]
 pub(crate) struct CallBufs {
@@ -656,8 +666,8 @@ impl CallBufs {
             args: Vec::with_capacity(128),
             values: Vec::with_capacity(16),
             passed: Vec::with_capacity(16),
-            lent_values: Vec::with_capacity(8),
-            lent_passed: Vec::with_capacity(8),
+            lent_values: Vec::with_capacity(ZPP_BUF_CAP),
+            lent_passed: Vec::with_capacity(ZPP_BUF_CAP),
             args_pool: Vec::with_capacity(ARGS_POOL),
             args_spare: Some(CallBufs::new_args()),
             user_frames: Vec::with_capacity(8),
@@ -665,8 +675,8 @@ impl CallBufs {
         };
         for _ in 0..4 {
             b.args.push(Vec::with_capacity(8));
-            b.values.push(Vec::with_capacity(8));
-            b.passed.push(Vec::with_capacity(8));
+            b.values.push(Vec::with_capacity(ZPP_BUF_CAP));
+            b.passed.push(Vec::with_capacity(ZPP_BUF_CAP));
             b.user_frames.push(Frame::new_pooled(empty_code.clone()));
             b.args_pool.push(CallBufs::new_args());
         }
@@ -756,7 +766,7 @@ impl CallBufs {
         if self.lent_values.capacity() != 0 {
             std::mem::take(&mut self.lent_values)
         } else {
-            self.values.pop().unwrap_or_default()
+            self.pooled_values()
         }
     }
 
@@ -766,8 +776,25 @@ impl CallBufs {
         if self.lent_passed.capacity() != 0 {
             std::mem::take(&mut self.lent_passed)
         } else {
-            self.passed.pop().unwrap_or_default()
+            self.pooled_passed()
         }
+    }
+
+    /// A value vector from the pool, else a new one of the pool's size
+    /// ([`ZPP_BUF_CAP`]).
+    #[inline]
+    pub(crate) fn pooled_values(&mut self) -> Vec<Value> {
+        self.values
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(ZPP_BUF_CAP))
+    }
+
+    /// A passed-flag vector from the pool, as [`CallBufs::pooled_values`].
+    #[inline]
+    pub(crate) fn pooled_passed(&mut self) -> Vec<bool> {
+        self.passed
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(ZPP_BUF_CAP))
     }
 
     /// Gives back a value vector [`CallBufs::take_values`] lent, emptied
@@ -4660,6 +4687,34 @@ impl<T> std::ops::DerefMut for Versioned<T> {
 /// ops it runs above.
 pub(crate) type AttributeSite = (usize, ZStr, u32, *mut crate::vm_stack::ExecuteData);
 
+/// [`Vm::zend_bare_icall`]: a frameless call's fallback to its handler,
+/// running without a frame of its own.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BareIcall {
+    /// The function (null: none).
+    pub func: *const crate::func::Builtin,
+    /// The old frames' depth when it began.
+    pub depth: usize,
+    /// The frame on C's ops that made the call (`EG(current_execute_data)`,
+    /// whose op is the frameless call).
+    pub caller: *mut crate::vm_stack::ExecuteData,
+    /// Its arguments.
+    pub args: *const Value,
+    /// Their count.
+    pub n: usize,
+}
+
+impl BareIcall {
+    /// No frameless call running.
+    pub(crate) const NONE: Self = Self {
+        func: std::ptr::null(),
+        depth: 0,
+        caller: std::ptr::null_mut(),
+        args: std::ptr::null(),
+        n: 0,
+    };
+}
+
 /// The PHP virtual machine (one request).
 pub struct Vm {
     /// Call frames.
@@ -4739,11 +4794,9 @@ pub struct Vm {
     /// what the handler reads ([`Vm::mirror_icall_args`]).
     pub(crate) icall_mirror: (*mut Value, usize, *const crate::func::Builtin),
     /// A frameless call running bare (`ZEND_FRAMELESS_ICALL_*`: no frame of
-    /// its own, as C runs it): the function, the old frames' depth when it
-    /// began (it is the innermost while the depth is unchanged), and its
-    /// arguments, for `get_active_function_name()` and its arguments in an
-    /// error's origin.
-    pub(crate) zend_bare_icall: (*const crate::func::Builtin, usize, *const Value, usize),
+    /// its own, as C runs it), for `get_active_function_name()` and its
+    /// arguments in an error's origin ([`Vm::running_bare_icall`]).
+    pub(crate) zend_bare_icall: BareIcall,
     /// Current request epoch for `OpArray::cache_epoch` checks (mirrors
     /// `REQUEST_EPOCH` without a TLS read on every `ZEND_DO_UCALL`).
     pub(crate) cache_epoch: usize,
@@ -4772,7 +4825,10 @@ pub struct Vm {
     pub(crate) zend_include_ctx: Option<*mut crate::vm_stack::ExecuteData>,
     /// The code such an include runs, when it is on C's ops already (a
     /// cached file): no frame was pushed for it.
-    pub(crate) zend_include_code: Option<std::rc::Rc<crate::opcode::Code>>,
+    pub(crate) zend_include_code: Option<(
+        std::rc::Rc<crate::opcode::Code>,
+        std::rc::Rc<crate::compiler::CompiledUnit>,
+    )>,
     /// The value of such an include that ran nothing.
     pub(crate) zend_include_value: Option<Value>,
     /// The internal functions called on C's ops, their `zend_function`
@@ -4921,6 +4977,11 @@ pub struct Vm {
     pub(crate) output_handler_threw: bool,
     /// The main script path.
     pub script_path: ZStr,
+    /// The script name the SAPI gave before the request
+    /// ([`Vm::set_cli_args`]), kept once [`Vm::script_path`] names the
+    /// script as it runs: C's `SG(request_info).path_translated` is freed
+    /// with the request (`sapi_deactivate()`), not when the script starts.
+    pub(crate) sapi_script_path: ZStr,
     /// The name the SAPI opened the main script by
     /// (`primary_file->filename`: the CLI's script argument as typed), when
     /// it is not [`Self::script_path`] itself; opcache keys the script by
@@ -4967,7 +5028,9 @@ pub struct Vm {
     pub(crate) oom_returned: bool,
     /// Builtin-specific state.
     pub ext: crate::builtins::ExtState,
-    /// Anonymous class counter.
+    /// `CG(rtd_key_counter)`: the number the next anonymous class name or
+    /// runtime definition key takes. Set once, when the VM starts
+    /// (`zend_set_default_compile_time_values`), never per request.
     pub anon_counter: u32,
     /// Depth of nested `execute` calls (stack protection).
     pub depth: u32,
@@ -5004,13 +5067,17 @@ pub struct Vm {
     /// `header_register_callback()` callable and sends its header list.
     /// Returning `false` disables output (a HEAD request).
     pub send_headers_hook: Option<crate::ext::SendHeadersFn>,
+    /// Active non-CLI SAPI's `SG(headers_sent)`, when the SAPI keeps it
+    /// itself (the request context of `mod_php` or `php -S`): read by
+    /// [`Vm::response_headers_sent`]. `None`: [`Vm::headers_sent`].
+    pub headers_sent_hook: Option<fn(&mut Vm) -> bool>,
     /// Active non-CLI SAPI's `sapi_flush()`, run by the output layer after
     /// every write under `implicit_flush` / `ob_implicit_flush()`; the CLI
     /// flushes its stdout instead.
     pub sapi_flush_hook: Option<crate::ext::SapiFlushFn>,
     /// A SAPI running the execution timer itself (`zend_set_timeout` on a
     /// CPU-time clock, as `ITIMER_PROF` does): [`Vm::set_time_limit`] tells
-    /// it the limit instead of arming the VM's wall-clock timer thread, and
+    /// it the limit instead of arming the VM's timer thread, and
     /// it reports expiry with [`crate::interrupt::sapi_timer_expired`].
     pub timer_hook: Option<crate::ext::TimerFn>,
     /// Observer of the SAPI's multipart parser (`php_rfc1867_callback`).

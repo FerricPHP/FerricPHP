@@ -116,8 +116,8 @@ pub const PDO_MYSQL_CLASS_CONSTANTS: &[(&str, i64)] = &[
 pub use php_mysqlnd::CLIENT_INFO;
 
 /// `PDO_MYSQL_UNIX_ADDR`: the compiled-in default of
-/// `pdo_mysql.default_socket` (Debian/Ubuntu layout, as `/usr/bin/php8.5`).
-pub const DEFAULT_SOCKET: &str = "/var/run/mysqld/mysqld.sock";
+/// `pdo_mysql.default_socket`, `PHP_MYSQL_UNIX_SOCK_ADDR`.
+pub const DEFAULT_SOCKET: &str = php_mysqlnd::UNIX_SOCK_ADDR;
 
 /// The `pdo_mysql` driver entry.
 pub const MYSQL_DRIVER: DriverEntry = DriverEntry {

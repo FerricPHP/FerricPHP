@@ -379,3 +379,83 @@ fn open_basedir_and_long_oid_file() {
         ["Path for oid_file option must be a valid file path"]
     );
 }
+
+/// The decoder and legacy readers' ASN.1 error chains (`/usr/bin/php8.5`).
+#[test]
+fn asn1_error_chains_match_php() {
+    let mut o = OpenSsl::new();
+    let pem =
+        |name: &str, b64: &str| format!("-----BEGIN {name}-----\n{b64}\n-----END {name}-----\n");
+    let cases: [(&str, &str, bool, &[&str]); 7] = [
+        (
+            "RSA PRIVATE KEY",
+            "MAMCAQA=",
+            true,
+            &["1E08010C", "06800079", "06800079"],
+        ),
+        (
+            "EC PRIVATE KEY",
+            "MAMCAQA=",
+            true,
+            &["1E08010C", "06800079", "06800079"],
+        ),
+        (
+            "PRIVATE KEY",
+            "MAUCAQAwAA==",
+            true,
+            &["1E08010C", "06800079", "0688010A"],
+        ),
+        (
+            "PRIVATE KEY",
+            "MA==",
+            true,
+            &["1E08010C", "0680007B", "06800066", "0688010A"],
+        ),
+        (
+            "PUBLIC KEY",
+            "MAMCAQA=",
+            false,
+            &["1E08010C", "068000A8", "0688010A", "0688010A"],
+        ),
+        (
+            "DSA PRIVATE KEY",
+            "MAMCAQA=",
+            true,
+            &["1E08010C", "06800079", "0508000A", "06800079"],
+        ),
+        (
+            "DSA PRIVATE KEY",
+            "MAUCAQAwAA==",
+            true,
+            &[
+                "1E08010C", "068000A8", "0688010A", "0688010A", "0508000A", "06800079", "0688010A",
+            ],
+        ),
+    ];
+    for (name, b64, private, codes) in cases {
+        let text = pem(name, b64);
+        let k = if private {
+            o.pkey_get_private(&KeyArg::Str(text.as_bytes()), Some(b""))
+                .unwrap()
+        } else {
+            o.pkey_get_public(&KeyArg::Str(text.as_bytes())).unwrap()
+        };
+        assert!(k.is_none());
+        let got: Vec<String> = errors(&mut o).iter().map(|e| e[6..14].to_owned()).collect();
+        assert_eq!(got, codes, "{name} {b64}");
+        let _ = o.take_diagnostics();
+    }
+    // The traditional encrypted PEM under the default empty passphrase.
+    let url = fixture_url("private_rsa_2048_pass_php.key");
+    assert!(o
+        .pkey_get_private(&KeyArg::Str(&url), Some(b""))
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        errors(&mut o),
+        [
+            "error:1C800064:Provider routines::bad decrypt",
+            "error:04800065:PEM routines::bad decrypt"
+        ]
+    );
+}

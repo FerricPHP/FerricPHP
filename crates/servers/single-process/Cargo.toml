@@ -20,6 +20,7 @@ php-vm = { path = "../../php-vm", features = ["zts"] }
 php-runtime = { path = "../../php-runtime" }
 php-zlib = { path = "../../php-zlib" }
 php-memlimit = { path = "../../php-memlimit", features = ["zts"] }
+php-support = { path = "../../php-support", default-features = false }
 bytes = "1.9"
 http = "1"
 http-body = "1"
@@ -30,9 +31,11 @@ libc = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "signal", "fs", "io-util", "macros", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["io-util"] }
+tokio = { version = "1", features = ["io-util", "test-util"] }
 
 [lints]
 workspace = true

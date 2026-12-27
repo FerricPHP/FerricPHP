@@ -70,7 +70,19 @@ fn locale_matches_php() {
                 };
                 c.check(ctx, &f(locale::get_display_name(l, d)), &row[3].show());
                 c.check(ctx, &f(locale::get_display_language(l, d)), &row[4].show());
-                c.check(ctx, &f(locale::get_display_script(l, d)), &row[5].show());
+                // The fixtures are PHP 8.5's.  Master calls ICU with a
+                // pre-flight and then a buffer of exactly the reported length,
+                // and then, for a display locale ICU lacks, the stand-alone
+                // script name fills the buffer and stays (ICU4C 74.2 called that
+                // way gives the same), where 8.5's larger buffer gives `Scripts`.
+                let script = match (l, d) {
+                    ("zh-Hant" | "zh_Hant_TW@collation=stroke", Some("xx")) => {
+                        "s:Traditional Han".to_owned()
+                    }
+                    ("zh-Hans" | "zh-Hans-CN", Some("xx")) => "s:Simplified Han".to_owned(),
+                    _ => row[5].show(),
+                };
+                c.check(ctx, &f(locale::get_display_script(l, d)), &script);
                 c.check(ctx, &f(locale::get_display_region(l, d)), &row[6].show());
                 c.check(ctx, &f(locale::get_display_variant(l, d)), &row[7].show());
             }
@@ -150,7 +162,7 @@ fn locale_matches_php() {
             }
             "accept" => c.check(
                 ctx,
-                &opt(locale::accept_from_http(row[1].s().as_bytes(), None)),
+                &opt(locale::accept_from_http(row[1].s().as_bytes(), None).map(|(v, _)| v)),
                 &row[2].show(),
             ),
             other => panic!("unknown op {other}"),

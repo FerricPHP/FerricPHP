@@ -16,11 +16,12 @@ fn locale_is_right_to_left() {
 
 #[test]
 fn locale_subtags() {
-    let max = locale::add_likely_subtags("en").unwrap();
-    assert_eq!(locale::minimize_subtags(&max).unwrap(), "en");
+    let (max, st) = locale::add_likely_subtags("en").unwrap();
+    assert_eq!(st, UErrorCode::ZERO);
+    assert_eq!(locale::minimize_subtags(&max).unwrap().0, "en");
     assert!(max.len() > 2);
-    assert_eq!(locale::add_likely_subtags(&max).unwrap(), max);
-    assert_eq!(locale::minimize_subtags("en").unwrap(), "en");
+    assert_eq!(locale::add_likely_subtags(&max).unwrap().0, max);
+    assert_eq!(locale::minimize_subtags("en").unwrap().0, "en");
     let e = locale::add_likely_subtags("%%%invalid%%%locale%%%").unwrap_err();
     assert_eq!(
         (e.intl_code(), e.intl_message()),

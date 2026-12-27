@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! A response cache in the network threads for what PHP marks cacheable
-//! (SERVER_PLAN.md, step 4): a hit is answered on the network thread with
+//! (`SERVER_PLAN.md`, step 4): a hit is answered on the network thread with
 //! no hop to a PHP thread.
 //!
 //! What is stored (RFC 9111, for a shared cache):
@@ -17,15 +17,22 @@
 //! What is looked up: GET and HEAD requests with no `Authorization`, no
 //! `Range`, no body and no session cookie (`PHPSESSID`, and any
 //! `--cache-skip-cookie`). Responses are keyed by scheme, host and request
-//! target, and by the request headers their `Vary` names. Request
+//! target, and by the request headers their `Vary` names. A request that
+//! sends any other cookie is answered, and its response stored, only when
+//! the response is meant for everyone: `public`, `s-maxage` or `Vary:
+//! Cookie` (a session cookie may have any name, and a page made for one
+//! client must not reach another). Request
 //! `Cache-Control` is ignored (a client must not be able to force PHP to
 //! run). A hit answers `If-None-Match` and `If-Modified-Since` with 304 the
 //! way a static file does ([`crate::range`]), and carries `Age` and
 //! `X-Cache: HIT`.
 //!
 //! The cache is a set of shards, each a byte-budgeted LRU behind its own
-//! lock. `PURGE <target>` from a loopback address drops the entries of that
-//! target (all of them under it with an `X-Purge-Prefix` header).
+//! lock. `PURGE <target>` from an address `--cache-purge-from` allows drops
+//! the entries of that target (all of them under it with an
+//! `X-Purge-Prefix` header); with none given, `PURGE` is refused. Being on
+//! the same host is no permission: behind a reverse proxy or a tunnel every
+//! client is.
 //!
 //! Not done: request coalescing (concurrent misses all run PHP), revalidation
 //! of stale entries (a stale entry is a miss), a purge call from PHP.
@@ -39,7 +46,7 @@ use http_body_util::{BodyExt, Full};
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::hash::{Hash, Hasher};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -47,8 +54,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 type Body = BoxBody<Bytes, Infallible>;
 
 /// What `--help` says about these options.
-pub const USAGE: &str = "\
-      --response-cache BYTES  memory for cached PHP responses (default 64 MiB; 0
+pub const USAGE: &str =
+    "      --response-cache BYTES  memory for cached PHP responses (default 64 MiB; 0
                             turns the cache off). PHP marks a response cacheable
                             with Cache-Control public, s-maxage or max-age
       --cache-max-entry BYTES  largest cached response body (default 1 MiB)
@@ -58,6 +65,8 @@ pub const USAGE: &str = "\
       --cache-public-only   cache only responses marked public or s-maxage
       --cache-skip-cookie NAME  a cookie whose presence in a request bypasses
                             the cache (repeatable; PHPSESSID always does)
+      --cache-purge-from ADDR[/BITS]  an address or network PURGE is taken from
+                            (repeatable; default none: PURGE is refused)
 ";
 
 /// The statuses cached (RFC 9110 §15.1: cacheable by default, less 405, 414
@@ -82,6 +91,48 @@ pub struct CacheConfig {
     pub public_only: bool,
     /// Cookies whose presence in a request bypasses the cache.
     pub skip_cookies: Vec<String>,
+    /// The networks a `PURGE` is taken from.
+    pub purge_from: Vec<Cidr>,
+}
+
+/// An address and the leading bits of it that a client's must match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cidr {
+    net: IpAddr,
+    bits: u8,
+}
+
+impl Cidr {
+    /// `ADDR` or `ADDR/BITS`, IPv4 or IPv6.
+    ///
+    /// # Errors
+    /// A message when `v` is neither.
+    pub fn parse(v: &str) -> Result<Cidr, String> {
+        let bad = || format!("--cache-purge-from needs ADDR or ADDR/BITS, got {v}");
+        let (addr, bits) = match v.split_once('/') {
+            Some((a, b)) => (a, Some(b.parse::<u8>().map_err(|_| bad())?)),
+            None => (v, None),
+        };
+        let net = addr.parse::<IpAddr>().map_err(|_| bad())?.to_canonical();
+        let max = if net.is_ipv4() { 32 } else { 128 };
+        let bits = bits.unwrap_or(max);
+        if bits > max {
+            return Err(bad());
+        }
+        Ok(Cidr { net, bits })
+    }
+
+    /// Whether `ip` is in the network (an IPv4 client on an IPv6 socket
+    /// counts as IPv4).
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let lead =
+            |a: u128, b: u128, width: u8| self.bits == 0 || (a ^ b) >> (width - self.bits) == 0;
+        match (self.net, ip.to_canonical()) {
+            (IpAddr::V4(n), IpAddr::V4(a)) => lead(u32::from(n).into(), u32::from(a).into(), 32),
+            (IpAddr::V6(n), IpAddr::V6(a)) => lead(u128::from(n), u128::from(a), 128),
+            _ => false,
+        }
+    }
 }
 
 impl Default for CacheConfig {
@@ -93,6 +144,7 @@ impl Default for CacheConfig {
             default_ttl: 0,
             public_only: false,
             skip_cookies: vec!["PHPSESSID".to_string()],
+            purge_from: Vec::new(),
         }
     }
 }
@@ -124,6 +176,7 @@ impl CacheConfig {
                     self.skip_cookies.push(v);
                 }
             }
+            "--cache-purge-from" => self.purge_from.push(Cidr::parse(&value()?)?),
             _ => return Ok(false),
         }
         Ok(true)
@@ -192,6 +245,9 @@ pub struct Policy {
     pub ttl: Duration,
     /// The request headers it varies on, lower-cased, sorted.
     pub vary: Vec<String>,
+    /// It may answer, and be stored for, a request that sends cookies:
+    /// `public`, `s-maxage`, or `Vary: Cookie`.
+    pub shared: bool,
 }
 
 /// The seconds since the epoch.
@@ -261,9 +317,11 @@ pub fn policy(
     }
     vary.sort();
     vary.dedup();
+    let shared = d.public || d.s_maxage.is_some() || vary.iter().any(|v| v == "cookie");
     Some(Policy {
         ttl: Duration::from_secs(secs),
         vary,
+        shared,
     })
 }
 
@@ -278,10 +336,20 @@ struct Entry {
     ttl: Duration,
     /// The request headers it varies on, with the values it was made for.
     vary: Vec<(HeaderName, Vec<u8>)>,
+    /// It may answer a request that sends cookies ([`Policy::shared`]).
+    shared: bool,
     etag: Option<String>,
     modified: Option<i64>,
     /// What it counts against the budget.
     bytes: usize,
+}
+
+/// Whether a request sends a cookie: it may be the session of an
+/// application whose cookie name the cache does not know.
+fn sends_cookies(req: &HeaderMap) -> bool {
+    req.get_all(header::COOKIE)
+        .iter()
+        .any(|v| !v.as_bytes().trim_ascii().is_empty())
 }
 
 /// The values of `name` in `h` as one, joined by ", ".
@@ -302,7 +370,8 @@ impl Entry {
     }
 
     fn matches(&self, req: &HeaderMap) -> bool {
-        self.vary.iter().all(|(name, v)| joined(req, name) == *v)
+        (self.shared || !sends_cookies(req))
+            && self.vary.iter().all(|(name, v)| joined(req, name) == *v)
     }
 }
 
@@ -666,8 +735,11 @@ impl ResponseCache {
         peer: SocketAddr,
         secure: bool,
     ) -> Response<Body> {
-        if !peer.ip().is_loopback() {
-            return simple(StatusCode::FORBIDDEN, "PURGE is for local clients\n");
+        if !self.cfg.purge_from.iter().any(|c| c.contains(peer.ip())) {
+            return simple(
+                StatusCode::FORBIDDEN,
+                "PURGE is not allowed from this address (--cache-purge-from)\n",
+            );
         }
         let key = cache_key(parts, secure);
         let prefix = parts.headers.contains_key("x-purge-prefix");
@@ -698,9 +770,12 @@ impl ResponseCache {
 }
 
 impl Ticket<'_> {
-    /// Whether the response `status` + `headers` may be stored.
+    /// Whether the response `status` + `headers` may be stored: a response
+    /// to a request with cookies only when it is for everyone
+    /// ([`Policy::shared`]).
     pub fn policy(&self, status: u16, headers: &[(String, Vec<u8>)]) -> Option<Policy> {
         policy(&self.cache.cfg, status, headers, unix_now())
+            .filter(|p| p.shared || !sends_cookies(self.req))
     }
 
     /// The largest body worth collecting for the cache.
@@ -750,6 +825,7 @@ impl Ticket<'_> {
             stored: self.begun,
             ttl: policy.ttl,
             vary,
+            shared: policy.shared,
             etag,
             modified,
             bytes,
@@ -1110,6 +1186,71 @@ mod tests {
     }
 
     #[test]
+    fn a_page_made_for_a_cookie_reaches_no_one_else() {
+        let cache = ResponseCache::new(&cfg());
+        let t0 = Instant::now();
+        let max_age = [h("Cache-Control", "max-age=60")];
+        let alice = parts("GET", "/account", &[("cookie", "app_session=alice")]);
+        let bob = parts("GET", "/account", &[("cookie", "app_session=bob")]);
+        let nobody = parts("GET", "/account", &[]);
+        // `max-age` alone, for a request with a cookie: not stored.
+        assert!(!fill(&cache, &alice, &max_age, "alice's page", t0));
+        assert!(matches!(
+            cache.begin_at(&bob, peer(), false, t0),
+            Begin::Miss(_)
+        ));
+        // Stored for a request without cookies, it answers only those.
+        assert!(fill(&cache, &nobody, &max_age, "anonymous page", t0));
+        assert!(matches!(
+            cache.begin_at(&bob, peer(), false, t0),
+            Begin::Miss(_)
+        ));
+        let Begin::Answer(r) = cache.begin_at(&nobody, peer(), false, t0) else {
+            panic!("expected a hit");
+        };
+        assert_eq!(body_of(r), Bytes::from("anonymous page"));
+        // An empty `Cookie` header is no cookie.
+        let empty = parts("GET", "/account", &[("cookie", " ")]);
+        assert!(matches!(
+            cache.begin_at(&empty, peer(), false, t0),
+            Begin::Answer(_)
+        ));
+    }
+
+    #[test]
+    fn a_page_for_everyone_answers_requests_with_cookies() {
+        let t0 = Instant::now();
+        let theme = parts("GET", "/news", &[("cookie", "theme=dark")]);
+        let other = parts("GET", "/news", &[("cookie", "app_session=bob")]);
+        for marked in ["public, max-age=60", "s-maxage=60"] {
+            let cache = ResponseCache::new(&cfg());
+            assert!(fill(
+                &cache,
+                &theme,
+                &[h("Cache-Control", marked)],
+                "news",
+                t0
+            ));
+            let Begin::Answer(r) = cache.begin_at(&other, peer(), false, t0) else {
+                panic!("expected a hit for {marked}");
+            };
+            assert_eq!(body_of(r), Bytes::from("news"));
+        }
+        // `Vary: Cookie` keys the page by the cookie itself.
+        let cache = ResponseCache::new(&cfg());
+        let by_cookie = [h("Cache-Control", "max-age=60"), h("Vary", "Cookie")];
+        assert!(fill(&cache, &theme, &by_cookie, "dark news", t0));
+        assert!(matches!(
+            cache.begin_at(&other, peer(), false, t0),
+            Begin::Miss(_)
+        ));
+        assert!(matches!(
+            cache.begin_at(&theme, peer(), false, t0),
+            Begin::Answer(_)
+        ));
+    }
+
+    #[test]
     fn conditional_requests_get_304() {
         let cache = ResponseCache::new(&cfg());
         let t0 = Instant::now();
@@ -1202,8 +1343,47 @@ mod tests {
     }
 
     #[test]
-    fn purge_is_for_loopback_clients() {
+    fn purge_is_refused_unless_an_address_is_given() {
         let cache = ResponseCache::new(&cfg());
+        let local = SocketAddr::from(([127, 0, 0, 1], 1));
+        let p = parts("PURGE", "/docs/a", &[]);
+        let Begin::Answer(r) = cache.begin_at(&p, local, false, Instant::now()) else {
+            panic!("a PURGE is answered");
+        };
+        assert_eq!(
+            r.status(),
+            StatusCode::FORBIDDEN,
+            "loopback is no permission"
+        );
+    }
+
+    #[test]
+    fn networks_are_matched_by_their_leading_bits() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let c = Cidr::parse("10.1.0.0/16").unwrap();
+        assert!(c.contains(ip("10.1.200.3")));
+        assert!(c.contains(ip("::ffff:10.1.0.9")), "IPv4 on an IPv6 socket");
+        assert!(!c.contains(ip("10.2.0.1")));
+        assert!(!c.contains(ip("::1")));
+        assert!(Cidr::parse("192.0.2.7").unwrap().contains(ip("192.0.2.7")));
+        assert!(!Cidr::parse("192.0.2.7").unwrap().contains(ip("192.0.2.8")));
+        assert!(Cidr::parse("0.0.0.0/0")
+            .unwrap()
+            .contains(ip("203.0.113.1")));
+        let v6 = Cidr::parse("fd00::/8").unwrap();
+        assert!(v6.contains(ip("fd12::1")) && !v6.contains(ip("fe80::1")));
+        assert!(Cidr::parse("::1").unwrap().contains(ip("::1")));
+        for bad in ["", "10.0.0.0/33", "::/129", "x", "10.0.0.0/", "10.0.0.0/-1"] {
+            assert!(Cidr::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn purge_is_for_the_networks_given() {
+        let cache = ResponseCache::new(&CacheConfig {
+            purge_from: vec![Cidr::parse("127.0.0.0/8").unwrap()],
+            ..cfg()
+        });
         let t0 = Instant::now();
         let headers = [h("Cache-Control", "max-age=60")];
         for path in ["/docs/a", "/docs/b", "/other"] {
@@ -1237,7 +1417,7 @@ mod tests {
     #[test]
     fn options_are_read() {
         let mut c = CacheConfig::default();
-        let mut vals = vec!["2M", "512K", "30", "5", "SESS", "SESS"].into_iter();
+        let mut vals = vec!["2M", "512K", "30", "5", "SESS", "SESS", "::1"].into_iter();
         let mut value = || vals.next().map(str::to_string).ok_or_else(String::new);
         for name in [
             "--response-cache",
@@ -1246,6 +1426,7 @@ mod tests {
             "--cache-default-ttl",
             "--cache-skip-cookie",
             "--cache-skip-cookie",
+            "--cache-purge-from",
         ] {
             assert_eq!(c.option(name, &mut value), Ok(true));
         }
@@ -1256,6 +1437,10 @@ mod tests {
         assert_eq!((c.max_ttl, c.default_ttl), (30, 5));
         assert!(c.public_only);
         assert_eq!(c.skip_cookies, vec!["PHPSESSID", "SESS"]);
+        assert_eq!(c.purge_from, vec![Cidr::parse("::1").unwrap()]);
+        assert!(c
+            .option("--cache-purge-from", &mut || Ok("10.0.0.0/40".into()))
+            .is_err());
         assert!(c.option("--cache-max-ttl", &mut || Ok("x".into())).is_err());
     }
 

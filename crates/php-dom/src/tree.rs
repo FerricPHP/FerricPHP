@@ -8,7 +8,8 @@ use crate::error::{throw, DomError, DomExceptionCode as C, DomResult};
 use crate::ffi;
 use crate::ns;
 use crate::object::{node_list_unlink, set_old_ns, DocRef, Node};
-use crate::raw::{cs, str_eq, take, Ns, N};
+use crate::raw::{cs, str_eq, Ns, N};
+use php_libxml::port::tree as qname;
 
 /// `php_dom_next_in_tree_order`.
 pub(crate) fn next_in_tree_order(node: N, base: Option<N>) -> Option<N> {
@@ -90,7 +91,7 @@ pub(crate) fn attr_value(attr: N) -> Vec<u8> {
         return child.content().to_vec();
     }
     // SAFETY: live attribute.
-    take(unsafe { ffi::xmlNodeGetContent(attr.p()) }).unwrap_or_default()
+    unsafe { php_libxml::raw::tree::node_get_content(attr.p().cast()) }.unwrap_or_default()
 }
 
 /// `php_dom_get_content_into_zval`: `None` means "failure" (PHP returns
@@ -109,14 +110,14 @@ pub(crate) fn get_content(n: N) -> Option<Vec<u8>> {
         }
         ffi::XML_ATTRIBUTE_NODE => Some(attr_value(n)),
         // SAFETY: live node.
-        _ => take(unsafe { ffi::xmlNodeGetContent(n.p()) }),
+        _ => unsafe { php_libxml::raw::tree::node_get_content(n.p().cast()) },
     }
 }
 
 /// `xmlNodeGetContent` (owned copy).
 pub(crate) fn node_get_content(n: N) -> Option<Vec<u8>> {
     // SAFETY: live node.
-    take(unsafe { ffi::xmlNodeGetContent(n.p()) })
+    unsafe { php_libxml::raw::tree::node_get_content(n.p().cast()) }
 }
 
 /// `php_dom_is_node_connected`.
@@ -178,7 +179,7 @@ pub(crate) fn has_preceding_sibling_of_type(n: N, t: i32) -> bool {
 pub(crate) fn first_child_of_container(parent: N) -> Option<N> {
     if parent.is_doc() {
         // SAFETY: live document.
-        N::new(unsafe { ffi::xmlDocGetRootElement(parent.as_doc()) })
+        N::new(unsafe { crate::raw::doc_root_element(parent.as_doc()) })
     } else {
         parent.children()
     }
@@ -194,7 +195,7 @@ fn reconcile_ns_internal(doc: *mut ffi::xmlDoc, node: N, search_parent: Option<N
         if !curns.href_ptr().is_null() {
             // SAFETY: live tree; search_parent may be NULL.
             let found = Ns::new(unsafe {
-                ffi::xmlSearchNsByHref(doc, crate::raw::raw(search_parent), curns.href_ptr())
+                crate::raw::search_ns_by_href(doc, crate::raw::raw(search_parent), curns.href_ptr())
             });
             if let Some(nsptr) = found {
                 if curns.prefix_ptr().is_null() || str_eq(nsptr.prefix(), curns.prefix()) {
@@ -262,34 +263,23 @@ pub(crate) fn reconcile_ns_list(doc: *mut ffi::xmlDoc, first: N, last: N) {
 
 /// `xmlSplitQName2`: `(local, prefix)` or `None` when there is no prefix.
 pub(crate) fn split_qname2(qname: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    let c = cs(qname);
-    let mut prefix: *mut u8 = ptr::null_mut();
-    // SAFETY: valid C string; outputs are freshly allocated.
-    let local = unsafe { ffi::xmlSplitQName2(c.as_ptr().cast(), &raw mut prefix) };
-    let local = take(local)?;
-    let prefix = take(prefix).unwrap_or_default();
-    Some((local, prefix))
+    let (prefix, local) = qname::split_qname2(qname)?;
+    Some((local.to_vec(), prefix.to_vec()))
 }
 
 /// `xmlValidateQName(name, 0) == 0`.
 pub(crate) fn valid_qname(q: &[u8]) -> bool {
-    let c = cs(q);
-    // SAFETY: valid C string.
-    unsafe { ffi::xmlValidateQName(c.as_ptr().cast(), 0) == 0 }
+    qname::validate_qname(q, false)
 }
 
 /// `xmlValidateName(name, 0) == 0`.
 pub(crate) fn valid_name(q: &[u8]) -> bool {
-    let c = cs(q);
-    // SAFETY: valid C string.
-    unsafe { ffi::xmlValidateName(c.as_ptr().cast(), 0) == 0 }
+    qname::validate_name(q, false)
 }
 
 /// `xmlValidateNCName(name, 0) == 0`.
 pub(crate) fn valid_ncname(q: &[u8]) -> bool {
-    let c = cs(q);
-    // SAFETY: valid C string.
-    unsafe { ffi::xmlValidateNCName(c.as_ptr().cast(), 0) == 0 }
+    qname::validate_ncname(q, false)
 }
 
 /// `dom_validate_and_extract`: `(local, prefix)` or an error code.
@@ -353,7 +343,7 @@ pub(crate) fn get_ns_resolve_prefix_conflict(tree: N, uri: &[u8]) -> *mut ffi::x
     loop {
         let c = cs(&prefix);
         // SAFETY: live tree.
-        let found = unsafe { ffi::xmlSearchNs(doc, tree.p(), c.as_ptr().cast()) };
+        let found = unsafe { crate::raw::search_ns(doc, tree.p(), c.as_ptr().cast()) };
         if found.is_null() {
             break;
         }
@@ -467,7 +457,8 @@ pub(crate) fn set_attribute_value(
         } else {
             (*ns).href
         };
-        let existing = ffi::xmlHasNsProp(element.p(), n.as_ptr().cast(), href);
+        let uri = (!href.is_null()).then(|| std::ffi::CStr::from_ptr(href.cast()).to_bytes());
+        let existing = php_libxml::raw::tree::has_ns_prop(element.p(), name, uri);
         if let Some(e) = N::from_attr(existing) {
             if e.t() != ffi::XML_ATTRIBUTE_DECL {
                 node_list_unlink(e.children());

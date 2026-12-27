@@ -1,14 +1,21 @@
 [package]
 name = "php-libxml"
 autotests = false
-description = "PHP's ext/libxml, ext/xml and ext/xmlwriter on the system libxml2: safe Doc/Node layer, libxml error list, expat-compatible SAX parser and XMLWriter"
+description = "PHP's ext/libxml, ext/xml and ext/xmlwriter, and libxml2 2.15.3 / libxslt 1.1.45 in Rust (derived from libxml-rs) exporting their C ABI: safe Doc/Node layer, libxml error list, expat-compatible SAX parser and XMLWriter"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-build = "build.rs"
 
 [dependencies]
+# The vendored libxml2/libxslt tree (`src/libxml2/`).
+encoding_rs = "0.8"
+flate2 = "1"
+hashbrown = "0.17"
+libc = "0.2"
+once_cell = "1"
+parking_lot = "0.12"
+php-memlimit = { path = "../php-memlimit", default-features = false }
 
 [lints]
 workspace = true

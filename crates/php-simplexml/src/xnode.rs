@@ -49,36 +49,6 @@ pub(crate) unsafe fn opt_bytes(p: *const u8) -> Option<Vec<u8>> {
     }
 }
 
-/// Copies and frees a libxml2-allocated string.
-///
-/// # Safety
-/// `p` must be NULL or a string from libxml2's allocator not used later.
-pub(crate) unsafe fn take_xml_string(p: *mut u8) -> Option<Vec<u8>> {
-    // SAFETY: forwarded contract.
-    let out = unsafe { opt_bytes(p) };
-    if !p.is_null() {
-        // SAFETY: allocated by libxml2, released once.
-        unsafe { xml_free(p.cast()) };
-    }
-    out
-}
-
-/// Releases libxml2-allocated memory.
-///
-/// # Safety
-/// `p` must be NULL or a pointer from libxml2's allocator not freed elsewhere.
-pub(crate) unsafe fn xml_free(p: *mut std::ffi::c_void) {
-    if p.is_null() {
-        return;
-    }
-    // SAFETY: xmlFree is libxml2's initialised deallocator.
-    unsafe {
-        if let Some(free) = lx::xmlFree {
-            free(p);
-        }
-    }
-}
-
 /// A namespace as seen from a node (`node->ns`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NsInfo {
@@ -115,6 +85,22 @@ impl PartialEq for XNode {
     }
 }
 
+/// Reads one field of the libxml2 node behind an [`XNode`] through the
+/// raw pointer. The struct there may be an `xmlAttr`, `xmlDoc`, `xmlDtd`
+/// or `xmlEntity`, smaller than `xmlNode` or laid out differently past
+/// the fields they share, so no `&xmlNode` to it may be made; a field
+/// past the shared ones is read only once the node's type is checked.
+macro_rules! field {
+    ($node:ident, $field:ident) => {{
+        let node: NonNull<lx::xmlNode> = $node.ptr;
+        // SAFETY: the node is kept alive by its pin or, for nodes owned by
+        // the DTD (entity declarations and their content), by the
+        // document (see module docs), and has this field at `xmlNode`'s
+        // offset.
+        unsafe { (*node.as_ptr()).$field }
+    }};
+}
+
 impl XNode {
     /// Wraps a `php-libxml` node handle.
     pub fn from_node(node: Node) -> Self {
@@ -140,14 +126,6 @@ impl XNode {
         self.ptr.as_ptr()
     }
 
-    fn raw(&self) -> &lx::xmlNode {
-        // SAFETY: the node is kept alive by its pin or, for nodes owned by
-        // the DTD (entity declarations and their content), by the document
-        // (see module docs). Only the common node prefix is read unless
-        // the type was checked.
-        unsafe { self.ptr.as_ref() }
-    }
-
     fn wrap_raw(&self, ptr: *mut lx::xmlNode) -> Option<XNode> {
         NonNull::new(ptr).map(|ptr| XNode {
             doc: self.doc.clone(),
@@ -158,7 +136,7 @@ impl XNode {
 
     /// `node->type`.
     pub(crate) fn kind(&self) -> i32 {
-        self.raw().type_
+        field!(self, type_)
     }
 
     pub(crate) fn is_element(&self) -> bool {
@@ -175,8 +153,9 @@ impl XNode {
 
     /// `node->name` (`None` when NULL).
     pub(crate) fn name(&self) -> Option<Vec<u8>> {
+        let name = field!(self, name);
         // SAFETY: name is NULL or a C string owned by the node/dictionary.
-        unsafe { opt_bytes(self.raw().name) }
+        unsafe { opt_bytes(name) }
     }
 
     /// `node->name` compared like `xmlStrEqual(node->name, name)`.
@@ -189,7 +168,7 @@ impl XNode {
         if !(self.is_element() || self.is_attribute()) {
             return None;
         }
-        let ns = self.raw().ns;
+        let ns = field!(self, ns);
         // SAFETY: elements and attributes share the `ns` offset; the
         // namespace is kept alive by the tree (reconciled on moves).
         unsafe {
@@ -203,7 +182,7 @@ impl XNode {
 
     pub(crate) fn ns_ptr(&self) -> *mut lx::xmlNs {
         if self.is_element() || self.is_attribute() {
-            self.raw().ns
+            field!(self, ns)
         } else {
             std::ptr::null_mut()
         }
@@ -217,8 +196,9 @@ impl XNode {
         ) {
             return None;
         }
+        let content = field!(self, content);
         // SAFETY: content is NULL or a C string owned by the node.
-        unsafe { opt_bytes(self.raw().content) }
+        unsafe { opt_bytes(content) }
     }
 
     /// `xmlIsBlankNode`.
@@ -232,7 +212,7 @@ impl XNode {
 
     /// Whether `node->children` is non-NULL.
     pub(crate) fn has_children(&self) -> bool {
-        !self.raw().children.is_null() && !self.is_text_like()
+        !field!(self, children).is_null() && !self.is_text_like()
     }
 
     fn is_text_like(&self) -> bool {
@@ -245,15 +225,15 @@ impl XNode {
     }
 
     pub(crate) fn has_next(&self) -> bool {
-        !self.raw().next.is_null()
+        !field!(self, next).is_null()
     }
 
     pub(crate) fn has_prev(&self) -> bool {
-        !self.raw().prev.is_null()
+        !field!(self, prev).is_null()
     }
 
     pub(crate) fn has_parent(&self) -> bool {
-        !self.raw().parent.is_null()
+        !field!(self, parent).is_null()
     }
 
     /// `node->children`.
@@ -261,7 +241,7 @@ impl XNode {
         if self.is_text_like() {
             return None;
         }
-        let raw = self.raw().children;
+        let raw = field!(self, children);
         if raw.is_null() {
             return None;
         }
@@ -279,7 +259,7 @@ impl XNode {
     pub(crate) fn next(&self) -> Option<XNode> {
         match &self.pin {
             Some(pin) => pin.next_sibling().map(XNode::from_node),
-            None => self.wrap_raw(self.raw().next),
+            None => self.wrap_raw(field!(self, next)),
         }
     }
 
@@ -287,7 +267,7 @@ impl XNode {
     pub(crate) fn parent(&self) -> Option<XNode> {
         match &self.pin {
             Some(pin) => pin.parent().map(XNode::from_node),
-            None => self.wrap_raw(self.raw().parent),
+            None => self.wrap_raw(field!(self, parent)),
         }
     }
 
@@ -298,13 +278,21 @@ impl XNode {
         }
         match &self.pin {
             Some(pin) => pin.attributes().into_iter().next().map(XNode::from_node),
-            None => self.wrap_raw(self.raw().properties.cast()),
+            None => self.wrap_raw(field!(self, properties).cast()),
         }
     }
 
-    /// The parent is a document node.
+    /// The parent is an XML document node (`XML_DOCUMENT_NODE`, not an HTML
+    /// one), the test simplexml.c's `asXML` and its writers make.
+    pub(crate) fn parent_is_xml_document(&self) -> bool {
+        let p = field!(self, parent);
+        // SAFETY: the parent of a live node is live.
+        !p.is_null() && unsafe { (*p).type_ } == lx::XML_DOCUMENT_NODE
+    }
+
+    /// The parent is a document node, XML or HTML (`sxe_object_clone`).
     pub(crate) fn parent_is_document(&self) -> bool {
-        let p = self.raw().parent;
+        let p = field!(self, parent);
         // SAFETY: the parent of a live node is live.
         !p.is_null()
             && matches!(
@@ -315,7 +303,7 @@ impl XNode {
 
     /// `parent->children == parent->last` for this node's parent.
     pub(crate) fn parent_has_single_child(&self) -> bool {
-        let p = self.raw().parent;
+        let p = field!(self, parent);
         // SAFETY: the parent of a live node is live.
         !p.is_null() && unsafe { (*p).children == (*p).last }
     }
@@ -324,13 +312,7 @@ impl XNode {
     /// at this node.
     pub(crate) fn list_get_string(&self) -> Option<Vec<u8>> {
         // SAFETY: node and document are live; the result is a fresh string.
-        unsafe {
-            take_xml_string(fx::xmlNodeListGetString(
-                self.doc.as_ptr(),
-                self.ptr.as_ptr(),
-                1,
-            ))
-        }
+        unsafe { php_libxml::raw::tree::node_list_get_string(self.ptr.as_ptr()) }
     }
 
     /// A pinned reference to `target`, a node reachable from this node or
@@ -415,17 +397,7 @@ impl XNode {
         if !self.is_mutable() || self.kind() == lx::XML_ENTITY_REF_NODE {
             return;
         }
-        let c = c_string(value);
-        // SAFETY: the document is live; the result is a fresh string.
-        let encoded = unsafe {
-            take_xml_string(fx::xmlEncodeEntitiesReentrant(
-                self.doc.as_ptr(),
-                c.as_ptr().cast(),
-            ))
-        };
-        if let Some(e) = encoded {
-            pin.set_content(&e);
-        }
+        pin.set_content(&self.doc.encode_entities(value));
     }
 
     /// `xmlNewTextChild(self, ns, name, content)` (content is raw text).
@@ -505,7 +477,13 @@ impl XNode {
     pub(crate) fn search_ns_by_href(&self, href: &[u8]) -> *mut lx::xmlNs {
         let h = c_string(href);
         // SAFETY: live node and document.
-        unsafe { lx::xmlSearchNsByHref(self.doc.as_ptr(), self.ptr.as_ptr(), h.as_ptr().cast()) }
+        unsafe {
+            php_libxml::raw::tree::search_ns_by_href(
+                self.doc.as_ptr(),
+                self.ptr.as_ptr(),
+                h.as_ptr().cast(),
+            )
+        }
     }
 
     /// `xmlNewNs(self, href, prefix)` (declared on this element).
@@ -536,15 +514,9 @@ impl XNode {
 
     /// `xmlHasNsProp(self, name, uri)` is an attribute (not a DTD default).
     pub(crate) fn has_ns_prop(&self, name: &[u8], uri: Option<&[u8]>) -> bool {
-        let n = c_string(name);
-        let u = uri.map(c_string);
         // SAFETY: live node; the result is only inspected.
         unsafe {
-            let a = lx::xmlHasNsProp(
-                self.ptr.as_ptr(),
-                n.as_ptr().cast(),
-                u.as_ref().map_or(std::ptr::null(), |u| u.as_ptr().cast()),
-            );
+            let a = php_libxml::raw::tree::has_ns_prop(self.ptr.as_ptr(), name, uri);
             !a.is_null() && (*a).type_ != lx::XML_ATTRIBUTE_DECL
         }
     }
@@ -555,7 +527,7 @@ impl XNode {
         if !self.is_element() {
             return out;
         }
-        let mut cur = self.raw().nsDef;
+        let mut cur = field!(self, nsDef);
         // SAFETY: nsDef is a NULL-terminated list owned by the element.
         unsafe {
             while let Some(ns) = cur.as_ref() {

@@ -158,6 +158,7 @@ impl ImageBuilder {
     fn expr(&mut self, expr: &ConstExpr) -> ConstExpr {
         match expr {
             ConstExpr::Value(v) => ConstExpr::Value(v.clone()),
+            ConstExpr::Native(f) => ConstExpr::Native(*f),
             ConstExpr::Code(code) => {
                 let copy = self.code(code);
                 // Its op array on C's ops (`Vm::eval_const_expr` runs it),
@@ -357,6 +358,7 @@ impl ImageBuilder {
             meta: original.meta.clone(),
             in_script_cache: Cell::new(original.in_script_cache.get()),
             brief: std::cell::OnceCell::new(),
+            ct_asked: original.ct_asked.clone(),
         })
     }
 
@@ -484,9 +486,13 @@ impl Vm {
         let last_error = self.last_error.take();
         let exit_status = self.exit_status;
         let destructors = crate::object::destructors_enabled();
-        let linked = self.declare_class(decl, false);
+        let linked = if decl.flags & cflags::ANON != 0 {
+            self.declare_anon_class(decl).map(|_| ())
+        } else {
+            self.declare_class(decl, false).map(|_| ())
+        };
         let error = match linked {
-            Ok(_) => None,
+            Ok(()) => None,
             Err(Throw::Exception(e)) => {
                 let message = self.exc_prop(&e, "message");
                 let file = match self.exc_prop(&e, "file").into_owned() {
@@ -540,9 +546,10 @@ impl Vm {
 
     /// `preload_link()`: declares what the preload script compiled but
     /// did not declare (the top-level declarations of files compiled with
-    /// `opcache_compile_file()`, or not reached), linking classes until no
-    /// more can be, then warns about each top-level or anonymous class
-    /// left unlinked. Runs after the startup request's shutdown, with its
+    /// `opcache_compile_file()`, or not reached, and the anonymous classes
+    /// whose `new class` did not run), linking classes until no more can
+    /// be, then warns about each top-level or anonymous class left
+    /// unlinked. Runs after the startup request's shutdown, with its
     /// error handlers and autoloaders gone (no autoloading).
     #[allow(clippy::too_many_lines)]
     fn preload_link(&mut self) {
@@ -591,13 +598,14 @@ impl Vm {
         loop {
             let mut changed = false;
             for decl in &candidates {
-                // An anonymous class is linked when its `new` runs.
-                if decl.flags & cflags::ANON != 0 || is_linked(self, decl) {
+                // Anonymous classes too, whether or not the preload script
+                // ran their `new class`: their names are their own.
+                if is_linked(self, decl) {
                     continue;
                 }
-                if self.classes.contains_key(&decl.name.to_ascii_lowercase())
-                    || self.preload_missing_dependency(decl).is_some()
-                {
+                let taken = decl.flags & cflags::ANON == 0
+                    && self.classes.contains_key(&decl.name.to_ascii_lowercase());
+                if taken || self.preload_missing_dependency(decl).is_some() {
                     continue;
                 }
                 match self.preload_try_link(decl) {
@@ -647,8 +655,6 @@ impl Vm {
                     *line,
                 )
             } else {
-                // An anonymous class whose dependencies are declared links
-                // when it is instantiated.
                 continue;
             };
             let _ = self.error_at(crate::errors::level::WARNING, &message, &file, line);

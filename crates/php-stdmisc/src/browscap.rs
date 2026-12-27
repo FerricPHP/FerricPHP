@@ -10,6 +10,7 @@
 //! [`Browscap::lookup`] for the capabilities of an agent.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// `BROWSCAP_NUM_CONTAINS`.
 const NUM_CONTAINS: usize = 5;
@@ -20,7 +21,9 @@ pub const DEFAULT_SECTION_NAME: &[u8] = b"Default Browser Capability Settings";
 /// One `[pattern]` section (`browscap_entry`).
 #[derive(Debug, Clone)]
 struct Entry {
-    pattern: Vec<u8>,
+    /// The section name, shared with [`Browscap::index`]'s key (C's
+    /// entry and hash key are one `zend_string`).
+    pattern: Rc<[u8]>,
     parent: Option<Vec<u8>>,
     kv_start: usize,
     kv_end: usize,
@@ -46,7 +49,7 @@ pub struct Browscap {
     /// a redefined section).
     entries: Vec<Entry>,
     /// Exact pattern -> index into `entries`.
-    index: HashMap<Vec<u8>, usize>,
+    index: HashMap<Rc<[u8]>, usize>,
     /// Lower-cased keys and values of every entry (`bdata->kv`).
     kv: Vec<(Vec<u8>, Vec<u8>)>,
     /// The section receiving entries (`ctx->current_entry`).
@@ -110,24 +113,25 @@ pub fn convert_pattern(pattern: &[u8]) -> Vec<u8> {
 }
 
 /// The value stored for an INI value: booleans become `"1"` / `""`.
-fn normalize_value(v: &[u8]) -> Vec<u8> {
+fn normalize_value(v: Vec<u8>) -> Vec<u8> {
     let eq = |s: &str| v.eq_ignore_ascii_case(s.as_bytes());
     if eq("on") || eq("yes") || eq("true") {
         b"1".to_vec()
     } else if eq("no") || eq("off") || eq("none") || eq("false") {
         Vec::new()
     } else {
-        v.to_vec()
+        v
     }
 }
 
 /// `browscap_match_string_wildcard`: `*` matches any run, `?` any byte.
+/// The pattern is read lower-cased (C's `pattern_lc`), as `s` is.
 fn match_wildcard(s: &[u8], pattern: &[u8]) -> bool {
     let (mut p, mut si) = (0usize, 0usize);
     // (pattern position after the `*`, subject position it skipped to).
     let mut restore: Option<(usize, usize)> = None;
     while si < s.len() {
-        let pc = pattern.get(p).copied();
+        let pc = pattern.get(p).map(u8::to_ascii_lowercase);
         if pc == Some(b'*') {
             p += 1;
             while p < pattern.len() && pattern[p] == b'*' {
@@ -137,7 +141,8 @@ fn match_wildcard(s: &[u8], pattern: &[u8]) -> bool {
                 return true;
             }
             if pattern[p] != b'?' {
-                while si < s.len() && s[si] != pattern[p] {
+                let want = pattern[p].to_ascii_lowercase();
+                while si < s.len() && s[si] != want {
                     si += 1;
                 }
             }
@@ -169,15 +174,38 @@ fn match_wildcard(s: &[u8], pattern: &[u8]) -> bool {
     p == pattern.len()
 }
 
-/// `zend_memnstr` from `from`: the position of `needle` in `hay`.
+/// `zend_memnstr` from `from`: the position of `needle`, read
+/// lower-cased, in `hay`; as C, the first byte is looked for, then the
+/// rest compared.
 fn find_from(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     let rest = hay.get(from..)?;
-    if needle.is_empty() {
+    let Some((&first, tail)) = needle.split_first() else {
         return Some(from);
+    };
+    let first = first.to_ascii_lowercase();
+    let last = rest.len().checked_sub(needle.len())?;
+    let mut i = 0;
+    while i <= last {
+        let at = i + rest[i..=last].iter().position(|&b| b == first)?;
+        if rest[at + 1..at + needle.len()]
+            .iter()
+            .zip(tail)
+            .all(|(&h, &n)| h == n.to_ascii_lowercase())
+        {
+            return Some(from + at);
+        }
+        i = at + 1;
     }
-    rest.windows(needle.len())
-        .position(|w| w == needle)
-        .map(|i| from + i)
+    None
+}
+
+/// Whether lower-case `agent` is `pattern` lower-cased.
+fn eq_lowered(agent: &[u8], pattern: &[u8]) -> bool {
+    agent.len() == pattern.len()
+        && agent
+            .iter()
+            .zip(pattern)
+            .all(|(&a, &p)| a == p.to_ascii_lowercase())
 }
 
 impl Entry {
@@ -237,8 +265,9 @@ impl Browscap {
             *len = l;
             pos = next;
         }
+        let pattern: Rc<[u8]> = Rc::from(pattern);
         let entry = Entry {
-            pattern: pattern.to_vec(),
+            pattern: pattern.clone(),
             parent: None,
             kv_start: self.kv.len(),
             kv_end: self.kv.len(),
@@ -246,11 +275,11 @@ impl Browscap {
             contains_len,
             prefix_len,
         };
-        let idx = if let Some(&i) = self.index.get(pattern) {
+        let idx = if let Some(&i) = self.index.get(&*pattern) {
             self.entries[i] = entry;
             i
         } else {
-            self.index.insert(pattern.to_vec(), self.entries.len());
+            self.index.insert(pattern, self.entries.len());
             self.entries.push(entry);
             self.entries.len() - 1
         };
@@ -260,27 +289,33 @@ impl Browscap {
     /// `ZEND_INI_PARSER_ENTRY` with a value: a capability (key lower-cased)
     /// or the `Parent` of the current section.
     pub fn entry(&mut self, key: &[u8], value: &[u8]) {
+        self.entry_owned(key, value.to_vec());
+    }
+
+    /// [`Self::entry`] of a value the caller gives up.
+    pub fn entry_owned(&mut self, key: &[u8], value: Vec<u8>) {
         let Some(cur) = self.current else {
             return;
         };
-        let new_value = normalize_value(value);
         if key.eq_ignore_ascii_case(b"parent") {
             // A section that is its own parent would loop forever.
-            if self.entries[cur].pattern.eq_ignore_ascii_case(value) {
-                let name = self.entries[cur].pattern.clone();
+            if self.entries[cur].pattern.eq_ignore_ascii_case(&value) {
+                let name = self.entries[cur].pattern.to_vec();
                 self.diagnostics.push(LoadDiagnostic::SelfParent(name));
                 return;
             }
-            self.entries[cur].parent = Some(new_value);
+            self.entries[cur].parent = Some(normalize_value(value));
         } else {
-            self.kv.push((key.to_ascii_lowercase(), new_value));
+            self.kv
+                .push((key.to_ascii_lowercase(), normalize_value(value)));
             self.entries[cur].kv_end = self.kv.len();
         }
     }
 
-    /// `browser_reg_compare` for one entry (`agent` is lower-cased).
+    /// `browser_reg_compare` for one entry (`agent` is lower-cased; the
+    /// pattern is read lower-cased, as C's `pattern_lc` copy).
     fn compare(entry: &Entry, agent: &[u8]) -> Compare {
-        let pattern_lc = entry.pattern.to_ascii_lowercase();
+        let pattern = &*entry.pattern;
         let prefix = usize::from(entry.prefix_len);
         let mut cur = prefix;
         for (&start, &len) in entry.contains_start.iter().zip(&entry.contains_len) {
@@ -288,7 +323,7 @@ impl Browscap {
             if len == 0 {
                 continue;
             }
-            let Some(needle) = pattern_lc.get(start..start + len) else {
+            let Some(needle) = pattern.get(start..start + len) else {
                 return Compare::NoMatch;
             };
             match find_from(agent, cur, needle) {
@@ -296,10 +331,10 @@ impl Browscap {
                 None => return Compare::NoMatch,
             }
         }
-        if agent == pattern_lc.as_slice() {
+        if eq_lowered(agent, pattern) {
             return Compare::Exact;
         }
-        let (Some(s), Some(p)) = (agent.get(prefix..), pattern_lc.get(prefix..)) else {
+        let (Some(s), Some(p)) = (agent.get(prefix..), pattern.get(prefix..)) else {
             return Compare::NoMatch;
         };
         if !match_wildcard(s, p) {
@@ -320,7 +355,7 @@ impl Browscap {
     #[must_use]
     pub fn lookup(&self, agent: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
         let lookup = agent.to_ascii_lowercase();
-        let found = match self.index.get(&lookup) {
+        let found = match self.index.get(lookup.as_slice()) {
             Some(&i) => Some(i),
             None => self.search(&lookup),
         };
@@ -334,7 +369,7 @@ impl Browscap {
                 b"browser_name_regex".to_vec(),
                 convert_pattern(&entry.pattern),
             ),
-            (b"browser_name_pattern".to_vec(), entry.pattern.clone()),
+            (b"browser_name_pattern".to_vec(), entry.pattern.to_vec()),
         ];
         if let Some(p) = &entry.parent {
             out.push((b"parent".to_vec(), p.clone()));
@@ -346,7 +381,7 @@ impl Browscap {
             let Some(parent) = &entry.parent else {
                 break;
             };
-            let Some(&i) = self.index.get(parent) else {
+            let Some(&i) = self.index.get(parent.as_slice()) else {
                 break;
             };
             entry = &self.entries[i];
@@ -482,6 +517,50 @@ mod tests {
         assert!(match_wildcard(b"", b"**"));
         assert!(!match_wildcard(b"x", b""));
         assert!(match_wildcard(b"mozilla/5.0 x", b"*x"));
+    }
+
+    #[test]
+    fn patterns_match_lower_cased() {
+        let mut b = Browscap::new();
+        b.section(b"Mozilla/5.0 (*Linux*) Firefox/*");
+        b.entry(b"Browser", b"Firefox");
+        b.section(b"Mozilla/5.0 (*Linux*) FIREFOX/1?.0");
+        b.entry(b"Browser", b"Firefox 1x");
+        let r = b
+            .lookup(b"MOZILLA/5.0 (X11; Linux x86_64) Firefox/120.0")
+            .expect("match");
+        assert_eq!(get(&r, "browser"), Some(&b"Firefox"[..]));
+        // The pattern keeping more literal characters wins.
+        let r = b
+            .lookup(b"Mozilla/5.0 (X11; Linux) firefox/12.0")
+            .expect("match");
+        assert_eq!(get(&r, "browser"), Some(&b"Firefox 1x"[..]));
+        assert_eq!(
+            get(&r, "browser_name_regex"),
+            Some(&b"~^mozilla/5\\.0 \\(.*linux.*\\) firefox/1.\\.0$~"[..])
+        );
+        assert!(b.lookup(b"Mozilla/5.0 (Windows) Firefox/1").is_none());
+        // An exact (all lower-case) pattern is found by its name.
+        let mut e = Browscap::new();
+        e.section(b"*");
+        e.entry(b"Browser", b"Any");
+        e.section(b"lynx");
+        e.entry(b"Browser", b"Lynx");
+        let r = e.lookup(b"LYNX").expect("match");
+        assert_eq!(get(&r, "browser"), Some(&b"Lynx"[..]));
+    }
+
+    #[test]
+    fn find_from_reads_the_needle_lower_cased() {
+        assert_eq!(find_from(b"abcabc", 1, b"BC"), Some(1));
+        assert_eq!(find_from(b"abcabc", 2, b"bC"), Some(4));
+        assert_eq!(find_from(b"abcabc", 5, b"bc"), None);
+        assert_eq!(find_from(b"abcabc", 6, b""), Some(6));
+        assert_eq!(find_from(b"abcabc", 7, b""), None);
+        assert_eq!(find_from(b"ab", 0, b"abc"), None);
+        assert_eq!(find_from(b"aab", 0, b"AB"), Some(1));
+        assert!(eq_lowered(b"lynx 2", b"Lynx 2"));
+        assert!(!eq_lowered(b"lynx", b"Lynx 2"));
     }
 
     #[test]

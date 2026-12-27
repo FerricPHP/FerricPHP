@@ -301,6 +301,7 @@ echo $d1 === $d2 ? "same" : "differ $d1 $d2", " ", $d3, "\n";
 /// still held elsewhere becomes a possible root.
 #[test]
 fn repeated_keys_release_the_value_they_replace_at_once() {
+    let _memlimit_guard = crate::lock();
     assert_eq!(
         run(r#"<?php
 class D { function __construct(public $n) {} function __destruct() { echo "d{$this->n} "; } }

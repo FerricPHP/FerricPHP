@@ -1,0 +1,22 @@
+The C headers of libxml2 2.9.14 (libxml/), libxslt 1.1.39 (libxslt/) and
+libexslt 0.8.21 (libexslt/), unchanged, as Ubuntu 24.04 installs them
+(packages libxml2-dev 2.9.14+dfsg-1.3ubuntu3.10 and libxslt1-dev
+1.1.39-0exp1ubuntu0.24.04.3; the generated xmlversion.h, xsltconfig.h and
+exsltconfig.h are that build's).
+
+They are used only to compile the C glue of php-dom (csrc/glue.c and the
+selector engine) and php-xsl (csrc/glue.c), which reads the C structs of
+the libxml2 and libxslt implementation in ../src/libxml2/. Their layouts are
+the ones that implementation exports. No system libxml2 or libxslt is
+needed to build or run.
+
+libxml2:
+ Copyright (C) 1998-2012 Daniel Veillard.  All Rights Reserved.
+ MIT license: ../../../LICENSES/libxml2-MIT.txt
+
+libxslt (except libexslt):
+ Copyright (C) 2001-2002 Daniel Veillard.  All Rights Reserved.
+libexslt:
+ Copyright (C) 2001-2002 Thomas Broyer, Charlie Bozeman and Daniel Veillard.
+ All Rights Reserved.
+ MIT licenses: ../../../LICENSES/libxslt-MIT.txt

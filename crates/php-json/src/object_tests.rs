@@ -390,6 +390,34 @@ fn pending_oom_stops_decoding() {
     assert_eq!(handles(&dump(&mut h, &v)), ["#1"]);
 }
 
+/// `ZEND_HAS_OOM()`: once a delayed memory-limit fatal is pending the
+/// encoder appends nothing more (`php_json_encode_zval()`), and a string
+/// being escaped goes back to where it began (`php_json_escape_string()`
+/// checks before each escaped byte), so the output does not grow on to the
+/// hard limit (`json_encode_oom_partial_output.phpt`).
+#[test]
+fn pending_oom_stops_encoding() {
+    let mut h = TestHost::new();
+    h.oom_pending = true;
+    let v = list(vec![Value::Int(1), Value::from("a")]);
+    assert_eq!(
+        encode(&v, PARTIAL_OUTPUT_ON_ERROR, 512, &mut h).ok(),
+        Some(Vec::new())
+    );
+
+    // The string's opening reservation passes the limit: its escaped
+    // bytes are not written, and nothing follows it.
+    let escaped = Value::from("ab\u{1}\u{1}");
+    let mut h = TestHost::new();
+    assert_eq!(
+        encode(&escaped, 0, 512, &mut h).ok(),
+        Some(br#""ab\u0001\u0001""#.to_vec())
+    );
+    h.output_limit = Some(0);
+    assert_eq!(encode(&escaped, 0, 512, &mut h).ok(), Some(Vec::new()));
+    assert!(h.oom_pending);
+}
+
 /// A large string value is reserved with php-src's `zend_string` size
 /// before it is built (`zend_string_falloc(len, 0, true)` in the scanner);
 /// a refused reservation stops the decode, and the host raises its fatal.
