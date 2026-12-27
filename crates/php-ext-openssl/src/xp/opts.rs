@@ -1,10 +1,15 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/openssl/xp_ssl.c. Similarity metric to original: 0%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Wez Furlong <wez@thebrainroom.com>
+//            Daniel Lowrey <rdlowrey@php.net>
+//            Chris Wright <daverandom@php.net>
+//            Jakub Zelenka <bukka@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Access to the `ssl` stream context options (`GET_VER_OPT*` in
 //! `xp_ssl.c`) and writing captured values back into the context.
 
-use php_ext_streams::res::ctx_cell_of_lib;
-use php_runtime::{Value, ZArray, ZStr};
+use php_runtime::{Value, ZArray};
 use php_streams::context::ContextRef;
 use php_streams::stream::Stream;
 use php_vm::ext::VmResult;
@@ -23,13 +28,12 @@ impl SslOpts {
     /// The options of `ctx` (re-read: options may change between calls).
     pub(crate) fn from_context(ctx: Option<&ContextRef>) -> Self {
         let ssl = ctx
-            .and_then(ctx_cell_of_lib)
-            .and_then(|cell| {
-                cell.options
-                    .borrow()
-                    .get_str(b"ssl")
-                    .map(Value::deref)
-                    .and_then(|v| v.as_array().cloned())
+            .and_then(|c| {
+                c.with_options(|o| {
+                    o.get_str(b"ssl")
+                        .map(Value::deref)
+                        .and_then(|v| v.as_array().cloned())
+                })
             })
             .unwrap_or_default();
         SslOpts {
@@ -92,17 +96,8 @@ impl SslOpts {
 
     /// `php_stream_context_set_option(ctx, "ssl", name, value)`.
     pub(crate) fn set(&self, name: &str, value: Value) {
-        let Some(cell) = self.ctx.as_ref().and_then(ctx_cell_of_lib) else {
-            return;
-        };
-        let mut opts = cell.options.borrow_mut();
-        let t = opts.make_mut();
-        let mut ssl = t
-            .get_str(b"ssl")
-            .map(Value::deref)
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        ssl.make_mut().insert(ZStr::from(name), value);
-        t.insert(ZStr::from("ssl"), Value::Array(ssl));
+        if let Some(c) = &self.ctx {
+            c.set_value(b"ssl", name.as_bytes(), value);
+        }
     }
 }

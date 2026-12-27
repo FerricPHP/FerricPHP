@@ -78,6 +78,68 @@ fn preg_match_all(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     do_match(vm, a, true)
 }
 
+/// The common `preg_match()` (no flags, no named groups when capturing):
+/// its one match is read straight from the PCRE2 ovector, with no recorded
+/// copy of it. `None` when the match takes the general path.
+fn match_first_fast(
+    vm: &mut Vm,
+    a: &Args,
+    re: &Regex,
+    cfg: &MatchConfig,
+    subject: &ZStr,
+    capture: bool,
+    offset: i64,
+) -> VmResult<Option<Value>> {
+    let num_subpats = re.capture_count() + 1;
+    let utf = re.is_utf();
+    let mut thrown = None;
+    let found = php_pcre::match_first_at(re, cfg, subject.as_bytes(), capture, offset, |m| {
+        let fits = m.mark().is_none()
+            && php_memlimit::would_fit(
+                (m.count() + re.name_count() + 2) * (subject.len() + 64) + 512,
+            );
+        let reserved = if fits {
+            Ok(())
+        } else {
+            memory::check(vm, memory::match_size(&m, re, 0))
+        };
+        match reserved {
+            Ok(()) => Some(unnamed_subpats(m, num_subpats, 0, utf)),
+            Err(t) => {
+                thrown = Some(t);
+                None
+            }
+        }
+    });
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    if let Some(t) = thrown {
+        return Err(t);
+    }
+    let matches = if capture {
+        Some(if let Some(m) = found.visited.flatten() {
+            m
+        } else {
+            memory::check(vm, 0)?;
+            ZArray::from(HashTable::new())
+        })
+    } else {
+        None
+    };
+    if found.subject_valid_utf8 {
+        state::remember_valid_utf8(subject);
+    }
+    state::set_last_error(found.last_error);
+    if let Some(m) = matches {
+        a.set_ref(2, Value::Array(m));
+    }
+    Ok(Some(match found.result {
+        Ok(n) => Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
+        Err(_) => Value::Bool(false),
+    }))
+}
+
 /// `php_do_pcre_match()`.
 ///
 /// Matching first records only capture offsets; the size of the PHP array
@@ -97,52 +159,9 @@ fn do_match(vm: &mut Vm, a: &Args, global: bool) -> VmResult<Value> {
     if global && capture {
         memory::precheck_match_all(vm, &re, &cfg, subject.as_bytes())?;
     }
-    if !global && flags == 0 && offset == 0 && (!capture || re.name_count() == 0) {
-        // The common `preg_match()`: its one match is read straight from
-        // the PCRE2 ovector, with no recorded copy of it.
-        let num_subpats = re.capture_count() + 1;
-        let utf = re.is_utf();
-        let mut thrown = None;
-        let found = php_pcre::match_first(&re, &cfg, subject.as_bytes(), capture, |m| {
-            match (m.mark().is_none()
-                && php_memlimit::would_fit(
-                    (m.count() + re.name_count() + 2) * (subject.len() + 64) + 512,
-                ))
-            .then_some(Ok(()))
-            .unwrap_or_else(|| memory::check(vm, memory::match_size(&m, &re, 0)))
-            {
-                Ok(()) => Some(unnamed_subpats(m, num_subpats, 0, utf)),
-                Err(t) => {
-                    thrown = Some(t);
-                    None
-                }
-            }
-        });
-        if let Some(found) = found {
-            if let Some(t) = thrown {
-                return Err(t);
-            }
-            let matches = if capture {
-                Some(if let Some(m) = found.visited.flatten() {
-                    m
-                } else {
-                    memory::check(vm, 0)?;
-                    ZArray::from(HashTable::new())
-                })
-            } else {
-                None
-            };
-            if found.subject_valid_utf8 {
-                state::remember_valid_utf8(&subject);
-            }
-            state::set_last_error(found.last_error);
-            if let Some(m) = matches {
-                a.set_ref(2, Value::Array(m));
-            }
-            return match found.result {
-                Ok(n) => Ok(Value::Int(i64::try_from(n).unwrap_or(i64::MAX))),
-                Err(_) => Ok(Value::Bool(false)),
-            };
+    if !global && flags == 0 && (!capture || re.name_count() == 0) {
+        if let Some(result) = match_first_fast(vm, a, &re, &cfg, &subject, capture, offset)? {
+            return Ok(result);
         }
     }
     let spans = if global {
@@ -345,7 +364,7 @@ const FIRST_FLAGS: i64 = php_pcre::PREG_OFFSET_CAPTURE | php_pcre::PREG_UNMATCHE
 /// `memory_limit` is asked about are only worked out for a match.
 ///
 /// `PLAIN`: the call has no flags and starts at the subject's start
-/// (`flags` and `start` are not looked at). The common call gets a copy of
+/// (`flags` and `offset` are not looked at). The common call gets a copy of
 /// this with both folded in, which is as small as it was before the other
 /// shapes came here, and small enough to run in [`match_in_place`]'s frame.
 #[inline]
@@ -353,16 +372,16 @@ fn in_place_first<const PLAIN: bool>(
     pattern: &ZStr,
     subject: &ZStr,
     flags: i64,
-    start: usize,
+    offset: i64,
     utf_known: bool,
     slot: &mut Value,
 ) -> Option<Value> {
-    let (flags, start) = if PLAIN { (0, 0) } else { (flags, start) };
+    let (flags, offset) = if PLAIN { (0, 0) } else { (flags, offset) };
     state::try_with_mut(|p| {
         let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
         let cfg = p.config().with_known_valid_utf8(utf_known);
         let utf = re.is_utf();
-        let found = php_pcre::match_first_at(re, &cfg, subject.as_bytes(), start, true, |m| {
+        let found = php_pcre::match_first_at(re, &cfg, subject.as_bytes(), true, offset, |m| {
             if !memory::match_fits_cheaply(re, subject.len(), flags)
                 && !memory::try_check(memory::match_size(&m, re, flags))
             {
@@ -399,7 +418,9 @@ fn in_place_first<const PLAIN: bool>(
     .flatten()
 }
 
-/// [`in_place_first`] for a call with `$flags` or an `$offset`.
+/// [`in_place_first`] for a call with `$flags` or an `$offset`; what the
+/// framed call reports (an offset past the end, and `PHP_INT_MIN`) finds nothing
+/// there and is left to it.
 #[inline(never)]
 fn in_place_first_any(
     pattern: &ZStr,
@@ -412,24 +433,7 @@ fn in_place_first_any(
     if flags & !FIRST_FLAGS != 0 {
         return None;
     }
-    let start = first_start(offset, subject.len())?;
-    in_place_first::<false>(pattern, subject, flags, start, utf_known, slot)
-}
-
-/// `preg_match()`'s `$offset` as a position in a subject of `len` bytes, as
-/// `php_pcre_match_impl()` makes it: a negative one counts from the end and
-/// stops at the start. `None` for what the framed call reports: an offset
-/// past the end, and `PHP_INT_MIN`.
-fn first_start(offset: i64, len: usize) -> Option<usize> {
-    if offset >= 0 {
-        let start = usize::try_from(offset).ok()?;
-        (start <= len).then_some(start)
-    } else if offset == i64::MIN {
-        None
-    } else {
-        let back = usize::try_from(offset.unsigned_abs()).unwrap_or(usize::MAX);
-        Some(len.saturating_sub(back))
-    }
+    in_place_first::<false>(pattern, subject, flags, offset, utf_known, slot)
 }
 
 /// The `$matches` of a plain `preg_match_all()` (pattern order, no named

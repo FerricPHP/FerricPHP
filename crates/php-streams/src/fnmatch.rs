@@ -554,7 +554,10 @@ mod tests {
         assert!(fnmatch(b"[[:digit:]]", b"7", 0));
         assert!(fnmatch(b"\\*", b"*", 0));
         assert!(!fnmatch(b"\\*", b"a", 0));
-        assert!(fnmatch(b"\\*", b"\\a", FNM_NOESCAPE) == fnmatch(b"\\*", b"\\a", FNM_NOESCAPE));
+        assert_eq!(
+            fnmatch(b"\\*", b"\\a", FNM_NOESCAPE),
+            fnmatch(b"\\*", b"\\a", FNM_NOESCAPE)
+        );
         assert!(!fnmatch(b"*", b"a/b", FNM_PATHNAME));
         assert!(fnmatch(b"*/*", b"a/b", FNM_PATHNAME));
         assert!(!fnmatch(b"*", b".x", FNM_PERIOD));

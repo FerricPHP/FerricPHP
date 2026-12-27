@@ -1,16 +1,14 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/grapheme/grapheme_string.cpp, ext/intl/grapheme/grapheme_util.cpp. Similarity metric to original: 46%
+//   Copyright © The PHP Group and Contributors. Authors: Ed Batutis <ed@batutis.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `grapheme_*` (php-src `ext/intl/grapheme`).  Offsets and lengths are
 //! counted in grapheme clusters except where php-src's ASCII fast paths
 //! return byte offsets (identical for ASCII text).
 
-use std::sync::Arc;
-
+use crate::brk::{self, Graphemes};
 use crate::error::{Error, Result, UErrorCode};
-use crate::sys::ubrk::{self, BreakIterator};
-use crate::sys::ucol::Collator;
-use crate::sys::usearch::{self, StringSearch};
-use crate::sys::utext::Utf8Text;
+use crate::icu4x::collator::Collator;
 use crate::ustr;
 
 /// `GRAPHEME_EXTR_*`.
@@ -38,42 +36,33 @@ fn ascii_check(s: &[u8]) -> Option<usize> {
     Some(s.len())
 }
 
-fn char_iter() -> std::result::Result<BreakIterator, UErrorCode> {
-    BreakIterator::open_default(0)
-}
-
 /// `grapheme_count_graphemes()` over a prefix of `u`.
-fn count_graphemes(bi: &mut BreakIterator, u: &[u16]) -> i32 {
-    if bi.set_text_u16(Arc::from(u)).is_err() {
-        return 0;
-    }
-    let mut n = 0;
-    while bi.next_boundary() != ubrk::DONE {
-        n += 1;
-    }
-    n
+fn count_graphemes(u: &[u16]) -> i32 {
+    i32::try_from(Graphemes::new_utf16(u).count()).unwrap_or(i32::MAX)
 }
 
-/// `grapheme_get_haystack_offset()`.
-fn haystack_offset(bi: &mut BreakIterator, offset: i32) -> i32 {
+/// `grapheme_get_haystack_offset()`: the code unit offset of grapheme
+/// `offset` of `u` (from the end when negative), -1 past either end.
+fn haystack_offset(u: &[u16], offset: i32) -> i32 {
     if offset == 0 {
         return 0;
     }
+    let mut g = Graphemes::new_utf16(u);
     let mut offset = offset;
     let (incr, back) = if offset < 0 {
-        bi.last();
+        g.last();
         (1, true)
     } else {
         (-1, false)
     };
     let mut pos = 0;
-    while pos != ubrk::DONE && offset != 0 {
+    while pos != brk::DONE && offset != 0 {
         pos = if back {
-            bi.previous()
+            g.previous()
         } else {
-            bi.next_boundary()
+            g.next_boundary()
         };
-        if pos != ubrk::DONE {
+        if pos != brk::DONE {
             offset += incr;
         }
     }
@@ -98,29 +87,68 @@ fn contained_error() -> Error {
     Error::arg_value(3, "must be contained in argument #1 ($haystack)")
 }
 
-/// Find the next match that starts at or after `from`. When `from` falls inside
-/// a contraction (e.g. a Thai prevowel + consonant or Danish "aa"), ICU returns
-/// the match starting at the contraction before `from`; advance across following
-/// grapheme boundaries so overlapping matches are not missed.
-fn usearch_next_from(
-    src: &mut StringSearch<'_>,
-    from: i32,
-) -> std::result::Result<i32, UErrorCode> {
-    let mut pos = src.next_match()?;
-    let mut boundary = from;
-    while pos != usearch::DONE && pos < from {
-        boundary = src.following(boundary);
-        if boundary == ubrk::DONE {
-            return Ok(usearch::DONE);
+/// The grapheme boundaries of `u`, 0 and its length included.
+fn boundaries(u: &[u16]) -> Vec<usize> {
+    let mut g = Graphemes::new_utf16(u);
+    let mut v = vec![0usize];
+    loop {
+        let p = g.next_boundary();
+        if p == brk::DONE {
+            break;
         }
-        src.set_offset(boundary)?;
-        pos = src.next_match()?;
+        let p = usize::try_from(p).unwrap_or(0);
+        if p > *v.last().unwrap_or(&0) {
+            v.push(p);
+        }
     }
-    Ok(pos)
+    v
+}
+
+/// Whether a match of `needle` under `coll` starts at boundary `bounds[i]`
+/// of `u` and ends on a later boundary, as ICU's string search with a
+/// character break iterator requires of a match, and both ends fall on
+/// collation element boundaries of `u` (no contraction spans them, so
+/// Danish `a` is not found in `haaret`).
+fn matches_at(coll: &Collator, u: &[u16], bounds: &[usize], i: usize, needle: &[u16]) -> bool {
+    let p = bounds[i];
+    // A match spans at most a few times the needle's length (ignorable
+    // and decomposed text), which bounds the candidates tried.
+    let limit = p + needle.len() * 4 + 8;
+    let mut start_ok = None;
+    bounds[i + 1..]
+        .iter()
+        .take_while(|&&q| q <= limit)
+        .any(|&q| {
+            coll.strcoll(&u[p..q], needle) == 0
+                && *start_ok.get_or_insert_with(|| ce_boundary(coll, u, p))
+                && ce_boundary(coll, u, q)
+        })
+}
+
+/// Whether no contraction of `coll` spans `u[p]`: U+034F COMBINING
+/// GRAPHEME JOINER is completely ignorable below the identical level and
+/// blocks a contraction across it, so text that collates the same with
+/// one inserted at `p` has a collation element boundary there (at the
+/// identical level, where it is not ignorable, no check). Contractions
+/// are short, so a window around `p` decides it.
+fn ce_boundary(coll: &Collator, u: &[u16], p: usize) -> bool {
+    const CGJ: u16 = 0x034F;
+    const WINDOW: usize = 32;
+    if p == 0 || p >= u.len() || coll.strength() == 15 {
+        return true;
+    }
+    let (a, b) = (p.saturating_sub(WINDOW), (p + WINDOW).min(u.len()));
+    let mut split = Vec::with_capacity(b - a + 1);
+    split.extend_from_slice(&u[a..p]);
+    split.push(CGJ);
+    split.extend_from_slice(&u[p..b]);
+    coll.strcoll(&u[a..b], &split) == 0
 }
 
 /// `grapheme_strpos_utf16()` → `(grapheme position, code point position)`,
-/// `None` when not found.
+/// `None` when not found: the first (or last) grapheme boundary where text
+/// that collates equal to the needle (secondary strength when ignoring
+/// case, numeric collation off) starts and ends on boundaries.
 fn strpos_utf16(
     haystack: &[u8],
     needle: &[u8],
@@ -132,24 +160,19 @@ fn strpos_utf16(
     if haystack.is_empty() && !needle.is_empty() {
         return Ok(None);
     }
-    let uh: Arc<[u16]> = Arc::from(
-        ustr::to_u16(haystack).map_err(|c| global(c, "Error converting input string to UTF-16"))?,
-    );
-    let un: Arc<[u16]> = Arc::from(
-        ustr::to_u16(needle).map_err(|c| global(c, "Error converting needle string to UTF-16"))?,
-    );
-    let mut bi = char_iter().map_err(|c| global(c, "Failed to get iterator"))?;
-    bi.set_text_u16(uh.clone())
-        .map_err(|c| global(c, "Failed to set up iterator"))?;
+    let uh =
+        ustr::to_u16(haystack).map_err(|c| global(c, "Error converting input string to UTF-16"))?;
+    let un =
+        ustr::to_u16(needle).map_err(|c| global(c, "Error converting needle string to UTF-16"))?;
     if un.is_empty() {
-        let offset_pos = haystack_offset(&mut bi, offset);
+        let offset_pos = haystack_offset(&uh, offset);
         if offset_pos == -1 {
             return Err(contained_error());
         }
         let n = if last && offset >= 0 {
-            count_graphemes(&mut bi, &uh)
+            count_graphemes(&uh)
         } else {
-            count_graphemes(&mut bi, &uh[..usize::try_from(offset_pos).unwrap_or(0)])
+            count_graphemes(&uh[..usize::try_from(offset_pos).unwrap_or(0)])
         };
         return Ok(Some((n, -1)));
     }
@@ -162,60 +185,31 @@ fn strpos_utf16(
         coll.set_attribute(5, 1) // UCOL_STRENGTH = UCOL_SECONDARY
             .map_err(|c| global(c, "Error setting collation strength"))?;
     }
-    let mut offset_pos = 0;
+    let mut offset_pos = 0usize;
     if offset != 0 {
-        offset_pos = haystack_offset(&mut bi, offset);
-        if offset_pos == -1 {
+        let o = haystack_offset(&uh, offset);
+        if o == -1 {
             return Err(contained_error());
         }
+        offset_pos = usize::try_from(o).unwrap_or(0);
     }
-    let char_pos = {
-        let mut src = StringSearch::open_from_collator(un, uh.clone(), &coll, &mut bi)
-            .map_err(|c| global(c, "Error creating search object"))?;
-        if offset != 0 {
-            src.set_offset(if last { 0 } else { offset_pos })
-                .map_err(|c| global(c, "Invalid search offset"))?;
-        }
-        let lookup = |c| global(c, "Error looking up string");
-        let mut char_pos;
-        if last {
-            if offset >= 0 {
-                char_pos = src.last_match().map_err(lookup)?;
-                if char_pos < offset_pos {
-                    char_pos = usearch::DONE;
-                }
-            } else {
-                let mut prev = usearch::DONE;
-                let mut next_pos = 0;
-                loop {
-                    char_pos = usearch_next_from(&mut src, next_pos).map_err(lookup)?;
-                    if char_pos == usearch::DONE || char_pos > offset_pos {
-                        char_pos = prev;
-                        break;
-                    }
-                    prev = char_pos;
-                    next_pos = src.following(char_pos);
-                    if next_pos == ubrk::DONE {
-                        break;
-                    }
-                    src.set_offset(next_pos)
-                        .map_err(|c| global(c, "Invalid search offset"))?;
-                }
-            }
+    let bounds = boundaries(&uh);
+    let starts = 0..bounds.len().saturating_sub(1);
+    let hit = |&i: &usize| matches_at(&coll, &uh, &bounds, i, &un);
+    let found = if last {
+        if offset >= 0 {
+            starts.rev().find(hit).filter(|&i| bounds[i] >= offset_pos)
         } else {
-            char_pos = usearch_next_from(&mut src, offset_pos).map_err(lookup)?;
+            starts.rev().filter(|&i| bounds[i] <= offset_pos).find(hit)
         }
-        if char_pos != usearch::DONE && src.is_boundary(char_pos) {
-            Some(char_pos)
-        } else {
-            None
-        }
+    } else {
+        starts.filter(|&i| bounds[i] >= offset_pos).find(hit)
     };
-    let Some(char_pos) = char_pos else {
+    let Some(i) = found else {
         return Ok(None);
     };
-    let cp = usize::try_from(char_pos).unwrap_or(0);
-    let ret = count_graphemes(&mut bi, &uh[..cp]);
+    let cp = bounds[i];
+    let ret = count_graphemes(&uh[..cp]);
     let uchar_pos = i32::try_from(String::from_utf16_lossy(&uh[..cp]).chars().count()).unwrap_or(0);
     Ok(Some((ret, uchar_pos)))
 }
@@ -240,8 +234,7 @@ pub fn strlen(s: &[u8]) -> Result<i64> {
         return Ok(i64::try_from(s.len()).unwrap_or(i64::MAX));
     }
     let u = ustr::to_u16(s).map_err(|c| global(c, "Error converting input string to UTF-16"))?;
-    let mut bi = char_iter().map_err(|c| global(c, "Error converting input string to UTF-16"))?;
-    Ok(i64::from(count_graphemes(&mut bi, &u)))
+    Ok(i64::try_from(Graphemes::new_utf16(&u).count()).unwrap_or(i64::MAX))
 }
 
 fn check_offset(offset: i64, len: usize) -> Result<i32> {
@@ -363,11 +356,8 @@ pub fn substr(s: &[u8], start: i64, length: Option<i64>) -> Result<Vec<u8>> {
         );
         return Ok(s[f..f + l].to_vec());
     }
-    let u: Arc<[u16]> = Arc::from(
-        ustr::to_u16(s).map_err(|c| global(c, "Error converting input string to UTF-16"))?,
-    );
-    let mut bi = char_iter().map_err(Error::code)?;
-    let _ = bi.set_text_u16(u.clone());
+    let u = ustr::to_u16(s).map_err(|c| global(c, "Error converting input string to UTF-16"))?;
+    let mut bi = Graphemes::new_utf16(&u);
     let mut start_pos = 0;
     let back = start < 0;
     if back {
@@ -379,7 +369,7 @@ pub fn substr(s: &[u8], start: i64, length: Option<i64>) -> Result<Vec<u8>> {
         } else {
             bi.next_boundary()
         };
-        if start_pos == ubrk::DONE {
+        if start_pos == brk::DONE {
             break;
         }
         start += if back { 1 } else { -1 };
@@ -414,12 +404,12 @@ pub fn substr(s: &[u8], start: i64, length: Option<i64>) -> Result<Vec<u8>> {
         } else {
             bi.next_boundary()
         };
-        if end_pos == ubrk::DONE {
+        if end_pos == brk::DONE {
             break;
         }
         length += if back { 1 } else { -1 };
     }
-    if end_pos == ubrk::DONE {
+    if end_pos == brk::DONE {
         if length < 0 {
             return Ok(Vec::new());
         }
@@ -569,26 +559,14 @@ pub fn extract(s: &[u8], size: i64, ty: i64, start: i64) -> ExtractOutcome {
             Some(i64::try_from(start + nsize).unwrap_or(0)),
         );
     }
-    let bytes: Arc<[u8]> = Arc::from(pstr);
-    let Ok(mut bi) = char_iter() else {
-        return (Ok(Vec::new()), next0);
-    };
-    if bi.set_text(bytes).is_err() {
-        return (
-            Err(global(
-                UErrorCode::ILLEGAL_ARGUMENT_ERROR,
-                "Error opening UTF-8 text",
-            )),
-            next0,
-        );
-    }
+    let mut bi = Graphemes::new_utf8(pstr);
     let size32 = i32::try_from(size).unwrap_or(i32::MAX);
     let ret_pos: i32 = match ty {
         extract_type::COUNT => {
             let (mut n, mut ret) = (size32, 0);
             while n > 0 {
                 let p = bi.next_boundary();
-                if p == ubrk::DONE {
+                if p == brk::DONE {
                     break;
                 }
                 ret = p;
@@ -600,7 +578,7 @@ pub fn extract(s: &[u8], size: i64, ty: i64, start: i64) -> ExtractOutcome {
             let mut ret = 0;
             loop {
                 let p = bi.next_boundary();
-                if p == ubrk::DONE || p > size32 {
+                if p == brk::DONE || p > size32 {
                     break;
                 }
                 ret = p;
@@ -611,7 +589,7 @@ pub fn extract(s: &[u8], size: i64, ty: i64, start: i64) -> ExtractOutcome {
             let (mut ret, mut count) = (0usize, 0i32);
             loop {
                 let p = bi.next_boundary();
-                if p == ubrk::DONE {
+                if p == brk::DONE {
                     break;
                 }
                 let pu = usize::try_from(p).unwrap_or(0);
@@ -635,8 +613,10 @@ pub fn extract(s: &[u8], size: i64, ty: i64, start: i64) -> ExtractOutcome {
     )
 }
 
-/// `grapheme_str_split($string, $length)`.
-pub fn str_split(s: &[u8], split_len: i64) -> Result<Vec<Vec<u8>>> {
+/// `grapheme_str_split($string, $length)`: the end offset of each part
+/// (the parts are `$length` clusters each, the last one possibly fewer), so
+/// the caller can check `memory_limit` before building any of them.
+pub fn str_split_ends(s: &[u8], split_len: i64) -> Result<Vec<usize>> {
     let max = i64::from(u32::MAX / 4);
     if split_len <= 0 || split_len > max {
         return Err(Error::arg_value(
@@ -647,33 +627,36 @@ pub fn str_split(s: &[u8], split_len: i64) -> Result<Vec<Vec<u8>>> {
     if s.is_empty() {
         return Ok(Vec::new());
     }
-    let mut bi = char_iter().map_err(Error::code)?;
-    bi.set_text(Arc::from(s))
-        .map_err(|(c, _)| global(c, "Error opening UTF-8 text"))?;
-    let mut out = Vec::new();
-    let (mut pstr, mut end, mut i, mut current, mut pos, mut end_len) =
-        (0usize, 0usize, 0i64, 0i32, 0i32, 0i32);
-    while pos != ubrk::DONE {
-        end_len = pos - current;
-        pos = bi.next_boundary();
-        if i == split_len - 1 {
-            if pos != ubrk::DONE {
-                let n = usize::try_from(pos - current).unwrap_or(0);
-                out.push(s[pstr..pstr + n].to_vec());
-                end = pstr + n;
-                i = 0;
-                pstr += n;
-                current = pos;
-            }
-        } else {
-            i += 1;
+    let per = usize::try_from(split_len).unwrap_or(usize::MAX);
+    let mut bi = Graphemes::new_utf8(s);
+    let mut ends = Vec::with_capacity(bi.count().div_ceil(per));
+    let mut n = 0;
+    loop {
+        let pos = bi.next_boundary();
+        if pos == brk::DONE {
+            break;
+        }
+        n += 1;
+        let p = usize::try_from(pos).unwrap_or(0);
+        if n % per == 0 || p == s.len() {
+            ends.push(p);
         }
     }
-    if i != 0 && end_len != 0 {
-        let n = usize::try_from(end_len).unwrap_or(0);
-        out.push(s[end..end + n].to_vec());
-    }
-    Ok(out)
+    Ok(ends)
+}
+
+/// `grapheme_str_split($string, $length)`.
+pub fn str_split(s: &[u8], split_len: i64) -> Result<Vec<Vec<u8>>> {
+    let ends = str_split_ends(s, split_len)?;
+    let mut start = 0;
+    Ok(ends
+        .into_iter()
+        .map(|e| {
+            let part = s[start..e].to_vec();
+            start = e;
+            part
+        })
+        .collect())
 }
 
 /// `STR_PAD_*` constants for [`str_pad`].
@@ -736,16 +719,14 @@ fn str_pad_measure(
             "String is too long",
         ));
     }
-    let u: Arc<[u16]> = Arc::from(ustr::to_u16(s).map_err(|c| global(c, "Invalid UTF-8 string"))?);
-    let mut bi = char_iter().map_err(|c| global(c, "Error creating grapheme break iterator"))?;
-    bi.set_text_u16(u.clone())
-        .map_err(|c| global(c, "Error setting up grapheme break iterator"))?;
+    let u = ustr::to_u16(s).map_err(|c| global(c, "Invalid UTF-8 string"))?;
+    let mut bi = Graphemes::new_utf16(&u);
     let mut graphemes = 0usize;
     let mut upos1 = 0i32;
     let mut upos2 = 0i32;
     while graphemes < limit {
         let pos = bi.next_boundary();
-        if pos == ubrk::DONE {
+        if pos == brk::DONE {
             break;
         }
         graphemes += 1;
@@ -907,24 +888,16 @@ pub fn strrev(s: &[u8]) -> Result<Vec<u8>> {
     if s.is_empty() {
         return Ok(Vec::new());
     }
-    if Utf8Text::open(Arc::from(s)).is_err() {
-        return Err(global(
-            UErrorCode::ILLEGAL_ARGUMENT_ERROR,
-            "Error opening UTF-8 text",
-        ));
-    }
-    let mut bi = char_iter().map_err(Error::code)?;
-    bi.set_text(Arc::from(s))
-        .map_err(|(c, _)| global(c, "Error opening UTF-8 text"))?;
+    let mut bi = Graphemes::new_utf8(s);
     let mut out = Vec::with_capacity(s.len());
     let mut pos = bi.last();
-    if pos == ubrk::DONE {
+    if pos == brk::DONE {
         return Ok(out);
     }
     let mut current = s.len();
-    while pos != ubrk::DONE {
+    while pos != brk::DONE {
         pos = bi.previous();
-        if pos == ubrk::DONE {
+        if pos == brk::DONE {
             break;
         }
         let p = usize::try_from(pos).unwrap_or(0);
@@ -959,23 +932,22 @@ pub fn levenshtein(
     let conv = |x: &[u8]| {
         ustr::to_u16(x).map_err(|c| global(c, "Error converting input string to UTF-16"))
     };
-    let ua: Arc<[u16]> = Arc::from(conv(a)?);
-    let ub: Arc<[u16]> = Arc::from(conv(b)?);
-    let bounds = |u: &Arc<[u16]>| -> Result<Vec<usize>> {
-        let mut bi = char_iter().map_err(Error::code)?;
-        bi.set_text_u16(u.clone()).map_err(Error::code)?;
+    let ua = conv(a)?;
+    let ub = conv(b)?;
+    let bounds = |u: &[u16]| -> Vec<usize> {
+        let mut bi = Graphemes::new_utf16(u);
         let mut v = vec![0usize];
         loop {
             let p = bi.next_boundary();
-            if p == ubrk::DONE {
+            if p == brk::DONE {
                 break;
             }
             v.push(usize::try_from(p).unwrap_or(0));
         }
-        Ok(v)
+        v
     };
-    let ba = bounds(&ua)?;
-    let bb = bounds(&ub)?;
+    let ba = bounds(&ua);
+    let bb = bounds(&ub);
     let (n1, n2) = (ba.len() - 1, bb.len() - 1);
     if n1 == 0 {
         return Ok(i64::try_from(n2).unwrap_or(0) * ins);

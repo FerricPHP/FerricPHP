@@ -93,13 +93,17 @@ pub(crate) fn run_ok<T>(
     run(vm, a, |s| Ok(f(s)))
 }
 
-/// Raises queued diagnostics (`php_error_docref`, prefixed).
+/// Raises queued diagnostics (`php_error_docref`, prefixed, or
+/// `zend_error`).
 pub(crate) fn emit(vm: &mut Vm, diags: Vec<Diagnostic>) -> VmResult<()> {
     for d in diags {
         match d.level {
             Level::Warning => vm.php_warning(&d.message)?,
             Level::Deprecated => vm.php_deprecated(&d.message)?,
             Level::Notice => vm.php_notice(&d.message)?,
+            Level::EngineWarning => {
+                vm.raise(i64::from(php_support::ErrorLevel::WARNING.0), &d.message)?;
+            }
         }
     }
     Ok(())

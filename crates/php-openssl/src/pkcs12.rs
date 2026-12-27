@@ -32,11 +32,14 @@ impl OpenSsl {
             self.warn("X.509 Certificate cannot be retrieved");
             return Ok(None);
         };
-        let Some(key) = self.pkey_from_arg(private_key, false, Some(b""), 3)? else {
+        let Some((rkey, key)) = self
+            .pkey_from_arg(private_key, false, Some(b""), 3)?
+            .and_then(|k| k.to_ffi().map(|f| (k, f)))
+        else {
             self.warn("Cannot get private key from parameter 3");
             return Ok(None);
         };
-        if !c.get().check_private_key(&key) {
+        if !Self::check_private_key(c.cert(), &rkey) {
             if out_file.is_some() {
                 self.store_errors();
             }
@@ -64,31 +67,54 @@ impl OpenSsl {
             .map(|p| php_runtime::message::text(p).into_owned())
             .unwrap_or_default();
         // PKCS12_create first, then open the output (as PHP does).
-        let Some(mem) = Bio::mem() else {
-            return Ok(None);
+        let rust = {
+            let extra = match &ca {
+                Some(s) => s.ders(),
+                None => Some(Vec::new()),
+            };
+            extra.and_then(|extra| {
+                crate::cert::pkcs12::create(
+                    passphrase,
+                    options.friendly_name,
+                    &rkey,
+                    c.cert().der(),
+                    &extra,
+                )
+            })
         };
-        match ffi::pkcs12_create_write(
-            &mem,
-            passphrase,
-            options.friendly_name,
-            &key,
-            c.get(),
-            ca.as_ref(),
-        ) {
-            Ok(()) => {}
-            Err(false) => {
+        let der = if let Some(der) = rust {
+            der
+        } else {
+            let Some(mem) = Bio::mem() else {
+                return Ok(None);
+            };
+            let Some(x) = c.get() else {
                 self.store_errors();
                 return Ok(None);
-            }
-            Err(true) => {
-                self.store_errors();
-                if path.is_some() {
-                    self.warn(format!("Error writing to file {shown}"));
+            };
+            match ffi::pkcs12_create_write(
+                &mem,
+                passphrase,
+                options.friendly_name,
+                &key,
+                x,
+                ca.as_ref(),
+            ) {
+                Ok(()) => {}
+                Err(false) => {
+                    self.store_errors();
+                    return Ok(None);
                 }
-                return Ok(None);
+                Err(true) => {
+                    self.store_errors();
+                    if path.is_some() {
+                        self.warn(format!("Error writing to file {shown}"));
+                    }
+                    return Ok(None);
+                }
             }
-        }
-        let der = mem.contents();
+            mem.contents()
+        };
         if let Some(p) = &path {
             let Some(bio) = Bio::file(p, "w") else {
                 self.store_errors();
@@ -135,9 +161,37 @@ impl OpenSsl {
             .is_some())
     }
 
+    /// `openssl_pkcs12_read` of a file the Rust `PKCS12_parse` reads
+    /// (`crate::cert::pkcs12`); `None` leaves it to libcrypto.
+    fn pkcs12_read_rust(pkcs12: &[u8], passphrase: &[u8]) -> Option<PhpArray> {
+        let p = crate::cert::pkcs12::parse(pkcs12, passphrase)?;
+        let pem = |der: &[u8]| PhpValue::Str(crate::pk::pem::write_block("CERTIFICATE", b"", der));
+        let mut out = PhpArray::new();
+        if let Some(cert) = &p.cert {
+            out.set("cert", pem(cert));
+        }
+        if let Some(key) = &p.key {
+            out.set("pkey", PhpValue::Str(key.private_pem(None)?));
+        }
+        if !p.ca.is_empty() {
+            // PHP pops from the end of the stack.
+            let mut extra = PhpArray::new();
+            for (i, der) in p.ca.iter().rev().enumerate() {
+                extra.set(i64::try_from(i).unwrap_or(0), pem(der));
+            }
+            out.set("extracerts", PhpValue::Array(extra));
+        }
+        Some(out)
+    }
+
     /// `openssl_pkcs12_read()`: the array for `$certificates` (keys
     /// `cert`, `pkey`, `extracerts`) or `None` (false).
     pub fn pkcs12_read(&mut self, pkcs12: &[u8], passphrase: &[u8]) -> Option<PhpArray> {
+        if !pkcs12.is_empty() {
+            if let Some(out) = Self::pkcs12_read_rust(pkcs12, passphrase) {
+                return Some(out);
+            }
+        }
         let (bio, n) = Bio::mem_written(pkcs12)?;
         if n <= 0 {
             self.store_errors();

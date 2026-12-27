@@ -19,42 +19,17 @@ use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
 use std::cell::{Cell, RefCell};
 use std::os::fd::{OwnedFd, RawFd};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 /// The resource type name.
 const PROCESS: &str = "process";
 
-/// The payload of a `process` resource (held as `Rc<ProcRes>`, shared
-/// with the copies `get_resources()` hands out).
+/// The payload of a `process` resource (held as `Rc<ProcRes>`).
 struct ProcRes {
     process: RefCell<Process>,
     pipes: RefCell<Vec<Value>>,
     /// `proc_close()` ran (`zend_list_close()`).
     closed: Cell<bool>,
-}
-
-thread_local! {
-    /// The `process` resources by handle, for `get_resources()`: C lists
-    /// one as long as a reference to it lives and it is not closed.
-    static LISTED: RefCell<Vec<(i64, Weak<ProcRes>)>> = const { RefCell::new(Vec::new()) };
-}
-
-fn live(p: &Weak<ProcRes>) -> Option<Rc<ProcRes>> {
-    p.upgrade().filter(|p| !p.closed.get())
-}
-
-/// Adds the live `process` resources to a `get_resources()` list.
-fn live_processes(out: &mut Vec<(i64, &'static str, Value)>) {
-    LISTED.with(|l| {
-        let mut l = l.borrow_mut();
-        l.retain(|(_, p)| live(p).is_some());
-        for (h, p) in l.iter() {
-            if let Some(p) = live(p) {
-                let r = Resource::with_handle(*h, PROCESS, Some(Box::new(p)));
-                out.push((*h, PROCESS, Value::Resource(r)));
-            }
-        }
-    });
 }
 
 /// `proc_open_pipe_must_not_close`: whether `r` is an open pipe stream with
@@ -311,13 +286,7 @@ fn proc_open(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         pipes: RefCell::new(held),
         closed: Cell::new(false),
     });
-    let weak = Rc::downgrade(&payload);
     let r = Resource::new(PROCESS, Some(Box::new(payload)));
-    LISTED.with(|l| {
-        let mut l = l.borrow_mut();
-        l.retain(|(_, p)| live(p).is_some());
-        l.push((r.handle(), weak));
-    });
     Ok(Value::Resource(r))
 }
 
@@ -389,8 +358,8 @@ fn proc_terminate(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// Registers the functions.
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
-    static LISTER: std::sync::Once = std::sync::Once::new();
-    LISTER.call_once(|| php_ext_streams::res::add_resource_lister(live_processes));
+    // `le_proc_open = zend_register_list_destructors_ex(..., "process", ...)`.
+    Resource::register_type(PROCESS);
     m.function_static(
         "proc_open(array|string $command, array $descriptor_spec, &$pipes, ?string $cwd = null, ?array $env_vars = null, ?array $options = null)",
         proc_open,

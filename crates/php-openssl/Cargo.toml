@@ -10,8 +10,57 @@ rust-version.workspace = true
 [dependencies]
 php-runtime = { path = "../php-runtime" }
 php-support = { path = "../php-support", default-features = false }
+# The libssl TLS path (the `libssl-tls` feature).
+openssl = { version = "0.10", optional = true }
+openssl-sys = { version = "0.9", optional = true }
+# The symmetric ciphers of `src/evp/` (the block ciphers; the modes are ours).
+aes = "0.8"
+aria = "0.1"
+camellia = "0.1"
+sm4 = "0.5"
+des = "0.8"
+ghash = "0.5"
+poly1305 = "0.8"
+# The digests of `src/evp/digest.rs`.
+digest = "0.10"
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+keccak = "0.1"
+blake2 = "0.10"
+ripemd = "0.1"
+sm3 = "0.4"
+# openssl_random_pseudo_bytes().
+getrandom = "0.3"
+# dl_iterate_phdr, for `ffi::libcrypto_present` while libcrypto is bound
+# lazily (`build.rs`).
+libc = "0.2"
+# Keys (`src/pk/`): the arithmetic is crypto-bigint's and the primes
+# crypto-primes'; Ed25519 and X25519 are dalek's. The encodings, paddings
+# and DSA/DH/EC algorithms are ported from OpenSSL.
+ed25519-dalek = "3"
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+crypto-bigint = { version = "0.7", features = ["alloc"] }
+crypto-primes = "0.7"
+rand_core = "0.10"
+# TLS (`src/rtls/`): rustls, with a crypto provider of this crate's own.
+rustls = { version = "0.23.47", default-features = false, features = ["std", "tls12"] }
+
+[dev-dependencies]
+# Small socket buffers for the TLS tests (`setsockopt`).
+libc = "0.2"
+# libssl peers and libcrypto oracles for the tests.
 openssl = "0.10"
-openssl-sys = "0.9"
+
+[features]
+# Every TLS client and server on libssl, as before TODO.md row 15's switch
+# (`rtls::ENABLED` false), with libssl and libcrypto linked through
+# openssl-sys. Off by default: every connection on rustls, with the known
+# limitations row 15 lists (the owner's MVP, 26 Dec 2026), and libssl
+# loaded only for the fallbacks of `src/ffi/ssl.rs`. On with `cargo build
+# -p php-cli --features libssl-tls`, which php-cli forwards to every crate
+# with a libssl path.
+libssl-tls = ["dep:openssl", "dep:openssl-sys"]
 
 [lints]
 workspace = true

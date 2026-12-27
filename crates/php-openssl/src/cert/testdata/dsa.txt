@@ -1,0 +1,89 @@
+Certificate:
+    Data:
+        Version: 3 (0x2)
+        Serial Number:
+            04:74:05:0b:55:fc:6b:6f:8d:25:19:c3:44:3d:77:1a:1d:13:e6:40
+        Signature Algorithm: dsa_with_SHA256
+        Issuer: CN=t
+        Validity
+            Not Before: Dec 25 15:19:43 2026 GMT
+            Not After : Jan 24 15:19:43 2027 GMT
+        Subject: CN=t
+        Subject Public Key Info:
+            Public Key Algorithm: dsaEncryption
+                Public-Key: (2048 bit)
+                pub: 
+                    19:bf:4d:fe:92:5f:ef:57:4e:c5:6a:ef:a6:fb:ea:
+                    f4:a6:06:b7:b6:66:21:d4:06:28:57:1d:c6:0f:6b:
+                    53:77:c5:ac:a3:6b:fd:64:f9:0b:88:21:99:db:7a:
+                    32:2c:54:e0:26:ea:bc:d5:da:a3:11:b1:d7:93:98:
+                    7a:7e:e4:0c:6f:58:2f:83:b7:5e:b9:ca:d5:36:e3:
+                    d0:b8:d6:5b:96:9e:b6:68:68:50:26:6c:2a:56:f0:
+                    af:75:aa:ef:3d:86:af:56:50:0d:dd:96:04:43:3e:
+                    4b:2b:3b:30:32:ef:ac:ac:24:d4:0a:0e:65:57:7f:
+                    19:4f:aa:76:b4:fa:8d:35:c8:49:9f:7f:63:ed:5d:
+                    cd:9c:4f:f1:e7:1d:24:d3:8e:81:b5:74:9b:30:f6:
+                    d9:b1:a8:fd:c2:37:1c:4a:49:66:48:6d:67:97:6e:
+                    d7:c0:b1:3e:73:b2:ec:92:fa:2f:d6:30:f2:ff:0c:
+                    3c:14:0a:64:01:52:52:01:14:4e:fa:a5:a4:f2:f9:
+                    24:e2:bc:61:1f:8a:c2:0e:46:27:63:d9:c6:92:f4:
+                    23:87:5e:ae:77:94:a7:ad:8c:39:2b:07:d6:69:9f:
+                    bc:ab:01:37:67:6c:b7:53:d1:b3:21:65:5f:27:2b:
+                    e0:3b:11:9c:76:8c:7d:94:60:4d:79:2d:ea:77:ed:
+                    98
+                P:   
+                    00:b1:9b:f3:6c:a6:d1:f9:98:cd:e6:ae:43:41:df:
+                    38:41:e1:4e:6d:d8:36:0c:cf:58:46:5c:9c:f5:16:
+                    11:ab:cc:69:ae:6e:9b:85:d5:9a:0f:46:ca:21:72:
+                    8d:a5:7e:3a:ca:43:6d:71:ac:d3:e2:82:1a:06:bc:
+                    40:cf:07:b8:fa:9f:83:76:25:e2:36:36:78:f5:ad:
+                    58:42:6d:3a:e3:98:a9:49:1f:c9:8b:f9:98:01:d3:
+                    7a:09:b2:6f:58:15:5b:6a:04:12:16:04:ae:d9:b9:
+                    f4:8e:29:f4:f1:1f:22:1f:32:44:dd:5e:d6:12:86:
+                    1f:34:98:52:f1:80:ac:3d:4b:d3:29:79:6b:63:f3:
+                    7a:10:b0:bc:3e:d9:84:67:d3:6c:da:85:4c:9a:49:
+                    b5:f6:0f:14:e3:7c:72:bd:82:54:63:c6:66:ea:f9:
+                    9b:8b:f7:38:24:71:d9:8c:43:da:bb:3f:bb:e3:2d:
+                    16:31:a8:78:f6:24:6c:80:2a:98:fb:a2:1d:0f:f2:
+                    a3:2c:9a:40:90:33:06:ce:62:74:55:fc:43:c7:ed:
+                    72:c6:e8:dd:2d:f9:c5:ad:dd:01:64:c3:bf:f5:f7:
+                    af:7c:16:c3:fa:fe:6c:63:49:70:01:ce:27:a9:62:
+                    62:67:b3:88:ac:df:6a:da:f5:5d:fc:cd:2c:92:a5:
+                    10:fd
+                Q:   
+                    00:87:23:cb:8b:4c:87:6a:ce:4b:6a:5e:40:bf:86:
+                    3a:ef:2f:73:3b:59:fd:b7:ec:75:87:74:a6:c3
+                G:   
+                    53:0d:77:1d:16:ad:26:6c:72:db:44:9f:f8:df:b0:
+                    2a:d9:4b:5e:59:80:35:1b:8a:07:f9:2f:eb:50:24:
+                    84:14:97:e9:cc:fa:4e:3b:29:30:2f:a8:41:b9:ef:
+                    8f:16:e8:fe:72:0b:dd:f3:40:ab:cd:c7:b2:c3:cf:
+                    2c:73:1d:f0:2b:07:ad:8e:b4:09:12:47:de:9a:1e:
+                    d1:4e:ba:65:b3:36:62:5b:d9:be:ad:d4:4d:c7:c7:
+                    aa:15:77:63:f8:d3:74:fd:5a:a9:df:29:81:37:3f:
+                    25:26:6f:2b:9d:27:82:cb:cb:ba:a7:b0:95:c2:37:
+                    d6:a9:54:7f:e3:26:94:48:c4:33:5b:56:d4:83:4c:
+                    70:18:b5:04:86:07:4a:33:6c:ad:e2:95:02:89:80:
+                    d1:00:75:b1:b6:aa:2a:0e:10:ad:9a:f8:ab:2c:ba:
+                    cf:8b:95:9c:79:35:02:f4:6f:b0:5b:1e:63:42:55:
+                    fd:77:8e:83:90:4b:64:26:7f:3e:97:ef:64:9a:d3:
+                    e1:7e:59:c3:2a:9a:73:f8:9c:58:2c:e6:20:55:f6:
+                    cc:ce:48:87:c1:e9:9c:d3:c5:e9:60:10:5c:d8:fb:
+                    7c:d7:f0:f2:9c:d1:8f:2c:ad:c6:42:b1:0b:b5:33:
+                    11:39:f6:8e:90:a6:95:60:38:55:83:12:0e:15:15:
+                    12
+        X509v3 extensions:
+            X509v3 Subject Key Identifier: 
+                6D:68:63:BF:DA:D6:6F:71:75:D1:12:AC:19:B1:8D:F5:A5:57:D4:9F
+            X509v3 Authority Key Identifier: 
+                6D:68:63:BF:DA:D6:6F:71:75:D1:12:AC:19:B1:8D:F5:A5:57:D4:9F
+            X509v3 Basic Constraints: critical
+                CA:TRUE
+    Signature Algorithm: dsa_with_SHA256
+    Signature Value:
+        r:   
+            40:42:66:39:44:5c:cb:b5:4b:89:05:0f:f7:c4:e6:
+            ee:74:21:39:d2:e4:63:22:c7:c6:c1:83:e2
+        s:   
+            78:5b:8d:01:e6:ec:6c:8c:4c:79:b1:d9:c9:cb:4c:
+            2a:15:60:43:6c:9c:38:67:05:b9:44:71:83

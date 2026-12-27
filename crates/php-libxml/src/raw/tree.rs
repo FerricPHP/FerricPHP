@@ -45,8 +45,36 @@ use std::rc::Rc;
 
 use super::errors::{CtxtRegistration, ParserChannels};
 use super::io::output_buffer_from_writer;
-use super::{c_string, ensure_init, guard, opt_slice, take_xml_string};
+use super::{c_string, ensure_init, guard, opt_slice};
 use crate::ffi;
+use crate::port::entities::{encode_entities_reentrant, DocState};
+use crate::port::htmltree::{get_meta_encoding, MetaNode};
+use crate::port::tree::{
+    get_no_ns_prop as port_get_no_ns_prop, get_node_path, get_ns_list,
+    get_ns_prop as port_get_ns_prop, get_prop as port_get_prop, has_ns_prop as port_has_ns_prop,
+    has_prop as port_has_prop, node_get_base as port_node_get_base,
+    node_get_content as port_node_get_content, node_list_get_string as port_node_list_get_string,
+    search_ns as port_search_ns, search_ns_by_href as port_search_ns_by_href, BaseNode,
+    ContentNode, NsListNode, NsLookup, NsRef, NsSearchNode, NsView, PathNode, Prop, PropNode,
+};
+
+/// Reads one field of the libxml2 node behind a `NonNull<xmlNode>`
+/// through the raw pointer. The struct there may be an `xmlAttr`,
+/// `xmlDoc`, `xmlDtd`, `xmlEntity`, `xmlAttribute` or `xmlNs`: smaller
+/// than `xmlNode`, or laid out differently past the fields they share, so
+/// no `&xmlNode` to it may be made. [`Node`] and the ports' adapters read
+/// a field only for node types that have it at `xmlNode`'s offset: the
+/// first nine fields for every type but `xmlNs`, the type alone for
+/// `xmlNs`, `ns` for elements and attributes, and the rest only for the
+/// `xmlNode` types.
+macro_rules! field {
+    ($node:expr, $field:ident) => {{
+        let node: NonNull<ffi::xmlNode> = $node;
+        // SAFETY: a live node that has this field at `xmlNode`'s offset
+        // (see above).
+        unsafe { (*node.as_ptr()).$field }
+    }};
+}
 
 /// Node types (`xmlElementType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -621,7 +649,7 @@ impl Document {
     /// The document element.
     pub fn root(&self) -> Option<Node> {
         // SAFETY: the document is live.
-        self.handle(unsafe { ffi::xmlDocGetRootElement(self.inner.doc()) })
+        self.handle(unsafe { doc_root_element(self.inner.doc()) })
     }
 
     /// Replaces (or sets) the document element. The previous root becomes
@@ -733,6 +761,28 @@ impl Document {
         self.doc_str(|d| d.encoding)
     }
 
+    /// `xmlEncodeEntitiesReentrant(doc, input)`, through the Rust port:
+    /// input that is not UTF-8 gives the document the encoding
+    /// `ISO-8859-1`, as in C.
+    pub fn encode_entities(&self, input: &[u8]) -> Vec<u8> {
+        let doc = self.inner.doc();
+        // SAFETY: the document is live.
+        let mut state = unsafe {
+            DocState {
+                html: (*doc).type_ == ffi::XML_HTML_DOCUMENT_NODE,
+                has_encoding: !(*doc).encoding.is_null(),
+            }
+        };
+        let had_encoding = state.has_encoding;
+        let out = encode_entities_reentrant(Some(&mut state), input);
+        if state.has_encoding && !had_encoding {
+            // SAFETY: the document is live and had no encoding string; it
+            // owns the copy from now on.
+            unsafe { (*doc).encoding = ffi::xmlStrdup(c"ISO-8859-1".as_ptr().cast()) };
+        }
+        out
+    }
+
     /// `doc->URL`.
     pub fn url(&self) -> Option<Vec<u8>> {
         self.doc_str(|d| d.URL)
@@ -780,8 +830,8 @@ impl Document {
         let enc = encoding.map(c_string);
         let mut mem: *mut u8 = std::ptr::null_mut();
         let mut size: c_int = 0;
-        // SAFETY: out-pointers are valid; the buffer is released by
-        // take_xml_string.
+        // SAFETY: out-pointers are valid; the buffer is copied, then
+        // released with xmlFree.
         unsafe {
             ffi::xmlDocDumpFormatMemoryEnc(
                 self.inner.doc(),
@@ -1003,13 +1053,6 @@ impl std::fmt::Debug for Node {
 }
 
 impl Node {
-    fn raw(&self) -> &ffi::xmlNode {
-        // SAFETY: the node is live while a handle exists (see module docs);
-        // only the common node prefix is read through this reference unless
-        // the type has been checked.
-        unsafe { self.ptr.as_ref() }
-    }
-
     fn handle(&self, ptr: *mut ffi::xmlNode) -> Option<Node> {
         let ptr = NonNull::new(ptr)?;
         self.doc.acquire(ptr.as_ptr());
@@ -1038,37 +1081,37 @@ impl Node {
 
     /// The node type.
     pub fn node_type(&self) -> NodeType {
-        NodeType::from_raw(self.raw().type_)
+        NodeType::from_raw(field!(self.ptr, type_))
     }
 
     fn is_element(&self) -> bool {
-        self.raw().type_ == ffi::XML_ELEMENT_NODE
+        field!(self.ptr, type_) == ffi::XML_ELEMENT_NODE
     }
 
     fn is_attribute(&self) -> bool {
-        self.raw().type_ == ffi::XML_ATTRIBUTE_NODE
+        field!(self.ptr, type_) == ffi::XML_ATTRIBUTE_NODE
     }
 
     /// Whether the node is attached to a parent.
     pub fn is_attached(&self) -> bool {
-        !self.raw().parent.is_null()
+        !field!(self.ptr, parent).is_null()
     }
 
     /// The local name (`node->name`); empty when NULL.
     pub fn name(&self) -> Vec<u8> {
+        let name = field!(self.ptr, name);
         // SAFETY: name is NULL or a C string owned by the node/dictionary.
-        unsafe { opt_slice(self.raw().name) }
-            .unwrap_or_default()
-            .to_vec()
+        unsafe { opt_slice(name) }.unwrap_or_default().to_vec()
     }
 
     fn ns(&self) -> Option<&ffi::xmlNs> {
         if !(self.is_element() || self.is_attribute()) {
             return None;
         }
+        let ns = field!(self.ptr, ns);
         // SAFETY: elements and attributes share the `ns` field offset; it is
         // NULL or a namespace kept alive by the reconciliation rules.
-        unsafe { self.raw().ns.as_ref() }
+        unsafe { ns.as_ref() }
     }
 
     /// The namespace of an element or attribute.
@@ -1097,7 +1140,7 @@ impl Node {
 
     /// Parent node (the document node for the root element).
     pub fn parent(&self) -> Option<Node> {
-        self.handle(self.raw().parent)
+        self.handle(field!(self.ptr, parent))
     }
 
     /// First child (for elements: first non-attribute child).
@@ -1105,7 +1148,7 @@ impl Node {
         if self.is_tree_leaf() {
             return None;
         }
-        self.handle(self.raw().children)
+        self.handle(field!(self.ptr, children))
     }
 
     /// Last child.
@@ -1113,17 +1156,17 @@ impl Node {
         if self.is_tree_leaf() {
             return None;
         }
-        self.handle(self.raw().last)
+        self.handle(field!(self.ptr, last))
     }
 
     /// Next sibling.
     pub fn next_sibling(&self) -> Option<Node> {
-        self.handle(self.raw().next)
+        self.handle(field!(self.ptr, next))
     }
 
     /// Previous sibling.
     pub fn prev_sibling(&self) -> Option<Node> {
-        self.handle(self.raw().prev)
+        self.handle(field!(self.ptr, prev))
     }
 
     /// Text-like nodes have content, not children; entity references point
@@ -1157,9 +1200,9 @@ impl Node {
         if !self.is_element() {
             return out;
         }
-        let mut cur = self.raw().properties.cast::<ffi::xmlNode>();
+        let mut cur = field!(self.ptr, properties).cast::<ffi::xmlNode>();
         while let Some(n) = self.handle(cur) {
-            cur = n.raw().next;
+            cur = field!(n.ptr, next);
             out.push(n);
         }
         out
@@ -1171,7 +1214,7 @@ impl Node {
         if !self.is_element() {
             return out;
         }
-        let mut cur = self.raw().nsDef;
+        let mut cur = field!(self.ptr, nsDef);
         // SAFETY: nsDef is a NULL-terminated list owned by the element.
         unsafe {
             while let Some(ns) = cur.as_ref() {
@@ -1188,7 +1231,7 @@ impl Node {
     /// `xmlNodeGetContent`: text content (concatenated for elements).
     pub fn content(&self) -> Vec<u8> {
         // SAFETY: the node is live; the result is a fresh allocation.
-        unsafe { take_xml_string(ffi::xmlNodeGetContent(self.ptr.as_ptr())) }.unwrap_or_default()
+        unsafe { node_get_content(self.ptr.as_ptr()) }.unwrap_or_default()
     }
 
     /// Replaces the content (children of elements/attributes are replaced
@@ -1207,9 +1250,8 @@ impl Node {
         if !self.is_element() {
             return None;
         }
-        let n = c_string(name);
-        // SAFETY: element is live; result is a fresh allocation.
-        unsafe { take_xml_string(ffi::xmlGetProp(self.ptr.as_ptr(), n.as_ptr().cast())) }
+        // SAFETY: element is live.
+        unsafe { get_prop(self.ptr.as_ptr(), name) }
     }
 
     /// Attribute value by local name and namespace URI.
@@ -1217,16 +1259,8 @@ impl Node {
         if !self.is_element() {
             return None;
         }
-        let n = c_string(name);
-        let u = uri.map(c_string);
-        // SAFETY: element is live; result is a fresh allocation.
-        unsafe {
-            take_xml_string(ffi::xmlGetNsProp(
-                self.ptr.as_ptr(),
-                n.as_ptr().cast(),
-                u.as_ref().map_or(std::ptr::null(), |u| u.as_ptr().cast()),
-            ))
-        }
+        // SAFETY: element is live.
+        unsafe { get_ns_prop(self.ptr.as_ptr(), name, uri) }
     }
 
     /// The attribute node `name` of an element.
@@ -1234,9 +1268,8 @@ impl Node {
         if !self.is_element() {
             return None;
         }
-        let n = c_string(name);
         // SAFETY: element is live; the attribute belongs to it.
-        self.handle(unsafe { ffi::xmlHasProp(self.ptr.as_ptr(), n.as_ptr().cast()) }.cast())
+        self.handle(unsafe { has_prop(self.ptr.as_ptr(), name) }.cast())
     }
 
     /// Sets (or replaces the value of) an attribute without namespace.
@@ -1249,7 +1282,7 @@ impl Node {
         // SAFETY: element is live; an existing attribute's children are
         // about to be freed by xmlSetProp, so referenced ones are rescued.
         unsafe {
-            let existing = ffi::xmlHasProp(self.ptr.as_ptr(), n.as_ptr().cast());
+            let existing = has_prop(self.ptr.as_ptr(), name);
             if !existing.is_null() {
                 self.doc.rescue_descendants(existing.cast());
             }
@@ -1310,7 +1343,7 @@ impl Node {
         let p = prefix.map(c_string);
         // SAFETY: node and document are live; the result is owned by the tree.
         unsafe {
-            let ns = ffi::xmlSearchNs(
+            let ns = search_ns(
                 self.doc.doc(),
                 self.ptr.as_ptr(),
                 p.as_ref().map_or(std::ptr::null(), |p| p.as_ptr().cast()),
@@ -1358,7 +1391,7 @@ impl Node {
     pub fn insert_before(&self, child: &Node, reference: Option<&Node>) -> Result<(), TreeError> {
         self.check_insert(child)?;
         if let Some(r) = reference {
-            if r.raw().parent != self.ptr.as_ptr() || r.is_attribute() {
+            if field!(r.ptr, parent) != self.ptr.as_ptr() || r.is_attribute() {
                 return Err(TreeError::NotFound);
             }
             if r == child {
@@ -1423,19 +1456,21 @@ impl Node {
     pub fn line(&self) -> i64 {
         #[allow(clippy::useless_conversion)]
         // SAFETY: the node is live.
-        i64::from(unsafe { ffi::xmlGetLineNo(self.ptr.as_ptr()) })
+        unsafe {
+            line_no(self.ptr.as_ptr())
+        }
     }
 
     /// `xmlGetNodePath` (e.g. `/root/child[2]`).
     pub fn path(&self) -> Option<Vec<u8>> {
-        // SAFETY: the node is live; result is a fresh allocation.
-        unsafe { take_xml_string(ffi::xmlGetNodePath(self.ptr.as_ptr())) }
+        // SAFETY: the node is live.
+        unsafe { node_path(self.ptr.as_ptr()) }
     }
 
     /// `xmlNodeGetBase`.
     pub fn base_uri(&self) -> Option<Vec<u8>> {
         // SAFETY: the node and document are live.
-        unsafe { take_xml_string(ffi::xmlNodeGetBase(self.doc.doc(), self.ptr.as_ptr())) }
+        unsafe { node_get_base(self.doc.doc(), self.ptr.as_ptr()) }
     }
 
     /// Serialises the node (`xmlNodeDumpOutput`,
@@ -1464,4 +1499,686 @@ impl Node {
         guard::resume();
         out.take()
     }
+}
+
+/// A node as the port of `xmlGetNodePath` reads it. An attribute is read
+/// through the fields `xmlAttr` shares with `xmlNode`, and a document
+/// through its type alone, as C does.
+#[derive(Clone, Copy)]
+struct PathPtr(NonNull<ffi::xmlNode>);
+
+impl PathNode for PathPtr {
+    fn node_type(&self) -> i32 {
+        field!(self.0, type_)
+    }
+
+    fn name(&self) -> &[u8] {
+        let name = field!(self.0, name);
+        // SAFETY: a node's name is NULL or a C string it owns.
+        unsafe { super::opt_slice(name) }.unwrap_or_default()
+    }
+
+    fn parent(&self) -> Option<Self> {
+        NonNull::new(field!(self.0, parent)).map(Self)
+    }
+
+    fn prev(&self) -> Option<Self> {
+        NonNull::new(field!(self.0, prev)).map(Self)
+    }
+
+    fn next(&self) -> Option<Self> {
+        NonNull::new(field!(self.0, next)).map(Self)
+    }
+
+    fn ns(&self) -> Option<(usize, Option<&[u8]>)> {
+        let ns = field!(self.0, ns);
+        // SAFETY: a node's namespace is NULL or live, with a NULL or owned
+        // C string prefix.
+        (!ns.is_null()).then(|| (ns as usize, unsafe { super::opt_slice((*ns).prefix) }))
+    }
+}
+
+/// `xmlGetNodePath(node)`, through the Rust port; `None` for NULL.
+///
+/// # Safety
+/// `node` must be NULL or a live node (or attribute, document or
+/// namespace declaration) of a tree nothing modifies during the call.
+pub unsafe fn node_path(node: *const ffi::xmlNode) -> Option<Vec<u8>> {
+    get_node_path(&PathPtr(NonNull::new(node.cast_mut())?))
+}
+
+/// A node as the port of `htmlGetMetaEncoding` reads it; its strings live
+/// as long as the tree, `'a`.
+#[derive(Clone, Copy)]
+struct MetaPtr<'a>(NonNull<ffi::xmlNode>, std::marker::PhantomData<&'a ()>);
+
+impl<'a> MetaNode<'a> for MetaPtr<'a> {
+    fn node_type(&self) -> i32 {
+        field!(self.0, type_)
+    }
+
+    fn name(&self) -> Option<&'a [u8]> {
+        let name = field!(self.0, name);
+        // SAFETY: a node's name is NULL or a C string it owns.
+        unsafe { super::opt_slice(name) }
+    }
+
+    fn children(&self) -> Option<Self> {
+        NonNull::new(field!(self.0, children)).map(|n| Self(n, std::marker::PhantomData))
+    }
+
+    fn next(&self) -> Option<Self> {
+        NonNull::new(field!(self.0, next)).map(|n| Self(n, std::marker::PhantomData))
+    }
+
+    fn text_attributes(&self) -> Vec<(&'a [u8], Option<&'a [u8]>)> {
+        let mut out = Vec::new();
+        if field!(self.0, type_) != ffi::XML_ELEMENT_NODE {
+            return out;
+        }
+        let mut attr = field!(self.0, properties);
+        // SAFETY: an element's attributes, their names and children are
+        // live parts of the same document.
+        unsafe {
+            while let Some(a) = attr.as_ref() {
+                if let Some(child) = a.children.as_ref() {
+                    if child.type_ == ffi::XML_TEXT_NODE && child.next.is_null() {
+                        let name = super::opt_slice(a.name).unwrap_or_default();
+                        out.push((name, super::opt_slice(child.content)));
+                    }
+                }
+                attr = a.next;
+            }
+        }
+        out
+    }
+}
+
+/// `htmlGetMetaEncoding(doc)`, through the Rust port.
+///
+/// # Safety
+/// `doc` must be a live document nothing modifies during the call.
+pub unsafe fn meta_encoding(doc: *const ffi::xmlDoc) -> Option<Vec<u8>> {
+    // SAFETY: per the contract.
+    unsafe { meta_encoding_slice(doc) }.map(<[u8]>::to_vec)
+}
+
+/// The port's `htmlGetMetaEncoding(doc)` as a slice of the tree.
+///
+/// # Safety
+/// As [`meta_encoding`]; the slice lives as long as the tree is unchanged.
+unsafe fn meta_encoding_slice<'a>(doc: *const ffi::xmlDoc) -> Option<&'a [u8]> {
+    // SAFETY: per the contract.
+    let first = unsafe { (*doc).children };
+    get_meta_encoding(NonNull::new(first).map(|n| MetaPtr(n, std::marker::PhantomData)))
+}
+
+/// `htmlGetMetaEncoding(doc)` as C returns it: a pointer into the
+/// `content` attribute's text, or NULL.
+///
+/// # Safety
+/// As [`meta_encoding`].
+pub(crate) unsafe fn meta_encoding_ptr(doc: *const ffi::xmlDoc) -> *const u8 {
+    // SAFETY: per the contract. The slice runs to the end of the
+    // attribute's NUL-terminated text, so its start is a C string.
+    unsafe { meta_encoding_slice(doc) }.map_or(std::ptr::null(), <[u8]>::as_ptr)
+}
+
+/// A node as the port of `xmlGetNsList` reads it.
+#[derive(Clone, Copy)]
+struct NsListPtr(NonNull<ffi::xmlNode>);
+
+impl NsListNode for NsListPtr {
+    type Ns = *mut ffi::xmlNs;
+
+    fn node_type(&self) -> i32 {
+        field!(self.0, type_)
+    }
+
+    fn parent(&self) -> Option<Self> {
+        NonNull::new(field!(self.0, parent)).map(Self)
+    }
+
+    fn ns_defs(&self) -> Vec<(Self::Ns, Option<&[u8]>)> {
+        let mut out = Vec::new();
+        let mut ns = field!(self.0, nsDef);
+        // SAFETY: only called for elements, whose `nsDef` list and its
+        // prefixes are live.
+        unsafe {
+            while let Some(n) = ns.as_ref() {
+                out.push((ns, super::opt_slice(n.prefix)));
+                ns = n.next;
+            }
+        }
+        out
+    }
+}
+
+/// `xmlGetNsList(doc, node)`, through the Rust port: empty where C
+/// returns NULL.
+///
+/// # Safety
+/// `node` must be NULL or a live node of a tree nothing modifies during
+/// the call.
+pub unsafe fn ns_list(node: *const ffi::xmlNode) -> Vec<*mut ffi::xmlNs> {
+    NonNull::new(node.cast_mut()).map_or_else(Vec::new, |n| get_ns_list(NsListPtr(n)))
+}
+
+/// A node as the ports of `xmlSearchNs` and `xmlSearchNsByHref` read it.
+#[derive(Clone, Copy)]
+struct NsSearchPtr(NonNull<ffi::xmlNode>);
+
+impl NsSearchPtr {
+    /// # Safety
+    /// `ns` must be NULL or a live namespace.
+    unsafe fn view<'a>(ns: *mut ffi::xmlNs) -> Option<NsView<'a, *mut ffi::xmlNs>> {
+        // SAFETY: per the contract; prefix and href are NULL or C strings.
+        unsafe {
+            ns.as_ref().map(|n| NsView {
+                ns,
+                prefix: super::opt_slice(n.prefix),
+                href: super::opt_slice(n.href),
+            })
+        }
+    }
+}
+
+impl NsSearchNode for NsSearchPtr {
+    type Ns = *mut ffi::xmlNs;
+
+    fn node_type(&self) -> i32 {
+        field!(self.0, type_)
+    }
+
+    fn parent(&self) -> Option<Self> {
+        NonNull::new(field!(self.0, parent)).map(Self)
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+
+    fn ns_defs(&self) -> Vec<NsView<'_, Self::Ns>> {
+        let mut out = Vec::new();
+        let mut ns = field!(self.0, nsDef);
+        // SAFETY: only called for elements, whose nsDef list is live.
+        while let Some(view) = unsafe { Self::view(ns) } {
+            out.push(view);
+            // SAFETY: `view` came from a live namespace.
+            ns = unsafe { (*ns).next };
+        }
+        out
+    }
+
+    fn ns(&self) -> Option<NsView<'_, Self::Ns>> {
+        let ns = field!(self.0, ns);
+        // SAFETY: only called for elements, whose namespace is NULL or live.
+        unsafe { Self::view(ns) }
+    }
+}
+
+/// The port's `xmlSearchNs` lookup, `None` for a NULL node; the `xml`
+/// prefix is reported as [`NsLookup::Xml`] for the caller to resolve.
+///
+/// # Safety
+/// `node` must be NULL or live, in a tree nothing modifies during the
+/// call, and `prefix` NULL or a C string.
+pub(crate) unsafe fn search_ns_lookup(
+    node: *mut ffi::xmlNode,
+    prefix: *const u8,
+) -> Option<NsLookup<*mut ffi::xmlNs>> {
+    let n = NonNull::new(node)?;
+    // SAFETY: per the contract.
+    Some(port_search_ns(NsSearchPtr(n), unsafe {
+        super::opt_slice(prefix)
+    }))
+}
+
+/// The port's `xmlSearchNsByHref` lookup, `None` for a NULL node or href;
+/// the XML namespace is reported as [`NsLookup::Xml`].
+///
+/// # Safety
+/// As [`search_ns_lookup`], with `href` NULL or a C string.
+pub(crate) unsafe fn search_ns_by_href_lookup(
+    node: *mut ffi::xmlNode,
+    href: *const u8,
+) -> Option<NsLookup<*mut ffi::xmlNs>> {
+    let n = NonNull::new(node)?;
+    // SAFETY: per the contract.
+    let h = unsafe { super::opt_slice(href) }?;
+    Some(port_search_ns_by_href(&NsSearchPtr(n), h))
+}
+
+/// `xmlSearchNs(doc, node, prefix)`, through the Rust port; the `xml`
+/// prefix, whose declaration libxml2 allocates on first use, still goes
+/// to libxml2.
+///
+/// # Safety
+/// `doc` and `node` must be NULL or live, `node` in a tree nothing
+/// modifies during the call, and `prefix` NULL or a C string.
+pub unsafe fn search_ns(
+    doc: *mut ffi::xmlDoc,
+    node: *mut ffi::xmlNode,
+    prefix: *const u8,
+) -> *mut ffi::xmlNs {
+    let Some(n) = NonNull::new(node) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: per the contract.
+    match port_search_ns(NsSearchPtr(n), unsafe { super::opt_slice(prefix) }) {
+        NsLookup::Found(ns) => ns,
+        NsLookup::Missing => std::ptr::null_mut(),
+        // SAFETY: per the contract.
+        NsLookup::Xml => unsafe { ffi::xmlSearchNs(doc, node, prefix) },
+    }
+}
+
+/// `xmlSearchNsByHref(doc, node, href)`, through the Rust port; the XML
+/// namespace still goes to libxml2, as in [`search_ns`].
+///
+/// # Safety
+/// As for [`search_ns`], with `href` NULL or a C string.
+pub unsafe fn search_ns_by_href(
+    doc: *mut ffi::xmlDoc,
+    node: *mut ffi::xmlNode,
+    href: *const u8,
+) -> *mut ffi::xmlNs {
+    let Some(n) = NonNull::new(node) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: per the contract.
+    let Some(h) = (unsafe { super::opt_slice(href) }) else {
+        return std::ptr::null_mut();
+    };
+    match port_search_ns_by_href(&NsSearchPtr(n), h) {
+        NsLookup::Found(ns) => ns,
+        NsLookup::Missing => std::ptr::null_mut(),
+        // SAFETY: per the contract.
+        NsLookup::Xml => unsafe { ffi::xmlSearchNsByHref(doc, node, href) },
+    }
+}
+
+/// `xmlDocGetRootElement(doc)` in Rust: the document's first element
+/// child, or NULL.
+///
+/// # Safety
+/// `doc` must be NULL or a live document.
+pub unsafe fn doc_root_element(doc: *const ffi::xmlDoc) -> *mut ffi::xmlNode {
+    // SAFETY: per the contract; children of a live document are live.
+    unsafe {
+        let Some(d) = doc.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let mut cur = d.children;
+        while let Some(c) = cur.as_ref() {
+            if c.type_ == ffi::XML_ELEMENT_NODE {
+                break;
+            }
+            cur = c.next;
+        }
+        cur
+    }
+}
+
+/// `xmlGetIntSubset(doc)` in Rust: the DTD among the document's children,
+/// else `doc->intSubset`.
+///
+/// # Safety
+/// `doc` must be NULL or a live document.
+pub unsafe fn int_subset(doc: *const ffi::xmlDoc) -> *mut ffi::xmlDtd {
+    // SAFETY: per the contract.
+    unsafe {
+        let Some(d) = doc.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let mut cur = d.children;
+        while let Some(c) = cur.as_ref() {
+            if c.type_ == ffi::XML_DTD_NODE {
+                return cur.cast();
+            }
+            cur = c.next;
+        }
+        d.intSubset
+    }
+}
+
+/// `xmlIsBlankNode(node)` in Rust: a text or CDATA node whose content is
+/// only spaces, tabs, newlines and carriage returns (or absent).
+///
+/// # Safety
+/// `node` must be NULL or a live node.
+pub unsafe fn is_blank_node(node: *const ffi::xmlNode) -> bool {
+    // SAFETY: per the contract; content is NULL or a C string.
+    unsafe {
+        let Some(n) = node.as_ref() else {
+            return false;
+        };
+        if n.type_ != ffi::XML_TEXT_NODE && n.type_ != ffi::XML_CDATA_SECTION_NODE {
+            return false;
+        }
+        super::opt_slice(n.content)
+            .is_none_or(|c| c.iter().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')))
+    }
+}
+
+/// Whether `xmlGetLineNoInternal` reads a node's own line.
+fn has_line(t: c_int) -> bool {
+    matches!(
+        t,
+        ffi::XML_ELEMENT_NODE | ffi::XML_TEXT_NODE | ffi::XML_COMMENT_NODE | ffi::XML_PI_NODE
+    )
+}
+
+/// `xmlGetLineNoInternal(node, depth)`.
+///
+/// # Safety
+/// `node` must be NULL or a live node.
+unsafe fn line_no_internal(node: *const ffi::xmlNode, depth: u32) -> i64 {
+    if depth >= 5 {
+        return -1;
+    }
+    // SAFETY: per the contract; the neighbours followed are live.
+    unsafe {
+        let Some(n) = node.as_ref() else {
+            return -1;
+        };
+        if has_line(n.type_) {
+            let mut result = -1;
+            if n.line == 65535 {
+                if n.type_ == ffi::XML_TEXT_NODE && !n.psvi.is_null() {
+                    // The parser's XML_PARSE_BIG_LINES stores the line here.
+                    result = n.psvi as i64;
+                } else if n.type_ == ffi::XML_ELEMENT_NODE && !n.children.is_null() {
+                    result = line_no_internal(n.children, depth + 1);
+                } else if !n.next.is_null() {
+                    result = line_no_internal(n.next, depth + 1);
+                } else if !n.prev.is_null() {
+                    result = line_no_internal(n.prev, depth + 1);
+                }
+            }
+            if result == -1 || result == 65535 {
+                result = i64::from(n.line);
+            }
+            result
+        } else if n.prev.as_ref().is_some_and(|p| has_line(p.type_)) {
+            line_no_internal(n.prev, depth + 1)
+        } else if n
+            .parent
+            .as_ref()
+            .is_some_and(|p| p.type_ == ffi::XML_ELEMENT_NODE)
+        {
+            line_no_internal(n.parent, depth + 1)
+        } else {
+            -1
+        }
+    }
+}
+
+/// `xmlGetLineNo(node)` in Rust.
+///
+/// # Safety
+/// `node` must be NULL or a live node.
+pub unsafe fn line_no(node: *const ffi::xmlNode) -> i64 {
+    // SAFETY: per the contract.
+    unsafe { line_no_internal(node, 0) }
+}
+
+/// A node as the ports of `xmlNodeGetContent` and `xmlNodeListGetString`
+/// read it: through the fields every libxml2 node struct shares, the
+/// content field only for the node types that have one, and a namespace
+/// declaration as an `xmlNs`.
+#[derive(Clone, Copy)]
+struct ContentPtr(NonNull<ffi::xmlNode>);
+
+impl ContentNode for ContentPtr {
+    fn node_type(&self) -> i32 {
+        field!(self.0, type_)
+    }
+
+    fn content(&self) -> Option<&[u8]> {
+        let content = field!(self.0, content);
+        // SAFETY: only read for node types whose content is NULL or a C
+        // string.
+        unsafe { super::opt_slice(content) }
+    }
+
+    fn children(&self) -> Option<Self> {
+        NonNull::new(field!(self.0, children)).map(Self)
+    }
+
+    fn next(&self) -> Option<Self> {
+        NonNull::new(field!(self.0, next)).map(Self)
+    }
+
+    fn parent(&self) -> Option<Self> {
+        NonNull::new(field!(self.0, parent)).map(Self)
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+
+    fn entity_children(&self) -> Option<Option<Self>> {
+        let (doc, name) = (field!(self.0, doc), field!(self.0, name));
+        // SAFETY: the reference's document and name are live; the entity
+        // found belongs to that document.
+        unsafe {
+            let ent = ffi::xmlGetDocEntity(doc, name).as_ref()?;
+            Some(NonNull::new(ent.children).map(Self))
+        }
+    }
+
+    fn ns_href(&self) -> Option<&[u8]> {
+        // SAFETY: only read for namespace declarations, which are `xmlNs`.
+        unsafe { super::opt_slice((*self.0.as_ptr().cast::<ffi::xmlNs>()).href) }
+    }
+}
+
+/// `xmlNodeGetContent(node)`, through the Rust port; `None` for NULL.
+///
+/// # Safety
+/// `node` must be NULL or a live node, attribute, document or namespace
+/// declaration, in a tree nothing modifies during the call.
+pub unsafe fn node_get_content(node: *const ffi::xmlNode) -> Option<Vec<u8>> {
+    port_node_get_content(&ContentPtr(NonNull::new(node.cast_mut())?))
+}
+
+/// `xmlNodeListGetString(node->doc, list, 1)`, through the Rust port.
+///
+/// # Safety
+/// `list` must be NULL or a live node, in a tree nothing modifies during
+/// the call.
+pub unsafe fn node_list_get_string(list: *const ffi::xmlNode) -> Option<Vec<u8>> {
+    port_node_list_get_string(NonNull::new(list.cast_mut()).map(ContentPtr))
+}
+
+impl ContentPtr {
+    /// The document's external (`ext`) or internal subset, if any.
+    fn subset(&self, ext: bool) -> Option<*mut ffi::xmlDtd> {
+        let doc = field!(self.0, doc);
+        // SAFETY: a node's document is NULL or live.
+        let doc = unsafe { doc.as_ref() }?;
+        let dtd = if ext { doc.extSubset } else { doc.intSubset };
+        (!dtd.is_null()).then_some(dtd)
+    }
+}
+
+impl PropNode for ContentPtr {
+    type Decl = NonNull<ffi::xmlAttribute>;
+
+    fn name(&self) -> &[u8] {
+        let name = field!(self.0, name);
+        // SAFETY: a node's name is NULL or a C string it owns.
+        unsafe { opt_slice(name) }.unwrap_or_default()
+    }
+
+    fn properties(&self) -> Option<Self> {
+        // Only read for elements, whose attribute list is live; an
+        // `xmlAttr` is read through the fields it shares with `xmlNode`.
+        NonNull::new(field!(self.0, properties).cast()).map(Self)
+    }
+
+    fn ns(&self) -> Option<NsRef<'_>> {
+        let ns = field!(self.0, ns);
+        // SAFETY: a node's namespace is NULL or live, with NULL or owned
+        // C strings.
+        unsafe {
+            let ns = ns.as_ref()?;
+            Some((opt_slice(ns.href), opt_slice(ns.prefix)))
+        }
+    }
+
+    fn has_int_subset(&self) -> bool {
+        self.subset(false).is_some()
+    }
+
+    fn dtd_qattr_desc(
+        &self,
+        ext: bool,
+        elem: &[u8],
+        name: &[u8],
+        prefix: Option<&[u8]>,
+    ) -> Option<Self::Decl> {
+        let dtd = self.subset(ext)?;
+        let (elem, name, prefix) = (c_string(elem), c_string(name), prefix.map(c_string));
+        let prefix = prefix
+            .as_ref()
+            .map_or(std::ptr::null(), |p| p.as_ptr().cast());
+        // SAFETY: a live DTD and C strings that outlive the call.
+        NonNull::new(unsafe {
+            ffi::xmlGetDtdQAttrDesc(dtd, elem.as_ptr().cast(), name.as_ptr().cast(), prefix)
+        })
+    }
+
+    fn dtd_attr_desc(&self, ext: bool, elem: &[u8], name: &[u8]) -> Option<Self::Decl> {
+        let dtd = self.subset(ext)?;
+        let (elem, name) = (c_string(elem), c_string(name));
+        // SAFETY: as above.
+        NonNull::new(unsafe {
+            ffi::xmlGetDtdAttrDesc(dtd, elem.as_ptr().cast(), name.as_ptr().cast())
+        })
+    }
+
+    fn decl_default<'a>(&'a self, decl: &'a Self::Decl) -> Option<&'a [u8]> {
+        // SAFETY: a declaration of a live DTD, whose default value is
+        // NULL or a C string it owns.
+        unsafe { opt_slice(decl.as_ref().defaultValue) }
+    }
+
+    fn ns_list(&self) -> Vec<NsRef<'_>> {
+        get_ns_list(NsListPtr(self.0))
+            .into_iter()
+            .filter_map(|ns| {
+                // SAFETY: the namespaces in scope of a live node are live,
+                // with NULL or owned C strings.
+                unsafe {
+                    ns.as_ref()
+                        .map(|ns| (opt_slice(ns.href), opt_slice(ns.prefix)))
+                }
+            })
+            .collect()
+    }
+}
+
+/// A lookup's hit as C returns it: the attribute, or the declaration cast
+/// to `xmlAttrPtr`.
+fn prop_ptr(hit: Option<&Prop<ContentPtr, NonNull<ffi::xmlAttribute>>>) -> *mut ffi::xmlAttr {
+    match hit {
+        Some(Prop::Attr(a)) => a.0.as_ptr().cast(),
+        Some(Prop::Decl(d)) => d.as_ptr().cast(),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// `xmlHasProp(node, name)`, through the Rust port: the attribute, or the
+/// DTD declaration giving it a default, as an `xmlAttrPtr`.
+///
+/// # Safety
+/// `node` must be NULL or a live node in a tree nothing modifies during
+/// the call.
+pub unsafe fn has_prop(node: *const ffi::xmlNode, name: &[u8]) -> *mut ffi::xmlAttr {
+    prop_ptr(
+        NonNull::new(node.cast_mut())
+            .and_then(|n| port_has_prop(&ContentPtr(n), name))
+            .as_ref(),
+    )
+}
+
+/// `xmlHasNsProp(node, name, ns)`, through the Rust port.
+///
+/// # Safety
+/// As for [`has_prop`].
+pub unsafe fn has_ns_prop(
+    node: *const ffi::xmlNode,
+    name: &[u8],
+    ns: Option<&[u8]>,
+) -> *mut ffi::xmlAttr {
+    prop_ptr(
+        NonNull::new(node.cast_mut())
+            .and_then(|n| port_has_ns_prop(&ContentPtr(n), name, ns))
+            .as_ref(),
+    )
+}
+
+/// `xmlGetProp(node, name)`, through the Rust port.
+///
+/// # Safety
+/// As for [`has_prop`].
+pub unsafe fn get_prop(node: *const ffi::xmlNode, name: &[u8]) -> Option<Vec<u8>> {
+    port_get_prop(&ContentPtr(NonNull::new(node.cast_mut())?), name)
+}
+
+/// `xmlGetNsProp(node, name, ns)`, through the Rust port.
+///
+/// # Safety
+/// As for [`has_prop`].
+pub unsafe fn get_ns_prop(
+    node: *const ffi::xmlNode,
+    name: &[u8],
+    ns: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    port_get_ns_prop(&ContentPtr(NonNull::new(node.cast_mut())?), name, ns)
+}
+
+/// `xmlGetNoNsProp(node, name)`, through the Rust port.
+///
+/// # Safety
+/// As for [`has_prop`].
+pub unsafe fn get_no_ns_prop(node: *const ffi::xmlNode, name: &[u8]) -> Option<Vec<u8>> {
+    port_get_no_ns_prop(&ContentPtr(NonNull::new(node.cast_mut())?), name)
+}
+
+impl BaseNode for ContentPtr {
+    fn doc(&self) -> Option<Self> {
+        // A document is read through the fields it shares with `xmlNode`.
+        NonNull::new(field!(self.0, doc).cast()).map(Self)
+    }
+
+    fn has_name(&self) -> bool {
+        !field!(self.0, name).is_null()
+    }
+
+    fn entity_uri(&self) -> Option<&[u8]> {
+        // SAFETY: only read for entity declarations, which are
+        // `xmlEntity`, whose URI is NULL or an owned C string.
+        unsafe { opt_slice((*self.0.as_ptr().cast::<ffi::xmlEntity>()).URI) }
+    }
+
+    fn url(&self) -> Option<&[u8]> {
+        // SAFETY: only read for the document, an `xmlDoc` whose URL is
+        // NULL or an owned C string.
+        unsafe { opt_slice((*self.0.as_ptr().cast::<ffi::xmlDoc>()).URL) }
+    }
+}
+
+/// `xmlNodeGetBase(doc, cur)`, through the Rust port.
+///
+/// # Safety
+/// `doc` and `cur` must each be NULL or live, `cur` in a tree nothing
+/// modifies during the call.
+pub unsafe fn node_get_base(doc: *const ffi::xmlDoc, cur: *const ffi::xmlNode) -> Option<Vec<u8>> {
+    port_node_get_base(
+        NonNull::new(doc.cast_mut().cast()).map(ContentPtr),
+        NonNull::new(cur.cast_mut()).map(ContentPtr),
+    )
 }

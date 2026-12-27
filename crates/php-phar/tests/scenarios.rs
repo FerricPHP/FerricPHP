@@ -32,6 +32,21 @@ use php_phar::object::{ExtractFiles, MetadataGet, PharFileInfo, PharObject};
 use php_phar::registry;
 use php_streams::filestat::{php_stat, FsType, StatResult};
 
+/// `registry::reset_request()`, with the `zlib.*` and `bzip2.*` filters
+/// registered as the extensions register them at startup: phar compresses
+/// through them.
+fn reset_request() {
+    registry::reset_request();
+    php_streams::wrapper::register_filter_global(
+        "zlib.*",
+        std::rc::Rc::new(php_zlib::filter::ZlibFilterFactory),
+    );
+    php_streams::wrapper::register_filter_global(
+        "bzip2.*",
+        std::rc::Rc::new(php_bz2::filter::Bz2FilterFactory),
+    );
+}
+
 #[derive(Debug, Clone)]
 enum Tok {
     Null,
@@ -789,7 +804,7 @@ fn run(name: &str) -> String {
     if let Some(mut p) = ctx.p.take() {
         p.release();
     }
-    registry::reset_request();
+    reset_request();
     let _ = std::fs::remove_dir_all(&w);
     ctx.out
 }

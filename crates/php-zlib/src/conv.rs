@@ -228,14 +228,14 @@ mod tests {
         assert_eq!(try_get_long(&Value::Array(vec![])), None);
         assert_eq!(try_get_long(&Value::Null), Some(0));
         assert_eq!(try_get_long(&Value::Bool(true)), Some(1));
-        assert!(diag::take().is_empty());
+        assert_eq!(diag::take(), [] as [php_streams::diag::Diagnostic; 0]);
         assert_eq!(try_get_long(&Value::str("12abc")), Some(12));
         assert_eq!(diag::take()[0].text(), "A non-numeric value encountered");
         assert_eq!(try_get_long(&Value::str("1e3")), Some(1000));
         assert_eq!(try_get_long(&Value::str("1.5")), Some(1));
         assert_eq!(diag::take().len(), 1);
         assert_eq!(try_get_long(&Value::Float(3.0)), Some(3));
-        assert!(diag::take().is_empty());
+        assert_eq!(diag::take(), [] as [php_streams::diag::Diagnostic; 0]);
     }
 
     #[test]

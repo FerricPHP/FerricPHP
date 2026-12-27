@@ -292,8 +292,13 @@ impl<'h> Encoder<'h> {
         Ok(())
     }
 
-    /// `php_json_encode_zval`.
+    /// `php_json_encode_zval`. Nothing more is encoded once a delayed
+    /// out-of-memory fatal is pending (`ZEND_HAS_OOM()`): the output would
+    /// otherwise grow on to the hard limit.
     pub(crate) fn encode_zval(&mut self, buf: &mut ZStrBuilder, val: &Value, options: i64) -> Step {
+        if self.host.json_oom_pending() {
+            return Ok(false);
+        }
         match val.kind() {
             Kind::Undef | Kind::Null => self.append_output(buf, b"null")?,
             Kind::Bool(true) => self.append_output(buf, b"true")?,
@@ -511,7 +516,7 @@ impl<'h> Encoder<'h> {
                             continue;
                         }
                         if !self.escape_string_with(buf, kb, key_opts, k.is_valid_utf8())? {
-                            if !partial {
+                            if !partial || self.host.json_oom_pending() {
                                 return Ok(None);
                             }
                             buf.truncate(buf.len() - 4);
@@ -572,7 +577,7 @@ impl<'h> Encoder<'h> {
                     self.pretty_char(buf, options, b'\n')?;
                     self.pretty_indent(buf, options)?;
                     if !self.escape_string_with(buf, kb, key_opts, k.is_valid_utf8())? {
-                        if !partial {
+                        if !partial || self.host.json_oom_pending() {
                             return Ok(None);
                         }
                         // Replace the `null` written on error with an empty string.
@@ -681,6 +686,11 @@ impl<'h> Encoder<'h> {
                 pos += run;
             }
             let Some(&us) = s.get(pos) else { break };
+            // An escaped byte can append six.
+            if self.host.json_oom_pending() {
+                buf.truncate(checkpoint);
+                return Ok(false);
+            }
             if us >= 0x80 {
                 let (cp, n) = next_utf8_char(&s[pos..]);
                 match cp {

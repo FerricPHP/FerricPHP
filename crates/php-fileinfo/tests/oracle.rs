@@ -1,9 +1,9 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `finfo_file()` / `finfo_buffer()` over every php-src fixture, compared
+//! `finfo_file()` / `finfo_buffer()` over the php-src fixtures, compared
 //! with results recorded from `/usr/bin/php8.5` (see `data/oracle.tsv`), plus
-//! the documented divergences between the system libmagic and PHP's
-//! bundled copy (`data/divergent.tsv`).
+//! the fixtures that master's libmagic 5.48 database describes differently
+//! from PHP 8.5's bundled 5.46 (`data/divergent.tsv`).
 
 use php_fileinfo::{Finfo, Warning};
 use std::path::PathBuf;
@@ -35,15 +35,6 @@ fn rows(data: &str, cols: usize) -> Vec<Vec<&str>> {
 #[test]
 fn fixtures_match_php() {
     let Some(root) = ext_root() else { return };
-    // The rows are where the system libmagic 5.45 agrees with php-src's
-    // bundled copy; another release describes some files differently.
-    if php_fileinfo::magic::version() != 545 {
-        eprintln!(
-            "skipped: system libmagic {} is not 5.45",
-            php_fileinfo::magic::version()
-        );
-        return;
-    }
     let mut finfo = Finfo::open(0, None, &mut no_warnings).expect("default database");
     let mut checked = 0;
     for row in rows(include_str!("data/oracle.tsv"), 3) {
@@ -68,7 +59,7 @@ fn fixtures_match_php() {
         );
         checked += 1;
     }
-    assert!(checked > 900);
+    assert!(checked > 1700);
 }
 
 #[test]
@@ -87,6 +78,9 @@ fn known_divergences_are_stable() {
             "{} flags {flags}",
             row[0]
         );
+        let data = std::fs::read(&path).unwrap();
+        let got = finfo.buffer(&data, flags, &mut no_warnings).unwrap();
+        assert_eq!(String::from_utf8_lossy(&got), row[2], "buffer {}", row[0]);
         assert_ne!(row[2], row[3]);
     }
 }

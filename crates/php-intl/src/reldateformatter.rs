@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/reldateformatter/reldateformatter_class.cpp. Similarity metric to original: 16%
+//   Copyright © The PHP Group and Contributors. Authors: Weilin Du <weilindu@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `IntlRelativeDateTimeFormatter` and its enums (php-src
 //! `ext/intl/reldateformatter`, PHP 8.5).
 //!
@@ -215,8 +217,10 @@ fn open(
         ureldatefmt::check_sentence_iterator(locale)?;
         ctx = Capitalization::None;
     }
-    let nf = nf.map(|n| n.raw().try_clone()).transpose()?;
-    RelDateFormatter::open(locale, nf, style.icu(), ctx.icu())
+    // ICU's formatter cannot adopt the bound NumberFormatter, which runs
+    // on Rust: number_text() puts its text in place of ICU's number.
+    let _ = nf;
+    RelDateFormatter::open(locale, style.icu(), ctx.icu())
 }
 
 impl IntlRelativeDateTimeFormatter {
@@ -281,6 +285,41 @@ impl IntlRelativeDateTimeFormatter {
         Ok(())
     }
 
+    /// `out` with the bound `NumberFormatter`'s text for |`offset`| in place
+    /// of the number ICU wrote with the locale's decimal format, which
+    /// `QuantityFormatter::formatAndSelect()` formats with the bound one.
+    /// The plural form stays the one ICU chose for its own text.
+    fn number_text(
+        &self,
+        out: Vec<u16>,
+        offset: f64,
+        nf: Option<&NumberFormatter>,
+        message: &'static str,
+    ) -> Result<Vec<u16>> {
+        let (Some(nf), Some(_)) = (nf, self.nf_version) else {
+            return Ok(out);
+        };
+        let n = offset.abs();
+        let default = NumberFormatter::new(&self.locale, crate::numfmt::style::DECIMAL, None)
+            .ok()
+            .and_then(|d| d.format_f64_u16(n).ok());
+        let Some(default) = default.filter(|d| !d.is_empty()) else {
+            return Ok(out);
+        };
+        // No number: a phrase such as "yesterday".
+        let Some(at) = out
+            .windows(default.len())
+            .position(|w| w == default.as_slice())
+        else {
+            return Ok(out);
+        };
+        let ours = nf.format_f64_u16(n).map_err(|c| Error::intl(c, message))?;
+        let mut v = out[..at].to_vec();
+        v.extend_from_slice(&ours);
+        v.extend_from_slice(&out[at + default.len()..]);
+        Ok(v)
+    }
+
     fn finish(&self, out: Vec<u16>, capitalize: bool) -> Result<Vec<u8>> {
         let mut out = out;
         if capitalize
@@ -314,6 +353,12 @@ impl IntlRelativeDateTimeFormatter {
             .fmt
             .format(offset, unit.icu())
             .map_err(|c| Error::intl(c, "Failed to format relative date/time"))?;
+        let out = self.number_text(
+            out,
+            offset,
+            number_formatter,
+            "Failed to format relative date/time",
+        )?;
         self.finish(out, true)
     }
 
@@ -329,6 +374,12 @@ impl IntlRelativeDateTimeFormatter {
             .fmt
             .format_numeric(offset, unit.icu())
             .map_err(|c| Error::intl(c, "Failed to format relative date/time numerically"))?;
+        let out = self.number_text(
+            out,
+            offset,
+            number_formatter,
+            "Failed to format relative date/time numerically",
+        )?;
         self.finish(out, true)
     }
 

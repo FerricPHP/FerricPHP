@@ -7911,7 +7911,7 @@ fn ini_get_all_matches_php() {
         run(r#####"<?php
 ini_set('precision', '10'); ini_set('date.timezone', 'Europe/Zurich');
 $all = ini_get_all();
-var_dump($all['precision'], $all['date.timezone']['local_value'], isset($all['pcre.jit']), count($all) > 100);
+var_dump($all['precision'], $all['date.timezone']['local_value'], isset($all['pcre.backtrack_limit']), count($all) > 100);
 var_dump(ini_get_all('pcre'), ini_get_all('pcre', false));
 var_dump(array_keys(ini_get_all('date', false)) === array_keys(ini_get_all('DATE', false)));
 var_dump(count(ini_get_all('core')) === count($all), ini_get_all('nosuchext'));
@@ -7930,7 +7930,7 @@ $k = array_keys(ini_get_all(null, false)); $s = $k; usort($s, 'strcasecmp'); var
 string(13) "Europe/Zurich"
 bool(true)
 bool(true)
-array(3) {
+array(2) {
   ["pcre.backtrack_limit"]=>
   array(4) {
     ["global_value"]=>
@@ -7939,17 +7939,6 @@ array(3) {
     string(7) "1000000"
     ["builtin_default_value"]=>
     string(7) "1000000"
-    ["access"]=>
-    int(7)
-  }
-  ["pcre.jit"]=>
-  array(4) {
-    ["global_value"]=>
-    string(1) "1"
-    ["local_value"]=>
-    string(1) "1"
-    ["builtin_default_value"]=>
-    string(1) "1"
     ["access"]=>
     int(7)
   }
@@ -7965,11 +7954,9 @@ array(3) {
     int(7)
   }
 }
-array(3) {
+array(2) {
   ["pcre.backtrack_limit"]=>
   string(7) "1000000"
-  ["pcre.jit"]=>
-  string(1) "1"
   ["pcre.recursion_limit"]=>
   string(6) "100000"
 }

@@ -2,8 +2,6 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! zlib constants (`zlib.stub.php`, `zlib.h`, `php_zlib.h`).
 
-use crate::ffi;
-
 /// `PHP_ZLIB_ENCODING_RAW` (`ZLIB_ENCODING_RAW`): raw deflate, window -15.
 pub const ZLIB_ENCODING_RAW: i64 = -0xf;
 /// `PHP_ZLIB_ENCODING_GZIP` (`ZLIB_ENCODING_GZIP`, `FORCE_GZIP`).
@@ -70,11 +68,11 @@ pub const DEF_MEM_LEVEL: i32 = 8;
 /// `Z_DEFAULT_COMPRESSION`.
 pub const Z_DEFAULT_COMPRESSION: i32 = -1;
 
-/// `ZLIB_VERSION`: the zlib version string. PHP reports the version of the
-/// headers it was compiled against; we report the linked library, which is
-/// the same system zlib.
+/// `ZLIB_VERSION`: the zlib version string, that of the zlib release the
+/// [`crate::zlib`] port follows (PHP reports the headers it was compiled
+/// against).
 pub fn zlib_version() -> &'static str {
-    ffi::zlib_version()
+    crate::zlib::zlib_version()
 }
 
 /// `ZLIB_VERNUM`: `0xMmrs` computed from [`zlib_version`] (`"1.3"` →

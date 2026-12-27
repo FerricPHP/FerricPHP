@@ -326,9 +326,7 @@ fn nginx_runs_php_through_php_fpm() {
     )
     .unwrap();
     let socket = root.join("fpm.sock");
-    let port = free_port();
     let nginx_conf_path = root.join("nginx.conf");
-    std::fs::write(&nginx_conf_path, nginx_conf(&root, port, &socket)).unwrap();
     let fpm_conf_path = root.join("php-fpm.conf");
     std::fs::write(&fpm_conf_path, fpm_conf(&root, &socket)).unwrap();
     let fpm_log = root.join("fpm.log");
@@ -376,18 +374,35 @@ fn nginx_runs_php_through_php_fpm() {
         a.extend(extra.iter().map(|s| (*s).to_string()));
         a
     };
-    let mut web = Command::new(&nginx)
-        .args(nginx_args(&[]))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let addr = format!("127.0.0.1:{port}");
-    if let Err(e) = wait_for(&mut web, "nginx", || TcpStream::connect(&addr).is_ok()) {
-        let log = std::fs::read_to_string(root.join("error.log")).unwrap_or_default();
-        panic!("{e}\n{log}");
-    }
+    // The port is taken just before nginx starts, and a new one is taken if
+    // something bound it in between: other checkouts' suites run on this host
+    // at the same time, and a client socket's ephemeral port can be the one
+    // `free_port()` found free a moment earlier.
+    let mut attempts = 0;
+    let (port, web) = loop {
+        let port = free_port();
+        std::fs::write(&nginx_conf_path, nginx_conf(&root, port, &socket)).unwrap();
+        let mut web = Command::new(&nginx)
+            .args(nginx_args(&[]))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let addr = format!("127.0.0.1:{port}");
+        match wait_for(&mut web, "nginx", || TcpStream::connect(&addr).is_ok()) {
+            Ok(()) => break (port, web),
+            Err(e) => {
+                let log = std::fs::read_to_string(root.join("error.log")).unwrap_or_default();
+                attempts += 1;
+                if attempts < 5 && log.contains("Address already in use") {
+                    let _ = std::fs::remove_file(root.join("error.log"));
+                    continue;
+                }
+                panic!("{e}\n{log}");
+            }
+        }
+    };
     let _web = Proc(web);
     let base = format!("http://127.0.0.1:{port}");
 
@@ -651,9 +666,7 @@ fn caddy_runs_php_through_php_fpm() {
     std::fs::write(root.join("docroot/static.txt"), "hello-from-caddy\n").unwrap();
 
     let socket = root.join("fpm.sock");
-    let port = free_port();
     let caddyfile = root.join("Caddyfile");
-    std::fs::write(&caddyfile, caddy_conf(&root, port, &socket)).unwrap();
     let fpm_conf_path = root.join("php-fpm.conf");
     std::fs::write(&fpm_conf_path, fpm_conf(&root, &socket)).unwrap();
     let fpm_log = root.join("fpm.log");
@@ -672,21 +685,38 @@ fn caddy_runs_php_through_php_fpm() {
     let mut fpm = Proc(fpm);
     let _ = wait_for_text(&fpm_log, "ready to handle connections");
 
-    // Start Caddy pointing php_fastcgi at FPM's Unix socket.
-    let mut web = Command::new(&caddy)
-        .args(["run", "--config"])
-        .arg(&caddyfile)
-        .args(["--adapter", "caddyfile"])
-        .env("XDG_DATA_HOME", &root)
-        .env("XDG_CONFIG_HOME", &root)
-        .env("HOME", &root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let addr = format!("127.0.0.1:{port}");
-    wait_for(&mut web, "caddy", || TcpStream::connect(&addr).is_ok()).unwrap();
+    // Start Caddy pointing php_fastcgi at FPM's Unix socket, on a port taken
+    // just before it starts (and taken again if something bound it first, as
+    // in nginx_runs_php_through_php_fpm).
+    let mut attempts = 0;
+    let (port, web) = loop {
+        let port = free_port();
+        std::fs::write(&caddyfile, caddy_conf(&root, port, &socket)).unwrap();
+        let mut web = Command::new(&caddy)
+            .args(["run", "--config"])
+            .arg(&caddyfile)
+            .args(["--adapter", "caddyfile"])
+            .env("XDG_DATA_HOME", &root)
+            .env("XDG_CONFIG_HOME", &root)
+            .env("HOME", &root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let addr = format!("127.0.0.1:{port}");
+        match wait_for(&mut web, "caddy", || TcpStream::connect(&addr).is_ok()) {
+            Ok(()) => break (port, web),
+            Err(e) => {
+                // `wait_for` puts the stderr of a caddy that exited into `e`.
+                attempts += 1;
+                if attempts < 5 && e.contains("address already in use") {
+                    continue;
+                }
+                panic!("{e}");
+            }
+        }
+    };
     let _web = Proc(web);
 
     let base = format!("http://127.0.0.1:{port}");

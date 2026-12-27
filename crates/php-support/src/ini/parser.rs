@@ -45,6 +45,14 @@ impl Sem {
         }
     }
 
+    /// [`Self::bytes`] without the copy of a string.
+    fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Str(s, _) => s,
+            other => other.bytes(),
+        }
+    }
+
     fn flag(&self) -> bool {
         matches!(self, Self::Str(_, true))
     }
@@ -183,10 +191,14 @@ impl<'a, 'h> Parser<'a, 'h> {
     }
 
     /// `zend_ini_add_string()`: result keeps the flag of `a`.
-    fn add_string(a: &Sem, b: &Sem) -> Sem {
-        let mut s = a.bytes();
-        s.extend_from_slice(&b.bytes());
-        Sem::Str(s, a.flag())
+    fn add_string(a: Sem, b: &Sem) -> Sem {
+        let flag = a.flag();
+        let mut s = a.into_bytes();
+        match b {
+            Sem::Str(t, _) => s.extend_from_slice(t),
+            other => s.extend_from_slice(&other.bytes()),
+        }
+        Sem::Str(s, flag)
     }
 
     /// `zend_ini_get_constant()`.
@@ -284,9 +296,10 @@ impl<'a, 'h> Parser<'a, 'h> {
                 });
             }
             let len = usize::from(YYR2[idx(r)]);
-            let args: Vec<Sem> = vals.split_off(vals.len() - len);
+            let base = vals.len() - len;
             states.truncate(states.len() - len);
-            let result = self.reduce(r - 1, args, cb);
+            let result = self.reduce(r - 1, &mut vals[base..], cb);
+            vals.truncate(base);
             let top = *states.last().unwrap_or(&0);
             let lhs = i32::from(YYR1[idx(r)]) - YYNTOKENS;
             let i = i32::from(YYPGOTO[idx(lhs)]) + top;
@@ -301,28 +314,27 @@ impl<'a, 'h> Parser<'a, 'h> {
     }
 
     /// Semantic actions; `rule` uses the numbering of Bison's report.
-    fn reduce(&mut self, rule: i32, args: Vec<Sem>, cb: &mut dyn IniParserCallback) -> Sem {
-        let mut a: Vec<Sem> = args;
+    fn reduce(&mut self, rule: i32, a: &mut [Sem], cb: &mut dyn IniParserCallback) -> Sem {
         let mut take = |i: usize| std::mem::replace(&mut a[i], Sem::None);
         let empty = || Sem::Str(Vec::new(), false);
         match rule {
             3 => {
-                cb.section(&take(1).bytes());
+                cb.section(&take(1).into_bytes());
                 Sem::None
             }
             4 => {
-                let key = take(0).bytes();
+                let key = take(0).into_bytes();
                 cb.entry(&key, Some(take(2).into_scalar()));
                 Sem::None
             }
             5 => {
-                let key = take(0).bytes();
-                let offset = take(1).bytes();
+                let key = take(0).into_bytes();
+                let offset = take(1).into_bytes();
                 cb.pop_entry(&key, take(4).into_scalar(), &offset);
                 Sem::None
             }
             6 => {
-                cb.entry(&take(0).bytes(), None);
+                cb.entry(&take(0).into_bytes(), None);
                 Sem::None
             }
             10 => {
@@ -336,12 +348,12 @@ impl<'a, 'h> Parser<'a, 'h> {
             17 | 18 | 23 | 24 | 29 | 30 => {
                 let x = take(0);
                 let y = take(1);
-                Self::add_string(&x, &y)
+                Self::add_string(x, &y)
             }
             25 | 31 => {
                 let x = take(0);
                 let y = take(2);
-                Self::add_string(&x, &y)
+                Self::add_string(x, &y)
             }
             33..=35 => {
                 let op = b"|&^"[usize::try_from(rule - 33).unwrap_or(0)];

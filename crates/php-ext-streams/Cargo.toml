@@ -17,6 +17,7 @@ php-streams = { path = "../php-streams", default-features = false }
 php-stdstr = { path = "../php-stdstr" }
 php-support = { path = "../php-support", default-features = false }
 libc = "0.2"
+rustc-hash = "2"
 
 [lints]
 workspace = true

@@ -214,6 +214,10 @@ struct Authorizer {
 }
 
 impl AuthorizerFunction for Authorizer {
+    fn wants_all(&self) -> bool {
+        self.shared.authorizer.borrow().is_some()
+    }
+
     fn authorize(&self, action: i32, args: [Option<&[u8]>; 4]) -> i32 {
         ffi::with_scope(|cx| {
             let callable = self.shared.authorizer.borrow().clone();
@@ -467,9 +471,10 @@ impl Sqlite3 {
         conn.set_authorizer(Box::new(Authorizer {
             shared: Rc::clone(&db.shared),
         }));
-        if host.sqlite3_defensive() {
-            conn.set_defensive(true);
-        }
+        // sqlite3.defensive turns on SQLITE_DBCONFIG_DEFENSIVE (sqlite3.c's
+        // php_sqlite3_open), which refuses journal_mode=OFF among other ways
+        // to corrupt a database (the engine has none of the others).
+        conn.set_defensive(host.sqlite3_defensive());
         *db.conn.borrow_mut() = Some(conn);
         Ok(())
     }

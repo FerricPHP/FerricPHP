@@ -1240,8 +1240,37 @@ fn write_qname(out: &mut Vec<u8>, ns: Option<&Ns>, name: &[u8]) {
 
 /// `xmlBufWriteQuotedString` with the href escaping of libxml2 >= 2.13
 /// (ext/soap pre-escapes generated namespaces for older versions).
+/// libxml2 2.9.14's `xmlBufWriteQuotedString`, which `xmlNsDumpOutput`
+/// writes an `xmlns` value with: no escaping, in double quotes, or in single
+/// quotes when the value holds `"` and no `'`, or with each `"` written
+/// `&quot;` when it holds both. `encode_add_ns` stores its href already
+/// escaped, as php-src does before libxml2 2.13.
 fn write_quoted(out: &mut Vec<u8>, s: &[u8]) {
-    out.push(b'"');
+    if !s.contains(&b'"') {
+        out.push(b'"');
+        out.extend_from_slice(s);
+        out.push(b'"');
+    } else if !s.contains(&b'\'') {
+        out.push(b'\'');
+        out.extend_from_slice(s);
+        out.push(b'\'');
+    } else {
+        out.push(b'"');
+        for &c in s {
+            if c == b'"' {
+                out.extend_from_slice(b"&quot;");
+            } else {
+                out.push(c);
+            }
+        }
+        out.push(b'"');
+    }
+}
+
+/// libxml2 2.9.14's `xmlEncodeSpecialChars`: `<`, `>`, `&`, `"` and CR as
+/// references, everything else unchanged.
+pub fn encode_special_chars(s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
     for &c in s {
         match c {
             b'<' => out.extend_from_slice(b"&lt;"),
@@ -1252,7 +1281,7 @@ fn write_quoted(out: &mut Vec<u8>, s: &[u8]) {
             _ => out.push(c),
         }
     }
-    out.push(b'"');
+    out
 }
 
 /// `xmlSerializeHexCharRef`.
@@ -1444,6 +1473,23 @@ pub fn parse_qname(s: &[u8]) -> (Option<&[u8]>, &[u8]) {
 mod tests {
     use super::*;
 
+    /// `xmlns` values as libxml2 2.9.14 writes them (values from PHP 8.5's
+    /// SoapClient requests).
+    #[test]
+    fn ns_values_quote_as_2_9_14() {
+        let mut d = Doc::new_utf8();
+        let env = d.new_element(b"E");
+        d.append_top(env);
+        d.new_ns(env, b"urn:q'x", Some(b"a"));
+        d.new_ns(env, &encode_special_chars(b"urn:t&\"x<\r"), Some(b"b"));
+        d.new_ns(env, b"urn:raw&\"", Some(b"c"));
+        d.new_ns(env, b"urn:'\"", Some(b"d"));
+        assert_eq!(
+            d.dump(),
+            b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<E xmlns:a=\"urn:q'x\" xmlns:b=\"urn:t&amp;&quot;x&lt;&#13;\" xmlns:c='urn:raw&\"' xmlns:d=\"urn:'&quot;\"/>\n".to_vec()
+        );
+    }
+
     #[test]
     fn build_and_dump() {
         let mut d = Doc::new_utf8();
@@ -1589,14 +1635,9 @@ mod tests {
         for _ in 0..2100 {
             deep.extend_from_slice(b"</a>");
         }
-        // libxml2 2.13+ rejects past 2048 levels itself, despite
-        // XML_PARSE_HUGE (as php-src's GHSA-rgrp-mwpx-f6rm.phpt notes), so
-        // the document is malformed before the depth check sees it.
-        match Doc::parse(&deep).unwrap_err() {
-            ParseFailure::TooDeep => {}
-            ParseFailure::Malformed(_) if php_libxml::constants::libxml_version() >= 21300 => {}
-            ParseFailure::Malformed(m) => panic!("{m:?}"),
-        }
+        // libxml2 2.9.14 has no depth limit under XML_PARSE_HUGE, so
+        // is_nesting_too_deep is what rejects it.
+        assert_eq!(Doc::parse(&deep).unwrap_err(), ParseFailure::TooDeep);
         let d = Doc::parse(b"<!DOCTYPE a><a/>").unwrap();
         assert!(d.has_dtd());
     }

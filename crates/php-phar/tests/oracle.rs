@@ -31,6 +31,21 @@ use php_phar::object::{MetadataGet, PharFileInfo, PharObject};
 use php_phar::registry;
 use php_streams::wrapper::Wrapper;
 
+/// `registry::reset_request()`, with the `zlib.*` and `bzip2.*` filters
+/// registered as the extensions register them at startup: phar compresses
+/// through them.
+fn reset_request() {
+    registry::reset_request();
+    php_streams::wrapper::register_filter_global(
+        "zlib.*",
+        std::rc::Rc::new(php_zlib::filter::ZlibFilterFactory),
+    );
+    php_streams::wrapper::register_filter_global(
+        "bzip2.*",
+        std::rc::Rc::new(php_bz2::filter::Bz2FilterFactory),
+    );
+}
+
 fn fixtures() -> PathBuf {
     let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-phar")).join("tests/fixtures");
     // Resolved: phar reports archives by their real path, which the
@@ -502,7 +517,7 @@ fn reads_php_archives_like_php() {
         if ours != expected {
             failures.push(format!("== {case}\n--- php\n{expected}--- ours\n{ours}"));
         }
-        registry::reset_request();
+        reset_request();
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -568,7 +583,7 @@ fn writes_archives_byte_identical_to_php() {
         let built = run_recipe(&lines, &work);
         php_phar::sys::set_time_override(None);
         php_phar::sys::set_entry_time_override(None);
-        registry::reset_request();
+        reset_request();
         let ours = std::fs::read(String::from_utf8(built).unwrap()).unwrap();
         let theirs = std::fs::read(&archive).unwrap();
         if ours != theirs {
@@ -598,7 +613,7 @@ fn php_reads_our_archives() {
     for (case, lines) in recipes() {
         let work = scratch(&case);
         let built = run_recipe(&lines, &work);
-        registry::reset_request();
+        reset_request();
         let path = String::from_utf8(built).unwrap();
         let kind = if final_is_data(&lines) {
             "data"
@@ -609,7 +624,7 @@ fn php_reads_our_archives() {
         registry::set_ini("phar.readonly", true, true);
         let ours = listing(path.as_bytes(), kind == "data");
         registry::set_ini("phar.readonly", false, true);
-        registry::reset_request();
+        reset_request();
         let theirs = String::from_utf8_lossy(&l.stdout).into_owned();
         if ours != theirs {
             failures.push(format!("== {case}\n--- php\n{theirs}--- ours\n{ours}"));
@@ -715,7 +730,7 @@ fn reads_php_src_archives_like_php() {
             }
             let ours = listing(path.to_str().unwrap().as_bytes(), kind == "data")
                 .replace(base.to_str().unwrap(), "%DIR%");
-            registry::reset_request();
+            reset_request();
             checked += 1;
             if ours != expected {
                 failures.push(format!(
@@ -962,7 +977,7 @@ fn corrupted_archives_fail_like_php() {
         let exp = &reword_unknown_filter(exp);
         let path = work.join(&name);
         std::fs::write(&path, &bytes).unwrap();
-        registry::reset_request();
+        reset_request();
         registry::set_ini("phar.require_hash", false, true);
         let ours = listing(
             path.to_str().unwrap().as_bytes(),
@@ -977,7 +992,7 @@ fn corrupted_archives_fail_like_php() {
         }
     }
     registry::set_ini("phar.require_hash", true, true);
-    registry::reset_request();
+    reset_request();
     let _ = std::fs::remove_dir_all(&work);
     assert!(
         failures.is_empty(),

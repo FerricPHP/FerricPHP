@@ -165,11 +165,139 @@ fn sig_override(key: &str, sig: &'static str) -> &'static str {
 /// Whether php-src compiles the stub entry with handler key `key` for the ICU
 /// this build links (the `#if U_ICU_VERSION_MAJOR_NUM …` lines of the stub
 /// files); an entry it leaves out is not registered.
+/// The stub keys of the functions and methods that reset the intl error
+/// before parsing their arguments, so also when parsing fails: master's
+/// `PHP_INTL_FUNCTION_WITH_ERROR_RESET` functions, and those that call
+/// `intl_error_reset()` ahead of `zend_parse_parameters` themselves or in
+/// a helper (`_breakiter_factory`, `collator_ctor`, `datefmt_ctor`,
+/// `dtpg_ctor`, `dtpg_get_skeleton`, `get_icu_value_src_php`,
+/// `get_icu_disp_value_src_php`, `get_icu_disp_keyword_value_src_php`,
+/// `msgfmt_ctor`, `resourcebundle_ctor`, `php_intl_idn_handoff`,
+/// `_php_intlgregcal_constructor_body`). A function and the method it is an
+/// alias of share a key.
+const RESET_BEFORE_ARGS: &[&str] = &[
+    "Collator::__construct",
+    "Collator::create",
+    "IntlBreakIterator::createCharacterInstance",
+    "IntlBreakIterator::createCodePointInstance",
+    "IntlBreakIterator::createLineInstance",
+    "IntlBreakIterator::createSentenceInstance",
+    "IntlBreakIterator::createTitleInstance",
+    "IntlBreakIterator::createWordInstance",
+    "IntlCalendar::createInstance",
+    "IntlCalendar::fromDateTime",
+    "IntlCalendar::getAvailableLocales",
+    "IntlCalendar::getKeywordValuesForLocale",
+    "IntlCalendar::getNow",
+    "IntlDateFormatter::__construct",
+    "IntlDateFormatter::create",
+    "IntlDateFormatter::formatObject",
+    "IntlDatePatternGenerator::__construct",
+    "IntlDatePatternGenerator::create",
+    "IntlDatePatternGenerator::getBaseSkeleton",
+    "IntlDatePatternGenerator::getSkeleton",
+    "IntlGregorianCalendar::__construct",
+    "IntlGregorianCalendar::createFromDate",
+    "IntlGregorianCalendar::createFromDateTime",
+    "IntlListFormatter::__construct",
+    "IntlTimeZone::countEquivalentIDs",
+    "IntlTimeZone::createDefault",
+    "IntlTimeZone::createEnumeration",
+    "IntlTimeZone::createTimeZone",
+    "IntlTimeZone::createTimeZoneIDEnumeration",
+    "IntlTimeZone::fromDateTimeZone",
+    "IntlTimeZone::getCanonicalID",
+    "IntlTimeZone::getEquivalentID",
+    "IntlTimeZone::getGMT",
+    "IntlTimeZone::getIanaID",
+    "IntlTimeZone::getRegion",
+    "IntlTimeZone::getTZDataVersion",
+    "IntlTimeZone::getUnknown",
+    "Locale::acceptFromHttp",
+    "Locale::canonicalize",
+    "Locale::composeLocale",
+    "Locale::filterMatches",
+    "Locale::getAllVariants",
+    "Locale::getDefault",
+    "Locale::getDisplayKeyword",
+    "Locale::getDisplayKeywordValue",
+    "Locale::getDisplayLanguage",
+    "Locale::getDisplayName",
+    "Locale::getDisplayRegion",
+    "Locale::getDisplayScript",
+    "Locale::getDisplayVariant",
+    "Locale::getISO3Country",
+    "Locale::getISO3Language",
+    "Locale::getISOCountries",
+    "Locale::getISOLanguages",
+    "Locale::getKeywords",
+    "Locale::getPrimaryLanguage",
+    "Locale::getRegion",
+    "Locale::getScript",
+    "Locale::isRightToLeft",
+    "Locale::lookup",
+    "Locale::parseLocale",
+    "Locale::setDefault",
+    "MessageFormatter::__construct",
+    "MessageFormatter::create",
+    "MessageFormatter::formatMessage",
+    "MessageFormatter::parseMessage",
+    "Normalizer::getRawDecomposition",
+    "Normalizer::isNormalized",
+    "Normalizer::normalize",
+    "ResourceBundle::__construct",
+    "ResourceBundle::create",
+    "ResourceBundle::getLocales",
+    "Transliterator::listIDs",
+    "UConverter::__construct",
+    "grapheme_extract",
+    "grapheme_str_split",
+    "grapheme_stripos",
+    "grapheme_stristr",
+    "grapheme_strlen",
+    "grapheme_strpos",
+    "grapheme_strripos",
+    "grapheme_strrpos",
+    "grapheme_strstr",
+    "grapheme_substr",
+    "idn_to_ascii",
+    "idn_to_utf8",
+    "intlgregcal_create_instance",
+];
+
+/// The [`php_vm::ext::BeforeArgsFn`] of [`RESET_BEFORE_ARGS`]:
+/// `intl_error_reset(NULL)`.
+fn reset_before_args(_: &mut php_vm::Vm) {
+    core::reset_global();
+}
+
+fn resets_before_args(key: &str) -> bool {
+    RESET_BEFORE_ARGS.binary_search(&key).is_ok()
+}
+
 fn available(key: &str) -> bool {
     crate::stubs::MIN_ICU
         .iter()
         .find(|(k, _)| *k == key)
         .is_none_or(|(_, major)| php_intl::common::ICU_MAJOR >= *major)
+}
+
+/// A class's flags: `extra` plus what its stub declares.
+fn stub_flags(c: &ClassStub, extra: u32) -> u32 {
+    let mut fl = extra;
+    if c.is_final {
+        fl |= class_flags::FINAL;
+    }
+    if c.is_abstract {
+        fl |= class_flags::ABSTRACT;
+    }
+    if c.kind == ClassKind::Interface {
+        fl |= class_flags::INTERFACE;
+    }
+    if c.not_serializable {
+        fl |= class_flags::NOT_SERIALIZABLE;
+    }
+    fl
 }
 
 /// Registers everything.
@@ -207,20 +335,7 @@ pub(crate) fn register(
         if !c.interfaces.is_empty() {
             b = b.implements(m.vm(), c.interfaces);
         }
-        let mut fl = o.flags;
-        if c.is_final {
-            fl |= class_flags::FINAL;
-        }
-        if c.is_abstract {
-            fl |= class_flags::ABSTRACT;
-        }
-        if c.kind == ClassKind::Interface {
-            fl |= class_flags::INTERFACE;
-        }
-        if c.not_serializable {
-            fl |= class_flags::NOT_SERIALIZABLE;
-        }
-        b = b.flags(fl);
+        b = b.flags(stub_flags(c, o.flags));
         if let Some(cs) = constants::class_constants(c.name) {
             for (n, v) in cs {
                 b = match deprecated(Some(c.name), n) {
@@ -253,6 +368,9 @@ pub(crate) fn register(
                 .copied()
                 .unwrap_or(core::not_implemented as NativeFn);
             b = b.method(sig_override(mt.key, mt.sig), f, h);
+            if resets_before_args(mt.key) {
+                b = b.before_args(reset_before_args);
+            }
         }
         if c.kind == ClassKind::Class && c.name != "IntlException" {
             let mut hooks = o.hooks;
@@ -269,8 +387,28 @@ pub(crate) fn register(
             .copied()
             .unwrap_or(core::not_implemented as NativeFn);
         m.function_static(sig_override(f.key, f.sig), h);
+        if resets_before_args(f.key) {
+            m.before_args(reset_before_args);
+        }
         if let Some((since, msg)) = f.deprecated {
             m.deprecated(since, msg);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RESET_BEFORE_ARGS;
+
+    #[test]
+    fn reset_before_args_keys_are_sorted_stub_keys() {
+        assert!(RESET_BEFORE_ARGS.windows(2).all(|w| w[0] < w[1]));
+        for k in RESET_BEFORE_ARGS {
+            let known = crate::stubs::FUNCTIONS.iter().any(|f| f.key == *k)
+                || crate::stubs::CLASSES
+                    .iter()
+                    .any(|c| c.methods.iter().any(|m| m.key == *k));
+            assert!(known, "{k} is not a stub key");
         }
     }
 }

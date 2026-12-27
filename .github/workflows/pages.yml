@@ -7,12 +7,11 @@ on:
       - 'site/**'
       - 'crates/php-wasm/**'
       - 'scripts/build-wasm.sh'
-      - 'scripts/build-wasm-libxml2.sh'
-      - 'scripts/build-wasm-onig.sh'
       - 'scripts/build-wasm-apps.sh'
       - 'scripts/test-wasm.mjs'
       - 'scripts/generate-site-data.py'
-      - '*-2026.full-test-run.log'
+      - '*.full-test-run.log'
+      - 'logs/*.full-test-run.log'
       - '.github/workflows/pages.yml'
   schedule:
     # Rebuild & redeploy the website and ferricphp.wasm once per day (03:00 UTC)
@@ -50,17 +49,15 @@ jobs:
       - name: Setup Rust toolchain (from rust-toolchain.toml) + wasm32-unknown-emscripten
         run: rustup target add wasm32-unknown-emscripten
 
-      - name: Cache Cargo and WASM native deps (libxml2 + app downloads)
+      - name: Cache Cargo and the app downloads
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target/wasm32-unknown-emscripten
-            target/wasm-deps/libxml2
-            target/wasm-deps/onig
             target/wasm-deps/apps-cache
-          key: wasm-pages-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'scripts/build-wasm-libxml2.sh', 'scripts/build-wasm-onig.sh') }}
+          key: wasm-pages-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             wasm-pages-${{ runner.os }}-
 

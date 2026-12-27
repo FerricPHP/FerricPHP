@@ -428,13 +428,12 @@ fn filt_utf7imap_wchar_flush(filter: &mut Filter, out: &mut dyn Sink) {
 
 /// `mbfl_filt_conv_wchar_utf7imap`.
 pub fn filt_wchar_utf7imap(c: i32, filter: &mut Filter, out: &mut dyn Sink) {
-    let n;
-    if c == i32::from(b'&') {
-        n = 1;
+    let n = if c == i32::from(b'&') {
+        1
     } else if (0x20..=0x7E).contains(&c) || c == 0 {
-        n = 2;
+        2
     } else if (0..0x1_0000).contains(&c) {
-        n = 0;
+        0
     } else if (0x1_0000..0x20_0000).contains(&c) {
         filter.feed(((c >> 10) - 0x40) | 0xD800, out);
         filter.feed((c & 0x3FF) | 0xDC00, out);
@@ -442,7 +441,7 @@ pub fn filt_wchar_utf7imap(c: i32, filter: &mut Filter, out: &mut dyn Sink) {
     } else {
         legacy::illegal_output(c, filter, out);
         return;
-    }
+    };
 
     let t = IMAP_BASE64_TABLE;
     match filter.status {

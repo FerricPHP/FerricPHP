@@ -1,0 +1,10 @@
+version: 
+alias: '%DIR%/bz2.zip'
+count: 2
+signature: none
+compressed: false
+format: zip
+metadata: NONE
+stub: d41d8cd98f00b204e9800998ecf8427e 0
+entry a.txt dir=0 size=540 perms=100664 mtime=315496800 csize=69 gz=0 bz2=1 flags=0 crc=- meta=NONE md5=9f2c385303402f8975a0e8480f3ef961
+entry b.txt dir=0 size=5 perms=100664 mtime=315496800 csize=41 gz=0 bz2=1 flags=0 crc=- meta=NONE md5=5d41402abc4b2a76b9719d911017c592

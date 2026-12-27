@@ -35,7 +35,6 @@ pub struct xmlRelaxNGParserCtxt {
     _opaque: [u8; 0],
 }
 
-#[link(name = "xml2")]
 unsafe extern "C" {
     // Construction / destruction.
     pub fn xmlNewTextReader(
@@ -68,7 +67,6 @@ unsafe extern "C" {
         size: c_int,
         enc: c_int,
     ) -> *mut xmlParserInputBuffer;
-    pub fn xmlCanonicPath(path: *const xmlChar) -> *mut xmlChar;
 
     // Cursor movement.
     pub fn xmlTextReaderRead(reader: *mut xmlTextReader) -> c_int;

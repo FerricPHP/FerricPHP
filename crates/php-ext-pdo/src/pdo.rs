@@ -506,11 +506,11 @@ pub fn register(vm: &mut Vm) {
     #[cfg(feature = "mysql")]
     for &(name, v) in php_pdo::mysql::PDO_MYSQL_CLASS_CONSTANTS {
         let msg = format!("use Pdo\\Mysql::{name} instead");
-        pdo = pdo.deprecated_constant(&format!("MYSQL_{name}"), Value::Int(v), "8.5", &msg);
+        pdo = pdo.deprecated_untyped_constant(&format!("MYSQL_{name}"), Value::Int(v), "8.5", &msg);
     }
     for &(name, new, v) in php_sqlite::constants::PDO_SQLITE_DEPRECATED_ALIASES {
         let msg = format!("use Pdo\\Sqlite::{new} instead");
-        pdo = pdo.deprecated_constant(name, Value::Int(v), "8.5", &msg);
+        pdo = pdo.deprecated_untyped_constant(name, Value::Int(v), "8.5", &msg);
     }
     let pub_ = acc::PUBLIC;
     pdo.method(
