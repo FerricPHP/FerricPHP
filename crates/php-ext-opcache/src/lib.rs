@@ -2163,6 +2163,7 @@ fn lookup_shm_or_file_cache(
                             ) {
                                 true
                             } else {
+                                php_vm::include::note_script_discarded();
                                 shm.discard(
                                     script,
                                     dirs.max_wasted_fraction,

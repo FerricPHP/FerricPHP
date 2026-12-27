@@ -160,8 +160,8 @@ pub struct ClosureUse {
 pub struct UserFunction {
     /// Name as declared (namespaced for functions; `{closure}` for closures).
     pub name: ZStr,
-    /// Parameters.
-    pub params: Vec<ParamInfo>,
+    /// Parameters, one list with the op array's `arg_info`.
+    pub params: Rc<[ParamInfo]>,
     /// Number of required parameters.
     pub required: u32,
     /// Return type.

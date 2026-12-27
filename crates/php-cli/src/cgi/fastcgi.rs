@@ -20,6 +20,7 @@ use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, T
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::Arc;
 
 /// `FCGI_VERSION_1`.
 pub const VERSION_1: u8 = 1;
@@ -60,6 +61,11 @@ pub const MAX_LENGTH: usize = 0xffff;
 const OUT_BUF: usize = 1024 * 8;
 /// `sizeof(fcgi_header)`.
 const HEADER_LEN: usize = 8;
+/// The room for what is read ahead of a connection: a request without a
+/// body mostly comes in one piece, and is then read by one system call.
+const IN_BUF: usize = 1024 * 8;
+/// The variables a request has room for from the start.
+const ENV_ROOM: usize = 48;
 
 /// `FCGI_ERROR` (the `ZLOG_ERROR` value).
 pub const LOG_ERROR: i32 = 4;
@@ -222,18 +228,13 @@ impl Listener {
         }
     }
 
-    fn set_nonblocking(&self) -> std::io::Result<()> {
-        match self {
-            Listener::Tcp(l) => l.set_nonblocking(true),
-            Listener::Unix(l) => l.set_nonblocking(true),
-        }
-    }
-
+    /// The next connection; a signal ends the wait (`Interrupted`).
     fn accept(&self) -> std::io::Result<(Stream, Option<SocketAddr>)> {
-        match self {
-            Listener::Tcp(l) => l.accept().map(|(s, a)| (Stream::Tcp(s), Some(a))),
-            Listener::Unix(l) => l.accept().map(|(s, _)| (Stream::Unix(s), None)),
-        }
+        let (fd, client) = sys::accept(self.raw_fd())?;
+        Ok(match self {
+            Listener::Tcp(_) => (Stream::Tcp(fd.into()), client),
+            Listener::Unix(_) => (Stream::Unix(fd.into()), None),
+        })
     }
 }
 
@@ -424,18 +425,18 @@ impl Write for Stream {
 
 /// The management variables `GET_VALUES` answers (`fcgi_mgmt_vars`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MgmtVars(pub Vec<(String, String)>);
+pub struct MgmtVars(pub Arc<[(String, String)]>);
 
 impl MgmtVars {
     /// `FCGI_MPXS_CONNS=0` (`fcgi_init()`) plus `FCGI_MAX_CONNS` and
     /// `FCGI_MAX_REQS`: the `PHP_FCGI_CHILDREN` value as given, else `1`.
     pub fn new(children: Option<&str>) -> Self {
         let n = children.unwrap_or("1").to_string();
-        MgmtVars(vec![
+        MgmtVars(Arc::new([
             ("FCGI_MPXS_CONNS".to_string(), "0".to_string()),
             ("FCGI_MAX_CONNS".to_string(), n.clone()),
             ("FCGI_MAX_REQS".to_string(), n),
-        ])
+        ]))
     }
 
     fn get(&self, name: &[u8]) -> Option<&str> {
@@ -468,6 +469,59 @@ pub enum Incoming {
     Failed,
 }
 
+/// Bytes read from a connection and not consumed yet: `data[pos..end]`.
+#[derive(Debug, Default)]
+struct Input {
+    data: Vec<u8>,
+    pos: usize,
+    end: usize,
+}
+
+impl Input {
+    fn len(&self) -> usize {
+        self.end - self.pos
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.data[self.pos..self.end]
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.pos += n;
+        if self.pos == self.end {
+            self.pos = 0;
+            self.end = 0;
+        }
+    }
+
+    /// Room behind what is there, so that `want` bytes fit in all.
+    fn space(&mut self, want: usize) -> &mut [u8] {
+        if self.data.len() - self.pos < want.max(HEADER_LEN) {
+            self.data.copy_within(self.pos..self.end, 0);
+            self.end -= self.pos;
+            self.pos = 0;
+        }
+        let size = want.max(IN_BUF);
+        if self.data.len() < size {
+            self.data.resize(size, 0);
+        }
+        &mut self.data[self.end..]
+    }
+
+    /// Moves what is there to `buf`, and gives the count.
+    fn take(&mut self, buf: &mut [u8]) -> usize {
+        let n = self.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+        self.consume(n);
+        n
+    }
+}
+
+thread_local! {
+    /// The buffers of the last connection that ended, for the next one.
+    static SPARE: RefCell<Option<(Input, Vec<u8>)>> = const { RefCell::new(None) };
+}
+
 /// `fcgi_request`: one connection and the request on it.
 #[derive(Debug)]
 pub struct Connection {
@@ -479,6 +533,8 @@ pub struct Connection {
     ended: Cell<bool>,
     in_len: Cell<usize>,
     in_pad: Cell<usize>,
+    /// What was read ahead.
+    input: RefCell<Input>,
     /// `out_buf`: records not sent yet.
     out: RefCell<Vec<u8>>,
     /// Offset and type of the open record in `out` (`out_hdr`).
@@ -498,6 +554,12 @@ impl Connection {
     /// A connection on `stream`.
     pub fn new(stream: Stream) -> Self {
         let tcp = matches!(stream, Stream::Tcp(_));
+        let (input, out) = SPARE.with(|s| s.borrow_mut().take()).unwrap_or_else(|| {
+            (
+                Input::default(),
+                Vec::with_capacity(OUT_BUF + HEADER_LEN * 2),
+            )
+        });
         Connection {
             stream: RefCell::new(Some(stream)),
             tcp,
@@ -507,7 +569,8 @@ impl Connection {
             ended: Cell::new(false),
             in_len: Cell::new(0),
             in_pad: Cell::new(0),
-            out: RefCell::new(Vec::with_capacity(OUT_BUF + HEADER_LEN * 2)),
+            input: RefCell::new(input),
+            out: RefCell::new(out),
             out_hdr: Cell::new(None),
             refused: RefCell::new(Vec::new()),
             watch_off: Cell::new(false),
@@ -533,10 +596,84 @@ impl Connection {
 
     /// `safe_read()` of exactly `buf.len()` bytes.
     fn read_exact(&self, buf: &mut [u8]) -> bool {
-        match self.stream.borrow_mut().as_mut() {
-            Some(s) => s.read_exact(buf).is_ok(),
-            None => false,
+        let n = self.input.borrow_mut().take(buf);
+        n == buf.len()
+            || match self.stream.borrow_mut().as_mut() {
+                Some(s) => s.read_exact(&mut buf[n..]).is_ok(),
+                None => false,
+            }
+    }
+
+    /// Waits until `n` bytes are read ahead; `false` when the connection
+    /// ends before.
+    fn fill(&self, n: usize) -> bool {
+        let mut input = self.input.borrow_mut();
+        while input.len() < n {
+            let mut stream = self.stream.borrow_mut();
+            let Some(s) = stream.as_mut() else {
+                return false;
+            };
+            match s.read(input.space(n)) {
+                Ok(0) => return false,
+                Ok(got) => input.end += got,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
         }
+        true
+    }
+
+    /// Reads ahead what is there already, until `n` bytes are: how many
+    /// are, or why there are none, or the end of the connection.
+    fn fill_now(&self, fd: RawFd, n: usize) -> sys::Received {
+        let mut input = self.input.borrow_mut();
+        while input.len() < n {
+            match sys::receive_now(fd, input.space(n)) {
+                sys::Received::Bytes(got) => input.end += got,
+                sys::Received::Nothing if input.len() > 0 => break,
+                other => return other,
+            }
+        }
+        sys::Received::Bytes(input.len())
+    }
+
+    /// Whether input read ahead waits to be consumed.
+    pub fn has_input(&self) -> bool {
+        self.input.borrow().len() > 0
+    }
+
+    /// Takes the empty `STDIN` record that ends the request's body when it
+    /// was read ahead.
+    pub fn skip_end_of_body(&self) {
+        let mut input = self.input.borrow_mut();
+        if self.in_len.get() != 0 || input.len() < HEADER_LEN {
+            return;
+        }
+        let mut head = [0u8; HEADER_LEN];
+        head.copy_from_slice(&input.bytes()[..HEADER_LEN]);
+        let hdr = Header::parse(head);
+        let whole = HEADER_LEN + hdr.padding;
+        if hdr.version >= VERSION_1
+            && hdr.kind == STDIN
+            && hdr.id == self.id.get()
+            && hdr.len == 0
+            && input.len() >= whole
+        {
+            input.consume(whole);
+        }
+    }
+
+    /// Gives `f` the content of the record `hdr` heads, read in whole with
+    /// its padding; `None` when the connection ends before.
+    fn with_content<R>(&self, hdr: &Header, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        let whole = hdr.len + hdr.padding;
+        if !self.fill(whole) {
+            return None;
+        }
+        let mut input = self.input.borrow_mut();
+        let r = f(&input.bytes()[..hdr.len]);
+        input.consume(whole);
+        Some(r)
     }
 
     /// `safe_write()` of all of `buf`.
@@ -548,10 +685,11 @@ impl Connection {
     }
 
     fn read_header(&self) -> Option<Header> {
-        let mut b = [0u8; HEADER_LEN];
-        if !self.read_exact(&mut b) {
+        if !self.fill(HEADER_LEN) {
             return None;
         }
+        let mut b = [0u8; HEADER_LEN];
+        self.input.borrow_mut().take(&mut b);
         let h = Header::parse(b);
         (h.version >= VERSION_1).then_some(h)
     }
@@ -570,7 +708,7 @@ impl Connection {
         self.out.borrow_mut().clear();
         self.out_hdr.set(None);
         *self.mgmt.borrow_mut() = Some(mgmt.clone());
-        let mut env = Env::new();
+        let mut env = Env::with_capacity(ENV_ROOM);
 
         let Some(mut hdr) = self.read_header() else {
             return Incoming::Failed;
@@ -592,20 +730,21 @@ impl Connection {
             return Incoming::Failed;
         }
         self.id.set(hdr.id);
-        let mut buf = vec![0u8; MAX_LENGTH + HEADER_LEN];
 
         if hdr.kind == BEGIN_REQUEST && hdr.len == 8 {
-            if !self.read_exact(&mut buf[..hdr.len + hdr.padding]) {
+            let Some((role, flags)) =
+                self.with_content(&hdr, |b| (u16::from_be_bytes([b[0], b[1]]), b[2]))
+            else {
                 return Incoming::Failed;
-            }
-            self.keep.set(buf[2] & KEEP_CONN != 0);
+            };
+            self.keep.set(flags & KEEP_CONN != 0);
             if self.keep.get() && self.tcp && !self.nodelay.get() {
                 if let Some(Stream::Tcp(s)) = self.stream.borrow().as_ref() {
                     let _ = s.set_nodelay(true);
                 }
                 self.nodelay.set(true);
             }
-            let role: &[u8] = match u16::from_be_bytes([buf[0], buf[1]]) {
+            let role: &[u8] = match role {
                 RESPONDER => b"RESPONDER",
                 AUTHORIZER => b"AUTHORIZER",
                 FILTER => b"FILTER",
@@ -617,8 +756,7 @@ impl Connection {
             };
             while hdr.kind == PARAMS && hdr.len > 0 {
                 if hdr.len + hdr.padding > MAX_LENGTH
-                    || !self.read_exact(&mut buf[..hdr.len + hdr.padding])
-                    || !get_params(&mut env, &buf[..hdr.len])
+                    || self.with_content(&hdr, |b| get_params(&mut env, b)) != Some(true)
                 {
                     self.keep.set(false);
                     return Incoming::Failed;
@@ -631,9 +769,7 @@ impl Connection {
             }
             Incoming::Request(env)
         } else if hdr.kind == GET_VALUES {
-            if !self.read_exact(&mut buf[..hdr.len + hdr.padding])
-                || !self.answer_get_values(mgmt, &buf[..hdr.len])
-            {
+            if self.with_content(&hdr, |b| self.answer_get_values(mgmt, b)) != Some(true) {
                 self.keep.set(false);
                 return Incoming::Failed;
             }
@@ -697,7 +833,8 @@ impl Connection {
     /// - `GET_VALUES`: answered; another management record:
     ///   `FCGI_UNKNOWN_TYPE`.
     ///
-    /// Only whole records are read, so this never blocks; inside a `STDIN`
+    /// Only whole records are consumed, and what is not there yet is not
+    /// waited for, so this never blocks; inside a `STDIN`
     /// record the script did not read to its end, only the end of the
     /// connection is looked for.
     pub fn check_peer(&self) -> Peer {
@@ -714,16 +851,17 @@ impl Connection {
             if self.in_len.get() != 0 {
                 return self.stop_watching();
             }
-            let mut head = [0u8; HEADER_LEN];
-            let waiting = match sys::peek(fd, &mut head) {
-                sys::Peeked::Bytes(n) => n,
-                sys::Peeked::Nothing => return Peer::Waiting,
-                sys::Peeked::Closed => return self.end_of_input(fd),
-                sys::Peeked::Failed(errno) => return self.failed(errno),
+            let waiting = match self.fill_now(fd, HEADER_LEN) {
+                sys::Received::Bytes(n) => n,
+                sys::Received::Nothing => return Peer::Waiting,
+                sys::Received::Closed => return self.end_of_input(fd),
+                sys::Received::Failed(errno) => return self.failed(errno),
             };
             if waiting < HEADER_LEN {
                 return self.partial(fd);
             }
+            let mut head = [0u8; HEADER_LEN];
+            head.copy_from_slice(&self.input.borrow().bytes()[..HEADER_LEN]);
             let hdr = Header::parse(head);
             if hdr.version < VERSION_1 {
                 return self.lost();
@@ -747,11 +885,11 @@ impl Connection {
                 return self.stop_watching();
             }
             let mut rec = vec![0u8; HEADER_LEN + hdr.len + hdr.padding];
-            let waiting = match sys::peek(fd, &mut rec) {
-                sys::Peeked::Bytes(n) => n,
-                sys::Peeked::Nothing => return self.partial(fd),
-                sys::Peeked::Closed => return self.end_of_input(fd),
-                sys::Peeked::Failed(errno) => return self.failed(errno),
+            let waiting = match self.fill_now(fd, rec.len()) {
+                sys::Received::Bytes(n) => n,
+                sys::Received::Nothing => return self.partial(fd),
+                sys::Received::Closed => return self.end_of_input(fd),
+                sys::Received::Failed(errno) => return self.failed(errno),
             };
             if waiting < rec.len() {
                 return self.partial(fd);
@@ -869,10 +1007,13 @@ impl Connection {
                 }
             }
             let want = (buf.len() - n).min(self.in_len.get());
-            let got = match self.stream.borrow_mut().as_mut() {
-                Some(s) => s.read(&mut buf[n..n + want]).unwrap_or(0),
-                None => 0,
-            };
+            let mut got = self.input.borrow_mut().take(&mut buf[n..n + want]);
+            if got == 0 {
+                got = match self.stream.borrow_mut().as_mut() {
+                    Some(s) => s.read(&mut buf[n..n + want]).unwrap_or(0),
+                    None => 0,
+                };
+            }
             if got == 0 {
                 self.keep.set(false);
                 return n;
@@ -897,7 +1038,7 @@ impl Connection {
     pub fn read_body(&self, content_length: usize) -> Vec<u8> {
         // Grown as the data arrives: CONTENT_LENGTH is the client's claim.
         let mut body = Vec::new();
-        let mut chunk = vec![0u8; 64 * 1024];
+        let mut chunk = vec![0u8; content_length.min(64 * 1024)];
         while body.len() < content_length {
             let want = (content_length - body.len()).min(chunk.len());
             let n = self.read(&mut chunk[..want]);
@@ -1001,14 +1142,31 @@ impl Connection {
         let Some(mut s) = self.stream.borrow_mut().take() else {
             return;
         };
-        // A partly read STDIN record does not outlive its connection.
+        // A partly read STDIN record does not outlive its connection, nor
+        // what was read ahead.
         self.in_len.set(0);
+        let mut input = self.input.borrow_mut();
+        let ahead = input.len();
+        input.consume(ahead);
         if !force {
             s.shutdown_write();
             let mut buf = [0u8; 8];
             while s.read(&mut buf).is_ok_and(|n| n > 0) {}
         }
         self.nodelay.set(false);
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let mut input = std::mem::take(self.input.get_mut());
+        let mut out = std::mem::take(self.out.get_mut());
+        // The room a large record took is not kept.
+        if input.data.len() <= IN_BUF && out.capacity() <= OUT_BUF * 2 {
+            (input.pos, input.end) = (0, 0);
+            out.clear();
+            let _ = SPARE.try_with(|s| *s.borrow_mut() = Some((input, out)));
+        }
     }
 }
 
@@ -1064,10 +1222,9 @@ pub struct Server {
 }
 
 impl Server {
-    /// A server on `listener`. Accepting is non-blocking underneath, so
-    /// that SIGTERM ends the wait (`accept()` without `SA_RESTART`).
+    /// A server on `listener`. SIGTERM ends the wait for a connection
+    /// (`accept()` without `SA_RESTART`).
     pub fn new(listener: Listener, allowed: Option<Vec<IpAddr>>, mgmt: MgmtVars) -> Self {
-        let _ = listener.set_nonblocking();
         Server {
             listener,
             allowed,
@@ -1112,19 +1269,18 @@ impl Server {
             if sys::in_shutdown() {
                 return None;
             }
-            // A signal ends the wait (then `in_shutdown` is checked); an
-            // error shows in `accept()`.
-            if sys::poll_in(self.listener.raw_fd(), -1) == sys::Poll::Interrupted {
-                continue;
-            }
+            // A signal ends the wait (then `in_shutdown` is checked).
             let (stream, client) = match self.listener.accept() {
                 Ok(x) => x,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    // A listener that was handed to us non-blocking.
+                    sys::poll_in(self.listener.raw_fd(), -1);
+                    continue;
+                }
                 Err(e)
                     if matches!(
                         e.kind(),
-                        std::io::ErrorKind::WouldBlock
-                            | std::io::ErrorKind::Interrupted
-                            | std::io::ErrorKind::ConnectionAborted
+                        std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted
                     ) =>
                 {
                     continue
@@ -1139,10 +1295,17 @@ impl Server {
                 ));
                 continue;
             }
+            let fd = stream.raw_fd();
+            let conn = Connection::new(stream);
+            // Mostly the request is there already; the end of the connection
+            // and errors show when it is read.
+            if conn.fill_now(fd, 1) != sys::Received::Nothing {
+                return Some(conn);
+            }
             loop {
-                match sys::poll_in(stream.raw_fd(), 5000) {
+                match sys::poll_in(fd, 5000) {
                     sys::Poll::Interrupted => {}
-                    sys::Poll::Readable => return Some(Connection::new(stream)),
+                    sys::Poll::Readable => return Some(conn),
                     sys::Poll::NotReadable => break,
                 }
             }

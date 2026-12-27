@@ -24,6 +24,37 @@ pub fn hash_update(list: &mut Vec<(Vec<u8>, Vec<u8>)>, key: &[u8], value: Vec<u8
     }
 }
 
+/// `apache_request_headers()` of the CGI SAPI: `HTTP_FOO_BAR` becomes
+/// `Foo-Bar`, plus `Content-Type` and `Content-Length`.
+pub fn request_header_name(var: &[u8]) -> Option<Vec<u8>> {
+    if var.len() > 5 && var.starts_with(b"HTTP_") {
+        let p = &var[5..];
+        let mut out = Vec::with_capacity(p.len());
+        out.push(p[0]);
+        let mut i = 1;
+        while i < p.len() {
+            let c = p[i];
+            if c == b'_' {
+                out.push(b'-');
+                i += 1;
+                if let Some(&n) = p.get(i) {
+                    out.push(n);
+                    i += 1;
+                }
+                continue;
+            }
+            out.push(c.to_ascii_lowercase());
+            i += 1;
+        }
+        return Some(out);
+    }
+    match var {
+        b"CONTENT_TYPE" => Some(b"Content-Type".to_vec()),
+        b"CONTENT_LENGTH" => Some(b"Content-Length".to_vec()),
+        _ => None,
+    }
+}
+
 /// `php_cli_server_request`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Request {

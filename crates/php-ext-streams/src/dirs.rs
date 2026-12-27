@@ -335,6 +335,10 @@ fn realpath_cache_size(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 /// `php_execute_script()` resolves the primary script with
 /// `expand_filepath()`, which leaves its directories in the realpath cache.
 fn prime_realpath_cache(vm: &mut Vm) {
+    // The other SAPIs have no script yet, and look theirs up themselves.
+    if !crate::sapi_is_cli() {
+        return;
+    }
     let script = vm.script_path.as_bytes().to_vec();
     if script.is_empty() || !php_streams::util::os_path(&script).is_file() {
         return;

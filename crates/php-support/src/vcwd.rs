@@ -17,12 +17,20 @@ use std::path::{Path, PathBuf};
 
 #[cfg(feature = "zts")]
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::io;
     use std::path::{Path, PathBuf};
 
     thread_local! {
         static CWD: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        /// The process's working directory is this thread's
+        /// ([`use_process_cwd`]).
+        static OWNS_PROCESS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub fn use_process_cwd() {
+        OWNS_PROCESS.with(|o| o.set(true));
+        reset_thread_cwd();
     }
 
     pub fn current_dir() -> io::Result<PathBuf> {
@@ -38,6 +46,12 @@ mod imp {
     }
 
     pub fn set_current_dir(path: &Path) -> io::Result<()> {
+        if OWNS_PROCESS.with(Cell::get) {
+            std::env::set_current_dir(path)?;
+            // Asked for when a relative path needs it.
+            reset_thread_cwd();
+            return Ok(());
+        }
         let target = resolve(path);
         let canonical = std::fs::canonicalize(&target)?;
         let meta = std::fs::metadata(&canonical)?;
@@ -120,6 +134,9 @@ mod imp {
 
     #[inline]
     pub fn reset_thread_cwd() {}
+
+    #[inline]
+    pub fn use_process_cwd() {}
 }
 
 /// Returns the current thread's working directory (`VCWD_GETCWD`).
@@ -156,6 +173,14 @@ pub fn resolve_bytes(path: &[u8]) -> Vec<u8> {
 /// re-reads the process working directory.
 pub fn reset_thread_cwd() {
     imp::reset_thread_cwd();
+}
+
+/// Makes the process's working directory this thread's own: changing it is
+/// one `chdir()`, as in a build of C PHP without threads, where the virtual
+/// one is resolved link by link. For a process with one PHP thread (a worker
+/// of php-fpm or php-cgi).
+pub fn use_process_cwd() {
+    imp::use_process_cwd();
 }
 
 #[cfg(all(test, feature = "zts"))]

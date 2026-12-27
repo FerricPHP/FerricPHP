@@ -266,7 +266,7 @@ impl Running {
         request.path_translated = Some(dispatcher.as_os_str().as_bytes().to_vec());
         let cgi = CgiInfo {
             php_self: conn.php_self.clone(),
-            fcgi_env: Some(conn.vars.clone()),
+            fcgi_env: Some(Rc::new(conn.vars.clone())),
             preread: Some(super::dispatcher()),
             ..CgiInfo::default()
         };

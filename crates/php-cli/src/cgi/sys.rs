@@ -127,12 +127,12 @@ pub fn poll_in(fd: RawFd, timeout_ms: i32) -> Poll {
     }
 }
 
-/// What [`peek`] saw on a socket.
+/// What [`receive_now`] got from a socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Peeked {
-    /// This many bytes wait to be read (they stay unread).
+pub enum Received {
+    /// This many bytes.
     Bytes(usize),
-    /// Nothing waits.
+    /// Nothing is there yet.
     Nothing,
     /// The peer closed the connection.
     Closed,
@@ -141,32 +141,24 @@ pub enum Peeked {
     Failed(i32),
 }
 
-/// `recv(fd, buf, MSG_PEEK | MSG_DONTWAIT)`: what waits on the socket,
-/// without reading it and without waiting.
-pub fn peek(fd: RawFd, buf: &mut [u8]) -> Peeked {
+/// `recv(fd, buf, MSG_DONTWAIT)`: what is there already, without waiting.
+pub fn receive_now(fd: RawFd, buf: &mut [u8]) -> Received {
     loop {
         // SAFETY: `buf` is valid for writes of `buf.len()` bytes for the
-        // whole call; `MSG_PEEK` leaves the data queued.
-        let n = unsafe {
-            libc::recv(
-                fd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                libc::MSG_PEEK | libc::MSG_DONTWAIT,
-            )
-        };
+        // whole call.
+        let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
         if n == 0 {
-            return Peeked::Closed;
+            return Received::Closed;
         }
         if n > 0 {
-            return Peeked::Bytes(n.unsigned_abs());
+            return Received::Bytes(n.unsigned_abs());
         }
         match errno() {
             libc::EINTR => {}
-            libc::EAGAIN => return Peeked::Nothing,
+            libc::EAGAIN => return Received::Nothing,
             // The peer reset the connection: it is gone, as with end of file.
-            libc::ECONNRESET => return Peeked::Closed,
-            other => return Peeked::Failed(other),
+            libc::ECONNRESET => return Received::Closed,
+            other => return Received::Failed(other),
         }
     }
 }
@@ -202,6 +194,7 @@ pub fn peer_hung_up(fd: RawFd) -> bool {
 }
 
 /// A pipe, both ends close-on-exec (`pipe2(O_CLOEXEC)`).
+#[cfg(not(target_os = "linux"))]
 pub fn pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
     let mut fds = [0 as libc::c_int; 2];
     // SAFETY: `fds` is valid for writes of two descriptors.
@@ -219,6 +212,7 @@ pub fn pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
 }
 
 /// What [`wait_either`] woke for.
+#[cfg(not(target_os = "linux"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Woke {
     /// The socket has something to read, or its peer closed it.
@@ -231,6 +225,7 @@ pub enum Woke {
 
 /// Waits until `control` is readable or, when `socket` is given, the
 /// socket has something to read or was closed by its peer.
+#[cfg(not(target_os = "linux"))]
 pub fn wait_either(control: RawFd, socket: Option<RawFd>) -> Woke {
     let mut fds = [
         libc::pollfd {
@@ -261,6 +256,154 @@ pub fn wait_either(control: RawFd, socket: Option<RawFd>) -> Woke {
             return Woke::Socket;
         }
     }
+}
+
+/// `accept4(listener, SOCK_CLOEXEC)`: waits for a connection as `accept()`
+/// of a blocking listener does: one of the waiting processes wakes for it,
+/// and a signal ends the wait (`EINTR`, which the standard library's
+/// `accept()` hides). The client's address is `None` for a Unix socket.
+pub fn accept(
+    listener: RawFd,
+) -> std::io::Result<(std::os::fd::OwnedFd, Option<std::net::SocketAddr>)> {
+    // SAFETY: `sockaddr_storage` is plain old data; zeroed is a valid value.
+    let mut sa: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr_storage>())
+        .unwrap_or(libc::socklen_t::MAX);
+    let (sa_ptr, len_ptr) = (std::ptr::addr_of_mut!(sa).cast(), &raw mut len);
+    // SAFETY: `sa` and `len` are valid for writes for the whole call.
+    #[cfg(target_os = "linux")]
+    let fd = unsafe { libc::accept4(listener, sa_ptr, len_ptr, libc::SOCK_CLOEXEC) };
+    // SAFETY: as above; `fcntl()` takes plain integers.
+    #[cfg(not(target_os = "linux"))]
+    let fd = unsafe {
+        let fd = libc::accept(listener, sa_ptr, len_ptr);
+        if fd >= 0 {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        fd
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a new descriptor, owned by no one else.
+    let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+    let client = match libc::c_int::from(sa.ss_family) {
+        libc::AF_INET => {
+            // SAFETY: the family says that the storage holds a `sockaddr_in`.
+            let v4 = unsafe { &*std::ptr::addr_of!(sa).cast::<libc::sockaddr_in>() };
+            let ip = std::net::Ipv4Addr::from(u32::from_be(v4.sin_addr.s_addr));
+            Some((ip, u16::from_be(v4.sin_port)).into())
+        }
+        libc::AF_INET6 => {
+            // SAFETY: the family says that the storage holds a `sockaddr_in6`.
+            let v6 = unsafe { &*std::ptr::addr_of!(sa).cast::<libc::sockaddr_in6>() };
+            let ip = std::net::Ipv6Addr::from(v6.sin6_addr.s6_addr);
+            Some((ip, u16::from_be(v6.sin6_port)).into())
+        }
+        _ => None,
+    };
+    Ok((fd, client))
+}
+
+/// `close(fd)` of a descriptor the caller owns; async-signal-safe.
+#[cfg(target_os = "linux")]
+pub fn close(fd: RawFd) {
+    // SAFETY: close(2) on a plain integer.
+    unsafe { libc::close(fd) };
+}
+
+/// `epoll_create1(EPOLL_CLOEXEC)`.
+#[cfg(target_os = "linux")]
+pub fn epoll_create() -> std::io::Result<RawFd> {
+    // SAFETY: takes a plain integer.
+    let fd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(fd)
+}
+
+/// Has `epoll` report once, with `data`, that `socket` has something to read
+/// or was closed by its peer (at once when that is so already).
+#[cfg(target_os = "linux")]
+pub fn epoll_once(epoll: RawFd, socket: RawFd, data: u64) -> std::io::Result<()> {
+    #[allow(clippy::cast_sign_loss)] // EPOLLONESHOT is the 30th bit
+    let mut event = libc::epoll_event {
+        events: (libc::EPOLLIN | libc::EPOLLRDHUP | libc::EPOLLONESHOT) as u32,
+        u64: data,
+    };
+    for op in [libc::EPOLL_CTL_ADD, libc::EPOLL_CTL_MOD] {
+        // SAFETY: `event` is valid for the whole call.
+        if unsafe { libc::epoll_ctl(epoll, op, socket, &raw mut event) } == 0 {
+            return Ok(());
+        }
+        // In the set already: its event is asked for again.
+        if errno() != libc::EEXIST {
+            break;
+        }
+    }
+    Err(std::io::Error::last_os_error())
+}
+
+/// Takes `socket` out of `epoll`.
+#[cfg(target_os = "linux")]
+pub fn epoll_remove(epoll: RawFd, socket: RawFd) -> std::io::Result<()> {
+    // SAFETY: `EPOLL_CTL_DEL` ignores the event.
+    let r = unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_DEL, socket, std::ptr::null_mut()) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Waits for the next event of `epoll` and gives its `data`.
+#[cfg(target_os = "linux")]
+pub fn epoll_next(epoll: RawFd) -> std::io::Result<u64> {
+    let mut event = libc::epoll_event { events: 0, u64: 0 };
+    loop {
+        // SAFETY: `event` is valid for writes of one event.
+        match unsafe { libc::epoll_wait(epoll, &raw mut event, 1, -1) } {
+            1 => return Ok(event.u64),
+            n if n < 0 && errno() != libc::EINTR => return Err(std::io::Error::last_os_error()),
+            _ => {}
+        }
+    }
+}
+
+/// Runs `f` with every signal blocked on this thread: a thread `f` starts
+/// keeps them blocked.
+#[cfg(target_os = "linux")]
+pub fn with_signals_blocked<R>(f: impl FnOnce() -> R) -> R {
+    // SAFETY: `sigset_t` is plain old data, filled by `sigfillset` and
+    // `pthread_sigmask`, which changes only the calling thread's mask.
+    unsafe {
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        let mut before: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&raw mut all);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const all, &raw mut before);
+        let r = f();
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const before, std::ptr::null_mut());
+        r
+    }
+}
+
+/// Has every later `fork()` of this process run `f` in the child (once,
+/// however often it is asked for).
+#[cfg(target_os = "linux")]
+pub fn on_fork_child(f: extern "C" fn()) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: `f` stays valid for the life of the process, and does only
+        // what is async-signal-safe (its caller's word).
+        unsafe {
+            libc::pthread_atfork(
+                None,
+                None,
+                Some(std::mem::transmute::<extern "C" fn(), unsafe extern "C" fn()>(f)),
+            );
+        }
+    });
 }
 
 extern "C" fn shutdown_handler(signo: libc::c_int) {

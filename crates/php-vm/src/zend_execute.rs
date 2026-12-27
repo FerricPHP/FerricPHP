@@ -131,7 +131,7 @@ pub struct OpArray {
     pub scope_lc: Option<Vec<u8>>,
     /// `arg_info`: the parameters' names and types (the old unit's, set
     /// when the op array is attached to its function).
-    pub arg_info: Vec<crate::opcode::ParamInfo>,
+    pub arg_info: std::rc::Rc<[crate::opcode::ParamInfo]>,
     /// `static_variables`: the initial values of its `static` variables.
     pub static_variables: Vec<Value>,
 }
@@ -390,12 +390,12 @@ fn may_be_mask(ty: &crate::types::TypeDecl) -> u32 {
 /// type mask in `op2` (`ZEND_TYPE_FULL_MASK`, or `MAY_BE_ANY` untyped).
 pub fn attach_arg_info(
     oa: &mut OpArray,
-    params: &[crate::opcode::ParamInfo],
+    params: &std::rc::Rc<[crate::opcode::ParamInfo]>,
     return_type: Option<&crate::types::TypeDecl>,
 ) {
     oa.return_type = return_type.cloned().map(std::rc::Rc::new);
     oa.return_mask = return_type.map_or(0, may_be_mask);
-    oa.arg_info = params.to_vec();
+    oa.arg_info = params.clone();
     oa.has_type_hints = params.iter().any(|p| p.ty.is_some());
     oa.ref_args = params
         .iter()
@@ -10612,7 +10612,27 @@ unsafe fn init_method_frame<const BORROW: bool>(
         set_frame_this(frame, o);
         (*frame).prev_execute_data = (*ex).call;
         (*ex).call = frame;
+        prefetch_callee(oa, argc);
         next(opline)
+    }
+}
+
+/// Asks for what a user function reads first when its frame, just pushed
+/// with `argc` arguments, is entered: its first op (`ZEND_DO_FCALL` jumps to
+/// that op's handler) and the start of its run-time cache. Most functions
+/// run for the first time in a while when they are called, and the
+/// arguments are sent in the meantime.
+///
+/// # Safety
+/// `oa` is a live op array.
+#[inline(always)]
+unsafe fn prefetch_callee(oa: *const OpArray, argc: u32) {
+    // SAFETY: the caller's; `wrapping_add`: with more arguments than
+    // parameters the address may lie past the ops.
+    unsafe {
+        let skipped = if (*oa).has_type_hints { 0 } else { argc };
+        php_runtime::hint::prefetch((*oa).block.ops().as_ptr().wrapping_add(skipped as usize));
+        php_runtime::hint::prefetch((*oa).cache.as_ptr());
     }
 }
 
@@ -18571,6 +18591,7 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
         let call = (*vm.vm_stack).push_call_frame(used, call_info::NESTED, fbc.cast(), num_args, 0);
         (*call).prev_execute_data = (*ex).call;
         (*ex).call = call;
+        prefetch_callee(fbc, num_args);
         next(opline)
     }
 }
@@ -29424,6 +29445,7 @@ impl<const NS: bool> OpBody for InitFcallByName<NS> {
                     CALL_FRAME_SLOT + num_args as usize
                 } else {
                     let f = &*fbc.cast::<OpArray>();
+                    prefetch_callee(f, num_args);
                     CALL_FRAME_SLOT
                         + (num_args + f.t + f.last_var - f.num_args.min(num_args)) as usize
                 }) * size_of::<Value>();
@@ -33118,7 +33140,7 @@ fn build_op_array_with_decls(
         live_range,
         decls: None,
         scope_lc: c.class_lc,
-        arg_info: Vec::new(),
+        arg_info: std::rc::Rc::default(),
         has_type_hints: false,
         return_type: None,
         return_mask: 0,
@@ -33887,7 +33909,7 @@ pub(crate) fn build_unit_op_array(
                 // alone): declared here, its old op array empty.
                 let u = std::rc::Rc::new(crate::func::UserFunction {
                     name: f.function_name.clone(),
-                    params: Vec::new(),
+                    params: std::rc::Rc::default(),
                     required: f.required_num_args,
                     return_type: None,
                     flags: 0,
@@ -34224,7 +34246,7 @@ mod tests {
             statics_of: std::ptr::null(),
             fn_flags: 0,
             ref_args: 0,
-            arg_info: Vec::new(),
+            arg_info: std::rc::Rc::default(),
             has_type_hints: false,
             return_type: None,
             strict_types: false,
@@ -34382,7 +34404,7 @@ mod tests {
             ref_args: 0,
             statics_of: std::ptr::null(),
             fn_flags: 0,
-            arg_info: Vec::new(),
+            arg_info: std::rc::Rc::default(),
             has_type_hints: false,
             return_type: None,
             strict_types: false,

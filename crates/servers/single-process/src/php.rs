@@ -544,7 +544,7 @@ fn job_ctx(
         .and_then(|(scripts, path)| scripts.get(std::path::Path::new(OsStr::from_bytes(path))));
     let cgi = CgiInfo {
         php_self: job.php_self,
-        fcgi_env: Some(job.vars),
+        fcgi_env: Some(Rc::new(job.vars)),
         preread,
         ..CgiInfo::default()
     };
@@ -847,7 +847,7 @@ pub(crate) fn log_ctx(
     .collect();
     let cgi = CgiInfo {
         php_self: name,
-        fcgi_env: Some(vars),
+        fcgi_env: Some(Rc::new(vars)),
         preread,
         ..CgiInfo::default()
     };

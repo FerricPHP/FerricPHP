@@ -691,7 +691,7 @@ fn build_fn_host_inner(
     Ok(Rc::new(UserFunction {
         // (Interned: calls hold the same string, `declared_name`.)
         name: ZStr::from(host_name(record)).into_interned(),
-        params,
+        params: params.into(),
         required,
         return_type,
         flags: fl,
@@ -1540,7 +1540,7 @@ pub(crate) fn build_main_host(
 ) -> Rc<UserFunction> {
     Rc::new(UserFunction {
         name: ZStr::empty(),
-        params: Vec::new(),
+        params: Rc::default(),
         required: 0,
         return_type: None,
         flags: 0,
@@ -1595,7 +1595,7 @@ mod tests {
     fn dummy_host(name: &str) -> Rc<UserFunction> {
         Rc::new(UserFunction {
             name: ZStr::from(name),
-            params: Vec::new(),
+            params: Rc::default(),
             required: 0,
             return_type: None,
             flags: 0,
