@@ -9,8 +9,7 @@ use super::classbuilder::ClassBuilder;
 use crate::class::cflags;
 use crate::func::{flags, Args};
 use crate::vm::{Vm, VmResult};
-use php_runtime::Owned;
-use php_runtime::{ArrayKey, Obj, Value, ZStr};
+use php_runtime::{Obj, Value, ZStr};
 
 const PUB: u32 = flags::PUBLIC;
 
@@ -26,20 +25,8 @@ fn attribute_construct(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `INCOMPLETE_CLASS_MSG` (`ext/standard/incomplete_class.c`).
 fn incomplete_msg(o: &Obj, what: &str) -> String {
-    let d = crate::object::data(o);
-    let name = d
-        .dynamic
-        .borrow()
-        .as_ref()
-        .and_then(|t| {
-            t.get(&ArrayKey::Str(ZStr::from("__PHP_Incomplete_Class_Name")))
-                .map(Value::deref)
-        })
-        .and_then(|v| match v.into_owned() {
-            Owned::Str(s) => Some(s.to_string_lossy()),
-            _ => None,
-        })
-        .unwrap_or_else(|| "unknown".into());
+    let name =
+        super::serial::incomplete_name(o).map_or_else(|| "unknown".into(), |s| s.to_string_lossy());
     format!(
         "The script tried to {what} on an incomplete object. Please ensure that the class definition \"{name}\" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition"
     )

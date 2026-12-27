@@ -137,6 +137,7 @@ mod php_cli_tests {
     mod include_replaced_file_wrapper;
     mod include_reuse_memory;
     mod include_scope_cache;
+    mod incomplete_objects;
     mod inherited_method_sites;
     mod ini_options;
     mod internal_callbacks;

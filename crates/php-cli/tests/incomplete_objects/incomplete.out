@@ -1,0 +1,35 @@
+__PHP_Incomplete_Class
+  '__PHP_Incomplete_Class_Name' => "Gone"
+  'a' => 1
+  'b' => "x"
+  'c' => [2]
+  '5' => null
+  by reference '__PHP_Incomplete_Class_Name' => "Gone"
+  by reference 'a' => 1
+  by reference 'b' => "x"
+  by reference 'c' => [2]
+  by reference '5' => null
+  "Gone"
+  [2] name unknown
+unset
+O:22:"__PHP_Incomplete_Class":4:{s:1:"a";i:7;s:4:"~*~b";s:1:"x";s:7:"~Gone~c";a:1:{i:0;i:2;}s:1:"5";N;}
+still referred to
+  O:22:"__PHP_Incomplete_Class":1:{s:1:"a";i:1;}
+  [2] name unknown
+  [2] name unknown
+  name unknown
+  name unknown
+  name unknown
+bool(false)
+the reference gone
+  O:22:"__PHP_Incomplete_Class":1:{s:1:"a";i:1;}
+  [2] name unknown
+  [2] name unknown
+  name unknown
+  name unknown
+  name unknown
+bool(false)
+O:22:"__PHP_Incomplete_Class":1:{s:1:"a";i:1;}
+  [2] name unknown
+O:4:"Gone":1:{s:1:"a";i:1;}
+O:4:"Gone":1:{s:1:"a";i:1;} O:4:"Gone":1:{s:1:"a";i:1;}

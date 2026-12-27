@@ -591,7 +591,7 @@ impl Vm {
                 Some(r) => Value::Reference(r),
                 None => Value::Reference(self.property_ref(obj, &name)?),
             }
-        } else if name.as_bytes().first() == Some(&0) {
+        } else if fetch_refuses(obj, &name) {
             nul_dynamic_prop(obj, &name)
         } else {
             self.read_property(obj, &name, crate::opcode::FetchMode::Is)?
@@ -925,7 +925,7 @@ impl Vm {
         }
         let mut out = Vec::new();
         for (key, name, _) in self.visible_props(o)? {
-            let value = if name.as_bytes().first() == Some(&0) {
+            let value = if fetch_refuses(o, &name) {
                 nul_dynamic_prop(o, &name)
             } else {
                 self.read_property(o, &name, crate::opcode::FetchMode::Is)?
@@ -1169,7 +1169,16 @@ fn unmangled_key(name: &ZStr) -> Value {
     Value::Str(ZStr::from(prop))
 }
 
-/// Reads a NUL-prefixed dynamic property straight from the property table,
+/// Whether a property fetch would refuse what `foreach` finds in the table of
+/// properties: a name that starts with a NUL, and every property of a
+/// `__PHP_Incomplete_Class`.
+fn fetch_refuses(o: &Obj, name: &ZStr) -> bool {
+    let cls = object::class_of(o);
+    name.as_bytes().first() == Some(&0)
+        || (cls.hooks.is_some() && crate::builtins::serial::is_incomplete(cls))
+}
+
+/// Reads such a dynamic property straight from the property table,
 /// as `zend_fe_fetch_object_helper` does (a property fetch would reject the
 /// name).
 #[cold]
@@ -1183,9 +1192,9 @@ fn nul_dynamic_prop(o: &Obj, name: &ZStr) -> Value {
 }
 
 /// By-reference counterpart of [`nul_dynamic_prop`] (`ZEND_FE_FETCH_RW`);
-/// `None` for an ordinary name.
+/// `None` for one that a fetch finds.
 fn nul_dynamic_prop_ref(o: &Obj, name: &ZStr) -> Option<PhpRef> {
-    if name.as_bytes().first() != Some(&0) {
+    if !fetch_refuses(o, name) {
         return None;
     }
     object::data(o)

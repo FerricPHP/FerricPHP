@@ -388,20 +388,17 @@ fn put_class_header(buf: &mut Vec<u8>, name: &[u8]) {
     buf.extend_from_slice(b"\":");
 }
 
-/// The class name an incomplete object stands for (`php_lookup_class_name`).
-fn incomplete_name(o: &Obj) -> Option<ZStr> {
+/// The class name an incomplete object stands for (`php_lookup_class_name`):
+/// none when it has become a reference, which is not looked through.
+pub(super) fn incomplete_name(o: &Obj) -> Option<ZStr> {
     let d = object::data(o);
     let dynp = d.dynamic.borrow();
     match dynp
         .as_ref()?
-        .get(&ArrayKey::Str(ZStr::from(MAGIC_MEMBER)))
-        .map(Value::kind)
+        .get(&ArrayKey::Str(ZStr::from(MAGIC_MEMBER)))?
+        .kind()
     {
-        Some(Kind::Str(s)) => Some(s.clone()),
-        Some(Kind::Reference(r)) => match r.get().into_owned() {
-            Owned::Str(s) => Some(s),
-            _ => None,
-        },
+        Kind::Str(s) => Some(s.clone()),
         _ => None,
     }
 }
