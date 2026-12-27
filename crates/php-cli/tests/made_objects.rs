@@ -16,22 +16,13 @@ use std::process::Command;
 fn objects_and_closures_are_made_as_c_s() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/made_objects");
     let expected = include_str!("made_objects/main.out");
-    for templates in ["8", "0", "always"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_php"))
-            .args(["-n", "-d", "memory_limit=1G", "-d", "display_errors=1"])
-            .args(["-d", "error_reporting=-1", "-d", "html_errors=0"])
-            .args(["-d", "log_errors=0"])
-            .arg(dir.join("main.php"))
-            .env("BUZZS_JIT_TEMPLATES", templates)
-            .output()
-            .expect("run php");
-        let shown =
-            String::from_utf8_lossy(&out.stdout).replace(&format!("{}/", dir.display()), "");
-        assert_eq!(
-            shown,
-            expected,
-            "BUZZS_JIT_TEMPLATES={templates}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-d", "memory_limit=1G", "-d", "display_errors=1"])
+        .args(["-d", "error_reporting=-1", "-d", "html_errors=0"])
+        .args(["-d", "log_errors=0"])
+        .arg(dir.join("main.php"))
+        .output()
+        .expect("run php");
+    let shown = String::from_utf8_lossy(&out.stdout).replace(&format!("{}/", dir.display()), "");
+    assert_eq!(shown, expected, "{}", String::from_utf8_lossy(&out.stderr));
 }

@@ -299,8 +299,6 @@ impl ImageBuilder {
             arg_info: self.params(&oa.arg_info),
             has_type_hints: oa.has_type_hints,
             // (The ops are copied with their handlers.)
-            templated: oa.templated.clone(),
-            strikes: Cell::new(0),
             return_type: oa.return_type.clone(),
             scope_ptr: Cell::new(0),
             closure_data: std::ptr::null(),

@@ -23,11 +23,10 @@ fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/trivial_methods")
 }
 
-fn php(templates: &str) -> Command {
+fn php() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_php"));
     cmd.args(["-n", "-d", "display_errors=1", "-d", "html_errors=0"])
         .args(["-d", "opcache.file_update_protection=0"])
-        .env("BUZZS_JIT_TEMPLATES", templates)
         .current_dir(dir());
     cmd
 }
@@ -42,15 +41,13 @@ fn same(shown: &str, expected: &str, what: &str) {
 }
 
 fn script(file: &str, expected: &str) {
-    for templates in ["0", "1", "always"] {
-        for opcache in ["0", "1"] {
-            let out = php(templates)
-                .args(["-d", &format!("opcache.enable_cli={opcache}"), file])
-                .output()
-                .expect("run php");
-            let what = format!("{file}, templates {templates}, opcache {opcache}");
-            same(&String::from_utf8_lossy(&out.stdout), expected, &what);
-        }
+    for opcache in ["0", "1"] {
+        let out = php()
+            .args(["-d", &format!("opcache.enable_cli={opcache}"), file])
+            .output()
+            .expect("run php");
+        let what = format!("{file}, opcache {opcache}");
+        same(&String::from_utf8_lossy(&out.stdout), expected, &what);
     }
 }
 
@@ -74,7 +71,7 @@ fn observers_and_user_opcode_handlers_see_every_call() {
         "show_opcode_in_user_handler=ZEND_DO_FCALL",
         "show_opcode_in_user_handler=ZEND_RETURN",
     ] {
-        let out = php("1")
+        let out = php()
             .args(["-d", "opcache.enable_cli=1"])
             .args(["-d", "zend_test.observer.enabled=1", "-d"])
             .arg(format!("zend_test.observer.{setting}"))
@@ -90,7 +87,7 @@ fn observers_and_user_opcode_handlers_see_every_call() {
 /// Later requests of one server, whose call sites keep what they found.
 #[test]
 fn later_requests_answer_as_the_first() {
-    let mut child = php("1")
+    let mut child = php()
         .args(["-d", "opcache.enable_cli=1", "-S", "127.0.0.1:0"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

@@ -57,7 +57,6 @@ mod generator;
 pub mod include;
 pub mod interrupt;
 mod iter;
-mod jit_templates;
 mod kept_cache;
 mod lazy;
 mod lookup_memo;
@@ -314,8 +313,6 @@ impl Vm {
             icall_mirror: (std::ptr::null_mut(), 0, std::ptr::null()),
             zend_bare_icall: vm::BareIcall::NONE,
             cache_epoch: crate::zend_execute::request_epoch(),
-            hot_left: jit_templates::countdown(),
-            hot_samples: 0,
             class_exists_memo: crate::zend_execute::ClassExistsMemo::default(),
             written: reset::Written::default(),
             functions: class::NameMap::default(),
@@ -557,8 +554,6 @@ impl Vm {
         self.classes.epoch = self.cache_epoch;
         // (What the run-time caches keep of earlier requests.)
         self.kept_caches.activate(self.internal_fn_gen);
-        self.hot_left = jit_templates::countdown();
-        self.hot_samples = 0;
         self.request_time = current_epoch_secs();
         // `PG(connection_status) = PHP_CONNECTION_NORMAL`.
         php_sapi::connection::request_startup();
