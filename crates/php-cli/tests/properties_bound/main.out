@@ -1,0 +1,32 @@
+11 12 y y
+[8,8,8,null,4,5]["own","own","own"]["own","own","own","own",4,5]
+11 12 y y
+[8,8,8,null,4,5]["own","own","own"]["own","own","own","own",4,5]
+11 12 y y
+[8,8,8,null,4,5]["own","own","own"]["own","own","own","own",4,5]
+11 12 y y
+11 12 y y
+[8,8,8,null,4,5]["own","own","own"]["own","own","own","own",4,5]
+-- typed
+7 Cannot assign string to reference held by property P::$i of type ?int
+Cannot assign string to property P::$i of type ?int
+[1] 2
+1
+-- undefined sources and slots
+NULL
+6
+2 get g [Indirect modification of overloaded property M::$g has no effect] Cannot assign by reference to overloaded object get g  get h [Indirect modification of overloaded property M::$h has no effect] Cannot assign by reference to overloaded object
+-- readonly, private(set), hooks
+Cannot indirectly modify readonly property R::$r
+Cannot indirectly modify private(set) property R::$s from global scope
+Cannot assign by reference to overloaded object
+-- old values, results, sources
+~old after
+held ~ref 
+6 [1,["in",3]]
+st! [Only variables should be assigned by reference] nr
+2 9
+P
+1
+Attempt to modify property "a" on null
+clone

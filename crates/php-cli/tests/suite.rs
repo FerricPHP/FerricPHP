@@ -171,6 +171,7 @@ mod php_cli_tests {
     mod preload_user;
     mod prop_redeclare_order;
     mod prop_refs;
+    mod properties_bound;
     mod property_table_sharing;
     mod quick_includes;
     mod quick_iterators;

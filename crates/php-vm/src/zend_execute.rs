@@ -3848,6 +3848,94 @@ unsafe fn assign_op_same_type(
     }
 }
 
+/// `ZEND_ASSIGN_OBJ_REF` of a declared property without a type, holding a
+/// value, of an object at hand, its result unused
+/// (`zend_assign_to_property_reference`: the cached address, then
+/// `zend_assign_to_variable_reference`): the source made a reference, the
+/// property bound to it, its old value released. `false` when it is anything
+/// else, with nothing changed: the walk's.
+///
+/// # Safety
+/// `opline` is the running op of the live frame `ex`, its name a literal.
+#[inline(always)]
+unsafe fn bind_plain_property<const T1: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> bool {
+    // SAFETY: the op's operands, its `OP_DATA`'s and its cache words. The
+    // slot is written before anything can borrow the object's slots, by its
+    // word and type info alone (the property flags beside them stay); what
+    // it held is released once the property has its new value.
+    unsafe {
+        let data_op = opline.add(1);
+        let src = ex_var(ex, (*data_op).op1);
+        let is_var = (*data_op).op1_type == IS_VAR;
+        let value_ptr = if is_var { var_ptr(src) } else { src };
+        // (A call's result that is no reference: the notice.)
+        if is_var && (*opline).extended_value & 1 != 0 && !(*value_ptr).is_reference() {
+            return false;
+        }
+        let op1 = if T1 == IS_UNUSED {
+            ptr::null_mut()
+        } else {
+            ex_var(ex, (*opline).op1)
+        };
+        let holder = if T1 == IS_UNUSED {
+            frame_this(ex)
+        } else {
+            let c = if T1 == IS_VAR { var_ptr(op1) } else { op1 };
+            match (*c).kind() {
+                php_runtime::Kind::Object(o) => Some(o),
+                _ => None,
+            }
+        };
+        let Some(o) = holder else {
+            return false;
+        };
+        let data = crate::object::data_unchecked(o);
+        let pair = prop_cache_pair(ex, opline);
+        let (slot, accept) = if *pair
+            == std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&data.class)
+        {
+            (*pair.add(1), *pair.add(2) as u32)
+        } else {
+            match prop_cache_fill(vm, ex, opline, o, true) {
+                Some(found) => found,
+                None => return false,
+            }
+        };
+        // (A typed property is a source of its reference's type, and one
+        // without a value may be `__get`'s.)
+        if accept != u32::MAX {
+            return false;
+        }
+        let Some(p) = data.slots.slot_for_write(slot) else {
+            return false;
+        };
+        if (*p).is_undef() {
+            return false;
+        }
+        if (*value_ptr).is_undef() {
+            php_runtime::Slot::from_mut(&mut *value_ptr).set(Value::Null);
+        }
+        let rf = std::mem::ManuallyDrop::new(Value::Reference(
+            php_runtime::Slot::from_mut(&mut *value_ptr).make_ref(),
+        ));
+        // (Read after the source: it may be this very property.)
+        let old = zval_take(p);
+        zval_copy_value(p, &raw const *rf);
+        zval_ptr_dtor(old);
+        if is_var {
+            free_var_ptr(src);
+        }
+        if T1 == IS_VAR {
+            free_var_ptr(op1);
+        }
+        true
+    }
+}
+
 /// `ZEND_ASSIGN_OBJ_REF`: the `OP_DATA` source (a compiled variable, or
 /// a fetch's slot) made a reference (`ZVAL_MAKE_REF`), and the property
 /// bound to it (`zend_assign_to_property_reference`: the walk's
@@ -3861,6 +3949,10 @@ unsafe fn zend_assign_obj_ref_handler<const T1: u8, const DYN: bool>(
     // SAFETY: the op's operands, its `OP_DATA`'s, and result slot.
     unsafe {
         (*ex).opline = opline.cast();
+        if !DYN && (*opline).result_type == IS_UNUSED && bind_plain_property::<T1>(vm, ex, opline) {
+            poll_destructors(vm)?;
+            return Ok(Flow::Next(opline.add(2)));
+        }
         let data = opline.add(1);
         let src = ex_var(ex, (*data).op1);
         let value_ptr = if (*data).op1_type == crate::zend_op::IS_VAR {
