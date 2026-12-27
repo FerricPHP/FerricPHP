@@ -1,0 +1,13 @@
+  other process:
+    create table u(b)
+    insert into u values(1)
+select * from u
+  [1]
+  other process:
+    alter table u add column c default 5
+select * from u
+  [1, 5]
+  other process:
+    drop table u
+select * from u
+  SQLSTATE[HY000]: General error: 1 no such table: u

@@ -1,0 +1,20 @@
+<?php // Two connections of one process: a transaction locks the file for the other as in SQLite.
+require __DIR__ . '/ask.php';
+$a = new PDO("sqlite:$argv[1]/a.db", null, null, [PDO::ATTR_TIMEOUT => 0]);
+$b = new PDO("sqlite:$argv[1]/a.db", null, null, [PDO::ATTR_TIMEOUT => 0]);
+$a->exec('create table t(a)');
+$a->exec('begin exclusive');
+ask($b, 'select count(*) from t');
+$a->exec('commit');
+echo "the first reads in a transaction\n";
+$a->exec('begin');
+$a->query('select * from t')->fetchAll();
+ask($b, 'insert into t values(1)');
+$a->exec('commit');
+echo "the first is in the middle of a SELECT\n";
+$a->exec('insert into t values(2), (3)');
+$s = $a->query('select * from t');
+$s->fetch();
+ask($b, 'insert into t values(4)');
+$s = null;
+ask($b, 'insert into t values(5)', 'select count(*) from t');

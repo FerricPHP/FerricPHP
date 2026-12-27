@@ -1,0 +1,6 @@
+select name from sqlite_master
+  ["t"]
+  ["sqlite_sequence"]
+select * from sqlite_sequence
+  ["t", 1]
+bool(false)

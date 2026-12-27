@@ -1,0 +1,9 @@
+create table t(a)
+insert into t values(default)
+  SQLSTATE[HY000]: General error: 1 near "default": syntax error
+select 1 union
+  SQLSTATE[HY000]: General error: 1 incomplete input
+create view v as select a from t where a = ?
+  SQLSTATE[HY000]: General error: 1 parameters are not allowed in views
+select * from t where a regexp 'x'
+  SQLSTATE[HY000]: General error: 1 no such function: regexp

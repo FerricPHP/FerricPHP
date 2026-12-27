@@ -1,0 +1,10 @@
+[["text"]]
+[]
+[]
+select a from o order by a
+  [x'61ff']
+  ["b"]
+  ["c"]
+  [x'e9']
+select min(a), max(a) from o
+  [x'61ff', x'e9']

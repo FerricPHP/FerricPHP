@@ -1,0 +1,6 @@
+create table t(k text primary key, u int unique) without rowid
+insert into t values('a', 1), ('b', 2)
+insert into t values('c', 1)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.u
+select k from t where u = 2
+  ["b"]

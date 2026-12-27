@@ -1,0 +1,10 @@
+select sqlite_compileoption_used('THREADSAFE')
+  [1]
+select count(*) from pragma_compile_options where compile_options like 'THREADSAFE=%'
+  [1]
+select sqlite_compileoption_get(0) is not null
+  [1]
+select name from pragma_pragma_list where name = 'user_version'
+  ["user_version"]
+select name from pragma_module_list where name = 'json_each'
+  ["json_each"]

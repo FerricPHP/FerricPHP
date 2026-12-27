@@ -1,0 +1,13 @@
+attach ':memory:' as x
+create table t(main_column)
+create table x.t(a, b unique)
+select name from pragma_table_info('t', 'x')
+  ["a"]
+  ["b"]
+select name from pragma_table_xinfo('t', 'x')
+  ["a"]
+  ["b"]
+select name from pragma_index_list('t', 'x')
+  ["sqlite_autoindex_t_1"]
+select name from pragma_table_info('t', 'main')
+  ["main_column"]

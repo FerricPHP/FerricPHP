@@ -1,0 +1,7 @@
+pragma encoding = 'UTF-16le'
+create table t(a)
+insert into t values('é')
+pragma encoding
+  ["UTF-16le"]
+select a, length(a), hex(a) from t
+  ["é", 1, "E900"]

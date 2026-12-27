@@ -1,0 +1,11 @@
+  other process:
+    select count(*) from t
+      [1]
+    insert into t values(3)
+      SQLSTATE[HY000]: General error: 5 database is locked
+  other process:
+    select count(*) from t
+      [2]
+  other process:
+    select count(*) from t
+      SQLSTATE[HY000]: General error: 5 database is locked

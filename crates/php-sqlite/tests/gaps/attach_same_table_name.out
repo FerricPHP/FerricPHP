@@ -1,0 +1,9 @@
+attach ':memory:' as x
+create table t(a)
+create table x.t(a, b)
+insert into t values(1)
+insert into x.t values(2, 3)
+select * from t, x.t
+  [1, 2, 3]
+select main.t.a, x.t.b from main.t, x.t
+  [1, 3]

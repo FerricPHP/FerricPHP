@@ -1,0 +1,24 @@
+attach ':memory:' as "my-db"
+create table "my-db".t(a)
+insert into "my-db".t values(1)
+select * from "my-db".t
+  [1]
+detach "my-db"
+attach ':memory:' as "a.b"
+create table "a.b".t(a)
+insert into "a.b".t values(1)
+select * from "a.b".t
+  [1]
+detach "a.b"
+attach ':memory:' as "select"
+create table "select".t(a)
+insert into "select".t values(1)
+select * from "select".t
+  [1]
+detach "select"
+attach ':memory:' as "1"
+create table "1".t(a)
+insert into "1".t values(1)
+select * from "1".t
+  [1]
+detach "1"

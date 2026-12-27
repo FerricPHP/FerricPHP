@@ -1,0 +1,8 @@
+pragma foreign_keys = on
+create table p(a, b, primary key(a, b))
+insert into p values(1, 2)
+create table c(x, y, foreign key(y, x) references p(b, a))
+insert into c values(1, 2)
+insert into c values(2, 1)
+  SQLSTATE[23000]: Integrity constraint violation: 19 FOREIGN KEY constraint failed
+pragma foreign_key_check

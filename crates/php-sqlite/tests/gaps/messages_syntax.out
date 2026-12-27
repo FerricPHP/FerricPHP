@@ -1,0 +1,12 @@
+select 'abc
+  SQLSTATE[HY000]: General error: 1 unrecognized token: "'abc"
+select "abc
+  SQLSTATE[HY000]: General error: 1 unrecognized token: ""abc"
+select #
+  SQLSTATE[HY000]: General error: 1 unrecognized token: "#"
+select 123abc
+  SQLSTATE[HY000]: General error: 1 unrecognized token: "123abc"
+select 1__0
+  SQLSTATE[HY000]: General error: 1 unrecognized token: "1__0"
+create tabl t(a)
+  SQLSTATE[HY000]: General error: 1 near "tabl": syntax error

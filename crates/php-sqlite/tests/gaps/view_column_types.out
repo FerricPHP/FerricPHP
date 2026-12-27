@@ -1,0 +1,8 @@
+create table t(a, b int, c text)
+create view v as select a, b, c, b + 1 as d, count(*) as e from t
+pragma table_info(v)
+  [0, "a", "BLOB", 0, null, 0]
+  [1, "b", "INT", 0, null, 0]
+  [2, "c", "TEXT", 0, null, 0]
+  [3, "d", "", 0, null, 0]
+  [4, "e", "", 0, null, 0]

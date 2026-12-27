@@ -1,0 +1,3 @@
+{"native_type":"integer","pdo_type":1,"sqlite:decl_type":"INTEGER","table":"t","flags":[],"name":"id","len":-1,"precision":0}
+{"native_type":"string","pdo_type":2,"sqlite:decl_type":"varchar(10)","table":"t","flags":[],"name":"a","len":-1,"precision":0}
+{"native_type":"string","pdo_type":2,"sqlite:decl_type":"varchar(10)","table":"t","flags":[],"name":"s","len":-1,"precision":0}

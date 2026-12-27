@@ -1,0 +1,6 @@
+create table t(a)
+insert into t values('b')
+select a collate utf8mb4_bin from t
+  ["b"]
+select a from t order by a collate utf8mb4_bin
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: utf8mb4_bin

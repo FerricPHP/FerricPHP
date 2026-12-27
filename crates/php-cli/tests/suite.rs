@@ -695,6 +695,9 @@ mod php_sqlite_tests {
     mod pdo;
     mod pdo_parser;
     mod sqlite3;
+
+    // What still differs from C's SQLite, ignored until it is closed.
+    mod gaps;
 }
 
 #[path = "../../php-stdarr/tests"]

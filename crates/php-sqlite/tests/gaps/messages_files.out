@@ -1,0 +1,4 @@
+select count(*) from t
+  SQLSTATE[HY000]: General error: 11 database disk image is malformed
+bool(false)
+SQLSTATE[HY000]: General error: 14 unable to open database: DIR/missing/b.db

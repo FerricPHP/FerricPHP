@@ -1,0 +1,5 @@
+create table t(a, b)
+create view v(x) as select a, b from t
+select * from v
+  SQLSTATE[HY000]: General error: 1 expected 1 columns for 'v' but got 2
+drop view v

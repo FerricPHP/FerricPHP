@@ -1,0 +1,4 @@
+create table t(a)
+insert into t values(1)
+select rowid from (select a from t)
+  [null]

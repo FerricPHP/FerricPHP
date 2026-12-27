@@ -1,0 +1,15 @@
+insert into t values(1)
+select group_concat(a) from t
+  ["1,2"]
+pragma recursive_triggers = on
+delete from t
+insert into t values(1)
+select group_concat(a) from t
+  ["1,2,3,4,5"]
+delete from tree where id = 1
+select count(*) from tree
+  [0]
+insert into e values(1)
+  SQLSTATE[HY000]: General error: 1 too many levels of trigger recursion
+select count(*) from e
+  [0]

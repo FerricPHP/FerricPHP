@@ -1,0 +1,6 @@
+create table t(a)
+insert into t values('b'), ('a'), ('B')
+select count(*) from (select distinct a collate ci from t)
+  [2]
+select count(distinct a collate ci) from t
+  [2]
