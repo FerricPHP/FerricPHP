@@ -108,6 +108,7 @@ mod php_cli_tests {
     mod frameless_call_context;
     mod frameless_calls;
     mod frameless_strtr;
+    mod frames_left;
     mod fuzz_findings;
     mod gc_array_owners;
     mod gc_handle_order;

@@ -8224,7 +8224,7 @@ pub(crate) struct ArrBox {
 const _: () = assert!(size_of::<ArrBox>() == 48);
 
 /// The bit of an array's `GC_INFO` word that says it is watched.
-const WATCHED: u32 = 1 << 31;
+pub(crate) const WATCHED: u32 = 1 << 31;
 
 thread_local! {
     /// The watched arrays' blocks.

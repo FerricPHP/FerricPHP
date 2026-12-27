@@ -490,6 +490,20 @@ impl<T> Roots<T> {
     }
 }
 
+/// Whether the array or reference block `p` is a buffered root (or an
+/// immutable array): its `GC_INFO`, at the same place in both.
+///
+/// # Safety
+/// `p` points to a live block of one of the two kinds.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one load, in the loop of every return
+#[must_use]
+pub unsafe fn block_is_buffered(p: *const u32) -> bool {
+    const _: () = assert!(ZArray::GC_ROOT_OFFSET == 4);
+    // SAFETY: the caller's; both blocks have the word there (asserted).
+    unsafe { *p.add(1) & !crate::array::WATCHED != 0 }
+}
+
 /// Whether roots are recorded.
 #[inline(always)]
 #[allow(clippy::inline_always)] // one thread-local load
