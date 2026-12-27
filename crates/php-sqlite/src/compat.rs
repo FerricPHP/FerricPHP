@@ -367,6 +367,10 @@ pub(crate) trait Settings {
     fn writable_schema(&self) -> bool;
     /// Whether the main database is in memory and no transaction is open.
     fn idle_in_memory(&self) -> bool;
+    /// Whether the main database has a page, and with it an encoding.
+    fn has_pages(&self) -> bool {
+        false
+    }
     /// Whether `name` is an attached database.
     fn is_attached(&self, _name: &str) -> bool {
         false
@@ -718,6 +722,19 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
     let made = match (name.as_str(), value) {
         ("auto_vacuum", None) if main && conn.auto_vacuum() > 0 => {
             format!("SELECT {} AS auto_vacuum", conn.auto_vacuum())
+        }
+        // UTF-8 is what a database is in. Once it has another encoding or a
+        // page, `SQLite` ignores the pragma, whatever it says; before, UTF-16
+        // is the engine's to refuse.
+        ("encoding", Some(v)) => {
+            let is = |names: &[&str]| names.iter().any(|n| v.eq_ignore_ascii_case(n));
+            if !is(&["UTF8", "UTF-8"]) && !conn.has_pages() {
+                let utf16 = is(&[
+                    "UTF16", "UTF-16", "UTF16le", "UTF-16le", "UTF16be", "UTF-16be",
+                ]);
+                return (!utf16).then(|| Instead::Error(format!("unsupported encoding: {v}")));
+            }
+            NOTHING.to_string()
         }
         // The engine does not keep such a file as `SQLite` does.
         ("auto_vacuum", Some(_)) => "PRAGMA auto_vacuum=NONE".to_string(),

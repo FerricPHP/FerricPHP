@@ -174,4 +174,5 @@ gaps! {
     ends_of_statements,
     vacuum_empty,
     unknown_database,
+    pragma_encoding,
 }
