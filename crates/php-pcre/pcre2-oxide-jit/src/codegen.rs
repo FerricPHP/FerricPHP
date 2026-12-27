@@ -108,10 +108,15 @@ pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeC
         maps.push(map);
     }
     maps.extend_from_slice(program.runs().0);
-    // php-pcre: the code reads a map as a byte for each code unit.
+    // php-pcre: the code reads a map as a bit of a byte for each code unit.
     let tables: Box<[[u8; 256]]> = maps
-        .iter()
-        .map(|map| std::array::from_fn(|c| map[c / 8] >> (c % 8) & 1))
+        .chunks(8)
+        .map(|maps| {
+            std::array::from_fn(|c| {
+                let bits = maps.iter().map(|map| map[c / 8] >> (c % 8) & 1);
+                bits.rev().fold(0, |byte, bit| byte << 1 | bit)
+            })
+        })
         .collect();
     // SAFETY: the emitter made the code from `program`. Its classes, the
     // map of the first code units and those of the runs after them are the

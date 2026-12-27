@@ -102,8 +102,9 @@ Changes:
     character in its case bit alone and are not its other case.
   - The maps of the classes, of the first code units and of the runs are
     tables of a byte for each code unit (`Ctx::classes`, `in_map()` in
-    `src/emit/char.rs`), so that a test is one load in place of a load,
-    two shifts and two masks.
+    `src/emit/char.rs`), so that a test is a load and a mask in place of a
+    load, two shifts and two masks. Eight maps share a table, each with a
+    bit of the bytes.
   - `drop_dead_loads()` in `src/emit/mod.rs` removes the loads whose
     values nothing uses, the fields of the `Ctx` that the entry reads for
     every pattern, as Cranelift makes code for every load.
@@ -161,6 +162,14 @@ Changes:
   fault on both sides of the subject, `PCRE2_NO_UTF_CHECK`), and
   `a_pattern_without_a_program_stays_on_the_interpreter` takes `a\C` of
   UTF mode.
+- The code of a pattern starts in its first page where the code made
+  before it ended (`NEXT` in `src/exec.rs`), in place of the start of the
+  page. The cache of instructions has only a few places for the lines at
+  the same offset of all pages, and the first lines of the code of all
+  patterns shared them. The pages are written and made read-and-execute as
+  before. `Needs` and `JitCode` (`src/call.rs`) have the fields that
+  `quick()` reads next to each other. Test:
+  `codes_start_at_different_lines`.
 - `examples/jit_race.rs` is left out.
 - The tests of hotness in `src/lib.rs` count each search for 64 code units
   besides its text, as pcre2-oxide's matcher does in php-pcre

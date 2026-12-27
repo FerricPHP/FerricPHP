@@ -73,9 +73,10 @@ pub(crate) struct Ctx {
     /// The character tables of the pattern.
     pub tables: *const u8,
     /// The maps of the classes, and after them the one of the first code
-    /// units and those of the runs. php-pcre: each is a table of 256 bytes,
-    /// 1 for a code unit in the map and 0 for one outside, in place of a
-    /// bitmap of 32, so that a test is one load.
+    /// units and those of the runs. php-pcre: each is a bit of a table of 256
+    /// bytes, a byte for each code unit, in place of a bitmap of 32 bytes, so
+    /// that a test is one load. Eight maps share a table, and with it the
+    /// lines of the cache.
     pub classes: *const u8,
     /// The buffer of the frames. The code reads it again after each call
     /// of `room`.
@@ -198,10 +199,18 @@ pub(crate) mod off {
     pub const WIDE: i32 = at(offset_of!(Ctx, wide));
 }
 
-/// What the code of the second scheme needs of its caller.
+/// What the code of the second scheme needs of its caller. php-pcre: what
+/// `quick()` reads comes first.
+#[repr(C)]
 pub(crate) struct Needs {
     /// The frames that the code leaves below the limit of a match.
     pub spare: u32,
+    /// Whether the code pushes nothing and reads and writes only the fields
+    /// of a `Call`, so that it runs by `quick()`.
+    pub stackless: bool,
+    /// Whether the code reads and writes only the fields of a `Call`, so
+    /// that it runs by `quick()` with a stack in them.
+    pub call_only: bool,
     /// The words that the stack has to have free at the start of a try.
     pub reserve: usize,
     /// The most frames that the interpreter has at once, those of finished
@@ -210,24 +219,20 @@ pub(crate) struct Needs {
     /// The most frames of a finished iteration and the least words that it
     /// leaves on the stack, for the group with the most frames to a word.
     pub iteration: (usize, usize),
-    /// Whether the code pushes nothing and reads and writes only the fields
-    /// of a `Call`, so that it runs by `quick()`.
-    pub stackless: bool,
-    /// Whether the code reads and writes only the fields of a `Call`, so
-    /// that it runs by `quick()` with a stack in them.
-    pub call_only: bool,
 }
 
-/// The native code of a pattern and the data that it reads.
+/// The native code of a pattern and the data that it reads. php-pcre: what
+/// `quick()` reads comes first.
+#[repr(C)]
 pub(crate) struct JitCode {
+    /// What the code of the second scheme needs, or `None` for the code
+    /// of the first one.
+    second: Option<Needs>,
     mem: ExecMemory,
     /// php-pcre: tables of 256 bytes (`Ctx::classes`).
     classes: Box<[[u8; 256]]>,
     /// php-pcre: the tests of characters above 255 (`Ctx::tests`).
     tests: Box<[WideTest]>,
-    /// What the code of the second scheme needs, or `None` for the code
-    /// of the first one.
-    second: Option<Needs>,
 }
 
 impl JitCode {
