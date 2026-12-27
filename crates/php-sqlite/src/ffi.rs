@@ -2109,6 +2109,10 @@ impl Connection {
             };
             let pragma = stmt.as_ref().and_then(|_| journal_pragma(&rest[..used]));
             let schema = compat::schema_delete(self, &rest[..used]);
+            if let Err((rc, msg)) = self.authorize_vacuum(&rest[..used]) {
+                self.set_error(rc, Some(msg.clone()));
+                return Err((rc, Some(msg)));
+            }
             if stmt.is_some() && opens_temp(&rest[..used]) {
                 self.temp_open.set(true);
             }
@@ -2473,6 +2477,50 @@ impl Connection {
             }
         }
         Ok(())
+    }
+
+    /// Asks the authorizer about the file the statement at the start of `sql`
+    /// is to write, if it is a `VACUUM INTO`: `SQLite` attaches that file when
+    /// the statement runs (`sqlite3RunVacuum()`). `sql` has its parameters
+    /// filled in.
+    fn authorize_vacuum(&self, sql: &[u8]) -> Result<(), (i32, Vec<u8>)> {
+        use turso_core::ast::{Cmd, Stmt};
+        if !starts_with_keyword(sql, b"vacuum") {
+            return Ok(());
+        }
+        let (Some(auth), Some(conn)) = (self.authorizer.borrow().clone(), self.engine()) else {
+            return Ok(());
+        };
+        let parsed = turso_parser::parser::Parser::new(sql).next();
+        let Some(Ok(Cmd::Stmt(Stmt::Vacuum {
+            into: Some(into), ..
+        }))) = parsed
+        else {
+            return Ok(());
+        };
+        let refuse = |why: &str| Err((SQLITE_ERROR, why.as_bytes().to_vec()));
+        if !conn.get_auto_commit() {
+            return refuse("cannot VACUUM from within a transaction");
+        }
+        let file = if let Some(name) = name_argument(&into) {
+            name
+        } else {
+            let failed = |rc| (rc, self.errmsg());
+            let mut stmt = self
+                .prepare_internal(&format!("SELECT {into}"))
+                .map_err(failed)?;
+            let row = step_blocking(&mut stmt).map_err(|e| failed(self.fail(e)))?;
+            match stmt.row().filter(|_| row).map(|r| r.get_value(0)) {
+                Some(tc::Value::Text(text)) => text.to_string(),
+                _ => return refuse("non-text filename"),
+            }
+        };
+        let args = [Some(file.as_bytes()), None, None, None];
+        if auth.authorize(SQLITE_ATTACH, args) == SQLITE_OK {
+            Ok(())
+        } else {
+            Err((SQLITE_AUTH, errstr(SQLITE_AUTH)))
+        }
     }
 
     /// `sqlite3_blob_open()`; on failure returns the result code.
@@ -2867,8 +2915,15 @@ impl RawStatement {
                 }
             }
         }
-        if let (Some(select), StepState::Ready) = (&self.schema_delete, self.state.get()) {
-            if let Err((code, message)) = self.conn.delete_schema(select) {
+        if self.state.get() == StepState::Ready {
+            let ready = match &self.schema_delete {
+                Some(select) => self.conn.delete_schema(select),
+                None if starts_with_keyword(&self.sql, b"vacuum") => self
+                    .conn
+                    .authorize_vacuum(turso_sqlite::expanded_sql(stmt).as_bytes()),
+                None => Ok(()),
+            };
+            if let Err((code, message)) = ready {
                 drop(guard);
                 self.state.set(StepState::Halted);
                 *self.result.borrow_mut() = LastError {
