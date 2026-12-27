@@ -287,6 +287,14 @@ impl TypeDecl {
         self.mask & bit != 0
     }
 
+    /// Whether a property of this type holds the literal initializer as it
+    /// is: [`Self::accepts_default`] without the one conversion it allows for
+    /// (an integer for a `float`).
+    pub(crate) fn keeps_default(&self, value: &php_runtime::Value) -> bool {
+        self.accepts_default(value)
+            && (self.mask & mask::LONG != 0 || !matches!(value.kind(), Kind::Int(_)))
+    }
+
     /// `zend_is_valid_default_value`: [`Self::accepts_default`], and an
     /// integer for a type with `float` and without `int` becomes a float.
     pub(crate) fn fit_default(&self, value: &mut php_runtime::Value) -> bool {
