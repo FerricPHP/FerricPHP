@@ -646,8 +646,15 @@ fn stackless(code: &Code) -> bool {
     let convention = u32::from(code.real_code().header.newline_convention);
     let newline = super::Newline::of_convention(convention).unwrap();
     let tables = &code.real_code().tables[..];
-    super::second(crate::codegen::isa().unwrap(), &program, newline, tables)
-        .is_some_and(|two| two.needs.stackless)
+    let single = code.real_code().header.overall_options & PCRE2_ANCHORED != 0;
+    super::second(
+        crate::codegen::isa().unwrap(),
+        &program,
+        newline,
+        tables,
+        single,
+    )
+    .is_some_and(|two| two.needs.stackless)
 }
 
 #[test]
@@ -1824,7 +1831,8 @@ fn the_code_of_common_patterns_stays_small() {
         let program = Program::build(&re).unwrap();
         let convention = u32::from(re.header.newline_convention);
         let newline = super::Newline::of_convention(convention).unwrap();
-        let two = super::second(isa, &program, newline, &re.tables[..]).unwrap();
+        let single = re.header.overall_options & PCRE2_ANCHORED != 0;
+        let two = super::second(isa, &program, newline, &re.tables[..], single).unwrap();
         let size = laid_out(&two.func);
         println!("{size:>5} {pattern}");
         assert!(

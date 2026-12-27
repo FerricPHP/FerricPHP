@@ -10,10 +10,10 @@ use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{I16, I32, I64, I8, I8X16};
 use cranelift_codegen::ir::{
     AbiParam, Block, BlockArg, Function, InstBuilder, MemFlagsData, Signature, StackSlot,
-    StackSlotData, StackSlotKind, UserFuncName, Value,
+    StackSlotData, StackSlotKind, Value,
 };
 use cranelift_codegen::isa::OwnedTargetIsa;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_frontend::{FunctionBuilder, Variable};
 use pcre2_oxide::raw::internal::{
     FirstUnits, Inst, Item, Program, RepMode, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET, LCC_OFFSET,
     NATIVE_MATCH, NATIVE_NOMATCH, NONE, OP_KET, OP_KETRMAX, OP_KETRMIN, UNLIMITED,
@@ -107,6 +107,8 @@ struct Two<'p, 'f> {
     /// those of the one before it.
     reads: bool,
     leads: Vec<usize>,
+    /// php-pcre: a match has one start, so the code has no search for others.
+    single: bool,
     /// The first and the last unit that a word boundary looked at, when
     /// the pattern has one, as the text that a match used.
     used: Option<(Variable, Variable)>,
@@ -130,6 +132,7 @@ pub(crate) fn second(
     prog: &Program,
     newline: Newline,
     tables: &[u8],
+    single: bool,
 ) -> Option<Second> {
     let insts = prog.insts();
     let most = match insts.iter().any(Inst::is_alone) {
@@ -156,8 +159,7 @@ pub(crate) fn second(
     let mut sig = Signature::new(isa.default_call_conv());
     sig.params.push(AbiParam::new(I64));
     sig.returns.push(AbiParam::new(I32));
-    let mut func = Function::with_name_signature(UserFuncName::default(), sig.clone());
-    let mut fctx = FunctionBuilderContext::new();
+    let (mut func, mut fctx) = super::take_parts(sig.clone());
     let mut b = FunctionBuilder::new(&mut func, &mut fctx);
     let unused = b.import_signature(sig);
     let entry = b.create_block();
@@ -257,6 +259,7 @@ pub(crate) fn second(
             .iter()
             .any(|inst| matches!(inst, Inst::Cref(_) | Inst::Ref { .. })),
         leads: Vec::new(),
+        single,
         used,
         one_branch: false,
         slots: HashMap::new(),
@@ -286,6 +289,7 @@ pub(crate) fn second(
     };
     two.em.b.seal_all_blocks();
     two.em.b.finalize(isa.frontend_config());
+    super::PARTS.with(|parts| parts.builder.set(Some(fctx)));
     // php-pcre: see `drop_dead_loads()`.
     super::drop_dead_loads(&mut func);
     Some(Second { func, needs })
@@ -517,7 +521,9 @@ impl<'p> Two<'p, '_> {
         self.jump(begin);
         self.at(begin);
         let s = self.get(self.start);
-        self.set(self.skip, s);
+        if !self.single {
+            self.set(self.skip, s);
+        }
         // `pcre2_match.c` sets both used pointers to each start of a try.
         if let Some((lo, hi)) = self.used {
             self.set(lo, s);
@@ -576,6 +582,10 @@ impl<'p> Two<'p, '_> {
     /// `match()`. A try before the place where one was found needs none.
     /// Without one no later start matches either.
     fn required(&mut self, s: Value) {
+        // php-pcre: a single start fails without that code unit as well.
+        if self.single {
+            return;
+        }
         let Some((a, b)) = self.em.prog.required() else {
             return;
         };
@@ -637,6 +647,14 @@ impl<'p> Two<'p, '_> {
     /// The search of the next start after a failed try.
     fn next_start(&mut self, again: Block, begin: Block) {
         self.at(again);
+        // php-pcre: the caller goes on where the code stopped, so code for
+        // one start is right for any.
+        if self.single {
+            let done = self.get(self.start);
+            self.em.ctx_store(done, off::START);
+            self.ret(NATIVE_NOMATCH);
+            return;
+        }
         let done = self.get(self.skip);
         let last = self.em.ctx_load(off::LAST_START);
         let first = self.em.prog.first();
@@ -2317,8 +2335,9 @@ impl<'p> Two<'p, '_> {
     /// The repeats that branches begin with, when a failed try rules out
     /// the starts inside their runs.
     fn find_leads(&self) -> Option<Vec<usize>> {
-        // php-pcre: a later start gives a capture another text.
-        if self.reads {
+        // php-pcre: a later start gives a capture another text, and an
+        // anchored pattern has none.
+        if self.reads || self.single {
             return None;
         }
         let ket = *self.kets.first()?;

@@ -10,6 +10,7 @@ use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
 use pcre2_oxide::raw::internal::{FirstUnits, NativeCode, Program, RealCode};
+use pcre2_oxide::raw::PCRE2_ANCHORED;
 
 use crate::call::JitCode;
 use crate::emit::{self, Newline};
@@ -72,7 +73,10 @@ pub(crate) fn assemble(isa: &OwnedTargetIsa, func: Function) -> Result<ExecMemor
             Ok(code.code_buffer().to_vec())
         }));
         match compiled {
-            Ok(_) => ctx.clear(),
+            Ok(_) => {
+                ctx.clear();
+                emit::keep_function(std::mem::replace(&mut ctx.func, Function::new()));
+            }
             Err(_) => *ctx = Context::new(),
         }
         compiled
@@ -92,7 +96,10 @@ pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeC
     // The code of the second scheme runs only on the direct way, so a
     // pattern whose matches never take it gets that of the first one.
     let two = match program.takes_direct_way(re) {
-        true => emit::second(isa, program, newline, tables),
+        true => {
+            let single = re.overall_options & PCRE2_ANCHORED != 0;
+            emit::second(isa, program, newline, tables, single)
+        }
         false => None,
     };
     let (func, second) = match two {
