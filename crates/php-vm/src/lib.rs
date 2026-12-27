@@ -54,6 +54,7 @@ mod fiber;
 pub mod func;
 pub mod gc;
 mod generator;
+mod held;
 pub mod include;
 pub mod interrupt;
 mod iter;
