@@ -15548,7 +15548,7 @@ mod tests {
         }
         assert!(words > 0 && words * 8 <= kept);
         // Without such a site nothing is kept.
-        let mut c = compile("<?php g(N);").expect("compiles");
+        let mut c = compile("<?php $a = N;").expect("compiles");
         assert_eq!(c.place_kept_slots(), crate::zend_execute::NO_KEPT);
     }
 
