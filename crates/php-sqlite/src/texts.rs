@@ -1,0 +1,617 @@
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! The text of the schema. `SQLite` keeps a `CREATE` statement as it was
+//! written and edits that text in `ALTER TABLE`; the engine writes both anew
+//! from the tree. A text of ours takes the place of the engine's only if it
+//! says the same ([`same`]).
+
+use crate::compat::{quoted, tokens, Token};
+use crate::rewrite::{self, Visit};
+use turso_core::ast::{As, Cmd, CreateTableBody, ResultColumn, Stmt};
+
+/// The tokens of all of `sql`, also those after a `;`.
+fn all_tokens(sql: &str) -> Vec<Token> {
+    let mut out: Vec<Token> = Vec::new();
+    let mut from = 0;
+    while let Some(rest) = sql.as_bytes().get(from..) {
+        let more = tokens(rest);
+        let Some(last) = more.last() else { break };
+        let end = from + last.end;
+        out.extend(more.iter().map(|t| Token {
+            start: t.start + from,
+            end: t.end + from,
+        }));
+        from = end;
+    }
+    out
+}
+
+/// A `CREATE` statement up to the name of what it makes.
+struct Head {
+    /// `table`, `index`, `view` or `trigger`.
+    kind: &'static str,
+    unique: bool,
+    /// The database it names (`temp` for `CREATE TEMP`).
+    database: Option<String>,
+    /// The index of the token with the name.
+    name: usize,
+}
+
+fn head(sql: &[u8], tokens: &[Token]) -> Option<Head> {
+    let is = |i: usize, w: &str| tokens.get(i).is_some_and(|t| t.is(sql, w));
+    if !is(0, "create") {
+        return None;
+    }
+    let mut at = 1;
+    let mut database = None;
+    if is(at, "temp") || is(at, "temporary") {
+        database = Some("temp".to_string());
+        at += 1;
+    }
+    let unique = is(at, "unique");
+    at += usize::from(unique);
+    let kind = ["table", "index", "view", "trigger"]
+        .into_iter()
+        .find(|k| is(at, k))?;
+    at += 1;
+    if is(at, "if") && is(at + 1, "not") {
+        at += 3;
+    }
+    if is(at + 1, ".") {
+        database = Some(tokens.get(at)?.name(sql));
+        at += 2;
+    }
+    tokens.get(at)?;
+    Some(Head {
+        kind,
+        unique,
+        database,
+        name: at,
+    })
+}
+
+/// `sqlite_schema.sql` for the `CREATE TABLE` statement `input`
+/// (`sqlite3EndTable()`); none for `CREATE TABLE ... AS`.
+pub(crate) fn created_table(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let all = tokens(bytes);
+    let head = head(bytes, &all)?;
+    if head.kind != "table" || !all.get(head.name + 1)?.is(bytes, "(") {
+        return None;
+    }
+    let (end, body) = match all.last()? {
+        t if t.is(bytes, ";") => (t.start, &all[..all.len() - 1]),
+        _ => (input.len(), &all[..]),
+    };
+    // Up to the parenthesis, or with what follows the options.
+    let last = body.last()?;
+    let end = if last.is(bytes, ")") { last.end } else { end };
+    let text = input.get(all.get(head.name)?.start..end)?;
+    Some(format!("CREATE TABLE {text}"))
+}
+
+/// Takes out what differs between texts that say the same.
+struct Plain;
+
+impl Visit for Plain {
+    fn check(&mut self, source: &mut Option<String>) {
+        *source = None;
+    }
+
+    fn column(&mut self, c: &mut ResultColumn) {
+        if let ResultColumn::Expr(_, name @ Some(As::ImplicitColumnName(_))) = c {
+            *name = None;
+        }
+    }
+}
+
+fn plain(sql: &str) -> Option<Stmt> {
+    let (cmd, _) = rewrite::parse_stored(sql).ok()?;
+    let Some(Cmd::Stmt(mut stmt)) = cmd else {
+        return None;
+    };
+    rewrite::visit(&mut stmt, &mut Plain);
+    if let Stmt::CreateTable {
+        body: CreateTableBody::ColumnsAndConstraints { options, .. },
+        ..
+    } = &mut stmt
+    {
+        for text in [&mut options.without_rowid_text, &mut options.strict_text] {
+            *text = text.take().map(|_| String::new());
+        }
+    }
+    Some(stmt)
+}
+
+/// Whether two texts of the schema say the same.
+pub(crate) fn same(a: &str, b: &str) -> bool {
+    match (plain(a), plain(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The definitions of the columns in a `CREATE TABLE`, and the token that
+/// ends the last one: the comma before the constraints or the parenthesis.
+fn columns<'a>(sql: &[u8], tokens: &'a [Token]) -> Option<(Vec<&'a [Token]>, &'a Token)> {
+    let head = head(sql, tokens).filter(|h| h.kind == "table")?;
+    let open = head.name + 1;
+    if !tokens.get(open)?.is(sql, "(") {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut from = open + 1;
+    let mut before = open;
+    for (i, t) in tokens.iter().enumerate().skip(open) {
+        match t.bytes(sql) {
+            b"(" => depth += 1,
+            b")" => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        let ends = depth == 0;
+        if ends || (depth == 1 && t.is(sql, ",")) {
+            let part = tokens.get(from..i)?;
+            let constraint = ["constraint", "primary", "unique", "check", "foreign"]
+                .iter()
+                .any(|w| part.first().is_some_and(|t| t.is(sql, w)));
+            if constraint {
+                return Some((parts, tokens.get(before)?));
+            }
+            parts.push(part);
+            before = i;
+            from = i + 1;
+        }
+        if ends {
+            return Some((parts, t));
+        }
+    }
+    None
+}
+
+/// The columns of a `CREATE TABLE` with a default value, and its text as
+/// `PRAGMA table_info` shows it (`sqlite3AddDefaultValue()`).
+pub(crate) fn defaults(sql: &str) -> Vec<(String, String)> {
+    let bytes = sql.as_bytes();
+    let all = tokens(bytes);
+    let Some((parts, _)) = columns(bytes, &all) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for part in parts {
+        let mut depth = 0i32;
+        for (i, t) in part.iter().enumerate().skip(1) {
+            match t.bytes(bytes) {
+                b"(" => depth += 1,
+                b")" => depth -= 1,
+                _ if depth == 0 && t.is(bytes, "default") => {
+                    if let Some(text) = default(sql, &part[i + 1..]) {
+                        out.push((part[0].name(bytes), text.to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The text of a default value: what `tokens` starts with.
+fn default<'a>(sql: &'a str, tokens: &[Token]) -> Option<&'a str> {
+    let bytes = sql.as_bytes();
+    let first = tokens.first()?;
+    if first.is(bytes, "(") {
+        let mut depth = 0i32;
+        let close = tokens.iter().find(|t| {
+            match t.bytes(bytes) {
+                b"(" => depth += 1,
+                b")" => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })?;
+        return sql.get(first.end..close.start).map(str::trim);
+    }
+    let signed = first.is(bytes, "-") || first.is(bytes, "+");
+    let blob = first.is(bytes, "x")
+        && tokens
+            .get(1)
+            .is_some_and(|t| t.start == first.end && bytes[t.start] == b'\'');
+    let last = tokens.get(usize::from(signed || blob))?;
+    sql.get(first.start..last.end)
+}
+
+/// What a statement does to the texts of the schema.
+#[derive(Debug, PartialEq, Eq)]
+enum Edit {
+    Created {
+        kind: &'static str,
+        name: String,
+        text: String,
+    },
+    RenameTable {
+        old: String,
+        new: String,
+    },
+    RenameColumn {
+        table: String,
+        old: String,
+        new: String,
+        /// The new name was given in quotes.
+        quoted: bool,
+    },
+    Add {
+        table: String,
+        definition: String,
+    },
+    Drop {
+        table: String,
+        column: String,
+    },
+}
+
+/// A statement whose text, or edit of a text, `SQLite` keeps otherwise than
+/// the engine.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub database: Option<String>,
+    edit: Edit,
+}
+
+/// An object of the schema: its type, name and text.
+pub(crate) type Object = [String; 3];
+
+fn start(sql: &[u8]) -> &[u8] {
+    let blank = sql.iter().take_while(|b| b.is_ascii_whitespace()).count();
+    sql.get(blank..).unwrap_or(&[])
+}
+
+/// The change the statement `sql` makes to the texts of the schema.
+pub(crate) fn change(sql: &[u8]) -> Option<Change> {
+    // Nothing else costs more than this look.
+    let first = start(sql);
+    let word = |w: &[u8]| {
+        first
+            .get(..w.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(w))
+    };
+    if !word(b"create") && !word(b"alter") && !word(b"--") && !word(b"/*") {
+        return None;
+    }
+    let sql = std::str::from_utf8(sql).ok()?;
+    let bytes = sql.as_bytes();
+    let mut all = all_tokens(sql);
+    let semicolon = all.last().filter(|t| t.is(bytes, ";")).copied();
+    while all.last().is_some_and(|t| t.is(bytes, ";")) {
+        all.pop();
+    }
+    if all.first()?.is(bytes, "alter") {
+        return alter(sql, &all);
+    }
+    let head = head(bytes, &all)?;
+    let name = all.get(head.name)?;
+    let last = all.last()?.end;
+    // Up to the `;`, blanks included, for an index only
+    // (`sqlite3CreateIndex()`, `sqlite3CreateView()`, `sqlite3FinishTrigger()`).
+    let end = match (head.kind, semicolon) {
+        ("index", Some(t)) => t.start,
+        ("table", _) => return None,
+        _ => last,
+    };
+    let kind = head.kind;
+    let unique = if head.unique { "UNIQUE " } else { "" };
+    let text = sql.get(name.start..end)?;
+    Some(Change {
+        database: head.database,
+        edit: Edit::Created {
+            kind,
+            name: name.name(bytes),
+            text: format!("CREATE {unique}{} {text}", kind.to_ascii_uppercase()),
+        },
+    })
+}
+
+fn alter(sql: &str, tokens: &[Token]) -> Option<Change> {
+    let bytes = sql.as_bytes();
+    let is = |i: usize, w: &str| tokens.get(i).is_some_and(|t| t.is(bytes, w));
+    if !is(1, "table") {
+        return None;
+    }
+    let (database, at) = if is(3, ".") {
+        (Some(tokens.get(2)?.name(bytes)), 4)
+    } else {
+        (None, 2)
+    };
+    let table = tokens.get(at)?.name(bytes);
+    let verb = at + 1;
+    let column = verb + 1 + usize::from(is(verb + 1, "column") && tokens.len() > verb + 2);
+    let name = |i: usize| tokens.get(i).map(|t| t.name(bytes));
+    let edit = if is(verb, "rename") && is(verb + 1, "to") && tokens.len() == verb + 3 {
+        Edit::RenameTable {
+            old: table,
+            new: name(verb + 2)?,
+        }
+    } else if is(verb, "rename") && is(column + 1, "to") && tokens.len() == column + 3 {
+        let new = tokens.get(column + 2)?;
+        Edit::RenameColumn {
+            table,
+            old: name(column)?,
+            new: new.name(bytes),
+            quoted: matches!(bytes[new.start], b'"' | b'\'' | b'`' | b'['),
+        }
+    } else if is(verb, "add") {
+        let text = sql.get(tokens.get(column)?.start..tokens.last()?.end)?;
+        Edit::Add {
+            table,
+            definition: text.to_string(),
+        }
+    } else if is(verb, "drop") && tokens.len() == column + 1 {
+        Edit::Drop {
+            table,
+            column: name(column)?,
+        }
+    } else {
+        return None;
+    };
+    Some(Change { database, edit })
+}
+
+/// `sql` with `new` in place of each of `tokens`.
+fn replaced(sql: &str, tokens: &[Token], new: impl Fn(Token) -> String) -> Option<String> {
+    let mut out = String::with_capacity(sql.len());
+    let mut copied = 0;
+    for t in tokens {
+        out.push_str(sql.get(copied..t.start)?);
+        out.push_str(&new(*t));
+        copied = t.end;
+    }
+    out.push_str(sql.get(copied..)?);
+    Some(out)
+}
+
+impl Change {
+    /// Whether the objects as they are before the statement are needed.
+    pub fn edits(&self) -> bool {
+        !matches!(self.edit, Edit::Created { .. })
+    }
+
+    /// The text `SQLite` has after the change for an object of the schema,
+    /// from the texts `before` it. The caller compares it with the engine's.
+    pub fn text(&self, kind: &str, name: &str, before: &[Object]) -> Option<String> {
+        let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let old = |name: &str| {
+            before
+                .iter()
+                .find(|[k, n, _]| k == kind && eq(n, name))
+                .map(|[_, _, sql]| sql.as_str())
+        };
+        match &self.edit {
+            Edit::Created {
+                kind: made,
+                name: own,
+                text,
+            } => (kind == *made && eq(name, own)).then(|| text.clone()),
+            Edit::RenameTable { old: from, new } => {
+                let own = kind == "table" && eq(name, new);
+                let sql = old(if own { from } else { name })?;
+                let bytes = sql.as_bytes();
+                let all = tokens(bytes);
+                let named = head(bytes, &all)?.name;
+                let meant: Vec<Token> = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, t)| {
+                        let after = |w: &str| *i > 0 && all[*i - 1].is(bytes, w);
+                        let place = match kind {
+                            "table" => (own && *i == named) || after("references"),
+                            "index" => after("on"),
+                            _ => false,
+                        };
+                        place && eq(&t.name(bytes), from)
+                    })
+                    .map(|(_, t)| *t)
+                    .collect();
+                if meant.is_empty() {
+                    return None;
+                }
+                replaced(sql, &meant, |_| quoted(new))
+            }
+            Edit::RenameColumn {
+                table,
+                old: from,
+                new,
+                quoted: always,
+            } => {
+                if kind != "index" && !(kind == "table" && eq(name, table)) {
+                    return None;
+                }
+                let sql = old(name)?;
+                let bytes = sql.as_bytes();
+                let all = tokens(bytes);
+                let named = head(bytes, &all)?.name;
+                let meant: Vec<Token> = all
+                    .iter()
+                    .skip(named + 1)
+                    .filter(|t| bytes[t.start] != b'\'' && t.is_name(bytes))
+                    .filter(|t| eq(&t.name(bytes), from))
+                    .copied()
+                    .collect();
+                if meant.is_empty() {
+                    return None;
+                }
+                replaced(sql, &meant, |t| {
+                    let plain = !matches!(bytes[t.start], b'"' | b'`' | b'[');
+                    if plain && !always {
+                        new.clone()
+                    } else {
+                        quoted(new)
+                    }
+                })
+            }
+            Edit::Add { table, definition } => {
+                if kind != "table" || !eq(name, table) {
+                    return None;
+                }
+                let sql = old(name)?;
+                let all = tokens(sql.as_bytes());
+                let (_, end) = columns(sql.as_bytes(), &all)?;
+                let (head, tail) = (sql.get(..end.start)?, sql.get(end.start..)?);
+                Some(format!("{head}, {definition}{tail}"))
+            }
+            Edit::Drop { table, column } => {
+                if kind != "table" || !eq(name, table) {
+                    return None;
+                }
+                let sql = old(name)?;
+                let bytes = sql.as_bytes();
+                let all = tokens(bytes);
+                let (parts, end) = columns(bytes, &all)?;
+                let at = parts
+                    .iter()
+                    .position(|p| p.first().is_some_and(|t| eq(&t.name(bytes), column)))?;
+                let (from, to) = if let Some(next) = parts.get(at + 1) {
+                    (parts[at].first()?.start, next.first()?.start)
+                } else {
+                    // From the comma in front of it.
+                    let own = parts[at].first()?.start;
+                    (sql.get(..own)?.rfind(',')?, end.start)
+                };
+                Some(format!("{}{}", sql.get(..from)?, sql.get(to..)?))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_text_of_a_table() {
+        for (sql, want) in [
+            (
+                "create  temp table if not exists x.`t 1` ( a int , -- c\n b ) ;",
+                Some("CREATE TABLE `t 1` ( a int , -- c\n b )"),
+            ),
+            (
+                "CREATE TABLE t(a int) strict ;",
+                Some("CREATE TABLE t(a int) strict "),
+            ),
+            ("create table t as select 1", None),
+        ] {
+            assert_eq!(created_table(sql).as_deref(), want, "{sql}");
+        }
+    }
+
+    #[test]
+    fn default_values() {
+        let sql = "CREATE TABLE t(a float default -1.23, b default (0), c default ( 1+2 ), \
+                   d default x'41' not null, e text, f default 'a,b', g default 1e-5, \
+                   check (a > default_), primary key (a))";
+        let want = [
+            ("a", "-1.23"),
+            ("b", "0"),
+            ("c", "1+2"),
+            ("d", "x'41'"),
+            ("f", "'a,b'"),
+            ("g", "1e-5"),
+        ];
+        let want: Vec<_> = want
+            .iter()
+            .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
+            .collect();
+        assert_eq!(defaults(sql), want);
+    }
+
+    fn after(sql: &str, kind: &str, name: &str, before: &[(&str, &str, &str)]) -> Option<String> {
+        let before: Vec<Object> = before
+            .iter()
+            .map(|(k, n, s)| [(*k).to_string(), (*n).to_string(), (*s).to_string()])
+            .collect();
+        change(sql.as_bytes())?.text(kind, name, &before)
+    }
+
+    #[test]
+    fn alter_edits_the_text() {
+        let table = "CREATE TABLE `t 1`(`id` int, v text, unique (v))";
+        let index = "CREATE INDEX \"ix\" on \"t 1\"(\"v\")";
+        let before = [("table", "t 1", table), ("index", "ix", index)];
+        let check = |sql: &str, kind: &str, name: &str, want: &str| {
+            assert_eq!(
+                after(sql, kind, name, &before).as_deref(),
+                Some(want),
+                "{sql}"
+            );
+        };
+        let rename = "alter table `t 1` rename to u;";
+        check(
+            rename,
+            "table",
+            "u",
+            "CREATE TABLE \"u\"(`id` int, v text, unique (v))",
+        );
+        check(rename, "index", "ix", "CREATE INDEX \"ix\" on \"u\"(\"v\")");
+        let column = "alter table \"t 1\" rename column v to w";
+        check(
+            column,
+            "table",
+            "t 1",
+            "CREATE TABLE `t 1`(`id` int, w text, unique (w))",
+        );
+        check(
+            column,
+            "index",
+            "ix",
+            "CREATE INDEX \"ix\" on \"t 1\"(\"w\")",
+        );
+        check(
+            "alter table \"t 1\" add x int default 5 ;",
+            "table",
+            "t 1",
+            "CREATE TABLE `t 1`(`id` int, v text, x int default 5, unique (v))",
+        );
+        check(
+            "alter table \"t 1\" drop column id",
+            "table",
+            "t 1",
+            "CREATE TABLE `t 1`(v text, unique (v))",
+        );
+    }
+
+    #[test]
+    fn texts_that_say_the_same() {
+        assert!(same(
+            "CREATE TABLE t(a int, check (a>1)) without rowid",
+            "CREATE TABLE \"t\" (a int, CHECK (a > 1)) WITHOUT ROWID"
+        ));
+        assert!(!same("CREATE TABLE t(a int)", "CREATE TABLE t(a text)"));
+        assert!(!same("CREATE TABLE t(a int", "CREATE TABLE t(a int"));
+    }
+
+    #[test]
+    fn created_objects() {
+        for (sql, kind, name, want) in [
+            (
+                "create unique index if not exists main.i on t(a) ;",
+                "index",
+                "i",
+                "CREATE UNIQUE INDEX i on t(a) ",
+            ),
+            (
+                "create trigger r after insert on t begin delete from u; select 1; end;",
+                "trigger",
+                "r",
+                "CREATE TRIGGER r after insert on t begin delete from u; select 1; end",
+            ),
+            (
+                "create view v as select 1 ;",
+                "view",
+                "v",
+                "CREATE VIEW v as select 1",
+            ),
+        ] {
+            assert_eq!(after(sql, kind, name, &[]).as_deref(), Some(want), "{sql}");
+        }
+        assert_eq!(change(b"select 1"), None);
+    }
+}

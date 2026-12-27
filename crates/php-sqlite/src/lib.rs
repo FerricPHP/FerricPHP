@@ -34,16 +34,22 @@
 // "SQLite" is a proper noun, not an identifier.
 #![allow(clippy::doc_markdown)]
 
+mod authorize;
 pub mod blob;
 mod compat;
 pub mod constants;
 mod conv;
+mod dialect;
 mod disk;
 pub mod error;
 mod ffi;
 pub mod host;
+mod messages;
 pub mod pdo;
+mod pragmas;
+mod rewrite;
 pub mod sqlite3;
+mod texts;
 
 pub use blob::BlobStream;
 pub use error::{Exception, ExceptionClass, PhpError};

@@ -26,9 +26,11 @@
 //! publishes the current call context ([`Cx`]) in a thread-local stack for
 //! the duration of the call; handlers fetch it back with [`with_scope`].
 
+use crate::authorize::{self, Stop};
 use crate::compat::{self, Instead};
 use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
 use crate::host::Cx;
+use crate::{dialect, messages, rewrite, texts};
 use php_runtime::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -483,126 +485,6 @@ fn drop_calls(q: &turso_core::ast::QualifiedName, view: bool) -> Vec<AuthCall> {
     calls
 }
 
-fn collect_expr_columns(expr: &turso_core::ast::Expr, out: &mut Vec<String>) {
-    use turso_core::ast::Expr;
-    match expr {
-        Expr::Id(n) | Expr::Name(n) => out.push(n.as_str().to_string()),
-        Expr::Qualified(_, c) | Expr::DoublyQualified(_, _, c) => {
-            out.push(c.as_str().to_string());
-        }
-        Expr::Binary(l, _, r) | Expr::Like { lhs: l, rhs: r, .. } => {
-            collect_expr_columns(l, out);
-            collect_expr_columns(r, out);
-        }
-        Expr::Parenthesized(list) => {
-            for e in list {
-                collect_expr_columns(e, out);
-            }
-        }
-        Expr::Unary(_, e)
-        | Expr::IsNull(e)
-        | Expr::NotNull(e)
-        | Expr::Collate(e, _)
-        | Expr::Cast { expr: e, .. } => collect_expr_columns(e, out),
-        Expr::Between {
-            lhs, start, end, ..
-        } => {
-            collect_expr_columns(lhs, out);
-            collect_expr_columns(start, out);
-            collect_expr_columns(end, out);
-        }
-        Expr::InList { lhs, rhs, .. } => {
-            collect_expr_columns(lhs, out);
-            for e in rhs {
-                collect_expr_columns(e, out);
-            }
-        }
-        Expr::FunctionCall { args, .. } => {
-            for e in args {
-                collect_expr_columns(e, out);
-            }
-        }
-        Expr::Case {
-            base,
-            when_then_pairs,
-            else_expr,
-        } => {
-            if let Some(b) = base {
-                collect_expr_columns(b, out);
-            }
-            for (w, t) in when_then_pairs {
-                collect_expr_columns(w, out);
-                collect_expr_columns(t, out);
-            }
-            if let Some(el) = else_expr {
-                collect_expr_columns(el, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn select_read_calls(
-    sel: &turso_core::ast::Select,
-    conn: Option<&std::sync::Arc<tc::Connection>>,
-) -> Vec<AuthCall> {
-    use turso_core::ast::{OneSelect, ResultColumn, SelectTable};
-    const READ: i32 = 20;
-    let mut out = Vec::new();
-    let OneSelect::Select {
-        columns,
-        from,
-        where_clause,
-        ..
-    } = &sel.body.select
-    else {
-        return out;
-    };
-    let Some(from_clause) = from else {
-        return out;
-    };
-    let SelectTable::Table(tbl, _, _) = from_clause.select.as_ref() else {
-        return out;
-    };
-    let (db, _) = schema_db(tbl);
-    let tname = tbl.name.as_str().to_string();
-    let table_cols: Vec<String> = conn
-        .map(|c| {
-            let schema = c.current_schema();
-            for ns in schema.namespace_ids() {
-                if let Some(t) = schema.get_table(ns, &tname) {
-                    return t
-                        .columns()
-                        .iter()
-                        .filter_map(|col| col.name.clone())
-                        .collect();
-                }
-            }
-            Vec::new()
-        })
-        .unwrap_or_default();
-
-    let mut cols = Vec::new();
-    for rc in columns {
-        match rc {
-            ResultColumn::Star | ResultColumn::TableStar(_) => {
-                cols.extend(table_cols.iter().cloned());
-            }
-            ResultColumn::Expr(e, _) => collect_expr_columns(e, &mut cols),
-        }
-    }
-    if let Some(w) = where_clause {
-        collect_expr_columns(w, &mut cols);
-    }
-    for col in cols {
-        out.push((
-            READ,
-            [Some(tname.clone()), Some(col), Some(db.clone()), None],
-        ));
-    }
-    out
-}
-
 /// The authorizer calls `SQLite` makes while compiling the statement
 /// at the start of `sql`: the statement's own action, column `SQLITE_READ`
 /// calls, and for schema changes, the write to the schema table. With `all`
@@ -623,9 +505,7 @@ fn authorizer_calls(
     const DELETE: i32 = 9;
     const INSERT: i32 = 18;
     const PRAGMA: i32 = 19;
-    const SELECT: i32 = 21;
     const TRANSACTION: i32 = 22;
-    const UPDATE: i32 = 23;
     const DETACH: i32 = 25;
     const SAVEPOINT: i32 = 32;
     if !all && !starts_with_keyword(sql, b"attach") {
@@ -649,34 +529,8 @@ fn authorizer_calls(
     match stmt {
         Stmt::Attach { expr, .. } => vec![call(SQLITE_ATTACH, name_argument(&expr), None, None)],
         _ if !all => Vec::new(),
-        Stmt::Select(sel) => {
-            let mut calls = vec![call(SELECT, None, None, None)];
-            calls.extend(select_read_calls(&sel, conn));
-            calls
-        }
-        Stmt::Insert { tbl_name, .. } => {
-            let (db, _) = schema_db(&tbl_name);
-            vec![call(INSERT, s(tbl_name.name.as_str()), None, Some(db))]
-        }
-        Stmt::Delete { tbl_name, .. } => {
-            let (db, _) = schema_db(&tbl_name);
-            vec![call(DELETE, s(tbl_name.name.as_str()), None, Some(db))]
-        }
-        Stmt::Update(u) => {
-            let (db, _) = schema_db(&u.tbl_name);
-            u.sets
-                .iter()
-                .flat_map(|set| set.col_names.iter())
-                .map(|c| {
-                    call(
-                        UPDATE,
-                        s(u.tbl_name.name.as_str()),
-                        s(c.as_str()),
-                        Some(db.clone()),
-                    )
-                })
-                .collect()
-        }
+        // [`authorize::check`] asks about the rows.
+        Stmt::Select(_) | Stmt::Insert { .. } | Stmt::Delete { .. } | Stmt::Update(_) => Vec::new(),
         Stmt::CreateTable {
             temporary,
             tbl_name,
@@ -757,6 +611,76 @@ fn authorizer_calls(
         Stmt::Rollback { .. } => vec![call(TRANSACTION, s("ROLLBACK"), None, None)],
         Stmt::Savepoint { name } => vec![call(SAVEPOINT, s("BEGIN"), s(name.as_str()), None)],
         Stmt::Release { name } => vec![call(SAVEPOINT, s("RELEASE"), s(name.as_str()), None)],
+        Stmt::CreateTrigger {
+            temporary,
+            trigger_name,
+            tbl_name,
+            ..
+        } => {
+            let (db, temp) = schema_db(&trigger_name);
+            let temp = temp || temporary;
+            let db = if temporary { "temp".to_string() } else { db };
+            let code = if temp { 5 } else { 7 };
+            vec![
+                call(
+                    code,
+                    s(trigger_name.name.as_str()),
+                    s(tbl_name.name.as_str()),
+                    Some(db.clone()),
+                ),
+                call(INSERT, schema_table(temp), None, Some(db)),
+            ]
+        }
+        Stmt::DropTrigger {
+            trigger_name: q, ..
+        } => {
+            let (db, temp) = schema_db(&q);
+            let table = conn.and_then(|c| {
+                c.current_schema()
+                    .get_trigger(tc::NamespaceId::ROOT, q.name.as_str())
+                    .map(|t| t.table_name.clone())
+            });
+            let code = if temp { 14 } else { 16 };
+            vec![
+                call(code, s(q.name.as_str()), table, Some(db.clone())),
+                call(DELETE, schema_table(temp), None, Some(db)),
+            ]
+        }
+        Stmt::DropIndex { idx_name: q, .. } => {
+            let (db, temp) = schema_db(&q);
+            let table = conn.and_then(|c| {
+                c.current_schema()
+                    .get_index_by_name(tc::NamespaceId::ROOT, q.name.as_str())
+                    .map(|i| i.table_name.clone())
+            });
+            let code = if temp { 12 } else { 10 };
+            vec![
+                call(DELETE, schema_table(temp), None, Some(db.clone())),
+                call(code, s(q.name.as_str()), table, Some(db)),
+            ]
+        }
+        Stmt::AlterTable(a) => {
+            let (db, _) = schema_db(&a.name);
+            vec![call(26, Some(db), s(a.name.name.as_str()), None)]
+        }
+        Stmt::Reindex { name } => {
+            let db = name.as_ref().map(|q| schema_db(q).0);
+            let name = name.map(|q| q.name.as_str().to_string());
+            vec![call(27, name, None, db.or_else(|| s("main")))]
+        }
+        Stmt::Analyze { name } => {
+            let db = name.as_ref().map(|q| schema_db(q).0);
+            let name = name.map(|q| q.name.as_str().to_string());
+            vec![call(28, name, None, db.or_else(|| s("main")))]
+        }
+        Stmt::CreateVirtualTable(t) => {
+            let (db, temp) = schema_db(&t.tbl_name);
+            let table = s(t.tbl_name.name.as_str());
+            vec![
+                call(INSERT, schema_table(temp), None, Some(db.clone())),
+                call(29, table, s(t.module_name.as_str()), Some(db)),
+            ]
+        }
         Stmt::Detach { name } => vec![call(DETACH, name_argument(&name), None, None)],
         _ => Vec::new(),
     }
@@ -856,11 +780,11 @@ unsafe impl<T> Sync for OneThread<T> {}
 /// The functions registered under one name, by their number of arguments
 /// (-1: any). `SQLite` keeps each as a function of its own, the engine has
 /// one per name: it gets one for all, which calls the one that fits.
-type Overloads = Rc<[(c_int, Rc<UserFunction>)]>;
+pub(crate) type Overloads = Rc<[(c_int, Rc<UserFunction>)]>;
 
 /// The function of `all` for a call with `count` arguments: the one made for
 /// that number, or the one that takes any.
-fn overload(all: &Overloads, count: usize) -> Option<Rc<UserFunction>> {
+pub(crate) fn overload(all: &Overloads, count: usize) -> Option<Rc<UserFunction>> {
     let named = |argc: c_int| all.iter().find(|(n, _)| *n == argc);
     c_int::try_from(count)
         .ok()
@@ -891,6 +815,21 @@ fn arity_of(all: &Overloads) -> tc::native_ext::FunctionArity {
         lists.push(list);
         list
     }))
+}
+
+/// Calls the function of `all` that fits, in place of a built-in one.
+pub(crate) fn call_function<'a>(
+    all: &Overloads,
+    args: impl Iterator<Item = &'a tc::Value>,
+) -> tc::Result<tc::Value> {
+    let args: Vec<ArgValue> = args.map(arg_value).collect();
+    let func = overload(all, args.len());
+    let r = catch_unwind(AssertUnwindSafe(|| match func.as_deref() {
+        Some(UserFunction::Scalar(f)) => f.call(args),
+        Some(UserFunction::Aggregate(_)) | None => FnResult::Unset,
+    }))
+    .unwrap_or_else(|_| FnResult::Error(b"failed to invoke callback".to_vec(), 0));
+    result_value(r).map_err(|e| *e)
 }
 
 /// A PHP scalar function as a Turso native function.
@@ -1143,8 +1082,13 @@ pub(crate) struct Connection {
     /// Whether the `temp` database is open (`db->aDb[1].pBt`): a
     /// `journal_mode` pragma naming no schema sets only open databases.
     temp_open: Cell<bool>,
-    /// The functions registered, by lower-case name.
-    functions: RefCell<HashMap<String, Overloads>>,
+    /// The functions, collations and settings the SQL depends on.
+    rules: dialect::Handle,
+    /// Whether the statement prepared last runs as it was written: the
+    /// authorizer has nothing against it.
+    as_written: Cell<bool>,
+    /// Values of pragmas the engine has no use for.
+    kept: RefCell<HashMap<&'static str, i64>>,
     /// Whether something was written since the last [`Self::settle`].
     unsettled: Cell<bool>,
     /// What the files of the database are to the engine.
@@ -1155,6 +1099,25 @@ pub(crate) struct Connection {
     writable_schema: Cell<bool>,
     /// `sqlite3_changes()` after [`Connection::delete_schema`].
     changed: Cell<Option<i64>>,
+}
+
+/// What a statement does to the schema beside what the engine does.
+enum SchemaChange {
+    /// `DELETE FROM sqlite_schema`: the query for the objects.
+    Delete(String),
+    /// `UPDATE` or `INSERT` on `sqlite_schema`.
+    Write(String),
+    /// Objects whose text `SQLite` keeps as it was written.
+    Texts(Box<texts::Change>),
+}
+
+/// What the authorizer leaves of a statement.
+enum Asked {
+    Run,
+    /// `SQLITE_IGNORE` for the whole; the length of the statement.
+    Nothing(usize),
+    /// `SQLITE_IGNORE` for parts.
+    Changed(Box<tc::ast::Stmt>, usize),
 }
 
 impl compat::Settings for Connection {
@@ -1180,6 +1143,31 @@ impl compat::Settings for Connection {
 
     fn idle_in_memory(&self) -> bool {
         self.kind == DbKind::Memory && self.engine().is_some_and(|c| c.get_auto_commit())
+    }
+
+    fn kept(&self, pragma: &str) -> Option<i64> {
+        self.kept.borrow().get(pragma).copied()
+    }
+
+    fn keep(&self, pragma: &'static str, value: i64) {
+        self.kept.borrow_mut().insert(pragma, value);
+    }
+
+    fn wal(&self) -> bool {
+        self.journal.get() == JOURNAL_WAL
+    }
+
+    fn in_memory(&self) -> bool {
+        self.kind == DbKind::Memory
+    }
+
+    fn set_case_sensitive_like(&self, on: bool) {
+        self.rules.set_case_sensitive_like(on);
+    }
+
+    fn read_schema(&self) -> bool {
+        self.engine()
+            .is_some_and(|c| c.get_auto_commit() && c.force_reparse_schema().is_ok())
     }
 
     fn has_table(&self, schema: Option<&str>, name: &str) -> bool {
@@ -1676,7 +1664,7 @@ fn open_engine(
     flags: i32,
     state: &Arc<FileState>,
 ) -> Result<Arc<tc::Database>, OpenError> {
-    let dialect: Arc<dyn tc::dialect::Dialect> = Arc::new(turso_sqlite::SqliteDialect);
+    let dialect: Arc<dyn tc::dialect::Dialect> = Arc::new(dialect::PhpDialect::new());
     if let Some(shared) = &target.shared {
         tc::Database::open_shared_memory(shared, dialect)
             .map_err(|_| OpenError::new(SQLITE_CANTOPEN))
@@ -1792,6 +1780,7 @@ impl Connection {
             DbKind::File if wal => JOURNAL_WAL,
             DbKind::Private | DbKind::File => JOURNAL_DELETE,
         };
+        let rules = dialect::Handle::new(&conn);
         let c = Rc::new(Connection {
             conn: RefCell::new(Some(conn)),
             busy: Cell::new(0),
@@ -1807,7 +1796,9 @@ impl Connection {
             temp_journal: Cell::new(JOURNAL_DELETE),
             defensive: Cell::new(false),
             temp_open: Cell::new(false),
-            functions: RefCell::default(),
+            rules,
+            as_written: Cell::new(true),
+            kept: RefCell::default(),
             unsettled: Cell::new(false),
             state,
             synchronous: Cell::new(None),
@@ -1956,6 +1947,7 @@ impl Connection {
             return Err(SQLITE_MISUSE);
         };
         let _busy = BusyGuard::new(&self.busy);
+        let _preparing = dialect::preparing(&conn);
         conn.prepare(sql).map_err(|e| self.fail(e))
     }
 
@@ -1976,6 +1968,36 @@ impl Connection {
         code
     }
 
+    /// [`Self::fail`] for the statement at the start of `sql`: the error in
+    /// `SQLite`'s words ([`messages`]).
+    fn fail_in(&self, err: LimboError, sql: &[u8]) -> i32 {
+        let (code, message) = self.error_in(err, sql);
+        self.set_error(code, message);
+        code
+    }
+
+    fn error_in(&self, err: LimboError, sql: &[u8]) -> (i32, Option<Vec<u8>>) {
+        let (mut code, message) = self.error_state(err);
+        let Some(message) = message else {
+            return (code, None);
+        };
+        let Ok(mut text) = String::from_utf8(message) else {
+            return (code, None);
+        };
+        if text.starts_with("foreign key mismatch - ") {
+            // The engine has it for a broken constraint.
+            code = SQLITE_ERROR;
+        }
+        let sql = String::from_utf8_lossy(sql);
+        if let Some(own) = messages::of_sqlite(&text, &sql, self.engine().as_ref()) {
+            text = own;
+        }
+        if self.rules.has_plain_names() {
+            text = self.rules.given_names(&text);
+        }
+        (code, Some(text.into_bytes()))
+    }
+
     /// [`error_state`] on this connection: a lock conflict on a shared
     /// in-memory database is `SQLITE_LOCKED`, as in `SQLite`'s shared cache.
     fn error_state(&self, err: LimboError) -> (i32, Option<Vec<u8>>) {
@@ -1987,7 +2009,8 @@ impl Connection {
             .and_then(|m| m.strip_prefix(b"no such function: "))
             .map(text_of)
             .filter(|name| {
-                self.functions
+                self.rules
+                    .functions
                     .borrow()
                     .contains_key(&name.to_ascii_lowercase())
             })
@@ -2100,6 +2123,7 @@ impl Connection {
             return Err((SQLITE_MISUSE, None));
         }
         let _busy = BusyGuard::new(&self.busy);
+        let _preparing = self.engine().as_ref().map(dialect::preparing);
         self.set_error(SQLITE_OK, None);
         let mut rest: &[u8] = until_nul(sql);
         while !rest.is_empty() {
@@ -2107,9 +2131,16 @@ impl Connection {
                 Ok(v) => v,
                 Err(rc) => return Err((rc, Some(self.errmsg()))),
             };
-            let pragma = stmt.as_ref().and_then(|_| journal_pragma(&rest[..used]));
-            let schema = compat::schema_delete(self, &rest[..used]);
-            if let Err((rc, msg)) = self.authorize_vacuum(&rest[..used]) {
+            let pragma = stmt
+                .as_ref()
+                .filter(|_| self.as_written.get())
+                .and_then(|_| journal_pragma(&rest[..used]));
+            let text = &rest[..used];
+            let change = stmt
+                .as_ref()
+                .filter(|_| self.as_written.get())
+                .and_then(|_| self.schema_change(text));
+            if let Err((rc, msg)) = self.authorize_vacuum(text) {
                 self.set_error(rc, Some(msg.clone()));
                 return Err((rc, Some(msg)));
             }
@@ -2131,18 +2162,19 @@ impl Connection {
                 }
                 continue;
             }
-            if let Some((select, _)) = schema {
-                if let Err((rc, msg)) = self.delete_schema(&select) {
+            let before = match self.begin_change(change.as_ref()) {
+                Ok(before) => before,
+                Err((rc, msg)) => {
                     self.set_error(rc, Some(msg.clone()));
                     return Err((rc, Some(msg)));
                 }
-            }
+            };
             loop {
                 match step_blocking(&mut stmt) {
                     Ok(true) => {}
                     Ok(false) => break,
                     Err(err) => {
-                        let rc = self.fail(err);
+                        let rc = self.fail_in(err, text);
                         drop(stmt);
                         return Err((rc, Some(self.errmsg())));
                     }
@@ -2150,6 +2182,7 @@ impl Connection {
             }
             self.ran(&stmt);
             drop(stmt);
+            self.write_texts(change.as_ref(), before.as_deref());
             self.settle();
             while rest.first().is_some_and(u8::is_ascii_whitespace) {
                 rest = &rest[1..];
@@ -2165,14 +2198,44 @@ impl Connection {
         let Some(conn) = self.engine() else {
             return Err(SQLITE_MISUSE);
         };
-        self.authorize(sql)?;
+        let _preparing = dialect::preparing(&conn);
+        let asked = self.authorize(sql)?;
         self.changed.set(None);
         self.read_again(&conn).map_err(|e| self.fail(e))?;
-        let instead = compat::instead(self, sql).or_else(|| {
-            // [`Self::delete_schema`] runs it; this does nothing.
-            let (_, used) = compat::schema_delete(self, sql)?;
-            Some((Instead::Sql("PRAGMA auto_vacuum=NONE".to_string()), used))
-        });
+        // A statement that is not to run as it is has no other effect either.
+        self.as_written.set(matches!(asked, Asked::Run));
+        let instead = if matches!(asked, Asked::Nothing(_)) {
+            None
+        } else {
+            compat::instead(self, sql).or_else(|| {
+                // [`Self::delete_schema`] runs it; this does nothing.
+                let deleted = compat::schema_delete(self, sql).map(|(_, used)| used);
+                let used = deleted.or_else(|| compat::schema_write(self, sql))?;
+                Some((Instead::Sql("PRAGMA auto_vacuum=NONE".to_string()), used))
+            })
+        };
+        match asked {
+            Asked::Run => {}
+            Asked::Nothing(used) => {
+                self.set_error(SQLITE_OK, None);
+                let stmt = self.prepare_internal("PRAGMA auto_vacuum=NONE")?;
+                return Ok((Some(stmt), used));
+            }
+            Asked::Changed(stmt, used) => {
+                // What the engine gets in place of the statement would show
+                // what is to be hidden.
+                if instead.is_some() {
+                    return Err(self.not_authorized());
+                }
+                self.set_error(SQLITE_OK, None);
+                let _busy = BusyGuard::new(&self.busy);
+                let stmt = conn.prepare_ast_stmt(*stmt);
+                return match stmt {
+                    Ok(stmt) => Ok((Some(stmt), used)),
+                    Err(err) => Err(self.fail_in(err, sql)),
+                };
+            }
+        }
         if let Some((instead, used)) = instead {
             self.set_error(SQLITE_OK, None);
             return match instead {
@@ -2214,7 +2277,7 @@ impl Connection {
                 self.set_error(SQLITE_OK, None);
                 Ok((None, sql.len()))
             }
-            Err(err) => Err(self.fail(err)),
+            Err(err) => Err(self.fail_in(err, sql)),
         }
     }
 
@@ -2226,8 +2289,14 @@ impl Connection {
         let (mut stmt, used) = self.prepare_engine(sql)?;
         // A `journal_mode` pragma runs here ([`RawStatement::step`]): the
         // engine statement stands for its one row.
-        let journal = stmt.as_ref().and_then(|_| journal_pragma(&sql[..used]));
-        let schema_delete = compat::schema_delete(&**self, &sql[..used]).map(|(select, _)| select);
+        let journal = stmt
+            .as_ref()
+            .filter(|_| self.as_written.get())
+            .and_then(|_| journal_pragma(&sql[..used]));
+        let change = stmt
+            .as_ref()
+            .filter(|_| self.as_written.get())
+            .and_then(|_| self.schema_change(&sql[..used]));
         if stmt.is_some() && opens_temp(&sql[..used]) {
             self.temp_open.set(true);
         }
@@ -2239,7 +2308,8 @@ impl Connection {
         }
         Ok(RawStatement {
             journal,
-            schema_delete,
+            change,
+            before: RefCell::default(),
             stmt: RefCell::new(stmt),
             sql: sql[..used].into(),
             conn: Rc::clone(self),
@@ -2255,6 +2325,131 @@ impl Connection {
         self.changed
             .get()
             .unwrap_or_else(|| self.engine().map_or(0, |c| c.changes()))
+    }
+
+    /// What the engine doesn't do to the schema by itself.
+    fn schema_change(&self, sql: &[u8]) -> Option<SchemaChange> {
+        if let Some((select, _)) = compat::schema_delete(self, sql) {
+            return Some(SchemaChange::Delete(select));
+        }
+        if compat::schema_write(self, sql).is_some() {
+            return String::from_utf8(sql.to_vec())
+                .ok()
+                .map(SchemaChange::Write);
+        }
+        texts::change(sql).map(|c| SchemaChange::Texts(Box::new(c)))
+    }
+
+    /// Changes `sqlite_schema` before the statement that stands for it runs;
+    /// for a statement that edits texts, the objects as they are before it.
+    fn begin_change(
+        &self,
+        change: Option<&SchemaChange>,
+    ) -> Result<Option<Vec<texts::Object>>, (i32, Vec<u8>)> {
+        match change {
+            None => Ok(None),
+            Some(SchemaChange::Delete(select)) => self.delete_schema(select).map(|()| None),
+            Some(SchemaChange::Write(sql)) => {
+                let count = self.write_schema(&[(sql.clone(), Vec::new())]);
+                let count = count.map_err(|e| {
+                    let (code, message) = self.error_in(e, sql.as_bytes());
+                    (code, message.unwrap_or_else(|| errstr(code)))
+                })?;
+                self.changed.set(Some(count));
+                self.unsettled.set(true);
+                Ok(None)
+            }
+            Some(SchemaChange::Texts(change)) if change.edits() => {
+                Ok(self.schema_texts(change.database.as_deref()))
+            }
+            Some(SchemaChange::Texts(_)) => Ok(Some(Vec::new())),
+        }
+    }
+
+    /// The objects of a database that have a text.
+    fn schema_texts(&self, database: Option<&str>) -> Option<Vec<texts::Object>> {
+        let conn = self.engine()?;
+        let database = compat::quoted(database.unwrap_or("main"));
+        let mut stmt = conn
+            .prepare_internal(format!(
+                "SELECT type, name, sql FROM {database}.sqlite_schema WHERE sql IS NOT NULL"
+            ))
+            .ok()?;
+        let mut all = Vec::new();
+        while step_blocking(&mut stmt).ok()? {
+            let row = stmt.row()?;
+            all.push([0, 1, 2].map(|i| row.get_value(i).to_string()));
+        }
+        Some(all)
+    }
+
+    /// Puts the texts `SQLite` keeps in place of the engine's, after a
+    /// statement that made or changed objects. The engine's say the same, so
+    /// they stay where a write isn't possible.
+    fn write_texts(&self, change: Option<&SchemaChange>, before: Option<&[texts::Object]>) {
+        let (Some(SchemaChange::Texts(change)), Some(before)) = (change, before) else {
+            return;
+        };
+        let database = change.database.as_deref();
+        let Some(now) = self.schema_texts(database) else {
+            return;
+        };
+        let update = format!(
+            "UPDATE {}.sqlite_schema SET sql = ?1 WHERE type = ?2 AND name = ?3",
+            compat::quoted(database.unwrap_or("main"))
+        );
+        let writes: Vec<(String, Vec<tc::Value>)> = now
+            .into_iter()
+            .filter_map(|[kind, name, sql]| {
+                let own = change.text(&kind, &name, before)?;
+                (own != sql && texts::same(&own, &sql)).then(|| {
+                    let values = [own, kind, name].map(tc::Value::build_text);
+                    (update.clone(), values.to_vec())
+                })
+            })
+            .collect();
+        if writes.is_empty() {
+            return;
+        }
+        if let Some(conn) = self.engine() {
+            let changes = conn.changes();
+            let _ = self.write_schema(&writes);
+            conn.set_changes(changes);
+        }
+    }
+
+    /// Runs statements on `sqlite_schema`, all or none; the number of rows.
+    fn write_schema(&self, statements: &[(String, Vec<tc::Value>)]) -> Result<i64, LimboError> {
+        let Some(conn) = self.engine() else {
+            return Ok(0);
+        };
+        let run = |mut stmt: tc::Statement| -> Result<i64, LimboError> {
+            while step_blocking(&mut stmt)? {}
+            Ok(stmt.n_change())
+        };
+        let alone = conn.get_auto_commit();
+        if alone {
+            run(conn.prepare("BEGIN IMMEDIATE")?)?;
+        }
+        let mut done = Ok(0);
+        for (sql, values) in statements {
+            done = done.and_then(|count| {
+                let mut stmt = conn.prepare_internal(sql)?;
+                for (i, value) in values.iter().enumerate() {
+                    if let Some(i) = NonZero::new(i + 1) {
+                        stmt.bind_at(i, value.clone())?;
+                    }
+                }
+                Ok(count + run(stmt)?)
+            });
+        }
+        if alone {
+            done = done.and_then(|count| run(conn.prepare("COMMIT")?).map(|_| count));
+            if done.is_err() {
+                let _ = conn.prepare("ROLLBACK").and_then(run);
+            }
+        }
+        done
     }
 
     /// `DELETE FROM sqlite_schema`, for the objects whose type and name
@@ -2381,7 +2576,7 @@ impl Connection {
             return SQLITE_MISUSE;
         }
         let key = name.to_ascii_lowercase();
-        let mut functions = self.functions.borrow_mut();
+        let mut functions = self.rules.functions.borrow_mut();
         let mut all = functions.remove(&key).map_or_else(Vec::new, |f| f.to_vec());
         all.retain(|(n, _)| *n != argc);
         if let Some(func) = func {
@@ -2391,6 +2586,8 @@ impl Connection {
             all.push((argc, Rc::new(func)));
         }
         if all.is_empty() {
+            drop(functions);
+            self.rules.count_like();
             let removed = Arc::make_mut(&mut conn.syms.write().functions)
                 .remove(&key)
                 .is_some();
@@ -2402,6 +2599,7 @@ impl Connection {
         let all: Overloads = all.into();
         functions.insert(key.clone(), Rc::clone(&all));
         drop(functions);
+        self.rules.count_like();
         let made = if matches!(*all[0].1, UserFunction::Scalar(_)) {
             tc::ExternalFunc::new_native_scalar(
                 key.clone(),
@@ -2433,6 +2631,7 @@ impl Connection {
             return SQLITE_MISUSE;
         };
         let name = text_of(until_nul(name));
+        self.rules.set_collation(&name, func.is_some());
         let Some(func) = func else {
             conn.unregister_external_collation(&name);
             return SQLITE_OK;
@@ -2461,22 +2660,63 @@ impl Connection {
         *self.authorizer.borrow_mut() = Some(Rc::from(func));
     }
 
+    fn not_authorized(&self) -> i32 {
+        self.set_error(SQLITE_AUTH, Some(b"not authorized".to_vec()));
+        SQLITE_AUTH
+    }
+
     /// Asks the authorizer about the statement at the start of `sql`; `Err`
-    /// with the result code when an action is denied ("not authorized").
-    /// `SQLITE_IGNORE` lets the statement run.
-    fn authorize(&self, sql: &[u8]) -> Result<(), i32> {
+    /// with the result code when an action is denied, or is to be ignored
+    /// where that isn't possible ([`authorize`]).
+    fn authorize(&self, sql: &[u8]) -> Result<Asked, i32> {
         let Some(auth) = self.authorizer.borrow().clone() else {
-            return Ok(());
+            return Ok(Asked::Run);
         };
-        let engine = self.engine();
-        for (code, args) in authorizer_calls(sql, auth.wants_all(), engine.as_ref()) {
-            let argv = args.each_ref().map(|v| v.as_deref().map(str::as_bytes));
-            if auth.authorize(code, argv) == SQLITE_DENY {
-                self.set_error(SQLITE_AUTH, Some(b"not authorized".to_vec()));
-                return Err(SQLITE_AUTH);
+        let Some(conn) = self.engine() else {
+            return Ok(Asked::Run);
+        };
+        let mut ask = |code: i32, args: [Option<&str>; 4]| {
+            auth.authorize(code, args.map(|v| v.map(str::as_bytes)))
+        };
+        let mut nothing = false;
+        for (code, args) in authorizer_calls(sql, auth.wants_all(), Some(&conn)) {
+            match ask(code, args.each_ref().map(Option::as_deref)) {
+                SQLITE_DENY => return Err(self.not_authorized()),
+                SQLITE_IGNORE => nothing = true,
+                _ => {}
             }
         }
-        Ok(())
+        if !auth.wants_all() {
+            return Ok(Asked::Run);
+        }
+        let parse = |text: &str| rewrite::parse(text, Some(&self.rules)).ok();
+        let utf8 = std::str::from_utf8(sql).ok();
+        let parsed = match utf8 {
+            Some(text) => parse(text),
+            None => parse(&engine_sql(sql, true).0).or_else(|| parse(&engine_sql(sql, false).0)),
+        };
+        let Some((Some(mut cmd), used)) = parsed else {
+            // The engine doesn't prepare it either.
+            return Ok(Asked::Run);
+        };
+        let explained = !matches!(cmd, tc::ast::Cmd::Stmt(_));
+        let stmt = rewrite::statement(&mut cmd);
+        if nothing && utf8.is_some() {
+            return Ok(Asked::Nothing(used));
+        }
+        match authorize::check(stmt, &conn, &self.rules, &mut ask) {
+            Ok(false) if !nothing => Ok(Asked::Run),
+            Ok(true) if !explained && utf8.is_some() => {
+                let stmt = std::mem::replace(stmt, tc::ast::Stmt::Commit { name: None });
+                Ok(Asked::Changed(Box::new(stmt), used))
+            }
+            Err(Stop::Nothing) if utf8.is_some() => Ok(Asked::Nothing(used)),
+            Err(Stop::Refused(code, message)) => {
+                self.set_error(code, Some(message.into_bytes()));
+                Err(code)
+            }
+            Ok(_) | Err(Stop::Nothing) => Err(self.not_authorized()),
+        }
     }
 
     /// Asks the authorizer about the file the statement at the start of `sql`
@@ -2820,9 +3060,10 @@ pub(crate) struct RawStatement {
     stmt: RefCell<Option<tc::Statement>>,
     /// The `journal_mode` pragma the statement is, run by [`Self::step`].
     journal: Option<JournalPragma>,
-    /// The rows of `sqlite_schema` the statement deletes, by [`Self::step`]
-    /// too ([`compat::schema_delete`]).
-    schema_delete: Option<String>,
+    /// What to do to the schema when it runs.
+    change: Option<SchemaChange>,
+    /// The texts of the schema before the run.
+    before: RefCell<Option<Vec<texts::Object>>>,
     /// The statement's text as given, through its tail (`p->zSql`): the
     /// engine keeps it trimmed, and as UTF-8.
     sql: Box<[u8]>,
@@ -2915,15 +3156,9 @@ impl RawStatement {
                 }
             }
         }
-        if self.state.get() == StepState::Ready {
-            let ready = match &self.schema_delete {
-                Some(select) => self.conn.delete_schema(select),
-                None if starts_with_keyword(&self.sql, b"vacuum") => self
-                    .conn
-                    .authorize_vacuum(turso_sqlite::expanded_sql(stmt).as_bytes()),
-                None => Ok(()),
-            };
-            if let Err((code, message)) = ready {
+        if self.state.get() == StepState::Ready && starts_with_keyword(&self.sql, b"vacuum") {
+            let sql = turso_sqlite::expanded_sql(stmt);
+            if let Err((code, message)) = self.conn.authorize_vacuum(sql.as_bytes()) {
                 drop(guard);
                 self.state.set(StepState::Halted);
                 *self.result.borrow_mut() = LastError {
@@ -2934,6 +3169,27 @@ impl RawStatement {
                 return code;
             }
         }
+        // The engine may prepare it again now.
+        let engine = match self.state.get() {
+            StepState::Ready => self.conn.engine(),
+            _ => None,
+        };
+        let _preparing = engine.as_ref().map(dialect::preparing);
+        if let (Some(change), StepState::Ready) = (&self.change, self.state.get()) {
+            match self.conn.begin_change(Some(change)) {
+                Ok(before) => *self.before.borrow_mut() = before,
+                Err((code, message)) => {
+                    drop(guard);
+                    self.state.set(StepState::Halted);
+                    *self.result.borrow_mut() = LastError {
+                        code,
+                        message: Some(message.clone()),
+                    };
+                    self.conn.set_error(code, Some(message));
+                    return code;
+                }
+            }
+        }
         let _busy = BusyGuard::new(&self.conn.busy);
         self.stepping.set(self.stepping.get() + 1);
         let res = step_blocking(stmt);
@@ -2941,6 +3197,11 @@ impl RawStatement {
         self.conn.ran(stmt);
         drop(guard);
         if matches!(res, Ok(false)) {
+            if self.change.is_some() {
+                let before = self.before.take();
+                self.conn
+                    .write_texts(self.change.as_ref(), before.as_deref());
+            }
             self.conn.settle();
         }
         let rc = match res {
@@ -2957,7 +3218,7 @@ impl RawStatement {
             }
             Err(err) => {
                 self.state.set(StepState::Halted);
-                let (code, message) = self.conn.error_state(err);
+                let (code, message) = self.conn.error_in(err, &self.sql);
                 *self.result.borrow_mut() = LastError {
                     code,
                     message: message.clone(),
@@ -3207,13 +3468,29 @@ impl RawStatement {
         let col = self.column_index(col)?;
         self.with(|s| s.get_column_decltype(col).map(String::into_bytes))
             .flatten()
+            .or_else(|| self.of_query(col, |s| s.get_column_decltype(0).map(String::into_bytes)))
     }
 
     /// `sqlite3_column_table_name()`.
     pub fn column_table_name(&self, col: i32) -> Option<Vec<u8>> {
         let col = self.column_index(col)?;
-        self.with(|s| s.get_column_table_name(col).map(|t| t.as_bytes().to_vec()))
+        let name =
+            |s: &tc::Statement, col| s.get_column_table_name(col).map(|t| t.as_bytes().to_vec());
+        self.with(|s| name(s, col))
             .flatten()
+            .or_else(|| self.of_query(col, |s| name(s, 0)))
+    }
+
+    /// What `f` says of the first column of the query column `col` is, as in
+    /// `SELECT (SELECT a FROM t)`: `SQLite` takes its origin from there.
+    fn of_query<R>(&self, col: usize, f: impl FnOnce(&tc::Statement) -> Option<R>) -> Option<R> {
+        if !self.sql.contains(&b'(') || self.isexplain() != 0 {
+            return None;
+        }
+        let query = rewrite::scalar_query(std::str::from_utf8(&self.sql).ok()?, col)?;
+        let conn = self.conn.engine()?;
+        let _preparing = dialect::preparing(&conn);
+        f(&conn.prepare(query).ok()?)
     }
 
     /// `sqlite3_sql()`.
@@ -3249,7 +3526,7 @@ impl RawStatement {
 
     /// `sqlite3_stmt_readonly()`.
     pub fn readonly(&self) -> bool {
-        if self.journal.is_some() {
+        if self.journal.is_some() || starts_with_keyword(&self.sql, b"vacuum") {
             return false;
         }
         self.with(|s| s.get_program().is_readonly()).unwrap_or(true)

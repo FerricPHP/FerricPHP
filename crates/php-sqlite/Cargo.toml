@@ -19,6 +19,7 @@ php-streams = { path = "../php-streams", default-features = false }
 turso_core = { version = "=0.9.0-pre.10", default-features = false, features = ["fs", "json", "autovacuum", "pure-rust-crypto"] }
 turso_sqlite = { version = "=0.9.0-pre.10", default-features = false }
 turso_ext = { version = "=0.9.0-pre.10", default-features = false }
+turso_macros = { version = "=0.9.0-pre.10", default-features = false }
 turso_parser = { version = "=0.9.0-pre.10", default-features = false }
 # turso_core builds `branches` without `std`, whose nightly `abort()` calls
 # `core::intrinsics::abort`, gone from current nightlies; with `std` it calls

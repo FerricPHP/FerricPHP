@@ -1,0 +1,1447 @@
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! Statements of `SQLite` the engine's parser refuses or reads otherwise.
+//!
+//! [`parse`] is what [`crate::dialect::PhpDialect`] parses with, so it also
+//! runs when the engine prepares a statement again. An ordinary statement
+//! goes through the engine's parser once; only one that fails is looked at
+//! again ([`parse_otherwise`]), and the tree is changed only for the few
+//! kinds of statements [`adapt`] names.
+
+use crate::compat::{quoted, tokens, Token};
+use crate::dialect::Rules;
+use turso_core as tc;
+use turso_core::ast::error::Error;
+use turso_core::ast::{
+    As, Cmd, ColumnConstraint, CreateTableBody, Expr, FrameBound, FromClause, FunctionTail,
+    InsertBody, JoinConstraint, LikeOperator, Literal, Name, OneSelect, Operator, QualifiedName,
+    ResultColumn, SchemaExprCall, Select, SelectTable, Set, Stmt, TableConstraint, TriggerCmd,
+    UnaryOperator, Upsert, UpsertDo, Window, With,
+};
+use turso_core::{walk_expr, walk_expr_mut, LimboError, WalkControl};
+use turso_parser::parser::Parser;
+
+/// `SQLITE_MAX_EXPR_DEPTH`.
+const MAX_EXPR_DEPTH: usize = 1000;
+/// What encloses a group [`balanced`] makes: [`Unmark`] finds it by the
+/// collation, and the comments tell its parentheses from the statement's own
+/// in the names of columns.
+const MARK: &str = "\u{1}";
+const OPEN: &str = "(/*\u{1}*/";
+const CLOSE: &str = "/*\u{1}*/) COLLATE \"\u{1}\"";
+
+fn error(message: String) -> LimboError {
+    LimboError::ParseError(message)
+}
+
+/// Parses the first statement of `sql`: its tree, and the number of bytes
+/// read.
+pub(crate) fn parse(sql: &str, rules: Option<&Rules>) -> tc::Result<(Option<Cmd>, usize)> {
+    let mut parser = Parser::new(sql.as_bytes());
+    let (mut cmd, used) = match parser.next_cmd() {
+        Ok(cmd) => (cmd, parser.offset()),
+        Err(e) => parse_otherwise(sql, e, rules)?,
+    };
+    if let Some(cmd) = &mut cmd {
+        adapt(cmd, sql, rules)?;
+    }
+    Ok((cmd, used))
+}
+
+/// Parses the text of an object of the schema.
+pub(crate) fn parse_stored(sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
+    let mut parser = Parser::new(sql.as_bytes());
+    let (mut cmd, used) = match parser.next_cmd() {
+        Ok(cmd) => (cmd, parser.offset()),
+        Err(e) => parse_otherwise(sql, e, None)?,
+    };
+    if let Some(Cmd::Stmt(Stmt::CreateTable { body, .. })) = &mut cmd {
+        names_in_quotes(body);
+    }
+    Ok((cmd, used))
+}
+
+/// A statement the engine's parser refused with `refusal`: read in another
+/// form, or refused in `SQLite`'s words.
+fn parse_otherwise(
+    sql: &str,
+    refusal: Error,
+    rules: Option<&Rules>,
+) -> tc::Result<(Option<Cmd>, usize)> {
+    let limit = |t: &str| t.eq_ignore_ascii_case("order") || t.eq_ignore_ascii_case("limit");
+    let text = match &refusal {
+        Error::ParseError(m) | Error::Custom(m)
+            if m.starts_with("Expression tree is too large") =>
+        {
+            balanced(sql, &tokens(sql.as_bytes()))
+        }
+        Error::ParseUnexpectedToken { token_text, .. } if limit(token_text) => {
+            limited(sql, &tokens(sql.as_bytes()), rules).transpose()?
+        }
+        _ => None,
+    };
+    let Some(text) = text else {
+        return Err(refusal.into());
+    };
+    let used = tokens(sql.as_bytes()).last().map_or(sql.len(), |t| t.end);
+    let mut again = Parser::new(text.as_bytes());
+    let Ok(Some(mut cmd)) = again.next_cmd() else {
+        return Err(refusal.into());
+    };
+    let mut unmark = Unmark::default();
+    visit(statement(&mut cmd), &mut unmark);
+    if unmark.tallest > MAX_EXPR_DEPTH {
+        return Err(error(format!(
+            "Expression tree is too large (maximum depth {MAX_EXPR_DEPTH})"
+        )));
+    }
+    Ok((Some(cmd), used))
+}
+
+/// The statement of a command, explained or not.
+pub(crate) fn statement(cmd: &mut Cmd) -> &mut Stmt {
+    match cmd {
+        Cmd::Stmt(stmt) | Cmd::Explain(stmt) | Cmd::ExplainQueryPlan { stmt, .. } => stmt,
+    }
+}
+
+// Long chains of AND, OR and ||.
+
+/// An operator of a chain: the index of its first token and the one after it.
+type Op = (usize, usize);
+
+/// The chains of one level of parentheses (or of `CASE`), as far as read.
+#[derive(Default)]
+struct Level {
+    case: bool,
+    /// The `BETWEEN`s still without their `AND`.
+    between: usize,
+    or: Vec<Op>,
+    and: Vec<Op>,
+    concat: Vec<Op>,
+}
+
+impl Level {
+    /// Ends the chains: what comes next isn't part of their expression.
+    fn end(&mut self, tokens: &[Token], cuts: &mut Vec<(usize, bool)>) {
+        for run in [&mut self.or, &mut self.and, &mut self.concat] {
+            group(run, tokens, cuts);
+            run.clear();
+        }
+    }
+}
+
+/// Where the operands between the operators `run` are put in parentheses, in
+/// halves and halves of halves. The first and the last operand stay outside:
+/// nothing says where they start and end.
+fn group(run: &[Op], tokens: &[Token], cuts: &mut Vec<(usize, bool)>) {
+    fn halves(operands: &[(usize, usize)], cuts: &mut Vec<(usize, bool)>) {
+        if let [first, .., last] = operands {
+            cuts.push((first.0, true));
+            cuts.push((last.1, false));
+            let (a, b) = operands.split_at(operands.len() / 2);
+            halves(a, cuts);
+            halves(b, cuts);
+        }
+    }
+    let operands: Vec<(usize, usize)> = run
+        .windows(2)
+        .filter(|w| w[0].1 < w[1].0)
+        .map(|w| (tokens[w[0].1].start, tokens[w[1].0 - 1].end))
+        .collect();
+    if operands.len() + 1 == run.len() {
+        halves(&operands, cuts);
+    }
+}
+
+/// `sql` with its long chains of `AND`, `OR` and `||` as balanced trees: the
+/// engine's parser takes 100 levels, `SQLite` 1,000. `a OR b OR c OR d` and
+/// `a OR (b OR c) OR d` are the same for each of the three: `AND` and `OR`
+/// take the smaller and the larger of false, NULL and true, `||` is NULL as
+/// soon as one operand is, and the operands are still read from left to
+/// right. `None` where the text doesn't show the operands with certainty.
+fn balanced(sql: &str, tokens: &[Token]) -> Option<String> {
+    let bytes = sql.as_bytes();
+    let mut cuts: Vec<(usize, bool)> = Vec::new();
+    let mut levels = vec![Level::default()];
+    let mut at = 0;
+    while let Some(&token) = tokens.get(at) {
+        let level = levels.last_mut()?;
+        let word = token.bytes(bytes).to_ascii_lowercase();
+        let next = tokens.get(at + 1);
+        match word.as_slice() {
+            b"(" => levels.push(Level::default()),
+            b"case" => levels.push(Level {
+                case: true,
+                ..Level::default()
+            }),
+            b")" => {
+                level.end(tokens, &mut cuts);
+                if level.case || levels.len() == 1 {
+                    return None;
+                }
+                levels.pop();
+            }
+            b"end" if level.case => {
+                level.end(tokens, &mut cuts);
+                levels.pop();
+            }
+            b"or" => {
+                if level.between > 0 {
+                    return None;
+                }
+                group(&level.and, tokens, &mut cuts);
+                level.and.clear();
+                group(&level.concat, tokens, &mut cuts);
+                level.concat.clear();
+                level.or.push((at, at + 1));
+            }
+            b"and" => {
+                group(&level.concat, tokens, &mut cuts);
+                level.concat.clear();
+                if level.between > 0 {
+                    level.between -= 1;
+                } else {
+                    level.and.push((at, at + 1));
+                }
+            }
+            b"|" if next.is_some_and(|n| n.is(bytes, "|") && n.start == token.end) => {
+                level.concat.push((at, at + 2));
+                at += 2;
+                continue;
+            }
+            b"from"
+                if at > 1
+                    && tokens[at - 1].is(bytes, "distinct")
+                    && (tokens[at - 2].is(bytes, "is") || tokens[at - 2].is(bytes, "not")) =>
+            {
+                level.concat.clear();
+            }
+            b"," | b";" | b"select" | b"from" | b"where" | b"group" | b"order" | b"having"
+            | b"limit" | b"union" | b"except" | b"intersect" | b"on" | b"using" | b"join"
+            | b"as" | b"set" | b"values" | b"returning" | b"when" | b"then" | b"else" => {
+                if level.between > 0 {
+                    return None;
+                }
+                level.end(tokens, &mut cuts);
+            }
+            _ => {
+                if word == b"between" {
+                    level.between += 1;
+                }
+                // An operator beside `||` binds less than it does, but for
+                // the signs in front of an operand.
+                let sign = matches!(word.as_slice(), b"+" | b"-" | b"~")
+                    && level.concat.last().is_some_and(|op| op.1 == at);
+                let parameter = matches!(word[0], b'?' | b':' | b'@' | b'$');
+                let part =
+                    word == b"." || token.is_name(bytes) || word[0].is_ascii_digit() || parameter;
+                let operator = [
+                    "not", "is", "in", "like", "glob", "regexp", "match", "between", "escape",
+                    "isnull", "notnull",
+                ];
+                let part = part && !operator.iter().any(|o| token.is(bytes, o));
+                if !part && !sign {
+                    group(&level.concat, tokens, &mut cuts);
+                    level.concat.clear();
+                }
+            }
+        }
+        at += 1;
+    }
+    if levels.len() != 1 {
+        return None;
+    }
+    levels.last_mut()?.end(tokens, &mut cuts);
+    if cuts.is_empty() {
+        return None;
+    }
+    cuts.sort_by_key(|&(at, _)| at);
+    let end = tokens.last()?.end;
+    let mut out = String::with_capacity(end + cuts.len() * CLOSE.len());
+    let mut copied = 0;
+    for (at, opens) in cuts {
+        out.push_str(sql.get(copied..at)?);
+        out.push_str(if opens { OPEN } else { CLOSE });
+        copied = at;
+    }
+    out.push_str(sql.get(copied..end)?);
+    Some(out)
+}
+
+/// The expression in the marked group `e`, if it is one.
+fn marked(e: &Expr) -> Option<&Expr> {
+    match e {
+        Expr::Collate(inner, name) if name.as_str() == MARK => match &**inner {
+            Expr::Parenthesized(list) if list.len() == 1 => list.first().map(|e| &**e),
+            other => Some(other),
+        },
+        _ => None,
+    }
+}
+
+/// `Expr.nHeight` of the expression as it was written, without the groups of
+/// [`balanced`].
+fn height(e: &Expr) -> usize {
+    fn operands<'a>(e: &'a Expr, op: Operator, out: &mut Vec<&'a Expr>) {
+        match marked(e).unwrap_or(e) {
+            Expr::Binary(l, o, r) if *o == op => {
+                operands(l, op, out);
+                operands(r, op, out);
+            }
+            other => out.push(other),
+        }
+    }
+    if let Expr::Binary(_, op @ (Operator::And | Operator::Or | Operator::Concat), _) = e {
+        let mut all = Vec::new();
+        operands(e, *op, &mut all);
+        return all.iter().enumerate().fold(0, |tall, (i, operand)| {
+            let own = height(operand);
+            if i == 0 {
+                own
+            } else {
+                tall.max(own) + 1
+            }
+        });
+    }
+    let mut tallest = 0;
+    let _ = walk_expr(e, &mut |child: &Expr| {
+        if std::ptr::eq(child, e) {
+            return Ok(WalkControl::Continue);
+        }
+        tallest = tallest.max(height(child));
+        Ok(WalkControl::SkipChildren)
+    });
+    match e {
+        Expr::Parenthesized(_) => tallest,
+        _ => tallest + 1,
+    }
+}
+
+/// Takes the marks of [`balanced`] out of the tree again, and finds the
+/// height of the tallest expression.
+#[derive(Default)]
+struct Unmark {
+    tallest: usize,
+}
+
+fn without_marks(text: &str) -> String {
+    text.replace(OPEN, "").replace(CLOSE, "")
+}
+
+impl Visit for Unmark {
+    fn root(&mut self, e: &mut Expr) {
+        self.tallest = self.tallest.max(height(e));
+    }
+
+    fn expr(&mut self, e: &mut Expr) {
+        if let Expr::Collate(inner, name) = e {
+            if name.as_str() == MARK {
+                *e = std::mem::take(&mut **inner);
+            }
+        }
+    }
+
+    fn column(&mut self, c: &mut ResultColumn) {
+        if let ResultColumn::Expr(_, Some(As::ImplicitColumnName(name))) = c {
+            if name.as_str().contains(MARK) {
+                *name = Name::exact(without_marks(name.as_str()));
+            }
+        }
+    }
+
+    fn check(&mut self, source: &mut Option<String>) {
+        if let Some(text) = source {
+            *text = without_marks(text);
+        }
+    }
+}
+
+// UPDATE and DELETE with ORDER BY and LIMIT.
+
+/// `UPDATE` and `DELETE` with `LIMIT` (`sqlite3LimitWhere()`): the rows are
+/// those whose rowid a query with the same table, condition, order and limit
+/// gives. `None` if the statement is none of these.
+fn limited(sql: &str, tokens: &[Token], rules: Option<&Rules>) -> Option<tc::Result<String>> {
+    let bytes = sql.as_bytes();
+    let tokens = match tokens.last()? {
+        t if t.is(bytes, ";") => &tokens[..tokens.len() - 1],
+        _ => tokens,
+    };
+    // The tokens outside of parentheses.
+    let mut depth = 0usize;
+    let mut outer = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        match t.bytes(bytes) {
+            b"(" => depth += 1,
+            b")" => depth = depth.checked_sub(1)?,
+            _ if depth == 0 => outer.push(i),
+            _ => {}
+        }
+    }
+    let is = |i: usize, word: &str| tokens.get(i).is_some_and(|t| t.is(bytes, word));
+    let find = |from: usize, word: &str| outer.iter().copied().find(|&i| i >= from && is(i, word));
+    let verb = outer
+        .iter()
+        .copied()
+        .find(|&i| is(i, "update") || is(i, "delete"))?;
+    let update = is(verb, "update");
+    let other = |&i: &usize| i < verb && (is(i, "insert") || is(i, "replace") || is(i, "select"));
+    if verb > 0 && (!is(0, "with") || outer.iter().any(other)) {
+        return None;
+    }
+    let table = match (update, is(verb + 1, "or"), is(verb + 1, "from")) {
+        (true, true, _) => verb + 3,
+        (true, false, _) => verb + 1,
+        (false, _, true) => verb + 2,
+        (false, _, false) => return None,
+    };
+    let end = tokens.len();
+    let limit = find(table, "limit");
+    let order = outer
+        .iter()
+        .copied()
+        .find(|&i| i >= table && is(i, "order") && is(i + 1, "by"));
+    let tail = order.or(limit)?;
+    let Some(limit) = limit else {
+        let kind = if update { "UPDATE" } else { "DELETE" };
+        return Some(Err(error(format!("ORDER BY without LIMIT on {kind}"))));
+    };
+    if limit < tail {
+        return None;
+    }
+    let returning = find(table, "returning").filter(|&i| i < tail);
+    let condition = find(table, "where").filter(|&i| i < returning.unwrap_or(tail));
+    let after_table = match find(table, "set").filter(|_| update) {
+        Some(set) => {
+            // `UPDATE ... FROM`: `IS DISTINCT FROM` has one too.
+            let from = outer
+                .iter()
+                .any(|&i| i > set && i < tail && is(i, "from") && !is(i - 1, "distinct"));
+            if from {
+                return None;
+            }
+            set
+        }
+        None if update => return None,
+        None => condition.or(returning).unwrap_or(tail),
+    };
+    let text = |from: usize, to: usize| {
+        let (Some(a), Some(z)) = (tokens.get(from), tokens.get(to.checked_sub(1)?)) else {
+            return Some("");
+        };
+        sql.get(a.start..z.end.max(a.start))
+    };
+    let returned = returning.map_or(Some(""), |r| text(r, tail))?;
+    if returned.contains('?') {
+        // It would be numbered after the parameters of LIMIT.
+        return None;
+    }
+    let index = (table..after_table)
+        .find(|&i| (is(i, "indexed") && is(i + 1, "by")) || (is(i, "not") && is(i + 1, "indexed")));
+    let (schema, name) = if is(table + 1, ".") {
+        (Some(tokens.get(table)?.name(bytes)), tokens.get(table + 2)?)
+    } else {
+        (None, tokens.get(table)?)
+    };
+    let name = name.name(bytes);
+    let rowid = match rules {
+        Some(rules) => rules.rowid_name(schema.as_deref(), &name)?,
+        None => "rowid",
+    };
+    let assignments = if update {
+        text(after_table, condition.or(returning).unwrap_or(tail))?
+    } else {
+        ""
+    };
+    Some(Ok(format!(
+        "{} {} {assignments} WHERE {rowid} IN (SELECT {rowid} FROM {} {} {}) {returned}",
+        text(0, table)?,
+        text(table, index.unwrap_or(after_table))?,
+        text(table, after_table)?,
+        condition.map_or(Some(""), |c| text(c, returning.unwrap_or(tail)))?,
+        text(tail, end)?,
+    )))
+}
+
+// Changes to the tree.
+
+/// `'it''s'` as the name of a column in `UNIQUE` or `PRIMARY KEY`: the engine
+/// looks for a column with two quotes in its name.
+fn names_in_quotes(body: &mut CreateTableBody) {
+    let CreateTableBody::ColumnsAndConstraints { constraints, .. } = body else {
+        return;
+    };
+    for c in constraints {
+        if let TableConstraint::PrimaryKey { columns, .. }
+        | TableConstraint::Unique { columns, .. } = &mut c.constraint
+        {
+            for column in columns {
+                if let Expr::Literal(Literal::String(s)) = &*column.expr {
+                    if s.len() > 1 && s.starts_with('\'') && s.ends_with('\'') {
+                        *column.expr = Expr::Id(Name::from_string(s));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_default(e: &Expr) -> bool {
+    matches!(e, Expr::Default)
+}
+
+/// `near "...": syntax error` at the first `word` of `sql`.
+fn syntax_error_at(sql: &str, word: &str) -> LimboError {
+    let bytes = sql.as_bytes();
+    let all = tokens(bytes);
+    let found = all.iter().find(|t| t.is(bytes, word));
+    let text = found.map_or(word.into(), |t| String::from_utf8_lossy(t.bytes(bytes)));
+    error(format!("near \"{text}\": syntax error"))
+}
+
+/// The word that starts the second half of a compound, taken as another name.
+fn compound_word(name: Option<&As>) -> bool {
+    matches!(name, Some(As::Elided(n)) if !n.quoted()
+        && ["union", "except", "intersect"].iter().any(|w| n.as_str().eq_ignore_ascii_case(w)))
+}
+
+/// Refuses what the engine takes and `SQLite` doesn't, and changes what the
+/// engine reads otherwise.
+fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
+    let stmt = statement(cmd);
+    match stmt {
+        Stmt::CreateTable { body, .. } => names_in_quotes(body),
+        Stmt::Insert {
+            body: InsertBody::Select(select, _),
+            ..
+        } => {
+            if let OneSelect::Values(rows) = &select.body.select {
+                if rows.iter().flatten().any(|e| is_default(e)) {
+                    return Err(syntax_error_at(sql, "default"));
+                }
+            }
+        }
+        Stmt::Update(u) if u.sets.iter().any(|s| is_default(&s.expr)) => {
+            return Err(syntax_error_at(sql, "default"));
+        }
+        Stmt::CreateView { .. } => {
+            let bytes = sql.as_bytes();
+            let parameter = |t: &Token| matches!(bytes[t.start], b'?' | b':' | b'@' | b'$');
+            if tokens(bytes).iter().any(parameter) {
+                return Err(error("parameters are not allowed in views".to_string()));
+            }
+        }
+        Stmt::Select(select) => {
+            if let OneSelect::Select { columns, from, .. } = &select.body.select {
+                let last = match (from, columns.last()) {
+                    (Some(from), _) => match from.joins.last().map_or(&from.select, |j| &j.table) {
+                        t if matches!(**t, SelectTable::Table(..)) => match &**t {
+                            SelectTable::Table(_, name, _) => name.as_ref(),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    (None, Some(ResultColumn::Expr(_, name))) => name.as_ref(),
+                    _ => None,
+                };
+                if compound_word(last) {
+                    let bytes = sql.as_bytes();
+                    let all = tokens(bytes);
+                    let words = ["union", "except", "intersect"];
+                    let at = all
+                        .iter()
+                        .rposition(|t| words.iter().any(|w| t.is(bytes, w)));
+                    return Err(match at.and_then(|i| all.get(i + 1)) {
+                        Some(t) => error(format!(
+                            "near \"{}\": syntax error",
+                            String::from_utf8_lossy(t.bytes(bytes))
+                        )),
+                        None => error("incomplete input".to_string()),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+    let Some(rules) = rules else {
+        return Ok(());
+    };
+    if let Stmt::Attach { db_name, .. } = stmt {
+        let name = match &**db_name {
+            Expr::Literal(Literal::String(s)) => Some(Name::from_string(s)),
+            Expr::Id(n) | Expr::Name(n) => Some(n.clone()),
+            _ => None,
+        };
+        if let Some(name) = name {
+            if let Some(plain) = rules.plain_name(name.as_str()) {
+                **db_name = Expr::Id(Name::exact(plain));
+            }
+        }
+        rules.attached.set(true);
+        return Ok(());
+    }
+    if mentions(sql.as_bytes(), b"collate") {
+        collations(stmt, rules)?;
+    }
+    if mentions(sql.as_bytes(), b"match") || mentions(sql.as_bytes(), b"regexp") {
+        let mut operators = Operators {
+            regexp: rules.has_function("regexp"),
+            missing: false,
+        };
+        visit(stmt, &mut operators);
+        if operators.missing {
+            let bytes = sql.as_bytes();
+            let all = tokens(bytes);
+            let word = all.iter().find(|t| t.is(bytes, "regexp"));
+            let word = word.map_or("regexp".into(), |t| String::from_utf8_lossy(t.bytes(bytes)));
+            return Err(error(format!("no such function: {word}")));
+        }
+    }
+    if rules.has_plain_names() {
+        visit(stmt, &mut PlainNames(rules));
+    }
+    if rules.attached.get() {
+        same_names(stmt, rules)?;
+    }
+    Ok(())
+}
+
+/// A collation nothing is compared with may be unknown: `SQLite` looks for it
+/// only when it needs it. The engine always does, so it goes.
+fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
+    struct Unknown<'a>(&'a Rules, Option<String>);
+    impl Visit for Unknown<'_> {
+        fn expr(&mut self, e: &mut Expr) {
+            if let Expr::Collate(_, name) = e {
+                if self.1.is_none() && !self.0.has_collation(name.as_str()) {
+                    self.1 = Some(name.as_str().to_string());
+                }
+            }
+        }
+    }
+    let select = match stmt {
+        Stmt::Select(select)
+        | Stmt::Insert {
+            body: InsertBody::Select(select, _),
+            ..
+        } => Some(select),
+        Stmt::Update(_) | Stmt::Delete { .. } => None,
+        // The engine looks for those of the schema itself.
+        _ => return Ok(()),
+    };
+    if let Some(select) = select {
+        if select.body.compounds.is_empty() && select.order_by.is_empty() {
+            if let OneSelect::Select {
+                distinctness: None,
+                columns,
+                group_by: None,
+                ..
+            } = &mut select.body.select
+            {
+                for c in columns {
+                    let ResultColumn::Expr(e, name) = c else {
+                        continue;
+                    };
+                    while let Expr::Collate(inner, collation) = &mut **e {
+                        if rules.has_collation(collation.as_str()) {
+                            break;
+                        }
+                        let inner = std::mem::take(&mut **inner);
+                        **e = inner;
+                        if let (
+                            Expr::Id(n) | Expr::Qualified(_, n),
+                            Some(As::ImplicitColumnName(shown)),
+                        ) = (&**e, &mut *name)
+                        {
+                            *shown = Name::exact(n.as_str().to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut unknown = Unknown(rules, None);
+    visit(stmt, &mut unknown);
+    unknown.1.map_or(Ok(()), |name| {
+        Err(error(format!("no such collation sequence: {name}")))
+    })
+}
+
+/// Whether `word` (lower case) is anywhere in `sql`.
+pub(crate) fn mentions(sql: &[u8], word: &[u8]) -> bool {
+    let (first, rest) = (word[0], &word[1..]);
+    sql.iter().enumerate().any(|(i, b)| {
+        b.to_ascii_lowercase() == first
+            && sql
+                .get(i + 1..=i + rest.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(rest))
+    })
+}
+
+/// `x MATCH y` is `match(y, x)`, which the engine only has for its own
+/// index, and `x REGEXP y` is a function `SQLite` doesn't have.
+struct Operators {
+    regexp: bool,
+    missing: bool,
+}
+
+impl Visit for Operators {
+    fn expr(&mut self, e: &mut Expr) {
+        let Expr::Like {
+            lhs,
+            not,
+            op,
+            rhs,
+            escape,
+        } = e
+        else {
+            return;
+        };
+        match op {
+            LikeOperator::Match => {
+                let mut args = vec![std::mem::take(rhs), std::mem::take(lhs)];
+                args.extend(escape.take());
+                let call = Expr::FunctionCall {
+                    name: Name::exact("match".to_string()),
+                    distinctness: None,
+                    args,
+                    order_by: Vec::new(),
+                    within_group: Vec::new(),
+                    filter_over: FunctionTail {
+                        filter_clause: None,
+                        over_clause: None,
+                    },
+                    schema_expr: SchemaExprCall::default(),
+                };
+                *e = if *not {
+                    Expr::Unary(UnaryOperator::Not, Box::new(call))
+                } else {
+                    call
+                };
+            }
+            LikeOperator::Regexp if !self.regexp => self.missing = true,
+            _ => {}
+        }
+    }
+}
+
+/// Names of attached databases that aren't plain words, as the engine knows
+/// them ([`Rules::plain_name`]).
+struct PlainNames<'a>(&'a Rules);
+
+impl PlainNames<'_> {
+    fn change(&self, name: &mut Name) {
+        if let Some(plain) = self.0.attached_as(name.as_str()) {
+            *name = Name::exact(plain);
+        }
+    }
+}
+
+impl Visit for PlainNames<'_> {
+    fn expr(&mut self, e: &mut Expr) {
+        if let Expr::DoublyQualified(db, _, _) = e {
+            self.change(db);
+        }
+    }
+
+    fn qualified(&mut self, q: &mut QualifiedName) {
+        if let Some(db) = &mut q.namespace {
+            self.change(db);
+        }
+    }
+
+    fn database(&mut self, e: &mut Expr) {
+        let name = match &*e {
+            Expr::Literal(Literal::String(s)) => Name::from_string(s),
+            Expr::Id(n) | Expr::Name(n) => n.clone(),
+            _ => return,
+        };
+        if let Some(plain) = self.0.attached_as(name.as_str()) {
+            *e = Expr::Id(Name::exact(plain));
+        }
+    }
+}
+
+// Tables of the same name in two databases.
+
+/// A table of a FROM clause that shares its name with another one.
+struct Twin {
+    database: String,
+    table: String,
+    /// The name it gets.
+    alias: String,
+    columns: Vec<String>,
+}
+
+/// Gives tables of one name in two databases (`FROM t, x.t`) names of their
+/// own: the engine tells tables apart by the name alone.
+fn same_names(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
+    struct Queries<'a>(&'a Rules, Option<LimboError>);
+    impl Visit for Queries<'_> {
+        fn select(&mut self, s: &mut OneSelect) {
+            if self.1.is_none() {
+                self.1 = same_names_in(s, self.0).err();
+            }
+        }
+    }
+    let mut queries = Queries(rules, None);
+    visit(stmt, &mut queries);
+    queries.1.map_or(Ok(()), Err)
+}
+
+fn unnamed_tables(from: &mut FromClause) -> Vec<&mut Box<SelectTable>> {
+    std::iter::once(&mut from.select)
+        .chain(from.joins.iter_mut().map(|j| &mut j.table))
+        .filter(|t| matches!(***t, SelectTable::Table(_, None, _)))
+        .collect()
+}
+
+fn same_names_in(select: &mut OneSelect, rules: &Rules) -> tc::Result<()> {
+    let OneSelect::Select {
+        columns,
+        from: Some(from),
+        ..
+    } = select
+    else {
+        return Ok(());
+    };
+    if from.joins.is_empty() {
+        return Ok(());
+    }
+    let mut twins: Vec<Twin> = Vec::new();
+    {
+        let tables = unnamed_tables(from);
+        let names: Vec<(Option<String>, String)> = tables
+            .iter()
+            .filter_map(|t| match &***t {
+                SelectTable::Table(q, _, _) => Some((
+                    q.namespace.as_ref().map(|n| n.as_str().to_string()),
+                    q.name.as_str().to_string(),
+                )),
+                _ => None,
+            })
+            .collect();
+        for (i, t) in tables.into_iter().enumerate() {
+            let (database, table) = &names[i];
+            let other = |j: usize, (d, t): &(Option<String>, String)| {
+                j != i && t.eq_ignore_ascii_case(table) && d != database
+            };
+            if !names.iter().enumerate().any(|(j, n)| other(j, n)) {
+                continue;
+            }
+            let Some((database, columns)) = rules.table(database.as_deref(), table) else {
+                return Ok(());
+            };
+            let alias = format!("{database}.{table}");
+            if let SelectTable::Table(_, name, _) = &mut **t {
+                *name = Some(As::As(Name::exact(alias.clone())));
+            }
+            twins.push(Twin {
+                database,
+                table: table.clone(),
+                alias,
+                columns,
+            });
+        }
+    }
+    if twins.is_empty() {
+        return Ok(());
+    }
+    *columns = std::mem::take(columns)
+        .into_iter()
+        .flat_map(|c| match &c {
+            ResultColumn::TableStar(t) => {
+                let of: Vec<ResultColumn> = twins
+                    .iter()
+                    .filter(|w| w.table.eq_ignore_ascii_case(t.as_str()))
+                    .map(|w| ResultColumn::TableStar(Name::exact(w.alias.clone())))
+                    .collect();
+                if of.is_empty() {
+                    vec![c]
+                } else {
+                    of
+                }
+            }
+            _ => vec![c],
+        })
+        .collect();
+    let mut names = TwinNames {
+        twins,
+        refused: None,
+    };
+    visit_one(select, &mut names);
+    names.refused.map_or(Ok(()), Err)
+}
+
+struct TwinNames {
+    twins: Vec<Twin>,
+    refused: Option<LimboError>,
+}
+
+impl Visit for TwinNames {
+    fn expr(&mut self, e: &mut Expr) {
+        let twin = match &*e {
+            Expr::DoublyQualified(db, t, c) => self
+                .twins
+                .iter()
+                .find(|w| {
+                    w.table.eq_ignore_ascii_case(t.as_str())
+                        && w.database.eq_ignore_ascii_case(db.as_str())
+                })
+                .map(|w| (w, c)),
+            Expr::Qualified(t, c) => {
+                let mut with = self.twins.iter().filter(|w| {
+                    w.table.eq_ignore_ascii_case(t.as_str())
+                        && w.columns.iter().any(|n| n.eq_ignore_ascii_case(c.as_str()))
+                });
+                let first = with.next();
+                if with.next().is_some() {
+                    self.refused = Some(error(format!(
+                        "ambiguous column name: {}.{}",
+                        t.as_str(),
+                        c.as_str()
+                    )));
+                    return;
+                }
+                first.map(|w| (w, c))
+            }
+            _ => None,
+        };
+        if let Some((twin, column)) = twin {
+            *e = Expr::Qualified(Name::exact(twin.alias.clone()), column.clone());
+        }
+    }
+
+    /// A query inside that reads a table of the same name hides the outer
+    /// one from its expressions, which this doesn't follow.
+    fn table(&mut self, t: &mut SelectTable) {
+        if let SelectTable::Table(q, None, _) = t {
+            if self
+                .twins
+                .iter()
+                .any(|w| w.table.eq_ignore_ascii_case(q.name.as_str()))
+            {
+                self.refused = Some(error(format!("ambiguous table name: {}", q.name.as_str())));
+            }
+        }
+    }
+}
+
+// A walk through a whole statement.
+
+/// What [`visit`] calls, with each part before the parts inside it.
+pub(crate) trait Visit {
+    /// An expression that is not part of another one.
+    fn root(&mut self, _: &mut Expr) {}
+    /// Every expression.
+    fn expr(&mut self, _: &mut Expr) {}
+    /// The name of a table, view, index, trigger or pragma.
+    fn qualified(&mut self, _: &mut QualifiedName) {}
+    /// The name of a database that stands alone.
+    fn database(&mut self, _: &mut Expr) {}
+    fn select(&mut self, _: &mut OneSelect) {}
+    fn table(&mut self, _: &mut SelectTable) {}
+    fn column(&mut self, _: &mut ResultColumn) {}
+    /// The text of a CHECK constraint.
+    fn check(&mut self, _: &mut Option<String>) {}
+}
+
+fn visit_expr(e: &mut Expr, v: &mut dyn Visit) {
+    v.root(e);
+    let _ = walk_expr_mut(e, &mut |e: &mut Expr| {
+        v.expr(e);
+        match e {
+            Expr::Exists(s) | Expr::Subquery(s) | Expr::InSelect { rhs: s, .. } => {
+                visit_select(s, v);
+            }
+            Expr::InTable { rhs, .. } => v.qualified(rhs),
+            _ => {}
+        }
+        Ok(WalkControl::Continue)
+    });
+}
+
+fn visit_with(with: &mut Option<With>, v: &mut dyn Visit) {
+    for cte in with.iter_mut().flat_map(|w| &mut w.ctes) {
+        visit_select(&mut cte.select, v);
+    }
+}
+
+pub(crate) fn visit_select(s: &mut Select, v: &mut dyn Visit) {
+    visit_with(&mut s.with, v);
+    visit_one(&mut s.body.select, v);
+    for c in &mut s.body.compounds {
+        visit_one(&mut c.select, v);
+    }
+    for t in &mut s.order_by {
+        visit_expr(&mut t.expr, v);
+    }
+    if let Some(limit) = &mut s.limit {
+        visit_expr(&mut limit.expr, v);
+        if let Some(offset) = &mut limit.offset {
+            visit_expr(offset, v);
+        }
+    }
+}
+
+fn visit_one(s: &mut OneSelect, v: &mut dyn Visit) {
+    v.select(s);
+    match s {
+        OneSelect::Values(rows) => {
+            for e in rows.iter_mut().flatten() {
+                visit_expr(e, v);
+            }
+        }
+        OneSelect::Select {
+            columns,
+            from,
+            where_clause,
+            group_by,
+            window_clause,
+            ..
+        } => {
+            visit_columns(columns, v);
+            if let Some(from) = from {
+                visit_from(from, v);
+            }
+            if let Some(e) = where_clause {
+                visit_expr(e, v);
+            }
+            if let Some(group) = group_by {
+                for e in &mut group.exprs {
+                    visit_expr(e, v);
+                }
+                if let Some(e) = &mut group.having {
+                    visit_expr(e, v);
+                }
+            }
+            for w in window_clause {
+                visit_window(&mut w.window, v);
+            }
+        }
+    }
+}
+
+fn visit_window(w: &mut Window, v: &mut dyn Visit) {
+    for e in &mut w.partition_by {
+        visit_expr(e, v);
+    }
+    for t in &mut w.order_by {
+        visit_expr(&mut t.expr, v);
+    }
+    if let Some(frame) = &mut w.frame_clause {
+        for bound in std::iter::once(&mut frame.start).chain(&mut frame.end) {
+            if let FrameBound::Following(e) | FrameBound::Preceding(e) = bound {
+                visit_expr(e, v);
+            }
+        }
+    }
+}
+
+fn visit_columns(columns: &mut [ResultColumn], v: &mut dyn Visit) {
+    for c in columns {
+        v.column(c);
+        if let ResultColumn::Expr(e, _) = c {
+            visit_expr(e, v);
+        }
+    }
+}
+
+fn visit_from(from: &mut FromClause, v: &mut dyn Visit) {
+    visit_table(&mut from.select, v);
+    for join in &mut from.joins {
+        visit_table(&mut join.table, v);
+        if let Some(JoinConstraint::On(e)) = &mut join.constraint {
+            visit_expr(e, v);
+        }
+    }
+}
+
+fn visit_table(t: &mut SelectTable, v: &mut dyn Visit) {
+    match t {
+        SelectTable::Table(q, _, _) => v.qualified(q),
+        SelectTable::TableCall(q, args, _) => {
+            v.qualified(q);
+            for e in args {
+                visit_expr(e, v);
+            }
+        }
+        SelectTable::Select { select, .. } => visit_select(select, v),
+        SelectTable::Sub(from, _) => visit_from(from, v),
+    }
+    v.table(t);
+}
+
+fn visit_sets(sets: &mut [Set], v: &mut dyn Visit) {
+    for set in sets {
+        visit_expr(&mut set.expr, v);
+    }
+}
+
+fn visit_upsert(upsert: &mut Option<Box<Upsert>>, v: &mut dyn Visit) {
+    let mut next = upsert.as_deref_mut();
+    while let Some(u) = next {
+        if let Some(index) = &mut u.index {
+            for t in &mut index.targets {
+                visit_expr(&mut t.expr, v);
+            }
+            if let Some(e) = &mut index.where_clause {
+                visit_expr(e, v);
+            }
+        }
+        if let UpsertDo::Set { sets, where_clause } = &mut u.do_clause {
+            visit_sets(sets, v);
+            if let Some(e) = where_clause {
+                visit_expr(e, v);
+            }
+        }
+        next = u.next.as_deref_mut();
+    }
+}
+
+fn visit_command(c: &mut TriggerCmd, v: &mut dyn Visit) {
+    match c {
+        TriggerCmd::Update {
+            sets,
+            from,
+            where_clause,
+            ..
+        } => {
+            visit_sets(sets, v);
+            if let Some(from) = from {
+                visit_from(from, v);
+            }
+            if let Some(e) = where_clause {
+                visit_expr(e, v);
+            }
+        }
+        TriggerCmd::Insert { select, upsert, .. } => {
+            visit_select(select, v);
+            visit_upsert(upsert, v);
+        }
+        TriggerCmd::Delete { where_clause, .. } => {
+            if let Some(e) = where_clause {
+                visit_expr(e, v);
+            }
+        }
+        TriggerCmd::Select(select) => visit_select(select, v),
+    }
+}
+
+fn visit_body(body: &mut CreateTableBody, v: &mut dyn Visit) {
+    match body {
+        CreateTableBody::AsSelect(select) => visit_select(select, v),
+        CreateTableBody::ColumnsAndConstraints {
+            columns,
+            constraints,
+            ..
+        } => {
+            for c in columns.iter_mut().flat_map(|c| &mut c.constraints) {
+                match &mut c.constraint {
+                    ColumnConstraint::Check { expr, source } => {
+                        v.check(source);
+                        visit_expr(expr, v);
+                    }
+                    ColumnConstraint::Default(expr) | ColumnConstraint::Generated { expr, .. } => {
+                        visit_expr(expr, v);
+                    }
+                    _ => {}
+                }
+            }
+            for c in constraints {
+                if let TableConstraint::Check { expr, source } = &mut c.constraint {
+                    v.check(source);
+                    visit_expr(expr, v);
+                }
+            }
+        }
+    }
+}
+
+/// Shows `v` every part of `stmt`.
+pub(crate) fn visit(stmt: &mut Stmt, v: &mut dyn Visit) {
+    match stmt {
+        Stmt::AlterTable(a) => v.qualified(&mut a.name),
+        Stmt::Analyze { name: Some(name) }
+        | Stmt::Reindex { name: Some(name) }
+        | Stmt::DropIndex { idx_name: name, .. }
+        | Stmt::DropTable { tbl_name: name, .. }
+        | Stmt::DropTrigger {
+            trigger_name: name, ..
+        }
+        | Stmt::DropView {
+            view_name: name, ..
+        }
+        | Stmt::Pragma { name, .. } => v.qualified(name),
+        Stmt::CreateVirtualTable(t) => v.qualified(&mut t.tbl_name),
+        Stmt::Detach { name } => v.database(name),
+        Stmt::CreateIndex {
+            idx_name,
+            columns,
+            where_clause,
+            ..
+        } => {
+            v.qualified(idx_name);
+            for c in columns {
+                visit_expr(&mut c.expr, v);
+            }
+            if let Some(e) = where_clause {
+                visit_expr(e, v);
+            }
+        }
+        Stmt::CreateTable { tbl_name, body, .. } => {
+            v.qualified(tbl_name);
+            visit_body(body, v);
+        }
+        Stmt::CreateTrigger {
+            trigger_name,
+            tbl_name,
+            when_clause,
+            commands,
+            ..
+        } => {
+            v.qualified(trigger_name);
+            v.qualified(tbl_name);
+            if let Some(e) = when_clause {
+                visit_expr(e, v);
+            }
+            for c in commands {
+                visit_command(c, v);
+            }
+        }
+        Stmt::CreateView {
+            view_name, select, ..
+        } => {
+            v.qualified(view_name);
+            visit_select(select, v);
+        }
+        Stmt::Delete {
+            with,
+            tbl_name,
+            where_clause,
+            returning,
+            ..
+        } => {
+            visit_with(with, v);
+            v.qualified(tbl_name);
+            if let Some(e) = where_clause {
+                visit_expr(e, v);
+            }
+            visit_columns(returning, v);
+        }
+        Stmt::Insert {
+            with,
+            tbl_name,
+            body,
+            returning,
+            ..
+        } => {
+            visit_with(with, v);
+            v.qualified(tbl_name);
+            if let InsertBody::Select(select, upsert) = body {
+                visit_select(select, v);
+                visit_upsert(upsert, v);
+            }
+            visit_columns(returning, v);
+        }
+        Stmt::Select(select) => visit_select(select, v),
+        Stmt::Update(u) => {
+            visit_with(&mut u.with, v);
+            v.qualified(&mut u.tbl_name);
+            visit_sets(&mut u.sets, v);
+            if let Some(from) = &mut u.from {
+                visit_from(from, v);
+            }
+            if let Some(e) = &mut u.where_clause {
+                visit_expr(e, v);
+            }
+            visit_columns(&mut u.returning, v);
+        }
+        _ => {}
+    }
+}
+
+/// The scalar query a result column of `sql` is, as a statement of its own.
+pub(crate) fn scalar_query(sql: &str, column: usize) -> Option<String> {
+    let (cmd, _) = parse(sql, None).ok()?;
+    let Some(Cmd::Stmt(Stmt::Select(select))) = cmd else {
+        return None;
+    };
+    let OneSelect::Select { columns, .. } = select.body.select else {
+        return None;
+    };
+    let star = |c: &ResultColumn| !matches!(c, ResultColumn::Expr(..));
+    if columns.iter().take(column).any(star) {
+        return None;
+    }
+    let ResultColumn::Expr(mut e, _) = columns.into_iter().nth(column)? else {
+        return None;
+    };
+    while let Expr::Parenthesized(list) = *e {
+        e = list.into_iter().next()?;
+    }
+    match *e {
+        Expr::Subquery(select) => Some(Stmt::Select(*select).to_string()),
+        _ => None,
+    }
+}
+
+/// `name` for a text of SQL: as it is when it is a plain word.
+pub(crate) fn plain_or_quoted(name: &str) -> String {
+    if Name::exact(name.to_string()).as_ident() == name {
+        name.to_string()
+    } else {
+        quoted(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(sql: &str) -> String {
+        match parse(sql, None) {
+            Ok((Some(cmd), _)) => match cmd {
+                Cmd::Stmt(s) => s.to_string(),
+                other => format!("{other:?}"),
+            },
+            Ok((None, _)) => String::new(),
+            Err(e) => e.into_sqlite_error().to_string(),
+        }
+    }
+
+    fn chain(word: &str, operand: &str, n: usize) -> String {
+        vec![operand; n].join(word)
+    }
+
+    #[test]
+    fn long_chains_parse_up_to_sqlite_s_limit() {
+        // `a = 1` is two high, and each further one adds a level.
+        for (sql, fits) in [
+            (chain(" OR ", "a = 1", 150), true),
+            (chain(" AND ", "a = 1", 999), true),
+            (chain(" AND ", "a = 1", 1000), false),
+            (chain(" || ", "'x'", 1000), true),
+            (chain("||", "'x'", 1001), false),
+            (chain(" AND ", "a BETWEEN 1 AND 2", 300), true),
+            (chain(" OR ", "(a = 1 AND b = 2)", 300), true),
+            (chain(" OR ", "NOT a IN (1, 2)", 300), true),
+        ] {
+            let sql = format!("SELECT 1 FROM t WHERE {sql}; SELECT 2");
+            match parse(&sql, None) {
+                Ok((Some(_), used)) => {
+                    assert!(fits, "{}", &sql[..60]);
+                    assert_eq!(&sql[used..], " SELECT 2");
+                }
+                Ok((None, _)) => panic!("no statement"),
+                Err(e) => {
+                    assert!(!fits, "{}", &sql[..60]);
+                    assert_eq!(
+                        e.into_sqlite_error().to_string(),
+                        "Expression tree is too large (maximum depth 1000)"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn other_operators_are_not_grouped() {
+        for operator in [" + ", " - ", " = "] {
+            let sql = format!("SELECT {}", chain(operator, "1", 150));
+            assert!(text(&sql).contains("maximum depth 100)"), "{operator}");
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_column_is_its_text() {
+        let sql = format!("SELECT {}", chain(" || ", "'x'", 150));
+        let Ok((Some(Cmd::Stmt(Stmt::Select(s))), _)) = parse(&sql, None) else {
+            panic!("not parsed");
+        };
+        let OneSelect::Select { columns, .. } = s.body.select else {
+            panic!("no columns");
+        };
+        let Some(ResultColumn::Expr(_, Some(name))) = columns.first() else {
+            panic!("no name");
+        };
+        assert_eq!(name.name().as_str(), &sql[7..]);
+    }
+
+    #[test]
+    fn a_chain_ends_with_its_clause() {
+        let long = chain(" AND ", "a", 120);
+        let sql = format!(
+            "SELECT CASE WHEN {long} THEN b OR c ELSE d END, e BETWEEN 1 AND 2 \
+             FROM t WHERE {long} ORDER BY f OR g"
+        );
+        let made = text(&sql);
+        assert!(made.starts_with("SELECT CASE WHEN a AND ("), "{made}");
+        assert!(made.contains("THEN b OR c ELSE d END"), "{made}");
+        assert!(made.ends_with("ORDER BY f OR g"), "{made}");
+    }
+
+    #[test]
+    fn update_and_delete_with_limit() {
+        for (sql, want) in [
+            (
+                "DELETE FROM t WHERE a = ? ORDER BY b LIMIT ? OFFSET 2;",
+                "DELETE FROM t WHERE rowid IN (SELECT rowid FROM t WHERE a = ? ORDER BY b LIMIT ? OFFSET 2)",
+            ),
+            (
+                "UPDATE t AS x SET a = 1, b = (SELECT 1 FROM u LIMIT 1) LIMIT 1",
+                "UPDATE t AS x SET a = 1, b = (SELECT 1 FROM u LIMIT 1) \
+                 WHERE rowid IN (SELECT rowid FROM t AS x LIMIT 1)",
+            ),
+            (
+                "DELETE FROM t INDEXED BY i WHERE a = 1 RETURNING a LIMIT 3",
+                "DELETE FROM t WHERE rowid IN (SELECT rowid FROM t INDEXED BY i WHERE a = 1 LIMIT 3) RETURNING a",
+            ),
+            ("DELETE FROM t ORDER BY a", "ORDER BY without LIMIT on DELETE"),
+            (
+                "UPDATE t SET a = 1 FROM u LIMIT 1",
+                "near \"LIMIT\": syntax error",
+            ),
+        ] {
+            let plain = |s: &str| s.replace([' ', '\n'], "");
+            // The tree writes both the same way.
+            let want = match parse(want, None) {
+                Ok(_) if !want.starts_with("ORDER") => text(want),
+                _ => want.to_string(),
+            };
+            assert_eq!(plain(&text(sql)), plain(&want), "{sql}");
+        }
+    }
+
+    #[test]
+    fn what_sqlite_refuses() {
+        for (sql, want) in [
+            (
+                "insert into t values(default)",
+                "near \"default\": syntax error",
+            ),
+            ("update t set a = DEFAULT", "near \"DEFAULT\": syntax error"),
+            ("select 1 union", "incomplete input"),
+            ("select 1 from t union;", "near \";\": syntax error"),
+            (
+                "create view v as select a from t where a = ?1",
+                "parameters are not allowed in views",
+            ),
+        ] {
+            assert_eq!(text(sql), want, "{sql}");
+        }
+        assert_eq!(text("select 1 \"union\""), "SELECT 1 \"union\"");
+    }
+
+    #[test]
+    fn the_query_of_a_column() {
+        let query = |s: &str, i| scalar_query(s, i);
+        assert_eq!(
+            query("select 1, ((select a from t)) as s", 1).as_deref(),
+            Some("SELECT a FROM t")
+        );
+        assert_eq!(query("select *, (select a from t)", 1), None);
+        assert_eq!(query("select a from t", 0), None);
+    }
+}

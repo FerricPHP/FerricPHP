@@ -11,6 +11,7 @@
 //!   `PRAGMA writable_schema` allows.
 
 use crate::ffi::step_blocking;
+use crate::{dialect, pragmas};
 use std::sync::Arc;
 use turso_core as tc;
 use turso_core::native_ext::{
@@ -248,22 +249,22 @@ pub(crate) fn quoted(name: &str) -> String {
 /// A token of an SQL text: a word, a number or a quoted text as a whole,
 /// anything else byte by byte. Whitespace and comments are left out.
 #[derive(Debug, Clone, Copy)]
-struct Token {
-    start: usize,
-    end: usize,
+pub(crate) struct Token {
+    pub start: usize,
+    pub end: usize,
 }
 
 impl Token {
-    fn bytes(self, sql: &[u8]) -> &[u8] {
+    pub fn bytes(self, sql: &[u8]) -> &[u8] {
         &sql[self.start..self.end]
     }
 
-    fn is(self, sql: &[u8], word: &str) -> bool {
+    pub fn is(self, sql: &[u8], word: &str) -> bool {
         self.bytes(sql).eq_ignore_ascii_case(word.as_bytes())
     }
 
     /// The token without its quotes.
-    fn name(self, sql: &[u8]) -> String {
+    pub fn name(self, sql: &[u8]) -> String {
         let text = String::from_utf8_lossy(self.bytes(sql));
         let inner = |t: &str| t.get(1..t.len() - 1).unwrap_or("").to_string();
         match text.as_bytes() {
@@ -276,14 +277,31 @@ impl Token {
         }
     }
 
-    fn is_name(self, sql: &[u8]) -> bool {
+    pub fn is_name(self, sql: &[u8]) -> bool {
         matches!(sql[self.start], b'"' | b'`' | b'[' | b'\'' | b'_' | 0x80..)
             || sql[self.start].is_ascii_alphabetic()
     }
 }
 
+/// The end of the number at `at`, with what `SQLite` counts to a wrong one.
+fn number(sql: &[u8], at: usize) -> usize {
+    let hex = matches!(sql.get(at..at + 2), Some(b"0x" | b"0X"));
+    let mut end = at + 1;
+    while let Some(&b) = sql.get(end) {
+        let sign = matches!(b, b'+' | b'-')
+            && !hex
+            && matches!(sql[end - 1], b'e' | b'E')
+            && sql.get(end + 1).is_some_and(u8::is_ascii_digit);
+        if !(sign || b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$' | 0x80..)) {
+            break;
+        }
+        end += 1;
+    }
+    end
+}
+
 /// The tokens of the first statement of `sql`, with the `;` that ends it.
-fn tokens(sql: &[u8]) -> Vec<Token> {
+pub(crate) fn tokens(sql: &[u8]) -> Vec<Token> {
     let mut out = Vec::new();
     let mut at = 0;
     let find = |from: usize, what: &[u8]| {
@@ -315,6 +333,11 @@ fn tokens(sql: &[u8]) -> Vec<Token> {
                 }
                 end
             }
+            b if b.is_ascii_digit()
+                || (b == b'.' && sql.get(at + 1).is_some_and(u8::is_ascii_digit)) =>
+            {
+                number(sql, at)
+            }
             b if word(b) => sql[at..]
                 .iter()
                 .position(|b| !word(*b))
@@ -343,7 +366,28 @@ pub(crate) trait Settings {
     fn idle_in_memory(&self) -> bool;
     /// Whether the table exists, in the named database or in any.
     fn has_table(&self, schema: Option<&str>, name: &str) -> bool;
+    /// The value a pragma was given that the engine has no use for.
+    fn kept(&self, _pragma: &str) -> Option<i64> {
+        None
+    }
+    fn keep(&self, _pragma: &'static str, _value: i64) {}
+    /// Whether the main database is in WAL mode.
+    fn wal(&self) -> bool {
+        false
+    }
+    /// Whether the main database is in memory.
+    fn in_memory(&self) -> bool {
+        false
+    }
+    fn set_case_sensitive_like(&self, _on: bool) {}
+    /// Reads the schema again; `false` inside a transaction.
+    fn read_schema(&self) -> bool {
+        true
+    }
 }
+
+/// A statement that does nothing.
+const NOTHING: &str = "PRAGMA auto_vacuum=NONE";
 
 /// What to prepare in place of a statement.
 #[derive(Debug, PartialEq, Eq)]
@@ -408,6 +452,108 @@ fn safety_level(value: &str, dflt: u8) -> u8 {
     }
 }
 
+/// Pragmas with one value the engine doesn't know, or only in part. A value
+/// is answered only where the database behaves as it says, so what can't be
+/// turned on stays off.
+fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> Option<Instead> {
+    let answer = |v: &str| Some(Instead::Sql(format!("SELECT {v} AS {name}")));
+    let nothing = || Some(Instead::Sql(NOTHING.to_string()));
+    let number = value.map(|v| {
+        let digits = v.strip_prefix('-').unwrap_or(v);
+        let end = digits.bytes().take_while(u8::is_ascii_digit).count();
+        let n = digits[..end].parse::<i64>().unwrap_or(0);
+        if v.starts_with('-') {
+            -n
+        } else {
+            n
+        }
+    });
+    match name {
+        "case_sensitive_like" => {
+            if let Some(v) = value {
+                conn.set_case_sensitive_like(safety_level(v, 0) != 0);
+            }
+            nothing()
+        }
+        "writable_schema" => {
+            let Some(v) = value else {
+                return answer(if conn.writable_schema() { "1" } else { "0" });
+            };
+            conn.set_writable_schema(safety_level(v, 0) != 0);
+            if v.eq_ignore_ascii_case("reset") && !conn.read_schema() {
+                return Some(Instead::Error(
+                    "the schema can't be read again inside a transaction".to_string(),
+                ));
+            }
+            nothing()
+        }
+        // They have no effect in `SQLite` either: on Linux, without a shared
+        // cache, for a database without `ANALYZE` limits and helper threads.
+        "fullfsync" | "checkpoint_fullfsync" | "read_uncommitted" => {
+            let kept: &'static str = match name {
+                "fullfsync" => "fullfsync",
+                "checkpoint_fullfsync" => "checkpoint_fullfsync",
+                _ => "read_uncommitted",
+            };
+            match value {
+                Some(v) => {
+                    conn.keep(kept, i64::from(safety_level(v, 0) != 0));
+                    nothing()
+                }
+                None => answer(&conn.kept(kept).unwrap_or(0).to_string()),
+            }
+        }
+        "analysis_limit" => {
+            if let Some(n) = number.filter(|n| *n >= 0) {
+                conn.keep("analysis_limit", n);
+            }
+            answer(&conn.kept("analysis_limit").unwrap_or(0).to_string())
+        }
+        "threads" => {
+            /// `SQLITE_MAX_WORKER_THREADS`
+            const MOST: i64 = 8;
+            if let Some(n) = number.filter(|n| *n >= 0) {
+                conn.keep("threads", n.min(MOST));
+            }
+            answer(&conn.kept("threads").unwrap_or(0).to_string())
+        }
+        "cache_size" if main => match number {
+            // The engine gets it too, and takes at least 200 pages.
+            Some(n) => {
+                conn.keep("cache_size", n);
+                None
+            }
+            None => answer(&conn.kept("cache_size")?.to_string()),
+        },
+        // No log is left behind that a limit could cut.
+        "journal_size_limit" if main && !conn.wal() => {
+            if let Some(n) = number {
+                conn.keep("journal_size_limit", n.max(-1));
+            }
+            answer(&conn.kept("journal_size_limit").unwrap_or(-1).to_string())
+        }
+        "wal_checkpoint" if main && !conn.wal() => Some(Instead::Sql(
+            "SELECT 0 AS busy, -1 AS log, -1 AS checkpointed".to_string(),
+        )),
+        "locking_mode" if value.is_none() && conn.in_memory() => answer("'normal'"),
+        // What the engine always does.
+        "cell_size_check"
+        | "empty_result_callbacks"
+        | "legacy_alter_table"
+        | "recursive_triggers"
+        | "reverse_unordered_selects" => match value {
+            Some(_) => nothing(),
+            None => answer("0"),
+        },
+        "trusted_schema" => match value {
+            Some(_) => nothing(),
+            None => answer("1"),
+        },
+        "secure_delete" | "hard_heap_limit" | "soft_heap_limit" => answer("0"),
+        _ => None,
+    }
+}
+
 fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> {
     let (schema, rest) = match tokens {
         [schema, dot, rest @ ..] if dot.is(sql, ".") => (Some(schema.name(sql)), rest),
@@ -430,7 +576,20 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
     let main = schema
         .as_deref()
         .is_none_or(|s| s.eq_ignore_ascii_case("main"));
-    let made = match (name.name(sql).to_ascii_lowercase().as_str(), value) {
+    let name = name.name(sql).to_ascii_lowercase();
+    if pragmas::takes_object(&name) {
+        return Some(Instead::Sql(match value {
+            Some(v) => dialect::pragma_query(&name, Some(&v), schema.as_deref()),
+            None => NOTHING.to_string(),
+        }));
+    }
+    if value.is_none() && !pragmas::columns(&name).is_empty() {
+        return Some(Instead::Sql(dialect::pragma_query(&name, None, None)));
+    }
+    if let Some(made) = setting(conn, &name, value.as_deref(), main) {
+        return Some(made);
+    }
+    let made = match (name.as_str(), value) {
         ("auto_vacuum", None) if main && conn.auto_vacuum() > 0 => {
             format!("SELECT {} AS auto_vacuum", conn.auto_vacuum())
         }
@@ -445,10 +604,6 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
             let level = level.max(1) - 1;
             conn.set_synchronous(level);
             format!("PRAGMA synchronous={}", level.min(2))
-        }
-        ("writable_schema", Some(value)) => {
-            conn.set_writable_schema(safety_level(&value, 0) != 0);
-            return None;
         }
         ("integrity_check" | "quick_check", Some(table)) => {
             if table.parse::<i32>().is_ok() || conn.has_table(schema.as_deref(), &table) {
@@ -648,6 +803,32 @@ pub(crate) fn schema_delete(conn: &dyn Settings, sql: &[u8]) -> Option<(String, 
         format!("SELECT type, name FROM main.{table} {condition}"),
         used,
     ))
+}
+
+/// Whether the first statement of `sql` changes or adds rows of
+/// `sqlite_schema`, as `PRAGMA writable_schema` allows, and that statement's
+/// length. One with parameters is left to the engine, which refuses it.
+pub(crate) fn schema_write(conn: &dyn Settings, sql: &[u8]) -> Option<usize> {
+    if !conn.writable_schema() {
+        return None;
+    }
+    let tokens = tokens(sql);
+    let is = |i: usize, w: &str| tokens.get(i).is_some_and(|t| t.is(sql, w));
+    let table = match (is(0, "update"), is(0, "insert") && is(1, "into")) {
+        (true, _) => 1,
+        (_, true) => 2,
+        _ => return None,
+    };
+    let table = if is(table + 1, ".") {
+        is(table, "main").then_some(table + 2)?
+    } else {
+        table
+    };
+    let name = tokens.get(table)?.name(sql).to_ascii_lowercase();
+    let refused =
+        |t: &Token| matches!(sql[t.start], b'?' | b':' | b'@' | b'$') || t.is(sql, "returning");
+    (matches!(name.as_str(), "sqlite_master" | "sqlite_schema") && !tokens.iter().any(refused))
+        .then(|| tokens.last().map(|t| t.end))?
 }
 
 #[cfg(test)]
