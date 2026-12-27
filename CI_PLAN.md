@@ -27,6 +27,7 @@ Start as close to php-src's CI as possible (`modules/php-src/.github` at the pin
 | `matrix.php` (`GENERATE_MATRIX`) | same script, our job list | Run with the runner image's preinstalled PHP, as upstream does. Same labels: `CI: No jobs`, `CI: All jobs`, `CI: All variations`, `CI: Linux X64`, `CI: Opcache Variation`, `CI: Community`, `CI: Benchmarking`. Nightly means all jobs and all variations, as upstream. |
 | `workflows/test-suite.yml` | same, the jobs below | |
 | `workflows/unit-tests.yml` (`UNIT_TESTS_LINUX_X64`) | same name | Its C unit tests become `cargo test --workspace`. |
+| none | `workflows/wasm.yml` (`WASM32_EMSCRIPTEN`) | Ours: the build and smoke test of `pages.yml` on pull requests, without the deployment. |
 | `actions/apt-x64` | same | The package list minus out-of-scope libraries (PostgreSQL, Firebird, ODBC, FreeTDS, LDAP, SNMP, tidy, enchant, …), plus the Rust toolchain. |
 | `actions/setup-x64` | same | `locale-gen de_DE` kept; slapd, snmpd and the MSSQL logins left out (out of scope). |
 | `actions/setup-caddy` | same | Kept: the HTTP tests use it. |
