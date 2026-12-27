@@ -33,8 +33,21 @@ echo gettype($s->execute()), "\n";
 $s->reset();
 echo gettype(@$s->execute()), ' ', $d->lastErrorMsg(), "\n";
 $s->close();
-$run('begin');
-$run('commit');
+// Beside a write that isn't at its end, which not every engine allows: no transaction stays open.
+$d->createFunction('g', function ($v) use ($d) { @$d->exec('create  index x on u(a  )'); return $v; });
+foreach (['insert into w values (8), (9) returning x', 'insert into w select g(id) from u returning x', 'update w set x = g(x) returning x'] as $sql) {
+    $r = $d->query($sql);
+    echo $r->fetchArray(SQLITE3_NUM)[0], "\n";
+    @$d->exec('create  index y on u(a  )');
+    $s = $d->prepare('create  view  z as select  1');
+    @$s->execute();
+    while ($r->fetchArray(SQLITE3_NUM));
+    $s->close();
+    $run('begin');
+    $run('commit');
+    foreach (['index if exists x', 'index if exists y', 'view if exists z'] as $made) $d->exec("drop $made");
+}
+$run('create  index s on u(a  )');
 $r = $d->query("select name, sql from sqlite_master order by name");
 while ($row = $r->fetchArray(SQLITE3_NUM)) echo implode(': ', $row), "\n";
 echo $d->querySingle('pragma integrity_check'), "\n";
