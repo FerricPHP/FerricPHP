@@ -1,0 +1,3 @@
+# Words the documentation uses that are names, not code (`..` keeps
+# clippy's own list).
+doc-valid-idents = ["WebSocket", "WebSockets", "FerricPHP", "..", "Socket.IO", "OpenSSL"]

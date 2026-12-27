@@ -32,7 +32,7 @@ pub use crate::builtins::classbuilder::{native_method, ClassBuilder};
 pub use crate::builtins::sig::{parse_sig_borrowed as parse_signature, parse_sig_borrowed, Sig};
 pub use crate::compiler::attrs::ExtAttributeValidator;
 pub use crate::fiber::{register_zend_test_fiber, FiberState};
-pub use crate::func::{Args, BuiltinFn as NativeFn};
+pub use crate::func::{Args, BeforeArgsFn, BuiltinFn as NativeFn};
 pub use crate::observer::{FiberContext, ObservedFrame, ObserverHooks};
 pub use crate::vm::{Throw, VmResult};
 
@@ -238,7 +238,7 @@ pub type SendHeadersFn = fn(&mut Vm) -> bool;
 pub type SapiFlushFn = fn(&mut Vm);
 
 /// A SAPI's execution timer: (re)armed with `max_execution_time` seconds
-/// (0 = none) in place of the VM's wall-clock timer (`zend_set_timeout`).
+/// (0 = none) in place of the VM's CPU-time timer (`zend_set_timeout`).
 pub type TimerFn = fn(&mut Vm, i64);
 
 /// An event of the SAPI's `multipart/form-data` parser
@@ -1040,6 +1040,17 @@ impl<'a> ModuleBuilder<'a> {
         self
     }
 
+    /// Gives the function registered last `f`, run before its arguments
+    /// are parsed (see [`BeforeArgsFn`]).
+    pub fn before_args(&mut self, f: BeforeArgsFn) -> &mut Self {
+        if let Some(lc) = &self.last_function {
+            if let Some(crate::func::Func::Builtin(b)) = self.vm.functions.get(lc) {
+                b.set_before_args(f);
+            }
+        }
+        self
+    }
+
     /// Registers `alias` for an already registered function.
     pub fn alias(&mut self, alias: &str, target: &str) -> &mut Self {
         crate::builtins::alias(self.vm, alias, &target.to_ascii_lowercase());
@@ -1545,12 +1556,17 @@ impl Vm {
         Ok(accepted)
     }
 
-    /// Reads the active SAPI's sent state, including non-CLI overrides.
-    /// This is the engine reading `SG(headers_sent)`, not a userland call,
-    /// so observers never see it.
+    /// Reads the active SAPI's sent state (`SG(headers_sent)`), as C's
+    /// extensions read it: the field, or the SAPI's own
+    /// ([`Vm::headers_sent_hook`]). No `headers_sent()` call, so no
+    /// observer sees one and no call frame is made: zlib's RINIT made one
+    /// before `zend_test`'s observed heap was installed, and the main
+    /// script's frame, reusing it, freed it once tracing was on.
     pub fn response_headers_sent(&mut self) -> VmResult<bool> {
-        let sent = self.call_function("headers_sent", Vec::new())?;
-        Ok(matches!(sent.kind(), Kind::Bool(true)))
+        Ok(match self.headers_sent_hook {
+            Some(hook) => hook(self),
+            None => self.headers_sent,
+        })
     }
 
     /// Synchronizes the SAPI's MIME state, including default-header emission.
@@ -1583,7 +1599,11 @@ impl Vm {
             mime.extend_from_slice(&charset);
         }
         if self.response_mimetype.is_none() {
-            self.response_mimetype = Some(mime);
+            // `estrdup(mimetype)`: `len + 1` bytes, as `memory_get_usage()`
+            // sees them until the request ends.
+            let mut kept = Vec::with_capacity(mime.len() + 1);
+            kept.extend_from_slice(&mime);
+            self.response_mimetype = Some(kept);
         }
         self.send_default_content_type = false;
     }
@@ -2428,16 +2448,6 @@ impl Args {
     pub fn type_error(&self, vm: &mut Vm, n: usize, msg: &str) -> Throw {
         crate::builtins::util::type_error(vm, self, n, msg)
     }
-}
-
-/// Callback reporting how many references an extension's internal
-/// structures hold to a resource (`GC_ADDREF` on the `zend_resource`).
-pub type ResourceRefsFn = fn(&php_runtime::Resource) -> usize;
-
-/// Installs the [`ResourceRefsFn`] `debug_zval_dump()` adds to a
-/// resource's refcount (e.g. the streams keeping a context alive).
-pub fn set_resource_refs_hook(f: ResourceRefsFn) {
-    crate::builtins::dump::set_resource_refs_hook(f);
 }
 
 /// Reports an exception from a `properties_for` hook that still returns

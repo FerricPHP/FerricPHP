@@ -341,8 +341,9 @@ fn class_kind(c: Option<&Rc<crate::class::Class>>) -> u8 {
     }
 }
 
-/// The value of constant `name` of class `c` where the compiler may
-/// substitute it ([`crate::zend_compile::ClassConstLookup`]).
+/// The value of constant `name` of class `c`, an internal class, where the
+/// compiler may substitute it ([`crate::zend_compile::ClassConstLookup`]):
+/// public, a scalar.
 fn known_constant(c: &crate::class::Class, name: &[u8]) -> Option<Value> {
     let cc = c.find_const(name)?;
     if cc.flags & crate::func::flags::VISIBILITY != crate::func::flags::PUBLIC
@@ -354,6 +355,42 @@ fn known_constant(c: &crate::class::Class, name: &[u8]) -> Option<Value> {
     let v = cc.value.try_borrow().ok()?.clone()?;
     v.ty_in(CT_CONSTANT_TYPES & !php_runtime::tymask::UNDEF)
         .then_some(v)
+}
+
+/// The value of constant `name` of class `c` where a declaration's
+/// constant expression substitutes it (`zend_try_ct_eval_class_const` of a
+/// class in `CG(class_table)`, [`crate::compiler::ct_eval::CtClassTable`]):
+/// public (`zend_verify_ct_const_access`: a private or protected one is
+/// never accessible from the class being compiled), not deprecated, not a
+/// trait's, not a case, and its value (as evaluated, else as compiled) a
+/// scalar or a constant array.
+pub(super) fn ct_class_constant(c: &crate::class::Class, name: &[u8]) -> Option<Value> {
+    if c.flags & crate::class::cflags::TRAIT != 0 {
+        return None;
+    }
+    let cc = c.find_const(name)?;
+    if cc.flags & crate::func::flags::VISIBILITY != crate::func::flags::PUBLIC
+        || cc.is_case
+        || cc.is_deprecated()
+    {
+        return None;
+    }
+    let v = match cc.value.try_borrow().ok()?.clone() {
+        Some(v) => v,
+        None => match &cc.expr {
+            crate::class::ConstExpr::Value(v) => v.clone(),
+            // `zend_try_ct_eval_class_const` substitutes the value C's
+            // constant holds from startup: computed now (outside the
+            // request's heap, as C's `MINIT` makes it).
+            crate::class::ConstExpr::Native(f) => php_memlimit::persistent(f),
+            crate::class::ConstExpr::Code(_) => return None,
+        },
+    };
+    if !crate::compiler::ct_eval::substitutable(&v) {
+        return None;
+    }
+    crate::compiler::ct_eval::keep_past_request(&v);
+    Some(v)
 }
 
 /// The method `m` of class `cls` a static call or `new` binds at compile
@@ -537,21 +574,39 @@ impl Vm {
         }
     }
 
-    /// Makes a unit from the script cache current, repeating what
-    /// compiling it did ([`compiler::UnitMeta`]): the anonymous class
-    /// counter, `__COMPILER_HALT_OFFSET__`, the auto-globals it names and
-    /// the registration of its declarations. Returns `false` (the caller
-    /// then compiles the file) when the unit declares anonymous classes
-    /// named for a different counter than the current one.
+    /// Makes a unit the VM compiled before current, as compiling the file
+    /// again would ([`compiler::UnitMeta`]): `CG(rtd_key_counter)` moves on
+    /// by the numbers the unit took, and `__COMPILER_HALT_OFFSET__`, the
+    /// auto-globals it names and the registration of its declarations are
+    /// repeated. Returns `false` (the caller then compiles the file) when
+    /// the unit declares anonymous classes named for another counter than
+    /// the current one: compiling now names them differently.
     pub fn install_cached_unit(&mut self, unit: &Rc<CompiledUnit>, filename: &ZStr) -> bool {
         let meta = &unit.meta;
-        let declares_anon = unit.anon_end != meta.anon_base;
+        let declares_anon = !unit.decls.anon_class_starts.borrow().is_empty();
         if declares_anon && meta.anon_base != self.anon_counter {
             return false;
         }
-        if declares_anon {
-            self.anon_counter = unit.anon_end;
-        }
+        self.anon_counter = self
+            .anon_counter
+            .wrapping_add(unit.anon_end.wrapping_sub(meta.anon_base));
+        self.repeat_unit_meta(unit, filename);
+        true
+    }
+
+    /// Makes a unit opcache keeps current (a persistent script loaded,
+    /// `zend_accel_load_script`): its classes keep the names compiling
+    /// gave them and `CG(rtd_key_counter)` stays as it is, as nothing is
+    /// compiled; `__COMPILER_HALT_OFFSET__`, the auto-globals it names and
+    /// the registration of its declarations are repeated.
+    pub fn install_persistent_unit(&mut self, unit: &Rc<CompiledUnit>, filename: &ZStr) {
+        self.repeat_unit_meta(unit, filename);
+    }
+
+    /// What [`Vm::install_cached_unit`] and [`Vm::install_persistent_unit`]
+    /// repeat of compiling `unit`, but for the counter.
+    fn repeat_unit_meta(&mut self, unit: &Rc<CompiledUnit>, filename: &ZStr) {
+        let meta = &unit.meta;
         for &i in &meta.auto_globals {
             crate::auto_globals::note_compiled_index(i);
         }
@@ -562,7 +617,6 @@ impl Vm {
         if declares_anything(unit) {
             self.units.push(unit.clone());
         }
-        true
     }
 
     /// The constants the compiler may substitute (`zend_try_ct_eval_const`,
@@ -802,6 +856,7 @@ impl Vm {
             } else {
                 0
             },
+            body_class_consts: Vec::new(),
         };
         // What an eval that may be kept (`evals`) has substituted.
         let asked_constants = is_eval.then(|| {
@@ -878,6 +933,7 @@ impl Vm {
                     anon_base,
                     halt_offset: halt_compiler_offset.map(|off| i64::try_from(off).unwrap_or(0)),
                     auto_globals,
+                    delayed_binding: for_cache,
                 };
                 u
             }
@@ -1155,9 +1211,17 @@ impl Vm {
                     .is_some_and(|d| !self.classes.contains_key(&d.lc_name))
             })
         };
-        let mut progress = !unit.hoisted_classes.is_empty();
-        while progress {
-            progress = false;
+        // `zend_compile_class_decl()` binds each class as it compiles it,
+        // in the file's order, if what it needs is declared by then: one
+        // pass. A file opcache compiled (`ZEND_COMPILE_DELAYED_BINDING`)
+        // leaves out of it the classes whose parent another file declared
+        // (`zend_compile_ignore_class`), and binds, before it runs, the
+        // classes with a parent left unbound whose parent is declared by
+        // then (`zend_accel_do_delayed_early_binding`): a second pass, in
+        // the file's order. A class neither binds is declared when its
+        // statement runs.
+        let delayed = unit.meta.delayed_binding;
+        for pass in 0..=u8::from(delayed) {
             for &i in &unit.hoisted_classes {
                 // Borrowed, not cloned: a clone writes the declaration's
                 // count, which copies its page into a php-fpm worker that
@@ -1168,19 +1232,38 @@ impl Vm {
                 if self.classes.contains_key(&d.lc_name) {
                     continue;
                 }
-                if self.can_early_bind(d) {
-                    // Early binding; errors surface when the declaration runs.
-                    // (A binding may let another class of the file bind;
-                    // an only one is done.)
-                    if self.bind_early(d)? {
-                        progress = unit.hoisted_classes.len() > 1;
-                    }
+                let elsewhere = delayed && self.parent_ignored_by_compile(d);
+                let now = if pass == 0 {
+                    !elsewhere
+                } else {
+                    d.parent.is_some()
+                };
+                // Early binding; errors surface when the declaration runs.
+                if now && self.can_early_bind(d) {
+                    self.bind_early(d)?;
                 }
             }
         }
         self.link_unbound_anon_classes(unit)?;
         self.order_unit_classes(unit, start, &fresh);
         Ok(())
+    }
+
+    /// `zend_compile_ignore_class()` of `d`'s parent while opcache compiles
+    /// `d`'s file (`ZEND_COMPILE_IGNORE_OTHER_FILES`): a user class of
+    /// another file, or an internal class when a file cache may keep the
+    /// script (`ZEND_COMPILE_IGNORE_INTERNAL_CLASSES`).
+    fn parent_ignored_by_compile(&self, d: &crate::class::ClassDecl) -> bool {
+        let Some(parent) = d.parent.as_ref().and_then(|p| self.find_class_named(p)) else {
+            return false;
+        };
+        match &parent.decl {
+            Some(pd) => pd.filename != d.filename,
+            None => self
+                .ini
+                .get("opcache.file_cache")
+                .is_some_and(|v| !v.is_empty()),
+        }
     }
 
     /// Binds `d` before its file runs; whether it did (what it throws is
@@ -1454,7 +1537,15 @@ impl Vm {
     }
 
     fn run_top_level(&mut self, src: &[u8], path: &ZStr, is_eval: bool) -> Result<(), Throw> {
-        self.script_path = path.clone();
+        if self.script_path != *path {
+            let given = std::mem::replace(&mut self.script_path, path.clone());
+            // The SAPI's name, given before the request, stays until the
+            // request ends; one an earlier run in this request set (`-B`,
+            // then `-R`) goes now.
+            if self.sapi_script_path.is_empty() {
+                self.sapi_script_path = given;
+            }
+        }
         self.apply_compare_depth_limit();
         if !is_eval {
             // php_execute_script adds the primary script to
@@ -1758,6 +1849,7 @@ impl Vm {
             stack_limit: self.compile_stack_limit(),
             user_opcodes: self.user_opcodes(),
             optimization_level: 0,
+            body_class_consts: Vec::new(),
         };
         // Single-compile path (issue #61): compile the generated PFA closure
         // directly to C's ops without pre-running the old declarations
@@ -1772,26 +1864,16 @@ impl Vm {
                     None => crate::zend_compile::CLASS_NONE,
                 }
             }));
-            let class_const =
-                crate::zend_compile::ClassConstLookup(Rc::new(move |lc: &[u8], cname: &[u8]| {
+            // (An internal class's scalar constants.)
+            let class_const = crate::zend_compile::ClassConstLookup(Rc::new(
+                move |lc: &[u8], cname: &[u8], _pos: u32| {
                     let c = ct_for_const.get(lc)?;
-                    let cc = c.find_const(cname)?;
-                    if cc.flags & crate::func::flags::VISIBILITY != crate::func::flags::PUBLIC
-                        || cc.is_case
-                        || !cc.attributes.is_empty()
-                    {
+                    if c.decl.is_some() {
                         return None;
                     }
-                    let v = cc.value.try_borrow().ok()?.clone()?;
-                    v.ty_in(
-                        php_runtime::tymask::NULL
-                            | php_runtime::tymask::BOOL
-                            | php_runtime::tymask::LONG
-                            | php_runtime::tymask::DOUBLE
-                            | php_runtime::tymask::STRING,
-                    )
-                    .then(|| v.clone())
-                }));
+                    known_constant(c, cname)
+                },
+            ));
             let mut env = crate::zend_compile::ZendCompile::env(
                 Some(self.zend_internal_lookup()),
                 Some(self.ct_constants()),
@@ -1816,7 +1898,8 @@ impl Vm {
         };
         let rec = c.take_record();
         let anon_end = c.anon_next;
-        let built = match crate::decl_builder::build_decls(&program, src.clone(), opts, &rec) {
+        let built = match crate::decl_builder::build_decls(&program, src.clone(), opts, &rec, None)
+        {
             Ok(b) => b,
             Err(e) => {
                 self.report_compile_error(&e.message, filename, e.line, e.is_parse);
@@ -1975,16 +2058,99 @@ impl Vm {
                 }
             }))
         };
+        // (What each lookup below answered is kept with the unit.)
+        let ct_asked: Rc<std::cell::RefCell<Vec<crate::compiler::ct_eval::CtAsked>>> =
+            Rc::default();
+        // `CG(class_table)` for the bodies' fetches of another class's
+        // constant (`zend_try_ct_eval_class_const`; the file's own classes
+        // are added in `compile_standalone_core`): not while opcache
+        // compiles the file (`ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`).
         let class_const = seen.then(|| {
             let find_class = find_class.clone();
             let told = told.clone();
-            crate::zend_compile::ClassConstLookup(Rc::new(move |lc: &[u8], name: &[u8]| {
-                let v = find_class(lc).and_then(|c| known_constant(c, name));
-                evals::note(told.as_ref(), || {
-                    evals::Fact::constant(lc, name, v.as_ref())
-                });
-                v
-            }))
+            let asked = ct_asked.clone();
+            crate::zend_compile::ClassConstLookup(Rc::new(
+                move |lc: &[u8], name: &[u8], _pos: u32| {
+                    let class = find_class(lc);
+                    let v = class.and_then(|c| ct_class_constant(c, name));
+                    // (An internal class's answer is the same in every
+                    // request.)
+                    if class.is_none_or(|c| c.decl.is_some()) {
+                        let was = v.as_ref().map(crate::compiler::ct_eval::detached);
+                        crate::compiler::ct_eval::CtAsked::ClassConstant(
+                            lc.into(),
+                            name.into(),
+                            was,
+                        )
+                        .note(&asked);
+                    }
+                    evals::note(told.as_ref(), || {
+                        evals::Fact::decl_constant(lc, name, v.as_ref())
+                    });
+                    v
+                },
+            ))
+        });
+
+        // `CG(class_table)` for the declarations' constant expressions
+        // (`zend_try_ct_eval_class_const`, and the classes the file binds
+        // early): not while opcache compiles the file
+        // (`ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`,
+        // `ZEND_COMPILE_DELAYED_BINDING`).
+        // The user constants defined before the file, which a compile
+        // without opcache's `ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`
+        // substitutes (`can_ct_eval_const`).
+        let ct_constants = opts.ct_constants.as_ref().map(|table| {
+            if !seen {
+                return table.clone();
+            }
+            let asked = ct_asked.clone();
+            // SAFETY: as `classes_ptr`: the VM is not changed while `env`
+            // (holding this closure) lives; it is only read.
+            let vm_ptr: *const Vm = std::ptr::from_ref(&*self);
+            table.with_user(crate::compiler::CtUserConstants(Rc::new(
+                move |name: &[u8]| {
+                    // SAFETY: see `vm_ptr`.
+                    let v = unsafe { &*vm_ptr }.ct_user_constant(name);
+                    let was = v.as_ref().map(crate::compiler::ct_eval::detached);
+                    crate::compiler::ct_eval::CtAsked::Constant(name.into(), was).note(&asked);
+                    v
+                },
+            )))
+        });
+        let ct_class_table = seen.then(|| {
+            use crate::compiler::ct_eval::CtAsked;
+            let (find_const, find_has) = (find_class.clone(), find_class.clone());
+            let (told_const, told_has) = (told.clone(), told.clone());
+            let (asked_const, asked_has, asked_binds) =
+                (ct_asked.clone(), ct_asked.clone(), ct_asked.clone());
+            // SAFETY: as `classes_ptr`: the VM is not changed while `env`
+            // (holding this closure) lives; it is only read.
+            let vm_ptr: *const Vm = std::ptr::from_ref(&*self);
+            crate::compiler::ct_eval::CtClassTable {
+                constant: Rc::new(move |lc: &[u8], name: &[u8]| {
+                    let v = find_const(lc).and_then(|c| ct_class_constant(c, name));
+                    let was = v.as_ref().map(crate::compiler::ct_eval::detached);
+                    CtAsked::ClassConstant(lc.into(), name.into(), was).note(&asked_const);
+                    evals::note(told_const.as_ref(), || {
+                        evals::Fact::decl_constant(lc, name, v.as_ref())
+                    });
+                    v
+                }),
+                has_class: Rc::new(move |lc: &[u8]| {
+                    let kind = class_kind(find_has(lc));
+                    evals::note(told_has.as_ref(), || evals::Fact::class(lc, kind));
+                    let found = kind != crate::zend_compile::CLASS_NONE;
+                    CtAsked::Class(lc.into(), found).note(&asked_has);
+                    found
+                }),
+                early_binds: Rc::new(move |decl: &crate::class::ClassDecl, index: usize| {
+                    // SAFETY: see `vm_ptr`.
+                    let binds = unsafe { &*vm_ptr }.can_early_bind(decl);
+                    CtAsked::EarlyBinds(index, binds).note(&asked_binds);
+                    binds
+                }),
+            }
         });
 
         // The methods of the classes declared before the file
@@ -2028,7 +2194,6 @@ impl Vm {
                 known
             }))
         });
-        let ct_constants = opts.ct_constants.clone();
         compile_standalone_core(
             program,
             src,
@@ -2044,7 +2209,214 @@ impl Vm {
             Some(classes),
             class_const,
             Some(others),
+            ct_class_table,
         )
+        .map(|r| {
+            r.map(|mut u| {
+                u.ct_asked = ct_asked.take();
+                u
+            })
+        })
+    }
+
+    /// Whether the class table still gives what compiling `unit` found
+    /// there ([`crate::compiler::ct_eval::CtAsked`]): a cache serving the
+    /// unit again asks first.
+    pub(crate) fn ct_asked_holds(&self, unit: &CompiledUnit) -> bool {
+        use crate::compiler::ct_eval::CtAsked;
+        unit.ct_asked.iter().all(|a| match a {
+            CtAsked::Class(lc, was) => self.classes.get(&**lc).is_some() == *was,
+            CtAsked::ClassConstant(lc, name, was) => {
+                let now = self
+                    .classes
+                    .get(&**lc)
+                    .and_then(|c| ct_class_constant(c, name));
+                match (now, was) {
+                    (None, None) => true,
+                    (Some(now), Some(was)) => {
+                        php_runtime::ops::is_identical(&now, was).unwrap_or(false)
+                    }
+                    _ => false,
+                }
+            }
+            CtAsked::EarlyBinds(index, was) => unit
+                .decls
+                .classes
+                .borrow()
+                .get(*index)
+                .is_some_and(|decl| self.can_early_bind(decl) == *was),
+            CtAsked::Constant(name, was) => match (self.ct_user_constant(name), was) {
+                (None, None) => true,
+                (Some(now), Some(was)) => {
+                    php_runtime::ops::is_identical(&now, was).unwrap_or(false)
+                }
+                _ => false,
+            },
+        })
+    }
+
+    /// The value of user constant `name` (its table key) where the compiler
+    /// may substitute it (`can_ct_eval_const` without
+    /// `ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`): one not deprecated
+    /// (`#[\Deprecated]`), with a scalar value or an array of scalars
+    /// ([`crate::compiler::ct_eval::substitutable`]).
+    pub(crate) fn ct_user_constant(&self, name: &[u8]) -> Option<Value> {
+        // (Every user constant has its file: `declare_constant`.)
+        if !self.const_files.contains_key(name) {
+            return None;
+        }
+        let v = self.constants.get(name)?;
+        let deprecated = self.const_attributes.get(name).is_some_and(|attrs| {
+            attrs
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case(b"Deprecated"))
+        });
+        if deprecated
+            || self.deprecated_constants.contains_key(name)
+            || !crate::compiler::ct_eval::substitutable(v)
+        {
+            return None;
+        }
+        crate::compiler::ct_eval::keep_past_request(v);
+        Some(v.clone())
+    }
+}
+
+/// Whether `zend_compile_class_decl()` binds the named class `decl` as it
+/// compiles it, so that it takes no runtime definition key: a top-level
+/// class without interfaces (an enum's, `Stringable` for a `__toString()`
+/// outside a trait), traits or a property hook whose variance waits on an
+/// undeclared class, whose parent is in `CG(class_table)` (`classes`, or
+/// bound earlier in the file: `bound_here`), or which has none and whose
+/// name is free there. A class bound joins `bound_here`.
+///
+/// `zend_try_early_bind()` also gives up when a method's or property's
+/// variance check against the parent waits on an undeclared class; that
+/// check needs the built declarations, which come after the names, and
+/// is left out here (`Vm::declare_hoisted` makes it).
+fn binds_early(
+    decl: &php_parser::ast::ClassDecl,
+    ns: &crate::zend_compile::NsCtx,
+    top_level: bool,
+    classes: Option<&crate::zend_compile::ClassLookup>,
+    bound_here: &mut Vec<Vec<u8>>,
+) -> bool {
+    use php_parser::ast::{ClassKind, ClassMemberKind};
+    if !top_level || decl.kind == ClassKind::Enum || !decl.implements.is_empty() {
+        return false;
+    }
+    let Some(name) = decl.name.as_ref() else {
+        return false;
+    };
+    // (Lower-cased in place: a name may be long, and `bug43128.phpt`'s
+    // 10 MB one is counted in copies.)
+    let lc = lower(ns.prefix_with_ns(&name.name));
+    let known = |n: &[u8], bound_here: &[Vec<u8>]| {
+        bound_here.iter().any(|b| b.as_slice() == n)
+            || classes.is_some_and(|c| (c.0)(n) != crate::zend_compile::CLASS_NONE)
+    };
+    for m in &decl.members {
+        match &m.kind {
+            ClassMemberKind::TraitUse(_) => return false,
+            ClassMemberKind::Method(md)
+                if decl.kind != ClassKind::Trait
+                    && md.name.name.eq_ignore_ascii_case(b"__tostring") =>
+            {
+                return false;
+            }
+            ClassMemberKind::Property(g) => {
+                // `num_hooked_prop_variance_checks`: a `set` hook whose
+                // check of the property's type against its parameter's
+                // waits on a class not declared yet
+                // (`zend_verify_property_hook_variance`, as
+                // `Vm::hook_variance_unresolved`): a class of the
+                // property's type the parameter's names too needs none;
+                // another must be declared, and so must the parameter's
+                // classes. An untyped parameter has the property's type.
+                let resolved = |t: Option<&php_parser::ast::Type>| {
+                    let mut names = Vec::new();
+                    if let Some(t) = t {
+                        type_class_names(t, &mut names);
+                    }
+                    names
+                        .into_iter()
+                        .map(|n| lower(ns.resolve_class_name(n)))
+                        .collect::<Vec<_>>()
+                };
+                let prop = resolved(g.ty.as_ref());
+                for h in g.props.iter().flat_map(|p| p.hooks.iter().flatten()) {
+                    if !h.name.name.eq_ignore_ascii_case(b"set") {
+                        continue;
+                    }
+                    let Some(ty) = h.params.iter().flatten().next().and_then(|p| p.ty.as_ref())
+                    else {
+                        continue;
+                    };
+                    let param = resolved(Some(ty));
+                    let declared = |n: &Vec<u8>| *n == lc || known(n, bound_here);
+                    let mut others = prop.iter().filter(|n| !param.contains(n)).peekable();
+                    if others.peek().is_some()
+                        && (!others.all(declared) || !param.iter().all(declared))
+                    {
+                        return false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let bound = match &decl.extends {
+        Some(p) => known(&lower(ns.resolve_class_name(p)), bound_here),
+        None => !known(&lc, bound_here),
+    };
+    if bound {
+        bound_here.push(lc);
+    }
+    bound
+}
+
+/// `name` in lower case, in place.
+fn lower(mut name: Vec<u8>) -> Vec<u8> {
+    name.make_ascii_lowercase();
+    name
+}
+
+/// The class names the declared type `t` names, as written: what its
+/// variance checks may have to load (`self`, `parent` and the builtin
+/// types left out).
+fn type_class_names<'a>(t: &'a php_parser::ast::Type, out: &mut Vec<&'a php_parser::ast::Name>) {
+    use php_parser::ast::TypeKind;
+    match &t.kind {
+        TypeKind::Named(n) => {
+            let lc = n.name.to_ascii_lowercase();
+            let builtin = matches!(
+                lc.as_slice(),
+                b"int"
+                    | b"float"
+                    | b"string"
+                    | b"bool"
+                    | b"false"
+                    | b"true"
+                    | b"null"
+                    | b"void"
+                    | b"never"
+                    | b"mixed"
+                    | b"object"
+                    | b"iterable"
+                    | b"self"
+                    | b"parent"
+            );
+            if !builtin {
+                out.push(n);
+            }
+        }
+        TypeKind::Nullable(inner) => type_class_names(inner, out),
+        TypeKind::Union(ts) | TypeKind::Intersection(ts) => {
+            for t in ts {
+                type_class_names(t, out);
+            }
+        }
+        TypeKind::Array | TypeKind::Callable | TypeKind::Static => {}
     }
 }
 
@@ -2066,6 +2438,7 @@ pub(crate) fn compile_standalone_core(
     classes: Option<crate::zend_compile::ClassLookup>,
     class_const: Option<crate::zend_compile::ClassConstLookup>,
     others: Option<crate::zend_compile::OtherClassMethods>,
+    ct_class_table: Option<crate::compiler::ct_eval::CtClassTable>,
 ) -> Option<compiler::CResult<CompiledUnit>> {
     let attach_parse_warnings = |mut e: compiler::CompileError| -> compiler::CompileError {
         if !program.warnings.is_empty() {
@@ -2101,34 +2474,59 @@ pub(crate) fn compile_standalone_core(
     } else {
         0
     });
-    let _persist = crate::zend_opcode::PersistImmutableLiterals::new(for_cache);
+    // (A guard the caller holds keeps it on: a cache test compiles as the
+    // script cache does, through `compiler::compile`, which is not one.)
+    let _persist = crate::zend_opcode::PersistImmutableLiterals::new(
+        for_cache || crate::zend_opcode::persist_immutable_literals_active(),
+    );
 
     // Single borrowing AST pre-scan: collects top-level functions, named
     // classes, inner classes, and anonymous classes with zero AST clones.
     let scanned = crate::zend_compile::scan_file_decls(&program.statements);
 
-    // Pre-mint anonymous class names in document order so both the method
+    // `CG(rtd_key_counter)`, numbered before the passes so that the method
     // pass (`menv.class_name`, `__CLASS__`, `__METHOD__`, closure names)
-    // and the main/body passes (`DECLARE_ANON_CLASS`) share identical names.
+    // and the main/body passes (`DECLARE_ANON_CLASS`) share the names: an
+    // anonymous class takes the next number for its name as its
+    // declaration starts, a named class that is not bound early takes one
+    // for its runtime definition key as its declaration ends, in the order
+    // `zend_compile` meets them.
     let mut anon_counter = anon_base;
     let mut anon_table: Vec<(u32, Vec<u8>, Option<Vec<u8>>)> =
         Vec::with_capacity(scanned.anon_classes.len());
-    for (cd, ns) in &scanned.anon_classes {
-        let (name, parent) = match crate::zend_compile::mint_anon_class_name(
-            cd,
-            ns,
-            path.as_bytes(),
-            anon_counter,
-        ) {
-            Ok(v) => v,
-            Err(crate::zend_compile::CompileFail::Error(e)) => {
-                return Some(Err(attach_parse_warnings(e)))
+    // The file's classes bound early so far, in `CG(class_table)` for the
+    // classes after them (dropped with the loop: their names may be long).
+    let mut bound_here: Vec<Vec<u8>> = Vec::new();
+    for key in &scanned.rtd_keys {
+        match key {
+            crate::zend_compile::RtdKey::Anon(cd, ns) => {
+                let (name, parent) = match crate::zend_compile::mint_anon_class_name(
+                    cd,
+                    ns,
+                    path.as_bytes(),
+                    anon_counter,
+                ) {
+                    Ok(v) => v,
+                    Err(crate::zend_compile::CompileFail::Error(e)) => {
+                        return Some(Err(attach_parse_warnings(e)))
+                    }
+                    Err(crate::zend_compile::CompileFail::Unsupported) => return None,
+                };
+                anon_counter = anon_counter.wrapping_add(1);
+                anon_table.push((cd.span.start, name, parent));
             }
-            Err(crate::zend_compile::CompileFail::Unsupported) => return None,
-        };
-        anon_counter = anon_counter.wrapping_add(1);
-        anon_table.push((cd.span.start, name, parent));
+            crate::zend_compile::RtdKey::Named {
+                decl,
+                ns,
+                top_level,
+            } => {
+                if !binds_early(decl, ns, *top_level, classes.as_ref(), &mut bound_here) {
+                    anon_counter = anon_counter.wrapping_add(1);
+                }
+            }
+        }
     }
+    drop(bound_here);
     let anon_lookup = if anon_table.is_empty() {
         None
     } else {
@@ -2144,6 +2542,35 @@ pub(crate) fn compile_standalone_core(
     };
 
     let class_table = classes.clone();
+    let decl_ct_constants = ct_constants.clone();
+    // The file's top-level classes, each with whether its declaration binds
+    // it at compile time (`zend_compile_class_decl`), shared by the two
+    // lookups below (a name is not copied again: `Zend/tests/bug43128.phpt`).
+    let bound_classes: Rc<[crate::zend_compile::CtClass]> = crate::zend_compile::ct_bound_classes(
+        scanned
+            .file_classes
+            .iter()
+            .filter(|c| c.4)
+            .map(|(d, ns, ..)| (*d, ns)),
+        class_table.as_ref(),
+    )
+    .into();
+    // Their constants, as each class's members compile below: a fetch
+    // compiled after a class is bound substitutes them, where another
+    // class's may be substituted at all (`class_const`).
+    let file_consts = crate::zend_compile::FileClassConsts::default();
+    let class_const = class_const.map(|table| {
+        crate::zend_compile::file_class_const_lookup(
+            bound_classes.clone(),
+            file_consts.clone(),
+            Some(table),
+        )
+    });
+    // The values the bodies substitute for the constants of the class being
+    // compiled, by the class's first source byte, which its declaration's
+    // constants then take (`decl_builder`): a literal is one more holder of
+    // the constant's own array, as in C.
+    let mut body_class_consts: Vec<(u32, Vec<u8>, Value)> = Vec::new();
     let mut env = crate::zend_compile::ZendCompile::env(
         internal,
         ct_constants,
@@ -2190,14 +2617,7 @@ pub(crate) fn compile_standalone_core(
     // to a class named by a literal, bound where C's compile finds the class
     // (`zend_compile_static_call`): the methods see it too.
     env.method_on_zend = Some(crate::zend_compile::static_method_lookup(
-        crate::zend_compile::ct_bound_classes(
-            scanned
-                .file_classes
-                .iter()
-                .filter(|c| c.4)
-                .map(|(d, ns, ..)| (*d, ns)),
-            class_table.as_ref(),
-        ),
+        bound_classes,
         others,
     ));
 
@@ -2261,8 +2681,29 @@ pub(crate) fn compile_standalone_core(
                     php_parser::ast::ClassMemberKind::Const(_) if is_trait => continue,
                     php_parser::ast::ClassMemberKind::Const(g) => {
                         let deprecated = menv.has_deprecated_attribute(&g.attributes);
+                        // (`zend_verify_ct_const_access` from another class:
+                        // public only.)
+                        let public = !g.modifiers.intersects(
+                            php_parser::ast::Modifiers::PRIVATE
+                                | php_parser::ast::Modifiers::PROTECTED,
+                        );
                         for c in &g.consts {
-                            let value = menv.class_const_value(&c.value);
+                            let value = menv.class_const_value(&c.value, g.ty.as_ref());
+                            if let Some(v) = &value {
+                                body_class_consts.push((
+                                    d.span.start,
+                                    c.name.name.to_vec(),
+                                    v.clone(),
+                                ));
+                            }
+                            file_consts
+                                .borrow_mut()
+                                .entry(d.span.end)
+                                .or_default()
+                                .push((
+                                    c.name.name.to_vec(),
+                                    value.clone().filter(|_| public && !deprecated),
+                                ));
                             class_consts
                                 .borrow_mut()
                                 .push(crate::zend_compile::ClassConstCt {
@@ -2274,6 +2715,11 @@ pub(crate) fn compile_standalone_core(
                         continue;
                     }
                     php_parser::ast::ClassMemberKind::EnumCase(ec) => {
+                        file_consts
+                            .borrow_mut()
+                            .entry(d.span.end)
+                            .or_default()
+                            .push((ec.name.name.to_vec(), None));
                         class_consts
                             .borrow_mut()
                             .push(crate::zend_compile::ClassConstCt {
@@ -2412,7 +2858,16 @@ pub(crate) fn compile_standalone_core(
 
     let mut replay_opts = opts.clone();
     replay_opts.strict_types = strict_types;
-    let built = match crate::decl_builder::build_decls(program, src.clone(), replay_opts, &rec) {
+    // (The declarations substitute what the bodies do.)
+    replay_opts.ct_constants = decl_ct_constants;
+    replay_opts.body_class_consts = body_class_consts;
+    let built = match crate::decl_builder::build_decls(
+        program,
+        src.clone(),
+        replay_opts,
+        &rec,
+        ct_class_table,
+    ) {
         Ok(b) => b,
         Err(e) => return Some(Err(e)),
     };
@@ -2584,27 +3039,18 @@ impl Vm {
                 }
             }))
         };
-        // (`ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION` for the cache.)
+        // (`ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION` for the cache.) An
+        // internal class's scalar constants.
         let class_const = class_table.map(|table| {
-            crate::zend_compile::ClassConstLookup(Rc::new(move |lc: &[u8], name: &[u8]| {
-                let c = table.get(lc)?;
-                let cc = c.find_const(name)?;
-                if cc.flags & crate::func::flags::VISIBILITY != crate::func::flags::PUBLIC
-                    || cc.is_case
-                    || !cc.attributes.is_empty()
-                {
-                    return None;
-                }
-                let v = cc.value.try_borrow().ok()?.clone()?;
-                v.ty_in(
-                    php_runtime::tymask::NULL
-                        | php_runtime::tymask::BOOL
-                        | php_runtime::tymask::LONG
-                        | php_runtime::tymask::DOUBLE
-                        | php_runtime::tymask::STRING,
-                )
-                .then(|| v.clone())
-            }))
+            crate::zend_compile::ClassConstLookup(Rc::new(
+                move |lc: &[u8], name: &[u8], _pos: u32| {
+                    let c = table.get(lc)?;
+                    if c.decl.is_some() {
+                        return None;
+                    }
+                    known_constant(c, name)
+                },
+            ))
         });
         let class_decl = {
             let table: Vec<(Vec<u8>, u32)> = unit
@@ -2798,7 +3244,8 @@ impl Vm {
                 crate::zend_compile::ct_bound_classes(
                     top.iter().map(|(d, ns)| (*d, ns)),
                     env_classes.as_ref(),
-                ),
+                )
+                .into(),
                 Some(others),
             ));
         }
@@ -2889,7 +3336,28 @@ impl Vm {
                         php_parser::ast::ClassMemberKind::Const(g) => {
                             let deprecated = menv.has_deprecated_attribute(&g.attributes);
                             for c in &g.consts {
-                                let value = menv.class_const_value(&c.value);
+                                // (The declaration's own array where it is
+                                // the same value: each literal one more
+                                // holder of it, as in C.)
+                                let value =
+                                    menv.class_const_value(&c.value, g.ty.as_ref()).map(|v| {
+                                        decl.consts
+                                            .iter()
+                                            .find(|k| k.name.as_bytes() == &c.name.name[..])
+                                            .and_then(|k| match &k.value {
+                                                crate::class::ConstExpr::Value(w)
+                                                    if w.as_array().is_some()
+                                                        && php_runtime::ops::is_identical(
+                                                            w, &v,
+                                                        )
+                                                        .unwrap_or(false) =>
+                                                {
+                                                    Some(w.clone())
+                                                }
+                                                _ => None,
+                                            })
+                                            .unwrap_or(v)
+                                    });
                                 class_consts
                                     .borrow_mut()
                                     .push(crate::zend_compile::ClassConstCt {
@@ -3325,7 +3793,7 @@ impl Vm {
                         let code = &unit.main.code;
                         if self.zend_include_ctx.is_some() && code.zend.get().is_some() {
                             self.zend_include_ctx = None;
-                            self.zend_include_code = Some(code.clone());
+                            self.zend_include_code = Some((code.clone(), unit.clone()));
                         } else {
                             let name = Some(include_name(kind));
                             self.push_include_frame(&unit, FrameKind::Include, dst, name);
@@ -3507,7 +3975,7 @@ impl Vm {
             // (opcache's default timestamp validation).
             if !self.opcache_optimizes() {
                 if let Some(cached) = self.script_cache.get(&real_z) {
-                    if cached.fresh(&path) {
+                    if cached.fresh(&path) && self.ct_asked_holds(&cached.unit) {
                         let unit = cached.unit.clone();
                         // The unit's run-time caches hold the request that
                         // last ran it (its classes, its constants): cleared,
@@ -3730,7 +4198,7 @@ impl Vm {
             // On C's ops already: it runs in a frame of theirs
             // (`Vm::zend_include_in_function`), none is made here.
             if code.zend.get().is_some() {
-                self.zend_include_code = Some(code);
+                self.zend_include_code = Some((code, unit.clone()));
                 return;
             }
             let mut f = Frame::new(code, kind);
@@ -3759,7 +4227,15 @@ impl Vm {
     /// The C-ops op array of the file the include just set up (its frame on
     /// top): kept in its unit's code, or compiled from the source the
     /// include read; `None` to run it on the old ops.
-    fn zend_include_op_array(&mut self) -> Option<*const crate::zend_execute::OpArray> {
+    ///
+    /// With it, its unit, to be held while it runs: `eval()`'d code's lives
+    /// only as long, and the op array points to its static variables.
+    fn zend_include_op_array(
+        &mut self,
+    ) -> Option<(
+        *const crate::zend_execute::OpArray,
+        Option<Rc<CompiledUnit>>,
+    )> {
         let stash = self.zend_include_src.take();
         let kept_parse = self.zend_include_parse.take();
         let f = self.frames.last()?;
@@ -3773,7 +4249,7 @@ impl Vm {
         // file, or when the script cache cached it (a unit the cache holds
         // without them is not compiled again: `zend_compile_file`).
         if let Some(oa) = code.zend.get() {
-            return Some(&raw const **oa);
+            return Some((&raw const **oa, stash.map(|(unit, ..)| unit)));
         }
         let (unit, src, path) = stash?;
         if !Rc::ptr_eq(&unit.main.code, &code) {
@@ -3785,7 +4261,7 @@ impl Vm {
         let c = self.zend_compile_file(&src, &path, &unit, false, parsed, eval)?;
         let oa = crate::zend_execute::build_unit_op_array(self, c, &path, Some(&unit))?;
         let _ = code.zend.set(oa);
-        code.zend.get().map(|oa| &raw const **oa)
+        code.zend.get().map(|oa| (&raw const **oa, Some(unit)))
     }
 
     /// `zend_include_or_eval` from the main script on C's ops: the include
@@ -3825,7 +4301,7 @@ impl Vm {
             // `zend_execute`): its op array compiled once, kept with the
             // unit's code (as opcache keeps a file's op array), run with
             // the global table's variables (`zend_attach_symbol_table`).
-            if let Some(oa) = self.zend_include_op_array() {
+            if let Some((oa, _unit)) = self.zend_include_op_array() {
                 // The unit's code (which holds the op array) kept while it
                 // runs: a file nothing caches lives only as long.
                 let code = self.frames.pop().map(|f| f.code().clone());
@@ -3897,15 +4373,16 @@ impl Vm {
                     self.zend_include_src = None;
                     return Ok(None);
                 }
-                // (The code, which holds the op array, kept while it runs.)
-                if let Some(code) = self.zend_include_code.take() {
+                // (The code, which holds the op array, kept while it runs, and
+                // its unit, as below.)
+                if let Some((code, _unit)) = self.zend_include_code.take() {
                     self.zend_include_src = None;
                     self.zend_include_parse = None;
                     if let Some(oa) = code.zend.get() {
                         return crate::zend_execute::run_code_in_table(self, oa, t).map(Some);
                     }
                 }
-                if let Some(oa) = self.zend_include_op_array() {
+                if let Some((oa, _unit)) = self.zend_include_op_array() {
                     // (The unit's code, which holds the op array, kept while
                     // it runs.)
                     let code = self.frames.pop().map(|f| f.code().clone());

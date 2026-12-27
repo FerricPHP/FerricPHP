@@ -827,7 +827,7 @@ pub fn run(script: &str, dir: &Path, fix: &Path) -> String {
                 let p = subst(&st, rest[0].as_str().unwrap());
                 st.borrow_mut().func = "fopen".into();
                 let ctx = rest.get(1).map(|j| {
-                    let mut c = php_streams::context::StreamContext::new();
+                    let c = php_streams::context::StreamContext::new();
                     for (w, opts) in j.as_object().unwrap() {
                         for (k, v) in opts.as_object().unwrap() {
                             let val = match v {
@@ -835,7 +835,7 @@ pub fn run(script: &str, dir: &Path, fix: &Path) -> String {
                                 J::Number(n) => php_streams::value::Value::Int(n.as_i64().unwrap()),
                                 _ => php_streams::value::Value::Null,
                             };
-                            c.set(w, k, val);
+                            c.set(w, k, &val);
                         }
                     }
                     c.shared()

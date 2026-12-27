@@ -6,23 +6,13 @@
 
 use std::cell::RefCell;
 
-/// `INTL_ICU_VERSION`.
-pub const ICU_VERSION: &str = env!("PHP_INTL_ICU_VERSION");
-/// `INTL_ICU_DATA_VERSION` (the bundled data matches the library).
-pub const ICU_DATA_VERSION: &str = env!("PHP_INTL_ICU_VERSION");
-/// The major version of the ICU built against.
-pub const ICU_MAJOR: u32 = parse_major(env!("PHP_INTL_ICU_MAJOR"));
-
-const fn parse_major(s: &str) -> u32 {
-    let b = s.as_bytes();
-    let mut i = 0;
-    let mut n = 0;
-    while i < b.len() {
-        n = n * 10 + (b[i] - b'0') as u32;
-        i += 1;
-    }
-    n
-}
+/// `INTL_ICU_VERSION`: the ICU release whose data and behaviour the Rust
+/// implementation follows (ICU itself is not linked).
+pub const ICU_VERSION: &str = "74.2";
+/// `INTL_ICU_DATA_VERSION`.
+pub const ICU_DATA_VERSION: &str = "74.2";
+/// The major version of [`ICU_VERSION`].
+pub const ICU_MAJOR: u32 = 74;
 
 /// ICU's `UIDNA_DEFAULT`, the value of `IDNA_DEFAULT` and of the omitted
 /// `$flags` of `idn_to_ascii()`/`idn_to_utf8()`: `UIDNA_NONTRANSITIONAL_TO_ASCII
@@ -106,7 +96,7 @@ pub fn canonicalize_locale_string(locale: &str) -> Option<String> {
 /// `IntlDateFormatter`: `icu::Locale(locale).getISO3Language()` must be
 /// non-empty, otherwise `ValueError: Argument #N ($locale) "x" is invalid`.
 pub fn validate_locale_arg(locale: &str, arg: u32) -> crate::Result<()> {
-    if crate::sys::loc::iso3_language(locale).is_empty() {
+    if crate::uloc::locale_iso3_language(locale.as_bytes()).is_empty() {
         // `"%s"` of the `char*`: the name up to its first NUL.
         let shown = locale.split('\0').next().unwrap_or_default();
         return Err(crate::Error::arg_value(
@@ -118,15 +108,9 @@ pub fn validate_locale_arg(locale: &str, arg: u32) -> crate::Result<()> {
 }
 
 /// `icu::Locale::createFromName(name).isBogus()`: `uloc_getName()` fails or
-/// a subtag exceeds ICU's fixed field capacities (`ULOC_LANG_CAPACITY = 12`).
+/// the language field does not fit ICU's `ULOC_LANG_CAPACITY` (12).
 pub fn is_bogus_locale(name: &str) -> bool {
-    match crate::sys::loc::name(name) {
-        Err(_) => true,
-        Ok(full) => full
-            .split(['_', '-', '@', '.'])
-            .next()
-            .is_some_and(|l| l.len() >= 12),
-    }
+    crate::uloc::locale_init(name.as_bytes()).is_none()
 }
 
 /// `uloc_getKeywordValue(locale, keyword)`; `None` when absent.

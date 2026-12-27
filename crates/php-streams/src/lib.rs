@@ -48,6 +48,7 @@ pub mod ftp;
 pub mod glob;
 pub mod glob_wrapper;
 pub mod http;
+pub mod io;
 pub mod memory;
 pub mod mode;
 pub mod open;

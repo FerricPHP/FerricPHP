@@ -4,6 +4,7 @@
 //! conversions (`php_openssl_x509_from_param`, `php_openssl_pkey_from_zval`,
 //! …), plus file-path checks and certificate store helpers.
 
+use crate::cert::vfy;
 use crate::error::{PhpResult, Throw};
 use crate::ffi::{self, Bio, Pkey, X509Cert, X509Req, X509Stack, X509Store};
 use crate::util::expand_filepath;
@@ -12,19 +13,87 @@ use crate::OpenSsl;
 /// `OpenSSLCertificate`.
 #[derive(Debug)]
 pub struct Certificate {
-    pub(crate) x509: X509Cert,
+    /// The DER encoding, as `i2d_X509` writes it.
+    der: Vec<u8>,
+    /// Its Rust decoding, when libcrypto reads `der` as Rust does
+    /// ([`crate::cert::decode_canonical`]).
+    rust: Option<crate::cert::Cert>,
+    /// libcrypto's object, for the code still on libcrypto: the one it
+    /// read or made, else made from `der` when first asked for.
+    x509: std::cell::OnceCell<X509Cert>,
+    /// `ossl_x509v3_cache_extensions`' flags, computed once per object.
+    pub(crate) purposes: crate::cert::purpose::Cache,
+}
+
+impl Certificate {
+    /// A certificate libcrypto read or made. `None` if it cannot be
+    /// encoded (`i2d_X509` fails).
+    pub(crate) fn new(x509: X509Cert) -> Option<Self> {
+        let der = x509.to_der()?;
+        Some(Certificate {
+            rust: crate::cert::decode_canonical(&der),
+            der,
+            x509: std::cell::OnceCell::from(x509),
+            purposes: crate::cert::purpose::Cache::default(),
+        })
+    }
+
+    /// A certificate Rust read.
+    pub(crate) fn from_rust(c: crate::cert::Cert) -> Self {
+        Certificate {
+            der: c.der.clone(),
+            rust: Some(c),
+            x509: std::cell::OnceCell::new(),
+            purposes: crate::cert::purpose::Cache::default(),
+        }
+    }
+
+    /// The DER encoding (`i2d_X509`).
+    pub(crate) fn der(&self) -> &[u8] {
+        &self.der
+    }
+
+    /// The Rust decoding, if Rust reads the certificate.
+    pub(crate) fn rust(&self) -> Option<&crate::cert::Cert> {
+        self.rust.as_ref()
+    }
+
+    /// libcrypto's object, made from the DER the first time (`d2i_X509`
+    /// of an encoding it wrote or reads as Rust does, which fails only
+    /// when it runs out of memory).
+    pub(crate) fn ffi(&self) -> Option<&X509Cert> {
+        if let Some(x) = self.x509.get() {
+            return Some(x);
+        }
+        let x = X509Cert::from_der(&self.der)?;
+        Some(self.x509.get_or_init(|| x))
+    }
+
+    /// `X509_dup`: a new object with the same encoding.
+    pub(crate) fn dup(&self) -> Self {
+        Certificate {
+            der: self.der.clone(),
+            rust: self.rust.clone(),
+            x509: std::cell::OnceCell::new(),
+            purposes: crate::cert::purpose::Cache::default(),
+        }
+    }
 }
 
 /// `OpenSSLCertificateSigningRequest`.
 #[derive(Debug)]
 pub struct CertificateSigningRequest {
     pub(crate) req: X509Req,
+    /// The attribute types in the order `openssl_csr_new` added them,
+    /// which `X509_REQ_print` follows and the DER sorts, for a request
+    /// built in Rust (`None`: built by libcrypto, which keeps the order).
+    pub(crate) attr_order: Option<Vec<Vec<u8>>>,
 }
 
 /// `OpenSSLAsymmetricKey`.
 #[derive(Debug, Clone)]
 pub struct AsymmetricKey {
-    pub(crate) pkey: Pkey,
+    pub(crate) pkey: crate::pk::Pkey,
     pub(crate) is_private: bool,
 }
 
@@ -195,6 +264,25 @@ impl OpenSsl {
         Ok(b)
     }
 
+    /// `php_openssl_bio_new_file` here: the file opened as `BIO_new_file`
+    /// opens it (`write` for a `"w"` mode), its errors stored when it
+    /// cannot be.
+    pub(crate) fn file_new(
+        &mut self,
+        path: &[u8],
+        arg_num: u32,
+        write: bool,
+    ) -> PhpResult<Option<std::fs::File>> {
+        let Some(real) = self.check_plain_path(path, arg_num)? else {
+            return Ok(None);
+        };
+        let f = crate::pk::err::fopen(&real, write);
+        if f.is_none() {
+            self.store_errors();
+        }
+        Ok(f)
+    }
+
     /// `php_openssl_x509_from_str`.
     pub(crate) fn x509_from_str(
         &mut self,
@@ -202,23 +290,36 @@ impl OpenSsl {
         arg_num: u32,
         is_from_array: bool,
         option_name: Option<&str>,
-    ) -> PhpResult<Option<X509Cert>> {
+    ) -> PhpResult<Option<Certificate>> {
+        // Rust reads what it reads as libcrypto does; anything else (and a
+        // file std cannot read) goes to libcrypto, which raises C's errors.
         let cert = if s.len() > 7 && s.starts_with(b"file://") {
             let Some(path) = self.check_path(s, arg_num, true, is_from_array, option_name)? else {
                 return Ok(None);
             };
+            let os = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&path);
+            if let Some(c) = std::fs::read(os)
+                .ok()
+                .and_then(|d| crate::cert::pkcs7::read_x509(&d))
+            {
+                return Ok(Some(Certificate::from_rust(c)));
+            }
             let Some(bio) = Bio::file(&path, "r") else {
                 self.store_errors();
                 return Ok(None);
             };
             X509Cert::read_pem(&bio)
         } else {
+            if let Some(c) = crate::cert::pkcs7::read_x509(s) {
+                return Ok(Some(Certificate::from_rust(c)));
+            }
             let Some(bio) = Bio::mem_buf(s) else {
                 self.store_errors();
                 return Ok(None);
             };
             X509Cert::read_pem(&bio)
         };
+        let cert = cert.and_then(Certificate::new);
         if cert.is_none() {
             self.store_errors();
         }
@@ -245,10 +346,10 @@ impl OpenSsl {
         option_name: Option<&str>,
     ) -> PhpResult<Option<CertRef<'c>>> {
         Ok(match arg {
-            CertArg::Object(c) => Some(CertRef::Borrowed(&c.x509)),
+            CertArg::Object(c) => Some(CertRef::Borrowed(c)),
             CertArg::Str(s) => self
                 .x509_from_str(s, arg_num, is_from_array, option_name)?
-                .map(CertRef::Owned),
+                .map(|c| CertRef::Owned(Box::new(c))),
         })
     }
 
@@ -259,7 +360,7 @@ impl OpenSsl {
         arg_num: u32,
     ) -> PhpResult<Option<CsrRef<'c>>> {
         let s = match arg {
-            CsrArg::Object(o) => return Ok(Some(CsrRef::Borrowed(&o.req))),
+            CsrArg::Object(o) => return Ok(Some(CsrRef::Borrowed(o))),
             CsrArg::Str(s) => s,
         };
         let bio = if s.len() > 7 && s.starts_with(b"file://") {
@@ -288,7 +389,7 @@ impl OpenSsl {
         public_key: bool,
         passphrase: Option<&[u8]>,
         arg_num: u32,
-    ) -> PhpResult<Option<Pkey>> {
+    ) -> PhpResult<Option<crate::pk::Pkey>> {
         let mut passphrase = passphrase.map(<[u8]>::to_vec);
         let mut val = arg;
         if let KeyArg::Array {
@@ -310,7 +411,7 @@ impl OpenSsl {
             val = k;
         }
 
-        let mut key: Option<Pkey> = None;
+        let mut key: Option<crate::pk::Pkey> = None;
         let mut cert: Option<CertRef<'_>> = None;
         match val {
             KeyArg::Key(obj) => {
@@ -324,7 +425,7 @@ impl OpenSsl {
                 }
                 return Ok(Some(obj.pkey.clone()));
             }
-            KeyArg::Cert(c) => cert = Some(CertRef::Borrowed(&c.x509)),
+            KeyArg::Cert(c) => cert = Some(CertRef::Borrowed(c)),
             KeyArg::Array { .. } | KeyArg::Other => return Ok(None),
             KeyArg::Str(s) => {
                 let mut file_path = None;
@@ -338,26 +439,26 @@ impl OpenSsl {
                     self.errors_set_mark();
                     let c = self.x509_from_str(s, arg_num, false, None)?;
                     if let Some(c) = c {
-                        cert = Some(CertRef::Owned(c));
+                        cert = Some(CertRef::Owned(Box::new(c)));
                     } else {
                         self.errors_restore_mark();
-                        let bio = match &file_path {
-                            Some(p) => Bio::file(p, "r"),
-                            None => Bio::mem_buf(s),
+                        let data = match &file_path {
+                            Some(p) => crate::pk::err::read_file(p),
+                            None => Some(s.to_vec()),
                         };
-                        let Some(bio) = bio else {
+                        let Some(data) = data else {
                             self.store_errors();
                             return Ok(None);
                         };
-                        key = Pkey::read_public(&bio);
+                        key = crate::pk::Pkey::read_public(&data);
                     }
                 } else {
-                    let bio = match &file_path {
-                        Some(p) => Bio::file(p, "r"),
-                        None => Bio::mem_buf(s),
+                    let data = match &file_path {
+                        Some(p) => crate::pk::err::read_file(p),
+                        None => Some(s.to_vec()),
                     };
-                    let Some(bio) = bio else { return Ok(None) };
-                    key = Pkey::read_private(&bio, passphrase.as_deref());
+                    let Some(data) = data else { return Ok(None) };
+                    key = crate::pk::Pkey::read_private(&data, passphrase.as_deref());
                 }
             }
         }
@@ -366,7 +467,21 @@ impl OpenSsl {
             self.store_errors();
             if public_key {
                 if let Some(c) = &cert {
-                    key = c.get().public_key();
+                    // X509_get_pubkey: the key Rust decodes, else
+                    // libcrypto's, which raises C's errors.
+                    key = c
+                        .rust()
+                        .and_then(|r| {
+                            let mark = crate::pk::err::set_mark();
+                            let k = crate::pk::Pkey::from_spki(&r.spki);
+                            crate::pk::err::pop_to_mark(mark);
+                            k
+                        })
+                        .or_else(|| {
+                            c.get()
+                                .and_then(X509Cert::public_key)
+                                .and_then(|k| crate::pk::Pkey::from_ffi(&k))
+                        });
                     if key.is_none() {
                         self.store_errors();
                     }
@@ -374,6 +489,20 @@ impl OpenSsl {
             }
         }
         Ok(key)
+    }
+
+    /// [`Self::pkey_from_arg`] for the code still on libcrypto: the same
+    /// key as an `EVP_PKEY`.
+    pub(crate) fn pkey_from_arg_ffi(
+        &mut self,
+        arg: &KeyArg<'_>,
+        public_key: bool,
+        passphrase: Option<&[u8]>,
+        arg_num: u32,
+    ) -> PhpResult<Option<Pkey>> {
+        Ok(self
+            .pkey_from_arg(arg, public_key, passphrase, arg_num)?
+            .and_then(|k| k.to_ffi()))
     }
 
     /// `php_openssl_load_all_certs_from_file`.
@@ -449,6 +578,125 @@ impl OpenSsl {
         Ok(Some(store))
     }
 
+    /// `php_openssl_setup_verify` for a verification this crate may do:
+    /// the locations are read here while each one reads here, and
+    /// libcrypto's store takes over at the first that does not, with the
+    /// ones before it loaded into it again (which read there as here).
+    pub(crate) fn setup_verify_store(
+        &mut self,
+        calist: &[Vec<u8>],
+        arg_num: u32,
+    ) -> PhpResult<Option<VerifyStore>> {
+        let mut rust = Some(vfy::Store::new());
+        let mut locs: Vec<Location> = Vec::new();
+        let mut store: Option<X509Store> = None;
+        let (mut nfiles, mut ndirs) = (0, 0);
+        for item in calist {
+            let Some(path) = self.check_path(item, arg_num, false, true, None)? else {
+                continue;
+            };
+            let shown = php_runtime::message::text(&path).into_owned();
+            let Ok(meta) = std::fs::metadata(
+                <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&path),
+            ) else {
+                self.warn(format!("Unable to stat {shown}"));
+                continue;
+            };
+            let loc = if meta.is_file() {
+                Location::File(Some(path))
+            } else {
+                Location::Dir(Some(path))
+            };
+            if let Some(r) = rust.as_mut() {
+                if r.add(&loc).is_ok() {
+                    if matches!(loc, Location::File(_)) {
+                        nfiles += 1;
+                    } else {
+                        ndirs += 1;
+                    }
+                    locs.push(loc);
+                    continue;
+                }
+                rust = None;
+                let Some(s) = self.replay_locations(&locs) else {
+                    return Ok(None);
+                };
+                store = Some(s);
+            }
+            let Some(s) = store.as_ref() else {
+                return Ok(None);
+            };
+            match &loc {
+                Location::File(p) => {
+                    if s.load_file(p.as_deref()) {
+                        nfiles += 1;
+                    } else {
+                        self.store_errors();
+                        self.warn(format!("Error loading file {shown}"));
+                    }
+                }
+                Location::Dir(p) => {
+                    if s.add_dir(p.as_deref()) {
+                        ndirs += 1;
+                    } else {
+                        self.store_errors();
+                        self.warn(format!("Error loading directory {shown}"));
+                    }
+                }
+            }
+        }
+        let mut defaults = Vec::new();
+        if nfiles == 0 {
+            defaults.push(Location::File(None));
+        }
+        if ndirs == 0 {
+            defaults.push(Location::Dir(None));
+        }
+        for loc in defaults {
+            if let Some(r) = rust.as_mut() {
+                if r.add(&loc).is_ok() {
+                    locs.push(loc);
+                    continue;
+                }
+                rust = None;
+                let Some(s) = self.replay_locations(&locs) else {
+                    return Ok(None);
+                };
+                store = Some(s);
+            }
+            let Some(s) = store.as_ref() else {
+                return Ok(None);
+            };
+            let ok = match &loc {
+                Location::File(_) => s.load_file(None),
+                Location::Dir(_) => s.add_dir(None),
+            };
+            if !ok {
+                self.store_errors();
+            }
+        }
+        Ok(Some(match (rust, store) {
+            (Some(store), _) => VerifyStore::Rust { store, locs },
+            (None, Some(s)) => VerifyStore::Ffi(s),
+            (None, None) => return Ok(None),
+        }))
+    }
+
+    /// libcrypto's store of locations that read here (so read there too).
+    pub(crate) fn replay_locations(&mut self, locs: &[Location]) -> Option<X509Store> {
+        let Some(store) = X509Store::new() else {
+            self.store_errors();
+            return None;
+        };
+        for l in locs {
+            match l {
+                Location::File(p) => store.load_file(p.as_deref()),
+                Location::Dir(p) => store.add_dir(p.as_deref()),
+            };
+        }
+        Some(store)
+    }
+
     /// `php_openssl_array_to_X509_sk`: a stack from a list of certificate
     /// arguments (`is_array` false for a single scalar argument).
     pub(crate) fn certs_to_stack(
@@ -466,7 +714,7 @@ impl OpenSsl {
                 // PHP returns the partially filled stack here.
                 return Ok(Some(sk));
             };
-            let Some(owned) = cert.into_owned() else {
+            let Some(owned) = cert.into_ffi() else {
                 self.store_errors();
                 return Ok(Some(sk));
             };
@@ -479,26 +727,92 @@ impl OpenSsl {
     }
 }
 
+/// A CA location of `php_openssl_setup_verify`; `None` is libcrypto's
+/// default (`X509_FILETYPE_DEFAULT`).
+#[derive(Debug, Clone)]
+pub(crate) enum Location {
+    File(Option<Vec<u8>>),
+    Dir(Option<Vec<u8>>),
+}
+
+impl vfy::Store {
+    /// The location loaded as `X509_LOOKUP_ctrl` loads it, here.
+    pub(crate) fn add(&mut self, loc: &Location) -> Result<(), vfy::Unsupported> {
+        // X509_get_default_cert_file / _dir, unless the environment says
+        // otherwise (by_file_ctrl_ex, dir_ctrl).
+        let default = |env: &str, key: &str| {
+            ffi::safe_getenv(env).unwrap_or_else(|| {
+                ffi::default_cert_locations()
+                    .into_iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.into_bytes())
+                    .unwrap_or_default()
+            })
+        };
+        match loc {
+            Location::File(Some(p)) => self.load_file(p),
+            Location::File(None) => self.load_file(&default("SSL_CERT_FILE", "default_cert_file")),
+            Location::Dir(Some(p)) => self.add_dir(p),
+            Location::Dir(None) => self.add_dir(&default("SSL_CERT_DIR", "default_cert_dir")),
+        }
+    }
+}
+
+/// The store of `php_openssl_setup_verify`: held here, or libcrypto's.
+#[derive(Debug)]
+pub(crate) enum VerifyStore {
+    /// Every location read here; `locs` rebuilds it in libcrypto.
+    Rust {
+        store: vfy::Store,
+        locs: Vec<Location>,
+    },
+    Ffi(X509Store),
+}
+
 /// A certificate that is either borrowed from an object or freshly parsed.
 #[derive(Debug)]
 pub(crate) enum CertRef<'a> {
-    Borrowed(&'a X509Cert),
-    Owned(X509Cert),
+    Borrowed(&'a Certificate),
+    Owned(Box<Certificate>),
 }
 
 impl CertRef<'_> {
-    pub(crate) fn get(&self) -> &X509Cert {
+    /// The certificate.
+    pub(crate) fn cert(&self) -> &Certificate {
         match self {
             CertRef::Borrowed(c) => c,
             CertRef::Owned(c) => c,
         }
     }
 
+    /// libcrypto's object, for the code still on libcrypto
+    /// ([`Certificate::ffi`]).
+    pub(crate) fn get(&self) -> Option<&X509Cert> {
+        self.cert().ffi()
+    }
+
+    /// The Rust decoding, if Rust reads the certificate.
+    pub(crate) fn rust(&self) -> Option<&crate::cert::Cert> {
+        self.cert().rust()
+    }
+
     /// An owned certificate (duplicating borrowed ones like `X509_dup`).
-    pub(crate) fn into_owned(self) -> Option<X509Cert> {
+    pub(crate) fn into_owned(self) -> Certificate {
         match self {
             CertRef::Borrowed(c) => c.dup(),
-            CertRef::Owned(c) => Some(c),
+            CertRef::Owned(c) => *c,
+        }
+    }
+
+    /// An owned libcrypto object, for a stack (`X509_dup` of a borrowed
+    /// one).
+    pub(crate) fn into_ffi(self) -> Option<X509Cert> {
+        match self {
+            CertRef::Borrowed(c) => c.ffi()?.dup(),
+            CertRef::Owned(c) => {
+                c.ffi()?;
+                c.x509.into_inner()
+            }
         }
     }
 }
@@ -506,14 +820,15 @@ impl CertRef<'_> {
 /// A CSR that is either borrowed from an object or freshly parsed.
 #[derive(Debug)]
 pub(crate) enum CsrRef<'a> {
-    Borrowed(&'a X509Req),
+    /// An `OpenSSLCertificateSigningRequest`, made by `openssl_csr_new`.
+    Borrowed(&'a CertificateSigningRequest),
     Owned(X509Req),
 }
 
 impl CsrRef<'_> {
     pub(crate) fn get(&self) -> &X509Req {
         match self {
-            CsrRef::Borrowed(c) => c,
+            CsrRef::Borrowed(c) => &c.req,
             CsrRef::Owned(c) => c,
         }
     }

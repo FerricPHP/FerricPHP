@@ -330,7 +330,7 @@ pub fn parse(image: Rc<Vec<u8>>, fname: &[u8], require_hash: bool) -> Result<Par
                 let end = off
                     .saturating_add(e.compressed_filesize as usize)
                     .min(data.len());
-                crate::bz2::decompress(&data[off..end]).0
+                crate::compress::bunzip2(&data[off..end]).unwrap_or_default()
             } else {
                 data[off..off.saturating_add(want).min(data.len())].to_vec()
             };

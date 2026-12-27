@@ -1,14 +1,14 @@
-# finfo_file() results from /usr/bin/php 8.3.6 (bundled libmagic 5.43) for php-src fixtures,
-# restricted to files where the system libmagic 5.45 agrees. Columns: path (relative to
-# modules/php-src/ext), flags, description. Regenerate with examples/finfo_dump.rs + the PHP twin.
-# Rows rendering timestamps (CDF/FIT dates use the local time zone) are left out.
+# finfo_file() results from /usr/bin/php8.5 (PHP 8.5.13, bundled libmagic 5.46) for php-src
+# fixtures, where master's libmagic 5.48 database does not change them (data/divergent.tsv has
+# the rest); finfo_buffer() on the same bytes gives the same. Columns: path (relative to
+# modules/php-src/ext), flags, description. Regenerate with examples/finfo_dump.php and
+# examples/finfo_dump.rs over fileinfo/tests{,/resources,/upstream} and standard/tests/image.
 fileinfo/tests/67647.mov	0	ISO Media, Apple QuickTime movie, Apple QuickTime (.MOV/QT)
 fileinfo/tests/67647.mov	1040	video/quicktime; charset=binary
 fileinfo/tests/67647.mov	16	video/quicktime
 fileinfo/tests/67647.mov	1024	binary
 fileinfo/tests/67647.mov	16777216	???
 fileinfo/tests/67647.mov	2048	UNKNUNKN
-fileinfo/tests/68398.zip	0	Zip archive data, at least v2.0 to extract, compression method=store
 fileinfo/tests/68398.zip	1040	application/zip; charset=binary
 fileinfo/tests/68398.zip	16	application/zip
 fileinfo/tests/68398.zip	1024	binary
@@ -20,46 +20,466 @@ fileinfo/tests/68731.gif	16	image/gif
 fileinfo/tests/68731.gif	1024	binary
 fileinfo/tests/68731.gif	16777216	gif
 fileinfo/tests/68731.gif	2048	8BIMGIFf
-fileinfo/tests/bug-gh11891.svg	0	SVG Scalable Vector Graphics image, Unicode text, UTF-16, little-endian text
-fileinfo/tests/bug-gh11891.svg	1040	image/svg+xml; charset=utf-16le
-fileinfo/tests/bug-gh11891.svg	16	image/svg+xml
-fileinfo/tests/bug-gh11891.svg	16777216	svg
+fileinfo/tests/bug57547.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug57547.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug57547.phpt	16	text/plain
+fileinfo/tests/bug57547.phpt	1024	us-ascii
+fileinfo/tests/bug57547.phpt	16777216	phpt
+fileinfo/tests/bug57547.phpt	2048	UNKNUNKN
+fileinfo/tests/bug61173.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug61173.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug61173.phpt	16	text/plain
+fileinfo/tests/bug61173.phpt	1024	us-ascii
+fileinfo/tests/bug61173.phpt	16777216	phpt
+fileinfo/tests/bug61173.phpt	2048	UNKNUNKN
+fileinfo/tests/bug61964-mb.phpt	0	PHP core test, Unicode text, UTF-8 text
+fileinfo/tests/bug61964-mb.phpt	1040	text/plain; charset=utf-8
+fileinfo/tests/bug61964-mb.phpt	16	text/plain
+fileinfo/tests/bug61964-mb.phpt	1024	utf-8
+fileinfo/tests/bug61964-mb.phpt	16777216	phpt
+fileinfo/tests/bug61964-mb.phpt	2048	UNKNUNKN
+fileinfo/tests/bug61964.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug61964.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug61964.phpt	16	text/plain
+fileinfo/tests/bug61964.phpt	1024	us-ascii
+fileinfo/tests/bug61964.phpt	16777216	phpt
+fileinfo/tests/bug61964.phpt	2048	UNKNUNKN
 fileinfo/tests/bug67516.gif	0	GIF image data, version 89a, 128 x 88
 fileinfo/tests/bug67516.gif	1040	image/gif; charset=binary
 fileinfo/tests/bug67516.gif	16	image/gif
 fileinfo/tests/bug67516.gif	1024	binary
 fileinfo/tests/bug67516.gif	16777216	gif
 fileinfo/tests/bug67516.gif	2048	8BIMGIFf
+fileinfo/tests/bug67516.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug67516.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug67516.phpt	16	text/plain
+fileinfo/tests/bug67516.phpt	1024	us-ascii
+fileinfo/tests/bug67516.phpt	16777216	phpt
+fileinfo/tests/bug67516.phpt	2048	UNKNUNKN
+fileinfo/tests/bug67647-mb.phpt	0	PHP core test, Unicode text, UTF-8 text
+fileinfo/tests/bug67647-mb.phpt	1040	text/plain; charset=utf-8
+fileinfo/tests/bug67647-mb.phpt	16	text/plain
+fileinfo/tests/bug67647-mb.phpt	1024	utf-8
+fileinfo/tests/bug67647-mb.phpt	16777216	phpt
+fileinfo/tests/bug67647-mb.phpt	2048	UNKNUNKN
+fileinfo/tests/bug67647.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug67647.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug67647.phpt	16	text/plain
+fileinfo/tests/bug67647.phpt	1024	us-ascii
+fileinfo/tests/bug67647.phpt	16777216	phpt
+fileinfo/tests/bug67647.phpt	2048	UNKNUNKN
+fileinfo/tests/bug68398.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug68398.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug68398.phpt	16	text/plain
+fileinfo/tests/bug68398.phpt	1024	us-ascii
+fileinfo/tests/bug68398.phpt	16777216	phpt
+fileinfo/tests/bug68398.phpt	2048	UNKNUNKN
+fileinfo/tests/bug68731.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug68731.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug68731.phpt	16	text/plain
+fileinfo/tests/bug68731.phpt	1024	us-ascii
+fileinfo/tests/bug68731.phpt	16777216	phpt
+fileinfo/tests/bug68731.phpt	2048	UNKNUNKN
 fileinfo/tests/bug68735.jpg	0	JPEG image data, JFIF standard 1.01, resolution (DPI), density 180x52, segment length 16, comment: ""
 fileinfo/tests/bug68735.jpg	1040	image/jpeg; charset=binary
 fileinfo/tests/bug68735.jpg	16	image/jpeg
 fileinfo/tests/bug68735.jpg	1024	binary
 fileinfo/tests/bug68735.jpg	16777216	jpeg/jpg/jpe/jfif
 fileinfo/tests/bug68735.jpg	2048	8BIMJPEG
+fileinfo/tests/bug68735.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug68735.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug68735.phpt	16	text/plain
+fileinfo/tests/bug68735.phpt	1024	us-ascii
+fileinfo/tests/bug68735.phpt	16777216	phpt
+fileinfo/tests/bug68735.phpt	2048	UNKNUNKN
+fileinfo/tests/bug68819_001.phpt	0	ASCII text, with very long lines (8306)
+fileinfo/tests/bug68819_001.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug68819_001.phpt	16	text/plain
+fileinfo/tests/bug68819_001.phpt	1024	us-ascii
+fileinfo/tests/bug68819_001.phpt	16777216	???
+fileinfo/tests/bug68819_001.phpt	2048	UNKNUNKN
+fileinfo/tests/bug68819_002.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug68819_002.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug68819_002.phpt	16	text/plain
+fileinfo/tests/bug68819_002.phpt	1024	us-ascii
+fileinfo/tests/bug68819_002.phpt	16777216	phpt
+fileinfo/tests/bug68819_002.phpt	2048	UNKNUNKN
+fileinfo/tests/bug68996.phpt	0	PHP core test, Unicode text, UTF-8 text
+fileinfo/tests/bug68996.phpt	1040	text/plain; charset=utf-8
+fileinfo/tests/bug68996.phpt	16	text/plain
+fileinfo/tests/bug68996.phpt	1024	utf-8
+fileinfo/tests/bug68996.phpt	16777216	phpt
+fileinfo/tests/bug68996.phpt	2048	UNKNUNKN
+fileinfo/tests/bug69107.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug69107.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug69107.phpt	16	text/plain
+fileinfo/tests/bug69107.phpt	1024	us-ascii
+fileinfo/tests/bug69107.phpt	16777216	phpt
+fileinfo/tests/bug69107.phpt	2048	UNKNUNKN
+fileinfo/tests/bug69320.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug69320.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug69320.phpt	16	text/plain
+fileinfo/tests/bug69320.phpt	1024	us-ascii
+fileinfo/tests/bug69320.phpt	16777216	phpt
+fileinfo/tests/bug69320.phpt	2048	UNKNUNKN
+fileinfo/tests/bug71434.phpt	0	Python script, ASCII text executable
+fileinfo/tests/bug71434.phpt	1040	text/x-script.python; charset=us-ascii
+fileinfo/tests/bug71434.phpt	16	text/x-script.python
+fileinfo/tests/bug71434.phpt	1024	us-ascii
+fileinfo/tests/bug71434.phpt	16777216	???
+fileinfo/tests/bug71434.phpt	2048	UNKNUNKN
 fileinfo/tests/bug71527.magic	0	ASCII text, with no line terminators
 fileinfo/tests/bug71527.magic	1040	text/plain; charset=us-ascii
 fileinfo/tests/bug71527.magic	16	text/plain
 fileinfo/tests/bug71527.magic	1024	us-ascii
 fileinfo/tests/bug71527.magic	16777216	???
 fileinfo/tests/bug71527.magic	2048	UNKNUNKN
+fileinfo/tests/bug71527-mb.phpt	0	PHP core test, Unicode text, UTF-8 text
+fileinfo/tests/bug71527-mb.phpt	1040	text/plain; charset=utf-8
+fileinfo/tests/bug71527-mb.phpt	16	text/plain
+fileinfo/tests/bug71527-mb.phpt	1024	utf-8
+fileinfo/tests/bug71527-mb.phpt	16777216	phpt
+fileinfo/tests/bug71527-mb.phpt	2048	UNKNUNKN
+fileinfo/tests/bug71527.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug71527.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug71527.phpt	16	text/plain
+fileinfo/tests/bug71527.phpt	1024	us-ascii
+fileinfo/tests/bug71527.phpt	16777216	phpt
+fileinfo/tests/bug71527.phpt	2048	UNKNUNKN
 fileinfo/tests/bug71527私はガラスを食べられます.magic	0	ASCII text, with no line terminators
 fileinfo/tests/bug71527私はガラスを食べられます.magic	1040	text/plain; charset=us-ascii
 fileinfo/tests/bug71527私はガラスを食べられます.magic	16	text/plain
 fileinfo/tests/bug71527私はガラスを食べられます.magic	1024	us-ascii
 fileinfo/tests/bug71527私はガラスを食べられます.magic	16777216	???
 fileinfo/tests/bug71527私はガラスを食べられます.magic	2048	UNKNUNKN
+fileinfo/tests/bug74170.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug74170.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug74170.phpt	16	text/plain
+fileinfo/tests/bug74170.phpt	1024	us-ascii
+fileinfo/tests/bug74170.phpt	16777216	phpt
+fileinfo/tests/bug74170.phpt	2048	UNKNUNKN
 fileinfo/tests/bug77961.magic	0	ASCII text
 fileinfo/tests/bug77961.magic	1040	text/plain; charset=us-ascii
 fileinfo/tests/bug77961.magic	16	text/plain
 fileinfo/tests/bug77961.magic	1024	us-ascii
 fileinfo/tests/bug77961.magic	16777216	???
 fileinfo/tests/bug77961.magic	2048	UNKNUNKN
+fileinfo/tests/bug77961.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug77961.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug77961.phpt	16	text/plain
+fileinfo/tests/bug77961.phpt	1024	us-ascii
+fileinfo/tests/bug77961.phpt	16777216	phpt
+fileinfo/tests/bug77961.phpt	2048	UNKNUNKN
+fileinfo/tests/bug79283.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug79283.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug79283.phpt	16	text/plain
+fileinfo/tests/bug79283.phpt	1024	us-ascii
+fileinfo/tests/bug79283.phpt	16777216	phpt
+fileinfo/tests/bug79283.phpt	2048	UNKNUNKN
+fileinfo/tests/bug79756.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug79756.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug79756.phpt	16	text/plain
+fileinfo/tests/bug79756.phpt	1024	us-ascii
+fileinfo/tests/bug79756.phpt	16777216	phpt
+fileinfo/tests/bug79756.phpt	2048	UNKNUNKN
+fileinfo/tests/bug79756.xls	0	Composite Document File V2 Document, Little Endian, Os: Windows, Version 1.0, Code page: -535, Author: Lyra Alves, Revision Number: 2, Total Editing Time: Tue Dec 12 09:31:44 1606, Last Printed: Fri Apr  2 20:26:58 2004, Create Time/Date: Sun Dec  9 16:16:56 2001, Last Saved Time/Date: Thu Sep 10 18:59:29 2015
 fileinfo/tests/bug79756.xls	1040	application/vnd.ms-excel; charset=binary
 fileinfo/tests/bug79756.xls	16	application/vnd.ms-excel
 fileinfo/tests/bug79756.xls	1024	binary
 fileinfo/tests/bug79756.xls	16777216	xls/xla/xlt/
 fileinfo/tests/bug79756.xls	2048	????XLS5
-fileinfo/tests/resources/dir.zip	0	Zip archive data, at least v1.0 to extract, compression method=store
+fileinfo/tests/bug81723.phpt	0	PHP core test, ASCII text, with very long lines (330)
+fileinfo/tests/bug81723.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug81723.phpt	16	text/plain
+fileinfo/tests/bug81723.phpt	1024	us-ascii
+fileinfo/tests/bug81723.phpt	16777216	phpt
+fileinfo/tests/bug81723.phpt	2048	UNKNUNKN
+fileinfo/tests/bug-gh11891.phpt	0	PHP core test, ASCII text
+fileinfo/tests/bug-gh11891.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/bug-gh11891.phpt	16	text/plain
+fileinfo/tests/bug-gh11891.phpt	1024	us-ascii
+fileinfo/tests/bug-gh11891.phpt	16777216	phpt
+fileinfo/tests/bug-gh11891.phpt	2048	UNKNUNKN
+fileinfo/tests/bug-gh11891.svg	0	SVG Scalable Vector Graphics image, Unicode text, UTF-16, little-endian text
+fileinfo/tests/bug-gh11891.svg	1040	image/svg+xml; charset=utf-16le
+fileinfo/tests/bug-gh11891.svg	16	image/svg+xml
+fileinfo/tests/bug-gh11891.svg	1024	utf-16le
+fileinfo/tests/bug-gh11891.svg	16777216	svg
+fileinfo/tests/bug-gh11891.svg	2048	UNKNUNKN
+fileinfo/tests/cdf_unknown_property_id.phpt	0	PHP core test, ASCII text
+fileinfo/tests/cdf_unknown_property_id.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/cdf_unknown_property_id.phpt	16	text/plain
+fileinfo/tests/cdf_unknown_property_id.phpt	1024	us-ascii
+fileinfo/tests/cdf_unknown_property_id.phpt	16777216	phpt
+fileinfo/tests/cdf_unknown_property_id.phpt	2048	UNKNUNKN
+fileinfo/tests/clone_serialize.phpt	0	PHP core test, ASCII text
+fileinfo/tests/clone_serialize.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/clone_serialize.phpt	16	text/plain
+fileinfo/tests/clone_serialize.phpt	1024	us-ascii
+fileinfo/tests/clone_serialize.phpt	16777216	phpt
+fileinfo/tests/clone_serialize.phpt	2048	UNKNUNKN
+fileinfo/tests/cve-2014-1943-mb.phpt	0	PHP core test, Unicode text, UTF-8 text
+fileinfo/tests/cve-2014-1943-mb.phpt	1040	text/plain; charset=utf-8
+fileinfo/tests/cve-2014-1943-mb.phpt	16	text/plain
+fileinfo/tests/cve-2014-1943-mb.phpt	1024	utf-8
+fileinfo/tests/cve-2014-1943-mb.phpt	16777216	phpt
+fileinfo/tests/cve-2014-1943-mb.phpt	2048	UNKNUNKN
+fileinfo/tests/cve-2014-1943.phpt	0	PHP core test, ASCII text
+fileinfo/tests/cve-2014-1943.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/cve-2014-1943.phpt	16	text/plain
+fileinfo/tests/cve-2014-1943.phpt	1024	us-ascii
+fileinfo/tests/cve-2014-1943.phpt	16777216	phpt
+fileinfo/tests/cve-2014-1943.phpt	2048	UNKNUNKN
+fileinfo/tests/cve-2014-3538-mb.phpt	0	PHP core test, Unicode text, UTF-8 text
+fileinfo/tests/cve-2014-3538-mb.phpt	1040	text/plain; charset=utf-8
+fileinfo/tests/cve-2014-3538-mb.phpt	16	text/plain
+fileinfo/tests/cve-2014-3538-mb.phpt	1024	utf-8
+fileinfo/tests/cve-2014-3538-mb.phpt	16777216	phpt
+fileinfo/tests/cve-2014-3538-mb.phpt	2048	UNKNUNKN
+fileinfo/tests/cve-2014-3538-nojit.phpt	0	PHP core test, ASCII text
+fileinfo/tests/cve-2014-3538-nojit.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/cve-2014-3538-nojit.phpt	16	text/plain
+fileinfo/tests/cve-2014-3538-nojit.phpt	1024	us-ascii
+fileinfo/tests/cve-2014-3538-nojit.phpt	16777216	phpt
+fileinfo/tests/cve-2014-3538-nojit.phpt	2048	UNKNUNKN
+fileinfo/tests/cve-2014-3538.phpt	0	PHP core test, ASCII text
+fileinfo/tests/cve-2014-3538.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/cve-2014-3538.phpt	16	text/plain
+fileinfo/tests/cve-2014-3538.phpt	1024	us-ascii
+fileinfo/tests/cve-2014-3538.phpt	16777216	phpt
+fileinfo/tests/cve-2014-3538.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_apple_flag.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_apple_flag.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_apple_flag.phpt	16	text/plain
+fileinfo/tests/finfo_apple_flag.phpt	1024	us-ascii
+fileinfo/tests/finfo_apple_flag.phpt	16777216	phpt
+fileinfo/tests/finfo_apple_flag.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_buffer_basic-mb.phpt	0	PHP core test, Unicode text, UTF-8 text
+fileinfo/tests/finfo_buffer_basic-mb.phpt	1040	text/plain; charset=utf-8
+fileinfo/tests/finfo_buffer_basic-mb.phpt	16	text/plain
+fileinfo/tests/finfo_buffer_basic-mb.phpt	1024	utf-8
+fileinfo/tests/finfo_buffer_basic-mb.phpt	16777216	phpt
+fileinfo/tests/finfo_buffer_basic-mb.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_buffer_basic.phpt	0	PHP core test, Unicode text, UTF-8 text
+fileinfo/tests/finfo_buffer_basic.phpt	1040	text/plain; charset=utf-8
+fileinfo/tests/finfo_buffer_basic.phpt	16	text/plain
+fileinfo/tests/finfo_buffer_basic.phpt	1024	utf-8
+fileinfo/tests/finfo_buffer_basic.phpt	16777216	phpt
+fileinfo/tests/finfo_buffer_basic.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_buffer_deprecated_context_param.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_buffer_deprecated_context_param.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_buffer_deprecated_context_param.phpt	16	text/plain
+fileinfo/tests/finfo_buffer_deprecated_context_param.phpt	1024	us-ascii
+fileinfo/tests/finfo_buffer_deprecated_context_param.phpt	16777216	phpt
+fileinfo/tests/finfo_buffer_deprecated_context_param.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_buffer_variation1-mb.phpt	0	PHP core test, Unicode text, UTF-8 text
+fileinfo/tests/finfo_buffer_variation1-mb.phpt	1040	text/plain; charset=utf-8
+fileinfo/tests/finfo_buffer_variation1-mb.phpt	16	text/plain
+fileinfo/tests/finfo_buffer_variation1-mb.phpt	1024	utf-8
+fileinfo/tests/finfo_buffer_variation1-mb.phpt	16777216	phpt
+fileinfo/tests/finfo_buffer_variation1-mb.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_buffer_variation1.phpt	0	PHP core test, Unicode text, UTF-8 text
+fileinfo/tests/finfo_buffer_variation1.phpt	1040	text/plain; charset=utf-8
+fileinfo/tests/finfo_buffer_variation1.phpt	16	text/plain
+fileinfo/tests/finfo_buffer_variation1.phpt	1024	utf-8
+fileinfo/tests/finfo_buffer_variation1.phpt	16777216	phpt
+fileinfo/tests/finfo_buffer_variation1.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_close_basic.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_close_basic.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_close_basic.phpt	16	text/plain
+fileinfo/tests/finfo_close_basic.phpt	1024	us-ascii
+fileinfo/tests/finfo_close_basic.phpt	16777216	phpt
+fileinfo/tests/finfo_close_basic.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_close_error.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_close_error.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_close_error.phpt	16	text/plain
+fileinfo/tests/finfo_close_error.phpt	1024	us-ascii
+fileinfo/tests/finfo_close_error.phpt	16777216	phpt
+fileinfo/tests/finfo_close_error.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_extension_flag.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_extension_flag.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_extension_flag.phpt	16	text/plain
+fileinfo/tests/finfo_extension_flag.phpt	1024	us-ascii
+fileinfo/tests/finfo_extension_flag.phpt	16777216	phpt
+fileinfo/tests/finfo_extension_flag.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_file_001.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_file_001.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_file_001.phpt	16	text/plain
+fileinfo/tests/finfo_file_001.phpt	1024	us-ascii
+fileinfo/tests/finfo_file_001.phpt	16777216	phpt
+fileinfo/tests/finfo_file_001.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_file_002.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_file_002.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_file_002.phpt	16	text/plain
+fileinfo/tests/finfo_file_002.phpt	1024	us-ascii
+fileinfo/tests/finfo_file_002.phpt	16777216	phpt
+fileinfo/tests/finfo_file_002.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_file_basic.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_file_basic.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_file_basic.phpt	16	text/plain
+fileinfo/tests/finfo_file_basic.phpt	1024	us-ascii
+fileinfo/tests/finfo_file_basic.phpt	16777216	phpt
+fileinfo/tests/finfo_file_basic.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_file_regex.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_file_regex.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_file_regex.phpt	16	text/plain
+fileinfo/tests/finfo_file_regex.phpt	1024	us-ascii
+fileinfo/tests/finfo_file_regex.phpt	16777216	phpt
+fileinfo/tests/finfo_file_regex.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_file_stream_001.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_file_stream_001.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_file_stream_001.phpt	16	text/plain
+fileinfo/tests/finfo_file_stream_001.phpt	1024	us-ascii
+fileinfo/tests/finfo_file_stream_001.phpt	16777216	phpt
+fileinfo/tests/finfo_file_stream_001.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_open_001.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_open_001.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_open_001.phpt	16	text/plain
+fileinfo/tests/finfo_open_001.phpt	1024	us-ascii
+fileinfo/tests/finfo_open_001.phpt	16777216	phpt
+fileinfo/tests/finfo_open_001.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_open_002.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_open_002.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_open_002.phpt	16	text/plain
+fileinfo/tests/finfo_open_002.phpt	1024	us-ascii
+fileinfo/tests/finfo_open_002.phpt	16777216	phpt
+fileinfo/tests/finfo_open_002.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_open_003.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_open_003.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_open_003.phpt	16	text/plain
+fileinfo/tests/finfo_open_003.phpt	1024	us-ascii
+fileinfo/tests/finfo_open_003.phpt	16777216	phpt
+fileinfo/tests/finfo_open_003.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_open_004.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_open_004.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_open_004.phpt	16	text/plain
+fileinfo/tests/finfo_open_004.phpt	1024	us-ascii
+fileinfo/tests/finfo_open_004.phpt	16777216	phpt
+fileinfo/tests/finfo_open_004.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_open_basic.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_open_basic.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_open_basic.phpt	16	text/plain
+fileinfo/tests/finfo_open_basic.phpt	1024	us-ascii
+fileinfo/tests/finfo_open_basic.phpt	16777216	phpt
+fileinfo/tests/finfo_open_basic.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_open_error.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_open_error.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_open_error.phpt	16	text/plain
+fileinfo/tests/finfo_open_error.phpt	1024	us-ascii
+fileinfo/tests/finfo_open_error.phpt	16777216	phpt
+fileinfo/tests/finfo_open_error.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_open_variation1.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_open_variation1.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_open_variation1.phpt	16	text/plain
+fileinfo/tests/finfo_open_variation1.phpt	1024	us-ascii
+fileinfo/tests/finfo_open_variation1.phpt	16777216	phpt
+fileinfo/tests/finfo_open_variation1.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_phpinfo_basic.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_phpinfo_basic.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_phpinfo_basic.phpt	16	text/plain
+fileinfo/tests/finfo_phpinfo_basic.phpt	1024	us-ascii
+fileinfo/tests/finfo_phpinfo_basic.phpt	16777216	phpt
+fileinfo/tests/finfo_phpinfo_basic.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_set_flags_basic-mb.phpt	0	PHP core test, Unicode text, UTF-8 text
+fileinfo/tests/finfo_set_flags_basic-mb.phpt	1040	text/plain; charset=utf-8
+fileinfo/tests/finfo_set_flags_basic-mb.phpt	16	text/plain
+fileinfo/tests/finfo_set_flags_basic-mb.phpt	1024	utf-8
+fileinfo/tests/finfo_set_flags_basic-mb.phpt	16777216	phpt
+fileinfo/tests/finfo_set_flags_basic-mb.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_set_flags_basic.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_set_flags_basic.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_set_flags_basic.phpt	16	text/plain
+fileinfo/tests/finfo_set_flags_basic.phpt	1024	us-ascii
+fileinfo/tests/finfo_set_flags_basic.phpt	16777216	phpt
+fileinfo/tests/finfo_set_flags_basic.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_uninitialized.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_uninitialized.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_uninitialized.phpt	16	text/plain
+fileinfo/tests/finfo_uninitialized.phpt	1024	us-ascii
+fileinfo/tests/finfo_uninitialized.phpt	16777216	phpt
+fileinfo/tests/finfo_uninitialized.phpt	2048	UNKNUNKN
+fileinfo/tests/finfo_upstream.phpt	0	PHP core test, ASCII text
+fileinfo/tests/finfo_upstream.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/finfo_upstream.phpt	16	text/plain
+fileinfo/tests/finfo_upstream.phpt	1024	us-ascii
+fileinfo/tests/finfo_upstream.phpt	16777216	phpt
+fileinfo/tests/finfo_upstream.phpt	2048	UNKNUNKN
+fileinfo/tests/gh13344.phpt	0	PHP core test, ASCII text
+fileinfo/tests/gh13344.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/gh13344.phpt	16	text/plain
+fileinfo/tests/gh13344.phpt	1024	us-ascii
+fileinfo/tests/gh13344.phpt	16777216	phpt
+fileinfo/tests/gh13344.phpt	2048	UNKNUNKN
+fileinfo/tests/gh17039.phpt	0	JavaScript source, ASCII text
+fileinfo/tests/gh17039.phpt	1024	us-ascii
+fileinfo/tests/gh17039.phpt	16777216	js
+fileinfo/tests/gh17039.phpt	2048	UNKNUNKN
+fileinfo/tests/gh18267.phpt	0	PHP core test, ASCII text
+fileinfo/tests/gh18267.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/gh18267.phpt	16	text/plain
+fileinfo/tests/gh18267.phpt	1024	us-ascii
+fileinfo/tests/gh18267.phpt	16777216	phpt
+fileinfo/tests/gh18267.phpt	2048	UNKNUNKN
+fileinfo/tests/gh24289.phpt	0	PHP core test, ASCII text
+fileinfo/tests/gh24289.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/gh24289.phpt	16	text/plain
+fileinfo/tests/gh24289.phpt	1024	us-ascii
+fileinfo/tests/gh24289.phpt	16777216	phpt
+fileinfo/tests/gh24289.phpt	2048	UNKNUNKN
+fileinfo/tests/gh25051.phpt	0	PHP core test, ASCII text
+fileinfo/tests/gh25051.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/gh25051.phpt	16	text/plain
+fileinfo/tests/gh25051.phpt	1024	us-ascii
+fileinfo/tests/gh25051.phpt	16777216	phpt
+fileinfo/tests/gh25051.phpt	2048	UNKNUNKN
+fileinfo/tests/hwpx_mime.phpt	0	PHP core test, ASCII text, with very long lines (822)
+fileinfo/tests/hwpx_mime.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/hwpx_mime.phpt	16	text/plain
+fileinfo/tests/hwpx_mime.phpt	1024	us-ascii
+fileinfo/tests/hwpx_mime.phpt	16777216	phpt
+fileinfo/tests/hwpx_mime.phpt	2048	UNKNUNKN
+fileinfo/tests/magic	0	magic text file for file(1) cmd, ASCII text
+fileinfo/tests/magic	1040	text/x-file; charset=us-ascii
+fileinfo/tests/magic	16	text/x-file
+fileinfo/tests/magic	1024	us-ascii
+fileinfo/tests/magic	16777216	/
+fileinfo/tests/magic	2048	UNKNUNKN
+fileinfo/tests/magic私はガラスを食べられます	0	magic text file for file(1) cmd, ASCII text
+fileinfo/tests/magic私はガラスを食べられます	1040	text/x-file; charset=us-ascii
+fileinfo/tests/magic私はガラスを食べられます	16	text/x-file
+fileinfo/tests/magic私はガラスを食べられます	1024	us-ascii
+fileinfo/tests/magic私はガラスを食べられます	16777216	/
+fileinfo/tests/magic私はガラスを食べられます	2048	UNKNUNKN
+fileinfo/tests/mime_content_type_001.phpt	0	PHP core test, ASCII text
+fileinfo/tests/mime_content_type_001.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/mime_content_type_001.phpt	16	text/plain
+fileinfo/tests/mime_content_type_001.phpt	1024	us-ascii
+fileinfo/tests/mime_content_type_001.phpt	16777216	phpt
+fileinfo/tests/mime_content_type_001.phpt	2048	UNKNUNKN
+fileinfo/tests/mime_content_type_002.phpt	0	PHP core test, ASCII text
+fileinfo/tests/mime_content_type_002.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/mime_content_type_002.phpt	16	text/plain
+fileinfo/tests/mime_content_type_002.phpt	1024	us-ascii
+fileinfo/tests/mime_content_type_002.phpt	16777216	phpt
+fileinfo/tests/mime_content_type_002.phpt	2048	UNKNUNKN
+fileinfo/tests/oom_cdf_sector_chain.phpt	0	PHP core test, ASCII text
+fileinfo/tests/oom_cdf_sector_chain.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/oom_cdf_sector_chain.phpt	16	text/plain
+fileinfo/tests/oom_cdf_sector_chain.phpt	1024	us-ascii
+fileinfo/tests/oom_cdf_sector_chain.phpt	16777216	phpt
+fileinfo/tests/oom_cdf_sector_chain.phpt	2048	UNKNUNKN
+fileinfo/tests/precedural_finfo_in_method.phpt	0	ASCII text
+fileinfo/tests/precedural_finfo_in_method.phpt	1040	text/plain; charset=us-ascii
+fileinfo/tests/precedural_finfo_in_method.phpt	16	text/plain
+fileinfo/tests/precedural_finfo_in_method.phpt	1024	us-ascii
+fileinfo/tests/precedural_finfo_in_method.phpt	16777216	???
+fileinfo/tests/precedural_finfo_in_method.phpt	2048	UNKNUNKN
+fileinfo/tests/remote_resource.phpt	0	HTML document, ASCII text
+fileinfo/tests/remote_resource.phpt	1040	text/html; charset=us-ascii
+fileinfo/tests/remote_resource.phpt	16	text/html
+fileinfo/tests/remote_resource.phpt	1024	us-ascii
+fileinfo/tests/remote_resource.phpt	16777216	???
+fileinfo/tests/remote_resource.phpt	2048	UNKNUNKN
 fileinfo/tests/resources/dir.zip	1040	application/zip; charset=binary
 fileinfo/tests/resources/dir.zip	16	application/zip
 fileinfo/tests/resources/dir.zip	1024	binary
@@ -101,12 +521,19 @@ fileinfo/tests/resources/test.mp3	16	audio/mpeg
 fileinfo/tests/resources/test.mp3	1024	binary
 fileinfo/tests/resources/test.mp3	16777216	???
 fileinfo/tests/resources/test.mp3	2048	UNKNUNKN
+fileinfo/tests/resources/test.pdf	0	PDF document, version 1.3, 1 page(s)
+fileinfo/tests/resources/test.pdf	1040	application/pdf; charset=binary
+fileinfo/tests/resources/test.pdf	16	application/pdf
+fileinfo/tests/resources/test.pdf	1024	binary
+fileinfo/tests/resources/test.pdf	16777216	pdf
+fileinfo/tests/resources/test.pdf	2048	UNKNUNKN
 fileinfo/tests/resources/test.png	0	PNG image data, 1 x 1, 16-bit/color RGB, non-interlaced
 fileinfo/tests/resources/test.png	1040	image/png; charset=binary
 fileinfo/tests/resources/test.png	16	image/png
 fileinfo/tests/resources/test.png	1024	binary
 fileinfo/tests/resources/test.png	16777216	png
 fileinfo/tests/resources/test.png	2048	UNKNUNKN
+fileinfo/tests/resources/test.ppt	0	Composite Document File V2 Document, Little Endian, Os: Windows, Version 6.2, Code page: 1252, Title: Diapositive 1, Author: Ccile, Last Saved By: hako, Revision Number: 7, Name of Creating Application: Microsoft Office PowerPoint, Total Editing Time: 13:03, Create Time/Date: Thu Jan 23 17:50:02 2014, Last Saved Time/Date: Thu Apr 24 15:50:47 2014, Number of Words: 0
 fileinfo/tests/resources/test.ppt	1040	application/vnd.ms-powerpoint; charset=binary
 fileinfo/tests/resources/test.ppt	16	application/vnd.ms-powerpoint
 fileinfo/tests/resources/test.ppt	1024	binary
@@ -130,6 +557,12 @@ fileinfo/tests/resources/test.woff	16	font/woff
 fileinfo/tests/resources/test.woff	1024	binary
 fileinfo/tests/resources/test.woff	16777216	???
 fileinfo/tests/resources/test.woff	2048	UNKNUNKN
+fileinfo/tests/resources/test.xz	0	XZ compressed data, checksum CRC64
+fileinfo/tests/resources/test.xz	1040	application/x-xz; charset=binary
+fileinfo/tests/resources/test.xz	16	application/x-xz
+fileinfo/tests/resources/test.xz	1024	binary
+fileinfo/tests/resources/test.xz	16777216	xz
+fileinfo/tests/resources/test.xz	2048	UNKNUNKN
 fileinfo/tests/upstream/android-vdex-1.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/android-vdex-1.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/android-vdex-1.result	16	text/plain
@@ -255,6 +688,7 @@ fileinfo/tests/upstream/fit-map-data.result	16	text/plain
 fileinfo/tests/upstream/fit-map-data.result	1024	us-ascii
 fileinfo/tests/upstream/fit-map-data.result	16777216	???
 fileinfo/tests/upstream/fit-map-data.result	2048	UNKNUNKN
+fileinfo/tests/upstream/fit-map-data.testfile	0	FIT Map data, unit id 65536, serial 3879446968, Sat May 31 20:00:34 2014, manufacturer 1 (garmin), product 1632, type 4 (Activity)
 fileinfo/tests/upstream/fit-map-data.testfile	1040	application/octet-stream; charset=binary
 fileinfo/tests/upstream/fit-map-data.testfile	16	application/octet-stream
 fileinfo/tests/upstream/fit-map-data.testfile	1024	binary
@@ -266,12 +700,24 @@ fileinfo/tests/upstream/gedcom.result	16	text/plain
 fileinfo/tests/upstream/gedcom.result	1024	us-ascii
 fileinfo/tests/upstream/gedcom.result	16777216	???
 fileinfo/tests/upstream/gedcom.result	2048	UNKNUNKN
+fileinfo/tests/upstream/gedcom.testfile	0	GEDCOM genealogy text version 5.5, ASCII text
+fileinfo/tests/upstream/gedcom.testfile	1040	text/vnd.familysearch.gedcom; charset=us-ascii
+fileinfo/tests/upstream/gedcom.testfile	16	text/vnd.familysearch.gedcom
+fileinfo/tests/upstream/gedcom.testfile	1024	us-ascii
+fileinfo/tests/upstream/gedcom.testfile	16777216	ged
+fileinfo/tests/upstream/gedcom.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/gpkg-1-zst.result	0	ASCII text
 fileinfo/tests/upstream/gpkg-1-zst.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/gpkg-1-zst.result	16	text/plain
 fileinfo/tests/upstream/gpkg-1-zst.result	1024	us-ascii
 fileinfo/tests/upstream/gpkg-1-zst.result	16777216	???
 fileinfo/tests/upstream/gpkg-1-zst.result	2048	UNKNUNKN
+fileinfo/tests/upstream/gpkg-1-zst.testfile	0	Gentoo GLEP 78 (GPKG) binary package for "inkscape-1.2.1-r2-1" using zstd compression
+fileinfo/tests/upstream/gpkg-1-zst.testfile	1040	application/vnd.gentoo.gpkg; charset=binary
+fileinfo/tests/upstream/gpkg-1-zst.testfile	16	application/vnd.gentoo.gpkg
+fileinfo/tests/upstream/gpkg-1-zst.testfile	1024	binary
+fileinfo/tests/upstream/gpkg-1-zst.testfile	16777216	tar
+fileinfo/tests/upstream/gpkg-1-zst.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/hddrawcopytool.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/hddrawcopytool.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/hddrawcopytool.result	16	text/plain
@@ -410,6 +856,12 @@ fileinfo/tests/upstream/jsonlines1.result	16	text/plain
 fileinfo/tests/upstream/jsonlines1.result	1024	us-ascii
 fileinfo/tests/upstream/jsonlines1.result	16777216	???
 fileinfo/tests/upstream/jsonlines1.result	2048	UNKNUNKN
+fileinfo/tests/upstream/jsonlines1.testfile	0	New Line Delimited JSON text data
+fileinfo/tests/upstream/jsonlines1.testfile	1040	application/x-ndjson; charset=us-ascii
+fileinfo/tests/upstream/jsonlines1.testfile	16	application/x-ndjson
+fileinfo/tests/upstream/jsonlines1.testfile	1024	us-ascii
+fileinfo/tests/upstream/jsonlines1.testfile	16777216	???
+fileinfo/tests/upstream/jsonlines1.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/JW07022A.mp3.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/JW07022A.mp3.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/JW07022A.mp3.result	16	text/plain
@@ -429,11 +881,11 @@ fileinfo/tests/upstream/matilde.arm.result	1024	us-ascii
 fileinfo/tests/upstream/matilde.arm.result	16777216	???
 fileinfo/tests/upstream/matilde.arm.result	2048	UNKNUNKN
 fileinfo/tests/upstream/matilde.arm.testfile	0	Adaptive Multi-Rate Codec (GSM telephony)
-fileinfo/tests/upstream/matilde.arm.testfile	1040	audio/amr; charset=binary
-fileinfo/tests/upstream/matilde.arm.testfile	16	audio/amr
+fileinfo/tests/upstream/matilde.arm.testfile	1040	audio/AMR; charset=binary
+fileinfo/tests/upstream/matilde.arm.testfile	16	audio/AMR
 fileinfo/tests/upstream/matilde.arm.testfile	1024	binary
 fileinfo/tests/upstream/matilde.arm.testfile	16777216	amr
-fileinfo/tests/upstream/matilde.arm.testfile	2048	UNKNUNKN
+fileinfo/tests/upstream/matilde.arm.testfile	2048	????amr
 fileinfo/tests/upstream/pcjr.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/pcjr.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/pcjr.result	16	text/plain
@@ -452,54 +904,103 @@ fileinfo/tests/upstream/pgp-binary-key-v2-phil.result	16	text/plain
 fileinfo/tests/upstream/pgp-binary-key-v2-phil.result	1024	us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v2-phil.result	16777216	???
 fileinfo/tests/upstream/pgp-binary-key-v2-phil.result	2048	UNKNUNKN
+fileinfo/tests/upstream/pgp-binary-key-v2-phil.testfile	0	OpenPGP Public Key Version 2, Created Fri May 21 05:20:00 1993, RSA (Encrypt or Sign, 1024 bits); User ID; Signature; OpenPGP Certificate
+fileinfo/tests/upstream/pgp-binary-key-v2-phil.testfile	1040	application/pgp-keys; charset=binary
+fileinfo/tests/upstream/pgp-binary-key-v2-phil.testfile	16	application/pgp-keys
+fileinfo/tests/upstream/pgp-binary-key-v2-phil.testfile	1024	binary
+fileinfo/tests/upstream/pgp-binary-key-v2-phil.testfile	16777216	pgp/gpg/pkr/asd
+fileinfo/tests/upstream/pgp-binary-key-v2-phil.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/pgp-binary-key-v3-lutz.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/pgp-binary-key-v3-lutz.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v3-lutz.result	16	text/plain
 fileinfo/tests/upstream/pgp-binary-key-v3-lutz.result	1024	us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v3-lutz.result	16777216	???
 fileinfo/tests/upstream/pgp-binary-key-v3-lutz.result	2048	UNKNUNKN
+fileinfo/tests/upstream/pgp-binary-key-v3-lutz.testfile	0	OpenPGP Public Key Version 3, Created Mon Mar 17 11:14:30 1997, RSA (Encrypt or Sign, 1127 bits); User ID; Signature; OpenPGP Certificate
+fileinfo/tests/upstream/pgp-binary-key-v3-lutz.testfile	1040	application/pgp-keys; charset=binary
+fileinfo/tests/upstream/pgp-binary-key-v3-lutz.testfile	16	application/pgp-keys
+fileinfo/tests/upstream/pgp-binary-key-v3-lutz.testfile	1024	binary
+fileinfo/tests/upstream/pgp-binary-key-v3-lutz.testfile	16777216	pgp/gpg/pkr/asd
+fileinfo/tests/upstream/pgp-binary-key-v3-lutz.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/pgp-binary-key-v4-dsa.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/pgp-binary-key-v4-dsa.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v4-dsa.result	16	text/plain
 fileinfo/tests/upstream/pgp-binary-key-v4-dsa.result	1024	us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v4-dsa.result	16777216	???
 fileinfo/tests/upstream/pgp-binary-key-v4-dsa.result	2048	UNKNUNKN
+fileinfo/tests/upstream/pgp-binary-key-v4-dsa.testfile	0	OpenPGP Public Key Version 4, Created Mon Apr  7 22:23:01 1997, DSA (1024 bits); User ID; Signature; OpenPGP Certificate
+fileinfo/tests/upstream/pgp-binary-key-v4-dsa.testfile	1040	application/pgp-keys; charset=binary
+fileinfo/tests/upstream/pgp-binary-key-v4-dsa.testfile	16	application/pgp-keys
+fileinfo/tests/upstream/pgp-binary-key-v4-dsa.testfile	1024	binary
+fileinfo/tests/upstream/pgp-binary-key-v4-dsa.testfile	16777216	pgp/gpg/pkr/asd
+fileinfo/tests/upstream/pgp-binary-key-v4-dsa.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.result	16	text/plain
 fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.result	1024	us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.result	16777216	???
 fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.result	2048	UNKNUNKN
+fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.testfile	0	OpenPGP Secret Key Version 4, Created Wed Aug 26 20:52:13 2020, EdDSA; Signature; Secret Subkey; OpenPGP Certificate
+fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.testfile	1040	application/pgp-keys; charset=binary
+fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.testfile	16	application/pgp-keys
+fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.testfile	1024	binary
+fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.testfile	16777216	pgp/gpg/pkr/asd
+fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.result	16	text/plain
 fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.result	1024	us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.result	16777216	???
 fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.result	2048	UNKNUNKN
+fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.testfile	0	OpenPGP Secret Key Version 4, Created Sat Aug 22 14:07:46 2020, EdDSA; User ID; Signature; OpenPGP Certificate
+fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.testfile	1040	application/pgp-keys; charset=binary
+fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.testfile	16	application/pgp-keys
+fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.testfile	1024	binary
+fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.testfile	16777216	pgp/gpg/pkr/asd
+fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.result	16	text/plain
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.result	1024	us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.result	16777216	???
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.result	2048	UNKNUNKN
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.testfile	0	OpenPGP Secret Key Version 4, Created Sat Aug 22 14:05:57 2020, RSA (Encrypt or Sign, 3072 bits); User ID; Signature; OpenPGP Certificate
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.testfile	1040	application/pgp-keys; charset=binary
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.testfile	16	application/pgp-keys
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.testfile	1024	binary
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.testfile	16777216	pgp/gpg/pkr/asd
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.result	16	text/plain
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.result	1024	us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.result	16777216	???
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.result	2048	UNKNUNKN
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.testfile	0	OpenPGP Secret Key Version 4, Created Sat Aug 22 20:13:52 2020, RSA (Encrypt or Sign, 3072 bits); Signature; Secret Subkey; OpenPGP Certificate
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.testfile	1040	application/pgp-keys; charset=binary
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.testfile	16	application/pgp-keys
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.testfile	1024	binary
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.testfile	16777216	pgp/gpg/pkr/asd
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.result	16	text/plain
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.result	1024	us-ascii
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.result	16777216	???
 fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.result	2048	UNKNUNKN
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.testfile	0	OpenPGP Secret Key Version 4, Created Sat Aug 22 14:05:57 2020, RSA (Encrypt or Sign, 3072 bits); User ID; Signature; OpenPGP Certificate
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.testfile	1040	application/pgp-keys; charset=binary
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.testfile	16	application/pgp-keys
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.testfile	1024	binary
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.testfile	16777216	pgp/gpg/pkr/asd
+fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/uf2.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/uf2.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/uf2.result	16	text/plain
 fileinfo/tests/upstream/uf2.result	1024	us-ascii
 fileinfo/tests/upstream/uf2.result	16777216	???
 fileinfo/tests/upstream/uf2.result	2048	UNKNUNKN
+fileinfo/tests/upstream/uf2.testfile	0	UF2 firmware image, family ESP32-S2, base address 00000000, 4829 total blocks
 fileinfo/tests/upstream/uf2.testfile	1040	application/octet-stream; charset=binary
 fileinfo/tests/upstream/uf2.testfile	16	application/octet-stream
 fileinfo/tests/upstream/uf2.testfile	1024	binary
@@ -559,30 +1060,60 @@ fileinfo/tests/upstream/zstd-v0.2-FF.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.2-FF.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.2-FF.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.2-FF.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.2-FF.testfile	0	Zstandard compressed data (v0.2)
+fileinfo/tests/upstream/zstd-v0.2-FF.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.2-FF.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.2-FF.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.2-FF.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.2-FF.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.3-FF.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.3-FF.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.3-FF.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.3-FF.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.3-FF.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.3-FF.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.3-FF.testfile	0	Zstandard compressed data (v0.3)
+fileinfo/tests/upstream/zstd-v0.3-FF.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.3-FF.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.3-FF.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.3-FF.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.3-FF.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.4-FF.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.4-FF.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.4-FF.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.4-FF.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.4-FF.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.4-FF.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.4-FF.testfile	0	Zstandard compressed data (v0.4)
+fileinfo/tests/upstream/zstd-v0.4-FF.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.4-FF.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.4-FF.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.4-FF.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.4-FF.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.5-FF.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.5-FF.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.5-FF.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.5-FF.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.5-FF.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.5-FF.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.5-FF.testfile	0	Zstandard compressed data (v0.5)
+fileinfo/tests/upstream/zstd-v0.5-FF.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.5-FF.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.5-FF.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.5-FF.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.5-FF.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.6-FF.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.6-FF.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.6-FF.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.6-FF.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.6-FF.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.6-FF.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.6-FF.testfile	0	Zstandard compressed data (v0.6)
+fileinfo/tests/upstream/zstd-v0.6-FF.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.6-FF.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.6-FF.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.6-FF.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.6-FF.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.7-00.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.7-00.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.7-00.result	16	text/plain
@@ -595,12 +1126,24 @@ fileinfo/tests/upstream/zstd-v0.7-21.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.7-21.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.7-21.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.7-21.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.7-21.testfile	0	Zstandard compressed data (v0.7), Dictionary ID: 1
+fileinfo/tests/upstream/zstd-v0.7-21.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.7-21.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.7-21.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.7-21.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.7-21.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.7-22.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.7-22.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.7-22.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.7-22.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.7-22.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.7-22.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.7-22.testfile	0	Zstandard compressed data (v0.7), Dictionary ID: 513
+fileinfo/tests/upstream/zstd-v0.7-22.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.7-22.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.7-22.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.7-22.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.7-22.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.8-00.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.8-00.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.8-00.result	16	text/plain
@@ -613,60 +1156,120 @@ fileinfo/tests/upstream/zstd-v0.8-01.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.8-01.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.8-01.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.8-01.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.8-01.testfile	0	Zstandard compressed data (v0.8+), Dictionary ID: 2
+fileinfo/tests/upstream/zstd-v0.8-01.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.8-01.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.8-01.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.8-01.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.8-01.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.8-02.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.8-02.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.8-02.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.8-02.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.8-02.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.8-02.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.8-02.testfile	0	Zstandard compressed data (v0.8+), Dictionary ID: 770
+fileinfo/tests/upstream/zstd-v0.8-02.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.8-02.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.8-02.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.8-02.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.8-02.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.8-03.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.8-03.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.8-03.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.8-03.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.8-03.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.8-03.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.8-03.testfile	0	Zstandard compressed data (v0.8+), Dictionary ID: 84148994
+fileinfo/tests/upstream/zstd-v0.8-03.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.8-03.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.8-03.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.8-03.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.8-03.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.8-16.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.8-16.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.8-16.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.8-16.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.8-16.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.8-16.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.8-16.testfile	0	Zstandard compressed data (v0.8+), Dictionary ID: 770
+fileinfo/tests/upstream/zstd-v0.8-16.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.8-16.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.8-16.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.8-16.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.8-16.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.8-20.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.8-20.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.8-20.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.8-20.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.8-20.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.8-20.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.8-20.testfile	0	Zstandard compressed data (v0.8+), Dictionary ID: None
+fileinfo/tests/upstream/zstd-v0.8-20.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.8-20.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.8-20.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.8-20.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.8-20.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.8-21.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.8-21.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.8-21.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.8-21.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.8-21.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.8-21.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.8-21.testfile	0	Zstandard compressed data (v0.8+), Dictionary ID: 1
+fileinfo/tests/upstream/zstd-v0.8-21.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.8-21.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.8-21.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.8-21.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.8-21.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.8-22.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.8-22.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.8-22.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.8-22.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.8-22.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.8-22.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.8-22.testfile	0	Zstandard compressed data (v0.8+), Dictionary ID: 513
+fileinfo/tests/upstream/zstd-v0.8-22.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.8-22.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.8-22.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.8-22.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.8-22.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.8-23.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.8-23.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.8-23.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.8-23.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.8-23.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.8-23.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.8-23.testfile	0	Zstandard compressed data (v0.8+), Dictionary ID: 67305985
+fileinfo/tests/upstream/zstd-v0.8-23.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.8-23.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.8-23.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.8-23.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.8-23.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.8-F4.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.8-F4.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.8-F4.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.8-F4.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.8-F4.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.8-F4.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.8-F4.testfile	0	Zstandard compressed data (v0.8+), Dictionary ID: None
+fileinfo/tests/upstream/zstd-v0.8-F4.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.8-F4.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.8-F4.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.8-F4.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.8-F4.testfile	2048	UNKNUNKN
 fileinfo/tests/upstream/zstd-v0.8-FF.result	0	ASCII text, with no line terminators
 fileinfo/tests/upstream/zstd-v0.8-FF.result	1040	text/plain; charset=us-ascii
 fileinfo/tests/upstream/zstd-v0.8-FF.result	16	text/plain
 fileinfo/tests/upstream/zstd-v0.8-FF.result	1024	us-ascii
 fileinfo/tests/upstream/zstd-v0.8-FF.result	16777216	???
 fileinfo/tests/upstream/zstd-v0.8-FF.result	2048	UNKNUNKN
+fileinfo/tests/upstream/zstd-v0.8-FF.testfile	0	Zstandard compressed data (v0.8+), Dictionary ID: 67305985
+fileinfo/tests/upstream/zstd-v0.8-FF.testfile	1040	application/zstd; charset=binary
+fileinfo/tests/upstream/zstd-v0.8-FF.testfile	16	application/zstd
+fileinfo/tests/upstream/zstd-v0.8-FF.testfile	1024	binary
+fileinfo/tests/upstream/zstd-v0.8-FF.testfile	16777216	zst
+fileinfo/tests/upstream/zstd-v0.8-FF.testfile	2048	UNKNUNKN
 standard/tests/image/200x100.bmp	0	PC bitmap, Windows 3.x format, 200 x 100 x 24, image size 60000, cbSize 60054, bits offset 54
 standard/tests/image/200x100.bmp	1040	image/bmp; charset=binary
 standard/tests/image/200x100.bmp	16	image/bmp
@@ -697,6 +1300,12 @@ standard/tests/image/200x100.swf	16	application/x-shockwave-flash
 standard/tests/image/200x100.swf	1024	binary
 standard/tests/image/200x100.swf	16777216	???
 standard/tests/image/200x100.swf	2048	UNKNUNKN
+standard/tests/image/200x100.tiff	0	TIFF image data, little-endian, direntries=15, width=200, height=100, bps=910, compression=LZW, PhotometricInterpretation=RGB
+standard/tests/image/200x100.tiff	1040	image/tiff; charset=binary
+standard/tests/image/200x100.tiff	16	image/tiff
+standard/tests/image/200x100.tiff	1024	binary
+standard/tests/image/200x100.tiff	16777216	tif/tiff
+standard/tests/image/200x100.tiff	2048	UNKNUNKN
 standard/tests/image/200x100_unknown.unknown	0	ISO-8859 text, with very long lines (54812), with no line terminators
 standard/tests/image/200x100_unknown.unknown	1040	text/plain; charset=iso-8859-1
 standard/tests/image/200x100_unknown.unknown	16	text/plain
@@ -709,6 +1318,12 @@ standard/tests/image/246x247.png	16	image/png
 standard/tests/image/246x247.png	1024	binary
 standard/tests/image/246x247.png	16777216	png
 standard/tests/image/246x247.png	2048	UNKNUNKN
+standard/tests/image/2x2mm.tiff	0	TIFF image data, big-endian, direntries=8, width=2, height=2, bps=16, compression=none, PhotometricInterpretation=BlackIsZero
+standard/tests/image/2x2mm.tiff	1040	image/tiff; charset=binary
+standard/tests/image/2x2mm.tiff	16	image/tiff
+standard/tests/image/2x2mm.tiff	1024	binary
+standard/tests/image/2x2mm.tiff	16777216	tif/tiff
+standard/tests/image/2x2mm.tiff	2048	UNKNUNKN
 standard/tests/image/32x256.ico	0	MS Windows icon resource - 1 icon, 32x256, 8 bits/pixel
 standard/tests/image/32x256.ico	1040	image/vnd.microsoft.icon; charset=binary
 standard/tests/image/32x256.ico	16	image/vnd.microsoft.icon
@@ -745,6 +1360,18 @@ standard/tests/image/bug13213.jpg	16	image/jpeg
 standard/tests/image/bug13213.jpg	1024	binary
 standard/tests/image/bug13213.jpg	16777216	jpeg/jpg/jpe/jfif
 standard/tests/image/bug13213.jpg	2048	8BIMJPEG
+standard/tests/image/bug13213.phpt	0	PHP core test, ASCII text
+standard/tests/image/bug13213.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/bug13213.phpt	16	text/plain
+standard/tests/image/bug13213.phpt	1024	us-ascii
+standard/tests/image/bug13213.phpt	16777216	phpt
+standard/tests/image/bug13213.phpt	2048	UNKNUNKN
+standard/tests/image/bug67250.phpt	0	PHP core test, ASCII text
+standard/tests/image/bug67250.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/bug67250.phpt	16	text/plain
+standard/tests/image/bug67250.phpt	1024	us-ascii
+standard/tests/image/bug67250.phpt	16777216	phpt
+standard/tests/image/bug67250.phpt	2048	UNKNUNKN
 standard/tests/image/bug70052_1.wbmp	0	data
 standard/tests/image/bug70052_1.wbmp	1040	application/octet-stream; charset=binary
 standard/tests/image/bug70052_1.wbmp	16	application/octet-stream
@@ -757,31 +1384,280 @@ standard/tests/image/bug70052_2.wbmp	16	application/octet-stream
 standard/tests/image/bug70052_2.wbmp	1024	binary
 standard/tests/image/bug70052_2.wbmp	16777216	???
 standard/tests/image/bug70052_2.wbmp	2048	UNKNUNKN
+standard/tests/image/bug70052.phpt	0	PHP core test, ASCII text
+standard/tests/image/bug70052.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/bug70052.phpt	16	text/plain
+standard/tests/image/bug70052.phpt	1024	us-ascii
+standard/tests/image/bug70052.phpt	16777216	phpt
+standard/tests/image/bug70052.phpt	2048	UNKNUNKN
+standard/tests/image/bug70096.phpt	0	PHP core test, ASCII text
+standard/tests/image/bug70096.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/bug70096.phpt	16	text/plain
+standard/tests/image/bug70096.phpt	1024	us-ascii
+standard/tests/image/bug70096.phpt	16777216	phpt
+standard/tests/image/bug70096.phpt	2048	UNKNUNKN
 standard/tests/image/bug71848.jpg	0	JPEG image data, JFIF standard 1.01, aspect ratio, density 1x1, segment length 16, comment: "CREATOR: gd-jpeg v1.0 (using IJG JPEG v90), default quality", baseline, precision 8, 8x8, components 3
 standard/tests/image/bug71848.jpg	1040	image/jpeg; charset=binary
 standard/tests/image/bug71848.jpg	16	image/jpeg
 standard/tests/image/bug71848.jpg	1024	binary
 standard/tests/image/bug71848.jpg	16777216	jpeg/jpg/jpe/jfif
 standard/tests/image/bug71848.jpg	2048	8BIMJPEG
+standard/tests/image/bug71848.phpt	0	PHP core test, ASCII text
+standard/tests/image/bug71848.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/bug71848.phpt	16	text/plain
+standard/tests/image/bug71848.phpt	1024	us-ascii
+standard/tests/image/bug71848.phpt	16777216	phpt
+standard/tests/image/bug71848.phpt	2048	UNKNUNKN
+standard/tests/image/bug72278.jpg	0	JPEG image data, Exif standard: [TIFF image data, little-endian, direntries=8, xresolution=110, yresolution=118, resolutionunit=2, software=Paint Shop Pro Photo 12.00, datetime=2008:04:03 11:06:23, copyright=Test, orientation=[*10000*]]
+standard/tests/image/bug72278.jpg	1040	image/jpeg; charset=binary
+standard/tests/image/bug72278.jpg	16	image/jpeg
+standard/tests/image/bug72278.jpg	1024	binary
+standard/tests/image/bug72278.jpg	16777216	jpeg/jpg/jpe/jfif
+standard/tests/image/bug72278.jpg	2048	8BIMJPEG
+standard/tests/image/bug72278.phpt	0	PHP core test, ASCII text
+standard/tests/image/bug72278.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/bug72278.phpt	16	text/plain
+standard/tests/image/bug72278.phpt	1024	us-ascii
+standard/tests/image/bug72278.phpt	16777216	phpt
+standard/tests/image/bug72278.phpt	2048	UNKNUNKN
+standard/tests/image/bug75708.jpg	0	JPEG image data, JFIF standard 1.01, resolution (DPI), density 300x300, segment length 16, Exif Standard: [TIFF image data, little-endian, direntries=8, description=Created with GIMP, xresolution=128, yresolution=136, resolutionunit=2, software=GIMP 2.10.18, datetime=2023:10:15 16:39:26, GPS-Data], comment: "Created with GIMP", progressive, precision 8, 10x10, components 3
+standard/tests/image/bug75708.jpg	1040	image/jpeg; charset=binary
+standard/tests/image/bug75708.jpg	16	image/jpeg
+standard/tests/image/bug75708.jpg	1024	binary
+standard/tests/image/bug75708.jpg	16777216	jpeg/jpg/jpe/jfif
+standard/tests/image/bug75708.jpg	2048	8BIMJPEG
+standard/tests/image/bug75708.phpt	0	C++ source, ASCII text
+standard/tests/image/bug75708.phpt	1040	text/x-c++; charset=us-ascii
+standard/tests/image/bug75708.phpt	16	text/x-c++
+standard/tests/image/bug75708.phpt	1024	us-ascii
+standard/tests/image/bug75708.phpt	16777216	???
+standard/tests/image/bug75708.phpt	2048	UNKNUNKN
+standard/tests/image/bug79877.phpt	0	PHP core test, ASCII text
+standard/tests/image/bug79877.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/bug79877.phpt	16	text/plain
+standard/tests/image/bug79877.phpt	1024	us-ascii
+standard/tests/image/bug79877.phpt	16777216	phpt
+standard/tests/image/bug79877.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_246x247.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_246x247.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_246x247.phpt	16	text/plain
+standard/tests/image/getimagesize_246x247.phpt	1024	us-ascii
+standard/tests/image/getimagesize_246x247.phpt	16777216	phpt
+standard/tests/image/getimagesize_246x247.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_256_ico.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_256_ico.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_256_ico.phpt	16	text/plain
+standard/tests/image/getimagesize_256_ico.phpt	1024	us-ascii
+standard/tests/image/getimagesize_256_ico.phpt	16777216	phpt
+standard/tests/image/getimagesize_256_ico.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_384x385.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_384x385.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_384x385.phpt	16	text/plain
+standard/tests/image/getimagesize_384x385.phpt	1024	us-ascii
+standard/tests/image/getimagesize_384x385.phpt	16777216	phpt
+standard/tests/image/getimagesize_384x385.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_basic.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_basic.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_basic.phpt	16	text/plain
+standard/tests/image/getimagesize_basic.phpt	1024	us-ascii
+standard/tests/image/getimagesize_basic.phpt	16777216	phpt
+standard/tests/image/getimagesize_basic.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesizefromstring1.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesizefromstring1.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesizefromstring1.phpt	16	text/plain
+standard/tests/image/getimagesizefromstring1.phpt	1024	us-ascii
+standard/tests/image/getimagesizefromstring1.phpt	16777216	phpt
+standard/tests/image/getimagesizefromstring1.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesizefromstring_iff_overflow.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesizefromstring_iff_overflow.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesizefromstring_iff_overflow.phpt	16	text/plain
+standard/tests/image/getimagesizefromstring_iff_overflow.phpt	1024	us-ascii
+standard/tests/image/getimagesizefromstring_iff_overflow.phpt	16777216	phpt
+standard/tests/image/getimagesizefromstring_iff_overflow.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_jpgapp.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_jpgapp.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_jpgapp.phpt	16	text/plain
+standard/tests/image/getimagesize_jpgapp.phpt	1024	us-ascii
+standard/tests/image/getimagesize_jpgapp.phpt	16777216	phpt
+standard/tests/image/getimagesize_jpgapp.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize.phpt	16	text/plain
+standard/tests/image/getimagesize.phpt	1024	us-ascii
+standard/tests/image/getimagesize.phpt	16777216	phpt
+standard/tests/image/getimagesize.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_swc.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_swc.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_swc.phpt	16	text/plain
+standard/tests/image/getimagesize_swc.phpt	1024	us-ascii
+standard/tests/image/getimagesize_swc.phpt	16777216	phpt
+standard/tests/image/getimagesize_swc.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_tif_mm.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_tif_mm.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_tif_mm.phpt	16	text/plain
+standard/tests/image/getimagesize_tif_mm.phpt	1024	us-ascii
+standard/tests/image/getimagesize_tif_mm.phpt	16777216	phpt
+standard/tests/image/getimagesize_tif_mm.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_variation_005.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_variation_005.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_variation_005.phpt	16	text/plain
+standard/tests/image/getimagesize_variation_005.phpt	1024	us-ascii
+standard/tests/image/getimagesize_variation_005.phpt	16777216	phpt
+standard/tests/image/getimagesize_variation_005.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_variation2.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_variation2.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_variation2.phpt	16	text/plain
+standard/tests/image/getimagesize_variation2.phpt	1024	us-ascii
+standard/tests/image/getimagesize_variation2.phpt	16777216	phpt
+standard/tests/image/getimagesize_variation2.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_variation3.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_variation3.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_variation3.phpt	16	text/plain
+standard/tests/image/getimagesize_variation3.phpt	1024	us-ascii
+standard/tests/image/getimagesize_variation3.phpt	16777216	phpt
+standard/tests/image/getimagesize_variation3.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_variation4.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_variation4.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_variation4.phpt	16	text/plain
+standard/tests/image/getimagesize_variation4.phpt	1024	us-ascii
+standard/tests/image/getimagesize_variation4.phpt	16777216	phpt
+standard/tests/image/getimagesize_variation4.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_wbmp.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_wbmp.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_wbmp.phpt	16	text/plain
+standard/tests/image/getimagesize_wbmp.phpt	1024	us-ascii
+standard/tests/image/getimagesize_wbmp.phpt	16777216	phpt
+standard/tests/image/getimagesize_wbmp.phpt	2048	UNKNUNKN
+standard/tests/image/getimagesize_xbm.phpt	0	PHP core test, ASCII text
+standard/tests/image/getimagesize_xbm.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/getimagesize_xbm.phpt	16	text/plain
+standard/tests/image/getimagesize_xbm.phpt	1024	us-ascii
+standard/tests/image/getimagesize_xbm.phpt	16777216	phpt
+standard/tests/image/getimagesize_xbm.phpt	2048	UNKNUNKN
 standard/tests/image/gh20201.avif	0	ISO Media, HEIF Image
 standard/tests/image/gh20201.avif	1040	image/heif; charset=binary
 standard/tests/image/gh20201.avif	16	image/heif
 standard/tests/image/gh20201.avif	1024	binary
 standard/tests/image/gh20201.avif	16777216	???
 standard/tests/image/gh20201.avif	2048	UNKNUNKN
+standard/tests/image/gh20201.phpt	0	PHP core test, ASCII text
+standard/tests/image/gh20201.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/gh20201.phpt	16	text/plain
+standard/tests/image/gh20201.phpt	1024	us-ascii
+standard/tests/image/gh20201.phpt	16777216	phpt
+standard/tests/image/gh20201.phpt	2048	UNKNUNKN
+standard/tests/image/gh20582.phpt	0	data
+standard/tests/image/gh20582.phpt	1040	application/octet-stream; charset=binary
+standard/tests/image/gh20582.phpt	16	application/octet-stream
+standard/tests/image/gh20582.phpt	1024	binary
+standard/tests/image/gh20582.phpt	16777216	???
+standard/tests/image/gh20582.phpt	2048	UNKNUNKN
+standard/tests/image/gh20584.phpt	0	PHP core test, ASCII text
+standard/tests/image/gh20584.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/gh20584.phpt	16	text/plain
+standard/tests/image/gh20584.phpt	1024	us-ascii
+standard/tests/image/gh20584.phpt	16777216	phpt
+standard/tests/image/gh20584.phpt	2048	UNKNUNKN
+standard/tests/image/gh25960.phpt	0	PHP core test, ASCII text
+standard/tests/image/gh25960.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/gh25960.phpt	16	text/plain
+standard/tests/image/gh25960.phpt	1024	us-ascii
+standard/tests/image/gh25960.phpt	16777216	phpt
+standard/tests/image/gh25960.phpt	2048	UNKNUNKN
+standard/tests/image/gh25964.phpt	0	PHP core test, ASCII text
+standard/tests/image/gh25964.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/gh25964.phpt	16	text/plain
+standard/tests/image/gh25964.phpt	1024	us-ascii
+standard/tests/image/gh25964.phpt	16777216	phpt
+standard/tests/image/gh25964.phpt	2048	UNKNUNKN
+standard/tests/image/image_type_to_extension.phpt	0	PHP core test, ASCII text
+standard/tests/image/image_type_to_extension.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/image_type_to_extension.phpt	16	text/plain
+standard/tests/image/image_type_to_extension.phpt	1024	us-ascii
+standard/tests/image/image_type_to_extension.phpt	16777216	phpt
+standard/tests/image/image_type_to_extension.phpt	2048	UNKNUNKN
+standard/tests/image/image_type_to_mime_type_basic.phpt	0	PHP core test, ASCII text
+standard/tests/image/image_type_to_mime_type_basic.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/image_type_to_mime_type_basic.phpt	16	text/plain
+standard/tests/image/image_type_to_mime_type_basic.phpt	1024	us-ascii
+standard/tests/image/image_type_to_mime_type_basic.phpt	16777216	phpt
+standard/tests/image/image_type_to_mime_type_basic.phpt	2048	UNKNUNKN
+standard/tests/image/image_type_to_mime_type.phpt	0	PHP core test, ASCII text
+standard/tests/image/image_type_to_mime_type.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/image_type_to_mime_type.phpt	16	text/plain
+standard/tests/image/image_type_to_mime_type.phpt	1024	us-ascii
+standard/tests/image/image_type_to_mime_type.phpt	16777216	phpt
+standard/tests/image/image_type_to_mime_type.phpt	2048	UNKNUNKN
+standard/tests/image/image_type_to_mime_type_variation2.phpt	0	PHP core test, ASCII text
+standard/tests/image/image_type_to_mime_type_variation2.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/image_type_to_mime_type_variation2.phpt	16	text/plain
+standard/tests/image/image_type_to_mime_type_variation2.phpt	1024	us-ascii
+standard/tests/image/image_type_to_mime_type_variation2.phpt	16777216	phpt
+standard/tests/image/image_type_to_mime_type_variation2.phpt	2048	UNKNUNKN
+standard/tests/image/image_type_to_mime_type_variation3.phpt	0	PHP core test, ASCII text
+standard/tests/image/image_type_to_mime_type_variation3.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/image_type_to_mime_type_variation3.phpt	16	text/plain
+standard/tests/image/image_type_to_mime_type_variation3.phpt	1024	us-ascii
+standard/tests/image/image_type_to_mime_type_variation3.phpt	16777216	phpt
+standard/tests/image/image_type_to_mime_type_variation3.phpt	2048	UNKNUNKN
+standard/tests/image/image_type_to_mime_type_variation4.phpt	0	PHP core test, ASCII text
+standard/tests/image/image_type_to_mime_type_variation4.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/image_type_to_mime_type_variation4.phpt	16	text/plain
+standard/tests/image/image_type_to_mime_type_variation4.phpt	1024	us-ascii
+standard/tests/image/image_type_to_mime_type_variation4.phpt	16777216	phpt
+standard/tests/image/image_type_to_mime_type_variation4.phpt	2048	UNKNUNKN
+standard/tests/image/iptcembed_001.phpt	0	PHP core test, ASCII text
+standard/tests/image/iptcembed_001.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/iptcembed_001.phpt	16	text/plain
+standard/tests/image/iptcembed_001.phpt	1024	us-ascii
+standard/tests/image/iptcembed_001.phpt	16777216	phpt
+standard/tests/image/iptcembed_001.phpt	2048	UNKNUNKN
+standard/tests/image/iptcembed_002.phpt	0	PHP core test, ASCII text, with very long lines (944)
+standard/tests/image/iptcembed_002.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/iptcembed_002.phpt	16	text/plain
+standard/tests/image/iptcembed_002.phpt	1024	us-ascii
+standard/tests/image/iptcembed_002.phpt	16777216	phpt
+standard/tests/image/iptcembed_002.phpt	2048	UNKNUNKN
+standard/tests/image/iptcembed_003.phpt	0	PHP core test, ASCII text
+standard/tests/image/iptcembed_003.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/iptcembed_003.phpt	16	text/plain
+standard/tests/image/iptcembed_003.phpt	1024	us-ascii
+standard/tests/image/iptcembed_003.phpt	16777216	phpt
+standard/tests/image/iptcembed_003.phpt	2048	UNKNUNKN
+standard/tests/image/iptcembed_reentrant.phpt	0	JavaScript source, ASCII text
+standard/tests/image/iptcembed_reentrant.phpt	1024	us-ascii
+standard/tests/image/iptcembed_reentrant.phpt	16777216	js
+standard/tests/image/iptcembed_reentrant.phpt	2048	UNKNUNKN
 standard/tests/image/oom_getimagesize_cws.inc	0	PHP script, ASCII text
 standard/tests/image/oom_getimagesize_cws.inc	1040	text/x-php; charset=us-ascii
 standard/tests/image/oom_getimagesize_cws.inc	16	text/x-php
 standard/tests/image/oom_getimagesize_cws.inc	1024	us-ascii
 standard/tests/image/oom_getimagesize_cws.inc	16777216	???
 standard/tests/image/oom_getimagesize_cws.inc	2048	UNKNUNKN
+standard/tests/image/oom_getimagesize_cws.phpt	0	PHP core test, ASCII text
+standard/tests/image/oom_getimagesize_cws.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/oom_getimagesize_cws.phpt	16	text/plain
+standard/tests/image/oom_getimagesize_cws.phpt	1024	us-ascii
+standard/tests/image/oom_getimagesize_cws.phpt	16777216	phpt
+standard/tests/image/oom_getimagesize_cws.phpt	2048	UNKNUNKN
+standard/tests/image/oom_getimagesizefromstring_cws.phpt	0	PHP core test, ASCII text
+standard/tests/image/oom_getimagesizefromstring_cws.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/oom_getimagesizefromstring_cws.phpt	16	text/plain
+standard/tests/image/oom_getimagesizefromstring_cws.phpt	1024	us-ascii
+standard/tests/image/oom_getimagesizefromstring_cws.phpt	16777216	phpt
+standard/tests/image/oom_getimagesizefromstring_cws.phpt	2048	UNKNUNKN
+standard/tests/image/oom_getimagesize_xbm.phpt	0	PHP core test, ASCII text
+standard/tests/image/oom_getimagesize_xbm.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/oom_getimagesize_xbm.phpt	16	text/plain
+standard/tests/image/oom_getimagesize_xbm.phpt	1024	us-ascii
+standard/tests/image/oom_getimagesize_xbm.phpt	16777216	phpt
+standard/tests/image/oom_getimagesize_xbm.phpt	2048	UNKNUNKN
 standard/tests/image/skipif_imagetype.inc	0	PHP script, ASCII text
 standard/tests/image/skipif_imagetype.inc	1040	text/x-php; charset=us-ascii
 standard/tests/image/skipif_imagetype.inc	16	text/x-php
 standard/tests/image/skipif_imagetype.inc	1024	us-ascii
 standard/tests/image/skipif_imagetype.inc	16777216	???
 standard/tests/image/skipif_imagetype.inc	2048	UNKNUNKN
-standard/tests/image/test12pix.webp	0	RIFF (little-endian) data, Web/P image
 standard/tests/image/test12pix.webp	1040	image/webp; charset=binary
 standard/tests/image/test12pix.webp	16	image/webp
 standard/tests/image/test12pix.webp	1024	binary
@@ -841,13 +1717,11 @@ standard/tests/image/test2pix.gif	16	image/gif
 standard/tests/image/test2pix.gif	1024	binary
 standard/tests/image/test2pix.gif	16777216	gif
 standard/tests/image/test2pix.gif	2048	8BIMGIFf
-standard/tests/image/test3llpix.webp	0	RIFF (little-endian) data, Web/P image
 standard/tests/image/test3llpix.webp	1040	image/webp; charset=binary
 standard/tests/image/test3llpix.webp	16	image/webp
 standard/tests/image/test3llpix.webp	1024	binary
 standard/tests/image/test3llpix.webp	16777216	webp
 standard/tests/image/test3llpix.webp	2048	UNKNUNKN
-standard/tests/image/test3pix.webp	0	RIFF (little-endian) data, Web/P image, VP8 encoding, 1x3, Scaling: [none]x[none], YUV color, decoders should clamp
 standard/tests/image/test3pix.webp	1040	image/webp; charset=binary
 standard/tests/image/test3pix.webp	16	image/webp
 standard/tests/image/test3pix.webp	1024	binary
@@ -889,6 +1763,18 @@ standard/tests/image/test4pix.swf	16	application/x-shockwave-flash
 standard/tests/image/test4pix.swf	1024	binary
 standard/tests/image/test4pix.swf	16777216	???
 standard/tests/image/test4pix.swf	2048	UNKNUNKN
+standard/tests/image/test4pix.tiff	0	TIFF image data, little-endian, direntries=15, width=4, height=1, bps=4, compression=LZW, PhotometricInterpretation=RGB Palette
+standard/tests/image/test4pix.tiff	1040	image/tiff; charset=binary
+standard/tests/image/test4pix.tiff	16	image/tiff
+standard/tests/image/test4pix.tiff	1024	binary
+standard/tests/image/test4pix.tiff	16777216	tif/tiff
+standard/tests/image/test4pix.tiff	2048	UNKNUNKN
+standard/tests/image/testAPP.jpg	0	JPEG image data, Exif standard: [TIFF image data, little-endian, direntries=8, xresolution=110, yresolution=118, resolutionunit=2, software=Paint Shop Pro Photo 12.00, datetime=2008:04:03 11:06:23, copyright=Test, orientation=[*10000*]], comment: "Test", baseline, precision 8, 300x300, components 3
+standard/tests/image/testAPP.jpg	1040	image/jpeg; charset=binary
+standard/tests/image/testAPP.jpg	16	image/jpeg
+standard/tests/image/testAPP.jpg	1024	binary
+standard/tests/image/testAPP.jpg	16777216	jpeg/jpg/jpe/jfif
+standard/tests/image/testAPP.jpg	2048	8BIMJPEG
 standard/tests/image/test.gif	0	GIF image data, version 89a, 120 x 67
 standard/tests/image/test.gif	1040	image/gif; charset=binary
 standard/tests/image/test.gif	16	image/gif
@@ -901,33 +1787,9 @@ standard/tests/image/test.txt	16	text/plain
 standard/tests/image/test.txt	1024	us-ascii
 standard/tests/image/test.txt	16777216	???
 standard/tests/image/test.txt	2048	UNKNUNKN
-fileinfo/tests/bug57547.phpt	0	PHP core test, ASCII text
-fileinfo/tests/bug57547.phpt	1040	text/plain; charset=us-ascii
-fileinfo/tests/bug57547.phpt	16	text/plain
-fileinfo/tests/bug57547.phpt	1024	us-ascii
-fileinfo/tests/bug57547.phpt	16777216	phpt
-fileinfo/tests/bug57547.phpt	2048	UNKNUNKN
-fileinfo/tests/bug61173.phpt	0	PHP core test, ASCII text
-fileinfo/tests/bug61173.phpt	1040	text/plain; charset=us-ascii
-fileinfo/tests/bug61173.phpt	16	text/plain
-fileinfo/tests/bug61173.phpt	1024	us-ascii
-fileinfo/tests/bug61173.phpt	16777216	phpt
-fileinfo/tests/bug61173.phpt	2048	UNKNUNKN
-fileinfo/tests/bug61964-mb.phpt	0	PHP core test, Unicode text, UTF-8 text
-fileinfo/tests/bug61964-mb.phpt	1040	text/plain; charset=utf-8
-fileinfo/tests/bug61964-mb.phpt	16	text/plain
-fileinfo/tests/bug61964-mb.phpt	1024	utf-8
-fileinfo/tests/bug61964-mb.phpt	16777216	phpt
-fileinfo/tests/bug61964-mb.phpt	2048	UNKNUNKN
-fileinfo/tests/bug61964.phpt	0	PHP core test, ASCII text
-fileinfo/tests/bug61964.phpt	1040	text/plain; charset=us-ascii
-fileinfo/tests/bug61964.phpt	16	text/plain
-fileinfo/tests/bug61964.phpt	1024	us-ascii
-fileinfo/tests/bug61964.phpt	16777216	phpt
-fileinfo/tests/bug61964.phpt	2048	UNKNUNKN
-fileinfo/tests/bug67516.phpt	0	PHP core test, ASCII text
-fileinfo/tests/bug67516.phpt	1040	text/plain; charset=us-ascii
-fileinfo/tests/bug67516.phpt	16	text/plain
-fileinfo/tests/bug67516.phpt	1024	us-ascii
-fileinfo/tests/bug67516.phpt	16777216	phpt
-fileinfo/tests/bug67516.phpt	2048	UNKNUNKN
+standard/tests/image/xbm_out_of_range.phpt	0	PHP core test, ASCII text
+standard/tests/image/xbm_out_of_range.phpt	1040	text/plain; charset=us-ascii
+standard/tests/image/xbm_out_of_range.phpt	16	text/plain
+standard/tests/image/xbm_out_of_range.phpt	1024	us-ascii
+standard/tests/image/xbm_out_of_range.phpt	16777216	phpt
+standard/tests/image/xbm_out_of_range.phpt	2048	UNKNUNKN

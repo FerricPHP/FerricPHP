@@ -5,11 +5,12 @@
 //! shim), and this crate's C glue layer (`csrc/glue.c`). See
 //! `vendor/NOTICE` for provenance and licenses.
 //!
-//! libxml2 itself is linked through `php-libxml`.
+//! libxml2 is the Rust implementation in `php-libxml` (`src/libxml2/`),
+//! linked statically; the glue reads its C structs through the headers
+//! vendored in `php-libxml/include`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Modules of the lexbor tree the DOM does not use (WHATWG URL support).
 const UNUSED_MODULES: &[&str] = &["url", "unicode", "punycode"];
@@ -46,29 +47,6 @@ fn lexbor_sources(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn libxml2_includes() -> Vec<PathBuf> {
-    if let Ok(dir) = std::env::var("LIBXML2_INCLUDE_DIR") {
-        return vec![PathBuf::from(dir)];
-    }
-    let mut dirs = Vec::new();
-    if let Ok(out) = Command::new("pkg-config")
-        .args(["--cflags-only-I", "libxml-2.0"])
-        .output()
-    {
-        if out.status.success() {
-            for flag in String::from_utf8_lossy(&out.stdout).split_whitespace() {
-                if let Some(d) = flag.strip_prefix("-I") {
-                    dirs.push(PathBuf::from(d));
-                }
-            }
-        }
-    }
-    if dirs.is_empty() {
-        dirs.push(PathBuf::from("/usr/include/libxml2"));
-    }
-    dirs
-}
-
 fn main() {
     let manifest =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
@@ -82,8 +60,7 @@ fn main() {
     println!("cargo:rerun-if-changed=vendor");
     println!("cargo:rerun-if-env-changed=FERRICPHP_LEXBOR_SRC");
     println!("cargo:rerun-if-env-changed=PHPRUST_LEXBOR_SRC");
-    println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
-    println!("cargo:rerun-if-env-changed=LIBXML2_INCLUDE_DIR");
+    println!("cargo:rerun-if-changed=../php-libxml/include");
 
     // 2. The adapted selector engine, copied next to shim headers so its
     //    relative `../../php_dom.h` includes resolve to the shims.
@@ -119,9 +96,9 @@ fn main() {
         .warnings(false)
         .file(manifest.join("csrc/glue.c"))
         .file(sel_dir.join("selectors.c"));
-    for d in libxml2_includes() {
-        glue.include(d);
-    }
+    // libxml2's headers, vendored in php-libxml (the library itself is the
+    // Rust implementation there).
+    glue.include(manifest.join("../php-libxml/include"));
     glue.compile("phpdom_glue");
 
     // 4. lexbor. php-src builds it with small initial pools

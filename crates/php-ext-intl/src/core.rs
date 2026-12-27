@@ -163,6 +163,28 @@ pub(crate) fn new_timezone_object(vm: &Vm, tz: php_intl::timezone::TimeZone) -> 
     ))
 }
 
+/// Instantiates the intl class `class` without its constructor, holding
+/// `v` in the object's own allocation (`zend_object_alloc()`), as
+/// [`new_timezone_object`] does; `v` holds no PHP values.
+pub(crate) fn new_native<T: 'static>(vm: &mut Vm, class: &str, v: T) -> VmResult<Obj> {
+    let Some(cls) = vm.find_class(class.as_bytes()) else {
+        return Err(vm.throw("Error", &format!("Class \"{class}\" not found")));
+    };
+    if !cls.props.is_empty() {
+        let o = vm.new_object(&cls)?;
+        set_data(&o, v);
+        return Ok(o);
+    }
+    Ok(object::new_native_object(
+        cls,
+        IntlObj {
+            err: ErrorState::default(),
+            data: Data::new(v),
+        },
+        false,
+    ))
+}
+
 /// Looks up an intl class and instantiates it without its constructor.
 pub(crate) fn instantiate(vm: &mut Vm, class: &str) -> VmResult<Obj> {
     let cached = CACHED_CLASSES
@@ -190,6 +212,20 @@ pub(crate) fn create(_vm: &mut Vm, o: &Obj) -> VmResult<()> {
 /// Runs `f` on the payload of `o` when it is constructed with type `T`.
 pub(crate) fn with<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Option<R> {
     object::internal::<IntlObj, _>(o, |s| {
+        s.data
+            .as_any_mut()
+            .and_then(|d| d.downcast_mut::<T>())
+            .map(f)
+    })
+    .flatten()
+}
+
+/// `intl_error_reset(obj)`, then `f` on the payload of `o` when it is
+/// constructed with type `T`: `with` after `reset_both`, in one look-up of
+/// the object's intl state.
+pub(crate) fn reset_and_with<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+    object::internal::<IntlObj, _>(o, |s| {
+        s.err.reset();
         s.data
             .as_any_mut()
             .and_then(|d| d.downcast_mut::<T>())

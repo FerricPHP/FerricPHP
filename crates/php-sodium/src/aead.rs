@@ -3,35 +3,12 @@
 //! `sodium_crypto_aead_*`: AES-256-GCM, ChaCha20-Poly1305 (original and
 //! IETF) and XChaCha20-Poly1305-IETF.
 
-#![allow(unsafe_code)]
+use crate::error::{arg, check_len, exc, overflow, Result};
+use crate::sodium::aead as core;
+use crate::{fixed, random, ZSTR_MAX_LEN};
 
-use std::ffi::c_int;
-
-use crate::error::{arg, check_len, exc, internal, overflow, Result};
-use crate::{ffi, init, ptr, random, ZSTR_MAX_LEN};
-
-type EncryptFn = unsafe extern "C" fn(
-    *mut u8,
-    *mut u64,
-    *const u8,
-    u64,
-    *const u8,
-    u64,
-    *const u8,
-    *const u8,
-    *const u8,
-) -> c_int;
-type DecryptFn = unsafe extern "C" fn(
-    *mut u8,
-    *mut u64,
-    *mut u8,
-    *const u8,
-    u64,
-    *const u8,
-    u64,
-    *const u8,
-    *const u8,
-) -> c_int;
+type EncryptFn = fn(&[u8], &[u8], &[u8], &[u8; 32]) -> Result<Vec<u8>>;
+type DecryptFn = fn(&[u8], &[u8], &[u8], &[u8; 32]) -> Result<Option<Vec<u8>>>;
 
 /// How a construction limits message sizes.
 #[derive(Clone, Copy)]
@@ -69,8 +46,8 @@ const AES256GCM: Aead = Aead {
     key: 32,
     abytes: 16,
     limit: Limit::Gcm,
-    enc: ffi::crypto_aead_aes256gcm_encrypt,
-    dec: ffi::crypto_aead_aes256gcm_decrypt,
+    enc: |m, ad, n, k| Ok(core::aes256gcm_encrypt(m, ad, &fixed(n)?, k)),
+    dec: |c, ad, n, k| Ok(core::aes256gcm_decrypt(c, ad, &fixed(n)?, k)),
 };
 const CHACHA20POLY1305: Aead = Aead {
     func: "sodium_crypto_aead_chacha20poly1305",
@@ -79,8 +56,8 @@ const CHACHA20POLY1305: Aead = Aead {
     key: 32,
     abytes: 16,
     limit: Limit::None,
-    enc: ffi::crypto_aead_chacha20poly1305_encrypt,
-    dec: ffi::crypto_aead_chacha20poly1305_decrypt,
+    enc: |m, ad, n, k| Ok(core::chacha20poly1305_encrypt(m, ad, &fixed(n)?, k)),
+    dec: |c, ad, n, k| Ok(core::chacha20poly1305_decrypt(c, ad, &fixed(n)?, k)),
 };
 const CHACHA20POLY1305_IETF: Aead = Aead {
     func: "sodium_crypto_aead_chacha20poly1305_ietf",
@@ -89,8 +66,8 @@ const CHACHA20POLY1305_IETF: Aead = Aead {
     key: 32,
     abytes: 16,
     limit: Limit::Ietf,
-    enc: ffi::crypto_aead_chacha20poly1305_ietf_encrypt,
-    dec: ffi::crypto_aead_chacha20poly1305_ietf_decrypt,
+    enc: |m, ad, n, k| Ok(core::chacha20poly1305_ietf_encrypt(m, ad, &fixed(n)?, k)),
+    dec: |c, ad, n, k| Ok(core::chacha20poly1305_ietf_decrypt(c, ad, &fixed(n)?, k)),
 };
 const XCHACHA20POLY1305_IETF: Aead = Aead {
     func: "sodium_crypto_aead_xchacha20poly1305_ietf",
@@ -99,8 +76,8 @@ const XCHACHA20POLY1305_IETF: Aead = Aead {
     key: 32,
     abytes: 16,
     limit: Limit::XIetf,
-    enc: ffi::crypto_aead_xchacha20poly1305_ietf_encrypt,
-    dec: ffi::crypto_aead_xchacha20poly1305_ietf_decrypt,
+    enc: |m, ad, n, k| Ok(core::xchacha20poly1305_ietf_encrypt(m, ad, &fixed(n)?, k)),
+    dec: |c, ad, n, k| Ok(core::xchacha20poly1305_ietf_decrypt(c, ad, &fixed(n)?, k)),
 };
 
 impl Aead {
@@ -118,7 +95,6 @@ impl Aead {
     }
 
     fn encrypt(&self, msg: &[u8], ad: &[u8], nonce: &[u8], key: &[u8]) -> Result<Vec<u8>> {
-        init();
         let func = format!("{}_encrypt", self.func);
         self.check(&func, nonce, key)?;
         if ZSTR_MAX_LEN - msg.len() <= self.abytes {
@@ -133,36 +109,14 @@ impl Aead {
         if too_long {
             return Err(exc("message too long for a single key"));
         }
-        let mut out = vec![0u8; msg.len() + self.abytes];
-        let mut real = 0u64;
-        // SAFETY: `out` has room for the message plus the tag; nonce and key
-        // lengths were checked; `nsec` is unused (NULL).
-        let rc = unsafe {
-            (self.enc)(
-                out.as_mut_ptr(),
-                &raw mut real,
-                ptr(msg),
-                mlen,
-                ptr(ad),
-                ad.len() as u64,
-                std::ptr::null(),
-                nonce.as_ptr(),
-                key.as_ptr(),
-            )
-        };
-        if rc != 0 {
-            return Err(internal());
-        }
-        let real = usize::try_from(real).map_err(|_| overflow())?;
-        if real == 0 || real >= ZSTR_MAX_LEN || real > out.len() {
+        let out = (self.enc)(msg, ad, nonce, &fixed(key)?)?;
+        if out.is_empty() || out.len() >= ZSTR_MAX_LEN {
             return Err(overflow());
         }
-        out.truncate(real);
         Ok(out)
     }
 
     fn decrypt(&self, ct: &[u8], ad: &[u8], nonce: &[u8], key: &[u8]) -> Result<Option<Vec<u8>>> {
-        init();
         let func = format!("{}_decrypt", self.func);
         self.check(&func, nonce, key)?;
         if ct.len() < self.abytes {
@@ -178,40 +132,14 @@ impl Aead {
         if ct.len() >= ZSTR_MAX_LEN {
             return Err(overflow());
         }
-        let mut out = vec![0u8; ct.len()];
-        let mut real = 0u64;
-        // SAFETY: `out` is at least as long as the plaintext can be.
-        let rc = unsafe {
-            (self.dec)(
-                out.as_mut_ptr(),
-                &raw mut real,
-                std::ptr::null_mut(),
-                ct.as_ptr(),
-                ct.len() as u64,
-                ptr(ad),
-                ad.len() as u64,
-                nonce.as_ptr(),
-                key.as_ptr(),
-            )
-        };
-        if rc != 0 {
-            return Ok(None);
-        }
-        let real = usize::try_from(real).map_err(|_| overflow())?;
-        if real > out.len() {
-            return Err(overflow());
-        }
-        out.truncate(real);
-        Ok(Some(out))
+        (self.dec)(ct, ad, nonce, &fixed(key)?)
     }
 }
 
 /// `sodium_crypto_aead_aes256gcm_is_available()`: whether the CPU has the
 /// AES-NI/PCLMUL (or `ARMv8` crypto) support libsodium requires.
 pub fn aes256gcm_is_available() -> bool {
-    init();
-    // SAFETY: no preconditions after sodium_init().
-    unsafe { ffi::crypto_aead_aes256gcm_is_available() == 1 }
+    core::aes256gcm_is_available()
 }
 
 /// `sodium_crypto_aead_aes256gcm_encrypt($message, $additional_data, $nonce, $key)`.

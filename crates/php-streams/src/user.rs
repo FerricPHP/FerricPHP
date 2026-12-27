@@ -7,7 +7,7 @@
 //! User-space stream wrappers (`main/streams/userspace.c`).
 //!
 //! `stream_wrapper_register()` binds a protocol to a PHP class. The VM
-//! implements [`UserWrapperClass`] (instantiation) and [`UserStreamObject`]
+//! implements [`UserWrapperClass`] (instantiation) and the [`UserHooks`]
 //! (method calls); this module implements PHP's calling protocol on top:
 //! which methods are called with which arguments, how return values are
 //! interpreted, and the exact warnings for missing methods and bad returns.
@@ -15,6 +15,8 @@
 use std::fmt;
 use std::os::fd::RawFd;
 use std::rc::Rc;
+
+use php_runtime::Obj;
 
 use crate::context::ContextRef;
 use crate::diag::{Severity, StreamErrorCode};
@@ -64,21 +66,83 @@ pub mod methods {
     pub const CAST: &str = "stream_cast";
 }
 
-/// A user wrapper object (an instance of the registered class).
-pub trait UserStreamObject: fmt::Debug {
-    /// `zend_call_method_if_exists()`: calls `method` with `args`. By-ref
-    /// arguments (the 4th argument of `stream_open`) are written back into
-    /// `args`. Returns [`UserCall::NotImplemented`] when the method does not
-    /// exist and [`UserCall::Threw`] when it threw.
-    fn call(&mut self, method: &str, args: &mut [Value]) -> UserCall;
-
-    /// `zend_is_callable_ex()` for `method` on this object.
-    fn is_callable(&self, method: &str) -> bool;
-
+/// How the VM calls user wrapper objects: one static table, so that a
+/// stream holds the object and a thin pointer to its calls, the two
+/// pointers of C's `php_userstream_data`.
+#[derive(Debug)]
+pub struct UserHooks {
+    /// `zend_call_method_if_exists()`: calls `method` on the object with
+    /// `args`. By-ref arguments (the 4th argument of `stream_open`) are
+    /// written back into `args`. Returns [`UserCall::NotImplemented`] when
+    /// the method does not exist and [`UserCall::Threw`] when it threw.
+    pub call: fn(&Obj, &str, &mut [Value]) -> UserCall,
+    /// `zend_is_callable_ex()` for a method of the object.
+    pub is_callable: fn(&Obj, &str) -> bool,
     /// Resolves a stream resource returned by `stream_cast()` to a file
     /// descriptor (`php_stream_cast` on the returned stream).
-    fn cast_stream(&mut self, _stream_id: u64, _kind: CastAs) -> Option<RawFd> {
-        None
+    pub cast_stream: fn(u64, CastAs) -> Option<RawFd>,
+}
+
+/// A user wrapper object (an instance of the registered class), with the
+/// hooks that call it.
+#[derive(Clone)]
+pub struct UserObject {
+    obj: Obj,
+    hooks: &'static UserHooks,
+}
+
+// `php_userstream_data` is `{wrapper, object}`: the ops of a user stream
+// take the same 16 bytes.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<UserObject>() == 16);
+
+impl UserObject {
+    /// `obj`, called through `hooks`.
+    #[must_use]
+    pub fn new(obj: Obj, hooks: &'static UserHooks) -> Self {
+        UserObject { obj, hooks }
+    }
+
+    /// The PHP object.
+    #[must_use]
+    pub fn object(&self) -> &Obj {
+        &self.obj
+    }
+
+    /// Calls `method` (see [`UserHooks::call`]).
+    pub fn call(&self, method: &str, args: &mut [Value]) -> UserCall {
+        (self.hooks.call)(&self.obj, method, args)
+    }
+
+    /// Whether `method` is callable (see [`UserHooks::is_callable`]).
+    #[must_use]
+    pub fn is_callable(&self, method: &str) -> bool {
+        (self.hooks.is_callable)(&self.obj, method)
+    }
+
+    fn cast_stream(&self, stream_id: u64, kind: CastAs) -> Option<RawFd> {
+        (self.hooks.cast_stream)(stream_id, kind)
+    }
+
+    /// The class name in messages (`ZSTR_VAL(us->wrapper->ce->name)`).
+    fn class_name(&self) -> String {
+        self.obj.class_name().to_string_lossy()
+    }
+
+    fn not_impl(&self, st: &StreamState, method: &str, suffix: &str) {
+        st.warn(
+            StreamErrorCode::NotImplemented,
+            format!(
+                "{}::{method} is not implemented!{suffix}",
+                self.class_name()
+            ),
+        );
+    }
+}
+
+impl fmt::Debug for UserObject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("UserObject").field(&self.obj).finish()
     }
 }
 
@@ -90,7 +154,7 @@ pub trait UserWrapperClass: fmt::Debug {
     /// `user_stream_create_object()`: instantiates the class, sets the
     /// `context` property and calls the constructor. `None` when an
     /// exception was thrown.
-    fn instantiate(&self, context: Option<&ContextRef>) -> Option<Box<dyn UserStreamObject>>;
+    fn instantiate(&self, context: Option<&ContextRef>) -> Option<UserObject>;
 }
 
 /// The wrapper created by `stream_wrapper_register()`.
@@ -232,7 +296,7 @@ impl Wrapper for UserWrapper {
         let old_include = state::in_user_include();
         if !self.is_url
             && options & STREAM_OPEN_FOR_INCLUDE != 0
-            && !state::settings().allow_url_include
+            && !state::with_settings(|s| s.allow_url_include)
         {
             state::set_in_user_include(true);
         }
@@ -248,7 +312,7 @@ impl Wrapper for UserWrapper {
         flags: u32,
         context: Option<&ContextRef>,
     ) -> Option<Result<StatBuf, ()>> {
-        let Some(mut obj) = self.class.instantiate(context) else {
+        let Some(obj) = self.class.instantiate(context) else {
             return Some(Err(()));
         };
         let mut args = [Value::Str(path.to_vec()), Value::Int(i64::from(flags))];
@@ -286,7 +350,7 @@ impl Wrapper for UserWrapper {
         }
         state::set_user_stream_current_filename(Some(path.to_vec()));
         let r = (|| {
-            let mut obj = self
+            let obj = self
                 .class
                 .instantiate(context)
                 .ok_or_else(OpenError::exception)?;
@@ -302,12 +366,7 @@ impl Wrapper for UserWrapper {
                     ..OpenError::default()
                 }),
                 UserCall::Returned(v) if v.is_true() => {
-                    let ops = UserStreamOps {
-                        obj,
-                        class: self.class_name(),
-                        dir: true,
-                    };
-                    Ok(Stream::new(Box::new(ops), "r"))
+                    Ok(Stream::new(Box::new(UserDirOps { obj }), "r"))
                 }
                 UserCall::Returned(_) => Err(OpenError::msg(format!(
                     "\"{}::{}\" call failed",
@@ -398,7 +457,7 @@ impl UserWrapper {
         opened_path: &mut Option<Vec<u8>>,
         context: Option<&ContextRef>,
     ) -> Result<Stream, OpenError> {
-        let mut obj = self
+        let obj = self
             .class
             .instantiate(context)
             .ok_or_else(OpenError::exception)?;
@@ -422,12 +481,7 @@ impl UserWrapper {
                 if let Value::Str(p) = &args[3] {
                     *opened_path = Some(p.clone());
                 }
-                let ops = UserStreamOps {
-                    obj,
-                    class: self.class_name(),
-                    dir: false,
-                };
-                Ok(Stream::new(Box::new(ops), mode))
+                Ok(Stream::new(Box::new(UserStreamOps { obj }), mode))
             }
             UserCall::Returned(_) => Err(OpenError::msg(format!(
                 "\"{}::{}\" call failed",
@@ -438,7 +492,7 @@ impl UserWrapper {
     }
 
     fn simple_op(&self, method: &str, mut args: Vec<Value>, context: Option<&ContextRef>) -> bool {
-        let Some(mut obj) = self.class.instantiate(context) else {
+        let Some(obj) = self.class.instantiate(context) else {
             return false;
         };
         match obj.call(method, &mut args) {
@@ -457,18 +511,21 @@ impl UserWrapper {
     }
 }
 
-/// Stream ops for user-space streams (`php_stream_userspace_ops` and
-/// `php_stream_userspace_dir_ops`).
+/// Stream ops for user-space streams (`php_stream_userspace_ops`).
 #[derive(Debug)]
 pub struct UserStreamOps {
-    obj: Box<dyn UserStreamObject>,
-    class: String,
-    dir: bool,
+    obj: UserObject,
+}
+
+/// Stream ops for user-space directories (`php_stream_userspace_dir_ops`).
+#[derive(Debug)]
+pub struct UserDirOps {
+    obj: UserObject,
 }
 
 thread_local! {
     /// Streams running a user-space method with `PHP_STREAM_FLAG_NO_FCLOSE`
-    /// set (read, write, flush, eof, seek, tell, cast, set_option).
+    /// set (read, write, flush, eof, seek, tell, cast, `set_option`).
     static GUARDED: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -493,16 +550,12 @@ pub fn without_fclose<R>(id: u64, f: impl FnOnce() -> R) -> R {
 
 impl UserStreamOps {
     /// The wrapper object (`wrapper_data` in the meta data).
-    pub fn object(&self) -> &dyn UserStreamObject {
-        &*self.obj
+    #[must_use]
+    pub fn object(&self) -> &UserObject {
+        &self.obj
     }
 
-    /// Mutable access to the wrapper object.
-    pub fn object_mut(&mut self) -> &mut dyn UserStreamObject {
-        &mut *self.obj
-    }
-
-    fn guarded(&mut self, st: &mut StreamState, method: &str, args: &mut [Value]) -> UserCall {
+    fn guarded(&self, st: &mut StreamState, method: &str, args: &mut [Value]) -> UserCall {
         let orig = st.flags & flags::NO_FCLOSE;
         st.flags |= flags::NO_FCLOSE;
         GUARDED.with(|g| g.borrow_mut().push(st.id));
@@ -516,13 +569,10 @@ impl UserStreamOps {
     }
 
     fn not_impl(&self, st: &StreamState, method: &str, suffix: &str) {
-        st.warn(
-            StreamErrorCode::NotImplemented,
-            format!("{}::{method} is not implemented!{suffix}", self.class),
-        );
+        self.obj.not_impl(st, method, suffix);
     }
 
-    fn check_liveness(&mut self, st: &mut StreamState) -> i64 {
+    fn check_liveness(&self, st: &mut StreamState) -> i64 {
         match self.obj.call(methods::EOF, &mut []) {
             UserCall::NotImplemented => {
                 self.not_impl(st, methods::EOF, " Assuming EOF");
@@ -535,7 +585,7 @@ impl UserStreamOps {
                     StreamErrorCode::UserspaceInvalidReturn,
                     format!(
                         "{}::{} value must be of type bool, {} given",
-                        self.class,
+                        self.obj.class_name(),
                         methods::EOF,
                         v.type_name()
                     ),
@@ -548,21 +598,14 @@ impl UserStreamOps {
 
 impl StreamOps for UserStreamOps {
     fn label(&self) -> &'static str {
-        if self.dir {
-            "user-space-dir"
-        } else {
-            "user-space"
-        }
+        LABEL
     }
 
     fn is_userspace(&self) -> bool {
-        !self.dir
+        true
     }
 
     fn read(&mut self, st: &mut StreamState, buf: &mut [u8]) -> Result<usize, OpFailed> {
-        if self.dir {
-            return Err(OpFailed);
-        }
         let count = buf.len();
         let mut args = [Value::Int(i64::try_from(count).unwrap_or(i64::MAX))];
         let ret = self.guarded(st, methods::READ, &mut args);
@@ -580,7 +623,7 @@ impl StreamOps for UserStreamOps {
                 StreamErrorCode::UserspaceInvalidReturn,
                 format!(
                     "{}::{} - read {} bytes more data than requested ({didread} read, {count} max) - excess data will be lost",
-                    self.class,
+                    self.obj.class_name(),
                     methods::READ,
                     didread - count
                 ),
@@ -607,10 +650,6 @@ impl StreamOps for UserStreamOps {
         Ok(didread)
     }
 
-    fn can_write(&self) -> bool {
-        !self.dir
-    }
-
     fn write(&mut self, st: &mut StreamState, buf: &[u8]) -> Result<usize, OpFailed> {
         let mut args = [Value::Str(buf.to_vec())];
         let ret = self.guarded(st, methods::WRITE, &mut args);
@@ -628,7 +667,7 @@ impl StreamOps for UserStreamOps {
                 StreamErrorCode::UserspaceInvalidReturn,
                 format!(
                     "{}::{} wrote {} bytes more data than requested ({didwrite} written, {count} max)",
-                    self.class,
+                    self.obj.class_name(),
                     methods::WRITE,
                     didwrite - count
                 ),
@@ -639,19 +678,11 @@ impl StreamOps for UserStreamOps {
     }
 
     fn close(&mut self, _st: &mut StreamState, _preserve: bool) -> i32 {
-        let m = if self.dir {
-            methods::DIR_CLOSE
-        } else {
-            methods::CLOSE
-        };
-        let _ = self.obj.call(m, &mut []);
+        let _ = self.obj.call(methods::CLOSE, &mut []);
         0
     }
 
     fn flush(&mut self, st: &mut StreamState) -> i32 {
-        if self.dir {
-            return 0;
-        }
         // With `PHP_STREAM_FLAG_NO_FCLOSE` too (GH-25586): a
         // `stream_flush()` that closes its own stream only gets a warning,
         // as the stream is still in use by the caller of the flush.
@@ -667,10 +698,6 @@ impl StreamOps for UserStreamOps {
     }
 
     fn seek(&mut self, st: &mut StreamState, offset: i64, whence: i32, newpos: &mut i64) -> bool {
-        if self.dir {
-            let _ = self.obj.call(methods::DIR_REWIND, &mut []);
-            return true;
-        }
         let mut args = [Value::Int(offset), Value::Int(i64::from(whence))];
         match self.guarded(st, methods::SEEK, &mut args) {
             UserCall::NotImplemented => {
@@ -694,9 +721,6 @@ impl StreamOps for UserStreamOps {
     }
 
     fn stat(&mut self, st: &mut StreamState) -> Option<StatBuf> {
-        if self.dir {
-            return None;
-        }
         match self.obj.call(methods::STAT, &mut []) {
             UserCall::NotImplemented => {
                 self.not_impl(st, methods::STAT, "");
@@ -709,9 +733,6 @@ impl StreamOps for UserStreamOps {
 
     #[allow(clippy::too_many_lines)] // a direct port of the C function
     fn set_option(&mut self, st: &mut StreamState, opt: &mut StreamOption<'_>) -> i64 {
-        if self.dir {
-            return OPT_NOTIMPL;
-        }
         match opt {
             StreamOption::CheckLiveness => self.check_liveness(st),
             StreamOption::Locking(op) => {
@@ -770,7 +791,7 @@ impl StreamOps for UserStreamOps {
                             StreamErrorCode::UserspaceInvalidReturn,
                             format!(
                                 "{}::{} value must be of type bool, {} given",
-                                self.class,
+                                self.obj.class_name(),
                                 methods::TRUNCATE,
                                 v.type_name()
                             ),
@@ -819,9 +840,6 @@ impl StreamOps for UserStreamOps {
     }
 
     fn cast(&mut self, st: &mut StreamState, kind: CastAs, report_errors: bool) -> Option<RawFd> {
-        if self.dir {
-            return None;
-        }
         let arg = match kind {
             CastAs::FdForSelect => 3,
             _ => 0,
@@ -839,7 +857,11 @@ impl StreamOps for UserStreamOps {
                     if report_errors {
                         st.warn(
                             StreamErrorCode::UserspaceInvalidReturn,
-                            format!("{}::{} must not return itself", self.class, methods::CAST),
+                            format!(
+                                "{}::{} must not return itself",
+                                self.obj.class_name(),
+                                methods::CAST
+                            ),
                         );
                     }
                     None
@@ -851,7 +873,7 @@ impl StreamOps for UserStreamOps {
                             StreamErrorCode::UserspaceInvalidReturn,
                             format!(
                                 "{}::{} must return a stream resource",
-                                self.class,
+                                self.obj.class_name(),
                                 methods::CAST
                             ),
                         );
@@ -863,13 +885,60 @@ impl StreamOps for UserStreamOps {
         }
     }
 
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl UserDirOps {
+    /// The wrapper object.
+    #[must_use]
+    pub fn object(&self) -> &UserObject {
+        &self.obj
+    }
+}
+
+impl StreamOps for UserDirOps {
+    fn label(&self) -> &'static str {
+        "user-space-dir"
+    }
+
+    fn read(&mut self, _st: &mut StreamState, _buf: &mut [u8]) -> Result<usize, OpFailed> {
+        Err(OpFailed)
+    }
+
+    fn can_write(&self) -> bool {
+        false
+    }
+
+    fn close(&mut self, _st: &mut StreamState, _preserve: bool) -> i32 {
+        let _ = self.obj.call(methods::DIR_CLOSE, &mut []);
+        0
+    }
+
+    fn can_seek(&self) -> bool {
+        true
+    }
+
+    fn seek(
+        &mut self,
+        _st: &mut StreamState,
+        _offset: i64,
+        _whence: i32,
+        _newpos: &mut i64,
+    ) -> bool {
+        let _ = self.obj.call(methods::DIR_REWIND, &mut []);
+        true
+    }
+
     fn readdir(&mut self, st: &mut StreamState) -> Option<Vec<u8>> {
-        if !self.dir {
-            return None;
-        }
         match self.obj.call(methods::DIR_READ, &mut []) {
             UserCall::NotImplemented => {
-                self.not_impl(st, methods::DIR_READ, "");
+                self.obj.not_impl(st, methods::DIR_READ, "");
                 None
             }
             UserCall::Threw | UserCall::Returned(Value::Bool(_)) => None,
@@ -909,7 +978,11 @@ pub fn rewind_dir(stream: &mut Stream) {
 
 /// Message helper for the VM: the class name of a user stream.
 pub fn class_of(stream: &Stream) -> Option<String> {
-    stream.ops_as::<UserStreamOps>().map(|o| o.class.clone())
+    let obj = match stream.ops_as::<UserStreamOps>() {
+        Some(o) => &o.obj,
+        None => &stream.ops_as::<UserDirOps>()?.obj,
+    };
+    Some(obj.class_name())
 }
 
 #[cfg(test)]

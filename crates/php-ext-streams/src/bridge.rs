@@ -29,12 +29,19 @@ thread_local! {
     /// The first exception (or exit) raised inside a callback, re-raised
     /// when control returns to the native function.
     static PENDING: RefCell<Option<Throw>> = const { RefCell::new(None) };
+    /// Whether [`PENDING`] holds a throw: every stream call asks, almost
+    /// always for none (a `Cell`, no borrow).
+    static PENDING_SET: Cell<bool> = const { Cell::new(false) };
     /// While set, [`flush_diags`] leaves the diagnostics queued (a hook is
     /// running with its stream taken out of the resource).
     static DEFER_FLUSH: Cell<bool> = const { Cell::new(false) };
-    /// The contexts of the running (nested) operations.
-    static OP_CONTEXTS: RefCell<Vec<Option<php_streams::context::ContextRef>>> =
+    /// The contexts of the running (nested) operations that have one, each
+    /// with its operation's depth: most operations have none (the default
+    /// context is no operation context), and push nothing.
+    static OP_CONTEXTS: RefCell<Vec<(usize, php_streams::context::ContextRef)>> =
         const { RefCell::new(Vec::new()) };
+    /// The number of running operations.
+    static OP_DEPTH: Cell<usize> = const { Cell::new(0) };
     /// The INI generation and the library settings last derived from it
     /// by [`sync_settings`].
     /// The INI generation the settings were read at, the settings, and
@@ -98,23 +105,28 @@ pub fn set_pending(t: Throw) {
         let mut p = p.borrow_mut();
         if p.is_none() {
             *p = Some(t);
+            PENDING_SET.with(|s| s.set(true));
         }
     });
 }
 
 /// Whether a callback threw.
 pub fn has_pending() -> bool {
-    PENDING.with(|p| p.borrow().is_some())
+    PENDING_SET.with(Cell::get)
 }
 
 /// Whether a callback raised a fatal error (`zend_bailout()`): unlike an
 /// exception, a bailout skips the cleanup of the native frames it crosses.
 pub fn pending_is_fatal() -> bool {
-    PENDING.with(|p| matches!(*p.borrow(), Some(Throw::Fatal)))
+    has_pending() && PENDING.with(|p| matches!(*p.borrow(), Some(Throw::Fatal)))
 }
 
 /// Takes the pending throw.
 pub fn take_pending() -> Option<Throw> {
+    if !has_pending() {
+        return None;
+    }
+    PENDING_SET.with(|s| s.set(false));
     PENDING.with(|p| p.borrow_mut().take())
 }
 
@@ -144,7 +156,7 @@ pub fn run_stream<R>(vm: &mut Vm, f: impl FnOnce() -> R) -> VmResult<R> {
 const MAX_OPERATION_DEPTH: usize = 1000;
 
 fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
-    let depth = OP_CONTEXTS.with(|s| s.borrow().len());
+    let depth = OP_DEPTH.with(Cell::get);
     if depth >= MAX_OPERATION_DEPTH {
         // php_stream_error_operation_begin() refuses the operation: its
         // errors stay with the enclosing one.
@@ -173,35 +185,102 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
     // ends (`php_stream_error_operation_begin/end`).
     // (Inside a callback the VM is lent out, so `has_vm()` is false: the
     // operation depth tells nested calls apart from stray library calls.)
-    let enclosing = if has_vm() || depth > 0 {
+    // (Most operations start with nothing queued: no queue taken.)
+    // A hook that defers its diagnostics ([`deferring_flush`]) is an
+    // enclosing operation too: what it queued stays its own, and an
+    // operation PHP code runs from it (a `cafile` object's `__toString()`
+    // calling `fopen()`) reports its errors when it ends, under its own
+    // function and line, as `php_stream_error_operation_end()` does.
+    let deferred = DEFER_FLUSH.with(Cell::get);
+    let enclosing = if diag::is_empty() {
+        Vec::new()
+    } else if has_vm() || depth > 0 || deferred {
         diag::take()
     } else {
         let _ = diag::take();
         Vec::new()
     };
     let outer = take_pending();
-    OP_CONTEXTS.with(|s| s.borrow_mut().push(crate::errors::operation_context()));
+    let own = crate::errors::operation_context();
+    let pushed = own.is_some();
+    if let Some(ctx) = own {
+        OP_CONTEXTS.with(|s| s.borrow_mut().push((depth, ctx)));
+    }
+    OP_DEPTH.with(|d| d.set(depth + 1));
+    if deferred {
+        DEFER_FLUSH.with(|d| d.set(false));
+    }
     let r = if sync {
         enter(vm, f)
     } else {
         enter_nosync(vm, f)
     };
-    flush_diags(vm);
-    for d in enclosing.into_iter().rev() {
-        diag::push_front(d);
+    if !diag::is_empty() {
+        flush_diags(vm);
     }
-    // The enclosing operation reports with its own context again.
-    let enclosing_ctx = OP_CONTEXTS.with(|s| {
-        let mut s = s.borrow_mut();
-        s.pop();
-        s.last().cloned()
-    });
-    match enclosing_ctx {
-        Some(ctx) => crate::errors::set_operation_context(ctx),
+    if deferred {
+        DEFER_FLUSH.with(|d| d.set(true));
+    }
+    if !enclosing.is_empty() {
+        for d in enclosing.into_iter().rev() {
+            diag::push_front(d);
+        }
+    }
+    if pushed {
+        let ctx = OP_CONTEXTS.with(|s| s.borrow_mut().pop());
+        drop(ctx);
+    }
+    OP_DEPTH.with(|d| d.set(depth));
+    if depth == 0 {
         // The outermost operation ended: a user wrapper instance made for
         // a URL operation (unlink, stat, ...) is released now.
-        None => crate::userwrap::clear_last_object(),
+        crate::userwrap::clear_last_object();
+    } else {
+        // The enclosing operation reports with its own context again.
+        let ctx = OP_CONTEXTS.with(|s| {
+            s.borrow()
+                .last()
+                .filter(|(d, _)| *d == depth - 1)
+                .map(|(_, c)| std::rc::Rc::clone(c))
+        });
+        crate::errors::set_operation_context(ctx);
     }
+    let inner = take_pending();
+    if let Some(t) = outer {
+        set_pending(t);
+    }
+    match inner {
+        Some(t) => Err(t),
+        None => Ok(r),
+    }
+}
+
+/// Whether no stream operation is running: none on the operation stack,
+/// no VM lent to a callback, and no hook deferring its diagnostics
+/// ([`deferring_flush`]), whose queue a self-contained operation would
+/// take as nobody's.
+pub(crate) fn outermost() -> bool {
+    !has_vm() && OP_DEPTH.with(Cell::get) == 0 && !DEFER_FLUSH.with(Cell::get)
+}
+
+/// [`run_stream`] of an outermost operation ([`outermost`]) that runs no
+/// PHP code and needs no VM: an operation on an open plain-file, memory or
+/// temp stream with no filter and no context. It needs no operation stack
+/// entry and no VM lent; its diagnostics are reported once it has ended,
+/// as `php_stream_error_operation_end()` reports them after it lowers the
+/// operation depth.
+pub(crate) fn run_self_contained<R>(vm: &mut Vm, f: impl FnOnce() -> R) -> VmResult<R> {
+    // Diagnostics queued outside an operation belong to no one (`run_ex`).
+    if !diag::is_empty() {
+        let _ = diag::take();
+    }
+    let outer = take_pending();
+    let r = f();
+    if !diag::is_empty() {
+        flush_diags(vm);
+    }
+    // The outermost operation ended (`run_ex`).
+    crate::userwrap::clear_last_object();
     let inner = take_pending();
     if let Some(t) = outer {
         set_pending(t);
@@ -425,6 +504,36 @@ mod tests {
     fn no_vm_outside_enter() {
         assert!(!has_vm());
         assert!(with_vm(|_| ()).is_none());
+    }
+
+    /// The pending flag follows the slot: the first throw wins, taking it
+    /// empties both.
+    #[test]
+    fn pending_flag_follows_the_slot() {
+        assert!(!has_pending());
+        assert!(take_pending().is_none());
+        set_pending(Throw::Fatal);
+        set_pending(Throw::Fatal);
+        assert!(has_pending());
+        assert!(pending_is_fatal());
+        assert!(matches!(take_pending(), Some(Throw::Fatal)));
+        assert!(!has_pending());
+        assert!(!pending_is_fatal());
+        assert!(take_pending().is_none());
+        assert!(outermost());
+    }
+
+    /// A hook deferring its diagnostics is an enclosing operation: an
+    /// operation run from it is not outermost, and the queue is kept.
+    #[test]
+    fn a_deferring_hook_encloses_operations() {
+        assert!(outermost());
+        deferring_flush(|| {
+            assert!(!outermost());
+            deferring_flush(|| assert!(!outermost()));
+            assert!(!outermost());
+        });
+        assert!(outermost());
     }
 
     #[test]

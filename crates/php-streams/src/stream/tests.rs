@@ -223,6 +223,78 @@ fn copy_between_streams() {
     assert_eq!(b.copy_to_mem(None).unwrap(), b"0123456789");
 }
 
+/// Master's `_php_stream_copy_to_stream_ex()` copies two plain files'
+/// descriptors (`php_io_copy()`), moving both positions by what it copied;
+/// the source is not read through the stream, so it is not at EOF after
+/// it. A source with buffered data, or a destination opened for appending
+/// (`copy_file_range()` refuses `O_APPEND`), copies through the streams,
+/// which read the source to its end.
+#[test]
+fn plain_files_copy_their_descriptors() {
+    let dir = TempDir::new();
+    let (from, to, log) = (dir.file("from"), dir.file("to"), dir.file("log"));
+    let content: Vec<u8> = (0..100_000u32)
+        .map(|i| b'a' + u8::try_from(i % 26).unwrap())
+        .collect();
+    std::fs::write(crate::util::os_path(&from), &content).unwrap();
+    let mut a = open::fopen(&from, "r", false, None).unwrap();
+    let mut b = open::fopen(&to, "w+", false, None).unwrap();
+    assert_eq!(copy_to_stream(&mut a, &mut b, Some(30_000)), (true, 30_000));
+    assert_eq!((a.tell(), b.tell()), (30_000, 30_000));
+    assert_eq!(copy_to_stream(&mut a, &mut b, None), (true, 70_000));
+    assert_eq!((a.tell(), b.tell()), (100_000, 100_000));
+    assert!(!a.eof());
+    b.rewind();
+    assert_eq!(b.copy_to_mem(None).unwrap(), content);
+
+    // Buffered data: through the streams, from the stream's position.
+    a.rewind();
+    assert_eq!(a.read_vec(10).unwrap(), &content[..10]);
+    assert!(a.unread_bytes() > 0);
+    let mut c = open::fopen(&log, "w", false, None).unwrap();
+    assert_eq!(copy_to_stream(&mut a, &mut c, None), (true, 99_990));
+    assert!(a.eof());
+    drop(c);
+    assert_eq!(
+        std::fs::read(crate::util::os_path(&log)).unwrap(),
+        &content[10..]
+    );
+
+    // Appending: through the streams.
+    a.rewind();
+    let mut d = open::fopen(&log, "a", false, None).unwrap();
+    assert_eq!(copy_to_stream(&mut a, &mut d, Some(5)), (true, 5));
+    assert_eq!(copy_to_stream(&mut a, &mut d, None), (true, 99_995));
+    assert!(a.eof());
+    drop(d);
+    assert_eq!(
+        std::fs::read(crate::util::os_path(&log)).unwrap().len(),
+        99_990 + 100_000
+    );
+}
+
+/// A `popen()` pipe is a `FILE*` stream (`_php_stream_fopen_from_pipe()`):
+/// `stream_set_write_buffer()` succeeds on it (php8.5: 0), and it copies
+/// through the stream, so the source reaches EOF (php8.5: true).
+#[test]
+fn a_process_pipe_is_a_stdio_file() {
+    let (rd, wr) = crate::sys::pipe().unwrap();
+    let mut w = crate::plain::stream_from_pipe(std::fs::File::from(wr), "w");
+    assert_eq!(w.tell(), 0);
+    assert!(!w.is_seekable());
+    assert_eq!(
+        w.set_option(&mut StreamOption::WriteBuffer(BufferMode::None, None)),
+        0
+    );
+    assert_eq!(w.write(b"piped"), Ok(5));
+    drop(w);
+    let mut r = crate::plain::stream_from_pipe(std::fs::File::from(rd), "r");
+    let dir = TempDir::new();
+    let mut f = open::fopen(&dir.file("out"), "w", false, None).unwrap();
+    assert_eq!(copy_to_stream(&mut r, &mut f, None), (true, 5));
+    assert!(r.eof());
+}
+
 #[test]
 fn chunk_size_option() {
     let mut m = memory_create(TempMode::Default);
@@ -318,4 +390,128 @@ fn copy_to_mem_after_a_buffered_read() {
             assert!(f.eof());
         }
     }
+}
+
+/// The blocks a stream takes fall in the `zend_mm` bins of php-src
+/// master's: an enclosed `php_stream` 256 (`sizeof` 240) as its data's
+/// 192 and the 64 beside it, the stdio data 192 (with the whole `struct
+/// stat`), the temp data 48 and the memory data 24. A stream moves as one
+/// pointer.
+#[test]
+fn stream_blocks_take_c_bins() {
+    use std::mem::size_of;
+    assert_eq!(size_of::<Stream>(), 8);
+    assert!((161..=STREAM_DATA_BIN).contains(&size_of::<StreamData>()));
+    assert_eq!(size_of::<InnerBlock>(), 64);
+    assert!((161..=192).contains(&size_of::<crate::plain::StdioOps>()));
+    assert!((41..=48).contains(&size_of::<crate::memory::TempOps>()));
+    assert!((17..=24).contains(&size_of::<crate::memory::MemoryOps>()));
+    assert_eq!(size_of::<StreamMode>(), 16);
+}
+
+#[test]
+fn stream_mode_keeps_15_bytes_as_strlcpy() {
+    assert_eq!(StreamMode::new("r+b").as_str(), "r+b");
+    assert_eq!(
+        StreamMode::new("rrrrrrrrrrrrrrrrrrrr").as_str(),
+        "rrrrrrrrrrrrrrr"
+    );
+    // A character cut by the 15th byte is left out.
+    assert_eq!(
+        StreamMode::new("rrrrrrrrrrrrrré").as_str(),
+        "rrrrrrrrrrrrrr"
+    );
+    assert_eq!(StreamMode::new("wb"), "wb");
+}
+
+#[test]
+fn orig_path_keeps_its_nul() {
+    let p = OrigPath::new(b"/tmp/x");
+    assert_eq!(&*p, b"/tmp/x");
+    assert_eq!(p.0.len(), 7);
+}
+
+/// Only a plain stream on descriptor 1 or 2 writes the standard output,
+/// and plain, memory and temp streams run no PHP code.
+#[test]
+fn ops_kinds_for_the_call_fast_paths() {
+    let m = memory_create(TempMode::Default);
+    assert!(m.ops_run_no_php() && !m.ops_write_std_output());
+    let t = temp_create(TempMode::Default, crate::memory::MAX_MEM, None);
+    assert!(t.ops_run_no_php() && !t.ops_write_std_output());
+    let dir = TempDir::new();
+    let path = dir.file("f.txt");
+    std::fs::write(crate::util::os_path(&path), b"hello\n").expect("write");
+    let mut opened = None;
+    let mut f = open::open_wrapper(&path, "r", 0, &mut opened, None).expect("open");
+    assert!(f.ops_run_no_php() && !f.ops_write_std_output());
+    // fgets() finds the line end with memchr().
+    assert_eq!(f.get_line(None).as_deref(), Some(&b"hello\n"[..]));
+    f.close();
+}
+
+/// `_php_stream_open_wrapper_ex()` attaches an explicitly provided
+/// context to the stream, but never `FG(default_context)`.
+#[test]
+fn open_attaches_explicit_contexts_only() {
+    use crate::context::{set_default_context, StreamContext};
+    let dir = TempDir::new();
+    let path = dir.file("c.txt");
+    std::fs::write(crate::util::os_path(&path), b"x").expect("write");
+    let default = StreamContext::new().shared();
+    let explicit = StreamContext::new().shared();
+    set_default_context(Some(&default));
+    let mut opened = None;
+    let mut a = open::open_wrapper(&path, "r", 0, &mut opened, Some(&default)).expect("open");
+    assert!(a.context.is_none());
+    let mut b = open::open_wrapper(&path, "r", 0, &mut opened, Some(&explicit)).expect("open");
+    assert!(b
+        .context
+        .as_ref()
+        .is_some_and(|c| std::rc::Rc::ptr_eq(c, &explicit)));
+    set_default_context(None);
+    a.close();
+    b.close();
+}
+
+/// `_php_stream_free()` calls `php_io_poll_stream_notify_close()` only
+/// for a stream with poll watchers; closing twice (`fclose()`, then the
+/// drop) notifies once.
+#[test]
+fn close_hook_runs_only_while_closes_are_watched() {
+    thread_local! {
+        static SEEN: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn hook(id: u64) {
+        SEEN.with(|s| s.borrow_mut().push(id));
+    }
+    set_close_hook(Some(hook));
+    let mut quiet = memory_create(TempMode::Default);
+    quiet.close();
+    drop(quiet);
+    assert!(SEEN.with(|s| s.borrow().is_empty()));
+    set_closes_watched(true);
+    let mut watched = memory_create(TempMode::Default);
+    let id = watched.id();
+    watched.close();
+    drop(watched);
+    let dropped = memory_create(TempMode::Default);
+    let dropped_id = dropped.id();
+    drop(dropped);
+    assert_eq!(SEEN.with(|s| s.borrow().clone()), [id, dropped_id]);
+    set_closes_watched(false);
+    set_close_hook(None);
+}
+
+/// `_php_stream_opendir()` attaches no context to a directory stream, not
+/// even an explicitly given one: `stream_context_set_option()` on the
+/// handle then makes the stream its own context instead of changing the
+/// caller's.
+#[test]
+fn opendir_attaches_no_context() {
+    let dir = TempDir::new();
+    let ctx = crate::context::StreamContext::new().shared();
+    let d = open::opendir(&dir.path(), 0, Some(&ctx)).expect("opendir");
+    assert!(d.context.is_none());
+    assert_eq!(std::rc::Rc::strong_count(&ctx), 1);
 }

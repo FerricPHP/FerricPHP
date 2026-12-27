@@ -373,6 +373,28 @@ pub struct xmlDtd {
     pub pentities: *mut c_void,
 }
 
+/// `xmlAttribute` (an attribute declaration of a DTD).
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlAttribute {
+    pub _private: *mut c_void,
+    pub type_: c_int,
+    pub name: *const xmlChar,
+    pub children: *mut xmlNode,
+    pub last: *mut xmlNode,
+    pub parent: *mut xmlDtd,
+    pub next: *mut xmlNode,
+    pub prev: *mut xmlNode,
+    pub doc: *mut xmlDoc,
+    pub nexth: *mut xmlAttribute,
+    pub atype: c_int,
+    pub def: c_int,
+    pub defaultValue: *const xmlChar,
+    pub tree: *mut c_void,
+    pub prefix: *const xmlChar,
+    pub elem: *const xmlChar,
+}
+
 /// `xmlEntity`.
 #[repr(C)]
 #[derive(Debug)]
@@ -587,7 +609,6 @@ extern "C" {
     pub fn setvbuf(stream: *mut c_void, buf: *mut c_char, mode: c_int, size: usize) -> c_int;
 }
 
-#[link(name = "xml2")]
 extern "C" {
     // globals
     pub static xmlFree: xmlFreeFunc;
@@ -599,6 +620,9 @@ extern "C" {
     pub fn xmlSetGenericErrorFunc(ctx: *mut c_void, handler: xmlGenericErrorFunc);
     pub fn xmlGetLastError() -> *mut xmlError;
     pub fn xmlResetLastError();
+    /// The thread's `xmlLastError` record (never NULL).
+    pub fn __xmlLastError() -> *mut xmlError;
+    pub fn xmlCopyError(from: *mut xmlError, to: *mut xmlError) -> c_int;
     pub fn xmlCtxtGetLastError(ctx: *mut c_void) -> *mut xmlError;
 
     // entity loading / IO
@@ -646,6 +670,8 @@ extern "C" {
     pub fn xmlCharEncCloseFunc(handler: *mut xmlCharEncodingHandler) -> c_int;
     pub fn xmlFindCharEncodingHandler(name: *const c_char) -> *mut xmlCharEncodingHandler;
     pub fn xmlParseCharEncoding(name: *const c_char) -> c_int;
+    /// The C library's (locale-dependent) `toupper`.
+    pub fn toupper(c: c_int) -> c_int;
 
     // URIs
     pub fn xmlParseURI(s: *const c_char) -> *mut xmlURI;
@@ -654,6 +680,20 @@ extern "C" {
     pub fn xmlFreeURI(uri: *mut xmlURI);
     pub fn xmlURIUnescapeString(s: *const c_char, len: c_int, target: *mut c_char) -> *mut c_char;
     pub fn xmlURIEscapeStr(s: *const xmlChar, list: *const xmlChar) -> *mut xmlChar;
+    pub fn xmlParseURIRaw(s: *const c_char, raw: c_int) -> *mut xmlURI;
+    pub fn xmlSaveUri(uri: *mut xmlURI) -> *mut xmlChar;
+    pub fn xmlBuildURI(uri: *const xmlChar, base: *const xmlChar) -> *mut xmlChar;
+    pub fn xmlNormalizeURIPath(path: *mut c_char) -> c_int;
+    pub fn xmlCanonicPath(path: *const xmlChar) -> *mut xmlChar;
+    pub fn xmlPathToURI(path: *const xmlChar) -> *mut xmlChar;
+
+    // UTF-8 strings
+    pub fn xmlGetUTF8Char(utf: *const u8, len: *mut c_int) -> c_int;
+    pub fn xmlUTF8Strlen(utf: *const xmlChar) -> c_int;
+    pub fn xmlUTF8Strsize(utf: *const xmlChar, len: c_int) -> c_int;
+    pub fn xmlUTF8Strndup(utf: *const xmlChar, len: c_int) -> *mut xmlChar;
+    pub fn xmlUTF8Strpos(utf: *const xmlChar, pos: c_int) -> *const xmlChar;
+    pub fn xmlUTF8Strsub(utf: *const xmlChar, start: c_int, len: c_int) -> *mut xmlChar;
 
     // parser contexts
     pub fn xmlCreatePushParserCtxt(
@@ -692,10 +732,47 @@ extern "C" {
     // entities
     pub fn xmlGetPredefinedEntity(name: *const xmlChar) -> *mut xmlEntity;
     pub fn xmlGetDocEntity(doc: *const xmlDoc, name: *const xmlChar) -> *mut xmlEntity;
+    pub fn xmlGetDtdAttrDesc(
+        dtd: *mut xmlDtd,
+        elem: *const xmlChar,
+        name: *const xmlChar,
+    ) -> *mut xmlAttribute;
+    pub fn xmlGetDtdQAttrDesc(
+        dtd: *mut xmlDtd,
+        elem: *const xmlChar,
+        name: *const xmlChar,
+        prefix: *const xmlChar,
+    ) -> *mut xmlAttribute;
+    pub fn xmlGetNoNsProp(node: *const xmlNode, name: *const xmlChar) -> *mut xmlChar;
 
     // strings
     pub fn xmlStrlen(s: *const xmlChar) -> c_int;
     pub fn xmlValidateName(value: *const xmlChar, space: c_int) -> c_int;
+    pub fn xmlValidateNCName(value: *const xmlChar, space: c_int) -> c_int;
+    pub fn xmlValidateQName(value: *const xmlChar, space: c_int) -> c_int;
+    pub fn xmlSplitQName2(name: *const xmlChar, prefix: *mut *mut xmlChar) -> *mut xmlChar;
+    pub fn xmlSplitQName3(name: *const xmlChar, len: *mut c_int) -> *const xmlChar;
+    pub fn xmlIsChar(ch: c_uint) -> c_int;
+    pub fn xmlIsBlank(ch: c_uint) -> c_int;
+    pub fn xmlIsBaseChar(ch: c_uint) -> c_int;
+    pub fn xmlIsIdeographic(ch: c_uint) -> c_int;
+    pub fn xmlIsDigit(ch: c_uint) -> c_int;
+    pub fn xmlIsCombining(ch: c_uint) -> c_int;
+    pub fn xmlIsExtender(ch: c_uint) -> c_int;
+    pub fn xmlStrdup(cur: *const xmlChar) -> *mut xmlChar;
+    pub fn xmlReadMemory(
+        buffer: *const c_char,
+        size: c_int,
+        url: *const c_char,
+        encoding: *const c_char,
+        options: c_int,
+    ) -> *mut xmlDoc;
+    pub fn xmlEncodeEntitiesReentrant(doc: *mut xmlDoc, input: *const xmlChar) -> *mut xmlChar;
+    pub fn htmlGetMetaEncoding(doc: *mut xmlDoc) -> *const xmlChar;
+    pub fn xmlGetNsList(doc: *const xmlDoc, node: *const xmlNode) -> *mut *mut xmlNs;
+    pub fn xmlGetIntSubset(doc: *const xmlDoc) -> *mut xmlDtd;
+    pub fn xmlIsBlankNode(node: *const xmlNode) -> c_int;
+    pub fn htmlNewDocNoDtD(uri: *const xmlChar, external_id: *const xmlChar) -> *mut xmlDoc;
 
     // tree
     pub fn xmlNewDoc(version: *const xmlChar) -> *mut xmlDoc;
@@ -731,6 +808,11 @@ extern "C" {
     pub fn xmlFreeNode(node: *mut xmlNode);
     pub fn xmlFreeProp(attr: *mut xmlAttr);
     pub fn xmlNodeGetContent(node: *const xmlNode) -> *mut xmlChar;
+    pub fn xmlNodeListGetString(
+        doc: *mut xmlDoc,
+        list: *const xmlNode,
+        in_line: c_int,
+    ) -> *mut xmlChar;
     #[cfg(not(target_arch = "wasm32"))]
     pub fn xmlNodeSetContent(node: *mut xmlNode, content: *const xmlChar);
     #[cfg(target_arch = "wasm32")]

@@ -1,0 +1,100 @@
+/* buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+   Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9;
+  --card: #fff;
+  --text: #1d232b;
+  --muted: #69727d;
+  --line: #dde1e6;
+  --accent: #b7410e;
+  --ok: #1f7a3a;
+  --bad: #b3261e;
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171b;
+    --card: #1d2127;
+    --text: #e6e8eb;
+    --muted: #98a1ab;
+    --line: #313740;
+    --accent: #f08a4b;
+    --ok: #5cc27b;
+    --bad: #f2827a;
+  }
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+a { color: var(--accent); }
+code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; }
+h1 { font-size: 1.35rem; margin: 0; }
+h2 { font-size: 1.1rem; margin: 0 0 0.5rem; }
+
+header {
+  display: flex; align-items: center; gap: 1rem;
+  padding: 0.8rem 1.5rem; border-bottom: 1px solid var(--line); background: var(--card);
+}
+header a { text-decoration: none; }
+.status { margin-left: auto; color: var(--muted); font-size: 0.9rem; }
+.status.ok { color: var(--ok); }
+.status.bad { color: var(--bad); }
+
+main { padding: 1.5rem; }
+.narrow { max-width: 46rem; margin: 0 auto; }
+.muted { color: var(--muted); font-size: 0.9rem; }
+.notice { padding: 0.6rem 0.9rem; border-left: 3px solid var(--ok); background: var(--card); }
+.notice.bad { border-color: var(--bad); }
+
+.card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  padding: 1rem; margin: 0 0 1rem;
+}
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 1rem; }
+.card.link { display: block; color: inherit; text-decoration: none; margin: 0; }
+.card.link:hover { border-color: var(--accent); }
+.card.link h2 { color: var(--accent); }
+
+label { display: block; margin: 0 0 0.6rem; font-size: 0.9rem; color: var(--muted); }
+input, textarea, button { font: inherit; }
+input, textarea {
+  width: 100%; padding: 0.45rem 0.6rem; margin-top: 0.2rem;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text);
+}
+button {
+  padding: 0.45rem 0.9rem; border: 0; border-radius: 6px;
+  background: var(--accent); color: #fff; cursor: pointer;
+}
+button:disabled { opacity: 0.45; cursor: default; }
+.row { display: flex; gap: 0.5rem; margin: 0 0 0.6rem; }
+.row:last-child { margin-bottom: 0; }
+.row input { margin: 0; }
+
+/* The chat. */
+.chat #login { max-width: 22rem; margin: 2rem auto; }
+#room-view { display: grid; grid-template-columns: 14rem 1fr; gap: 1rem; height: calc(100vh - 7rem); }
+#room-view[hidden] { display: none; }
+#room-view aside { margin: 0; overflow: auto; }
+#users { list-style: none; padding: 0; margin: 0 0 1rem; }
+#users li::before { content: "● "; color: var(--ok); }
+#switch { display: flex; gap: 0.4rem; }
+#switch input { margin: 0; }
+.log-wrap { display: flex; flex-direction: column; margin: 0; min-height: 0; }
+.chat #log { flex: 1; overflow-y: auto; list-style: none; margin: 0 0 0.8rem; padding: 0; }
+.chat #log li { padding: 0.2rem 0; overflow-wrap: anywhere; }
+.chat #log time { color: var(--muted); font-size: 0.8rem; margin-right: 0.3rem; }
+.chat #log .system { color: var(--muted); font-style: italic; }
+.chat #log .announce { color: var(--accent); font-weight: 600; }
+#say { display: flex; gap: 0.5rem; }
+#say input { margin: 0; }
+@media (max-width: 40rem) {
+  #room-view { grid-template-columns: 1fr; height: auto; }
+  .chat #log { max-height: 60vh; }
+}
+
+/* The echo page's log. */
+.narrow #log { list-style: none; font: 0.9rem ui-monospace, SFMono-Regular, Menlo, monospace; min-height: 4rem; }
+.narrow #log li { padding: 0.15rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.narrow #log li:last-child { border-bottom: 0; }

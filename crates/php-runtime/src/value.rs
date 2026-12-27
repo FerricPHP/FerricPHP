@@ -31,16 +31,18 @@
 //! inlined calls, and the interpreter loop (`run_tape`), which inlines its
 //! handlers and through them these accessors, grew to a 256 KiB frame.
 
-pub use crate::reference::PhpRef;
+pub use crate::reference::{PhpRef, TemporaryRef};
 
 use crate::array::ZArray;
 use crate::string::ZStr;
 use std::alloc::{self, Layout};
 use std::any::{Any, TypeId};
-use std::cell::Cell;
+use std::cell::{Cell, UnsafeCell};
 use std::fmt;
+use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::ptr::NonNull;
+use std::rc::{Rc, Weak};
 
 /// `zend_value`: the 8-byte value word of a [`Value`]. Which member is
 /// live is the value's type (`u1.v.type`), as in C.
@@ -2747,44 +2749,383 @@ impl PhpObject for Dummy {
 thread_local! {
     /// `zend_list_insert`'s next index.
     static NEXT_RESOURCE: Cell<i64> = const { Cell::new(1) };
+    /// The type names this thread has looked up, with their index in
+    /// [`KINDS`] (compared by address: callers pass the same constant).
+    static KIND_CACHE: std::cell::RefCell<Vec<(&'static str, u32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// The type name [`kind_index`] found last, with its index: a request
+    /// makes its resources mostly of one type (streams), and a hit is one
+    /// compare instead of a scan of [`KIND_CACHE`].
+    static KIND_LAST: Cell<Option<(&'static str, u32)>> = const { Cell::new(None) };
 }
 
+/// The list entry of block `p`: its address, with its provenance exposed
+/// for [`Resource::find`].
+#[inline]
+fn list_entry(p: NonNull<ResBox>) -> u64 {
+    p.as_ptr().expose_provenance() as u64
+}
+
+/// Bits of [`ResBox::meta`] holding the type index.
+const KIND_BITS: u32 = 10;
+/// The most resource types a process registers.
+const MAX_KINDS: usize = 1 << KIND_BITS;
+const KIND_MASK: u32 = (1 << KIND_BITS) - 1;
+/// `zend_list_close` ran: the type reads as `Unknown`.
+const CLOSED: u32 = 1 << KIND_BITS;
+/// What the payload slot holds: a `Box` (or nothing), an `Rc` or a `Weak`.
+const TAG_SHIFT: u32 = KIND_BITS + 1;
+const TAG_MASK: u32 = 3 << TAG_SHIFT;
+const TAG_BOX: u32 = 0;
+const TAG_RC: u32 = 1 << TAG_SHIFT;
+const TAG_WEAK: u32 = 2 << TAG_SHIFT;
+/// The borrow state of the payload, in the bits above the tag: 0 when
+/// free, the number of readers, or all ones while it is written.
+const BORROW_SHIFT: u32 = TAG_SHIFT + 2;
+const BORROW_ONE: u32 = 1 << BORROW_SHIFT;
+const BORROW_MASK: u32 = u32::MAX << BORROW_SHIFT;
+
+/// The type names (`list_destructors`, whose index `zend_resource.type`
+/// holds): registered once per process, read without a lock.
+static KINDS: [std::sync::OnceLock<&'static str>; MAX_KINDS] =
+    [const { std::sync::OnceLock::new() }; MAX_KINDS];
+/// How many of [`KINDS`] are taken.
+static KINDS_LEN: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+/// The index of type name `kind` (`zend_register_list_destructors_ex`
+/// hands it out once per type).
+#[allow(clippy::inline_always)] // in every resource's registration
+#[inline(always)]
+fn kind_index(kind: &'static str) -> u32 {
+    if let Ok(Some((last, i))) = KIND_LAST.try_with(Cell::get) {
+        if std::ptr::eq(last, kind) {
+            return i;
+        }
+    }
+    let i = kind_index_scan(kind);
+    let _ = KIND_LAST.try_with(|c| c.set(Some((kind, i))));
+    i
+}
+
+/// [`kind_index`] past its last hit: the thread's [`KIND_CACHE`], then the
+/// process-wide [`KINDS`].
+fn kind_index_scan(kind: &'static str) -> u32 {
+    let cached = KIND_CACHE.try_with(|c| {
+        c.borrow()
+            .iter()
+            .find(|(k, _)| std::ptr::eq(*k, kind))
+            .map(|&(_, i)| i)
+    });
+    if let Ok(Some(i)) = cached {
+        return i;
+    }
+    let i = register_kind(kind);
+    let _ = KIND_CACHE.try_with(|c| c.borrow_mut().push((kind, i)));
+    i
+}
+
+fn register_kind(kind: &'static str) -> u32 {
+    let mut len = KINDS_LEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let found = KINDS[..*len]
+        .iter()
+        .position(|k| k.get().is_some_and(|k| *k == kind));
+    let i = found.unwrap_or_else(|| {
+        assert!(*len < MAX_KINDS, "more than {MAX_KINDS} resource types");
+        let _ = KINDS[*len].set(kind);
+        *len += 1;
+        *len - 1
+    });
+    u32::try_from(i).unwrap_or(KIND_MASK)
+}
+
+/// What a resource holds for its extension (`zend_resource.ptr`): the tag
+/// in [`ResBox::meta`] says which field is live.
+union Payload {
+    boxed: ManuallyDrop<Option<Box<dyn Any>>>,
+    rc: ManuallyDrop<Rc<dyn Any>>,
+    weak: ManuallyDrop<Weak<dyn Any>>,
+}
+
+/// A payload taken out of its slot, dropped as what it is.
+enum Taken {
+    Boxed(#[allow(dead_code)] Option<Box<dyn Any>>),
+    Rc(#[allow(dead_code)] Rc<dyn Any>),
+    Weak(#[allow(dead_code)] Weak<dyn Any>),
+}
+
+/// `zend_resource`: the count, the type and state, the number and the
+/// extension's data, 32 bytes as in php-src.
 #[repr(C)]
 struct ResBox {
     count: Cell<u32>,
+    /// The type index, the closed bit, the payload tag and its borrow
+    /// state.
+    meta: Cell<u32>,
     handle: i64,
-    kind: &'static str,
-    closed: Cell<bool>,
-    data: std::cell::RefCell<Option<Box<dyn Any>>>,
+    data: UnsafeCell<Payload>,
+}
+
+impl ResBox {
+    fn tag(&self) -> u32 {
+        self.meta.get() & TAG_MASK
+    }
+
+    fn borrow(&self) -> ResData<'_> {
+        let m = self.meta.get();
+        let b = m & BORROW_MASK;
+        assert!(
+            b != BORROW_MASK && b + BORROW_ONE != BORROW_MASK,
+            "resource data already mutably borrowed"
+        );
+        self.meta.set(m + BORROW_ONE);
+        ResData { b: self }
+    }
+
+    fn borrow_mut(&self) -> ResDataMut<'_> {
+        let m = self.meta.get();
+        assert!(m & BORROW_MASK == 0, "resource data already borrowed");
+        self.meta.set(m | BORROW_MASK);
+        ResDataMut { b: self }
+    }
+
+    /// Takes the payload out, leaving no data.
+    fn take(&self) -> Taken {
+        let m = self.meta.get();
+        assert!(m & BORROW_MASK == 0, "resource data already borrowed");
+        // SAFETY: no borrow is out; the tag names the live field, which is
+        // read out once and replaced.
+        let taken = unsafe {
+            let p = &mut *self.data.get();
+            match m & TAG_MASK {
+                TAG_RC => Taken::Rc(ManuallyDrop::take(&mut p.rc)),
+                TAG_WEAK => Taken::Weak(ManuallyDrop::take(&mut p.weak)),
+                _ => Taken::Boxed(ManuallyDrop::take(&mut p.boxed)),
+            }
+        };
+        // SAFETY: as above; the slot's old contents were moved out.
+        unsafe {
+            (*self.data.get()).boxed = ManuallyDrop::new(None);
+        }
+        self.meta.set((m & !TAG_MASK) | TAG_BOX);
+        taken
+    }
+}
+
+impl Drop for ResBox {
+    fn drop(&mut self) {
+        drop(self.take());
+    }
+}
+
+/// No data, for a resource whose payload is not a `Box`.
+const NO_DATA: Option<Box<dyn Any>> = None;
+
+/// A read borrow of a resource's data ([`Resource::data`]).
+pub struct ResData<'a> {
+    b: &'a ResBox,
+}
+
+impl Deref for ResData<'_> {
+    type Target = Option<Box<dyn Any>>;
+
+    fn deref(&self) -> &Option<Box<dyn Any>> {
+        if self.b.tag() == TAG_BOX {
+            // SAFETY: a read borrow is out, so no writer; the tag says the
+            // `Box` field is live.
+            unsafe { &(*self.b.data.get()).boxed }
+        } else {
+            &NO_DATA
+        }
+    }
+}
+
+impl fmt::Debug for ResData<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&**self, f)
+    }
+}
+
+impl Drop for ResData<'_> {
+    fn drop(&mut self) {
+        self.b.meta.set(self.b.meta.get() - BORROW_ONE);
+    }
+}
+
+/// A write borrow of a resource's data ([`Resource::data_mut`]).
+pub struct ResDataMut<'a> {
+    b: &'a ResBox,
+}
+
+impl Deref for ResDataMut<'_> {
+    type Target = Option<Box<dyn Any>>;
+
+    fn deref(&self) -> &Option<Box<dyn Any>> {
+        // SAFETY: `data_mut` checked that the `Box` field is live; this
+        // borrow excludes all others.
+        unsafe { &(*self.b.data.get()).boxed }
+    }
+}
+
+impl std::ops::DerefMut for ResDataMut<'_> {
+    fn deref_mut(&mut self) -> &mut Option<Box<dyn Any>> {
+        // SAFETY: as in `deref`.
+        unsafe { &mut (*self.b.data.get()).boxed }
+    }
+}
+
+impl fmt::Debug for ResDataMut<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&**self, f)
+    }
+}
+
+impl Drop for ResDataMut<'_> {
+    fn drop(&mut self) {
+        self.b.meta.set(self.b.meta.get() & !BORROW_MASK);
+    }
 }
 
 /// A PHP resource handle (`zend_resource*`): one pointer to a counted block
-/// holding the resource number, its type name and the extension's data.
+/// holding the resource number, its type and the extension's data.
 pub struct Resource(NonNull<ResBox>);
 
 impl Resource {
     /// A new resource of type `kind` with the next free number.
     #[must_use]
     pub fn new(kind: &'static str, data: Option<Box<dyn Any>>) -> Resource {
-        let handle = NEXT_RESOURCE.with(|n| {
-            let h = n.get();
-            n.set(h + 1);
-            h
-        });
-        Resource::with_handle(handle, kind, data)
+        Resource::with_handle(Resource::take_number(), kind, data)
     }
 
     /// A resource with the number `handle`.
     #[must_use]
     pub fn with_handle(handle: i64, kind: &'static str, data: Option<Box<dyn Any>>) -> Resource {
-        let b = Box::new(ResBox {
-            count: Cell::new(1),
+        Resource::alloc(
             handle,
             kind,
-            closed: Cell::new(false),
-            data: std::cell::RefCell::new(data),
+            TAG_BOX,
+            Payload {
+                boxed: ManuallyDrop::new(data),
+            },
+        )
+    }
+
+    /// A new resource of type `kind` sharing `data` with its other holders.
+    #[must_use]
+    pub fn new_rc(kind: &'static str, data: Rc<dyn Any>) -> Resource {
+        Resource::with_handle_rc(Resource::take_number(), kind, data)
+    }
+
+    /// A resource with the number `handle` sharing `data` with its other
+    /// holders (the resource keeps no box of its own around it).
+    #[must_use]
+    pub fn with_handle_rc(handle: i64, kind: &'static str, data: Rc<dyn Any>) -> Resource {
+        Resource::alloc(
+            handle,
+            kind,
+            TAG_RC,
+            Payload {
+                rc: ManuallyDrop::new(data),
+            },
+        )
+    }
+
+    /// A new resource of type `kind` that refers to `data` without keeping
+    /// it alive.
+    #[must_use]
+    pub fn new_weak(kind: &'static str, data: Weak<dyn Any>) -> Resource {
+        Resource::with_handle_weak(Resource::take_number(), kind, data)
+    }
+
+    /// A resource with the number `handle` that refers to `data` without
+    /// keeping it alive.
+    #[must_use]
+    pub fn with_handle_weak(handle: i64, kind: &'static str, data: Weak<dyn Any>) -> Resource {
+        Resource::alloc(
+            handle,
+            kind,
+            TAG_WEAK,
+            Payload {
+                weak: ManuallyDrop::new(data),
+            },
+        )
+    }
+
+    fn alloc(handle: i64, kind: &'static str, tag: u32, data: Payload) -> Resource {
+        let b = Box::new(ResBox {
+            count: Cell::new(1),
+            meta: Cell::new(kind_index(kind) | tag),
+            handle,
+            data: UnsafeCell::new(data),
         });
-        Resource(NonNull::from(Box::leak(b)))
+        let p = NonNull::from(Box::leak(b));
+        crate::rsrc_list::insert(handle, list_entry(p));
+        Resource(p)
+    }
+
+    /// `zend_hash_index_find(&EG(regular_list), handle)`: the live resource
+    /// numbered `handle`, as one more reference to it.
+    #[must_use]
+    pub fn find(handle: i64) -> Option<Resource> {
+        let e = crate::rsrc_list::get(handle)?;
+        let p = NonNull::new(std::ptr::with_exposed_provenance_mut::<ResBox>(
+            usize::try_from(e).ok()?,
+        ))?;
+        // SAFETY: a listed block is live: `free_resource` takes its entry
+        // out before it frees it. The handle made here is a borrowed one,
+        // which is cloned and never dropped.
+        let listed = ManuallyDrop::new(Resource(p));
+        Some(Resource::clone(&listed))
+    }
+
+    /// The resources of `EG(regular_list)` in its order, by number
+    /// (`get_resources()`), closed ones included.
+    #[must_use]
+    pub fn listed() -> Vec<(i64, Resource)> {
+        crate::rsrc_list::entries()
+            .into_iter()
+            .filter_map(|(h, _)| Resource::find(h).map(|r| (h, r)))
+            .collect()
+    }
+
+    /// `zend_destroy_rsrc_list(&EG(regular_list))` at the end of a request:
+    /// the list's block is freed and the next request's starts empty. A
+    /// resource that outlives the request is in no list.
+    pub fn destroy_list() {
+        crate::rsrc_list::destroy();
+    }
+
+    /// `zend_init_rsrc_list()`: a request starts, and its first resource
+    /// makes the list's table (`rsrc_list`).
+    pub fn begin_request() {
+        crate::rsrc_list::begin_request();
+    }
+
+    /// Sets the scope the list's first block is made in when resources
+    /// made before the request wait for it: one whose allocation does not
+    /// count as the script's memory (`rsrc_list`). Once per process.
+    pub fn set_list_prealloc(scope: fn(&mut dyn FnMut())) {
+        crate::rsrc_list::set_prealloc(scope);
+    }
+
+    /// `zend_register_list_destructors_ex()`: registers the type name
+    /// `kind`, as a module does at startup, so that `get_resources($kind)`
+    /// knows it before a resource of it exists.
+    pub fn register_type(kind: &'static str) {
+        let _ = kind_index(kind);
+    }
+
+    /// `zend_fetch_list_dtor_id()`: whether a type named `name` is
+    /// registered.
+    #[must_use]
+    pub fn type_registered(name: &[u8]) -> bool {
+        let len = *KINDS_LEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        KINDS[..len]
+            .iter()
+            .any(|k| k.get().is_some_and(|k| k.as_bytes() == name))
     }
 
     /// Takes the number the next [`new`](Self::new) resource would get, so
@@ -2821,46 +3162,101 @@ impl Resource {
     /// The type name (`get_resource_type()`), `Unknown` once closed.
     #[must_use]
     pub fn kind(&self) -> &'static str {
-        if self.inner().closed.get() {
-            "Unknown"
-        } else {
-            self.inner().kind
-        }
+        self.type_name().unwrap_or("Unknown")
     }
 
     /// The type name (`zend_rsrc_list_get_rsrc_type`): `None` once closed.
     #[must_use]
     pub fn type_name(&self) -> Option<&'static str> {
-        (!self.inner().closed.get()).then_some(self.inner().kind)
+        let m = self.inner().meta.get();
+        if m & CLOSED != 0 {
+            return None;
+        }
+        KINDS[(m & KIND_MASK) as usize].get().copied()
     }
 
-    /// The extension's data.
+    /// The extension's data, if it gave the resource a `Box` of it.
+    ///
+    /// # Panics
+    /// While the data is borrowed for writing.
     #[must_use]
-    pub fn data(&self) -> std::cell::Ref<'_, Option<Box<dyn Any>>> {
-        self.inner().data.borrow()
+    pub fn data(&self) -> ResData<'_> {
+        self.inner().borrow()
     }
 
     /// The extension's data, writable.
+    ///
+    /// # Panics
+    /// While the data is borrowed, or if the resource shares its data
+    /// ([`with_handle_rc`](Self::with_handle_rc),
+    /// [`with_handle_weak`](Self::with_handle_weak)).
     #[must_use]
-    pub fn data_mut(&self) -> std::cell::RefMut<'_, Option<Box<dyn Any>>> {
-        self.inner().data.borrow_mut()
+    pub fn data_mut(&self) -> ResDataMut<'_> {
+        assert!(
+            self.inner().tag() == TAG_BOX,
+            "data_mut on a resource that shares its data"
+        );
+        self.inner().borrow_mut()
+    }
+
+    /// The shared data ([`with_handle_rc`](Self::with_handle_rc)), if it
+    /// is a `T`.
+    #[must_use]
+    pub fn rc<T: Any>(&self) -> Option<Rc<T>> {
+        let b = self.inner();
+        if b.tag() != TAG_RC {
+            return None;
+        }
+        let _guard = b.borrow();
+        // SAFETY: the tag says the `Rc` field is live; a read borrow is out.
+        let rc = unsafe { Rc::clone(&(*b.data.get()).rc) };
+        rc.downcast::<T>().ok()
+    }
+
+    /// The data referred to ([`with_handle_weak`](Self::with_handle_weak)),
+    /// if it is a `T` that is still alive.
+    #[must_use]
+    pub fn upgrade<T: Any>(&self) -> Option<Rc<T>> {
+        let b = self.inner();
+        if b.tag() != TAG_WEAK {
+            return None;
+        }
+        let _guard = b.borrow();
+        // SAFETY: the tag says the `Weak` field is live; a read borrow is
+        // out.
+        let rc = unsafe { (*b.data.get()).weak.upgrade() }?;
+        rc.downcast::<T>().ok()
+    }
+
+    /// Whether the resource refers to its data without keeping it alive
+    /// ([`with_handle_weak`](Self::with_handle_weak)).
+    #[must_use]
+    pub fn is_weak(&self) -> bool {
+        self.inner().tag() == TAG_WEAK
     }
 
     /// Whether the resource was closed (`zend_list_close`).
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.inner().closed.get()
+        self.inner().meta.get() & CLOSED != 0
     }
 
     /// Closes the resource: its data is dropped, its handles stay valid.
+    ///
+    /// # Panics
+    /// While the data is borrowed.
     pub fn close(&self) {
-        self.inner().closed.set(true);
-        drop(self.inner().data.borrow_mut().take());
+        let b = self.inner();
+        b.meta.set(b.meta.get() | CLOSED);
+        drop(b.take());
     }
 
-    /// Runs `f` on the extension's data, if it is a `T`.
+    /// Runs `f` on the extension's data, if it is a boxed `T`.
     pub fn with_data<T: Any, R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-        let mut d = self.inner().data.borrow_mut();
+        if self.inner().tag() != TAG_BOX {
+            return None;
+        }
+        let mut d = self.inner().borrow_mut();
         d.as_mut().and_then(|b| b.downcast_mut::<T>()).map(f)
     }
 
@@ -2876,6 +3272,12 @@ impl Resource {
     #[must_use]
     pub fn refcount(&self) -> u32 {
         self.inner().count.get()
+    }
+
+    /// The block's address: the resource's identity.
+    #[must_use]
+    pub fn addr(&self) -> usize {
+        self.0.as_ptr() as usize
     }
 }
 
@@ -2906,6 +3308,10 @@ impl Drop for Resource {
 #[cold]
 #[inline(never)]
 fn free_resource(p: NonNull<ResBox>) {
+    // SAFETY: the block is live until it is freed below.
+    let handle = unsafe { p.as_ref() }.handle;
+    // Out of the list first: dropping the data may free other resources.
+    crate::rsrc_list::remove(handle, list_entry(p));
     // SAFETY: the last handle is gone; the block came from a `Box`.
     drop(unsafe { Box::from_raw(p.as_ptr()) });
 }
@@ -2919,6 +3325,173 @@ impl fmt::Debug for Resource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `zend_resource` is 32 bytes: the counts and type in 8, the number,
+    /// and the data pointer (here a fat one, 16).
+    #[test]
+    fn resource_block_is_32_bytes() {
+        assert_eq!(std::mem::size_of::<ResBox>(), 32);
+        assert_eq!(std::mem::size_of::<Resource>(), 8);
+    }
+
+    #[test]
+    fn resource_keeps_its_type_until_closed() {
+        let r = Resource::with_handle(7, "stream", Some(Box::new(5u32)));
+        let s = Resource::with_handle(8, "stream-context", None);
+        assert_eq!(
+            (r.handle(), r.kind(), r.type_name()),
+            (7, "stream", Some("stream"))
+        );
+        assert_eq!(s.kind(), "stream-context");
+        // The same name from another constant is the same type.
+        let t = Resource::with_handle(9, String::from("stream").leak(), None);
+        assert_eq!(t.kind(), "stream");
+        assert_eq!(
+            r.data().as_ref().and_then(|d| d.downcast_ref::<u32>()),
+            Some(&5)
+        );
+        assert_eq!(
+            r.with_data(|n: &mut u32| {
+                *n += 1;
+                *n
+            }),
+            Some(6)
+        );
+        let c = r.clone();
+        assert_eq!(r.refcount(), 2);
+        c.close();
+        assert!(r.is_closed());
+        assert_eq!((r.kind(), r.type_name()), ("Unknown", None));
+        assert!(r.data().is_none());
+        assert_eq!(s.type_name(), Some("stream-context"));
+    }
+
+    #[test]
+    fn resource_shares_or_refers_to_its_data() {
+        let cell: Rc<std::cell::Cell<u8>> = Rc::new(std::cell::Cell::new(3));
+        let r = Resource::with_handle_rc(1, "stream", Rc::clone(&cell) as Rc<dyn Any>);
+        assert_eq!(Rc::strong_count(&cell), 2);
+        assert!(r.data().is_none());
+        assert!(r.rc::<u32>().is_none());
+        let got = r.rc::<std::cell::Cell<u8>>().expect("shared data");
+        assert!(Rc::ptr_eq(&got, &cell));
+        drop(got);
+        let w = Resource::with_handle_weak(2, "stream", Rc::downgrade(&cell) as Weak<dyn Any>);
+        assert!(w.is_weak() && !r.is_weak());
+        assert_eq!(Rc::strong_count(&cell), 2);
+        assert!(w
+            .upgrade::<std::cell::Cell<u8>>()
+            .is_some_and(|c| c.get() == 3));
+        assert!(w.rc::<std::cell::Cell<u8>>().is_none());
+        drop(r);
+        assert_eq!(Rc::strong_count(&cell), 1);
+        drop(cell);
+        assert!(w.upgrade::<std::cell::Cell<u8>>().is_none());
+        w.close();
+        assert!(!w.is_weak());
+    }
+
+    /// A resource has the type it was made with however the types of the
+    /// resources made alternate: the last-hit cache of `kind_index`
+    /// answers only for the name it holds.
+    /// `EG(regular_list)` lists each resource under its number while a
+    /// handle to it lives, closed or not; a second block made with a
+    /// listed number is not listed. Resources made outside a request wait
+    /// aside; the request's first resource builds the table with them, in
+    /// the prealloc scope. After `zend_destroy_rsrc_list` a resource of the
+    /// old list is in none.
+    #[test]
+    fn regular_list_holds_live_resources_by_number() {
+        thread_local! {
+            static HIDDEN: Cell<u32> = const { Cell::new(0) };
+        }
+        Resource::set_list_prealloc(|f| {
+            HIDDEN.with(|h| h.set(h.get() + 1));
+            f();
+        });
+        Resource::destroy_list();
+        let a = Resource::with_handle(901, "list-test", None);
+        let b = Resource::with_handle(902, "list-test", None);
+        let dup = Resource::with_handle(901, "list-test", None);
+        let found = Resource::find(901).expect("listed");
+        assert!(Resource::ptr_eq(&found, &a) && !Resource::ptr_eq(&found, &dup));
+        assert_eq!(a.refcount(), 2);
+        drop(found);
+        b.close();
+        let numbers = || -> Vec<i64> { Resource::listed().into_iter().map(|(h, _)| h).collect() };
+        assert_eq!(numbers(), [901, 902]);
+        drop(b);
+        assert!(Resource::find(902).is_none());
+        drop(dup);
+        assert!(Resource::find(901).is_some_and(|r| Resource::ptr_eq(&r, &a)));
+
+        Resource::begin_request();
+        let hidden = HIDDEN.with(Cell::get);
+        let c = Resource::with_handle(903, "list-test", None);
+        assert_eq!(HIDDEN.with(Cell::get), hidden + 1);
+        let more: Vec<Resource> = (904..=920)
+            .map(|h| Resource::with_handle(h, "list-test", None))
+            .collect();
+        assert_eq!(HIDDEN.with(Cell::get), hidden + 1);
+        assert_eq!(
+            numbers(),
+            [901].into_iter().chain(903..=920).collect::<Vec<_>>()
+        );
+        assert!(Resource::find(910).is_some_and(|r| Resource::ptr_eq(&r, &more[6])));
+        drop(more);
+        assert_eq!(numbers(), [901, 903]);
+
+        Resource::destroy_list();
+        assert!(Resource::find(901).is_none());
+        drop(a);
+        let d = Resource::with_handle(901, "list-test", None);
+        assert!(Resource::find(901).is_some_and(|r| Resource::ptr_eq(&r, &d)));
+        drop((c, d));
+        assert!(Resource::listed().is_empty());
+        Resource::destroy_list();
+    }
+
+    /// A type a module registers is known before any resource of it.
+    #[test]
+    fn registered_types_are_known_before_use() {
+        assert!(!Resource::type_registered(b"list-test-registered"));
+        Resource::register_type("list-test-registered");
+        assert!(Resource::type_registered(b"list-test-registered"));
+    }
+
+    #[test]
+    fn resource_types_survive_alternating_kinds() {
+        const A: &str = "kind-cache-test-a";
+        const B: &str = "kind-cache-test-b";
+        for (handle, kind) in (1..).zip([A, B, B, A, A, B, A]) {
+            let r = Resource::with_handle(handle, kind, None);
+            assert_eq!(r.kind(), kind);
+            assert_eq!(r.handle(), handle);
+        }
+        // The same name at another address is the same type.
+        let other: &'static str = String::from(A).leak();
+        assert_eq!(Resource::with_handle(9, other, None).kind(), A);
+    }
+
+    #[test]
+    fn resource_data_borrows_like_a_refcell() {
+        let r = Resource::with_handle(1, "stream", None);
+        {
+            let a = r.data();
+            let b = r.data();
+            assert!(a.is_none() && b.is_none());
+        }
+        *r.data_mut() = Some(Box::new(1i64));
+        let d = r.data();
+        let p = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(r.data_mut())));
+        assert!(p.is_err());
+        drop(d);
+        assert!(r.data().is_some());
+        let shared = Resource::with_handle_rc(2, "stream", Rc::new(0u8) as Rc<dyn Any>);
+        let p = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(shared.data_mut())));
+        assert!(p.is_err());
+        assert!(shared.with_data(|_: &mut u8| ()).is_none());
+    }
 
     /// `ty_in` agrees with `kind()` for every type.
     #[test]

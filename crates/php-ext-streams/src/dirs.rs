@@ -170,12 +170,12 @@ fn close_dir(vm: &mut Vm, r: &Resource, cell: &StreamCell) -> VmResult<Value> {
 }
 
 fn read_dir(vm: &mut Vm, cell: &StreamCell) -> VmResult<Value> {
-    let r = res::with_stream(vm, cell, php_streams::stream::Stream::readdir)?.flatten();
+    let r = res::with_stream(vm, cell, |s| s.readdir())?.flatten();
     Ok(r.map_or(Value::Bool(false), bytes))
 }
 
 fn rewind_dir(vm: &mut Vm, cell: &StreamCell) -> VmResult<Value> {
-    res::with_stream(vm, cell, php_streams::stream::Stream::rewinddir)?;
+    res::with_stream(vm, cell, |s| s.rewinddir())?;
     Ok(Value::Null)
 }
 
@@ -268,7 +268,7 @@ fn glob_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let pattern = path_arg(vm, a, 0)?;
     let flags = a.int(1);
     let r = bridge::run(vm, || {
-        let restricted = !state::settings().open_basedir.is_empty();
+        let restricted = !state::with_settings(|s| s.open_basedir.is_empty());
         glob::glob_with_basedir(&pattern, flags, |p| {
             !restricted || paths::check_open_basedir_ex(p, false)
         })

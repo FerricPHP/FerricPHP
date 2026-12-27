@@ -84,7 +84,6 @@ const _: () = {
     assert!(std::mem::offset_of!(xmlNodeSet, nodeTab) == 8);
 };
 
-#[link(name = "xml2")]
 unsafe extern "C" {
     // Parsing.
     pub fn xmlReadMemory(

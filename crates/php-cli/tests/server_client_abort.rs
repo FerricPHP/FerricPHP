@@ -29,9 +29,9 @@ impl Drop for Server {
     }
 }
 
-fn start(files: &[(&str, &str)]) -> Server {
+fn start(name: &str, files: &[(&str, &str)]) -> Server {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("server-client-abort-{}", std::process::id()));
+        .join(format!("server-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     for (name, source) in files {
@@ -102,7 +102,7 @@ fn wait_for(file: &Path) -> String {
 
 #[test]
 fn a_client_that_goes_away_ends_its_script() {
-    let srv = start(&[
+    let srv = start("client-abort", &[
         (
             "loop.php",
             "<?php
@@ -133,4 +133,35 @@ for ($i = 0; $i < 5000; $i++) {
     abort_after_first_bytes(srv.port, "/kept.php");
     assert_eq!(wait_for(&srv.root.join("kept.txt")), "1");
     assert_eq!(body(srv.port, "/ok.php"), "ok");
+}
+
+/// An exception the `header_register_callback()` callable throws when the
+/// first output sends the headers is the script's, raised in the statement
+/// that wrote: uncaught, it is a fatal error after that output, and the
+/// next statement does not run. Expected from php8.5's own built-in server.
+#[test]
+fn header_callback_exception_stops_the_script_at_its_output() {
+    let srv = start(
+        "header-callback-throw",
+        &[(
+            "t.php",
+            "<?php\nheader_register_callback(function () { throw new Exception(\"cb\"); });\necho \"body\\n\";\necho \"end\\n\";\n",
+        )],
+    );
+    let mut out = Vec::new();
+    get(srv.port, "/t.php")
+        .read_to_end(&mut out)
+        .expect("response");
+    let r = String::from_utf8_lossy(&out);
+    assert!(r.starts_with("HTTP/1.1 200 OK\r\n"), "{r}");
+    let path = srv.root.join("t.php");
+    let body = r.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+    assert_eq!(
+        body,
+        format!(
+            "body\n<br />\n<b>Fatal error</b>:  Uncaught Exception: cb in {p}:2\nStack trace:\n\
+             #0 {p}(3): {{closure:{p}:2}}()\n#1 {{main}}\n  thrown in <b>{p}</b> on line <b>2</b><br />\n",
+            p = path.display()
+        )
+    );
 }

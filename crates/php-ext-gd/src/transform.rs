@@ -25,7 +25,7 @@ fn imagerotate(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let im = image_arg(vm, a, 0)?;
     #[allow(clippy::cast_possible_truncation)]
-    let r = php_gd::filters::rotate(&im, degrees as f32, ci(a.int(2)));
+    let r = im.rotate(degrees as f32, ci(a.int(2)));
     flush(vm)?;
     image_or_false(vm, r)
 }
@@ -78,11 +78,7 @@ fn imagefilter(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         11 => {
             arity(vm, a, 3, 4)?;
             let bs = zpp_long(vm, a, 2)?;
-            let mode = if a.len() > 3 {
-                zpp_bool(vm, a, 3)?
-            } else {
-                false
-            };
+            let mode = a.len() > 3 && zpp_bool(vm, a, 3)?;
             Filter::Pixelate(ci(bs), mode)
         }
         _ => return scatter(vm, a, &im),
@@ -317,7 +313,7 @@ fn imagecropauto(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 ));
             }
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            php_gd::filters::crop_threshold(&im, color as u32, threshold as f32)
+            im.crop_threshold(color as u32, threshold as f32)
         }
         _ => return Err(a.value_error(vm, 2, "must be a valid mode")),
     };

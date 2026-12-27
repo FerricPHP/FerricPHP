@@ -4,15 +4,11 @@
 //! the argon2 backend of `password_hash()` that ext/sodium registers when
 //! the core was built without libargon2 (`sodium_pwhash.c`).
 
-#![allow(unsafe_code)]
-
-use std::ffi::c_char;
-
 use crate::error::{arg, exc, internal, value_arg, Error, Result};
-use crate::{c_string, ffi, init, ZSTR_MAX_LEN};
+use crate::sodium::{argon2, random_array, scrypt};
+use crate::{fixed, ZSTR_MAX_LEN};
 
 const SALTBYTES: usize = 16;
-const STRBYTES: usize = 128;
 const OPSLIMIT_MIN: i64 = 1;
 const OPSLIMIT_MAX: i64 = 4_294_967_295;
 const MEMLIMIT_MIN: i64 = 8192;
@@ -50,7 +46,6 @@ pub fn pwhash(
     algo: i64,
     warn: &mut dyn FnMut(&str),
 ) -> Result<Vec<u8>> {
-    init();
     let f = "sodium_crypto_pwhash";
     if length <= 0 {
         return Err(value_arg(f, 1, "length", "must be greater than 0"));
@@ -110,35 +105,26 @@ pub fn pwhash(
     let len = as_usize(length);
     let mut out = vec![0u8; len];
     #[allow(clippy::cast_possible_truncation)]
-    // SAFETY: `out` holds `len` bytes; salt length checked; the password is
-    // passed with its length.
-    let rc = unsafe {
-        ffi::crypto_pwhash(
-            out.as_mut_ptr(),
-            len as u64,
-            password.as_ptr().cast::<c_char>(),
-            password.len() as u64,
-            salt.as_ptr(),
-            as_u64(opslimit),
-            as_usize(memlimit),
-            algo as i32,
-        )
-    };
-    if rc != 0 {
+    let alg = algo as i32;
+    if argon2::pwhash(
+        &mut out,
+        password,
+        &fixed(salt)?,
+        as_u64(opslimit),
+        as_u64(memlimit),
+        alg,
+    )
+    .is_err()
+    {
         return Err(internal());
     }
     Ok(out)
 }
 
-/// Runs a `*_str()` hasher into a `STRBYTES` buffer and trims at the NUL.
-fn str_hash(size: usize, f: impl FnOnce(*mut c_char) -> i32) -> Result<Vec<u8>> {
-    let mut out = vec![0u8; size];
-    if f(out.as_mut_ptr().cast::<c_char>()) != 0 {
-        return Err(internal());
-    }
-    let end = out.iter().position(|&b| b == 0).unwrap_or(size - 1);
-    out.truncate(end.min(size - 1));
-    Ok(out)
+/// `crypto_pwhash_str_alg()`: the string, or `None` where C returns -1.
+fn str_alg(password: &[u8], opslimit: u64, memlimit: u64, alg: i32) -> Option<Vec<u8>> {
+    let salt: [u8; argon2::SALTBYTES] = random_array();
+    argon2::pwhash_str(password, opslimit, memlimit, alg, &salt).ok()
 }
 
 /// `sodium_crypto_pwhash_str($password, $opslimit, $memlimit)`.
@@ -148,7 +134,6 @@ pub fn pwhash_str(
     memlimit: i64,
     warn: &mut dyn FnMut(&str),
 ) -> Result<Vec<u8>> {
-    init();
     let f = "sodium_crypto_pwhash_str";
     if opslimit <= 0 {
         return Err(value_arg(f, 2, "opslimit", "must be greater than 0"));
@@ -183,36 +168,24 @@ pub fn pwhash_str(
             &format!("must be greater than or equal to {MEMLIMIT_MIN}"),
         ));
     }
-    // SAFETY: STRBYTES output buffer; password passed with its length.
-    str_hash(STRBYTES, |out| unsafe {
-        ffi::crypto_pwhash_str(
-            out,
-            password.as_ptr().cast::<c_char>(),
-            password.len() as u64,
-            as_u64(opslimit),
-            as_usize(memlimit),
-        )
-    })
+    // crypto_pwhash_str(): the default algorithm, Argon2id.
+    str_alg(
+        password,
+        as_u64(opslimit),
+        as_u64(memlimit),
+        argon2::ALG_ARGON2ID13,
+    )
+    .ok_or_else(internal)
 }
 
 /// `sodium_crypto_pwhash_str_needs_rehash($password, $opslimit, $memlimit)`
 /// (the first parameter is the *hash*, despite its PHP name).
 pub fn pwhash_str_needs_rehash(hash: &[u8], opslimit: i64, memlimit: i64) -> bool {
-    init();
-    let hash = c_string(hash);
-    // SAFETY: `hash` is NUL-terminated.
-    unsafe {
-        ffi::crypto_pwhash_str_needs_rehash(
-            hash.as_ptr().cast::<c_char>(),
-            as_u64(opslimit),
-            as_usize(memlimit),
-        ) != 0
-    }
+    argon2::pwhash_str_needs_rehash(hash, as_u64(opslimit), as_u64(memlimit)) != 0
 }
 
 /// `sodium_crypto_pwhash_str_verify($hash, $password)`.
 pub fn pwhash_str_verify(hash: &[u8], password: &[u8], warn: &mut dyn FnMut(&str)) -> Result<bool> {
-    init();
     if password.len() >= 0xffff_ffff {
         return Err(arg(
             "sodium_crypto_pwhash_str_verify",
@@ -224,15 +197,7 @@ pub fn pwhash_str_verify(hash: &[u8], password: &[u8], warn: &mut dyn FnMut(&str
     if password.is_empty() {
         warn(EMPTY_PASSWORD);
     }
-    let hash = c_string(hash);
-    // SAFETY: `hash` is NUL-terminated; the password is passed with its length.
-    Ok(unsafe {
-        ffi::crypto_pwhash_str_verify(
-            hash.as_ptr().cast::<c_char>(),
-            password.as_ptr().cast::<c_char>(),
-            password.len() as u64,
-        )
-    } == 0)
+    Ok(argon2::pwhash_str_verify(hash, password).is_ok())
 }
 
 /// `sodium_crypto_pwhash_scryptsalsa208sha256($length, $password, $salt, $opslimit, $memlimit)`.
@@ -244,7 +209,6 @@ pub fn scryptsalsa208sha256(
     memlimit: i64,
     warn: &mut dyn FnMut(&str),
 ) -> Result<Vec<u8>> {
-    init();
     let f = "sodium_crypto_pwhash_scryptsalsa208sha256";
     if length <= 0 || as_usize(length) >= ZSTR_MAX_LEN || length > 0x1f_ffff_ffe0 {
         return Err(value_arg(f, 1, "length", "must be greater than 0"));
@@ -284,19 +248,15 @@ pub fn scryptsalsa208sha256(
     }
     let len = as_usize(length);
     let mut out = vec![0u8; len];
-    // SAFETY: `out` holds `len` bytes; salt length checked.
-    let rc = unsafe {
-        ffi::crypto_pwhash_scryptsalsa208sha256(
-            out.as_mut_ptr(),
-            len as u64,
-            password.as_ptr().cast::<c_char>(),
-            password.len() as u64,
-            salt.as_ptr(),
-            as_u64(opslimit),
-            as_usize(memlimit),
-        )
-    };
-    if rc != 0 {
+    if scrypt::pwhash(
+        &mut out,
+        password,
+        &fixed(salt)?,
+        as_u64(opslimit),
+        as_u64(memlimit),
+    )
+    .is_err()
+    {
         return Err(internal());
     }
     Ok(out)
@@ -309,7 +269,6 @@ pub fn scryptsalsa208sha256_str(
     memlimit: i64,
     warn: &mut dyn FnMut(&str),
 ) -> Result<Vec<u8>> {
-    init();
     let f = "sodium_crypto_pwhash_scryptsalsa208sha256_str";
     if opslimit <= 0 {
         return Err(value_arg(f, 2, "opslimit", "must be greater than 0"));
@@ -338,21 +297,10 @@ pub fn scryptsalsa208sha256_str(
     }
     // PHP keeps the full STRBYTES - 1 length (the hash is NUL-padded only
     // in theory: scrypt strings always fill it).
-    let mut out = vec![0u8; SCRYPT_STRBYTES];
-    // SAFETY: STRBYTES output buffer; password passed with its length.
-    let rc = unsafe {
-        ffi::crypto_pwhash_scryptsalsa208sha256_str(
-            out.as_mut_ptr().cast::<c_char>(),
-            password.as_ptr().cast::<c_char>(),
-            password.len() as u64,
-            as_u64(opslimit),
-            as_usize(memlimit),
-        )
-    };
-    if rc != 0 {
-        return Err(internal());
-    }
-    out.truncate(SCRYPT_STRBYTES - 1);
+    let salt: [u8; scrypt::SALTBYTES] = random_array();
+    let mut out = scrypt::pwhash_str(password, as_u64(opslimit), as_u64(memlimit), &salt)
+        .map_err(|scrypt::Error| internal())?;
+    out.resize(SCRYPT_STRBYTES - 1, 0);
     Ok(out)
 }
 
@@ -362,7 +310,6 @@ pub fn scryptsalsa208sha256_str_verify(
     password: &[u8],
     warn: &mut dyn FnMut(&str),
 ) -> bool {
-    init();
     if password.is_empty() {
         warn(EMPTY_PASSWORD);
     }
@@ -370,15 +317,7 @@ pub fn scryptsalsa208sha256_str_verify(
         warn(WRONG_HASH_SIZE);
         return false;
     }
-    let hash = c_string(hash);
-    // SAFETY: `hash` is NUL-terminated; password passed with its length.
-    unsafe {
-        ffi::crypto_pwhash_scryptsalsa208sha256_str_verify(
-            hash.as_ptr().cast::<c_char>(),
-            password.as_ptr().cast::<c_char>(),
-            password.len() as u64,
-        ) == 0
-    }
+    scrypt::pwhash_str_verify(hash, password).is_ok()
 }
 
 /// The `password_hash()` options ext/sodium understands (already
@@ -403,7 +342,7 @@ pub enum Argon2 {
 }
 
 /// `get_options()`: (opslimit, memlimit in bytes) or the `ValueError`.
-fn argon2_limits(options: &Argon2Options) -> Result<(u64, usize)> {
+fn argon2_limits(options: &Argon2Options) -> Result<(u64, u64)> {
     let mut opslimit = crate::consts::PASSWORD_ARGON2_DEFAULT_TIME_COST;
     let mut memlimit = crate::consts::PASSWORD_ARGON2_DEFAULT_MEMORY_COST << 10;
     if let Some(m) = options.memory_cost {
@@ -427,12 +366,11 @@ fn argon2_limits(options: &Argon2Options) -> Result<(u64, usize)> {
             "A thread value other than 1 is not supported by this implementation".into(),
         ));
     }
-    Ok((as_u64(opslimit), as_usize(memlimit)))
+    Ok((as_u64(opslimit), as_u64(memlimit)))
 }
 
 /// The `hash` hook of the `argon2i`/`argon2id` password algorithms.
 pub fn argon2_hash(password: &[u8], options: &Argon2Options, alg: Argon2) -> Result<Vec<u8>> {
-    init();
     if password.len() >= 0xffff_ffff {
         return Err(Error::Value("Password is too long".into()));
     }
@@ -441,48 +379,24 @@ pub fn argon2_hash(password: &[u8], options: &Argon2Options, alg: Argon2) -> Res
         Argon2::I => 1,
         Argon2::Id => 2,
     };
-    // SAFETY: STRBYTES output buffer; password passed with its length.
-    str_hash(STRBYTES, |out| unsafe {
-        ffi::crypto_pwhash_str_alg(
-            out,
-            password.as_ptr().cast::<c_char>(),
-            password.len() as u64,
-            opslimit,
-            memlimit,
-            alg,
-        )
-    })
-    .map_err(|_| Error::Value("Unexpected failure hashing password".into()))
+    str_alg(password, opslimit, memlimit, alg)
+        .ok_or_else(|| Error::Value("Unexpected failure hashing password".into()))
 }
 
 /// The `verify` hook.
 pub fn argon2_verify(password: &[u8], hash: &[u8]) -> bool {
-    init();
     if password.len() >= 0xffff_ffff || hash.len() >= 0xffff_ffff {
         return false;
     }
-    let hash = c_string(hash);
-    // SAFETY: `hash` is NUL-terminated; password passed with its length.
-    unsafe {
-        ffi::crypto_pwhash_str_verify(
-            hash.as_ptr().cast::<c_char>(),
-            password.as_ptr().cast::<c_char>(),
-            password.len() as u64,
-        ) == 0
-    }
+    argon2::pwhash_str_verify(hash, password).is_ok()
 }
 
 /// The `needs_rehash` hook (true when the options are invalid).
 pub fn argon2_needs_rehash(hash: &[u8], options: &Argon2Options) -> bool {
-    init();
     let Ok((opslimit, memlimit)) = argon2_limits(options) else {
         return true;
     };
-    let hash = c_string(hash);
-    // SAFETY: `hash` is NUL-terminated.
-    unsafe {
-        ffi::crypto_pwhash_str_needs_rehash(hash.as_ptr().cast::<c_char>(), opslimit, memlimit) != 0
-    }
+    argon2::pwhash_str_needs_rehash(hash, opslimit, memlimit) != 0
 }
 
 /// What `password_get_info()` reports in `options` for an argon2 hash.

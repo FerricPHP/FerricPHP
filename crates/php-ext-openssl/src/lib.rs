@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/openssl` for the FerricPHP VM: binds the `php-openssl` library
+//! `ext/openssl` for the `FerricPHP` VM: binds the `php-openssl` library
 //! through the `php_vm::ext` extension API.
 //!
 //! * every `openssl_*` function of `openssl.stub.php` (aliases
@@ -57,7 +57,7 @@ mod xp;
 use php_openssl::constants::{self, ConstValue};
 use php_runtime::Value;
 use php_support::ini::{Access, IniDirective, ModifyHandler};
-use php_vm::ext::{Extension, ModuleBuilder};
+use php_vm::ext::{Extension, InfoItem, ModuleBuilder};
 
 /// `OnUpdateLibCtx` (ext/openssl/openssl.c) on the configured value at
 /// startup: an NTS build knows "default" and "custom"; any other name is
@@ -84,6 +84,25 @@ fn check_startup_libctx(vm: &mut php_vm::Vm) {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OpenSsl;
 
+/// `PHP_MINFO_FUNCTION(openssl)`.
+fn module_info(_vm: &mut php_vm::Vm) -> Vec<InfoItem> {
+    let row = |a: &str, b: &str| InfoItem::Row(vec![a.to_owned(), b.to_owned()]);
+    let conf =
+        state::with_lib(|o| php_runtime::message::text(o.default_config_file()).into_owned());
+    vec![
+        InfoItem::TableStart,
+        row("OpenSSL support", "enabled"),
+        row(
+            "OpenSSL Library Version",
+            &constants::library_version_text(),
+        ),
+        row("OpenSSL Header Version", constants::OPENSSL_VERSION_TEXT),
+        row("Openssl default config", &conf),
+        InfoItem::TableEnd,
+        InfoItem::IniEntries,
+    ]
+}
+
 impl Extension for OpenSsl {
     fn name(&self) -> &'static str {
         "openssl"
@@ -107,6 +126,7 @@ impl Extension for OpenSsl {
             "openssl",
         ));
         check_startup_libctx(m.vm());
+        m.info(module_info);
         for name in ["openssl.cafile", "openssl.capath"] {
             m.ini(IniDirective::new(
                 name,
@@ -125,5 +145,38 @@ impl Extension for OpenSsl {
             state::reset(vm);
             xp::reset_request();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_info_is_php_minfo_function_openssl() {
+        // phpinfo()'s openssl section of PHP 8.5 over OpenSSL 3.0.13.
+        let mut vm = php_vm::Vm::with_extensions(
+            &php_vm::VmOptions::default(),
+            Box::new(std::io::sink()),
+            &[],
+        );
+        let conf =
+            state::with_lib(|o| String::from_utf8_lossy(o.default_config_file()).into_owned());
+        let row = |a: &str, b: &str| InfoItem::Row(vec![a.to_owned(), b.to_owned()]);
+        assert_eq!(
+            module_info(&mut vm),
+            [
+                InfoItem::TableStart,
+                row("OpenSSL support", "enabled"),
+                row("OpenSSL Library Version", "OpenSSL 3.0.13 30 Jan 2024"),
+                row("OpenSSL Header Version", "OpenSSL 3.0.13 30 Jan 2024"),
+                row("Openssl default config", &conf),
+                InfoItem::TableEnd,
+                InfoItem::IniEntries,
+            ]
+        );
+        if std::env::var_os("OPENSSL_CONF").is_none() && std::env::var_os("SSLEAY_CONF").is_none() {
+            assert_eq!(conf, "/usr/lib/ssl/openssl.cnf");
+        }
     }
 }

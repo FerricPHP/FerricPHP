@@ -417,14 +417,15 @@ impl Vm {
             }
         });
 
-        // Clear bound class declarations, units, parsed sources, anonymous counter.
+        // Clear bound class declarations, units and parsed sources.
         self.bound_decls.clear();
         self.units.clear();
         crate::include::clear_reused_units();
         // `EG(partial_function_application_cache)`.
         crate::pfa::clear_request_cache();
         self.parsed_sources.borrow_mut().clear();
-        self.anon_counter = 0;
+        // (`CG(rtd_key_counter)` is set once, at startup: the numbers go
+        // on in the next request.)
         // The linked classes kept for the next requests may be handed out
         // again; those of declarations no cached script holds are dropped.
         crate::classlink::end_request();
@@ -509,6 +510,7 @@ impl Vm {
         self.shutdown_functions.clear();
         self.pending_throw = None;
         self.script_path = ZStr::empty();
+        self.sapi_script_path = ZStr::empty();
         self.argv.clear();
         self.depth = 0;
         self.stack_overflow_mark = None;
@@ -606,6 +608,27 @@ echo g(), "\n";
         drop(vm);
         let out = String::from_utf8(sink.0.borrow().clone()).expect("UTF-8 output");
         assert_eq!(out, "1,1,1,1,7,null,8,8,9,10\n".repeat(2));
+    }
+
+    /// `CG(rtd_key_counter)` is set at startup only: the next request's
+    /// anonymous classes take the numbers after the last request's (a
+    /// conditional class's runtime definition key took one), as on a
+    /// php-fpm worker or `php -S` without opcache, which compile the
+    /// script again each time (`zend_set_default_compile_time_values`).
+    #[test]
+    fn the_next_request_numbers_anonymous_classes_on() {
+        let src = br#"<?php
+if (true) { class K {} }
+$c = get_class(new class {});
+echo substr($c, strrpos($c, '$')), ",";
+"#;
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        vm.run_script(src, "req.php");
+        vm.request_reset();
+        vm.run_script(src, "req.php");
+        drop(vm);
+        assert_eq!(sink.0.borrow().as_slice(), b"$1,$3,");
     }
 
     /// An alias of an internal class is the request's: kept, the next

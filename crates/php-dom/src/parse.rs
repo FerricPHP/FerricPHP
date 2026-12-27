@@ -126,34 +126,38 @@ fn domain_label(domain: i32) -> &'static str {
 
 /// `xmlParserPrintFileContextInternal`: the source line and a caret line.
 fn file_context(input: *mut ffi::xmlParserInput) -> Vec<Vec<u8>> {
-    // SAFETY: input is NULL or a live parser input whose cur/base point
-    // into its NUL-terminated buffer.
+    // SAFETY: input is NULL or a live parser input whose base..end range is
+    // readable. The text ends at `end` as well as at a NUL: libxml2
+    // 2.9.14's buffers have a NUL there, the zero-copy inputs of the Rust
+    // libxml2 do not.
     unsafe {
         if input.is_null() || (*input).cur.is_null() {
             return Vec::new();
         }
         let base = (*input).base;
+        let end = (*input).end;
+        let at = |p: *const u8| if !end.is_null() && p >= end { 0 } else { *p };
         let mut cur = (*input).cur;
-        while cur > base && (*cur == b'\n' || *cur == b'\r') {
+        while cur > base && (at(cur) == b'\n' || at(cur) == b'\r') {
             cur = cur.sub(1);
         }
         let mut n = 0;
         loop {
-            let cont = n < 80 && cur > base && *cur != b'\n' && *cur != b'\r';
+            let cont = n < 80 && cur > base && at(cur) != b'\n' && at(cur) != b'\r';
             n += 1;
             if !cont {
                 break;
             }
             cur = cur.sub(1);
         }
-        if *cur == b'\n' || *cur == b'\r' {
+        if at(cur) == b'\n' || at(cur) == b'\r' {
             cur = cur.add(1);
         }
         let col = usize::try_from((*input).cur.offset_from(cur)).unwrap_or(0);
         let mut content = Vec::new();
         let mut p = cur;
-        while *p != 0 && *p != b'\n' && *p != b'\r' && content.len() < 80 {
-            content.push(*p);
+        while at(p) != 0 && at(p) != b'\n' && at(p) != b'\r' && content.len() < 80 {
+            content.push(at(p));
             p = p.add(1);
         }
         let mut caret = Vec::new();
@@ -269,7 +273,7 @@ pub(crate) fn guard<R>(fallback: R, f: impl FnOnce() -> R) -> R {
     if PENDING_PANIC.with(|x| x.borrow().is_some()) {
         return fallback;
     }
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| php_libxml::php_heap(f))) {
         Ok(r) => r,
         Err(p) => {
             PENDING_PANIC.with(|x| *x.borrow_mut() = Some(p));
@@ -310,15 +314,24 @@ unsafe fn trampoline_inner(err: *mut ffi::xmlError) {
         return;
     }
     let from_parser_ctxt = is_parser_domain(e.domain) && !e.ctxt.is_null();
-    if from_parser_ctxt && e.ctxt.cast() == ctxt && installed {
+    // An entity's replacement text is parsed by a chunk context running on
+    // the owned context's SAX handler (libxml2 2.9.14
+    // xmlParseBalancedChunkMemoryInternal), so its errors reach the same
+    // DOM channels, positioned in the chunk.
+    let raiser: *mut ffi::xmlParserCtxt = e.ctxt.cast();
+    // SAFETY: both are NULL or live parser contexts during the raise.
+    let owned = from_parser_ctxt
+        && !ctxt.is_null()
+        && (raiser == ctxt || unsafe { !(*ctxt).sax.is_null() && (*raiser).sax == (*ctxt).sax });
+    if owned && installed {
         // LIBXML_NOERROR / LIBXML_NOWARNING.
-        // SAFETY: ctxt is the live context owned by the scope.
-        let silenced = unsafe { silenced(ctxt, e.level) };
+        // SAFETY: raiser is the live context raising the error.
+        let silenced = unsafe { silenced(raiser, e.level) };
         if silenced {
             return;
         }
         let msg = opt_cstr(e.message.cast()).unwrap_or_default().to_vec();
-        let pos = parser_position(ctxt);
+        let pos = parser_position(raiser);
         if e.level == 1 {
             lxerr::ctx_warning(pos.as_ref(), &msg);
         } else {
@@ -424,21 +437,7 @@ pub(crate) enum ParseOutcome {
 
 /// `dom_get_valid_file_path`: `None` when the path cannot be resolved.
 pub(crate) fn valid_file_path(source: &[u8]) -> Option<Vec<u8>> {
-    let c = cs(source);
-    // SAFETY: URI helpers on valid C strings; everything freed below.
-    let has_scheme = unsafe {
-        let uri = ffi::xmlCreateURI();
-        if uri.is_null() {
-            return None;
-        }
-        let esc = ffi::xmlURIEscapeStr(c.as_ptr().cast(), c":".as_ptr().cast());
-        ffi::xmlParseURIReference(uri, esc.cast());
-        crate::raw::xml_free(esc.cast());
-        let scheme = (*uri.cast::<php_libxml::ffi::xmlURI>()).scheme;
-        let has = !scheme.is_null();
-        ffi::xmlFreeURI(uri);
-        has
-    };
+    let has_scheme = php_libxml::raw::uri::reference_scheme(source).is_some();
     let mut src = source.to_vec();
     let mut is_file_uri = false;
     if has_scheme {
@@ -542,13 +541,14 @@ pub(crate) fn document_parser(
     }
     if !from_file {
         if let Some(dir) = cwd_directory() {
-            let d = cs(&dir);
-            // SAFETY: the context owns `directory` (freed with xmlFree).
+            let d = cs(&php_libxml::port::uri::canonic_path(&dir));
+            // SAFETY: the context owns `directory`, a libxml2 allocation
+            // (freed with xmlFree).
             unsafe {
                 if !(*ctxt).directory.is_null() {
                     crate::raw::xml_free((*ctxt).directory.cast());
                 }
-                (*ctxt).directory = ffi::xmlCanonicPath(d.as_ptr().cast()).cast();
+                (*ctxt).directory = ffi::xmlStrdup(d.as_ptr().cast()).cast();
             }
         }
     }
@@ -570,9 +570,15 @@ pub(crate) fn document_parser(
     }
     sanitize_ctxt(ctxt);
     // SAFETY: live context.
-    unsafe {
-        ffi::xmlCtxtUseOptions(ctxt, options);
-        ffi::xmlParseDocument(ctxt);
+    unsafe { ffi::xmlCtxtUseOptions(ctxt, options) };
+    // php-src ext/dom/document.c: a recover parse shows its warnings even
+    // where error_reporting hides them (`| E_WARNING`).
+    // SAFETY: live context.
+    let parse = || unsafe { ffi::xmlParseDocument(ctxt) };
+    if recover {
+        lxerr::with_forced_warnings(parse);
+    } else {
+        parse();
     }
     // SAFETY: live context; the document (if any) is taken over.
     let outcome = unsafe {

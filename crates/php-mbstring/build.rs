@@ -1,7 +1,9 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Links the system Oniguruma (`libonig`) behind the `mb_ereg*` functions
-//! (see `src/onig.rs`).
+//! Links the system Oniguruma (`libonig`) for the tests that compare the
+//! Rust code with it, and only for them (feature `onig-oracle`): `mb_ereg*`
+//! run on ferroni, a Rust port of Oniguruma (`src/onig.rs`), and nothing
+//! else links the library.
 //!
 //! Lookup order:
 //! 1. `ONIG_LIB_DIR` (a directory holding `libonig.so` or `libonig.so.5`);
@@ -93,22 +95,13 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=ONIG_LIB_DIR");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
-    if let Ok(d) = std::env::var("ONIG_LIB_DIR") {
-        let dir = Path::new(&d);
-        if dir.join("libonig.a").exists()
-            && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32")
-        {
-            println!("cargo:rustc-link-search=native={}", dir.display());
-            println!("cargo:rustc-link-lib=static=onig");
-            return;
-        }
-        if link_from_dir(dir) {
-            return;
-        }
-    }
-    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
-        // Stripped WASM builds omit Oniguruma (`mb_ereg*`) unless `ONIG_LIB_DIR` is set.
+    if std::env::var_os("CARGO_FEATURE_ONIG_ORACLE").is_none() {
         return;
+    }
+    if let Ok(d) = std::env::var("ONIG_LIB_DIR") {
+        if link_from_dir(Path::new(&d)) {
+            return;
+        }
     }
     if link_pkg_config() {
         return;

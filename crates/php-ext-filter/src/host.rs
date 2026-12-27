@@ -122,12 +122,20 @@ impl RuntimeContext for VmFilterHost<'_> {
     }
 }
 
-/// The `pcre.*` limits currently configured.
+/// The `pcre.*` limits currently configured, or PHP's defaults on a VM
+/// without the pcre extension (php-src's filter always has it).
 fn match_config(vm: &Vm) -> MatchConfig {
+    let defaults = MatchConfig::default();
+    let limit = |name: &str, default: u32| {
+        if vm.ini_string(name).is_some() {
+            vm.ini_long(name)
+        } else {
+            i64::from(default)
+        }
+    };
     MatchConfig::from_ini(
-        vm.ini_long("pcre.backtrack_limit"),
-        vm.ini_long("pcre.recursion_limit"),
-        vm.ini_bool("pcre.jit"),
+        limit("pcre.backtrack_limit", defaults.backtrack_limit),
+        limit("pcre.recursion_limit", defaults.recursion_limit),
     )
 }
 

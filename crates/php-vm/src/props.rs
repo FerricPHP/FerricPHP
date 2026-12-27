@@ -102,7 +102,7 @@ fn defaults_last(cls: &Class, defaults: &[Value]) -> bool {
                 // (A refcounted value is the literal itself, held by the
                 // declaration, not a copy made in this request.)
                 Some(ConstExpr::Value(lit)) => !v.is_refcounted() || same(v, lit),
-                Some(ConstExpr::Code(_)) => false,
+                Some(ConstExpr::Code(_) | ConstExpr::Native(_)) => false,
             })
 }
 
@@ -431,10 +431,15 @@ impl Vm {
         } else {
             decl
         };
+        // `zend_call_known_instance_method()` from the frame writing the
+        // property: the hook's parameter is checked in that frame's mode
+        // (`ZEND_ARG_USES_STRICT_TYPES()`, a builtin's never strict).
+        let strict = self.property_uses_strict_types();
         let mut call = crate::vm::PendingCall {
             this: Some(o.clone()),
             scope: Some(decl),
             called: Some(object::class_of(o).clone()),
+            strict,
             ..crate::vm::PendingCall::new(crate::func::Func::User(f.clone()))
         };
         call.args = args.into_iter().collect();
@@ -1276,18 +1281,60 @@ impl Vm {
         if pi.ty.is_none() {
             return Ok(v);
         }
-        let strict = self
-            .frames
-            .iter()
-            .rev()
-            .find(|f| f.kind() != crate::vm::FrameKind::Builtin)
-            .is_some_and(|f| f.code().strict_types);
+        let strict = self.property_uses_strict_types();
         self.coerce_prop_with(o, pi, v, strict)
+    }
+
+    /// `property_uses_strict_types()` (`Zend/zend_object_handlers.c`):
+    /// whether the running frame, `EG(current_execute_data)`, is user code
+    /// of a file that declared `strict_types=1`. A builtin's own frame
+    /// never is, so a property a builtin writes
+    /// (`ReflectionProperty::setValue()`) is coerced whatever its caller
+    /// declared.
+    pub(crate) fn property_uses_strict_types(&self) -> bool {
+        if self.zend_internal_on_top().is_some() {
+            return false;
+        }
+        if self.running_bare_icall().is_some() {
+            return false;
+        }
+        let top = self.frames.len() > self.zend_old_base;
+        if top
+            && self
+                .frames
+                .last()
+                .is_some_and(|f| f.kind() == crate::vm::FrameKind::Builtin)
+        {
+            return false;
+        }
+        if self.zend_on_top() {
+            // SAFETY: `zend_on_top` saw a live frame on C's ops.
+            return unsafe { crate::zend_execute::frame_strict_pub(self.current_execute_data) };
+        }
+        self.frames
+            .last()
+            .is_some_and(|f| f.kind() != crate::vm::FrameKind::Builtin && f.code().strict_types)
+    }
+
+    /// `update_property()` (`Zend/zend_API.c`) for a static property's
+    /// initializer: a typed one is checked against its type, strictly.
+    pub(crate) fn static_initializer_checked(
+        &mut self,
+        sp: &crate::class::StaticProp,
+        v: Value,
+    ) -> VmResult<Value> {
+        match &sp.ty {
+            None => Ok(v),
+            Some(ty) => {
+                let pi = crate::typed_refs::static_prop_info(sp, ty.clone());
+                self.coerce_prop_with(None, &pi, v, true)
+            }
+        }
     }
 
     /// [`Vm::coerce_prop`] with an explicit `strict_types` mode
     /// (`zend_verify_property_type(.., strict)`).
-    fn coerce_prop_with(
+    pub(crate) fn coerce_prop_with(
         &mut self,
         o: Option<&Obj>,
         pi: &PropInfo,
@@ -2893,10 +2940,9 @@ impl Vm {
                 self.class_by_name(&sp.class).unwrap_or_else(|| cls.clone())
             };
             let mut v = self.eval_const_expr(d, Some(&decl))?;
-            if let (ConstExpr::Code(_), Some(ty)) = (d, &sp.ty) {
+            if let ConstExpr::Code(_) = d {
                 // (A literal was checked and converted by the compiler.)
-                let pi = crate::typed_refs::static_prop_info(sp, ty.clone());
-                v = self.coerce_prop_with(None, &pi, v, true)?;
+                v = self.static_initializer_checked(sp, v)?;
             }
             *sp.cell.borrow_mut() = v;
         }

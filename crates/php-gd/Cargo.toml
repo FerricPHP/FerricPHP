@@ -1,15 +1,17 @@
 [package]
 name = "php-gd"
 autotests = false
-description = "libgd binding with ext/gd semantics (image resources, drawing, formats)"
+description = "ext/gd on a Rust port of the libgd php-src bundles (image resources, drawing, formats)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-links = "gd"
 
 [dependencies]
 libc = "0.2"
+php-memlimit = { path = "../php-memlimit", default-features = false }
+php-support = { path = "../php-support", default-features = false }
+php-zlib = { path = "../php-zlib" }
 
 [build-dependencies]
 pkg-config = "0.3"

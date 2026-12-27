@@ -205,7 +205,9 @@ unsafe extern "C" fn stream_read(ctx: *mut c_void, buf: *mut c_char, len: c_int)
             std::slice::from_raw_parts_mut(buf.cast::<u8>(), usize::try_from(len).unwrap_or(0)),
         )
     };
-    match catch_unwind(AssertUnwindSafe(|| stream.reader.read(out))) {
+    match catch_unwind(AssertUnwindSafe(|| {
+        php_libxml::php_heap(|| stream.reader.read(out))
+    })) {
         Ok(Ok(n)) => c_int::try_from(n).unwrap_or(-1),
         _ => -1,
     }
@@ -215,7 +217,7 @@ unsafe extern "C" fn stream_close(ctx: *mut c_void) -> c_int {
     if !ctx.is_null() {
         // SAFETY: ctx is the leaked StreamCtx box; libxml2 closes it once.
         let boxed = unsafe { Box::from_raw(ctx.cast::<StreamCtx>()) };
-        let _ = catch_unwind(AssertUnwindSafe(|| drop(boxed)));
+        let _ = catch_unwind(AssertUnwindSafe(|| php_libxml::php_heap(|| drop(boxed))));
     }
     0
 }
@@ -356,15 +358,14 @@ impl Source {
         };
         let input = NonNull::new(input).ok_or(LoadError::Unable)?;
         // The base URI is the current directory (with a trailing slash).
-        let uri = php_support::vcwd::current_dir().ok().and_then(|d| {
+        let uri = php_support::vcwd::current_dir().ok().map(|d| {
             use std::os::unix::ffi::OsStrExt;
             let mut dir = d.as_os_str().as_bytes().to_vec();
             if dir.last() != Some(&b'/') {
                 dir.push(b'/');
             }
-            let c = c_string(&dir);
-            // SAFETY: c is a valid C string; the result is a fresh copy.
-            unsafe { take_xml_string(fx::xmlCanonicPath(c.as_ptr().cast())) }
+            // `xmlCanonicPath`, which returns NULL only for a NULL path.
+            php_libxml::port::uri::canonic_path(&dir)
         });
         let uri_c = uri.as_deref().map(c_string);
         let uri_p = uri_c.as_ref().map_or(std::ptr::null(), |u| u.as_ptr());

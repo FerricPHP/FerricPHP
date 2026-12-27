@@ -1,0 +1,10 @@
+version: 1.1.0
+alias: '%DIR%/wholebz2.phar.bz2'
+count: 2
+signature: SHA-256 B02ECA3CCB9C623AE33FA0800070B2B77EBFEF821A8FBB021218B0CE29D46125
+compressed: 8192
+format: phar
+metadata: NONE
+stub: f51304254cb98cd97c5a4de9dff96034 6641
+entry a.txt dir=0 size=5 perms=100444 mtime=0 csize=5 gz=0 bz2=0 flags=0 crc=907060870 meta=NONE md5=5d41402abc4b2a76b9719d911017c592
+entry b.txt dir=0 size=540 perms=100444 mtime=0 csize=540 gz=0 bz2=0 flags=0 crc=800438637 meta=NONE md5=9f2c385303402f8975a0e8480f3ef961
