@@ -31,7 +31,7 @@ use crate::compat::{self, Instead};
 use crate::dialect::Opens;
 use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
 use crate::host::Cx;
-use crate::{dialect, joins, messages, pragmas, rewrite, texts};
+use crate::{collations, dialect, joins, messages, pragmas, rewrite, texts};
 use php_runtime::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -2584,7 +2584,10 @@ impl Connection {
                     }
                 }
                 return match stmt {
-                    Ok(stmt) => Ok((Some(stmt), used)),
+                    Ok(stmt) => match collations::lacking(&stmt, &self.rules) {
+                        Some(name) => Err(self.fail(collations::unknown(&name))),
+                        None => Ok((Some(stmt), used)),
+                    },
                     Err(err) => Err(self.fail_in(err, sql)),
                 };
             }
@@ -2633,6 +2636,9 @@ impl Connection {
                 Err(self.not_authorized())
             }
             Ok(stmt) => {
+                if let Some(name) = collations::lacking(&stmt, &self.rules) {
+                    return Err(self.fail(collations::unknown(&name)));
+                }
                 self.set_error(SQLITE_OK, None);
                 Ok((Some(stmt), used))
             }
@@ -2790,7 +2796,11 @@ impl Connection {
         begun: &Begun,
         done: Result<bool, Failure>,
     ) -> Result<bool, Failure> {
-        let read = done.is_ok() && self.write_texts(change, &begun.before);
+        let (read, done) = match done.map(|row| (row, self.write_texts(change, &begun.before))) {
+            Ok((row, Ok(read))) => (read, Ok(row)),
+            Ok((_, Err(e))) => (false, Err(self.error_in(e, b"ALTER"))),
+            Err(e) => (false, Err(e)),
+        };
         if !begun.alone {
             return done;
         }
@@ -2804,6 +2814,28 @@ impl Connection {
             compat::Settings::read_schema(self);
         }
         done
+    }
+
+    /// Fails for a change of a schema with collations of an application inside
+    /// a transaction: the engine leaves them out of what it changes, and
+    /// reads the schema with the right text only afterwards.
+    fn keeps_collations(
+        &self,
+        change: &SchemaChange,
+        begun: Option<&Begun>,
+    ) -> Result<(), LimboError> {
+        let SchemaChange::Texts(change) = change else {
+            return Ok(());
+        };
+        if !collations::any() || !change.edits() || begun.is_some_and(|b| b.alone) {
+            return Ok(());
+        }
+        let texts = self.schema_texts(change.database.as_deref(), false);
+        let mut texts = texts.into_iter().flatten();
+        if texts.any(|(_, [_, _, sql])| collations::count(&sql) > 0) {
+            return Err(collations::unsupported());
+        }
+        Ok(())
     }
 
     /// Runs `sql`, which begins or ends a transaction: every one this crate
@@ -2848,16 +2880,21 @@ impl Connection {
     /// statement that made or changed objects. The engine's say the same, so
     /// they stay where a write isn't possible. True when a view has columns
     /// with other names now, which the engine doesn't know yet.
-    fn write_texts(&self, change: &SchemaChange, before: &[texts::Object]) -> bool {
+    fn write_texts(
+        &self,
+        change: &SchemaChange,
+        before: &[texts::Object],
+    ) -> Result<bool, LimboError> {
         let SchemaChange::Texts(change) = change else {
-            return false;
+            return Ok(false);
         };
         let database = change.database.as_deref();
         // What was made is the last object: a schema of many statements would
         // be read again and again otherwise.
         let Some(now) = self.schema_texts(database, !change.edits()) else {
-            return false;
+            return Ok(false);
         };
+        let mut lost = false;
         let mut other_names = false;
         let update = format!(
             "UPDATE {}.sqlite_schema SET sql = ?1 WHERE rowid = ?2 AND name = ?3",
@@ -2866,25 +2903,40 @@ impl Connection {
         let writes: Vec<(String, Vec<tc::Value>)> = now
             .into_iter()
             .filter_map(|(rowid, [kind, name, sql])| {
-                let own = change.text(&kind, &name, &sql, before)?;
+                let own = change.text(&kind, &name, &sql, before);
                 let old = before.iter().find(|[k, n, _]| *k == kind && *n == name);
                 let old = old.map(|[_, _, sql]| sql.as_str());
-                (own != sql && texts::same_after(&own, &sql, old)).then(|| {
+                let changed = own.as_deref().filter(|own| *own != sql);
+                let changed = changed.is_some_and(|own| texts::same_after(own, &sql, old));
+                if collations::any() && kind == "table" {
+                    // The engine left them out, also of what it knows now.
+                    let want = own.as_deref().or(old).map_or(0, collations::count);
+                    let missing = want != collations::count(&sql);
+                    lost |= missing && !changed;
+                    other_names |= missing;
+                }
+                own.filter(|_| changed).map(|own| {
                     other_names |= kind == "view" && old.is_some() && !texts::same(&own, &sql);
                     let [own, name] = [own, name].map(tc::Value::build_text);
                     (update.clone(), vec![own, rowid, name])
                 })
             })
             .collect();
+        if lost {
+            return Err(collations::unsupported());
+        }
         if writes.is_empty() {
-            return false;
+            return Ok(false);
         }
         if let Some(conn) = self.engine() {
             let changes = conn.changes();
-            let _ = self.write_schema(&writes);
+            let written = self.write_schema(&writes);
             conn.set_changes(changes);
+            if collations::any() {
+                written?;
+            }
         }
-        other_names
+        Ok(other_names)
     }
 
     /// Runs statements on `sqlite_schema`, all or none; the number of rows.
@@ -3100,21 +3152,15 @@ impl Connection {
             return SQLITE_MISUSE;
         };
         let name = text_of(until_nul(name));
-        self.rules.set_collation(&name, func.is_some());
-        let Some(func) = func else {
+        let on = func.is_some();
+        self.rules.set_collation(&name, func.map(Rc::from));
+        if !on {
             conn.unregister_external_collation(&name);
             return SQLITE_OK;
-        };
-        let data = Box::into_raw(Box::new(func));
-        // The engine owns `data` from here on and releases it through
-        // `destroy_collation` when the collation is replaced or removed or
-        // the connection goes away.
-        conn.register_external_collation(
-            name,
-            data as usize,
-            collation_trampoline,
-            Some(destroy_collation),
-        );
+        }
+        let known = collations::of(&name);
+        Arc::make_mut(&mut conn.syms.write().collations).insert(name.to_ascii_lowercase(), known);
+        conn.bump_prepare_context_generation();
         SQLITE_OK
     }
 
@@ -3912,13 +3958,21 @@ impl RawStatement {
         // The engine may prepare it again now.
         let engine = match self.state.get() {
             StepState::Ready => self.conn.engine(),
+            _ if collations::any() => self.conn.engine(),
             _ => None,
         };
         let _preparing = engine.as_ref().map(dialect::preparing);
         let mut begun = None;
         if let (Some(change), StepState::Ready) = (&self.change, self.state.get()) {
             match self.conn.begin_change(Some(change)) {
-                Ok(b) => begun = b,
+                Ok(b) => {
+                    begun = b;
+                    if let Err(e) = self.conn.keeps_collations(change, begun.as_ref()) {
+                        drop(guard);
+                        let (code, message) = self.conn.error_in(e, self.text());
+                        return self.failed(code, message);
+                    }
+                }
                 Err((code, message)) => {
                     drop(guard);
                     return self.failed(code, Some(message));
@@ -3927,10 +3981,16 @@ impl RawStatement {
         }
         let _busy = BusyGuard::new(&self.conn.busy);
         self.stepping.set(self.stepping.get() + 1);
+        let outer = self.conn.rules.running.replace(true);
         let mut res = step_blocking(stmt);
         while begun.is_some() && matches!(res, Ok(true)) {
             // It has no rows for the caller, and its transaction ends here.
             res = step_blocking(stmt);
+        }
+        self.conn.rules.running.set(outer);
+        if let Some(name) = collations::missed() {
+            let _ = stmt.reset();
+            res = Err(collations::unknown(&name));
         }
         self.stepping.set(self.stepping.get() - 1);
         self.conn.ran(stmt);
@@ -4497,45 +4557,6 @@ impl RawBlob {
 impl Drop for RawBlob {
     fn drop(&mut self) {
         self.close();
-    }
-}
-
-/// Calls a registered [`CollationFunction`].
-///
-/// # Safety
-/// `context` must be the pointer `create_collation` registered, not yet
-/// released, and each pointer must be valid for its length.
-unsafe extern "C" fn collation_trampoline(
-    context: usize,
-    left_ptr: *const u8,
-    left_len: usize,
-    right_ptr: *const u8,
-    right_len: usize,
-) -> i32 {
-    // SAFETY: `context` is the Box registered in `create_collation`, alive
-    // until `destroy_collation`.
-    let func = unsafe { &*(context as *const Box<dyn CollationFunction>) };
-    let bytes = |p: *const u8, len: usize| {
-        if p.is_null() || len == 0 {
-            &[][..]
-        } else {
-            // SAFETY: the engine passes the bytes of a live text value.
-            unsafe { std::slice::from_raw_parts(p, len) }
-        }
-    };
-    let (a, b) = (bytes(left_ptr, left_len), bytes(right_ptr, right_len));
-    catch_unwind(AssertUnwindSafe(|| func.compare(a, b))).unwrap_or(0)
-}
-
-/// Releases a registered [`CollationFunction`].
-///
-/// # Safety
-/// `context` must be the pointer `create_collation` registered; the engine
-/// calls this once.
-unsafe extern "C" fn destroy_collation(context: usize) {
-    if context != 0 {
-        // SAFETY: the Box leaked in `create_collation`, released once.
-        drop(unsafe { Box::from_raw(context as *mut Box<dyn CollationFunction>) });
     }
 }
 

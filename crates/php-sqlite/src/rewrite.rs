@@ -762,6 +762,9 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
         return Ok(());
     }
     let words = Words::of(sql.as_bytes());
+    if words.collate || matches!(stmt, Stmt::AlterTable(_)) {
+        crate::collations::created(stmt, sql, rules)?;
+    }
     if words.collate {
         collations(stmt, rules)?;
     }

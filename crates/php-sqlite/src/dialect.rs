@@ -10,6 +10,7 @@
 //! dialect finds the ones of the connection that is preparing a statement
 //! ([`preparing`]), or that runs one, by thread.
 
+use crate::collations;
 use crate::compat::quoted;
 use crate::ffi::{call_function, Overloads};
 use crate::rewrite::AS_TEXT;
@@ -39,8 +40,10 @@ pub(crate) struct Rules {
     conn: Weak<tc::Connection>,
     /// The functions registered, by lower-case name.
     pub functions: RefCell<HashMap<String, Overloads>>,
-    /// The names of the collations registered.
-    collations: RefCell<Vec<String>>,
+    /// The collations registered.
+    collations: RefCell<Vec<(String, Rc<dyn crate::ffi::CollationFunction>)>>,
+    /// Whether a statement runs: what the engine reads now it prepares again.
+    pub running: Cell<bool>,
     /// `PRAGMA case_sensitive_like`.
     case_sensitive_like: Cell<bool>,
     /// Whether this connection counts in [`OTHER_LIKE`].
@@ -64,22 +67,23 @@ pub(crate) enum Opens {
 impl Rules {
     /// Whether a collation is one of `SQLite`'s or of the application's.
     pub fn has_collation(&self, name: &str) -> bool {
-        ["binary", "nocase", "rtrim"]
-            .iter()
-            .any(|n| name.eq_ignore_ascii_case(n))
-            || self
-                .collations
-                .borrow()
-                .iter()
-                .any(|n| name.eq_ignore_ascii_case(n))
+        collations::is_own(name) || self.collation(name).is_some()
     }
 
-    pub fn set_collation(&self, name: &str, on: bool) {
-        let mut all = self.collations.borrow_mut();
-        all.retain(|n| !n.eq_ignore_ascii_case(name));
-        if on {
-            all.push(name.to_string());
-        }
+    /// The application's collation of that name.
+    pub fn collation(&self, name: &str) -> Option<Rc<dyn crate::ffi::CollationFunction>> {
+        let all = self.collations.borrow();
+        let named = all.iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
+        named.map(|(_, f)| Rc::clone(f))
+    }
+
+    pub fn set_collation(&self, name: &str, func: Option<Rc<dyn crate::ffi::CollationFunction>>) {
+        // Dropping the old one may run code of the application.
+        let mut all = self.collations.borrow().clone();
+        all.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        all.extend(func.map(|f| (name.to_string(), f)));
+        let old = self.collations.replace(all);
+        drop(old);
     }
 
     pub fn has_function(&self, name: &str) -> bool {
@@ -354,7 +358,8 @@ impl Drop for Preparing {
     }
 }
 
-fn current() -> Option<Rc<Rules>> {
+/// The rules of the connection that prepares or runs a statement.
+pub(crate) fn current() -> Option<Rc<Rules>> {
     match PREPARING.with(Cell::get) {
         0 => None,
         address => rules_of(address),
@@ -423,6 +428,11 @@ impl PhpDialect {
 impl Dialect for PhpDialect {
     fn parse(&self, sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
         let rules = current();
+        if let Some(rules) = rules.as_ref().filter(|r| r.running.get()) {
+            if let Some(name) = collations::lacking_in_schema(rules) {
+                return Err(collations::unknown(&name));
+            }
+        }
         let read = rewrite::parse(sql, rules.as_deref())?;
         let opens = match &read.0 {
             Some(Cmd::Stmt(Stmt::Attach { .. })) => Opens::Attached,
@@ -441,6 +451,9 @@ impl Dialect for PhpDialect {
 
     fn parse_table_sql(&self, sql: &str, root_page: i64) -> tc::Result<BTreeTable> {
         reject_postgres_table_sql(sql)?;
+        if let Some(table) = collations::table(sql, root_page, self.ident_rules())? {
+            return Ok(table);
+        }
         BTreeTable::from_stored_sql(self, sql, root_page, false)
     }
 
@@ -466,7 +479,13 @@ impl Dialect for PhpDialect {
             return Ok(text.clone());
         }
         let own = self.0.format_table_sql(input, tbl_name, body)?;
-        Ok(text.filter(|text| texts::same(text, &own)).unwrap_or(own))
+        if let Some(text) = text.filter(|text| texts::same(text, &own)) {
+            return Ok(text);
+        }
+        if collations::count(input) > 0 {
+            return Err(collations::unsupported());
+        }
+        Ok(own)
     }
 
     fn schema_builder(&self, enable_custom_types: bool) -> tc::Result<SchemaBuilder> {
