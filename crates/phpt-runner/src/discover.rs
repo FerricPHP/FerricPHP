@@ -208,4 +208,19 @@ mod tests {
         );
         assert!(x.keys_for("ext/a/tests/three.phpt").is_empty());
     }
+
+    /// Tests that hold gigabytes never run side by side: two of them took a CI machine of
+    /// 16 GB down.
+    #[test]
+    fn the_repository_keeps_tests_of_gigabytes_apart() {
+        let x = ExtraConflicts::parse(include_str!("../../../phpt-conflicts.txt"));
+        for test in [
+            "ext/bz2/tests/gh20807.phpt",
+            "ext/dom/tests/parentnode_childnode_too_long_text.phpt",
+            "ext/gd/tests/imagecreatefromstring_too_long.phpt",
+            "ext/standard/tests/file/file_get_contents_file_put_contents_5gb.phpt",
+        ] {
+            assert_eq!(x.keys_for(test), ["memory"], "{test}");
+        }
+    }
 }
