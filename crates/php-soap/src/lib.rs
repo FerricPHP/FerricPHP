@@ -22,6 +22,7 @@
 //!   SOAP error handler; [`classes`] / [`consts`] — what the engine
 //!   registers.
 
+#![forbid(unsafe_code)]
 // The encoder functions keep the names of their C counterparts
 // (`to_xml_*`/`to_zval_*`), the namespace constants are used wholesale, and
 // short binding names mirror the C sources being ported.

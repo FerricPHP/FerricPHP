@@ -853,25 +853,6 @@ pub unsafe fn xsltInitCtxtKey(
     0
 }
 
-/// Compute every key definition for a document (keys.c xsltInitCtxtKeys).
-///
-/// # SAFETY
-///
-/// - `ctxt` is a valid transform context and `idoc` a document info.
-pub unsafe fn xsltInitCtxtKeys(ctxt: *mut _xsltTransformContext, idoc: *mut _xsltDocument) {
-    if ctxt.is_null() || idoc.is_null() {
-        return;
-    }
-    let mut style = (*ctxt).style;
-    while !style.is_null() {
-        let mut keyd = (*style).keys.cast::<_xsltKeyDef>();
-        while !keyd.is_null() {
-            xsltInitCtxtKey(ctxt, idoc, keyd);
-            keyd = (*keyd).next;
-        }
-        style = xsltNextImport(style);
-    }
-}
 
 /// Before a template lookup, compute the remaining keys of the current
 /// document when a template pattern ends in key() (pattern.c

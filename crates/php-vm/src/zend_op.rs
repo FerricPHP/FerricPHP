@@ -469,12 +469,14 @@ mod tests {
         // The second op's constant: its literal's byte offset from it.
         let second = std::ptr::addr_of!(block.ops[1]);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // SAFETY: both point into `block`.
         let off = unsafe { lit1.cast::<u8>().offset_from(second.cast::<u8>()) } as u32;
         block.ops[1].op1 = off;
         block.ops[1].op1_type = IS_CONST;
         // A jump back from the second op to the first.
         block.ops[1].op2 = (-32i32).cast_unsigned();
         let second = std::ptr::addr_of!(block.ops[1]);
+        // SAFETY: the op and what its operands name are in `block`.
         unsafe {
             assert_eq!((*rt_constant(second, off)).as_int(), Some(7));
             assert_eq!(op_jmp_addr(second, block.ops[1].op2), base);
@@ -482,6 +484,8 @@ mod tests {
         // A frame with a defined and an undefined compiled variable.
         let mut stack = VmStack::new();
         let ex = stack.push_call_frame(CALL_FRAME_SLOT + 2, 0, std::ptr::null(), 0, 0);
+        // SAFETY: the frame has room for two variables, written before they
+        // are read; it is freed once, last.
         unsafe {
             std::ptr::write(ex_var(ex, ex_num_to_var(0)), Value::Int(5));
             std::ptr::write(ex_var(ex, ex_num_to_var(1)), Value::UNDEF);

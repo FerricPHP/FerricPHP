@@ -113,13 +113,9 @@ use std::os::raw::{c_char, c_int};
 
 use crate::libxml2::abi::allocator;
 use crate::libxml2::abi::types::xmlChar;
-use crate::libxml2::xml::uri::{build_uri, parse_uri, resolve_uri, UriParts};
+use crate::libxml2::xml::uri::{parse_uri, UriParts};
 
 extern "C" {
-    /// `size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream);`
-    ///
-    /// `FILE*` is opaque to Rust, so the stream is carried as `*mut c_void`.
-    fn fwrite(ptr: *const c_void, size: usize, nmemb: usize, stream: *mut c_void) -> usize;
 }
 
 // ── Internal helpers ─────────────────────────────────────────────────────────
@@ -573,139 +569,6 @@ fn save_uri_parts(p: &UriParts) -> Vec<u8> {
 
 // ── xmlBuildURI / xmlBuildURISafe ────────────────────────────────────────────
 
-/// Resolve a URI reference against a base URI (safe variant).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlBuildURISafe(const xmlChar *URI, const xmlChar *base, xmlChar **out);
-/// ```
-///
-/// Implements RFC 3986 §5.2 resolution via the internal `resolve_uri` +
-/// `build_uri`, matching upstream `xmlBuildURISafe` (uri.c):
-///
-/// - `out == NULL` → returns 1
-/// - `URI == NULL` → returns 1
-/// - `base == NULL` → `*out` is a copy of `URI` (returns 0)
-/// - a non-empty `URI` must parse as a URI reference, otherwise 1
-/// - an absolute `URI` (with a scheme) is returned unchanged
-/// - a `base` without "://" is treated as a filesystem path
-/// - an invalid `base` with "://" yields `*out` = the URI itself (0)
-/// - an empty `URI` resolves to `base` with the base fragment ignored
-///
-/// Returns 0 on success, 1 if the URI/base is invalid, -1 on allocation
-/// failure. On failure `*out` is left NULL.
-///
-/// # Safety
-///
-/// `URI`/`base` must be valid NUL-terminated strings or NULL; `out` must be
-/// a valid pointer to a writable `xmlChar*`.
-#[no_mangle]
-pub unsafe extern "C" fn xmlBuildURISafe(
-    uri: *const c_char,
-    base: *const c_char,
-    out: *mut *mut xmlChar,
-) -> c_int {
-    unsafe {
-        if out.is_null() {
-            return 1;
-        }
-        *out = ptr::null_mut();
-        if uri.is_null() {
-            return 1;
-        }
-        let uri_bytes = cstr_bytes(uri);
-
-        if base.is_null() {
-            // Upstream: base == NULL → val = xmlStrdup(URI).
-            *out = dup_c_str(uri_bytes);
-            return if (*out).is_null() { -1 } else { 0 };
-        }
-
-        let base_bytes = cstr_bytes(base);
-
-        // Upstream parses the URI first (strictly); an invalid URI fails
-        // regardless of the base.
-        if !uri_bytes.is_empty() && !uri_reference_valid(uri_bytes, false) {
-            return 1;
-        }
-
-        // Base without "://": treated as a filesystem path
-        // (upstream xmlResolvePath) — approximated by the internal resolver.
-        if !base_bytes.windows(3).any(|w| w == b"://") {
-            let resolved = match resolve_uri(base_bytes, uri_bytes) {
-                Some(v) => v,
-                None => return 1,
-            };
-            *out = dup_c_str(&resolved);
-            return if (*out).is_null() { -1 } else { 0 };
-        }
-
-        // Base with "://": full RFC 3986 merge.
-        if uri_bytes.is_empty() {
-            // Empty reference: upstream returns the base with the base
-            // fragment ignored; an invalid base yields 1 with NULL.
-            if !uri_reference_valid(base_bytes, false) {
-                return 1;
-            }
-            let mut base_parts = match parse_uri(base_bytes) {
-                Some(p) => p,
-                None => return 1,
-            };
-            base_parts.fragment = None;
-            let resolved = build_uri(&base_parts);
-            *out = dup_c_str(&resolved);
-            return if (*out).is_null() { -1 } else { 0 };
-        }
-
-        let ref_parts = match parse_uri(uri_bytes) {
-            Some(p) => p,
-            None => return 1,
-        };
-        if ref_parts.scheme.is_some() {
-            // The URI is absolute — don't modify.
-            *out = dup_c_str(uri_bytes);
-            return if (*out).is_null() { -1 } else { 0 };
-        }
-
-        if !uri_reference_valid(base_bytes, false) {
-            // Invalid base: upstream returns the URI itself with ret 0.
-            let saved = build_uri(&ref_parts);
-            *out = dup_c_str(&saved);
-            return if (*out).is_null() { -1 } else { 0 };
-        }
-
-        // RFC 3986 §5.2.2: a reference with an empty path ("?query" or
-        // "#fragment" only) inherits the base path; the base fragment is
-        // ignored and the reference query (or the base query) applies.
-        let resolved = if uri_bytes.starts_with(b"?") || uri_bytes.starts_with(b"#") {
-            let mut base_parts = match parse_uri(base_bytes) {
-                Some(p) => p,
-                None => return 1,
-            };
-            let ref2 = match parse_uri(uri_bytes) {
-                Some(p) => p,
-                None => return 1,
-            };
-            if ref2.query.is_some() {
-                base_parts.query = ref2.query;
-            }
-            base_parts.fragment = ref2.fragment;
-            build_uri(&base_parts)
-        } else {
-            match resolve_uri(base_bytes, uri_bytes) {
-                Some(v) => v,
-                None => return 1,
-            }
-        };
-        *out = dup_c_str(&resolved);
-        if (*out).is_null() {
-            -1
-        } else {
-            0
-        }
-    }
-}
 
 /// Resolve a URI reference against a base URI.
 ///
@@ -759,8 +622,7 @@ pub unsafe extern "C" fn xmlBuildURI(uri: *const c_char, base: *const c_char) ->
 ///
 /// `URI`/`base` must be valid NUL-terminated strings or NULL; `out` must be
 /// a valid pointer to a writable `xmlChar*`.
-#[no_mangle]
-pub unsafe extern "C" fn xmlBuildRelativeURISafe(
+pub unsafe fn xmlBuildRelativeURISafe(
     uri: *const c_char,
     base: *const c_char,
     out: *mut *mut xmlChar,
@@ -961,8 +823,7 @@ fn parse_uri_or_path(s: &[u8]) -> Result<UriParts, Vec<u8>> {
 /// # Safety
 ///
 /// `URI`/`base` must be valid NUL-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlBuildRelativeURI(
+pub unsafe fn xmlBuildRelativeURI(
     uri: *const c_char,
     base: *const c_char,
 ) -> *mut xmlChar {
@@ -1022,37 +883,6 @@ pub unsafe extern "C" fn xmlPathToURI(path: *const c_char) -> *mut xmlChar {
 
 // ── xmlPrintURI ──────────────────────────────────────────────────────────────
 
-/// Print the URI string to a `FILE*` stream.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xmlPrintURI(FILE *stream, xmlURI *uri);
-/// ```
-///
-/// Serializes `uri` with `xmlSaveUri` and writes it to `stream` with
-/// `fwrite` (the upstream equivalent of `fprintf(stream, "%s", out)`).
-/// A NULL `uri` or NULL `stream` is a silent no-op.
-///
-/// # Safety
-///
-/// `stream` must be a valid open `FILE*` (or NULL); `uri` must be a valid
-/// `xmlURI` from `xmlParseURI`/`xmlCreateURI` (or NULL).
-#[no_mangle]
-pub unsafe extern "C" fn xmlPrintURI(stream: *mut c_void, uri: *mut c_void) {
-    if stream.is_null() {
-        return;
-    }
-    let out = unsafe { crate::libxml2::xml::uri::xmlSaveUri(uri) };
-    if out.is_null() {
-        return;
-    }
-    let len = unsafe { libc::strlen(out as *const c_char) };
-    unsafe {
-        fwrite(out as *const c_void, 1, len, stream);
-        allocator::xmlFreeImpl(out as *mut c_void);
-    }
-}
 
 // ── xmlURIEscape ─────────────────────────────────────────────────────────────
 
@@ -1072,8 +902,7 @@ pub unsafe extern "C" fn xmlPrintURI(stream: *mut c_void, uri: *mut c_void) {
 /// # Safety
 ///
 /// `str` must be a valid NUL-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlURIEscape(str: *const c_char) -> *mut xmlChar {
+pub unsafe fn xmlURIEscape(str: *const c_char) -> *mut xmlChar {
     if str.is_null() {
         return ptr::null_mut();
     }
@@ -1176,260 +1005,17 @@ pub unsafe extern "C" fn xmlURIEscape(str: *const c_char) -> *mut xmlChar {
 
 // ── xmlNormalizeWindowsPath ──────────────────────────────────────────────────
 
-/// Normalize a Windows path.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlNormalizeWindowsPath(const xmlChar *path);
-/// ```
-///
-/// Upstream libxml2 (2.15.x, xmlIO.c) marks this function deprecated —
-/// "This never really worked" — and simply returns a copy of `path`.
-/// Returns NULL if `path` is NULL.
-///
-/// # Safety
-///
-/// `path` must be a valid NUL-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNormalizeWindowsPath(path: *const c_char) -> *mut xmlChar {
-    if path.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe { dup_c_str(cstr_bytes(path)) }
-}
 
 // ── xmlCheckLanguageID ───────────────────────────────────────────────────────
 
-/// Check whether a string is a valid language ID per RFC 3066.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlCheckLanguageID(const xmlChar *lang);
-/// ```
-///
-/// Faithful port of upstream `xmlCheckLanguageID` (parser.c): returns 1 for
-/// valid tags (including the deprecated IANA/user "i-*" and "x-*" forms),
-/// 0 otherwise, 0 for NULL.
-///
-/// # Safety
-///
-/// `lang` must be a valid NUL-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCheckLanguageID(lang: *const c_char) -> c_int {
-    if lang.is_null() {
-        return 0;
-    }
-    check_language_id(unsafe { cstr_bytes(lang) })
-}
 
-const fn lang_is_alpha(c: u8) -> bool {
-    c.is_ascii_alphabetic()
-}
 
-const fn lang_is_digit(c: u8) -> bool {
-    c.is_ascii_digit()
-}
 
-/// Byte at `i`, or 0 past the end (mirrors reading the C NUL terminator).
-fn lang_byte(s: &[u8], i: usize) -> u8 {
-    s.get(i).copied().unwrap_or(0)
-}
 
-/// The "variant" label of upstream xmlCheckLanguageID: `nxt` is just past
-/// the variant subtag. Extensions and private-use subtags are not checked.
-fn lang_variant(s: &[u8], nxt: usize) -> c_int {
-    match lang_byte(s, nxt) {
-        0 => 1,
-        b'-' => 1,
-        _ => 0,
-    }
-}
 
-/// The "region" label: `nxt` is just past the region subtag.
-fn lang_region(s: &[u8], nxt: usize) -> c_int {
-    match lang_byte(s, nxt) {
-        0 => return 1,
-        b'-' => {}
-        _ => return 0,
-    }
-    let mut nxt = nxt + 1;
-    let cur = nxt;
-    while lang_is_alpha(lang_byte(s, nxt)) {
-        nxt += 1;
-    }
-    if !(5..=8).contains(&(nxt - cur)) {
-        return 0;
-    }
-    lang_variant(s, nxt)
-}
 
-/// The "region_m49" label: `nxt` points at the first digit.
-fn lang_region_m49(s: &[u8], nxt: usize) -> c_int {
-    if lang_is_digit(lang_byte(s, nxt + 1)) && lang_is_digit(lang_byte(s, nxt + 2)) {
-        lang_region(s, nxt + 3)
-    } else {
-        0
-    }
-}
 
-/// The "script" label: `nxt` is just past the script subtag.
-fn lang_script(s: &[u8], nxt: usize) -> c_int {
-    match lang_byte(s, nxt) {
-        0 => return 1,
-        b'-' => {}
-        _ => return 0,
-    }
-    let mut nxt = nxt + 1;
-    let cur = nxt;
-    if lang_is_digit(lang_byte(s, nxt)) {
-        return lang_region_m49(s, nxt);
-    }
-    while lang_is_alpha(lang_byte(s, nxt)) {
-        nxt += 1;
-    }
-    let len = nxt - cur;
-    if (5..=8).contains(&len) {
-        return lang_variant(s, nxt);
-    }
-    if len != 2 {
-        return 0;
-    }
-    lang_region(s, nxt)
-}
 
-/// Port of upstream `xmlCheckLanguageID` (parser.c) over a byte slice.
-fn check_language_id(s: &[u8]) -> c_int {
-    // Deprecated IANA/user codes: "i-...", "I-...", "x-...", "X-...".
-    let c0 = lang_byte(s, 0);
-    let c1 = lang_byte(s, 1);
-    if (c0 == b'i' || c0 == b'I' || c0 == b'x' || c0 == b'X') && c1 == b'-' {
-        let mut cur = 2usize;
-        while lang_is_alpha(lang_byte(s, cur)) {
-            cur += 1;
-        }
-        return if lang_byte(s, cur) == 0 { 1 } else { 0 };
-    }
-
-    // Primary language subtag.
-    let mut nxt = 0usize;
-    while lang_is_alpha(lang_byte(s, nxt)) {
-        nxt += 1;
-    }
-    let primary_len = nxt;
-    if primary_len >= 4 {
-        // Reserved language codes: 4..=8 chars and must end the tag.
-        if primary_len > 8 || lang_byte(s, nxt) != 0 {
-            return 0;
-        }
-        return 1;
-    }
-    if primary_len < 2 {
-        return 0;
-    }
-    // We got an ISO 639 code.
-    match lang_byte(s, nxt) {
-        0 => return 1,
-        b'-' => {}
-        _ => return 0,
-    }
-    nxt += 1;
-    let cur = nxt;
-
-    // Next subtag: extlang / script / region / variant.
-    if lang_is_digit(lang_byte(s, nxt)) {
-        return lang_region_m49(s, nxt);
-    }
-    while lang_is_alpha(lang_byte(s, nxt)) {
-        nxt += 1;
-    }
-    let len = nxt - cur;
-    if len == 4 {
-        return lang_script(s, nxt);
-    }
-    if len == 2 {
-        return lang_region(s, nxt);
-    }
-    if (5..=8).contains(&len) {
-        return lang_variant(s, nxt);
-    }
-    if len != 3 {
-        return 0;
-    }
-    // We parsed an extlang.
-    match lang_byte(s, nxt) {
-        0 => return 1,
-        b'-' => {}
-        _ => return 0,
-    }
-    nxt += 1;
-    let cur = nxt;
-
-    // Now script or region or variant.
-    if lang_is_digit(lang_byte(s, nxt)) {
-        return lang_region_m49(s, nxt);
-    }
-    while lang_is_alpha(lang_byte(s, nxt)) {
-        nxt += 1;
-    }
-    let len = nxt - cur;
-    if len == 2 {
-        return lang_region(s, nxt);
-    }
-    if (5..=8).contains(&len) {
-        return lang_variant(s, nxt);
-    }
-    if len != 4 {
-        return 0;
-    }
-    // We parsed a script → falls into the "script" handling.
-    lang_script(s, nxt)
-}
 
 // ── xmlParseURISafe ──────────────────────────────────────────────────────────
 
-/// Parse a URI reference (safe variant).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlParseURISafe(const char *str, xmlURI **uri);
-/// ```
-///
-/// Returns 0 on success with `*uri` set to a newly created `xmlURI` (free
-/// with `xmlFreeURI`), 1 if `str` is NULL/invalid or `uri` is NULL, -1 on
-/// allocation failure. On failure `*uri` is left NULL. An empty string is
-/// a valid (empty) URI reference.
-///
-/// # Safety
-///
-/// `str` must be a valid NUL-terminated string or NULL; `uri` must be a
-/// valid pointer to a writable `xmlURI*`.
-#[no_mangle]
-pub unsafe extern "C" fn xmlParseURISafe(str: *const c_char, uri_out: *mut *mut c_void) -> c_int {
-    unsafe {
-        if uri_out.is_null() {
-            return 1;
-        }
-        *uri_out = ptr::null_mut();
-        if str.is_null() {
-            return 1;
-        }
-        let bytes = cstr_bytes(str);
-        if bytes.is_empty() {
-            // The empty reference parses to an empty xmlURI upstream.
-            *uri_out = crate::libxml2::xml::uri::xmlCreateURI();
-            return if (*uri_out).is_null() { -1 } else { 0 };
-        }
-        if !uri_reference_valid(bytes, false) {
-            return 1;
-        }
-        let parsed = crate::libxml2::xml::uri::xmlParseURI(str);
-        if parsed.is_null() {
-            return 1;
-        }
-        *uri_out = parsed;
-        0
-    }
-}
