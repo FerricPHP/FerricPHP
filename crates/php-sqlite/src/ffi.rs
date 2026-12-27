@@ -1213,6 +1213,17 @@ enum SchemaChange {
     Texts(Box<texts::Change>),
 }
 
+/// The result code and the message of an error.
+type Failure = (i32, Option<Vec<u8>>);
+
+/// What [`Connection::begin_change`] leaves for [`Connection::end_change`].
+struct Begun {
+    /// The texts of the schema before the statement, if it edits them.
+    before: Vec<texts::Object>,
+    /// Whether the transaction is one for this statement alone.
+    alone: bool,
+}
+
 /// The version of the schema of `main`, and those of the other databases by
 /// their number.
 type Schemas = (u32, Vec<(usize, u32)>);
@@ -2278,27 +2289,30 @@ impl Connection {
                 }
                 continue;
             }
-            let before = match self.begin_change(change.as_ref()) {
-                Ok(before) => before,
+            let begun = match self.begin_change(change.as_ref()) {
+                Ok(begun) => begun,
                 Err((rc, msg)) => {
                     self.set_error(rc, Some(msg.clone()));
                     return Err((rc, Some(msg)));
                 }
             };
-            loop {
+            let mut done = loop {
                 match step_blocking(&mut stmt) {
                     Ok(true) => {}
-                    Ok(false) => break,
-                    Err(err) => {
-                        let rc = self.fail_in(err, text);
-                        drop(stmt);
-                        return Err((rc, Some(self.errmsg())));
-                    }
+                    done => break done.map_err(|e| self.error_in(e, text)),
                 }
+            };
+            if done.is_ok() {
+                self.ran(&stmt);
             }
-            self.ran(&stmt);
             drop(stmt);
-            self.write_texts(change.as_ref(), before.as_deref());
+            if let (Some(change), Some(begun)) = (&change, begun) {
+                done = self.end_change(change, &begun, done);
+            }
+            if let Err((rc, message)) = done {
+                self.set_error(rc, message);
+                return Err((rc, Some(self.errmsg())));
+            }
             self.settle();
             while rest.first().is_some_and(u8::is_ascii_whitespace) {
                 rest = &rest[1..];
@@ -2434,7 +2448,6 @@ impl Connection {
             journal,
             asked: RefCell::new((self.asks_all(), self.schemas())),
             change,
-            before: RefCell::default(),
             stmt: RefCell::new(stmt),
             sql: sql[..used].into(),
             conn: Rc::clone(self),
@@ -2475,12 +2488,10 @@ impl Connection {
         Some(SchemaChange::Texts(Box::new(change)))
     }
 
-    /// Changes `sqlite_schema` before the statement that stands for it runs;
-    /// for a statement that edits texts, the objects as they are before it.
-    fn begin_change(
-        &self,
-        change: Option<&SchemaChange>,
-    ) -> Result<Option<Vec<texts::Object>>, (i32, Vec<u8>)> {
+    /// Changes `sqlite_schema` before the statement that stands for it runs.
+    /// A statement whose text is written after it gets a transaction with
+    /// room for both, which [`Self::end_change`] ends.
+    fn begin_change(&self, change: Option<&SchemaChange>) -> Result<Option<Begun>, (i32, Vec<u8>)> {
         match change {
             None => Ok(None),
             Some(SchemaChange::Delete(select)) => self.delete_schema(select).map(|()| None),
@@ -2494,12 +2505,70 @@ impl Connection {
                 self.unsettled.set(true);
                 Ok(None)
             }
-            Some(SchemaChange::Texts(change)) if change.edits() => {
-                let before = self.schema_texts(change.database.as_deref(), false);
-                Ok(before.map(|all| all.into_iter().map(|(_, object)| object).collect()))
+            Some(SchemaChange::Texts(change)) => {
+                let texts = if change.edits() {
+                    self.schema_texts(change.database.as_deref(), false)
+                } else {
+                    Some(Vec::new())
+                };
+                Ok(texts.map(|all| Begun {
+                    before: all.into_iter().map(|(_, object)| object).collect(),
+                    alone: self.begin_alone(),
+                }))
             }
-            Some(SchemaChange::Texts(_)) => Ok(Some(Vec::new())),
         }
+    }
+
+    /// Begins a transaction for one statement; false when one is open, or
+    /// when the statement has to run without.
+    fn begin_alone(&self) -> bool {
+        let Some(conn) = self.engine().filter(|c| c.get_auto_commit()) else {
+            return false;
+        };
+        // BEGIN takes no lock: the statement gets those it takes by itself.
+        // Beside a statement that still writes, the engine neither starts
+        // another one nor ends a transaction. BEGIN IMMEDIATE fails there.
+        let begin = if conn.has_active_root_statement() {
+            "BEGIN IMMEDIATE"
+        } else {
+            "BEGIN"
+        };
+        self.transaction(begin).is_ok()
+    }
+
+    /// Ends what [`Self::begin_change`] began, `done` being how the statement
+    /// ended: its texts are written, and both are committed at once. A process
+    /// that is killed, or another one that reads, sees both or neither.
+    fn end_change(
+        &self,
+        change: &SchemaChange,
+        begun: &Begun,
+        done: Result<bool, Failure>,
+    ) -> Result<bool, Failure> {
+        if done.is_ok() {
+            self.write_texts(change, &begun.before);
+        }
+        if !begun.alone {
+            return done;
+        }
+        let done = done.and_then(|row| match self.transaction("COMMIT") {
+            Ok(()) => Ok(row),
+            Err(e) => Err(self.error_in(e, b"COMMIT")),
+        });
+        if done.is_err() && !self.get_autocommit() {
+            let _ = self.transaction("ROLLBACK");
+        }
+        done
+    }
+
+    /// Runs `sql`, which begins or ends a transaction: every one this crate
+    /// makes itself comes through here.
+    fn transaction(&self, sql: &str) -> Result<(), LimboError> {
+        if let Some(conn) = self.engine() {
+            let mut stmt = conn.prepare(sql)?;
+            while step_blocking(&mut stmt)? {}
+        }
+        Ok(())
     }
 
     /// The objects of a database that have a text, with their rowids; or the
@@ -2533,8 +2602,8 @@ impl Connection {
     /// Puts the texts `SQLite` keeps in place of the engine's, after a
     /// statement that made or changed objects. The engine's say the same, so
     /// they stay where a write isn't possible.
-    fn write_texts(&self, change: Option<&SchemaChange>, before: Option<&[texts::Object]>) {
-        let (Some(SchemaChange::Texts(change)), Some(before)) = (change, before) else {
+    fn write_texts(&self, change: &SchemaChange, before: &[texts::Object]) {
+        let SchemaChange::Texts(change) = change else {
             return;
         };
         let database = change.database.as_deref();
@@ -2578,7 +2647,7 @@ impl Connection {
         };
         let alone = conn.get_auto_commit();
         if alone {
-            run(conn.prepare("BEGIN IMMEDIATE")?)?;
+            self.transaction("BEGIN IMMEDIATE")?;
         }
         let mut done = Ok(0);
         for (sql, values) in statements {
@@ -2593,9 +2662,9 @@ impl Connection {
             });
         }
         if alone {
-            done = done.and_then(|count| run(conn.prepare("COMMIT")?).map(|_| count));
+            done = done.and_then(|count| self.transaction("COMMIT").map(|()| count));
             if done.is_err() {
-                let _ = conn.prepare("ROLLBACK").and_then(run);
+                let _ = self.transaction("ROLLBACK");
             }
         }
         done
@@ -2634,13 +2703,13 @@ impl Connection {
         conn.set_foreign_keys_enabled(false);
         let done = run(select).and_then(|rows| {
             if alone {
-                run("BEGIN")?;
+                self.transaction("BEGIN")?;
             }
             let mut done = drop_all(&rows);
             if alone {
-                done = done.and_then(|()| run("COMMIT").map(|_| ()));
+                done = done.and_then(|()| self.transaction("COMMIT"));
                 if done.is_err() {
-                    let _ = run("ROLLBACK");
+                    let _ = self.transaction("ROLLBACK");
                 }
             }
             done.map(|()| rows.len())
@@ -3248,8 +3317,6 @@ pub(crate) struct RawStatement {
     asked: RefCell<(bool, Schemas)>,
     /// What to do to the schema when it runs.
     change: Option<SchemaChange>,
-    /// The texts of the schema before the run.
-    before: RefCell<Option<Vec<texts::Object>>>,
     /// The statement's text as given, through its tail (`p->zSql`): the
     /// engine keeps it trimmed, and as UTF-8.
     sql: Box<[u8]>,
@@ -3433,33 +3500,34 @@ impl RawStatement {
             _ => None,
         };
         let _preparing = engine.as_ref().map(dialect::preparing);
+        let mut begun = None;
         if let (Some(change), StepState::Ready) = (&self.change, self.state.get()) {
             match self.conn.begin_change(Some(change)) {
-                Ok(before) => *self.before.borrow_mut() = before,
+                Ok(b) => begun = b,
                 Err((code, message)) => {
                     drop(guard);
-                    self.state.set(StepState::Halted);
-                    *self.result.borrow_mut() = LastError {
-                        code,
-                        message: Some(message.clone()),
-                    };
-                    self.conn.set_error(code, Some(message));
-                    return code;
+                    return self.failed(code, Some(message));
                 }
             }
         }
         let _busy = BusyGuard::new(&self.conn.busy);
         self.stepping.set(self.stepping.get() + 1);
-        let res = step_blocking(stmt);
+        let mut res = step_blocking(stmt);
+        while begun.is_some() && matches!(res, Ok(true)) {
+            // It has no rows for the caller, and its transaction ends here.
+            res = step_blocking(stmt);
+        }
         self.stepping.set(self.stepping.get() - 1);
         self.conn.ran(stmt);
+        let mut res = res.map_err(|e| self.conn.error_in(e, &self.sql));
+        if let (Some(change), Some(begun)) = (&self.change, begun) {
+            if res.is_err() {
+                let _ = stmt.reset();
+            }
+            res = self.conn.end_change(change, &begun, res);
+        }
         drop(guard);
         if matches!(res, Ok(false)) {
-            if self.change.is_some() {
-                let before = self.before.take();
-                self.conn
-                    .write_texts(self.change.as_ref(), before.as_deref());
-            }
             self.conn.settle();
         }
         let rc = match res {
@@ -3474,21 +3542,23 @@ impl RawStatement {
                 self.conn.set_error(SQLITE_DONE, None);
                 SQLITE_DONE
             }
-            Err(err) => {
-                self.state.set(StepState::Halted);
-                let (code, message) = self.conn.error_in(err, &self.sql);
-                *self.result.borrow_mut() = LastError {
-                    code,
-                    message: message.clone(),
-                };
-                self.conn.set_error(code, message);
-                code
-            }
+            Err((code, message)) => self.failed(code, message),
         };
         if self.stepping.get() == 0 && self.finalize_pending.get() {
             self.finalize();
         }
         rc
+    }
+
+    /// Ends the current run with an error.
+    fn failed(&self, code: i32, message: Option<Vec<u8>>) -> i32 {
+        self.state.set(StepState::Halted);
+        *self.result.borrow_mut() = LastError {
+            code,
+            message: message.clone(),
+        };
+        self.conn.set_error(code, message);
+        code
     }
 
     /// Ends the current run (`sqlite3VdbeReset`): the outcome of the run

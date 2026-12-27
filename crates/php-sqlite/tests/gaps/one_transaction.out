@@ -1,0 +1,43 @@
+create  index i on t(a  desc): ok, transactions: 1
+create index if not exists  i on t(a): ok, transactions: 0
+create  view v as select a  from t: ok, transactions: 1
+create trigger tr after insert on t begin select  1; end: ok, transactions: 1
+alter table t add column c  int: ok, transactions: 1
+alter table t rename column c to  d: ok, transactions: 1
+alter table t rename to  u: ok, transactions: 1
+alter table u drop column  d: ok, transactions: 1
+begin; create  index j on u(a  ); create  index k on u(id  ); commit: ok, transactions: 1
+begin; create  index l on u(a  ); rollback: ok, transactions: 0
+savepoint s; create  index l on u(a  ); rollback to s; create  index m on u(a  ); release s: ok, transactions: 1
+insert into u(a) values (1): ok, transactions: 1
+create unique  index n on u(a): 19 UNIQUE constraint failed: u.a, transactions: 0
+create  index n on nosuch(a): 1 no such table: main.nosuch, transactions: 0
+delete from u where id = 4: ok, transactions: 1
+create unique  index n on u(a): ok, transactions: 1
+changes: 1, last id: 4
+3
+create  index o on u(a  ): ok, transactions: 1
+1
+2
+create  index p on u(a  ): ok, transactions: 1
+create  index q on u(a  ): ok, transactions: 1
+3
+create table w(x): ok, transactions: 1
+object
+boolean index r already exists
+begin: ok, transactions: 0
+commit: ok, transactions: 0
+i: CREATE INDEX i on "u"(a  desc)
+j: CREATE INDEX j on u(a  )
+k: CREATE INDEX k on u(id  )
+m: CREATE INDEX m on u(a  )
+n: CREATE UNIQUE INDEX n on u(a)
+o: CREATE INDEX o on u(a  )
+p: CREATE INDEX p on u(a  )
+q: CREATE INDEX q on u(a  )
+r: CREATE INDEX r on u(a  )
+tr: CREATE TRIGGER tr after insert on "u" begin select  1; end
+u: CREATE TABLE "u"(id integer primary key, a)
+v: CREATE VIEW v as select a  from "u"
+w: CREATE TABLE w(x)
+ok
