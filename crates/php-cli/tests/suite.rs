@@ -868,6 +868,7 @@ mod php_vm_tests {
     mod prop_hit_paths;
     mod prop_plain_hits;
     mod prop_reference_slots;
+    mod property_of_released_object;
     mod property_release;
     mod property_semantics;
     mod ref_and_named_vars;
