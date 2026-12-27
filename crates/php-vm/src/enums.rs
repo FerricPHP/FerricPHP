@@ -59,7 +59,7 @@ impl Vm {
         } else {
             None
         };
-        Ok(Self::enum_create_case(cls, &c, value))
+        Ok(self.enum_create_case(cls, &c, value))
     }
 
     /// Evaluates and type-checks the backing value of case `c`.
@@ -126,14 +126,14 @@ impl Vm {
         }
         for (c, v) in cases.iter().zip(values) {
             if c.value.borrow().is_none() {
-                Self::enum_create_case(cls, c, Some(v));
+                self.enum_create_case(cls, c, Some(v));
             }
         }
         Ok(())
     }
 
     /// Creates (and caches) the object of case `c`.
-    fn enum_create_case(cls: &Rc<Class>, c: &ClassConst, value: Option<Value>) -> Value {
+    fn enum_create_case(&self, cls: &Rc<Class>, c: &Rc<ClassConst>, value: Option<Value>) -> Value {
         let mut slots = vec![Value::UNDEF; cls.props.len()];
         if let Some(pi) = cls.prop_map.get(&ZStr::from("name")) {
             // The case name is the (interned) constant name.
@@ -148,6 +148,7 @@ impl Vm {
             .set(d.flags.get() | object::oflags::ENUM_CASE | object::oflags::DESTRUCTED);
         let v = Value::Object(o);
         *c.value.borrow_mut() = Some(v.clone());
+        self.written.note_const(c);
         v
     }
 
@@ -254,20 +255,34 @@ impl Vm {
     /// `Enum::from()` / `Enum::tryFrom()` (`zend_enum_from_base`).
     pub(crate) fn enum_from(&mut self, cls: &Rc<Class>, v: Value, try_: bool) -> VmResult<Value> {
         let v = self.enum_from_key(cls, &v, try_)?;
-        self.enum_ensure_backed_table(cls)?;
-        let names: Vec<ZStr> = cls
-            .consts
-            .iter()
-            .filter(|c| c.is_case)
-            .map(|c| c.name.clone())
-            .collect();
-        for n in names {
-            let case = self.enum_case(cls, &n)?;
-            if let Some(o) = case.as_object() {
-                if Self::enum_case_value(o).is_some_and(|cv| backing_eq(&cv, &v)) {
-                    return Ok(case);
+        // Every case already made (the table php-src builds once): the
+        // cases' objects are compared as they are, without evaluating or
+        // looking anything up by name.
+        let found = match Self::enum_find_made_case(cls, &v) {
+            Some(found) => found,
+            None => {
+                self.enum_ensure_backed_table(cls)?;
+                let names: Vec<ZStr> = cls
+                    .consts
+                    .iter()
+                    .filter(|c| c.is_case)
+                    .map(|c| c.name.clone())
+                    .collect();
+                let mut found = None;
+                for n in names {
+                    let case = self.enum_case(cls, &n)?;
+                    if let Some(o) = case.as_object() {
+                        if Self::enum_case_value(o).is_some_and(|cv| backing_eq(&cv, &v)) {
+                            found = Some(case);
+                            break;
+                        }
+                    }
                 }
+                found
             }
+        };
+        if let Some(case) = found {
+            return Ok(case);
         }
         if try_ {
             return Ok(Value::Null);
@@ -281,6 +296,29 @@ impl Vm {
             "ValueError",
             &format!("{desc} is not a valid backing value for enum {}", cls.name),
         ))
+    }
+
+    /// The case of `cls` whose backing value is `v`, when every case of
+    /// the enum has its object already: `Some(None)` for a value no case
+    /// has, `None` while a case is still to be made (its value expression
+    /// not evaluated yet, which may fail).
+    fn enum_find_made_case(cls: &Rc<Class>, v: &Value) -> Option<Option<Value>> {
+        let slot = cls.prop_map.get(&ZStr::from("value"))?.slot as usize;
+        let mut found = None;
+        for c in cls.consts.iter().filter(|c| c.is_case) {
+            let made = c.value.borrow();
+            let o = made.as_ref()?.as_object()?;
+            if found.is_none()
+                && object::data(o)
+                    .slots
+                    .borrow()
+                    .get(slot)
+                    .is_some_and(|cv| backing_eq(cv, v))
+            {
+                found = made.clone();
+            }
+        }
+        Some(found)
     }
 
     /// The argument parsing of `zend_enum_from_base`: `Z_PARAM_LONG` for

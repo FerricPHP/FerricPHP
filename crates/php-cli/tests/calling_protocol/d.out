@@ -1,0 +1,271 @@
+int(3)
+int(3)
+int(3)
+int(-4)
+int(102)
+int(4)
+int(3)
+int(0)
+LogicException: no count
+#0 Standard input code(18): C2->count()
+#1 Standard input code(31): all()
+#2 {main}
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, stdClass given
+#0 Standard input code(31): all()
+#1 {main}
+TypeError: sizeof(): Argument #1 ($value) must be of type Countable|array, Closure given
+int(7)
+int(2)
+counting
+C7 gone
+int(3)
+after C7
+int(5)
+int(3)
+int(3)
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(1)
+}
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, null given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, string given
+int(0)
+int(3)
+int(3)
+int(3)
+int(-4)
+int(102)
+int(4)
+int(3)
+int(0)
+LogicException: no count
+#0 Standard input code(18): C2->count()
+#1 Standard input code(32): all()
+#2 {main}
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, stdClass given
+#0 Standard input code(32): all()
+#1 {main}
+TypeError: sizeof(): Argument #1 ($value) must be of type Countable|array, Closure given
+int(7)
+int(2)
+counting
+C7 gone
+int(3)
+after C7
+int(5)
+int(3)
+int(3)
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(1)
+}
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, null given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, string given
+int(0)
+AA
+get(1)
+string(3) "one"
+set(2)
+set(NULL)
+exists(2)
+exists('zz')
+exists(2)
+get(2)
+exists('k')
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+exists('zz')
+string(4) "dflt"
+get(2)
+set(2)
+get(2)
+string(4) "two!"
+unset(2)
+exists(2)
+bool(false)
+get(3)
+
+Notice: Indirect modification of overloaded element of AA has no effect in Standard input code on line 74
+Error: [] operator not supported for strings
+get(1)
+string(3) "one"
+set(2)
+set(NULL)
+exists(2)
+exists('zz')
+exists(2)
+get(2)
+exists('k')
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+exists('zz')
+string(4) "dflt"
+get(2)
+set(2)
+get(2)
+string(4) "two!"
+unset(2)
+exists(2)
+bool(false)
+get(3)
+
+Notice: Indirect modification of overloaded element of AA has no effect in Standard input code on line 74
+Error: [] operator not supported for strings
+AB
+AB get(1)
+string(3) "one"
+set(2)
+set(NULL)
+exists(2)
+exists('zz')
+exists(2)
+AB get(2)
+exists('k')
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+exists('zz')
+string(4) "dflt"
+AB get(2)
+set(2)
+AB get(2)
+string(4) "two!"
+unset(2)
+exists(2)
+bool(false)
+AB get(3)
+
+Notice: Indirect modification of overloaded element of AB has no effect in Standard input code on line 74
+Error: [] operator not supported for strings
+AB get(1)
+string(3) "one"
+set(2)
+set(NULL)
+exists(2)
+exists('zz')
+exists(2)
+AB get(2)
+exists('k')
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+exists('zz')
+string(4) "dflt"
+AB get(2)
+set(2)
+AB get(2)
+string(4) "two!"
+unset(2)
+exists(2)
+bool(false)
+AB get(3)
+
+Notice: Indirect modification of overloaded element of AB has no effect in Standard input code on line 74
+Error: [] operator not supported for strings
+AT
+LogicException: no 1
+LogicException: no 1
+AO
+AO get
+string(1) "x"
+AO set
+AO set
+AO exists
+AO exists
+AO exists
+AO get
+AO exists
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+AO exists
+string(4) "dflt"
+AO get
+AO set
+AO get
+string(4) "two!"
+AO exists
+bool(false)
+AO get
+
+Notice: Indirect modification of overloaded element of AO has no effect in Standard input code on line 74
+Error: [] operator not supported for strings
+AO get
+string(1) "x"
+AO set
+AO set
+AO exists
+AO exists
+AO exists
+AO get
+AO exists
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+AO exists
+string(4) "dflt"
+AO get
+AO set
+AO get
+string(4) "two!"
+AO exists
+bool(false)
+AO get
+
+Notice: Indirect modification of overloaded element of AO has no effect in Standard input code on line 74
+Error: [] operator not supported for strings
+AR
+NULL
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in Standard input code on line 57
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+string(4) "dflt"
+string(4) "two!"
+bool(false)
+array(1) {
+  [0]=>
+  int(1)
+}
+NULL
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in Standard input code on line 57
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+string(4) "dflt"
+string(4) "two!"
+bool(false)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(1)
+}
+array(2) {
+  ["y"]=>
+  int(5)
+  ["z"]=>
+  array(1) {
+    [0]=>
+    int(6)
+  }
+}
+Cannot use object of type stdClass as array
+Cannot use object of type stdClass as array
+Cannot use object of type stdClass as array

@@ -1,0 +1,76 @@
+trim: {"0":"apple","1":"Banana","k":"cherry","2":"date"}
+TRIM: {"0":"apple","1":"Banana","k":"cherry","2":"date"}
+\trim: {"0":"apple","1":"Banana","k":"cherry","2":"date"}
+intval: [1,22,3,1,0]
+strlen: {"0":" apple ","1":"Banana ","k":" cherry","2":"date"}
+is_int: {"0":1,"3":3}
+both: {"k":" cherry"}
+max: 9
+two: ["aa","bbb"]
+coerce: ["1","2.5","1","X"]
+usort: [" apple "," cherry","Banana ","date"]
+uasort: {"5":2,"4":9,"3":1,"2":8,"1":3,"0":5}
+uksort: {"0":" apple ","1":"Banana ","2":"date","k":" cherry"}
+bool(true)
+walk: {"0":" apple ","1":"Banana ","k":" cherry","2":"date"}
+nested: {"0":"Apple","1":"Banana","k":"Cherry","2":"Date"}
+udiff: [1,5]
+uintersect: {"b":"y"}
+cuf: "zaa"
+trim: {"0":"apple","1":"Banana","k":"cherry","2":"date"}
+TRIM: {"0":"apple","1":"Banana","k":"cherry","2":"date"}
+\trim: {"0":"apple","1":"Banana","k":"cherry","2":"date"}
+intval: [1,22,3,1,0]
+strlen: {"0":" apple ","1":"Banana ","k":" cherry","2":"date"}
+is_int: {"0":1,"3":3}
+both: {"k":" cherry"}
+max: 9
+two: ["aa","bbb"]
+coerce: ["1","2.5","1","X"]
+usort: [" apple "," cherry","Banana ","date"]
+uasort: {"5":2,"4":9,"3":1,"2":8,"1":3,"0":5}
+uksort: {"0":" apple ","1":"Banana ","2":"date","k":" cherry"}
+bool(true)
+walk: {"0":" apple ","1":"Banana ","k":" cherry","2":"date"}
+nested: {"0":"Apple","1":"Banana","k":"Cherry","2":"Date"}
+udiff: [1,5]
+uintersect: {"b":"y"}
+cuf: "zaa"
+trim: {"0":"apple","1":"Banana","k":"cherry","2":"date"}
+TRIM: {"0":"apple","1":"Banana","k":"cherry","2":"date"}
+\trim: {"0":"apple","1":"Banana","k":"cherry","2":"date"}
+intval: [1,22,3,1,0]
+strlen: {"0":" apple ","1":"Banana ","k":" cherry","2":"date"}
+is_int: {"0":1,"3":3}
+both: {"k":" cherry"}
+max: 9
+two: ["aa","bbb"]
+coerce: ["1","2.5","1","X"]
+usort: [" apple "," cherry","Banana ","date"]
+uasort: {"5":2,"4":9,"3":1,"2":8,"1":3,"0":5}
+uksort: {"0":" apple ","1":"Banana ","2":"date","k":" cherry"}
+bool(true)
+walk: {"0":" apple ","1":"Banana ","k":" cherry","2":"date"}
+nested: {"0":"Apple","1":"Banana","k":"Cherry","2":"Date"}
+udiff: [1,5]
+uintersect: {"b":"y"}
+cuf: "zaa"
+ref: ["ref","two"]
+ref filter: [" ref "," two "]
+walk sort: [[1,3],[0,2]]
+map sort: [true,true]
+TypeError: strlen(): Argument #1 ($string) must be of type string, array given
+ArgumentCountError: str_repeat() expects exactly 2 arguments, 1 given
+TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, function "nosuch" not found or invalid function name
+ArgumentCountError: intdiv() expects exactly 2 arguments, 1 given
+ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+#0 [internal function]: strlen(Array)
+#1 Standard input code(45): array_map('strlen', Array)
+#2 {main}
+later: ["later 1","later 2"]
+strict: ["21","543"]
+
+Deprecated: Function utf8_encode() is deprecated since 8.2, visit the php.net documentation for various alternatives in Standard input code on line 52
+deprecated: ["a"]
+filter map: {"0":1,"2":2}
+inner: [3,3]

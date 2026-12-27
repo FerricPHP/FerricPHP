@@ -1,0 +1,156 @@
+enum(S::B)
+bool(true)
+NULL
+ValueError: "zz" is not a valid backing value for enum S
+enum(S::N)
+ValueError: "A" is not a valid backing value for enum S
+
+Deprecated: S::tryFrom(): Passing null to parameter #1 ($value) of type string|int is deprecated in Standard input code on line 20
+NULL
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in Standard input code on line 21
+ValueError: "1" is not a valid backing value for enum S
+TypeError: S::from(): Argument #1 ($value) must be of type string|int, array given
+NULL
+enum(I::Two)
+enum(I::Two)
+enum(I::Two)
+TypeError: I::from(): Argument #1 ($value) must be of type int, string given
+enum(I::Neg)
+enum(I::Two)
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 30
+enum(I::Two)
+enum(I::Big)
+NULL
+ValueError: 0 is not a valid backing value for enum I
+TypeError: I::from(): Argument #1 ($value) must be of type int, string given
+
+Deprecated: I::tryFrom(): Passing null to parameter #1 ($value) of type string|int is deprecated in Standard input code on line 35
+NULL
+enum(Lazy::Q)
+string(1) "P"
+NULL
+Error: Duplicate value in enum Dup for cases P and Q
+Error: Duplicate value in enum Dup for cases P and Q
+Error: Duplicate value in enum Dup for cases P and Q
+Error: Undefined constant "UNDEFINED_CONST_HERE"
+Error: Undefined constant "UNDEFINED_CONST_HERE"
+Error: Undefined constant "UNDEFINED_CONST_HERE"
+TypeError: Enum case type int does not match enum backing type string
+TypeError: Enum case type int does not match enum backing type string
+array(3) {
+  [0]=>
+  string(1) "A"
+  [1]=>
+  string(1) "B"
+  [2]=>
+  string(1) "N"
+}
+string(2) "bN"
+enum(I::One)
+enum(S::A)
+enum(S::B)
+bool(true)
+NULL
+ValueError: "zz" is not a valid backing value for enum S
+enum(S::N)
+ValueError: "A" is not a valid backing value for enum S
+
+Deprecated: S::tryFrom(): Passing null to parameter #1 ($value) of type string|int is deprecated in Standard input code on line 20
+NULL
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in Standard input code on line 21
+ValueError: "1" is not a valid backing value for enum S
+TypeError: S::from(): Argument #1 ($value) must be of type string|int, array given
+NULL
+enum(I::Two)
+enum(I::Two)
+enum(I::Two)
+TypeError: I::from(): Argument #1 ($value) must be of type int, string given
+enum(I::Neg)
+enum(I::Two)
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 30
+enum(I::Two)
+enum(I::Big)
+NULL
+ValueError: 0 is not a valid backing value for enum I
+TypeError: I::from(): Argument #1 ($value) must be of type int, string given
+
+Deprecated: I::tryFrom(): Passing null to parameter #1 ($value) of type string|int is deprecated in Standard input code on line 35
+NULL
+enum(Lazy::Q)
+string(1) "P"
+NULL
+Error: Duplicate value in enum Dup for cases P and Q
+Error: Duplicate value in enum Dup for cases P and Q
+Error: Duplicate value in enum Dup for cases P and Q
+Error: Undefined constant "UNDEFINED_CONST_HERE"
+Error: Undefined constant "UNDEFINED_CONST_HERE"
+Error: Undefined constant "UNDEFINED_CONST_HERE"
+TypeError: Enum case type int does not match enum backing type string
+TypeError: Enum case type int does not match enum backing type string
+array(3) {
+  [0]=>
+  string(1) "A"
+  [1]=>
+  string(1) "B"
+  [2]=>
+  string(1) "N"
+}
+string(2) "bN"
+enum(I::One)
+enum(S::A)
+enum(S::B)
+bool(true)
+NULL
+ValueError: "zz" is not a valid backing value for enum S
+enum(S::N)
+ValueError: "A" is not a valid backing value for enum S
+
+Deprecated: S::tryFrom(): Passing null to parameter #1 ($value) of type string|int is deprecated in Standard input code on line 20
+NULL
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in Standard input code on line 21
+ValueError: "1" is not a valid backing value for enum S
+TypeError: S::from(): Argument #1 ($value) must be of type string|int, array given
+NULL
+enum(I::Two)
+enum(I::Two)
+enum(I::Two)
+TypeError: I::from(): Argument #1 ($value) must be of type int, string given
+enum(I::Neg)
+enum(I::Two)
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 30
+enum(I::Two)
+enum(I::Big)
+NULL
+ValueError: 0 is not a valid backing value for enum I
+TypeError: I::from(): Argument #1 ($value) must be of type int, string given
+
+Deprecated: I::tryFrom(): Passing null to parameter #1 ($value) of type string|int is deprecated in Standard input code on line 35
+NULL
+enum(Lazy::Q)
+string(1) "P"
+NULL
+Error: Duplicate value in enum Dup for cases P and Q
+Error: Duplicate value in enum Dup for cases P and Q
+Error: Duplicate value in enum Dup for cases P and Q
+Error: Undefined constant "UNDEFINED_CONST_HERE"
+Error: Undefined constant "UNDEFINED_CONST_HERE"
+Error: Undefined constant "UNDEFINED_CONST_HERE"
+TypeError: Enum case type int does not match enum backing type string
+TypeError: Enum case type int does not match enum backing type string
+array(3) {
+  [0]=>
+  string(1) "A"
+  [1]=>
+  string(1) "B"
+  [2]=>
+  string(1) "N"
+}
+string(2) "bN"
+enum(I::One)
+enum(S::A)

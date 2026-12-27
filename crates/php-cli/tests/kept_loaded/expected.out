@@ -1,0 +1,225 @@
+== request 1: v=1
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: a1,m1hid11,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;a1,m1hid12,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;
+Kid: a1,kid(m1hid13),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid14),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+Kid2: a1,kid(m1hid15),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;a1,kid(m1hid16),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;
+Uses: ua,Uses0,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;ua,Uses1,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;
+Lone: c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: a1,kid(m1hid17),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid18),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+own: plain own low1 low1
+statics: Plain Plain=4 Body=9 Kid=9 Uses=2 <Cannot access private property Lone::$made> 1
+loaded: Plain Body Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Body.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php
+== request 2: v=1
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: a1,m1hid11,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;a1,m1hid12,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;
+Kid: a1,kid(m1hid13),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid14),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+Kid2: a1,kid(m1hid15),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;a1,kid(m1hid16),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;
+Uses: ua,Uses0,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;ua,Uses1,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;
+Lone: c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: a1,kid(m1hid17),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid18),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+own: plain own low1 low1
+statics: Plain Plain=4 Body=9 Kid=9 Uses=2 <Cannot access private property Lone::$made> 1
+loaded: Plain Body Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Body.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php
+== request 3: v=1
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: a1,m1hid11,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;a1,m1hid12,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;
+Kid: a1,kid(m1hid13),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid14),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+Kid2: a1,kid(m1hid15),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;a1,kid(m1hid16),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;
+Uses: ua,Uses0,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;ua,Uses1,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;
+Lone: c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: a1,kid(m1hid17),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid18),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+own: plain own low1 low1
+statics: Plain Plain=4 Body=9 Kid=9 Uses=2 <Cannot access private property Lone::$made> 1
+loaded: Plain Body Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Body.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php
+== request 4: v=2
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: get2 a,m2hid221a2,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;get2 a,m2hid222a2,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;
+Kid: get2 a,kid(m2hid223a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;get2 a,kid(m2hid224a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+Kid2: get2 a,kid(m2kid2 hid25a2),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;get2 a,kid(m2kid2 hid26a2),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;
+Uses: ua,t25,<Call to undefined method Uses::hid()>,mix2,--;ua,t26,<Call to undefined method Uses::hid()>,mix2,--;
+Lone: c2!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;c2!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: get2 a,kid(m2hid227a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;get2 a,kid(m2hid228a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+own: plain own low2 low2
+statics: Plain Plain=4 Body=28 Kid=28 <Cannot access private property Uses::$seen> <Cannot access private property Lone::$made> 1
+loaded: Plain Body Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Body.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php
+== request 5: v=2
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: get2 a,m2hid221a2,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;get2 a,m2hid222a2,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;
+Kid: get2 a,kid(m2hid223a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;get2 a,kid(m2hid224a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+Kid2: get2 a,kid(m2kid2 hid25a2),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;get2 a,kid(m2kid2 hid26a2),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;
+Uses: ua,t25,<Call to undefined method Uses::hid()>,mix2,--;ua,t26,<Call to undefined method Uses::hid()>,mix2,--;
+Lone: c2!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;c2!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: get2 a,kid(m2hid227a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;get2 a,kid(m2hid228a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+own: plain own low2 low2
+statics: Plain Plain=4 Body=28 Kid=28 <Cannot access private property Uses::$seen> <Cannot access private property Lone::$made> 1
+loaded: Plain Body Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Body.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php
+== request 6: v=3
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: eval a,eval m,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,-eval low;eval a,eval m,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,-eval low;
+Kid: eval a,kid(eval m),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,-eval low;eval a,kid(eval m),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,-eval low;
+Kid2: eval a,kid(eval m),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,-eval low;eval a,kid(eval m),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,-eval low;
+Uses: ua,Uses0,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;ua,Uses1,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;
+Lone: eval c!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;eval c!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: eval a,kid(eval m),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,-eval low;eval a,kid(eval m),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,-eval low;
+own: plain own eval low eval low
+statics: Plain Plain=4 <Access to undeclared static property Body::$s> <Access to undeclared static property Kid::$s> Uses=2 <Cannot access private property Lone::$made> 1
+loaded: Plain Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php
+== request 7: v=3
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: eval a,eval m,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,-eval low;eval a,eval m,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,-eval low;
+Kid: eval a,kid(eval m),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,-eval low;eval a,kid(eval m),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,-eval low;
+Kid2: eval a,kid(eval m),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,-eval low;eval a,kid(eval m),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,-eval low;
+Uses: ua,Uses0,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;ua,Uses1,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;
+Lone: eval c!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;eval c!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: eval a,kid(eval m),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,-eval low;eval a,kid(eval m),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,-eval low;
+own: plain own eval low eval low
+statics: Plain Plain=4 <Access to undeclared static property Body::$s> <Access to undeclared static property Kid::$s> Uses=2 <Cannot access private property Lone::$made> 1
+loaded: Plain Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php
+== request 8: v=1
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: a1,m1hid11,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;a1,m1hid12,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;
+Kid: a1,kid(m1hid13),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid14),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+Kid2: a1,kid(m1hid15),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;a1,kid(m1hid16),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;
+Uses: ua,Uses0,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;ua,Uses1,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;
+Lone: c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: a1,kid(m1hid17),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid18),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+own: plain own low1 low1
+statics: Plain Plain=4 Body=9 Kid=9 Uses=2 <Cannot access private property Lone::$made> 1
+loaded: Plain Body Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Body.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php
+== request 9: v=4
+Plain: <Cannot access protected property Plain::$a>,cond m,cond call hid,cond call p,--;<Cannot access protected property Plain::$a>,cond m,cond call hid,cond call p,--;
+Body: get2 a,m2hid221a2,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;get2 a,m2hid222a2,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;
+Kid: get2 a,kid(m2hid223a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;get2 a,kid(m2hid224a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+Kid2: get2 a,kid(m2kid2 hid25a2),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;get2 a,kid(m2kid2 hid26a2),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;
+Uses: ua,Uses0,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;ua,Uses1,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;
+Lone: c2!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;c2!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: eval face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;eval face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: <Cannot access protected property Plain::$a>,cond m,cond call hid,cond call p,--;<Cannot access protected property Plain::$a>,cond m,cond call hid,cond call p,--;
+Kid: get2 a,kid(m2hid227a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;get2 a,kid(m2hid228a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+own: cond own? low2 low2
+statics: Plain <Access to undeclared static property Plain::$n> Body=28 Kid=28 Uses=2 <Cannot access private property Lone::$made> -
+loaded: Body Kid Kid2 Uses Mix Lone Has
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Body.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php
+== request 10: v=4
+Plain: <Cannot access protected property Plain::$a>,cond m,cond call hid,cond call p,--;<Cannot access protected property Plain::$a>,cond m,cond call hid,cond call p,--;
+Body: get2 a,m2hid221a2,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;get2 a,m2hid222a2,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;
+Kid: get2 a,kid(m2hid223a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;get2 a,kid(m2hid224a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+Kid2: get2 a,kid(m2kid2 hid25a2),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;get2 a,kid(m2kid2 hid26a2),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;
+Uses: ua,Uses0,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;ua,Uses1,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;
+Lone: c2!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;c2!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: eval face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;eval face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: <Cannot access protected property Plain::$a>,cond m,cond call hid,cond call p,--;<Cannot access protected property Plain::$a>,cond m,cond call hid,cond call p,--;
+Kid: get2 a,kid(m2hid227a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;get2 a,kid(m2hid228a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+own: cond own? low2 low2
+statics: Plain <Access to undeclared static property Plain::$n> Body=28 Kid=28 Uses=2 <Cannot access private property Lone::$made> -
+loaded: Body Kid Kid2 Uses Mix Lone Has
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Body.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php
+== request 11: v=1
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: a1,m1hid11,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;a1,m1hid12,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;
+Kid: a1,kid(m1hid13),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid14),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+Kid2: a1,kid(m1hid15),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;a1,kid(m1hid16),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;
+Uses: ua,Uses0,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;ua,Uses1,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;
+Lone: c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: a1,kid(m1hid17),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid18),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+own: plain own low1 low1
+statics: Plain Plain=4 Body=9 Kid=9 Uses=2 <Cannot access private property Lone::$made> 1
+loaded: Plain Body Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Body.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php
+== request 12: v=2
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: get2 a,m2hid221a2,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;get2 a,m2hid222a2,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;
+Kid: get2 a,kid(m2hid223a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;get2 a,kid(m2hid224a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+Kid2: get2 a,kid(m2kid2 hid25a2),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;get2 a,kid(m2kid2 hid26a2),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;
+Uses: ua,t25,<Call to undefined method Uses::hid()>,mix2,--;ua,t26,<Call to undefined method Uses::hid()>,mix2,--;
+Lone: c2!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;c2!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: get2 a,kid(m2hid227a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;get2 a,kid(m2hid228a2),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+own: plain own low2 low2
+statics: Plain Plain=4 Body=28 Kid=28 <Cannot access private property Uses::$seen> <Cannot access private property Lone::$made> 1
+loaded: Plain Body Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Body.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php
+== request 13: v=3
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: eval a,eval m,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,-eval low;eval a,eval m,<Call to protected method Body::hid() from global scope>,<Call to undefined method Body::p()>,-eval low;
+Kid: eval a,kid(eval m),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,-eval low;eval a,kid(eval m),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,-eval low;
+Kid2: eval a,kid(eval m),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,-eval low;eval a,kid(eval m),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,-eval low;
+Uses: ua,Uses0,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;ua,Uses1,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;
+Lone: eval c!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;eval c!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: eval a,kid(eval m),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,-eval low;eval a,kid(eval m),<Call to protected method Body::hid() from global scope>,<Call to undefined method Kid::p()>,-eval low;
+own: plain own eval low eval low
+statics: Plain Plain=4 <Access to undeclared static property Body::$s> <Access to undeclared static property Kid::$s> Uses=2 <Cannot access private property Lone::$made> 1
+loaded: Plain Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php
+== request 14: v=1
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: a1,m1hid11,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;a1,m1hid12,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;
+Kid: a1,kid(m1hid13),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid14),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+Kid2: a1,kid(m1hid15),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;a1,kid(m1hid16),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;
+Uses: ua,Uses0,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;ua,Uses1,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;
+Lone: c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: a1,kid(m1hid17),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid18),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+own: plain own low1 low1
+statics: Plain Plain=4 Body=9 Kid=9 Uses=2 <Cannot access private property Lone::$made> 1
+loaded: Plain Body Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Body.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php
+== request 15: v=1
+Plain: pa,pm1,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm2,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Body: a1,m1hid11,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;a1,m1hid12,<Call to private method Body::hid() from global scope>,<Call to undefined method Body::p()>,--;
+Kid: a1,kid(m1hid13),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid14),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+Kid2: a1,kid(m1hid15),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;a1,kid(m1hid16),<Call to protected method Kid2::hid() from global scope>,<Call to undefined method Kid2::p()>,--;
+Uses: ua,Uses0,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;ua,Uses1,<Call to undefined method Uses::hid()>,<Call to private method Uses::p() from global scope>,t1-;
+Lone: c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;c1!,1,<Call to undefined method Lone::hid()>,<Call to undefined method Lone::p()>,--;
+Has: face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;face,Has,<Call to undefined method Has::hid()>,<Call to undefined method Has::p()>,--;
+Plain: pa,pm3,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;pa,pm4,<Call to undefined method Plain::hid()>,<Call to undefined method Plain::p()>,--;
+Kid: a1,kid(m1hid17),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;a1,kid(m1hid18),<Call to private method Body::hid() from global scope>,<Call to undefined method Kid::p()>,--;
+own: plain own low1 low1
+statics: Plain Plain=4 Body=9 Kid=9 Uses=2 <Cannot access private property Lone::$made> 1
+loaded: Plain Body Kid Kid2 Uses Mix Lone Has Face
+declared: Loader Body Kid Kid2 Uses Lone Has
+files: main.php sites.php Plain.php Body.php Kid.php Kid2.php Uses.php Mix.php Lone.php Has.php Face.php

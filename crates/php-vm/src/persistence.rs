@@ -283,12 +283,15 @@ impl ImageBuilder {
             required_num_args: oa.required_num_args,
             cache: (0..oa.cache.len()).map(|_| Cell::new(0)).collect(),
             cache_epoch: Cell::new(0),
+            kept_from: oa.kept_from,
+            kept_gen: Cell::new(0),
             try_catch: oa.try_catch.clone(),
             live_range: oa.live_range.clone(),
             decls: oa.decls.as_ref().map(|t| self.table(t)),
             scope_lc: oa.scope_lc.clone(),
             arg_info: self.params(&oa.arg_info),
             has_type_hints: oa.has_type_hints,
+            // (The ops are copied with their handlers.)
             return_type: oa.return_type.clone(),
             scope_ptr: Cell::new(0),
             closure_data: std::ptr::null(),
@@ -352,7 +355,7 @@ impl ImageBuilder {
             anon_end: original.anon_end,
             meta: original.meta.clone(),
             in_script_cache: Cell::new(original.in_script_cache.get()),
-            clear_list: std::cell::RefCell::default(),
+            brief: std::cell::OnceCell::new(),
             ct_asked: original.ct_asked.clone(),
         })
     }

@@ -1613,6 +1613,52 @@ impl Vm {
         Ok(ret)
     }
 
+    /// `zend_std_write_property` of an object whose class declares no
+    /// property at all, has no `__set` and lets properties be created (a
+    /// `stdClass`): `v` stored in the property table, whatever the scope.
+    /// The value is given back for any other object and for a property
+    /// that holds a reference ([`Vm::write_property_ex`]'s).
+    pub fn write_undeclared_property(o: &Obj, name: &ZStr, v: Value) -> Result<(), Value> {
+        const KINDS: u32 = cflags::ALLOW_DYNAMIC
+            | cflags::HAS_ANCESTOR_PRIVATE
+            | cflags::READONLY
+            | cflags::NO_DYNAMIC_PROPERTIES
+            | cflags::ENUM;
+        let data = object::data(o);
+        let cls = &data.class;
+        if cls.flags & KINDS != cflags::ALLOW_DYNAMIC
+            || !cls.prop_map.is_empty()
+            || !cls.static_map.is_empty()
+            || cls.hooks.is_some()
+            || cls.magic.set.is_some()
+            || !data.not_lazy()
+            || name.as_bytes().first() == Some(&0)
+        {
+            return Err(v);
+        }
+        let old = {
+            let mut dynp = data.dynamic.borrow_mut();
+            let t = dynp
+                .get_or_insert_with(php_runtime::ZArray::init)
+                .make_mut();
+            match t.get_str_mut(name) {
+                Some(slot) => {
+                    if matches!(
+                        slot.ty(),
+                        php_runtime::ty::UNDEF | php_runtime::ty::REFERENCE
+                    ) {
+                        return Err(v);
+                    }
+                    Some(slot.replace(v))
+                }
+                None => t.insert(ArrayKey::Str(name.clone()), v),
+            }
+        };
+        // (Its destructor may run: the table is no longer borrowed.)
+        drop(old);
+        Ok(())
+    }
+
     /// [`Vm::write_property`]; `caller_temps` counts the handles to `o`
     /// the caller holds only as temporaries; when `!need_result` the assigned
     /// value is moved directly into storage with no extra clone/drop.
@@ -2894,6 +2940,13 @@ impl Vm {
         for pi in &cls.props {
             let v = match &pi.default {
                 None => None,
+                // Most are literals of the declared type: nothing to
+                // evaluate or convert, so no declaring class to look up.
+                Some(ConstExpr::Value(lit))
+                    if pi.ty.as_ref().is_none_or(|t| t.keeps_default(lit)) =>
+                {
+                    Some(lit.clone())
+                }
                 Some(e) => {
                     let decl = if pi.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
                         cls.clone()
@@ -2923,6 +2976,9 @@ impl Vm {
         *cls.defaults.borrow_mut() = Some(saved);
         cls.sync_defaults_raw();
         cls.defaults_last.set(last);
+        if !last {
+            self.written.note_class(cls);
+        }
         Ok(out)
     }
 
@@ -2930,18 +2986,24 @@ impl Vm {
     /// (`update_property`); after an exception the next access tries again.
     pub(crate) fn init_static_prop(&mut self, cls: &Rc<Class>, sp: &StaticProp) -> VmResult<()> {
         if let Some(d) = &sp.default {
-            let decl = if sp.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
-                cls.clone()
-            } else {
-                self.class_by_name(&sp.class).unwrap_or_else(|| cls.clone())
+            let v = match d {
+                // (Checked and converted by the compiler.)
+                ConstExpr::Value(lit) => lit.clone(),
+                ConstExpr::Code(_) | ConstExpr::Native(_) => {
+                    let decl = if sp.class.eq_ignore_ascii_case(cls.name.as_bytes()) {
+                        cls.clone()
+                    } else {
+                        self.class_by_name(&sp.class).unwrap_or_else(|| cls.clone())
+                    };
+                    let v = self.eval_const_expr(d, Some(&decl))?;
+                    self.static_initializer_checked(sp, v)?
+                }
             };
-            let mut v = self.eval_const_expr(d, Some(&decl))?;
-            if let ConstExpr::Code(_) = d {
-                // (A literal was checked and converted by the compiler.)
-                v = self.static_initializer_checked(sp, v)?;
-            }
+            self.written.note_static(cls, sp, self.request_id);
             *sp.cell.borrow_mut() = v;
         }
+        // (One without a default is not listed: said here.)
+        crate::classlink::note_statics_written(cls);
         sp.initialized.set(true);
         Ok(())
     }

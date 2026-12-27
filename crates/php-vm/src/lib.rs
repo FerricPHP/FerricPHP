@@ -56,7 +56,9 @@ mod generator;
 pub mod include;
 pub mod interrupt;
 mod iter;
+mod kept_cache;
 mod lazy;
+mod lookup_memo;
 pub mod name_map;
 pub mod object;
 mod observer;
@@ -277,6 +279,11 @@ impl Vm {
             vm_stack: std::ptr::null_mut(),
             zend_internal_functions: name_map::NameMap::default(),
             zend_internal_by_ptr: rustc_hash::FxHashMap::default(),
+            method_memo: lookup_memo::LookupMemo::default(),
+            prop_memo: lookup_memo::LookupMemo::default(),
+            function_memo: lookup_memo::FunctionMemo::default(),
+            kept_caches: kept_cache::KeptCaches::default(),
+            zend_method_recs: std::cell::RefCell::default(),
             callable_cache: Box::new(std::array::from_fn(|_| {
                 zend_execute::CallableByName::default()
             })),
@@ -302,6 +309,7 @@ impl Vm {
             zend_bare_icall: vm::BareIcall::NONE,
             cache_epoch: crate::zend_execute::request_epoch(),
             class_exists_memo: crate::zend_execute::ClassExistsMemo::default(),
+            written: reset::Written::default(),
             functions: class::NameMap::default(),
             classes: vm::Versioned::default(),
             class_order: vm::Versioned::default(),
@@ -324,7 +332,6 @@ impl Vm {
             eval_asked: None,
             autoloaders: Vec::new(),
             autoloading: Vec::new(),
-            autoload_depths: Vec::new(),
             attribute_call_sites: Vec::new(),
             exit_status: 0,
             shutdown_functions: Vec::new(),
@@ -538,6 +545,8 @@ impl Vm {
         // goes through `request_startup` (php-server's warm VM does not).
         crate::zend_execute::next_request_epoch();
         self.cache_epoch = crate::zend_execute::request_epoch();
+        // (What the run-time caches keep of earlier requests.)
+        self.kept_caches.activate(self.internal_fn_gen);
         self.request_time = current_epoch_secs();
         // `PG(connection_status) = PHP_CONNECTION_NORMAL`.
         php_sapi::connection::request_startup();
@@ -548,6 +557,13 @@ impl Vm {
         // trace, and a compile's peak lies above it.
         let _ = crate::vm_stack::current();
         self.request_timer();
+    }
+
+    /// Notes that class `cls` was made: whatever makes one says so before
+    /// an object of it is, for the run-time caches kept over requests
+    /// know classes by their addresses.
+    pub fn class_made(&self, cls: &std::rc::Rc<crate::class::Class>) {
+        self.kept_caches.class_made(cls);
     }
 
     /// Unix timestamp in seconds when the current request started

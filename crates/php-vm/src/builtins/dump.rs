@@ -949,6 +949,33 @@ fn var_dump_object(
         (ObjectKind::Enum { .. }, None) if zv.is_some() => Some(enum_props(vm, o)?),
         (_, p) => p,
     };
+    // `php_debug_zval_dump` walks the object's own table: a reference
+    // only the property holds is printed as one (`reference refcount(1)`),
+    // where `var_dump` and `print_r` show its value (which is what
+    // `object_dump` hands out, for them).
+    let properties = match properties {
+        Some(mut p)
+            if zv.is_some()
+                && cls.magic.debug_info.is_none()
+                && crate::ext::hooks_of(o).is_none_or(|h| h.properties_for.is_none())
+                && !cls.is_enum()
+                && !vm.has_internal_array(o)
+                && crate::reflection::lazy::proxy_instance(o).is_none() =>
+        {
+            for (k, v, _) in vm.object_prop_table(o, false) {
+                let Some(Owned::Reference(r)) = v.map(Value::into_owned) else {
+                    continue;
+                };
+                if r.refcount() <= 2 {
+                    if let Some((_, slot)) = p.iter_mut().find(|(pk, _)| *pk == k) {
+                        *slot = PropertySlot::Value(Value::Reference(r));
+                    }
+                }
+            }
+            Some(p)
+        }
+        p => p,
+    };
     let mut count = properties.as_ref().map_or(0, |p| {
         p.iter()
             .filter(|(_, s)| matches!(s, PropertySlot::Value(_)))

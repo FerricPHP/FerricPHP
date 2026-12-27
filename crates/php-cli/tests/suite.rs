@@ -43,6 +43,7 @@ mod php_cli_tests {
     mod cached_constant_expressions;
     mod call_plans;
     mod call_shapes;
+    mod calling_protocol;
     mod casts_and_static_calls;
     mod catch_alias;
     mod catch_class_alias;
@@ -67,6 +68,7 @@ mod php_cli_tests {
     mod curl_stream_options;
     mod curl_verbose_log;
     mod date_interval_props;
+    mod debug_zval_dump_prop_refs;
     mod debug_zval_dump_references;
     mod dimension_exceptions;
     mod dom_read_only_nodes;
@@ -82,7 +84,6 @@ mod php_cli_tests {
     mod fastcgi;
     mod fiber_callable_cycles;
     mod file_contents_memory;
-    mod fuzz_findings;
     mod filter_default_jit_globals;
     mod first_call_lookups;
     mod first_output_memory;
@@ -95,6 +96,7 @@ mod php_cli_tests {
     mod frameless_call_context;
     mod frameless_calls;
     mod frameless_strtr;
+    mod fuzz_findings;
     mod gc_array_owners;
     mod gc_handle_order;
     mod gc_run_memory;
@@ -163,6 +165,8 @@ mod php_cli_tests {
     mod short_merges;
     mod single_file_app;
     mod sites_between_requests;
+    mod sites_kept_between_requests;
+    mod slow_paths;
     mod socket_peek;
     mod spl_constant_defaults;
     mod spl_many_files;

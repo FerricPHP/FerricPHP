@@ -58,7 +58,7 @@ liblzma has no row: only libxml2 and libxslt load it.
 
 ## A. Current Steering Priority (Track 1: Exceed C on user-experienced performance, no JIT)
 
-**Active rule (owner, 18 Dec):** Stay on Track 1 until general-purpose PHP runtime performance (measured via `perf/bench/timing.py` plus WordPress / MediaWiki as useful real-world metrics, **not** targets to overfit or PGO-train toward) **exceeds C PHP** (`< 1.00× C`) — **without a JIT compiler**. Once Track 1 crosses that bar, re-evaluate Sections B–D (several earlier conformance/community/opcache failures have already been fixed and must be re-measured before working them).
+**Active rule (owner, 18 Dec):** Stay on Track 1 until general-purpose PHP runtime performance (measured via `perf/bench/timing.py` plus WordPress / MediaWiki as useful real-world metrics, **not** targets to overfit or PGO-train toward; PGO and BOLT train on the benchmarks, php-src tests and Doctrine DBAL, `scripts/train/app.sh`, and on nothing that is measured) **exceeds C PHP** (`< 1.00× C`) — **without a JIT compiler**. Once Track 1 crosses that bar, re-evaluate Sections B–D (several earlier conformance/community/opcache failures have already been fixed and must be re-measured before working them).
 
 **Baseline (master `6dc5c71a8`, non-PIE release without BOLT, 26 Dec 2026, one process at a time on a loaded box):**
 - **`perf/bench/timing.py` (ops + suite, `--no-funcs`)**: **0.81× C** wall and CPU (3.741 s ours against 4.609 s C). Worst single input `ops/float_mul` 1.11×, then `suite/fib` 1.02×; every other input is below C.

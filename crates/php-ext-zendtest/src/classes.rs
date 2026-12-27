@@ -7,12 +7,12 @@ use crate::patch::{method_in, rebuild_class};
 use crate::util::{attribute, s, value_name};
 use php_runtime::{Kind, Owned};
 use php_runtime::{Value, ZArray, ZStr};
-use php_vm::class::{cflags, ClassConst, ClassDecl, ClassKind, ConstExpr, PropDecl, StaticProp};
+use php_vm::class::{cflags, ClassConst, ClassDecl, ConstExpr, PropDecl, StaticProp, StaticState};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ModuleBuilder, VmResult};
 use php_vm::types::{mask, TypeDecl, TypeMember};
 use php_vm::vm::FrameKind;
 use php_vm::Vm;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 fn none(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
@@ -844,33 +844,6 @@ fn trait_method2(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
     Ok(Value::Int(101))
 }
 
-/// A `ClassDecl` carrying a trait's properties (what the linker copies
-/// into classes using the trait).
-fn trait_decl(name: &str, props: Vec<PropDecl>) -> Rc<ClassDecl> {
-    Rc::new(ClassDecl {
-        name: ZStr::from(name),
-        lc_name: ZStr::from(name).to_ascii_lowercase(),
-        kind: ClassKind::Trait,
-        flags: cflags::TRAIT,
-        parent: None,
-        interfaces: Vec::new(),
-        traits: Vec::new(),
-        trait_rules: Vec::new(),
-        consts: Vec::new(),
-        props,
-        methods: Vec::new(),
-        cases: Vec::new(),
-        case_attributes: Vec::new(),
-        case_doc_comments: Vec::new(),
-        backing: None,
-        attributes: Vec::new(),
-        doc_comment: None,
-        filename: ZStr::from(""),
-        line_start: 0,
-        line_end: 0,
-    })
-}
-
 fn prop_decl(name: &str, flags: u32, ty: Option<TypeDecl>, default: Option<Value>) -> PropDecl {
     PropDecl {
         name: ZStr::from(name),
@@ -893,7 +866,7 @@ fn register_trait(
     props: Vec<PropDecl>,
 ) -> Rc<php_vm::class::Class> {
     let cls = builder.flags(cflags::TRAIT).register(vm);
-    let decl = trait_decl(name, props);
+    let decl = Rc::new(ClassDecl::of_trait(name, props));
     rebuild_class(vm, &cls, |c, _| c.decl = Some(decl))
 }
 
@@ -961,7 +934,7 @@ fn register_traits(vm: &mut Vm) {
             class: c.name.clone(),
             cell: Rc::new(RefCell::new(Value::Int(999))),
             default: None,
-            initialized: Rc::new(Cell::new(true)),
+            initialized: Rc::new(StaticState::new(true)),
             doc_comment: None,
         });
     });

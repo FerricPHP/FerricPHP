@@ -1,0 +1,326 @@
+int(3)
+bool(true)
+int(2)
+array(5) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+  [5]=>
+  string(4) "five"
+  [6]=>
+  string(4) "tail"
+}
+array(5) {
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+  [0]=>
+  int(3)
+  [5]=>
+  string(4) "five"
+  [6]=>
+  string(4) "tail"
+}
+ArgumentCountError: ArrayObject::offsetGet() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayObject::count() expects exactly 0 arguments, 1 given
+TypeError: uasort(): Argument #2 ($callback) must be a valid callback, function "nope" not found or invalid function name
+NULL
+
+Warning: Undefined array key 99 in Standard input code on line 25
+string(16) "2024-02-29 12:00"
+string(25) "2025-01-31T12:00:00+00:00"
+string(25) "2026-02-01T12:00:00+00:00"
+TypeError: DateTime::setDate(): Argument #2 ($month) must be of type int, string given
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in Standard input code on line 32
+TypeError: DateTime::format(): Argument #1 ($format) must be of type string, array given
+string(15) "01:02:00.000000"
+string(15) "01:02:03.000004"
+int(1767229323)
+DateMalformedStringException: DateTime::modify(): Failed to parse time string () at position 0 ( ): Empty string
+DateMalformedStringException: Failed to parse time string (garbage in) at position 0 (g): The timezone could not be found in the database
+DateInvalidTimeZoneException: DateTimeZone::__construct(): Unknown or bad timezone (No/Where)
+ReflectionException: Class "Missing" does not exist
+bool(true)
+bool(true)
+bool(true)
+int(0)
+int(0)
+int(2)
+int(1)
+string(11) "ArrayObject"
+ReflectionException: Method ArrayObject::zip() does not exist
+string(3) "one"
+
+Deprecated: Method SplObjectStorage::contains() is deprecated since 8.5, use method SplObjectStorage::offsetExists() instead in Standard input code on line 59
+bool(true)
+array(1) {
+  [0]=>
+  int(1)
+}
+string(1) "k"
+bool(false)
+array(2) {
+  [0]=>
+  string(1) "z"
+  [1]=>
+  NULL
+}
+OutOfBoundsException: Index invalid or out of range
+
+Warning: Cannot bind closure to scope of internal class ArrayObject, this will be an error in PHP 9 in Standard input code on line 71
+NULL
+int(6)
+int(1)
+int(3)
+Sub gone
+int(1)
+after pop
+int(2)
+Sub gone
+end
+bool(true)
+string(4) "2026"
+bool(true)
+int(3)
+string(3) "msg"
+int(3)
+int(93)
+int(1)
+got S
+int(2)
+bool(false)
+LogicException: late
+int(1)
+int(1)
+int(0)
+int(1)
+ValueError: ReflectionFunctionAbstract::getAttributes(): Argument #2 ($flags) must be a valid attribute filter flag
+int(7)
+array(3) {
+  ["C"]=>
+  int(3)
+  ["a"]=>
+  int(2)
+  ["b"]=>
+  int(1)
+}
+array(3) {
+  ["a"]=>
+  int(2)
+  ["b"]=>
+  int(1)
+  ["C"]=>
+  int(3)
+}
+array(3) {
+  ["b"]=>
+  int(1)
+  ["a"]=>
+  int(2)
+  ["C"]=>
+  int(3)
+}
+string(25) "2024-03-10T05:06:00+00:00"
+string(25) "2024-03-10T05:06:07+00:00"
+string(25) "2024-01-08T10:00:00+00:00"
+string(25) "2024-03-10T19:00:00+09:00"
+int(9)
+int(0)
+array(3) {
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(4)
+}
+int(2)
+
+Deprecated: Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead in Standard input code on line 130
+
+Deprecated: Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead in Standard input code on line 131
+int(2)
+int(2)
+string(5) "inner"
+int(2)
+int(1)
+int(1)
+bool(true)
+array(2) {
+  ["A"]=>
+  int(1)
+  ["B"]=>
+  int(2)
+}
+array(1) {
+  ["B"]=>
+  int(2)
+}
+int(3)
+bool(true)
+int(2)
+array(5) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+  [5]=>
+  string(4) "five"
+  [6]=>
+  string(4) "tail"
+}
+array(5) {
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+  [0]=>
+  int(3)
+  [5]=>
+  string(4) "five"
+  [6]=>
+  string(4) "tail"
+}
+ArgumentCountError: ArrayObject::offsetGet() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayObject::count() expects exactly 0 arguments, 1 given
+TypeError: uasort(): Argument #2 ($callback) must be a valid callback, function "nope" not found or invalid function name
+NULL
+
+Warning: Undefined array key 99 in Standard input code on line 25
+string(16) "2024-02-29 12:00"
+string(25) "2025-01-31T12:00:00+00:00"
+string(25) "2026-02-01T12:00:00+00:00"
+TypeError: DateTime::setDate(): Argument #2 ($month) must be of type int, string given
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in Standard input code on line 32
+TypeError: DateTime::format(): Argument #1 ($format) must be of type string, array given
+string(15) "01:02:00.000000"
+string(15) "01:02:03.000004"
+int(1767229323)
+DateMalformedStringException: DateTime::modify(): Failed to parse time string () at position 0 ( ): Empty string
+DateMalformedStringException: Failed to parse time string (garbage in) at position 0 (g): The timezone could not be found in the database
+DateInvalidTimeZoneException: DateTimeZone::__construct(): Unknown or bad timezone (No/Where)
+ReflectionException: Class "Missing" does not exist
+bool(true)
+bool(true)
+bool(true)
+int(0)
+int(0)
+int(2)
+int(1)
+string(11) "ArrayObject"
+ReflectionException: Method ArrayObject::zip() does not exist
+string(3) "one"
+
+Deprecated: Method SplObjectStorage::contains() is deprecated since 8.5, use method SplObjectStorage::offsetExists() instead in Standard input code on line 59
+bool(true)
+array(1) {
+  [0]=>
+  int(1)
+}
+string(1) "k"
+bool(false)
+array(2) {
+  [0]=>
+  string(1) "z"
+  [1]=>
+  NULL
+}
+OutOfBoundsException: Index invalid or out of range
+
+Warning: Cannot bind closure to scope of internal class ArrayObject, this will be an error in PHP 9 in Standard input code on line 71
+NULL
+int(6)
+int(1)
+int(3)
+Sub gone
+int(1)
+after pop
+int(2)
+Sub gone
+end
+bool(true)
+string(4) "2026"
+bool(true)
+int(3)
+string(3) "msg"
+int(3)
+int(93)
+int(1)
+got S
+int(2)
+bool(false)
+LogicException: late
+int(1)
+int(1)
+int(0)
+int(1)
+ValueError: ReflectionFunctionAbstract::getAttributes(): Argument #2 ($flags) must be a valid attribute filter flag
+int(7)
+array(3) {
+  ["C"]=>
+  int(3)
+  ["a"]=>
+  int(2)
+  ["b"]=>
+  int(1)
+}
+array(3) {
+  ["a"]=>
+  int(2)
+  ["b"]=>
+  int(1)
+  ["C"]=>
+  int(3)
+}
+array(3) {
+  ["b"]=>
+  int(1)
+  ["a"]=>
+  int(2)
+  ["C"]=>
+  int(3)
+}
+string(25) "2024-03-10T05:06:00+00:00"
+string(25) "2024-03-10T05:06:07+00:00"
+string(25) "2024-01-08T10:00:00+00:00"
+string(25) "2024-03-10T19:00:00+09:00"
+int(9)
+int(0)
+array(3) {
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(4)
+}
+int(2)
+
+Deprecated: Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead in Standard input code on line 130
+
+Deprecated: Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead in Standard input code on line 131
+int(2)
+int(2)
+string(5) "inner"
+int(2)
+int(1)
+int(1)
+bool(true)
+array(2) {
+  ["A"]=>
+  int(1)
+  ["B"]=>
+  int(2)
+}
+array(1) {
+  ["B"]=>
+  int(2)
+}

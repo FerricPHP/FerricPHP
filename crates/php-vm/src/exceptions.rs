@@ -66,6 +66,29 @@ pub(crate) fn chain_previous(exc: &Obj, prev: &Obj) {
 
 fn base_slot(o: &Obj, name: &str) -> Option<usize> {
     let cls = object::class_of(o);
+    // The base class's properties come first, in their declared order
+    // (`zend_ce_exception`'s and `zend_ce_error`'s): the usual answer is
+    // one comparison away, without the search.
+    let at = match name {
+        "message" => 0,
+        "string" => 1,
+        "code" => 2,
+        "file" => 3,
+        "line" => 4,
+        "trace" => 5,
+        "previous" => 6,
+        _ => usize::MAX,
+    };
+    if let Some(p) = cls.props.get(at) {
+        if p.name.as_bytes() == name.as_bytes()
+            && matches!(
+                p.class.as_bytes(),
+                b"Exception" | b"Error" | b"ErrorException"
+            )
+        {
+            return Some(p.slot as usize);
+        }
+    }
     cls.props
         .iter()
         .find(|p| {
@@ -152,7 +175,7 @@ impl Vm {
             return Some(o);
         }
         // The innermost autoload under way began above this many frames.
-        let autoload_at = self.autoload_depths.last().copied();
+        let autoload_at = self.autoloading.last().map(|a| a.depth);
         for (i, f) in self.frames.iter().enumerate().rev() {
             // `zend_lookup_class` clears the override while autoloading:
             // one set before the autoload began is not in effect.

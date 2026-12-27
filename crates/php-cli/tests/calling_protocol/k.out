@@ -1,0 +1,291 @@
+[1,"s",null,null,[],1.5,true,null,3]
+[1,"1",null,null,[],1.5,true,null,3]
+[1,"s",1,null,[],1.5,true,null,3]
+[1,"s",null,1,[],1.5,true,null,3]
+TypeError: a(): Argument #5 ($r) must be of type array, int given, called in Standard input code on line 10
+[1,"s",null,null,[],1,true,null,3]
+[1,"s",null,null,[],1.5,true,null,3]
+[1,"s",null,null,[],1.5,true,1,3]
+[1,"s",null,null,[],1.5,true,null,1]
+[2,"s",null,null,[],1.5,true,null,3]
+[1,"2",null,null,[],1.5,true,null,3]
+[1,"s","2",null,[],1.5,true,null,3]
+[1,"s",null,"2",[],1.5,true,null,3]
+TypeError: a(): Argument #5 ($r) must be of type array, string given, called in Standard input code on line 10
+[1,"s",null,null,[],2,true,null,3]
+[1,"s",null,null,[],1.5,true,null,3]
+[1,"s",null,null,[],1.5,true,2,3]
+[1,"s",null,null,[],1.5,true,null,2]
+[2,"s",null,null,[],1.5,true,null,3]
+[1,"2",null,null,[],1.5,true,null,3]
+[1,"s",2,null,[],1.5,true,null,3]
+[1,"s",null,2,[],1.5,true,null,3]
+TypeError: a(): Argument #5 ($r) must be of type array, float given, called in Standard input code on line 10
+[1,"s",null,null,[],2,true,null,3]
+[1,"s",null,null,[],1.5,true,null,3]
+[1,"s",null,null,[],1.5,true,2,3]
+[1,"s",null,null,[],1.5,true,null,2]
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 3
+[2,"s",null,null,[],1.5,true,null,3]
+[1,"2.5",null,null,[],1.5,true,null,3]
+[1,"s",2.5,null,[],1.5,true,null,3]
+[1,"s",null,2.5,[],1.5,true,null,3]
+TypeError: a(): Argument #5 ($r) must be of type array, float given, called in Standard input code on line 10
+[1,"s",null,null,[],2.5,true,null,3]
+[1,"s",null,null,[],1.5,true,null,3]
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 3
+[1,"s",null,null,[],1.5,true,2,3]
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 3
+[1,"s",null,null,[],1.5,true,null,2]
+TypeError: a(): Argument #1 ($i) must be of type int, null given, called in Standard input code on line 10
+TypeError: a(): Argument #2 ($s) must be of type string, null given, called in Standard input code on line 10
+[1,"s",null,null,[],1.5,true,null,3]
+[1,"s",null,null,[],1.5,true,null,3]
+TypeError: a(): Argument #5 ($r) must be of type array, null given, called in Standard input code on line 10
+TypeError: a(): Argument #6 ($f) must be of type float, null given, called in Standard input code on line 10
+TypeError: a(): Argument #7 ($b) must be of type bool, null given, called in Standard input code on line 10
+[1,"s",null,null,[],1.5,true,null,3]
+TypeError: a(): Argument #9 ($z) must be of type int, null given, called in Standard input code on line 10
+[1,"s",null,null,[],1.5,true,null,3]
+[1,"1",null,null,[],1.5,true,null,3]
+[1,"s",true,null,[],1.5,true,null,3]
+[1,"s",null,true,[],1.5,true,null,3]
+TypeError: a(): Argument #5 ($r) must be of type array, true given, called in Standard input code on line 10
+[1,"s",null,null,[],1,true,null,3]
+[1,"s",null,null,[],1.5,true,null,3]
+[1,"s",null,null,[],1.5,true,1,3]
+[1,"s",null,null,[],1.5,true,null,1]
+TypeError: a(): Argument #1 ($i) must be of type int, string given, called in Standard input code on line 10
+[1,"x",null,null,[],1.5,true,null,3]
+[1,"s","x",null,[],1.5,true,null,3]
+[1,"s",null,"x",[],1.5,true,null,3]
+TypeError: a(): Argument #5 ($r) must be of type array, string given, called in Standard input code on line 10
+TypeError: a(): Argument #6 ($f) must be of type float, string given, called in Standard input code on line 10
+[1,"s",null,null,[],1.5,true,null,3]
+TypeError: a(): Argument #8 ($n) must be of type ?int, string given, called in Standard input code on line 10
+TypeError: a(): Argument #9 ($z) must be of type int, string given, called in Standard input code on line 10
+TypeError: a(): Argument #1 ($i) must be of type int, array given, called in Standard input code on line 10
+TypeError: a(): Argument #2 ($s) must be of type string, array given, called in Standard input code on line 10
+[1,"s",[1],null,[],1.5,true,null,3]
+[1,"s",null,[1],[],1.5,true,null,3]
+[1,"s",null,null,[1],1.5,true,null,3]
+TypeError: a(): Argument #6 ($f) must be of type float, array given, called in Standard input code on line 10
+TypeError: a(): Argument #7 ($b) must be of type bool, array given, called in Standard input code on line 10
+TypeError: a(): Argument #8 ($n) must be of type ?int, array given, called in Standard input code on line 10
+TypeError: a(): Argument #9 ($z) must be of type int, array given, called in Standard input code on line 10
+TypeError: a(): Argument #1 ($i) must be of type int, stdClass given, called in Standard input code on line 10
+TypeError: a(): Argument #2 ($s) must be of type string, stdClass given, called in Standard input code on line 10
+[1,"s",{},null,[],1.5,true,null,3]
+[1,"s",null,{},[],1.5,true,null,3]
+TypeError: a(): Argument #5 ($r) must be of type array, stdClass given, called in Standard input code on line 10
+TypeError: a(): Argument #6 ($f) must be of type float, stdClass given, called in Standard input code on line 10
+TypeError: a(): Argument #7 ($b) must be of type bool, stdClass given, called in Standard input code on line 10
+TypeError: a(): Argument #8 ($n) must be of type ?int, stdClass given, called in Standard input code on line 10
+TypeError: a(): Argument #9 ($z) must be of type int, stdClass given, called in Standard input code on line 10
+TypeError: a(): Argument #1 ($i) must be of type int, K given, called in Standard input code on line 10
+TypeError: a(): Argument #2 ($s) must be of type string, K given, called in Standard input code on line 10
+[1,"s",{},null,[],1.5,true,null,3]
+[1,"s",null,{},[],1.5,true,null,3]
+TypeError: a(): Argument #5 ($r) must be of type array, K given, called in Standard input code on line 10
+TypeError: a(): Argument #6 ($f) must be of type float, K given, called in Standard input code on line 10
+TypeError: a(): Argument #7 ($b) must be of type bool, K given, called in Standard input code on line 10
+TypeError: a(): Argument #8 ($n) must be of type ?int, K given, called in Standard input code on line 10
+TypeError: a(): Argument #9 ($z) must be of type int, K given, called in Standard input code on line 10
+ArgumentCountError: Too few arguments to function a(), 0 passed in Standard input code on line 10 and exactly 9 expected
+ArgumentCountError: Too few arguments to function a(), 1 passed in Standard input code on line 10 and exactly 9 expected
+ArgumentCountError: Too few arguments to function a(), 2 passed in Standard input code on line 10 and exactly 9 expected
+ArgumentCountError: Too few arguments to function a(), 3 passed in Standard input code on line 10 and exactly 9 expected
+ArgumentCountError: Too few arguments to function a(), 4 passed in Standard input code on line 10 and exactly 9 expected
+ArgumentCountError: Too few arguments to function a(), 5 passed in Standard input code on line 10 and exactly 9 expected
+ArgumentCountError: Too few arguments to function a(), 6 passed in Standard input code on line 10 and exactly 9 expected
+ArgumentCountError: Too few arguments to function a(), 7 passed in Standard input code on line 10 and exactly 9 expected
+ArgumentCountError: Too few arguments to function a(), 8 passed in Standard input code on line 10 and exactly 9 expected
+[1,"s",null,null,[],1.5,true,null,3]
+6
+5
+4
+3
+[1,1,1,1]
+ArgumentCountError: Too few arguments to function e(), 2 passed in Standard input code on line 10 and exactly 4 expected
+7
+6
+5
+6
+["2","2",2,"2"]
+ArgumentCountError: Too few arguments to function e(), 2 passed in Standard input code on line 10 and exactly 4 expected
+7
+6
+5
+6
+[2,2,2,2]
+ArgumentCountError: Too few arguments to function e(), 2 passed in Standard input code on line 10 and exactly 4 expected
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 4
+7
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 4
+6
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 4
+5
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 4
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 4
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 4
+6
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 7
+[2.5,2.5,2,2.5]
+ArgumentCountError: Too few arguments to function e(), 2 passed in Standard input code on line 10 and exactly 4 expected
+TypeError: b(): Argument #1 ($i) must be of type int, null given, called in Standard input code on line 10
+TypeError: b(): Argument #2 ($j) must be of type int, null given, called in Standard input code on line 10
+TypeError: b(): Argument #3 ($k) must be of type int, null given, called in Standard input code on line 10
+TypeError: b(): Argument #1 ($i) must be of type int, null given, called in Standard input code on line 10
+TypeError: e(): Argument #3 ($t) must be of type int, null given, called in Standard input code on line 10
+ArgumentCountError: Too few arguments to function e(), 2 passed in Standard input code on line 10 and exactly 4 expected
+6
+5
+4
+3
+[true,true,1,true]
+ArgumentCountError: Too few arguments to function e(), 2 passed in Standard input code on line 10 and exactly 4 expected
+TypeError: b(): Argument #1 ($i) must be of type int, string given, called in Standard input code on line 10
+TypeError: b(): Argument #2 ($j) must be of type int, string given, called in Standard input code on line 10
+TypeError: b(): Argument #3 ($k) must be of type int, string given, called in Standard input code on line 10
+TypeError: b(): Argument #1 ($i) must be of type int, string given, called in Standard input code on line 10
+TypeError: e(): Argument #3 ($t) must be of type int, string given, called in Standard input code on line 10
+ArgumentCountError: Too few arguments to function e(), 2 passed in Standard input code on line 10 and exactly 4 expected
+TypeError: b(): Argument #1 ($i) must be of type int, array given, called in Standard input code on line 10
+TypeError: b(): Argument #2 ($j) must be of type int, array given, called in Standard input code on line 10
+TypeError: b(): Argument #3 ($k) must be of type int, array given, called in Standard input code on line 10
+TypeError: b(): Argument #1 ($i) must be of type int, array given, called in Standard input code on line 10
+TypeError: e(): Argument #3 ($t) must be of type int, array given, called in Standard input code on line 10
+ArgumentCountError: Too few arguments to function e(), 2 passed in Standard input code on line 10 and exactly 4 expected
+TypeError: b(): Argument #1 ($i) must be of type int, stdClass given, called in Standard input code on line 10
+TypeError: b(): Argument #2 ($j) must be of type int, stdClass given, called in Standard input code on line 10
+TypeError: b(): Argument #3 ($k) must be of type int, stdClass given, called in Standard input code on line 10
+TypeError: b(): Argument #1 ($i) must be of type int, stdClass given, called in Standard input code on line 10
+TypeError: e(): Argument #3 ($t) must be of type int, stdClass given, called in Standard input code on line 10
+ArgumentCountError: Too few arguments to function e(), 2 passed in Standard input code on line 10 and exactly 4 expected
+TypeError: b(): Argument #1 ($i) must be of type int, K given, called in Standard input code on line 10
+TypeError: b(): Argument #2 ($j) must be of type int, K given, called in Standard input code on line 10
+TypeError: b(): Argument #3 ($k) must be of type int, K given, called in Standard input code on line 10
+TypeError: b(): Argument #1 ($i) must be of type int, K given, called in Standard input code on line 10
+TypeError: e(): Argument #3 ($t) must be of type int, K given, called in Standard input code on line 10
+ArgumentCountError: Too few arguments to function e(), 2 passed in Standard input code on line 10 and exactly 4 expected
+"1s"
+TypeError: K::m(): Argument #2 ($k) must be of type K, int given, called in Standard input code on line 10
+"11"
+TypeError: K::s(): Argument #1 ($a) must be of type array, int given, called in Standard input code on line 10
+2
+"2s"
+TypeError: K::m(): Argument #2 ($k) must be of type K, string given, called in Standard input code on line 10
+"12"
+TypeError: K::s(): Argument #1 ($a) must be of type array, string given, called in Standard input code on line 10
+3
+"2s"
+TypeError: K::m(): Argument #2 ($k) must be of type K, float given, called in Standard input code on line 10
+"12"
+TypeError: K::s(): Argument #1 ($a) must be of type array, float given, called in Standard input code on line 10
+3
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 8
+"2s"
+TypeError: K::m(): Argument #2 ($k) must be of type K, float given, called in Standard input code on line 10
+"12.5"
+TypeError: K::s(): Argument #1 ($a) must be of type array, float given, called in Standard input code on line 10
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in Standard input code on line 8
+3
+TypeError: K::m(): Argument #1 ($a) must be of type int, null given, called in Standard input code on line 10
+TypeError: K::m(): Argument #2 ($k) must be of type K, null given, called in Standard input code on line 10
+TypeError: K::m(): Argument #3 ($s) must be of type string, null given, called in Standard input code on line 10
+TypeError: K::s(): Argument #1 ($a) must be of type array, null given, called in Standard input code on line 10
+TypeError: K::s(): Argument #2 ($b) must be of type int, null given, called in Standard input code on line 10
+"1s"
+TypeError: K::m(): Argument #2 ($k) must be of type K, true given, called in Standard input code on line 10
+"11"
+TypeError: K::s(): Argument #1 ($a) must be of type array, true given, called in Standard input code on line 10
+2
+TypeError: K::m(): Argument #1 ($a) must be of type int, string given, called in Standard input code on line 10
+TypeError: K::m(): Argument #2 ($k) must be of type K, string given, called in Standard input code on line 10
+"1x"
+TypeError: K::s(): Argument #1 ($a) must be of type array, string given, called in Standard input code on line 10
+TypeError: K::s(): Argument #2 ($b) must be of type int, string given, called in Standard input code on line 10
+TypeError: K::m(): Argument #1 ($a) must be of type int, array given, called in Standard input code on line 10
+TypeError: K::m(): Argument #2 ($k) must be of type K, array given, called in Standard input code on line 10
+TypeError: K::m(): Argument #3 ($s) must be of type string, array given, called in Standard input code on line 10
+2
+TypeError: K::s(): Argument #2 ($b) must be of type int, array given, called in Standard input code on line 10
+TypeError: K::m(): Argument #1 ($a) must be of type int, stdClass given, called in Standard input code on line 10
+TypeError: K::m(): Argument #2 ($k) must be of type K, stdClass given, called in Standard input code on line 10
+TypeError: K::m(): Argument #3 ($s) must be of type string, stdClass given, called in Standard input code on line 10
+TypeError: K::s(): Argument #1 ($a) must be of type array, stdClass given, called in Standard input code on line 10
+TypeError: K::s(): Argument #2 ($b) must be of type int, stdClass given, called in Standard input code on line 10
+TypeError: K::m(): Argument #1 ($a) must be of type int, K given, called in Standard input code on line 10
+"1s"
+TypeError: K::m(): Argument #3 ($s) must be of type string, K given, called in Standard input code on line 10
+TypeError: K::s(): Argument #1 ($a) must be of type array, K given, called in Standard input code on line 10
+TypeError: K::s(): Argument #2 ($b) must be of type int, K given, called in Standard input code on line 10
+TypeError: d(): Argument #4 ($o) must be of type object, int given, called in Standard input code on line 10
+TypeError: d(): Argument #2 ($it) must be of type Traversable|array, int given, called in Standard input code on line 10
+TypeError: d(): Argument #3 ($c) must be of type callable, int given, called in Standard input code on line 10
+TypeError: d(): Argument #4 ($o) must be of type object, string given, called in Standard input code on line 10
+TypeError: d(): Argument #2 ($it) must be of type Traversable|array, string given, called in Standard input code on line 10
+TypeError: d(): Argument #3 ($c) must be of type callable, string given, called in Standard input code on line 10
+TypeError: d(): Argument #4 ($o) must be of type object, float given, called in Standard input code on line 10
+TypeError: d(): Argument #2 ($it) must be of type Traversable|array, float given, called in Standard input code on line 10
+TypeError: d(): Argument #3 ($c) must be of type callable, float given, called in Standard input code on line 10
+TypeError: d(): Argument #4 ($o) must be of type object, float given, called in Standard input code on line 10
+TypeError: d(): Argument #2 ($it) must be of type Traversable|array, float given, called in Standard input code on line 10
+TypeError: d(): Argument #3 ($c) must be of type callable, float given, called in Standard input code on line 10
+TypeError: d(): Argument #1 ($f) must be of type float, null given, called in Standard input code on line 10
+TypeError: d(): Argument #2 ($it) must be of type Traversable|array, null given, called in Standard input code on line 10
+TypeError: d(): Argument #3 ($c) must be of type callable, null given, called in Standard input code on line 10
+TypeError: d(): Argument #4 ($o) must be of type object, true given, called in Standard input code on line 10
+TypeError: d(): Argument #2 ($it) must be of type Traversable|array, true given, called in Standard input code on line 10
+TypeError: d(): Argument #3 ($c) must be of type callable, true given, called in Standard input code on line 10
+TypeError: d(): Argument #1 ($f) must be of type float, string given, called in Standard input code on line 10
+TypeError: d(): Argument #2 ($it) must be of type Traversable|array, string given, called in Standard input code on line 10
+TypeError: d(): Argument #3 ($c) must be of type callable, string given, called in Standard input code on line 10
+TypeError: d(): Argument #1 ($f) must be of type float, array given, called in Standard input code on line 10
+[1.5,"K"]
+TypeError: d(): Argument #3 ($c) must be of type callable, array given, called in Standard input code on line 10
+TypeError: d(): Argument #1 ($f) must be of type float, stdClass given, called in Standard input code on line 10
+TypeError: d(): Argument #2 ($it) must be of type Traversable|array, stdClass given, called in Standard input code on line 10
+TypeError: d(): Argument #3 ($c) must be of type callable, stdClass given, called in Standard input code on line 10
+TypeError: d(): Argument #1 ($f) must be of type float, K given, called in Standard input code on line 10
+TypeError: d(): Argument #2 ($it) must be of type Traversable|array, K given, called in Standard input code on line 10
+TypeError: d(): Argument #3 ($c) must be of type callable, K given, called in Standard input code on line 10
+string(1) "q"
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+c(): Argument #5 must be of type int, string given, called in Standard input code on line 17
+array(3) {
+  [0]=>
+  int(5)
+  [1]=>
+  int(5)
+  [2]=>
+  string(1) "k"
+}
+int(400188890)
+string(2) "1b"
+int(12)
+1g
+gen(): Argument #1 ($a) must be of type int, string given, called in Standard input code on line 22

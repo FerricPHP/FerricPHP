@@ -14,7 +14,7 @@
 
 use php_runtime::ZStr;
 use php_vm::compiler::CompiledUnit;
-use php_vm::include::CompileOutcome;
+use php_vm::include::{CompileOutcome, QuickInclude};
 use php_vm::{Vm, VmOptions, VmResult};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -358,3 +358,177 @@ fn a_kept_classes_trait_methods_start_every_request_fresh() {
     assert_eq!(addrs[0], addrs[1]);
     assert_eq!(addrs[1], addrs[2]);
 }
+
+/// From its third request on, a class bound to the same classes as before is
+/// put back without looking any of them up by name. A parent by that name
+/// from another file, or a class given the name with `class_alias()`, is
+/// still seen, and so is the class's own name being taken.
+#[test]
+fn a_class_put_back_request_after_request_still_sees_another_parent() {
+    Vm::set_compile_hook(compile_and_keep);
+    Vm::set_precompiled_hook(kept_unit);
+    let t = tree(
+        "usual",
+        &[
+            ("base.php", "<?php class Base { public static $n = 0; public function who() { return 'base'; } }\n"),
+            ("other.php", "<?php class Base { public static $n = 100; public function who() { return 'other'; } }\n"),
+            ("real.php", "<?php class Real { public static $n = 10; public function who() { return 'real'; } }\nclass_alias('Real', 'Base');\n"),
+            (
+                "kid.php",
+                "<?php class Kid extends Base { const A = self::B . '!'; const B = 'b'; public static $k = 1; public function up() { static $c = 0; return ++$c; } }\n",
+            ),
+        ],
+    );
+    let run = |vm: &mut Vm, sink: &Sink, parent: &str| {
+        sink.0.borrow_mut().clear();
+        let main = format!(
+            "<?php\nrequire '{d}/{parent}';\nrequire '{d}/kid.php';\n$k = new Kid; Kid::$n++;\necho $k->who(), Kid::$n, Kid::A, ' ', Kid::$k++, Kid::$k, ' ', $k->up(), $k->up(), \"\\n\";\n",
+            d = t.0.display()
+        );
+        vm.run_script(main.as_bytes(), "index.php");
+        let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+        let kid = class_addr(vm, "kid");
+        vm.request_reset();
+        (out, kid)
+    };
+    let sink = Sink::default();
+    let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+    for (parent, expected, times) in [
+        ("base.php", "base1b! 12 12\n", 4),
+        ("other.php", "other101b! 12 12\n", 4),
+        ("real.php", "real11b! 12 12\n", 3),
+        ("base.php", "base1b! 12 12\n", 3),
+    ] {
+        let mut kids = Vec::new();
+        for _ in 0..times {
+            let (out, kid) = run(&mut vm, &sink, parent);
+            assert_eq!(out, expected);
+            kids.push(kid);
+        }
+        assert_ne!(kids[0], 0);
+        assert!(kids.iter().all(|k| *k == kids[0]), "{parent}: {kids:?}");
+    }
+
+    // The name is taken: the declaration of the file is the one that fails.
+    sink.0.borrow_mut().clear();
+    let main = format!(
+        "<?php\nrequire '{d}/base.php';\nif (true) {{ class Kid {{}} }}\necho 'before ';\nrequire '{d}/kid.php';\necho 'after';\n",
+        d = t.0.display()
+    );
+    vm.run_script(main.as_bytes(), "index.php");
+    let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+    assert!(out.starts_with("before "), "{out}");
+    assert!(!out.contains("after"), "{out}");
+    vm.request_reset();
+    assert_eq!(run(&mut vm, &sink, "base.php").0, "base1b! 12 12\n");
+}
+
+const LOADED: &[(&str, &str)] = &[
+    ("Mom.php", "<?php class Mom { public static $n = 0; public static $list = ['a']; const K = 'k'; public $p = self::K; }\n"),
+    ("Kid.php", "<?php class Kid extends Mom { public static $own = 5; }\n"),
+    ("Lone.php", "<?php\nclass Lone { public static $v = 1; }\n"),
+    ("Quiet.php", "<?php class Quiet { public static $v = 1; }\n"),
+    ("Six.php", "<?php return 6; class Six {}\n"),
+    ("Vars.php", "<?php $x = $c; class Vars {}\n"),
+    ("Extra.php", "<?php class Extra extends Quiet {}\n"),
+    ("More.php", "<?php class More {}\n"),
+    ("nothing.php", "<?php\n"),
+];
+
+/// A request that writes to its classes, whose loaders are looked at and
+/// changed while they run.
+const BUSY: &str = r#"<?php
+$log = '';
+$load = function ($c) use (&$log) {
+    $none = $c === 'ghost' || $c === 'Ghost';
+    $r = include __DIR__ . '/' . ($none ? 'nothing' : $c) . '.php';
+    $log .= $c . ':' . $r . (isset($x) ? '+' . $x : '') . ' ';
+};
+spl_autoload_register($load);
+$once = function ($c) use (&$once, &$log) {
+    spl_autoload_unregister($once);
+    $log .= 'once(' . $c . ') ';
+    include __DIR__ . '/' . $c . '.php';
+};
+echo Kid::$own++, Kid::$own, ' ', Kid::$n++, Mom::$n, ' ';
+Mom::$list[] = 'b';
+echo count(Mom::$list), ' ', (new Kid)->p, ' ';
+echo class_exists('ghost') ? 'y' : 'n', class_exists('Ghost') ? 'y' : 'n', ' ';
+echo class_exists('\\Lone') ? 'y' : 'n', class_exists('LONE', false) ? 'y' : 'n', ' ';
+class_alias('Lone', 'Other');
+echo (new other) instanceof lone ? 'y' : 'n', ++Other::$v, Lone::$v, ' ';
+new Six;
+new Vars;
+spl_autoload_register($once, true, true);
+Extra::$v = 9;
+new More;
+echo Quiet::$v, "\n", $log, "\n";
+$mine = ['Mom' => 1, 'Kid' => 1, 'Lone' => 1, 'Quiet' => 1, 'Six' => 1, 'Vars' => 1, 'Extra' => 1, 'More' => 1];
+foreach (get_declared_classes() as $c) {
+    if (isset($mine[$c])) {
+        echo $c, ' ';
+    }
+}
+$twice = function ($f) {
+    return include_once $f;
+};
+echo $twice(__DIR__ . '/More.php') === true ? 'once' : 'again', "\n";
+"#;
+
+/// One that only reads what [`BUSY`] wrote.
+const CALM: &str = r#"<?php
+$log = '';
+$load = function ($c) use (&$log) {
+    $none = $c === 'ghost' || $c === 'Ghost';
+    $r = include __DIR__ . '/' . ($none ? 'nothing' : $c) . '.php';
+    $log .= $c . ':' . $r . (isset($x) ? '+' . $x : '') . ' ';
+};
+spl_autoload_register($load);
+echo Quiet::$v, Mom::$n, count(Mom::$list), Kid::$own, Lone::$v, ' ', $log, "\n";
+"#;
+
+/// A script cache's quick answer (`opcache_quick_include`): the unit, not
+/// installed yet.
+fn quick_unit(vm: &mut Vm, name: &ZStr, once: bool) -> QuickInclude {
+    let Some(unit) = UNITS.with(|u| u.borrow().get(name.as_bytes()).cloned()) else {
+        return QuickInclude::No;
+    };
+    if !vm.note_included(name) && once {
+        return QuickInclude::Included;
+    }
+    QuickInclude::Unit(unit)
+}
+
+/// A file with nothing in it but a class linked in an earlier request is
+/// included by handing the class out: the include's value, the order of
+/// declaration, what the loaders see and the classes' fresh static
+/// properties are those of a file that runs.
+#[test]
+fn files_of_one_class_are_loaded_the_same_in_every_request() {
+    Vm::set_compile_hook(compile_and_keep);
+    Vm::set_precompiled_hook(kept_unit);
+    Vm::set_quick_include_hook(quick_unit);
+    let t = tree("quick", LOADED);
+    let sink = Sink::default();
+    let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+    let mut kid = 0;
+    for (i, main) in [BUSY, CALM, BUSY, BUSY, CALM].into_iter().enumerate() {
+        sink.0.borrow_mut().clear();
+        // (Of a file with an absolute path, as the quick includes are.)
+        vm.run_script(main.as_bytes(), &t.0.join("index.php").to_string_lossy());
+        let expected = if main == BUSY { BUSY_OUT } else { CALM_OUT };
+        assert_eq!(
+            String::from_utf8_lossy(&sink.0.borrow()),
+            expected,
+            "request {i}"
+        );
+        let addr = class_addr(&vm, "kid");
+        assert!(kid == 0 || kid == addr, "linked once");
+        kid = addr;
+        vm.request_reset();
+    }
+    assert_ne!(kid, 0);
+}
+
+const BUSY_OUT: &str = "56 01 2 k nn yy y22 9\nMom:1 Kid:1 ghost:1 Ghost:1 Lone:1 Six:6 Vars:1+Vars once(Extra) Quiet:1 More:1 \nKid Mom Lone Six Vars Extra Quiet More once\n";
+const CALM_OUT: &str = "10151 Quiet:1 Mom:1 Kid:1 Lone:1 \n";

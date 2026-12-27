@@ -1,0 +1,170 @@
+array(5) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  array(1) {
+    [0]=>
+    int(3)
+  }
+  [3]=>
+  array(0) {
+  }
+  [4]=>
+  bool(false)
+}
+array(5) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "b"
+  [2]=>
+  array(1) {
+    [0]=>
+    int(3)
+  }
+  [3]=>
+  array(0) {
+  }
+  [4]=>
+  bool(false)
+}
+array(5) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  array(2) {
+    [0]=>
+    int(4)
+    [1]=>
+    int(5)
+  }
+  [4]=>
+  bool(false)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  NULL
+  [2]=>
+  float(1.5)
+}
+array(3) {
+  [0]=>
+  int(2)
+  [1]=>
+  string(1) "s"
+  [2]=>
+  int(3)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+array(1) {
+  [0]=>
+  int(0)
+}
+array(2) {
+  ["b"]=>
+  int(1)
+  ["a"]=>
+  bool(false)
+}
+Too few arguments to function typed(), 0 passed in Standard input code on line 10 and at least 1 expected
+typed(): Argument #1 ($a) must be of type int, string given, called in Standard input code on line 10
+RuntimeException 6 thrower
+array(2) {
+  [0]=>
+  string(4) "nope"
+  [1]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+}
+array(2) {
+  [0]=>
+  string(5) "snope"
+  [1]=>
+  array(1) {
+    [0]=>
+    int(3)
+  }
+}
+int(1)
+int(4)
+string(1) "p"
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(8)
+string(4) "deep"
+int(1)
+int(2)
+array(5) {
+  [0]=>
+  int(7)
+  [1]=>
+  int(2)
+  [2]=>
+  array(1) {
+    [0]=>
+    int(3)
+  }
+  [3]=>
+  array(0) {
+  }
+  [4]=>
+  bool(false)
+}
+int(10)
+int(3)
+array(2) {
+  [0]=>
+  int(10)
+  [1]=>
+  int(11)
+}
+bool(true)
+array(5) {
+  [0]=>
+  int(5)
+  [1]=>
+  int(2)
+  [2]=>
+  array(1) {
+    [0]=>
+    int(3)
+  }
+  [3]=>
+  array(0) {
+  }
+  [4]=>
+  bool(false)
+}
+sig
+int(0)
+int(3000)
+2250345000
+100
+
+Fatal error: Allowed memory size of 8388608 bytes exhausted (tried to allocate 2097152 bytes) in Standard input code on line 18
+Stack trace:
+#0 Standard input code(18): str_repeat('x', 1000)
+#1 {main}

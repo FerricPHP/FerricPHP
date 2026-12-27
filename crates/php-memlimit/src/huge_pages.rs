@@ -49,6 +49,48 @@ pub fn set_huge_pages(on: bool) {
     }
 }
 
+/// `MADV_COLLAPSE` of `asm-generic/mman-common.h`.
+#[cfg(target_os = "linux")]
+const MADV_COLLAPSE: c_int = 25;
+
+/// Whether the heap's chunks are to lie on huge pages ([`set_huge_chunks`]).
+static HUGE_CHUNKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lets every heap put the chunks it takes from now on on transparent huge
+/// pages, one 2 MiB page each (`zend_mm_chunk_alloc_int` with
+/// `zend_mm_use_huge_pages`).
+///
+/// For a server whose one process answers every request (`php -S`,
+/// php-server): what it keeps between requests (compiled code, classes) is
+/// read all over the heap, and with 4 KiB pages the address translation of
+/// each read misses too (warm Laravel pages, 26 Dec 2026: -5.7% CPU time).
+/// Not for one that forks after its heap has filled: a child that writes 8
+/// bytes then copies 2 MiB (see the module docs). Call it before the heap
+/// grows.
+pub fn set_huge_chunks(on: bool) {
+    HUGE_CHUNKS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Puts the fresh chunk of `size` bytes at `chunk` on a huge page, when
+/// [`set_huge_chunks`] asked for them. The kernel may decline.
+///
+/// The advice alone does nothing here: mimalloc has written into the block,
+/// so its first 4 KiB page is there, and the kernel brings a huge page in
+/// only where there is none yet. `MADV_COLLAPSE` (Linux 6.1; an error
+/// before) makes one of what is there, in about half a millisecond.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+pub(crate) fn advise_chunk(chunk: *mut u8, size: usize) {
+    #[cfg(target_os = "linux")]
+    if HUGE_CHUNKS.load(std::sync::atomic::Ordering::Relaxed) {
+        // SAFETY: madvise on this process's own mapping; neither advice
+        // changes its data.
+        unsafe {
+            libc::madvise(chunk.cast::<c_void>(), size, libc::MADV_HUGEPAGE);
+            libc::madvise(chunk.cast::<c_void>(), size, MADV_COLLAPSE);
+        }
+    }
+}
+
 /// Takes `MADV_HUGEPAGE` back from the mapping that holds the heap (Linux:
 /// `/proc/self/maps`, `MADV_NOHUGEPAGE`).
 #[cfg(target_os = "linux")]

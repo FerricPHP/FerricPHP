@@ -754,6 +754,36 @@ pub struct HashTable {
 
 const _: () = assert!(size_of::<HashTable>() == 40);
 
+/// Whether two string blocks of the same length, 32 bytes or more
+/// ([`string::eq_quick`]'s `None`), hold the same bytes: compared in place,
+/// sixteen bytes at a time, so that a hash probe with a long key (a class
+/// name built anew) needs no call.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a loop in the probe, in place of a call
+fn eq_long_in_place(a: &ZStr, b: &ZStr) -> bool {
+    std::hint::cold_path();
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if !string::INLINE_SHORT {
+        // (There `eq_quick` settles no block, whatever its length.)
+        return a == b;
+    }
+    let n = a.len();
+    debug_assert!(n == b.len() && n >= 16);
+    // SAFETY: both hold `n` bytes, at least 16; `i + 16 < n` in the loop.
+    unsafe {
+        let word = |s: &[u8], at: usize| s.as_ptr().add(at).cast::<u128>().read_unaligned();
+        let mut i = 0;
+        while i + 16 < n {
+            if word(a, i) != word(b, i) {
+                return false;
+            }
+            i += 16;
+        }
+        // The last sixteen, some of them over again.
+        word(a, n - 16) == word(b, n - 16)
+    }
+}
+
 /// The layout a JIT reads a table at (from the table's address).
 impl HashTable {
     /// `arData`: the address of the first element (16 bytes each in a
@@ -1503,21 +1533,33 @@ impl HashTable {
     }
 
     /// `zend_hash_do_resize`: makes room for one more bucket, by squeezing
-    /// out the holes when there are enough of them, else by doubling.
+    /// out the holes when there are enough of them, else by doubling. (Three
+    /// functions, reached by tail calls: none saves registers for another.)
     #[inline(never)]
     fn hash_grow(&mut self) {
         debug_assert!(!self.is_packed());
         if self.cap == 0 {
-            let cap = self.first_size();
-            self.data = Self::hash_alloc(cap);
-            self.mask = (cap as i32).wrapping_neg() as u32;
-            self.cap = next_check_cap(0, cap);
-            return;
-        }
-        if self.used > self.count + (self.count >> 5) {
+            self.hash_first_block();
+        } else if self.used > self.count + (self.count >> 5) {
             self.rehash();
-            return;
+        } else {
+            self.hash_double();
         }
+    }
+
+    /// `zend_hash_real_init_mixed`: the first block of a hash.
+    #[inline(never)]
+    fn hash_first_block(&mut self) {
+        let cap = self.first_size();
+        self.data = Self::hash_alloc(cap);
+        self.mask = (cap as i32).wrapping_neg() as u32;
+        self.cap = next_check_cap(0, cap);
+    }
+
+    /// [`Self::hash_grow`] of a hash without holes worth squeezing out: a
+    /// block twice the size.
+    #[inline(never)]
+    fn hash_double(&mut self) {
         if unexpected(self.flags & KEYED != 0) {
             // SAFETY: `self` is a `KEYED` table with `used <= real_cap`.
             unsafe {
@@ -1778,10 +1820,15 @@ impl HashTable {
                         return Ok(b);
                     }
                     if same == usize::MAX {
-                        match string::eq_quick(&*b_key(b).cast::<ZStr>(), s) {
+                        let key = &*b_key(b).cast::<ZStr>();
+                        match string::eq_quick(key, s) {
                             Some(true) => return Ok(b),
                             Some(false) => {}
-                            None => return Err(()),
+                            None => {
+                                if eq_long_in_place(key, s) {
+                                    return Ok(b);
+                                }
+                            }
                         }
                     }
                 }
@@ -1878,7 +1925,7 @@ impl HashTable {
 
     /// Zero-call inline variant of [`get_str`](Self::get_str) for a [`ZStr`]
     /// key: returns `Some(found)` when resolved completely inline, or `None`
-    /// if the key needs out-of-line hashing or `>= 32`-byte content compare.
+    /// if the key needs out-of-line hashing or this table is [`KEYED`].
     #[inline(always)]
     #[must_use]
     pub fn get_str_fast(&self, s: &ZStr) -> Option<Option<&Value>> {
@@ -1894,7 +1941,7 @@ impl HashTable {
 
     /// Zero-call inline variant of [`get_sym`](Self::get_sym) for a [`ZStr`]
     /// key: bails (`None`) if the key might be numeric (starts with `0`..=`9`
-    /// or `-`) or if hashing / `>= 32`-byte content compare cannot stay inline.
+    /// or `-`), if hashing cannot stay inline, or if this table is [`KEYED`].
     #[inline(always)]
     #[must_use]
     pub fn get_sym_fast(&self, s: &ZStr) -> Option<Option<&Value>> {
@@ -5824,6 +5871,83 @@ impl HashTable {
         Some(None)
     }
 
+    /// `in_array($needle, $this)` (`==`) for a needle that is not empty and
+    /// starts above `'9'`, so is no number: a string equals it byte for
+    /// byte, `true` always (`zend_compare`: the needle's truth value), an
+    /// int, `null`, `false` and an array never. `None` at an element of
+    /// another type (a float, an object, a resource, a reference) before
+    /// any match: the caller's general comparison is for those.
+    #[inline]
+    #[must_use]
+    pub fn contains_text_loose(&self, needle: &ZStr) -> Option<bool> {
+        debug_assert!(needle.as_bytes().first().is_some_and(|&c| c > b'9'));
+        let used = self.used as usize;
+        if self.flags & PACKED != 0 {
+            self.contains_text_loose_stride::<16>(needle, used)
+        } else {
+            self.contains_text_loose_stride::<32>(needle, used)
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one copy a stride
+    #[allow(clippy::cast_ptr_alignment)] // slots are aligned `Value`s
+    fn contains_text_loose_stride<const STRIDE: usize>(
+        &self,
+        needle: &ZStr,
+        used: usize,
+    ) -> Option<bool> {
+        // What an element that is no string answers: `None` to go on.
+        #[inline(always)]
+        #[allow(clippy::inline_always, clippy::option_option)] // two tests in the scan
+        fn other(t: u8) -> Option<Option<bool>> {
+            if t == ty::TRUE {
+                return Some(Some(true));
+            }
+            if t <= ty::LONG || t == ty::ARRAY {
+                return None;
+            }
+            Some(None)
+        }
+        let mut p = self.data.as_ptr();
+        // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`,
+        // a string's word its handle.
+        unsafe {
+            let end = p.add(used * STRIDE);
+            if needle.is_inline() {
+                let (bits, same) = needle.identity();
+                while p != end {
+                    let t = *p.add(crate::value::TYPE_OFFSET);
+                    if t == ty::STRING {
+                        if (p.cast::<usize>().read() ^ bits) & same == 0 {
+                            return Some(true);
+                        }
+                    } else if let Some(answer) = other(t) {
+                        return answer;
+                    }
+                    p = p.add(STRIDE);
+                }
+            } else {
+                let bits = needle.bits();
+                let n = needle.as_bytes();
+                let (w0, w1) = needle.heap_head_words();
+                while p != end {
+                    let t = *p.add(crate::value::TYPE_OFFSET);
+                    if t == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if ZStr::eq_heap_word_fast(word, bits, n.as_ptr(), n.len(), w0, w1) {
+                            return Some(true);
+                        }
+                    } else if let Some(answer) = other(t) {
+                        return answer;
+                    }
+                    p = p.add(STRIDE);
+                }
+            }
+        }
+        Some(false)
+    }
+
     /// Marks a newly-built table whose elements and keys are all non-refcounted
     /// as `IMMUTABLE_LEAF`, skipping element release loops on drop.
     #[inline(always)]
@@ -8164,7 +8288,13 @@ impl ZArray {
     #[must_use]
     pub fn new_mutable(size: usize, mixed: bool) -> ZArray {
         let table = if mixed {
-            HashTable::with_capacity_mixed(size)
+            // `zend_hash_real_init_mixed`: the block now, so that the
+            // first element goes in as every other does (found absent in
+            // a table with room) instead of through the insert's slow
+            // path and its first allocation.
+            let mut t = HashTable::with_capacity_mixed(size);
+            t.hash_grow();
+            t
         } else {
             HashTable::with_capacity(size)
         };
@@ -9070,12 +9200,11 @@ unsafe fn release_slot_last_other<H: ElementRelease>(slot: *mut u8, rc: *mut u32
 /// `zend_array_destroy` of the block `p`, whose last handle is gone: out
 /// of the root buffer only if it is in it (`GC_REMOVE_FROM_BUFFER`; no
 /// root bookkeeping otherwise), the elements released in place by
-/// [`release_slot`] with the hook `H` inlined, in one loop per storage kind
-/// with the packed / static-keys tests hoisted out of it, the data block
-/// freed in the same branch (no second test of the kind or the size), then
-/// the `ArrBox` (`FREE_HASHTABLE`). Both release paths come here:
-/// [`ZArray::release_last_with`] with the engine's root-buffering hook,
-/// and `Drop` ([`free_array`]) with [`PlainRelease`].
+/// [`release_slot`] with the hook `H` inlined, in one loop for elements
+/// without keys to release and one for those with, the data block freed
+/// after either, then the `ArrBox` (`FREE_HASHTABLE`). Both release paths
+/// come here: [`ZArray::release_last_with`] with the engine's
+/// root-buffering hook, and `Drop` ([`free_array`]) with [`PlainRelease`].
 #[inline(never)]
 fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
     // SAFETY: the last handle is gone; the block came from a `Box` of an
@@ -9105,51 +9234,49 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
         // `HASH_FLAG_UNINITIALIZED`: no data block, so nothing stored.
         if cap != 0 {
             let data = t.data.as_ptr();
-            let used = t.used as usize;
-            if t.flags & PACKED != 0 {
-                // `arPacked`: zvals only, then `efree(HT_GET_DATA_ADDR)`.
-                if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
-                    let mut zv = data;
-                    let end = data.add(used * 16);
-                    while zv != end {
-                        release_slot::<H>(zv);
-                        zv = zv.add(16);
-                    }
-                }
-                alloc::dealloc(data.sub(8), packed_layout(cap));
+            // `HT_GET_DATA_ADDR` and `HT_SIZE`, and an element's size: with
+            // them known before the elements go, one loop and one `efree`
+            // serve lists and hashes.
+            let (block, layout, step) = if t.flags & PACKED != 0 {
+                (data.sub(8), packed_layout(cap), 16)
+            } else if unexpected(t.flags & KEYED != 0) {
+                let real_cap = t.keyed_real_cap();
+                (
+                    data.sub(8 + real_cap as usize * 4),
+                    keyed_layout(real_cap),
+                    32,
+                )
             } else {
-                if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
-                    let mut bk = data;
-                    let end = data.add(used * 32);
-                    if t.flags & STATIC_KEYS != 0 {
-                        // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
-                        while bk != end {
-                            release_slot::<H>(bk);
-                            bk = bk.add(32);
-                        }
-                    } else {
-                        while bk != end {
-                            release_slot::<H>(bk);
-                            let kw = *b_key(bk.cast());
-                            if kw != 0 && (kw & 3) == 0 {
-                                let rc = kw as *mut u32;
-                                let c = (*rc).wrapping_sub(1);
-                                *rc = c;
-                                if unexpected(c == 0) {
-                                    crate::string::free_block(rc.cast());
-                                }
-                            }
-                            bk = bk.add(32);
-                        }
+                let real_cap = t.mask.wrapping_neg();
+                (data.sub(real_cap as usize * 4), hash_layout(real_cap), 32)
+            };
+            if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
+                let mut at = data;
+                let end = data.add(t.used as usize * step);
+                if t.flags & (PACKED | STATIC_KEYS) != 0 {
+                    // `arPacked` (zvals only), or
+                    // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
+                    while at != end {
+                        release_slot::<H>(at);
+                        at = at.add(step);
                     }
-                }
-                if unexpected(t.flags & KEYED != 0) {
-                    t.free_keyed_block();
                 } else {
-                    let real_cap = t.mask.wrapping_neg();
-                    alloc::dealloc(data.sub(real_cap as usize * 4), hash_layout(real_cap));
+                    while at != end {
+                        release_slot::<H>(at);
+                        let kw = *b_key(at.cast());
+                        if kw != 0 && (kw & 3) == 0 {
+                            let rc = kw as *mut u32;
+                            let c = (*rc).wrapping_sub(1);
+                            *rc = c;
+                            if unexpected(c == 0) {
+                                crate::string::free_block(rc.cast());
+                            }
+                        }
+                        at = at.add(32);
+                    }
                 }
             }
+            alloc::dealloc(block, layout);
         }
         // `zend_hash_iterators_remove`, after the walk as in C.
         if unexpected(t.flags & ITER_MASK != 0) {

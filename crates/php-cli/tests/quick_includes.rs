@@ -104,3 +104,32 @@ fn a_replaced_wrapper_and_a_changed_file() {
         "file\nfile\nfile\nfile\nfile\ngone\n"
     );
 }
+
+/// What an include found is kept under the name it was asked for by
+/// (`QuickSlot`): a file changed, or discarded, after several includes is
+/// seen by the next one, under each of its names.
+#[test]
+fn a_file_changed_after_several_includes() {
+    let code = r#"<?php
+$f = __DIR__ . '/x.php';
+$g = __DIR__ . '/./x.php';
+for ($i = 1; $i < 4; $i++) {
+    file_put_contents($f, '<?php return ' . str_repeat($i, $i) . ';');
+    touch($f, 1000000 + $i);
+    clearstatcache();
+    for ($j = 0; $j < 3; $j++) {
+        echo include $f, ',', include $g, ' ';
+    }
+    if ($i == 2) {
+        opcache_invalidate($f, true);
+        echo include $f, ',', include $g, ' ';
+    }
+    echo count(get_included_files()), "\n";
+}
+"#;
+    let out = run(&["-d", "opcache.revalidate_freq=0"], code);
+    assert_eq!(
+        out,
+        "1,1 1,1 1,1 2\n22,22 22,22 22,22 22,22 2\n333,333 333,333 333,333 2\n"
+    );
+}

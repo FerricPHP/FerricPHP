@@ -15,7 +15,7 @@ use php_runtime::Owned;
 use php_runtime::{HashTable, Obj, PhpRef, Value, ZStr};
 use php_support::ini::IniRegistry;
 use php_support::output::OutputStack;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::mem::ManuallyDrop;
@@ -101,6 +101,65 @@ pub struct ClassLoader {
     pub callable: Value,
     /// The resolved call; `None` resolves `callable` at call time.
     pub fcc: Option<PendingCall>,
+    /// `fcc` as a frame is made for it, once it was called so.
+    pub direct: Cell<Option<DirectLoader>>,
+}
+
+/// The call of a [`ClassLoader`] that needs no more than a frame, as
+/// `zend_execute::registered_fast_call` answers it for the loader's `fcc`:
+/// every class of a page is loaded by the same one or two.
+#[derive(Debug, Clone, Copy)]
+pub struct DirectLoader {
+    oa: *const crate::zend_execute::OpArray,
+    this_word: u64,
+    has_this: bool,
+    /// The method's class (`fcc`'s scope), 0 for none.
+    scope: usize,
+}
+
+impl DirectLoader {
+    /// `call`, answered for an `fcc` of scope `scope`.
+    pub(crate) fn new(
+        (oa, this_word, has_this): (*const crate::zend_execute::OpArray, u64, bool),
+        scope: Option<&Rc<Class>>,
+    ) -> Self {
+        Self {
+            oa,
+            this_word,
+            has_this,
+            scope: scope.map_or(0, |c| Rc::as_ptr(c) as usize),
+        }
+    }
+
+    /// The call, unless the op array serves another class now.
+    ///
+    /// # Safety
+    /// The `fcc` it was made for, which holds the op array, is alive.
+    #[inline]
+    pub(crate) unsafe fn call(&self) -> Option<(*const crate::zend_execute::OpArray, u64, bool)> {
+        if self.scope != 0 {
+            // (Emptied with the run-time cache, once a request.)
+            // SAFETY: the caller's.
+            let at = unsafe { &(*self.oa).scope_ptr };
+            match at.get() {
+                0 => at.set(self.scope),
+                same if same == self.scope => {}
+                _ => return None,
+            }
+        }
+        Some((self.oa, self.this_word, self.has_this))
+    }
+}
+
+/// A class being autoloaded ([`Vm::autoloading`]).
+#[derive(Debug)]
+pub(crate) struct Autoload {
+    /// Its name as it was asked for, without a leading backslash.
+    pub(crate) name: ZStr,
+    /// How many old frames there were as the autoload began
+    /// (`zend_lookup_class_ex` clears `EG(filename_override)` for the
+    /// autoload, whichever interpreter its loaders run on).
+    pub(crate) depth: usize,
 }
 
 impl ClassLoader {
@@ -110,6 +169,7 @@ impl ClassLoader {
         Self {
             callable,
             fcc: None,
+            direct: Cell::new(None),
         }
     }
 
@@ -590,6 +650,18 @@ impl CallBufs {
     /// allocate while user code runs (`memory_get_usage()` deltas, e.g.
     /// Zend/tests/bug79514.phpt, must not see the pools grow).
     pub(crate) fn prewarmed(empty_code: &Rc<Code>) -> Self {
+        Self::with_methods(empty_code, crate::call::MethodCache::default())
+    }
+
+    /// The buffers for the next request: pools as [`CallBufs::prewarmed`]
+    /// fills them, the method table emptied and kept.
+    pub(crate) fn renew(&mut self, empty_code: &Rc<Code>) {
+        let mut methods = std::mem::replace(&mut self.methods, crate::call::MethodCache::none());
+        methods.clear();
+        *self = Self::with_methods(empty_code, methods);
+    }
+
+    fn with_methods(empty_code: &Rc<Code>, methods: crate::call::MethodCache) -> Self {
         let mut b = CallBufs {
             args: Vec::with_capacity(128),
             values: Vec::with_capacity(16),
@@ -599,7 +671,7 @@ impl CallBufs {
             args_pool: Vec::with_capacity(ARGS_POOL),
             args_spare: Some(CallBufs::new_args()),
             user_frames: Vec::with_capacity(8),
-            methods: crate::call::MethodCache::default(),
+            methods,
         };
         for _ in 0..4 {
             b.args.push(Vec::with_capacity(8));
@@ -4761,10 +4833,28 @@ pub struct Vm {
     /// `push_internal_call_frame`.
     pub(crate) zend_internal_by_ptr:
         rustc_hash::FxHashMap<usize, Box<crate::zend_execute::InternalFunction>>,
+    /// The methods the call sites' first calls found, by class and
+    /// lower-case name: an op array, with its declaring class as the scope.
+    /// Kept over requests, as the classes are.
+    pub(crate) method_memo: crate::lookup_memo::LookupMemo,
+    /// The declared slots the property sites found, by class and name: the
+    /// slot in the answer's low half, the accepted type bits in the high.
+    pub(crate) prop_memo: crate::lookup_memo::LookupMemo,
+    /// The internal functions the call sites' names were found to be.
+    pub(crate) function_memo: crate::lookup_memo::FunctionMemo,
+    /// What the run-time caches kept over requests rely on.
+    pub(crate) kept_caches: crate::kept_cache::KeptCaches,
+    /// The call records of the internal classes' methods, by the method's
+    /// address (each holds its method): as the internal functions' above,
+    /// they live as long as the VM, and call sites keep them over requests.
+    pub(crate) zend_method_recs:
+        std::cell::RefCell<rustc_hash::FxHashMap<usize, crate::zend_execute::MethodRec>>,
     /// The callees of string callables (`call_user_func('name', ...)`),
     /// by name: see
     /// [`crate::zend_execute::CallableByName`].
     pub(crate) callable_cache: Box<[crate::zend_execute::CallableByName; 64]>,
+    /// What this request wrote into functions and classes, for its end.
+    pub(crate) written: crate::reset::Written,
     /// Functions by lower-case name (`EG(function_table)`). A [`NameMap`],
     /// like php-src's tables hashed with the unseeded
     /// `zend_inline_hash_func`; nothing depends on its iteration order
@@ -4828,11 +4918,7 @@ pub struct Vm {
     pub autoloaders: Vec<ClassLoader>,
     /// Classes currently being autoloaded (`EG(in_autoload)`), innermost
     /// last: as many as autoloads are nested, so a scan beats hashing.
-    pub autoloading: Vec<ZStr>,
-    /// How many old frames there were as each autoload under way began
-    /// (`zend_lookup_class_ex` clears `EG(filename_override)` for the
-    /// autoload, whichever interpreter its loaders run on).
-    pub(crate) autoload_depths: Vec<usize>,
+    pub(crate) autoloading: Vec<Autoload>,
     /// The dummy call frames of `ReflectionAttribute::newInstance()`
     /// (`zend_get_attribute_object`): their location is the executed one,
     /// and the call site of the calls made from them.

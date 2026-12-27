@@ -46,6 +46,8 @@ enum CallbackState {
     Unresolved,
     /// The cached call.
     Prepared(PendingCall),
+    /// The cached call of a builtin function by its name, with the builtin.
+    Builtin(PendingCall, std::rc::Rc<php_vm::func::Builtin>),
     /// A closure of a plain user function, called without a pending call.
     Plain(PlainClosure),
     /// Not resolvable ahead: each call goes through [`Vm::call_value`].
@@ -105,6 +107,7 @@ impl ArrayCallback<Vm> for VmCallback {
         }
         let r = match &self.state {
             CallbackState::Prepared(call) => vm.call_prepared(call, args),
+            CallbackState::Builtin(call, b) => vm.call_bare_builtin(call, b, args),
             CallbackState::Plain(call) => vm.call_plain(call, args),
             _ => vm.call_value(&self.cb, args.iter_mut().map(std::mem::take).collect()),
         };
@@ -115,8 +118,11 @@ impl ArrayCallback<Vm> for VmCallback {
 /// The state for a resolved call: one of a plain user function or method
 /// needs no pending call.
 fn settled(vm: &Vm, call: PendingCall) -> CallbackState {
-    match vm.plain_call_of(&call) {
-        Some(plain) => CallbackState::Plain(plain),
+    if let Some(plain) = vm.plain_call_of(&call) {
+        return CallbackState::Plain(plain);
+    }
+    match vm.bare_builtin_of(&call) {
+        Some(b) => CallbackState::Builtin(call, b),
         None => CallbackState::Prepared(call),
     }
 }

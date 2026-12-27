@@ -1201,6 +1201,19 @@ impl ZStr {
         self.bits() & TAG_MASK == 0
     }
 
+    /// Whether the handle's word ([`ZStr::identity`]) stands for this
+    /// string as long as the thread lives: an in-word string, or a block of
+    /// the permanent table or of static memory, which is never freed. (A
+    /// request's interned string is not counted either, but after
+    /// [`InternScope::leave`] its address may be another string's.)
+    #[inline]
+    #[must_use]
+    pub fn is_permanent(&self) -> bool {
+        // SAFETY: not in the word: a block.
+        self.is_inline()
+            || (!self.is_counted() && unsafe { flags_of(self.0.as_ptr()) } & F_PERMANENT != 0)
+    }
+
     /// `zend_string_refcount`: 1 for a string that is not counted.
     #[inline]
     #[must_use]
@@ -1911,29 +1924,36 @@ impl ZStr {
         // forgets a cached hash.
         unsafe {
             let mut p = self.0.as_ptr();
-            if self.is_counted() && rd32(p) == 1 {
-                let (add, keep) = (other.as_bytes(), other.content_flags());
-                let n = add.len();
-                if n == 0 {
-                    return;
-                }
-                let len = len_of(p);
-                if n > MAX_LEN - len {
-                    too_long();
-                }
-                let new_len = len + n;
-                let mut size = block_size(p);
-                if new_len + EXTEND_OVERHEAD > size {
-                    (p, size) = extend_block(p, size, new_len);
-                    self.0 = NonNull::new_unchecked(p);
-                }
-                copy_bytes(add.as_ptr(), p.add(HDR + len), n);
-                wr64(p.add(OFF_LEN), new_len as u64);
-                wr64(p.add(OFF_HASH), extend_capacity(size) as u64);
-                wr32(p.add(OFF_FLAGS), flags_of(p) & (!F_CONTENT | keep));
+            if !self.is_counted() || rd32(p) != 1 {
+                return self.extend_anew(other);
+            }
+            let (add, keep) = (other.as_bytes(), other.content_flags());
+            let n = add.len();
+            if n == 0 {
                 return;
             }
+            let len = len_of(p);
+            if n > MAX_LEN - len {
+                too_long();
+            }
+            let new_len = len + n;
+            let mut size = block_size(p);
+            if new_len + EXTEND_OVERHEAD > size {
+                (p, size) = extend_block(p, size, new_len);
+                self.0 = NonNull::new_unchecked(p);
+            }
+            copy_bytes(add.as_ptr(), p.add(HDR + len), n);
+            wr64(p.add(OFF_LEN), new_len as u64);
+            wr64(p.add(OFF_HASH), extend_capacity(size) as u64);
+            wr32(p.add(OFF_FLAGS), flags_of(p) & (!F_CONTENT | keep));
         }
+    }
+
+    /// [`extend_exact`](Self::extend_exact) of a string that is not this
+    /// handle's alone, or is no block: a new one. Out of line, so that the
+    /// growth in place keeps none of its registers and code.
+    #[inline(never)]
+    fn extend_anew(&mut self, other: &ZStr) {
         let s = ZStr::concat_str(self, other);
         *self = s;
     }
@@ -2604,16 +2624,21 @@ unsafe fn add_flags(p: *mut u8, f: u32) {
 /// Nothing more is reserved: like `zend_mm_realloc_heap`, the next `.=`
 /// stays in place while it fits that bin or those pages, and moves on
 /// otherwise.
-/// The new tail is zeroed. Returns the block and its size, which
-/// [`block_size`] gives only once the new length is stored.
+/// Zeroed is the word that will hold the NUL and what is behind it, as in
+/// [`new_block_bin`]: the caller writes every byte from the old length to
+/// the new one. Returns the block and its size, which [`block_size`] gives
+/// only once the new length is stored.
 #[inline(never)]
 unsafe fn extend_block(p: *mut u8, size: usize, new_len: usize) -> (*mut u8, usize) {
     if new_len > MAX_LEN {
         too_long();
     }
     debug_assert!(new_len + EXTEND_OVERHEAD > size);
+    // (That word may be in the old block still, which is zero from its
+    // length on.)
+    let zero_from = size.max(exact_size(new_len) - 8);
     // SAFETY: forwarded; the request does not fit, so the block grows.
-    unsafe { resize_block(p, size, new_len) }
+    unsafe { move_block(p, size, new_len, zero_from) }.unwrap_or_else(|| out_of_memory())
 }
 
 /// The block `zend_mm` gives a request of `len + 32` (> 32) bytes, and the
@@ -2646,15 +2671,36 @@ unsafe fn resize_block(p: *mut u8, size: usize, new_len: usize) -> (*mut u8, usi
 /// refuses the new one.
 #[inline(never)]
 unsafe fn try_resize_block(p: *mut u8, size: usize, new_len: usize) -> Option<(*mut u8, usize)> {
+    // SAFETY: forwarded.
+    unsafe { move_block(p, size, new_len, size) }
+}
+
+/// The block of `size` bytes moved to [`extend_target`]`(new_len)`, zeroed
+/// from `zero_from` on (a multiple of 8, `size` or more); `None` with the
+/// block untouched when the allocator refuses the new one.
+#[inline(always)]
+unsafe fn move_block(
+    p: *mut u8,
+    size: usize,
+    new_len: usize,
+    zero_from: usize,
+) -> Option<(*mut u8, usize)> {
     let (new_size, k) = extend_target(new_len);
-    // SAFETY: `p` was allocated with `size`; the new block is `new_size`.
+    // SAFETY: `p` was allocated with `size`; the new block is `new_size`,
+    // a multiple of 8: the words zeroed lie inside it.
     unsafe {
         let q = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), new_size);
         if q.is_null() {
             return None;
         }
-        if new_size > size {
-            ptr::write_bytes(q.add(size), 0, new_size - size);
+        let mut i = zero_from;
+        if i + 64 >= new_size {
+            while i < new_size {
+                wr64(q.add(i), 0);
+                i += 8;
+            }
+        } else {
+            ptr::write_bytes(q.add(i), 0, new_size - i);
         }
         wr32(
             q.add(OFF_FLAGS),

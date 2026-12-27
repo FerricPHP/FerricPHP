@@ -843,6 +843,7 @@ impl DeclMeta {
             filename: self.filename.clone(),
             line_start: cd.span.line,
             line_end: cd.end_line,
+            kept: crate::classlink::KeptSlot::default(),
         };
         Ok(decl)
     }

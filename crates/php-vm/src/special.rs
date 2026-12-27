@@ -1173,7 +1173,10 @@ pub(crate) fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> 
     match needle.kind() {
         Kind::Str(n) => {
             let x = n.as_bytes();
-            let x_text = x.first().is_some_and(|&c| c > b'9');
+            if x.first().is_some_and(|&c| c > b'9') {
+                // (No number: a string equals it only byte for byte.)
+                return haystack.contains_text_loose(n);
+            }
             for v in haystack.values() {
                 let s = match v.kind() {
                     Kind::Str(s) => s,
@@ -1208,11 +1211,7 @@ pub(crate) fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> 
                     return Some(true);
                 }
                 let y = s.as_bytes();
-                // (No number: equal only byte for byte.)
-                if x_text && x.len() != y.len() {
-                    continue;
-                }
-                let equal = if x_text || y.first().is_some_and(|&c| c > b'9') {
+                let equal = if y.first().is_some_and(|&c| c > b'9') {
                     x == y
                 } else {
                     php_runtime::ops::smart_streq(x, y)
