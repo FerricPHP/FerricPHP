@@ -484,7 +484,32 @@ fn create(sql: &[u8], tokens: &[Token]) -> Option<Instead> {
             .any(|m| m.eq_ignore_ascii_case(&module))
             .then(|| Instead::Error(no_such_module(&module)));
     }
-    None
+    if !tokens[1..].iter().take(2).any(|t| t.is(sql, "table")) {
+        return None;
+    }
+    // `'it''s'` as the name of a column in UNIQUE or PRIMARY KEY: the engine
+    // looks for a column with two quotes in its name.
+    let mut out = Vec::new();
+    let mut copied = 0;
+    for (i, open) in tokens.iter().enumerate().skip(1) {
+        let key = tokens[i - 1].is(sql, "unique") || tokens[i - 1].is(sql, "key");
+        if !key || !open.is(sql, "(") {
+            continue;
+        }
+        for t in tokens[i..].iter().take_while(|t| !t.is(sql, ")")) {
+            let bytes = t.bytes(sql);
+            if bytes[0] == b'\'' && bytes.windows(2).skip(1).any(|w| w == b"''") {
+                out.extend_from_slice(&sql[copied..t.start]);
+                out.extend_from_slice(quoted(&t.name(sql)).as_bytes());
+                copied = t.end;
+            }
+        }
+    }
+    if copied == 0 {
+        return None;
+    }
+    out.extend_from_slice(&sql[copied..tokens.last()?.end]);
+    String::from_utf8(out).ok().map(Instead::Sql)
 }
 
 /// The functions whose second argument names the database. The engine takes
@@ -732,6 +757,13 @@ mod tests {
     #[test]
     fn create_statements() {
         let c = Conn::default();
+        assert_eq!(
+            sql(
+                &c,
+                "CREATE TABLE t('it''s' int, x, UNIQUE ('it''s', x), CHECK (x <> 'a''b'))"
+            ),
+            "CREATE TABLE t('it''s' int, x, UNIQUE (\"it's\", x), CHECK (x <> 'a''b'))"
+        );
         assert_eq!(
             run(&c, "create virtual table if not exists f using FTS5(a)").map(|(i, _)| i),
             Some(Instead::Error("no such module: FTS5".to_string()))

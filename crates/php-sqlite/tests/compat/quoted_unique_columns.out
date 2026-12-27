@@ -1,0 +1,3 @@
+[["single_'quotes",0],["double_\"quotes",0],["plain",0]]
+[["it's",1],["b",2]]
+SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.single_'quotes, t.plain

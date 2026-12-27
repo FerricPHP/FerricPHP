@@ -46,6 +46,7 @@ compat! {
     killed_while_writing,
     missing_modules,
     pragma_values,
+    quoted_unique_columns,
     reading_does_not_write,
     replaced_file,
     schema_lists,
