@@ -31,8 +31,10 @@ const MOST_ALONE: usize = 400;
 
 /// The variables of the state of constructs that stay in registers. The
 /// state of the others lives in slots of the frame, which keeps the work
-/// of the register allocator on a long program down.
-const IN_REGISTERS: usize = 6;
+/// of the register allocator on a long program down. php-pcre: three in
+/// place of six, which makes the code of a page's patterns with fewer
+/// instructions and runs it with as many.
+const IN_REGISTERS: usize = 3;
 /// The starts that the wide search looks at one by one first.
 const NEAR: i64 = 4;
 

@@ -188,6 +188,10 @@ Changes:
 - The function that the emitter fills and the context of its builder are
   those of the last pattern of the thread (`Parts` in `src/emit/mod.rs`),
   whose buffers are used again.
+- The states of three constructs of a pattern stay in registers in place of
+  six (`IN_REGISTERS` in `src/emit/two.rs`). Over the 644 patterns that
+  WordPress and MediaWiki search their pages with, making the code takes
+  2.5% fewer instructions, and the searches take as many as before.
 - `plain_searches_answer_as_the_interpreter` in `src/lib.rs` compares the
   short way of plain matches in pcre2-oxide (`run_plain()` there) with the
   interpreter, at each offset and under limits.

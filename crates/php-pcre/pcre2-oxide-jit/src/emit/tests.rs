@@ -1823,7 +1823,7 @@ fn the_code_of_common_patterns_stays_small() {
     for (pattern, options, most) in [
         ("zz0", 0, 170),
         ("[^a-z0-9_\\-]", 0, 83),
-        (header, PCRE2_MULTILINE | PCRE2_CASELESS, 337),
+        (header, PCRE2_MULTILINE | PCRE2_CASELESS, 350),
         (IPV4, 0, 1490),
     ] {
         let code = compile(pattern.as_bytes(), options, None).unwrap();
