@@ -753,8 +753,18 @@ pub(crate) fn configure(vm: &mut Vm, cfg: &Config) {
     );
 }
 
-/// A VM writing straight to standard output (lint mode and the tests of
-/// the shared configuration code).
+/// `opcache.preload` at module startup, on a VM of the SAPI's own that writes
+/// to standard output; `open_basedir` does not hold for the script
+/// (`accel_preload()`).
+pub(crate) fn preload(cfg: &Config) -> Result<(), i32> {
+    let mut cfg = cfg.clone();
+    cfg.entries
+        .push(("open_basedir".to_string(), String::new()));
+    php_cli_server::sapi::preload_startup(new_vm(&cfg))
+}
+
+/// A VM writing straight to standard output (preloading, lint mode and the
+/// tests of the shared configuration code).
 pub(crate) fn new_vm(cfg: &Config) -> Vm {
     let opts = VmOptions { ini: sapi_ini(cfg) };
     let stdout: Box<dyn Write> = Box::new(std::io::stdout());

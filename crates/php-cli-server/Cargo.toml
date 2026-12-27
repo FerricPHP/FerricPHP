@@ -14,6 +14,7 @@ zts = [
     "php-stdmisc/zts",
     "php-streams/zts",
     "php-ext-streams/zts",
+    "php-ext-opcache/zts",
     "php-memlimit/zts",
 ]
 
@@ -26,6 +27,7 @@ php-lexer = { path = "../php-lexer" }
 php-stdmisc = { path = "../php-stdmisc", default-features = false }
 php-streams = { path = "../php-streams", default-features = false }
 php-ext-streams = { path = "../php-ext-streams", default-features = false }
+php-ext-opcache = { path = "../php-ext-opcache", default-features = false }
 php-memlimit = { path = "../php-memlimit", default-features = false }
 libc = "0.2"
 
