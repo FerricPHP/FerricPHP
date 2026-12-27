@@ -5277,6 +5277,11 @@ impl CompiledUnit {
         };
         if code.was_used() {
             code.clear_mark();
+            // (A run on C's ops drops its own, `zend_execute::FileStatics`:
+            // these are a run's that is still going.)
+            if code.has_zend_op_array() {
+                return;
+            }
             // Dropped with nothing borrowed: a value's destructor may run
             // code that includes the unit.
             let own = self.main.statics.take();
