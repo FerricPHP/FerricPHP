@@ -405,6 +405,7 @@ mod php_ext_streams_tests {
     mod include_origin;
     mod mkdir_recursive;
     mod notification_callable;
+    mod popen_directory;
     mod socket_recvfrom;
     mod socket_write_timeout;
     mod stdio_teardown;
