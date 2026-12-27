@@ -47,7 +47,7 @@ unsafe impl Send for StreamExpr {}
 impl Drop for StreamExpr {
     fn drop(&mut self) {
         // SAFETY: the pattern came from xmlPatterncompile and is freed once.
-        unsafe { xmlFreePattern(self.pattern) };
+        xmlFreePattern(self.pattern);
     }
 }
 
@@ -158,7 +158,7 @@ unsafe fn next_visited_sibling(cur: &mut *mut _xmlNode) -> bool {
 }
 
 /// `xmlGenericError` with the XPath evaluator's messages.
-unsafe fn generic_error(msg: &str) {
+fn generic_error(msg: &str) {
     crate::libxml2::abi::exports_xml2::xpath_generic_error(msg);
 }
 

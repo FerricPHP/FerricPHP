@@ -604,29 +604,6 @@ pub struct xmlChSRange {
     pub high: c_ushort,
 }
 
-/// Long character-range table entry (upstream `xmlChLRange`, chvalid.h).
-#[repr(C)]
-pub struct xmlChLRange {
-    pub low: c_uint,
-    pub high: c_uint,
-}
-
-/// Character-class range group (upstream `xmlChRangeGroup`, chvalid.h) — the
-/// type of the exported char-class tables `xmlIsBaseCharGroup` &c.
-#[repr(C)]
-pub struct xmlChRangeGroup {
-    pub nbShortRange: c_int,
-    pub nbLongRange: c_int,
-    pub shortRange: *const xmlChSRange,
-    pub longRange: *const xmlChLRange,
-}
-
-// SAFETY: the group's raw pointers reference immutable `#[no_mangle]` const
-// arrays (generated from upstream data); they are never mutated, so the type
-// is safe to share across threads — required for the exported `static` tables
-// (upstream declares them `const`).
-unsafe impl Sync for xmlChRangeGroup {}
-
 // ── xmlParserCtxt ───────────────────────────────────────────────────────
 //
 // Source: parser.h
@@ -1285,41 +1262,7 @@ pub struct _xsltSort {
 
 // ── Type aliases for pointer types ──────────────────────────────────────
 
-pub type xmlNodePtr = *mut _xmlNode;
-pub type xmlDocPtr = *mut _xmlDoc;
-pub type xmlNsPtr = *mut _xmlNs;
-pub type xmlAttrPtr = *mut _xmlAttr;
-pub type xmlDtdPtr = *mut _xmlDtd;
-pub type xmlEntityPtr = *mut _xmlEntity;
-pub type xmlErrorPtr = *mut _xmlError;
-pub type xmlParserCtxtPtr = *mut _xmlParserCtxt;
-pub type xmlParserInputPtr = *mut _xmlParserInput;
-pub type xmlParserInputBufferPtr = *mut _xmlParserInputBuffer;
-pub type xmlOutputBufferPtr = *mut _xmlOutputBuffer;
-pub type xmlSAXHandlerPtr = *mut _xmlSAXHandler;
-pub type xmlValidCtxtPtr = *mut _xmlValidCtxt;
-pub type xmlBufferPtr = *mut _xmlBuffer;
-pub type xmlElementPtr = *mut _xmlElement;
-pub type xmlElementContentPtr = *mut _xmlElementContent;
-pub type xmlNotationPtr = *mut _xmlNotation;
-pub type xmlEnumerationPtr = *mut _xmlEnumeration;
-pub type xmlAttributeDeclPtr = *mut _xmlAttribute;
-pub type xmlXPathContextPtr = *mut _xmlXPathContext;
-pub type xmlXPathObjectPtr = *mut _xmlXPathObject;
-pub type xmlNodeSetPtr = *mut _xmlNodeSet;
 pub type xmlCharEncodingHandlerPtr = *mut _xmlCharEncodingHandler;
-pub type xmlBufPtr = *mut _xmlBuf;
-pub type xsltStylesheetPtr = *mut _xsltStylesheet;
-pub type xsltTransformContextPtr = *mut _xsltTransformContext;
-pub type xsltTemplatePtr = *mut _xsltTemplate;
-pub type xsltKeyDefPtr = *mut _xsltKeyDef;
-pub type xsltKeyTablePtr = *mut _xsltKeyTable;
-pub type xsltStackElemPtr = *mut _xsltStackElem;
-pub type xsltDecimalFormatPtr = *mut _xsltDecimalFormat;
-pub type xsltNsAliasPtr = *mut _xsltNsAlias;
-pub type xsltAttrSetPtr = *mut _xsltAttrSet;
-pub type xsltDocumentPtr = *mut _xsltDocument;
-pub type xsltSortPtr = *mut _xsltSort;
 
 #[cfg(test)]
 mod parser_ctxt_abi_layout {

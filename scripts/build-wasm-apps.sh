@@ -253,6 +253,13 @@ WIKIMAIN
 Return to [[Main Page]].
 WIKIARCH
 
+    # FerricPHP's SQLite engine (Turso) has no FTS3 and opens no database with
+    # an FTS3 table in it, which the installer makes where PHP's SQLite has the
+    # module: the search index becomes MediaWiki's one for an SQLite without.
+    "$PHP_BIN" -d memory_limit=512M -d error_reporting=22527 \
+        "$mw_stage/maintenance/run.php" sql \
+        "$mw_stage/maintenance/sqlite/archives/searchindex-no-fts.sql"
+
     # Rewrite the baked-in host $wgSQLiteDataDir BEFORE $wgObjectCaches /
     # $wgLocalisationCacheConf copy it so every SQLite DB opens inside MEMFS.
     sed -i "s|\"$mw_stage/data\"|__DIR__ . '/data'|g" "$mw_stage/LocalSettings.php"

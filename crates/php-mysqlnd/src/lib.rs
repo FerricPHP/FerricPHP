@@ -18,6 +18,8 @@
 //!
 //! PHP-level warnings raised inside mysqlnd are queued in [`diag`].
 
+#![forbid(unsafe_code)]
+
 pub mod auth;
 pub mod charset;
 pub mod codec;

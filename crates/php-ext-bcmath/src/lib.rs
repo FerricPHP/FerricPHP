@@ -11,6 +11,7 @@
 //! The extension also declares the `RoundingMode` enum (ext/standard in
 //! php-src master) when no other extension has done so.
 
+#![forbid(unsafe_code)]
 // Native handlers share one signature even when they cannot fail.
 #![allow(clippy::unnecessary_wraps)]
 

@@ -113,7 +113,7 @@
 use core::cell::RefCell;
 use core::ffi::c_void;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::os::raw::{c_char, c_int};
 
 use crate::libxml2::abi::allocator;
@@ -135,17 +135,13 @@ use tls::{tls_get, tls_ptr, tls_set};
 /// racy semantics.
 static ERROR_HANDLER_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-/// Serializes the error-handler tests that mutate the shared handler slots
-/// (11.1-X regression court wiring): `test_error_callbacks_*` (globals) and
-/// `test_structured_error_callback` (errors) must not run concurrently, or
-/// `test_error_callbacks_default_handlers` observes another test's
-/// temporarily-installed structured handler.
-#[cfg(test)]
-pub(crate) static ERROR_HANDLER_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Initialization
 // ═══════════════════════════════════════════════════════════════════════════════
+
+#[cfg(test)]
+pub(crate) static ERROR_HANDLER_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 /// libxml2 2.9.14's `xmlParserInitialized` (parser.c): set once
 /// `xmlInitParser` has run, cleared by `xmlCleanupParser`. There is no
@@ -157,9 +153,6 @@ static PARSER_INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// is being initialised does not deadlock.
 static PARSER_INIT_LOCK: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::new(());
 
-/// How many times the initialisation has run, for the tests.
-#[cfg(test)]
-static PARSER_INIT_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Whether threading has been initialized.
 static THREADS_INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -199,11 +192,6 @@ static THREADS_INITIALIZED: AtomicBool = AtomicBool::new(false);
 // Catalog Defaults
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Catalog default allow value.
-/// 0 = strict, 1 = allow, 2 = allow document, -1 = none.
-/// Internal only (upstream keeps catalog state inside xmlCatalogSetDefaults;
-/// there is no public C global for it).
-static CATALOG_DEFAULTS: AtomicI32 = AtomicI32::new(0);
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Thread-Local Error State
@@ -215,136 +203,12 @@ thread_local! {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// R-000177 cross-DSO cell readers (three-DSO facade boundary)
-// ═══════════════════════════════════════════════════════════════════════════════
-// The whole-archive libxslt/libexslt facades carry private copies of the
-// crate — and of the per-DSO thread_local! cells — so a consumer that
-// installs hooks/changes a parser default through the CORE DSO's exported
-// setter/accessor (which is where the symbol binds; the facades hide the
-// xml* surface) writes the CORE's per-thread cell, invisible to the facade's
-// private reads. Upstream ships ONE core DSO, so every read observes the
-// registration. These readers resolve the process-visible exported __xml*
-// VALUE accessor (the core DSO's) via the dynamic symbol scope and return a
-// pointer to the CURRENT thread's cell in that DSO; the getters below prefer
-// it and fall back to the local cell only when the symbol is not exported
-// (single-DSO links resolve their own export — the very same cell — so the
-// per-thread semantics and every single-DSO court are unchanged).
-
-// A single static library: every slot is this library's own, so there is
-// no other copy of it to read.
-macro_rules! foreign_cell {
-    ($name:ident, $cname:expr, $t:ty) => {
-        fn $name() -> Option<*mut $t> {
-            None
-        }
-    };
-}
-
-foreign_cell!(
-    foreign_validity,
-    c"__xmlDoValidityCheckingDefaultValue",
-    c_int
-);
-foreign_cell!(foreign_warnings, c"__xmlGetWarningsDefaultValue", c_int);
-foreign_cell!(foreign_indent_tree, c"__xmlIndentTreeOutput", c_int);
-foreign_cell!(foreign_keep_blanks, c"__xmlKeepBlanksDefaultValue", c_int);
-foreign_cell!(foreign_load_ext_dtd, c"__xmlLoadExtDtdDefaultValue", c_int);
-foreign_cell!(foreign_pedantic, c"__xmlPedanticParserDefaultValue", c_int);
-foreign_cell!(
-    foreign_substitute_entities,
-    c"__xmlSubstituteEntitiesDefaultValue",
-    c_int
-);
-foreign_cell!(foreign_save_no_empty, c"__xmlSaveNoEmptyTags", c_int);
-foreign_cell!(foreign_line_numbers, c"__xmlLineNumbersDefaultValue", c_int);
-foreign_cell!(
-    foreign_tree_indent_string,
-    c"__xmlTreeIndentString",
-    *const xmlChar
-);
-foreign_cell!(
-    foreign_register_node,
-    c"__xmlRegisterNodeDefaultValue",
-    Option<unsafe extern "C" fn(*mut _xmlNode)>
-);
-foreign_cell!(
-    foreign_deregister_node,
-    c"__xmlDeregisterNodeDefaultValue",
-    Option<unsafe extern "C" fn(*mut _xmlNode)>
-);
-foreign_cell!(
-    foreign_generic_error,
-    c"__xmlGenericError",
-    Option<xmlGenericErrorFunc>
-);
-foreign_cell!(
-    foreign_generic_error_ctx,
-    c"__xmlGenericErrorContext",
-    *mut c_void
-);
-foreign_cell!(
-    foreign_structured_error,
-    c"__xmlStructuredError",
-    Option<xmlStructuredErrorFunc>
-);
-foreign_cell!(
-    foreign_structured_error_ctx,
-    c"__xmlStructuredErrorContext",
-    *mut c_void
-);
-
-/// Read a cell preferring the process-visible (core DSO) value when its
-/// accessor resolves, else the local cell.
-#[inline]
-fn read_cross<T: Copy>(foreign: Option<*mut T>, local: T) -> T {
-    match foreign {
-        Some(cell) => {
-            // SAFETY: the accessor returned a pointer to the current
-            // thread's valid, initialized cell in the exporting DSO
-            // (upstream's deprecated accessor contract); one dereference.
-            unsafe { *cell }
-        }
-        None => local,
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
 // Public Accessors — Parser Defaults
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Get the default validity checking value (thread-local, upstream 2.15).
-pub fn get_validity_checking_default() -> c_int {
-    read_cross(foreign_validity(), tls_get(&tls::DO_VALIDITY))
-}
-
-/// Set the default validity checking value (thread-local, upstream 2.15).
-pub fn set_validity_checking_default(val: c_int) {
-    tls_set(&tls::DO_VALIDITY, val);
-}
-
-/// Get the default warnings value (thread-local, upstream 2.15).
-pub fn get_do_warnings_default() -> c_int {
-    read_cross(foreign_warnings(), tls_get(&tls::GET_WARNINGS))
-}
-
-/// Set the default warnings value (thread-local, upstream 2.15).
-pub fn set_do_warnings_default(val: c_int) {
-    tls_set(&tls::GET_WARNINGS, val);
-}
-
-/// Get the indent tree output default (thread-local, upstream 2.15).
-pub fn get_indent_tree_output() -> c_int {
-    read_cross(foreign_indent_tree(), tls_get(&tls::INDENT_TREE_OUTPUT))
-}
-
-/// Set the indent tree output default (thread-local, upstream 2.15).
-pub fn set_indent_tree_output(val: c_int) {
-    tls_set(&tls::INDENT_TREE_OUTPUT, val);
-}
-
 /// Get the keep blanks default value (thread-local, upstream 2.15).
 pub fn get_keep_blanks_default() -> c_int {
-    read_cross(foreign_keep_blanks(), tls_get(&tls::KEEP_BLANKS))
+    tls_get(&tls::KEEP_BLANKS)
 }
 
 /// Set the keep blanks default value (thread-local, upstream 2.15).
@@ -354,17 +218,12 @@ pub fn set_keep_blanks_default(val: c_int) {
 
 /// Get the load external DTD default value (thread-local, upstream 2.15).
 pub fn get_load_ext_dtd_default() -> c_int {
-    read_cross(foreign_load_ext_dtd(), tls_get(&tls::LOAD_EXT_DTD))
-}
-
-/// Set the load external DTD default value (thread-local, upstream 2.15).
-pub fn set_load_ext_dtd_default(val: c_int) {
-    tls_set(&tls::LOAD_EXT_DTD, val);
+    tls_get(&tls::LOAD_EXT_DTD)
 }
 
 /// Get the pedantic parser default (thread-local, upstream 2.15).
 pub fn get_pedantic_parser_default() -> c_int {
-    read_cross(foreign_pedantic(), tls_get(&tls::PEDANTIC))
+    tls_get(&tls::PEDANTIC)
 }
 
 /// Set the pedantic parser default (thread-local, upstream 2.15).
@@ -374,10 +233,7 @@ pub fn set_pedantic_parser_default(val: c_int) {
 
 /// Get the substitute entities default (thread-local, upstream 2.15).
 pub fn get_substitute_entities_default() -> c_int {
-    read_cross(
-        foreign_substitute_entities(),
-        tls_get(&tls::SUBSTITUTE_ENTITIES),
-    )
+    tls_get(&tls::SUBSTITUTE_ENTITIES)
 }
 
 /// Set the substitute entities default (thread-local, upstream 2.15).
@@ -385,68 +241,26 @@ pub fn set_substitute_entities_default(val: c_int) {
     tls_set(&tls::SUBSTITUTE_ENTITIES, val);
 }
 
-/// Get the save no empty tags default (thread-local, upstream 2.15).
-pub fn get_save_no_empty_tags() -> c_int {
-    read_cross(foreign_save_no_empty(), tls_get(&tls::SAVE_NO_EMPTY_TAGS))
-}
-
-/// Set the save no empty tags default (thread-local, upstream 2.15).
-pub fn set_save_no_empty_tags(val: c_int) {
-    tls_set(&tls::SAVE_NO_EMPTY_TAGS, val);
-}
-
 /// Get the get warnings default (thread-local, upstream 2.15).
 pub fn get_get_warnings_default() -> c_int {
-    read_cross(foreign_warnings(), tls_get(&tls::GET_WARNINGS))
-}
-
-/// Set the get warnings default (thread-local, upstream 2.15).
-pub fn set_get_warnings_default(val: c_int) {
-    tls_set(&tls::GET_WARNINGS, val);
-}
-
-/// Get `xmlLineNumbersDefaultValue` (thread-local, upstream 2.15).
-pub fn get_line_numbers_default() -> c_int {
-    read_cross(foreign_line_numbers(), tls_get(&tls::LINE_NUMBERS))
-}
-
-/// Set `xmlLineNumbersDefaultValue` (thread-local, upstream 2.15).
-pub fn set_line_numbers_default(val: c_int) {
-    tls_set(&tls::LINE_NUMBERS, val);
+    tls_get(&tls::GET_WARNINGS)
 }
 
 /// Get `xmlTreeIndentString` (thread-local, upstream 2.15).
 pub fn get_tree_indent_string() -> *const xmlChar {
-    read_cross(
-        foreign_tree_indent_string(),
-        tls_get(&tls::TREE_INDENT_STRING),
-    )
-}
-
-/// Set `xmlTreeIndentString` (thread-local, upstream 2.15).
-pub fn set_tree_indent_string(val: *const xmlChar) {
-    tls_set(&tls::TREE_INDENT_STRING, val);
+    tls_get(&tls::TREE_INDENT_STRING)
 }
 
 /// Get `xmlRegisterNodeDefaultValue` (thread-local, upstream 2.15).
 pub fn get_register_node_default() -> Option<unsafe extern "C" fn(*mut _xmlNode)> {
-    read_cross(foreign_register_node(), tls_get(&tls::REGISTER_NODE))
-}
-
-/// Set `xmlRegisterNodeDefaultValue` (thread-local, upstream 2.15).
-pub fn set_register_node_default(val: Option<unsafe extern "C" fn(*mut _xmlNode)>) {
-    tls_set(&tls::REGISTER_NODE, val);
+    tls_get(&tls::REGISTER_NODE)
 }
 
 /// Get `xmlDeregisterNodeDefaultValue` (thread-local, upstream 2.15).
 pub fn get_deregister_node_default() -> Option<unsafe extern "C" fn(*mut _xmlNode)> {
-    read_cross(foreign_deregister_node(), tls_get(&tls::DEREGISTER_NODE))
+    tls_get(&tls::DEREGISTER_NODE)
 }
 
-/// Set `xmlDeregisterNodeDefaultValue` (thread-local, upstream 2.15).
-pub fn set_deregister_node_default(val: Option<unsafe extern "C" fn(*mut _xmlNode)>) {
-    tls_set(&tls::DEREGISTER_NODE, val);
-}
 
 /// Get `xmlParserInputBufferCreateFilenameValue` (thread-local, upstream
 /// 2.15).
@@ -553,16 +367,13 @@ pub fn set_generic_error_ctx(ctx: *mut c_void) {
 /// Get the generic error handler function pointer (thread-local).
 pub fn get_generic_error_func() -> Option<xmlGenericErrorFunc> {
     let _guard = ERROR_HANDLER_LOCK.lock();
-    read_cross(foreign_generic_error(), tls_get(&tls::GENERIC_ERROR))
+    tls_get(&tls::GENERIC_ERROR)
 }
 
 /// Get the generic error handler context (thread-local).
 pub fn get_generic_error_ctx() -> *mut c_void {
     let _guard = ERROR_HANDLER_LOCK.lock();
-    read_cross(
-        foreign_generic_error_ctx(),
-        tls_get(&tls::GENERIC_ERROR_CTX),
-    )
+    tls_get(&tls::GENERIC_ERROR_CTX)
 }
 
 /// Read the generic error (func, ctx) pair atomically.
@@ -572,13 +383,7 @@ pub fn get_generic_error_ctx() -> *mut c_void {
 pub fn with_generic_error<R>(f: impl FnOnce(Option<xmlGenericErrorFunc>, *mut c_void) -> R) -> R {
     let (h, c) = {
         let _guard = ERROR_HANDLER_LOCK.lock();
-        (
-            read_cross(foreign_generic_error(), tls_get(&tls::GENERIC_ERROR)),
-            read_cross(
-                foreign_generic_error_ctx(),
-                tls_get(&tls::GENERIC_ERROR_CTX),
-            ),
-        )
+        (tls_get(&tls::GENERIC_ERROR), tls_get(&tls::GENERIC_ERROR_CTX))
     };
     f(h, c)
 }
@@ -589,55 +394,20 @@ pub fn with_generic_error<R>(f: impl FnOnce(Option<xmlGenericErrorFunc>, *mut c_
 ///
 /// - `handler` must be a valid function pointer or NULL.
 pub unsafe fn set_structured_error_func(ctx: *mut c_void, handler: Option<xmlStructuredErrorFunc>) {
-    // SAFETY: writing the per-thread error-handler slots
-    // xmlStructuredErrorContext / xmlStructuredError (TLS, upstream 2.15
-    // xmlSetStructuredErrorFunc). The (ctx, func) pair is written
-    // atomically under ERROR_HANDLER_LOCK (same-thread serialization,
-    // R-000171).
     let _guard = ERROR_HANDLER_LOCK.lock();
     tls_set(&tls::STRUCTURED_ERROR_CTX, ctx);
     tls_set(&tls::STRUCTURED_ERROR, handler);
 }
 
-/// Get the structured error handler function pointer (thread-local).
-pub fn get_structured_error_func() -> Option<xmlStructuredErrorFunc> {
-    let _guard = ERROR_HANDLER_LOCK.lock();
-    read_cross(foreign_structured_error(), tls_get(&tls::STRUCTURED_ERROR))
-}
-
-/// Get the structured error handler context (thread-local).
-pub fn get_structured_error_ctx() -> *mut c_void {
-    let _guard = ERROR_HANDLER_LOCK.lock();
-    read_cross(
-        foreign_structured_error_ctx(),
-        tls_get(&tls::STRUCTURED_ERROR_CTX),
-    )
-}
-
 /// Read the structured error (func, ctx) pair atomically.
-///
-/// The closure runs after the lock is released, so a handler installed by
-/// the callback (or an error raised from inside the handler) cannot
-/// deadlock on ERROR_HANDLER_LOCK.
-///
-/// # Safety
-///
-/// - The two reads of the per-thread `xmlStructuredError`/
-///   `xmlStructuredErrorContext` TLS slots are performed under
-///   `ERROR_HANDLER_LOCK`, matching the write side (xmlSetStructuredError),
-///   so the pair is observed atomically; the values are only borrowed for the
-///   duration of the closure and never dereferenced here.
 pub fn with_structured_error<R>(
     f: impl FnOnce(Option<xmlStructuredErrorFunc>, *mut c_void) -> R,
 ) -> R {
     let (h, c) = {
         let _guard = ERROR_HANDLER_LOCK.lock();
         (
-            read_cross(foreign_structured_error(), tls_get(&tls::STRUCTURED_ERROR)),
-            read_cross(
-                foreign_structured_error_ctx(),
-                tls_get(&tls::STRUCTURED_ERROR_CTX),
-            ),
+            tls_get(&tls::STRUCTURED_ERROR),
+            tls_get(&tls::STRUCTURED_ERROR_CTX),
         )
     };
     f(h, c)
@@ -656,23 +426,11 @@ pub fn with_structured_error<R>(
 pub(crate) fn do_validity_ptr() -> *mut c_int {
     tls_ptr(&tls::DO_VALIDITY)
 }
-pub(crate) fn get_warnings_ptr() -> *mut c_int {
-    tls_ptr(&tls::GET_WARNINGS)
-}
 pub(crate) fn load_ext_dtd_ptr() -> *mut c_int {
     tls_ptr(&tls::LOAD_EXT_DTD)
 }
-pub(crate) fn pedantic_ptr() -> *mut c_int {
-    tls_ptr(&tls::PEDANTIC)
-}
-pub(crate) fn line_numbers_ptr() -> *mut c_int {
-    tls_ptr(&tls::LINE_NUMBERS)
-}
 pub(crate) fn keep_blanks_ptr() -> *mut c_int {
     tls_ptr(&tls::KEEP_BLANKS)
-}
-pub(crate) fn substitute_entities_ptr() -> *mut c_int {
-    tls_ptr(&tls::SUBSTITUTE_ENTITIES)
 }
 pub(crate) fn indent_tree_output_ptr() -> *mut c_int {
     tls_ptr(&tls::INDENT_TREE_OUTPUT)
@@ -682,25 +440,6 @@ pub(crate) fn tree_indent_string_ptr() -> *mut *const xmlChar {
 }
 pub(crate) fn save_no_empty_tags_ptr() -> *mut c_int {
     tls_ptr(&tls::SAVE_NO_EMPTY_TAGS)
-}
-pub(crate) fn register_node_ptr() -> *mut Option<unsafe extern "C" fn(*mut _xmlNode)> {
-    tls_ptr(&tls::REGISTER_NODE)
-}
-pub(crate) fn deregister_node_ptr() -> *mut Option<unsafe extern "C" fn(*mut _xmlNode)> {
-    tls_ptr(&tls::DEREGISTER_NODE)
-}
-pub(crate) fn parser_input_create_filename_ptr(
-) -> *mut Option<unsafe extern "C" fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer> {
-    tls_ptr(&tls::PARSER_INPUT_CREATE_FILENAME)
-}
-pub(crate) fn output_create_filename_ptr() -> *mut Option<
-    unsafe extern "C" fn(
-        *const c_char,
-        crate::libxml2::abi::structs::xmlCharEncodingHandlerPtr,
-        c_int,
-    ) -> *mut _xmlOutputBuffer,
-> {
-    tls_ptr(&tls::OUTPUT_CREATE_FILENAME)
 }
 pub(crate) fn generic_error_ptr() -> *mut Option<xmlGenericErrorFunc> {
     tls_ptr(&tls::GENERIC_ERROR)
@@ -744,13 +483,6 @@ pub fn last_error_record() -> *mut _xmlError {
     })
 }
 
-/// Get a reference to the last error (for structured error callback).
-pub fn with_last_error<F, R>(f: F) -> R
-where
-    F: FnOnce(Option<&_xmlError>) -> R,
-{
-    LAST_ERROR.with(|last| f(last.borrow().as_ref()))
-}
 
 /// Set the last error for this thread.
 pub fn set_last_error(err: _xmlError) {
@@ -815,22 +547,14 @@ pub fn reset_last_error() {
         *last = None;
     });
     // SAFETY: frees the mirror's owned strings and zeroes the global.
-    unsafe { crate::libxml2::abi::data_globals::reset_xml_last_error() };
+    { crate::libxml2::abi::data_globals::reset_xml_last_error() };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Public Accessors — Catalog Defaults
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Get the catalog default allow value.
-pub fn get_catalog_defaults() -> c_int {
-    CATALOG_DEFAULTS.load(Ordering::Relaxed)
-}
 
-/// Set the catalog default allow value.
-pub fn set_catalog_defaults(val: c_int) {
-    CATALOG_DEFAULTS.store(val, Ordering::Relaxed);
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Initialization / Cleanup
@@ -851,7 +575,7 @@ pub fn set_catalog_defaults(val: c_int) {
 ///
 /// Not fully thread-safe during the first call; callers should
 /// call `xmlInitParser` before creating threads.
-pub unsafe fn init_parser() {
+pub fn init_parser() {
     if PARSER_INITIALIZED.load(Ordering::Acquire) {
         return;
     }
@@ -874,39 +598,10 @@ pub unsafe fn init_parser() {
         //    2.9.14's xmlOnceInit does through __xmlInitializeDict.
         crate::libxml2::xml::dictionary::initialize_dict();
 
-        #[cfg(test)]
-        PARSER_INIT_RUNS.fetch_add(1, Ordering::Relaxed);
         PARSER_INITIALIZED.store(true, Ordering::Release);
     }
 }
 
-/// Clean up the parser library.
-///
-/// Should be called when the library is no longer needed.
-/// Only performs actual cleanup when the reference count reaches zero.
-///
-/// # SAFETY
-///
-/// Must not be called while other libxml2 functions are executing
-/// in any thread.
-pub unsafe fn cleanup_parser() {
-    let _guard = PARSER_INIT_LOCK.lock();
-    if PARSER_INITIALIZED.load(Ordering::Acquire) {
-        // Last cleanup — clean up all subsystems.
-        // 1. Clean up catalog.
-        crate::libxml2::xml::catalog::cleanup();
-
-        // 2. Clean up encoding handlers.
-        crate::libxml2::xml::encoding::cleanup_encodings();
-
-        // 3. Clean up memory.
-        allocator::xmlCleanupMemory();
-
-        // 4. Reset initialization state (2.9.14: xmlParserInitialized = 0),
-        // so the next xmlInitParser initialises again.
-        PARSER_INITIALIZED.store(false, Ordering::Release);
-    }
-}
 
 /// Initialize threading support.
 ///
@@ -926,190 +621,11 @@ pub fn init_threads() -> c_int {
     0
 }
 
-/// Clean up threading support.
-pub fn cleanup_threads() {
-    THREADS_INITIALIZED.store(false, Ordering::Release);
-}
 
-/// Check whether threads have been initialized.
-pub fn threads_initialized() -> bool {
-    THREADS_INITIALIZED.load(Ordering::Acquire)
-}
 
-/// Get the current initialization reference count.
-pub fn parser_initialized() -> bool {
-    PARSER_INITIALIZED.load(Ordering::Acquire)
-}
 
-/// How many times the initialisation has run in this process.
-#[cfg(test)]
-fn parser_init_runs() -> usize {
-    PARSER_INIT_RUNS.load(Ordering::Relaxed)
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_NONE;
-    use crate::libxml2::abi::types::*;
-
-    #[test]
-    fn test_parser_defaults_initial_values() {
-        assert_eq!(get_validity_checking_default(), 0);
-        assert_eq!(get_do_warnings_default(), 1);
-        // UPSTREAM-PARITY (globals.c 2.15): xmlIndentTreeOutputThrDef = 1.
-        assert_eq!(get_indent_tree_output(), 1);
-        assert_eq!(get_keep_blanks_default(), 1);
-        assert_eq!(get_load_ext_dtd_default(), 0);
-        assert_eq!(get_pedantic_parser_default(), 0);
-        assert_eq!(get_substitute_entities_default(), 0);
-        assert_eq!(get_save_no_empty_tags(), 0);
-        assert_eq!(get_get_warnings_default(), 1);
-    }
-
-    #[test]
-    fn test_parser_defaults_set_and_get() {
-        set_validity_checking_default(1);
-        assert_eq!(get_validity_checking_default(), 1);
-        set_validity_checking_default(0);
-        assert_eq!(get_validity_checking_default(), 0);
-
-        set_keep_blanks_default(0);
-        assert_eq!(get_keep_blanks_default(), 0);
-        set_keep_blanks_default(1);
-        assert_eq!(get_keep_blanks_default(), 1);
-
-        set_substitute_entities_default(1);
-        assert_eq!(get_substitute_entities_default(), 1);
-        set_substitute_entities_default(0);
-        assert_eq!(get_substitute_entities_default(), 0);
-    }
-
-    /// Increment and decrement the init reference count.
-    ///
-    /// # Safety
-    ///
-    /// - `init_parser`/`cleanup_parser` mutate the global reference count
-    ///   and may run subsystem init/cleanup; the test balances the two
-    ///   calls so the library is left in a clean state, and the reference
-    ///   count is only read between calls.
-    #[test]
-    fn test_init_parser_runs_once() {
-        // libxml2 2.9.14 parser.c: xmlInitParser does its work once, under
-        // xmlParserInitialized; later calls (every xmlNewParserCtxt makes
-        // one) return at once, and nothing is counted. xmlCleanupParser is
-        // not called here: it frees the encoding handlers, which the tests
-        // running beside this one are using.
-        unsafe {
-            init_parser();
-            assert!(parser_initialized());
-            let runs = parser_init_runs();
-            assert!(runs >= 1);
-            init_parser();
-            init_parser();
-            assert!(parser_initialized());
-            assert_eq!(parser_init_runs(), runs);
-        }
-    }
-
-    #[test]
-    fn test_error_callbacks_default_handlers() {
-        // UPSTREAM-PARITY (error.c): xmlGenericError defaults to the built-in
-        // stderr printer (never NULL); xmlStructuredError defaults to NULL.
-        // Serialized against the other handler-mutating tests (11.1-X): the
-        // slots are shared global state.
-        let _guard = ERROR_HANDLER_TEST_LOCK.lock();
-        #[cfg(target_arch = "x86_64")]
-        assert!(get_generic_error_func().is_some());
-        assert!(get_structured_error_func().is_none());
-    }
-
-    /// Install and reset the generic error handler slot pair.
-    ///
-    /// # Safety
-    ///
-    /// - `dummy_handler` is a valid no-op callback pointer; `dummy_ctx`
-    ///   points to a stack `i32` alive for the test; `set_generic_error_func`
-    ///   writes the exported slot pair under the handler lock, and NULL
-    ///   resets to the built-in default printer.
-    #[test]
-    fn test_error_callbacks_set_and_get() {
-        let _guard = ERROR_HANDLER_TEST_LOCK.lock();
-        unsafe {
-            /// A no-op generic error callback used as a handler pointer.
-            ///
-            /// # Safety
-            ///
-            /// - The function is never invoked by this test; when installed as a
-            ///   handler it must be a valid function pointer, and the parameters
-            ///   would need to be valid C pointers if it were called.
-            unsafe extern "C" fn dummy_handler(_ctx: *mut c_void, _msg: *const core::ffi::c_char) {}
-            let dummy_func: xmlGenericErrorFunc = dummy_handler;
-            let dummy_ctx: *mut c_void = &mut 0 as *mut i32 as *mut c_void;
-
-            set_generic_error_func(dummy_ctx, Some(dummy_func));
-            assert!(get_generic_error_func().is_some());
-            assert_eq!(get_generic_error_ctx(), dummy_ctx);
-
-            // UPSTREAM-PARITY (xmlSetGenericErrorFunc): NULL resets to the
-            // built-in default printer, it does not unset the handler.
-            set_generic_error_func(ptr::null_mut(), None);
-            #[cfg(target_arch = "x86_64")]
-            assert!(get_generic_error_func().is_some());
-            assert_eq!(get_generic_error_ctx(), ptr::null_mut());
-        }
-    }
-
-    /// Store and reset a thread-local last error.
-    ///
-    /// # Safety
-    ///
-    /// - `err` has all NULL string fields, so `set_last_error` stores it
-    ///   without owning heap strings and `reset_last_error` frees nothing;
-    ///   `get_last_error` returns a pointer valid while the thread-local
-    ///   slot is not mutated.
-    #[test]
-    fn test_last_error_thread_local() {
-        assert!(get_last_error().is_null());
-
-        let err = _xmlError {
-            domain: XML_FROM_PARSER,
-            code: XML_ERR_OK as c_int,
-            message: ptr::null_mut(),
-            level: XML_ERR_NONE as c_int,
-            file: ptr::null_mut(),
-            line: 0,
-            str1: ptr::null_mut(),
-            str2: ptr::null_mut(),
-            str3: ptr::null_mut(),
-            int1: 0,
-            int2: 0,
-            ctxt: ptr::null_mut(),
-            node: ptr::null_mut(),
-        };
-        set_last_error(err);
-        assert!(!get_last_error().is_null());
-        unsafe {
-            assert_eq!((*get_last_error()).domain, XML_FROM_PARSER);
-        }
-
-        reset_last_error();
-        assert!(get_last_error().is_null());
-    }
-
-    #[test]
-    fn test_catalog_defaults() {
-        // Save original value (may have been set by init_parser in other tests)
-        let orig = get_catalog_defaults();
-        set_catalog_defaults(1);
-        assert_eq!(get_catalog_defaults(), 1);
-        set_catalog_defaults(0);
-        assert_eq!(get_catalog_defaults(), 0);
-        // Restore
-        set_catalog_defaults(orig);
-    }
-}

@@ -212,8 +212,7 @@ pub unsafe extern "C" fn xsltSetSecurityPrefs(
 ///
 /// If `sec` is non-null, it must point to a valid [`XsltSecurityPrefs`]
 /// obtained from [`xsltNewSecurityPrefs`] that has not yet been freed.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetSecurityPrefs(
+pub unsafe fn xsltGetSecurityPrefs(
     sec: *mut c_void,
     option: c_int,
 ) -> Option<xsltSecurityCheck> {
@@ -231,23 +230,6 @@ pub unsafe extern "C" fn xsltGetSecurityPrefs(
     }
 }
 
-/// Set the default security preferences used by new transformations.
-///
-/// The provided pointer is stored as the global default. It is the caller's
-/// responsibility to manage the lifetime of the pointed-to preferences.
-///
-/// # Safety
-///
-/// `sec` must point to a valid [`XsltSecurityPrefs`] that remains valid for
-/// the duration it is set as the default (i.e., until replaced by another
-/// call to this function).
-#[no_mangle]
-pub unsafe extern "C" fn xsltSetDefaultSecurityPrefs(sec: *mut c_void) {
-    let mut guard = DEFAULT_SECURITY_PREFS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    *guard = Some(SecurityPrefsPtr(sec));
-}
 
 /// Get the current default security preferences.
 ///
@@ -261,8 +243,7 @@ pub unsafe extern "C" fn xsltSetDefaultSecurityPrefs(sec: *mut c_void) {
 /// The returned pointer is only valid as long as no other call to
 /// [`xsltSetDefaultSecurityPrefs`] has replaced it and the original
 /// [`XsltSecurityPrefs`] has not been freed.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetDefaultSecurityPrefs() -> *mut c_void {
+pub unsafe fn xsltGetDefaultSecurityPrefs() -> *mut c_void {
     let guard = DEFAULT_SECURITY_PREFS
         .lock()
         .unwrap_or_else(|e| e.into_inner());

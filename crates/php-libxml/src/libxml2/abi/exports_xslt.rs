@@ -33,11 +33,7 @@
 // each export is stated in its own doc comment; this scope covers the
 // mechanical wrappers' unsafe blocks.
 
-use core::ffi::c_void;
-use core::ptr;
-use std::os::raw::{c_char, c_int};
 
-use crate::libxml2::abi::structs::*;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 1. Version & Initialization
@@ -117,8 +113,7 @@ use crate::libxml2::abi::structs::*;
 /// ```c
 /// void xsltInit(void);
 /// ```
-#[no_mangle]
-pub extern "C" fn xsltInit() {
+pub fn xsltInit() {
     crate::libxml2::abi::versioning::set_initialized();
     // xslt.c xsltInit: the built-in extras (libxslt:debug, saxon:output,
     // xalan:write, xt:document, xsl:document) are registered once, until
@@ -134,20 +129,6 @@ pub extern "C" fn xsltInit() {
 pub(crate) static XSLT_INITIALIZED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// Clean up the XSLT library.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltCleanupGlobals(void);
-/// ```
-#[no_mangle]
-pub extern "C" fn xsltCleanupGlobals() {
-    // Reset the global default security preferences.
-    unsafe {
-        crate::libxml2::xslt::security::xsltSetDefaultSecurityPrefs(ptr::null_mut());
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 2. Stylesheet Compilation
@@ -204,44 +185,7 @@ pub extern "C" fn xsltCleanupGlobals() {
 // 7. Debug/Utility
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Check whether a feature is available.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltCheckFeature(int feature);
-/// ```
-#[no_mangle]
-pub const extern "C" fn xsltCheckFeature(_feature: c_int) -> c_int {
-    // All features reported as available.
-    1
-}
 
-/// Set loader function for XSLT.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltSetLoaderFunc(xsltLoaderFunc loader);
-/// ```
-///
-/// Declared with `#[no_mangle]` in `src/xslt/documents/mod.rs`.
-/// Set the transformer error handler.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltSetTransformErrorFunc(xsltTransformContextPtr ctxt,
-///                                void *ctx, xmlGenericErrorFunc handler);
-/// ```
-#[no_mangle]
-pub extern "C" fn xsltSetTransformErrorFunc(
-    ctxt: *mut _xsltTransformContext,
-    ctx: *mut c_void,
-    handler: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
-) {
-    crate::libxml2::xslt::errors::xsltSetTransformErrorFunc(ctxt, ctx, handler);
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Debugger / locale / UTF-8 helpers (11.1-X R-000165 closure)
@@ -251,120 +195,8 @@ pub extern "C" fn xsltSetTransformErrorFunc(
 // These entry points are declared by the drop-in headers and were missing
 // from the candidate DSO (header-compile allowlist).
 
-/// `xsltSetDebuggerStatus(int value)` — set the global debugger status
-/// (upstream xsltutils.c; writes `xslDebugStatus`).
-#[no_mangle]
-pub extern "C" fn xsltSetDebuggerStatus(value: c_int) {
-    unsafe { crate::libxml2::abi::data_globals::xslDebugStatus = value };
-}
 
-/// The debugger callback block is 3 function pointers (handler, add, drop);
-/// upstream `XSLT_CALLBACK_NUMBER` is 3.
-const XSLT_CALLBACK_NUMBER: c_int = 3;
 
-/// `xsltSetDebuggerCallbacks(int no, void *block)` — plug a debugger into
-/// the XSLT library (upstream xsltutils.c). Returns 0 on success, -1 if
-/// `block` is NULL or `no` is not XSLT_CALLBACK_NUMBER.
-#[no_mangle]
-pub extern "C" fn xsltSetDebuggerCallbacks(no: c_int, block: *mut c_void) -> c_int {
-    if block.is_null() || no != XSLT_CALLBACK_NUMBER {
-        return -1;
-    }
-    // Store the three callbacks (handler, add, drop) exactly as upstream's
-    // static xsltDebuggerCurrentCallbacks.
-    unsafe {
-        let cb = block as *mut *const c_void;
-        XSLT_DEBUGGER_HANDLER = *cb;
-        XSLT_DEBUGGER_ADD = *cb.add(1);
-        XSLT_DEBUGGER_DROP = *cb.add(2);
-    }
-    0
-}
 
-static mut XSLT_DEBUGGER_HANDLER: *const c_void = ptr::null();
-static mut XSLT_DEBUGGER_ADD: *const c_void = ptr::null();
-static mut XSLT_DEBUGGER_DROP: *const c_void = ptr::null();
 
-/// `xsltSetCtxtLocaleHandlers(ctxt, newLocale, freeLocale, genSortKey)` —
-/// set the locale handlers on a transform context (upstream xsltutils.c;
-/// typed callback parameters — R-000176, the candidate previously used
-/// bare `void *`).
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid `_xsltTransformContext` pointer (or NULL).
-/// - `newLocale`/`freeLocale`/`genSortKey` are stored verbatim; the caller
-///   retains ownership and must keep them valid for the context's lifetime.
-#[no_mangle]
-pub unsafe extern "C" fn xsltSetCtxtLocaleHandlers(
-    ctxt: *mut _xsltTransformContext,
-    new_locale: Option<crate::libxml2::abi::exports_xslt_compile::xsltNewLocaleFunc>,
-    free_locale: Option<crate::libxml2::abi::exports_xslt_compile::xsltFreeLocaleFunc>,
-    gen_sort_key: Option<crate::libxml2::abi::exports_xslt_compile::xsltGenSortKeyFunc>,
-) {
-    if ctxt.is_null() {
-        return;
-    }
-    unsafe {
-        (*ctxt).newLocale = new_locale.map_or(ptr::null_mut(), |f| f as *mut c_void);
-        (*ctxt).freeLocale = free_locale.map_or(ptr::null_mut(), |f| f as *mut c_void);
-        (*ctxt).genSortKey = gen_sort_key.map_or(ptr::null_mut(), |f| f as *mut c_void);
-    }
-}
 
-/// `int xsltGetUTF8CharZ(const unsigned char *utf, int *len)` — decode one
-/// UTF-8 code point; returns the code point or -1 on error (upstream
-/// xsltutils.c; the `Z` variant does not tolerate NULs). R-000176: the
-/// candidate previously returned `unsigned` with -1 encoded as `UINT_MAX`.
-///
-/// # SAFETY
-///
-/// - `utf` must point to at least one byte (and up to 4 for multi-byte
-///   sequences); `len` must be a valid out-pointer. Both may be NULL, in
-///   which case the function returns -1 and leaves `len` untouched.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetUTF8CharZ(utf: *const u8, len: *mut c_int) -> c_int {
-    unsafe {
-        if utf.is_null() || len.is_null() {
-            if !len.is_null() {
-                *len = 0;
-            }
-            return -1;
-        }
-        let c0 = *utf;
-        if c0 & 0x80 == 0 {
-            *len = 1;
-            return c0 as c_int;
-        }
-        if *utf.add(1) & 0xC0 != 0x80 {
-            *len = 0;
-            return -1;
-        }
-        if c0 & 0xE0 == 0xE0 {
-            if *utf.add(2) & 0xC0 != 0x80 {
-                *len = 0;
-                return -1;
-            }
-            if c0 & 0xF0 == 0xF0 {
-                if c0 & 0xF8 != 0xF0 || *utf.add(3) & 0xC0 != 0x80 {
-                    *len = 0;
-                    return -1;
-                }
-                *len = 4;
-                let c = (((c0 & 0x7) as u32) << 18)
-                    | (((*utf.add(1) & 0x3F) as u32) << 12)
-                    | (((*utf.add(2) & 0x3F) as u32) << 6)
-                    | ((*utf.add(3) & 0x3F) as u32);
-                return c as c_int;
-            }
-            *len = 3;
-            let c = (((c0 & 0xF) as u32) << 12)
-                | (((*utf.add(1) & 0x3F) as u32) << 6)
-                | ((*utf.add(2) & 0x3F) as u32);
-            return c as c_int;
-        }
-        *len = 2;
-
-        ((((c0 & 0x1F) as u32) << 6) | ((*utf.add(1) & 0x3F) as u32)) as c_int
-    }
-}

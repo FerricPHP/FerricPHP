@@ -20,6 +20,8 @@
 //!   `array_walk_recursive()` is untyped and validated in the handler,
 //!   because the by-reference array before it must be checked first.
 
+#![forbid(unsafe_code)]
+
 mod bridge;
 mod funcs;
 mod memory;
