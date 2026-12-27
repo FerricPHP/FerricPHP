@@ -106,11 +106,11 @@ fn stristr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn str_split(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let r = grapheme::str_split(a.str(0).as_bytes(), a.int(1));
-    // One string (header + data) and one array slot per element.
-    if let Ok(parts) = &r {
-        let bytes: usize = parts.iter().map(|p| 56 + p.len()).sum();
-        if !core::reserve(bytes) {
+    let s = a.str(0);
+    let r = grapheme::str_split_ends(s.as_bytes(), a.int(1));
+    // One string (header + data) and one array slot per part.
+    if let Ok(ends) = &r {
+        if !core::reserve(56 * ends.len() + s.len()) {
             return Ok(Value::Bool(false));
         }
     }
@@ -118,13 +118,20 @@ fn str_split(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         vm,
         a,
         r,
-        |v| Value::Array(ZArray::from_values(v.into_iter().map(bytes))),
+        |ends| {
+            let mut start = 0;
+            Value::Array(ZArray::from_values(ends.into_iter().map(|e| {
+                let part = bytes(s.as_bytes()[start..e].to_vec());
+                start = e;
+                part
+            })))
+        },
         Value::Bool(false),
     )
 }
 
 fn levenshtein(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    core::reset_global();
+    // No `intl_error_reset()`: master's grapheme_levenshtein leaves an earlier error.
     let loc = path(vm, a, 5)?;
     // UTF-16 copies of both strings and two `zend_long` rows.
     let (l1, l2) = (a.str(0).len(), a.str(1).len());
@@ -143,7 +150,7 @@ fn levenshtein(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn strrev(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    core::reset_global();
+    // No `intl_error_reset()`: master's grapheme_strrev leaves an earlier error.
     let r = grapheme::strrev(a.str(0).as_bytes());
     finish(vm, a, r, bytes, Value::Bool(false))
 }

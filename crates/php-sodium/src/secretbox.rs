@@ -3,10 +3,9 @@
 //! `sodium_crypto_secretbox*` (XSalsa20-Poly1305) and
 //! `sodium_crypto_stream*` (`XSalsa20` and `XChaCha20` keystreams).
 
-#![allow(unsafe_code)]
-
-use crate::error::{arg, check_len, internal, overflow, Result};
-use crate::{ffi, init, ptr, random, ZSTR_MAX_LEN};
+use crate::error::{arg, check_len, overflow, Result};
+use crate::sodium::{boxes, chacha20, salsa20};
+use crate::{fixed, random, ZSTR_MAX_LEN};
 
 const KEYBYTES: usize = 32;
 const NONCEBYTES: usize = 24;
@@ -14,7 +13,6 @@ const MACBYTES: usize = 16;
 
 /// `sodium_crypto_secretbox($message, $nonce, $key)`.
 pub fn secretbox(msg: &[u8], nonce: &[u8], key: &[u8]) -> Result<Vec<u8>> {
-    init();
     let f = "sodium_crypto_secretbox";
     check_len(
         f,
@@ -35,26 +33,11 @@ pub fn secretbox(msg: &[u8], nonce: &[u8], key: &[u8]) -> Result<Vec<u8>> {
     if ZSTR_MAX_LEN - msg.len() <= MACBYTES {
         return Err(overflow());
     }
-    let mut out = vec![0u8; msg.len() + MACBYTES];
-    // SAFETY: lengths checked/allocated.
-    let rc = unsafe {
-        ffi::crypto_secretbox_easy(
-            out.as_mut_ptr(),
-            ptr(msg),
-            msg.len() as u64,
-            nonce.as_ptr(),
-            key.as_ptr(),
-        )
-    };
-    if rc != 0 {
-        return Err(internal());
-    }
-    Ok(out)
+    Ok(boxes::secretbox_easy(msg, &fixed(nonce)?, &fixed(key)?))
 }
 
 /// `sodium_crypto_secretbox_open($ciphertext, $nonce, $key)`.
 pub fn secretbox_open(ct: &[u8], nonce: &[u8], key: &[u8]) -> Result<Option<Vec<u8>>> {
-    init();
     let f = "sodium_crypto_secretbox_open";
     check_len(
         f,
@@ -75,18 +58,7 @@ pub fn secretbox_open(ct: &[u8], nonce: &[u8], key: &[u8]) -> Result<Option<Vec<
     if ct.len() < MACBYTES {
         return Ok(None);
     }
-    let mut out = vec![0u8; ct.len() - MACBYTES];
-    // SAFETY: lengths checked/allocated.
-    let rc = unsafe {
-        ffi::crypto_secretbox_open_easy(
-            out.as_mut_ptr(),
-            ct.as_ptr(),
-            ct.len() as u64,
-            nonce.as_ptr(),
-            key.as_ptr(),
-        )
-    };
-    Ok((rc == 0).then_some(out))
+    Ok(boxes::secretbox_open_easy(ct, &fixed(nonce)?, &fixed(key)?))
 }
 
 /// `sodium_crypto_secretbox_keygen()`.
@@ -94,8 +66,9 @@ pub fn secretbox_keygen() -> Vec<u8> {
     random(KEYBYTES)
 }
 
-type StreamFn = unsafe extern "C" fn(*mut u8, u64, *const u8, *const u8) -> i32;
-type XorFn = unsafe extern "C" fn(*mut u8, *const u8, u64, *const u8, *const u8) -> i32;
+/// A keystream XOR from block counter 0 (over zeros: the keystream).
+type XorFn = fn(&mut [u8], &[u8; NONCEBYTES], u64, &[u8; KEYBYTES]);
+type XorIntoFn = fn(&[u8], &mut [u8], &[u8; NONCEBYTES], u64, &[u8; KEYBYTES]);
 
 fn keystream(
     f: &str,
@@ -103,9 +76,8 @@ fn keystream(
     length: i64,
     nonce: &[u8],
     key: &[u8],
-    gen: StreamFn,
+    gen: XorFn,
 ) -> Result<Vec<u8>> {
-    init();
     let len = usize::try_from(length)
         .ok()
         .filter(|&l| l > 0 && l < ZSTR_MAX_LEN);
@@ -122,15 +94,18 @@ fn keystream(
     )?;
     check_len(f, 3, "key", key, KEYBYTES, &format!("{konst}_KEYBYTES"))?;
     let mut out = vec![0u8; len];
-    // SAFETY: lengths checked/allocated.
-    if unsafe { gen(out.as_mut_ptr(), len as u64, nonce.as_ptr(), key.as_ptr()) } != 0 {
-        return Err(internal());
-    }
+    gen(&mut out, &fixed(nonce)?, 0, &fixed(key)?);
     Ok(out)
 }
 
-fn xor(f: &str, konst: &str, msg: &[u8], nonce: &[u8], key: &[u8], op: XorFn) -> Result<Vec<u8>> {
-    init();
+fn xor(
+    f: &str,
+    konst: &str,
+    msg: &[u8],
+    nonce: &[u8],
+    key: &[u8],
+    op: XorIntoFn,
+) -> Result<Vec<u8>> {
     check_len(
         f,
         2,
@@ -141,19 +116,7 @@ fn xor(f: &str, konst: &str, msg: &[u8], nonce: &[u8], key: &[u8], op: XorFn) ->
     )?;
     check_len(f, 3, "key", key, KEYBYTES, &format!("{konst}_KEYBYTES"))?;
     let mut out = vec![0u8; msg.len()];
-    // SAFETY: lengths checked/allocated.
-    if unsafe {
-        op(
-            out.as_mut_ptr(),
-            ptr(msg),
-            msg.len() as u64,
-            nonce.as_ptr(),
-            key.as_ptr(),
-        )
-    } != 0
-    {
-        return Err(internal());
-    }
+    op(msg, &mut out, &fixed(nonce)?, 0, &fixed(key)?);
     Ok(out)
 }
 
@@ -165,7 +128,7 @@ pub fn stream(length: i64, nonce: &[u8], key: &[u8]) -> Result<Vec<u8>> {
         length,
         nonce,
         key,
-        ffi::crypto_stream,
+        salsa20::xsalsa20_xor_ic,
     )
 }
 
@@ -177,7 +140,7 @@ pub fn stream_xor(msg: &[u8], nonce: &[u8], key: &[u8]) -> Result<Vec<u8>> {
         msg,
         nonce,
         key,
-        ffi::crypto_stream_xor,
+        salsa20::xsalsa20_xor_ic_into,
     )
 }
 
@@ -194,7 +157,7 @@ pub fn stream_xchacha20(length: i64, nonce: &[u8], key: &[u8]) -> Result<Vec<u8>
         length,
         nonce,
         key,
-        ffi::crypto_stream_xchacha20,
+        chacha20::xchacha20_xor_ic,
     )
 }
 
@@ -206,7 +169,7 @@ pub fn stream_xchacha20_xor(msg: &[u8], nonce: &[u8], key: &[u8]) -> Result<Vec<
         msg,
         nonce,
         key,
-        ffi::crypto_stream_xchacha20_xor,
+        chacha20::xchacha20_xor_ic_into,
     )
 }
 
@@ -219,7 +182,6 @@ pub fn stream_xchacha20_xor_ic(
     counter: i64,
     key: &[u8],
 ) -> Result<Vec<u8>> {
-    init();
     let f = "sodium_crypto_stream_xchacha20_xor_ic";
     check_len(
         f,
@@ -241,20 +203,7 @@ pub fn stream_xchacha20_xor_ic(
     let mut out = vec![0u8; msg.len()];
     #[allow(clippy::cast_sign_loss)]
     let ic = counter as u64;
-    // SAFETY: lengths checked/allocated.
-    let rc = unsafe {
-        ffi::crypto_stream_xchacha20_xor_ic(
-            out.as_mut_ptr(),
-            ptr(msg),
-            msg.len() as u64,
-            nonce.as_ptr(),
-            ic,
-            key.as_ptr(),
-        )
-    };
-    if rc != 0 {
-        return Err(internal());
-    }
+    chacha20::xchacha20_xor_ic_into(msg, &mut out, &fixed(nonce)?, ic, &fixed(key)?);
     Ok(out)
 }
 

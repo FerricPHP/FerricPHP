@@ -70,11 +70,24 @@ fn strip_open_failure_params(s: &str) -> String {
         + "\n"
 }
 
+/// The harness prints a string holding bytes outside printable ASCII as
+/// `hex:` and its bytes, so a path inside such a string is replaced in that
+/// form too: otherwise the transcript holds the checkout's own path.
+fn hex(s: &str) -> String {
+    s.bytes().fold(String::new(), |mut h, b| {
+        let _ = write!(h, "{b:02x}");
+        h
+    })
+}
+
 fn normalize(out: &str, dir: &Path, fix: &Path) -> String {
     let fix = fs::canonicalize(fix).unwrap_or_else(|_| fix.to_path_buf());
+    let (dir, fix) = (dir.display().to_string(), fix.display().to_string());
     let mut s = out
-        .replace(&dir.display().to_string(), "{DIR}")
-        .replace(&fix.display().to_string(), "{FIX}")
+        .replace(&dir, "{DIR}")
+        .replace(&fix, "{FIX}")
+        .replace(&hex(&dir), &hex("{DIR}"))
+        .replace(&hex(&fix), &hex("{FIX}"))
         .replace("cannot be empty", "must not be empty");
     for f in php_zip::class::FUNCTIONS {
         let old = format!("Function {}() is deprecated\n", f.name);
@@ -167,6 +180,9 @@ fn recorded_libzip() -> bool {
         .find(|c| c.name == "LIBZIP_VERSION")
         .and_then(|c| match c.value {
             php_zip::consts::ConstValue::Str(s) => Some(s.to_string()),
+            php_zip::consts::ConstValue::LibzipVersion => {
+                Some(php_zip::consts::libzip_version().to_string())
+            }
             php_zip::consts::ConstValue::Int(_) => None,
         });
     if recorded == ours {
@@ -255,6 +271,9 @@ fn class_tables_match_reflection() {
             let v = match c.value {
                 php_zip::consts::ConstValue::Int(i) => serde_json::Value::from(i),
                 php_zip::consts::ConstValue::Str(s) => serde_json::Value::from(s),
+                php_zip::consts::ConstValue::LibzipVersion => {
+                    serde_json::Value::from(php_zip::consts::libzip_version())
+                }
             };
             (c.name.to_string(), v)
         })

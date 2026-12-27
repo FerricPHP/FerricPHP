@@ -37,7 +37,10 @@ pub(crate) fn exceeds_int(v: i64) -> bool {
 }
 
 /// Raises the messages libgd queued during the last calls, like
-/// `php_gd_error_method()`.
+/// `php_gd_error_method()`, then the `memory_limit` fatal error of an
+/// allocation libgd refused: bundled libgd allocates with `emalloc`, whose
+/// failure ends the request inside libgd, after the messages it raised
+/// before.
 pub(crate) fn flush(vm: &mut Vm) -> VmResult<()> {
     for m in errors::take() {
         let level = match m.level {
@@ -46,6 +49,9 @@ pub(crate) fn flush(vm: &mut Vm) -> VmResult<()> {
             Level::Error => E_ERROR,
         };
         vm.php_error_bytes(level, &m.text)?;
+    }
+    if let Some(over) = php_memlimit::check() {
+        return Err(vm.raise_memory_limit(&over.to_string()));
     }
     Ok(())
 }

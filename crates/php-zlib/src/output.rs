@@ -11,7 +11,7 @@
 
 use crate::codec::buffer_size_guess;
 use crate::constants::{MAX_MEM_LEVEL, ZLIB_ENCODING_DEFLATE, ZLIB_ENCODING_GZIP};
-use crate::ffi::ZStream;
+use crate::zlib::ZStream;
 
 /// `PHP_OUTPUT_HANDLER_*` operation flags.
 pub mod flags {
@@ -593,7 +593,7 @@ mod tests {
                 b"x"
             )
             .is_none());
-        assert!(e.headers.is_empty());
+        assert_eq!(e.headers, [] as [(std::string::String, bool); 0]);
     }
 
     #[test]

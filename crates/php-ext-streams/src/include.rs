@@ -83,7 +83,7 @@ fn opener(vm: &mut Vm, name: &[u8], kind: &str) -> VmResult<IncludeOpen> {
                 let _ = s.stat();
             }
             let src = read_source(&mut s);
-            let opened = opened.or_else(|| s.orig_path.clone());
+            let opened = opened.or_else(|| s.orig_path.as_deref().map(<[u8]>::to_vec));
             if bridge::pending_is_fatal() {
                 // A fatal error in a wrapper callback longjmps past the
                 // file handle's destructor: the stream stays in
@@ -232,7 +232,7 @@ try { require 'abc://'; } catch (Throwable $e) { echo $e::class, ': ', $e->getMe
     /// and its own fatal error does not stop the next close.
     #[test]
     fn bailout_leaves_include_streams_for_shutdown() {
-        let out = run(br#"<?php
+        let out = run(br"<?php
 class Test {
     public $context;
     private static $nested = false;
@@ -253,7 +253,7 @@ class Test {
 }
 stream_wrapper_register('Test', Test::class);
 include 'Test://';
-"#);
+");
         assert_eq!(out.matches("Fatal error: Bail").count(), 3, "{out}");
     }
 
@@ -261,7 +261,7 @@ include 'Test://';
     /// at shutdown are closed as well.
     #[test]
     fn shutdown_closes_streams_parked_while_closing() {
-        let out = run(br#"<?php
+        let out = run(br"<?php
 class lib {
    public $context;
    function stream_set_option() {}
@@ -278,7 +278,7 @@ class lib {
 }
 stream_wrapper_register('lib', lib::class);
 include('lib://test.php');
-"#);
+");
         assert_eq!(
             out.matches("Fatal error: Cannot redeclare function a()")
                 .count(),
@@ -289,7 +289,7 @@ include('lib://test.php');
 
     /// `zend_stream_fixup` fails when a read fails: a user filter whose
     /// `filter()` is the default (`PSFS_ERR_FATAL`) makes the include
-    /// fail (Zend/tests/include_fail_during_read).
+    /// fail (`Zend/tests/include_fail_during_read`).
     #[test]
     fn failed_read_fails_the_include() {
         let path =

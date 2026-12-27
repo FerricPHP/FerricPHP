@@ -26,7 +26,7 @@ use php_runtime::{
 };
 
 use crate::ffi_extra as fx;
-use crate::xnode::{c_string, cstr, take_xml_string, xml_free, XNode};
+use crate::xnode::{c_string, cstr, XNode};
 
 /// What `SimpleXML` needs from the VM besides [`RuntimeContext`]
 /// (diagnostics, conversions).
@@ -518,7 +518,7 @@ impl Sxe {
         } else if iter.kind != IterType::Child {
             node = this.first_node(node)?;
             attr = node.as_ref().and_then(XNode::properties);
-            if member.is_none() && node.as_ref().is_some_and(XNode::parent_is_document) {
+            if member.is_none() && node.as_ref().is_some_and(XNode::parent_is_xml_document) {
                 return Err(RuntimeError::Error(
                     "Cannot create unnamed attribute".into(),
                 ));
@@ -781,7 +781,7 @@ impl Sxe {
             let mynode = start.clone();
             node = this.first_node(node)?;
             attr = node.as_ref().and_then(XNode::properties);
-            if member.is_none() && node.as_ref().is_some_and(XNode::parent_is_document) {
+            if member.is_none() && node.as_ref().is_some_and(XNode::parent_is_xml_document) {
                 return Err(RuntimeError::ValueError(
                     "Cannot append to an attribute list".into(),
                 ));
@@ -1897,7 +1897,7 @@ impl Sxe {
         };
         let doc = node.document().clone();
         let encoding = doc.encoding();
-        let whole_doc = node.parent_is_document();
+        let whole_doc = node.parent_is_xml_document();
         if let Some(f) = filename {
             php_libxml::raw::ensure_init();
             let path = c_string(f);
@@ -2154,25 +2154,23 @@ fn eval_xpath(
     expression: &[u8],
 ) -> Result<Vec<Hit>, Option<i32>> {
     let query = c_string(expression);
-    let doc = node.document().clone();
     let mut hits = Vec::new();
     // SAFETY: the context belongs to the node's document; the node and the
     // namespace array are live during the evaluation; every result node is
     // pinned (located) before the result object is freed.
     unsafe {
         (*ctx).node = node.ptr();
-        let ns = fx::xmlGetNsList(doc.as_ptr(), node.ptr());
-        let mut count = 0;
-        if !ns.is_null() {
-            while !(*ns.add(count)).is_null() {
-                count += 1;
-            }
-        }
-        (*ctx).namespaces = ns;
+        let mut ns = php_libxml::raw::tree::ns_list(node.ptr().cast());
+        let count = ns.len();
+        (*ctx).namespaces = if count > 0 {
+            ns.push(std::ptr::null_mut());
+            ns.as_mut_ptr().cast()
+        } else {
+            std::ptr::null_mut()
+        };
         (*ctx).nsNr = i32::try_from(count).unwrap_or(0);
         let ret = fx::xmlXPathEval(query.as_ptr().cast(), ctx);
-        if !ns.is_null() {
-            xml_free(ns.cast());
+        if count > 0 {
             (*ctx).namespaces = std::ptr::null_mut();
             (*ctx).nsNr = 0;
         }
@@ -2222,14 +2220,8 @@ fn eval_xpath(
 
 /// `xmlSplitQName2`: `(local, prefix)` for `prefix:local`, `None` otherwise.
 fn split_qname2(qname: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    let q = c_string(qname);
-    let mut prefix: *mut u8 = std::ptr::null_mut();
-    // SAFETY: valid C string; both results are fresh allocations.
-    unsafe {
-        let local = take_xml_string(fx::xmlSplitQName2(q.as_ptr().cast(), &raw mut prefix));
-        let prefix = take_xml_string(prefix);
-        local.map(|l| (l, prefix.unwrap_or_default()))
-    }
+    let (prefix, local) = php_libxml::port::tree::split_qname2(qname)?;
+    Some((local.to_vec(), prefix.to_vec()))
 }
 
 fn split_qname(qname: &[u8]) -> (Vec<u8>, Option<Vec<u8>>) {

@@ -321,7 +321,6 @@ extern "C" {
     pub fn phpdom_xml_fragment_set_options(ctxt: *mut xmlParserCtxt) -> c_int;
 }
 
-#[link(name = "xml2")]
 extern "C" {
     pub static xmlMalloc: xmlMallocFunc;
     pub static xmlFree: xmlFreeFunc;

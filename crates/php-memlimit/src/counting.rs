@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! [`CountingAlloc`]: the accounting [`GlobalAlloc`] wrapper.
 //!
-//! ref: Zend/zend_alloc.c (`zend_mm_alloc_small`, `zend_mm_free_small`,
+//! ref: `Zend/zend_alloc.c` (`zend_mm_alloc_small`, `zend_mm_free_small`,
 //! `zend_mm_free_heap`, `_emalloc`, `_efree`): the small-block fast paths
 //! keep what `ZEND_MM_STAT` keeps (`heap->size`, `heap->peak`) and
 //! nothing more.
@@ -21,6 +21,7 @@ use std::sync::atomic::{
 use std::sync::OnceLock;
 
 use crate::heap::{self, Heap};
+use crate::huge_map;
 use crate::limit::{
     chunk_floor, clamp_to_max_warning, hard_limit_for, limit_from_ini, round_to_chunks,
     zend_limit_allows, HardLimitExceeded, HardLimitPercentError, MemoryLimitIni, OverLimit,
@@ -53,8 +54,8 @@ pub enum HeapEvent {
         /// Address of the freed block.
         addr: usize,
     },
-    /// The block at `old` grew to `size` bytes, now at `new` (0 if the
-    /// reallocation failed).
+    /// The block at `old` was resized to `size` bytes, now at `new` (0 if
+    /// the reallocation failed).
     Realloc {
         /// New size in bytes.
         size: usize,
@@ -92,6 +93,15 @@ const UNLIMITED: usize = usize::MAX;
 fn is_big(size: usize) -> bool {
     size > 255 * crate::limit::PAGE_SIZE && size <= MAX_LARGE_SIZE
 }
+
+/// `sizeof(zend_mm_huge_list)` (`ptr`, `size`, `next` and `prev` in
+/// php-src master; PHP 8.5's has no `prev` and is 24 bytes): the node
+/// `zend_mm_add_huge_block()` takes from the small bins for each huge
+/// block, without a limit check (`heap->fallible = false`), and
+/// `zend_mm_del_huge_block()` frees before the block. It shows in
+/// `memory_get_usage()` as a small block of a chunk, not among the huge
+/// block's own pages.
+pub(crate) const HUGE_NODE: usize = 32;
 
 /// The "tried to allocate %zu bytes" figure of a limit error for a request
 /// charged `size` bytes ([`heap::charge`]): `zend_mm_check_limit`'s
@@ -143,6 +153,9 @@ thread_local! {
     /// Nesting depth of [`crate::uncounted`] on this thread (same
     /// constraints as `FALLIBLE_DEPTH`).
     static UNCOUNTED_DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Nesting depth of [`CountingAlloc::persistent`] on this thread (same
+    /// constraints as `FALLIBLE_DEPTH`).
+    static PERSISTENT_DEPTH: Cell<u32> = const { Cell::new(0) };
     /// Nesting depth of [`CountingAlloc::scratch`] on this thread (same
     /// constraints as `FALLIBLE_DEPTH`).
     static SCRATCH_DEPTH: Cell<u32> = const { Cell::new(0) };
@@ -194,6 +207,23 @@ pub fn uncounted<R>(f: impl FnOnce() -> R) -> R {
     }
     UNCOUNTED_DEPTH.with(|d| d.set(d.get().saturating_add(1)));
     let _guard = Guard;
+    f()
+}
+
+/// Runs `f` outside any enclosing [`uncounted`] scope: huge allocations
+/// made in `f` are counted and limited as usual, and the enclosing scope
+/// resumes when `f` returns. A library whose own allocations run
+/// [`uncounted`] uses it around its callbacks into PHP code (libxml2's SAX
+/// handlers, I/O callbacks and entity loader under `ext/xml`, `ext/dom`
+/// and the rest), which in C allocate from the Zend heap.
+pub fn counted<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard(u32);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            UNCOUNTED_DEPTH.with(|d| d.set(self.0));
+        }
+    }
+    let _guard = Guard(UNCOUNTED_DEPTH.with(|d| d.replace(0)));
     f()
 }
 
@@ -433,6 +463,16 @@ pub struct CountingAlloc<A> {
     observed_owner: AtomicBool,
 }
 
+/// Lowers `counter` by `n`, stopping at zero: the compare-exchange loop
+/// `fetch_update()` (`try_update()` from Rust 1.95) runs.
+fn saturating_sub(counter: &AtomicUsize, n: usize) {
+    let mut cur = counter.load(Relaxed);
+    while let Err(now) = counter.compare_exchange_weak(cur, cur.saturating_sub(n), Relaxed, Relaxed)
+    {
+        cur = now;
+    }
+}
+
 impl<A> CountingAlloc<A> {
     /// Wraps `inner` with no limit and a zero baseline.
     pub const fn new(inner: A) -> Self {
@@ -653,16 +693,30 @@ impl<A> CountingAlloc<A> {
     /// operation itself belongs inside `f`: anything else it allocates or
     /// frees (dropping a value that frees an object) would be hidden too.
     /// Bytes allocated here and freed outside it (or the reverse) do show,
-    /// as that change.
+    /// as that change. A scope inside another is part of the outer one: its
+    /// change is already in the outer one's, so only the outermost moves
+    /// the baseline (a persistent stream's filter, created in one, runs a
+    /// library's own persistent allocations).
     pub fn persistent<R>(&self, f: impl FnOnce() -> R) -> R {
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                PERSISTENT_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+            }
+        }
+        if PERSISTENT_DEPTH.with(Cell::get) > 0 {
+            return f();
+        }
+        PERSISTENT_DEPTH.with(|d| d.set(d.get().saturating_add(1)));
+        let guard = Guard;
         let before = self.raw_usage();
         let peak = self.peak.load(Relaxed);
-        let base = self.baseline.load(Relaxed);
         let r = f();
+        drop(guard);
         let after = self.raw_usage();
-        // (The baseline from before `f`: one that `f` ran inside itself has
-        // moved it by a part of the same change.)
-        if after != before || self.baseline.load(Relaxed) != base {
+        // (A peak that only blocks freed again in the scope raised goes back.)
+        if after != before || self.peak.load(Relaxed) != peak {
+            let base = self.baseline.load(Relaxed);
             let (base, peak) = if after > before {
                 let d = after - before;
                 (base.saturating_add(d), peak.saturating_add(d).max(after))
@@ -869,9 +923,12 @@ impl<A> CountingAlloc<A> {
         }
     }
 
-    /// Whether `bytes` more would still fit under the soft limit.
-    /// Returns `true` when no memory limit is enforced (`memory_limit = -1`).
+    /// Whether no memory limit is enforced (`memory_limit = -1`).
     #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "two loads, before every direct builtin's result"
+    )]
     pub fn is_unlimited(&self) -> bool {
         self.limit().is_none()
     }
@@ -1059,10 +1116,9 @@ impl<A> CountingAlloc<A> {
 
     /// Starts (`true`) or stops (`false`) reporting the calling thread's
     /// heap operations to the [observer](Self::set_observer): allocations,
-    /// frees, growing reallocations and [`gc_mem_caches`](Self::gc_mem_caches)
+    /// frees, reallocations and [`gc_mem_caches`](Self::gc_mem_caches)
     /// (`zend_mm_set_heap()` of an observed heap and back). Other threads
-    /// are never reported; shrinking reallocations and huge
-    /// [uncounted](uncounted) blocks are not reported either. Without an
+    /// are never reported, nor are huge [uncounted](uncounted) blocks. Without an
     /// observer, or when another thread is already observed, starting does
     /// nothing.
     pub fn observe(&self, on: bool) {
@@ -1268,7 +1324,24 @@ impl<A> CountingAlloc<A> {
     #[inline(never)]
     fn admit_over_soft(&self, new: usize, size: usize, huge: bool, big: bool) -> bool {
         let in_handler = self.in_hard_handler.load(Relaxed);
-        if new > self.hard_raw.load(Relaxed) && !in_handler {
+        if !in_handler
+            && (new > self.hard_raw.load(Relaxed) || (huge && self.huge_past_hard(new, size, big)))
+        {
+            if in_fallible_scope() {
+                // zend_mm_check_limit() raises the hard limit error only for
+                // `!heap->fallible`: a fallible allocation past the hard limit
+                // fails as one past the soft limit does, the soft limit's
+                // error queued (bzcompress() of a buffer that would cross it:
+                // "Allowed memory size of N bytes exhausted").
+                let limit = self.limit.load(Relaxed);
+                if limit != UNLIMITED {
+                    self.record(OverLimit {
+                        limit,
+                        tried: zend_tried(size, huge, self.is_tracked()),
+                    });
+                }
+                return false;
+            }
             if let Some(handler) = self.hard_handler.get() {
                 if !self.in_hard_handler.swap(true, Relaxed) {
                     let hard_limit = self.hard_limit().unwrap_or(LIMIT_MAX);
@@ -1312,6 +1385,24 @@ impl<A> CountingAlloc<A> {
         granted
     }
 
+    /// Whether a huge request of `size` bytes (a huge block, or a huge
+    /// block's growth) that takes usage to `new` raw bytes passes the hard
+    /// limit as `zend_mm_check_limit` counts it: `heap->real_size` (whole
+    /// chunks and the huge blocks' pages) and the request's pages, where
+    /// the raw usage leaves the chunks' free pages out. (Under 13M,
+    /// php-src's move of an 8392704-byte block to 16781312 bytes passes
+    /// its 27262976-byte hard limit by 8192 bytes.)
+    fn huge_past_hard(&self, new: usize, size: usize, big: bool) -> bool {
+        if self.is_tracked() {
+            return false;
+        }
+        let Some(hard) = self.hard_limit() else {
+            return false;
+        };
+        let before = self.reported(new).saturating_sub(size);
+        !self.limit_allows(before, size, true, big, hard)
+    }
+
     /// Bookkeeping for huge blocks (cold: they are 2 MiB or more): `add`
     /// and `sub` live bytes, then re-derive the thresholds.
     #[cold]
@@ -1320,9 +1411,7 @@ impl<A> CountingAlloc<A> {
         if add >= sub {
             self.huge.fetch_add(add - sub, Relaxed);
         } else {
-            let _ = self
-                .huge
-                .try_update(Relaxed, Relaxed, |h| Some(h.saturating_sub(sub - add)));
+            saturating_sub(&self.huge, sub - add);
         }
         self.update_thresholds();
     }
@@ -1341,9 +1430,7 @@ impl<A> CountingAlloc<A> {
         if add > sub {
             self.big.fetch_add(add - sub, Relaxed);
         } else if sub > add {
-            let _ = self
-                .big
-                .try_update(Relaxed, Relaxed, |b| Some(b.saturating_sub(sub - add)));
+            saturating_sub(&self.big, sub - add);
         }
     }
 
@@ -1514,12 +1601,36 @@ impl<A> CountingAlloc<A> {
         // same value, so a binder that loses the race writes nothing new.
         self.heap.set_home(ptr::from_ref(self).cast::<u8>());
         let me = thread_token();
+        if self.observing.load(Relaxed) == me {
+            return self.bind_observed();
+        }
         // Acquire: see the heap as the previous owner left it.
         match self.owner.compare_exchange(0, me, Acquire, Relaxed) {
             Ok(_) => Bind::Taken,
             Err(current) if current == me => Bind::Owner,
             Err(_) => Bind::Foreign,
         }
+    }
+
+    /// [`bind`](Self::bind) on the [observed](Self::observe) thread, which
+    /// holds no ownership while it is observed (its frees take the
+    /// non-owner path, where they are reported): the heap is marked to be
+    /// given to it when observing stops, as when observing took it. Without
+    /// this a request started after observing began (php-src's `zend_test`
+    /// installs its observed heap at module startup when its directive is
+    /// given on the command line) took the heap back, and its frees went
+    /// unreported.
+    #[cold]
+    #[inline(never)]
+    fn bind_observed(&self) -> Bind {
+        if self.observed_owner.load(Relaxed) {
+            return Bind::Owner;
+        }
+        if self.owner.load(Acquire) != 0 {
+            return Bind::Foreign;
+        }
+        self.observed_owner.store(true, Relaxed);
+        Bind::Taken
     }
 
     /// Gives up ownership if the calling thread is the owner (see
@@ -1556,6 +1667,107 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     // `heap::is_heap_block` tells the two kinds apart when it is freed or
     // reallocated.
 
+    /// A block for `layout` outside the heap: a mapping of its own for a
+    /// huge block ([`huge_map`], as `zend_mm_alloc_huge`), else from
+    /// `inner`.
+    ///
+    /// # Safety
+    ///
+    /// `GlobalAlloc::alloc`'s contract for `layout`.
+    #[inline]
+    unsafe fn phys_alloc(&self, layout: Layout) -> *mut u8 {
+        if huge_map::serves(layout) {
+            // SAFETY: `layout` is huge; the block is released by
+            // `phys_dealloc`/`phys_realloc`, which route it back by layout.
+            // It is charged to this allocator, which frees it.
+            return unsafe { huge_map::alloc(layout.size(), ptr::from_ref(self).addr()) };
+        }
+        // SAFETY: caller upholds `GlobalAlloc::alloc`'s contract.
+        unsafe { self.inner.alloc(layout) }
+    }
+
+    /// [`phys_alloc`](Self::phys_alloc), zero-filled (a new mapping is).
+    ///
+    /// # Safety
+    ///
+    /// As [`phys_alloc`](Self::phys_alloc).
+    #[inline]
+    unsafe fn phys_alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if huge_map::serves(layout) {
+            // SAFETY: as in `phys_alloc`; anonymous mappings are zeroed.
+            return unsafe { huge_map::alloc(layout.size(), ptr::from_ref(self).addr()) };
+        }
+        // SAFETY: caller upholds `GlobalAlloc::alloc_zeroed`'s contract.
+        unsafe { self.inner.alloc_zeroed(layout) }
+    }
+
+    /// Releases a block [`phys_alloc`](Self::phys_alloc) gave for `layout`.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` is such a live block, allocated with `layout`.
+    #[inline]
+    unsafe fn phys_dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if huge_map::serves(layout) {
+            // SAFETY: a huge layout's block is a mapping of its own.
+            unsafe { huge_map::dealloc(ptr, layout.size()) };
+        } else {
+            // SAFETY: any other layout's block came from `inner`.
+            unsafe { self.inner.dealloc(ptr, layout) };
+        }
+    }
+
+    /// Resizes a block [`phys_alloc`](Self::phys_alloc) gave: a huge block
+    /// staying huge keeps its pages when it shrinks or the pages after it
+    /// are free, else moves ([`huge_map::realloc`]; the counted growth of a
+    /// huge block goes through [`realloc_huge_grow`](Self::realloc_huge_grow)
+    /// instead, which checks the limit for a move); one crossing the huge
+    /// threshold moves between a mapping and `inner`; anything else is
+    /// `inner`'s. Null, with `ptr` untouched, on failure.
+    ///
+    /// # Safety
+    ///
+    /// `GlobalAlloc::realloc`'s contract; `ptr` came from `phys_alloc`.
+    #[inline]
+    unsafe fn phys_realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: `realloc`'s contract makes this a valid layout.
+        let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+        match (huge_map::serves(layout), huge_map::serves(new_layout)) {
+            // SAFETY: an `inner` block, resized by `inner` (contract).
+            (false, false) => unsafe { self.inner.realloc(ptr, layout, new_size) },
+            // SAFETY: a mapping of `layout.size()` bytes charged to this
+            // allocator, to a huge size.
+            (true, true) => unsafe {
+                huge_map::realloc(ptr, layout.size(), new_size, ptr::from_ref(self).addr())
+            },
+            // SAFETY: forwarded contract.
+            _ => unsafe { self.phys_move(ptr, layout, new_size) },
+        }
+    }
+
+    /// Moves a block [`phys_alloc`](Self::phys_alloc) gave to a new one of
+    /// `new_size` bytes (`zend_mm_realloc_slow`'s allocation, copy and
+    /// free), or returns null with `ptr` untouched.
+    ///
+    /// # Safety
+    ///
+    /// `GlobalAlloc::realloc`'s contract; `ptr` came from `phys_alloc`.
+    unsafe fn phys_move(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: `realloc`'s contract makes this a valid layout.
+        let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+        // SAFETY: `new_layout` has a non-zero size (contract).
+        let q = unsafe { self.phys_alloc(new_layout) };
+        if !q.is_null() {
+            // SAFETY: both blocks are live and distinct and hold the bytes
+            // copied; then the old one is released where it came from.
+            unsafe {
+                ptr::copy_nonoverlapping(ptr, q, layout.size().min(new_size));
+                self.phys_dealloc(ptr, layout);
+            }
+        }
+        q
+    }
+
     /// A block for `layout`: from the heap on the owner thread when it
     /// serves the size, otherwise (or when the heap cannot get a chunk)
     /// from `inner`.
@@ -1577,7 +1789,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             }
         }
         // SAFETY: caller upholds `GlobalAlloc::alloc`'s contract.
-        unsafe { self.inner.alloc(layout) }
+        unsafe { self.phys_alloc(layout) }
     }
 
     /// [`raw_alloc`](Self::raw_alloc), zero-filled.
@@ -1600,7 +1812,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             }
         }
         // SAFETY: caller upholds `GlobalAlloc::alloc_zeroed`'s contract.
-        unsafe { self.inner.alloc_zeroed(layout) }
+        unsafe { self.phys_alloc_zeroed(layout) }
     }
 
     /// Releases the block `ptr` to whichever allocator served it.
@@ -1622,8 +1834,8 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 return;
             }
         }
-        // SAFETY: not a heap block, so `inner` allocated it with `layout`.
-        unsafe { self.inner.dealloc(ptr, layout) };
+        // SAFETY: not a heap block, so `phys_alloc` gave it for `layout`.
+        unsafe { self.phys_dealloc(ptr, layout) };
     }
 
     /// Resizes the block `ptr` without accounting. A heap block stays in
@@ -1667,8 +1879,8 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 return q;
             }
         }
-        // SAFETY: not a heap block, so `inner` allocated it with `layout`.
-        unsafe { self.inner.realloc(ptr, layout, new_size) }
+        // SAFETY: not a heap block, so `phys_alloc` gave it for `layout`.
+        unsafe { self.phys_realloc(ptr, layout, new_size) }
     }
 
     /// `realloc` when the old or the new size is huge: keeps uncounted
@@ -1689,7 +1901,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 // of a counted block reusing the old address cannot match.
                 self.uncounted_slots[slot].store(SLOT_CLAIMED, Relaxed);
                 // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
-                let p = unsafe { self.inner.realloc(ptr, layout, new_size) };
+                let p = unsafe { self.phys_realloc(ptr, layout, new_size) };
                 if p.is_null() {
                     self.uncounted_slots[slot].store(ptr.addr(), Relaxed);
                     return p;
@@ -1721,6 +1933,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                     bump(&self.reallocs);
                     if old_size > MAX_LARGE_SIZE {
                         self.huge_change(0, old_charged);
+                        self.release(HUGE_NODE);
                     }
                     if is_big(old_size) {
                         self.big_change(0, 1);
@@ -1729,8 +1942,162 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 return p;
             }
         }
+        if old_size <= MAX_LARGE_SIZE && !self.is_tracked() {
+            // SAFETY: forwarded unchanged.
+            return unsafe { self.realloc_into_huge(ptr, layout, new_size) };
+        }
+        if new_size > old_size && huge_map::serves(layout) && !self.is_tracked() {
+            // SAFETY: forwarded unchanged; the block is a huge mapping.
+            return unsafe { self.realloc_huge_grow(ptr, layout, new_size) };
+        }
         // SAFETY: forwarded unchanged.
         unsafe { self.realloc_counted(ptr, layout, new_size, self.is_owner()) }
+    }
+
+    /// `zend_mm_realloc_huge` growing a counted huge block: the growth
+    /// alone is checked against the limit (`zend_mm_check_limit(heap,
+    /// new_size - old_size)`), then the block grows where it is if the
+    /// pages after it are free (`zend_mm_chunk_extend`). Otherwise
+    /// `zend_mm_realloc_slow` moves it, as
+    /// [`realloc_into_huge`](Self::realloc_into_huge) does, with the limit
+    /// checked for the whole new block while the old one still counts. So
+    /// the size a refusal names follows the address layout, as php-src's
+    /// does.
+    ///
+    /// # Safety
+    ///
+    /// The caller upholds `GlobalAlloc::realloc`'s contract; `ptr` is a
+    /// counted huge block of a mapping of its own ([`huge_map::serves`]).
+    #[cold]
+    #[inline(never)]
+    unsafe fn realloc_huge_grow(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let owner = self.is_owner();
+        let old_charged = heap::charge(layout.size(), layout.align());
+        let charged = heap::charge(new_size, layout.align());
+        if charged <= old_charged {
+            // SAFETY: forwarded unchanged.
+            return unsafe { self.realloc_counted(ptr, layout, new_size, owner) };
+        }
+        let grow = charged - old_charged;
+        let peak = self.peak.load(Relaxed);
+        let forgiven = (
+            self.forgiven.load(Relaxed),
+            self.forgiven_huge.load(Relaxed),
+        );
+        match self.admit(grow, true, false, owner) {
+            Admit::Counted => {}
+            Admit::Refused => return ptr::null_mut(),
+            Admit::Observed => {
+                // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
+                return unsafe { self.realloc_observed(ptr, layout, new_size) };
+            }
+            // A huge growth in an uncounted scope whose registry was full
+            // a moment ago: count it after all.
+            Admit::Uncounted(slot) => {
+                self.free_uncounted_slot(slot);
+                self.count_granted(grow);
+            }
+        }
+        // SAFETY: `ptr` is a live huge mapping of `layout.size()` bytes and
+        // `new_size` is huge.
+        if unsafe { huge_map::grow_in_place(ptr, layout.size(), new_size) } {
+            bump(&self.reallocs);
+            self.huge_realloc(old_charged, charged);
+            return ptr;
+        }
+        // The growth was only checked (`zend_mm_check_limit` takes
+        // nothing): give it back, the peak with it, and move the block.
+        // A growth past the soft limit keeps its delayed error, but not
+        // its pass on the hard limit: the move's whole block is checked
+        // against that as `zend_mm_alloc_huge` checks it (under 11M,
+        // php-src stops there with "Hard memory limit of 23068672 bytes
+        // exhausted (tried to allocate 16781312 bytes)"). A move that is
+        // made holds the growth, and takes its pass over.
+        self.release(grow);
+        self.peak.store(peak.max(self.raw_usage()), Relaxed);
+        let passed = (
+            self.forgiven.load(Relaxed).saturating_sub(forgiven.0),
+            self.forgiven_huge.load(Relaxed).saturating_sub(forgiven.1),
+        );
+        if passed != (0, 0) {
+            saturating_sub(&self.forgiven, passed.0);
+            saturating_sub(&self.forgiven_huge, passed.1);
+            self.update_thresholds();
+        }
+        // SAFETY: forwarded unchanged.
+        let p = unsafe { self.realloc_into_huge(ptr, layout, new_size) };
+        if !p.is_null() && passed != (0, 0) {
+            self.forgiven.fetch_add(passed.0, Relaxed);
+            self.forgiven_huge.fetch_add(passed.1, Relaxed);
+            self.update_thresholds();
+        }
+        p
+    }
+
+    /// `realloc` of a counted small or large block to a huge size, or of a
+    /// huge one that cannot grow where it is
+    /// ([`realloc_huge_grow`](Self::realloc_huge_grow)).
+    /// `zend_mm_realloc_heap` cannot grow a small or large block in place,
+    /// so `zend_mm_realloc_slow` allocates the huge block, whose
+    /// `zend_mm_alloc_huge` checks the limit for its whole page-aligned
+    /// size (and reports that size) while the old block still holds its
+    /// place in its chunk; then it copies, frees the old block and puts the
+    /// peak back, so that only the new usage counts toward it. (The
+    /// tracked allocator checks the growth alone, as
+    /// [`realloc_counted`](Self::realloc_counted) does.)
+    ///
+    /// # Safety
+    ///
+    /// The caller upholds `GlobalAlloc::realloc`'s contract; the old size
+    /// is at most [`MAX_LARGE_SIZE`] and `new_size` above it.
+    #[cold]
+    #[inline(never)]
+    unsafe fn realloc_into_huge(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let owner = self.is_owner();
+        let old_charged = heap::charge(layout.size(), layout.align());
+        let charged = heap::charge(new_size, layout.align());
+        let peak = self.peak.load(Relaxed);
+        let restore_peak = || self.peak.store(peak.max(self.raw_usage()), Relaxed);
+        match self.admit(charged, true, false, owner) {
+            Admit::Counted => {}
+            Admit::Refused => {
+                restore_peak();
+                return ptr::null_mut();
+            }
+            Admit::Observed => {
+                // `realloc_observed` takes the growth alone as counted.
+                self.release(old_charged);
+                restore_peak();
+                // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
+                return unsafe { self.realloc_observed(ptr, layout, new_size) };
+            }
+            // A huge block in an uncounted scope whose registry was full a
+            // moment ago: count it after all.
+            Admit::Uncounted(slot) => {
+                self.free_uncounted_slot(slot);
+                self.count_granted(charged);
+            }
+        }
+        let p = if huge_map::serves(layout) {
+            // A huge block whose pages after it are taken: moved, not
+            // tried in place again.
+            // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
+            unsafe { self.phys_move(ptr, layout, new_size) }
+        } else {
+            // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
+            unsafe { self.raw_realloc(ptr, layout, new_size, owner) }
+        };
+        if p.is_null() {
+            self.release(charged);
+        } else {
+            bump(&self.reallocs);
+            // The new block's `zend_mm_huge_list` node is taken before the
+            // old block is freed.
+            self.huge_realloc(old_charged, charged);
+            self.release(old_charged);
+        }
+        restore_peak();
+        p
     }
 
     /// `realloc` of a counted block.
@@ -1779,12 +2146,34 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             }
             p
         } else {
+            if charged < old_size && old_size <= heap::MAX_SMALL_SIZE {
+                // A truncation to a smaller bin: `zend_mm_realloc_heap`
+                // allocates the new block before it frees the old one, and
+                // the peak keeps that moment (a larger bin, or a large or
+                // huge block, puts the peak back).
+                let both = self
+                    .owned
+                    .load(Relaxed)
+                    .wrapping_add(self.shared.load(Relaxed))
+                    .wrapping_add(charged);
+                self.raise_peak(both, owner);
+            }
             // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
             let p = unsafe { self.raw_realloc(ptr, layout, new_size, owner) };
             if !p.is_null() {
                 self.release(old_size - charged);
                 bump(&self.reallocs);
                 self.huge_realloc(old_size, charged);
+            }
+            // zend_test's `observe_realloc` prints every `erealloc`, the
+            // ones that shrink a block or keep it in its bin too. (The
+            // observed thread is never the owner: `observe` parks it.)
+            if !owner && self.observing.load(Relaxed) != 0 {
+                self.notify(HeapEvent::Realloc {
+                    size: new_size,
+                    old: ptr.addr(),
+                    new: p.addr(),
+                });
             }
             p
         }
@@ -1802,6 +2191,15 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 if new_huge { new_size } else { 0 },
                 if old_huge { old_size } else { 0 },
             );
+            // A block that becomes huge gets its node, one that stops being
+            // huge loses it (`zend_mm_realloc_slow` allocates the new block
+            // and frees the old); a huge block resized in place, or moved,
+            // keeps one.
+            if new_huge && !old_huge {
+                self.count_granted(HUGE_NODE);
+            } else if old_huge && !new_huge {
+                self.release(HUGE_NODE);
+            }
         }
         let (old_big, new_big) = (is_big(old_size), is_big(new_size));
         if old_big != new_big {
@@ -1821,9 +2219,9 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         // SAFETY: caller upholds `GlobalAlloc::alloc`'s contract.
         let p = unsafe {
             if zeroed {
-                self.inner.alloc_zeroed(layout)
+                self.phys_alloc_zeroed(layout)
             } else {
-                self.inner.alloc(layout)
+                self.phys_alloc(layout)
             }
         };
         self.register_uncounted(slot, p, layout.size());
@@ -1860,6 +2258,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             bump(&self.allocs);
             if layout.size() > MAX_LARGE_SIZE {
                 self.huge_change(charged, 0);
+                self.count_granted(HUGE_NODE);
             }
         }
         self.notify(HeapEvent::Alloc {
@@ -2074,6 +2473,12 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     /// over. A string grown by appends came through three layers of
     /// accounting here (~200 instructions a call more than C's).
     ///
+    /// The peak is C's: a block moving to a larger bin ("small extension")
+    /// leaves it where it was or at the new usage (`ZEND_MM_STAT`'s
+    /// `heap->peak = MAX(orig_peak, heap->size)`), not at the moment both
+    /// blocks were live; one moving to a smaller bin ("truncation") keeps
+    /// the peak that allocating the new block before freeing the old reached.
+    ///
     /// # Safety
     ///
     /// The calling thread owns this allocator; `ptr` is a live small block
@@ -2092,10 +2497,12 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         let Some(new_info) = heap::small_layout_info(new_layout) else {
             return ptr::null_mut();
         };
-        if heap::size_info_bin(new_info) == heap::size_info_bin(info) {
+        let (bin, new_bin) = (heap::size_info_bin(info), heap::size_info_bin(new_info));
+        if new_bin == bin {
             bump(&self.reallocs);
             return ptr;
         }
+        let orig_peak = self.peak.load(Relaxed);
         // SAFETY: forwarded contract; the calling thread owns the allocator.
         let q = unsafe { self.alloc_fast_as::<false>(new_layout, false) };
         if q.is_null() {
@@ -2107,6 +2514,13 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         unsafe {
             ptr::copy_nonoverlapping(ptr, q, old_size.min(new_layout.size()));
             self.free_small_owned(ptr, info);
+        }
+        if new_bin > bin {
+            let now = self
+                .owned
+                .load(Relaxed)
+                .wrapping_add(self.shared.load(Relaxed));
+            self.peak.store(orig_peak.max(now), Relaxed);
         }
         bump(&self.reallocs);
         q
@@ -2142,7 +2556,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         let head = unsafe { self.heap.free_head(heap::size_info_bin(info)) };
         let p = head.load(Relaxed);
         if p.is_null() {
-            std::hint::cold_path();
+            heap::cold_path();
             return p;
         }
         let owned = self
@@ -2153,7 +2567,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         if new > self.soft_raw.load(Relaxed) {
             // Over the soft threshold: the general path decides (and pops
             // this block itself).
-            std::hint::cold_path();
+            heap::cold_path();
             return ptr::null_mut();
         }
         // SAFETY: `p` heads the bin's free list, which only the owner (the
@@ -2211,6 +2625,9 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             bump(&self.allocs);
             if huge {
                 self.huge_change(size, 0);
+                // Admitted on its pages alone, as `zend_mm_check_limit()`
+                // checks them; the node follows.
+                self.count_granted(HUGE_NODE);
             }
             if big {
                 self.big_change(1, 0);
@@ -2240,11 +2657,17 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         // with `layout`.
         unsafe { self.raw_dealloc(ptr, layout, owner) };
         if !uncounted {
+            // A huge block's node goes with it.
+            let live = if size > MAX_LARGE_SIZE {
+                size + HUGE_NODE
+            } else {
+                size
+            };
             if owner {
                 self.owned
-                    .store(self.owned.load(Relaxed).wrapping_sub(size), Relaxed);
+                    .store(self.owned.load(Relaxed).wrapping_sub(live), Relaxed);
             } else {
-                self.release_foreign(ptr, size);
+                self.release_foreign(ptr, live);
             }
             if size > MAX_LARGE_SIZE {
                 self.huge_change(0, size);
@@ -2313,7 +2736,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for CountingAlloc<A> {
                 return;
             }
         }
-        std::hint::cold_path();
+        heap::cold_path();
         // SAFETY: caller upholds `GlobalAlloc::dealloc`'s contract.
         unsafe { self.dealloc_general(ptr, layout) }
     }

@@ -1159,6 +1159,7 @@ fn attribute_args(a: &AttributeInfo) -> Vec<String> {
     for (i, (name, e)) in a.args.iter().enumerate() {
         let text = match e {
             ConstExpr::Value(v) => literal(v),
+            ConstExpr::Native(f) => literal(&f()),
             ConstExpr::Code(_) => a.source.as_ref().and_then(|s| s.args.get(i).cloned()),
         };
         let Some(text) = text else { continue };

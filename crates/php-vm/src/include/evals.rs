@@ -50,8 +50,9 @@ enum Question {
     Function(Box<[u8]>),
     /// `CG(class_table)`, by lower-case name.
     Class(Box<[u8]>),
-    /// A constant of a class (lower-case) to substitute.
-    Constant(Box<[u8]>, Box<[u8]>),
+    /// A constant of a class (lower-case) a fetch or a declaration's
+    /// constant expression substitutes ([`super::ct_class_constant`]).
+    DeclConstant(Box<[u8]>, Box<[u8]>),
     /// A method of a class to bind a call to, both lower-case.
     Method(Box<[u8]>, Box<[u8]>),
 }
@@ -148,10 +149,10 @@ impl Fact {
         )
     }
 
-    pub(super) fn constant(lc: &[u8], name: &[u8], v: Option<&Value>) -> Self {
+    pub(super) fn decl_constant(lc: &[u8], name: &[u8], v: Option<&Value>) -> Self {
         let len = lc.len() + name.len();
         Self::new(
-            || Question::Constant(lc.into(), name.into()),
+            || Question::DeclConstant(lc.into(), name.into()),
             len,
             constant_answer(v),
         )
@@ -174,9 +175,9 @@ impl Fact {
                 function_answer(vm.functions.get(&**lc).and_then(super::known_user).as_ref())
             }
             Question::Class(lc) => Some(u64::from(super::class_kind(class(lc)))),
-            Question::Constant(lc, name) => constant_answer(
+            Question::DeclConstant(lc, name) => constant_answer(
                 class(lc)
-                    .and_then(|c| super::known_constant(c, name))
+                    .and_then(|c| super::ct_class_constant(c, name))
                     .as_ref(),
             ),
             Question::Method(lc, m) => {
@@ -290,7 +291,7 @@ impl Vm {
                 .iter()
                 .all(|(name, was)| match (self.ct_constant(name), was) {
                     (None, None) => true,
-                    (Some(now), Some(was)) => same_constant(now, was),
+                    (Some(now), Some(was)) => same_constant(&now, was),
                     _ => false,
                 })
             || !e.facts.iter().all(|f| f.holds(self))
@@ -373,13 +374,15 @@ impl Vm {
     }
 
     /// The value of constant `name` where the compiler may substitute it:
-    /// what [`Vm::ct_constants`]'s table holds, without the table.
-    fn ct_constant(&self, name: &[u8]) -> Option<&Value> {
+    /// what [`Vm::ct_constants`]'s table holds, without the table, or the
+    /// user constant's ([`Vm::ct_user_constant`]).
+    fn ct_constant(&self, name: &[u8]) -> Option<Value> {
+        if self.const_files.contains_key(name) {
+            return self.ct_user_constant(name);
+        }
         let v = self.constants.get(name)?;
-        (v.ty_in(super::CT_CONSTANT_TYPES)
-            && !self.user_constants.iter().any(|n| n.as_bytes() == name)
-            && !self.deprecated_constants.contains_key(name))
-        .then_some(v)
+        (v.ty_in(super::CT_CONSTANT_TYPES) && !self.deprecated_constants.contains_key(name))
+            .then(|| v.clone())
     }
 
     /// How many evals are kept.
@@ -477,12 +480,19 @@ mod tests {
             let other = run(&mut vm, &decls);
             assert!(other.is_some() && !same(&other, &before), "{what}");
         }
-        // (A user class's constant is not substituted: read when it runs.)
+        // (A user class's constant is substituted, as C's
+        // `zend_try_ct_eval_class_const` does: another value, another
+        // compile.)
         let before = run(&mut vm, &format!("{f} {a}"));
         let other = run(&mut vm, &format!("{f} {}", a.replace("N = 1", "N = 2")));
-        assert!(same(&other, &before), "a constant's value");
+        assert!(
+            other.is_some() && !same(&other, &before),
+            "a constant's value"
+        );
         let text = crate::Value::Str(crate::ZStr::from("text"));
-        assert!(super::Fact::constant(b"a", b"N", Some(&text)).1.is_none());
+        assert!(super::Fact::decl_constant(b"a", b"N", Some(&text))
+            .1
+            .is_none());
         let long = vec![b'a'; super::MAX_NAMES + 1];
         assert!(super::Fact::class(&long, 0).1.is_none());
     }

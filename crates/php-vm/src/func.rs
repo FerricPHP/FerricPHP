@@ -441,6 +441,15 @@ pub type BuiltinFn = fn(&mut Vm, &mut Args) -> VmResult<Value>;
 /// [`Args`] (`exec::tape::calls::pure_method_now`).
 pub type GetterFn = fn(&php_runtime::Obj) -> Option<Value>;
 
+/// Code a native function runs before its arguments are parsed, so also
+/// when parsing them fails: ext/intl's `PHP_INTL_FUNCTION_WITH_ERROR_RESET`
+/// resets the intl error before `ZEND_PARSE_PARAMETERS_START`. It runs
+/// ahead of the errors and deprecations parsing raises (arity, types),
+/// not those raised before the call is entered (an unknown named
+/// parameter, `zend_handle_undef_args`'s "not passed"), and may run more
+/// than once for one call.
+pub type BeforeArgsFn = fn(&mut crate::vm::Vm);
+
 /// The parsed part of a builtin's stub signature (`zend_internal_arg_info`).
 #[derive(Clone, Debug, Default)]
 pub struct Signature {
@@ -612,6 +621,8 @@ pub struct Builtin {
     /// The method's [`crate::ext::QuickMethodFn`], once asked for
     /// ([`Method::quick`]).
     quick: OnceCell<Option<crate::ext::QuickMethodFn>>,
+    /// [`Builtin::before_args`], when the function has one.
+    before_args: Cell<Option<BeforeArgsFn>>,
 }
 
 /// One parameter's entry of [`Builtin::cached_default`].
@@ -799,7 +810,19 @@ impl Builtin {
             named_default_absent: Cell::new(0),
             getter: Cell::new(None),
             quick: OnceCell::new(),
+            before_args: Cell::new(None),
         }
+    }
+
+    /// Gives the function the [`BeforeArgsFn`] `f`.
+    pub(crate) fn set_before_args(&self, f: BeforeArgsFn) {
+        self.before_args.set(Some(f));
+    }
+
+    /// The function's [`BeforeArgsFn`], if it has one.
+    #[must_use]
+    pub fn before_args(&self) -> Option<BeforeArgsFn> {
+        self.before_args.get()
     }
 
     /// Gives the method the [`GetterFn`] `g`, which must answer as its
@@ -932,6 +955,7 @@ impl Builtin {
             named_default_absent: Cell::new(0),
             getter: Cell::new(None),
             quick: OnceCell::new(),
+            before_args: Cell::new(None),
         }
     }
 
@@ -956,6 +980,7 @@ impl Builtin {
             named_default_absent: Cell::new(0),
             getter: Cell::new(None),
             quick: OnceCell::new(),
+            before_args: Cell::new(None),
         }
     }
 

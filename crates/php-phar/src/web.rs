@@ -338,10 +338,7 @@ fn postprocess_ru_web(phar: &ArchiveRef, entry: &mut Vec<u8>) -> Option<Vec<u8>>
             entry.truncate(cut + 1);
             return ru;
         }
-        match e[..cut].iter().rposition(|&c| c == b'/') {
-            Some(p) => cut = p,
-            None => return None,
-        }
+        cut = e[..cut].iter().rposition(|&c| c == b'/')?;
     }
 }
 

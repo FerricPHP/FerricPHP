@@ -239,7 +239,8 @@ impl Vm {
                     }
                     // (Recorded only by a compile that saw every class.)
                     Lookup::Class(lc, id) => class_identity(self.classes.get(&**lc)) == *id,
-                });
+                })
+                && self.ct_asked_holds(&e.unit);
             same.then(|| e.unit.clone())
         })?;
         for &i in &unit.meta.auto_globals {

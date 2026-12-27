@@ -4,6 +4,7 @@
 //! is not installed in the library's test binary).
 
 use super::*;
+use crate::counting::HUGE_NODE;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr;
 
@@ -86,6 +87,55 @@ fn realloc_accounting() {
     assert_eq!(a.stats().current, 0);
 }
 
+/// `zend_mm_realloc_heap`'s peak, on the general path and on the owner's
+/// fast one: a small block moved to a larger bin leaves the peak at the
+/// new usage (C restores it after the copy), one moved to a smaller bin
+/// counts both blocks for a moment (the truncation allocates first).
+#[test]
+fn realloc_peaks_are_zend_mms() {
+    use crate::heap::small_layout_info;
+    // bzdecompress()'s 896-byte buffer cut to its 632-byte result.
+    let a = CountingAlloc::new(System);
+    let mut b = alloc(&a, 600);
+    a.reset_peak();
+    let base = a.usage();
+    grow(&mut b, 800);
+    assert_eq!(a.peak() - base, 896 - 640, "growth: the new usage");
+    grow(&mut b, 632);
+    assert_eq!(a.peak() - base, 896 - 640 + 640, "truncation: both blocks");
+    assert_eq!(a.usage(), base);
+    grow(&mut b, 5000);
+    grow(&mut b, 600);
+    assert_eq!(a.peak() - base, 8192 - 640, "large and back: no overlap");
+    drop(b);
+
+    let a = CountingAlloc::new(System);
+    assert!(a.bind_to_current_thread());
+    // Blocks on the 896-byte and 640-byte bins' free lists.
+    drop(alloc(&a, 800));
+    let mut b = alloc(&a, 600);
+    assert!(is_heap_block(b.p));
+    a.reset_peak();
+    let base = a.usage();
+    let move_to = |b: &mut Block<'_>, size: usize| {
+        let info = small_layout_info(b.layout).expect("a small block");
+        let new_layout = Layout::from_size_align(size, 8).expect("layout");
+        // SAFETY: the calling thread owns `a`; `b.p` is a live small block
+        // of its heap with `b.layout`, whose info is `info`.
+        let q = unsafe { a.realloc_small_owned(b.p, info, b.layout.size(), new_layout) };
+        assert!(!q.is_null(), "served from the free list");
+        b.p = q;
+        b.layout = new_layout;
+    };
+    move_to(&mut b, 800);
+    assert_eq!(a.peak() - base, 896 - 640, "growth: the new usage");
+    move_to(&mut b, 632);
+    assert_eq!(a.peak() - base, 896, "truncation: both blocks");
+    assert_eq!(a.usage(), base);
+    drop(b);
+    a.unbind_current_thread();
+}
+
 #[test]
 fn inner_failure_rolls_back() {
     let a = CountingAlloc::new(FailingAlloc);
@@ -102,19 +152,20 @@ fn inner_failure_rolls_back() {
 fn baseline_and_real_usage() {
     let a = CountingAlloc::new(System);
     let _vm = alloc(&a, 5 * M); // "VM structures" before the request
-    assert_eq!(a.usage(), PHP_BASELINE + 5 * M);
+                                // Each live huge block also holds its `zend_mm_huge_list` node.
+    assert_eq!(a.usage(), PHP_BASELINE + 5 * M + HUGE_NODE);
     a.set_baseline();
     assert_eq!(a.usage(), PHP_BASELINE);
     assert_eq!(a.peak(), PHP_BASELINE);
     assert_eq!(a.real_usage(), CHUNK_SIZE);
     let b = alloc(&a, 2 * M);
-    assert_eq!(a.usage(), PHP_BASELINE + 2 * M);
+    assert_eq!(a.usage(), PHP_BASELINE + 2 * M + HUGE_NODE);
     assert_eq!(a.real_usage(), 2 * CHUNK_SIZE);
     assert_eq!(a.memory_usage(true), 2 * CHUNK_SIZE);
     drop(b);
     assert_eq!(a.real_usage(), CHUNK_SIZE);
     assert_eq!(a.peak_usage(true), 2 * CHUNK_SIZE);
-    assert_eq!(a.peak_usage(false), PHP_BASELINE + 2 * M);
+    assert_eq!(a.peak_usage(false), PHP_BASELINE + 2 * M + HUGE_NODE);
 }
 
 #[test]
@@ -395,7 +446,11 @@ fn hard_limit_percent() {
     );
     assert_eq!(a.set_hard_limit_percent(150), Ok(()));
     assert_eq!(a.hard_limit(), Some(15 * M));
-    let b = alloc(&a, 14 * M);
+    // zend_mm_check_limit counts the heap's first chunk in real_size: 14 MiB
+    // more passes 15 MiB, and 12 MiB does not.
+    assert!(alloc(&a, 14 * M).p.is_null(), "past the hard limit");
+    assert_eq!(a.check(), None);
+    let b = alloc(&a, 12 * M);
     assert!(!b.p.is_null());
     assert!(a.check().is_some());
     assert_eq!(
@@ -495,6 +550,28 @@ fn fallible_scope_fails_soft_overruns() {
     );
 }
 
+/// A fallible allocation that would cross the hard limit fails like one
+/// over the soft limit: the soft limit's violation recorded, the process
+/// alive (`zend_mm_check_limit` skips the hard limit error when
+/// `heap->fallible`).
+#[test]
+fn fallible_scope_fails_hard_overruns_softly() {
+    let a = CountingAlloc::new(System);
+    a.request_start(Some(4 * M)).expect("limit");
+    assert_eq!(a.set_hard_limit_percent(150), Ok(()));
+    let before = a.stats().current;
+    let b = fallible(|| alloc(&a, 8 * M));
+    assert!(b.p.is_null(), "refused, not fatal");
+    assert_eq!(a.stats().current, before, "nothing counted");
+    assert_eq!(
+        a.check(),
+        Some(OverLimit {
+            limit: 4 * M,
+            tried: 8 * M
+        })
+    );
+}
+
 #[test]
 fn request_lifecycle() {
     let a = CountingAlloc::new(System);
@@ -505,7 +582,11 @@ fn request_lifecycle() {
     a.request_end();
     assert_eq!(a.limit(), None);
     assert_eq!(a.check(), None);
-    assert_eq!(a.usage(), PHP_BASELINE + 12 * M, "baseline cleared");
+    assert_eq!(
+        a.usage(),
+        PHP_BASELINE + 12 * M + 2 * HUGE_NODE,
+        "baseline cleared"
+    );
     assert_eq!(a.peak(), a.usage());
     // A failed start leaves the request unlimited.
     let err = a.request_start(Some(M)).expect_err("too small");
@@ -637,6 +718,32 @@ fn uncounted_scope_hides_huge_blocks() {
 }
 
 #[test]
+fn counted_scope_inside_uncounted_counts_huge_blocks() {
+    let a = CountingAlloc::new(System);
+    a.request_start(Some(64 * M)).expect("limit");
+    let base = a.usage();
+    let (outer, inner, after) = uncounted(|| {
+        let outer = alloc(&a, 8 * M);
+        let inner = counted(|| alloc(&a, 8 * M));
+        let after = alloc(&a, 8 * M);
+        (outer, inner, after)
+    });
+    assert_eq!(a.uncounted_bytes(), 16 * M, "the enclosing scope resumes");
+    assert!(a.usage() >= base + 8 * M, "the counted block is counted");
+    assert!(a.usage() < base + 9 * M);
+    drop(inner);
+    assert_eq!(a.usage(), base);
+    drop(outer);
+    drop(after);
+    assert_eq!(a.uncounted_bytes(), 0);
+    // Outside any scope it changes nothing.
+    let plain = counted(|| alloc(&a, 8 * M));
+    assert!(a.usage() >= base + 8 * M);
+    drop(plain);
+    assert_eq!(a.usage(), base);
+}
+
+#[test]
 fn uncounted_blocks_freed_outside_the_scope() {
     let a = CountingAlloc::new(System);
     let b = uncounted(|| alloc(&a, 8 * M));
@@ -662,12 +769,35 @@ fn uncounted_blocks_freed_outside_the_scope() {
 fn huge_blocks_outside_the_scope_stay_counted() {
     let a = CountingAlloc::new(System);
     let mut b = alloc(&a, 8 * M);
-    assert_eq!(a.stats().current, 8 * M);
+    assert_eq!(a.stats().current, 8 * M + HUGE_NODE);
     grow(&mut b, 16 * M);
-    assert_eq!(a.stats().current, 16 * M);
+    assert_eq!(a.stats().current, 16 * M + HUGE_NODE);
     assert_eq!(a.uncounted_bytes(), 0);
     drop(b);
     assert_eq!(a.stats().current, 0);
+}
+
+#[test]
+fn huge_blocks_hold_their_list_node() {
+    // php-src master's zend_mm_add_huge_block() takes a 32-byte
+    // `zend_mm_huge_list` node from the small bins for every huge block
+    // (PHP 8.5's node has no `prev` and is 24 bytes), and
+    // zend_mm_del_huge_block() frees it with the block.
+    let a = CountingAlloc::new(System);
+    let mut b = alloc(&a, M);
+    assert_eq!(a.stats().current, M);
+    grow(&mut b, 8 * M);
+    assert_eq!(a.stats().current, 8 * M + HUGE_NODE, "large grown huge");
+    grow(&mut b, 16 * M);
+    assert_eq!(a.stats().current, 16 * M + HUGE_NODE, "still one node");
+    grow(&mut b, M);
+    assert_eq!(a.stats().current, M, "huge shrunk large: the node is freed");
+    drop(b);
+    assert_eq!(a.stats().current, 0);
+    let c = alloc(&a, 4 * M);
+    assert_eq!(a.stats().current, 4 * M + HUGE_NODE);
+    drop(c);
+    assert_eq!(a.stats().current, 0, "a freed huge block frees its node");
 }
 
 #[test]
@@ -693,7 +823,11 @@ fn full_uncounted_registry_falls_back_to_counting() {
     assert_eq!(a.uncounted_bytes(), 64 * size);
     assert_eq!(a.stats().current, 0);
     let extra = uncounted(|| alloc(&a, size));
-    assert_eq!(a.stats().current, size, "the 65th huge block is counted");
+    assert_eq!(
+        a.stats().current,
+        size + HUGE_NODE,
+        "the 65th huge block is counted"
+    );
     drop(blocks);
     assert_eq!(a.uncounted_bytes(), 0);
     drop(extra);
@@ -765,6 +899,45 @@ fn heap_observer_hears_the_observed_thread_only() {
 }
 
 #[test]
+fn heap_observer_hears_reallocs_that_shrink_or_stay_in_their_bin() {
+    // zend_test's `observe_realloc` prints every `erealloc`, not only the
+    // ones that move a block to a larger bin.
+    let a = CountingAlloc::new(System);
+    a.bind_to_current_thread();
+    assert!(a.set_observer(record_event));
+    a.observe(true);
+    let mut b = alloc(&a, 38);
+    let first = b.p.addr();
+    grow(&mut b, 40);
+    let same_bin = b.p.addr();
+    grow(&mut b, 20);
+    let shrunk = b.p.addr();
+    drop(b);
+    a.observe(false);
+    assert_eq!(
+        take_events(),
+        vec![
+            HeapEvent::Alloc {
+                size: 38,
+                addr: first
+            },
+            HeapEvent::Realloc {
+                size: 40,
+                old: first,
+                new: same_bin
+            },
+            HeapEvent::Realloc {
+                size: 20,
+                old: same_bin,
+                new: shrunk
+            },
+            HeapEvent::Free { addr: shrunk },
+        ]
+    );
+    assert_eq!(a.stats().current, 0);
+}
+
+#[test]
 fn observing_keeps_the_limit_semantics() {
     let a = CountingAlloc::new(System);
     a.bind_to_current_thread();
@@ -790,7 +963,7 @@ fn observing_keeps_the_limit_semantics() {
 
 // ---- the request thread's heap ------------------------------------------
 
-use crate::heap::{is_heap_block, small_size_to_bin, BIN_ELEMENTS, BIN_SIZE};
+use crate::heap::{is_heap_block, small_size_to_bin, BIN_ELEMENTS, BIN_SIZE, MIN_USEABLE_BIN_SIZE};
 
 #[test]
 fn owner_small_blocks_come_from_the_heap() {
@@ -1206,40 +1379,43 @@ fn shrinking_realloc_moves_to_the_smaller_bin() {
 fn owner_fast_path_accounts_like_the_general_one() {
     // Small heap blocks of the owner take the call-free fast path; its
     // figures must be the ones the general path produces.
-    let a = CountingAlloc::new(System);
-    assert!(a.bind_to_current_thread());
-    let x = alloc(&a, 24);
-    let y = alloc(&a, 1000);
-    assert!(is_heap_block(x.p) && is_heap_block(y.p));
-    let s = a.stats();
+    let counter = CountingAlloc::new(System);
+    assert!(counter.bind_to_current_thread());
+    let small = alloc(&counter, 24);
+    let mid = alloc(&counter, 1000);
+    assert!(is_heap_block(small.p) && is_heap_block(mid.p));
+    let st = counter.stats();
     // 24 bytes and the 1024-byte bin.
-    assert_eq!((s.current, s.peak, s.allocs, s.frees), (1048, 1048, 2, 0));
-    let y_addr = y.p.addr();
-    drop(y);
-    let s = a.stats();
+    assert_eq!(
+        (st.current, st.peak, st.allocs, st.frees),
+        (1048, 1048, 2, 0)
+    );
+    let mid_addr = mid.p.addr();
+    drop(mid);
+    let st = counter.stats();
     // The fast path counts bytes only, as `zend_mm_free_small`.
-    assert_eq!((s.current, s.peak, s.frees), (24, 1048, 0));
-    let z = alloc(&a, 500);
-    assert_eq!(a.stats().peak, 1048, "below the peak: unchanged");
-    let w = alloc(&a, 1000);
-    assert_eq!(w.p.addr(), y_addr, "the freed block is reused");
-    assert_eq!(a.stats().current, 24 + 512 + 1024);
-    assert_eq!(a.stats().peak, 1560, "a new high-water mark");
+    assert_eq!((st.current, st.peak, st.frees), (24, 1048, 0));
+    let half = alloc(&counter, 500);
+    assert_eq!(counter.stats().peak, 1048, "below the peak: unchanged");
+    let again = alloc(&counter, 1000);
+    assert_eq!(again.p.addr(), mid_addr, "the freed block is reused");
+    assert_eq!(counter.stats().current, 24 + 512 + 1024);
+    assert_eq!(counter.stats().peak, 1560, "a new high-water mark");
     // A large block (the inner allocator, through the general path) joins
     // the same counters.
-    let big = alloc(&a, MAX_SMALL_SIZE + 1);
+    let big = alloc(&counter, MAX_SMALL_SIZE + 1);
     assert!(!is_heap_block(big.p));
-    assert_eq!(a.stats().current, 1560 + PAGE_SIZE);
-    assert_eq!(a.stats().peak, 1560 + PAGE_SIZE);
+    assert_eq!(counter.stats().current, 1560 + PAGE_SIZE);
+    assert_eq!(counter.stats().peak, 1560 + PAGE_SIZE);
     drop(big);
-    drop(w);
-    drop(z);
-    drop(x);
-    let s = a.stats();
-    // `w` reused `y`'s block on the fast path; only `big` was freed on the
-    // general path.
-    assert_eq!((s.current, s.allocs, s.frees), (0, 4, 1));
-    a.unbind_current_thread();
+    drop(again);
+    drop(half);
+    drop(small);
+    let st = counter.stats();
+    // `again` reused `mid`'s block on the fast path; only `big` was freed on
+    // the general path.
+    assert_eq!((st.current, st.allocs, st.frees), (0, 4, 1));
+    counter.unbind_current_thread();
 }
 
 #[test]
@@ -1288,16 +1464,19 @@ fn fast_path_defers_to_the_limit_check() {
     let exact = Some(alloc(&a, room));
     assert_eq!(a.usage(), 4 * M);
     assert_eq!(a.check(), None, "exactly at the limit is fine");
-    let over = alloc(&a, 8);
+    // A bin's own size: C's tracked allocator checks the request as made
+    // (`tracked_malloc` is called before `zend_mm_alloc_heap` raises a
+    // request under 16 bytes), and the heap charges a bin size as made.
+    let over = alloc(&a, 24);
     assert!(!over.p.is_null() && is_heap_block(over.p), "granted");
     assert_eq!(
         a.check(),
         Some(OverLimit {
             limit: 4 * M,
-            tried: 8
+            tried: 24
         })
     );
-    assert_eq!(a.peak(), 4 * M + 8);
+    assert_eq!(a.peak(), 4 * M + 24);
     a.clear();
     drop(over);
     drop(exact);
@@ -1378,6 +1557,63 @@ fn observing_takes_the_owner_off_the_heap_and_gives_it_back() {
         ]
     );
     drop(after);
+    assert_eq!(a.stats().current, 0);
+}
+
+#[test]
+fn a_request_started_while_observed_keeps_its_frees_reported() {
+    // `-d zend_test.zend_mm_custom_handlers.enabled=1`: php-src installs
+    // the observed heap at module startup, before the request starts. The
+    // request's binding must not take the heap back, or its frees take the
+    // owner's fast path and go unreported.
+    let a = CountingAlloc::new(System);
+    assert!(a.set_observer(record_event));
+    // php-cli binds its thread explicitly before anything else.
+    assert!(a.bind_to_current_thread());
+    a.observe(true);
+    a.request_start(None).expect("unlimited");
+    assert!(!a.is_bound_to_current_thread(), "still parked");
+    let b = alloc(&a, 24);
+    let b_addr = b.p.addr();
+    drop(b);
+    a.observe(false);
+    assert!(a.is_bound_to_current_thread(), "given back");
+    a.request_end();
+    assert!(a.is_bound_to_current_thread(), "bound explicitly: kept");
+    assert_eq!(
+        take_events(),
+        vec![
+            HeapEvent::Alloc {
+                size: 24,
+                addr: b_addr
+            },
+            HeapEvent::Free { addr: b_addr },
+        ]
+    );
+    a.unbind_current_thread();
+    // A thread that `request_start` binds (a php -S request thread),
+    // observed before its request starts: the binding comes with the
+    // give-back and goes with the request.
+    a.observe(true);
+    a.request_start(None).expect("unlimited");
+    assert!(!a.is_bound_to_current_thread());
+    let c = alloc(&a, 40);
+    let c_addr = c.p.addr();
+    drop(c);
+    a.observe(false);
+    assert!(a.is_bound_to_current_thread());
+    a.request_end();
+    assert!(!a.is_bound_to_current_thread());
+    assert_eq!(
+        take_events(),
+        vec![
+            HeapEvent::Alloc {
+                size: 40,
+                addr: c_addr
+            },
+            HeapEvent::Free { addr: c_addr },
+        ]
+    );
     assert_eq!(a.stats().current, 0);
 }
 
@@ -1623,6 +1859,31 @@ fn persistent_growth_and_release_leave_usage_and_peak_alone() {
     assert_eq!(a.usage(), start);
 }
 
+/// A scope inside another is the outer one's: the inner one's bytes are
+/// left out once, not twice.
+#[test]
+fn nested_persistent_scopes_count_once() {
+    let a = CountingAlloc::new(System);
+    a.set_baseline();
+    let start = a.usage();
+    let peak = a.peak();
+    let (b, c) = a.persistent(|| {
+        let b = alloc(&a, 4096);
+        let c = a.persistent(|| alloc(&a, 1000));
+        (b, c)
+    });
+    assert_eq!(a.usage(), start);
+    assert_eq!(a.peak(), peak);
+    a.persistent(|| {
+        a.persistent(|| drop(c));
+        drop(b);
+    });
+    assert_eq!(a.usage(), start);
+    let d = alloc(&a, 100);
+    assert_eq!(a.usage(), start + 112, "the baseline is where it was");
+    drop(d);
+}
+
 #[test]
 fn persistent_scopes_nest() {
     let a = CountingAlloc::new(System);
@@ -1677,26 +1938,32 @@ const C_BINS: [usize; 30] = [
 fn zend_size_matches_the_c_size_classes() {
     use crate::limit::MAX_LARGE_SIZE;
     // Small: the first bin that holds the request (`zend_mm_small_size_to_bin`
-    // picks the smallest), for every size.
+    // picks the smallest), for every size, a request under
+    // `ZEND_MM_MIN_USEABLE_BIN_SIZE` raised to it first
+    // (`ZEND_MM_HEAP_PROTECTION`).
     for size in 1..=MAX_SMALL_SIZE {
         let want = C_BINS
             .iter()
             .copied()
-            .find(|&b| b >= size)
+            .find(|&b| b >= size.max(16))
             .expect("a bin holds every small size");
         assert_eq!(zend_size(size), want, "{size}");
         assert_eq!(
-            usize::from(BIN_SIZE[small_size_to_bin(size)]),
+            usize::from(BIN_SIZE[small_size_to_bin(size.max(MIN_USEABLE_BIN_SIZE))]),
             want,
             "{size}"
         );
     }
     // Every boundary: a bin's size stays in it, one byte more is the next.
-    for w in C_BINS.windows(2) {
+    for w in C_BINS.windows(2).skip(1) {
         assert_eq!(zend_size(w[0]), w[0]);
         assert_eq!(zend_size(w[0] + 1), w[1]);
     }
-    assert_eq!(zend_size(0), 8, "size 0 takes the first bin");
+    // php8.5 and master: 1 to 16 bytes cost 16, and 0 too.
+    for size in [0, 1, 7, 8, 9, 15, 16] {
+        assert_eq!(zend_size(size), 16, "{size}");
+    }
+    assert_eq!(zend_size(17), 24);
     // Large: whole pages (`ZEND_MM_SIZE_TO_NUM(size, ZEND_MM_PAGE_SIZE)`);
     // huge: `ZEND_MM_ALIGNED_SIZE_EX(size, REAL_PAGE_SIZE)`.
     for (size, want) in [
@@ -1803,6 +2070,166 @@ fn limit_errors_report_what_php_src_tried_to_allocate() {
     b.clear();
     drop(fill);
     b.request_end();
+}
+
+#[test]
+fn a_block_grown_huge_is_checked_and_reported_whole() {
+    // `php -d memory_limit=4M -r '$x = []; for ($i = 0; ; $i++) $x[] = $i;'`
+    // under C: the packed array of 65536 slots (1 MiB + 8 bytes, a large
+    // block) grows to 131072 (2 MiB + 8, huge), which
+    // zend_mm_realloc_slow() allocates while the old block still holds
+    // its chunk: "Allowed memory size of 4194304 bytes exhausted (tried to
+    // allocate 2101248 bytes)", the whole new block rounded to pages.
+    let a = CountingAlloc::new(System);
+    a.request_start(Some(4 * M)).expect("limit");
+    let mut x = alloc(&a, M + 8);
+    assert_eq!(a.check(), None);
+    let before = a.usage();
+    grow(&mut x, 2 * M + 8);
+    assert_eq!(
+        x.layout.size(),
+        2 * M + 8,
+        "soft-limit reallocations succeed"
+    );
+    assert_eq!(
+        a.check(),
+        Some(OverLimit {
+            limit: 4 * M,
+            tried: 2_101_248
+        })
+    );
+    assert_eq!(a.usage(), before - 1_052_672 + 2_101_248 + HUGE_NODE);
+    // zend_mm_realloc_slow() puts the peak back after the copy.
+    assert_eq!(a.peak(), a.usage());
+    a.clear();
+    drop(x);
+    a.request_end();
+    // Under 5M the same loop gets past that step (2 MiB of chunks and the
+    // 2101248-byte block fit), and the huge block's growth is checked
+    // alone (zend_mm_realloc_huge()): "(tried to allocate 2097152 bytes)".
+    let b = CountingAlloc::new(System);
+    b.request_start(Some(5 * M)).expect("limit");
+    let mut y = alloc(&b, M + 8);
+    grow(&mut y, 2 * M + 8);
+    assert_eq!(b.check(), None);
+    grow(&mut y, 4 * M + 8);
+    assert_eq!(
+        b.check(),
+        Some(OverLimit {
+            limit: 5 * M,
+            tried: 2 * M
+        })
+    );
+    b.clear();
+    drop(y);
+    b.request_end();
+}
+
+/// Maps the page right after the huge block `b` (unless something is there
+/// already), so that it cannot grow where it is; unmapped on drop.
+#[cfg(target_os = "linux")]
+struct Taken(*mut libc::c_void);
+
+#[cfg(target_os = "linux")]
+impl Taken {
+    fn after(b: &Block<'_>) -> Self {
+        let end = b.layout.size().next_multiple_of(PAGE_SIZE);
+        // SAFETY: `MAP_FIXED_NOREPLACE` maps only a free page and fails
+        // otherwise; nothing reads or writes it.
+        let p = unsafe {
+            libc::mmap(
+                b.p.add(end).cast(),
+                PAGE_SIZE,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE,
+                -1,
+                0,
+            )
+        };
+        Taken(p)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Taken {
+    fn drop(&mut self) {
+        if self.0 != libc::MAP_FAILED {
+            // SAFETY: the page this guard mapped.
+            unsafe { libc::munmap(self.0, PAGE_SIZE) };
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_huge_block_that_cannot_grow_in_place_moves_and_is_checked_whole() {
+    // zend_mm_realloc_huge(): the growth alone is checked, then the block
+    // grows where it is if the pages after it are free; if not,
+    // zend_mm_realloc_slow() moves it, and zend_mm_alloc_huge() checks the
+    // whole new block while the old one still counts.
+    let a = CountingAlloc::new(System);
+    a.request_start(Some(16 * M)).expect("limit");
+    let mut x = alloc(&a, 4 * M + 8);
+    assert_eq!(x.p.addr() % CHUNK_SIZE, 0, "a huge block is chunk aligned");
+    let old = x.p;
+    let before = a.usage();
+    let guard = Taken::after(&x);
+    grow(&mut x, 8 * M + 8);
+    assert_ne!(x.p, old, "moved: the next page is taken");
+    assert_eq!(x.layout.size(), 8 * M + 8);
+    assert_eq!(a.check(), None, "4198400 + 8392704 fit under 16M");
+    assert_eq!(a.usage(), before - 4_198_400 + 8_392_704);
+    // zend_mm_realloc_slow() puts the peak back after the copy.
+    assert_eq!(a.peak(), a.usage());
+    drop(guard);
+    drop(x);
+    a.request_end();
+
+    // Under 11M the growth fits (a chunk, 4198400 and 4194304: 10489856
+    // bytes) and the whole block does not (14688256): the move is refused
+    // for the whole block's size.
+    let b = CountingAlloc::new(System);
+    b.request_start(Some(11 * M)).expect("limit");
+    let mut y = alloc(&b, 4 * M + 8);
+    let guard = Taken::after(&y);
+    grow(&mut y, 8 * M + 8);
+    assert_eq!(
+        b.check(),
+        Some(OverLimit {
+            limit: 11 * M,
+            tried: 8_392_704
+        })
+    );
+    b.clear();
+    drop(guard);
+    drop(y);
+    b.request_end();
+
+    // Under 13M (hard limit 26M) the growth passes the soft limit, which
+    // only queues its error; the move is checked against the hard limit
+    // as zend_mm_check_limit() counts it, whole chunks and huge pages: a
+    // chunk, 8392704 and 16781312 bytes pass 27262976 by 8192, and the
+    // move is refused.
+    let tight = CountingAlloc::new(System);
+    tight.request_start(Some(13 * M)).expect("limit");
+    let mut big = alloc(&tight, 8 * M + 8);
+    let old = big.p;
+    let guard = Taken::after(&big);
+    grow(&mut big, 16 * M + 8);
+    assert_eq!(big.p, old, "refused: the block stays");
+    assert_eq!(big.layout.size(), 8 * M + 8);
+    assert_eq!(
+        tight.check(),
+        Some(OverLimit {
+            limit: 13 * M,
+            tried: 8 * M
+        }),
+        "the growth's queued error"
+    );
+    tight.clear();
+    drop(guard);
+    drop(big);
+    tight.request_end();
 }
 
 #[test]

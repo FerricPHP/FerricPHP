@@ -770,7 +770,7 @@ fn add_param_attribute(c: &mut php_vm::class::Class, method: &str, value: &str) 
 
 fn register_attribute_users(vm: &mut Vm) {
     let cls = ClassBuilder::new("ZendAttributeTest")
-        .constant("TEST_CONST", Value::Int(1))
+        .untyped_constant("TEST_CONST", Value::Int(1))
         .prop("testProp", acc::PUBLIC, None, Some(Value::Null))
         .method("testMethod(): bool", acc::PUBLIC, ret_true)
         .register(vm);
@@ -886,7 +886,7 @@ fn register_traits(vm: &mut Vm) {
     let t1 = register_trait(
         vm,
         ClassBuilder::new("_ZendTestTraitForInternalClass")
-            .constant("ZEND_TRAIT_CONST", Value::Int(123))
+            .untyped_constant("ZEND_TRAIT_CONST", Value::Int(123))
             .method("traitMethod(): int", acc::PUBLIC, trait_method),
         "_ZendTestTraitForInternalClass",
         vec![prop_decl(
@@ -899,7 +899,7 @@ fn register_traits(vm: &mut Vm) {
     let t2 = register_trait(
         vm,
         ClassBuilder::new("_ZendTestTraitForInternalClass2")
-            .constant("ZEND_TRAIT_CONST2", Value::Int(321))
+            .untyped_constant("ZEND_TRAIT_CONST2", Value::Int(321))
             .method("traitMethod2(): int", acc::PUBLIC, trait_method2),
         "_ZendTestTraitForInternalClass2",
         vec![prop_decl(
@@ -912,8 +912,8 @@ fn register_traits(vm: &mut Vm) {
     // `class _ZendTestClassWithTraits { use ...; use ...2; }`: the trait
     // members are bound into the internal class at registration.
     let cls = ClassBuilder::new("_ZendTestClassWithTraits")
-        .constant("ZEND_TRAIT_CONST", Value::Int(123))
-        .constant("ZEND_TRAIT_CONST2", Value::Int(321))
+        .untyped_constant("ZEND_TRAIT_CONST", Value::Int(123))
+        .untyped_constant("ZEND_TRAIT_CONST2", Value::Int(321))
         .prop("traitProp", acc::PUBLIC, Some("int"), Some(Value::Int(456)))
         .register(vm);
     rebuild_class(vm, &cls, |c, weak| {
@@ -1097,7 +1097,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     let vm = m.vm();
     let iface = ClassBuilder::new("_ZendTestInterface")
         .flags(class_flags::INTERFACE | class_flags::ABSTRACT)
-        .constant("DUMMY", Value::Int(0))
+        .untyped_constant("DUMMY", Value::Int(0))
         .register(vm);
     rebuild_class(vm, &iface, |c, _| {
         if let Some(&i) = c.const_map.get(&ZStr::from("DUMMY")) {

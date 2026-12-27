@@ -8,7 +8,7 @@ use php_runtime::Kind;
 use std::rc::Rc;
 
 use php_ext_streams::{bridge, res};
-use php_streams::stream::Stream;
+use php_streams::stream::{CastAs, Stream};
 use php_streams::wrapper::REPORT_ERRORS;
 use php_vm::ext::{Args, VmResult};
 use php_vm::Vm;
@@ -17,10 +17,24 @@ use php_vm::Vm;
 pub(crate) enum Opened {
     /// `php_stream_open_wrapper()` failed (it already warned).
     Failed,
-    /// A plain file (`PHP_STREAM_IS_STDIO`): its contents.
-    File(Vec<u8>),
+    /// A plain file (`PHP_STREAM_IS_STDIO`), for libgd's `FILE *` readers
+    /// (`php_stream_cast(PHP_STREAM_AS_STDIO)`), which read it as they go.
+    File(std::fs::File),
+    /// A plain stream that is not a regular file (a pipe, a device): its
+    /// contents, still read as a `FILE *` would be.
+    FileData(Vec<u8>),
     /// Any other stream: its contents (`php_stream_copy_to_mem()`).
     Other(Vec<u8>),
+}
+
+/// The regular file behind a plain stream's descriptor, opened anew.
+fn regular_file(s: &mut Stream) -> Option<std::fs::File> {
+    let fd = s.cast(CastAs::Fd, true)?;
+    let path = format!("/proc/self/fd/{fd}");
+    if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    std::fs::File::open(path).ok()
 }
 
 /// `php_stream_open_wrapper()`'s "Path cannot be empty" `ValueError`.
@@ -31,20 +45,29 @@ pub(crate) fn check_not_empty(vm: &mut Vm, path: &[u8]) -> VmResult<()> {
     Ok(())
 }
 
-/// Opens `path` read-only and reads it completely.
+/// Opens `path` read-only: a regular file is handed over for reading,
+/// anything else is read completely.
 pub(crate) fn read_path(vm: &mut Vm, path: &[u8]) -> VmResult<Opened> {
     check_not_empty(vm, path)?;
     let out = bridge::run(vm, || {
         let mut opened = None;
         let mut s = php_streams::open::open_wrapper(path, "rb", REPORT_ERRORS, &mut opened, None)?;
         let stdio = s.ops_label() == "STDIO";
-        let data = s.copy_to_mem(None).unwrap_or_default();
-        s.close();
-        Some(if stdio {
-            Opened::File(data)
+        // php_stream_cast(PHP_STREAM_AS_STDIO) hands a filtered stream over
+        // through fopencookie, which reads the filtered bytes.
+        let plain = stdio && !s.is_filtered();
+        let r = if let Some(f) = plain.then(|| regular_file(&mut s)).flatten() {
+            Opened::File(f)
         } else {
-            Opened::Other(data)
-        })
+            let data = s.copy_to_mem(None).unwrap_or_default();
+            if stdio {
+                Opened::FileData(data)
+            } else {
+                Opened::Other(data)
+            }
+        };
+        s.close();
+        Some(r)
     })?;
     Ok(out.unwrap_or(Opened::Failed))
 }

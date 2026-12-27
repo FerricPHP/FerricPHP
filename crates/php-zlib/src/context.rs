@@ -21,7 +21,7 @@ use crate::codec::{buffer_size_guess, fallible_resize, oom_error, valid_encoding
 use crate::constants::{z_error, ZLIB_ENCODING_RAW};
 use crate::conv::{find, try_get_long, value_name};
 use crate::error::{arg_type_error, arg_value_error, Error, Result};
-use crate::ffi::ZStream;
+use crate::zlib::ZStream;
 
 const Z_OK: i32 = 0;
 const Z_STREAM_END: i32 = 1;
@@ -493,6 +493,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn deflate_init_errors() {
         assert_eq!(
             err(DeflateContext::init(42, &[])),

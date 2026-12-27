@@ -123,3 +123,40 @@ fn async_connect_connects() {
         "string(14) \"tcp_socket/ssl\"\nint(0)\nint(1)\nint(4)\nstring(4) \"ping\"\n"
     );
 }
+
+/// `php_openssl_load_stream_cafile`'s warnings (xp_ssl.c). A `cafile` no
+/// stream opens is `php_error()`'s: no function prefix, and raised at
+/// once, ahead of the operation's stream warnings (as /usr/bin/php8.5
+/// prints it). One that holds no certificate is `php_stream_warn()`'s,
+/// in master's text (ext/openssl/tests/stream_cafile_no_valid_certs.phpt).
+#[test]
+fn cafile_stream_warnings() {
+    let dir = std::env::temp_dir().join(format!("php-ext-openssl-cafile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = dir.join("plain.txt");
+    std::fs::write(&plain, "no certificate here\n").unwrap();
+    let plain = plain.display().to_string();
+    let out = run(&format!(
+        r#"$srv = stream_socket_server("tcp://127.0.0.1:0");
+        $addr = stream_socket_get_name($srv, false);
+        set_error_handler(function ($n, $m) use ($addr) {{ echo "W: ", str_replace($addr, "ADDR", $m), "\n"; return true; }});
+        foreach (["/nonexistent/ca.pem", "{plain}"] as $f) {{
+            $ctx = stream_context_create(["ssl" => ["cafile" => $f]]);
+            var_dump(stream_socket_client("ssl://$addr", $e, $m, 2, STREAM_CLIENT_CONNECT, $ctx));
+        }}"#
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        out,
+        format!(
+            "W: failed loading cafile stream: `/nonexistent/ca.pem'\n\
+             W: stream_socket_client(): Failed to enable crypto\n\
+             W: stream_socket_client(): Unable to connect to ssl://ADDR (Unknown error)\n\
+             bool(false)\n\
+             W: stream_socket_client(): no valid certs found cafile stream: '{plain}'\n\
+             W: stream_socket_client(): Failed to enable crypto\n\
+             W: stream_socket_client(): Unable to connect to ssl://ADDR (Unknown error)\n\
+             bool(false)\n"
+        )
+    );
+}

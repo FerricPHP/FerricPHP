@@ -88,7 +88,7 @@ pub const fn sjis_decode(c1: i32, c2: i32) -> (i32, i32) {
 pub fn binary_search_paired_sorted_table(w: u32, tbl: &[[u16; 2]]) -> Option<u16> {
     let (mut l, mut r) = (0usize, tbl.len());
     while l < r {
-        let probe = (l + r) >> 1;
+        let probe = usize::midpoint(l, r);
         let key = u32::from(tbl[probe][0]);
         match w.cmp(&key) {
             std::cmp::Ordering::Less => r = probe,
