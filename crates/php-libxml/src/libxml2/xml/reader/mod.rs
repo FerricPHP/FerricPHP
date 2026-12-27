@@ -226,22 +226,10 @@ pub struct XmlTextReader {
     encoding: *mut xmlChar,
     /// Document URL (xmlMalloc'd).
     URL: *mut xmlChar,
-    /// Collected error messages.
-    errors: Vec<String>,
     /// Whether the document has been parsed.
     parsed: bool,
-    /// Reader error callback (xmlTextReaderSetErrorHandler).
-    error_handler: Option<xmlTextReaderErrorFunc>,
-    /// User data for the error callback.
-    error_arg: *mut c_void,
-    /// Structured error callback (xmlTextReaderSetStructuredErrorHandler).
-    structured_handler: Option<crate::libxml2::abi::callbacks::xmlStructuredErrorFunc>,
-    /// User data for the structured callback.
-    structured_arg: *mut c_void,
     /// Cached last-error struct (xmlTextReaderGetLastError); message owned.
     last_err: crate::libxml2::abi::structs::_xmlError,
-    /// Maximum entity amplification ratio (xmlTextReaderSetMaxAmplification).
-    max_amplification: c_int,
     /// Schema set via xmlTextReaderSetSchema.
     schema: *mut c_void,
     /// RELAX NG schema set via xmlTextReaderRelaxNGSetSchema.
@@ -342,14 +330,8 @@ impl XmlTextReader {
             options: 0,
             encoding: enc_ptr,
             URL: url_ptr,
-            errors: Vec::new(),
             parsed: false,
-            error_handler: None,
-            error_arg: ptr::null_mut(),
-            structured_handler: None,
-            structured_arg: ptr::null_mut(),
             last_err: unsafe { core::mem::zeroed() },
-            max_amplification: 0,
             schema: ptr::null_mut(),
             rng: ptr::null_mut(),
             schema_owned: false,
@@ -391,7 +373,6 @@ impl XmlTextReader {
     fn parse_and_build_events(&mut self) -> c_int {
         if self.ctxt.is_null() {
             self.state = ReadState::ERROR;
-            self.errors.push("No parser context".to_string());
             return -1;
         }
 
@@ -421,7 +402,6 @@ impl XmlTextReader {
         let input_buf_ptr = take_stashed_input_buffer(self.ctxt);
         if input_buf_ptr.is_null() {
             self.state = ReadState::ERROR;
-            self.errors.push("Failed to parse document".to_string());
             return -1;
         }
         // SAFETY: the pointer was stashed by setup_parser_input via Box::into_raw.
@@ -602,7 +582,6 @@ impl XmlTextReader {
             self.reparse_input = None;
             self.doc_incomplete = false;
             self.state = ReadState::ERROR;
-            self.errors.push("Failed to parse document".to_string());
             return -1;
         }
     }
@@ -3498,7 +3477,6 @@ pub unsafe extern "C" fn xmlTextReaderSetup(
         r.cur_attribute = -1;
         r.options = options;
         r.parsed = false;
-        r.errors.clear();
         r.doc_incomplete = false;
         r.finalized = false;
         r.reparse_input = None;

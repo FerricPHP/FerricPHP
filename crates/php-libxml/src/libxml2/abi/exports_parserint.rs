@@ -5578,24 +5578,6 @@ pub unsafe fn xmlParseDTD(
 // xmlParserInputBuffer* (xmlIO.h)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Opaque memory backing for a `_xmlParserInputBuffer`.
-#[repr(C)]
-struct PiInputMem {
-    data: *mut u8,
-    len: usize,
-    cap: usize,
-    owned: bool,
-}
-
-
-
-
-
-
-
-
-
-
 /// Local stand-in for upstream `__xmlParserInputBufferCreateFilename` (the
 /// default filename→buffer factory used when no custom loader is installed).
 unsafe extern "C" fn pi_default_input_buffer_create_filename(

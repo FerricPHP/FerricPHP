@@ -390,13 +390,7 @@ pub(crate) fn buf_add(buf: *mut _xmlBuffer, str: *const xmlChar, len: c_int) -> 
     let mut len = len;
     if len < 0 {
         // UPSTREAM-PARITY: negative len means strlen(str).
-        let mut i: usize = 0;
-        unsafe {
-            while *str.add(i) != 0 {
-                i += 1;
-            }
-        }
-        len = i as c_int;
+        len = unsafe { CStr::from_ptr(str.cast()).to_bytes().len() } as c_int;
     }
     if len == 0 {
         return 0;
@@ -509,15 +503,7 @@ pub(crate) fn buf_cat(buf: *mut _xmlBuffer, str: *const xmlChar) -> c_int {
         return -1;
     }
 
-    // Calculate length of the null-terminated string
-    let len = unsafe {
-        let mut i: c_uint = 0;
-        while *str.add(i as usize) != 0 {
-            i += 1;
-        }
-        i
-    };
-
+    let len = unsafe { CStr::from_ptr(str.cast()).to_bytes().len() };
     buf_add(buf, str, len as c_int)
 }
 
@@ -818,68 +804,36 @@ pub(crate) fn input_buffer_create_file(
     // bare `open()` cannot reach.
     let path_bytes = crate::libxml2::xml::uri::convert_uri_to_path(filename_str.as_bytes())
         .unwrap_or_else(|| filename_str.as_bytes().to_vec());
-    let path_c = match std::ffi::CString::new(path_bytes) {
-        Ok(c) => c,
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        std::path::Path::new(std::ffi::OsStr::from_bytes(&path_bytes)).to_path_buf()
+    };
+    #[cfg(not(unix))]
+    let path = match std::str::from_utf8(&path_bytes) {
+        Ok(s) => std::path::PathBuf::from(s),
         Err(_) => return ptr::null_mut(),
     };
 
-    // Open the file
-    let fd = unsafe { libc::open(path_c.as_ptr(), libc::O_RDONLY) };
-
-    if fd < 0 {
+    // Open and read the file via safe std::fs (avoids a 1 MiB stack buffer,
+    // raw libc open/stat/read/close, and any fd leak on error). Refuse files
+    // larger than u32::MAX because `_xmlBuffer`'s `use_`/`size` fields are 32-bit.
+    use std::io::Read;
+    let file = match std::fs::File::open(&path) {
+        Ok(f) => f,
+        Err(_) => return ptr::null_mut(),
+    };
+    let cap = file
+        .metadata()
+        .ok()
+        .and_then(|m| usize::try_from(m.len()).ok())
+        .unwrap_or(0)
+        .min(64 * 1024 * 1024);
+    let mut data: Vec<u8> = Vec::with_capacity(cap);
+    let limit = (u32::MAX as u64) + 1;
+    if file.take(limit).read_to_end(&mut data).is_err() || data.len() > u32::MAX as usize {
         return ptr::null_mut();
     }
-
-    // Stat the file to get its size
-    let mut stat_buf: libc::stat = unsafe { std::mem::zeroed() };
-    let stat_ret = unsafe { libc::stat(path_c.as_ptr(), &mut stat_buf) };
-
-    let file_size = if stat_ret == 0 {
-        stat_buf.st_size as usize
-    } else {
-        // Fall back to reading in chunks
-        0
-    };
-
-    // Read the file contents.
-    //
-    // Upstream streams the file through the parser (never materializing it),
-    // which is what lets the oracle parse multi-gigabyte inputs. The candidate
-    // materializes, so the read must be exact and must not truncate the length
-    // to `c_int`: a 1 MiB chunk loop with a pre-sized `Vec` avoids both the
-    // `read(fd, _, 0)` early-EOF bug of the previous revision (which doubled
-    // the buffer but left the read length behind) and the needless growth when
-    // the file is exactly the stat() size.
-    const CHUNK: usize = 1 << 20;
-    let mut data: Vec<u8> = Vec::with_capacity(file_size);
-    let mut chunk = [0u8; CHUNK];
-
-    loop {
-        let ret = unsafe { libc::read(fd, chunk.as_mut_ptr() as *mut c_void, CHUNK) };
-
-        if ret < 0 {
-            // Error
-            unsafe { libc::close(fd) };
-            return ptr::null_mut();
-        }
-
-        if ret == 0 {
-            // EOF
-            break;
-        }
-
-        data.extend_from_slice(&chunk[..ret as usize]);
-
-        // The materializing path stores the input in an `_xmlBuffer`, whose
-        // `use_`/`size` fields are 32-bit. Refuse anything larger instead of
-        // wrapping (upstream's `size_t`-sized `xmlBuf` has no such ceiling).
-        if data.len() > u32::MAX as usize {
-            unsafe { libc::close(fd) };
-            return ptr::null_mut();
-        }
-    }
-
-    unsafe { libc::close(fd) };
 
     if data.is_empty() {
         // UPSTREAM-PARITY (xmlIO.c xmlFileOpen): an empty file opens; the
@@ -1153,99 +1107,30 @@ pub(crate) fn output_buffer_create_filename(
 
     let path_c = std::ffi::CString::new(path_str).unwrap_or_default();
 
-    // Upstream xmlOutputDefaultOpen (xmlIO.c): filename "-" means stdout
-    // (dup(STDOUT_FILENO)); tree2.c and other upstream consumers dump to
-    // stdout through xmlSaveFormatFileEnc("-", ...) (Phase-12
-    // EXTERNAL-CONSUMERS court).
-    if path_str == "-" {
-        let fd = unsafe { libc::dup(libc::STDOUT_FILENO) };
-        if fd < 0 {
-            return ptr::null_mut();
-        }
-        let obuf = allocate_output_buffer();
-        if obuf.is_null() {
-            unsafe { libc::close(fd) };
-            return ptr::null_mut();
-        }
-        let buf = buf_create(DEFAULT_BUFFER_SIZE as c_int);
-        if buf.is_null() {
-            unsafe {
-                libc::close(fd);
-                xmlFreeImpl(obuf as *mut c_void);
-            }
-            return ptr::null_mut();
-        }
-        let conv_buf = buf_create(DEFAULT_BUFFER_SIZE as c_int);
-        if conv_buf.is_null() {
-            unsafe {
-                libc::close(fd);
-                buf_free(buf);
-                xmlFreeImpl(obuf as *mut c_void);
-            }
-            return ptr::null_mut();
-        }
+    let fd = if path_str == "-" {
+        unsafe { libc::dup(libc::STDOUT_FILENO) }
+    } else {
         unsafe {
-            (*obuf).context = fd as *mut c_void;
-            (*obuf).writecallback = Some(file_write_callback as xmlOutputWriteCallback);
-            (*obuf).closecallback = Some(file_close_output_callback as xmlOutputCloseCallback);
-            (*obuf).encoder = encoder as *mut c_void;
-            (*obuf).buffer = buf as *mut c_void;
-            (*obuf).conv = conv_buf as *mut c_void;
-            (*obuf).written = 0;
-            (*obuf).error = 0;
+            libc::open(
+                path_c.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
+                0o644,
+            )
         }
-        return obuf;
-    }
-
-    // Open file for writing (create/truncate)
-    let fd = unsafe {
-        libc::open(
-            path_c.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
-            0o644,
-        )
     };
-
     if fd < 0 {
         return ptr::null_mut();
     }
 
-    let obuf = allocate_output_buffer();
+    let obuf = output_buffer_create_io(
+        Some(file_write_callback as xmlOutputWriteCallback),
+        Some(file_close_output_callback as xmlOutputCloseCallback),
+        fd as *mut c_void,
+        encoder,
+    );
     if obuf.is_null() {
         unsafe { libc::close(fd) };
-        return ptr::null_mut();
     }
-
-    let buf = buf_create(DEFAULT_BUFFER_SIZE as c_int);
-    if buf.is_null() {
-        unsafe {
-            libc::close(fd);
-            xmlFreeImpl(obuf as *mut c_void);
-        }
-        return ptr::null_mut();
-    }
-
-    let conv_buf = buf_create(DEFAULT_BUFFER_SIZE as c_int);
-    if conv_buf.is_null() {
-        unsafe {
-            libc::close(fd);
-            buf_free(buf);
-            xmlFreeImpl(obuf as *mut c_void);
-        }
-        return ptr::null_mut();
-    }
-
-    unsafe {
-        (*obuf).context = fd as *mut c_void;
-        (*obuf).writecallback = Some(file_write_callback as xmlOutputWriteCallback);
-        (*obuf).closecallback = Some(file_close_output_callback as xmlOutputCloseCallback);
-        (*obuf).encoder = encoder as *mut c_void;
-        (*obuf).buffer = buf as *mut c_void;
-        (*obuf).conv = conv_buf as *mut c_void;
-        (*obuf).written = 0;
-        (*obuf).error = 0;
-    }
-
     obuf
 }
 
@@ -1340,41 +1225,12 @@ pub(crate) fn output_buffer_create_buffer(
     if target_buf.is_null() {
         return ptr::null_mut();
     }
-
-    let obuf = allocate_output_buffer();
-    if obuf.is_null() {
-        return ptr::null_mut();
-    }
-
-    // Internal buffer for buffering writes before flush
-    let internal_buf = buf_create(DEFAULT_BUFFER_SIZE as c_int);
-    if internal_buf.is_null() {
-        unsafe { xmlFreeImpl(obuf as *mut c_void) };
-        return ptr::null_mut();
-    }
-
-    // Conversion buffer (used when encoder is present)
-    let conv_buf = buf_create(DEFAULT_BUFFER_SIZE as c_int);
-    if conv_buf.is_null() {
-        unsafe {
-            buf_free(internal_buf);
-            xmlFreeImpl(obuf as *mut c_void);
-        }
-        return ptr::null_mut();
-    }
-
-    unsafe {
-        (*obuf).context = target_buf as *mut c_void;
-        (*obuf).writecallback = Some(buffer_write_callback as xmlOutputWriteCallback);
-        (*obuf).closecallback = None;
-        (*obuf).encoder = encoder as *mut c_void;
-        (*obuf).buffer = internal_buf as *mut c_void;
-        (*obuf).conv = conv_buf as *mut c_void;
-        (*obuf).written = 0;
-        (*obuf).error = 0;
-    }
-
-    obuf
+    output_buffer_create_io(
+        Some(buffer_write_callback as xmlOutputWriteCallback),
+        None,
+        target_buf as *mut c_void,
+        encoder,
+    )
 }
 
 /// Flush an output buffer.
@@ -1536,10 +1392,10 @@ pub(crate) fn output_buffer_close(out: *mut _xmlOutputBuffer) -> c_int {
         return -1;
     }
 
-    let ob = unsafe { &mut *out };
-
-    // Flush any pending data
-    if ob.writecallback.is_some() {
+    // Flush any pending data BEFORE taking a `&mut _xmlOutputBuffer` borrow so
+    // `output_buffer_flush(out)` never aliases an active `&mut` reference.
+    let has_write_cb = unsafe { (*out).writecallback.is_some() };
+    if has_write_cb {
         output_buffer_flush(out);
     }
 
@@ -1549,21 +1405,31 @@ pub(crate) fn output_buffer_close(out: *mut _xmlOutputBuffer) -> c_int {
     // UPSTREAM-PARITY (xmlIO.c xmlOutputBufferClose, 2.9.14): the result is
     // the total `written` over the buffer's life, or the close callback's
     // failure, or -1 after a write error. ext/dom's C14NFile returns it.
+    let (close_cb, ctx, written, error, buffer, conv) = unsafe {
+        let ob = &*out;
+        (
+            ob.closecallback,
+            ob.context,
+            ob.written,
+            ob.error,
+            ob.buffer as *mut _xmlBuffer,
+            ob.conv as *mut _xmlBuffer,
+        )
+    };
     let mut err_rc = 0;
-    if let Some(close_cb) = ob.closecallback {
-        err_rc = unsafe { close_cb(ob.context) };
+    if let Some(close_cb) = close_cb {
+        err_rc = unsafe { close_cb(ctx) };
     }
-    let written = ob.written;
-    if ob.error != 0 {
+    if error != 0 {
         err_rc = -1;
     }
 
     // Free internal buffers
-    if !ob.buffer.is_null() {
-        buf_free(ob.buffer as *mut _xmlBuffer);
+    if !buffer.is_null() {
+        buf_free(buffer);
     }
-    if !ob.conv.is_null() {
-        buf_free(ob.conv as *mut _xmlBuffer);
+    if !conv.is_null() {
+        buf_free(conv);
     }
 
     // Note: encoder is owned by the caller/encoding module, not by us
@@ -1612,32 +1478,34 @@ pub(crate) fn output_buffer_write(
         return 0;
     }
 
-    let ob = unsafe { &mut *out };
+    let should_flush = {
+        let ob = unsafe { &mut *out };
 
-    if ob.error != 0 {
-        return -1;
-    }
+        if ob.error != 0 {
+            return -1;
+        }
 
-    let buf = ob.buffer as *mut _xmlBuffer;
-    if buf.is_null() {
-        return -1;
-    }
+        let buf = ob.buffer as *mut _xmlBuffer;
+        if buf.is_null() {
+            return -1;
+        }
 
-    let ret = buf_add(buf, data as *const xmlChar, len);
-    if ret < 0 {
-        ob.error = 1;
-        return -1;
-    }
+        let ret = buf_add(buf, data as *const xmlChar, len);
+        if ret < 0 {
+            ob.error = 1;
+            return -1;
+        }
 
-    if ob.writecallback.is_none() {
-        return len; // no I/O channel: upstream returns len
-    }
+        if ob.writecallback.is_none() {
+            return len; // no I/O channel: upstream returns len
+        }
 
-    // Push buffered data through the callback once it reaches the upstream
-    // MINLEN threshold; otherwise the write is only buffered and upstream
-    // reports 0 bytes written in this call.
-    let b = unsafe { &*buf };
-    if b.use_ < MIN_BUFFER_SIZE {
+        // Push buffered data through the callback once it reaches the upstream
+        // MINLEN threshold; otherwise the write is only buffered and upstream
+        // reports 0 bytes written in this call.
+        unsafe { (*buf).use_ >= MIN_BUFFER_SIZE }
+    };
+    if !should_flush {
         return 0;
     }
     output_buffer_flush(out)
@@ -1721,7 +1589,7 @@ pub(crate) fn output_buffer_create(
         buf_create(-1)
     };
     if !encoder.is_null() && conv.is_null() {
-        unsafe { xmlFreeImpl(buf as *mut c_void) };
+        buf_free(buf);
         unsafe { xmlFreeImpl(obuf as *mut c_void) };
         return ptr::null_mut();
     }

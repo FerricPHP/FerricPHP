@@ -80,15 +80,12 @@ use crate::libxml2::xml::xpath::types::XPathValue;
 use std::collections::HashMap;
 use std::os::raw::c_void;
 
-/// First 8 bytes of every internal `XPathContext` allocation. C-interop
-/// helpers that receive a `_xmlXPathContext` whose `extra` slot may hold
-/// either the internal Rust context (engine rule) or a transform context
-/// (upstream libxslt stores the `xsltTransformContext` there — php reads
-/// `ctxt->context->extra` directly) inspect this to tell the two apart.
-///
-/// NOTE: `XPathContext` is `repr(Rust)` so field order is NOT declaration
-/// order — always test with [`has_signature`], which reads the field at its
-/// compiler-chosen offset via `offset_of!`.
+/// First 8 bytes of every internal `XPathContext` allocation (`#[repr(C)]`
+/// guarantees `signature` sits at offset 0). C-interop helpers that receive a
+/// `_xmlXPathContext` whose `extra` slot may hold either the internal Rust
+/// context or a `_xsltTransformContext` (whose offset 0 is a pointer) inspect
+/// this to tell the two apart safely without risking an out-of-bounds or
+/// padding read.
 pub const XPATH_CONTEXT_SIGNATURE: u64 = 0x5850_4354_5854_5844;
 
 /// True when `ptr` points at an internal `XPathContext` allocation (the
@@ -99,14 +96,9 @@ pub const fn has_signature(ptr: *const c_void) -> bool {
     if ptr.is_null() {
         return false;
     }
-    let field = unsafe {
-        (ptr as *const u8)
-            .add(core::mem::offset_of!(XPathContext, signature))
-            .cast::<u64>()
-    };
-    // The Box allocation is aligned to the struct's alignment and the field
-    // offset is a multiple of u64's alignment, so a plain read is safe.
-    let value = unsafe { *field };
+    // SAFETY: `XPathContext` is `#[repr(C)]` with `signature: u64` at offset 0,
+    // and `_xsltTransformContext` starts with a pointer-sized field at offset 0.
+    let value = unsafe { *(ptr.cast::<u64>()) };
     value == XPATH_CONTEXT_SIGNATURE
 }
 
@@ -180,6 +172,7 @@ pub type FuncLookupFunc =
 /// The context borrows raw pointers to the document and nodes. It is the
 /// caller's responsibility to ensure those pointers remain valid for the
 /// duration of evaluation. The context does **not** own the document tree.
+#[repr(C)]
 pub struct XPathContext {
     /// Signature marker: always `XPATH_CONTEXT_SIGNATURE`. Lets C-interop
     /// helpers distinguish an internal Rust context (stored in

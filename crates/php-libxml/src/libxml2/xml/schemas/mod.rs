@@ -3386,6 +3386,7 @@ pub unsafe extern "C" fn xmlSchemaFreeValidCtxt(ctxt: *mut c_void) {
     if ctxt.is_null() {
         return;
     }
+    crate::libxml2::abi::exports_schema::clear_valid_ctxt_options(ctxt as usize);
     // SAFETY: Reconstruct the Box to drop it.
     unsafe {
         let _ = Box::from_raw(ctxt as *mut XsdValidCtxt);

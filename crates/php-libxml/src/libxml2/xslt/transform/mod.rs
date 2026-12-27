@@ -4924,7 +4924,7 @@ mod tests {
                  <xsl:sort select=\".\"/><xsl:value-of select=\".\"/>,</xsl:for-each>\
                  </xsl:template></xsl:stylesheet>"
             );
-            let got = unsafe { transform_text(xsl.as_bytes(), src) };
+            let got = transform_text(xsl.as_bytes(), src);
             assert_eq!(
                 got,
                 format!("{want}|1,a,y,,1,3,A,2,B,b,x,"),
@@ -5548,9 +5548,7 @@ mod tests {
         ];
         crate::libxml2::exslt::register_all();
         for (i, (xsl, want)) in cases.iter().enumerate() {
-            // SAFETY: both buffers outlive the call, which frees every
-            // document it creates.
-            let got = unsafe { transform_text(xsl.as_bytes(), b"<x><y/></x>") };
+            let got = transform_text(xsl.as_bytes(), b"<x><y/></x>");
             assert_eq!(got, format!("{D}{want}\n"), "case {i}: {xsl}");
         }
     }
@@ -6221,7 +6219,7 @@ mod tests {
         want.push_str("</table>\n");
         assert_eq!(rows.len(), 120);
         assert_eq!(want.len(), 8918);
-        let got = unsafe { transform_text(xsl, &src) };
+        let got = transform_text(xsl, &src);
         assert_eq!(got, want);
     }
 }

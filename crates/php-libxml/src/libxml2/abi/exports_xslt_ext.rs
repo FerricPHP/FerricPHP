@@ -489,29 +489,4 @@ pub unsafe fn xsltRegisterAllExtras() {
 
 
 
-// ── Internal helper structures (not part of the ABI) ───────────────────────
 
-/// Stylesheet extension-prefix registration (upstream style->extInfos hash
-/// entries; the candidate uses a linked list).
-#[derive(Debug)]
-#[repr(C)]
-pub struct ExtPrefixEntry {
-    /// Next entry in the linked list.
-    pub next: *mut ExtPrefixEntry,
-    /// The extension prefix mapped to `uri`.
-    pub prefix: *mut c_char,
-    /// The namespace URI the prefix is registered for.
-    pub uri: *mut c_char,
-}
-
-/// Per-context / per-style extension data record (URI -> init data).
-#[derive(Debug)]
-#[repr(C)]
-pub struct ExtDataEntry {
-    /// Next entry in the linked list.
-    pub next: *mut ExtDataEntry,
-    /// The namespace URI of the extension module.
-    pub uri: *mut c_char,
-    /// Module-specific initialization data.
-    pub data: *mut c_void,
-}

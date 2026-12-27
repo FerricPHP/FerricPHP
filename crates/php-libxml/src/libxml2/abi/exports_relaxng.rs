@@ -101,163 +101,29 @@
 
 use core::ffi::c_void;
 use core::ptr;
-use once_cell::sync::Lazy;
-use parking_lot::Mutex;
-use std::collections::HashMap;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_int;
 
-use crate::libxml2::abi::callbacks::xmlStructuredErrorFunc;
 use crate::libxml2::abi::types::{xmlErrorLevel::*, XML_FROM_RELAXNGP, XML_FROM_RELAXNGV};
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Callback types (relaxng.h)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// `xmlRelaxNGValidityErrorFunc` — printf-style error callback (variadic at the
-/// C call site; only the `msg` argument is representable in Rust).
-pub type xmlRelaxNGValidityErrorFunc = unsafe extern "C" fn(ctx: *mut c_void, msg: *const c_char);
-
-/// `xmlRelaxNGValidityWarningFunc` — printf-style warning callback (variadic at
-/// the C call site; only the `msg` argument is representable in Rust).
-pub type xmlRelaxNGValidityWarningFunc = unsafe extern "C" fn(ctx: *mut c_void, msg: *const c_char);
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Per-context callback/flag state (upstream keeps this inside the ctxt structs)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Wrapper around `*mut c_void` that implements `Send` + `Sync` so it can be
-/// stored in a `Mutex`-protected global side table (same pattern as
-/// `SendSyncPtr` in exports_xml2.rs). Pointers are only dereferenced while the
-/// registry lock is held, so the wrapper is sound.
-#[derive(Debug, Clone, Copy, Default)]
-struct SendPtr(*mut c_void);
-unsafe impl Send for SendPtr {}
-unsafe impl Sync for SendPtr {}
-
-/// Error-callback state attached to a RELAX NG parser context.
-#[derive(Debug, Clone, Copy, Default)]
-struct ParserCtxtState {
-    err: Option<xmlRelaxNGValidityErrorFunc>,
-    warn: Option<xmlRelaxNGValidityWarningFunc>,
-    ctx: SendPtr,
-    serror: Option<xmlStructuredErrorFunc>,
-    serror_ctx: SendPtr,
-    parse_flags: c_int,
-    resource_loader: Option<crate::libxml2::abi::callbacks::xmlResourceLoader>,
-    resource_ctxt: SendPtr,
-    inc_limit: c_int,
-}
-
-/// Error-callback state attached to a RELAX NG validation context.
-#[derive(Debug, Clone, Copy, Default)]
-struct ValidCtxtState {
-    err: Option<xmlRelaxNGValidityErrorFunc>,
-    warn: Option<xmlRelaxNGValidityWarningFunc>,
-    ctx: SendPtr,
-    serror: Option<xmlStructuredErrorFunc>,
-    serror_ctx: SendPtr,
-    err_no: c_int,
-}
-
-static PARSER_CTXT_STATE: Lazy<Mutex<HashMap<usize, ParserCtxtState>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
-
-static VALID_CTXT_STATE: Lazy<Mutex<HashMap<usize, ValidCtxtState>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// libc FILE* plumbing (the FILE* is opaque at the ABI boundary)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-extern "C" {
-}
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Schema rendering for xmlRelaxNGDump / xmlRelaxNGDumpTree
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// 1. Initialization / Cleanup
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// 2. Dumping
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// 3. Parser context construction
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// 4. Parser error handlers
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// 5. Validation context error handlers
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// 6. Streaming (push/pop) validation
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-/// Deliver accumulated validation errors to the context's registered
-/// callbacks (xmlRelaxNGSetValidErrors / xmlRelaxNGSetValidStructuredErrors).
-/// The state is copied out so callbacks are never invoked while the lock is
-/// held.
-///
-/// # SAFETY
-///
-/// - `ctxt_addr` must be the address of a `RelaxNgValidCtxt` that a caller
-///   registered state for; otherwise this is a no-op.
-/// - `node` may be NULL; it is stored in the structured error's `node`.
+/// Deliver accumulated validation errors through the thread-local error channel.
 pub(crate) unsafe fn dispatch_relaxng_valid_errors(
-    ctxt_addr: usize,
+    _ctxt_addr: usize,
     msgs: &[String],
     meta: &[(i32, i32)],
     node: *mut c_void,
 ) {
-    let st = VALID_CTXT_STATE
-        .lock()
-        .get(&ctxt_addr)
-        .copied()
-        .unwrap_or_default();
     for (i, m) in msgs.iter().enumerate() {
-        // RelaxNG validity messages end with a newline (relaxng.c
-        // xmlRelaxNGShowValidError).
         let mut text = m.clone().into_bytes();
         if text.last() != Some(&b'\n') {
             text.push(b'\n');
         }
         let (code, line) = meta.get(i).copied().unwrap_or((0, 0));
-        // SAFETY: the handlers were registered through
-        // xmlRelaxNGSetValidErrors / xmlRelaxNGSetValidStructuredErrors;
-        // `node` is NULL or a node of the validated document.
         unsafe {
             crate::libxml2::xml::errors::raise_ctxt_error(
-                st.serror,
-                st.serror_ctx.0,
-                st.err,
-                st.ctx.0,
+                None,
+                ptr::null_mut(),
+                None,
+                ptr::null_mut(),
                 ptr::null_mut(),
                 node.cast(),
                 XML_FROM_RELAXNGV,
@@ -276,38 +142,19 @@ pub(crate) unsafe fn dispatch_relaxng_valid_errors(
     }
 }
 
-/// Deliver accumulated schema-parse diagnostics to the parser context's
-/// registered callbacks (xmlRelaxNGSetParserErrors /
-/// xmlRelaxNGSetParserStructuredErrors). Upstream reports parse errors while
-/// compiling in xmlRelaxNGParse; the internal engine parses eagerly at
-/// context construction (before the callbacks are registered), so the
-/// messages are queued on the parsed schema and flushed here.
-///
-/// # SAFETY
-///
-/// - `ctxt_addr` must be the address of a `RelaxNgParserCtxt` that a caller
-///   registered state for; otherwise this is a no-op.
-pub(crate) fn dispatch_relaxng_parser_errors(ctxt_addr: usize, msgs: &[String]) {
-    let st = PARSER_CTXT_STATE
-        .lock()
-        .get(&ctxt_addr)
-        .copied()
-        .unwrap_or_default();
+/// Deliver accumulated schema-parse diagnostics through the thread-local error channel.
+pub(crate) fn dispatch_relaxng_parser_errors(_ctxt_addr: usize, msgs: &[String]) {
     for m in msgs {
-        // RelaxNG parser messages end with a newline (relaxng.c
-        // xmlRngPErr).
         let mut text = m.clone().into_bytes();
         if text.last() != Some(&b'\n') {
             text.push(b'\n');
         }
-        // SAFETY: the handlers were registered through
-        // xmlRelaxNGSetParserErrors / xmlRelaxNGSetParserStructuredErrors.
         unsafe {
             crate::libxml2::xml::errors::raise_ctxt_error(
-                st.serror,
-                st.serror_ctx.0,
-                st.err,
-                st.ctx.0,
+                None,
+                ptr::null_mut(),
+                None,
+                ptr::null_mut(),
                 ptr::null_mut(),
                 ptr::null_mut(),
                 XML_FROM_RELAXNGP,
@@ -325,11 +172,6 @@ pub(crate) fn dispatch_relaxng_parser_errors(ctxt_addr: usize, msgs: &[String]) 
         }
     }
 }
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// 7. Parser flags
-// ═══════════════════════════════════════════════════════════════════════════════
 
 
 

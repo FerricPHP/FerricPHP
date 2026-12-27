@@ -88,7 +88,7 @@ use std::os::raw::{c_char, c_double, c_int};
 
 use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocImpl, xmlMallocZero};
 use crate::libxml2::abi::structs::{
-    _xmlDoc, _xmlNode, _xmlNodeSet, _xmlNs, _xmlXPathContext, _xmlXPathObject,
+    _xmlDoc, _xmlNode, _xmlNodeSet, _xmlXPathContext, _xmlXPathObject,
 };
 use crate::libxml2::abi::types::{xmlChar, xmlXPathObjectType};
 use crate::libxml2::xml::string::xml_strdup;
@@ -724,12 +724,6 @@ unsafe fn cstr_find(hay: *const xmlChar, needle: *const xmlChar) -> *const xmlCh
 
 /// The `xml:` namespace URI (upstream `XML_XML_NAMESPACE`).
 const XML_XML_NAMESPACE_BYTES: &[u8] = b"http://www.w3.org/XML/1998/namespace\0";
-
-/// Static fake `xml` namespace node (upstream `xmlXPathXMLNamespace`).
-/// Wrapped so the raw-pointer struct can live in a `static` (the pointer
-/// fields are never written after construction).
-struct XmlXPathXmlNs(_xmlNs);
-unsafe impl Sync for XmlXPathXmlNs {}
 
 // Upstream `xmlXPathStringHash` (FNV-ish over the string bytes) is not
 // observable through the public API; the node-set equality helpers below

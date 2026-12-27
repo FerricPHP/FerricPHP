@@ -85,31 +85,6 @@ use std::ptr;
 // XPath Value Types
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// XPath type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum XPathType {
-    /// A node-set: an ordered, deduplicated collection of document nodes
-    NodeSet,
-    /// A string
-    String,
-    /// A number (IEEE 754 double)
-    Number,
-    /// A boolean
-    Boolean,
-    /// A single point in the tree: a node plus a position within it
-    Point,
-    /// A range of nodes in the tree
-    Range,
-    /// A set of points and ranges
-    LocationSet,
-    /// A user-defined value type
-    Users,
-    /// An XSLT tree fragment (result tree fragment)
-    XsltTree,
-    /// No type assigned yet (uninitialized value)
-    Undefined,
-}
-
 /// A node in a node-set, identified by pointer.
 ///
 /// We use raw pointers because:

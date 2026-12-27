@@ -112,147 +112,56 @@ use core::ptr;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_int;
 
-use crate::libxml2::abi::callbacks::{
-    xmlStructuredErrorFunc, xmlValidityErrorFunc,
-};
 use crate::libxml2::abi::types::{
     xmlErrorLevel, XML_FROM_SCHEMASP, XML_FROM_SCHEMASV,
 };
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Opaque upstream types
-// ═══════════════════════════════════════════════════════════════════════════════
-
-// These mirror the forward-declared opaque structs in the upstream headers
-// (`typedef struct _xmlSchema xmlSchema;` etc.). They are only ever used
-// through pointers, so uninhabited enums are ABI-identical to the opaque
-// C structs.
-
 pub enum xmlSchemaValidCtxt {}
 
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Internal representations (allocated with Box / the crate allocator)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// State kept for a parser context (side registry).
-#[derive(Default, Clone, Copy)]
-struct ParserState {
-    err: Option<xmlValidityErrorFunc>,
-    ctx: usize,
-    serror: Option<xmlStructuredErrorFunc>,
-    sctx: usize,
-}
-
-/// State kept for a validation context (side registry).
-#[derive(Default, Clone, Copy)]
-struct ValidState {
-    err: Option<xmlValidityErrorFunc>,
-    ctx: usize,
-    serror: Option<xmlStructuredErrorFunc>,
-    sctx: usize,
-    options: c_int,
-    filename: usize, // raw const char* (upstream stores the pointer, not a copy)
-}
-
-static PARSER_STATES: Lazy<Mutex<HashMap<usize, ParserState>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
-static VALID_STATES: Lazy<Mutex<HashMap<usize, ValidState>>> =
+static VALID_OPTIONS: Lazy<Mutex<HashMap<usize, c_int>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-/// Read the validation options (xmlSchemaSetValidOptions) registered for a
-/// validation context in the side registry. The schema engine consults them
-/// when deciding whether to create default/fixed attributes on the instance
-/// (XML_SCHEMA_VAL_VC_I_CREATE).
+/// Read the validation options (`xmlSchemaSetValidOptions`) registered for a
+/// validation context.
 pub(crate) fn valid_ctxt_options(ctxt_addr: usize) -> c_int {
-    let guard = VALID_STATES.lock();
-    guard.get(&ctxt_addr).map(|s| s.options).unwrap_or(0)
+    VALID_OPTIONS.lock().get(&ctxt_addr).copied().unwrap_or(0)
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Constants (upstream values)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
+/// Remove side-table state when a validation context is freed (prevents leaks
+/// and stale options if a heap address is reused).
+pub(crate) fn clear_valid_ctxt_options(ctxt_addr: usize) {
+    VALID_OPTIONS.lock().remove(&ctxt_addr);
+}
 
 // xmlSchemaValidOptions (xmlschemas.h)
 const VAL_VC_I_CREATE: c_int = 1 << 0;
 const VAL_XSI_ASSEMBLE: c_int = 1 << 1;
 const VAL_OPTIONS_MASK: c_int = VAL_VC_I_CREATE | VAL_XSI_ASSEMBLE;
 
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Small helpers
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Value allocation / ownership helpers
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Error dispatch helpers
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Dispatch accumulated validation errors to the callbacks registered on a
-/// validation context (both the plain and the structured handler).
-///
-/// # SAFETY
-///
-/// - `ctxt_addr` must be the address of an `XsdValidCtxt` that a caller
-///   registered state for; otherwise this is a no-op.
+/// Dispatch accumulated validation errors through the thread-local error channel.
 pub(crate) fn dispatch_valid_errors(
     ctxt_addr: usize,
     errors: &[crate::libxml2::xml::schemas::XsdValidationError],
 ) {
-    let state = {
-        let guard = VALID_STATES.lock();
-        guard.get(&ctxt_addr).copied()
-    }
-    .unwrap_or_default();
     for err in errors {
-        // Schema validity messages end with a newline (xmlschemas.c
-        // xmlSchemaErr4Line formats them with "\n").
         let mut text = err.message.clone().into_bytes();
         if text.last() != Some(&b'\n') {
             text.push(b'\n');
         }
-        // SAFETY: the handlers were registered through
-        // xmlSchemaSetValidErrors / xmlSchemaSetValidStructuredErrors;
-        // `err.node` is NULL or a node of the validated document.
         unsafe {
             crate::libxml2::xml::errors::raise_ctxt_error(
-                state.serror,
-                state.sctx as *mut c_void,
-                state.err,
-                state.ctx as *mut c_void,
+                None,
+                ptr::null_mut(),
+                None,
+                ptr::null_mut(),
                 ctxt_addr as *mut c_void,
                 err.node,
                 XML_FROM_SCHEMASV,
                 err.code,
                 xmlErrorLevel::XML_ERR_ERROR as c_int,
-                state.filename as *const c_char,
+                ptr::null(),
                 0,
                 ptr::null(),
                 ptr::null(),
@@ -265,36 +174,18 @@ pub(crate) fn dispatch_valid_errors(
     }
 }
 
-/// Dispatch a single error message through a parser context's callbacks.
-///
-/// The message is NUL-terminated for the C callback. UPSTREAM-PARITY: schema
-/// parser diagnostics end with a newline; PHP's libxml error handler only
-/// RAISES messages that carry a trailing newline
-/// (php_libxml_internal_error_handler_ex), so a newline is appended when
-/// missing.
-///
-/// # SAFETY
-///
-/// - `ctxt_addr` must be the address of a parser context that a caller
-///   registered state for; otherwise this is a no-op.
+/// Dispatch a single schema-parser error message through the thread-local error channel.
 pub(crate) fn dispatch_parser_error(ctxt_addr: usize, msg: &str) {
-    let state = {
-        let guard = PARSER_STATES.lock();
-        guard.get(&ctxt_addr).copied()
-    }
-    .unwrap_or_default();
     let mut text = msg.as_bytes().to_vec();
     if text.last() != Some(&b'\n') {
         text.push(b'\n');
     }
-    // SAFETY: the handlers were registered through xmlSchemaSetParserErrors /
-    // xmlSchemaSetParserStructuredErrors.
     unsafe {
         crate::libxml2::xml::errors::raise_ctxt_error(
-            state.serror,
-            state.sctx as *mut c_void,
-            state.err,
-            state.ctx as *mut c_void,
+            None,
+            ptr::null_mut(),
+            None,
+            ptr::null_mut(),
             ctxt_addr as *mut c_void,
             ptr::null_mut(),
             XML_FROM_SCHEMASP,
@@ -312,152 +203,18 @@ pub(crate) fn dispatch_parser_error(ctxt_addr: usize, msg: &str) {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Document serialization helpers
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemastypes.h — initialization / built-in types
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemastypes.h — string whitespace helpers
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemastypes.h — value objects
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-
-
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemastypes.h — canonical values
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemastypes.h — facets
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemastypes.h — predefined-type validation
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemastypes.h — value comparison
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemastypes.h — free functions for types/wildcards
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemas.h — parser context
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemas.h — validation context
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-/// Set validation options.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlSchemaSetValidOptions(xmlSchemaValidCtxt *ctxt, int options);
-/// ```
-///
-/// Accepts `XML_SCHEMA_VAL_VC_I_CREATE` and `XML_SCHEMA_VAL_XSI_ASSEMBLE`
-/// (stored for the context; the internal engine does not branch on them).
-/// Returns 0 on success, -1 if `ctxt` is NULL or the options are invalid.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a validation context created by this crate.
+/// Set validation options (`XML_SCHEMA_VAL_VC_I_CREATE`, `XML_SCHEMA_VAL_XSI_ASSEMBLE`).
 #[no_mangle]
 pub unsafe extern "C" fn xmlSchemaSetValidOptions(
     ctxt: *mut xmlSchemaValidCtxt,
     options: c_int,
 ) -> c_int {
-    if ctxt.is_null() {
+    if ctxt.is_null() || options & !VAL_OPTIONS_MASK != 0 {
         return -1;
     }
-    if options & !VAL_OPTIONS_MASK != 0 {
-        return -1;
-    }
-    VALID_STATES
-        .lock()
-        .entry(ctxt as usize)
-        .or_default()
-        .options = options;
+    VALID_OPTIONS.lock().insert(ctxt as usize, options);
     0
 }
-
-
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemas.h — validation entry points
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemas.h — SAX plug
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlschemas.h — schema dump
-// ═══════════════════════════════════════════════════════════════════════════════
 
 
 
