@@ -1013,7 +1013,8 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
             p.attributes = vec![attribute(
                 "ZendTestParameterAttribute",
                 vec![(None, s("value1"))],
-            )];
+            )]
+            .into();
         }
     });
 }

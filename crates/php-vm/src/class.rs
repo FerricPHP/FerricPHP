@@ -374,6 +374,15 @@ impl ClassDecl {
         }
     }
 
+    /// The names of the classes that must be there to link this one, in the
+    /// order they are fetched: the parent, the traits, the interfaces.
+    pub(crate) fn dependencies(&self) -> impl Iterator<Item = &ZStr> {
+        self.parent
+            .iter()
+            .chain(&self.traits)
+            .chain(&self.interfaces)
+    }
+
     /// The class's own constants and enum cases in declaration order: the
     /// order `zend_compile_class_decl` adds them to `constants_table`
     /// (`zend_compile_class_const_decl`, `zend_compile_enum_case`), which
@@ -418,6 +427,12 @@ pub struct PropInfo {
 }
 
 impl PropInfo {
+    /// Whether reading the property is reading its slot: it has one, and no
+    /// `get` hook (`zend_std_read_property`: with a `set` hook alone the
+    /// backing value is read).
+    pub fn reads_slot(&self) -> bool {
+        !self.is_virtual() && self.hooks.as_ref().is_none_or(|h| h.get.is_none())
+    }
     /// Whether the property is virtual (hooked, no backing store).
     pub fn is_virtual(&self) -> bool {
         self.flags & crate::func::flags::VIRTUAL != 0

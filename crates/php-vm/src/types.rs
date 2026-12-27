@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Type declarations (`zend_type`).
 
+use crate::few::Few;
 use php_runtime::Kind;
 use php_runtime::ZStr;
 use std::cell::OnceCell;
@@ -105,11 +106,11 @@ pub struct TypeDecl {
     /// lower-case).
     pub classes: Vec<ZStr>,
     /// Intersection groups (`A&B`, or DNF members `(A&B)|C`).
-    pub intersections: Vec<Vec<ZStr>>,
+    pub intersections: Few<Vec<ZStr>>,
     /// Whether the type is a pure intersection type (`A&B`).
     pub pure_intersection: bool,
     /// Class-like members in source order; empty for legacy builtin declarations.
-    pub members: Vec<TypeMember>,
+    pub members: Few<TypeMember>,
     /// [`Self::class_refs`], computed by the first runtime check of the
     /// finished declaration; cloned along, ignored by equality. Boxed: it
     /// is built for few declarations, and inline it made a `TypeDecl`
@@ -125,9 +126,33 @@ pub struct TypeDecl {
     /// where the walk over the class's parents and interfaces by name
     /// cost 110 to 190 instructions each time). Held weakly, which pins
     /// the address compared. Cloned along, ignored by equality.
-    /// The two classes learned last, newest first (two: a property or
-    /// parameter taking objects of two classes in turn hits too).
-    pub alias_ok: std::cell::RefCell<[Option<std::rc::Weak<crate::class::Class>>; 2]>,
+    pub alias_ok: std::cell::RefCell<Taken>,
+}
+
+/// The classes a [`TypeDecl`] took last.
+#[derive(Clone, Debug, Default)]
+pub struct Taken {
+    /// Newest first (two: a property or parameter taking objects of two
+    /// classes in turn hits too).
+    classes: [Option<std::rc::Weak<crate::class::Class>>; 2],
+    /// The request ([`this_request`]) in which one of them came in by an
+    /// alias, which another request may not have; 0 for none: a class has
+    /// its own name and its ancestors' in all of them.
+    alias_in: usize,
+}
+
+impl Taken {
+    /// Whether the classes are right in the running request.
+    #[inline]
+    fn holds(&self) -> bool {
+        self.alias_in == 0 || self.alias_in == this_request()
+    }
+}
+
+/// The running request's number, never 0.
+#[inline]
+fn this_request() -> usize {
+    crate::zend_execute::request_epoch().wrapping_add(1).max(1)
 }
 
 impl fmt::Debug for TypeDecl {
@@ -160,6 +185,9 @@ impl TypeDecl {
     #[inline(never)]
     pub(crate) fn learn_alias_class(&self, cls: &std::rc::Rc<crate::class::Class>) {
         self.learn_class(cls);
+        if let Ok(mut taken) = self.alias_ok.try_borrow_mut() {
+            taken.alias_in = this_request();
+        }
     }
 
     /// Records that objects of `cls` satisfy this type by one of the names
@@ -168,8 +196,11 @@ impl TypeDecl {
     /// caller leaves out a type with `static`, which depends on the call).
     #[inline(never)]
     pub(crate) fn learn_class(&self, cls: &std::rc::Rc<crate::class::Class>) {
-        if let Ok(mut slots) = self.alias_ok.try_borrow_mut() {
-            let [a, b] = &mut *slots;
+        if let Ok(mut taken) = self.alias_ok.try_borrow_mut() {
+            if !taken.holds() {
+                *taken = Taken::default();
+            }
+            let [a, b] = &mut taken.classes;
             *b = a.replace(std::rc::Rc::downgrade(cls));
         }
     }
@@ -179,11 +210,19 @@ impl TypeDecl {
     #[inline]
     pub(crate) fn alias_class_is(&self, cls: &std::rc::Rc<crate::class::Class>) -> bool {
         let p = std::rc::Rc::as_ptr(cls);
-        self.alias_ok.try_borrow().is_ok_and(|slots| {
-            slots
-                .iter()
-                .any(|w| w.as_ref().is_some_and(|w| std::ptr::eq(w.as_ptr(), p)))
+        self.alias_ok.try_borrow().is_ok_and(|taken| {
+            let is = |w: &Option<std::rc::Weak<_>>| {
+                w.as_ref().is_some_and(|w| std::ptr::eq(w.as_ptr(), p))
+            };
+            taken.classes.iter().any(is) && taken.holds()
         })
+    }
+
+    /// Whether the classes recorded are taken by a name of their own or an
+    /// ancestor's, in every request then, and not by an alias.
+    #[inline]
+    pub(crate) fn took_without_alias(&self) -> bool {
+        self.alias_ok.try_borrow().is_ok_and(|t| t.alias_in == 0)
     }
 
     /// Whether `v` is an object of a class this type took before

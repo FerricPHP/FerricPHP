@@ -1,0 +1,317 @@
+== 
+Child base 3 Child1 Base Countable,Marked,Marks
+Child,Base,Root
+index.php,Child.php,Base.php,Root.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:64
+Base exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== 
+Child base 3 Child1 Base Countable,Marked,Marks
+Child,Base,Root
+index.php,Child.php,Base.php,Root.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:64
+Base exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== 
+Child base 3 Child1 Base Countable,Marked,Marks
+Child,Base,Root
+index.php,Child.php,Base.php,Root.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:64
+Base exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== parent
+Child base 3 Child1 Base Countable,Marked,Marks
+Base,Root,Child
+index.php,Base.php,Root.php,Child.php,Helps.php,Marked.php,Marks.php
+Base exists false Loader->load@index.php:54
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@index.php:54
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Child exists false Loader->load@index.php:64
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== alias
+other other base 3 Child1 OtherBase Countable,Marked,Marks
+OtherBase,base,Child
+index.php,Child.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:64
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== 
+Child base 3 Child1 Base Countable,Marked,Marks
+Child,Base,Root
+index.php,Child.php,Base.php,Root.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:64
+Base exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== throw
+Exception: no Marked today index.php
+bool(false)
+bool(true)
+Child base 3 Child1 Base Countable,Marked,Marks
+Child,Base,Root
+index.php,Child.php,Base.php,Root.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:39
+Base exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:39
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:39
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:39
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:39
+Child exists false Loader->load@index.php:64
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== throw
+Exception: no Marked today index.php
+bool(false)
+bool(true)
+Child base 3 Child1 Base Countable,Marked,Marks
+Child,Base,Root
+index.php,Child.php,Base.php,Root.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:39
+Base exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:39
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:39
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:39
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:39
+Child exists false Loader->load@index.php:64
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== missing
+Error: Class "Nowhere" not found Orphan.php:3
+bool(false)
+Child base 3 Child1 Base Countable,Marked,Marks
+Child,Base,Root
+index.php,Orphan.php,Child.php,Base.php,Root.php,Helps.php,Marked.php,Marks.php
+Orphan exists false Loader->load@-:- < class_exists@index.php:47
+Nowhere exists false Loader->load@Orphan.php:3 < include@index.php:24 < Loader->load@-:- < class_exists@index.php:47
+Child exists false Loader->load@index.php:64
+Base exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== missing
+Error: Class "Nowhere" not found Orphan.php:3
+bool(false)
+Child base 3 Child1 Base Countable,Marked,Marks
+Child,Base,Root
+index.php,Orphan.php,Child.php,Base.php,Root.php,Helps.php,Marked.php,Marks.php
+Orphan exists false Loader->load@-:- < class_exists@index.php:47
+Nowhere exists false Loader->load@Orphan.php:3 < include@index.php:24 < Loader->load@-:- < class_exists@index.php:47
+Child exists false Loader->load@index.php:64
+Base exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== steps
+eval eval 3 Child1 Base Countable,Marked,Marks
+Child,Base
+index.php,Child.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:64
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== 
+Child base 3 Child1 Base Countable,Marked,Marks
+Child,Base,Root
+index.php,Child.php,Base.php,Root.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:64
+Base exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== twice
+Child base 3 Child1 Base Countable,Marked,Marks
+Child,Base,Root
+index.php,Child.php,Base.php,Root.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:64
+Base exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+
+Fatal error: Cannot redeclare class Child (previously declared in Child.php:5) in Child.php on line 5
+Stack trace:
+#0 index.php(78): include()
+#1 {main}
+== hits
+Child base 3 Child1 Base Countable,Marked,Marks
+Child,Base,Root
+index.php,Child.php,Base.php,Root.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:64
+Base exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+{"Base.php":11,"Child.php":16,"Helps.php":13,"Marked.php":13,"Marks.php":13,"Orphan.php":1,"Root.php":11,"index.php":13}
+end
+== alias
+other other base 3 Child1 OtherBase Countable,Marked,Marks
+OtherBase,base,Child
+index.php,Child.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:64
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== parent
+Child base 3 Child1 Base Countable,Marked,Marks
+Base,Root,Child
+index.php,Base.php,Root.php,Child.php,Helps.php,Marked.php,Marks.php
+Base exists false Loader->load@index.php:54
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@index.php:54
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Child exists false Loader->load@index.php:64
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end
+== 
+Child base 3 Child1 Base Countable,Marked,Marks
+Child,Base,Root
+index.php,Child.php,Base.php,Root.php,Helps.php,Marked.php,Marks.php
+Child exists false Loader->load@index.php:64
+Base exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root exists false Loader->load@Base.php:2 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Root gave 1 vars c,log,f,r
+Base gave 1 vars c,log,f,r
+Helps exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Helps gave 1 vars c,log,f,r
+Marked exists false Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks exists false Loader->load@Marked.php:3 < include@index.php:24 < Loader->load@Child.php:5 < include@index.php:24 < Loader->load@index.php:64
+Marks gave 1 vars c,log,f,r
+Marked gave 1 vars c,log,f,r
+Child gave 1 vars c,log,f,r
+bool(true)
+end

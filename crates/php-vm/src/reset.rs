@@ -121,7 +121,7 @@ impl Written {
         let mut old = DeepRelease::new();
         Self::take_each(&self.functions, |f| {
             f.code.clear_mark();
-            let held = std::mem::take(&mut *f.statics.borrow_mut());
+            let held = f.statics.take();
             for r in held.into_iter().flatten() {
                 old.push(Value::Reference(r));
             }
@@ -520,7 +520,6 @@ impl Vm {
 
         // Clear bound class declarations, units and parsed sources.
         self.bound_decls.clear();
-        self.quick_decl = (std::ptr::null(), std::ptr::null());
         self.units.clear();
         crate::include::clear_reused_units();
         // `EG(partial_function_application_cache)`.

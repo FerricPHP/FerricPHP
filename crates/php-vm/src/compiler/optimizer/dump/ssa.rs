@@ -522,12 +522,14 @@ fn shape_of(e: &Entry, level: u32) -> passes::FuncShape {
         ret: e
             .func
             .return_type
-            .as_ref()
+            .as_deref()
             .filter(|_| e.func.flags & flags::RETURN_REF == 0)
             .map(passes::pure_type),
-        ret_classes: passes::ret_classes(e.func.return_type.as_ref(), e.scope.as_deref(), &|_| {
-            false
-        }),
+        ret_classes: passes::ret_classes(
+            e.func.return_type.as_deref(),
+            e.scope.as_deref(),
+            &|_| false,
+        ),
         scope: e.scope.clone(),
         overloading: level & passes::IGNORE_OVERLOADING == 0,
     }

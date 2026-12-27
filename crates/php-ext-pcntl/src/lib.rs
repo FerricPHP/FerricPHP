@@ -257,7 +257,15 @@ fn pcntl_fork(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // belongs to the parent alone.
     vm.flush_stdout();
     let threaded = host::on_secondary_thread();
-    match with(Pcntl::fork) {
+    // What the script cache's segment holds for this request alone.
+    let images = php_vm::bytecode_cache::body::copy_images();
+    let forked = with(Pcntl::fork);
+    if matches!(forked, Ok(0)) {
+        images.adopt();
+    } else {
+        images.discard();
+    }
+    match forked {
         Ok(0) => {
             if threaded {
                 ForkedChild::arm();

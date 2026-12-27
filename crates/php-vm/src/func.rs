@@ -3,6 +3,7 @@
 //! Functions: user functions (compiled op arrays) and builtins.
 
 use crate::class::Class;
+use crate::few::Few;
 use crate::opcode::Code;
 use crate::opcode::ParamInfo;
 use crate::types::TypeDecl;
@@ -166,42 +167,76 @@ pub struct UserFunction {
     /// The code.
     pub code: Rc<Code>,
     /// Closure `use` variables.
-    pub uses: Vec<ClosureUse>,
+    pub uses: Box<[ClosureUse]>,
     /// `ZEND_ACC_*` flags (visibility etc. for methods).
     pub flags: u32,
     /// What the plain-call test of `Vm::push_simple_ucall` needs to know
     /// about the declaration, worked out on the first call
     /// ([`UserFunction::call_shape`]), and what else is asked over and over.
     pub call_shape: CallShape,
+    /// Number of required parameters.
+    pub required: u32,
+    /// First line.
+    pub line_start: u32,
     // The rest is what compiling, errors and reflection read.
     /// Name as declared (namespaced for functions; `{closure}` for closures).
     pub name: ZStr,
     /// Parameters, one list with the op array's `arg_info`.
     pub params: Rc<[ParamInfo]>,
-    /// Number of required parameters.
-    pub required: u32,
-    /// First line.
-    pub line_start: u32,
-    /// Last line.
-    pub line_end: u32,
-    /// Return type.
-    pub return_type: Option<TypeDecl>,
+    /// Return type, one with the op array's.
+    pub return_type: Option<Rc<TypeDecl>>,
     /// Doc comment.
     pub doc_comment: Option<ZStr>,
     /// Static variables (`static $x`), shared by all calls.
-    pub statics: RefCell<Vec<Option<PhpRef>>>,
+    pub statics: Statics,
     /// Name of the class the function was declared in (methods, closures in
     /// methods), as written.
     pub class_name: Option<ZStr>,
     /// Attributes (name, args) for reflection.
-    pub attributes: Vec<crate::class::AttributeInfo>,
+    pub attributes: Few<crate::class::AttributeInfo>,
     /// For property hooks: the property name.
     pub hook_prop: Option<ZStr>,
+    /// Last line.
+    pub line_end: u32,
 }
 
-/// The first cache line of a function's allocation.
+/// The first cache line of a function's allocation, and its size: a worker
+/// holds a declaration of every function of every script it ran.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::offset_of!(UserFunction, name) == 64 - 16);
+const _: () = assert!(
+    std::mem::offset_of!(UserFunction, name) == 64 - 16 && size_of::<UserFunction>() <= 128
+);
+
+/// A list of static variables, by slot.
+pub type StaticList = RefCell<Vec<Option<PhpRef>>>;
+
+/// The static variables of a function: most functions have none, so the
+/// list is made when the first is asked for.
+#[derive(Debug, Default)]
+pub struct Statics(OnceCell<Box<StaticList>>);
+
+impl Statics {
+    /// Drops them.
+    pub fn clear(&self) {
+        if let Some(list) = self.0.get() {
+            list.borrow_mut().clear();
+        }
+    }
+
+    /// Takes them out.
+    pub fn take(&self) -> Vec<Option<PhpRef>> {
+        self.0.get().map_or_else(Vec::new, |list| list.take())
+    }
+}
+
+impl std::ops::Deref for Statics {
+    type Target = StaticList;
+    fn deref(&self) -> &StaticList {
+        // (It stays with the function, past the request.)
+        self.0
+            .get_or_init(|| php_memlimit::persistent(Box::default))
+    }
+}
 
 /// [`UserFunction::call_shape`]'s answer, cached in the function: whether
 /// the declaration rules out the plain call path of `Vm::push_simple_ucall`
@@ -304,7 +339,7 @@ impl UserFunction {
     #[inline(never)]
     fn find_first_use(&self, idx: usize) -> Option<u32> {
         let first = self.uses.first()?.cv;
-        let in_a_row = (first..).zip(&self.uses).all(|(cv, u)| u.cv == cv);
+        let in_a_row = (first..).zip(self.uses.iter()).all(|(cv, u)| u.cv == cv);
         if let (true, Ok(at)) = (in_a_row, u16::try_from(first + 1)) {
             self.call_shape.first_use.set(at);
         }
@@ -1318,7 +1353,7 @@ impl Func {
     /// Return type.
     pub fn return_type(&self) -> Option<&TypeDecl> {
         match self {
-            Func::User(u) => u.return_type.as_ref(),
+            Func::User(u) => u.return_type.as_deref(),
             Func::Builtin(b) => b.return_type.as_ref(),
         }
     }

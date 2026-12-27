@@ -1546,10 +1546,7 @@ fn assert_standalone_c_ops_oracle(src: &str) {
         crate::zend_execute::attach_unit_op_arrays(c, &ZStr::from("t.php"), &new_unit).is_some(),
         "attach_unit_op_arrays must succeed on standalone CompiledUnit"
     );
-    assert!(
-        new_unit.main.code.zend.get().is_some(),
-        "main op array attached"
-    );
+    assert!(new_unit.main.code.zend.is_set(), "main op array attached");
 
     // Attach method + hook op arrays and their nested closures via `localize_decls`!
     {
@@ -1614,7 +1611,7 @@ fn assert_standalone_c_ops_oracle(src: &str) {
     // Verify EVERY function host in the unit table got its Zend OpArray attached!
     for (i, f) in new_unit.decls.functions.borrow().iter().enumerate() {
         assert!(
-            f.code.zend.get().is_some(),
+            f.code.zend.is_set(),
             "fn[{i}] ({}) missing attached Zend OpArray",
             f.name.to_string_lossy()
         );

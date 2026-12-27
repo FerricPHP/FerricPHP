@@ -1181,6 +1181,21 @@ impl ZStr {
         a.bits() == b.bits()
     }
 
+    /// The string as a boolean (`i_zend_is_true`): false when it is empty or
+    /// "0". An uncounted block is not read for it, a cache line often no
+    /// longer there (a literal of a request long ago): what is so short is
+    /// in the word.
+    #[inline(always)]
+    #[must_use]
+    pub fn truth(&self) -> bool {
+        if INLINE_SHORT && self.bits() & TAG_MASK == TAG_UNCOUNTED {
+            debug_assert!(self.len() > INLINE_MAX, "a short uncounted block");
+            return true;
+        }
+        let s = self.as_bytes();
+        s.len() > 1 || s.first().is_some_and(|&c| c != b'0')
+    }
+
     /// `ZSTR_IS_INTERNED`.
     #[inline(always)]
     #[must_use]
@@ -2526,6 +2541,11 @@ impl ZStr {
         if b & TAG_UNCOUNTED != 0 {
             return self;
         }
+        // (A block may hold a short string, an interned one never does:
+        // [`ZStr::truth`].)
+        if self.len() <= INLINE_MAX {
+            return ZStr::intern(self.as_bytes());
+        }
         let r = intern_block(self.as_bytes(), false);
         if self.is_valid_utf8() {
             r.mark_valid_utf8();
@@ -3848,9 +3868,9 @@ pub fn hash_bytes_fast(bytes: &[u8]) -> u64 {
 /// the odd uncounted block pointer (`slot + 1`).
 ///
 /// # Safety
-/// `slot` must be 8-aligned and point to at least
-/// `uncounted_block_size(bytes.len())` writable bytes that outlive every
-/// `ZStr` referencing the returned block.
+/// `slot` must point to at least `uncounted_block_size(bytes.len())`
+/// writable bytes, and be 8-aligned and outlive every `ZStr` referencing the
+/// returned block, if one is made of it.
 pub unsafe fn write_uncounted_block(slot: *mut u8, bytes: &[u8], hash: u64) -> *mut u8 {
     let len = bytes.len();
     let flags = F_INTERNED | F_PERMANENT | F_STATIC;
@@ -3864,6 +3884,30 @@ pub unsafe fn write_uncounted_block(slot: *mut u8, bytes: &[u8], hash: u64) -> *
         wr64(p.add(HDR + area(len) - 8), 0);
         ptr::copy_nonoverlapping(bytes.as_ptr(), p.add(HDR), len);
         p
+    }
+}
+
+/// Where the bytes of a string begin in its block
+/// ([`append_uncounted_block`]).
+pub const UNCOUNTED_BLOCK_TEXT: usize = 1 + HDR;
+
+/// Appends the block [`write_uncounted_block`] writes
+/// ([`uncounted_block_size`] bytes) to `out`, whose bytes are to be copied
+/// to a place where it is 8-aligned, for a string that lives there until the
+/// place is given up: unlike a permanent one's, its address must not be kept
+/// to stand for it ([`ZStr::is_permanent`] is false).
+pub fn append_uncounted_block(out: &mut Vec<u8>, bytes: &[u8], valid_utf8: bool) {
+    let at = out.len();
+    out.resize(at + uncounted_block_size(bytes.len()), 0);
+    let mut flags = F_INTERNED | F_STATIC;
+    if valid_utf8 {
+        flags |= F_VALID_UTF8;
+    }
+    // SAFETY: a place of the block's size. (Not aligned: the writes don't
+    // ask for it, only the address of a string does, and none is made here.)
+    unsafe {
+        let p = write_uncounted_block(out[at..].as_mut_ptr(), bytes, hash_slice(bytes));
+        wr32(p.add(OFF_FLAGS), flags);
     }
 }
 
@@ -4588,6 +4632,38 @@ impl std::io::Write for ZStrBuilder {
 
 #[cfg(test)]
 mod tests {
+    /// A string is true or false whatever holds it, and the short ones that
+    /// were blocks of their own are in the word once interned.
+    #[test]
+    fn truth_of_strings_in_words_and_blocks() {
+        use super::ZStr;
+        for s in [
+            "",
+            "0",
+            "00",
+            "a",
+            "0.0",
+            " ",
+            "1234567",
+            "12345678",
+            "a longer string",
+        ] {
+            let want = !(s.is_empty() || s == "0");
+            let mut long = ZStr::new([s, "a longer string"].concat());
+            long.truncate(s.len());
+            assert_eq!(long.as_bytes(), s.as_bytes());
+            for z in [
+                ZStr::new(s),
+                ZStr::intern(s),
+                ZStr::intern_permanent(s),
+                long.clone(),
+                long.into_interned(),
+            ] {
+                assert_eq!(z.truth(), want, "{s:?}");
+            }
+        }
+    }
+
     /// The in-place writer against the buffered one, at every digit count
     /// and sign, the extremes included.
     #[test]

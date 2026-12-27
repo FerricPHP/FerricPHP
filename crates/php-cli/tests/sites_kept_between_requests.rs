@@ -18,6 +18,8 @@
 //! And sites that name a class (`new Name`, `Name::m()`) or a keyword
 //! (`self::`, `parent::`, `static::`), whose name is another class, an
 //! alias or nothing in the next request (`Class::declared_in`).
+//! And parameters whose type names a class, which a class is by its name,
+//! an ancestor's or, in one request, an alias; and hooked properties.
 //! And requests that end with hundreds of objects alive, held in every
 //! way there is (`object::empty_objects`): the next one starts afresh.
 //! Expected: `/usr/bin/php8.5 -n -d memory_limit=1G -S` with the same
@@ -142,5 +144,20 @@ fn kept_sites_ask_again_what_a_class_name_stands_for() {
     let versions = [1, 1, 2, 2, 3, 3, 4, 1, 5, 5, 2, 5, 4, 5, 1, 3, 1, 1];
     for env in WAYS {
         requests_answer_as_in_php("kept_named", &versions, env);
+    }
+}
+
+#[test]
+fn typed_parameters_ask_again_what_a_type_takes() {
+    let versions = [1, 1, 2, 2, 3, 3, 1, 2, 4, 4, 5, 5, 2, 1, 3, 2];
+    for env in WAYS {
+        requests_answer_as_in_php("kept_types", &versions, env);
+    }
+}
+
+#[test]
+fn properties_with_a_set_hook_alone_are_read_as_others() {
+    for env in WAYS {
+        requests_answer_as_in_php("kept_hooked", &[1, 1, 2, 2, 1, 3, 4, 3, 1], env);
     }
 }

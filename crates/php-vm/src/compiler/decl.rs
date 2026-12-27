@@ -1497,7 +1497,7 @@ impl DeclMeta {
                     }
                     if md.name.eq_ignore_case("__tostring") && uf.return_type.is_none() {
                         uf.return_type =
-                            Some(crate::types::TypeDecl::simple(crate::types::mask::STRING));
+                            Some(crate::types::TypeDecl::simple(crate::types::mask::STRING).into());
                     }
                     if is_ctor {
                         uf.flags |= flags::CTOR;
@@ -2134,7 +2134,7 @@ impl DeclMeta {
                 non_static(self)?;
                 public(self);
                 ret_type(self, m::ARRAY | m::NULL, "?array")?;
-                if uf.return_type.as_ref().is_some_and(TypeDecl::allows_null) {
+                if uf.return_type.as_deref().is_some_and(TypeDecl::allows_null) {
                     self.warnings.push((8192, format!("Returning null from {cname}::__debugInfo() is deprecated, make the return type non-nullable and return an empty array instead"), line));
                 }
             }
@@ -2229,7 +2229,7 @@ pub(crate) fn is_superglobal_or_globals(n: &[u8]) -> bool {
     super::is_superglobal(n) || n == b"GLOBALS"
 }
 
-fn is_builtin_type(lc: &[u8]) -> bool {
+pub(crate) fn is_builtin_type(lc: &[u8]) -> bool {
     matches!(
         lc,
         b"int"

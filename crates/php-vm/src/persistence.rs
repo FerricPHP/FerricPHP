@@ -166,7 +166,7 @@ impl ImageBuilder {
                 // Its op array on C's ops (`Vm::eval_const_expr` runs it),
                 // copied with the code, as a function's is.
                 if let Some(oa) = code.zend.get() {
-                    if copy.zend.get().is_none() {
+                    if !copy.zend.is_set() {
                         let c = self.zend_op_array(oa, std::ptr::null());
                         let _ = copy.zend.set(c);
                     }
@@ -203,8 +203,8 @@ impl ImageBuilder {
             .iter()
             .map(|p| {
                 let mut p = p.clone();
-                p.default_expr = p.default_expr.as_ref().map(|e| self.expr(e));
-                p.attributes = self.attributes(&p.attributes);
+                p.default_expr = p.default_expr.as_deref().map(|e| Box::new(self.expr(e)));
+                p.attributes = self.attributes(&p.attributes).into();
                 p
             })
             .collect();
@@ -245,10 +245,10 @@ impl ImageBuilder {
             line_start: original.line_start,
             line_end: original.line_end,
             doc_comment: original.doc_comment.clone(),
-            statics: RefCell::new(Vec::new()),
+            statics: crate::func::Statics::default(),
             uses: original.uses.clone(),
             class_name: original.class_name.clone(),
-            attributes: self.attributes(&original.attributes),
+            attributes: self.attributes(&original.attributes).into(),
             hook_prop: original.hook_prop.clone(),
             call_shape: crate::func::CallShape::default(),
         });
@@ -256,7 +256,7 @@ impl ImageBuilder {
         // function, copied with the code (once, when two functions share it).
         // (A trait method's copy: made from the trait's now.)
         if let Some(oa) = original.zend_op_array() {
-            if function.code.zend.get().is_none() {
+            if !function.code.zend.is_set() {
                 let statics_of = if oa.statics_of.is_null() {
                     std::ptr::null()
                 } else {
@@ -719,7 +719,7 @@ impl Vm {
             return Err(status.max(1));
         }
         let mut image = ImageBuilder::default();
-        let functions: Vec<(ZStr, Rc<UserFunction>)> = self
+        let mut functions: Vec<(ZStr, Rc<UserFunction>)> = self
             .functions
             .iter()
             .filter_map(|(name, f)| match f {
@@ -727,6 +727,9 @@ impl Vm {
                 Func::Builtin(_) => None,
             })
             .collect();
+        // (`zend_accel_move_user_functions` takes them off the function table
+        // from its end: the last one declared is the first.)
+        functions.reverse();
         // The preloaded classes in the declaration order (each file's own
         // order), then as `preload_sort_classes()` leaves the script's
         // class table.
@@ -968,6 +971,26 @@ thread_local! {
     /// freed and its address reused by other declarations).
     static INSTALLED_IMAGE: RefCell<Option<(Rc<PreloadInfo>, Rc<InstalledImage>)>> =
         const { RefCell::new(None) };
+}
+
+/// The strings of this thread's [`InstalledImage`] that lie in `range`.
+#[cfg(debug_assertions)]
+#[must_use]
+pub fn installed_strings_within(range: std::ops::Range<usize>) -> Vec<String> {
+    let Some((info, image)) = INSTALLED_IMAGE.with(|i| i.borrow().clone()) else {
+        return Vec::new();
+    };
+    let all = PersistentDeclarations {
+        functions: image.functions.clone(),
+        classes: image.classes.clone(),
+        install_order: Vec::new(),
+        aliases: Vec::new(),
+        units: image.units.clone(),
+        halt_offsets: HashMap::new(),
+        parsed_sources: HashMap::new(),
+        info,
+    };
+    php_memlimit::persistent(|| crate::bytecode_cache::strings_within(&all, range))
 }
 
 fn installed_image(persistent: &PersistentDeclarations) -> Rc<InstalledImage> {

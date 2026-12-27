@@ -170,14 +170,15 @@ pub struct SharedScript {
     /// copy under this id, so a script cached again after a restart or an
     /// invalidation is never mistaken for the old one.
     pub id: u64,
+    // (What every include of the script reads and writes, side by side.)
+    corrupted: AtomicBool,
+    timestamp: AtomicI64,
+    revalidate: AtomicI64,
+    last_used: AtomicI64,
+    hits: AtomicU64,
     path: *const u8,
     path_len: usize,
-    timestamp: AtomicI64,
-    corrupted: AtomicBool,
     memory_consumption: usize,
-    hits: AtomicU64,
-    last_used: AtomicI64,
-    revalidate: AtomicI64,
     /// Address of the serialized compiled script in the payload region, or
     /// 0 while there is none. Set once, after `payload_len`.
     payload: AtomicUsize,
@@ -242,11 +243,11 @@ impl SharedScript {
         self.revalidate.store(at, Ordering::Relaxed);
     }
 
-    /// Counts a hit at `now` (`ZCSG(hits)++` and the script's own count,
-    /// with `last_used`).
+    /// Counts a hit at `now` (`dynamic_members.hits++` and `last_used`; as
+    /// there, one of two hits counted at the same moment may be lost).
     pub fn record_hit(&self, now: i64) {
         self.last_used.store(now, Ordering::Relaxed);
-        self.hits.fetch_add(1, Ordering::Relaxed);
+        count_one(&self.hits);
     }
 
     /// Sets `last_used` without counting a hit.
@@ -269,6 +270,13 @@ impl SharedScript {
             std::slice::from_raw_parts(ptr as *const u8, self.payload_len.load(Ordering::Relaxed))
         })
     }
+}
+
+/// Adds one to a count, as `persistent_compile_file` counts hits: without
+/// a locked instruction, which waits for every load before it. One counted
+/// by another process at the same moment may be lost.
+fn count_one(n: &AtomicU64) {
+    n.store(n.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
 }
 
 /// `ZEND_ACCEL_HASH_INDIRECT`: bit 0 of an entry's data marks an indirect
@@ -1146,9 +1154,9 @@ impl Shm {
     pub fn manual_restarts(&self) -> u64 {
         self.g().manual_restarts.load(Ordering::Relaxed)
     }
-    /// Counts a hit (`ZCSG(hits)++`).
+    /// Counts a hit (`ZCSG(hits)++`: "may lose one hit").
     pub fn count_hit(&self) {
-        self.g().hits.fetch_add(1, Ordering::Relaxed);
+        count_one(&self.g().hits);
     }
     /// Counts a miss (`ZCSG(misses)++`).
     pub fn count_miss(&self) {
@@ -1610,6 +1618,12 @@ impl Shm {
     /// the script was discarded), which leaves the script cached as it was.
     /// The bytes are not charged to the accounted memory.
     pub fn set_payload(&self, script: &SharedScript, bytes: &[u8]) -> bool {
+        self.set_payload_parts(script, &[bytes])
+    }
+
+    /// [`Shm::set_payload`] of `parts`, one after the other.
+    pub fn set_payload_parts(&self, script: &SharedScript, parts: &[&[u8]]) -> bool {
+        let len = parts.iter().map(|p| p.len()).sum::<usize>();
         let _lock = self.lock();
         if script.payload.load(Ordering::Acquire) != 0 {
             return true;
@@ -1619,7 +1633,7 @@ impl Shm {
         }
         let g = self.g();
         let top = g.payload_top.load(Ordering::Relaxed) as usize;
-        let Some(end) = top.checked_add(aligned(bytes.len().max(1))) else {
+        let Some(end) = top.checked_add(aligned(len.max(1))) else {
             return false;
         };
         if end > g.payload_end as usize {
@@ -1628,10 +1642,14 @@ impl Shm {
         // SAFETY: `top..end` is inside the payload region of the mapping,
         // handed out once under the lock.
         let dst = unsafe { self.base.add(top) };
-        // SAFETY: `dst` has room for `bytes.len()` bytes (see above).
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+        let mut at = 0;
+        for p in parts {
+            // SAFETY: `dst` has room for `len` bytes, all parts' (see above).
+            unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), dst.add(at), p.len()) };
+            at += p.len();
+        }
         g.payload_top.store(end as u64, Ordering::Relaxed);
-        script.payload_len.store(bytes.len(), Ordering::Relaxed);
+        script.payload_len.store(len, Ordering::Relaxed);
         script.payload.store(dst as usize, Ordering::Release);
         true
     }
@@ -2550,7 +2568,7 @@ mod tests {
         };
         let used = shm.used_memory();
         assert!(s.payload().is_none());
-        assert!(shm.set_payload(s, b"compiled bytes"));
+        assert!(shm.set_payload_parts(s, &[b"compiled", b"", b" bytes"]));
         assert_eq!(s.payload(), Some(&b"compiled bytes"[..]));
         assert_eq!(shm.used_memory(), used);
         assert_eq!(shm.payload_used(), 16);

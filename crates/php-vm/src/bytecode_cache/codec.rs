@@ -15,9 +15,12 @@
 //! ref: `ext/opcache/zend_file_cache.c` (`zend_file_cache_serialize_zval`,
 //! `zend_file_cache_serialize_interned`, `zend_file_cache_serialize_hash`)
 
-use php_runtime::{ArrayKey, BinaryOp, Value, ZArray, ZStr};
+use crate::few::Few;
+use php_runtime::string::{append_uncounted_block, uncounted_block_size, UNCOUNTED_BLOCK_TEXT};
+use php_runtime::{ArrayKey, BinaryOp, HashTable, Value, ZArray, ZStr};
 use php_runtime::{KeyOwned, KeyRef, Kind};
 use rustc_hash::FxHashMap;
+use std::cell::RefCell;
 use std::fmt;
 
 /// Why a cached image could not be decoded. Any decode error makes the
@@ -54,6 +57,11 @@ const STR_INTERNED: u8 = 1;
 /// String flag: the string carries `IS_STR_VALID_UTF8`.
 const STR_VALID_UTF8: u8 = 2;
 
+/// String flag: the record is a block a [`ZStr`] can point at, where the
+/// image lies ([`StringTable`]); the string is not interned, and too long to
+/// be held in the word.
+const STR_BLOCK: u8 = 4;
+
 /// Not in the string table with these flags.
 const NO_ID: u32 = u32::MAX;
 
@@ -64,7 +72,23 @@ pub struct Writer {
     /// `(string, flags)` of every distinct string, in first-use order.
     strings: Vec<(ZStr, u8)>,
     /// By string, its id with each value of the flags ([`NO_ID`]: none).
-    string_ids: FxHashMap<ZStr, [u32; 4]>,
+    string_ids: FxHashMap<ByHash, [u32; 4]>,
+    /// Addresses, and the strings met that lie there ([`Writer::watch`]).
+    #[cfg(debug_assertions)]
+    watched: (std::ops::Range<usize>, Vec<String>),
+}
+
+/// A string found by the hash it carries (`zend_string_hash_val`): a script
+/// names each of its strings a few times, and hashing their bytes anew each
+/// time, and once more for each new one, was most of what the table cost.
+#[derive(Debug, PartialEq, Eq)]
+struct ByHash(ZStr);
+
+impl std::hash::Hash for ByHash {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.0.hash_value());
+    }
 }
 
 impl Writer {
@@ -74,6 +98,8 @@ impl Writer {
         Writer {
             // (A script's image is often this long.)
             buf: Vec::with_capacity(1 << 14),
+            // (Few have more, and growing it moves every string.)
+            string_ids: FxHashMap::with_capacity_and_hasher(200, rustc_hash::FxBuildHasher),
             ..Self::default()
         }
     }
@@ -88,22 +114,60 @@ impl Writer {
     /// table, the body.
     #[must_use]
     pub fn finish(self, prefix: &[u8]) -> Vec<u8> {
-        let strings: usize = self.strings.iter().map(|(s, _)| s.len() + 9).sum();
-        let table_len = 8 + strings;
+        let (mut image, body) = self.finish_in_two(prefix);
+        image.extend_from_slice(&body);
+        image
+    }
+
+    /// [`finish`](Self::finish)'s image as what comes before the body and the
+    /// body, to be put together where the image goes: most of it is the body.
+    #[must_use]
+    pub fn finish_in_two(self, prefix: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let is_block = |s: &ZStr, flags: u8| flags & STR_INTERNED == 0 && s.len() > BLOCK_FROM;
+        let mut offsets = Vec::with_capacity(self.strings.len() + 1);
+        let mut records_len = 0;
+        for (s, flags) in &self.strings {
+            offsets.push(table_u32(records_len));
+            records_len += 5;
+            records_len = if is_block(s, *flags) {
+                records_len.next_multiple_of(8) + uncounted_block_size(s.len())
+            } else {
+                records_len + s.len()
+            };
+        }
+        // (An even number, so that the records are aligned as the image is.)
+        if offsets.len() % 2 != 0 {
+            offsets.push(0);
+        }
+        let table_len = 8 + 4 * offsets.len() + records_len;
         let mut out = Writer {
-            buf: Vec::with_capacity(prefix.len() + 8 + table_len + self.buf.len()),
+            buf: Vec::with_capacity(prefix.len() + 8 + table_len),
             ..Writer::default()
         };
         out.buf.extend_from_slice(prefix);
         out.count(table_len);
         out.count(self.strings.len());
+        // Where each string's record begins, so that a function's body can
+        // be read without the strings before its own ([`StringTable`]).
+        for at in offsets {
+            out.u32(at);
+        }
+        let records = out.buf.len();
         for (s, flags) in &self.strings {
-            out.u8(*flags);
-            out.bytes(s.as_bytes());
+            let block = is_block(s, *flags);
+            out.u8(flags | if block { STR_BLOCK } else { 0 });
+            out.u32(table_u32(s.len()));
+            if block {
+                let at = (out.buf.len() - records).next_multiple_of(8);
+                out.buf.resize(records + at, 0);
+                let utf8 = flags & STR_VALID_UTF8 != 0;
+                append_uncounted_block(&mut out.buf, s.as_bytes(), utf8);
+            } else {
+                out.buf.extend_from_slice(s.as_bytes());
+            }
         }
         debug_assert_eq!(out.buf.len(), prefix.len() + 8 + table_len);
-        out.buf.extend_from_slice(&self.buf);
-        out.buf
+        (out.buf, self.buf)
     }
 
     /// One byte.
@@ -148,13 +212,49 @@ impl Writer {
         self.buf.extend_from_slice(b);
     }
 
+    /// `f` of each of `items`, one after the other.
+    pub(crate) fn records<T, const N: usize>(&mut self, items: &[T], f: impl Fn(&T) -> [u8; N]) {
+        self.buf.reserve(items.len() * N);
+        self.buf.extend(items.iter().flat_map(f));
+    }
+
+    /// What `f` writes, after its length, so that a reader can leave it for
+    /// later ([`Reader::sized`]); where that is in the body.
+    pub(crate) fn sized(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> EResult,
+    ) -> EResult<std::ops::Range<usize>> {
+        let at = self.buf.len();
+        self.u32(0);
+        f(self)?;
+        let len = table_u32(self.buf.len() - at - 4);
+        self.buf[at..at + 4].copy_from_slice(&len.to_le_bytes());
+        Ok(at + 4..self.buf.len())
+    }
+
     /// A Rust string (warnings, default texts).
     pub fn string(&mut self, s: &str) {
         self.bytes(s.as_bytes());
     }
 
+    /// Notes the strings written from now on that lie in `range`.
+    #[cfg(debug_assertions)]
+    pub(crate) fn watch(&mut self, range: std::ops::Range<usize>) {
+        self.watched.0 = range;
+    }
+
+    /// What [`Writer::watch`] noted.
+    #[cfg(debug_assertions)]
+    pub(crate) fn watched(self) -> Vec<String> {
+        self.watched.1
+    }
+
     /// A [`ZStr`] as an index into the string table.
     pub fn zstr(&mut self, s: &ZStr) {
+        #[cfg(debug_assertions)]
+        if self.watched.0.contains(&s.as_bytes().as_ptr().addr()) {
+            self.watched.1.push(format!("{s:?}"));
+        }
         let mut flags = 0;
         if s.is_interned() {
             flags |= STR_INTERNED;
@@ -162,17 +262,146 @@ impl Writer {
         if s.is_valid_utf8() {
             flags |= STR_VALID_UTF8;
         }
-        let known = self.string_ids.get(s).copied().unwrap_or([NO_ID; 4]);
-        let mut id = known[usize::from(flags)];
-        if id == NO_ID {
-            id = u32::try_from(self.strings.len()).unwrap_or(NO_ID);
+        let ids = self.string_ids.entry(ByHash(s.clone()));
+        let id = &mut ids.or_insert([NO_ID; 4])[usize::from(flags)];
+        if *id == NO_ID {
+            *id = u32::try_from(self.strings.len()).unwrap_or(NO_ID);
             self.strings.push((s.clone(), flags));
-            let mut ids = known;
-            ids[usize::from(flags)] = id;
-            self.string_ids.insert(s.clone(), ids);
         }
+        let id = *id;
         self.u32(id);
     }
+}
+
+/// A length or offset of an image, which `u32` holds: past it, a value no
+/// reader accepts (a compiled script is indexed by `u32` throughout).
+fn table_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Strings longer than this that are not interned (doc comments, mostly) are
+/// stored as blocks. (A shorter one may be held in the word.)
+const BLOCK_FROM: usize = 16;
+
+/// The string table of an image: the number of strings, where each one's
+/// record begins, the records: flags, length, bytes, or for the long strings
+/// that are not interned the block of an uncounted string, at a multiple of 8
+/// from the image's start. In the shared segment such a string is not copied
+/// (`zend_accel_memdup` of a doc comment in `zend_persist.c`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StringTable<'a> {
+    len: usize,
+    offsets: &'a [u8],
+    records: &'a [u8],
+    /// Whether strings may point into `records` ([`StringTable::in_place`]).
+    lasting: bool,
+}
+
+impl<'a> StringTable<'a> {
+    pub(crate) fn new(table: &'a [u8]) -> DResult<Self> {
+        const LONG: DecodeError = DecodeError("length exceeds input");
+        let (n, rest) = table
+            .split_first_chunk::<8>()
+            .ok_or(DecodeError("truncated"))?;
+        let len = usize::try_from(u64::from_le_bytes(*n)).map_err(|_| LONG)?;
+        let (offsets, records) = len
+            .checked_next_multiple_of(2)
+            .and_then(|n| n.checked_mul(4))
+            .and_then(|n| rest.split_at_checked(n))
+            .ok_or(LONG)?;
+        Ok(StringTable {
+            len,
+            offsets,
+            records,
+            lasting: false,
+        })
+    }
+
+    /// The table, for strings that point into it.
+    ///
+    /// # Safety
+    /// The table's bytes stay what they are as long as any string read from
+    /// it, or a copy of one, is looked at.
+    pub(crate) unsafe fn in_place(self) -> Self {
+        StringTable {
+            lasting: true,
+            ..self
+        }
+    }
+
+    /// The flags and bytes of string `id`, and where its record ends.
+    fn get(self, id: usize) -> DResult<(u8, &'a [u8], usize)> {
+        let at = (self.offsets)
+            .get(id * 4..id * 4 + 4)
+            .filter(|_| id < self.len)
+            .and_then(|b| b.first_chunk::<4>())
+            .ok_or(DecodeError("string index out of range"))?;
+        let at = u32::from_le_bytes(*at) as usize;
+        let mut r = Reader {
+            data: self.records,
+            pos: at.min(self.records.len()),
+            strings: Strings::All(Vec::new()),
+        };
+        let flags = r.u8()?;
+        let len = r.u32()? as usize;
+        if flags & STR_BLOCK == 0 {
+            let bytes = r.take(len)?;
+            return Ok((flags, bytes, r.pos));
+        }
+        r.take(r.pos.next_multiple_of(8) - r.pos)?;
+        let block = r.take(php_runtime::string::uncounted_block_size(len))?;
+        let bytes = block
+            .get(UNCOUNTED_BLOCK_TEXT..UNCOUNTED_BLOCK_TEXT + len)
+            .ok_or(DecodeError("truncated"))?;
+        Ok((flags, bytes, r.pos))
+    }
+
+    /// String `id`, a new one unless it is interned.
+    fn make(self, id: usize) -> DResult<ZStr> {
+        let (flags, bytes, _) = self.get(id)?;
+        if self.lasting && flags & STR_BLOCK != 0 {
+            let block = bytes
+                .as_ptr()
+                .wrapping_sub(UNCOUNTED_BLOCK_TEXT - 1)
+                .cast_mut();
+            if block.addr() % 8 == 1 {
+                // SAFETY: the block `Writer::finish` made for the string
+                // (`get` found all of it within the table), at an address as
+                // it needs one; it lasts (`in_place`), and an uncounted
+                // static block is never written.
+                return Ok(unsafe { php_runtime::string::zstr_from_uncounted(block) });
+            }
+        }
+        let s = if flags & STR_INTERNED != 0 {
+            // (The unit outlives the request that reads it.)
+            ZStr::intern_permanent(bytes)
+        } else {
+            ZStr::from(bytes)
+        };
+        if flags & STR_VALID_UTF8 != 0 {
+            s.mark_valid_utf8();
+        }
+        Ok(s)
+    }
+}
+
+/// The strings of an image read in parts that are not interned, by their
+/// index: each is one string however many parts name it, as when the image
+/// is read in one go.
+pub(crate) type CountedStrings = RefCell<FxHashMap<u32, ZStr>>;
+
+/// Where a [`Reader`] takes the strings from that its input names by index.
+#[derive(Debug)]
+enum Strings<'a> {
+    /// The whole table, read before the rest.
+    All(Vec<ZStr>),
+    /// Each when it is first named.
+    Asked {
+        table: StringTable<'a>,
+        /// By index, those named before; empty to look each up again.
+        seen: Vec<Option<ZStr>>,
+        counted: &'a CountedStrings,
+    },
 }
 
 /// Reads an encoded graph back.
@@ -180,7 +409,7 @@ impl Writer {
 pub struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
-    strings: Vec<ZStr>,
+    strings: Strings<'a>,
 }
 
 impl<'a> Reader<'a> {
@@ -190,33 +419,59 @@ impl<'a> Reader<'a> {
     /// # Errors
     /// When the string table is truncated or malformed.
     pub fn new(string_table: &[u8], body: &'a [u8]) -> DResult<Self> {
-        let mut table = Reader {
-            data: string_table,
-            pos: 0,
-            strings: Vec::new(),
-        };
-        let n = table.count()?;
-        let mut strings = prealloc(n);
-        for _ in 0..n {
-            let flags = table.u8()?;
-            let bytes = table.bytes()?;
-            let s = if flags & STR_INTERNED != 0 {
-                // (The unit outlives the request that reads it.)
-                ZStr::intern_permanent(bytes)
-            } else {
-                ZStr::from(bytes)
-            };
-            if flags & STR_VALID_UTF8 != 0 {
-                s.mark_valid_utf8();
-            }
-            strings.push(s);
+        let table = StringTable::new(string_table)?;
+        let mut strings = prealloc(table.len);
+        let mut end = 0;
+        for id in 0..table.len {
+            strings.push(table.make(id)?);
+            end = table.get(id)?.2;
         }
-        table.expect_end()?;
+        if end != table.records.len() {
+            return Err(DecodeError("trailing bytes"));
+        }
         Ok(Reader {
             data: body,
             pos: 0,
-            strings,
+            strings: Strings::All(strings),
         })
+    }
+
+    /// A reader over `body` that takes a string from `table` only when the
+    /// input names it. `long`: `body` names many, some of them often.
+    pub(crate) fn asking(
+        table: StringTable<'a>,
+        body: &'a [u8],
+        counted: &'a CountedStrings,
+        long: bool,
+    ) -> Self {
+        Reader {
+            data: body,
+            pos: 0,
+            strings: Strings::Asked {
+                table,
+                seen: vec![None; if long { table.len } else { 0 }],
+                counted,
+            },
+        }
+    }
+
+    /// Where the next byte is read.
+    pub(crate) fn position(&self) -> usize {
+        self.pos
+    }
+
+    /// The length of what [`Writer::sized`] wrote, which follows.
+    pub(crate) fn sized(&mut self) -> DResult<usize> {
+        let n = self.u32()? as usize;
+        if n > self.data.len() - self.pos {
+            return Err(DecodeError("length exceeds input"));
+        }
+        Ok(n)
+    }
+
+    /// Leaves out `n` bytes.
+    pub(crate) fn skip(&mut self, n: usize) -> DResult<()> {
+        self.take(n).map(|_| ())
     }
 
     /// Fails unless every byte was consumed.
@@ -335,11 +590,37 @@ impl<'a> Reader<'a> {
     /// # Errors
     /// When the index is out of range.
     pub fn zstr(&mut self) -> DResult<ZStr> {
-        let id = self.u32()? as usize;
-        self.strings
-            .get(id)
-            .cloned()
-            .ok_or(DecodeError("string index out of range"))
+        let id = self.u32()?;
+        let at = id as usize;
+        match &mut self.strings {
+            Strings::All(strings) => strings
+                .get(at)
+                .cloned()
+                .ok_or(DecodeError("string index out of range")),
+            Strings::Asked {
+                table,
+                seen,
+                counted,
+            } => {
+                if let Some(Some(s)) = seen.get(at) {
+                    return Ok(s.clone());
+                }
+                let known = counted.borrow().get(&id).cloned();
+                let s = if let Some(s) = known {
+                    s
+                } else {
+                    let s = table.make(at)?;
+                    if !s.is_interned() {
+                        counted.borrow_mut().insert(id, s.clone());
+                    }
+                    s
+                };
+                if let Some(slot) = seen.get_mut(at) {
+                    *slot = Some(s.clone());
+                }
+                Ok(s)
+            }
+        }
     }
 }
 
@@ -430,6 +711,16 @@ impl Codec for String {
     }
 }
 
+impl Codec for Box<str> {
+    fn encode(&self, w: &mut Writer) -> EResult {
+        w.string(self);
+        Ok(())
+    }
+    fn decode(r: &mut Reader<'_>) -> DResult<Self> {
+        r.string().map(String::into_boxed_str)
+    }
+}
+
 impl Codec for ZStr {
     fn encode(&self, w: &mut Writer) -> EResult {
         w.zstr(self);
@@ -486,6 +777,16 @@ impl<T: Codec> Codec for Vec<T> {
             out.push(T::decode(r)?);
         }
         Ok(out)
+    }
+}
+
+impl<T: Codec> Codec for Few<T> {
+    fn encode(&self, w: &mut Writer) -> EResult {
+        w.count(self.len());
+        self.iter().try_for_each(|v| v.encode(w))
+    }
+    fn decode(r: &mut Reader<'_>) -> DResult<Self> {
+        Vec::decode(r).map(Few::from)
     }
 }
 
@@ -677,12 +978,37 @@ impl Codec for ArrayKey {
     }
 }
 
-/// A constant array: its packed flag, next free index and entries in
-/// order (`zend_file_cache_serialize_hash`).
+/// The most slots of a list with holes that is read back, unless it has an
+/// element in every eighth: a damaged image must not ask for more memory.
+const MAX_SPARSE_SLOTS: usize = 1 << 20;
+
+/// Whether a list of `count` elements in `slots` slots is one the reader
+/// makes.
+fn packed_slots_ok(slots: usize, count: usize) -> bool {
+    slots >= count && (slots <= MAX_SPARSE_SLOTS || slots / 8 <= count)
+}
+
+/// A constant array: its layout, next free index and entries in order
+/// (`zend_file_cache_serialize_hash`). The layout is written, not found again
+/// from the keys: a jump table (`ZEND_MATCH`) with the keys 1, 2, 3 is a hash
+/// where an array literal with them is a list with a hole, and
+/// `debug_zval_dump()` tells the two apart.
 fn encode_array(a: &ZArray, w: &mut Writer) -> EResult {
     w.bool(a.is_packed());
     w.i64(a.next_free_element());
     w.count(a.len());
+    if a.is_packed() {
+        // The slots up to the last element, whose keys ascend.
+        let slots = match a.iter().next_back().map(|(k, _)| k.clone().into_owned()) {
+            None => 0,
+            Some(KeyOwned::Int(i)) => usize::try_from(i).map_or(usize::MAX, |i| i + 1),
+            Some(KeyOwned::Str(_)) => return Err(EncodeError("string key in a list")),
+        };
+        if !packed_slots_ok(slots, a.len()) {
+            return Err(EncodeError("list with too many holes"));
+        }
+        w.u32(table_u32(slots));
+    }
     for (k, v) in a {
         k.encode(w)?;
         v.encode(w)?;
@@ -690,37 +1016,36 @@ fn encode_array(a: &ZArray, w: &mut Writer) -> EResult {
     Ok(())
 }
 
-/// Rebuilds a constant array: a packed array by appending (so it stays
-/// packed), a hash by inserting in order.
+/// Reads what [`encode_array`] wrote, into a table of that layout.
 fn decode_array(r: &mut Reader<'_>) -> DResult<ZArray> {
     let packed = r.bool()?;
     let next_free = r.i64()?;
     let count = r.count()?;
-    let mut array = ZArray::with_capacity(count.min(PREALLOC_LIMIT));
-    {
-        let table = array.make_mut();
-        for _ in 0..count {
-            let key = ArrayKey::decode(r)?;
-            let value = Value::decode(r)?;
-            match key.into_owned() {
-                KeyOwned::Int(i) if packed && i == table.next_index() => {
-                    table
-                        .push(value)
-                        .map_err(|_| DecodeError("packed array append"))?;
-                }
-                KeyOwned::Int(i) => {
-                    table.insert(ArrayKey::Int(i), value);
-                }
-                KeyOwned::Str(s) => {
-                    table.insert(ArrayKey::Str(s), value);
-                }
-            }
+    let mut table = if packed {
+        let slots = r.u32()? as usize;
+        if !packed_slots_ok(slots, count) {
+            return Err(DecodeError("array layout"));
         }
+        // (With room for the last key at once, no hole before it makes the
+        // list a hash.)
+        HashTable::with_capacity(slots)
+    } else {
+        HashTable::with_capacity_mixed(count.min(PREALLOC_LIMIT))
+    };
+    for _ in 0..count {
+        let key = ArrayKey::decode(r)?;
+        table.insert(key, Value::decode(r)?);
     }
-    if array.is_packed() != packed || (count > 0 && array.next_free_element() != next_free) {
+    if table.is_packed() != packed || table.len() != count {
         return Err(DecodeError("array layout mismatch"));
     }
-    Ok(array)
+    if table.next_free_element() != next_free {
+        table.set_next_free_element(next_free);
+    }
+    if count == 0 && packed && next_free == HashTable::new().next_free_element() {
+        return Ok(ZArray::new());
+    }
+    Ok(ZArray::from_table(table))
 }
 
 #[cfg(test)]
@@ -809,6 +1134,52 @@ mod tests {
         };
         assert!(inner_back.is_packed());
         assert_eq!(inner_back.len(), 2);
+    }
+
+    /// An array comes back in the layout it had, whatever its keys would
+    /// make of a new one, with its next index.
+    #[test]
+    fn arrays_keep_their_layout_and_next_index() {
+        let ints = |mut t: HashTable, keys: &[i64]| {
+            for &k in keys {
+                t.insert(k, Value::Int(k ^ 1));
+            }
+            t
+        };
+        let mut shorter = ints(HashTable::new(), &[0, 1, 2]);
+        shorter.set_next_free_element(9);
+        let mut nothing = HashTable::new();
+        nothing.set_next_free_element(4);
+        let tables = [
+            ints(HashTable::with_capacity_mixed(3), &[1, 2, 3]),
+            ints(HashTable::with_capacity_mixed(3), &[0, 1, 2]),
+            ints(HashTable::with_capacity_mixed(3), &[-5, 7, 3]),
+            ints(HashTable::with_capacity_mixed(3), &[]),
+            ints(HashTable::new(), &[1, 2, 3]),
+            ints(HashTable::with_capacity(1000), &[3, 900]),
+            ints(HashTable::new(), &[]),
+            ints(HashTable::new(), &[i64::MAX]),
+            shorter,
+            nothing,
+        ];
+        for t in tables {
+            let (packed, next) = (t.is_packed(), t.next_free_element());
+            let a = ZArray::from_table(t);
+            let Owned::Array(b) = roundtrip(&Value::Array(a.clone())).into_owned() else {
+                panic!("not an array")
+            };
+            let of = |a: &ZArray| {
+                a.iter()
+                    .map(|(k, v)| format!("{k:?} {v:?}"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(of(&a), of(&b));
+            assert_eq!(
+                (b.is_packed(), b.next_free_element()),
+                (packed, next),
+                "{a:?}"
+            );
+        }
     }
 
     #[test]

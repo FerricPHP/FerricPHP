@@ -606,12 +606,9 @@ pub(crate) fn func_location(f: &Func) -> (ZStr, u32) {
 
 fn render_default(p: &ParamInfo, f: &Func, scope: &ZStr) -> String {
     if !f.is_user() {
-        return p
-            .default_text
-            .clone()
-            .unwrap_or_else(|| "<default>".to_string());
+        return p.default_text.as_deref().unwrap_or("<default>").to_string();
     }
-    if let Some(ConstExpr::Value(v)) = &p.default_expr {
+    if let Some(ConstExpr::Value(v)) = p.default_expr.as_deref() {
         match v.kind() {
             Kind::Bool(false) => "false".into(),
             Kind::Bool(true) => "true".into(),
@@ -645,7 +642,7 @@ fn render_default(p: &ParamInfo, f: &Func, scope: &ZStr) -> String {
         if t.eq_ignore_ascii_case("self::class") && !scope.is_empty() {
             return render_default(
                 &ParamInfo {
-                    default_expr: Some(ConstExpr::Value(Value::Str(scope.clone()))),
+                    default_expr: Some(Box::new(ConstExpr::Value(Value::Str(scope.clone())))),
                     ..p.clone()
                 },
                 f,

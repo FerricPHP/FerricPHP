@@ -714,7 +714,8 @@ impl<A> CountingAlloc<A> {
         let r = f();
         drop(guard);
         let after = self.raw_usage();
-        if after != before {
+        // (A peak that only blocks freed again in the scope raised goes back.)
+        if after != before || self.peak.load(Relaxed) != peak {
             let base = self.baseline.load(Relaxed);
             let (base, peak) = if after > before {
                 let d = after - before;

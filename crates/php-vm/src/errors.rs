@@ -891,6 +891,10 @@ impl Vm {
                 std::process::exit(1);
             }
         }
+        // `zend_post_deactivate_modules()`.
+        for i in 0..self.post_deactivate_hooks.len() {
+            self.post_deactivate_hooks[i](self);
+        }
     }
 
     /// Runs `f` as `shutdown_executor()` runs `zend_close_rsrc_list()`,

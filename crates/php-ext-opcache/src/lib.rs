@@ -22,6 +22,7 @@ pub use php_opcache::{JitBuffer, JitConfig, JitTraceInfo, JitTraceTracker};
 use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
 use php_support::ini::{Access, IniDirective, ModifyHandler};
+use php_vm::bytecode_cache::body::{Bodies, Place};
 use php_vm::compiler::CompiledUnit;
 use php_vm::ext::{Args, Extension, InfoItem, ModuleBuilder, Throw, VmResult};
 use php_vm::include::{CompileOutcome, QuickInclude};
@@ -104,6 +105,9 @@ struct ThreadGlobals {
     accelerator_enabled: bool,
     /// `ZCG(counted)`: whether this request holds the SHM byte-1 read lock.
     counted: bool,
+    /// Whether this thread may have strings of the segment that a restart
+    /// gives up ([`forget_segment_strings`]).
+    knows_strings: bool,
     /// `ZCG(request_time)`: `(time_t)sapi_get_request_time()`.
     request_time: i64,
     /// `ZCG(last_restart_time)`: last SHM restart observed by this thread.
@@ -115,6 +119,9 @@ struct ThreadGlobals {
     /// Process/thread-local compiled units keyed by `SharedScript::id`
     /// (until O6 moves compiled bytecode into SHM).
     local_units: HashMap<u64, LocalUnit, std::hash::BuildHasherDefault<IdHasher>>,
+    /// The scripts this request compiled and stored: what it does not use of
+    /// them is left to the segment when it ends ([`leave_unasked`]).
+    compiled: Vec<(Bodies, Place)>,
     /// Preload statistics (until O7 moves preload into SHM).
     preload_stats: Option<PreloadStats>,
     /// Accounting-only JIT buffer (until O8 moves JIT into SHM).
@@ -137,15 +144,32 @@ struct ThreadGlobals {
     /// in `local_units`: compiled locally without counting a miss or
     /// re-adding to SHM.
     hydrate_hit: Option<(ZStr, u64)>,
-    /// What [`opcache_quick_include`] answered before, by the hash of the
-    /// name asked for ([`ThreadGlobals::quick_slot`]); empty until then.
-    quick: Vec<Option<QuickSlot>>,
+    /// What [`opcache_quick_include`] answered before.
+    quick: QuickSlots,
     /// [`Shm::changes`] and `root_hash` as `quick` was filled under.
     quick_tag: Option<(u64, u64)>,
 }
 
-/// The places of [`ThreadGlobals::quick`], a power of two.
-const QUICK_SLOTS: usize = 2048;
+/// The files [`opcache_quick_include`] answered for, by the name asked for.
+///
+/// The slots are in the order the files were first included in, not where
+/// their hashes put them: a page includes much the same files in the same
+/// order every time, so the slot after the one asked for is most likely the
+/// next one, and what including that file reads can be asked for ahead
+/// ([`QuickSlots::prefetch_after`]). Each of these lines is cold, and one
+/// leads to the other.
+#[derive(Default)]
+struct QuickSlots {
+    slots: Vec<QuickSlot>,
+    /// Open addressing by the low bits of a name's key ([`QuickSlots::key`]),
+    /// at most half full, a power of two long: a slot's number plus one,
+    /// below the key's top 16 bits; 0 is free.
+    index: Vec<u32>,
+}
+
+/// The most [`QuickSlots`] (their numbers have 16 bits); it starts again
+/// when they are used up.
+const QUICK_SLOTS: usize = 1 << 14;
 
 /// A file included by [`opcache_quick_include`], under the name it was
 /// asked for by: all that including it again needs to find, in one cache
@@ -153,8 +177,6 @@ const QUICK_SLOTS: usize = 2048;
 /// `local_units` and the unit's code to its path takes ten.
 #[repr(C, align(64))]
 struct QuickSlot {
-    /// `name`'s hash.
-    hash: u64,
     /// The name; one of its own unless the string is there for good.
     name: ZStr,
     /// The script the segment has for `name`.
@@ -165,6 +187,119 @@ struct QuickSlot {
     /// The file's own path (the unit's), and its hash.
     path: ZStr,
     path_hash: u64,
+    /// [`CompiledUnit::read_next`]; null until it is known.
+    ahead: Cell<[*const u8; 3]>,
+}
+
+const _: () = assert!(size_of::<QuickSlot>() == 64);
+
+impl QuickSlots {
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.index.clear();
+    }
+
+    /// What a slot's name is found by. A string there for good, a literal of
+    /// an autoloader's class map say, goes by its address, which is no
+    /// other's: the string itself, which nothing else may have read for long,
+    /// is left alone. A counted one goes by its hash.
+    #[inline]
+    fn key(name: &ZStr) -> u64 {
+        if name.is_counted() {
+            name.hash_value()
+        } else {
+            (name.identity().0 as u64)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .rotate_left(32)
+        }
+    }
+
+    /// The part of a name's key that is kept in the index.
+    fn tag(key: u64) -> u32 {
+        (key >> 32) as u32 & 0xffff_0000
+    }
+
+    /// The number of the slot for `name`.
+    #[inline]
+    fn find(&self, name: &ZStr) -> Option<usize> {
+        self.find_by(Self::key(name), name).or_else(|| {
+            // (A string interned for the request, which a slot has as one of
+            // its own.)
+            (!name.is_counted()).then(|| self.find_by(name.hash_value(), name))?
+        })
+    }
+
+    /// The number of the slot for `name` among those of this key.
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)] // the low bits are meant
+    fn find_by(&self, key: u64, name: &ZStr) -> Option<usize> {
+        let mask = self.index.len().checked_sub(1)?;
+        let mut at = key as usize & mask;
+        loop {
+            // (Always there; an entry is free, so this ends.)
+            let e = *self.index.get(at)?;
+            if e == 0 {
+                return None;
+            }
+            if e & 0xffff_0000 == Self::tag(key) {
+                let i = (e & 0xffff) as usize - 1;
+                let s = self.slots.get(i)?;
+                if ZStr::ptr_eq(&s.name, name) || s.name == *name {
+                    return Some(i);
+                }
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    /// Keeps `slot`, in the place of one of the same name.
+    fn keep(&mut self, slot: QuickSlot) {
+        if let Some(i) = self.find(&slot.name) {
+            self.slots[i] = slot;
+            return;
+        }
+        if self.slots.len() == QUICK_SLOTS {
+            self.clear();
+        }
+        self.slots.push(slot);
+        if self.slots.len() * 2 > self.index.len() {
+            let len = (self.index.len() * 2).max(1024);
+            self.index.clear();
+            self.index.resize(len, 0);
+            for i in 0..self.slots.len() {
+                self.list(i);
+            }
+        } else {
+            self.list(self.slots.len() - 1);
+        }
+    }
+
+    /// Lists the slot `i` in the index, which has room.
+    #[allow(clippy::cast_possible_truncation)] // as in `find`; `QUICK_SLOTS`
+    fn list(&mut self, i: usize) {
+        let key = Self::key(&self.slots[i].name);
+        let mask = self.index.len() - 1;
+        let mut at = key as usize & mask;
+        while self.index[at] != 0 {
+            at = (at + 1) & mask;
+        }
+        self.index[at] = Self::tag(key) | (i as u32 + 1);
+    }
+
+    /// Asks for what including the file of the slot after `i` reads, and
+    /// for the slot after that one.
+    #[inline]
+    fn prefetch_after(&self, i: usize) {
+        use php_runtime::hint::prefetch;
+        if let Some(next) = self.slots.get(i + 1) {
+            prefetch(next.script);
+            prefetch(Rc::as_ptr(&next.unit));
+            for line in next.ahead.get() {
+                prefetch(line);
+            }
+            prefetch(self.slots.as_ptr().wrapping_add(i + 2));
+        }
+    }
 }
 
 impl ThreadGlobals {
@@ -182,23 +317,6 @@ impl ThreadGlobals {
         php_vm::include::beyond_request(|| self.quick.clear());
     }
 
-    /// The first of the two places for a name of this hash; the other one
-    /// is its neighbour (`^ 1`).
-    #[allow(clippy::cast_possible_truncation)]
-    fn quick_place(hash: u64) -> usize {
-        hash as usize % QUICK_SLOTS
-    }
-
-    /// What was answered for `name`.
-    fn quick_slot(&self, name: &ZStr) -> Option<&QuickSlot> {
-        let hash = name.hash_value();
-        let at = Self::quick_place(hash);
-        [at, at ^ 1]
-            .into_iter()
-            .filter_map(|i| self.quick.get(i)?.as_ref())
-            .find(|s| s.hash == hash && (ZStr::ptr_eq(&s.name, name) || s.name == *name))
-    }
-
     /// Keeps `slot`, found while the segment was at `tag`. (The caller
     /// runs it in `beyond_request`, which does not nest.)
     fn keep_quick(&mut self, tag: (u64, u64), slot: QuickSlot) {
@@ -206,12 +324,7 @@ impl ThreadGlobals {
             self.quick.clear();
             self.quick_tag = Some(tag);
         }
-        if self.quick.is_empty() {
-            self.quick.resize_with(QUICK_SLOTS, || None);
-        }
-        let at = Self::quick_place(slot.hash);
-        let at = if self.quick[at].is_none() { at } else { at ^ 1 };
-        self.quick[at] = Some(slot);
+        self.quick.keep(slot);
     }
 }
 
@@ -368,7 +481,7 @@ impl Extension for Opcache {
         // Register INI directives and lifecycle hooks
         register_ini(module);
         module.on_request_startup(opcache_request_startup);
-        module.on_request_shutdown(opcache_request_shutdown);
+        module.on_post_deactivate(opcache_post_deactivate);
 
         // Includes of deleted files served from the cache (`validate_timestamps=0`).
         Vm::set_cached_include_hook(opcache_cached_include);
@@ -772,11 +885,14 @@ fn opcache_request_startup(vm: &mut Vm) {
         g.cache_script = 0;
         g.lookup_missed = None;
         g.hydrate_hit = None;
+        // (Nothing is here unless a request had no end.)
+        g.compiled.clear();
     });
 
     let dirs = Directives::current(vm);
     if !ACCEL_STARTUP_OK.load(Ordering::Acquire) || !dirs.enable || !dirs.for_sapi {
         ZCG.with(|g| g.borrow_mut().accelerator_enabled = false);
+        forget_segment_strings(vm);
         return;
     }
     if FILE_CACHE_ONLY.load(Ordering::Acquire) {
@@ -837,10 +953,14 @@ fn opcache_request_startup(vm: &mut Vm) {
         }
     }
     let shm_last_restart = shm.last_restart_time();
+    if !accel_enabled || ZCG.with(|g| g.borrow().last_restart_time) != shm_last_restart {
+        forget_segment_strings(vm);
+    }
     let mut clean_realpath = false;
     ZCG.with(|g| {
         let mut g = g.borrow_mut();
         g.accelerator_enabled = accel_enabled;
+        g.knows_strings = accel_enabled;
         if accel_enabled && shm_last_restart != g.last_restart_time {
             g.last_restart_time = shm_last_restart;
             g.clear_quick();
@@ -852,16 +972,17 @@ fn opcache_request_startup(vm: &mut Vm) {
         }
     });
     if clean_realpath {
-        let (v_start, v_end) = shm.interned_volatile_addr_range();
-        php_runtime::string::drop_intern_entries_in_range(v_start, v_end);
         php_streams::vcwd::cache_clean();
     }
 }
 
 /// `accel_post_deactivate` (`ZendAccelerator.c:3206`): releases the
 /// per-request SHM byte-1 read lock and turns `ZCG(accelerator_enabled)`
-/// off until the next RINIT.
-fn opcache_request_shutdown(_vm: &mut Vm) {
+/// off until the next RINIT. After the other modules' shutdown: a session's
+/// save handler is code of the request, whose functions may still have to
+/// be read from the segment.
+fn opcache_post_deactivate(vm: &mut Vm) {
+    leave_unasked(vm);
     let was_counted = ZCG.with(|g| {
         let mut g = g.borrow_mut();
         g.pending_key = None;
@@ -873,9 +994,58 @@ fn opcache_request_shutdown(_vm: &mut Vm) {
     });
     if was_counted {
         if let Some(shm) = SHM.get() {
+            // `accel_interned_strings_save_state()` at the end of
+            // `accel_preload()`: a restart keeps what was preloaded, so also
+            // the strings compiled into it. (Before the lock is given up:
+            // no other process's restart comes between. What preloading
+            // still interns after this is the process's own.)
+            if Vm::is_preloading() && shm.interned_buffer_size() > 0 {
+                shm.save_interned_strings_state();
+            }
             shm.reader_leave();
         }
     }
+}
+
+/// Leaves the functions of the scripts this request compiled to the segment
+/// that it did not use, as a process that found the scripts there has them
+/// (`cache_script_in_shared_memory` frees the compiler's copy). Not sooner:
+/// reading back those it uses cost a tenth of a request that compiles an
+/// application.
+fn leave_unasked(vm: &Vm) {
+    let compiled = ZCG.with(|g| std::mem::take(&mut g.borrow_mut().compiled));
+    // (A child of `pcntl_fork()` is no reader of the segment. The CLI's
+    // process ends with its script.)
+    if compiled.is_empty() || !counted() || vm.sapi_is_cli() {
+        return;
+    }
+    for (bodies, place) in compiled {
+        // SAFETY: the place of the image `store_shm_payload` encoded and
+        // stored, as `unit_from_shm_payload` has it.
+        unsafe { bodies.leave_unasked(place) };
+    }
+}
+
+/// Forgets the segment's strings a restart gives up, in this thread's intern
+/// table and wherever a string is known by its address: that may be another
+/// string's by now. For the first request after a restart, and for one that
+/// is no reader of the segment: a restart does not wait for it (the strings
+/// are looked up under `ZCG(counted)` in `ZendAccelerator.c`).
+fn forget_segment_strings(vm: &mut Vm) {
+    if !ZCG.with(|g| std::mem::take(&mut g.borrow_mut().knows_strings)) {
+        return;
+    }
+    if let Some(shm) = SHM.get() {
+        let (start, end) = shm.interned_volatile_addr_range();
+        php_runtime::string::drop_intern_entries_in_range(start, end);
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            php_vm::installed_strings_within(start..end),
+            [""; 0],
+            "preloaded code has strings a restart overwrites"
+        );
+    }
+    vm.forget_name_addresses();
 }
 
 /// `ZCG(counted)`: whether this request is a reader of the segment. A
@@ -1732,8 +1902,6 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
     let dirs = QUICK_DIRECTIVES.with(Cell::get);
     if !dirs.quick
         || dirs.generation != vm.ini.generation()
-        // (Another name is a wrapper's, or looked for in the include path.)
-        || filename.as_bytes().first() != Some(&b'/')
         // (`file` may have another wrapper, which then opens the file.)
         || FILE_CACHE_ONLY.load(Ordering::Acquire)
         || php_streams::wrapper::has_volatile()
@@ -1754,7 +1922,9 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
         {
             return None;
         }
-        let slot = g.quick_slot(filename)?;
+        let at = g.quick.find(filename)?;
+        g.quick.prefetch_after(at);
+        let slot = g.quick.slots.get(at)?;
         if slot.script.corrupted()
             || !quick_timestamp_good(vm, slot.script, &slot.path, once, dirs, g.request_time)
         {
@@ -1765,10 +1935,17 @@ fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclu
         }
         shm.count_hit();
         slot.script.record_hit(g.request_time);
+        if slot.ahead.get()[0].is_null() {
+            if let Some(ahead) = slot.unit.read_next() {
+                slot.ahead.set(ahead);
+            }
+        }
         Some(QuickInclude::Unit(slot.unit.clone()))
     });
     match kept {
         Some(answer) => answer,
+        // (Another name is a wrapper's, or looked for in the include path.)
+        None if filename.as_bytes().first() != Some(&b'/') => QuickInclude::No,
         None => quick_include_first(vm, shm, filename, once, dirs, changes),
     }
 }
@@ -1842,7 +2019,6 @@ fn quick_include_first(
             let mut g = g.borrow_mut();
             let tag = (changes, g.root_hash);
             let slot = QuickSlot {
-                hash: filename.hash_value(),
                 name: if filename.is_permanent() {
                     filename.clone()
                 } else {
@@ -1852,6 +2028,7 @@ fn quick_include_first(
                 unit: unit.clone(),
                 path: path.clone(),
                 path_hash,
+                ahead: Cell::new([std::ptr::null(); 3]),
             };
             g.keep_quick(tag, slot);
         });
@@ -2617,7 +2794,11 @@ fn persistent_compile(
                         if dirs.validate_timestamps {
                             s.set_revalidate(request_time + dirs.revalidate_freq);
                         }
-                        store_shm_payload(vm, shm, s, unit);
+                        let compiled = store_shm_payload(vm, shm, s, unit);
+                        // (Preloading keeps every function.)
+                        if let Some(compiled) = compiled.filter(|_| !Vm::is_preloading()) {
+                            ZCG.with(|g| g.borrow_mut().compiled.push(compiled));
+                        }
                     }
                     ZCG.with(|g| {
                         g.borrow_mut().keep_unit(s.id, unit);
@@ -2778,18 +2959,36 @@ fn shared_preload_publish(
 /// Stores `unit`'s bytecode image in the segment with `script`, for the
 /// other processes and threads that find the script (`zend_persist_script`).
 /// A unit that cannot be serialized, or an image that does not fit, leaves
-/// the script without a payload: each process then compiles it.
-fn store_shm_payload(vm: &mut Vm, shm: &Shm, script: &SharedScript, unit: &CompiledUnit) {
+/// the script without a payload: each process then compiles it. Where the
+/// unit's op arrays are now. (Only the process that added the script stores
+/// a payload with it.)
+fn store_shm_payload(
+    vm: &mut Vm,
+    shm: &Shm,
+    script: &SharedScript,
+    unit: &CompiledUnit,
+) -> Option<(Bodies, Place)> {
     if script.payload().is_some() {
-        return;
+        return None;
     }
-    let Some(fingerprint) = vm.compile_fingerprint() else {
-        return;
-    };
-    let Ok(payload) = php_vm::bytecode_cache::encode_after(&fingerprint.to_le_bytes(), unit) else {
-        return;
-    };
-    shm.set_payload(script, &payload);
+    let fingerprint = vm.compile_fingerprint()?.to_le_bytes();
+    let encoded = php_vm::bytecode_cache::encode_in_two(&fingerprint, unit).ok()?;
+    let [head, body] = &encoded.image;
+    if !shm.set_payload_parts(script, &[head, body]) {
+        return None;
+    }
+    let stored = script.payload()?;
+    debug_assert_eq!(stored, encoded.image.concat());
+    Some((encoded.bodies, place_of(stored.get(fingerprint.len()..)?)?))
+}
+
+/// The image `image` of a script in the segment.
+fn place_of(image: &[u8]) -> Option<Place> {
+    Some(Place {
+        image: std::ptr::NonNull::from(image),
+        generation: SHM.get()?.last_restart_time(),
+        is_current: segment_is_of,
+    })
 }
 
 /// Decodes the bytecode image stored with `script`, when there is one and it
@@ -2802,7 +3001,29 @@ fn unit_from_shm_payload(vm: &mut Vm, script: &SharedScript) -> Option<Rc<Compil
     if u64::from_le_bytes(*stored) != fingerprint {
         return None;
     }
-    php_vm::bytecode_cache::decode(image).ok().map(Rc::new)
+    // What preloading declares outlives a restart, after which the segment's
+    // place of these scripts may be another one's.
+    if Vm::is_preloading() {
+        return php_vm::bytecode_cache::decode(image).ok().map(Rc::new);
+    }
+    let place = place_of(image)?;
+    // SAFETY: the payload was stored by `store_shm_payload` (made by
+    // `encode_after`) or from a file cache entry `load_cached_unit` had
+    // decoded. It lies in the segment, which stays mapped (`SHM` is never
+    // dropped), and is written once, before `payload()` finds it: its place
+    // is handed out again only after a restart, which marks itself as
+    // running first and changes `last_restart_time` before it ends.
+    unsafe { php_vm::bytecode_cache::decode_in_place(place) }
+        .ok()
+        .map(Rc::new)
+}
+
+/// Whether the segment was not restarted since `last_restart_time` was
+/// `generation`.
+fn segment_is_of(generation: i64) -> bool {
+    debug_assert!(counted(), "the segment is read without the reader lock");
+    SHM.get()
+        .is_some_and(|shm| !shm.restart_in_progress() && shm.last_restart_time() == generation)
 }
 
 /// An include of a file that cannot be opened: with

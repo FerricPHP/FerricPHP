@@ -53,6 +53,7 @@ mod php_cli_tests {
     mod cgi_startup_errors;
     mod class_const_folding;
     mod class_defaults_between_requests;
+    mod class_files;
     mod class_literal_defaults;
     mod class_operand;
     mod cli_options;

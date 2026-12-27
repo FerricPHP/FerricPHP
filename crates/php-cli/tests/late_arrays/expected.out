@@ -1,0 +1,55 @@
+0: other - s s- -
+1: one - s1 s- int
+2: two - s2 s- -
+3: three - s3 s- -
+4: other - s4 s- -
+7: seven - s7 s- -
+"a": other A s sa -
+"bb": other BB s sbb -
+"1": other string 1 s1 s- string
+null: other - s s- null
+list: [1,2,3] list 3
+holes: {"1":"a","2":"b","5":"c"} no list 6
+far: {"100":"x"} no list 101
+back: {"3":"x","1":"y"} no list 4
+negative: {"-3":"x","-2":"y"} no list -1
+strings: {"k":1,"0":2,"l":{"1":2,"3":{"4":5}}} no list 1
+empty: [] list 0
+last: {"9223372036854775807":1} no list Cannot add element to the array as the next element is already occupied
+spread: {"0":1,"1":2,"k":3} no list 2
+long string in an array: ["a string that is longer than a word, not a name"] list 1
+array(3) packed interned {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+array(1) interned {
+  [100]=>
+  string(1) "x" interned
+}
+array(2) interned {
+  [3]=>
+  string(1) "x" interned
+  [1]=>
+  string(1) "y" interned
+}
+array(2) interned {
+  [-3]=>
+  string(1) "x" interned
+  [-2]=>
+  string(1) "y" interned
+}
+array(0) interned {
+}
+array(1) interned {
+  [9223372036854775807]=>
+  int(1)
+}
+array(1) packed interned {
+  [0]=>
+  string(47) "a string that is longer than a word, not a name" interned
+}
+[{"5":1,"6":2},{"1":"Holder","2":{"2":3}},[{"2":{"1":"d"},"3":1.5},{"1":1,"2":2,"3":2}],{"1":"Holder","2":{"2":3},"9":9}]

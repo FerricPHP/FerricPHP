@@ -416,7 +416,7 @@ pub(crate) fn fn_namespace(vm: &Vm, f: &FnRef) -> Vec<u8> {
 
 /// The default value of user parameter `p` rendered for `__toString`.
 pub(crate) fn param_default_repr(vm: &Vm, f: &FnRef, p: &ParamInfo) -> Option<Vec<u8>> {
-    match &p.default_expr {
+    match p.default_expr.as_deref() {
         Some(ConstExpr::Value(v)) => Some(format_default_value(vm, v)),
         Some(ConstExpr::Native(f)) => Some(format_default_value(vm, &f())),
         Some(ConstExpr::Code(_)) => {

@@ -49,6 +49,7 @@ mod errors;
 mod exceptions;
 mod exec;
 pub mod ext;
+pub mod few;
 mod fiber;
 pub mod func;
 pub mod gc;
@@ -89,6 +90,8 @@ pub mod zend_opt;
 pub use auto_globals::{AutoGlobalCallback, AUTO_GLOBAL_NAMES};
 pub use errors::{ErrorCb, ErrorCbCall};
 pub use exec::{hard_memory_limit_exit, oom_pending, set_thread_stack_hint, try_reserve_memory};
+#[cfg(debug_assertions)]
+pub use persistence::installed_strings_within;
 pub use persistence::{
     publish_shared_preload, set_shared_preload, PersistentDeclarations, PreloadInfo, SharedPreload,
 };
@@ -319,7 +322,6 @@ impl Vm {
             constants: class::NameMap::default(),
             user_constants: Vec::new(),
             globals: php_runtime::HashTable::with_capacity_mixed(64),
-            quick_decl: (std::ptr::null(), std::ptr::null()),
             request_id: vm::next_request_id(),
             ini,
             configuration: None,
@@ -387,6 +389,7 @@ impl Vm {
             fibers: Vec::new(),
             loaded_extensions: Vec::new(),
             shutdown_hooks: Vec::new(),
+            post_deactivate_hooks: Vec::new(),
             worker_hooks: Vec::new(),
             request_time: current_epoch_secs(),
             bailouts: 0,

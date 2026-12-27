@@ -4937,13 +4937,6 @@ pub struct Vm {
     /// entries for the attached global frame's compiled variables are
     /// `IS_INDIRECT` zvals pointing at the frame's CV slots.
     pub globals: HashTable,
-    /// The code of the last included file that does nothing but to declare
-    /// a class, and that declaration: both are of a unit `units` holds
-    /// (null at a request's start, when it holds none).
-    pub(crate) quick_decl: (
-        *const crate::zend_execute::OpArray,
-        *const Rc<crate::class::ClassDecl>,
-    ),
     /// Monotonic identifier for this VM / request (for per-request caches).
     pub(crate) request_id: u64,
     /// INI settings.
@@ -5165,6 +5158,8 @@ pub struct Vm {
     pub loaded_extensions: Vec<String>,
     /// Request shutdown hooks of extensions.
     pub shutdown_hooks: Vec<fn(&mut Vm)>,
+    /// Run after all `shutdown_hooks` (`post_deactivate_func`).
+    pub(crate) post_deactivate_hooks: Vec<fn(&mut Vm)>,
     /// Run around each request of a long-running worker script
     /// ([`crate::ext::ModuleBuilder::on_worker_request`]).
     pub worker_hooks: Vec<fn(&mut Vm, crate::ext::WorkerPhase)>,
@@ -5548,10 +5543,10 @@ mod tests {
             line_start: 1,
             line_end: 1,
             doc_comment: None,
-            statics: std::cell::RefCell::new(Vec::new()),
-            uses: Vec::new(),
+            statics: crate::func::Statics::default(),
+            uses: Box::default(),
             class_name: None,
-            attributes: Vec::new(),
+            attributes: crate::few::Few::new(),
             hook_prop: None,
             call_shape: crate::func::CallShape::default(),
         })
